@@ -103,11 +103,18 @@ pub fn is_tenant(value: &str) -> bool {
 }
 
 /// An ARM id OneUptime may send a request to: "/subscriptions/...", nothing that leaves it.
+/// Allows spaces inside resource names (Azure SQL databases such as "dw 1" and Application
+/// Insights components allow spaces; `#21771`).
 pub fn is_resource_id(value: &str) -> bool {
     value.starts_with("/subscriptions/")
+        && value.len() <= 1000
         && !value.contains("..")
-        && !value.contains(['?', '#', '\\', ' '])
-        && value.split('/').skip(1).all(|part| !part.is_empty())
+        && !value.contains(['?', '#', '\\'])
+        && !value.chars().any(char::is_control)
+        && value
+            .split('/')
+            .skip(1)
+            .all(|part| !part.is_empty() && !part.trim().is_empty())
 }
 
 /// Microsoft Entra refuses an expired client secret with AADSTS7000222.
@@ -2082,7 +2089,19 @@ mod tests {
         assert!(is_resource_id(
             "/subscriptions/0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm"
         ));
+        // REGRESSION (#21771): Azure SQL databases ("dw 1") and Application Insights components
+        // may contain spaces in their resource names.
+        assert!(is_resource_id(
+            "/subscriptions/0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0/resourceGroups/rg/providers/Microsoft.Sql/servers/srv/databases/dw 1"
+        ));
+        assert!(is_resource_id(
+            "/subscriptions/0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0/resourceGroups/rg/providers/Microsoft.Insights/components/My App Insights"
+        ));
         assert!(!is_resource_id("/subscriptions/x/../y"));
+        assert!(!is_resource_id("/subscriptions/x/ /y"));
+        assert!(!is_resource_id("/subscriptions/x/y?z=1"));
+        assert!(!is_resource_id("/subscriptions/x/y#frag"));
+        assert!(!is_resource_id("/subscriptions/x/y\nz"));
         assert!(!is_resource_id("https://evil.example/subscriptions/x"));
     }
 

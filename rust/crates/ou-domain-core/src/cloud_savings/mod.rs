@@ -37,6 +37,7 @@ pub mod hours;
 pub mod notify;
 pub mod owners;
 pub mod plan;
+mod resize;
 pub mod runner;
 pub mod scheduler;
 mod starts;

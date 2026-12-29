@@ -1156,7 +1156,14 @@ impl MetricsApi for ArmMetrics<'_> {
                 "A metrics batch reads 1 to {AZURE_METRICS_BATCH_MAX_RESOURCES} resources."
             )));
         }
-        if let Some(bad) = resource_ids.iter().find(|id| !is_resource_id(id)) {
+        // Leave out any ID that fails validation so one bad name never costs the whole batch
+        // (`#21771`); fail only when nothing in the batch is a valid ARM resource ID.
+        let valid_ids: Vec<&String> = resource_ids
+            .iter()
+            .filter(|id| is_resource_id(id))
+            .collect();
+        if valid_ids.is_empty() {
+            let bad = resource_ids.first().map(String::as_str).unwrap_or("");
             return Err(settings_failure(format!(
                 "\"{bad}\" is not an Azure resource ID."
             )));
@@ -1210,7 +1217,7 @@ impl MetricsApi for ArmMetrics<'_> {
             .post(&url)
             .bearer_auth(&token)
             .header(reqwest::header::ACCEPT, "application/json")
-            .json(&serde_json::json!({ "resourceids": resource_ids }));
+            .json(&serde_json::json!({ "resourceids": valid_ids }));
         let answer = send_once(
             request,
             "metrics batch request",
@@ -1653,11 +1660,13 @@ mod tests {
     use super::*;
     use crate::cloud_savings::aws::AwsKeys;
     use crate::cloud_savings::whole_answers_tests::cloud_that;
-    use axum::extract::Path;
+    use axum::extract::{OriginalUri, Path};
     use axum::http::StatusCode;
-    use axum::routing::post as axum_post;
+    use axum::routing::{any, post as axum_post};
     use axum::Router;
+    use parking_lot::Mutex;
     use serde_json::json;
+    use std::sync::Arc;
     use tokio::net::TcpListener;
     use uuid::Uuid;
 
@@ -2212,6 +2221,212 @@ mod tests {
             .warnings
             .iter()
             .any(|w| w.contains("55 subscriptions")));
+
+        srv.abort();
+        Ok(())
+    }
+
+    /// REGRESSION (#21771): Azure SQL databases with spaces ("dw 1") and Application Insights
+    /// components with spaces are read by both single and batch metric APIs, and one invalid ID
+    /// in a batch is omitted rather than failing the whole batch.
+    #[tokio::test]
+    async fn metrics_reads_allow_spaces_in_arm_ids_and_skip_invalid_ids_in_batches(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let seen_uris: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen_batch_ids: Arc<Mutex<Vec<Vec<String>>>> = Arc::new(Mutex::new(Vec::new()));
+        let uris_srv = Arc::clone(&seen_uris);
+        let batch_srv = Arc::clone(&seen_batch_ids);
+
+        let app = Router::new().route(
+            "/{*rest}",
+            any(move |OriginalUri(uri): OriginalUri, body: axum::body::Bytes| {
+                let uris = Arc::clone(&uris_srv);
+                let batches = Arc::clone(&batch_srv);
+                async move {
+                    let path_and_query = uri.to_string();
+                    uris.lock().push(path_and_query.clone());
+                    if path_and_query.contains("/oauth2/v2.0/token") {
+                        return (
+                            StatusCode::OK,
+                            json!({"access_token": "tok-batch", "expires_in": 3600}).to_string(),
+                        );
+                    }
+                    if path_and_query.contains("/metrics:getBatch") {
+                        let parsed: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                        let ids: Vec<String> = parsed
+                            .get("resourceids")
+                            .and_then(Value::as_array)
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(Value::as_str)
+                                    .map(str::to_string)
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        batches.lock().push(ids.clone());
+                        let values: Vec<Value> = ids
+                            .iter()
+                            .map(|id| {
+                                json!({
+                                    "resourceid": id,
+                                    "value": [{
+                                        "name": {"value": "cpu_percent"},
+                                        "unit": "Percent",
+                                        "timeseries": [{
+                                            "data": [{"timeStamp": "2026-12-18T10:00:00Z", "average": 42.0}]
+                                        }]
+                                    }]
+                                })
+                            })
+                            .collect();
+                        return (StatusCode::OK, json!({"values": values}).to_string());
+                    }
+                    (
+                        StatusCode::OK,
+                        json!({
+                            "value": [{
+                                "name": {"value": "cpu_percent"},
+                                "unit": "Percent",
+                                "timeseries": [{
+                                    "data": [{"timeStamp": "2026-12-18T10:00:00Z", "average": 19.5}]
+                                }]
+                            }]
+                        })
+                        .to_string(),
+                    )
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let clouds = Clouds::local(
+            &base,
+            crate::cloud_savings::aws::AwsKeys {
+                access_key_id: "AKIA".into(),
+                secret_access_key: "SEC".into(),
+                session_token: None,
+            },
+        )?;
+        let sub = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0";
+        let settings = ConnectionSettings {
+            project_id: uuid::Uuid::nil(),
+            connection_id: uuid::Uuid::nil(),
+            provider: "azure".into(),
+            config: Map::from_iter([
+                (
+                    "tenantId".into(),
+                    json!("11111111-1111-1111-1111-111111111111"),
+                ),
+                (
+                    "clientId".into(),
+                    json!("22222222-2222-2222-2222-222222222222"),
+                ),
+            ]),
+            secrets: Map::from_iter([("clientSecret".into(), json!("sec-val"))]),
+        };
+        let budget = ReadBudget::new(20, std::time::Duration::from_secs(10));
+        let start =
+            chrono::DateTime::parse_from_rfc3339("2026-12-18T09:55:00Z")?.with_timezone(&Utc);
+        let end = chrono::DateTime::parse_from_rfc3339("2026-12-18T10:05:00Z")?.with_timezone(&Utc);
+        let ask = MetricsAsk {
+            clouds: &clouds,
+            settings: &settings,
+            us_government: false,
+            management: &base,
+            token: "tok-mgmt",
+            secret: "sec-val",
+            budget: &budget,
+            now: end,
+            service_name: "azure-test",
+            connection_id: "conn-test",
+            tenant_id: "11111111-1111-1111-1111-111111111111",
+            is_listing: false,
+            added_metrics: &[],
+        };
+        let api = ArmMetrics { ask: &ask };
+        let metric = SelectedMetric {
+            name: "cpu_percent".into(),
+            aggregation: "Average".into(),
+            grain: "PT1M".into(),
+            unit: "Percent".into(),
+            supported_aggregations: vec!["Average".into()],
+            is_added: false,
+            split_by: None,
+        };
+        let group = CallGroup {
+            group_key: "PT1M".into(),
+            grain: "PT1M".into(),
+            window: crate::cloud_reads::windows::MetricWindow {
+                start,
+                end,
+                period_seconds: 60,
+            },
+            metrics: vec![metric.clone()],
+            split_by: None,
+            top: None,
+            order_by: None,
+            batches_split: false,
+            reports_capped: false,
+        };
+
+        let dw_id = format!(
+            "/subscriptions/{sub}/resourceGroups/rg/providers/Microsoft.Sql/servers/srv/databases/dw 1"
+        );
+        let app_insights_id = format!(
+            "/subscriptions/{sub}/resourceGroups/rg/providers/Microsoft.Insights/components/My App Insights"
+        );
+        let bad_id = format!(
+            "/subscriptions/{sub}/resourceGroups/rg/providers/Microsoft.Sql/servers/srv/databases/bad?x=1"
+        );
+
+        // Single metric read accepts spaces and URL-encodes them as %20.
+        let single = api
+            .get_metrics(&dw_id, &group, std::slice::from_ref(&metric))
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(single.series.len(), 1);
+        assert!(
+            seen_uris
+                .lock()
+                .iter()
+                .any(|u| u.contains("/databases/dw%201/providers/Microsoft.Insights/metrics")),
+            "space in ARM ID should be percent-encoded in request URI: {:?}",
+            *seen_uris.lock()
+        );
+
+        // Batch read keeps both space-named resources and omits only the invalid ID.
+        let place = MetricPlace {
+            subscription_id: sub.into(),
+            region: "eastus".into(),
+            resource_type: "Microsoft.Sql/servers/databases".into(),
+            arm_id: dw_id.clone(),
+        };
+        let batch = api
+            .get_metrics_batch(
+                &place,
+                &[dw_id.clone(), app_insights_id.clone(), bad_id.clone()],
+                &group,
+                std::slice::from_ref(&metric),
+            )
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(batch.contains_key(&dw_id.to_lowercase()));
+        assert!(batch.contains_key(&app_insights_id.to_lowercase()));
+        assert!(!batch.contains_key(&bad_id.to_lowercase()));
+        assert_eq!(
+            seen_batch_ids.lock().as_slice(),
+            &[vec![dw_id, app_insights_id]]
+        );
+
+        // Batch with ONLY invalid IDs still fails with settings error.
+        let all_bad = api
+            .get_metrics_batch(&place, &[bad_id], &group, std::slice::from_ref(&metric))
+            .await;
+        assert!(all_bad.is_err());
 
         srv.abort();
         Ok(())

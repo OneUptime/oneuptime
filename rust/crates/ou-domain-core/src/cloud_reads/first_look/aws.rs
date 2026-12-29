@@ -104,8 +104,16 @@ pub(super) async fn look(
         format!("Signed in to AWS account {account}. EC2, RDS, Lambda and the load balancers have no resources reporting to CloudWatch, and the other services did not all answer in the time a test takes. The first read asks them all.")
     };
     let mut said = vec![words];
-    if !configured.is_empty() && !swept.unreachable_regions.is_empty() {
-        said.push(regions_not_read(&swept.unreachable_regions));
+    let mut not_read: Vec<String> = swept.unreachable_regions.clone();
+    if !configured.is_empty() {
+        for region in &swept.disabled_regions {
+            if !not_read.contains(region) {
+                not_read.push(region.clone());
+            }
+        }
+    }
+    if !not_read.is_empty() {
+        said.push(regions_not_read(&not_read));
     }
     if let Some(accounts) = organization {
         said.push(

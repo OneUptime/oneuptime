@@ -1066,3 +1066,35 @@ async fn a_named_subscription_the_app_may_not_read_makes_the_read_partial() -> T
     );
     Ok(())
 }
+
+/// REGRESSION (#21771): An Azure SQL database with a space in its name ("dw 1") must be accepted
+/// by `ArmClient::management_url` so its transparentDataEncryption posture is read without warning.
+#[test]
+fn arm_client_accepts_azure_sql_database_with_space_in_name(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let clouds = Clouds::local("http://127.0.0.1:1", test_aws_keys())?;
+    let budget = ReadBudget::new(10, Duration::from_secs(10));
+    let client = ArmClient {
+        clouds: &clouds,
+        management: "https://management.azure.com".into(),
+        token: "tok".into(),
+        secret: "sec".into(),
+        budget: &budget,
+    };
+    let db_id = "/subscriptions/0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0/resourceGroups/rg/providers/Microsoft.Sql/servers/srv/databases/dw 1";
+    let url = client
+        .management_url(db_id, "/transparentDataEncryption/current", "2023-08-01")
+        .map_err(|e| format!("{e:?}"))?;
+    assert_eq!(
+        url,
+        format!("https://management.azure.com{db_id}/transparentDataEncryption/current?api-version=2023-08-01")
+    );
+    assert!(client
+        .management_url(
+            "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Sql/servers/srv/databases/bad?x=1",
+            "/transparentDataEncryption/current",
+            "2023-08-01"
+        )
+        .is_err());
+    Ok(())
+}

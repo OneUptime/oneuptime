@@ -1,4 +1,11 @@
 use super::*;
+use crate::cloud_savings::cloud::MAX_WAITS;
+use crate::cloud_savings::resize::{
+    begin_rollback, is_aws_no_capacity, is_retryable_after_stop, left_stopped_error,
+    restarted_error, rollback_waiting, rollback_waits_of, waits_of, MAX_ROLLBACK_WAITS,
+};
+use crate::cloud_savings::starts::is_gone;
+use serde_json::Map;
 
 /// An EC2 instance, as a step reads it.
 pub(super) struct Ec2Instance {
@@ -213,10 +220,36 @@ pub(super) async fn resize_instance(
                 progress.insert("step".into(), json!(next));
             }
             "wait-stopped" => {
-                let Some(instance) = describe_instance(clouds, call, id).await? else {
-                    return Err(instance_gone(id));
+                let instance = match describe_instance(clouds, call, id).await {
+                    Ok(Some(instance)) => instance,
+                    Ok(None) => return Err(instance_gone(id)),
+                    Err(error) if was_running && is_retryable_after_stop(&error) => {
+                        if waits_of(&progress) < MAX_WAITS {
+                            progress.insert("lastError".into(), json!(error.message));
+                            return Ok(StepOutcome::waiting(
+                                &progress,
+                                format!(
+                                    "Waiting to check whether instance {id} has stopped ({}). Trying again in a minute.",
+                                    error.message
+                                ),
+                            ));
+                        }
+                        begin_rollback(&mut progress, &error.message);
+                        continue;
+                    }
+                    Err(error) if was_running && !is_gone(&error) => {
+                        return Err(left_stopped_error(error, &format!("Instance {id}")));
+                    }
+                    Err(error) => return Err(error),
                 };
                 if instance.state != "stopped" {
+                    if was_running && waits_of(&progress) >= MAX_WAITS {
+                        begin_rollback(
+                            &mut progress,
+                            &format!("Instance {id} did not stop within an hour."),
+                        );
+                        continue;
+                    }
                     return Ok(StepOutcome::waiting(
                         &progress,
                         format!("Waiting for instance {id} to stop."),
@@ -240,12 +273,22 @@ pub(super) async fn resize_instance(
                 )
                 .await;
                 if let Err(error) = modified {
-                    // Never leave a running instance stopped because its resize failed.
-                    if was_running {
-                        change_instance_state(clouds, call, id, false).await?;
+                    if was_running && is_retryable_after_stop(&error) {
+                        if waits_of(&progress) < MAX_WAITS {
+                            progress.insert("lastError".into(), json!(error.message));
+                            return Ok(StepOutcome::waiting(
+                                &progress,
+                                format!(
+                                    "Waiting to resize instance {id} to {to} ({}). Trying again in a minute.",
+                                    error.message
+                                ),
+                            ));
+                        }
+                        begin_rollback(&mut progress, &error.message);
+                        continue;
                     }
-                    if error_code(&error.body) == "InvalidParameterValue" {
-                        return Err(CloudError::settings(format!(
+                    let failure = if error_code(&error.body) == "InvalidParameterValue" {
+                        CloudError::settings(format!(
                             "AWS would not make instance {id} a {to}, so it was left {}{}. {}",
                             if previous.is_empty() {
                                 "the size it was".to_string()
@@ -258,14 +301,63 @@ pub(super) async fn resize_instance(
                                 ""
                             },
                             error_message(&error.body)
-                        )));
+                        ))
+                    } else {
+                        explain(
+                            error,
+                            call,
+                            "ec2:ModifyInstanceAttribute",
+                            &format!("instance {id}"),
+                        )
+                    };
+                    // Never leave a running instance stopped because its resize failed.
+                    if was_running {
+                        match change_instance_state(clouds, call, id, false).await {
+                            Ok(()) => {
+                                if failure.message.contains("and started again") {
+                                    return Err(failure);
+                                }
+                                let kept = if previous.is_empty() {
+                                    "the size it was".to_string()
+                                } else {
+                                    format!("a {previous}")
+                                };
+                                return Err(CloudError {
+                                    message: format!(
+                                        "{} Instance {id} was left {kept} and started again.",
+                                        failure.message
+                                    ),
+                                    ..failure
+                                });
+                            }
+                            Err(start_err)
+                                if is_retryable_after_stop(&start_err)
+                                    || is_aws_no_capacity(&start_err) =>
+                            {
+                                begin_rollback(&mut progress, &failure.message);
+                                return Ok(rollback_waiting(
+                                    &progress,
+                                    format!(
+                                        "Could not resize instance {id} to {to}; trying again in a minute to start it again ({}).",
+                                        start_err.message
+                                    ),
+                                ));
+                            }
+                            Err(start_err) => {
+                                return Err(left_stopped_error(
+                                    CloudError {
+                                        message: format!(
+                                            "{} Could not start instance {id} again: {}",
+                                            failure.message, start_err.message
+                                        ),
+                                        ..start_err
+                                    },
+                                    &format!("Instance {id}"),
+                                ));
+                            }
+                        }
                     }
-                    return Err(explain(
-                        error,
-                        call,
-                        "ec2:ModifyInstanceAttribute",
-                        &format!("instance {id}"),
-                    ));
+                    return Err(failure);
                 }
                 if !was_running {
                     return Ok(StepOutcome::done(
@@ -279,12 +371,37 @@ pub(super) async fn resize_instance(
                 progress.insert("step".into(), json!("start-again"));
             }
             "start-again" => {
-                change_instance_state(clouds, call, id, false).await?;
-                return Ok(StepOutcome::done(
-                    &progress,
-                    true,
-                    format!("Resized instance {id} from {previous} to {to}, and started it again."),
-                ));
+                match change_instance_state(clouds, call, id, false).await {
+                    Ok(()) => {
+                        return Ok(StepOutcome::done(
+                            &progress,
+                            true,
+                            format!(
+                                "Resized instance {id} from {previous} to {to}, and started it again."
+                            ),
+                        ));
+                    }
+                    Err(error)
+                        if (is_retryable_after_stop(&error) || is_aws_no_capacity(&error))
+                            && waits_of(&progress) < MAX_WAITS =>
+                    {
+                        progress.insert("lastError".into(), json!(error.message));
+                        return Ok(StepOutcome::waiting(
+                            &progress,
+                            format!(
+                                "Waiting to start instance {id} as {to} ({}). Trying again in a minute.",
+                                error.message
+                            ),
+                        ));
+                    }
+                    Err(error) => {
+                        // Capacity exhausted or new type cannot start: restore the old type and start it.
+                        begin_rollback(&mut progress, &error.message);
+                    }
+                }
+            }
+            "rollback" => {
+                return rollback_aws_instance(clouds, call, id, to, &previous, &progress).await;
             }
             _ => {
                 return Ok(StepOutcome::done(
@@ -294,6 +411,155 @@ pub(super) async fn resize_instance(
                 ))
             }
         }
+    }
+}
+
+/// Restores a stopped EC2 instance to its previous type and starts it again when a resize
+/// cannot complete (`#21769`). Retries transient errors up to [`MAX_ROLLBACK_WAITS`].
+async fn rollback_aws_instance(
+    clouds: &Clouds,
+    call: &AwsCall,
+    id: &str,
+    to: &str,
+    previous: &str,
+    progress: &Map<String, Value>,
+) -> Result<StepOutcome, CloudError> {
+    let reason = match kept_text(progress, "rollbackReason") {
+        "" => "The resize could not finish.".to_string(),
+        text => text.to_string(),
+    };
+    let rb_waits = rollback_waits_of(progress);
+    let what = format!("Instance {id}");
+    let instance = match describe_instance(clouds, call, id).await {
+        Ok(Some(instance)) => instance,
+        Ok(None) => return Err(instance_gone(id)),
+        Err(err) if is_retryable_after_stop(&err) && rb_waits < MAX_ROLLBACK_WAITS => {
+            return Ok(rollback_waiting(
+                progress,
+                format!(
+                    "Waiting to check instance {id} to start it again ({}).",
+                    err.message
+                ),
+            ));
+        }
+        Err(err) => {
+            return Err(left_stopped_error(
+                CloudError {
+                    message: format!(
+                        "{reason} Could not check instance {id} to start it again: {}",
+                        err.message
+                    ),
+                    ..err
+                },
+                &what,
+            ));
+        }
+    };
+    if instance.state == "terminated" || instance.state == "shutting-down" {
+        return Err(instance_gone(id));
+    }
+    if instance.state == "running" || instance.state == "pending" {
+        if instance.instance_type == to {
+            return Ok(StepOutcome::done(
+                progress,
+                true,
+                format!("Resized instance {id} from {previous} to {to}, and started it again."),
+            ));
+        }
+        return Err(restarted_error(
+            "AWS",
+            &format!("instance {id}"),
+            to,
+            previous,
+            &reason,
+        ));
+    }
+    if instance.state == "stopping" {
+        if rb_waits < MAX_ROLLBACK_WAITS {
+            return Ok(rollback_waiting(
+                progress,
+                format!("Waiting for instance {id} to stop before starting it again."),
+            ));
+        }
+        return Err(left_stopped_error(CloudError::settings(reason), &what));
+    }
+    if !previous.is_empty() && instance.instance_type != previous {
+        let restored = query(
+            clouds,
+            call,
+            "ec2",
+            "instance type restore",
+            true,
+            vec![
+                ("Action", "ModifyInstanceAttribute".to_string()),
+                ("InstanceId", id.to_string()),
+                ("InstanceType.Value", previous.to_string()),
+            ],
+        )
+        .await;
+        if let Err(err) = restored {
+            if is_retryable_after_stop(&err) && rb_waits < MAX_ROLLBACK_WAITS {
+                return Ok(rollback_waiting(
+                    progress,
+                    format!(
+                        "Waiting to restore instance {id} to {previous} ({}).",
+                        err.message
+                    ),
+                ));
+            }
+            let explained = explain(
+                err,
+                call,
+                "ec2:ModifyInstanceAttribute",
+                &format!("instance {id}"),
+            );
+            return Err(left_stopped_error(
+                CloudError {
+                    message: format!(
+                        "{reason} Could not restore instance {id} to {previous}: {}",
+                        explained.message
+                    ),
+                    ..explained
+                },
+                &what,
+            ));
+        }
+    }
+    match change_instance_state(clouds, call, id, false).await {
+        Ok(()) => Err(restarted_error(
+            "AWS",
+            &format!("instance {id}"),
+            to,
+            previous,
+            &reason,
+        )),
+        Err(err)
+            if (is_retryable_after_stop(&err) || is_aws_no_capacity(&err))
+                && rb_waits < MAX_ROLLBACK_WAITS =>
+        {
+            Ok(rollback_waiting(
+                progress,
+                format!(
+                    "Waiting to start instance {id} again as {} ({}).",
+                    if previous.is_empty() {
+                        "its previous size"
+                    } else {
+                        previous
+                    },
+                    err.message
+                ),
+            ))
+        }
+        Err(err) => Err(left_stopped_error(
+            CloudError {
+                message: format!(
+                    "{reason} Could not start instance {id} again: {}",
+                    err.message
+                ),
+                ..err
+            },
+            &what,
+        )),
     }
 }
 

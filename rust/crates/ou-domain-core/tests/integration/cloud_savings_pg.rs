@@ -112,6 +112,8 @@ struct FakeCloud {
     gcp_types: Mutex<HashMap<String, String>>,
     /// Disks, snapshots, addresses and images, by path: as Compute Engine answers them.
     compute: Mutex<HashMap<String, Value>>,
+    /// If set, `StartInstances` refuses only when the instance currently has the named type.
+    start_refused_for_type: Mutex<Option<(String, StatusCode, &'static str, &'static str)>>,
 }
 
 impl FakeCloud {
@@ -274,6 +276,15 @@ fn ec2(fake: &FakeCloud, action: &str, fields: &HashMap<String, String>) -> Resp
                     xml(StatusCode::OK, "<StopInstancesResponse/>".to_string())
                 }
                 _ => {
+                    if let Some((ref refused_type, status, code, message)) =
+                        *fake.start_refused_for_type.lock()
+                    {
+                        if fake.ec2_types.lock().get(&id).map(String::as_str)
+                            == Some(refused_type.as_str())
+                        {
+                            return aws_error(status, code, message);
+                        }
+                    }
                     if let Some((status, code, message)) = *fake.start_refused.lock() {
                         return aws_error(status, code, message);
                     }
@@ -4050,5 +4061,252 @@ async fn the_server_runs_the_savings_jobs_with_these_executors() -> TestResult {
         assert_eq!(ran.records_processed, 0, "{job}");
     }
     assert_eq!(w.summary_of(schedule).await?, json!({"runningNow": true}));
+    Ok(())
+}
+
+/// REGRESSION (#21769): After a resize stops a running instance:
+/// 1. Transient capacity failures keep waiting and succeed once capacity returns;
+/// 2. Exhausted capacity retries roll back to the previous type and restart the instance;
+/// 3. If the resize (or undo of a resize) cannot restart the machine (e.g. connection turned off
+///    after stop), `failureMessage` states the machine is still stopped and emails the approver
+///    and owners.
+#[tokio::test]
+async fn resize_retries_after_stop_rolls_back_on_no_capacity_and_emails_when_left_stopped(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (w, connection, account) = aws_world(pool).await?;
+    w.grant_resizes(connection).await?;
+    let instance = |id: &str| {
+        json!({"provider": "aws", "type": "Instance", "id": id, "location": "us-east-1",
+               "account": AWS_ACCOUNT})
+    };
+
+    // 1. Transient InsufficientInstanceCapacity retries after stop and succeeds next minute.
+    let id1 = "i-0eeeeeeeeeeeeeee1";
+    let res1 = w
+        .resource(
+            "retry-api",
+            "aws",
+            "AWS::EC2::Instance",
+            AWS_ACCOUNT,
+            "us-east-1",
+            id1,
+            json!({"env": "dev"}),
+        )
+        .await?;
+    w.fake.ec2.lock().insert(id1.into(), "running".into());
+    w.fake
+        .ec2_types
+        .lock()
+        .insert(id1.into(), "m5.2xlarge".into());
+    let change1 = w
+        .approved(
+            &Change {
+                account,
+                connection,
+                resource: res1,
+                provider: "aws",
+                kind: "ResizeInstance",
+                resource_id: id1,
+                to: Some("m5.xlarge"),
+                final_snapshot: false,
+                undo: "Undoable",
+                target: instance(id1),
+            },
+            "2026-12-16T10:00:00Z",
+        )
+        .await?;
+    w.engine.run_due(at("2026-12-16T10:00:00Z"), None).await?;
+    *w.fake.start_refused_for_type.lock() = Some((
+        "m5.xlarge".into(),
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "InsufficientInstanceCapacity",
+        "Insufficient capacity for m5.xlarge.",
+    ));
+    w.engine.run_due(at("2026-12-16T10:01:00Z"), None).await?;
+    let row1_waiting = w.change_row(change1).await?;
+    assert_eq!(row1_waiting["status"], "Applying", "{row1_waiting}");
+    assert_eq!(row1_waiting["progress"]["step"], "start-again");
+    assert!(w.outbox.0.lock().is_empty());
+
+    // Capacity returns one minute later -> finishes Applied and running as m5.xlarge.
+    *w.fake.start_refused_for_type.lock() = None;
+    w.engine.run_due(at("2026-12-16T10:02:00Z"), None).await?;
+    let row1_done = w.change_row(change1).await?;
+    assert_eq!(row1_done["status"], "Applied", "{row1_done}");
+    assert_eq!(
+        w.fake.ec2.lock().get(id1).map(String::as_str),
+        Some("running")
+    );
+    assert_eq!(
+        w.fake.ec2_types.lock().get(id1).map(String::as_str),
+        Some("m5.xlarge")
+    );
+
+    // 2. Exhausted InsufficientInstanceCapacity rolls back to m5.2xlarge and restarts it.
+    let id2 = "i-0eeeeeeeeeeeeeee2";
+    let res2 = w
+        .resource(
+            "rollback-api",
+            "aws",
+            "AWS::EC2::Instance",
+            AWS_ACCOUNT,
+            "us-east-1",
+            id2,
+            json!({"env": "dev"}),
+        )
+        .await?;
+    w.fake.ec2.lock().insert(id2.into(), "running".into());
+    w.fake
+        .ec2_types
+        .lock()
+        .insert(id2.into(), "m5.2xlarge".into());
+    let change2 = w
+        .approved(
+            &Change {
+                account,
+                connection,
+                resource: res2,
+                provider: "aws",
+                kind: "ResizeInstance",
+                resource_id: id2,
+                to: Some("m5.xlarge"),
+                final_snapshot: false,
+                undo: "Undoable",
+                target: instance(id2),
+            },
+            "2026-12-16T11:00:00Z",
+        )
+        .await?;
+    w.engine.run_due(at("2026-12-16T11:00:00Z"), None).await?;
+    *w.fake.start_refused_for_type.lock() = Some((
+        "m5.xlarge".into(),
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "InsufficientInstanceCapacity",
+        "Insufficient capacity for m5.xlarge.",
+    ));
+    // Fast-forward waits to MAX_WAITS so the next step rolls back.
+    sqlx::query(
+        r#"UPDATE "CloudSavingsAction"
+           SET "progress" = jsonb_set("progress", '{waits}', '60'::jsonb)
+           WHERE "_id" = $1"#,
+    )
+    .bind(change2)
+    .execute(&w.pool)
+    .await?;
+    w.engine.run_due(at("2026-12-16T11:01:00Z"), None).await?;
+    *w.fake.start_refused_for_type.lock() = None;
+    let row2 = w.change_row(change2).await?;
+    assert_eq!(row2["status"], "Failed", "{row2}");
+    assert!(
+        row2["failureMessage"]
+            .as_str()
+            .is_some_and(|m| m.contains("left a m5.2xlarge and started again")),
+        "{row2}"
+    );
+    assert_eq!(
+        w.fake.ec2.lock().get(id2).map(String::as_str),
+        Some("running")
+    );
+    assert_eq!(
+        w.fake.ec2_types.lock().get(id2).map(String::as_str),
+        Some("m5.2xlarge")
+    );
+    assert!(
+        w.outbox.0.lock().is_empty(),
+        "restarted rollback must not send left-stopped email"
+    );
+
+    // 3. Connection turned off after the stop leaves machine off -> failureMessage says still
+    //    stopped and emails approver/owners.
+    let id3 = "i-0eeeeeeeeeeeeeee3";
+    let res3 = w
+        .resource(
+            "left-off-api",
+            "aws",
+            "AWS::EC2::Instance",
+            AWS_ACCOUNT,
+            "us-east-1",
+            id3,
+            json!({"env": "dev"}),
+        )
+        .await?;
+    w.fake.ec2.lock().insert(id3.into(), "running".into());
+    w.fake
+        .ec2_types
+        .lock()
+        .insert(id3.into(), "m5.2xlarge".into());
+    let change3 = w
+        .approved(
+            &Change {
+                account,
+                connection,
+                resource: res3,
+                provider: "aws",
+                kind: "ResizeInstance",
+                resource_id: id3,
+                to: Some("m5.xlarge"),
+                final_snapshot: false,
+                undo: "Undoable",
+                target: instance(id3),
+            },
+            "2026-12-16T12:00:00Z",
+        )
+        .await?;
+    w.engine.run_due(at("2026-12-16T12:00:00Z"), None).await?;
+    sqlx::query(r#"UPDATE "CloudConnection" SET "isEnabled" = FALSE WHERE "_id" = $1"#)
+        .bind(connection)
+        .execute(&w.pool)
+        .await?;
+    w.engine.run_due(at("2026-12-16T12:01:00Z"), None).await?;
+    let row3 = w.change_row(change3).await?;
+    assert_eq!(row3["status"], "Failed", "{row3}");
+    assert!(
+        row3["failureMessage"]
+            .as_str()
+            .is_some_and(|m| m.contains("is still stopped")),
+        "failure message must say the machine is still stopped: {row3}"
+    );
+    {
+        let sent = w.outbox.0.lock();
+        assert_eq!(sent.len(), 1, "expected 1 left-stopped email: {sent:?}");
+        assert!(
+            sent[0].subject.contains("left-off-api") && sent[0].subject.contains("still stopped"),
+            "{:?}",
+            sent[0]
+        );
+    }
+
+    // 4. Undo of a resize left stopped when connection is disabled after stop also notifies.
+    sqlx::query(r#"UPDATE "CloudConnection" SET "isEnabled" = TRUE WHERE "_id" = $1"#)
+        .bind(connection)
+        .execute(&w.pool)
+        .await?;
+    w.undo_asked(change1, "2026-12-16T13:00:00Z").await?;
+    w.engine.run_due(at("2026-12-16T13:00:00Z"), None).await?;
+    assert_eq!(w.change_row(change1).await?["status"], "Undoing");
+    sqlx::query(r#"UPDATE "CloudConnection" SET "isEnabled" = FALSE WHERE "_id" = $1"#)
+        .bind(connection)
+        .execute(&w.pool)
+        .await?;
+    w.engine.run_due(at("2026-12-16T13:01:00Z"), None).await?;
+    let row1_undo_fail = w.change_row(change1).await?;
+    assert_eq!(row1_undo_fail["status"], "Applied", "{row1_undo_fail}");
+    assert!(
+        row1_undo_fail["failureMessage"]
+            .as_str()
+            .is_some_and(|m| m.contains("is still stopped")),
+        "undo failure message must say the machine is still stopped: {row1_undo_fail}"
+    );
+    {
+        let sent = w.outbox.0.lock();
+        assert_eq!(sent.len(), 2, "expected undo left-stopped email: {sent:?}");
+        assert!(
+            sent[1].subject.contains("retry-api")
+                && sent[1].subject.contains("undoing a resize failed"),
+            "{:?}",
+            sent[1]
+        );
+    }
     Ok(())
 }
