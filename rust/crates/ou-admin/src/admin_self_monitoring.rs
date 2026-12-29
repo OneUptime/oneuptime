@@ -56,6 +56,8 @@ struct SelfMonitoringOutsideHeartbeat {
     host: Option<String>,
     last_sent_at: Option<String>,
     last_answered: Option<bool>,
+    /// What that one was answered: null when nothing answered it.
+    last_status_code: Option<u16>,
 }
 
 /// What Admin Dashboard > Settings > Monitor This OneUptime shows (`SelfMonitoringStatus`).
@@ -253,6 +255,7 @@ async fn read_outside_heartbeat(state: &AdminState) -> SelfMonitoringOutsideHear
     SelfMonitoringOutsideHeartbeat {
         host: Some(host.to_string()),
         last_answered: attempt.as_ref().map(is_self_heartbeat_taken),
+        last_status_code: attempt.as_ref().and_then(|attempt| attempt.status_code),
         last_sent_at: attempt.map(|attempt| attempt.at),
     }
 }

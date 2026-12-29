@@ -34,8 +34,6 @@ import ErrorLine from "Common/UI/Components/ErrorMessage/ErrorLine";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { Black } from "Common/Types/BrandColors";
 import Color from "Common/Types/Color";
-import IconProp from "Common/Types/Icon/IconProp";
-import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import AlertNoteTemplate from "Common/Models/DatabaseModels/AlertNoteTemplate";
 import {
   getStateChangeFormFields,
@@ -52,6 +50,8 @@ import EventStatusPanel, {
   EventStateItem,
   EventStatusFact,
 } from "../EventView/EventStatusPanel";
+import { getEventHeaderStateActions } from "../EventView/EventHeaderStateActions";
+import { EventStateKind } from "../EventView/EventStateKinds";
 import { loadAlertSeverityOptions } from "../EventView/EventSeverityLoader";
 import { EventSeverityOption } from "../EventView/EventSeverityPicker";
 import useEventTriageShortcuts from "../EventView/useEventTriageShortcuts";
@@ -398,12 +398,6 @@ const ChangeAlertState: FunctionComponent<ComponentProps> = (
     });
   };
 
-  const resolvedState: AlertState | undefined =
-    ResolvedStateUtil.getResolvedState({
-      list: StateListType.AlertState,
-      states: alertStates,
-    }) || undefined;
-
   const resolvedStateIds: Array<string> = ResolvedStateUtil.getResolvedStateIds(
     {
       list: StateListType.AlertState,
@@ -546,20 +540,17 @@ const ChangeAlertState: FunctionComponent<ComponentProps> = (
     setShowModal(true);
   };
 
+  const actions: Array<EventStateAction> = getEventHeaderStateActions({
+    kind: EventStateKind.Alert,
+    states: alertStates,
+    currentStateId: currentAlertState?.id?.toString(),
+    translator: translator,
+  });
+
   useEventTriageShortcuts({
     isEnabled: !isLoading && !error && !showModal && !isAcknowledging,
-    onAcknowledge:
-      canChangeState && acknowledgedState?.id && !isAcknowledged
-        ? () => {
-            openModalForState(acknowledgedState.id!.toString());
-          }
-        : undefined,
-    onResolve:
-      canChangeState && resolvedState?.id && !isResolved
-        ? () => {
-            openModalForState(resolvedState.id!.toString());
-          }
-        : undefined,
+    stateActions: canChangeState ? actions : [],
+    onStateAction: openModalForState,
     onPostUpdate: props.onPostUpdate,
   });
 
@@ -598,48 +589,6 @@ const ChangeAlertState: FunctionComponent<ComponentProps> = (
       </Fragment>
     );
   }
-
-  const getActions: () => Array<EventStateAction> =
-    (): Array<EventStateAction> => {
-      if (isResolved) {
-        return [];
-      }
-
-      const actions: Array<EventStateAction> = [];
-
-      if (acknowledgedState && !isAcknowledged) {
-        actions.push({
-          stateId: acknowledgedState.id?.toString() || "",
-          label: "Acknowledge",
-          icon: IconProp.Check,
-          buttonStyle: ButtonStyleType.PRIMARY,
-          id: "alert-acknowledge-btn",
-          shortcutKey: "A",
-        });
-
-        if (resolvedState) {
-          actions.push({
-            stateId: resolvedState.id?.toString() || "",
-            label: "Resolve",
-            icon: IconProp.CheckCircle,
-            buttonStyle: ButtonStyleType.OUTLINE,
-            id: "alert-resolve-btn",
-            shortcutKey: "R",
-          });
-        }
-      } else if (resolvedState) {
-        actions.push({
-          stateId: resolvedState.id?.toString() || "",
-          label: "Resolve",
-          icon: IconProp.CheckCircle,
-          buttonStyle: ButtonStyleType.PRIMARY,
-          id: "alert-resolve-btn",
-          shortcutKey: "R",
-        });
-      }
-
-      return actions;
-    };
 
   const durationStartsAt: Date | undefined =
     props.eventStartsAt || alertStateTimelines[0]?.startsAt;
@@ -812,15 +761,11 @@ const ChangeAlertState: FunctionComponent<ComponentProps> = (
         durationPrefix={durationPrefix}
         durationStartsAt={durationStartsAt}
         durationEndsAt={durationEndsAt}
-        actions={getActions()}
-        onActionClick={(stateId: string) => {
-          openModalForState(stateId);
-        }}
+        actions={actions}
+        onActionClick={openModalForState}
+        onStateSelect={openModalForState}
         isDisabled={isAcknowledging}
         secondaryActions={secondaryActions}
-        onStateSelect={(stateId: string) => {
-          openModalForState(stateId);
-        }}
         facts={props.facts}
         headerNoticeTone="ai"
         headerNotice={

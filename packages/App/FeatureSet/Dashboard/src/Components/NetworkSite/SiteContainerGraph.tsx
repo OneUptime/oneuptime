@@ -51,7 +51,12 @@ import { StateListType } from "Common/Utils/StateOrder";
  * gap without touching either card it connects.
  */
 const CARD_WIDTH: number = 264;
-const CARD_HEIGHT: number = 152;
+/*
+ * As tall as the card of a region in trouble, the one with every line: what
+ * is offline and what else is not up, today's uptime under the month's, the
+ * meter and the devices. A shorter one cut the devices off exactly there.
+ */
+const CARD_HEIGHT: number = 196;
 const GRID_GAP_X: number = 120;
 const GRID_GAP_Y: number = 68;
 
@@ -480,7 +485,7 @@ const SiteContainerGraph: FunctionComponent<ComponentProps> = (
                       { searchText: searchText },
                     )
                   : translator.translateText(
-                      "Every site at this level is operational, and so is every unit beneath them. Switch back to All to see them.",
+                      "Nothing at this level is offline or degraded, and no unit beneath it is either. Switch back to All to see every site.",
                     )}
               </span>
             }

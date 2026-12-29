@@ -12,8 +12,8 @@
  * DeviceDiagnostics the topology drawer draws.
  *
  * One page, /dashboard/<project>/shared-ui, steered by the query string:
- *   - section=buttons|dialogs|sections|pills|avatars|choices|rules|charts|states|skeletons|keyboard|popups|layered-popups|a11y
- *     which part to draw (all but charts, states, skeletons, keyboard, popups, layered-popups and a11y when left out)
+ *   - section=buttons|dialogs|sections|pills|avatars|choices|rules|charts|states|skeletons|keyboard|popups|layered-popups|a11y|pickers
+ *     which part to draw (all but charts, states, skeletons, keyboard, popups, layered-popups, a11y and pickers when left out)
  *   - read=<ms>      how long the edit dialog's record read takes (600)
  *   - lang=de|ja|fa|zh-CN|ru|fr   the Dashboard's words in that language
  *   - zoomed=1       (charts) the page is zoomed, so the hints name the way back
@@ -144,6 +144,7 @@ import GlossaryTerm from "Common/Types/Docs/GlossaryTerm";
 import TimeRange from "Common/Types/Time/TimeRange";
 import EN from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
 import { localeResources } from "../../SuiteHelpers/FixtureLocales";
+import { Pickers, readPickerRecords } from "./Pickers";
 
 const PROJECT_ID = "10000000-0000-4000-8000-000000000001";
 const USER_ID = "80000000-0000-4000-8000-000000000001";
@@ -308,6 +309,10 @@ ModelAPI.getList = async (options) => {
   if (tableName === "TableView") {
     const views = RECORDS.TableView();
     return { data: views, count: views.length, skip: 0, limit: 10 };
+  }
+  const pickerRecords = readPickerRecords(tableName, options);
+  if (pickerRecords) {
+    return pickerRecords;
   }
   window.__fixture.unmodelled.push(`getList ${tableName}`);
   return { data: [], count: 0, skip: 0, limit: 10 };
@@ -1304,11 +1309,12 @@ function Charts() {
  */
 const BELL_ITEMS = [
   {
-    id: "active-incidents",
+    id: "incidents",
     icon: IconProp.Alert,
-    title: "2 Active Incidents",
+    title: "2 Unacknowledged Incidents",
     count: 2,
     alertType: HeaderAlertType.ERROR,
+    section: NotificationBellSection.WaitingForYou,
   },
   {
     id: "on-call",
@@ -1316,6 +1322,7 @@ const BELL_ITEMS = [
     title: "You are on call",
     count: 1,
     alertType: HeaderAlertType.SUCCESS,
+    section: NotificationBellSection.OnCall,
   },
   /*
    * "Finish setting up your notifications" (#7040), as the Dashboard's
@@ -2286,6 +2293,7 @@ const SECTIONS = {
   popups: Popups,
   "layered-popups": LayeredPopups,
   a11y: Accessibility,
+  pickers: Pickers,
 };
 
 const ONLY_WHEN_ASKED_FOR = [
@@ -2296,6 +2304,7 @@ const ONLY_WHEN_ASKED_FOR = [
   "popups",
   "layered-popups",
   "a11y",
+  "pickers",
 ];
 
 function Gallery() {

@@ -8,6 +8,7 @@ import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
 import StatusPageReportPeriodType from "Common/Types/StatusPage/StatusPageReportPeriodType";
 import StatusPageReportScheduleUtil, {
+  StatusPageReportScheduleFacts,
   StatusPageReportScheduleWrite,
 } from "Common/Utils/StatusPage/ReportSchedule";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
@@ -41,16 +42,16 @@ import {
   getReportPeriodDates,
   getReportScheduleDraft,
   getReportSwitchDescription,
-  getReportScheduleFacts,
   getShownReportColumns,
+  NEW_SUBSCRIBERS_SWITCH_COLUMN,
   pickReportColumns,
   REPORT_FREQUENCY_COPY,
   REPORT_SCHEDULE_FORM_ID,
   REPORT_SCHEDULE_FORM_NAME,
   REPORT_SWITCH_COLUMN,
   ReportScheduleColumns,
-  ReportScheduleFacts,
   ROLLING_DAYS_TEMPLATE,
+  STATUS_PAGE_NEW_SUBSCRIBERS_SWITCH_TEST_ID,
   STATUS_PAGE_REPORTS_CARD_TEST_ID,
   STATUS_PAGE_REPORTS_SWITCH_TEST_ID,
   STATUS_PAGE_REPORT_SCHEDULE_DETAILS_ID,
@@ -65,7 +66,10 @@ import { useCardRuledBodyClassName } from "Common/UI/Components/Card/CardSurface
  * email reports", that saves the moment it is flipped, and while it is on,
  * the schedule in plain words under it - when the next report goes out and
  * the dates it covers, how often, what each one covers and the timezone -
- * with Edit Schedule at the card's top right to change it.
+ * with Edit Schedule at the card's top right to change it. Under them, a
+ * second switch says whether a new subscriber gets reports when they do not
+ * choose: each email subscriber can turn them on or off for themselves, when
+ * they subscribe and afterwards.
  *
  * Switched on for the first time, the server gives the page the default
  * schedule (every month, on the 1st at 09:00 in the report timezone, each
@@ -99,9 +103,8 @@ const ScheduleLines: FunctionComponent<ScheduleLinesProps> = (
   props: ScheduleLinesProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
-  const facts: ReportScheduleFacts = getReportScheduleFacts({
-    columns: props.columns,
-  });
+  const facts: StatusPageReportScheduleFacts =
+    StatusPageReportScheduleUtil.getFacts({ columns: props.columns });
 
   const getHowOften: (recurring: Recurring | undefined) => string = (
     recurring: Recurring | undefined,
@@ -127,7 +130,7 @@ const ScheduleLines: FunctionComponent<ScheduleLinesProps> = (
   };
 
   return (
-    <Detail<ReportScheduleFacts>
+    <Detail<StatusPageReportScheduleFacts>
       id={STATUS_PAGE_REPORT_SCHEDULE_DETAILS_ID}
       item={facts}
       showDetailsInNumberOfColumns={1}
@@ -136,7 +139,7 @@ const ScheduleLines: FunctionComponent<ScheduleLinesProps> = (
           key: "nextSendAt",
           title: StatusPageReportsCopy.nextReportTitle,
           fieldType: FieldType.Element,
-          getElement: (item: ReportScheduleFacts): ReactElement => {
+          getElement: (item: StatusPageReportScheduleFacts): ReactElement => {
             if (!item.nextSendAt) {
               return (
                 <p className="text-gray-500">
@@ -172,7 +175,7 @@ const ScheduleLines: FunctionComponent<ScheduleLinesProps> = (
           key: "recurring",
           title: StatusPageReportsCopy.howOftenTitle,
           fieldType: FieldType.Element,
-          getElement: (item: ReportScheduleFacts): ReactElement => {
+          getElement: (item: StatusPageReportScheduleFacts): ReactElement => {
             return (
               <span>{getValueOrQuietDash(getHowOften(item.recurring))}</span>
             );
@@ -182,7 +185,7 @@ const ScheduleLines: FunctionComponent<ScheduleLinesProps> = (
           key: "periodType",
           title: StatusPageReportsCopy.coversTitle,
           fieldType: FieldType.Element,
-          getElement: (item: ReportScheduleFacts): ReactElement => {
+          getElement: (item: StatusPageReportScheduleFacts): ReactElement => {
             return (
               <span>
                 {item.periodType ===
@@ -202,7 +205,7 @@ const ScheduleLines: FunctionComponent<ScheduleLinesProps> = (
           key: "timezone",
           title: StatusPageReportsCopy.timezoneTitle,
           fieldType: FieldType.Element,
-          getElement: (item: ReportScheduleFacts): ReactElement => {
+          getElement: (item: StatusPageReportScheduleFacts): ReactElement => {
             return <span>{item.timezone.toString()}</span>;
           },
         },
@@ -373,20 +376,43 @@ const StatusPageReportsCard: FunctionComponent<ComponentProps> = (
           />
         </div>
         {isOn ? (
-          <div
-            className="border-t border-gray-200 px-5 py-4 md:px-6"
-            data-testid={STATUS_PAGE_REPORT_SCHEDULE_TEST_ID}
-          >
-            <StatusPageUndeliveredReport
-              statusPageId={props.statusPageId}
-              timezone={StatusPageReportScheduleUtil.getTimezone(
-                page.reportTimezone,
-              )}
-            />
-            <ScheduleLines
-              columns={getShownReportColumns({ page: page, isOn: isOn })}
-            />
-          </div>
+          <>
+            <div
+              className="border-t border-gray-200 px-5 py-4 md:px-6"
+              data-testid={STATUS_PAGE_REPORT_SCHEDULE_TEST_ID}
+            >
+              <StatusPageUndeliveredReport
+                statusPageId={props.statusPageId}
+                timezone={StatusPageReportScheduleUtil.getTimezone(
+                  page.reportTimezone,
+                )}
+              />
+              <ScheduleLines
+                columns={getShownReportColumns({ page: page, isOn: isOn })}
+              />
+            </div>
+            <div className="border-t border-gray-200 px-5 py-4 md:px-6">
+              <ModelSwitchRow<StatusPage>
+                key={statusPageIdString}
+                modelType={StatusPage}
+                modelId={props.statusPageId}
+                column={NEW_SUBSCRIBERS_SWITCH_COLUMN}
+                // On unless it was turned off.
+                initialValue={page.sendReportsToNewSubscribers !== false}
+                title={StatusPageReportsCopy.newSubscribersTitle}
+                getDescription={(switchIsOn: boolean): string => {
+                  return switchIsOn
+                    ? StatusPageReportsCopy.newSubscribersOnDescription
+                    : StatusPageReportsCopy.newSubscribersOffDescription;
+                }}
+                onSaved={(): void => {
+                  // Where it is, for when reports are turned off and on again.
+                  void fetchPage({ isQuiet: true });
+                }}
+                dataTestId={STATUS_PAGE_NEW_SUBSCRIBERS_SWITCH_TEST_ID}
+              />
+            </div>
+          </>
         ) : (
           <></>
         )}

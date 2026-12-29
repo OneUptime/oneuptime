@@ -188,6 +188,51 @@ export function getDashboardSpanLabeller(
   };
 }
 
+// The short label of a row's instant, null for a date it cannot read.
+export type DashboardRowTimeLabeller = (
+  date: Date | string | null | undefined,
+) => string | null;
+
+/**
+ * How a narrow widget's rows say when each was (DashboardWidgetRoom): as an
+ * instant inside the stretch of time they cover together, "09:00" while they
+ * are all of one day. The row keeps the whole of it, the date and the
+ * seconds, under the pointer.
+ */
+export function getDashboardRowTimeLabeller(
+  dates: ReadonlyArray<Date | string | null | undefined>,
+): DashboardRowTimeLabeller {
+  let earliest: Date | null = null;
+  let latest: Date | null = null;
+
+  for (const date of dates) {
+    const displayableDate: Date | null = toDisplayableDate(date);
+
+    if (!displayableDate) {
+      continue;
+    }
+
+    if (!earliest || displayableDate < earliest) {
+      earliest = displayableDate;
+    }
+
+    if (!latest || displayableDate > latest) {
+      latest = displayableDate;
+    }
+  }
+
+  const getLabel: ((date: Date) => string) | null = getDashboardSpanLabeller(
+    earliest,
+    latest,
+  );
+
+  return (date: Date | string | null | undefined): string | null => {
+    const displayableDate: Date | null = toDisplayableDate(date);
+
+    return displayableDate && getLabel ? getLabel(displayableDate) : null;
+  };
+}
+
 /*
  * A bucket this long or longer stands for a month or more: the chart axes
  * name it by its month and year.

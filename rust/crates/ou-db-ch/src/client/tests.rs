@@ -2,24 +2,22 @@ use super::wal_flush::*;
 use super::*;
 use crate::settings::{ClickHouseInsertSettings, QuerySettings};
 use crate::statement::Statement;
+use crate::telemetry_writer::TelemetryWriterSettings;
 use crate::wal::{LocalDiskWal, WalConfig, WalRecord};
 use ou_config::{ClickHouseReadEndpoint, EnvSource};
 use ou_runtime::app_metrics::database::{self as db_metrics};
 use ou_runtime::own_telemetry::{own_telemetry_collector, OtlpSpanStatus};
+use ou_runtime::testing::{others_go_on, OtherWork};
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 #[test]
 fn a_batch_is_in_flight_until_it_is_finished_or_dropped() {
-    let record = WalRecord {
-        table: "oneuptime.LogItemV3".to_string(),
-        payload: b"{}\n".to_vec(),
-    };
-    let finished = FlushedBatch::start(&record);
-    let dropped = FlushedBatch::start(&record);
+    let finished = FlushedBatch::start("oneuptime.LogItemV3", 1, 3);
+    let dropped = FlushedBatch::start("oneuptime.LogItemV3", 1, 3);
     assert_eq!(active_wal_inserts(), 2);
     finished.finish(&Ok(RecordDelivery::Flushed));
     assert_eq!(active_wal_inserts(), 1);
@@ -1665,5 +1663,78 @@ async fn wal_flush_classifies_row_data_vs_storage_refusal_and_isolates_records_a
     assert!(storage_report.storage_refused_since.is_some());
 
     ch_handle.abort();
+    Ok(())
+}
+
+/// So many bytes of rows, whole ones.
+fn rows_of(bytes: usize) -> Vec<u8> {
+    let row = concat!(
+        r#"{"projectId":"shop","time":"2026-01-01 00:00:00","body":"GET /"}"#,
+        "\n"
+    );
+    row.repeat(bytes / row.len()).into_bytes()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn others_go_on_while_a_large_insert_is_packed(
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let client = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
+    let packs = async move {
+        let others = OtherWork::begin();
+        for (rows, goes_on) in [(rows_of(10_000), false), (rows_of(4_000_000), true)] {
+            let packed = client.insert_body(&rows).await?;
+            assert!(packed.len() < rows.len() / 2, "{}", packed.len());
+            let went_on = others.goes_on_during(|| client.insert_body(&rows)).await;
+            assert_eq!(went_on, goes_on, "{} bytes", rows.len());
+        }
+        Ok(())
+    };
+    tokio::spawn(packs).await?
+}
+
+/// Whoever hears of an insert reads its rows, which takes longer than to pack them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn others_go_on_while_a_large_insert_is_told_of() -> Result<(), Box<dyn std::error::Error>> {
+    let (url, server) = spawn_custom_ch_server(|_, _| ("200 OK", Vec::new())).await?;
+    let inserting = || ClickHouseClient::new(ClickHouseConfig::new(url.clone()));
+    let env = EnvSource::from_pairs([("TELEMETRY_WRITER_URL", url.as_str())]);
+    let settings = TelemetryWriterSettings::from_env(&env, &mut Vec::new()).ok_or("no writer")?;
+    let writer = TelemetryWriterClient::new(settings, "key")?;
+    for (client, how) in [
+        (inserting()?, "into ClickHouse"),
+        (inserting()?.delivering_through(writer), "by a writer"),
+    ] {
+        let went_on = Arc::new(Mutex::new(Vec::new()));
+        let hearer = |name| -> ClickHouseInsertObserver {
+            let went_on = Arc::clone(&went_on);
+            Arc::new(move |_, _| went_on.lock().push((name, others_go_on())))
+        };
+        assert!(client.set_insert_observer(hearer("stored")));
+        assert!(client.set_received_telemetry_observer(hearer("received")));
+        let dir = tempfile::tempdir()?;
+        let wal = LocalDiskWal::open(WalConfig::new(dir.path().join("wal")))?;
+        wal.append_sync(&WalRecord {
+            table: "LogItemV3".into(),
+            payload: rows_of(1_000_000),
+        })?;
+        let flushes = async move { client.flush_wal_detailed(&wal).await };
+        let report = tokio::spawn(flushes).await??;
+        assert_eq!(report.flushed_records, 1, "{how}");
+        let told = [("stored", true), ("received", true)];
+        assert_eq!(*went_on.lock(), told, "{how}");
+    }
+
+    let client = inserting()?;
+    let (tells, told) = mpsc::channel();
+    assert!(
+        client.set_received_telemetry_observer(Arc::new(move |_, _| {
+            let _ = tells.send(others_go_on());
+        }))
+    );
+    let rows = rows_of(1_000_000);
+    let inserts = async move { client.insert_received_telemetry("LogItemV3", &rows).await };
+    tokio::spawn(inserts).await??;
+    assert_eq!(told.recv(), Ok(true));
+    server.abort();
     Ok(())
 }

@@ -2,6 +2,7 @@ import { describe, expect, test } from "@jest/globals";
 import { emptyDeviceHealthCounts } from "Common/Utils/NetworkDevice/DeviceHealthStateUtil";
 import { JSONObject } from "Common/Types/JSON";
 import {
+  MapSiteView,
   SiteChildrenResponse,
   SiteMapResponse,
   SiteSearchResponse,
@@ -79,7 +80,12 @@ describe("parseSiteChildrenResponse", () => {
             healthy: 44,
             unknown: 1,
           },
-          unitStats: { totalUnits: 12, operationalUnits: 11 },
+          unitStats: {
+            totalUnits: 12,
+            operationalUnits: 8,
+            degradedUnits: 1,
+            offlineUnits: 2,
+          },
           uptimePercent: 99.95,
         },
       ],
@@ -127,7 +133,12 @@ describe("parseSiteChildrenResponse", () => {
         healthy: 44,
         unknown: 1,
       },
-      unitStats: { totalUnits: 12, operationalUnits: 11 },
+      unitStats: {
+        totalUnits: 12,
+        operationalUnits: 8,
+        degradedUnits: 1,
+        offlineUnits: 2,
+      },
       uptimePercent: 99.95,
       dailyUptimePercent: null,
       isUnderMaintenance: false,
@@ -170,7 +181,12 @@ describe("parseSiteChildrenResponse", () => {
       childSiteCount: 0,
       deviceCount: 0,
       deviceStats: emptyDeviceHealthCounts(),
-      unitStats: { totalUnits: 0, operationalUnits: 0 },
+      unitStats: {
+        totalUnits: 0,
+        operationalUnits: 0,
+        degradedUnits: 0,
+        offlineUnits: 0,
+      },
       uptimePercent: null,
       dailyUptimePercent: null,
       isUnderMaintenance: false,
@@ -235,6 +251,8 @@ describe("parseSiteChildrenResponse", () => {
     expect(parsed.children[0]!.unitStats).toEqual({
       totalUnits: 0,
       operationalUnits: 0,
+      degradedUnits: 0,
+      offlineUnits: 0,
     });
     // Status with an id gets defaults for the rest.
     expect(parsed.children[1]!.currentMonitorStatus).toEqual({
@@ -322,6 +340,7 @@ describe("parseSiteMapResponse", () => {
           longitude: -94.58,
           statusPriority: 3,
           isOperational: false,
+          isOffline: true,
           parentBreadcrumb: "",
           isContainer: true,
           isDerivedLocation: true,
@@ -329,6 +348,8 @@ describe("parseSiteMapResponse", () => {
           unlocatedDescendantCount: 2,
           totalUnits: 69,
           operationalUnits: 0,
+          degradedUnits: 3,
+          offlineUnits: 60,
           childSiteCount: 4,
         },
       ],
@@ -345,6 +366,7 @@ describe("parseSiteMapResponse", () => {
         longitude: -94.58,
         statusPriority: 3,
         isOperational: false,
+        isOffline: true,
         parentBreadcrumb: "",
         isContainer: true,
         isDerivedLocation: true,
@@ -352,6 +374,8 @@ describe("parseSiteMapResponse", () => {
         unlocatedDescendantCount: 2,
         totalUnits: 69,
         operationalUnits: 0,
+        degradedUnits: 3,
+        offlineUnits: 60,
         childSiteCount: 4,
       },
     ]);
@@ -382,6 +406,7 @@ describe("parseSiteMapResponse", () => {
       longitude: -94.58,
       statusPriority: 3,
       isOperational: false,
+      isOffline: null,
       parentBreadcrumb: "East / Acme / KC",
       isContainer: false,
       isDerivedLocation: false,
@@ -389,6 +414,8 @@ describe("parseSiteMapResponse", () => {
       unlocatedDescendantCount: 0,
       totalUnits: 0,
       operationalUnits: 0,
+      degradedUnits: 0,
+      offlineUnits: 0,
       childSiteCount: 0,
     });
   });
@@ -444,6 +471,7 @@ describe("parseSiteMapResponse", () => {
       longitude: 20,
       statusPriority: 0,
       isOperational: null,
+      isOffline: null,
       parentBreadcrumb: "",
       isContainer: false,
       isDerivedLocation: false,
@@ -451,24 +479,32 @@ describe("parseSiteMapResponse", () => {
       unlocatedDescendantCount: 0,
       totalUnits: 0,
       operationalUnits: 0,
+      degradedUnits: 0,
+      offlineUnits: 0,
       childSiteCount: 0,
     });
   });
 
-  test("isOperational keeps strict booleans and nulls everything else", () => {
+  test("isOperational and isOffline keep strict booleans and null everything else", () => {
+    const answers: Array<unknown> = [true, false, "true", null];
     const parsed: SiteMapResponse = parseSiteMapResponse({
-      sites: [
-        { id: "a", latitude: 0, longitude: 0, isOperational: true },
-        { id: "b", latitude: 0, longitude: 0, isOperational: false },
-        { id: "c", latitude: 0, longitude: 0, isOperational: "true" },
-        { id: "d", latitude: 0, longitude: 0, isOperational: null },
-      ],
-    } as unknown as JSONObject);
-    expect(
-      parsed.sites.map((site: { isOperational: boolean | null }) => {
-        return site.isOperational;
+      sites: answers.map((answer: unknown, index: number): unknown => {
+        return {
+          id: `site-${index}`,
+          latitude: 0,
+          longitude: 0,
+          isOperational: answer,
+          isOffline: answer,
+        };
       }),
-    ).toEqual([true, false, null, null]);
+    } as unknown as JSONObject);
+    for (const key of ["isOperational", "isOffline"] as const) {
+      expect(
+        parsed.sites.map((site: MapSiteView): boolean | null => {
+          return site[key];
+        }),
+      ).toEqual([true, false, null, null]);
+    }
   });
 
   test("isContainer and isDerivedLocation are strictly boolean", () => {
@@ -506,6 +542,52 @@ describe("parseSiteMapResponse", () => {
     } as unknown as JSONObject);
     expect(parsed.sites[0]!.totalUnits).toBe(4);
     expect(parsed.sites[0]!.operationalUnits).toBe(4);
+  });
+
+  test("the units of each health never add up to more than there are", () => {
+    const parsed: SiteMapResponse = parseSiteMapResponse({
+      sites: [
+        {
+          id: "a",
+          latitude: 0,
+          longitude: 0,
+          totalUnits: 10,
+          operationalUnits: 7,
+          degradedUnits: 2,
+          offlineUnits: 5,
+        },
+      ],
+    } as unknown as JSONObject);
+    expect(parsed.sites[0]).toMatchObject({
+      totalUnits: 10,
+      operationalUnits: 7,
+      degradedUnits: 2,
+      offlineUnits: 1,
+    });
+  });
+
+  /*
+   * While a server is being upgraded, the page can be newer than what
+   * answers it. One that only counts the operational units has its map drawn
+   * as it always was: an outage is not hidden for those minutes.
+   */
+  test("a server that only counts the operational units has the rest offline", () => {
+    const parsed: SiteMapResponse = parseSiteMapResponse({
+      sites: [
+        {
+          id: "a",
+          latitude: 0,
+          longitude: 0,
+          totalUnits: 10,
+          operationalUnits: 7,
+        },
+      ],
+    } as unknown as JSONObject);
+    expect(parsed.sites[0]).toMatchObject({
+      operationalUnits: 7,
+      degradedUnits: 0,
+      offlineUnits: 3,
+    });
   });
 
   test("negative and non-finite rollup counts fall back to zero", () => {

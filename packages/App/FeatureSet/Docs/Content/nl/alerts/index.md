@@ -65,7 +65,7 @@ Open **Waarschuwingen** via het menu **Producten** in de bovenste balk. De lijst
 
 **Waarschuwingen** en **Episoden** zijn open; **AI**, **Werkruimte**, **Regels**, **Instellingen** en **Ontwikkelaars** beginnen ingeklapt, en een sectie gaat vanzelf open wanneer je op een van haar pagina's bent. De configuratie van waarschuwingen staat hier, niet in **Projectinstellingen**.
 
-De lijst toont **Waarschuwingsnummer**, **Titel**, **Status**, **Ernst**, **Getroffen resources** (gekoppelde infrastructuur of services, of de monitor van de waarschuwing als er niets is gekoppeld), **Aangemaakt**, **Opgelost** (het moment van oplossen; de kolom is verborgen tot u hem aanzet bij **Kolommen** in het menu **⋯** van de lijst), **Duur**, **Episode**, **Labels** en **Eigenaren**. Selecteer waarschuwingen om er meerdere tegelijk te bewerken: **Bevestigen**, **Oplossen**, **Status wijzigen**, **Ernst wijzigen**, **Aan mij toewijzen**, **Eigenaar toevoegen**, **Eigenaar verwijderen**, **Labels toevoegen**, **Labels verwijderen**, **Koppelen aan incident**, **Incident melden** of verwijderen.
+De lijst toont **Waarschuwingsnummer**, **Titel**, **Status**, **Ernst**, **Bevestigd door** (wie dat deed, met het tijdstip onder de aanwijzer), **Getroffen resources** (gekoppelde infrastructuur of services, of de monitor van de waarschuwing als er niets is gekoppeld), **Aangemaakt**, **Opgelost** (het moment van oplossen; de kolom is verborgen tot u hem aanzet bij **Kolommen** in het menu **⋯** van de lijst), **Duur**, **Episode**, **Labels** en **Eigenaren**. Selecteer waarschuwingen om er meerdere tegelijk te bewerken: **Bevestigen**, **Oplossen**, **Status wijzigen**, **Ernst wijzigen**, **Aan mij toewijzen**, **Eigenaar toevoegen**, **Eigenaar verwijderen**, **Labels toevoegen**, **Labels verwijderen**, **Koppelen aan incident**, **Incident melden** of verwijderen.
 
 Het menu **⋯** aan het eind van de rij van elke waarschuwing doet hetzelfde voor alleen die waarschuwing: **Bevestigen** en **Oplossen** zolang de waarschuwing die stap kan zetten, **Status wijzigen**, **Ernst wijzigen**, **Aan mij toewijzen** totdat je de eigenaar bent, en **Eigenaar toevoegen** om haar aan iemand anders over te dragen.
 
@@ -125,7 +125,7 @@ Open de waarschuwing. De kop toont haar status, haar ernst, hoe lang ze al duurt
 
 - **Bevestigen** zegt dat iemand ermee bezig is. Het voorkomt dat het bereikbaarheidsbeleid van de waarschuwing het volgende niveau oproept.
 - **Oplossen** sluit haar. De waarschuwing verlaat **Actieve waarschuwingen**, en haar herinneringen stoppen.
-- **Status wijzigen naar**, in het menu **⋯** ernaast, zet haar in een eigen status, zoals "In onderzoek".
+- **Markeren als {{state}}** zet haar in een eigen status, zoals "In onderzoek". Het is de hoofdknop als die status de volgende in je volgorde is; de pijl op de hoofdknop toont de andere statussen.
 - **Incident melden** opent een nieuw incident, vooraf ingevuld vanuit de waarschuwing, wanneer blijkt dat het probleem gebruikers treft. Zie [Gekoppelde waarschuwingen](/docs/incidents/linked-alerts).
 
 Een overgang naar een andere status vraagt om bevestiging, met een optionele privénotitie ingeklapt onder **Privénotitie toevoegen**. Oplossen vanuit de kop klapt ook **Hoofdoorzaak toevoegen** in: waarom het gebeurde, wat de hoofdoorzaak van de waarschuwing wordt en waaraan het onderzoek van OneUptime AI wordt getoetst. Wat elke status doet, staat op [Waarschuwingsstatussen en ernstniveaus](/docs/alerts/states-and-severities).

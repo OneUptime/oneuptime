@@ -148,12 +148,26 @@ Dos barras recorren la parte superior de cada página.
 | Dónde | Qué hay |
 | --- | --- |
 | Arriba a la izquierda | El selector de proyectos: cambiar a otro de tus proyectos, o crear uno nuevo. |
-| Arriba a la derecha | **Buscar** y **Preguntar a la IA**, la campana de notificaciones con lo que te necesita ahora (incidentes y alertas activos, las políticas de guardia en las que estás de turno, invitaciones pendientes, y lo que queda abierto en los productos que usas), **Ayuda**, y tu foto, que abre el menú de tu [cuenta](/docs/introduction/your-account). |
+| Arriba a la derecha | **Buscar** y **Preguntar a la IA**, la campana de notificaciones con [lo que te espera](#qué-cuenta-la-campana), **Ayuda**, y tu foto, que abre el menú de tu [cuenta](/docs/introduction/your-account). |
 | Debajo | **Inicio** y **Productos** a la izquierda, **Ajustes de usuario** a la derecha: cómo te localiza OneUptime en este proyecto. |
 
 **Ayuda** empieza por lo que te ayuda a aprender: **Inicio rápido**, **Cómo funciona OneUptime**, **Glosario** y esta documentación (**Documentación**). Debajo están la lista **Atajos de teclado** y el soporte por correo y en Slack. En una tableta o en una ventana estrecha, **Preguntar a la IA** se quita para ganar espacio: está entre las acciones de **Buscar**. En un teléfono, **Buscar** y **Ayuda** pasan arriba del todo en la lista del botón de menú, **Ayuda** justo debajo de **Buscar**; la campana y tu foto se quedan.
 
 Una palabra con una línea de puntos debajo, como **Sondas** en el formulario de un monitor nuevo, dice qué significa cuando la señalas, llegas a ella con Tab o la tocas. Su **Leer más** abre la palabra en el [Glosario](/docs/introduction/glossary).
+
+### Qué cuenta la campana
+
+La campana cuenta los incidentes, las alertas y los episodios que nadie ha reconocido todavía, en todos los proyectos a los que perteneces, y separa los tuyos de los de los demás.
+
+| En la campana | Qué significa |
+| --- | --- |
+| Un número rojo | Son los que te esperan: tú o uno de tus equipos es propietario de ellos o del episodio en el que están, tienes un [rol de incidente](/docs/incidents/settings#roles-de-incidente) en ellos, o estás de turno en una política de guardia a la que avisan. Uno que no es de nadie y que no avisa a nadie espera a todos, así que también está en tu número. |
+| Un punto | Nada te espera, pero otros tienen algo por reconocer, o queda algo abierto en un producto que usas. |
+| Nada | No queda nada por reconocer. |
+
+Pulsa la campana para ver qué hay detrás del número: **Esperándote** y, debajo, **Esperando a otros**. Cada línea abre la lista de exactamente lo que contó, en todos tus proyectos: **Incidentes activos**, **Alertas activas** o la lista de sus episodios. Allí, **Todos**, **No reconocido**, **Esperándote** y **Esperando a otros** están a un clic. Lo que alguien reconoce sale de la campana en segundos, y sigue en su lista hasta que se resuelve.
+
+La campana también tiene las políticas de guardia en las que estás de turno, tus invitaciones pendientes y, bajo **En este proyecto**, lo que queda abierto en los productos que usas, como las excepciones sin resolver. Nada de eso está en el número rojo.
 
 ### Páginas y listas
 
@@ -219,6 +233,17 @@ Pulsa `g` y luego una letra para ir directamente a un producto. Pulsa la letra e
 | `g` luego `p` | Ajustes del proyecto |
 
 Los atajos no te estorban. `?`, `/` y `g` no hacen nada mientras escribes en un campo, y nada te saca de la página mientras hay un cuadro de diálogo abierto, así que una tecla pulsada sin querer no puede hacerte perder un formulario a medio rellenar. Cualquier otro producto está a una búsqueda de distancia con `Mod` + `K`.
+
+### En un incidente, una alerta o un episodio
+
+Estas teclas funcionan en la página de un incidente, de una alerta o de uno de sus episodios. Hacen lo mismo que los botones de su cabecera y preguntan antes de cambiar nada.
+
+| Teclas | Qué hacen |
+| --- | --- |
+| `a` | Reconocerlo. |
+| `n` | Pasarlo al siguiente estado. |
+| `r` | Resolverlo. |
+| `u` | Publicar una actualización. |
 
 ## Próximos pasos
 

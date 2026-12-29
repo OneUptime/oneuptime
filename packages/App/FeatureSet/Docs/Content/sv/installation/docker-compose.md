@@ -1774,7 +1774,13 @@ På den fristående snabbstarten lägger du samma rad i filen `.env` bredvid `co
 
 Varje förfrågan är en POST av den OneUptime-version som servern kör, och inget annat. Överst på **OneUptime-hälsa** i administratörspanelen står när den senaste skickades och vad URL:en svarade. Med `SELF_HEARTBEAT_URL` tom skickar OneUptime inga.
 
-Förfrågningarna har ingen hemlig header, så skapa monitorn i ett projekt som inte [kräver en hemlighet vid varje begäran](/docs/monitor/incoming-request-monitor#kräv-en-hemlighet-vid-varje-begäran): ett som gör det svarar dem med `401`.
+När monitorns projekt [kräver en hemlighet vid varje begäran](/docs/monitor/incoming-request-monitor#kräv-en-hemlighet-vid-varje-begäran), eller en annan tjänst vill ha en bearer-token, anger du även den hemligheten:
+
+```bash title="config.env"
+SELF_HEARTBEAT_SECRET=YOUR_SECRET
+```
+
+Varje begäran har den då med som `Authorization: Bearer`, och ingen annan adress får den. Utan en hemlighet, eller med en felaktig, svarar ett sådant projekt `401`, och **OneUptime-hälsa** säger det.
 
 ### Kontrollera dess adress
 

@@ -31,6 +31,11 @@
  *   - note=rich        the postmortem written with every kind of block it
  *                      holds - a table, tasks, code, a quote, a link, a
  *                      picture - so its printout shows them all (#13585)
+ *   - note=long        a postmortem of some 22 pages, as a large team signs
+ *                      one off, with threads=<n> open threads on its words
+ *                      (200 by default) and two on the whole of it, and
+ *                      Bob Jones to answer them as the page is read:
+ *                      window.__fixture.bob (#16271)
  *   - theme=dark       dark mode (set before the bundle by server.js)
  *   - collaborator=bob Bob Jones writes the postmortem too: his cursor
  *                      shows, and he types a sentence into it (#12070)
@@ -110,6 +115,7 @@ import IncidentInternalNote from "Common/Models/DatabaseModels/IncidentInternalN
 import IncidentPublicNote from "Common/Models/DatabaseModels/IncidentPublicNote";
 import PostmortemVersionKind from "Common/Types/Incident/PostmortemVersionKind";
 import { createLiveDocument } from "./LiveDocument";
+import { writeLongPostmortem } from "./LongPostmortem";
 import { countByGroupOf } from "../../SuiteHelpers/CountByGroupAnswers";
 import Navigation from "Common/UI/Utils/Navigation";
 import ProjectUtil from "Common/UI/Utils/Project";
@@ -420,7 +426,17 @@ DETAIL:  The failed archive command was: wal-g wal-push /var/lib/postgresql/16/m
 - [ ] Automate WAL archiving to object storage.
 - [ ] Page the on-call engineer, not a channel, for disk alerts.`;
 
-const NOTE = params.get("note") === "rich" ? RICH_NOTE : PLAIN_NOTE;
+// note=long: the postmortem, and the threads on its words (LongPostmortem.js).
+const LONG_POSTMORTEM =
+  params.get("note") === "long"
+    ? writeLongPostmortem(Math.max(0, Number(params.get("threads") ?? 200)))
+    : null;
+
+const NOTE = LONG_POSTMORTEM
+  ? LONG_POSTMORTEM.markdown
+  : params.get("note") === "rich"
+    ? RICH_NOTE
+    : PLAIN_NOTE;
 
 function incident(number, fields) {
   const postmortemStatus = statusNumbered(fields.statusNumber);
@@ -623,40 +639,104 @@ function comment(fields) {
   });
 }
 
-const COMMENTS = INCIDENTS.length
-  ? [
-      comment({
-        _id: THREAD_ON_WORDS,
-        by: USERS[1],
-        note: "Do we know why the 95% disk alert did not page anyone?",
-        quotedText: "ran out of disk space",
-        createdAt: new Date("2026-10-21T10:02:00Z"),
-      }),
-      comment({
-        _id: "e0000000-0000-4000-8000-000000000011",
-        by: USERS[0],
-        threadId: new ObjectID(THREAD_ON_WORDS),
-        note: "@Bob Jones it went to the old #db-alerts channel. I added an action item to move it.",
-        mentionedUserIds: [USERS[1]._id],
-        createdAt: new Date("2026-10-21T10:09:00Z"),
-      }),
-      comment({
-        _id: THREAD_ON_ALL,
-        by: USERS[1],
-        note: "Can we add the disk usage graph from the hour before?",
-        createdAt: new Date("2026-10-21T10:15:00Z"),
-      }),
-      comment({
-        _id: THREAD_RESOLVED,
-        by: USERS[1],
-        note: "Typo in the summary: Postgres, not Postgress.",
-        isResolved: true,
-        resolvedAt: new Date("2026-10-21T09:40:00Z"),
-        resolvedByUser: USERS[0],
-        createdAt: new Date("2026-10-21T09:30:00Z"),
-      }),
-    ]
-  : [];
+// The id of the thread numbered `number` of a long postmortem, and of its replies.
+const longThreadId = (number, reply = 0) => {
+  return `e2000000-0000-4000-8${String(reply).padStart(3, "0")}-${String(number).padStart(12, "0")}`;
+};
+
+/*
+ * A long postmortem's discussion: a thread on each of its words, some with
+ * replies, written by one and answered by the other - then two on the whole
+ * postmortem, and one resolved.
+ */
+const longDiscussion = () => {
+  const at = (minutes) => {
+    return new Date(Date.UTC(2026, 9, 21, 8, minutes));
+  };
+
+  return [
+    ...LONG_POSTMORTEM.threads.flatMap((thread, index) => {
+      const number = index + 1;
+
+      return [
+        comment({
+          _id: longThreadId(number),
+          by: USERS[index % 2],
+          note: thread.note,
+          quotedText: thread.words || undefined,
+          createdAt: at(number),
+        }),
+        ...thread.replies.map((reply, replyIndex) => {
+          return comment({
+            _id: longThreadId(number, replyIndex + 1),
+            by: USERS[(index + replyIndex + 1) % 2],
+            threadId: new ObjectID(longThreadId(number)),
+            note: reply,
+            createdAt: at(number + replyIndex + 1),
+          });
+        }),
+      ];
+    }),
+    comment({
+      _id: THREAD_ON_ALL,
+      by: USERS[1],
+      note: "Can we add the disk usage graph from the hour before?",
+      createdAt: at(400),
+    }),
+    comment({
+      _id: "e0000000-0000-4000-8000-000000000004",
+      by: USERS[0],
+      note: "Ready for sign-off once the open threads are answered.",
+      createdAt: at(410),
+    }),
+    comment({
+      _id: THREAD_RESOLVED,
+      by: USERS[1],
+      note: "Typo in the summary: Postgres, not Postgress.",
+      isResolved: true,
+      resolvedAt: at(60),
+      resolvedByUser: USERS[0],
+      createdAt: at(30),
+    }),
+  ];
+};
+
+const COMMENTS = LONG_POSTMORTEM
+  ? longDiscussion()
+  : INCIDENTS.length
+    ? [
+        comment({
+          _id: THREAD_ON_WORDS,
+          by: USERS[1],
+          note: "Do we know why the 95% disk alert did not page anyone?",
+          quotedText: "ran out of disk space",
+          createdAt: new Date("2026-10-21T10:02:00Z"),
+        }),
+        comment({
+          _id: "e0000000-0000-4000-8000-000000000011",
+          by: USERS[0],
+          threadId: new ObjectID(THREAD_ON_WORDS),
+          note: "@Bob Jones it went to the old #db-alerts channel. I added an action item to move it.",
+          mentionedUserIds: [USERS[1]._id],
+          createdAt: new Date("2026-10-21T10:09:00Z"),
+        }),
+        comment({
+          _id: THREAD_ON_ALL,
+          by: USERS[1],
+          note: "Can we add the disk usage graph from the hour before?",
+          createdAt: new Date("2026-10-21T10:15:00Z"),
+        }),
+        comment({
+          _id: THREAD_RESOLVED,
+          by: USERS[1],
+          note: "Typo in the summary: Postgres, not Postgress.",
+          isResolved: true,
+          resolvedAt: new Date("2026-10-21T09:40:00Z"),
+          resolvedByUser: USERS[0],
+          createdAt: new Date("2026-10-21T09:30:00Z"),
+        }),
+      ]
+    : [];
 
 function version(number, fields) {
   return record(IncidentPostmortemVersion, {
@@ -1037,20 +1117,84 @@ const live = INCIDENTS.length
             ? NOTE
             : "",
       threads:
-        Math.max(1, Number(params.get("incident") || 1)) === 1
-          ? [{ words: "ran out of disk space", threadId: THREAD_ON_WORDS }]
-          : [],
+        Math.max(1, Number(params.get("incident") || 1)) !== 1
+          ? []
+          : LONG_POSTMORTEM
+            ? LONG_POSTMORTEM.threads
+                .map((thread, index) => {
+                  return {
+                    words: thread.words,
+                    threadId: longThreadId(index + 1),
+                  };
+                })
+                .filter((thread) => {
+                  return Boolean(thread.words);
+                })
+            : [{ words: "ran out of disk space", threadId: THREAD_ON_WORDS }],
       canEdit: liveMode !== "readonly" && role !== "viewer",
       refusal: liveMode === "refused" ? "NotAuthorized" : null,
     })
   : null;
 
+/*
+ * Nothing arrives live but the postmortem itself - and, on a long one, what
+ * Bob Jones does in its discussion meanwhile: the page is told of it as the
+ * server's realtime event tells it, and reads the comments again.
+ */
+const commentListeners = new Set();
+
+const tellOfComments = () => {
+  for (const listener of [...commentListeners]) {
+    listener();
+  }
+};
+
 Realtime.isStarted = () => {
-  return false;
+  return Boolean(LONG_POSTMORTEM);
 };
-Realtime.listenToModelEvent = () => {
-  return () => {};
+Realtime.listenToModelEvent = (options, listener) => {
+  if (options.modelType !== IncidentPostmortemComment) {
+    return () => {};
+  }
+
+  commentListeners.add(listener);
+
+  return () => {
+    commentListeners.delete(listener);
+  };
 };
+
+if (LONG_POSTMORTEM) {
+  window.__fixture.bob = {
+    // Threads by their number, as they come in the postmortem.
+    replies: (number, note) => {
+      COMMENTS.push(
+        comment({
+          _id: longThreadId(number, 900),
+          by: USERS[1],
+          threadId: new ObjectID(longThreadId(number)),
+          note: note,
+          createdAt: new Date(),
+        }),
+      );
+      tellOfComments();
+    },
+    resolves: (number) => {
+      const root = COMMENTS.find((item) => {
+        return idOf(item._id) === longThreadId(number);
+      });
+      root.isResolved = true;
+      root.resolvedAt = new Date();
+      root.resolvedByUser = USERS[1];
+      tellOfComments();
+    },
+    // Paragraphs of his, all at once at the top of the postmortem.
+    pastes: (paragraphs) => {
+      live.pasteAtTop(paragraphs);
+    },
+  };
+}
+
 Realtime.openPostmortemDocument = (options) => {
   return live.open(options.handlers);
 };

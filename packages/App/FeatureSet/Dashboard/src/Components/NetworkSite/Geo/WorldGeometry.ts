@@ -1,7 +1,7 @@
 /*
- * On-demand loader for the checked-in world country outlines, shared by
- * every surface that draws the map — the Network Map page's SiteGeoMap and
- * the Network Map dashboard widget.
+ * On-demand loader for the checked-in outlines of the world — countries,
+ * states and lakes — shared by every surface that draws the map: the Network
+ * Map page's SiteGeoMap and the Network Map dashboard widget.
  *
  * Kept react-free (and out of either component) so both share ONE cache: the
  * widget and the page drawn on the same screen fetch the outlines once
@@ -11,8 +11,9 @@
 
 /*
  * One drawable outline, already projected into the Robinson viewBox: a
- * country's coastline in the two country tiers, or one country's whole set of
- * internal state and province lines in the subdivision tier.
+ * country's coastline in the two country tiers, one country's whole set of
+ * internal state and province lines in the subdivision tier, or all of the
+ * lakes in the two lake tiers.
  */
 export interface GeometryFeature {
   id: string;
@@ -26,18 +27,20 @@ export interface GeometryFile {
 }
 
 /*
- * Geometry ships in three files (see Scripts/Geo/README.md), all in the same
+ * Geometry ships in five files (see Scripts/Geo/README.md), all in the same
  * viewBox, so swapping or stacking them never moves an outline or a pin:
  *
- *   overview     — small country outlines, drawn at continent-and-wider zoom.
- *   detail       — ~6x larger country outlines, fetched only once somebody
- *                  zooms in far enough for the overview's generalization to
- *                  read as chunky.
- *   subdivisions — the state, province and territory lines INSIDE those
- *                  outlines, drawn on top of the detail tier once the map is
- *                  zoomed in past SUBDIVISION_GEOMETRY_MIN_ZOOM. A country
- *                  outline on its own gives a pin in the middle of the United
- *                  States or India nothing to be located against.
+ *   overview      — small country outlines, drawn at continent-and-wider zoom.
+ *   overviewLakes — the largest lakes, to go with them.
+ *   detail        — ~6x larger country outlines, fetched only once somebody
+ *                   zooms in far enough for the overview's generalization to
+ *                   read as chunky.
+ *   detailLakes   — the lakes that show up beside those.
+ *   subdivisions  — the state, province and territory lines INSIDE those
+ *                   outlines, drawn on top of the detail tier once the map is
+ *                   zoomed in past SUBDIVISION_GEOMETRY_MIN_ZOOM. A country
+ *                   outline on its own gives a pin in the middle of the United
+ *                   States or India nothing to be located against.
  *
  * None of them is statically imported. Every route module in the dashboard
  * lands in one shared esbuild chunk, so a static import here would make every
@@ -48,7 +51,33 @@ export interface GeometryFile {
  * They stay .json rather than .svg on purpose: esbuild base64-inlines an
  * imported .svg, which would put us straight back in the shared chunk.
  */
-export type GeometryTier = "overview" | "detail" | "subdivisions";
+export type GeometryTier =
+  | "overview"
+  | "overviewLakes"
+  | "detail"
+  | "detailLakes"
+  | "subdivisions";
+
+/*
+ * The import() calls are written out rather than built from a variable so
+ * esbuild can statically see every target and emit a chunk for each.
+ */
+const importGeometryFile: (tier: GeometryTier) => Promise<unknown> = (
+  tier: GeometryTier,
+): Promise<unknown> => {
+  switch (tier) {
+    case "overview":
+      return import("./WorldCountriesGeometry.json");
+    case "overviewLakes":
+      return import("./WorldLakesGeometry.json");
+    case "detail":
+      return import("./WorldCountriesDetailGeometry.json");
+    case "detailLakes":
+      return import("./WorldLakesDetailGeometry.json");
+    case "subdivisions":
+      return import("./WorldSubdivisionsGeometry.json");
+  }
+};
 
 const geometryCache: Partial<Record<GeometryTier, Array<GeometryFeature>>> = {};
 
@@ -71,16 +100,7 @@ export const loadGeometryFeatures: (
     return cached;
   }
 
-  /*
-   * The import() calls are written out rather than built from a variable so
-   * esbuild can statically see every target and emit a chunk for each.
-   */
-  const loaded: unknown =
-    tier === "detail"
-      ? await import("./WorldCountriesDetailGeometry.json")
-      : tier === "subdivisions"
-        ? await import("./WorldSubdivisionsGeometry.json")
-        : await import("./WorldCountriesGeometry.json");
+  const loaded: unknown = await importGeometryFile(tier);
 
   // JSON modules arrive under `default` once bundled, bare under ts-jest.
   const file: GeometryFile = ((loaded as { default?: GeometryFile }).default ||

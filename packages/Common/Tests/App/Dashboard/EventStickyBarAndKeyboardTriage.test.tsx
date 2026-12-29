@@ -23,9 +23,12 @@ import IconProp from "../../../Types/Icon/IconProp";
 import { ButtonStyleType } from "../../../UI/Components/Button/Button";
 import { EMPTY_KEYBOARD_SEQUENCE_STATE } from "../../../UI/Utils/GlobalKeyboardShortcut";
 import { StateListType } from "../../../Utils/StateOrder";
-import EventStatusPanel from "../../../../App/FeatureSet/Dashboard/src/Components/EventView/EventStatusPanel";
+import EventStatusPanel, {
+  EventStateAction,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/EventView/EventStatusPanel";
 import { EVENT_STICKY_COMMAND_BAR_TEST_IDS } from "../../../../App/FeatureSet/Dashboard/src/Components/EventView/EventStickyCommandBar";
 import useEventTriageShortcuts, {
+  EVENT_TRIAGE_KEYS,
   EventTriageKeyAction,
   EventTriageKeyResolution,
   resolveEventTriageKeyPress,
@@ -54,36 +57,36 @@ describe("3 AM keyboard triage resolver & hook (#11992)", () => {
     cleanup();
   });
 
-  test("resolves A, R, and U when unfocused and not in a g-navigation sequence", () => {
-    expect(
-      resolveEventTriageKeyPress({
-        event: { key: "a" },
-        isDialogOpen: false,
-        isOverlayOpen: false,
-        sequenceState: EMPTY_KEYBOARD_SEQUENCE_STATE,
-        now: 1000,
-      }).action,
-    ).toBe(EventTriageKeyAction.Acknowledge);
+  test.each([
+    ["a", EventTriageKeyAction.Acknowledge],
+    ["n", EventTriageKeyAction.NextState],
+    ["r", EventTriageKeyAction.Resolve],
+    ["u", EventTriageKeyAction.PostUpdate],
+    // With Caps Lock on.
+    ["N", EventTriageKeyAction.NextState],
+    ["x", EventTriageKeyAction.None],
+  ])(
+    "resolves %s when unfocused and not in a g-navigation sequence",
+    (key: string, action: EventTriageKeyAction) => {
+      expect(
+        resolveEventTriageKeyPress({
+          event: { key: key },
+          isDialogOpen: false,
+          isOverlayOpen: false,
+          sequenceState: EMPTY_KEYBOARD_SEQUENCE_STATE,
+          now: 1000,
+        }).action,
+      ).toBe(action);
+    },
+  );
 
-    expect(
-      resolveEventTriageKeyPress({
-        event: { key: "r" },
-        isDialogOpen: false,
-        isOverlayOpen: false,
-        sequenceState: EMPTY_KEYBOARD_SEQUENCE_STATE,
-        now: 1000,
-      }).action,
-    ).toBe(EventTriageKeyAction.Resolve);
-
-    expect(
-      resolveEventTriageKeyPress({
-        event: { key: "u" },
-        isDialogOpen: false,
-        isOverlayOpen: false,
-        sequenceState: EMPTY_KEYBOARD_SEQUENCE_STATE,
-        now: 1000,
-      }).action,
-    ).toBe(EventTriageKeyAction.PostUpdate);
+  test("gives each action a key of its own, spelled as the buttons show it", () => {
+    expect(EVENT_TRIAGE_KEYS).toEqual({
+      Acknowledge: "A",
+      NextState: "N",
+      Resolve: "R",
+      PostUpdate: "U",
+    });
   });
 
   test("does not hijack g then a (Go to Alerts) sequence", () => {
@@ -116,9 +119,27 @@ describe("3 AM keyboard triage resolver & hook (#11992)", () => {
     expect(nextA.action).toBe(EventTriageKeyAction.Acknowledge);
   });
 
+  const ACKNOWLEDGE: EventStateAction = {
+    stateId: "acknowledged",
+    label: "Acknowledge",
+    buttonStyle: ButtonStyleType.PRIMARY,
+    shortcutKey: "A",
+  };
+  const MARK_AS_STABLE: EventStateAction = {
+    stateId: "stable",
+    label: "Mark as Stable",
+    buttonStyle: ButtonStyleType.PRIMARY,
+    shortcutKey: "N",
+  };
+  const RESOLVE: EventStateAction = {
+    stateId: "resolved",
+    label: "Resolve",
+    buttonStyle: ButtonStyleType.OUTLINE,
+    shortcutKey: "R",
+  };
+
   test("suppresses shortcuts inside inputs, textareas, contenteditable, modals, menus, and modifier chords", () => {
-    const onAcknowledge: MockFunction = getJestMockFunction();
-    const onResolve: MockFunction = getJestMockFunction();
+    const onStateAction: MockFunction = getJestMockFunction();
     const onPostUpdate: MockFunction = getJestMockFunction();
 
     const Harness: React.FunctionComponent<{
@@ -126,8 +147,8 @@ describe("3 AM keyboard triage resolver & hook (#11992)", () => {
       showMenu?: boolean;
     }> = (props: { showModal?: boolean; showMenu?: boolean }): ReactElement => {
       useEventTriageShortcuts({
-        onAcknowledge,
-        onResolve,
+        stateActions: [ACKNOWLEDGE, RESOLVE],
+        onStateAction,
         onPostUpdate,
       });
 
@@ -154,8 +175,7 @@ describe("3 AM keyboard triage resolver & hook (#11992)", () => {
     fireEvent.keyDown(document.body, { key: "a" });
     fireEvent.keyDown(document.body, { key: "r" });
     fireEvent.keyDown(document.body, { key: "u" });
-    expect(onAcknowledge).toHaveBeenCalledTimes(1);
-    expect(onResolve).toHaveBeenCalledTimes(1);
+    expect(onStateAction.mock.calls).toEqual([["acknowledged"], ["resolved"]]);
     expect(onPostUpdate).toHaveBeenCalledTimes(1);
 
     // Inside input, textarea, and child of contenteditable: suppressed.
@@ -166,8 +186,7 @@ describe("3 AM keyboard triage resolver & hook (#11992)", () => {
     fireEvent.keyDown(document.body, { key: "a", ctrlKey: true });
     fireEvent.keyDown(document.body, { key: "r", metaKey: true });
     fireEvent.keyDown(document.body, { key: "u", repeat: true });
-    expect(onAcknowledge).toHaveBeenCalledTimes(1);
-    expect(onResolve).toHaveBeenCalledTimes(1);
+    expect(onStateAction).toHaveBeenCalledTimes(2);
     expect(onPostUpdate).toHaveBeenCalledTimes(1);
 
     // While a modal dialog is open: suppressed.
@@ -175,14 +194,92 @@ describe("3 AM keyboard triage resolver & hook (#11992)", () => {
     fireEvent.keyDown(document.body, { key: "a" });
     fireEvent.keyDown(document.body, { key: "r" });
     fireEvent.keyDown(document.body, { key: "u" });
-    expect(onAcknowledge).toHaveBeenCalledTimes(1);
-    expect(onResolve).toHaveBeenCalledTimes(1);
+    expect(onStateAction).toHaveBeenCalledTimes(2);
     expect(onPostUpdate).toHaveBeenCalledTimes(1);
 
     // While a dropdown menu is open: suppressed.
     view.rerender(<Harness showMenu={true} />);
     fireEvent.keyDown(document.body, { key: "a" });
-    expect(onAcknowledge).toHaveBeenCalledTimes(1);
+    expect(onStateAction).toHaveBeenCalledTimes(2);
+  });
+
+  /*
+   * A key presses the button that shows it, and nothing when no button on
+   * the page does; N presses the main button, whatever it says (#16340).
+   */
+  describe("each key presses its button", () => {
+    const onStateAction: MockFunction = getJestMockFunction();
+
+    const Harness: React.FunctionComponent<{
+      stateActions: Array<EventStateAction>;
+      isEnabled?: boolean;
+    }> = (props: {
+      stateActions: Array<EventStateAction>;
+      isEnabled?: boolean;
+    }): ReactElement => {
+      useEventTriageShortcuts({
+        isEnabled: props.isEnabled,
+        stateActions: props.stateActions,
+        onStateAction,
+      });
+
+      return <div />;
+    };
+
+    beforeEach(() => {
+      onStateAction.mockClear();
+    });
+
+    test("N moves an acknowledged record into the project's next state, R still resolves it", () => {
+      render(<Harness stateActions={[MARK_AS_STABLE, RESOLVE]} />);
+
+      fireEvent.keyDown(document.body, { key: "n" });
+      expect(onStateAction.mock.calls).toEqual([["stable"]]);
+
+      fireEvent.keyDown(document.body, { key: "r" });
+      expect(onStateAction.mock.calls).toEqual([["stable"], ["resolved"]]);
+    });
+
+    test("N is the main button in a project with no states of its own too: Acknowledge, then Resolve", () => {
+      const view: RenderResult = render(
+        <Harness stateActions={[ACKNOWLEDGE, RESOLVE]} />,
+      );
+
+      fireEvent.keyDown(document.body, { key: "n" });
+      expect(onStateAction.mock.calls).toEqual([["acknowledged"]]);
+
+      view.rerender(<Harness stateActions={[RESOLVE]} />);
+      fireEvent.keyDown(document.body, { key: "n" });
+      expect(onStateAction.mock.calls).toEqual([
+        ["acknowledged"],
+        ["resolved"],
+      ]);
+    });
+
+    test("A does nothing once the record is acknowledged", () => {
+      render(<Harness stateActions={[MARK_AS_STABLE, RESOLVE]} />);
+
+      fireEvent.keyDown(document.body, { key: "a" });
+      expect(onStateAction).not.toHaveBeenCalled();
+    });
+
+    test("nothing without a button to press, or while the page is busy", () => {
+      const view: RenderResult = render(<Harness stateActions={[]} />);
+
+      for (const key of ["a", "n", "r"]) {
+        fireEvent.keyDown(document.body, { key: key });
+      }
+
+      view.rerender(
+        <Harness stateActions={[MARK_AS_STABLE, RESOLVE]} isEnabled={false} />,
+      );
+
+      for (const key of ["a", "n", "r"]) {
+        fireEvent.keyDown(document.body, { key: key });
+      }
+
+      expect(onStateAction).not.toHaveBeenCalled();
+    });
   });
 });
 
@@ -345,5 +442,125 @@ describe("EventStatusPanel sticky command bar on scroll (#11992)", () => {
 
     unmount();
     expect(observerRecord!.disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  /*
+   * #16340: the bar's first button is named after a state of the project's
+   * own, which can be any length. It squeezed the record's title out and, on
+   * a phone, pushed Resolve past the edge of the screen.
+   */
+  test("gives way in the right order: the title, then the main button's name, never Resolve", () => {
+    const longName: string = "Mark as Waiting for customer confirmation";
+
+    render(
+      <EventStatusPanel
+        identifier="INC-42"
+        title="Checkout API returning 502s across us-east-1"
+        stateList={StateListType.IncidentState}
+        states={[
+          { id: "s1", name: "Investigating", color: Red, order: 1 },
+          {
+            id: "s2",
+            name: "Waiting for customer confirmation",
+            color: Yellow,
+            order: 2,
+          },
+          { id: "s3", name: "Resolved", color: Yellow, order: 3 },
+        ]}
+        currentStateId="s1"
+        durationStartsAt={new Date(Date.now() - 10 * 60 * 1000)}
+        actions={[
+          {
+            id: "incident-next-state-btn",
+            stateId: "s2",
+            label: longName,
+            icon: IconProp.ArrowCircleRight,
+            buttonStyle: ButtonStyleType.PRIMARY,
+            shortcutKey: "N",
+          },
+          {
+            id: "incident-resolve-btn",
+            stateId: "s3",
+            label: "Resolve",
+            icon: IconProp.CheckCircle,
+            buttonStyle: ButtonStyleType.OUTLINE,
+            shortcutKey: "R",
+          },
+        ]}
+        secondaryActions={[
+          {
+            id: "incident-post-update-btn",
+            label: "Post Update",
+            icon: IconProp.Chat,
+            shortcutKey: "U",
+            onClick: getJestMockFunction(),
+          },
+          {
+            id: "join-video-call",
+            label: "Join call",
+            icon: IconProp.VideoCamera,
+            onClick: getJestMockFunction(),
+          },
+        ]}
+        onActionClick={getJestMockFunction()}
+      />,
+    );
+
+    act(() => {
+      observerRecord!.callback(
+        [
+          {
+            isIntersecting: false,
+            boundingClientRect: { top: -180 } as DOMRectReadOnly,
+          } as IntersectionObserverEntry,
+        ],
+        {} as IntersectionObserver,
+      );
+    });
+
+    const bar: HTMLElement = screen.getByTestId(
+      EVENT_STICKY_COMMAND_BAR_TEST_IDS.bar,
+    );
+
+    // The main button is cut, and its whole name is still told.
+    const main: HTMLElement = within(bar).getByTestId(
+      "sticky-incident-next-state-btn",
+    );
+    expect(main).toHaveClass("min-w-0", "max-w-56", "lg:max-w-80");
+    expect(main).not.toHaveClass("shrink-0");
+    expect(main).toHaveAttribute("title", longName);
+    expect(within(main).getByText(longName)).toHaveClass("truncate");
+
+    // The short word beside it stays whole.
+    const resolve: HTMLElement = within(bar).getByTestId(
+      "sticky-incident-resolve-btn",
+    );
+    expect(resolve).toHaveClass("shrink-0", "max-w-32", "sm:max-w-56");
+
+    // The number is never cut; the title and the pills give way before it.
+    const identifier: HTMLElement = within(bar).getByTestId(
+      EVENT_STICKY_COMMAND_BAR_TEST_IDS.identifier,
+    );
+    const title: HTMLElement = within(bar).getByTestId(
+      EVENT_STICKY_COMMAND_BAR_TEST_IDS.title,
+    );
+    expect(identifier).toHaveClass("shrink-0");
+    expect(title.parentElement).toHaveClass("min-w-0", "overflow-hidden");
+    expect(title.parentElement).not.toContainElement(identifier);
+
+    // On a phone the first other action is its icon, still named...
+    const postUpdate: HTMLElement = within(bar).getByTestId(
+      "sticky-incident-post-update-btn",
+    );
+    expect(postUpdate).not.toHaveClass("max-sm:hidden");
+    expect(postUpdate).toHaveAccessibleName("Post Update");
+    expect(within(postUpdate).getByText("Post Update")).toHaveClass(
+      "max-sm:sr-only",
+    );
+
+    // ...and the next one waits for a wider screen.
+    expect(within(bar).getByTestId("sticky-join-video-call")).toHaveClass(
+      "max-sm:hidden",
+    );
   });
 });

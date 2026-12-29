@@ -36,6 +36,7 @@ mod many_ports;
 mod not_read;
 mod ports;
 mod readable_names;
+mod sites;
 
 type TestError = Box<dyn Error + Send + Sync>;
 type TestResult = Result<(), TestError>;

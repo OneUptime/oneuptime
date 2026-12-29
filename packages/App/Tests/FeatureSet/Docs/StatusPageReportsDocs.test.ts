@@ -17,7 +17,7 @@ import { StatusPageReportsCopy } from "../../../FeatureSet/Dashboard/src/Compone
  * Markdown is not compiled, so this is what notices the docs drifting from
  * the card: the names it uses are read from the card's own copy.
  *
- * English only, as earlier changes to these pages did.
+ * What another language's page has to name is looked for in each language.
  */
 
 const CONTENT_DIR: string = path.resolve(
@@ -29,6 +29,18 @@ const SUBSCRIBERS_PAGE: string = "en/status-pages/subscribers.md";
 
 function readPage(relativePath: string): string {
   return fs.readFileSync(path.join(CONTENT_DIR, relativePath), "utf8");
+}
+
+// The words of a language, in a folder of the repository.
+function readLocale<T>(folder: string, language: string): T {
+  const file: string = path.resolve(
+    __dirname,
+    "../../../../..",
+    folder,
+    `${language}.json`,
+  );
+
+  return JSON.parse(fs.readFileSync(file, "utf8")) as T;
 }
 
 // The text of a "## " section, up to the next one.
@@ -100,7 +112,9 @@ describe("Subscribers & Announcements (English): Email reports", () => {
   });
 
   it("says who gets reports, the test report, and the plan", () => {
-    expect(section).toContain("Reports go to the page's email subscribers");
+    expect(section).toContain(
+      "Reports go to the page's email subscribers who have not turned them off",
+    );
     expect(section).toContain("**Send Test Report**");
     expect(section).toContain("**Growth** plan");
   });
@@ -231,6 +245,64 @@ describe("Subscribers & Announcements (English): Email reports", () => {
         notMonitored: words.includes(overview["notMonitored"]!),
       }).toEqual({ language, notMonitoredYet: true, notMonitored: true });
     }
+  });
+
+  /*
+   * Issue #12474: a subscriber can stop the report and keep everything else,
+   * and the card says what a new one starts with. The page names the switch,
+   * the checkbox, the two links of the email and the API's names, each as
+   * that language's Dashboard, status page and emails show it.
+   */
+  it("says in every docs language how a subscriber stops the report alone, by the names they see (#12474)", () => {
+    const languages: Array<string> = fs.readdirSync(CONTENT_DIR).sort();
+
+    expect(languages.length).toBe(17);
+
+    for (const language of languages) {
+      const dashboard: Record<string, string> = readLocale(
+        "packages/App/FeatureSet/Dashboard/src/Locales",
+        language,
+      );
+      const statusPage: { subscribe: { report: { title: string } } } =
+        readLocale("packages/App/FeatureSet/StatusPage/src/Locales", language);
+      const emails: Record<string, string> = readLocale(
+        "rust/locales",
+        language,
+      );
+      const words: string = readPage(`${language}/status-pages/subscribers.md`);
+      const checkbox: string = `**${statusPage.subscribe.report.title}**`;
+      const named: Array<string> = [
+        `**${dashboard[StatusPageReportsCopy.newSubscribersTitle]}**`,
+        `**${dashboard["Is Subscribed to Reports"]}**`,
+        `**${emails["Manage Subscription"]}**`,
+        `**${emails["Unsubscribe"]}**`,
+        "`{{manageSubscriptionUrl}}`",
+        "`{{unsubscribeUrl}}`",
+        "`sendReportsToNewSubscribers`",
+        "`isSubscribedToReports`",
+      ];
+
+      expect({
+        language,
+        // With the event types, on the Update Subscription page, with the reports.
+        checkbox: words.split(checkbox).length - 1,
+        missing: named.filter((name: string): boolean => {
+          return name.includes("undefined") || !words.includes(name);
+        }),
+      }).toEqual({ language, checkbox: 3, missing: [] });
+    }
+  });
+
+  it("says that nobody who was subscribed loses the report, and whom the switch is for", () => {
+    expect(section).toContain(
+      "Everyone who subscribed before reports became a choice still gets them.",
+    );
+    expect(section).toContain(
+      "Flipping it changes nothing for the subscribers the page has.",
+    );
+    expect(section).toContain(
+      "clearing the checkbox stops the report alone, and **Unsubscribe** ends the whole subscription",
+    );
   });
 
   it("links only to sections the page has", () => {

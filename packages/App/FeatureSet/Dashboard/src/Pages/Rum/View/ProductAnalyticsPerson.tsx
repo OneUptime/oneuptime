@@ -548,6 +548,8 @@ const RumApplicationProductAnalyticsPerson: FunctionComponent<
             totalItemsCount={pageSize * (pageNumber - 1) + rows.length}
             itemsOnPage={pageSize}
             hasMore={detail.data.hasMore}
+            // The route never says how many there are, past the last too.
+            isSequential={true}
             paginationDataTestId="product-analytics-person-pagination"
             onNavigateToPage={(next: number, itemsOnPage: number): void => {
               if (itemsOnPage !== pageSize) {

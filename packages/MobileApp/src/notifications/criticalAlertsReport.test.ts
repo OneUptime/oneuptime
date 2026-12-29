@@ -14,7 +14,8 @@ import {
   saveCriticalAlertsChoice,
 } from "./criticalAlertsReport";
 import { CriticalAlertAvailability } from "./criticalAlerts";
-import { NotificationChannelId } from "./channels";
+import * as PageAlarm from "./pageAlarm";
+import { PageHeldBackBy } from "./pageAlarm";
 import * as pushDeviceApi from "../api/pushDevice";
 import {
   getCriticalAlertsEnabled,
@@ -22,7 +23,7 @@ import {
   setCriticalAlertsReport,
 } from "../storage/preferences";
 import { PUSH_TOKEN_KEY } from "../hooks/pushTokenUtils";
-import { FakeAndroidNotificationChannels } from "../__tests__/fakeAndroidNotificationChannels";
+import { FakePageAlarm } from "../__tests__/fakePageAlarm";
 import { describe, expect, test, beforeEach, afterEach } from "@jest/globals";
 
 jest.mock("../api/pushDevice", () => {
@@ -170,8 +171,7 @@ describe("readCriticalAlerts", () => {
 
   test("on Android: the chosen alarm's channel decides, not the system sound's", async () => {
     setPlatform("android");
-    const android: FakeAndroidNotificationChannels =
-      new FakeAndroidNotificationChannels();
+    const android: FakePageAlarm = new FakePageAlarm();
     android.install();
     android.grantDoNotDisturbAccess();
 
@@ -181,22 +181,19 @@ describe("readCriticalAlerts", () => {
     expect((await readCriticalAlerts()).isEffective).toBe(true);
 
     // The responder lets the klaxon's channel stop overriding Do Not Disturb.
-    android.userChangesChannel("oncall_critical_klaxon", { bypassDnd: false });
+    android.userChangesChannel("oncall_alarm_klaxon", { bypassDnd: false });
 
     const reading: Awaited<ReturnType<typeof readCriticalAlerts>> =
       await readCriticalAlerts();
 
-    expect(android.stored(NotificationChannelId.CRITICAL)?.bypassDnd).toBe(
-      true,
-    );
+    expect(android.stored("oncall_alarm")?.bypassDnd).toBe(true);
     expect(reading.isChosen).toBe(true);
     expect(reading.isEffective).toBe(false);
   });
 
   test("on Android: Do Not Disturb access taken away turns it off", async () => {
     setPlatform("android");
-    const android: FakeAndroidNotificationChannels =
-      new FakeAndroidNotificationChannels();
+    const android: FakePageAlarm = new FakePageAlarm();
     android.install();
 
     await choose(true);
@@ -542,15 +539,12 @@ describe("reportCriticalAlerts - telling the server when what the phone does cha
     ]);
   });
 
-  test("on Android, channels that could be neither written nor read are never told as off", async () => {
+  test("on Android, a channel that could not be read is never told as off", async () => {
     setPlatform("android");
     await choose(true);
     jest
-      .spyOn(Notifications, "setNotificationChannelAsync")
-      .mockRejectedValue(new Error("binder died") as never);
-    jest
-      .spyOn(Notifications, "getNotificationChannelAsync")
-      .mockRejectedValue(new Error("binder died") as never);
+      .spyOn(PageAlarm, "readPageSound")
+      .mockRejectedValue(new Error("binder died"));
 
     expect(await reportCriticalAlerts()).toBe(
       CriticalAlertsReportOutcome.Uncertain,
@@ -571,17 +565,14 @@ describe("reportCriticalAlerts - telling the server when what the phone does cha
 
   test("on Android, Do Not Disturb access taken away is told as off", async () => {
     setPlatform("android");
-    const android: FakeAndroidNotificationChannels =
-      new FakeAndroidNotificationChannels();
+    const android: FakePageAlarm = new FakePageAlarm();
     android.install();
     android.grantDoNotDisturbAccess();
     await choose(true);
 
     await reportCriticalAlerts();
 
-    android.userChangesChannel(NotificationChannelId.CRITICAL, {
-      bypassDnd: false,
-    });
+    android.userChangesChannel("oncall_alarm", { bypassDnd: false });
     await reportCriticalAlerts();
 
     expect(
@@ -590,6 +581,32 @@ describe("reportCriticalAlerts - telling the server when what the phone does cha
       }),
     ).toEqual([true, false]);
   });
+
+  /*
+   * How the phone is set changes by the hour. Told as off, the server would
+   * send ordinary pages until the app was next opened - also once the phone
+   * is off Mute again.
+   */
+  test.each(Object.values(PageHeldBackBy))(
+    "on Android, a phone that holds pages back for now (%s) is not told as off",
+    async (heldBackBy: PageHeldBackBy) => {
+      setPlatform("android");
+      const android: FakePageAlarm = new FakePageAlarm();
+      android.install();
+      android.grantDoNotDisturbAccess();
+      await choose(true);
+      await reportCriticalAlerts();
+
+      android.phoneChanges(heldBackBy);
+
+      expect(await reportCriticalAlerts()).toBe(
+        CriticalAlertsReportOutcome.AlreadyReported,
+      );
+      expect(toldServer()).toEqual([
+        { deviceToken: DEVICE_TOKEN, isEnabled: true },
+      ]);
+    },
+  );
 });
 
 describe("one change to the server at a time", () => {

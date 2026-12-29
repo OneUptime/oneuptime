@@ -4,10 +4,17 @@
  * A table gives way before it scrolls (useTableScrollState): its row's
  * name takes the room the row has, its header's names wrap, its long
  * values are cut short a little more. When even that is too wide it has
- * two more ways to fit, tried in this order, each kept while the table's
+ * more ways to fit, tried in this order, each kept while the table's
  * own box is narrower than the width the roomier way needed:
  *
  *   - Rows: every column, as the page declares them.
+ *   - First folded: only the columns a page marks to fold first
+ *     (Column.foldsFirst) are left out, their values under another
+ *     column's. A list whose columns filled its card can be given one more
+ *     without losing any: at 1728px who acknowledged an alert goes under
+ *     its state, and the alerts list keeps its severity, duration, episode,
+ *     labels and owners side by side. A table with no such column has no
+ *     such step.
  *   - Folded: the columns a page marks foldable (Column.hideBelowLargeScreen)
  *     are left out, their values shown in another column's cell
  *     (useAreTableColumnsFolded). A narrow box always folds them, whether
@@ -39,6 +46,7 @@ import {
 
 export enum TableFitStep {
   Rows = "rows",
+  FirstFolded = "first-folded",
   Folded = "folded",
   Cards = "cards",
 }
@@ -46,6 +54,7 @@ export enum TableFitStep {
 // The order of the steps, from the roomiest.
 export const TABLE_FIT_STEPS: ReadonlyArray<TableFitStep> = [
   TableFitStep.Rows,
+  TableFitStep.FirstFolded,
   TableFitStep.Folded,
   TableFitStep.Cards,
 ];
@@ -86,6 +95,8 @@ export interface TableFitInput {
   windowWidth: number;
   // Whether a column may be folded into another column's cell.
   hasFoldableColumns: boolean;
+  // Whether some of them fold before the others (Column.foldsFirst).
+  hasColumnsFoldingFirst?: boolean | undefined;
 }
 
 export const getTableFitStepIndex: (step: TableFitStep) => number = (
@@ -112,6 +123,10 @@ export const isTableFitStepAllowed: (
 ) => boolean = (step: TableFitStep, input: TableFitInput): boolean => {
   if (input.isPhone) {
     return step === TableFitStep.Cards;
+  }
+
+  if (step === TableFitStep.FirstFolded) {
+    return Boolean(input.hasColumnsFoldingFirst);
   }
 
   if (step === TableFitStep.Folded) {

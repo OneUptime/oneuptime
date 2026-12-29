@@ -559,6 +559,20 @@
       ]
     },
     {
+      "method": "ANY",
+      "path": "/api/alert-episode/active/count",
+      "callers": [
+        "packages/App/FeatureSet/Dashboard/src/Components/ActiveRecords/ActiveRecords.ts"
+      ]
+    },
+    {
+      "method": "ANY",
+      "path": "/api/alert-episode/active/get-list",
+      "callers": [
+        "packages/App/FeatureSet/Dashboard/src/Components/ActiveRecords/ActiveRecords.ts"
+      ]
+    },
+    {
       "method": "POST",
       "path": "/api/alert-episode/get-list",
       "callers": [
@@ -700,6 +714,20 @@
       "callers": [
         "packages/MobileApp/src/api/alertEpisodes.ts",
         "packages/MobileApp/src/api/alerts.ts"
+      ]
+    },
+    {
+      "method": "ANY",
+      "path": "/api/alert/active/count",
+      "callers": [
+        "packages/App/FeatureSet/Dashboard/src/Components/ActiveRecords/ActiveRecords.ts"
+      ]
+    },
+    {
+      "method": "ANY",
+      "path": "/api/alert/active/get-list",
+      "callers": [
+        "packages/App/FeatureSet/Dashboard/src/Components/ActiveRecords/ActiveRecords.ts"
       ]
     },
     {
@@ -1272,7 +1300,7 @@
       "method": "POST",
       "path": "/api/dashboard/header-counts",
       "callers": [
-        "packages/App/FeatureSet/Dashboard/src/Components/Header/Header.tsx"
+        "packages/App/FeatureSet/Dashboard/src/Components/Header/HeaderLiveCounts.ts"
       ]
     },
     {
@@ -2539,6 +2567,20 @@
       ]
     },
     {
+      "method": "ANY",
+      "path": "/api/incident-episode/active/count",
+      "callers": [
+        "packages/App/FeatureSet/Dashboard/src/Components/ActiveRecords/ActiveRecords.ts"
+      ]
+    },
+    {
+      "method": "ANY",
+      "path": "/api/incident-episode/active/get-list",
+      "callers": [
+        "packages/App/FeatureSet/Dashboard/src/Components/ActiveRecords/ActiveRecords.ts"
+      ]
+    },
+    {
       "method": "POST",
       "path": "/api/incident-episode/get-list",
       "callers": [
@@ -2791,14 +2833,14 @@
       "method": "ANY",
       "path": "/api/incident/active/count",
       "callers": [
-        "packages/App/FeatureSet/Dashboard/src/Components/Incident/ActiveIncidentsView.ts"
+        "packages/App/FeatureSet/Dashboard/src/Components/ActiveRecords/ActiveRecords.ts"
       ]
     },
     {
       "method": "ANY",
       "path": "/api/incident/active/get-list",
       "callers": [
-        "packages/App/FeatureSet/Dashboard/src/Components/Incident/ActiveIncidentsView.ts"
+        "packages/App/FeatureSet/Dashboard/src/Components/ActiveRecords/ActiveRecords.ts"
       ]
     },
     {
@@ -4755,10 +4797,7 @@
       "path": "/api/project/list-user-projects",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/App.tsx",
-        "packages/App/FeatureSet/Dashboard/src/Pages/Global/ActiveAlertEpisodes.tsx",
-        "packages/App/FeatureSet/Dashboard/src/Pages/Global/ActiveAlerts.tsx",
-        "packages/App/FeatureSet/Dashboard/src/Pages/Global/ActiveIncidentEpisodes.tsx",
-        "packages/App/FeatureSet/Dashboard/src/Pages/Global/ActiveIncidents.tsx",
+        "packages/App/FeatureSet/Dashboard/src/Components/ActiveRecords/ProjectFilter.ts",
         "packages/App/FeatureSet/Dashboard/src/Pages/Global/MyOnCallPolicies.tsx"
       ]
     },
@@ -5471,6 +5510,13 @@
       "path": "/api/security-case/{}/exposure-assessment/read-logs",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/DataSecurity/DataSecurityApi.ts"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/security-event-connection/aws-role-setup",
+      "callers": [
+        "packages/App/FeatureSet/Dashboard/src/Components/SecurityEvents/AwsSecurityHubSignIn.tsx"
       ]
     },
     {

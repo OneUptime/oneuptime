@@ -207,11 +207,13 @@ Use-os para ter uma página que mistura o estado da sua infraestrutura com a tel
 
 ### Network Map
 
-Seus sites de rede desenhados no mapa-múndi, cada um fixado na própria latitude e longitude e colorido pelo status de monitor consolidado nele. Sites próximos compartilham um marcador com a contagem impressa dentro; um marcador que representa exatamente um site abre esse site quando você clica nele.
+Seus sites de rede desenhados no mapa-múndi, cada um fixado na própria latitude e longitude e colorido conforme o estado dele. Sites próximos compartilham um marcador com a contagem impressa dentro. Aponte para um marcador para ler como está cada um dos sites dele, o pior primeiro. Clique nele para abrir o site ou, quando ele representa vários, para escolher um na lista deles. Em um painel público, um marcador diz o mesmo e não abre nenhuma página.
 
-O mapa se enquadra nos sites que desenhou: uma rede dentro de um único país preenche o quadro com esse país, e uma espalhada por vários continentes abre no mundo todo. Não há controles de zoom nem de deslocamento: um bloco de painel é uma imagem, e a página Network Map, em Network, é onde se percorre a hierarquia.
+Um marcador é vermelho quando um dos seus sites está offline, âmbar quando nenhum está offline, mas um está degradado, verde quando todos os seus sites que têm status estão operacionais, e cinza quando nenhum tem status ainda. Um site ainda sem status nunca muda a cor de um marcador: passe o ponteiro sobre o marcador para ler quantos dos seus sites não têm um. A legenda abaixo do mapa nomeia as cores, e o (i) no fim dela diz quando um marcador assume cada uma.
 
-Acima do mapa ele mostra quantos sites estão fora do ar, porque um ponto vermelho de dois pixels entre duzentos verdes não é algo que alguém leia à distância de um painel. Abaixo, uma linha de cobertura diz o que o mapa não está mostrando: os sites sem coordenadas, e se o limite de linhas foi atingido.
+O mapa se enquadra nos sites que desenhou: uma rede dentro de um único país preenche o quadro com esse país, e uma espalhada por vários continentes abre no mundo todo. Perto o bastante, ele também desenha as divisas de estados e províncias. Não há controles de zoom nem de deslocamento: um bloco de painel é uma imagem, e a página Network Map, em Network, é onde se amplia o mapa e se percorre a hierarquia.
+
+Acima do mapa ele mostra quantos sites estão offline e quantos degradados, porque um ponto vermelho de dois pixels entre duzentos verdes não é algo que alguém leia à distância de um painel. Abaixo, uma linha de cobertura diz o que o mapa não está mostrando: os sites sem coordenadas, e se o limite de linhas foi atingido.
 
 **Configurações**: título, visualização em mapa ou em lista, número máximo de sites desenhados, se os nomes dos sites são impressos, e filtros por tipo de site e por status. Os nomes dos sites somem automaticamente quando o mapa fica cheio demais para serem lidos; a dica de ferramenta continua nomeando cada marcador.
 

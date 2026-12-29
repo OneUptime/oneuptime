@@ -929,13 +929,13 @@
         "name": "minWidthInDashboardUnits",
         "type": "number",
         "required": false,
-        "description": "Narrowest the widget can be resized to."
+        "description": "Narrowest the widget can be resized to, unless widgets of its type can be narrower."
       },
       {
         "name": "minHeightInDashboardUnits",
         "type": "number",
         "required": false,
-        "description": "Shortest the widget can be resized to."
+        "description": "Shortest the widget can be resized to, unless widgets of its type can be shorter."
       },
       {
         "name": "arguments",
@@ -972,6 +972,12 @@
         "type": "string",
         "required": false,
         "description": "How often the dashboard refreshes itself when it opens: off, 5s, 10s, 30s, 1m, 5m or 15m. Left out, it is off. Each viewer can still pick their own, which their browser remembers; any other value is refused."
+      },
+      {
+        "name": "rowHeight",
+        "type": "string",
+        "required": false,
+        "description": "How tall the grid's rows are drawn, for everyone: Standard, taller on a wider screen, or Compact, short on every screen, so more rows fit. Left out, it is Standard; any other value is refused."
       },
       {
         "name": "variables",

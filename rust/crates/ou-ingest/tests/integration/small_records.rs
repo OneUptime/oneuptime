@@ -3,15 +3,18 @@
 
 use crate::logged::Logged;
 use crate::shared_texts::{
-    answer, sent, Sent, TestResult, JSON, KEY, KEY_ID, PROJECT, PROTOBUF, SECURITY_EVENTS,
+    answer, answer_of, sent, Sent, TestResult, JSON, KEY, KEY_ID, PROJECT, PROTOBUF,
+    SECURITY_EVENTS,
 };
 use axum::http::StatusCode;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
 use flate2::write::GzEncoder;
 use flate2::Compression;
+use ou_runtime::testing::OtherWork;
 use serde_json::json;
 use std::io::Write as _;
+use std::time::Duration;
 
 /// How many records a request has: objects of a JSON list, lines of text, or protobuf messages.
 pub(crate) struct Records {
@@ -250,4 +253,43 @@ async fn a_project_whose_requests_are_refused_for_their_size_is_logged_once() ->
         assert!(lines[0].contains(part), "{part} is not in {}", lines[0]);
     }
     Ok(())
+}
+
+/// So many records that a request of them is too long to be read in place, in each protocol.
+const SEVERAL: Records = Records {
+    objects: 22_000,
+    lines: 33_000,
+    messages: 33_000,
+};
+
+/// To read and store such a request takes seconds in a debug build. Others have their turn after a
+/// hundredth of one, or go on meanwhile where a step has no parts.
+const LONGEST_WAIT: Duration = Duration::from_millis(250);
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn others_go_on_while_a_request_of_several_records_is_read_and_stored(
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let posts = async {
+        let others = OtherWork::begin();
+        let mut waits = Vec::new();
+        for request in requests(&SEVERAL)? {
+            let name = format!("{} as {}", request.uri, request.content_type);
+            tokio::task::yield_now().await;
+            others.longest_wait();
+            let answered = answer_of(request, true).await;
+            let answered = answered.map_err(|error| format!("{name}: {error}"))?;
+            tokio::task::yield_now().await;
+            assert!(
+                !answered.status.is_server_error(),
+                "{name}: {}",
+                answered.text
+            );
+            waits.push((others.longest_wait(), name));
+        }
+        // Every protocol that has it wrong is named.
+        waits.retain(|(wait, _)| *wait > LONGEST_WAIT);
+        assert!(waits.is_empty(), "{waits:#?}");
+        Ok(())
+    };
+    tokio::spawn(posts).await?
 }

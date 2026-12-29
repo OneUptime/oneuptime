@@ -657,15 +657,17 @@ describe("Shared components under a foreign .hidden rule", () => {
       );
     });
 
-    test("the has-more indicator is on screen from 640px up with the rule", () => {
+    test("so are the pages of a list without a last one, and the gap that ends them", () => {
       renderPagination(true);
 
-      const indicator: HTMLElement = screen.getByTestId(
-        "pagination-current-page-indicator-desktop",
-      );
-
-      expectOnScreenAt(indicator, WIDTHS_FROM_SM);
-      expectOffScreenAt(indicator, WIDTHS_BELOW_SM);
+      for (const testId of [
+        "pagination-page-1",
+        "pagination-page-2",
+        "pagination-ellipsis-end",
+      ]) {
+        expectOnScreenAt(screen.getByTestId(testId), WIDTHS_FROM_SM);
+        expectOffScreenAt(screen.getByTestId(testId), WIDTHS_BELOW_SM);
+      }
     });
 
     test("control: the pre-fix page item class is gone under the rule", () => {

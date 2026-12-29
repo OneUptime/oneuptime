@@ -101,6 +101,17 @@ Cada ação é uma caixa de diálogo e um salvamento para a seleção inteira, e
 
 **Rede → Mapa** mostra os seus sites em um mapa, enquadrado onde quer que estejam; clique em um site para entrar nele. Um site com sites abaixo os mostra, no mapa e como um grafo dos enlaces entre eles. Um site sem sites abaixo, mas com dispositivos próprios, ou um site cujo tipo é de nível de unidade, abre a topologia ao vivo desses dispositivos.
 
+A cor de um marcador diz como estão os sites que ele representa:
+
+| Cor | Um site, ou vários próximos uns dos outros | Um grupo, como uma região |
+| --- | --- | --- |
+| Verde | Todos os sites que têm status estão operacionais. | Todas as unidades que têm status estão operacionais. |
+| Âmbar | Pelo menos um está degradado e nenhum está offline. | Algumas unidades estão offline ou degradadas, mas menos da metade está offline. |
+| Vermelho | Pelo menos um está offline. | Pelo menos metade das unidades que têm status está offline. |
+| Cinza | Nenhum tem status ainda. | Nenhuma unidade tem status ainda. |
+
+Um site ou uma unidade ainda sem status não foi verificado, e isso não é sinal de problema: ele nunca muda a cor de um marcador que também representa outros, e a dica do marcador diz quantos são. O [widget Mapa de rede](/docs/dashboards/widgets#network-map) de um painel colore os marcadores dele da mesma forma, cada um representando os sites próximos uns dos outros.
+
 Um projeto ainda sem sites também tem um mapa: o Map mostra no lugar a topologia dos dispositivos dele, e agrupar os dispositivos em sites os coloca no mapa pela localização.
 
 ## Padrões de monitoramento
@@ -261,6 +272,7 @@ Nada no site informa um status: os dispositivos dele estão com a sondagem desat
 
 :::cards
 - [Monitor de dispositivos de rede](/docs/monitor/network-device-monitor): Adicione, consulte e receba alertas sobre os dispositivos ligados a estes sites.
+- [Dispositivos por site nos gráficos](/docs/monitor/network-device-monitor#dispositivos-por-site-nos-gráficos): Compare a latência, a perda de pacotes ou o tráfego das portas entre os seus sites.
 - [Tráfego de rede](/docs/monitor/network-traffic): Veja o tráfego de um site a partir dos registros de fluxo dos dispositivos dele.
 - [Inventário](/docs/inventory/overview): Os dispositivos de rede ao lado de todos os seus outros ativos.
 :::

@@ -287,6 +287,9 @@
       "select": "اختر أنواع الأحداث للاشتراك فيها",
       "selectDescription": "يُرجى اختيار أنواع الأحداث التي تريد الاشتراك فيها."
     },
+    "report": {
+      "title": "الاشتراك في تقرير وقت التشغيل"
+    },
     "update": {
       "title": "تحديث الاشتراك",
       "description": "يمكنك هنا تحديث تفضيلات اشتراكك أو إلغاء الاشتراك.",
@@ -560,6 +563,23 @@
   "Completed in the Last {{count}} Days_one": "المكتملة خلال اليوم الماضي",
   "None is planned, and none took place in the last {{count}} days.": "لا توجد صيانة مخطط لها، ولم تُجرَ أي صيانة خلال الأيام الـ{{count}} الماضية.",
   "None is planned, and none took place in the last {{count}} days._one": "لا توجد صيانة مخطط لها، ولم تُجرَ أي صيانة خلال اليوم الماضي.",
+  "A summary of uptime and incidents, every hour.": "ملخص لوقت التشغيل والحوادث، كل ساعة.",
+  "A summary of uptime and incidents, every {{count}} hours.": "ملخص لوقت التشغيل والحوادث، كل {{count}} من الساعات.",
+  "A summary of uptime and incidents, every {{count}} hours._one": "ملخص لوقت التشغيل والحوادث، كل {{count}} ساعة.",
+  "A summary of uptime and incidents, every day.": "ملخص لوقت التشغيل والحوادث، كل يوم.",
+  "A summary of uptime and incidents, every {{count}} days.": "ملخص لوقت التشغيل والحوادث، كل {{count}} من الأيام.",
+  "A summary of uptime and incidents, every {{count}} days._one": "ملخص لوقت التشغيل والحوادث، كل {{count}} يوم.",
+  "A summary of uptime and incidents, every week.": "ملخص لوقت التشغيل والحوادث، كل أسبوع.",
+  "A summary of uptime and incidents, every {{count}} weeks.": "ملخص لوقت التشغيل والحوادث، كل {{count}} من الأسابيع.",
+  "A summary of uptime and incidents, every {{count}} weeks._one": "ملخص لوقت التشغيل والحوادث، كل {{count}} أسبوع.",
+  "A summary of uptime and incidents, every month.": "ملخص لوقت التشغيل والحوادث، كل شهر.",
+  "A summary of uptime and incidents, every {{count}} months.": "ملخص لوقت التشغيل والحوادث، كل {{count}} من الأشهر.",
+  "A summary of uptime and incidents, every {{count}} months._one": "ملخص لوقت التشغيل والحوادث، كل {{count}} شهر.",
+  "A summary of uptime and incidents, every year.": "ملخص لوقت التشغيل والحوادث، كل سنة.",
+  "A summary of uptime and incidents, every {{count}} years.": "ملخص لوقت التشغيل والحوادث، كل {{count}} من السنوات.",
+  "A summary of uptime and incidents, every {{count}} years._one": "ملخص لوقت التشغيل والحوادث، كل {{count}} سنة.",
+  "The next one is sent on {{date}} and covers {{startDate}} to {{endDate}}.": "يُرسل التقرير التالي في {{date}} ويغطي الفترة من {{startDate}} إلى {{endDate}}.",
+  "The next one is sent on {{date}} and covers {{coveredDate}}.": "يُرسل التقرير التالي في {{date}} ويغطي {{coveredDate}}.",
   "serverMessages": {
     "signInToView": "ليس لديك صلاحية الوصول إلى صفحة الحالة هذه. يُرجى تسجيل الدخول لعرضها.",
     "sessionExpired": "انتهت الجلسة. يُرجى تسجيل الدخول مرة أخرى.",

@@ -39,6 +39,8 @@ export function getChartValueAxes(input: {
   yAxis: YAxis;
   secondYAxis?: SecondYAxis | undefined;
   ownScaleYAxes?: Array<OwnScaleYAxis> | undefined;
+  // What each axis keeps when its ticks are short (ChartAxesRoom).
+  minWidthInPx?: number | undefined;
 }): ChartValueAxes {
   const ownScaleYAxes: Array<OwnScaleYAxis> = (
     input.ownScaleYAxes || []
@@ -92,6 +94,7 @@ export function getChartValueAxes(input: {
         formatter: input.yAxis.options.formatter,
         min: input.yAxis.options.min,
         max: input.yAxis.options.max,
+        minWidthInPx: input.minWidthInPx,
       }),
       secondYAxis: undefined,
       ownScales: ownScales,
@@ -117,6 +120,7 @@ export function getChartValueAxes(input: {
       formatter: input.yAxis.options.formatter,
       min: input.yAxis.options.min,
       max: input.yAxis.options.max,
+      minWidthInPx: input.minWidthInPx,
     }),
     secondYAxis: {
       categories: secondAxisData.map((series: SeriesPoint): string => {
@@ -128,6 +132,7 @@ export function getChartValueAxes(input: {
         formatter: second.options.formatter,
         min: second.options.min,
         max: second.options.max,
+        minWidthInPx: input.minWidthInPx,
       }),
       autoMinValue: second.options.min === "auto",
       minValue:

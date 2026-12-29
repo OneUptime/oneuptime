@@ -12,6 +12,7 @@ This directory records the foundational architectural decisions for the clean Ru
 | [ADR-004](ADR-004-saml-xmldsig-and-wasm-sandbox.md) | SAML 2.0 XML-DSig Verification & QuickJS-in-WASM Customer Script Sandbox             | Amended             |
 | [ADR-005](ADR-005-home-rust-architecture.md)        | Marketing Site & Blog (`packages/Home` → `ou-home` / `oneuptime-home`) Architecture  | Implemented         |
 | [ADR-006](ADR-006-outgoing-tls-on-openssl.md)       | OpenSSL for the TLS Connections the Server and the Probe Open to Others              | Accepted            |
+| [ADR-007](ADR-007-rows-as-lines-of-json.md)         | Rows Go to ClickHouse as Lines of JSON, Not as RowBinary                             | Accepted            |
 
 Supporting checklists:
 

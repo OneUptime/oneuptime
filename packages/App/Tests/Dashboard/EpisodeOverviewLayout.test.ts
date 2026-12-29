@@ -699,8 +699,9 @@ describe("episode header", () => {
       expect(source).toContain(
         `memberNoun: "${page.memberModel.toLowerCase()}"`,
       );
+      // The next state, Resolve and the rest by the rule every header shares.
       expect(source).toContain(
-        'moreMenuTitle={translationKey("Move episode to")}',
+        `getEventHeaderStateActions({ kind: EventStateKind.${page.memberModel}Episode,`,
       );
     },
   );

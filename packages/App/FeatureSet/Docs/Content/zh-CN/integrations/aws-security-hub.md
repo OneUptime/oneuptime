@@ -1,9 +1,10 @@
 # AWS Security Hub
 
-把 [AWS Security Hub](https://aws.amazon.com/security-hub/) 的发现结果导入 OneUptime 的安全事件：GuardDuty、Inspector、Macie 和 IAM Access Analyzer 的发现结果，Security Hub 自己的控制检查，以及合作伙伴产品的发现结果。在那里，你可以把它们与日志、追踪和指标放在一起搜索，与其他所有来源进行关联分析，并为重要的发现结果呼叫值班人员。OneUptime 使用你创建的、只允许一个只读操作的访问密钥读取它们，不会在 AWS 中更改任何内容。无需设置代理、EventBridge 规则或 S3 导出。
+把 [AWS Security Hub](https://aws.amazon.com/security-hub/) 的发现结果导入 OneUptime 的安全事件：GuardDuty、Inspector、Macie 和 IAM Access Analyzer 的发现结果，Security Hub 自己的控制检查，以及合作伙伴产品的发现结果。在那里，你可以把它们与日志、追踪和指标放在一起搜索，与其他所有来源进行关联分析，并为重要的发现结果呼叫值班人员。OneUptime 使用你只允许一个只读操作的访问密钥或 IAM 角色读取它们，不会在 AWS 中更改任何内容。无需设置代理、EventBridge 规则或 S3 导出。
 
 :::cards
 - [设置连接](#设置连接): 一个 IAM 策略、一个访问密钥，以及连接的表单。
+- [登录 IAM 角色](#登录-iam-角色): 读取另一个 AWS 账户，或者不在 OneUptime 中存储任何密钥。
 - [导入的内容](#导入的内容): 每个发现结果如何成为一个安全事件。
 - [轮询的工作方式](#轮询的工作方式): 每次轮询读取的时间窗口，以及它为何与上一个窗口重叠 10 分钟。
 - [故障排除](#故障排除): 每个错误的含义，以及需要更改什么。
@@ -14,7 +15,7 @@
 ```mermaid title="从发现结果到安全事件"
 flowchart TB
     finding["服务或控制检查<br/>创建发现结果"] --> poll["OneUptime 按<br/>连接的间隔<br/>轮询"]
-    poll --> sign["用你的访问密钥<br/>为请求签名"]
+    poll --> sign["用你的密钥或角色<br/>为请求签名"]
     sign --> list["列出上次以来<br/>创建的发现结果"]
     list --> event["每个都存储为<br/>Detection 或<br/>Compliance Finding"]
 ```
@@ -27,10 +28,11 @@ OneUptime 每分钟轮询一次已过轮询间隔的每个已启用连接。一�
 - 一个在你要连接的区域中启用了 Security Hub 的 AWS 账户。Security Hub 是区域性的：一个连接读取的是一个账户在一个区域中持有的发现结果。
 - 要通过一个连接读取每个账户和每个区域的发现结果，需要使用 Security Hub 的委派管理员账户，在其主区域中并开启[跨区域聚合](https://docs.aws.amazon.com/securityhub/latest/userguide/finding-aggregation.html)。**Security Hub → Settings → Regions** 会显示主区域。
 - 从 OneUptime 应用和工作进程到 `securityhub.<region>.amazonaws.com`（中国区域为 `securityhub.<region>.amazonaws.com.cn`）的出站 HTTPS，以及这些主机上准确的时钟：AWS 会拒绝签名时间偏差超过 5 分钟的请求。
+- 要登录 IAM 角色，还需要到 AWS STS 的出站 HTTPS：`sts.us-east-1.amazonaws.com`；GovCloud 区域为 `sts.us-gov-west-1.amazonaws.com`，中国区域为 `sts.cn-north-1.amazonaws.com.cn`。
 
 ## 设置连接
 
-连接使用 IAM 访问密钥为它的请求签名。密钥的身份只需要一个操作 `securityhub:GetFindings`，不需要其他任何权限：连接从不更改发现结果。
+连接使用 IAM 访问密钥为它的请求签名。密钥的身份只需要一个操作 `securityhub:GetFindings`，不需要其他任何权限：连接从不更改发现结果。它也可以在读取之前[登录一个 IAM 角色](#登录-iam-角色)；在你自己的服务器上，还可以[完全不存储密钥](#不在-oneuptime-中存储密钥)。
 
 :::steps
 ### 允许读取发现结果
@@ -70,13 +72,119 @@ OneUptime 每分钟轮询一次已过轮询间隔的每个已启用连接。一�
 | 设置 | 填写什么 |
 | --- | --- |
 | **区域** | 区域代码，例如 `us-east-1`、`eu-central-1` 或 `us-gov-west-1`：读取其他账户的发现结果时，填写管理员账户的主区域。 |
+| **OneUptime 的登录方式** | 使用 **访问密钥**，或者以 **此服务器的 AWS 身份** 登录，后者不存储任何密钥。只有在[允许这样做](#不在-oneuptime-中存储密钥)的服务器上，表单才会询问此项。 |
 | **访问密钥 ID** | 密钥的 ID：16 到 128 个字母或数字，通常是以 `AKIA` 开头的 20 个字符，临时凭据则以 `ASIA` 开头。 |
+| **IAM 角色 ARN** | 可选：OneUptime 在读取之前[登录](#登录-iam-角色)的角色。使用访问密钥时，它位于 **更多字段** 下。 |
 | **秘密访问密钥** | 密钥的秘密部分。它会被加密，API 从不返回它，也不会再次显示。要替换它，请在连接上使用 **更新凭据**。 |
 | **会话令牌** | 仅用于需要它的临时凭据：没有它时 `ASIA` 密钥会被拒绝，有它时 `AKIA` 密钥会被拒绝。 |
 
-来自 `aws sts assume-role` 或 `aws sts get-session-token` 的临时凭据会过期，对于代入的角色最多 12 小时，之后轮询会停止，直到你用 **更新凭据** 粘贴新的凭据。使用这个范围很窄的策略的长期密钥，按你自己的计划轮换，就能让轮询无人值守地持续进行。要从临时凭据切换到长期密钥，请在 **更新凭据** 中输入新密钥，并打开 **删除已存储的会话令牌**。
+来自 `aws sts assume-role` 或 `aws sts get-session-token` 的临时凭据会过期，对于代入的角色最多 12 小时，之后轮询会停止，直到你用 **更新凭据** 粘贴新的凭据。要让轮询无人值守地持续进行，可以让 OneUptime [自己登录该角色](#登录-iam-角色)，或者使用带有这个范围很窄的策略的长期密钥，按你自己的计划轮换。要从临时凭据切换到长期密钥，请在 **更新凭据** 中输入新密钥，并打开 **删除已存储的会话令牌**。
 
 **轮询** 步骤还有可选的 **描述**、**轮询间隔（分钟）**（`1` 到 `1440` 之间的整数，初始为 `5`），以及初始为开启的 **已启用**。
+
+## 登录 IAM 角色
+
+连接可以在读取之前登录一个 IAM 角色，例如当你的访问密钥属于另一个账户时，登录 Security Hub 管理员账户中的角色。该角色的每个会话持续一小时，OneUptime 会在会话结束之前获取下一个。
+
+:::steps
+### 创建角色
+
+在你要读取其发现结果的账户中，创建一个角色，使用 [设置连接](#设置连接) 中的策略 `OneUptimeSecurityHubRead`，以及类似下面的信任策略：
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Principal": { "AWS": "arn:aws:iam::123456789012:root" },
+      "Action": "sts:AssumeRole",
+      "Condition": {
+        "StringEquals": {
+          "sts:ExternalId": "oneuptime-0123456789abcdef0123456789abcdef"
+        }
+      }
+    }
+  ]
+}
+```
+
+表单中已经准备好可供复制的信任策略，其中带有你项目自己的外部 ID：在 **IAM 角色 ARN** 下打开 **在 AWS 中设置角色**。使用访问密钥时，请用该密钥所属的 AWS 账户替换 `123456789012`。
+
+### 允许 OneUptime 登录该角色
+
+把下面的策略（换成你的角色的 ARN）附加到访问密钥的用户，或者附加到你的 OneUptime 服务器运行所用的角色：
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": "sts:AssumeRole",
+      "Resource": "arn:aws:iam::123456789012:role/OneUptimeSecurityHub"
+    }
+  ]
+}
+```
+
+它不需要其他任何权限：读取发现结果的是该角色。
+
+### 输入角色
+
+在连接的表单中，把该角色的 ARN 填入 **IAM 角色 ARN**，然后点击 **测试这些设置**。**Sign in to the IAM role** 是一项单独的检查，因此你能看出需要修正哪一边。
+:::
+
+外部 ID 属于你的项目，并不是机密。当 OneUptime 以它自己的服务器身份登录时，它会拒绝信任策略不要求该 ID 的角色：服务器上的所有项目都以同一个身份登录，因此任何知道该角色 ARN 的项目都可能读取你的账户。这项检查大约每天进行一次，并在该角色的 CloudTrail 中显示为一条针对 `sts:AssumeRole` 的 `AccessDenied`。
+
+## 不在 OneUptime 中存储密钥
+
+在你自己运行的服务器上，连接可以用服务器已有的 AWS 身份登录，例如它在 Amazon EKS 上的 Pod 的 IAM 角色。不会存储任何密钥，凭据会自动续期。[使用服务器的 IAM 角色登录](/docs/emails/email-providers#使用服务器的-iam-角色登录) 介绍了如何在 Amazon EKS、ECS 和 EC2 上以及 AWS 之外以某个角色运行 OneUptime。
+
+> [!WARNING]
+> 服务器的所有项目共用一个 AWS 身份。一旦允许这样做，任何能在任一项目中添加连接的人，都可以读取该身份能读取的发现结果。如果服务器上有些项目属于不应看到这些内容的人，请保持关闭。OneUptime Cloud 从不允许这样做。
+
+在运行服务器的人允许之前，它是关闭的：
+
+:::tabs
+@tab Docker Compose
+在 `config.env` 中设置它，然后运行 `npm start`：
+
+```bash title="config.env"
+SECURITY_EVENT_CONNECTIONS_ALLOW_SERVER_AWS_IDENTITY=true
+```
+@tab Kubernetes
+在你的 Helm values 中设置它，然后运行 `helm upgrade`：
+
+```yaml title="values.yaml"
+securityEventConnections:
+  allowServerAwsIdentity: true
+```
+:::
+
+连接的表单现在会询问 **OneUptime 的登录方式**。选择 **此服务器的 AWS 身份**，表单就不会要求任何密钥。如果没有 **IAM 角色 ARN**，读取发现结果的是服务器自己的角色，它需要策略 `OneUptimeSecurityHubRead`。如果有，OneUptime 会先登录该角色。当服务器在 `CLOUD_CONNECT_AWS_ACCESS_KEY_ID` 中有 [Cloud Connect](/docs/telemetry/cloud-accounts) 访问密钥时，登录该角色的是这个密钥的用户。
+
+再次关闭该设置后，这些连接会在下一次轮询时停止。要继续使用，请为它们各自设置访问密钥。
+
+### 使用 Terraform
+
+[Terraform 提供程序](/docs/terraform/index) 中的同一个连接。没有需要存储的密钥，因此 `secrets` 是一个空对象：
+
+```hcl title="security-hub.tf"
+resource "oneuptime_security_event_connection" "security_hub" {
+  name           = "Security Hub"
+  provider_value = "aws-security-hub"
+
+  config = jsonencode({
+    region     = "us-east-1"
+    authMethod = "server-identity"
+    roleArn    = "arn:aws:iam::123456789012:role/OneUptimeSecurityHub"
+  })
+  secrets = jsonencode({})
+}
+```
+
+要使用访问密钥登录，请省略 `authMethod`，在 `config` 中添加 `accessKeyId`，并把 `secretAccessKey` 放入 `secrets`。无论哪种方式，`roleArn` 都是可选的。
 
 ## 导入的内容
 
@@ -151,7 +259,8 @@ Stopped after 20 findings requests (the per-run request limit) before the window
 | 检查 | 检查的内容 |
 | --- | --- |
 | **配置** | 每项设置都存在且格式正确。此项失败时不会连接任何地方。 |
-| **Authenticate with AWS** | AWS 接受一个针对过去 24 小时内创建的某个发现结果的已签名 `GetFindings` 请求。AWS 先检查签名，再检查 IAM 策略，所以即使被策略拒绝，这项检查也会通过：密钥是正确的。 |
+| **Authenticate with AWS** | AWS 接受一个针对过去 24 小时内创建的某个发现结果的已签名 `GetFindings` 请求。AWS 先检查签名，再检查 IAM 策略，所以即使被策略拒绝，这项检查也会通过：密钥是正确的。使用角色时：AWS 接受登录该角色的身份。 |
+| **Sign in to the IAM role** | 仅在有角色时：它的信任策略允许 OneUptime 使用你项目的外部 ID 登录。 |
 | **Read findings** | Security Hub 响应了该请求：该身份可以调用 `securityhub:GetFindings`，并且该区域中已启用 Security Hub。 |
 | **Findings available to import** | 过去 24 小时和过去 7 天内创建了多少个发现结果，各统计一页（100 个），所以 `100+` 表示更多。7 天内一个都没有是警告，而不是失败。 |
 | **Background workers**、**Poll scheduler**、**Security event storage** | OneUptime 自身的一侧：有进程在处理 Worker 队列的作业，轮询作业每分钟运行一次，安全事件存储能够响应。 |
@@ -161,9 +270,18 @@ Stopped after 20 findings requests (the per-run request limit) before the window
 
 ## 故障排除
 
-连接的 **最近错误** 会保留完整的错误消息（凭据已隐去），前面带有一个指明失败步骤的前缀。连接出错时，在它的 **操作** 列中选择 **查看错误** 来阅读，并在对话框中用 **复制错误** 复制。每条消息都以 `AWS Security Hub findings request` 开头；请阅读后面的内容。
+连接的 **最近错误** 会保留完整的错误消息（凭据已隐去），前面带有一个指明失败步骤的前缀。连接出错时，在它的 **操作** 列中选择 **查看错误** 来阅读，并在对话框中用 **复制错误** 复制。以 `AWS Security Hub findings request` 开头的消息与读取发现结果有关：请在下面查找它后面的内容。其他消息与登录角色或以服务器身份登录有关。
 
-:::details Last Error 显示 `failed (HTTP 401)` 或 `failed (HTTP 403)`
+:::details 最近错误提到角色、访问密钥或服务器的 AWS 身份
+- `AWS did not let the access key sign in to the role` 或 `AWS did not let OneUptime sign in to the role`：该角色不存在，它的信任策略写的是另一个账户或另一个外部 ID，或者登录的身份没有对它执行 `sts:AssumeRole` 的权限。请将两个策略与 [登录 IAM 角色](#登录-iam-角色) 进行比较。
+- `The role lets OneUptime sign in without your project's external ID`：把 **在 AWS 中设置角色** 里的 `sts:ExternalId` 条件添加到该角色的信任策略中。然后运行 **测试连接**，它会立即再次检查该角色。
+- `AWS did not accept the access key`：密钥输入有误、已被删除或停用，或者它的临时凭据已过期。请用 **更新凭据** 保存新的密钥。
+- `This OneUptime does not let connections sign in as its own AWS identity`：服务器的设置已关闭。请让运行服务器的人[允许这样做](#不在-oneuptime-中存储密钥)，或者为连接设置访问密钥。
+- `This server has no AWS credentials of its own that work` 或 `AWS did not accept this server's own AWS credentials`：服务器没有以任何 IAM 角色运行，或者它的凭据不正确。服务器的日志会说明它尝试了什么。
+- `AWS did not answer while OneUptime signed in to the role`：检查 OneUptime 应用和工作进程与 AWS STS 之间的 DNS、防火墙和代理，AWS STS 的地址见 [开始之前](#开始之前)。
+:::
+
+:::details 最近错误显示 `failed (HTTP 401)` 或 `failed (HTTP 403)`
 AWS 拒绝了请求。消息会引用 AWS 的错误代码，如果 AWS 没有发送代码，则引用 AWS 自己的说法：
 
 - `AccessDeniedException`，或 `is not authorized to perform`：密钥是正确的，但它的身份不能调用 `securityhub:GetFindings`。请附加 [设置连接](#设置连接) 中的策略。权限边界或服务控制策略也可能拒绝它。
@@ -175,23 +293,23 @@ AWS 拒绝了请求。消息会引用 AWS 的错误代码，如果 AWS 没有发
 - 完全没有代码：AWS 没有说明是密钥还是策略拒绝了它。请先检查密钥，再检查策略。
 :::
 
-:::details Last Error 显示 `failed (HTTP ...)` 和其他状态
+:::details 最近错误显示 `failed (HTTP ...)` 和其他状态
 - `HTTP 404`：在 **区域** 指定的区域中，没有 Security Hub 端点作出响应。请与 AWS 控制台的区域菜单进行比较：应该是 `us-east-1`，而不是 `us-east1` 或 `N. Virginia`。
 - `HTTP 429`：账户达到了 Security Hub 的限制，即每个区域每秒 3 个 `GetFindings` 请求。下一次轮询会重试。如果这种情况持续发生，请找找是否有其他工具或连接在读取同一个账户和区域。
 - `HTTP 5xx`：Security Hub 自身出现了问题。下一次轮询会重试。
 - `HTTP 400`：Security Hub 拒绝了查询，而查询是由 OneUptime 构建的，与你的设置无关。请把消息发送给 OneUptime 支持团队。
 :::
 
-:::details Last Error 显示 `returned` 或 `did not complete`
+:::details 最近错误显示 `returned` 或 `did not complete`
 - `returned a non-JSON body` 或 `returned an unrecognized response shape`：响应的不是 Security Hub，而是其他东西，例如代理的登录页面或会改写响应的网关。这会被报告出来，而不是当作空窗口处理，所以游标永远不会越过没人读过的发现结果。
 - `did not complete`：请求没有得到响应：超时、无法解析的名称、OneUptime 不信任的证书，或者被拒绝的地址。Security Hub 的端点是公开的，所以请检查 OneUptime 应用和工作进程与 `securityhub.<region>.amazonaws.com` 之间的 DNS、防火墙和代理。
 :::
 
-:::details Last Polled 为 Never 且 Last Error 为空
+:::details 最近轮询为从未且最近错误为空
 这个连接还没有完成过任何轮询。运行 **测试连接**：它的 **Background workers** 和 **Poll scheduler** 检查会指出原因。在自托管安装中，常见原因是应用上设置了 `DISABLE_QUEUE_WORKERS=true`，却没有单独的工作进程部署来处理作业：把它设为 `false`，或运行工作进程部署（Helm：`worker.enabled: true`）。
 :::
 
-:::details 运行为 Partial
+:::details 运行为 部分
 - `Stopped after 20 findings requests`：窗口中的发现结果超过了一次运行能读取的 2,000 个。不会丢失任何内容：下一次轮询会从读取的最后一个发现结果之后开始。一次又一次轮询都保持 **部分** 的连接正在追赶积压的内容，它的 **最近轮询** 和 **最近导入的事件** 会不断前进。如果它始终追不上，说明该账户在每个轮询间隔内创建的发现结果超过 2,000 个：请缩短 **轮询间隔（分钟）**。
 - `More records were created in the one minute from ... than one poll can read`：轮询越过了这一分钟。请在 **诊断** 中用 **导入此时间范围** 导入它。一次导入读取的量与一次轮询相同。
 :::

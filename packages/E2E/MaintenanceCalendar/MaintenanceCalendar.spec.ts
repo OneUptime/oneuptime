@@ -790,7 +790,7 @@ test.describe("external calendars on the calendar", () => {
     await shot(page, "calendar-external-busy");
   });
 
-  test("in the week, a keyboard stops on the project's events but never on another calendar's", async ({
+  test("in the week, a keyboard stops once on each of the project's events and never on another calendar's", async ({
     page,
   }: {
     page: Page;
@@ -801,7 +801,8 @@ test.describe("external calendars on the calendar", () => {
     await calendarSettled(page);
     await expect(overlayEvent(page, "Payments release window")).toBeVisible();
 
-    const blocks: Array<{ overlay: boolean; tabIndex: number; role: string }> =
+    // What Tab reaches in each block, the block itself included.
+    const blocks: Array<{ overlay: boolean; stops: Array<string> }> =
       await calendar(page)
         .locator(".rbc-time-content .rbc-event")
         .evaluateAll((elements: Array<Element>) => {
@@ -810,8 +811,13 @@ test.describe("external calendars on the calendar", () => {
               overlay: element.classList.contains(
                 "oneuptime-calendar-event--overlay",
               ),
-              tabIndex: (element as HTMLElement).tabIndex,
-              role: element.getAttribute("role") || "",
+              stops: [element, ...Array.from(element.querySelectorAll("*"))]
+                .filter((each: Element) => {
+                  return (each as HTMLElement).tabIndex >= 0;
+                })
+                .map((each: Element) => {
+                  return each.getAttribute("data-testid") || each.className;
+                }),
             };
           });
         });
@@ -820,12 +826,15 @@ test.describe("external calendars on the calendar", () => {
       blocks.filter((block: { overlay: boolean }) => {
         return block.overlay;
       }),
-    ).toEqual([{ overlay: true, tabIndex: -1, role: "" }]);
+    ).toEqual([{ overlay: true, stops: [] }]);
+    // On its button, which opens it, and not on the block around that first.
     expect(
       blocks.filter((block: { overlay: boolean }) => {
         return !block.overlay;
       }),
-    ).toEqual([{ overlay: false, tabIndex: 0, role: "button" }]);
+    ).toEqual([
+      { overlay: false, stops: ["scheduled-maintenance-calendar-event"] },
+    ]);
   });
 
   test("Calendar settings under the toggles leads to Calendar Settings", async ({
@@ -1271,7 +1280,7 @@ test.describe("the month", () => {
 
     await expect(event).toHaveAttribute(
       "aria-label",
-      "Database upgrade, Scheduled",
+      "Database upgrade, Scheduled, Oct 20, 2026, 22:00 UTC to Oct 21, 2026, 01:00 UTC",
     );
     await expect(event).toHaveAttribute("aria-haspopup", "dialog");
     await expect(event).toHaveAttribute("aria-expanded", "false");

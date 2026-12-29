@@ -20,7 +20,7 @@ terraform {
   required_providers {
     oneuptime = {
       source  = "oneuptime/oneuptime"
-      version = "~> 18.0"
+      version = "~> 19.0"
     }
   }
 }

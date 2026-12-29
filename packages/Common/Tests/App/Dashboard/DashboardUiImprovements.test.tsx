@@ -281,7 +281,8 @@ describe("DashboardBaseComponent section headers and tactile edit mode", () => {
 
     expect(card).not.toHaveClass("rounded-xl", "border");
     expect(card.style.boxShadow).toBe("none");
-    expect(screen.getByText("Error Analysis")).toHaveClass(
+    // The line the words stand on: they are in a span that cuts them short.
+    expect(screen.getByText("Error Analysis").parentElement).toHaveClass(
       "justify-start",
       "border-b",
       "border-gray-200",

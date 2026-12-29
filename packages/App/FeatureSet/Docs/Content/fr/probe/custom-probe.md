@@ -587,6 +587,7 @@ La sonde lit ses réglages dans son environnement au démarrage : modifiez-en un
 | `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` | `25` | Nombre d'appareils réseau que la sonde interroge à la fois. Augmentez-le pour une sonde qui interroge de nombreux appareils. |
 | `PROBE_MAX_CONCURRENT_TRACEROUTES` | `8` | Nombre maximal de traceroutes que la sonde lance à la fois après des vérifications de moniteurs réseau en échec, de 1 à 64. |
 | `PROBE_HOLD_RESULTS_WHEN_OFFLINE` | `true` | Réglez sur `false` pour signaler chaque vérification en échec d'une adresse publique pendant que la sonde a perdu l'accès à Internet qu'elle avait, au lieu de retenir son résultat jusqu'au retour de la sonde. Voir [Quand une sonde perd son accès à Internet](#quand-une-sonde-perd-son-accès-à-internet). |
+| `PROBE_INTERNET_ACCESS_CHECK_ENABLED` | `true` | Réglez sur `false` dans un réseau sans accès à Internet : la sonde ne demande alors à aucun site sur Internet si elle est en ligne, et signale chaque vérification en échec telle quelle. Voir [Quand une sonde perd son accès à Internet](#quand-une-sonde-perd-son-accès-à-internet). |
 
 Les limites dans lesquelles tourne un moniteur synthétique (combien tournent à la fois, leur mémoire et leur disque) figurent sur la page [Surveillance synthétique](/docs/monitor/synthetic-monitor).
 
@@ -725,7 +726,9 @@ Une sonde qui joint Internet vérifie qu'elle le joint toujours, à son démarra
 
 Définissez `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false` pour signaler chaque vérification en échec telle quelle. Une sonde qui n'a joint aucun de ces sites depuis son démarrage, comme une sonde dans un réseau isolé (air-gapped), ne retient jamais de résultat : elle signale chaque vérification comme elle l'a toujours fait.
 
-Pour les sondes qu'un OneUptime auto-hébergé fait tourner, définissez `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` dans `config.env` avec Docker Compose (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` pour la sonde nommée par `GLOBAL_PROBE_2_NAME`) et lancez `npm start`, ou définissez `probes.<name>.holdResultsWhenOffline: false` dans les valeurs du chart Helm et lancez `helm upgrade`.
+Dans un réseau tenu à l'écart d'Internet, définissez `PROBE_INTERNET_ACCESS_CHECK_ENABLED=false`, pour que votre pare-feu ne voie aucune tentative de joindre ces sites. La sonde n'en interroge alors aucun : ni à son démarrage, ni toutes les dix minutes, ni après une vérification en échec. Elle n'essaie pas non plus les serveurs de messagerie de Google, Microsoft et Apple, comme le fait une sonde qui ne peut pas envoyer de pings quand un serveur de messagerie sur Internet ne répond pas sur le port 25. Elle signale chaque vérification en échec telle quelle, et la page d'une sonde personnalisée indique **Vérification désactivée** sous **Accès à Internet**.
+
+Pour les sondes qu'un OneUptime auto-hébergé fait tourner, définissez `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` dans `config.env` avec Docker Compose (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` pour la sonde nommée par `GLOBAL_PROBE_2_NAME`) et lancez `npm start`, ou définissez `probes.<name>.holdResultsWhenOffline: false` dans les valeurs du chart Helm et lancez `helm upgrade`. `GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false` et `probes.<name>.internetAccessCheckEnabled: false` désactivent cette vérification de la même façon.
 
 Quand plusieurs sondes vérifient les mêmes moniteurs, OneUptime nomme aussi une sonde qui échoue là où les autres réussissent : plus de 80 % de ses vérifications d'au moins 10 moniteurs qu'une autre sonde a vus en ligne dans les 10 dernières minutes. Santé OneUptime l'indique, ainsi que la page d'une sonde personnalisée, sous **Autres sondes**.
 

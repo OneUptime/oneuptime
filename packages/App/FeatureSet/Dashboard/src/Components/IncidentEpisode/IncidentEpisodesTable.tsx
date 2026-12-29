@@ -14,6 +14,14 @@ import useBulkLabelActions from "Common/UI/Components/BulkUpdate/BulkLabelAction
 import useBulkOwnerActions from "Common/UI/Components/BulkUpdate/BulkOwnerActions";
 import useValueChangeActions from "Common/UI/Components/BulkUpdate/ValueChangeActions";
 import User from "Common/UI/Utils/User";
+import {
+  getAcknowledgedByElement,
+  getAcknowledgedByExportValue,
+} from "../EventView/AcknowledgedBy";
+import {
+  getAcknowledgedByFacet,
+  isStateSayingAcknowledged,
+} from "../EventView/Acknowledger";
 import useEventStateActions from "../EventView/useEventStateActions";
 import { EventStateKind } from "../EventView/EventStateKinds";
 import { isOwnedByViewer } from "../ResourceOwners/OwnedByViewer";
@@ -136,6 +144,7 @@ const IncidentEpisodesTable: FunctionComponent<ComponentProps> = (
     ownerTeamModelType: IncidentEpisodeOwnerTeam,
     resourceIdField: "incidentEpisodeId",
     showLabelsFacet: true,
+    extraFacets: [getAcknowledgedByFacet()],
   });
 
   /*
@@ -371,6 +380,7 @@ const IncidentEpisodesTable: FunctionComponent<ComponentProps> = (
                 _id: true,
                 name: true,
                 color: true,
+                isAcknowledgedState: true,
               },
             },
             title: "State",
@@ -419,6 +429,34 @@ const IncidentEpisodesTable: FunctionComponent<ComponentProps> = (
               }
 
               return <></>;
+            },
+          },
+          {
+            // Who has it in hand, as the incidents list says it (#21627).
+            field: {
+              acknowledgedByUser: {
+                _id: true,
+                name: true,
+                email: true,
+                profilePictureId: true,
+              },
+              acknowledgedByUserId: true,
+              acknowledgedByActorType: true,
+              acknowledgedAt: true,
+            },
+            title: "Acknowledged By",
+            type: FieldType.Entity,
+            hideBelowLargeScreen: true,
+            foldInto: "currentIncidentState",
+            foldsFirst: true,
+            showTitleWhenFolded: (item: IncidentEpisode): boolean => {
+              return !isStateSayingAcknowledged(item);
+            },
+            getElement: (item: IncidentEpisode): ReactElement => {
+              return getAcknowledgedByElement(item);
+            },
+            getExportValue: (item: IncidentEpisode): string => {
+              return getAcknowledgedByExportValue(item, translator);
             },
           },
           {

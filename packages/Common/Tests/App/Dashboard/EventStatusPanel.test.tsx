@@ -9,6 +9,8 @@ import {
   EVENT_HEADER_FACT_EDIT_HINT_CLASS_NAME,
   EVENT_HEADER_FACT_EDITOR_ATTRIBUTE,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/EventView/EventHeaderLayout";
+import { EventStateKind } from "../../../../App/FeatureSet/Dashboard/src/Components/EventView/EventStateKinds";
+import { getEventHeaderStateActions } from "../../../../App/FeatureSet/Dashboard/src/Components/EventView/EventHeaderStateActions";
 import { ButtonStyleType } from "../../../UI/Components/Button/Button";
 import "@testing-library/jest-dom";
 import {
@@ -24,6 +26,7 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
 import { Black, Red500 } from "../../../Types/BrandColors";
 import Color from "../../../Types/Color";
 import IconProp from "../../../Types/Icon/IconProp";
+import { createTranslator } from "../../../Types/Translator";
 import { StateListType } from "../../../Utils/StateOrder";
 
 // React's warning for list items without a (unique) key.
@@ -56,9 +59,9 @@ jest.mock("react-i18next", () => {
  * Incident, alert, and scheduled-maintenance detail pages all render their
  * state controls through EventStatusPanel. This suite deliberately exercises
  * that shared component through a real JSDOM render: the visual hierarchy is
- * only useful if the controls remain native buttons, the overflow exposes the
- * states that are not already visible, and both layouts keep the same
- * accessible action group.
+ * only useful if the controls remain native buttons, the chevron joined to
+ * the main one exposes the states that are not already visible, and both
+ * layouts keep the same accessible action group.
  */
 
 const CREATED_COLOR: Color = new Color("#64748b");
@@ -160,17 +163,28 @@ const getActionGroup: GetActionGroupFunction = (): HTMLElement => {
   return screen.getByRole("group", { name: "Event actions" });
 };
 
-type GetMoreActionsTriggerFunction = () => HTMLElement;
+type GetStateMenuTriggerFunction = () => HTMLElement;
 
-const getMoreActionsTrigger: GetMoreActionsTriggerFunction =
-  (): HTMLElement => {
-    return screen.getByRole("button", { name: "More actions" });
-  };
+// The chevron joined to the main state button.
+const getStateMenuTrigger: GetStateMenuTriggerFunction = (): HTMLElement => {
+  return screen.getByRole("button", { name: "Change State" });
+};
+
+type ExpectNoStateMenuFunction = () => void;
+
+const expectNoStateMenu: ExpectNoStateMenuFunction = (): void => {
+  expect(
+    screen.queryByRole("button", { name: "Change State" }),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.queryByTestId("event-header-split-button"),
+  ).not.toBeInTheDocument();
+};
 
 type OpenMenuFunction = () => HTMLElement;
 
 const openMenu: OpenMenuFunction = (): HTMLElement => {
-  fireEvent.click(getMoreActionsTrigger());
+  fireEvent.click(getStateMenuTrigger());
   return screen.getByRole("menu");
 };
 
@@ -226,7 +240,7 @@ afterEach(() => {
 });
 
 describe("EventStatusPanel action buttons", () => {
-  test("renders actions as native, fixed-height buttons in caller order", () => {
+  test("renders actions as native buttons of one height in caller order", () => {
     renderPanel();
 
     const group: HTMLElement = getActionGroup();
@@ -236,19 +250,20 @@ describe("EventStatusPanel action buttons", () => {
     const resolve: HTMLElement = within(group).getByRole("button", {
       name: "Resolve",
     });
-    const more: HTMLElement = within(group).getByRole("button", {
-      name: "More actions",
+    const otherStates: HTMLElement = within(group).getByRole("button", {
+      name: "Change State",
     });
 
     expect(acknowledge.tagName).toBe("BUTTON");
     expect(resolve.tagName).toBe("BUTTON");
     expect(acknowledge).toHaveAttribute("type", "button");
     expect(resolve).toHaveAttribute("type", "button");
-    expect(acknowledge).toHaveClass("h-9");
-    expect(resolve).toHaveClass("h-9");
+    expect(acknowledge).toHaveClass("min-h-9");
+    expect(resolve).toHaveClass("min-h-9");
 
     const controls: Array<HTMLElement> = within(group).getAllByRole("button");
-    expect(controls).toEqual([acknowledge, resolve, more]);
+    // The main button's own chevron comes right after it.
+    expect(controls).toEqual([acknowledge, otherStates, resolve]);
   });
 
   test("translates action labels and keeps the full label available when truncated", () => {
@@ -322,7 +337,7 @@ describe("EventStatusPanel action buttons", () => {
       });
 
       expect(button).toHaveClass(
-        "h-9",
+        "min-h-9",
         "border-gray-300",
         "bg-white",
         "text-gray-700",
@@ -391,10 +406,10 @@ describe("EventStatusPanel action buttons", () => {
     });
 
     expect(primary.tagName).toBe("BUTTON");
-    expect(primary).toHaveClass("h-9", "bg-indigo-600", "text-white");
+    expect(primary).toHaveClass("min-h-9", "bg-indigo-600", "text-white");
     expect(secondary.tagName).toBe("BUTTON");
     expect(secondary).toHaveClass(
-      "h-9",
+      "min-h-9",
       "border-gray-300",
       "bg-white",
       "text-gray-700",
@@ -404,7 +419,7 @@ describe("EventStatusPanel action buttons", () => {
   });
 });
 
-describe("EventStatusPanel overflow states", () => {
+describe("EventStatusPanel other states, on the main button", () => {
   test("excludes the current and visible-action states, preserves order, and deduplicates alternatives", () => {
     renderPanel({
       states: [
@@ -436,26 +451,92 @@ describe("EventStatusPanel overflow states", () => {
     fireEvent.click(getMenuChoice(menu, "Investigating"));
 
     expect(rendered.stateSelections).toEqual(["investigating"]);
+    // Picking from the menu does not press the button it is joined to.
+    expect(rendered.actionClicks).toEqual([]);
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
   });
 
-  test("uses the supplied overflow section title", () => {
-    renderPanel({ moreMenuTitle: "Move incident to" });
+  test("says what the menu is for", () => {
+    renderPanel();
 
-    const menu: HTMLElement = openMenu();
-
-    expect(within(menu).getByText("MOVE INCIDENT TO")).toBeInTheDocument();
+    expect(within(openMenu()).getByText("CHANGE STATE TO")).toBeInTheDocument();
   });
 
-  test("does not render overflow without a selection callback", () => {
-    renderPanel({ onStateSelect: undefined });
+  test("opens from a chevron joined to the main button, never from a ⋯ of its own", () => {
+    renderPanel();
 
+    const split: HTMLElement = screen.getByTestId("event-header-split-button");
+    const chevron: HTMLElement = getStateMenuTrigger();
+
+    expect(within(split).getAllByRole("button")).toEqual([
+      screen.getByRole("button", { name: "Acknowledge" }),
+      chevron,
+    ]);
+    expect(split).not.toContainElement(
+      screen.getByRole("button", { name: "Resolve" }),
+    );
+    expect(chevron).toHaveAttribute("type", "button");
+    expect(chevron).toHaveAttribute("title", "Change State");
+    expect(chevron).toHaveAttribute("aria-haspopup", "menu");
+    expect(chevron).toHaveAttribute("aria-expanded", "false");
     expect(
       screen.queryByRole("button", { name: "More actions" }),
     ).not.toBeInTheDocument();
+
+    fireEvent.click(chevron);
+
+    expect(chevron).toHaveAttribute("aria-expanded", "true");
   });
 
-  test("does not render overflow when every other state already has a visible action", () => {
+  test("the chevron wears its button's colours, and meets it without a gap", () => {
+    renderPanel();
+
+    const acknowledge: HTMLElement = screen.getByRole("button", {
+      name: "Acknowledge",
+    });
+    const chevron: HTMLElement = getStateMenuTrigger();
+
+    expect(chevron).toHaveClass("bg-indigo-600", "text-white", "min-h-9");
+    expect(chevron).toHaveClass("rounded-e-md", "-ms-px");
+    expect(acknowledge).toHaveClass("rounded-e-none");
+    cleanup();
+
+    // Beside a quiet main button ("Mark as Reviewed"), a quiet chevron.
+    renderPanel({
+      actions: [
+        {
+          stateId: "acknowledged",
+          label: "Acknowledge",
+          buttonStyle: ButtonStyleType.OUTLINE,
+        },
+      ],
+    });
+
+    expect(getStateMenuTrigger()).toHaveClass("bg-white", "border-gray-300");
+    expect(getStateMenuTrigger()).not.toHaveClass("bg-indigo-600");
+  });
+
+  test("a button without a chevron keeps its own corners", () => {
+    renderPanel();
+
+    expect(screen.getByRole("button", { name: "Resolve" })).not.toHaveClass(
+      "rounded-e-none",
+    );
+  });
+
+  test("has no menu without a selection callback", () => {
+    renderPanel({ onStateSelect: undefined });
+
+    expectNoStateMenu();
+    expect(screen.getByRole("button", { name: "Acknowledge" })).toHaveClass(
+      "rounded-md",
+    );
+    expect(screen.getByRole("button", { name: "Acknowledge" })).not.toHaveClass(
+      "rounded-e-none",
+    );
+  });
+
+  test("has no menu when every other state already has a visible action", () => {
     renderPanel({
       states: [
         makeState("created", "Created"),
@@ -464,20 +545,16 @@ describe("EventStatusPanel overflow states", () => {
       ],
     });
 
-    expect(
-      screen.queryByRole("button", { name: "More actions" }),
-    ).not.toBeInTheDocument();
+    expectNoStateMenu();
   });
 
-  test("does not render overflow when the current state is the only state", () => {
+  test("has no menu when the current state is the only state", () => {
     renderPanel({
       states: [makeState("created", "Created")],
       actions: [],
     });
 
-    expect(
-      screen.queryByRole("button", { name: "More actions" }),
-    ).not.toBeInTheDocument();
+    expectNoStateMenu();
   });
 
   test("does not offer backward transitions from an intermediate state", () => {
@@ -501,20 +578,7 @@ describe("EventStatusPanel overflow states", () => {
   test("does not render invalid backward transitions after resolution", () => {
     renderPanel({ currentStateId: "resolved", actions: [] });
 
-    expect(
-      screen.queryByRole("button", { name: "More actions" }),
-    ).not.toBeInTheDocument();
-  });
-
-  test("still renders overflow when alternatives exist but there are no visible actions", () => {
-    renderPanel({ actions: [] });
-
-    expect(getMoreActionsTrigger()).toBeInTheDocument();
-    expect(menuChoiceNames(openMenu())).toEqual([
-      "Acknowledged",
-      "Investigating",
-      "Resolved",
-    ]);
+    expectNoStateMenu();
   });
 
   test("keeps recovery alternatives available when the current state is missing", () => {
@@ -538,17 +602,29 @@ describe("EventStatusPanel overflow states", () => {
       { ...makeState("acknowledged", "Acknowledged"), order: 2 },
       { ...makeState("investigating", "Investigating"), order: 3 },
       { ...makeState("resolved", "Resolved", RESOLVED_COLOR), order: 4 },
-      // A state of the project's own after Resolved.
-      { ...makeState("closed", "Closed"), order: 5 },
+      // States of the project's own after Resolved.
+      { ...makeState("reviewed", "Reviewed"), order: 5 },
+      { ...makeState("closed", "Closed"), order: 6 },
     ];
   };
 
-  test("offers a resolved record only the project's own state after Resolved", () => {
+  const actionTo: (stateId: string, label: string) => EventStateAction = (
+    stateId: string,
+    label: string,
+  ): EventStateAction => {
+    return {
+      stateId: stateId,
+      label: label,
+      buttonStyle: ButtonStyleType.OUTLINE,
+    };
+  };
+
+  test("offers a resolved record only the project's own states after Resolved", () => {
     renderPanel({
       stateList: StateListType.IncidentState,
       states: placedStates(),
       currentStateId: "resolved",
-      actions: [],
+      actions: [actionTo("reviewed", "Mark as Reviewed")],
     });
 
     expect(menuChoiceNames(openMenu())).toEqual(["Closed"]);
@@ -562,14 +638,13 @@ describe("EventStatusPanel overflow states", () => {
       actions: [],
     });
 
-    expect(
-      screen.queryByRole("button", { name: "More actions" }),
-    ).not.toBeInTheDocument();
+    expectNoStateMenu();
   });
 
   test("goes by the states' places, not by the order they are handed in", () => {
-    const [created, acknowledged, investigating, resolved, closed] =
+    const [created, acknowledged, investigating, resolved, reviewed, closed] =
       placedStates() as [
+        EventStateItem,
         EventStateItem,
         EventStateItem,
         EventStateItem,
@@ -579,14 +654,21 @@ describe("EventStatusPanel overflow states", () => {
 
     renderPanel({
       stateList: StateListType.IncidentState,
-      states: [resolved, created, closed, investigating, acknowledged],
+      states: [
+        resolved,
+        created,
+        closed,
+        reviewed,
+        investigating,
+        acknowledged,
+      ],
       currentStateId: "acknowledged",
-      actions: [],
+      actions: [actionTo("resolved", "Resolve")],
     });
 
     expect(menuChoiceNames(openMenu())).toEqual([
-      "Resolved",
       "Closed",
+      "Reviewed",
       "Investigating",
     ]);
   });
@@ -600,12 +682,62 @@ describe("EventStatusPanel overflow states", () => {
         { ...makeState("ended", "Ended"), order: 3 },
         { ...makeState("completed", "Completed"), order: 4 },
       ],
-      currentStateId: "ended",
-      actions: [],
+      currentStateId: "ongoing",
+      actions: [actionTo("ended", "Mark as Ended")],
     });
 
     expect(menuChoiceNames(openMenu())).toEqual(["Completed"]);
   });
+
+  /*
+   * With the buttons the five headers hand in (getEventHeaderStateActions):
+   * every state the record may move into is on a button or in the menu.
+   */
+  test.each([
+    ["created", ["Acknowledge", "Change State", "Resolve"], "Investigating"],
+    ["acknowledged", ["Mark as Investigating", "Resolve"], null],
+    ["investigating", ["Resolve"], null],
+  ] as Array<[string, Array<string>, string | null]>)(
+    "an incident in %s shows %j",
+    (stateId: string, names: Array<string>, inMenu: string | null) => {
+      const flags: Record<string, Record<string, boolean>> = {
+        created: { isCreatedState: true },
+        acknowledged: { isAcknowledgedState: true },
+        resolved: { isResolvedState: true },
+      };
+      const states: Array<EventStateItem> = placedStates().slice(0, 4);
+
+      renderPanel({
+        states: states,
+        currentStateId: stateId,
+        actions: getEventHeaderStateActions({
+          kind: EventStateKind.Incident,
+          states: states.map((state: EventStateItem) => {
+            return {
+              _id: state.id,
+              name: state.name,
+              order: state.order,
+              ...flags[state.id],
+            };
+          }),
+          currentStateId: stateId,
+          translator: createTranslator(undefined, "en"),
+        }),
+      });
+
+      expect(
+        within(getActionGroup())
+          .getAllByRole("button")
+          .map((button: HTMLElement): string => {
+            return button.getAttribute("title") || "";
+          }),
+      ).toEqual(names);
+
+      if (inMenu) {
+        expect(menuChoiceNames(openMenu())).toEqual([inMenu]);
+      }
+    },
+  );
 });
 
 describe("EventStatusPanel disabled behavior", () => {
@@ -627,9 +759,9 @@ describe("EventStatusPanel disabled behavior", () => {
     expect(rendered.actionClicks).toEqual([]);
   });
 
-  test("makes overflow accessibly disabled and prevents mouse or keyboard opening", () => {
+  test("makes the chevron accessibly disabled and prevents mouse or keyboard opening", () => {
     const rendered: RenderedPanel = renderPanel({ isDisabled: true });
-    const trigger: HTMLElement = getMoreActionsTrigger();
+    const trigger: HTMLElement = getStateMenuTrigger();
 
     expect(trigger.tagName).toBe("BUTTON");
     expect(trigger).toBeDisabled();
@@ -644,19 +776,15 @@ describe("EventStatusPanel disabled behavior", () => {
 });
 
 describe("EventStatusPanel action-group layout", () => {
-  test("labels one group for every action: the buttons in a wrapping place of their own, the ⋯ after them", () => {
+  test("labels one group for every action, the buttons in a wrapping place of their own", () => {
     renderPanel();
 
     const group: HTMLElement = getActionGroup();
     const buttons: HTMLElement = screen.getByTestId("event-header-buttons");
-    const morePlace: HTMLElement = screen.getByTestId(
-      "event-header-more-place",
-    );
 
     expect(group).toHaveAttribute("aria-label", "Event actions");
     expect(group).toHaveAttribute("data-testid", "event-header-actions");
-    expect(group).toContainElement(buttons);
-    expect(group).toContainElement(morePlace);
+    expect(Array.from(group.children)).toEqual([buttons]);
     expect(buttons).toHaveClass(
       "flex",
       "min-w-0",
@@ -664,24 +792,37 @@ describe("EventStatusPanel action-group layout", () => {
       "flex-wrap",
       "justify-end",
     );
-    expect(
-      buttons.compareDocumentPosition(morePlace) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
     expect(within(buttons).getAllByRole("button")).toEqual([
       screen.getByRole("button", { name: "Acknowledge" }),
+      getStateMenuTrigger(),
       screen.getByRole("button", { name: "Resolve" }),
     ]);
-    expect(within(morePlace).getByRole("button")).toBe(getMoreActionsTrigger());
   });
 
-  test("keeps the overflow control aligned to the fixed action height", () => {
+  test("keeps the chevron as tall as its button, and wide enough for a finger on a touch screen", () => {
     renderPanel();
 
-    expect(getMoreActionsTrigger()).toHaveClass("h-9", "w-9");
+    expect(getStateMenuTrigger()).toHaveClass(
+      "min-h-9",
+      "w-9",
+      "shrink-0",
+      "[@media(pointer:coarse)]:w-11",
+    );
   });
 
-  test("constrains long state-action labels before truncating them, by the header's width", () => {
+  test("lays the main button and its chevron out as the one button they are", () => {
+    renderPanel();
+
+    // It grows on a phone and wraps with the others, never apart.
+    expect(screen.getByTestId("event-header-split-button")).toHaveClass(
+      "flex",
+      "max-w-full",
+      "flex-auto",
+      "[@container(min-width:36rem)]:flex-none",
+    );
+  });
+
+  test("gives a long state name a second line, and its button the whole of it", () => {
     renderPanel({
       actions: [
         {
@@ -704,10 +845,29 @@ describe("EventStatusPanel action-group layout", () => {
       "[@container(min-width:36rem)]:flex-none",
     );
     expect(button).not.toHaveClass("sm:max-w-80");
-    expect(button.querySelector("span")).toHaveClass("truncate");
+    expect(button).toHaveAttribute(
+      "title",
+      "A very long custom scheduled maintenance state label",
+    );
+
+    const words: HTMLElement | null = button.querySelector("span");
+    expect(words).toHaveClass("line-clamp-2", "whitespace-normal");
+    expect(words).not.toHaveClass("truncate");
   });
 
-  test("draws the More actions menu over the page, outside the header", () => {
+  test("keeps every other action to one line: its words are OneUptime's own", () => {
+    renderPanel({
+      secondaryActions: [
+        { id: "add-note", label: "Add Note", onClick: getJestMockFunction() },
+      ],
+    });
+
+    expect(
+      screen.getByRole("button", { name: "Add Note" }).querySelector("span"),
+    ).toHaveClass("truncate");
+  });
+
+  test("draws the menu of states over the page, outside the header", () => {
     renderPanel({ title: "Database connection failures" });
 
     const menu: HTMLElement = openMenu();
@@ -877,35 +1037,21 @@ describe("EventStatusPanel header layout, by its own width", () => {
     expect(longerWords).toBeGreaterThan(twoButtons);
   });
 
-  test("puts the ⋯ in the top corner below that width, with the pills keeping room for it", () => {
+  test("needs a wider header for the chevron, which is part of its button", () => {
     renderPanel({ title: "Database connection failures" });
+    const withChevron: number = besideWidth();
+    cleanup();
 
-    const { chips } = headerParts();
-    const morePlace: HTMLElement = screen.getByTestId(
-      "event-header-more-place",
-    );
-    const width: number = besideWidth();
-
-    expect(morePlace).toHaveClass(
-      "absolute",
-      "end-4",
-      "top-4",
-      "sm:end-5",
-      `[@container(min-width:${width}rem)]:static`,
-      `[@container(min-width:${width}rem)]:shrink-0`,
-    );
-    expect(chips).toHaveClass("pe-11", "min-h-9");
-  });
-
-  test("lets the pills take the whole row when there is no ⋯", () => {
     renderPanel({
       title: "Database connection failures",
-      states: [
-        makeState("created", "Created"),
-        makeState("acknowledged", "Acknowledged"),
-        makeState("resolved", "Resolved"),
-      ],
+      onStateSelect: undefined,
     });
+
+    expect(withChevron).toBeGreaterThan(besideWidth());
+  });
+
+  test("lets the pills take the whole row: nothing sits in the header's corner", () => {
+    renderPanel({ title: "Database connection failures" });
 
     expect(screen.queryByTestId("event-header-more-place")).toBeNull();
     expect(headerParts().chips).not.toHaveClass("pe-11");
@@ -1402,7 +1548,7 @@ describe("EventStatusPanel state change permissions", () => {
     fireEvent.click(screen.getByRole("button", { name: "Acknowledge" }));
 
     expect(rendered.actionClicks).toEqual(["acknowledged"]);
-    expect(getMoreActionsTrigger()).toBeEnabled();
+    expect(getStateMenuTrigger()).toBeEnabled();
     expect(
       document.querySelector('[data-testid$="-disabled-wrapper"]'),
     ).toBeNull();
@@ -1433,9 +1579,7 @@ describe("EventStatusPanel state change permissions", () => {
     expect(
       screen.getByTestId("incident-resolve-btn-disabled-wrapper"),
     ).toContainElement(resolve);
-    expect(
-      screen.queryByRole("button", { name: "More actions" }),
-    ).not.toBeInTheDocument();
+    expectNoStateMenu();
 
     fireEvent.click(acknowledgeWrapper);
     fireEvent.click(acknowledge);
@@ -1499,9 +1643,7 @@ describe("EventStatusPanel state change permissions", () => {
     expect(
       screen.queryByRole("button", { name: "Resolve" }),
     ).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: "More actions" }),
-    ).not.toBeInTheDocument();
+    expectNoStateMenu();
     expect(screen.getByRole("button", { name: "Join call" })).toBeEnabled();
   });
 
@@ -1536,7 +1678,7 @@ describe("EventStatusPanel state change permissions", () => {
     fireEvent.click(screen.getByRole("button", { name: "Resolve" }));
 
     expect(rendered.actionClicks).toEqual(["resolved"]);
-    expect(getMoreActionsTrigger()).toBeInTheDocument();
+    expect(getStateMenuTrigger()).toBeInTheDocument();
   });
 });
 
@@ -1897,8 +2039,8 @@ describe("EventStatusPanel header facts", () => {
  * on an alert is the first. They share the state buttons' row and size but
  * never their primary look, never reach onActionClick (which would open a
  * state-change modal for a state that does not exist), never change what the
- * "More actions" menu offers, and stay on screen when no state action is
- * left. A locked one explains itself through a hoverable, focusable wrapper,
+ * main button's menu offers, and stay on screen when no state action is left.
+ * A locked one explains itself through a hoverable, focusable wrapper,
  * because a disabled <button> cannot trigger a tooltip.
  */
 describe("EventStatusPanel secondary actions", () => {
@@ -2017,7 +2159,7 @@ describe("EventStatusPanel secondary actions", () => {
     expect(keyWarnings).toEqual([]);
   });
 
-  test("renders after the state buttons and before the More actions trigger", () => {
+  test("renders after the state buttons", () => {
     renderPanel({ secondaryActions: [makeSecondaryAction()] });
 
     const group: HTMLElement = getActionGroup();
@@ -2030,18 +2172,18 @@ describe("EventStatusPanel secondary actions", () => {
     const declare: HTMLElement = within(group).getByRole("button", {
       name: DECLARE_LABEL,
     });
-    const more: HTMLElement = within(group).getByRole("button", {
-      name: "More actions",
+    const otherStates: HTMLElement = within(group).getByRole("button", {
+      name: "Change State",
     });
 
     expect(within(group).getAllByRole("button")).toEqual([
       acknowledge,
+      otherStates,
       resolve,
       declare,
-      more,
     ]);
     // Beside the state buttons, in the same place - not nested further.
-    expect(declare.parentElement).toBe(acknowledge.parentElement);
+    expect(declare.parentElement).toBe(resolve.parentElement);
     expect(declare.parentElement).toBe(
       screen.getByTestId("event-header-buttons"),
     );
@@ -2063,7 +2205,11 @@ describe("EventStatusPanel secondary actions", () => {
   });
 
   test("uses the state buttons' base classes with the neutral, never the indigo, look", () => {
-    renderPanel({ secondaryActions: [makeSecondaryAction()] });
+    // Without other states to pick, the main button has no chevron joined to it.
+    renderPanel({
+      onStateSelect: undefined,
+      secondaryActions: [makeSecondaryAction()],
+    });
 
     const acknowledge: HTMLElement = getButton("Acknowledge");
     // DANGER renders neutral, so Resolve is the neutral reference.
@@ -2086,7 +2232,7 @@ describe("EventStatusPanel secondary actions", () => {
       });
 
     expect(baseClasses).toEqual(
-      expect.arrayContaining(["inline-flex", "h-9", "min-w-[7rem]"]),
+      expect.arrayContaining(["inline-flex", "min-h-9", "min-w-[7rem]"]),
     );
     expect(declare).toHaveClass(...baseClasses);
     expect(declare.className).toBe(resolve.className);
@@ -2193,7 +2339,7 @@ describe("EventStatusPanel secondary actions", () => {
     expect(rendered.actionClicks).toEqual([]);
   });
 
-  test("leaves the More actions menu exactly as it was", () => {
+  test("leaves the menu of states exactly as it was", () => {
     renderPanel();
 
     const withoutSecondary: Array<string> = menuChoiceNames(openMenu());
@@ -2213,14 +2359,13 @@ describe("EventStatusPanel secondary actions", () => {
     "does not hide the %s state from the menu when an action shares its id",
     (sharedId: string) => {
       renderPanel({
-        actions: [],
+        actions: defaultActions().slice(0, 1),
         secondaryActions: [
           makeSecondaryAction({ id: sharedId, label: "Look-alike" }),
         ],
       });
 
       expect(menuChoiceNames(openMenu())).toEqual([
-        "Acknowledged",
         "Investigating",
         "Resolved",
       ]);
@@ -2239,7 +2384,7 @@ describe("EventStatusPanel secondary actions", () => {
     expect(onDeclare).not.toHaveBeenCalled();
   });
 
-  test("does not conjure a More actions menu when every other state already has a button", () => {
+  test("does not conjure a menu when every other state already has a button", () => {
     renderPanel({
       states: [
         makeState("created", "Created"),
@@ -2249,9 +2394,7 @@ describe("EventStatusPanel secondary actions", () => {
       secondaryActions: [makeSecondaryAction()],
     });
 
-    expect(
-      screen.queryByRole("button", { name: "More actions" }),
-    ).not.toBeInTheDocument();
+    expectNoStateMenu();
     expect(within(getActionGroup()).getAllByRole("button")).toEqual([
       getButton("Acknowledge"),
       getButton("Resolve"),
@@ -2308,8 +2451,8 @@ describe("EventStatusPanel secondary actions", () => {
 
       expect(within(group).getAllByRole("button")).toEqual([
         getButton("Acknowledge"),
+        getStateMenuTrigger(),
         getButton("Resolve"),
-        getMoreActionsTrigger(),
       ]);
       expect(document.getElementById(DECLARE_ID)).toBeNull();
       expect(
@@ -2387,7 +2530,7 @@ describe("EventStatusPanel secondary actions", () => {
       // Only this action is locked; the state controls still work.
       expect(getButton("Acknowledge")).toBeEnabled();
       expect(getButton("Resolve")).toBeEnabled();
-      expect(getMoreActionsTrigger()).toBeEnabled();
+      expect(getStateMenuTrigger()).toBeEnabled();
 
       fireEvent.click(getButton("Resolve"));
 
@@ -2436,9 +2579,8 @@ describe("EventStatusPanel secondary actions", () => {
     expect(declare).toHaveClass("border-gray-300", "bg-white", "text-gray-700");
     expect(declare).not.toHaveClass("bg-indigo-600");
 
-    // Still between the state buttons and the menu.
+    // Still after the state buttons.
     expect(isBefore(getButton("Resolve"), wrapper)).toBe(true);
-    expect(isBefore(wrapper, getMoreActionsTrigger())).toBe(true);
   });
 
   test("shows the reason when the wrapper is hovered", () => {
@@ -2563,10 +2705,10 @@ describe("EventStatusPanel secondary actions", () => {
 
     expect(within(group).getAllByRole("button")).toEqual([
       getButton("Acknowledge"),
+      getStateMenuTrigger(),
       getButton("Resolve"),
       declare,
       locked,
-      getMoreActionsTrigger(),
     ]);
     expect(
       within(group).getByTestId("locked-secondary-btn-disabled-wrapper"),
@@ -2611,11 +2753,11 @@ describe("EventStatusPanel secondary actions", () => {
 
     expect(within(group).getAllByRole("button")).toEqual([
       getButton("Acknowledge"),
+      getStateMenuTrigger(),
       getButton("Resolve"),
       first,
       second,
       third,
-      getMoreActionsTrigger(),
     ]);
     expect(first).toHaveAttribute("id", "first-secondary-btn");
     expect(second).toHaveAttribute("id", "second-secondary-btn");
@@ -2675,7 +2817,7 @@ describe("EventStatusPanel state menu colours", () => {
   };
 
   test("each state in the menu shows its own colour", () => {
-    renderPanel({ actions: [] });
+    renderPanel({ actions: defaultActions().slice(0, 1) });
 
     const menu: HTMLElement = openMenu();
 
@@ -2684,7 +2826,6 @@ describe("EventStatusPanel state menu colours", () => {
         return [choice.textContent?.trim(), menuDotColor(choice)];
       }),
     ).toEqual([
-      ["Acknowledged", ACKNOWLEDGED_COLOR.toString()],
       ["Investigating", INVESTIGATING_COLOR.toString()],
       ["Resolved", RESOLVED_COLOR.toString()],
     ]);
@@ -2705,9 +2846,9 @@ describe("EventStatusPanel state menu colours", () => {
 
   test("a state without a colour gets no dot, rather than an empty one", () => {
     renderPanel({
-      actions: [],
       states: [
         makeState("created", "Created"),
+        makeState("acknowledged", "Acknowledged"),
         {
           id: "triaged",
           name: "Triaged",

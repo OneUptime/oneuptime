@@ -936,6 +936,8 @@ export const KEPT_AS_WRITTEN: Readonly<Record<string, ReadonlyArray<string>>> =
     [AWS_SECURITY_HUB]: [
       "AWS Security Hub",
       "Authenticate with AWS",
+      // A connection's IAM role (#14913).
+      "Sign in to the IAM role",
       "Read findings",
       // The poller's hourly sweep (LATE_SWEEP_CHECK_NAME, #12570).
       "Read late records",

@@ -66,6 +66,7 @@ import {
   EventStateKindDefinition,
   EventStateQuickMove,
   MARK_AS_STATE,
+  QUICK_MOVE_ICONS,
   QUICK_MOVE_RESULT_LABELS,
   ROW_CHANGE_STATE_DESCRIPTION,
 } from "./EventStateKinds";
@@ -173,13 +174,6 @@ export const getEventStateActionLock: (
   return !gate.isAllowed && gate.disabledReason
     ? { disabled: true, tooltip: gate.disabledReason }
     : {};
-};
-
-const QUICK_MOVE_ICONS: Record<EventStateQuickMove, IconProp> = {
-  [EventStateQuickMove.Acknowledge]: IconProp.Check,
-  [EventStateQuickMove.Resolve]: IconProp.CheckCircle,
-  [EventStateQuickMove.Start]: IconProp.Clock,
-  [EventStateQuickMove.End]: IconProp.CheckCircle,
 };
 
 function useEventStateActions<T extends BaseModel>(

@@ -25,6 +25,7 @@ import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import NotificationRuleWorkspaceChannel from "../../Types/Workspace/NotificationRules/NotificationRuleWorkspaceChannel";
 import StatusPageSubscriberNotificationStatus from "../../Types/StatusPage/StatusPageSubscriberNotificationStatus";
+import RecordActorType from "../../Types/Database/RecordActor";
 
 @EnableDocumentation()
 @AccessControlColumn("labels")
@@ -257,6 +258,7 @@ export default class IncidentEpisode extends BaseModel {
     title: "Episode Number",
     description: "Auto-incrementing episode number per project",
     serverOwned: ServerOwned.Always,
+    canReadOnRelationQuery: true,
   })
   public episodeNumber?: number = undefined;
 
@@ -281,6 +283,7 @@ export default class IncidentEpisode extends BaseModel {
     title: "Episode Number With Prefix",
     description: "Episode number with prefix (e.g., 'IE-42' or '#42')",
     computed: true,
+    canReadOnRelationQuery: true,
   })
   public episodeNumberWithPrefix?: string = undefined;
 
@@ -595,6 +598,108 @@ export default class IncidentEpisode extends BaseModel {
     example: "2024-01-15T09:32:00.000Z",
   })
   public firstPagedAt?: Date = undefined;
+
+  /*
+   * Who acknowledged it, and since when, as its state timeline says: OneUptime
+   * writes them with each change of state, so that a list shows them and finds
+   * those of one person. No caller may write them.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.IncidentAdmin,
+      Permission.IncidentMember,
+      Permission.IncidentViewer,
+      Permission.ReadIncidentEpisode,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Date,
+    computed: true,
+    title: "Acknowledged At",
+    description:
+      "When this incident episode was last acknowledged. Empty while it is open, and when it was resolved without anyone acknowledging it. Set by OneUptime.",
+    example: "2024-01-15T09:35:00.000Z",
+  })
+  public acknowledgedAt?: Date = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.IncidentAdmin,
+      Permission.IncidentMember,
+      Permission.IncidentViewer,
+      Permission.ReadIncidentEpisode,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    manyToOneRelationColumn: "acknowledgedByUserId",
+    type: TableColumnType.Entity,
+    modelType: User,
+    title: "Acknowledged by User",
+    description:
+      "Relation to User who acknowledged this incident episode (if a User did). Set by OneUptime.",
+  })
+  public acknowledgedByUser?: User = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.IncidentAdmin,
+      Permission.IncidentMember,
+      Permission.IncidentViewer,
+      Permission.ReadIncidentEpisode,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.ObjectID,
+    title: "Acknowledged by User ID",
+    description:
+      "User ID who acknowledged this incident episode (if a User did). Set by OneUptime.",
+  })
+  public acknowledgedByUserId?: ObjectID = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.IncidentAdmin,
+      Permission.IncidentMember,
+      Permission.IncidentViewer,
+      Permission.ReadIncidentEpisode,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.ShortText,
+    allowedValues: Object.values(RecordActorType),
+    computed: true,
+    title: "Acknowledged By Actor Type",
+    description:
+      "What acknowledged this incident episode: User, ApiKey, Workflow, McpClient (for a person), MasterAdmin or System (OneUptime). Set by OneUptime.",
+    example: "User",
+  })
+  public acknowledgedByActorType?: RecordActorType = undefined;
 
   @ColumnAccessControl({
     create: [

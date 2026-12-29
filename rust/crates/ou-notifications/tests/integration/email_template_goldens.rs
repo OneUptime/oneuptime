@@ -78,14 +78,38 @@ fn rendered(envelope: &Value) -> Result<RenderedEmail, Box<dyn std::error::Error
     )?)
 }
 
-/// What the style sheet has beyond Node's: the colours of a table and of code in rich text on a
-/// dark screen, where Node's showed the cells' dark text on the dark card.
-const DARK_RICH_TEXT: [&str; 4] = [
+/// What the style sheet has beyond Node's, for a dark screen: the colours of a table and of code
+/// in rich text, where Node's showed the cells' dark text on the dark card, and those of a report,
+/// where Node's showed a table's light text on white rows.
+const DARK_STYLES: [&str; 12] = [
     ".st-Rich table, .st-Rich td { border-color: #334155 !important; }",
     ".st-Rich th { background-color: #0f172a !important; color: #94a3b8 !important; }",
     ".st-Rich td { color: #e2e8f0 !important; }",
     ".st-Rich code { background-color: #0f172a !important; color: #e2e8f0 !important; }",
+    ".st-ReportTable, .st-ReportCard { border-color: #334155 !important; }",
+    ".st-ReportTable tr { background-color: #111827 !important; }",
+    ".st-ReportCard, .st-ReportTable tr.st-ReportGroup { background-color: #1e293b !important; }",
+    ".st-ReportCard .st-Stat { background-color: transparent !important; }",
+    ".st-ReportFigure { color: #f8fafc !important; }",
+    ".st-ReportNote { color: #94a3b8 !important; }",
+    ".st-ReportUp { color: #fbbf24 !important; }",
+    ".st-ReportDown { color: #34d399 !important; }",
 ];
+
+/// The classes that a report's tags have for those colours, and Node's had none.
+const DARK_CLASSES: [&str; 6] = [
+    "st-ReportCard",
+    "st-ReportFigure",
+    "st-ReportNote",
+    "st-ReportGroup",
+    "st-ReportUp",
+    "st-ReportDown",
+];
+
+/// How the uptime report writes the count of a group's resources, and how Node wrote it: in a grey
+/// that could not be read on the grey of the group's own row (#12474).
+const GROUP_COUNT: &str = "color:#475569;text-transform:uppercase;letter-spacing:0.4px;";
+const NODES_GROUP_COUNT: &str = "color:#64748b;text-transform:uppercase;letter-spacing:0.4px;";
 
 /// Whether `email` is what Node rendered for `case`: its subject, and its body whole
 /// or by its length and SHA-256.
@@ -94,12 +118,16 @@ fn renders_as_node(
     case: &Value,
     placeholder: &str,
 ) -> Result<bool, Box<dyn std::error::Error>> {
-    let body: String = email
+    let mut body: String = email
         .body
         .replace(EmailLogo::data_url(), placeholder)
         .split_inclusive('\n')
-        .filter(|line| !DARK_RICH_TEXT.contains(&line.trim()))
+        .filter(|line| !DARK_STYLES.contains(&line.trim()))
         .collect();
+    for class in DARK_CLASSES {
+        body = body.replace(&format!(r#" class="{class}""#), "");
+    }
+    body = body.replace(GROUP_COUNT, NODES_GROUP_COUNT);
     let subject = email.subject.replace(EmailLogo::data_url(), placeholder);
     let same_body = match case["body"].as_str() {
         Some(expected) => body == expected,

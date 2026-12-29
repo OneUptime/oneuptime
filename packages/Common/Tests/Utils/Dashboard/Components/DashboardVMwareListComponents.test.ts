@@ -187,7 +187,7 @@ describe("VMware dashboard list widgets", () => {
   });
 
   describe("VMwareHostList", () => {
-    test("default component is a 6x4 list widget with min 6x3 and 25 rows", () => {
+    test("default component is a 6x4 list widget with min 3x2 and 25 rows", () => {
       const component: DashboardVMwareHostListComponent =
         DashboardVMwareHostListComponentUtil.getDefaultComponent();
 
@@ -197,8 +197,8 @@ describe("VMware dashboard list widgets", () => {
       );
       expect(component.widthInDashboardUnits).toBe(6);
       expect(component.heightInDashboardUnits).toBe(4);
-      expect(component.minWidthInDashboardUnits).toBe(6);
-      expect(component.minHeightInDashboardUnits).toBe(3);
+      expect(component.minWidthInDashboardUnits).toBe(3);
+      expect(component.minHeightInDashboardUnits).toBe(2);
       expect(component.topInDashboardUnits).toBe(0);
       expect(component.leftInDashboardUnits).toBe(0);
       expect(component.arguments).toEqual({ maxRows: 25 });
@@ -230,7 +230,7 @@ describe("VMware dashboard list widgets", () => {
   });
 
   describe("VMwareVirtualMachineList", () => {
-    test("default component is a 6x4 list widget with min 6x3 and 25 rows", () => {
+    test("default component is a 6x4 list widget with min 3x2 and 25 rows", () => {
       const component: DashboardVMwareVirtualMachineListComponent =
         DashboardVMwareVirtualMachineListComponentUtil.getDefaultComponent();
 
@@ -240,8 +240,8 @@ describe("VMware dashboard list widgets", () => {
       );
       expect(component.widthInDashboardUnits).toBe(6);
       expect(component.heightInDashboardUnits).toBe(4);
-      expect(component.minWidthInDashboardUnits).toBe(6);
-      expect(component.minHeightInDashboardUnits).toBe(3);
+      expect(component.minWidthInDashboardUnits).toBe(3);
+      expect(component.minHeightInDashboardUnits).toBe(2);
       expect(component.arguments).toEqual({ maxRows: 25 });
       expect(ObjectID.isValidUUID(component.componentId.toString())).toBe(true);
     });

@@ -84,7 +84,12 @@ const makeSite: MakeSiteFunction = (
     childSiteCount: 0,
     deviceCount: 0,
     deviceStats: emptyDeviceHealthCounts(),
-    unitStats: { totalUnits: 0, operationalUnits: 0 },
+    unitStats: {
+      totalUnits: 0,
+      operationalUnits: 0,
+      degradedUnits: 0,
+      offlineUnits: 0,
+    },
     uptimePercent: null,
     dailyUptimePercent: null,
     isUnderMaintenance: false,
@@ -125,6 +130,8 @@ function randomLevel(seed: number, size: number): Array<SiteChildView> {
         unitStats: {
           totalUnits: totalUnits,
           operationalUnits: operationalUnits,
+          degradedUnits: 0,
+          offlineUnits: totalUnits - operationalUnits,
         },
         currentMonitorStatus:
           random() < 0.3

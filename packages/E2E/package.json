@@ -1,6 +1,6 @@
 {
   "name": "@oneuptime/e2e",
-  "version": "18.8.0",
+  "version": "19.0.0",
   "description": "",
   "repository": {
     "type": "git",
@@ -50,6 +50,7 @@
     "test-rum-setup-ui": "playwright test --config playwright.rum-setup-ui.config.ts",
     "test-network-first-run-ui": "playwright test --config playwright.network-first-run-ui.config.ts",
     "test-meraki-traffic-ui": "playwright test --config playwright.meraki-traffic-ui.config.ts",
+    "test-network-map-ui": "playwright test --config playwright.network-map-ui.config.ts",
     "test-network-traffic-names-ui": "playwright test --config playwright.network-traffic-names-ui.config.ts",
     "test-infrastructure-first-run-ui": "playwright test --config playwright.infrastructure-first-run-ui.config.ts",
     "test-host-collectors-ui": "playwright test --config playwright.host-collectors-ui.config.ts",
@@ -117,6 +118,7 @@
     "test-dashboard-widget-sort-ui": "playwright test --config playwright.dashboard-widget-sort-ui.config.ts",
     "test-dashboard-value-widget-ui": "playwright test --config playwright.dashboard-value-widget-ui.config.ts",
     "test-dashboard-table-thresholds-ui": "playwright test --config playwright.dashboard-table-thresholds-ui.config.ts",
+    "test-dashboard-widget-sizes-ui": "playwright test --config playwright.dashboard-widget-sizes-ui.config.ts",
     "test-dashboard-playlists-ui": "playwright test --config playwright.dashboard-playlists-ui.config.ts",
     "test-dashboard-full-screen-ui": "playwright test --config playwright.dashboard-full-screen-ui.config.ts",
     "test-vmware-host-page-ui": "playwright test --config playwright.vmware-host-page-ui.config.ts",
