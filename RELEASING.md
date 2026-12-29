@@ -29,9 +29,12 @@ section says how to title a change.
 - A push to the `release` branch starts the release run,
   `.github/workflows/release.yml` ("Push Release Images to Docker Hub and GitHub
   Container Registry"). It refuses a version that already has a GitHub release.
-- The run builds and pushes every image (Docker Hub and GHCR), generates
-  multi-arch CycloneDX SBOMs (`generate-sboms`) and scans them for fixable
-  critical, high or known exploited vulnerabilities
+- The run audits every npm lockfile and both Rust workspaces
+  (`dependency-audit`), audits the Android agent's Gradle runtime dependencies
+  (`gradle-dependency-audit`), audits the generated Go Terraform provider with
+  `govulncheck` (`generate-terraform-provider`), builds and pushes every image
+  (Docker Hub and GHCR), generates multi-arch CycloneDX SBOMs (`generate-sboms`)
+  and scans them for fixable critical, high or known exploited vulnerabilities
   (`scan-sbom-vulnerabilities`, see "When the release run fails"), runs the
   release E2E suites (SaaS, self-hosted, enterprise) against those images, runs
   the release before on the database this release migrated
@@ -431,6 +434,28 @@ Keep `PrioritizeReleaseRuns.sh` running through it. The release is out when
   - "Look for what people had": each line `WRONG:` names something an update to
     this release takes from everybody. That is a failure in the code: fix it in
     the release branch, as in step 5.
+- `dependency-audit` failed, and `publish-npm-packages`, `push-release-tags`
+  and `finalize-github-release` wait for it. It runs
+  `Scripts/Security/npm-audit-check.sh` across every npm lockfile and
+  `cargo deny --locked check advisories` in `rust/` and `ee/Rust/`. Upgrade
+  the vulnerable dependency (or document an exception in
+  `Scripts/Security/npm-audit-exceptions.json` / `rust/deny.toml` /
+  `ee/Rust/deny.toml`) in the release branch, as in step 5.
+- `gradle-dependency-audit` failed, and `push-release-tags` and
+  `finalize-github-release` wait for it. It resolves
+  `agents/AndroidAgent`'s `releaseRuntimeClasspath`, writes a CycloneDX SBOM,
+  and scans it with Grype via `Scripts/Security/gradle-audit-check.sh` (failing
+  only on unexcepted fixable critical, high or known exploited findings).
+  Upgrade the catalog version in `agents/AndroidAgent/gradle/libs.versions.toml`
+  (or accept it in `Scripts/Security/gradle-vuln-exceptions.json` when no
+  upstream fix exists yet), as in step 5.
+- `generate-terraform-provider` failed in `Audit generated provider Go
+  dependencies with govulncheck`: `Scripts/Security/run-govulncheck.sh` found a
+  reachable Go vulnerability with a fixed version in the generated provider or
+  Go stdlib (unfixable and uncalled findings never fail it). Upgrade the module
+  or Go pin in `.github/actions/setup-release-toolchain/versions.env` (or
+  accept it in `Scripts/Security/go-vuln-exceptions.json` when blocked
+  upstream), as in step 5.
 - `scan-sbom-vulnerabilities` failed, and `push-release-tags` and
   `finalize-github-release` wait for it. It writes a Grype report for every
   multi-arch release SBOM, uploads `release-vulnerability-reports`, and then
