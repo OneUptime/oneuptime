@@ -441,10 +441,11 @@ pub(in super::super) async fn dashboard_promql_query(
     };
 
     let drawn_widgets = extract_drawn_data_source_widgets(&dash.view_config);
+    let drawn_widget = drawn_widgets
+        .iter()
+        .find(|w| w.component_id == component_id);
     let (raw_stored_query, result_kind, widget_component_type, query_legend) = if let Some(widget) =
-        drawn_widgets
-            .iter()
-            .find(|w| w.component_id == component_id)
+        drawn_widget
     {
         let query = widget.queries.get(query_index).ok_or_else(|| {
             PlatformError::BadData("This query is not part of this widget.".to_string())
@@ -508,11 +509,11 @@ pub(in super::super) async fn dashboard_promql_query(
         ));
     };
     let result = if answer.result_kind.eq_ignore_ascii_case("Table") {
-        let widget_args = find_drawn_component_arguments(&drawn_view_config, component_id);
+        let stored_settings = drawn_widget.map(|widget| &widget.arguments);
         let requested_sort = body
             .get(DASHBOARD_WIDGET_SORT_REQUEST_FIELD)
             .or_else(|| body.get("sort"));
-        shape_data_source_table_result(result, widget_args, requested_sort)
+        shape_data_source_table_result(result, stored_settings, requested_sort)
     } else {
         shape_promql_time_series_result(result, widget_component_type, query_legend)
     };
@@ -813,48 +814,6 @@ pub(in super::super) async fn in_memory_resource_rows(
     }
 }
 
-pub(in super::super) fn find_drawn_component_arguments<'a>(
-    drawn_config: &'a Value,
-    component_id: &str,
-) -> Option<&'a Map<String, Value>> {
-    drawn_config
-        .get("components")
-        .and_then(Value::as_array)?
-        .iter()
-        .find(|component| {
-            component
-                .get("componentId")
-                .or_else(|| component.get("id"))
-                .and_then(Value::as_str)
-                == Some(component_id)
-        })
-        .and_then(|component| component.get("arguments"))
-        .and_then(Value::as_object)
-}
-
-pub(in super::super) fn parse_data_source_sort_choice(
-    value: Option<&Value>,
-) -> Option<(String, bool)> {
-    let raw = value?.as_str()?;
-    if raw.is_empty() || raw.len() > 256 {
-        return None;
-    }
-    let sep = raw.rfind(':')?;
-    if sep == 0 {
-        return None;
-    }
-    let column = &raw[..sep];
-    if column.trim().is_empty() {
-        return None;
-    }
-    let direction = raw[sep + 1..].trim().to_ascii_lowercase();
-    match direction.as_str() {
-        "asc" => Some((column.to_string(), false)),
-        "desc" => Some((column.to_string(), true)),
-        _ => None,
-    }
-}
-
 pub(in super::super) fn compare_natural_ci(a: &str, b: &str) -> Ordering {
     let (ab, bb) = (a.as_bytes(), b.as_bytes());
     let (mut i, mut j) = (0, 0);
@@ -915,21 +874,27 @@ pub(in super::super) fn parse_positive_max_rows(value: Option<&Value>) -> Option
 }
 
 /// Applies Node's `PublicDashboardPromQLPolicy.shapeTable` (`sortDataSourceTableRows`
-/// then `capDataSourceTableRows`) to a `DataSourceTable` answer.
+/// then `capDataSourceTableRows`) to a `DataSourceTable` answer, by the widget's settings as they
+/// are stored, and leaves out what its settings hide (#22006). The widget's own sort may go by a
+/// hidden column. A visitor's goes by one they see: any other order would tell of its values.
 pub(in super::super) fn shape_data_source_table_result(
     mut result: JsObject,
-    widget_args: Option<&Map<String, Value>>,
+    stored_settings: Option<&Map<String, Value>>,
     requested_sort: Option<&Value>,
 ) -> JsObject {
+    let table = stored_settings
+        .map(DataSourceTableColumns::of)
+        .unwrap_or_default();
     let columns = result.get("columns").and_then(JsValue::as_array);
     let columns = columns.unwrap_or_default();
-    let of_a_column = |choice: Option<&Value>| {
+    let of_a_column = |choice: Option<&Value>, may_be_hidden: bool| {
         let choice = parse_data_source_sort_choice(choice)?;
-        let mut keys = columns.iter().map(|column| &column["key"]);
-        keys.any(|key| *key == choice.0.as_str()).then_some(choice)
+        let mut columns = columns.iter();
+        let column = columns.find(|column| column["key"] == choice.0.as_str())?;
+        (may_be_hidden || table.shows(column)).then_some(choice)
     };
-    let own_sort = widget_args.and_then(|args| args.get("sort"));
-    let sort = of_a_column(requested_sort).or_else(|| of_a_column(own_sort));
+    let own_sort = stored_settings.and_then(|settings| settings.get("sort"));
+    let sort = of_a_column(requested_sort, false).or_else(|| of_a_column(own_sort, true));
 
     if let Some(JsValue::Array(mut rows)) = result.take("rows") {
         if let Some((column, descending)) = sort {
@@ -952,12 +917,13 @@ pub(in super::super) fn shape_data_source_table_result(
                 }
             });
         }
-        let max_rows = widget_args.and_then(|args| args.get("maxRows"));
+        let max_rows = stored_settings.and_then(|settings| settings.get("maxRows"));
         if let Some(max_rows) = parse_positive_max_rows(max_rows) {
             rows.truncate(max_rows);
         }
         result.insert("rows".to_string(), JsValue::Array(rows));
     }
+    table.keep_shown_in_answer(&mut result);
     result
 }
 
@@ -969,38 +935,6 @@ mod tests {
 
     #[test]
     fn public_dashboard_query_helpers_and_table_shaping_cover_all_branches() {
-        let cfg = json!({
-            "components": [
-                {"id": "c-legacy", "arguments": {"sort": "name:asc"}},
-                {"componentId": "c-new", "arguments": {"maxRows": "2"}}
-            ]
-        });
-        assert!(find_drawn_component_arguments(&cfg, "c-legacy").is_some());
-        assert!(find_drawn_component_arguments(&cfg, "c-new").is_some());
-        assert!(find_drawn_component_arguments(&cfg, "missing").is_none());
-
-        assert_eq!(parse_data_source_sort_choice(None), None);
-        assert_eq!(parse_data_source_sort_choice(Some(&json!(""))), None);
-        assert_eq!(
-            parse_data_source_sort_choice(Some(&json!("a".repeat(260)))),
-            None
-        );
-        assert_eq!(parse_data_source_sort_choice(Some(&json!("nocolon"))), None);
-        assert_eq!(parse_data_source_sort_choice(Some(&json!(":asc"))), None);
-        assert_eq!(parse_data_source_sort_choice(Some(&json!("   :asc"))), None);
-        assert_eq!(
-            parse_data_source_sort_choice(Some(&json!("col:sideways"))),
-            None
-        );
-        assert_eq!(
-            parse_data_source_sort_choice(Some(&json!("col:asc"))),
-            Some(("col".to_string(), false))
-        );
-        assert_eq!(
-            parse_data_source_sort_choice(Some(&json!("col:DESC"))),
-            Some(("col".to_string(), true))
-        );
-
         assert_eq!(compare_natural_ci("host-02", "host-10"), Ordering::Less);
         assert_eq!(compare_natural_ci("host-002a", "host-2b"), Ordering::Less);
         assert_eq!(compare_natural_ci("Host", "host-1"), Ordering::Less);
@@ -1058,6 +992,50 @@ mod tests {
         }
         assert_eq!(table(Value::Null, None, None), "");
         assert!(shape_data_source_table_result(JsObject::new(), None, None).is_empty());
+    }
+
+    /// #22006: a table may be sorted by a column that it hides. The visitor sees its order, and
+    /// neither the column nor a way to ask about its values.
+    #[test]
+    fn a_table_goes_by_its_hidden_column_and_answers_nothing_of_it() {
+        let column = |key: &str| json!({ "key": key, "title": key });
+        let row = |link: &str, cost: i64, value: i64| json!({ "link": link, "cost": cost, "value": value, "timestamp": "now" });
+        let mut read_at = column("timestamp");
+        read_at["isQueryTime"] = json!(true);
+        let answer: JsObject = json!({
+            "columns": [column("link"), column("cost"), column("value"), read_at],
+            "rows": [row("a", 5, 1), row("b", 9, 2), row("c", 7, 3)],
+            "truncated": false,
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default()
+        .into();
+        let settings = json!({
+            "columns": [{ "key": "cost", "isHidden": true }, { "key": "link" }],
+            "sort": "cost:desc",
+            "maxRows": 2,
+        });
+        for (asked, shown) in [
+            (None, [("b", 2), ("c", 3)]),
+            // Not the visitor's to sort by: what the table hides, and the time it was read at.
+            (Some("cost:asc"), [("b", 2), ("c", 3)]),
+            (Some("timestamp:asc"), [("b", 2), ("c", 3)]),
+            (Some("value:asc"), [("a", 1), ("b", 2)]),
+        ] {
+            let requested = asked.map(|asked| json!(asked));
+            let result = shape_data_source_table_result(
+                answer.clone(),
+                settings.as_object(),
+                requested.as_ref(),
+            );
+            let rows = shown.map(|(link, value)| json!({ "link": link, "value": value }));
+            assert_eq!(
+                JsValue::from(result),
+                json!({ "columns": [column("link"), column("value")], "rows": rows, "truncated": false }),
+                "{asked:?}"
+            );
+        }
     }
 
     #[tokio::test]

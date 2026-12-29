@@ -6,15 +6,17 @@
 
 mod drawn_widgets;
 mod slo_policy;
+mod table_columns;
 
 pub use drawn_widgets::*;
 pub use slo_policy::*;
+pub use table_columns::*;
 
 use crate::state::{SliType, SloRecord, SloStatus};
 use crate::PlatformError;
 use chrono::{DateTime, Duration, Utc};
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use uuid::Uuid;
 
 /// Built-in OneUptime metrics data source identifier (`PROJECT_METRICS_DATA_SOURCE_ID`).
@@ -291,6 +293,7 @@ fn widget_settings_decision(component_type: &str) -> Option<WidgetSettingsDecisi
             "chartTitle",
             "chartDescription",
             "chartType",
+            "statusMonitorId",
         ],
         "Value" => &[
             "metricQueryConfig",
@@ -299,6 +302,8 @@ fn widget_settings_decision(component_type: &str) -> Option<WidgetSettingsDecisi
             "criticalThreshold",
             "trendDirection",
             "hideUnit",
+            "valueMappings",
+            "statusMonitorId",
         ],
         "Text" => &["text", "isBold", "isItalic", "isUnderline", "isMarkdown"],
         "Clock" => &[
@@ -397,7 +402,13 @@ fn widget_settings_decision(component_type: &str) -> Option<WidgetSettingsDecisi
         }
         "DataSourceChart" => {
             return Some(WidgetSettingsDecision {
-                served: &["chartTitle", "chartDescription", "chartType", "unit"],
+                served: &[
+                    "chartTitle",
+                    "chartDescription",
+                    "chartType",
+                    "unit",
+                    "statusMonitorId",
+                ],
                 served_while_on: &[],
                 served_without_query_text: &["queries"],
             });
@@ -411,6 +422,8 @@ fn widget_settings_decision(component_type: &str) -> Option<WidgetSettingsDecisi
                     "warningThreshold",
                     "criticalThreshold",
                     "trendDirection",
+                    "valueMappings",
+                    "statusMonitorId",
                 ],
                 served_while_on: &[],
                 served_without_query_text: &["query"],
@@ -433,7 +446,15 @@ fn widget_settings_decision(component_type: &str) -> Option<WidgetSettingsDecisi
         }
         "DataSourceTable" => {
             return Some(WidgetSettingsDecision {
-                served: &["tableTitle", "tableDescription", "maxRows", "sort"],
+                // Of its columns and its sort, what is shown (`DataSourceTableColumns`).
+                served: &[
+                    "tableTitle",
+                    "tableDescription",
+                    "maxRows",
+                    "sort",
+                    "columns",
+                    "thresholdStyle",
+                ],
                 served_while_on: &[],
                 served_without_query_text: &["query"],
             });
@@ -728,6 +749,9 @@ fn sanitize_widget_arguments(
                 served.insert(key.to_string(), stripped);
             }
         }
+    }
+    if component_type == "DataSourceTable" {
+        DataSourceTableColumns::of(args).keep_shown(&mut served);
     }
     served
 }
@@ -1048,6 +1072,114 @@ mod tests {
         for other in [json!("compact"), json!("Tall"), json!(70), Value::Null] {
             assert_eq!(served(other.clone()), None, "{other}");
         }
+    }
+
+    /// #22006, #16498: a visitor's page has the words and colors a widget says its values in, and
+    /// the monitor it follows. Of a column that a table hides it has nothing.
+    #[test]
+    fn a_page_is_served_how_a_widget_says_its_values_and_nothing_of_a_hidden_column() {
+        let served = |component_type: &str, arguments: Value| {
+            let config = json!({ "components": [
+                { "componentType": component_type, "arguments": arguments },
+            ] });
+            let view = sanitize_public_dashboard_view_config(&config)?;
+            view.pointer("/components/0/arguments").cloned()
+        };
+        let query = json!({ "dataSourceId": PROJECT_METRICS_DATA_SOURCE_ID, "query": "if_util" });
+        let served_query = json!({ "dataSourceId": PROJECT_METRICS_DATA_SOURCE_ID });
+        let mappings = json!({
+            "mappings": [{ "match": "Value", "value": "101", "text": "DOWN", "color": "#dc2626" }],
+            "isValueShown": true,
+        });
+        let monitor = "22222222-2222-4222-8222-222222222222";
+
+        let value = json!({ "valueMappings": mappings, "statusMonitorId": monitor });
+        assert_eq!(served("Value", value.clone()), Some(value.clone()));
+        let mut data_source_value = value.clone();
+        data_source_value["query"] = query.clone();
+        let mut served_value = value;
+        served_value["query"] = served_query.clone();
+        assert_eq!(
+            served("DataSourceValue", data_source_value),
+            Some(served_value)
+        );
+        let follows = json!({ "statusMonitorId": monitor });
+        assert_eq!(served("Chart", follows.clone()), Some(follows.clone()));
+        let mut data_source_chart = follows.clone();
+        data_source_chart["queries"] = json!([query]);
+        let mut served_chart = follows;
+        served_chart["queries"] = json!([served_query]);
+        assert_eq!(
+            served("DataSourceChart", data_source_chart),
+            Some(served_chart)
+        );
+
+        let interface = json!({ "key": "interface", "header": "Interface" });
+        let state = json!({ "key": "value", "header": "State", "valueMappings": mappings });
+        assert_eq!(
+            served(
+                "DataSourceTable",
+                json!({
+                    "query": query,
+                    "columns": [
+                        interface,
+                        { "key": "customer", "header": "Customer", "isHidden": true },
+                        state,
+                    ],
+                    "sort": "customer:asc",
+                    "thresholdStyle": "Text",
+                })
+            ),
+            Some(json!({
+                "query": served_query,
+                "columns": [interface, state],
+                "thresholdStyle": "Text",
+            }))
+        );
+    }
+
+    /// #16498: the page draws a widget that follows a monitor, and has no use for which one. The
+    /// routes read the same config, with the id.
+    #[test]
+    fn the_page_is_told_that_a_widget_follows_a_monitor_and_not_which() {
+        let monitor = "22222222-2222-4222-8222-222222222222";
+        for (stored, sent) in [
+            (json!(monitor), json!("followed")),
+            (
+                json!({ "_type": "ObjectID", "value": monitor }),
+                json!("followed"),
+            ),
+            (json!("  "), Value::Null),
+            (Value::Null, Value::Null),
+            (json!(5), Value::Null),
+        ] {
+            for component_type in ["Value", "Chart"] {
+                let config = json!({ "components": [{
+                    "componentType": component_type,
+                    "arguments": { "statusMonitorId": stored },
+                }] });
+                let followed = |view: Option<Value>| {
+                    view?
+                        .pointer("/components/0/arguments/statusMonitorId")
+                        .cloned()
+                };
+                assert_eq!(followed(get_page_view_config(&config)), Some(sent.clone()));
+                assert_eq!(
+                    followed(Some(get_drawn_view_config(&config))),
+                    Some(stored.clone())
+                );
+            }
+        }
+        // Another widget's settings are sent as they are served, and none for a board that has none.
+        let config = json!({ "components": [
+            { "componentType": "Value", "arguments": { "title": "In use" } },
+            { "componentType": "Text", "arguments": { "text": "Hi", "statusMonitorId": monitor } },
+        ] });
+        assert_eq!(
+            get_page_view_config(&config),
+            sanitize_public_dashboard_view_config(&config)
+        );
+        assert_eq!(get_page_view_config(&Value::Null), None);
     }
 
     #[test]

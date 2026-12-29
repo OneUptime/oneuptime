@@ -71,6 +71,12 @@ export default class ComponentInputTypeToFormFieldType {
       };
     }
 
+    if (componentInputType === ComponentInputType.ValueMappings) {
+      return {
+        fieldType: FormFieldSchemaType.CustomComponent,
+      };
+    }
+
     if (componentInputType === ComponentInputType.Dropdown) {
       return {
         fieldType: FormFieldSchemaType.Dropdown,

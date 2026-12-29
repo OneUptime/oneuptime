@@ -128,6 +128,16 @@ const SORT: string = DASHBOARD_WIDGET_SORT_ARGUMENT;
  */
 const LIST: ReadonlyArray<string> = ["title", "maxRows", "viewMode", SORT];
 
+/*
+ * The monitor a Value or a chart widget follows (issue #16498), served to the
+ * public routes by its id. The page is told only that there is one: the
+ * server sends it "followed" in the id's place (get_page_view_config in
+ * public_dashboard/drawn_widgets.rs). It asks for the status by the widget
+ * (the monitor-status resource of /resource-list), and is answered the
+ * status alone: its name and its color, only while it is not operational.
+ */
+const FOLLOWED_MONITOR: string = "statusMonitorId";
+
 type DrawnWidgetSettingsFunction = (
   served: ReadonlyArray<string>,
 ) => PublicDashboardWidgetSettings;
@@ -177,6 +187,7 @@ export const PUBLIC_DASHBOARD_WIDGET_SETTINGS: Readonly<
     "chartTitle",
     "chartDescription",
     "chartType",
+    FOLLOWED_MONITOR,
   ]),
   [DashboardComponentType.Value]: drawn([
     "metricQueryConfig",
@@ -185,6 +196,8 @@ export const PUBLIC_DASHBOARD_WIDGET_SETTINGS: Readonly<
     "criticalThreshold",
     "trendDirection",
     "hideUnit",
+    "valueMappings",
+    FOLLOWED_MONITOR,
   ]),
   [DashboardComponentType.Text]: drawn([
     "text",
@@ -481,7 +494,13 @@ export const PUBLIC_DASHBOARD_WIDGET_SETTINGS: Readonly<
    * what is stored, by the widget and the query's place.
    */
   [DashboardComponentType.DataSourceChart]: {
-    served: ["chartTitle", "chartDescription", "chartType", "unit"],
+    served: [
+      "chartTitle",
+      "chartDescription",
+      "chartType",
+      "unit",
+      FOLLOWED_MONITOR,
+    ],
     servedWithoutQueryText: [DataSourceWidgetQueriesSetting.Queries],
     withheld: [],
   },
@@ -493,6 +512,8 @@ export const PUBLIC_DASHBOARD_WIDGET_SETTINGS: Readonly<
       "warningThreshold",
       "criticalThreshold",
       "trendDirection",
+      "valueMappings",
+      FOLLOWED_MONITOR,
     ],
     servedWithoutQueryText: [DataSourceWidgetQueriesSetting.Query],
     withheld: [],
@@ -510,9 +531,21 @@ export const PUBLIC_DASHBOARD_WIDGET_SETTINGS: Readonly<
     servedWithoutQueryText: [DataSourceWidgetQueriesSetting.Query],
     withheld: [],
   },
-  // Its Max Rows and its own sort are what the public route keeps rows by.
+  /*
+   * Its Max Rows and its own sort are what the public route keeps rows by.
+   * Of its columns it is served those it shows: a hidden one is no part of
+   * the page, so neither its name, its values nor a sort by it leave the
+   * server (DataSourceTableColumns in public_dashboard/table_columns.rs).
+   */
   [DashboardComponentType.DataSourceTable]: {
-    served: ["tableTitle", "tableDescription", "maxRows", SORT],
+    served: [
+      "tableTitle",
+      "tableDescription",
+      "maxRows",
+      SORT,
+      "columns",
+      "thresholdStyle",
+    ],
     servedWithoutQueryText: [DataSourceWidgetQueriesSetting.Query],
     withheld: [],
   },
@@ -546,7 +579,9 @@ export function getPublicDashboardWidgetSettingsDecision(
  * type is served, each exactly as stored, a Data Source widget's queries
  * without their text, and nothing else - a new object; the settings
  * handed in are not changed. A type that is served none comes back with
- * none.
+ * none. (Of a Data Source table's columns the server leaves the hidden
+ * ones out as well, where it reads them, and of a followed monitor the page
+ * is not sent the id.)
  */
 export function getPublicDashboardWidgetSettings(
   componentType: unknown,

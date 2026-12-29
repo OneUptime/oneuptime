@@ -1,6 +1,7 @@
 import DataSourceQueryConfig from "../../DataSource/DataSourceQueryConfig";
 import ObjectID from "../../ObjectID";
 import DashboardComponentType from "../DashboardComponentType";
+import { DashboardValueMappings } from "../DashboardValueMapping";
 import BaseComponent from "./DashboardBaseComponent";
 import { DashboardValueTrendDirection } from "./DashboardValueComponent";
 
@@ -20,11 +21,12 @@ export enum DataSourceValueReduce {
 }
 
 /*
- * Single big-number stat driven by an EXTERNAL Data Source query. The
- * OneUptime-metrics equivalent is DashboardValueComponent; the two share a
- * renderer but not a configuration surface.
+ * Single big-number stat driven by a Data Source query. The equivalent over
+ * OneUptime metrics is DashboardValueComponent; the two share a renderer but
+ * not a configuration surface.
  *
- * Not available on public dashboards.
+ * On a public dashboard only a query of this project's own metrics is drawn
+ * (issue #10226).
  */
 export default interface DashboardDataSourceValueComponent
   extends BaseComponent {
@@ -51,5 +53,8 @@ export default interface DashboardDataSourceValueComponent
     warningThreshold?: number | undefined;
     criticalThreshold?: number | undefined;
     trendDirection?: DashboardValueTrendDirection | undefined;
+    // As on the metric Value widget (DashboardValueComponent).
+    valueMappings?: DashboardValueMappings | undefined;
+    statusMonitorId?: string | undefined;
   };
 }

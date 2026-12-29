@@ -340,6 +340,39 @@ describe("a dashboard's value and gauge of the publish operations", () => {
     ]).toEqual([120, 30, "Published"]);
   });
 
+  test("the numbers a value's mappings are about move with its thresholds, its words stay", () => {
+    const viewConfig: JSONObject = board([
+      component("Value", {
+        metricQueryConfig: query({
+          metricName: PUBSUB_PUBLISH_OPERATIONS_METRIC,
+        }),
+        valueMappings: {
+          mappings: [
+            { match: "Value", value: "2", text: "Two" },
+            { match: "Range", from: 0, to: 1.5, color: "#16a34a" },
+            { match: "Range", from: 4, text: "Busy" },
+            { match: "Value", value: "failed", text: "Failed" },
+            { match: "NoData", text: "Quiet" },
+          ],
+          isValueShown: true,
+        },
+      }),
+    ]);
+
+    move(viewConfig);
+
+    expect(argsOf(viewConfig)["valueMappings"]).toEqual({
+      mappings: [
+        { match: "Value", value: "120", text: "Two" },
+        { match: "Range", from: 0, to: 90, color: "#16a34a" },
+        { match: "Range", from: 240, text: "Busy" },
+        { match: "Value", value: "failed", text: "Failed" },
+        { match: "NoData", text: "Quiet" },
+      ],
+      isValueShown: true,
+    });
+  });
+
   test("a gauge's range moves with its thresholds", () => {
     const viewConfig: JSONObject = board([
       component("Gauge", {
@@ -380,6 +413,7 @@ describe("a dashboard's table of the publish operations", () => {
             aggregation: "Avg",
             unit: "1/s",
             thresholds: { warning: 2, critical: 4, direction: "HigherIsWorse" },
+            valueMappings: { mappings: [{ match: "Range", from: 5, to: 6 }] },
           },
           {
             id: "c2",
@@ -410,6 +444,7 @@ describe("a dashboard's table of the publish operations", () => {
       metricName: PUBSUB_MESSAGES_PUBLISHED_METRIC,
       aggregation: "Avg",
       thresholds: { warning: 120, critical: 240, direction: "HigherIsWorse" },
+      valueMappings: { mappings: [{ match: "Range", from: 300, to: 360 }] },
     });
     expect(columns[1]!["formula"]).toBe("(a / 60) / 2");
   });
