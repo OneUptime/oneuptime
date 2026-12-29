@@ -187,7 +187,7 @@ fn state_columns() -> Value {
     json!({ "_id": true, "name": true, "color": true, "isCreatedState": true })
 }
 
-pub(super) async fn read_home_overview_part_pg(
+async fn read_home_overview_part_pg(
     service: &PgService,
     part: &str,
     owners: Option<&Value>,
