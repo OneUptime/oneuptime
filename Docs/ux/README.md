@@ -938,6 +938,14 @@ what was further down.
   (`growsWhenLegendWraps={false}`), or draws no legend. Enforced by
   [ChartsGrowWithTheirLegendGuard](../../packages/App/Tests/Dashboard/ChartsGrowWithTheirLegendGuard.test.ts)
   and [ChartLegendRows](../../packages/Common/Tests/UI/Components/Charts/ChartLegendRows.test.tsx).
+- **A chart in a widget draws its plot first.** A dashboard widget cannot grow, so whatever stands around
+  a plot is taken from the plot: a chart of three series, in a widget as large as it is added, drew its
+  title, its search, its sort and its chips, and no line (#22008). A widget tells its chart group the
+  room there is (`hostHeightInPx`, `hostWidthInPx`). A short chart then names its series on one line in
+  place of their controls, and keeps its title and its description to a line each, the whole description
+  under the pointer; a very short one leaves out the title its widget already says. A chart on a page
+  loses nothing: there the card grows. Enforced by
+  [ChartGroupInAWidget](../../packages/Common/Tests/UI/Components/Charts/ChartGroupInAWidget.test.tsx).
 - **A chart's title is the one thing its row must say.** The zoom hint beside it is the shared
   `TimeRangeZoomHint`, never drawn on a phone's width or on a screen that is only touched, where no
   finger drags or double-clicks, and a title row wraps, so a hint that does not fit beside the title
