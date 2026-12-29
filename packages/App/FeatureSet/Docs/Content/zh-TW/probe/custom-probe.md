@@ -587,6 +587,7 @@ Docker Engine 27 及更新版本會為該網路選擇一個 IPv6 子網路，並
 | `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` | `25` | 探測器同時輪詢的網路裝置數量。輪詢裝置很多的探測器可以調高它。 |
 | `PROBE_MAX_CONCURRENT_TRACEROUTES` | `8` | 探測器在網路監測器檢查失敗後同時執行路由追蹤的最大數量，範圍為 1 到 64。 |
 | `PROBE_HOLD_RESULTS_WHEN_OFFLINE` | `true` | 設為 `false`，即可在探測器失去原有的網際網路存取期間，回報每一次對公開位址的失敗檢查，而不是保留其結果直到探測器恢復。請參閱 [探測器失去網際網路存取時](#探測器失去網際網路存取時)。 |
+| `PROBE_INTERNET_ACCESS_CHECK_ENABLED` | `true` | 在無法存取網際網路的網路中設為 `false`：探測器不再向網際網路上的任何網站詢問自己是否在線，並照實回報每一次失敗的檢查。請參閱 [探測器失去網際網路存取時](#探測器失去網際網路存取時)。 |
 
 合成監測器執行時的限制（同時執行的數量、記憶體和磁碟）請見 [合成監控](/docs/monitor/synthetic-monitor) 頁面。
 
@@ -725,7 +726,9 @@ Syslog 接收器每分鐘最多轉送 `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` 則�
 
 設定 `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false`，即可照實回報每一次失敗的檢查。自啟動以來從未連到這些網站的探測器（例如位於實體隔離網路中的探測器）絕不會保留結果：它會像以往一樣回報每一項檢查。
 
-對於自行託管的 OneUptime 執行的探測器，在 Docker Compose 中請於 `config.env` 設定 `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false`（名稱由 `GLOBAL_PROBE_2_NAME` 設定的探測器則是 `GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE`）並執行 `npm start`，或在 Helm chart 的值中設定 `probes.<name>.holdResultsWhenOffline: false` 並執行 `helm upgrade`。
+在與網際網路隔離的網路中，請設定 `PROBE_INTERNET_ACCESS_CHECK_ENABLED=false`，這樣你的防火牆就不會看到連到這些網站的嘗試。此時探測器不會詢問其中任何一個網站：啟動時不會，每十分鐘不會，檢查失敗之後也不會。它也不會嘗試 Google、Microsoft 和 Apple 的郵件伺服器，而無法傳送 ping 的探測器原本會在網際網路上的郵件伺服器不回應連接埠 25 時這樣做。它會照實回報每一次失敗的檢查，自訂探測器的頁面會在 **網際網路存取** 下顯示 **檢查已關閉**。
+
+對於自行託管的 OneUptime 執行的探測器，在 Docker Compose 中請於 `config.env` 設定 `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false`（名稱由 `GLOBAL_PROBE_2_NAME` 設定的探測器則是 `GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE`）並執行 `npm start`，或在 Helm chart 的值中設定 `probes.<name>.holdResultsWhenOffline: false` 並執行 `helm upgrade`。`GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false` 和 `probes.<name>.internetAccessCheckEnabled: false` 以同樣的方式關閉這項檢查。
 
 當有多個探測器檢查相同的監測器時，OneUptime 也會指出在其他探測器通過的檢查上失敗的探測器：在至少 10 個、過去 10 分鐘內有其他探測器看到為正常的監測器上，其檢查有超過 80% 失敗。OneUptime 健康狀態會說明這一點，自訂探測器的頁面也會在 **其他探測器** 下說明。
 

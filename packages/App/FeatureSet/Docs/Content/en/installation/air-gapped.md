@@ -82,6 +82,7 @@ dnsConfig:
 probes:
   one:
     allowPrivateNetworkMonitors: true
+    internetAccessCheckEnabled: false
 webhooks:
   allowPrivateNetwork: true
 ```
@@ -94,6 +95,7 @@ webhooks:
 | `updateCheck.disabled` | Stops the daily check for new releases and security advisories against GitHub's API. See [Update and Security Checks](/docs/self-hosted/update-checks). |
 | `instanceCheckIn.disabled` | Stops the daily check-in with `oneuptime.com`, and the sign-up form's offer of release emails from it. |
 | `dnsConfig.nameservers` | Leaves out the public resolvers probes fall back to, so every lookup stays on your own DNS. |
+| `probes.one.internetAccessCheckEnabled` | Stops the probe from asking well-known sites, such as `google.com`, whether it still reaches the internet: it reports every failed check as it is. On a [custom probe](/docs/probe/custom-probe) inside the gap, set `PROBE_INTERNET_ACCESS_CHECK_ENABLED=false`. |
 | `probes.one.allowPrivateNetworkMonitors`, `webhooks.allowPrivateNetwork` | Lets monitors and webhooks reach private addresses, which every address inside the gap is. See [Private Network Access](/docs/self-hosted/private-network-access). |
 
 For the Enterprise Edition, add `type: enterprise-edition` under `image`. Then install from the chart in the bundle:
@@ -149,6 +151,7 @@ These settings in `config.env` turn off each connection OneUptime makes on its o
 ```bash title="config.env"
 DISABLE_UPDATE_CHECK=true
 DISABLE_INSTANCE_CHECK_IN=true
+GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false
 PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true
 ALLOW_PRIVATE_NETWORK_WEBHOOKS=true
 ```

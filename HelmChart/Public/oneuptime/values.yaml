@@ -3288,6 +3288,13 @@ probes:
     # Unset uses the probe's own default (true). Set to false to report every
     # failed check as it is.
     holdResultsWhenOffline:
+    # Whether this probe checks that it reaches the internet: as it starts,
+    # every ten minutes and after a failed check of a public address, it asks
+    # google.com and four other well-known sites. Unset uses the probe's own
+    # default (true). Set to false on a network that is kept off the internet:
+    # the probe then asks none of them, and reports every failed check as it
+    # is, whatever holdResultsWhenOffline says.
+    internetAccessCheckEnabled:
     # Whether this probe sends its recent warnings, errors, connection failures
     # and startup settings with its check-ins, for OneUptime Health > Global
     # Probes to show. Unset uses the probe's own default (true). Set to false
@@ -3468,6 +3475,7 @@ probes:
 #   automountServiceAccountToken: false
 #   allowPrivateNetworkMonitors: false
 #   holdResultsWhenOffline:
+#   internetAccessCheckEnabled:
 #   sendRecentLogs:
 #   ports:
 #     http: 3874
