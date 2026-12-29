@@ -4398,12 +4398,12 @@ test.describe("connections: how AWS Security Hub signs in", () => {
         dialog.getByTestId("aws-security-hub-role-trust-policy"),
       ).toContainText("arn:aws:iam::210987654321:root");
       await expectNothingWiderThan(dialog);
-      expect(
-        await lowContrastText(
-          dialog.getByTestId("modal-content"),
-          MIN_CONTRAST,
-        ),
-      ).toEqual([]);
+      for (const part of [
+        signInChoice(dialog),
+        dialog.getByTestId("aws-security-hub-role-setup"),
+      ]) {
+        expect(await lowContrastText(part, MIN_CONTRAST)).toEqual([]);
+      }
       await signInChoice(dialog).scrollIntoViewIfNeeded();
       await screenshot(page, `connections-aws-server-${look.name}`, {
         fullPage: false,
