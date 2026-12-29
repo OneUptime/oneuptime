@@ -4,6 +4,7 @@ import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import URL from "Common/Types/API/URL";
 import { JSONObject, JSONValue } from "Common/Types/JSON";
+import ObjectID from "Common/Types/ObjectID";
 
 /*
  * NetworkSummaryApi is the seam where an HTTP body becomes the typed numbers
@@ -54,9 +55,12 @@ import {
   OverviewAttentionDevice,
   OverviewAttentionSite,
   OverviewVendor,
+  SiteCounts,
   SiteSummaryCounts,
   fetchDeviceSummary,
   fetchNetworkOverview,
+  fetchSiteCounts,
+  fetchSiteMonitorHealth,
   fetchSiteSummary,
 } from "../../FeatureSet/Dashboard/src/Components/Network/NetworkSummaryApi";
 
@@ -610,6 +614,107 @@ describe("fetchSiteSummary", () => {
 
     expect(counts.unhealthyStatusIds).toEqual([]);
     expect(Array.isArray(counts.unhealthyStatusIds)).toBe(true);
+  });
+});
+
+describe("fetchSiteCounts", () => {
+  test("reads how many devices are at each site and how many monitors, each by its own list", async () => {
+    respondWith({
+      counts: [
+        { siteId: "store-42", deviceCount: 3 },
+        { siteId: "region-1", deviceCount: "12" },
+      ],
+      monitorCounts: [{ siteId: "store-42", monitorCount: "4" }],
+    });
+
+    const counts: SiteCounts = await fetchSiteCounts();
+
+    expect(lastPostedRoute()).toBe(
+      "http://localhost/api/network-site/device-counts",
+    );
+    expect(counts).toEqual({
+      devices: { "store-42": 3, "region-1": 12 },
+      monitors: { "store-42": 4 },
+    });
+    expectRealNumbers([
+      ...Object.values(counts.devices),
+      ...Object.values(counts.monitors),
+    ]);
+  });
+
+  test("an answer of a server that counts no monitors reads as no monitors", async () => {
+    respondWith({ counts: [{ siteId: "store-42", deviceCount: 3 }] });
+
+    expect(await fetchSiteCounts()).toEqual({
+      devices: { "store-42": 3 },
+      monitors: {},
+    });
+  });
+
+  test("a row that names no site is left out", async () => {
+    respondWith({
+      counts: [{ deviceCount: 3 }, null, "junk"],
+      monitorCounts: [{ siteId: "", monitorCount: 4 }],
+    });
+
+    expect(await fetchSiteCounts()).toEqual({ devices: {}, monitors: {} });
+  });
+});
+
+describe("fetchSiteMonitorHealth", () => {
+  const SITE_ID: ObjectID = new ObjectID(
+    "33333333-3333-4333-8333-333333333333",
+  );
+
+  test("asks for the one site, and reads its counts and the monitors that are not operational", async () => {
+    respondWith({
+      monitorStats: {
+        total: 4,
+        down: 1,
+        degraded: 0,
+        healthy: 3,
+        unknown: 0,
+      },
+      notOperational: [
+        {
+          id: "monitor-1",
+          name: "Store server",
+          currentMonitorStatus: {
+            name: "Offline",
+            color: "#e02424",
+            isOperationalState: false,
+            isOfflineState: true,
+          },
+        },
+      ],
+      isTruncated: false,
+    });
+
+    const health: Awaited<ReturnType<typeof fetchSiteMonitorHealth>> =
+      await fetchSiteMonitorHealth(SITE_ID);
+
+    expect(lastPostedRoute()).toBe(
+      `http://localhost/api/network-site/${SITE_ID.toString()}/monitor-health`,
+    );
+    expect(lastPostOptions().headers).toEqual(TENANT_HEADERS);
+    expect(health.monitorStats).toEqual({
+      total: 4,
+      down: 1,
+      degraded: 0,
+      healthy: 3,
+      unknown: 0,
+    });
+    expect(health.notOperational).toHaveLength(1);
+    expect(health.notOperational[0]!.name).toBe("Store server");
+    expect(health.notOperational[0]!.currentMonitorStatus.isOfflineState).toBe(
+      true,
+    );
+  });
+
+  test("rejects with the HTTPErrorResponse, for the caller to leave the tile out", async () => {
+    const error: HTTPErrorResponse = respondWithError();
+
+    await expect(fetchSiteMonitorHealth(SITE_ID)).rejects.toBe(error);
   });
 });
 
