@@ -50,7 +50,8 @@ import { NO_BREAK_SPACE, withUnit } from "../SuiteHelpers/NoBreakSpaces";
  * And the Issues page (#6549): every issue, worst first, filtered on the
  * server by whether an alert is open, kind, database and owner - No owner
  * among them - with the filters kept in the address; and the count beside
- * Overview in the menu (#6552).
+ * Overview in the menu (#6552). One is dismissed from its row, several from
+ * Bulk Actions, and either restored (#14495), also on a phone.
  *
  * And every other product: the fixture's explanations page draws each
  * product's explanation as its How it works dialog does, so one page shows
@@ -166,6 +167,8 @@ interface FixtureState {
   dataReads: Array<string>;
   // What the Issues page asked the server for, each time.
   issueRequests: Array<Record<string, unknown>>;
+  // What was dismissed or restored, by request.
+  issueChanges: Array<{ isDismissed: boolean; issueIds: Array<string> }>;
   unhandled: Array<Record<string, unknown>>;
   products: Array<FixtureProduct>;
 }
@@ -2323,3 +2326,205 @@ test("the Issues page of a project with nothing wrong says what was looked at an
   ).toBeVisible();
   await expect(attentionItems(page)).toHaveCount(0);
 });
+
+/*
+ * DISMISSING WHAT NOBODY NEEDS TO ACT ON (#14495): one from its row, the
+ * ticked ones from Bulk Actions, and each brought back from Dismissed.
+ */
+const ATTENTION_CHANGE: string = "data-observability-attention-change";
+const ATTENTION_SELECT: string = "data-observability-attention-select";
+const ATTENTION_DISMISSED_BY: string =
+  "data-observability-attention-dismissed-by";
+const ISSUE_TOAST: string = "data-observability-issue-toast";
+const DISMISSED_VIEW: string = "data-observability-issues-view-dismissed";
+
+test("an issue is dismissed from its row, Undo brings it back, and Dismissed lists what is hidden, with who dismissed it and when", async ({
+  page,
+}: {
+  page: Page;
+}) => {
+  await open(page, DATA_OBSERVABILITY_ISSUES, "data=busy");
+
+  const sessions: Locator = attentionItems(page).filter({
+    hasText: "analytics.daily_sessions",
+  });
+
+  await expect(attentionItems(page)).toHaveCount(BUSY_ATTENTION_KINDS.length);
+  // Nothing was dismissed: nothing leads to an empty list.
+  await expect(page.getByTestId(DISMISSED_VIEW)).toHaveCount(0);
+
+  await sessions.getByRole("button", { name: "Dismiss" }).click();
+  await expect(sessions).toHaveCount(0);
+  await expect(page.getByTestId(ISSUE_TOAST)).toContainText("Issue dismissed");
+  await expect(page.getByTestId(DISMISSED_VIEW)).toHaveText(/Dismissed\s*1/);
+  await screenshot(page, "data-observability-issue-dismissed-toast", {
+    isDialog: true,
+  });
+
+  await page
+    .getByTestId(ISSUE_TOAST)
+    .getByRole("button", { name: "Undo" })
+    .click();
+  await expect(sessions).toHaveCount(1);
+  expect(
+    (await fixture(page)).issueChanges.map(
+      (change: { isDismissed: boolean; issueIds: Array<string> }): string => {
+        return `${change.isDismissed} ${change.issueIds.join()}`;
+      },
+    ),
+  ).toEqual([
+    `true Table Late:${DATA.dailySessions}`,
+    `false Table Late:${DATA.dailySessions}`,
+  ]);
+
+  await sessions.getByRole("button", { name: "Dismiss" }).click();
+  await page.getByTestId(DISMISSED_VIEW).click();
+  await expect(attentionItems(page)).toHaveCount(1);
+  await expect(sessions.getByTestId(ATTENTION_DISMISSED_BY)).toHaveText(
+    /^Dismissed by Sam Patel .+/,
+  );
+
+  await sessions.getByRole("button", { name: "Restore" }).click();
+  await expect(page.getByText("No dismissed issues")).toBeVisible();
+  await page
+    .getByTestId("data-observability-issues-view-needs-attention")
+    .click();
+  await expect(sessions).toHaveCount(1);
+});
+
+test("the ticked issues are dismissed together, and restored the same way", async ({
+  page,
+}: {
+  page: Page;
+}) => {
+  await open(page, DATA_OBSERVABILITY_ISSUES, "data=busy&dismissed=some");
+
+  await expect(attentionItems(page)).toHaveCount(6);
+  await attentionItems(page).nth(1).getByTestId(ATTENTION_SELECT).check();
+  await attentionItem(page, "Data Product Late")
+    .getByTestId(ATTENTION_SELECT)
+    .check();
+  await expect(page.getByTestId("bulk-update-selected-count")).toHaveText(
+    /2 selected/,
+  );
+  await expectNoSidewaysScroll(page, {
+    message: "the Issues page with two issues ticked, at 1440px",
+  });
+  await screenshot(page, "data-observability-issues-ticked-1440");
+
+  await page.getByRole("button", { name: "Bulk Actions" }).click();
+  await screenshot(page, "data-observability-issues-bulk-actions-1440", {
+    isDialog: true,
+  });
+  await page.getByRole("menuitem", { name: "Dismiss" }).click();
+  await expect(page.getByRole("dialog")).toContainText("2 Issues dismissed");
+  await page.getByRole("dialog").getByRole("button", { name: "Close" }).click();
+  await expect(attentionItems(page)).toHaveCount(4);
+
+  await page.getByTestId(DISMISSED_VIEW).click();
+  await expect(attentionItems(page)).toHaveCount(4);
+  await expect(
+    attentionItem(page, "Reconciliation Drifted").getByTestId(
+      ATTENTION_DISMISSED_BY,
+    ),
+  ).toHaveText("Dismissed by Grace Hopper 4 hours ago");
+  // Whose account is gone.
+  await expect(
+    attentionItem(page, "Table Late").getByTestId(ATTENTION_DISMISSED_BY),
+  ).toHaveText("Dismissed 1 day ago");
+  await screenshot(page, "data-observability-issues-dismissed-1440");
+
+  await page.getByTestId("data-observability-issues-select-page").check();
+  await page.getByRole("button", { name: "Bulk Actions" }).click();
+  await page.getByRole("menuitem", { name: "Restore" }).click();
+  await expect(page.getByRole("dialog")).toContainText("4 Issues restored");
+  await page.getByRole("dialog").getByRole("button", { name: "Close" }).click();
+  await expect(page.getByText("No dismissed issues")).toBeVisible();
+});
+
+test("with every issue dismissed, the Overview and the Issues page say so, not that all is well", async ({
+  page,
+}: {
+  page: Page;
+}) => {
+  await openDataObservability(page, "data=busy&dismissed=all");
+  await expect(needsAttention(page)).toContainText(
+    "Nothing else needs attention right now.",
+  );
+  await expect(needsAttention(page)).toContainText("8 issues were dismissed.");
+  await expect(needsAttention(page)).not.toContainText(
+    "Every database was read",
+  );
+  await screenshot(page, "data-observability-all-dismissed-1440");
+
+  await needsAttention(page)
+    .getByRole("link", { name: "Show Dismissed" })
+    .click();
+  await expect(attentionItems(page)).toHaveCount(BUSY_ATTENTION_KINDS.length);
+
+  await page
+    .getByTestId("data-observability-issues-view-needs-attention")
+    .click();
+  await expect(
+    page.getByText("Nothing else needs attention right now"),
+  ).toBeVisible();
+  await screenshot(page, "data-observability-issues-all-dismissed-1440");
+});
+
+test("a project Viewer is told why an issue is not theirs to dismiss", async ({
+  page,
+}: {
+  page: Page;
+}) => {
+  await open(page, DATA_OBSERVABILITY_ISSUES, "data=busy&role=viewer");
+
+  const button: Locator = attentionItems(page)
+    .first()
+    .getByTestId(ATTENTION_CHANGE);
+
+  await expect(button).toBeDisabled();
+  await attentionItems(page)
+    .first()
+    .getByTestId(`${ATTENTION_CHANGE}-disabled-wrapper`)
+    .hover();
+  await expect(page.getByRole("tooltip")).toContainText(
+    "You do not have permission to dismiss or restore issues.",
+  );
+});
+
+for (const [language, words, theme] of [
+  ["de", GERMAN, "dark"],
+  ["fa", PERSIAN, "light"],
+] as Array<["de" | "fa", Record<string, string>, string]>) {
+  test(`dismissing issues on a phone, in ${language}, ${theme}: the boxes, the actions and who dismissed each fit`, async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await open(
+      page,
+      DATA_OBSERVABILITY_ISSUES,
+      `data=busy&dismissed=some&lang=${language}&theme=${theme}`,
+    );
+    await expect(attentionItems(page)).toHaveCount(6);
+    await attentionItems(page).nth(1).getByTestId(ATTENTION_SELECT).check();
+    await expectNoSidewaysScroll(page, {
+      message: `the Issues page with one ticked, in ${language}, on a phone`,
+    });
+    await screenshot(page, `data-observability-issues-ticked-390-${language}`);
+
+    await page.getByTestId(DISMISSED_VIEW).click();
+    await expect(attentionItems(page)).toHaveCount(2);
+    await expect(
+      attentionItems(page).first().getByTestId(ATTENTION_CHANGE),
+    ).toHaveText(words["Restore"]!);
+    await expectNoSidewaysScroll(page, {
+      message: `the dismissed issues, in ${language}, on a phone`,
+    });
+    await screenshot(
+      page,
+      `data-observability-issues-dismissed-390-${language}`,
+    );
+  });
+}
