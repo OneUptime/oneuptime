@@ -1871,7 +1871,7 @@ impl LiveAiDraftProvider {
             is_billing_enabled,
         );
         Arc::new(
-            CodeTaskApiState::new(
+            CodeTaskApiState::for_server(
                 Arc::new(DirectCodeTaskAuth),
                 service,
                 self.pool.clone(),
@@ -1879,6 +1879,7 @@ impl LiveAiDraftProvider {
                 Arc::clone(&ai_store) as Arc<dyn LlmProviderStore>,
                 usage,
                 billing,
+                Arc::new(ou_db_pg::WorkspaceMessagingRelay::new()),
             )
             .with_connection_tokens_kept_off_global_runners(is_billing_enabled),
         )

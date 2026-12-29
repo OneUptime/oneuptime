@@ -10,7 +10,7 @@ workspace = true
 [features]
 # The in-memory stand-ins written for tests (`InMemoryObservabilityExecutor`): never in a
 # server build, so the server cannot run on them (#14408).
-testkit = []
+testkit = ["ou-db-pg/testkit"]
 
 [dependencies]
 async-trait.workspace = true

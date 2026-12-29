@@ -706,7 +706,7 @@ async fn a_stop_waits_for_the_pages_on_their_way(
             .connect_lazy(&database)?;
         let config = RunMessageConfig {
             messaging: Some(Arc::new(
-                ou_db_pg::workspace_messaging::NotPortedWorkspaceMessaging,
+                ou_db_pg::workspace_messaging::NoopWorkspaceMessaging,
             )),
             ..RunMessageConfig::default()
         };

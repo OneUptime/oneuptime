@@ -120,7 +120,7 @@ use ou_code_host::hosts::types::{CodeHostLineComment, CodeHostPullRequestDetails
 use ou_code_host::pull_request_state::PullRequestState;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::testing::RecordedChannels;
-use ou_db_pg::workspace_messaging::NotPortedWorkspaceMessaging;
+use ou_db_pg::workspace_messaging::NoopWorkspaceMessaging;
 use ou_db_pg::{
     find_table, DbError, InteractionProps, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
     UserPermission, UserTenantAccessPermission,
@@ -1679,7 +1679,7 @@ async fn int_batch_10c_covers_profile_evidence_ai_memory_lasting_fix_review_star
     let rem_services = RemediationServices::new(
         pool.clone(),
         Arc::clone(&db),
-        Arc::new(NotPortedWorkspaceMessaging),
+        Arc::new(NoopWorkspaceMessaging),
     );
     let sug_with = Uuid::new_v4();
     let sug_without = Uuid::new_v4();

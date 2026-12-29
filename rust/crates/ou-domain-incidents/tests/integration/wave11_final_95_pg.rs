@@ -27,7 +27,7 @@ use axum::http::StatusCode;
 use axum::Router;
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_cache::{CacheBackend, LocalCacheBackend};
-use ou_db_pg::workspace_messaging::NotPortedWorkspaceMessaging;
+use ou_db_pg::workspace_messaging::NoopWorkspaceMessaging;
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_incidents::call_transcripts::providers::TranscriptProviders;
 use ou_domain_incidents::call_transcripts::{
@@ -1024,7 +1024,7 @@ async fn wave11_live_notifications_timing_whatsapp_calendar_owner_rem_and_transc
                 refused_conn: conn_refused,
             }),
             providers: TranscriptProviders::at(&format!("http://{tx_addr}")),
-            messaging: Arc::new(NotPortedWorkspaceMessaging),
+            messaging: Arc::new(NoopWorkspaceMessaging),
             posts: WorkspaceBotPosts::new(pool.clone(), Arc::clone(&svc)),
         },
     );

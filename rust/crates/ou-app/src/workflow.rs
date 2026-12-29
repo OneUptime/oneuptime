@@ -164,6 +164,7 @@ fn build_parts(parts: WiringParts<'_>, ai_service: Arc<AiService>) -> WorkflowPa
         database.service(),
         datastores.cache_backend(),
         database.milestones(),
+        Arc::new(database.workspace_messaging()),
     )
     .with_env(env.clone())
     .with_billing_enabled(crate::billing_enabled(env))
@@ -172,8 +173,7 @@ fn build_parts(parts: WiringParts<'_>, ai_service: Arc<AiService>) -> WorkflowPa
         edition.is_enterprise(),
         crate::billing_enabled(env),
         database.licensing(),
-    ))
-    .with_workspace_messaging(Arc::new(database.workspace_messaging()));
+    ));
     let on_call_backend = Arc::new(PgWorkflowOnCallPageBackend::new(
         pool.clone(),
         database.service(),

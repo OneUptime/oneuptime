@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use chrono::Utc;
-use ou_db_pg::workspace_messaging::{NotPortedWorkspaceMessaging, WorkspaceType};
+use ou_db_pg::workspace_messaging::{NoopWorkspaceMessaging, WorkspaceType};
 use ou_db_pg::{
     DbError, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
     UserTenantAccessPermission, UserType,
@@ -62,7 +62,7 @@ async fn chat_actions_press_handles_dialog_dismiss_late_press_two_person_and_aut
     let handler = AiRemediationApprovalPresses::new(
         pool.clone(),
         Arc::clone(&service),
-        Arc::new(NotPortedWorkspaceMessaging),
+        Arc::new(NoopWorkspaceMessaging),
         Some("https://oneuptime.example/dashboard/".to_string()),
         Some("AcmeOps".to_string()),
     );

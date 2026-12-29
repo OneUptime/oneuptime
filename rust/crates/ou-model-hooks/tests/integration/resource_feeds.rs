@@ -7,7 +7,7 @@
 
 use chrono::{DateTime, Utc};
 use ou_db_pg::testing::{owed_notices, Outage};
-use ou_db_pg::workspace_messaging::NotPortedWorkspaceMessaging;
+use ou_db_pg::workspace_messaging::NoopWorkspaceMessaging;
 use ou_db_pg::{
     find_table, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, PlanType,
     SqlxPgExecutor, UpdateBy, UserPermission, UserTenantAccessPermission,
@@ -710,10 +710,7 @@ async fn an_edit_whose_lines_could_not_be_written_is_told_later() -> TestResult 
     assert_eq!(owed.len(), 2, "{owed:?}");
 
     // A server that stopped before it was done with a job leaves it to another.
-    let feeds = RecordFeeds::new(
-        DashboardUrl::default(),
-        Arc::new(NotPortedWorkspaceMessaging),
-    );
+    let feeds = RecordFeeds::new(DashboardUrl::default(), Arc::new(NoopWorkspaceMessaging));
     for told in owed.iter().chain(&owed) {
         feeds.write_owed_line(&service, told).await?;
     }

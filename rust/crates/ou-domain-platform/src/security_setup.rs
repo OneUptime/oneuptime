@@ -1569,11 +1569,16 @@ async fn handle_setup_test(
                 None,
             ))
         });
+    let workspace_messaging = state
+        .workspace_messaging
+        .clone()
+        .unwrap_or_else(|| Arc::new(ou_db_pg::WorkspaceMessagingRelay::new()));
     let deps = ExecutorDeps::for_server(
         pool.clone(),
         Arc::clone(&service),
         Arc::clone(&state.workspace_cache),
         milestones,
+        workspace_messaging,
     )
     .with_clickhouse(clickhouse.clone());
 

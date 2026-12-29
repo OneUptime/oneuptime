@@ -12,7 +12,7 @@ use ou_ai::auto_remediation::RemediationServices;
 use ou_ai::external_mcp::store::PgExternalMcpServerStore;
 use ou_ai::external_mcp::toolkit::ExternalMcpAccess;
 use ou_ai::store::memory::InMemoryProject;
-use ou_db_pg::workspace_messaging::NotPortedWorkspaceMessaging;
+use ou_db_pg::workspace_messaging::NoopWorkspaceMessaging;
 use ou_db_pg::{InteractionProps, PgService};
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -99,9 +99,8 @@ async fn fixture() -> Result<Option<Fixture>, Failure> {
         )),
         settings: settings_reaching_loopback(),
     };
-    let services =
-        RemediationServices::new(pool.clone(), db, Arc::new(NotPortedWorkspaceMessaging))
-            .with_external_mcp(Some(access));
+    let services = RemediationServices::new(pool.clone(), db, Arc::new(NoopWorkspaceMessaging))
+        .with_external_mcp(Some(access));
     Ok(Some(Fixture {
         _stores: stores,
         pool,

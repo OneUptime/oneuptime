@@ -22,9 +22,10 @@ use crate::DashboardUrl;
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_db_pg::heap_future::boxed;
 use ou_db_pg::workspace_messaging::{
-    NotPortedWorkspaceMessaging, WorkspaceChannelToSkip, WorkspaceEventType,
-    WorkspaceMessageBlocks, WorkspaceMessaging, WorkspacePostedMessage, WorkspaceRecord,
-    WorkspaceUpdateKind,
+    ChannelMembersNotAdded, PlaybookApproval, WorkspaceChannelNameSource, WorkspaceChannelToSkip,
+    WorkspaceChannelsCreated, WorkspaceEventType, WorkspaceInviteReason, WorkspaceMessage,
+    WorkspaceMessageBlocks, WorkspaceMessagesOfMany, WorkspaceMessaging, WorkspacePostedMessage,
+    WorkspaceRecord, WorkspaceRecordChannel, WorkspaceUpdateKind,
 };
 use ou_db_pg::{find_table, DbError, InteractionProps, PgService};
 use ou_markdown::MarkdownText;
@@ -347,12 +348,72 @@ pub struct RecordFeeds {
     pub workspace_messaging: Arc<dyn WorkspaceMessaging>,
 }
 
+/// Feed-only [`WorkspaceMessaging`] used when callers deliberately write database feed items
+/// without posting to Slack, Microsoft Teams, or Mattermost channels ([`RecordFeeds::default`] and
+/// [`RecordFeeds::without_channels`]).
+#[derive(Debug, Clone, Copy, Default)]
+struct FeedOnlyWorkspaceMessaging;
+
+#[async_trait::async_trait]
+impl WorkspaceMessaging for FeedOnlyWorkspaceMessaging {
+    async fn open_record_channels(
+        &self,
+        _record: &WorkspaceRecord,
+        _name: &WorkspaceChannelNameSource,
+        _is_private: bool,
+    ) -> WorkspaceChannelsCreated {
+        WorkspaceChannelsCreated::default()
+    }
+
+    async fn open_channels_for_rules_that_now_match(
+        &self,
+        _record: &WorkspaceRecord,
+    ) -> Vec<WorkspaceRecordChannel> {
+        Vec::new()
+    }
+
+    async fn note_members_not_added(
+        &self,
+        _record: &WorkspaceRecord,
+        _members: &[ChannelMembersNotAdded],
+    ) {
+    }
+
+    async fn post_message(&self, _message: &WorkspaceMessage) -> Vec<WorkspacePostedMessage> {
+        Vec::new()
+    }
+
+    async fn post_messages_together(&self, _messages: &WorkspaceMessagesOfMany) {}
+
+    async fn invite_users(
+        &self,
+        _record: &WorkspaceRecord,
+        _user_ids: &[String],
+        _reason: WorkspaceInviteReason,
+    ) {
+    }
+
+    async fn invite_teams(&self, _record: &WorkspaceRecord, _team_ids: &[String]) {}
+
+    async fn archive_record_channels(&self, _record: &WorkspaceRecord, _markdown: &str) {}
+
+    async fn refresh_channel_topic(&self, _record: &WorkspaceRecord) {}
+
+    async fn refresh_announcement_card(&self, _record: &WorkspaceRecord) {}
+
+    async fn post_playbook_approval(&self, _approval: &PlaybookApproval) -> usize {
+        0
+    }
+
+    async fn refresh_playbook_approvals(&self, _project_id: &str, _run_id: &str) {}
+}
+
 impl Default for RecordFeeds {
     /// Feeds no channel hears of.
     fn default() -> Self {
         Self::new(
             DashboardUrl::default(),
-            Arc::new(NotPortedWorkspaceMessaging),
+            Arc::new(FeedOnlyWorkspaceMessaging),
         )
     }
 }
@@ -371,7 +432,7 @@ impl RecordFeeds {
 
     /// Feeds whose links are on `dashboard_url`, which no channel hears of.
     pub(crate) fn without_channels(dashboard_url: &DashboardUrl) -> Self {
-        Self::new(dashboard_url.clone(), Arc::new(NotPortedWorkspaceMessaging))
+        Self::new(dashboard_url.clone(), Arc::new(FeedOnlyWorkspaceMessaging))
     }
 
     /// A record's page in the Dashboard.

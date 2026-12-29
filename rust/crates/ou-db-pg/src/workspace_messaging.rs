@@ -6,10 +6,9 @@
 //!
 //! A record's hooks call a [`WorkspaceMessaging`] where Node's services call those. The engine
 //! behind it is `ou-notifications`'; the app hands the hooks a [`WorkspaceMessagingRelay`] and
-//! fills it with the engine once the database service the engine reads is built. Until the
-//! engine is ported, [`NotPortedWorkspaceMessaging`] answers every call: it posts nothing, and
-//! says so once per process for each operation, at warn, so that nothing silently pretends to
-//! post.
+//! fills it with the engine once the database service the engine reads is built. If a relay is
+//! called before it is filled, it posts nothing and warns once per process for each operation.
+//! Tests that do not exercise chat posting use `NoopWorkspaceMessaging` (under `testkit`).
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -986,7 +985,6 @@ pub trait WorkspaceMessaging: Send + Sync + fmt::Debug {
     /// message about the record is posted at once. Fails when what waits cannot be read, for the
     /// job to be run again.
     async fn post_held_messages(&self, _record: &WorkspaceRecord) -> Result<(), String> {
-        not_ported("post_held_messages");
         Ok(())
     }
 
@@ -1122,33 +1120,33 @@ pub trait WorkspaceMessaging: Send + Sync + fmt::Debug {
     }
 }
 
-/// The operations this process has said are not ported yet.
-fn said_not_ported() -> &'static Mutex<BTreeSet<&'static str>> {
+/// The operations this process has warned about calling on an unfilled relay.
+fn said_unfilled() -> &'static Mutex<BTreeSet<&'static str>> {
     static SAID: OnceLock<Mutex<BTreeSet<&'static str>>> = OnceLock::new();
     SAID.get_or_init(Mutex::default)
 }
 
-/// Says, the first time this process asks for `operation`, that it is not ported yet.
-fn not_ported(operation: &'static str) {
-    if said_not_ported().lock().insert(operation) {
-        tracing::warn!("workspace messaging is not ported yet: {operation}");
+/// Logs once per process when a [`WorkspaceMessagingRelay`] is called before [`WorkspaceMessagingRelay::fill`].
+fn warn_unfilled(operation: &'static str) {
+    if said_unfilled().lock().insert(operation) {
+        tracing::warn!("workspace messaging relay called before fill: {operation}");
     }
 }
 
-/// The workspace messaging of a server whose engine is not ported yet: it posts nothing, opens
-/// and archives no channel, and says so once per process for each operation, at warn.
+/// Silent no-op [`WorkspaceMessaging`] double for tests (excluded from production binaries).
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Clone, Copy, Default)]
-pub struct NotPortedWorkspaceMessaging;
+pub struct NoopWorkspaceMessaging;
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
-impl WorkspaceMessaging for NotPortedWorkspaceMessaging {
+impl WorkspaceMessaging for NoopWorkspaceMessaging {
     async fn open_record_channels(
         &self,
         _record: &WorkspaceRecord,
         _name: &WorkspaceChannelNameSource,
         _is_private: bool,
     ) -> WorkspaceChannelsCreated {
-        not_ported("open_record_channels");
         WorkspaceChannelsCreated::default()
     }
 
@@ -1156,7 +1154,6 @@ impl WorkspaceMessaging for NotPortedWorkspaceMessaging {
         &self,
         _record: &WorkspaceRecord,
     ) -> Vec<WorkspaceRecordChannel> {
-        not_ported("open_channels_for_rules_that_now_match");
         Vec::new()
     }
 
@@ -1165,16 +1162,115 @@ impl WorkspaceMessaging for NotPortedWorkspaceMessaging {
         _record: &WorkspaceRecord,
         _members: &[ChannelMembersNotAdded],
     ) {
-        not_ported("note_members_not_added");
     }
 
     async fn post_message(&self, _message: &WorkspaceMessage) -> Vec<WorkspacePostedMessage> {
-        not_ported("post_message");
         Vec::new()
     }
 
+    async fn post_messages_together(&self, _messages: &WorkspaceMessagesOfMany) {}
+
+    async fn invite_users(
+        &self,
+        _record: &WorkspaceRecord,
+        _user_ids: &[String],
+        _reason: WorkspaceInviteReason,
+    ) {
+    }
+
+    async fn invite_teams(&self, _record: &WorkspaceRecord, _team_ids: &[String]) {}
+
+    async fn archive_record_channels(&self, _record: &WorkspaceRecord, _markdown: &str) {}
+
+    async fn refresh_channel_topic(&self, _record: &WorkspaceRecord) {}
+
+    async fn refresh_announcement_card(&self, _record: &WorkspaceRecord) {}
+
+    async fn post_playbook_approval(&self, _approval: &PlaybookApproval) -> usize {
+        0
+    }
+
+    async fn refresh_playbook_approvals(&self, _project_id: &str, _run_id: &str) {}
+}
+
+/// Answers calls on a [`WorkspaceMessagingRelay`] before [`WorkspaceMessagingRelay::fill`] is
+/// invoked, logging once per operation across every trait method so a wiring bug is visible.
+#[derive(Debug, Clone, Copy, Default)]
+struct UnfilledWorkspaceMessagingRelay;
+
+#[async_trait]
+impl WorkspaceMessaging for UnfilledWorkspaceMessagingRelay {
+    async fn open_record_channels(
+        &self,
+        _record: &WorkspaceRecord,
+        _name: &WorkspaceChannelNameSource,
+        _is_private: bool,
+    ) -> WorkspaceChannelsCreated {
+        warn_unfilled("open_record_channels");
+        WorkspaceChannelsCreated::default()
+    }
+
+    async fn announce_record(&self, _new: &NewRecordPost<'_>) -> Result<(), String> {
+        warn_unfilled("announce_record");
+        Ok(())
+    }
+
+    async fn open_channels_for_rules_that_now_match(
+        &self,
+        _record: &WorkspaceRecord,
+    ) -> Vec<WorkspaceRecordChannel> {
+        warn_unfilled("open_channels_for_rules_that_now_match");
+        Vec::new()
+    }
+
+    async fn note_members_not_added(
+        &self,
+        _record: &WorkspaceRecord,
+        _members: &[ChannelMembersNotAdded],
+    ) {
+        warn_unfilled("note_members_not_added");
+    }
+
+    async fn post_message(&self, _message: &WorkspaceMessage) -> Vec<WorkspacePostedMessage> {
+        warn_unfilled("post_message");
+        Vec::new()
+    }
+
+    async fn post_message_soon(&self, _message: &WorkspaceMessage) {
+        warn_unfilled("post_message_soon");
+    }
+
+    async fn post_held_messages(&self, _record: &WorkspaceRecord) -> Result<(), String> {
+        warn_unfilled("post_held_messages");
+        Ok(())
+    }
+
+    async fn post_waiting(
+        &self,
+        _waiting: WaitingPosts<'_>,
+        _is_last_try: bool,
+    ) -> Result<(), String> {
+        warn_unfilled("post_waiting");
+        Ok(())
+    }
+
     async fn post_messages_together(&self, _messages: &WorkspaceMessagesOfMany) {
-        not_ported("post_messages_together");
+        warn_unfilled("post_messages_together");
+    }
+
+    async fn connected_workspaces(&self, _project_id: &str) -> Vec<WorkspaceType> {
+        warn_unfilled("connected_workspaces");
+        Vec::new()
+    }
+
+    async fn account_in_workspace(
+        &self,
+        _project_id: &str,
+        _user_id: &str,
+        _workspace_type: WorkspaceType,
+    ) -> Option<WorkspaceAccount> {
+        warn_unfilled("account_in_workspace");
+        None
     }
 
     async fn invite_users(
@@ -1183,23 +1279,23 @@ impl WorkspaceMessaging for NotPortedWorkspaceMessaging {
         _user_ids: &[String],
         _reason: WorkspaceInviteReason,
     ) {
-        not_ported("invite_users");
+        warn_unfilled("invite_users");
     }
 
     async fn invite_teams(&self, _record: &WorkspaceRecord, _team_ids: &[String]) {
-        not_ported("invite_teams");
+        warn_unfilled("invite_teams");
     }
 
     async fn archive_record_channels(&self, _record: &WorkspaceRecord, _markdown: &str) {
-        not_ported("archive_record_channels");
+        warn_unfilled("archive_record_channels");
     }
 
     async fn refresh_channel_topic(&self, _record: &WorkspaceRecord) {
-        not_ported("refresh_channel_topic");
+        warn_unfilled("refresh_channel_topic");
     }
 
     async fn refresh_announcement_card(&self, _record: &WorkspaceRecord) {
-        not_ported("refresh_announcement_card");
+        warn_unfilled("refresh_announcement_card");
     }
 
     async fn draw_on_call_run(
@@ -1208,31 +1304,61 @@ impl WorkspaceMessaging for NotPortedWorkspaceMessaging {
         _run_id: &str,
         _reader: &dyn OnCallRunReader,
     ) -> Result<(), String> {
-        not_ported("draw_on_call_run");
+        warn_unfilled("draw_on_call_run");
         Ok(())
+    }
+
+    async fn draw_on_call_run_later(&self, _run_id: &str) {
+        warn_unfilled("draw_on_call_run_later");
     }
 
     async fn post_playbook_approval(&self, _approval: &PlaybookApproval) -> usize {
-        not_ported("post_playbook_approval");
+        warn_unfilled("post_playbook_approval");
         0
     }
 
+    async fn try_post_playbook_approval(
+        &self,
+        _approval: &PlaybookApproval,
+    ) -> Result<usize, String> {
+        warn_unfilled("try_post_playbook_approval");
+        Ok(0)
+    }
+
+    async fn render_playbook_approval(
+        &self,
+        _approval: &PlaybookApproval,
+        _languages: &[&str],
+    ) -> Option<PlaybookApprovalRendered> {
+        warn_unfilled("render_playbook_approval");
+        None
+    }
+
     async fn refresh_playbook_approvals(&self, _project_id: &str, _run_id: &str) {
-        not_ported("refresh_playbook_approvals");
+        warn_unfilled("refresh_playbook_approvals");
     }
 
     async fn start_video_calls_for_record(&self, _record: &WorkspaceRecord) -> Result<(), String> {
-        not_ported("start_video_calls_for_record");
+        warn_unfilled("start_video_calls_for_record");
         Ok(())
+    }
+
+    async fn refresh_kept_message_blocks(
+        &self,
+        _project_id: &str,
+        _message_key: &str,
+        _blocks: &[WorkspaceMessageBlocks],
+    ) {
+        warn_unfilled("refresh_kept_message_blocks");
     }
 }
 
 /// What answers a relay's calls before it is filled.
-static NOT_PORTED: NotPortedWorkspaceMessaging = NotPortedWorkspaceMessaging;
+static UNFILLED: UnfilledWorkspaceMessagingRelay = UnfilledWorkspaceMessagingRelay;
 
 /// The workspace messaging the hooks are handed before the engine exists: the app fills it
-/// once it has built the database service the engine reads. Until then, every call goes to
-/// [`NotPortedWorkspaceMessaging`], which says so; a clone shares what fills it.
+/// once it has built the database service the engine reads. Until then, every call warns once
+/// per operation and posts nothing; a clone shares what fills it.
 #[derive(Debug, Clone, Default)]
 pub struct WorkspaceMessagingRelay {
     engine: Arc<OnceLock<Arc<dyn WorkspaceMessaging>>>,
@@ -1259,7 +1385,7 @@ impl WorkspaceMessagingRelay {
     fn target(&self) -> &dyn WorkspaceMessaging {
         match self.engine.get() {
             Some(engine) => engine.as_ref(),
-            None => &NOT_PORTED,
+            None => &UNFILLED,
         }
     }
 }
@@ -1449,8 +1575,8 @@ mod tests {
         let case = WorkspaceRecord::new("p1", WorkspaceEventType::SecurityCase, "c1");
         assert_eq!(record_created_follow_up_key(&case), None);
 
-        // Exercise NotPortedWorkspaceMessaging default trait methods.
-        let noop = NotPortedWorkspaceMessaging;
+        // Exercise NoopWorkspaceMessaging default trait methods.
+        let noop = NoopWorkspaceMessaging;
         assert!(noop.post_held_messages(&inc).await.is_ok());
         assert!(noop.connected_workspaces("p1").await.is_empty());
         assert!(noop

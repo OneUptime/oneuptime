@@ -24,7 +24,7 @@
 use chrono::{Duration as ChronoDuration, TimeZone, Utc};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
-use ou_db_pg::workspace_messaging::{NotPortedWorkspaceMessaging, WorkspaceMessaging};
+use ou_db_pg::workspace_messaging::{NoopWorkspaceMessaging, WorkspaceMessaging};
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
 use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;
@@ -1592,7 +1592,7 @@ async fn wave4_paging_feed_runs_all_record_kinds_and_recovery_pg() -> TestResult
 
     let dashboard_url = DashboardUrl::new(true, "oneuptime.test");
     let cache = LocalCacheBackend::new(128);
-    let ws: Arc<dyn WorkspaceMessaging> = Arc::new(NotPortedWorkspaceMessaging);
+    let ws: Arc<dyn WorkspaceMessaging> = Arc::new(NoopWorkspaceMessaging);
     let deps = PagingFeedDeps {
         pool: &pool,
         service: &service,

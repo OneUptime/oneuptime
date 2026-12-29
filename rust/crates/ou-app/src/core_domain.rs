@@ -306,6 +306,7 @@ fn server_alert_tests(
         database.service(),
         cache,
         database.milestones(),
+        Arc::new(database.workspace_messaging()),
     )
     .with_env(env.clone())
     .with_billing_enabled(crate::billing_enabled(env))

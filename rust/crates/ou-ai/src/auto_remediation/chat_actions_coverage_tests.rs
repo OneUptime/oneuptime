@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use chrono::Utc;
-use ou_db_pg::workspace_messaging::NotPortedWorkspaceMessaging;
+use ou_db_pg::workspace_messaging::NoopWorkspaceMessaging;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use uuid::Uuid;
 
@@ -20,7 +20,7 @@ async fn chat_actions_read_subject_header_covers_alert_and_fallback_and_runbook_
     let handler = AiRemediationApprovalPresses::new(
         pool.clone(),
         service,
-        Arc::new(NotPortedWorkspaceMessaging),
+        Arc::new(NoopWorkspaceMessaging),
         Some("https://dash.example.com/".to_string()),
         Some("OneUptime".to_string()),
     );

@@ -133,8 +133,14 @@ impl AppDomainDataMigrationRunner {
             AccessChangeRelay::new(),
             None,
         ));
-        let mut deps =
-            ExecutorDeps::for_server(pool, service, cache, milestones).with_env(env.clone());
+        let mut deps = ExecutorDeps::for_server(
+            pool,
+            service,
+            cache,
+            milestones,
+            Arc::new(ou_db_pg::WorkspaceMessagingRelay::new()),
+        )
+        .with_env(env.clone());
         if let Some(ch) = clickhouse {
             deps = deps.with_clickhouse(ch);
         }

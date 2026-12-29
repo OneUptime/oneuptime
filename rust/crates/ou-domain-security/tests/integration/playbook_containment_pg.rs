@@ -25,7 +25,7 @@ use axum::Router;
 use ou_base_api::pg_auth::props_of_person_in_project;
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
-use ou_db_pg::workspace_messaging::NotPortedWorkspaceMessaging;
+use ou_db_pg::workspace_messaging::NoopWorkspaceMessaging;
 use ou_db_pg::{
     find_table, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
 };
@@ -131,7 +131,7 @@ async fn setup_world(pool: &PgPool) -> TestResult<World> {
         &mut hooks,
         &IncidentsHookDeps::default().with_postgres(pool.clone()),
     )?;
-    let messaging = Arc::new(NotPortedWorkspaceMessaging);
+    let messaging = Arc::new(NoopWorkspaceMessaging);
     ou_domain_security::register_model_hooks(&mut hooks, Some(pool.clone()), messaging.clone())?;
     let service = Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
@@ -146,7 +146,7 @@ async fn setup_world(pool: &PgPool) -> TestResult<World> {
         Arc::clone(&service),
         Arc::new(LocalCacheBackend::new(256)),
     );
-    deps.workspace_messaging = Arc::new(NotPortedWorkspaceMessaging);
+    deps.workspace_messaging = Arc::new(NoopWorkspaceMessaging);
     deps.env = Arc::new(EnvSource::from_pairs([
         ("ENCRYPTION_SECRET", SECRET),
         ("HOST", "oneuptime.test"),

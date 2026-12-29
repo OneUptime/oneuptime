@@ -136,6 +136,7 @@ pub(crate) fn build_state(
         database.service(),
         cache.clone(),
         database.milestones(),
+        Arc::new(database.workspace_messaging()),
     )
     .with_clickhouse(datastores.clickhouse.clone())
     .with_env(env.clone())

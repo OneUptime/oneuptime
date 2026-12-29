@@ -15,7 +15,7 @@ use ou_config::EnvSource;
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::{format_clickhouse_datetime, format_clickhouse_datetime64, ClickHouseClient};
 use ou_db_pg::testing::Outage;
-use ou_db_pg::workspace_messaging::NotPortedWorkspaceMessaging;
+use ou_db_pg::workspace_messaging::NoopWorkspaceMessaging;
 use ou_db_pg::{
     find_table, InteractionProps, PgHookRegistry, PgRow, PgService, PgServiceConfig, SqlxPgExecutor,
 };
@@ -257,7 +257,7 @@ async fn world(pool: &PgPool, ch: &ClickHouseClient) -> TestResult<World> {
     ou_domain_security::register_model_hooks(
         &mut hooks,
         Some(pool.clone()),
-        Arc::new(NotPortedWorkspaceMessaging),
+        Arc::new(NoopWorkspaceMessaging),
     )?;
     let service = Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),

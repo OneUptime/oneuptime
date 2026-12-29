@@ -250,9 +250,9 @@ pub use service::{
 pub use service::{
     InMemoryPgExecutor, RecordingAuditEmitter, RecordingRealtimeEmitter, RecordingWorkflowEmitter,
 };
-pub use workspace_messaging::{
-    NotPortedWorkspaceMessaging, WorkspaceMessaging, WorkspaceMessagingRelay,
-};
+#[cfg(any(test, feature = "testkit"))]
+pub use workspace_messaging::NoopWorkspaceMessaging;
+pub use workspace_messaging::{WorkspaceMessaging, WorkspaceMessagingRelay};
 
 pub use service::direct_writes::{
     announce_delete, announce_insert, announce_update, announce_upsert, install_server_service,

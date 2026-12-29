@@ -26,7 +26,9 @@ use ou_db_pg::enterprise_features::{CommunityEditionFeatures, EnterpriseFeatures
 use ou_db_pg::milestones::ProjectMilestones;
 use ou_db_pg::page_addresses::PageAddresses;
 use ou_db_pg::trial_features::{NothingHeldBack, TrialFeatureGate};
-use ou_db_pg::workspace_messaging::{NotPortedWorkspaceMessaging, WorkspaceMessaging};
+#[cfg(any(test, feature = "testkit"))]
+use ou_db_pg::workspace_messaging::NoopWorkspaceMessaging;
+use ou_db_pg::workspace_messaging::WorkspaceMessaging;
 #[cfg(any(test, feature = "testkit"))]
 #[cfg(any(test, feature = "testkit"))]
 use ou_db_pg::AccessChangeRelay;
@@ -244,8 +246,7 @@ pub struct ExecutorDeps {
     /// Community Edition.
     pub enterprise_features: Arc<dyn EnterpriseFeatures>,
     /// What posts to a record's Slack, Microsoft Teams and Mattermost channels: the server's
-    /// engine, which the server sets; [`NotPortedWorkspaceMessaging`], which posts nothing and
-    /// says so, where none is set.
+    /// workspace messaging relay, required by [`ExecutorDeps::for_server`].
     pub workspace_messaging: Arc<dyn WorkspaceMessaging>,
     /// What keeps the on-call user groups (Slack user groups, Microsoft Teams
     /// tags) in step: the server's, which keeps what it reads between runs;
@@ -335,12 +336,14 @@ impl fmt::Debug for ExecutorDeps {
 
 impl ExecutorDeps {
     /// Builds production [`ExecutorDeps`] requiring the server's shared [`ProjectMilestones`]
-    /// recorder so worker jobs never silently drop activation analytics (`#21824`).
+    /// recorder (`#21824`) and [`WorkspaceMessaging`] engine (`#21828`) so worker jobs never
+    /// silently drop activation analytics or workspace channel messages.
     pub fn for_server(
         pool: PgPool,
         service: Arc<PgService>,
         cache: Arc<dyn CacheBackend>,
         milestones: Arc<ProjectMilestones>,
+        workspace_messaging: Arc<dyn WorkspaceMessaging>,
     ) -> Self {
         Self {
             pool,
@@ -357,7 +360,7 @@ impl ExecutorDeps {
             installation_health: None,
             is_enterprise_edition: false,
             enterprise_features: Arc::new(CommunityEditionFeatures),
-            workspace_messaging: Arc::new(NotPortedWorkspaceMessaging),
+            workspace_messaging,
             workspace_user_groups: None,
             workspace_bot_posts: None,
             public_note_approvals: None,
@@ -373,8 +376,9 @@ impl ExecutorDeps {
         }
     }
 
-    /// Test-only constructor with default analytics-free [`ProjectMilestones`]. Production code
-    /// must call [`Self::for_server`] so omitting the server's milestones does not compile.
+    /// Test-only constructor with default analytics-free [`ProjectMilestones`] and
+    /// [`NoopWorkspaceMessaging`]. Production code must call [`Self::for_server`] so omitting
+    /// either dependency does not compile.
     #[cfg(any(test, feature = "testkit"))]
     pub fn new(pool: PgPool, service: Arc<PgService>, cache: Arc<dyn CacheBackend>) -> Self {
         let milestones = service.milestones().unwrap_or_else(|| {
@@ -384,7 +388,13 @@ impl ExecutorDeps {
                 None,
             ))
         });
-        Self::for_server(pool, service, cache, milestones)
+        Self::for_server(
+            pool,
+            service,
+            cache,
+            milestones,
+            Arc::new(NoopWorkspaceMessaging),
+        )
     }
 
     /// Overrides the [`ProjectMilestones`] recorder in tests.
@@ -971,7 +981,7 @@ mod tests {
             .with_enterprise_edition(true)
             .with_enterprise_features(Arc::new(CommunityEditionFeatures))
             .with_trial_gate(Arc::new(NothingHeldBack))
-            .with_workspace_messaging(Arc::new(NotPortedWorkspaceMessaging))
+            .with_workspace_messaging(Arc::new(NoopWorkspaceMessaging))
             .with_workspace_bot_posts(WorkspaceBotPosts::new(
                 pool.clone(),
                 Arc::new(PgService::new(

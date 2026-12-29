@@ -1400,7 +1400,7 @@ impl ModelHooks for PageHooks {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ou_db_pg::workspace_messaging::NotPortedWorkspaceMessaging;
+    use ou_db_pg::workspace_messaging::NoopWorkspaceMessaging;
     use ou_http_kit::AllowlistEntry;
     use ou_notifications::email_service::{EmailSendOptions, OutgoingEmail};
     use ou_notifications::email_settings::{EmailServer, MailTransportType};
@@ -1416,7 +1416,7 @@ mod tests {
             rule_column: Some("userEmailId"),
             kind: MethodHookKind::Verifiable(VerifiableChannel::Email),
             postgres: Some(pool.clone()),
-            workspace_messaging: Arc::new(NotPortedWorkspaceMessaging),
+            workspace_messaging: Arc::new(NoopWorkspaceMessaging),
             encryption_secret: "secret".to_string(),
             billing_enabled: true,
             teller: ScheduleChangeTellerRelay::default(),
@@ -1466,7 +1466,7 @@ mod tests {
             rule_column: Some("userEmailId"),
             kind: MethodHookKind::Verifiable(VerifiableChannel::Email),
             postgres: Some(pool.clone()),
-            workspace_messaging: Arc::new(NotPortedWorkspaceMessaging),
+            workspace_messaging: Arc::new(NoopWorkspaceMessaging),
             encryption_secret: "secret".to_string(),
             billing_enabled: false,
             teller: ScheduleChangeTellerRelay::default(),

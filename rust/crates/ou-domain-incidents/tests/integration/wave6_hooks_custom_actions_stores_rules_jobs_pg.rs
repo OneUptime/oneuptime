@@ -27,7 +27,7 @@ use http_body_util::BodyExt;
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
 use ou_cache::LocalCacheBackend;
 use ou_db_pg::metadata::find_table;
-use ou_db_pg::workspace_messaging::NotPortedWorkspaceMessaging;
+use ou_db_pg::workspace_messaging::NoopWorkspaceMessaging;
 use ou_db_pg::{
     CreateBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, PlanType,
     SqlxPgExecutor, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
@@ -2196,7 +2196,7 @@ async fn wave6_who_is_told_pg_monitor_pause_edits_and_transcript_untracked_pg() 
             ai: Arc::new(ReferenceAiDraftProvider),
             tokens: Arc::new(DummyTokens),
             providers: TranscriptProviders::at("https://graph.microsoft.test"),
-            messaging: Arc::new(NotPortedWorkspaceMessaging),
+            messaging: Arc::new(NoopWorkspaceMessaging),
             posts: WorkspaceBotPosts::new(pool.clone(), Arc::clone(&service)),
         },
     );

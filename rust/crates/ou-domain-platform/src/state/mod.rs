@@ -629,13 +629,17 @@ impl PlatformDomainState {
         data_source_executor: Arc<dyn DataSourceExecutor>,
         oauth_provider: Arc<dyn OAuthProvider>,
     ) -> Self {
-        Self::assemble_state(
+        let mut state = Self::assemble_state(
             config,
             store,
             data_source_executor,
             oauth_provider,
             Arc::new(RecordingSubscriberNotifier::default()),
-        )
+        );
+        state.workspace_messaging = Some(Arc::new(
+            ou_db_pg::workspace_messaging::NoopWorkspaceMessaging,
+        ));
+        state
     }
 
     fn assemble_state(
@@ -1257,7 +1261,7 @@ mod tests {
     use ou_cache::LocalCacheBackend;
     use ou_config::EnvSource;
     use ou_db_pg::server_products::{ServerProductOffReason, ServerProducts};
-    use ou_db_pg::workspace_messaging::NotPortedWorkspaceMessaging;
+    use ou_db_pg::workspace_messaging::NoopWorkspaceMessaging;
     use ou_db_pg::{DbError, ModelEventEmitters, PgService, PgServiceConfig, SqlxPgExecutor};
     use ou_domain_core::cloud_savings::clouds::Clouds;
     use ou_security::{
@@ -1363,7 +1367,7 @@ mod tests {
         .with_calendar_feed_cache(CalendarFeedCache::in_process())
         .with_one_step_block_run_starter(Arc::new(TestOneStepStarter))
         .with_bi_transport(Arc::new(GuardedTransport::new(false, "oneuptime-test")))
-        .with_workspace_messaging(Arc::new(NotPortedWorkspaceMessaging))
+        .with_workspace_messaging(Arc::new(NoopWorkspaceMessaging))
         .with_data_source_executor(Arc::new(InMemoryDataSourceExecutor::default()))
         .with_form_rate_limit(FormRateLimit::new(
             rl.clone(),

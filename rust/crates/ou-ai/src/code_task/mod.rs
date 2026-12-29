@@ -107,7 +107,9 @@ use ou_code_host::github::app::GitHubApp;
 use ou_code_host::linked_pull_requests::LinkedPullRequestStates;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::server_products::ServerProducts;
-use ou_db_pg::workspace_messaging::{NotPortedWorkspaceMessaging, WorkspaceMessaging};
+#[cfg(any(test, feature = "testkit"))]
+use ou_db_pg::workspace_messaging::NoopWorkspaceMessaging;
+use ou_db_pg::workspace_messaging::WorkspaceMessaging;
 use ou_db_pg::{DbError, InteractionProps, PgService};
 use ou_wire::{is_valid_request_id, WireErrorResponse, HEADER_REQUEST_ID};
 use serde_json::{Map, Value};
@@ -227,9 +229,10 @@ pub struct CodeTaskApiState {
 }
 
 impl CodeTaskApiState {
-    /// The routes' state: `resolver` tells callers apart, as for every route; `db` reads
-    /// with the caller's permissions, `pool` runs the statements Node writes by hand.
-    pub fn new(
+    /// Production constructor requiring the server's [`WorkspaceMessaging`] engine so Code task
+    /// announcements never silently fall back to a no-op stub (`#21828`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn for_server(
         resolver: Arc<dyn AuthResolver>,
         db: Arc<PgService>,
         pool: PgPool,
@@ -237,6 +240,7 @@ impl CodeTaskApiState {
         providers: Arc<dyn LlmProviderStore>,
         usage: AiUsage,
         billing: AiBilling,
+        messaging: Arc<dyn WorkspaceMessaging>,
     ) -> Self {
         let server_products = ServerProducts::new(Arc::clone(&db), "", false);
         Self {
@@ -259,9 +263,33 @@ impl CodeTaskApiState {
             exception_fixes: None,
             clickhouse: None,
             production_reviews: None,
-            messaging: Arc::new(NotPortedWorkspaceMessaging),
+            messaging,
             product_name: None,
         }
+    }
+
+    /// Test-only constructor wiring [`NoopWorkspaceMessaging`]. Production code must call
+    /// [`Self::for_server`].
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn new(
+        resolver: Arc<dyn AuthResolver>,
+        db: Arc<PgService>,
+        pool: PgPool,
+        projects: Arc<dyn ProjectAiStore>,
+        providers: Arc<dyn LlmProviderStore>,
+        usage: AiUsage,
+        billing: AiBilling,
+    ) -> Self {
+        Self::for_server(
+            resolver,
+            db,
+            pool,
+            projects,
+            providers,
+            usage,
+            billing,
+            Arc::new(NoopWorkspaceMessaging),
+        )
     }
 
     /// Announces a turn someone stops to the pages open on it, with `live`.

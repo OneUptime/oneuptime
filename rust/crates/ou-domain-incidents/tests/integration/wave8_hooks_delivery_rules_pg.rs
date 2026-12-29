@@ -28,7 +28,7 @@ use axum::Router;
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_db_pg::metadata::find_table;
-use ou_db_pg::workspace_messaging::NotPortedWorkspaceMessaging;
+use ou_db_pg::workspace_messaging::NoopWorkspaceMessaging;
 use ou_db_pg::{
     CreateBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
     UserPermission, UserTenantAccessPermission,
@@ -1515,7 +1515,7 @@ async fn wave8_grouping_services_fp_owner_reminders_who_is_told_owners_transcrip
             ai: Arc::new(ReferenceAiDraftProvider),
             tokens: Arc::new(StaticTokens),
             providers: TranscriptProviders::at(&format!("http://{mock_tx_addr}")),
-            messaging: Arc::new(NotPortedWorkspaceMessaging),
+            messaging: Arc::new(NoopWorkspaceMessaging),
             posts: WorkspaceBotPosts::new(pool.clone(), Arc::clone(&service)),
         },
     );

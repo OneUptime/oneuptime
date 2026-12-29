@@ -950,7 +950,7 @@ impl RemediationApprovalPresses for BrandedRemediationApprovalPresses {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ou_db_pg::workspace_messaging::{NotPortedWorkspaceMessaging, WorkspaceType};
+    use ou_db_pg::workspace_messaging::{NoopWorkspaceMessaging, WorkspaceType};
     use ou_db_pg::SqlxPgExecutor;
     use ou_db_pg::{InteractionProps, PgServiceConfig};
     use ou_frontend_host::spa::ProductBranding;
@@ -1010,7 +1010,7 @@ mod tests {
         let enterprise_presses = BrandedRemediationApprovalPresses {
             pool: lazy_pool.clone(),
             service: Arc::clone(&service),
-            messaging: Arc::new(NotPortedWorkspaceMessaging),
+            messaging: Arc::new(NoopWorkspaceMessaging),
             dashboard_url: Some("https://acme.example.com".to_owned()),
             enterprise: Some(Arc::new(MockBrandedEnterprise {
                 product_name: Some("Acme Ops".to_owned()),
@@ -1027,7 +1027,7 @@ mod tests {
         let config_presses = BrandedRemediationApprovalPresses {
             pool: lazy_pool,
             service,
-            messaging: Arc::new(NotPortedWorkspaceMessaging),
+            messaging: Arc::new(NoopWorkspaceMessaging),
             dashboard_url: None,
             enterprise: None,
             fallback_product_name: "Custom Monitor".to_owned(),

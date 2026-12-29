@@ -1094,6 +1094,7 @@ fn pushed_connection_alerts(context: &Context<'_>) -> Arc<ConnectionPushedAlerts
         context.database.service(),
         cache,
         context.database.milestones(),
+        Arc::new(context.database.workspace_messaging()),
     )
     .with_clickhouse(context.datastores.clickhouse.clone())
     .with_env(context.env.clone())
