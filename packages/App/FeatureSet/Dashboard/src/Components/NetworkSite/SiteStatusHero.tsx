@@ -122,6 +122,49 @@ export const SiteHeroTileTitle: FunctionComponent<SiteHeroTileTitleProps> = (
   );
 };
 
+interface SiteHeroCountsProps {
+  // "2 up", "3 operational".
+  healthy: string;
+  // Those that are not, as a pill that opens which ones; undefined: words say it.
+  pill?: ReactElement | undefined;
+  // "0 down", drawn while there is no pill.
+  words: ReactElement;
+}
+
+/*
+ * The line under the number of a site's devices, or of its monitors: how
+ * many are well, and how many are not. A dot stands between two counts in
+ * words. A pill has a frame of its own and no dot before it: where it takes
+ * the next line, as "1 offline" does on a phone, the dot was left alone at
+ * the end of the first.
+ */
+const SiteHeroCounts: FunctionComponent<SiteHeroCountsProps> = (
+  props: SiteHeroCountsProps,
+): ReactElement => {
+  const healthy: ReactElement = (
+    <span className="font-medium text-emerald-600">{props.healthy}</span>
+  );
+
+  if (props.pill) {
+    return (
+      <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+        {healthy}
+        {props.pill}
+      </div>
+    );
+  }
+
+  return (
+    <div className="mt-1.5 text-xs">
+      {healthy}
+      <span className="text-gray-400">
+        <InlineSeparator />
+      </span>
+      {props.words}
+    </div>
+  );
+};
+
 const UPTIME_WINDOW_DAYS: number = 30;
 const DAILY_UPTIME_WINDOW_DAYS: number = 1;
 
@@ -648,45 +691,43 @@ const SiteStatusHero: FunctionComponent<ComponentProps> = (
             description={NETWORK_SITE_METRIC_DESCRIPTIONS.devices}
           />
           <div className="mt-1.5 text-2xl font-semibold text-gray-900">
-            {data.devicesTotal}
+            {translator.formatNumber(data.devicesTotal)}
           </div>
           {data.devicesTotal > 0 && (
-            <div className="mt-1.5 text-xs">
-              <span className="font-medium text-emerald-600">
-                {translator.translateTemplate("{{count}} up", {
-                  count: translator.formatNumber(data.devicesUp),
-                })}
-              </span>
-              <span className="text-gray-400">
-                <InlineSeparator />
-              </span>
-              {/*
-               * "2 down" opens which two and why (#9596): the devices the
-               * hero has read already, each a step from its page.
-               */}
-              {data.devicesDown > 0 && data.downDeviceItems.length > 0 ? (
-                <ResourceAttentionPill
-                  label={translator.translateTemplate("{{count}} down", {
-                    count: translator.formatNumber(data.devicesDown),
-                  })}
-                  tone="danger"
-                  testId="site-hero-devices-down"
-                  hint={SITE_DOWN_DEVICES_HINT}
-                  dialog={{
-                    title: translator.translatePlural(
-                      {
-                        one: "{{count}} device down",
-                        other: "{{count}} devices down",
-                      },
-                      data.downDeviceItems.length,
-                    ),
-                    description: SITE_DOWN_DEVICES_DESCRIPTION,
-                    items: data.downDeviceItems,
-                    emptyMessage: SITE_DOWN_DEVICES_EMPTY,
-                    showKind: false,
-                  }}
-                />
-              ) : (
+            <SiteHeroCounts
+              healthy={translator.translateTemplate("{{count}} up", {
+                count: translator.formatNumber(data.devicesUp),
+              })}
+              pill={
+                /*
+                 * "2 down" opens which two and why (#9596): the devices the
+                 * hero has read already, each a step from its page.
+                 */
+                data.devicesDown > 0 && data.downDeviceItems.length > 0 ? (
+                  <ResourceAttentionPill
+                    label={translator.translateTemplate("{{count}} down", {
+                      count: translator.formatNumber(data.devicesDown),
+                    })}
+                    tone="danger"
+                    testId="site-hero-devices-down"
+                    hint={SITE_DOWN_DEVICES_HINT}
+                    dialog={{
+                      title: translator.translatePlural(
+                        {
+                          one: "{{count}} device down",
+                          other: "{{count}} devices down",
+                        },
+                        data.downDeviceItems.length,
+                      ),
+                      description: SITE_DOWN_DEVICES_DESCRIPTION,
+                      items: data.downDeviceItems,
+                      emptyMessage: SITE_DOWN_DEVICES_EMPTY,
+                      showKind: false,
+                    }}
+                  />
+                ) : undefined
+              }
+              words={
                 <span
                   className={
                     data.devicesDown > 0
@@ -698,8 +739,8 @@ const SiteStatusHero: FunctionComponent<ComponentProps> = (
                     count: translator.formatNumber(data.devicesDown),
                   })}
                 </span>
-              )}
-            </div>
+              }
+            />
           )}
         </div>
 
@@ -712,40 +753,38 @@ const SiteStatusHero: FunctionComponent<ComponentProps> = (
             <div className="mt-1.5 text-2xl font-semibold text-gray-900">
               {translator.formatNumber(monitorCount)}
             </div>
-            <div className="mt-1.5 text-xs">
-              <span className="font-medium text-emerald-600">
-                {describeHealthCount(
-                  "operational",
-                  monitorHealth.monitorStats.healthy,
-                  translator,
-                )}
-              </span>
-              <span className="text-gray-400">
-                <InlineSeparator />
-              </span>
-              {/* "1 offline" opens which one and why, as "2 down" does. */}
-              {notOperationalCounts.length > 0 ? (
-                <ResourceAttentionPill
-                  label={formatInline(notOperationalCounts, translator)}
-                  tone={
-                    monitorHealth.monitorStats.down > 0 ? "danger" : "warning"
-                  }
-                  testId="site-hero-monitors-down"
-                  hint={MONITOR_GROUP_STATUS_HINT}
-                  dialog={{
-                    title: translator.translateText(SITE_DOWN_MONITORS_TITLE),
-                    description: SITE_DOWN_MONITORS_DESCRIPTION,
-                    load: loadDownMonitorItems,
-                    emptyMessage: SITE_DOWN_MONITORS_EMPTY,
-                    showKind: false,
-                  }}
-                />
-              ) : (
+            <SiteHeroCounts
+              healthy={describeHealthCount(
+                "operational",
+                monitorHealth.monitorStats.healthy,
+                translator,
+              )}
+              pill={
+                // "1 offline" opens which one and why, as "2 down" does.
+                notOperationalCounts.length > 0 ? (
+                  <ResourceAttentionPill
+                    label={formatInline(notOperationalCounts, translator)}
+                    tone={
+                      monitorHealth.monitorStats.down > 0 ? "danger" : "warning"
+                    }
+                    testId="site-hero-monitors-down"
+                    hint={MONITOR_GROUP_STATUS_HINT}
+                    dialog={{
+                      title: translator.translateText(SITE_DOWN_MONITORS_TITLE),
+                      description: SITE_DOWN_MONITORS_DESCRIPTION,
+                      load: loadDownMonitorItems,
+                      emptyMessage: SITE_DOWN_MONITORS_EMPTY,
+                      showKind: false,
+                    }}
+                  />
+                ) : undefined
+              }
+              words={
                 <span className="text-gray-500">
                   {describeHealthCount("offline", 0, translator)}
                 </span>
-              )}
-            </div>
+              }
+            />
           </div>
         ) : (
           <></>
@@ -757,7 +796,7 @@ const SiteStatusHero: FunctionComponent<ComponentProps> = (
             description={NETWORK_SITE_METRIC_DESCRIPTIONS.childSites}
           />
           <div className="mt-1.5 text-2xl font-semibold text-gray-900">
-            {data.childSiteCount}
+            {translator.formatNumber(data.childSiteCount)}
           </div>
         </div>
 
@@ -767,7 +806,7 @@ const SiteStatusHero: FunctionComponent<ComponentProps> = (
             description={NETWORK_SITE_METRIC_DESCRIPTIONS.endpoints}
           />
           <div className="mt-1.5 text-2xl font-semibold text-gray-900">
-            {data.endpointCount}
+            {translator.formatNumber(data.endpointCount)}
           </div>
         </div>
 

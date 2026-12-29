@@ -90,6 +90,7 @@ interface CapturedTable {
   isDeleteable: boolean;
   title: string;
   noItemsMessage: string;
+  emptyState: EmptyStateOptions;
   cardButtons: Array<CardButtonSchema>;
   actionButtons: Array<{
     title: string;
@@ -154,6 +155,8 @@ import Route from "../../../Types/API/Route";
 import ObjectID from "../../../Types/ObjectID";
 import Permission from "../../../Types/Permission";
 import { CardButtonSchema } from "../../../UI/Components/Card/Card";
+import EmptyStateOptions from "../../../UI/Components/ModelTable/EmptyStateOptions";
+import { TableEmptyStateAction } from "../../../UI/Components/Table/TableEmptyState";
 import Navigation from "../../../UI/Utils/Navigation";
 import ProjectUtil from "../../../UI/Utils/Project";
 
@@ -251,6 +254,27 @@ describe("the list", () => {
     // A site with none says what belongs here, and what it is for.
     expect(table.noItemsMessage).toContain("No monitors at this site yet.");
     expect(table.noItemsMessage).toContain("count toward its health");
+  });
+
+  test("a site with none offers the monitors there are first, then a new one", async () => {
+    openTab();
+    const ways: Array<TableEmptyStateAction> =
+      capturedTable!.emptyState.actions!;
+
+    // Both are here: the list adds no Create button of its own.
+    expect(capturedTable!.emptyState.hideCreateButton).toBe(true);
+    expect(
+      ways.map((way: TableEmptyStateAction): string => {
+        return way.title;
+      }),
+    ).toEqual(["Add Monitors", "Create Monitor"]);
+
+    ways[1]!.onClick();
+    expect(navigatedTo[0]).toContain(`/monitors/create?siteId=${SITE_ID}`);
+    await act(async () => {
+      ways[0]!.onClick();
+    });
+    expect(screen.getByTestId("add-dialog")).toBeInTheDocument();
   });
 
   test("asks with one object for as long as the page is open: another reads the list again", async () => {
@@ -404,6 +428,9 @@ test("for a reader who may not edit monitors, there is no way to move one", () =
     const button: CardButtonSchema | undefined = cardButton(title);
     expect(button === undefined || button.disabled === true).toBe(true);
   }
+
+  // Nor under "No monitors at this site yet".
+  expect(table.emptyState.actions).toEqual([]);
 });
 
 describe("the line on the site's own map", () => {

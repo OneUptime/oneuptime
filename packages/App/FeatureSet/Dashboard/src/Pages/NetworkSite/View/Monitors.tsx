@@ -23,6 +23,7 @@ import {
 } from "Common/UI/Components/ActionButton/ActionButtonSchema";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import { CardButtonSchema } from "Common/UI/Components/Card/Card";
+import { TableEmptyStateAction } from "Common/UI/Components/Table/TableEmptyState";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "Common/UI/Utils/Navigation";
 import PermissionGate, {
@@ -114,6 +115,28 @@ const NetworkSiteMonitors: FunctionComponent<
     ModelAction.Create,
   );
 
+  const cardButtons: Array<CardButtonSchema> = [
+    ...(addButton ? [addButton] : []),
+    ...(createButton ? [createButton] : []),
+  ];
+
+  /*
+   * At a site with none yet, both ways to its first one. The monitors there
+   * are come first: a store's server is mostly watched already, and creating
+   * it here would watch it twice.
+   */
+  const waysToTheFirst: Array<TableEmptyStateAction> = cardButtons
+    .filter((button: CardButtonSchema): boolean => {
+      return !button.disabled;
+    })
+    .map((button: CardButtonSchema): TableEmptyStateAction => {
+      return {
+        title: button.title,
+        icon: button.icon,
+        onClick: button.onClick,
+      };
+    });
+
   return (
     <Fragment>
       <MonitorsTable
@@ -124,10 +147,8 @@ const NetworkSiteMonitors: FunctionComponent<
         title={SITE_MONITORS_TITLE}
         description={SITE_MONITORS_DESCRIPTION}
         noItemsMessage={SITE_MONITORS_EMPTY}
-        cardButtons={[
-          ...(addButton ? [addButton] : []),
-          ...(createButton ? [createButton] : []),
-        ]}
+        emptyState={{ hideCreateButton: true, actions: waysToTheFirst }}
+        cardButtons={cardButtons}
         actionButtons={[
           {
             title: REMOVE_FROM_SITE_ACTION,
