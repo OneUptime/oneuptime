@@ -40,8 +40,8 @@ use uuid::Uuid;
 use crate::api::StepSampleRun;
 use crate::engine::{RunByHand, WorkflowStore, HUNTRESS_ERROR_RECORD_INTERVAL_MS};
 use crate::kept_schedules::{self, KeptSchedule, ScheduledWorkflow};
-use crate::principal::RunAsGrant;
-use crate::run_as;
+use crate::principal::{RunAsGrant, RunAsKind};
+use crate::run_as::{self, RunAsAction};
 use crate::run_queue::{
     count_30d_workflow_runs, run_again_values, runs_allowed, WorkflowQuotaCache,
     SUBSCRIPTION_UNPAID_REFUSAL,
@@ -1114,13 +1114,22 @@ impl WorkflowStore for PgWorkflowStore {
         let mut held = BTreeSet::new();
         for (id, run_as, custom_role_id) in rows {
             let run_as = run_as.map(Value::String);
+            // Running a single step on its own takes pinned outputs and acts as the workflow, so
+            // for a default-permission workflow it requires an unblocked project-wide editor.
+            let action = if access.one_step
+                && run_as::read_run_as(run_as.as_ref()) == Some(RunAsKind::Default)
+            {
+                RunAsAction::Change
+            } else {
+                access.action
+            };
             let may_act = run_as::assert_may_act(
                 &self.service,
                 run_as.as_ref(),
                 custom_role_id.as_deref(),
                 project_id,
                 access.props,
-                access.action,
+                action,
             );
             match may_act.await {
                 Ok(()) => {

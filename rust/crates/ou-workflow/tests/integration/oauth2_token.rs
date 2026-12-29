@@ -18,8 +18,8 @@ use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSess
 use ou_cache::redis_semaphore::Semaphore;
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{
-    find_table, InteractionProps, PgRow, PgService, PgServiceConfig, SqlxPgExecutor,
-    UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
+    find_table, InteractionProps, PermissionScope, PgRow, PgService, PgServiceConfig,
+    SqlxPgExecutor, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
 use ou_http_kit::testing::{is_behind_a_proxy, run_behind_a_proxy, TestError};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
@@ -1861,5 +1861,138 @@ async fn refresh_now_enforces_workflow_run_as_authority_before_calling_provider(
     let (status, answer) = refresh_now(&app, &owner_var.id, Some(&project_owner), PROJECT).await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(provider.heard().len(), 3);
+    Ok(())
+}
+
+/// "Refresh now" on a project-global OAuth 2.0 variable or a variable belonging to a Default
+/// workflow requires an unblocked project-wide variable editor before contacting the identity
+/// provider.
+#[tokio::test]
+async fn refresh_now_refuses_scoped_and_blocked_editors_on_global_and_default_variables(
+) -> TestResult {
+    let Some(harness) = start().await? else {
+        return Ok(());
+    };
+    let (provider, token_url) = identity_provider().await?;
+    provider.answering(
+        200,
+        json!({ "access_token": FRESH_TOKEN, "token_type": "Bearer", "expires_in": 3600 }),
+    );
+
+    let label_id = seed_table(
+        &harness.pool,
+        "Label",
+        json!({ "projectId": PROJECT, "color": "#000000", "slug": format!("lbl-{}", Uuid::new_v4().simple()) }),
+        json!({ "name": "Team A" }),
+    )
+    .await?;
+    let default_workflow = seed_workflow(&harness.pool, json!({ "runAs": "Default" })).await?;
+    sqlx::query(
+        r#"INSERT INTO "WorkflowLabel" ("workflowId", "labelId") VALUES ($1::uuid, $2::uuid)"#,
+    )
+    .bind(&default_workflow)
+    .bind(&label_id)
+    .execute(&harness.pool)
+    .await?;
+
+    let global_var =
+        oauth_variable(&harness, &token_url, json!({ "name": "global-oauth" })).await?;
+    let default_var = oauth_variable(
+        &harness,
+        &token_url,
+        json!({ "name": "default-oauth", "workflowId": default_workflow }),
+    )
+    .await?;
+
+    let resolver = Arc::new(InMemoryAuthResolver::new("refresh-now-default-scope"));
+    resolver.add_project(ProjectAuthState {
+        project_id: PROJECT.to_string(),
+        is_blocked: false,
+        current_plan: None,
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    let sign = |rows: Vec<UserPermission>| -> Fallible<String> {
+        let user = Uuid::new_v4().to_string();
+        resolver.set_user_global_permissions(
+            &user,
+            UserGlobalAccessPermission {
+                project_ids: vec![PROJECT.to_string()],
+                global_permissions: vec!["User".to_string()],
+            },
+        );
+        resolver.set_user_tenant_permissions(
+            &user,
+            PROJECT,
+            UserTenantAccessPermission {
+                permissions: rows,
+                is_sso_sign_in_awaited: false,
+            },
+            Vec::new(),
+        );
+        let token = resolver.sign_user_jwt(&UserSessionClaims {
+            user_id: user,
+            session_id: Some(Uuid::new_v4().to_string()),
+            is_master_admin: false,
+            exp: Some((Utc::now() + chrono::Duration::hours(1)).timestamp()),
+        })?;
+        Ok(format!("user-token={token}"))
+    };
+
+    let scoped_editor = sign(vec![
+        UserPermission::allow("ReadWorkflow"),
+        UserPermission::allow("ReadWorkflowVariable"),
+        UserPermission::allow("EditWorkflowVariable")
+            .with_labels([label_id.as_str()])
+            .with_scope(PermissionScope::Labels),
+    ])?;
+    let blocked_editor = sign(vec![
+        UserPermission::allow("WorkflowAdmin"),
+        UserPermission::block("DeleteMonitor"),
+    ])?;
+    let wide_var_editor = sign(vec![
+        UserPermission::allow("ReadWorkflow"),
+        UserPermission::allow("ReadWorkflowVariable"),
+        UserPermission::allow("EditWorkflowVariable"),
+    ])?;
+
+    let mut state = WorkflowState::in_memory(
+        "cluster-key",
+        Arc::new(InMemoryWorkflowStore::default()),
+        Arc::new(InMemoryWorkflowQueue::default()),
+        Arc::new(InMemoryBaseModelStore::default()),
+    );
+    let mut engine = WorkflowEngine::in_memory(Arc::clone(&state.store), Arc::clone(&state.queue));
+    engine.oauth_refresher = Arc::new(refresher(&harness, to_this_machine()?));
+    state.engine = Arc::new(engine);
+    state.auth_resolver = Some(resolver as Arc<dyn AuthResolver>);
+    let app = build_router(Arc::new(state));
+
+    for cookie in [&scoped_editor, &blocked_editor] {
+        let (status, answer) = refresh_now(&app, &global_var.id, Some(cookie), PROJECT).await?;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+        assert_eq!(
+            answer["error"],
+            json!(ou_workflow::hooks::GLOBAL_VARIABLE_REFUSED_MESSAGE),
+            "{answer}"
+        );
+        let (status, answer) = refresh_now(&app, &default_var.id, Some(cookie), PROJECT).await?;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+        assert_eq!(
+            answer["error"],
+            json!(ou_workflow::run_as::DEFAULT_CHANGE_REFUSED_MESSAGE),
+            "{answer}"
+        );
+    }
+    assert_eq!(provider.heard().len(), 0);
+
+    // An unblocked project-wide EditWorkflowVariable holder succeeds on both.
+    let (status, answer) =
+        refresh_now(&app, &global_var.id, Some(&wide_var_editor), PROJECT).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let (status, answer) =
+        refresh_now(&app, &default_var.id, Some(&wide_var_editor), PROJECT).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(provider.heard().len(), 2);
     Ok(())
 }

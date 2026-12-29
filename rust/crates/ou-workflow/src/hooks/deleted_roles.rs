@@ -216,6 +216,22 @@ async fn plan(
             name.map(String::as_str),
         )));
     }
+    if instead == Instead::Default {
+        let projects: BTreeSet<String> = workflows
+            .iter()
+            .filter_map(|workflow| id_in(workflow, "projectId"))
+            .collect();
+        for project_id in &projects {
+            run_as::assert_may_give(
+                ctx.service,
+                Some(&json!("Default")),
+                None,
+                project_id,
+                props,
+            )
+            .await?;
+        }
+    }
     Ok(Some(Switch { workflow_ids, data }))
 }
 

@@ -998,3 +998,60 @@ async fn api_key_is_refused_on_member_workflow_routes_and_keeps_user_id_separate
     assert!(user_run.1);
     Ok(())
 }
+
+/// Running a single step on its own with pinned outputs (`POST /workflow/run-step/{id}`) on a
+/// Default workflow requires an unblocked project-wide editor, whereas full manual runs stay
+/// available to scoped Workflow Members.
+#[tokio::test]
+async fn run_step_on_default_workflow_refuses_scoped_and_blocked_editors() -> TestResult {
+    let Some(server) = Server::start().await? else {
+        return Ok(());
+    };
+    let staging = server.label("Staging").await?;
+    let on_staging = server
+        .workflow("Staging default", "Default", Some(&staging))
+        .await?;
+    let path = format!("/workflow/run-step/{on_staging}");
+    let body = json!({
+        "componentId": "n-trigger",
+        "pinnedStepOutputs": { "prev": { "returnValues": { "ok": true } } }
+    });
+
+    let scoped_editor = server.signed_in(vec![
+        UserPermission::allow("ReadWorkflow"),
+        UserPermission::allow("EditWorkflow").with_labels([staging.as_str()]),
+    ])?;
+    let blocked_editor = server.signed_in(vec![
+        UserPermission::allow("WorkflowAdmin"),
+        UserPermission::block("DeleteMonitor"),
+    ])?;
+    let wide_editor = server.signed_in(vec![
+        UserPermission::allow("ReadWorkflow"),
+        UserPermission::allow("EditWorkflow"),
+    ])?;
+    let scoped_member = server.signed_in(vec![
+        UserPermission::allow("WorkflowMember").with_labels([staging.as_str()])
+    ])?;
+
+    for (who, cookie) in [("scoped", &scoped_editor), ("blocked", &blocked_editor)] {
+        let (status, resp) = server.post(&path, cookie, body.clone()).await?;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{who}: {resp}");
+        assert_eq!(
+            resp["message"],
+            json!(run_as::DEFAULT_CHANGE_REFUSED_MESSAGE),
+            "{who}: {resp}"
+        );
+    }
+    assert_eq!(server.runs_of(&on_staging).await?, 0);
+
+    // An unblocked project-wide editor can still run a single step.
+    let (status, resp) = server.post(&path, &wide_editor, body).await?;
+    assert_eq!(status, StatusCode::OK, "{resp}");
+    assert_eq!(server.runs_of(&on_staging).await?, 1);
+
+    // A label-scoped WorkflowMember can still trigger a full manual run of the same workflow.
+    let (status, resp) = server.run(&on_staging, &scoped_member).await?;
+    assert_eq!(status, StatusCode::OK, "{resp}");
+    assert_eq!(server.runs_of(&on_staging).await?, 2);
+    Ok(())
+}

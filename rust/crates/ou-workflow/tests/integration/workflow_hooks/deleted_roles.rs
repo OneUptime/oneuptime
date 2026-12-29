@@ -404,3 +404,61 @@ async fn a_workflow_that_cannot_be_changed_after_the_delete_is_logged() -> TestR
     assert_eq!(after["workflows"][weekly]["runAs"], "CustomRole");
     Ok(())
 }
+
+/// Deleting a custom role with `workflowsRunAs: "Default"` must be refused before deleting the
+/// role when the caller's workflow authoring access is narrowed by a label scope or block rule,
+/// even if the caller can edit every workflow currently running as that role.
+#[tokio::test]
+async fn deleting_a_role_into_default_is_refused_for_scoped_or_blocked_deleters() -> TestResult {
+    let Some(roles) = Roles::start().await? else {
+        return Ok(());
+    };
+    let pool = &roles.harness.pool;
+    // A custom role used only by one workflow carrying `roles.label`.
+    let team_role = seed_role(pool, "Team Bot", &[("ReadWorkflow", "All", &[])]).await?;
+    let team_wf = seed_workflow(
+        pool,
+        json!({
+            "name": "Team Workflow",
+            "runAs": "CustomRole",
+            "runAsCustomRoleId": team_role,
+            "runAsGivenByUserId": OWNER,
+        }),
+    )
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "WorkflowLabel" ("workflowId", "labelId") VALUES ($1::uuid, $2::uuid)"#,
+    )
+    .bind(&team_wf)
+    .bind(&roles.label)
+    .execute(pool)
+    .await?;
+
+    let before = roles.stored().await?;
+
+    // Label-scoped editor can edit `team_wf`, yet must not switch it to Default via role delete.
+    let scoped_deleter = deletes_roles(vec![
+        UserPermission::allow("ReadWorkflow"),
+        labelled("EditWorkflow", &[&roles.label]),
+    ]);
+    let refusal = not_authorized(
+        roles
+            .delete(&team_role, default_permissions(), &scoped_deleter)
+            .await,
+    )?;
+    assert_eq!(refusal, run_as::DEFAULT_GIVE_REFUSED_MESSAGE);
+    assert_eq!(roles.stored().await?, before);
+
+    // A block-restricted project-wide editor is refused before deleting the role as well.
+    let mut blocked_perms = edits_workflows();
+    blocked_perms.push(UserPermission::block("DeleteMonitor"));
+    let blocked_deleter = deletes_roles(blocked_perms);
+    let refusal = not_authorized(
+        roles
+            .delete(&roles.responders, default_permissions(), &blocked_deleter)
+            .await,
+    )?;
+    assert_eq!(refusal, run_as::DEFAULT_GIVE_REFUSED_MESSAGE);
+    assert_eq!(roles.stored().await?, before);
+    Ok(())
+}

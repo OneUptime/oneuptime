@@ -106,14 +106,16 @@ impl WorkflowVariableHooks {
         Self { deps }
     }
 
-    /// Refuses a caller who may not change the variables of each workflow of `workflow_ids`
-    /// that runs with more than the default permissions, and answers those workflows
+    /// Refuses a caller who may not change the variables of each workflow of `workflow_ids`,
+    /// holding raised workflows to their holders and default-permission workflows to unblocked
+    /// project-wide variable holders, and answers the raised workflows
     /// (`holdVariablesToWorkflowHolders`). OneUptime changes any.
     async fn hold_to_workflow_holders(
         &self,
         ctx: &HookContext<'_>,
         workflow_ids: Vec<Option<String>>,
         props: &InteractionProps,
+        default_accepted: &[&str],
     ) -> Result<Vec<String>, DbError> {
         if props.is_root {
             return Ok(Vec::new());
@@ -155,7 +157,15 @@ impl WorkflowVariableHooks {
             ))
         });
         for (id, project_id, workflow) in workflows {
+            // A workflow that runs with the default permissions acts on the whole project, so its
+            // variables are held to unblocked project-wide variable holders, without recording a
+            // giver on the workflow.
             if run_as::read_run_as(workflow.get("runAs")) == Some(RunAsKind::Default) {
+                if !run_as::holds_unblocked_project_wide(props, &project_id, default_accepted) {
+                    return Err(DbError::NotAuthorized(
+                        run_as::DEFAULT_CHANGE_REFUSED_MESSAGE.to_string(),
+                    ));
+                }
                 continue;
             }
             let role_id = id_in(&workflow, "runAsCustomRoleId");
@@ -201,6 +211,60 @@ impl WorkflowVariableHooks {
     }
 }
 
+/// The permissions that create a project's global variables (`{{global.variables.*}}`) across
+/// the whole project (`GLOBAL_CREATE_PERMISSIONS`).
+const GLOBAL_CREATE_PERMISSIONS: [&str; 5] = [
+    "ProjectOwner",
+    "ProjectAdmin",
+    "ProjectMember",
+    "WorkflowAdmin",
+    "CreateWorkflowVariable",
+];
+
+/// The permissions that change one (`GLOBAL_UPDATE_PERMISSIONS`).
+pub(crate) const GLOBAL_UPDATE_PERMISSIONS: [&str; 4] = [
+    "ProjectOwner",
+    "ProjectAdmin",
+    "WorkflowAdmin",
+    "EditWorkflowVariable",
+];
+
+/// The permissions that delete one (`GLOBAL_DELETE_PERMISSIONS`).
+const GLOBAL_DELETE_PERMISSIONS: [&str; 4] = [
+    "ProjectOwner",
+    "ProjectAdmin",
+    "WorkflowAdmin",
+    "DeleteWorkflowVariable",
+];
+
+/// Why a caller may not write a project's global variables
+/// (`getGlobalWorkflowVariableRefusedMessage`).
+pub const GLOBAL_VARIABLE_REFUSED_MESSAGE: &str = "A project's global variables are read by every workflow that runs with the project's default permissions, which act on every record of the project, so changing one takes a permission that does so across the whole project - Project Owner, Project Admin, Workflow Admin or the variable's own create, edit or delete permission - with no label scope, owned-only scope or team block narrowing it.";
+
+/// Refuses `props` writing a project's global workflow variable (`workflowId` null): every
+/// workflow that runs with the default permissions reads it, so a caller narrowed to some
+/// labels, to what it owns or blocked by a team may not change one. A workflow's own variable
+/// asks nothing here: the workflow's own Run As holds it.
+pub(crate) fn assert_may_write_global_variables(
+    workflow_id: Option<&str>,
+    project_id: Option<&str>,
+    props: &InteractionProps,
+    accepted: &[&str],
+) -> Result<(), DbError> {
+    if workflow_id.is_some() || props.is_root || props.is_master_admin {
+        return Ok(());
+    }
+    let project = project_id
+        .map(str::to_string)
+        .or_else(|| props.normalized_tenant_id());
+    match project {
+        Some(project) if run_as::holds_unblocked_project_wide(props, &project, accepted) => Ok(()),
+        _ => Err(DbError::NotAuthorized(
+            GLOBAL_VARIABLE_REFUSED_MESSAGE.to_string(),
+        )),
+    }
+}
+
 #[async_trait]
 impl ModelHooks for WorkflowVariableHooks {
     /// A variable's name is held unique here, in these words (`getUniqueColumnsCheckedOnUpdate`).
@@ -225,8 +289,20 @@ impl ModelHooks for WorkflowVariableHooks {
         let create_by = &on_create.create_by;
         let workflow_id =
             ou_db_pg::relation_id::read_consistent(&create_by.data, &WORKFLOW_KEYS, "Workflow")?;
+        let project_id = id_in(&create_by.data, "projectId");
+        assert_may_write_global_variables(
+            workflow_id.as_deref(),
+            project_id.as_deref(),
+            &create_by.props,
+            &GLOBAL_CREATE_PERMISSIONS,
+        )?;
         let raised = self
-            .hold_to_workflow_holders(&ctx, vec![workflow_id], &create_by.props)
+            .hold_to_workflow_holders(
+                &ctx,
+                vec![workflow_id],
+                &create_by.props,
+                &GLOBAL_CREATE_PERMISSIONS,
+            )
             .await?;
         on_create.carry_forward = CarryForward::new(raised);
         Ok(())
@@ -340,14 +416,29 @@ impl ModelHooks for WorkflowVariableHooks {
         if update_by.props.is_root {
             return Ok(());
         }
-        let select = object(json!({ "_id": true, "workflowId": true }));
+        let select = object(json!({ "_id": true, "workflowId": true, "projectId": true }));
         let rows = ctx
             .service
             .find_rows_and_hold_update_to_them(ctx.table, update_by, &select)
             .await?;
+        for row in &rows {
+            let workflow_id = id_in(row, "workflowId");
+            let project_id = id_in(row, "projectId");
+            assert_may_write_global_variables(
+                workflow_id.as_deref(),
+                project_id.as_deref(),
+                &update_by.props,
+                &GLOBAL_UPDATE_PERMISSIONS,
+            )?;
+        }
         let workflow_ids = rows.iter().map(|row| id_in(row, "workflowId")).collect();
         let raised = self
-            .hold_to_workflow_holders(&ctx, workflow_ids, &update_by.props)
+            .hold_to_workflow_holders(
+                &ctx,
+                workflow_ids,
+                &update_by.props,
+                &GLOBAL_UPDATE_PERMISSIONS,
+            )
             .await?;
         update_by
             .misc_data_props
@@ -410,14 +501,29 @@ impl ModelHooks for WorkflowVariableHooks {
         if delete_by.props.is_root {
             return Ok(OnDelete::new(delete_by));
         }
-        let select = object(json!({ "_id": true, "workflowId": true }));
+        let select = object(json!({ "_id": true, "workflowId": true, "projectId": true }));
         let rows = ctx
             .service
             .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
             .await?;
+        for row in &rows {
+            let workflow_id = id_in(row, "workflowId");
+            let project_id = id_in(row, "projectId");
+            assert_may_write_global_variables(
+                workflow_id.as_deref(),
+                project_id.as_deref(),
+                &delete_by.props,
+                &GLOBAL_DELETE_PERMISSIONS,
+            )?;
+        }
         let workflow_ids = rows.iter().map(|row| id_in(row, "workflowId")).collect();
         let raised = self
-            .hold_to_workflow_holders(&ctx, workflow_ids, &delete_by.props)
+            .hold_to_workflow_holders(
+                &ctx,
+                workflow_ids,
+                &delete_by.props,
+                &GLOBAL_DELETE_PERMISSIONS,
+            )
             .await?;
         Ok(OnDelete::with_carry_forward(
             delete_by,
