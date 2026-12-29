@@ -37,6 +37,14 @@ const TOOL_HOST: &str = "tool.test";
 const BURN_RATE_RULE: &str = "6ba7b810-9dad-41d1-80b4-00c04fd430c8";
 const CASE: &str = "4f7e6c3a-1b2d-4e5f-8a9b-0c1d2e3f4a5b";
 const CASE_NOTE: &str = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
+const ACTION_ITEMS: &str = "IncidentPostmortemActionItem";
+/// The action items of the project: one nobody tracks yet, and two that link to the issue OPS-7,
+/// of which the team dropped one.
+const NEW_ACTION_ITEM: u32 = 300;
+const LINKED_ACTION_ITEM: u32 = 301;
+const DROPPED_ACTION_ITEM: u32 = 302;
+/// The address of OPS-7 on the site the templates are set up with.
+const ISSUE_ADDRESS: &str = "https://your-company.atlassian.net/browse/OPS-7";
 
 fn uid(n: u32) -> String {
     format!("00000000-0000-4000-8000-{n:012}")
@@ -151,6 +159,28 @@ fn seed(store: &InMemoryBaseModelStore) {
             seed(&table, &uid(kind.resolved + 30), note.clone());
         }
     }
+    let issue = json!(ISSUE_ADDRESS);
+    for (id, title, status, link) in [
+        (
+            NEW_ACTION_ITEM,
+            "Make room on the disk",
+            "Open",
+            &Value::Null,
+        ),
+        (LINKED_ACTION_ITEM, "Watch the disk", "Open", &issue),
+        (DROPPED_ACTION_ITEM, "Buy a disk", "WontDo", &issue),
+    ] {
+        let item = json!({
+            "title": title, "description": "Before the next sale.", "status": status,
+            "priority": "High", "dueDate": "2027-01-14T23:00:00.000Z", "link": link,
+            "ownerUser": author, "incidentId": uid(INCIDENT.resolved),
+            "incident": {
+                "_id": uid(INCIDENT.resolved), "title": "Checkout is down",
+                "incidentNumberWithPrefix": "INC-12"
+            }
+        });
+        seed(ACTION_ITEMS, &uid(id), item);
+    }
     let named = |name: &str| json!({ "_id": uid(7), "name": name });
     for (table, fields) in [
         (
@@ -209,6 +239,7 @@ fn event(template_id: &str, trigger: &str) -> Value {
             })
         }
         _ if trigger.contains("-note-on-") => uid(kind.resolved + 30),
+        _ if trigger.contains("-action-item-on-") => uid(NEW_ACTION_ITEM),
         _ if trigger.starts_with("incident-on") || trigger.starts_with("alert-on") => {
             uid(kind.resolved)
         }
@@ -237,6 +268,7 @@ fn posted(template_id: &str, kind: &Kind) -> Value {
             "webhookEvent": "comment_created", "issue": linked_issue,
             "comment": { "body": "It is the disk.", "author": person }
         }),
+        "jira-status-to-action-item" => moved_to(("Done", "done"), Some("Fixed")),
         id if id.starts_with("jira-status-to") || id.starts_with("jira-issue-changes-to") => {
             json!({
                 "webhookEvent": "jira:issue_updated", "user": person, "issue": linked_issue,
@@ -277,6 +309,26 @@ fn posted(template_id: &str, kind: &Kind) -> Value {
     }
 }
 
+/// Jira telling that OPS-7, which was filed for an action item, moved to a status, by its name and
+/// its category, and how it was resolved.
+fn moved_to((status, category): (&str, &str), resolution: Option<&str>) -> Value {
+    json!({
+        "webhookEvent": "jira:issue_updated",
+        "issue": {
+            "key": "OPS-7", "self": "https://jira.example.com/rest/api/3/issue/10007",
+            "fields": {
+                "labels": ["oneuptime"],
+                "status": { "name": status, "statusCategory": { "key": category } },
+                "resolution": resolution.map(|name| json!({ "name": name }))
+            }
+        },
+        "changelog": { "items": [
+            { "fieldId": "resolution", "field": "resolution", "toString": resolution },
+            { "fieldId": "status", "field": "status", "fromString": "To Do", "toString": status }
+        ] }
+    })
+}
+
 /// The other tool: what it was asked, and the record its issue and its case are linked to.
 #[derive(Default)]
 struct Tool {
@@ -312,6 +364,11 @@ async fn answer(
                 "id": "31", "to": { "name": "Done", "statusCategory": { "key": "done" } }
             }]
         }] })
+    } else if path == "/rest/api/3/issue" {
+        json!({
+            "id": "10007", "key": "OPS-7",
+            "self": "https://jira.example.com/rest/api/3/issue/10007"
+        })
     } else if reads && path.starts_with("/rest/api/3/issue/") {
         let labels: Vec<&str> = tool.link.iter().map(String::as_str).collect();
         json!({ "key": "OPS-7", "fields": { "labels": labels } })
@@ -397,7 +454,13 @@ fn setting(variable: &Value, tool: &str) -> String {
     }
 }
 
+/// A run of the template on the event it is made for.
 async fn run(template: &Value) -> Fallible<Run> {
+    run_on(template, None).await
+}
+
+/// A run of the template on `data`, or on the event it is made for.
+async fn run_on(template: &Value, data: Option<Value>) -> Fallible<Run> {
     let id = template["id"].as_str().unwrap_or_default();
     let kind = Kind::of(id);
     let is_new = id.contains("-declare-") || id.contains("-create-alert-from-");
@@ -470,7 +533,7 @@ async fn run(template: &Value) -> Fallible<Run> {
         .execute(ExecuteWorkflowRequest {
             workflow_id: WORKFLOW.to_string(),
             workflow_log_id: None,
-            data: event(id, &trigger).into(),
+            data: data.unwrap_or_else(|| event(id, &trigger)).into(),
             is_test_run: false,
             is_dry_run: false,
             call_chain: Vec::new(),
@@ -491,8 +554,9 @@ async fn run(template: &Value) -> Fallible<Run> {
         project_id: PROJECT.to_string(),
         ..RunPrincipal::default()
     };
-    for table in ["", "InternalNote", "StateTimeline"] {
-        let table = format!("{}{table}", kind.table());
+    let tables = ["", "InternalNote", "StateTimeline"];
+    let tables = tables.map(|table| format!("{}{table}", kind.table()));
+    for table in tables.into_iter().chain([ACTION_ITEMS.to_string()]) {
         let rows = records
             .find_many(&table, &principal, &Map::new(), None, 100)
             .await?;
@@ -573,6 +637,90 @@ async fn the_jira_and_zabbix_templates_link_to_what_they_write_about() -> Fallib
             "{id} has no link {link}: {sent}\n{}",
             run.log.logs
         );
+    }
+    Ok(())
+}
+
+/// The action items a run changed: each one's id, link and status.
+fn changed_action_items(run: &Run) -> Fallible<Vec<(String, String, String)>> {
+    let rows = run
+        .sent
+        .iter()
+        .filter_map(|sent| sent.strip_prefix(ACTION_ITEMS));
+    rows.map(|row| {
+        let row: Value = serde_json::from_str(row)?;
+        let text = |column: &str| row[column].as_str().unwrap_or_default().to_string();
+        Ok((text("_id"), text("link"), text("status")))
+    })
+    .collect()
+}
+
+/// An action item and its Jira issue know each other by the item's link, both ways: a new item gets
+/// the address of the issue filed for it, and an issue that is done closes the open items that have
+/// its address.
+#[tokio::test]
+async fn an_action_item_and_its_jira_issue_are_joined_by_the_items_link() -> Fallible<()> {
+    let files = shipped_template("jira-create-issue-for-action-item")?;
+    let filed = run(&files).await?;
+    let issue = filed
+        .sent
+        .iter()
+        .find_map(|sent| sent.strip_prefix("POST /rest/api/3/issue "))
+        .ok_or("no issue was filed")?;
+    let issue: Value = serde_json::from_str(issue)?;
+    let fields = &issue["fields"];
+    assert_eq!(fields["summary"], "Make room on the disk");
+    // What keeps the template that declares incidents for new issues away from it.
+    assert_eq!(fields["labels"], json!(["oneuptime"]));
+    let [about, back] = [0_usize, 1].map(|n| &fields["description"]["content"][n]["content"][0]);
+    assert_eq!(
+        about["text"],
+        "Action item from the postmortem of INC-12: Checkout is down.\nPriority: High\n\
+         Owner: Ann Fox\nDue: 2027-01-15\n\nBefore the next sale."
+    );
+    let postmortem = format!(
+        "https://oneuptime.com/dashboard/{PROJECT}/incidents/{}/postmortem",
+        uid(INCIDENT.resolved)
+    );
+    assert_eq!(back["marks"][0]["attrs"]["href"], postmortem);
+    let item = |id: u32, status: &str| (uid(id), ISSUE_ADDRESS.to_string(), status.to_string());
+    assert_eq!(
+        changed_action_items(&filed)?,
+        [item(NEW_ACTION_ITEM, "Open")]
+    );
+
+    // An item that says where it is tracked gets no second issue.
+    let added = json!({ "data": { "_id": uid(LINKED_ACTION_ITEM) }, "what-happened": "created" });
+    let left = run_on(&files, Some(added)).await?;
+    assert_eq!(left.log.workflow_status, WorkflowStatus::Success);
+    assert!(left.sent.is_empty(), "{:?}", left.sent);
+    assert!(
+        left.log.logs.contains("has a link already"),
+        "{}",
+        left.log.logs
+    );
+
+    // The dropped item has the same link, and stays dropped.
+    let closes = shipped_template("jira-status-to-action-item")?;
+    let done = ("Done", "done");
+    let mut another = moved_to(done, None);
+    another["issue"]["key"] = json!("OPS-70");
+    for (moved, status) in [
+        (moved_to(done, Some("Fixed")), Some("Done")),
+        (moved_to(done, None), Some("Done")),
+        (moved_to(done, Some("Won't Do")), Some("WontDo")),
+        (moved_to(("Cancelled", "done"), None), Some("WontDo")),
+        (moved_to(("In Progress", "indeterminate"), None), None),
+        (another, None),
+    ] {
+        let told = moved.to_string();
+        let run = run_on(&closes, Some(json!({ "request-body": moved }))).await?;
+        assert_eq!(run.log.workflow_status, WorkflowStatus::Success, "{told}");
+        let closed: Vec<_> = status
+            .into_iter()
+            .map(|status| item(LINKED_ACTION_ITEM, status))
+            .collect();
+        assert_eq!(changed_action_items(&run)?, closed, "{told}");
     }
     Ok(())
 }
