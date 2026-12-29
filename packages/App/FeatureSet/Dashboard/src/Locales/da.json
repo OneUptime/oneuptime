@@ -3757,7 +3757,6 @@
   "Alert Episode Title": "Titel på advarselsepisode",
   "Alert Episode User Owner": "Ejer-bruger for advarselsepisode",
   "Alert Episode User Owners": "Ejer-brugere for advarselsepisode",
-  "Alert Episode:": "Advarselsepisode:",
   "Alert Episodes": "Advarselsepisoder",
   "Alert Feed": "Advarselsfeed",
   "Alert Feed Event": "Alert Feed Event",
@@ -22058,7 +22057,6 @@
   "Incident Episode Title": "Titel på hændelsesepisode",
   "Incident Episode User Owner": "Ejer-bruger for hændelsesepisode",
   "Incident Episode User Owners": "Ejer-brugere for hændelsesepisode",
-  "Incident Episode:": "Hændelsesepisode:",
   "Incident Episodes": "Hændelsesepisoder",
   "Incident Feed": "Hændelsesfeed",
   "Incident Feed Event": "Incident Feed Event",
@@ -30527,7 +30525,6 @@
   "No on-call policy is attached to your burn rate rules — alerts will open without paging anyone.": "Ingen vagtpolitik er knyttet til dine forbrugsrateregler — advarsler åbnes uden at tilkalde nogen.",
   "No on-call policy pages it and it owns nothing. Page it from an on-call policy's escalation rule, or make it an owner of a monitor.": "Ingen vagtpolitik tilkalder det, og det ejer intet. Tilkald det fra en vagtpolitiks eskaleringsregel, eller gør det til ejer af en monitor.",
   "No on-call policy pages it, so nobody on it is paged. Add it to an on-call policy's escalation rule.": "Ingen vagtpolitik tilkalder den, så ingen på den bliver tilkaldt. Føj den til en vagtpolitiks eskaleringsregel.",
-  "No on-call policy.": "Ingen vagtpolitik.",
   "No on-call policy: alerts page nobody.": "Ingen vagtpolitik: advarsler tilkalder ingen.",
   "No on-call rule covers this severity, and no verified method can be used instead: the test sends nothing.": "Ingen vagtregel dækker denne alvorlighed, og ingen bekræftet metode kan bruges i stedet: testen sender intet.",
   "No on-call rule covers this severity, and paging the verified methods instead failed.": "Ingen vagtregel dækker denne alvorlighed, og kald af de bekræftede metoder i stedet mislykkedes.",
@@ -70571,5 +70568,13 @@
   "Delivery Report Callback URL": "Callback-URL til leveringsrapporter",
   "Delivery Report Secret": "Hemmelighed til leveringsrapporter",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "Angiv dette HTTPS-slutpunkt i dit AWS SNS-emneabonnement for SMS-leveringsstatushændelser.",
-  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Angiv dette webhook-slutpunkt i dit Azure Event Grid-abonnement for SMS-leveringsrapporter."
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Angiv dette webhook-slutpunkt i dit Azure Event Grid-abonnement for SMS-leveringsrapporter.",
+  "(lasts {{duration}})": "(varer {{duration}})",
+  "Check Turned Off": "Tjekket er slået fra",
+  "Deleted alert": "Slettet advarsel",
+  "Deleted alert episode": "Slettet advarselsepisode",
+  "Deleted incident": "Slettet hændelse",
+  "Deleted incident episode": "Slettet hændelsesepisode",
+  "Deleted on-call policy": "Slettet vagtpolitik",
+  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "Denne sonde spørger ingen websteder på internettet, om den er online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), så den rapporterer hvert mislykket tjek, som det er."
 }

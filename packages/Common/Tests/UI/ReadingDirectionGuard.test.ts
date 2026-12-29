@@ -184,8 +184,8 @@ describe("inline styles space things on the side the line reads from", () => {
  * belongs here.
  */
 const TIME_CHARTS: Record<string, string> = {
-  "packages/Common/UI/Components/Graphs/DayUptimeGraph.tsx":
-    "The day-by-day uptime strip.",
+  "packages/Common/UI/Components/Graphs/DayBars.tsx":
+    "The strip of day bars that DayUptimeGraph and a network site's daily uptime draw.",
   "packages/Common/UI/Components/StatusTimeline/StatusTimelineBand.tsx":
     "The status timeline's band and its start and now labels.",
   "packages/App/FeatureSet/Dashboard/src/Components/Monitor/Overview/MonitorUptimeHistoryCard.tsx":

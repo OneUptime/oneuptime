@@ -3757,7 +3757,6 @@
   "Alert Episode Title": "Заголовок эпизода оповещения",
   "Alert Episode User Owner": "Пользователь-владелец эпизода оповещений",
   "Alert Episode User Owners": "Пользователи-владельцы эпизода оповещений",
-  "Alert Episode:": "Эпизод оповещения:",
   "Alert Episodes": "Эпизоды оповещений",
   "Alert Feed": "Лента оповещения",
   "Alert Feed Event": "Alert Feed Event",
@@ -22058,7 +22057,6 @@
   "Incident Episode Title": "Заголовок эпизода инцидента",
   "Incident Episode User Owner": "Пользователь-владелец эпизода инцидентов",
   "Incident Episode User Owners": "Пользователи-владельцы эпизода инцидентов",
-  "Incident Episode:": "Эпизод инцидента:",
   "Incident Episodes": "Эпизоды инцидентов",
   "Incident Feed": "Лента инцидента",
   "Incident Feed Event": "Incident Feed Event",
@@ -30527,7 +30525,6 @@
   "No on-call policy is attached to your burn rate rules — alerts will open without paging anyone.": "К вашим правилам скорости расхода не привязана политика дежурств — оповещения будут открываться без вызова дежурных.",
   "No on-call policy pages it and it owns nothing. Page it from an on-call policy's escalation rule, or make it an owner of a monitor.": "Ни одна политика дежурств не вызывает эту команду, и она ничем не владеет. Вызывайте её из правила эскалации политики дежурств или сделайте её владельцем монитора.",
   "No on-call policy pages it, so nobody on it is paged. Add it to an on-call policy's escalation rule.": "Ни одна политика дежурств не вызывает это расписание, поэтому никого из него не вызывают. Добавьте его в правило эскалации политики дежурств.",
-  "No on-call policy.": "Нет политики дежурства.",
   "No on-call policy: alerts page nobody.": "Нет политики дежурств: оповещения никого не вызывают.",
   "No on-call rule covers this severity, and no verified method can be used instead: the test sends nothing.": "Ни одно правило дежурства не охватывает эту серьёзность, и вместо него нельзя использовать ни один подтверждённый метод: проверка ничего не отправит.",
   "No on-call rule covers this severity, and paging the verified methods instead failed.": "Ни одно правило дежурства не охватывает эту серьёзность, а вызов через подтверждённые методы вместо этого не удался.",
@@ -70571,5 +70568,13 @@
   "Delivery Report Callback URL": "URL обратного вызова для отчётов о доставке",
   "Delivery Report Secret": "Секрет отчётов о доставке",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "Укажите эту HTTPS-конечную точку в подписке на тему AWS SNS для событий статуса доставки SMS.",
-  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Укажите эту вебхук-конечную точку в подписке Azure Event Grid для отчётов о доставке SMS."
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Укажите эту вебхук-конечную точку в подписке Azure Event Grid для отчётов о доставке SMS.",
+  "(lasts {{duration}})": "(продлится {{duration}})",
+  "Check Turned Off": "Проверка выключена",
+  "Deleted alert": "Удалённое оповещение",
+  "Deleted alert episode": "Удалённый эпизод оповещений",
+  "Deleted incident": "Удалённый инцидент",
+  "Deleted incident episode": "Удалённый эпизод инцидентов",
+  "Deleted on-call policy": "Удалённая политика дежурства",
+  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "Этот зонд не спрашивает ни у одного сайта в интернете, есть ли у него связь (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), поэтому он сообщает о каждой неудачной проверке как есть."
 }

@@ -1,0 +1,91 @@
+/* ---------- A strip of day bars ----------
+   Every bar the same whole number of the screen's pixels wide, and every gap
+   too (#14992). Ninety bars that share out a width it does not divide by come
+   out 8 pixels wide here and 9 there, and the eye reads that as a pattern in
+   the days. So the strip takes the widest bar that fits a whole number of
+   times, and what is left over goes half to each end.
+
+   DayBars.tsx says how many bars there are, how large a pixel of the screen
+   is and, on each bar, which one it is. The rest is worked out here, by the
+   browser, as it lays the strip out: a resized window or an opened side menu
+   needs no measuring, and nothing is ever drawn another way first.
+
+   A browser without round() (before Chrome 125, Firefox 118 and Safari 17.2)
+   keeps the plain row the strip's own classes lay out. */
+.day-bars,
+.day-bars-column {
+  --day-bars-gap-asked: 1px;
+}
+
+@media (min-width: 640px) {
+  .day-bars,
+  .day-bars-column {
+    --day-bars-gap-asked: 2px;
+  }
+}
+
+@supports (width: round(down, 100%, 1px)) {
+  /* The gap is the one asked for in whole pixels of the screen, and a step - a
+     bar and the gap after it - the largest whole number of them that fits as
+     often as there are bars. Browsers lay out in sixty-fourths of a pixel, so
+     a box that fits them exactly can come out two of those short, and still
+     counts as fitting. A strip with less than two pixels for each day is wider
+     than its box, which scrolls. */
+  .day-bars,
+  .day-bars-column {
+    --day-bars-gap: max(
+      var(--day-bars-pixel),
+      round(nearest, var(--day-bars-gap-asked), var(--day-bars-pixel))
+    );
+    --day-bars-step: max(
+      2 * var(--day-bars-pixel),
+      round(
+        down,
+        (100% + var(--day-bars-gap) + 0.03125px) / var(--day-bars-count),
+        var(--day-bars-pixel)
+      )
+    );
+    --day-bars-bar: max(
+      var(--day-bars-pixel),
+      var(--day-bars-step) - var(--day-bars-gap)
+    );
+    --day-bars-left-over: max(
+      0px,
+      100% - (var(--day-bars-count) - 1) * var(--day-bars-step) -
+        var(--day-bars-bar)
+    );
+    --day-bars-start: round(
+      down,
+      var(--day-bars-left-over) / 2,
+      var(--day-bars-pixel)
+    );
+  }
+
+  /* The bars all share one cell and each is moved to its own place, measured
+     from the strip's start: laid out one after the other, each bar would add
+     the rounding of its own width to every bar after it, on a phone up to a
+     pixel every twenty bars. The sixty-fourth of a pixel keeps the edges of a
+     strip that starts half way through a pixel of the screen all rounding the
+     same way. */
+  div.day-bars {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .day-bars > .day-bar {
+    grid-area: 1 / 1;
+    width: calc(var(--day-bars-bar) + 0.015625px);
+    margin-inline-start: calc(
+      var(--day-bars-start) + var(--day-bar-index) * var(--day-bars-step) +
+        0.015625px
+    );
+  }
+
+  /* A box around strips, and the names and dates that go with them, which
+     takes what is left over itself: everything in it starts with the first
+     bar and ends with the last. */
+  .day-bars-column {
+    padding-inline: var(--day-bars-start)
+      calc(var(--day-bars-left-over) - var(--day-bars-start));
+  }
+}

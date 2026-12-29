@@ -260,7 +260,8 @@ next, and how to change it last.
   overviews and a dozen more record pages, an API key's among them, said neither (#10461). A
   details card declares the `_id` field as `FieldType.ObjectID`; a page with no details card draws
   `RecordActivityLine` at the foot of its first card. A page of something nobody creates or edits,
-  such as a trace, is listed in the guard with why. Enforced by
+  such as a trace, is listed in the guard with why. So is a card about a moment, whose own time is
+  what happened then and stays a field: when an on-call run was triggered (#16336). Enforced by
   [RecordIdLineGuard](../../packages/App/Tests/RecordIdLineGuard.test.ts).
 - **A record's details are edited in one place.** Enforced by
   [ResourceDetailsOnePlaceGuard](../../packages/Common/Tests/UI/Components/Forms/ResourceDetailsOnePlaceGuard.test.ts).

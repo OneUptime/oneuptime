@@ -82,6 +82,7 @@ dnsConfig:
 probes:
   one:
     allowPrivateNetworkMonitors: true
+    internetAccessCheckEnabled: false
 webhooks:
   allowPrivateNetwork: true
 ```
@@ -94,6 +95,7 @@ webhooks:
 | `updateCheck.disabled` | 停止每天向 GitHub 的 API 检查新版本和安全公告。请参阅[更新与安全检查](/docs/self-hosted/update-checks)。 |
 | `instanceCheckIn.disabled` | 停止每天向 `oneuptime.com` 签到，注册表单也不再提供订阅它的版本邮件的选项。 |
 | `dnsConfig.nameservers` | 去掉探测器回退使用的公共解析器，让每次查询都留在你自己的 DNS 上。 |
+| `probes.one.internetAccessCheckEnabled` | 让探测器不再向 `google.com` 等知名站点询问自己是否仍能访问互联网：它会按原样报告每一次失败的检查。对于隔离网络内的[自定义探测器](/docs/probe/custom-probe)，请设置 `PROBE_INTERNET_ACCESS_CHECK_ENABLED=false`。 |
 | `probes.one.allowPrivateNetworkMonitors`、`webhooks.allowPrivateNetwork` | 允许监视器和 Webhook 访问私有地址，而隔离网络内的每个地址都是私有地址。请参阅[私有网络访问](/docs/self-hosted/private-network-access)。 |
 
 对于 Enterprise Edition，在 `image` 下添加 `type: enterprise-edition`。然后用离线包中的 chart 安装：
@@ -149,6 +151,7 @@ bash air-gap.sh load --bundle oneuptime-air-gap-14.0.102 --install oneuptime
 ```bash title="config.env"
 DISABLE_UPDATE_CHECK=true
 DISABLE_INSTANCE_CHECK_IN=true
+GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false
 PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true
 ALLOW_PRIVATE_NETWORK_WEBHOOKS=true
 ```
