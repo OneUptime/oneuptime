@@ -3,7 +3,7 @@
 use crate::component::Component;
 use crate::recurrence::Rule;
 use crate::time::Time;
-use chrono::{DateTime, Duration as Span, LocalResult, NaiveDateTime, TimeZone, Utc};
+use chrono::{DateTime, Duration as Span, NaiveDateTime, Utc};
 use ou_tz::{Tz, TZ_VARIANTS};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -213,17 +213,9 @@ fn zone_called(name: &str) -> Option<Tz> {
 }
 
 /// The moment `zone`'s clocks say `wall`: the first of the two when they repeat it, and the time
-/// as long after the change when they skip it.
+/// as long after the change when they skip it (`Tz::try_moment_of`).
 pub(crate) fn instant_in(zone: Tz, wall: NaiveDateTime) -> Option<DateTime<Utc>> {
-    match zone.from_local_datetime(&wall) {
-        LocalResult::Single(at) | LocalResult::Ambiguous(at, _) => Some(at.with_timezone(&Utc)),
-        LocalResult::None => {
-            let before = wall.checked_sub_signed(Span::hours(24))?;
-            let before = zone.from_local_datetime(&before).earliest()?;
-            let since = wall.signed_duration_since(before.naive_local());
-            before.with_timezone(&Utc).checked_add_signed(since)
-        }
-    }
+    zone.try_moment_of(wall)
 }
 
 #[cfg(test)]

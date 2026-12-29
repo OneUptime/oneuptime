@@ -100,6 +100,38 @@ impl Tz {
         let change = self.rules().following(timestamp(at.timestamp())).next()?;
         DateTime::from_timestamp(change.timestamp().as_second(), 0)
     }
+
+    /// The UTC instant that this zone's clock reads as `local`, matching `moment-timezone`:
+    /// - an unambiguous wall time maps to its UTC instant;
+    /// - a repeated fall-back wall time maps to its earlier occurrence (offset before the change);
+    /// - a skipped spring-forward wall time is read with the offset in force before the skip, so
+    ///   it moves forward by the exact size of the jump (30 minutes in `Australia/Lord_Howe`,
+    ///   2 hours in `Antarctica/Troll`, a full day in `Pacific/Apia`).
+    ///
+    /// Returns `None` when subtracting the zone's offset would overflow chrono's range.
+    pub fn try_moment_of(self, local: NaiveDateTime) -> Option<DateTime<Utc>> {
+        let local_seconds = local.and_utc().timestamp();
+        let wall = jiff::tz::Offset::UTC.to_datetime(timestamp(local_seconds));
+        let offset = match self.rules().to_ambiguous_timestamp(wall).offset() {
+            AmbiguousOffset::Unambiguous { offset } => offset,
+            AmbiguousOffset::Gap { before, .. } | AmbiguousOffset::Fold { before, .. } => before,
+        };
+        local
+            .checked_sub_offset(fixed_offset(offset))
+            .map(|utc| DateTime::<Utc>::from_naive_utc_and_offset(utc, Utc))
+    }
+
+    /// [`Tz::try_moment_of`], clamping past chrono's limits to [`DateTime::<Utc>::MIN_UTC`] or
+    /// [`DateTime::<Utc>::MAX_UTC`].
+    pub fn moment_of(self, local: NaiveDateTime) -> DateTime<Utc> {
+        self.try_moment_of(local).unwrap_or_else(|| {
+            if local.and_utc().timestamp() < 0 {
+                DateTime::<Utc>::MIN_UTC
+            } else {
+                DateTime::<Utc>::MAX_UTC
+            }
+        })
+    }
 }
 
 impl Default for Tz {
@@ -483,6 +515,75 @@ mod tests {
         assert_eq!(format!("{offset:?}"), format!("{offset}"));
         let err = "No/Such_Zone".parse::<Tz>().err().ok_or("expected err")?;
         assert_eq!(err.to_string(), "failed to parse timezone");
+        Ok(())
+    }
+
+    #[test]
+    fn moment_of_resolves_gaps_by_exact_jump_and_folds_to_earlier() -> TestResult {
+        let dt = |y, m, d, h, min| -> Result<NaiveDateTime, Box<dyn std::error::Error>> {
+            Ok(NaiveDate::from_ymd_opt(y, m, d)
+                .ok_or("date")?
+                .and_hms_opt(h, min, 0)
+                .ok_or("time")?)
+        };
+
+        // Australia/Lord_Howe jumps forward by 30 minutes at 2027-10-03 02:00 (+10:30 -> +11:00).
+        // 02:15 local moves by 30 minutes to 02:45 +11:00 (2027-10-02T15:45:00Z).
+        let lord_howe: Tz = "Australia/Lord_Howe".parse()?;
+        let lh = lord_howe.moment_of(dt(2027, 10, 3, 2, 15)?);
+        assert_eq!(lh.to_rfc3339(), "2027-10-02T15:45:00+00:00");
+        assert_eq!(
+            lh.with_timezone(&lord_howe)
+                .format("%Y-%m-%d %H:%M")
+                .to_string(),
+            "2027-10-03 02:45"
+        );
+
+        // Antarctica/Troll jumps forward by 2 hours at 2026-03-29 01:00 (+00:00 -> +02:00).
+        // 01:30 local moves by 2 hours to 03:30 +02:00 (2026-03-29T01:30:00Z).
+        let troll: Tz = "Antarctica/Troll".parse()?;
+        let tr = troll.moment_of(dt(2026, 3, 29, 1, 30)?);
+        assert_eq!(tr.to_rfc3339(), "2026-03-29T01:30:00+00:00");
+        assert_eq!(
+            tr.with_timezone(&troll)
+                .format("%Y-%m-%d %H:%M")
+                .to_string(),
+            "2026-03-29 03:30"
+        );
+
+        // Pacific/Apia skipped the entire day 2011-12-30 (-10:00 -> +14:00, a 24-hour jump).
+        let apia: Tz = "Pacific/Apia".parse()?;
+        let ap = apia.moment_of(dt(2011, 12, 30, 2, 15)?);
+        assert_eq!(ap.to_rfc3339(), "2011-12-30T12:15:00+00:00");
+        assert_eq!(
+            ap.with_timezone(&apia).format("%Y-%m-%d %H:%M").to_string(),
+            "2011-12-31 02:15"
+        );
+
+        // America/New_York: 1-hour spring gap and repeated fall-back hour (earlier occurrence).
+        let ny: Tz = "America/New_York".parse()?;
+        let spring = ny.moment_of(dt(2026, 3, 8, 2, 30)?);
+        assert_eq!(spring.to_rfc3339(), "2026-03-08T07:30:00+00:00");
+        let fall = ny.moment_of(dt(2026, 11, 1, 1, 30)?);
+        assert_eq!(fall.to_rfc3339(), "2026-11-01T05:30:00+00:00");
+
+        // Sub-second precision is preserved.
+        let with_ms = NaiveDate::from_ymd_opt(2027, 10, 3)
+            .ok_or("date")?
+            .and_hms_milli_opt(2, 15, 0, 456)
+            .ok_or("time")?;
+        assert_eq!(lord_howe.moment_of(with_ms).timestamp_subsec_millis(), 456);
+
+        // Overflow past chrono's range returns None from try_moment_of and clamps in moment_of.
+        let la: Tz = "America/Los_Angeles".parse()?;
+        assert_eq!(la.try_moment_of(NaiveDateTime::MAX), None);
+        assert_eq!(la.moment_of(NaiveDateTime::MAX), DateTime::<Utc>::MAX_UTC);
+        let tokyo: Tz = "Asia/Tokyo".parse()?;
+        assert_eq!(tokyo.try_moment_of(NaiveDateTime::MIN), None);
+        assert_eq!(
+            tokyo.moment_of(NaiveDateTime::MIN),
+            DateTime::<Utc>::MIN_UTC
+        );
         Ok(())
     }
 }

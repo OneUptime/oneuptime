@@ -3,8 +3,7 @@
 
 use crate::error_text;
 use chrono::{
-    DateTime, Datelike, Duration as ChronoDuration, LocalResult, NaiveDateTime, SecondsFormat,
-    TimeZone, Timelike, Utc,
+    DateTime, Datelike, Duration as ChronoDuration, NaiveDateTime, SecondsFormat, Timelike, Utc,
 };
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_tz::Tz;
@@ -283,21 +282,7 @@ pub(crate) fn move_onto_day(dt: DateTime<Utc>, wanted: DayOfWeek, tz: Tz) -> Dat
         let target_date = base_date + ChronoDuration::days(diff);
         let target_naive = target_date.and_time(wall_time);
 
-        let candidate = match tz.from_local_datetime(&target_naive) {
-            LocalResult::Single(c) | LocalResult::Ambiguous(c, _) => Some(c.with_timezone(&Utc)),
-            LocalResult::None => {
-                // Wall time falls inside a DST spring-forward gap: try nudging
-                // forward like moment-timezone so we have a fallback, while the
-                // next week iteration finds an exact time-of-day match.
-                let fallback_naive = target_naive + ChronoDuration::hours(1);
-                match tz.from_local_datetime(&fallback_naive) {
-                    LocalResult::Single(c) | LocalResult::Ambiguous(c, _) => {
-                        Some(c.with_timezone(&Utc))
-                    }
-                    LocalResult::None => None,
-                }
-            }
-        };
+        let candidate = tz.try_moment_of(target_naive);
 
         let Some(candidate) = candidate else {
             continue;
@@ -1143,5 +1128,29 @@ mod tests {
                 .as_str()
                 .contains("named **Monday** to **Monday**, on Wednesday to Wednesday until now"));
         }
+    }
+
+    #[test]
+    fn move_onto_day_handles_lord_howe_30_minute_gap_and_troll_2_hour_gap(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Australia/Lord_Howe 2027-10-03 (Sunday) skips 02:00..02:30 (+10:30 -> +11:00).
+        // Moving Friday 2027-10-01 02:15 (+10:30 = 2027-09-30T15:45:00Z) onto Sunday picks a
+        // valid Sunday with 02:15 local wall time rather than drifting by a bogus +1h fallback.
+        let lh: Tz = "Australia/Lord_Howe".parse()?;
+        let fri = DateTime::parse_from_rfc3339("2027-09-30T15:45:00Z")?.with_timezone(&Utc);
+        let moved = move_onto_day(fri, DayOfWeek::Sunday, lh);
+        assert_eq!(day_of_in_tz(moved, lh), DayOfWeek::Sunday);
+        assert_eq!(ms_of_day_in_tz(moved, lh), ms_of_day_in_tz(fri, lh));
+
+        // Antarctica/Troll 2026-03-29 (Sunday) skips 01:00..03:00 (+00:00 -> +02:00).
+        let troll: Tz = "Antarctica/Troll".parse()?;
+        let fri_troll = DateTime::parse_from_rfc3339("2026-03-27T01:30:00Z")?.with_timezone(&Utc);
+        let moved_troll = move_onto_day(fri_troll, DayOfWeek::Sunday, troll);
+        assert_eq!(day_of_in_tz(moved_troll, troll), DayOfWeek::Sunday);
+        assert_eq!(
+            ms_of_day_in_tz(moved_troll, troll),
+            ms_of_day_in_tz(fri_troll, troll)
+        );
+        Ok(())
     }
 }

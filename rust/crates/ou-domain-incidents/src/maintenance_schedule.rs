@@ -12,7 +12,7 @@
 //! - An occurrence whose times fall out of order due to a DST jump preserves the first
 //!   event's lead time and duration from its `startsAt`.
 
-use chrono::{DateTime, Days, Duration, LocalResult, Months, NaiveDateTime, Offset, TimeZone, Utc};
+use chrono::{DateTime, Days, Duration, Months, NaiveDateTime, Utc};
 use ou_tz::Tz;
 use serde_json::Value;
 
@@ -133,30 +133,9 @@ fn extract_positive_int(val: &Value) -> Option<i64> {
     }
 }
 
-/// Resolves a local wall-clock timestamp in `tz` with `moment-timezone` semantics:
-/// - Single mapping -> that instant.
-/// - Ambiguous (fall-back) -> earliest instant.
-/// - Non-existent (spring-forward gap) -> shifted forward by the DST jump size.
+/// Resolves a local wall-clock timestamp in `tz` with `moment-timezone` semantics (`Tz::moment_of`).
 fn resolve_wall_clock(naive: NaiveDateTime, tz: Tz) -> DateTime<Utc> {
-    match tz.from_local_datetime(&naive) {
-        LocalResult::Single(dt) => dt.with_timezone(&Utc),
-        LocalResult::Ambiguous(first, _) => first.with_timezone(&Utc),
-        LocalResult::None => {
-            // Find the transition jump around the gap by comparing offsets 3 hours before & after.
-            let before_utc = (naive - Duration::hours(3)).and_utc();
-            let after_utc = (naive + Duration::hours(3)).and_utc();
-            let off_before = tz.offset_from_utc_datetime(&before_utc.naive_utc());
-            let off_after = tz.offset_from_utc_datetime(&after_utc.naive_utc());
-            let jump_secs =
-                (off_after.fix().local_minus_utc() - off_before.fix().local_minus_utc()).max(3600);
-            let shifted = naive + Duration::seconds(i64::from(jump_secs));
-            match tz.from_local_datetime(&shifted) {
-                LocalResult::Single(dt) => dt.with_timezone(&Utc),
-                LocalResult::Ambiguous(first, _) => first.with_timezone(&Utc),
-                LocalResult::None => (naive + Duration::hours(1)).and_utc(),
-            }
-        }
-    }
+    tz.moment_of(naive)
 }
 
 /// Resolves an IANA timezone string (falling back to UTC when unknown or empty).
@@ -549,6 +528,36 @@ mod tests {
                 assert!(interval.occurrence(at, index, Tz::UTC) >= at, "{unit:?}");
             }
         }
+        Ok(())
+    }
+
+    /// A recurring maintenance event at 02:15 in `Australia/Lord_Howe` (30-minute spring jump)
+    /// moves by 30 minutes to 02:45 +11:00 (`2027-10-02T15:45:00Z`), not an hour to 03:15 (#21657).
+    #[test]
+    fn recurring_event_in_lord_howe_30_minute_gap_moves_by_exact_jump(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let tz: Tz = "Australia/Lord_Howe".parse()?;
+        // 2026-10-03 02:15 +10:30 = 2026-10-02T15:45:00Z (day before Lord Howe's 2026-10-04 jump).
+        // One year later is 2027-10-03 02:15, right inside the 2027-10-03 02:00->02:30 jump.
+        let first = utc("2026-10-02T15:45:00Z")?;
+        let schedule = MaintenanceTemplateSchedule {
+            first_event_scheduled_at: first,
+            first_event_starts_at: first + Duration::hours(1),
+            first_event_ends_at: first + Duration::hours(2),
+            recurring_interval: RecurringInterval {
+                unit: RecurrenceIntervalUnit::Year,
+                count: 1,
+            },
+            timezone: tz,
+        };
+        let next = schedule
+            .next_event_at(first + Duration::hours(1))
+            .ok_or("expected next event")?;
+        assert_eq!(next, utc("2027-10-02T15:45:00Z")?);
+        assert_eq!(
+            next.with_timezone(&tz).format("%Y-%m-%d %H:%M").to_string(),
+            "2027-10-03 02:45"
+        );
         Ok(())
     }
 }

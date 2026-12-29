@@ -12,8 +12,8 @@
 
 use crate::js;
 use chrono::{
-    DateTime, Datelike, Duration, LocalResult, NaiveDate, NaiveDateTime, NaiveTime, Offset,
-    SecondsFormat, TimeZone, Timelike, Utc, Weekday,
+    DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, SecondsFormat, Timelike,
+    Utc, Weekday,
 };
 use ou_db_pg::DbError;
 use ou_tz::Tz;
@@ -791,18 +791,9 @@ fn can_be_on_day_in_some_zone(at: DateTime<Utc>, day: Weekday) -> bool {
         })
 }
 
-/// The moment a zone's clock reads `local`, as moment-timezone takes one: the first of two when
-/// the clock repeats it, and, when it skips it, as much later as it skips.
+/// The moment a zone's clock reads `local`, as moment-timezone takes one (`Tz::try_moment_of`).
 fn moment_on_clock(tz: Tz, local: NaiveDateTime) -> Option<DateTime<Utc>> {
-    match tz.from_local_datetime(&local) {
-        LocalResult::Single(at) | LocalResult::Ambiguous(at, _) => Some(at.with_timezone(&Utc)),
-        LocalResult::None => {
-            // No clock skips twice within a day: a day earlier is before the skip.
-            let day_before = local.checked_sub_signed(Duration::days(1))?;
-            let before = tz.offset_from_utc_datetime(&day_before).fix();
-            Some(local.checked_sub_offset(before)?.and_utc())
-        }
-    }
+    tz.try_moment_of(local)
 }
 
 /// A time moved by whole weeks on a zone's clock.

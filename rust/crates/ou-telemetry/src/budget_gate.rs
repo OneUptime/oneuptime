@@ -37,7 +37,7 @@ use crate::ingest_attribution::settings::{
 use crate::ingest_attribution::{BatchAttribution, BatchBudget};
 use crate::ttl_cache::{CacheClock, SystemClock, TtlCache};
 use async_trait::async_trait;
-use chrono::{DateTime, Duration as ChronoDuration, NaiveTime, TimeZone, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, NaiveTime, Utc};
 use ou_cache::CacheBackend;
 use ou_tz::Tz;
 use parking_lot::Mutex;
@@ -234,20 +234,8 @@ pub fn compute_budget_day(
     let target_time = NaiveTime::from_hms_opt(hour, minute, 0).unwrap_or(NaiveTime::MIN);
 
     let local_now = now.with_timezone(&tz);
-    let reset_on = |date: chrono::NaiveDate| -> DateTime<Utc> {
-        let naive = date.and_time(target_time);
-        match tz.from_local_datetime(&naive) {
-            chrono::LocalResult::Single(dt) => dt.with_timezone(&Utc),
-            chrono::LocalResult::Ambiguous(earliest, _) => earliest.with_timezone(&Utc),
-            chrono::LocalResult::None => {
-                // Spring-forward gap: step forward 1 hour to the first valid local instant.
-                let shifted = naive + ChronoDuration::hours(1);
-                tz.from_local_datetime(&shifted)
-                    .earliest()
-                    .map_or(now, |dt| dt.with_timezone(&Utc))
-            }
-        }
-    };
+    let reset_on =
+        |date: chrono::NaiveDate| -> DateTime<Utc> { tz.moment_of(date.and_time(target_time)) };
 
     let mut day_date = local_now.date_naive();
     let mut start = reset_on(day_date);
@@ -1608,5 +1596,19 @@ mod tests {
         assert_eq!(format_amount(0.004567), "0.00457");
         assert_eq!(format_amount(0.25), "0.25");
         assert_eq!(format_amount(2e15), "2,000,000,000,000,000");
+
+        // Australia/Lord_Howe 30-minute spring-forward gap: 02:15 resolves to 02:45 +11:00
+        // (2027-10-02T15:45:00Z), not 03:15 +11:00 (#21657).
+        let after_lh_reset = Utc
+            .with_ymd_and_hms(2027, 10, 2, 16, 0, 0)
+            .single()
+            .unwrap_or_else(Utc::now);
+        let lh_day = compute_budget_day(after_lh_reset, Some("02:15"), Some("Australia/Lord_Howe"));
+        assert_eq!(
+            lh_day.starts_at,
+            Utc.with_ymd_and_hms(2027, 10, 2, 15, 45, 0)
+                .single()
+                .unwrap_or_else(Utc::now)
+        );
     }
 }

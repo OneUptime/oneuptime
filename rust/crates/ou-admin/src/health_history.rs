@@ -21,7 +21,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::str::FromStr as _;
 
-use chrono::{DateTime, Duration, LocalResult, NaiveDate, SecondsFormat, TimeZone as _, Utc};
+use chrono::{DateTime, Duration, NaiveDate, NaiveTime, SecondsFormat, Utc};
 use ou_tz::Tz;
 use serde::{Serialize, Serializer};
 use serde_json::{Map, Value};
@@ -1160,21 +1160,10 @@ pub fn history_days(value: Option<&str>) -> i64 {
     days.min(MAX_DAYS)
 }
 
-/// The first moment of `date` in `zone`: its midnight, or the first time
-/// the day has where its clocks skipped midnight.
+/// The first moment of `date` in `zone`: its midnight, or the time after the gap
+/// where its clocks skipped midnight (`Tz::moment_of`).
 pub fn start_of_day(zone: Tz, date: NaiveDate) -> DateTime<Utc> {
-    for hour in 0..=3 {
-        let Some(at) = date.and_hms_opt(hour, 0, 0) else {
-            continue;
-        };
-        match zone.from_local_datetime(&at) {
-            LocalResult::Single(at) => return at.with_timezone(&Utc),
-            LocalResult::Ambiguous(earliest, _) => return earliest.with_timezone(&Utc),
-            LocalResult::None => {}
-        }
-    }
-    date.and_hms_opt(0, 0, 0)
-        .map_or_else(Utc::now, |at| at.and_utc())
+    zone.moment_of(date.and_time(NaiveTime::MIN))
 }
 
 /// The window of `days` days: from the start of the first, in `zone`, to
