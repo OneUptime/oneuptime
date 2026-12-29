@@ -13,26 +13,38 @@
 //!   the first one;
 //! - a checked box (`- [x]`) or a Status column that says done is an item already done.
 //!
+//! An item's priority and due date are read from its table's row, or behind the action itself
+//! (`(Priority: High, due 2026-11-20)`), and its link is the first one it has.
+//!
 //! What does not: a heading that only says prevention, a template's placeholder left as it was
 //! (`[Action item 1]`), an empty or "none" item, and anything in a code block.
 //!
 //! The Dashboard reads the same note with Node's code, to offer how many items there are to
-//! track, so this reads every note as that does: the patterns are Node's, each written as this
+//! track, so this reads every title as that does: the patterns are Node's, each written as this
 //! crate's regular expressions write it.
 
 use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, Utc};
-use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
+use ou_db_pg::typed_values::web_address;
+use ou_markdown::{first_web_link, FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::js;
 use ou_model_hooks::report_schedule::{known_zone, resolve_local};
 use regex_automata::meta::{BuildError, Regex};
-use regex_automata::{Input, Match};
+use regex_automata::Input;
+use serde_json::Value;
 use std::collections::HashSet;
+use std::ops::Range;
 use std::sync::LazyLock;
 use tracing::error;
 use unicode_normalization::UnicodeNormalization;
 
 /// The longest title kept, in UTF-16 units: the title column's length.
 const MAX_ACTION_ITEM_TITLE_LENGTH: usize = 500;
+
+/// The longest link an action item keeps, in UTF-16 units.
+pub(crate) const MAX_ACTION_ITEM_LINK_LENGTH: usize = 2048;
+
+/// How much an action item matters, as its `priority` column has it.
+const PRIORITIES: [&str; 3] = ["High", "Medium", "Low"];
 
 /// The most items one note is read for: a longer section is not a list of actions.
 const MAX_NOTE_ACTION_ITEMS: usize = 50;
@@ -43,13 +55,18 @@ const MAX_TITLES_IN_TRACKED_LINE: usize = 3;
 /// One action item as a note lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct NoteActionItem {
-    /// The action, as written, without its Markdown marks, its owner and its due date.
+    /// The action, as written, without its Markdown marks, its owner, its priority and its due
+    /// date.
     pub(crate) title: String,
     /// Checked off in the note, or a Status column that says done.
     pub(crate) is_done: bool,
+    /// `High`, `Medium` or `Low`, when the note gives it one of these.
+    pub(crate) priority: Option<&'static str>,
     /// The day the note says it is due, when it is written as a date. A day, not a time: see
     /// [`due_date`].
     pub(crate) due_day: Option<NaiveDate>,
+    /// Where its first link leads, when an action item can keep that.
+    pub(crate) link: Option<String>,
 }
 
 /// Headings that name a postmortem's action items, by language. Matched as whole words anywhere
@@ -186,6 +203,7 @@ const OWNER_COLUMN_WORDS: &[&str] = &[
     "who",
     "responsible",
 ];
+const PRIORITY_COLUMN_WORDS: &[&str] = &["priority"];
 const DUE_COLUMN_WORDS: &[&str] = &["due", "due date", "deadline", "by when", "target date"];
 const STATUS_COLUMN_WORDS: &[&str] = &["status", "state", "done"];
 
@@ -246,6 +264,7 @@ struct Patterns {
     table_separator: Regex,
     day: Regex,
     inline_owner: Regex,
+    inline_priority: Regex,
     inline_due: Regex,
     placeholder: Regex,
     empty_brackets: Regex,
@@ -261,6 +280,18 @@ static PATTERNS: LazyLock<Option<Patterns>> = LazyLock::new(|| {
         .inspect_err(|err| error!(error = %err, "The patterns that read action items do not build"))
         .ok()
 });
+
+/// An action item as a line of a list or a row of a table gives it.
+#[derive(Default)]
+struct WrittenItem<'a> {
+    action: &'a str,
+    is_done: bool,
+    /// What the columns of its row say, and nothing where there are none.
+    owner: &'a str,
+    priority: &'a str,
+    due: &'a str,
+    link: Option<String>,
+}
 
 /// A note's line that starts a section.
 struct Heading<'a> {
@@ -290,13 +321,13 @@ pub(crate) fn untracked_action_items<'a>(
     };
     let mut seen: HashSet<String> = tracked_titles
         .iter()
-        .map(|title| patterns.words_of(title))
+        .map(|title| patterns.comparable_title(title))
         .collect();
     items
         .iter()
         .filter(|item| {
-            let words = patterns.words_of(&item.title);
-            !words.is_empty() && seen.insert(words)
+            let title = patterns.comparable_title(&item.title);
+            !title.is_empty() && seen.insert(title)
         })
         .collect()
 }
@@ -464,6 +495,9 @@ impl Patterns {
             inline_owner: Regex::new(&format!(
                 r"[(\[,;{SPACE}-]+(?i-u:owner|assignee|assigned to)[ \t]*[:=][ \t]*([^,;)\]]+)[)\]]?"
             ))?,
+            inline_priority: Regex::new(
+                r"[ \t]*[(\[,;–—-][ \t]*(?i-u:priority[ \t]*[:=]?[ \t]*(high|medium|low)|(high|medium|low)[ \t]+priority)[ \t]*(?:[)\]]|([,;])|$)",
+            )?,
             inline_due: Regex::new(&format!(
                 r"[(\[,;{SPACE}-]+(?i-u:due(?: date)?|deadline|by)[ \t]*[:=]?[ \t]*({DIGIT}{{4}}-{DIGIT}{{2}}-{DIGIT}{{2}})[)\]]?"
             ))?,
@@ -545,8 +579,12 @@ impl Patterns {
                 *list_indent.insert(list_indent.map_or(indent, |outermost| outermost.min(indent)));
             // A nested item is a detail of the item above it.
             if indent == outermost {
-                let is_done = checked.is_some_and(|mark| mark.eq_ignore_ascii_case("x"));
-                items.extend(self.read_item(text, is_done, "", ""));
+                items.extend(self.read_item(WrittenItem {
+                    action: text,
+                    is_done: checked.is_some_and(|mark| mark.eq_ignore_ascii_case("x")),
+                    link: first_web_link(text),
+                    ..WrittenItem::default()
+                }));
             }
         }
         items.extend(self.read_table(&table));
@@ -610,6 +648,7 @@ impl Patterns {
         };
         let action = column(ACTION_COLUMN_WORDS).unwrap_or(0);
         let owner = column(OWNER_COLUMN_WORDS);
+        let priority = column(PRIORITY_COLUMN_WORDS);
         let due = column(DUE_COLUMN_WORDS);
         let status = column(STATUS_COLUMN_WORDS);
         rows.iter()
@@ -627,37 +666,53 @@ impl Patterns {
                 } else {
                     status_words.as_str()
                 });
-                self.read_item(cell(Some(action)), is_done, cell(owner), cell(due))
+                let action = cell(Some(action));
+                // A column of its own can name the item's ticket. An owner's link is a person's.
+                let link = first_web_link(action).or_else(|| {
+                    let others = cells.iter().enumerate();
+                    others
+                        .filter(|(column, _)| Some(*column) != owner)
+                        .find_map(|(_, cell)| first_web_link(cell))
+                });
+                self.read_item(WrittenItem {
+                    action,
+                    is_done,
+                    owner: cell(owner),
+                    priority: cell(priority),
+                    due: cell(due),
+                    link,
+                })
             })
             .collect()
     }
 
-    /// One item, `owner` and `due` as its table's row gives them. `None` for one that is empty,
-    /// says there is nothing to do, or is a template's placeholder.
-    fn read_item(
-        &self,
-        text: &str,
-        is_done: bool,
-        owner: &str,
-        due: &str,
-    ) -> Option<NoteActionItem> {
-        let mut title = self.plain_text(text);
-        // "Increase the pool (Owner: Ana, due 2026-11-20)": the title is the action alone, and
-        // the date is read apart. The owner is a name, not a person of the project: nobody is
-        // made to own the item by it.
-        if self.plain_text(owner).is_empty() {
+    /// The item that is `written`. `None` for one that is empty, says there is nothing to do, or
+    /// is a template's placeholder.
+    fn read_item(&self, written: WrittenItem<'_>) -> Option<NoteActionItem> {
+        let mut title = self.plain_text(written.action);
+        // "Increase the pool (Owner: Ana, Priority: High, due 2026-11-20)": the title is the
+        // action alone, and the priority and the date are read apart. The owner is a name, not a
+        // person of the project: nobody is made to own the item by it.
+        if self.plain_text(written.owner).is_empty() {
             if let Some(found) = self.inline_owner.find(&title) {
-                title = without(&title, found);
+                title = without(&title, found.range());
             }
         }
-        let mut due = due.to_string();
+        let mut due = written.due.to_string();
         if due.is_empty() {
-            let written = groups(&self.inline_due, &title).and_then(|[_, day]| day);
-            if let Some((day, found)) = written.zip(self.inline_due.find(&title)) {
+            let day = groups(&self.inline_due, &title).and_then(|[_, day]| day);
+            if let Some((day, found)) = day.zip(self.inline_due.find(&title)) {
                 due = day.to_string();
-                title = without(&title, found);
+                title = without(&title, found.range());
             }
         }
+        let priority = if written.priority.is_empty() {
+            let (action, priority) = self.without_priority(&title);
+            title = action;
+            priority
+        } else {
+            priority_named(&self.words_of(written.priority))
+        };
         if let Some(found) = self.empty_brackets.find(&title) {
             title.truncate(found.start());
         }
@@ -675,9 +730,37 @@ impl Patterns {
             } else {
                 title.to_string()
             },
-            is_done,
+            is_done: written.is_done,
+            priority,
             due_day: self.day_in(&due),
+            link: written
+                .link
+                .and_then(|link| web_address(Some(&Value::String(link))))
+                .filter(|link| js::length(link) <= MAX_ACTION_ITEM_LINK_LENGTH),
         })
+    }
+
+    /// A title without the priority written behind its action (`(Priority: High)`, `- high
+    /// priority`), and that priority.
+    fn without_priority(&self, title: &str) -> (String, Option<&'static str>) {
+        let mut found = self.inline_priority.create_captures();
+        self.inline_priority.captures(title, &mut found);
+        let Some(whole) = found.get_match() else {
+            return (title.to_string(), None);
+        };
+        let word = found.get_group(1).or_else(|| found.get_group(2));
+        // A comma behind it goes on with what comes next.
+        let end = found.get_group(3).map_or(whole.end(), |comma| comma.start);
+        (
+            without(title, whole.start()..end),
+            word.and_then(|word| priority_named(&title[word.range()])),
+        )
+    }
+
+    /// A title as it is compared: its words, without a priority. Releases before action items had
+    /// one tracked them with it in their titles.
+    fn comparable_title(&self, title: &str) -> String {
+        self.words_of(&self.without_priority(title).0)
     }
 
     /// The first date a text gives as `YYYY-MM-DD`, in Persian or Arabic digits too. A date that
@@ -761,10 +844,17 @@ fn groups<'t, const N: usize>(pattern: &Regex, text: &'t str) -> Option<[Option<
     })
 }
 
-/// `text` without what was `found` in it, or the white space around the rest.
-fn without(text: &str, found: Match) -> String {
-    let rest = [&text[..found.start()], &text[found.end()..]].concat();
+/// `text` without what is at `found` in it, or the white space around the rest.
+fn without(text: &str, found: Range<usize>) -> String {
+    let rest = [&text[..found.start], &text[found.end..]].concat();
     js::trim(&rest).to_string()
+}
+
+/// The priority of an action item that `word` names, in capitals or not.
+fn priority_named(word: &str) -> Option<&'static str> {
+    PRIORITIES
+        .into_iter()
+        .find(|priority| priority.eq_ignore_ascii_case(word))
 }
 
 /// The cells of a table's row. A pipe after a backslash is a pipe the cell holds.
@@ -883,7 +973,9 @@ mod tests {
         NoteActionItem {
             title: title.to_string(),
             is_done: false,
+            priority: None,
             due_day: None,
+            link: None,
         }
     }
 
@@ -898,6 +990,20 @@ mod tests {
         NoteActionItem {
             due_day: NaiveDate::from_ymd_opt(year, month, day),
             ..open(title)
+        }
+    }
+
+    fn matters(priority: &'static str, item: NoteActionItem) -> NoteActionItem {
+        NoteActionItem {
+            priority: Some(priority),
+            ..item
+        }
+    }
+
+    fn linked(link: &str, item: NoteActionItem) -> NoteActionItem {
+        NoteActionItem {
+            link: Some(link.to_string()),
+            ..item
         }
     }
 
@@ -956,8 +1062,11 @@ mod tests {
         assert_eq!(
             read_action_items(&detailed),
             [
-                due("Add a monitor for the queue depth", (2026, 11, 20)),
-                open("Write a runbook for failing over"),
+                matters(
+                    "High",
+                    due("Add a monitor for the queue depth", (2026, 11, 20))
+                ),
+                matters("Medium", open("Write a runbook for failing over")),
             ]
         );
 
@@ -1109,7 +1218,7 @@ Text between the items.
                 "Alert on db_pool_wait_seconds above two seconds",
             ),
             (
-                "Read [the pool guide](https://example.com/pool) and ~~skip~~ <b>apply</b> it",
+                "Read [the pool guide](/docs/pool) and ~~skip~~ <b>apply</b> it",
                 "Read the pool guide and skip apply it",
             ),
             ("Write the runbook - owner: Kim", "Write the runbook"),
@@ -1193,6 +1302,146 @@ Text between the items.
     }
 
     #[test]
+    fn a_priority_is_read_from_its_column_or_behind_the_action() {
+        for (written, priority, title) in [
+            ("Raise the pool (Priority: High)", "High", "Raise the pool"),
+            (
+                "Raise the pool (**priority**: `medium`)",
+                "Medium",
+                "Raise the pool",
+            ),
+            ("Raise the pool [LOW PRIORITY]", "Low", "Raise the pool"),
+            ("Raise the pool, high priority", "High", "Raise the pool"),
+            ("Raise the pool – Priority = Low", "Low", "Raise the pool"),
+            (
+                "Raise the pool; priority medium, then the timeout",
+                "Medium",
+                "Raise the pool, then the timeout",
+            ),
+            (
+                "Raise the pool (Owner: Ana, Priority: High, due 2026-02-30)",
+                "High",
+                "Raise the pool",
+            ),
+            (
+                "Raise the pool (priority: low, owner: Ana)",
+                "Low",
+                "Raise the pool",
+            ),
+        ] {
+            let note = format!("## Action Items\n- [ ] {written}");
+            assert_eq!(
+                read_action_items(&note),
+                [matters(priority, open(title))],
+                "{written}"
+            );
+        }
+        // Words of the action itself, and priorities of another scale.
+        for title in [
+            "Give the pool a high priority alert",
+            "Set the alert's priority: high",
+            "Move exports to a low-priority queue",
+            "Page on call - high priority alerts only",
+            "Raise the pool (Priority: Critical)",
+            "Raise the pool (P1)",
+        ] {
+            let note = format!("## Action Items\n- [ ] {title}");
+            assert_eq!(read_action_items(&note), [open(title)], "{title}");
+        }
+
+        let table = "\
+## Action Items
+| Priority | Action | Owner |
+|----------|--------|-------|
+| 🔴 **High** | Raise the pool | Ana |
+| medium | Audit the pool | Kim |
+| | Alert on the pool (priority: low) | Kim |
+| P1 | Document the pool | Kim |
+| Low | Test the pool (priority: high) | Kim |";
+        assert_eq!(
+            read_action_items(table),
+            [
+                matters("High", open("Raise the pool")),
+                matters("Medium", open("Audit the pool")),
+                matters("Low", open("Alert on the pool")),
+                open("Document the pool"),
+                matters("Low", open("Test the pool (priority: high)")),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_items_first_link_is_kept_with_it() {
+        let ticket = "https://tracker.example.com/browse/OPS-12";
+        for (written, title) in [
+            (
+                format!("Raise the pool limit ([OPS-12]({ticket}))"),
+                "Raise the pool limit (OPS-12)",
+            ),
+            (format!("[Raise the pool limit]({ticket} \"In the tracker\")"), "Raise the pool limit"),
+            (format!("Raise the pool limit <{ticket}>"), "Raise the pool limit"),
+            (
+                format!("![The graph](https://files.example.com/a.png) Raise it, [OPS-12]({ticket}), [OPS-13](https://tracker.example.com/browse/OPS-13)"),
+                "The graph Raise it, OPS-12, OPS-13",
+            ),
+        ] {
+            let note = format!("## Action Items\n- [ ] {written}");
+            assert_eq!(
+                read_action_items(&note),
+                [linked(ticket, open(title))],
+                "{written}"
+            );
+        }
+        // An address by itself is a link, and stays in the title it was written in.
+        assert_eq!(
+            read_action_items(&format!("## Tasks\n- Raise it, see {ticket}.")),
+            [linked(ticket, open(&format!("Raise it, see {ticket}.")))]
+        );
+        // None, or one that an action item does not keep.
+        let long = format!("https://tracker.example.com/{}", "a".repeat(2048));
+        for link in [
+            "/runbooks/pool",
+            "mailto:ana@example.com",
+            "javascript:alert",
+            "https://tracker.example.com:99999/OPS-12",
+            long.as_str(),
+        ] {
+            let note = format!("## Action Items\n- [ ] Raise the [pool limit]({link})");
+            assert_eq!(
+                read_action_items(&note),
+                [open("Raise the pool limit")],
+                "{link}"
+            );
+        }
+        assert_eq!(
+            read_action_items("## Tasks\n- ![The graph](https://files.example.com/a.png) Raise it"),
+            [open("The graph Raise it")]
+        );
+    }
+
+    #[test]
+    fn a_tables_row_has_its_link_in_any_column_but_its_owners() {
+        let table = "\
+## Action Items
+| Owner | Action | Ticket |
+|-------|--------|--------|
+| [Ana](https://chat.example.com/ana) | Raise the pool | [OPS-12](https://tracker.example.com/browse/OPS-12) |
+| [Ana](https://chat.example.com/ana) | Audit [the pool](https://docs.example.com/pool) | https://tracker.example.com/browse/OPS-13 |
+| [Ana](https://chat.example.com/ana) | Test the pool | |";
+        assert_eq!(
+            read_action_items(table),
+            [
+                linked(
+                    "https://tracker.example.com/browse/OPS-12",
+                    open("Raise the pool")
+                ),
+                linked("https://docs.example.com/pool", open("Audit the pool")),
+                open("Test the pool"),
+            ]
+        );
+    }
+
+    #[test]
     fn a_due_day_starts_in_the_readers_time_zone() {
         let start = |(year, month, day), zone: &str| {
             NaiveDate::from_ymd_opt(year, month, day)
@@ -1236,6 +1485,14 @@ Text between the items.
         };
         assert_eq!(untracked(&[]), ["Add a monitor", "Fix the cache", "Audit"]);
         assert_eq!(untracked(&["add a  MONITOR.", "Audit"]), ["Fix the cache"]);
+
+        // Tracked by a release that left the priority in the title, or with one in its title and
+        // another in its row.
+        let listed = read_action_items(
+            "## Tasks\n| Task | Priority |\n|---|---|\n| Raise it (priority: high) | |\n| Audit it (priority: high) | Low |",
+        );
+        let tracked = ["Raise it (Priority: High", "Audit it (priority: high)"].map(String::from);
+        assert_eq!(untracked_action_items(&listed, &tracked).len(), 0);
     }
 
     #[test]

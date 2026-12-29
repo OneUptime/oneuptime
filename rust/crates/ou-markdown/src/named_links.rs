@@ -6,6 +6,7 @@ use std::ops::Range;
 
 use pulldown_cmark::{Event, LinkType, Options, Parser, Tag};
 
+use crate::email::bare_addresses::starts_with;
 use crate::escape::encode_link_address;
 
 /// `markdown` with the address of each link and image in its place, and without the lines that
@@ -92,11 +93,9 @@ fn name_of(markdown: &str, at: &Range<usize>, link_type: LinkType) -> Option<Ran
 
 /// `address` as a link holds it, if it is one to follow from a chat: a page's or a mailbox's.
 fn address_to_follow(address: &str) -> Option<String> {
-    let is_followed = ["https://", "http://", "mailto:"].iter().any(|scheme| {
-        address
-            .get(..scheme.len())
-            .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
-    });
+    let is_followed = ["https://", "http://", "mailto:"]
+        .iter()
+        .any(|scheme| starts_with(address, scheme));
     // In a table, a `|` would end the cell.
     is_followed.then(|| encode_link_address(address).replace('|', "%7C"))
 }
