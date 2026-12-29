@@ -719,3 +719,79 @@ async fn the_registered_contact_is_where_the_inbound_server_answers() -> TestRes
     task.abort();
     Ok(())
 }
+
+/// When a 200 OK lists another registered phone with a long expiry before the gateway's own
+/// Contact, the gateway must pick its own Contact's expiry and refresh on time (#21652).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn registrar_uses_own_contact_expiry_when_another_phone_is_listed_first() -> TestResult {
+    let sock = udp().await?;
+    let register_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let task = {
+        let (sock, count) = (Arc::clone(&sock), Arc::clone(&register_count));
+        tokio::spawn(async move {
+            while let Some((buf, from)) = recv_from(&sock, Duration::from_secs(10)).await {
+                let Ok(msg) = parse_sip_message(&buf) else {
+                    continue;
+                };
+                if msg.method.as_deref() != Some("REGISTER") {
+                    continue;
+                }
+                let to = msg.header("to").unwrap_or_default().to_string();
+                let expires = msg.header("expires").unwrap_or("0").to_string();
+                let own_contact = msg.header("contact").unwrap_or_default().to_string();
+                if expires != "0" {
+                    count.fetch_add(1, Ordering::SeqCst);
+                }
+                let own_entry = if expires == "0" {
+                    own_contact
+                } else {
+                    format!("{own_contact};expires=1")
+                };
+                let _ = sock
+                    .send_to(
+                        &reply(
+                            &msg,
+                            200,
+                            "OK",
+                            &format!("{to};tag=multi200"),
+                            &[
+                                ("Contact", "<sip:1001@10.9.9.9:5060>;expires=60"),
+                                ("Contact", &own_entry),
+                            ],
+                            None,
+                        ),
+                        from,
+                    )
+                    .await;
+            }
+        })
+    };
+
+    let registrar = SipRegistrar::new(SipRegistrarConfig {
+        sip: SipEndpointConfig {
+            domain: Some("pbx.local".to_string()),
+            username: Some("1001".to_string()),
+            ..endpoint(port_of(&sock)?, SipTransportKind::Udp)
+        },
+        expires_seconds: Some(300.0),
+        contact_host: Some("127.0.0.1".to_string()),
+        contact_port: Some(5060),
+        refresh_ratio: Some(0.5),
+        jitter_ratio: Some(0.0),
+        ..SipRegistrarConfig::default()
+    });
+
+    assert!(registrar.start().await);
+    assert_eq!(registrar.status().expires_seconds, Some(1));
+    assert!(
+        eventually(Duration::from_secs(3), || {
+            register_count.load(Ordering::SeqCst) >= 2
+        })
+        .await,
+        "expected second REGISTER refresh"
+    );
+
+    registrar.stop().await;
+    task.abort();
+    Ok(())
+}
