@@ -281,7 +281,7 @@
       "Når den går ned",
       "Hvis det ikke kommer svar, eller svaret er en feil, åpner OneUptime en hendelse (Kritisk hendelse). En statusendring krever at begge tilkoblede sonder er enige.",
       "Hvem som får beskjed",
-      "Vaktpolicyen «Standard vaktpolicy» tilkaller Ada Lovelace for hver nye hendelse og hvert nye varsel. Du eier denne monitoren, så du får e-post når statusen endres.",
+      "Vaktpolicyen «Standard vaktpolicy» tilkaller Ada Lovelace for hver nye hendelse og hvert nye varsel. Du eier denne monitoren, men Monitorstatus endret er slått av i varslingsinnstillingene dine, så du får ikke e-post når statusen endres.",
       "Testet",
       "Ada Lovelace bekreftet den via e-post etter 14 sekunder.",
       "Neste steg",

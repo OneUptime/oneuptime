@@ -1,16 +1,21 @@
 import {
+  clusterCellSize,
   clusterRadius,
+  fitViewportToMarkers,
+  layoutMapMarkers,
   truncateMarkerLabel,
   resolveMarkerLabels,
   LabelPlacement,
   MapMarker,
-  LABEL_FONT_SIZE,
+  PlacedMapMarker,
   MAX_LABELLED_MARKERS,
 } from "../../NetworkSite/SiteMapViewModel";
 import {
+  MarkedSite,
   SiteHealth,
   SiteHealthCounts,
-  countSiteHealth,
+  compareSiteHealth,
+  countHealthOfSites,
   describeHealthCount,
   describeSiteCluster,
   describeSitesHealth,
@@ -27,11 +32,10 @@ import {
   projectRobinson,
 } from "../../NetworkSite/Geo/GeoProjection";
 import {
+  MapBox,
   MapViewport,
   ViewportPoint,
   countPointsInViewport,
-  fitViewportToPoints,
-  screenLengthToViewportLength,
 } from "../../NetworkSite/Geo/GeoViewport";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import {
@@ -215,13 +219,6 @@ export const toNetworkMapSites: (
 };
 
 /*
- * Grid cell size for clustering, in whole-world viewBox units — the same
- * constant SiteGeoMap uses, so two nearby stores merge at the same distance
- * on both surfaces.
- */
-export const NETWORK_MAP_CLUSTER_CELL_SIZE: number = 28;
-
-/*
  * The most sites the widget will ever ask the server for. One below
  * LIMIT_PER_PROJECT because the fetch deliberately requests one row MORE
  * than the cap, to tell "exactly at the cap" apart from "there is more" —
@@ -260,83 +257,51 @@ export const resolveNetworkMapMaxSites: (
 };
 
 /*
- * Label size, re-exported from the full map so the renderer draws names at
- * exactly the size resolveMarkerLabels measured them at. Two different
- * constants would mean the collision pass approving a layout the map then
- * draws differently — which is worse than no collision pass, since it would
- * look deliberate.
+ * One marker of the widget, drawn by the page's own pieces (SiteMapMarks).
  *
- * There is no gap constant here any more, and there must not be one: every
- * offset a name is drawn at now comes back on its LabelPlacement, so the
- * renderer has nothing left to re-derive.
+ * How the sites it stands for are together is all it is colored by
+ * (SITE_HEALTH_COLORS), one site or many: never the project's status color.
+ * A project can name a status anything and color it anything, so painting
+ * one site's own hex would mean the same status is one color alone and
+ * another inside a cluster — and a third on the Network Map page. The legend
+ * under the map only tells the truth if every marker obeys it.
  */
-export const NETWORK_MAP_LABEL_FONT_SIZE: number = LABEL_FONT_SIZE;
-
-/**
- * Cluster cell size for the current viewport, in viewBox units.
- *
- * This is what makes zoom mean something: the cell is a constant distance ON
- * SCREEN, so it covers less of the world the further in the map is zoomed,
- * and a lump of nearby sites breaks apart into individual markers instead of
- * staying one blob at every zoom.
- */
-export const networkMapClusterCellSize: (viewport: MapViewport) => number = (
-  viewport: MapViewport,
-): number => {
-  return screenLengthToViewportLength(NETWORK_MAP_CLUSTER_CELL_SIZE, viewport);
-};
-
-// One drawable marker. Position is viewBox units; radius is screen units.
-export interface NetworkMapMarker {
-  // Stable for the same geometry — React's key.
-  key: string;
-  x: number;
-  y: number;
-  // The sites this marker stands for, in the order clusterPoints sorted them.
-  ids: Array<string>;
-  count: number;
-  screenRadius: number;
-  /*
-   * How the sites it stands for are together, which is all it is colored by
-   * (SITE_HEALTH_COLORS), one site or many: never the project's status color.
-   * A project can name a status anything and color it anything, so painting
-   * one site's own hex would mean the same status is one color alone and
-   * another inside a cluster — and a third on the Network Map page. The
-   * legend under the map only tells the truth if every marker obeys it.
-   */
-  health: SiteHealth;
-  /** Name drawn under the marker, or "" when this marker gets no label. */
-  label: string;
-  /*
-   * Where that name sits relative to the marker, and how to draw it: the
-   * offset from the marker, the text anchor, and the thread back to the
-   * marker for a name that had to be pushed off it. Null when the marker
-   * carries no name at all.
-   */
+export interface NetworkMapMarker extends PlacedMapMarker {
+  // Where its name goes; null when it draws none.
   labelPlacement: LabelPlacement | null;
-  tooltip: string;
 }
 
+const markedSiteOf: (site: NetworkMapSite) => MarkedSite = (
+  site: NetworkMapSite,
+): MarkedSite => {
+  return {
+    id: site.id,
+    name: site.name,
+    health: site.health,
+    status: site.statusName,
+    detail: site.siteType,
+  };
+};
+
 /*
- * What a marker says under the pointer, in the reader's words, its facts set
+ * What a marker is to a screen reader, in the reader's words, its facts set
  * apart as their language does ("·", "•" in Persian): a site's name, type
- * and status, or how many sites there are, how they are and which.
+ * and status, or how many sites there are, how they are and which. Under the
+ * pointer the same is a card (SiteMarkerCard).
  */
 const describeMarker: (
-  sites: Array<NetworkMapSite>,
+  sites: ReadonlyArray<MarkedSite>,
   translator: Translator,
 ) => string = (
-  sites: Array<NetworkMapSite>,
+  sites: ReadonlyArray<MarkedSite>,
   translator: Translator,
 ): string => {
-  const [site]: Array<NetworkMapSite> = sites;
+  const [site]: ReadonlyArray<MarkedSite> = sites;
   if (site && sites.length === 1) {
     return formatInline(
-      [site.name, site.siteType, site.statusName].filter(
-        (part: string): boolean => {
-          return Boolean(part);
-        },
-      ),
+      [site.name, site.detail, site.status].filter((part: string): boolean => {
+        return Boolean(part);
+      }),
       translator,
     );
   }
@@ -344,48 +309,40 @@ const describeMarker: (
   return formatInline(describeSiteCluster(sites, translator), translator);
 };
 
-export interface BuildNetworkMapMarkersInput {
+export interface PlaceNetworkMapMarkersInput {
   sites: Array<NetworkMapSite>;
-  // Grid cell size for clustering, in viewBox units.
-  cellSize: number;
   /*
-   * Whether the widget wants names under its markers at all. Even when it
-   * does, a name is dropped when it cannot be placed clear of its
-   * neighbours (see below), and they all come off past
-   * MAX_LABELLED_MARKERS. The tooltip still carries every one.
+   * How many screen units one unit of the world takes in it (mapScale). What
+   * shares a marker, what covers what and which name fits are questions of
+   * the screen, not of the world.
+   */
+  scale: number;
+  /*
+   * Whether the widget wants names by its markers at all. Even when it does,
+   * a name that cannot be placed clear of its neighbours is dropped (see
+   * below), and they all come off past MAX_LABELLED_MARKERS. The marker's
+   * card still gives every one.
    */
   showLabels: boolean;
-  /*
-   * Magnification of the frame the map will draw in. Label collision is a
-   * SCREEN question — two markers a hair apart in the world are far apart
-   * on a zoomed-in frame — so the layout cannot be decided without it.
-   */
-  zoom: number;
-  // The reader's words for the tooltips: the page's when left out.
+  // The reader's words: the page's when left out.
   translator?: Translator | undefined;
 }
 
 /**
- * Turn sites into drawable markers.
+ * Turn sites into markers, each where it is drawn.
  *
  * Output order is paint order, and it is deterministic: markers are sorted
- * by descending count with the key as the tie-break, so the smallest marker
- * is painted last and a single store never disappears under the cluster that
- * holds its neighbours.
+ * by descending count with the key as the tie-break.
  *
- * Names are then placed greedily in that same order — biggest marker first,
- * since that is the one a reader is most likely to be looking for — spiralling
- * outwards from the marker until a position is clear of every name already
- * placed and of every other marker. A name pushed off its marker keeps a
- * thread back to it; a name with nowhere to go at all is DROPPED rather than
- * stacked on something, because an overlapped label is unreadable and it
- * hides its neighbour. See resolveMarkerLabels.
+ * Sites near each other share a marker. Two markers that would still cover
+ * each other are moved apart, each with a thread back to where it belongs,
+ * as on the page: nobody can zoom a widget in to get at the one below.
  */
-export const buildNetworkMapMarkers: (
-  input: BuildNetworkMapMarkersInput,
-) => Array<NetworkMapMarker> = (
-  input: BuildNetworkMapMarkersInput,
-): Array<NetworkMapMarker> => {
+const placeNetworkMapMarkers: (
+  input: PlaceNetworkMapMarkersInput,
+) => Array<PlacedMapMarker> = (
+  input: PlaceNetworkMapMarkersInput,
+): Array<PlacedMapMarker> => {
   const translator: Translator = input.translator || getGlobalTranslator();
   const siteById: Map<string, NetworkMapSite> = new Map<
     string,
@@ -422,7 +379,10 @@ export const buildNetworkMapMarkers: (
     return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
   });
 
-  const clusters: Array<GeoCluster> = clusterPoints(pins, input.cellSize);
+  const clusters: Array<GeoCluster> = clusterPoints(
+    pins,
+    clusterCellSize(input.scale),
+  );
 
   /*
    * The label budget counts markers that COULD carry a name — only a cluster
@@ -439,17 +399,19 @@ export const buildNetworkMapMarkers: (
   const showLabels: boolean =
     input.showLabels && labellableCount <= MAX_LABELLED_MARKERS;
 
-  const markers: Array<NetworkMapMarker> = clusters.map(
-    (cluster: GeoCluster): NetworkMapMarker => {
-      const members: Array<NetworkMapSite> = cluster.ids
+  const markers: Array<MapMarker> = clusters.map(
+    (cluster: GeoCluster): MapMarker => {
+      const members: Array<MarkedSite> = cluster.ids
         .map((id: string): NetworkMapSite | undefined => {
           return siteById.get(id);
         })
         .filter((site: NetworkMapSite | undefined): site is NetworkMapSite => {
           return site !== undefined;
-        });
+        })
+        .map(markedSiteOf)
+        .sort(compareSiteHealth);
 
-      const single: NetworkMapSite | undefined =
+      const single: MarkedSite | undefined =
         members.length === 1 ? members[0] : undefined;
 
       return {
@@ -464,52 +426,56 @@ export const buildNetworkMapMarkers: (
         x: cluster.x,
         y: cluster.y,
         ids: cluster.ids,
+        sites: members,
         count: cluster.totalCount,
         screenRadius: clusterRadius(cluster.totalCount),
-        health: healthOfSites(
-          countSiteHealth(
-            members.map((site: NetworkMapSite): SiteHealth => {
-              return site.health;
-            }),
-          ),
-        ),
+        health: healthOfSites(countHealthOfSites(members)),
+        // The widget draws no levels of the hierarchy, only places.
+        isContainer: false,
+        isApproximate: false,
         label: showLabels && single ? truncateMarkerLabel(single.name) : "",
-        labelPlacement: null,
         tooltip: describeMarker(members, translator),
       };
     },
   );
 
-  markers.sort((a: NetworkMapMarker, b: NetworkMapMarker): number => {
+  markers.sort((a: MapMarker, b: MapMarker): number => {
     if (a.count !== b.count) {
       return b.count - a.count;
     }
     return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
   });
 
-  /*
-   * resolveMarkerLabels works over the full-map marker shape, which carries
-   * an `isContainer` flag deciding whether the label clears a square or a
-   * disc. Every marker here is a disc — this widget draws no containers —
-   * so the flag is fixed false and the rest of the fields map straight over.
-   */
+  return layoutMapMarkers(markers, input.scale);
+};
+
+export interface BuildNetworkMapMarkersInput
+  extends PlaceNetworkMapMarkersInput {
+  // The frame the map draws, which no name may cross.
+  viewport: MapViewport;
+}
+
+/**
+ * Turn sites into drawable markers with their names.
+ *
+ * Names are placed greedily in paint order — biggest marker first, since
+ * that is the one a reader is most likely to be looking for — spiralling
+ * outwards from the marker until a position is clear of every name already
+ * placed and of every other marker. A name pushed off its marker keeps a
+ * thread back to it; a name with nowhere to go at all is DROPPED rather than
+ * stacked on something, because an overlapped label is unreadable and it
+ * hides its neighbour. See resolveMarkerLabels.
+ */
+export const buildNetworkMapMarkers: (
+  input: BuildNetworkMapMarkersInput,
+) => Array<NetworkMapMarker> = (
+  input: BuildNetworkMapMarkersInput,
+): Array<NetworkMapMarker> => {
+  const placed: Array<PlacedMapMarker> = placeNetworkMapMarkers(input);
+
   const placements: Map<string, LabelPlacement> = resolveMarkerLabels(
-    markers.map((marker: NetworkMapMarker): MapMarker => {
-      return {
-        key: marker.key,
-        x: marker.x,
-        y: marker.y,
-        ids: marker.ids,
-        count: marker.count,
-        screenRadius: marker.screenRadius,
-        health: marker.health,
-        isContainer: false,
-        isApproximate: false,
-        label: marker.label,
-        tooltip: marker.tooltip,
-      };
-    }),
-    input.zoom,
+    placed,
+    input.scale,
     /*
      * Threads on, explicitly. The Network Map PAGE turns them off above its
      * unit level, where a name stands for a whole region and thirty threads
@@ -519,28 +485,15 @@ export const buildNetworkMapMarkers: (
      * of a crowded city here is still pointing at one site, so it is worth
      * the line.
      */
-    { allowLabelThreads: true },
+    { allowLabelThreads: true, frame: input.viewport, isFrameFixed: true },
   );
 
-  return markers.map((marker: NetworkMapMarker): NetworkMapMarker => {
-    const placement: LabelPlacement | undefined = placements.get(marker.key);
-
-    if (!marker.label || !placement) {
-      return { ...marker, label: "", labelPlacement: null };
-    }
-
-    return { ...marker, labelPlacement: placement };
+  return placed.map((marker: PlacedMapMarker): NetworkMapMarker => {
+    return {
+      ...marker,
+      labelPlacement: placements.get(marker.key) || null,
+    };
   });
-};
-
-const countNetworkMapHealth: (
-  sites: Array<NetworkMapSite>,
-) => SiteHealthCounts = (sites: Array<NetworkMapSite>): SiteHealthCounts => {
-  return countSiteHealth(
-    sites.map((site: NetworkMapSite): SiteHealth => {
-      return site.health;
-    }),
-  );
 };
 
 /**
@@ -555,7 +508,7 @@ export const describeNetworkMapTroubles: (
   sites: Array<NetworkMapSite>,
   translator: Translator = getGlobalTranslator(),
 ): Array<string> => {
-  const counts: SiteHealthCounts = countNetworkMapHealth(sites);
+  const counts: SiteHealthCounts = countHealthOfSites(sites);
 
   return (["offline", "degraded"] as Array<SiteHealth>)
     .filter((health: SiteHealth): boolean => {
@@ -606,7 +559,7 @@ export const describeNetworkMap: (
     sites.length,
     {
       health: formatInline(
-        describeSitesHealth(countNetworkMapHealth(sites), translator),
+        describeSitesHealth(countHealthOfSites(sites), translator),
         translator,
       ),
     },
@@ -689,8 +642,9 @@ export const describeNetworkMapCoverage: (
 };
 
 /**
- * The frame the widget opens on: fitted to the sites it drew, or the whole
- * world when it drew none.
+ * The frame the widget opens on: fitted to the sites it drew with room for
+ * every marker, or the whole world when it drew none, in the shape of the box
+ * it is drawn in.
  *
  * A dashboard tile has no drill state and no viewport controls to recover
  * from a bad opening frame, so this runs on every render of the site set
@@ -698,8 +652,22 @@ export const describeNetworkMapCoverage: (
  */
 export const fitNetworkMapViewport: (
   sites: Array<NetworkMapSite>,
-) => MapViewport = (sites: Array<NetworkMapSite>): MapViewport => {
-  return fitViewportToPoints(networkMapPoints(sites));
+  box?: MapBox | null | undefined,
+) => MapViewport = (
+  sites: Array<NetworkMapSite>,
+  box?: MapBox | null | undefined,
+): MapViewport => {
+  return fitViewportToMarkers({
+    points: networkMapPoints(sites),
+    box: box,
+    markersAt: (scale: number): Array<PlacedMapMarker> => {
+      return placeNetworkMapMarkers({
+        sites: sites,
+        scale: scale,
+        showLabels: false,
+      });
+    },
+  });
 };
 
 /** Projected positions of these sites, in viewBox units. */

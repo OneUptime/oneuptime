@@ -706,7 +706,6 @@
   "A billing_worker task stopped running on worker-2.": "worker-2 で billing_worker のタスクが停止しました。",
   "A block already holds this address.": "このアドレスはすでにブロックされています。",
   "A block counts as enforced at the feed for ten minutes after each fetch, so have the firewall fetch it every few minutes.": "ブロックは取得のたびに 10 分間、フィードで適用済みとみなされます。ファイアウォールが数分ごとに取得するように設定してください。",
-  "A block marked {{marker}} is an override: the name on it is the substitute the alerts go to, and the name in brackets is the person whose shift it was. Hover a block for the override's window and scope.": "{{marker}} の付いたブロックはオーバーライドです。ブロック上の名前はアラートの送信先となる代理の担当者で、括弧内の名前は本来のシフト担当者です。ブロックにカーソルを合わせると、オーバーライドの期間と範囲を確認できます。",
   "A block permission takes a level away.": "ブロックする権限によってレベルが取り除かれます。",
   "A block with a striped edge is covered by a substitute. The stripe is the colour of the person who was overridden.": "縁がストライプのブロックは代理の担当者がカバーしています。ストライプの色は、交代された人の色です。",
   "A box to tick, such as a confirmation.": "確認などのためにチェックを入れるボックス。",
@@ -62785,7 +62784,6 @@
   "counting": "集計中",
   "cover only those hours": "その時間帯のみをカバーしてください",
   "covered now": "現在カバー済み",
-  "covering": "代理",
   "covering for {{name}}": "{{name}} の代理",
   "create one in Project Settings": "プロジェクト設定で作成してください",
   "created it": "作成しました",
@@ -69626,7 +69624,6 @@
   "{{subject}} ranged from {{low}} to {{high}}": "{{subject}}は {{low}}〜{{high}} の範囲",
   "{{subject}} starts with \"{{value}}\"": "{{subject}} が「{{value}}」で始まる",
   "{{subject}} was {{value}}": "{{subject}}は {{value}}",
-  "{{substitute}} (covering {{original}})": "{{substitute}}（{{original}} の代理）",
   "{{substitute}} is next in the rotation, so this turn is theirs.": "{{substitute}} がローテーションの次の人なので、この当番を担当します。",
   "{{summary}} - view session details": "{{summary}} - セッションの詳細を表示",
   "{{summary}} - view sign-in attempt details": "{{summary}} - サインイン試行の詳細を表示",
@@ -70621,10 +70618,12 @@
   "Standard (row height)": "標準",
   "Taller on a wider screen": "画面が広いほど高くなります",
   "Updated row height": "行の高さを更新しました",
+  "for {{name}}": "{{name}} の代理",
   "{{count}} thread above": "上のスレッド {{count}} 件",
   "{{count}} thread below": "下のスレッド {{count}} 件",
   "{{count}} threads above": "上のスレッド {{count}} 件",
   "{{count}} threads above_one": "上のスレッド {{count}} 件",
   "{{count}} threads below": "下のスレッド {{count}} 件",
-  "{{count}} threads below_one": "下のスレッド {{count}} 件"
+  "{{count}} threads below_one": "下のスレッド {{count}} 件",
+  "Each marker is one site or a group of sites — click to open it.": "各マーカーは 1 つのサイトまたはサイトのグループを表します — クリックすると開きます。"
 }

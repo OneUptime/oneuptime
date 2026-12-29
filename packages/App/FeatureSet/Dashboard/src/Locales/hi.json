@@ -706,7 +706,6 @@
   "A billing_worker task stopped running on worker-2.": "worker-2 पर एक billing_worker टास्क चलना बंद हो गया।",
   "A block already holds this address.": "इस पते पर पहले से एक ब्लॉक लगा है।",
   "A block counts as enforced at the feed for ten minutes after each fetch, so have the firewall fetch it every few minutes.": "हर फ़ेच के बाद दस मिनट तक ब्लॉक फ़ीड पर लागू माना जाता है, इसलिए फ़ायरवॉल से इसे हर कुछ मिनट में फ़ेच करवाएँ।",
-  "A block marked {{marker}} is an override: the name on it is the substitute the alerts go to, and the name in brackets is the person whose shift it was. Hover a block for the override's window and scope.": "{{marker}} वाला ब्लॉक एक ओवरराइड है: उस पर लिखा नाम वह विकल्प व्यक्ति है जिसे अलर्ट जाते हैं, और कोष्ठक में लिखा नाम उस व्यक्ति का है जिसकी शिफ़्ट थी। ओवरराइड की अवधि और दायरा देखने के लिए ब्लॉक पर पॉइंटर रखें।",
   "A block permission takes a level away.": "अवरुद्ध अनुमति कोई स्तर हटा देती है।",
   "A block with a striped edge is covered by a substitute. The stripe is the colour of the person who was overridden.": "धारीदार किनारे वाला ब्लॉक किसी विकल्प व्यक्ति से कवर होता है। धारी का रंग उस व्यक्ति का है जिसे ओवरराइड किया गया।",
   "A box to tick, such as a confirmation.": "टिक करने के लिए एक बॉक्स, जैसे पुष्टि।",
@@ -62785,7 +62784,6 @@
   "counting": "गिनती",
   "cover only those hours": "केवल उन्हीं घंटों को कवर करें",
   "covered now": "अभी कवर",
-  "covering": "की जगह",
   "covering for {{name}}": "{{name}} की जगह",
   "create one in Project Settings": "प्रोजेक्ट सेटिंग्स में एक बनाएँ",
   "created it": "इसे बनाया",
@@ -69626,7 +69624,6 @@
   "{{subject}} ranged from {{low}} to {{high}}": "{{subject}}: {{low}} से {{high}} तक",
   "{{subject}} starts with \"{{value}}\"": "{{subject}} “{{value}}” से शुरू होता है",
   "{{subject}} was {{value}}": "{{subject}}: {{value}}",
-  "{{substitute}} (covering {{original}})": "{{substitute}} ({{original}} की जगह)",
   "{{substitute}} is next in the rotation, so this turn is theirs.": "{{substitute}} रोटेशन में अगले हैं, इसलिए यह बारी उनकी है।",
   "{{summary}} - view session details": "{{summary}} - सेशन विवरण देखें",
   "{{summary}} - view sign-in attempt details": "{{summary}} - साइन-इन प्रयास का विवरण देखें",
@@ -70621,10 +70618,12 @@
   "Standard (row height)": "मानक",
   "Taller on a wider screen": "चौड़ी स्क्रीन पर ज़्यादा ऊँची",
   "Updated row height": "पंक्तियों की ऊँचाई अपडेट की गई",
+  "for {{name}}": "{{name}} की जगह",
   "{{count}} thread above": "ऊपर {{count}} थ्रेड",
   "{{count}} thread below": "नीचे {{count}} थ्रेड",
   "{{count}} threads above": "ऊपर {{count}} थ्रेड",
   "{{count}} threads above_one": "ऊपर {{count}} थ्रेड",
   "{{count}} threads below": "नीचे {{count}} थ्रेड",
-  "{{count}} threads below_one": "नीचे {{count}} थ्रेड"
+  "{{count}} threads below_one": "नीचे {{count}} थ्रेड",
+  "Each marker is one site or a group of sites — click to open it.": "हर मार्कर एक साइट या साइटों का एक समूह है — खोलने के लिए क्लिक करें।"
 }

@@ -272,6 +272,7 @@ Degraded는 정상 작동이 아니므로 다운으로도 셉니다. 따라서 �
 
 :::cards
 - [네트워크 장치 모니터](/docs/monitor/network-device-monitor): 이 사이트에 연결되는 디바이스를 추가하고, 폴링하고, 경고를 겁니다.
+- [사이트별로 디바이스를 차트로 보기](/docs/monitor/network-device-monitor#사이트별로-디바이스를-차트로-보기): 지연 시간, 패킷 손실, 포트 트래픽을 사이트 간에 비교합니다.
 - [네트워크 트래픽](/docs/monitor/network-traffic): 디바이스의 플로 레코드로 사이트의 트래픽을 봅니다.
 - [인벤토리](/docs/inventory/overview): 다른 모든 자산 옆의 네트워크 디바이스.
 :::

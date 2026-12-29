@@ -2,12 +2,14 @@ import { defineConfig, devices } from "@playwright/test";
 import path from "path";
 
 /*
- * A network drawn on the world map (issue #22003) in a real browser, with no
- * backend: NetworkMap/Fixture/server.js bundles the actual Network Map page
- * and a dashboard with the Network Map widget with the app's esbuild config,
- * Tailwind, theme and font. What only a browser can show is checked here: the
- * colors both draw the same sites in, what a marker says on hover, the legend
- * and what its (i) explains, the site cards - at a laptop's and a phone's
+ * A network drawn on the world map (issues #22003 and #22004) in a real
+ * browser, with no backend: NetworkMap/Fixture/server.js bundles the actual
+ * Network Map page, a dashboard with the Network Map widget and the same
+ * dashboard published, with the esbuild configs of both apps, Tailwind, theme
+ * and font. What only a browser can show is checked here: the colors both draw
+ * the same sites in, the legend and what its (i) explains, the site cards, the
+ * states and lakes under the markers, how large a name is on the screen, what
+ * a marker says on hover and opens when pressed - at a laptop's and a phone's
  * width, in the dark theme, in German and in Persian.
  *
  * The fixture server's port. Another checkout's run on the default port is

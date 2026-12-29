@@ -706,7 +706,6 @@
   "A billing_worker task stopped running on worker-2.": "Uma tarefa billing_worker parou de rodar em worker-2.",
   "A block already holds this address.": "Um bloqueio já está ativo para este endereço.",
   "A block counts as enforced at the feed for ten minutes after each fetch, so have the firewall fetch it every few minutes.": "Um bloqueio conta como aplicado pelo feed durante dez minutos após cada obtenção, então faça o firewall obter o feed a cada poucos minutos.",
-  "A block marked {{marker}} is an override: the name on it is the substitute the alerts go to, and the name in brackets is the person whose shift it was. Hover a block for the override's window and scope.": "Um bloco marcado com {{marker}} é uma substituição: o nome nele é o substituto que recebe os alertas, e o nome entre parênteses é a pessoa de quem era o turno. Passe o mouse sobre um bloco para ver o período e o escopo da substituição.",
   "A block permission takes a level away.": "Uma permissão bloqueada retira um nível.",
   "A block with a striped edge is covered by a substitute. The stripe is the colour of the person who was overridden.": "Um bloco com borda listrada é coberto por um substituto. A listra tem a cor da pessoa substituída.",
   "A box to tick, such as a confirmation.": "Uma caixa para assinalar, como uma confirmação.",
@@ -62785,7 +62784,6 @@
   "counting": "contando",
   "cover only those hours": "cubra apenas esse horário",
   "covered now": "cobertos agora",
-  "covering": "substitui",
   "covering for {{name}}": "substitui {{name}}",
   "create one in Project Settings": "crie uma nas configurações do projeto",
   "created it": "criou",
@@ -69626,7 +69624,6 @@
   "{{subject}} ranged from {{low}} to {{high}}": "{{subject}}: entre {{low}} e {{high}}",
   "{{subject}} starts with \"{{value}}\"": "{{subject}} começa com “{{value}}”",
   "{{subject}} was {{value}}": "{{subject}}: {{value}}",
-  "{{substitute}} (covering {{original}})": "{{substitute}} (substitui {{original}})",
   "{{substitute}} is next in the rotation, so this turn is theirs.": "{{substitute}} é o próximo na rotação, então este turno é dele.",
   "{{summary}} - view session details": "{{summary}} - ver detalhes da sessão",
   "{{summary}} - view sign-in attempt details": "{{summary}} - ver detalhes da tentativa de login",
@@ -70621,10 +70618,12 @@
   "Standard (row height)": "Padrão",
   "Taller on a wider screen": "Mais altas em uma tela mais larga",
   "Updated row height": "Altura das linhas atualizada",
+  "for {{name}}": "substitui {{name}}",
   "{{count}} thread above": "{{count}} discussão acima",
   "{{count}} thread below": "{{count}} discussão abaixo",
   "{{count}} threads above": "{{count}} discussões acima",
   "{{count}} threads above_one": "{{count}} discussão acima",
   "{{count}} threads below": "{{count}} discussões abaixo",
-  "{{count}} threads below_one": "{{count}} discussão abaixo"
+  "{{count}} threads below_one": "{{count}} discussão abaixo",
+  "Each marker is one site or a group of sites — click to open it.": "Cada marcador é um site ou um grupo de sites — clique para abri-lo."
 }

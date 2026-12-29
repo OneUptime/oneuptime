@@ -167,6 +167,7 @@ import {
   NetworkMapSiteInput,
   toNetworkMapSites,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/NetworkMapWidgetData";
+import { WORLD_VIEWPORT } from "../../../../App/FeatureSet/Dashboard/src/Components/NetworkSite/Geo/GeoViewport";
 import {
   SITE_HEALTH_LEGEND,
   SITE_HEALTH_LEGEND_DESCRIPTION,
@@ -577,9 +578,9 @@ describe("a site's words: no name, no status yet, a status a project starts with
       ).sites;
       const marker: NetworkMapMarker = buildNetworkMapMarkers({
         sites,
-        cellSize: 1,
+        viewport: WORLD_VIEWPORT,
+        scale: 1,
         showLabels: true,
-        zoom: 1,
         translator,
       })[0]!;
 
@@ -622,9 +623,9 @@ describe("a site's words: no name, no status yet, a status a project starts with
 
     return buildNetworkMapMarkers({
       sites,
-      cellSize: 1000,
+      viewport: WORLD_VIEWPORT,
+      scale: 1,
       showLabels: true,
-      zoom: 1,
       translator,
     })[0]!.tooltip;
   }
@@ -794,7 +795,7 @@ describe("the Network Map widget, drawn", () => {
     return screen
       .getAllByTestId("network-map-widget-marker")
       .map((marker: HTMLElement): string => {
-        return marker.querySelector("title")?.textContent || "";
+        return marker.getAttribute("aria-label") || "";
       });
   }
 

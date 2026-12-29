@@ -518,26 +518,28 @@ after the merge, and the merge and readSettings agree on every line.
 
 ### `ReadmeQuickStart.test.js`
 
-The README's Docker Compose quick start, in English and the 16 translations,
-gives every placeholder secret its own random value before `npm start`, with
-the loop of the Docker Compose guide's "Generate random secrets" step; the
-block is run on `config.example.env` and leaves no placeholder.
+The README and its 16 translations show only the one-line Docker Compose
+installer and link to the Self-Hosting and Docker Compose guides for manual
+setup. The suite also holds `npm start` to its secret-generation and
+status-check pipeline and runs `cp config.example.env config.env` followed by
+`npm start`'s secret steps for real on `config.example.env`, leaving no
+placeholder.
 
 ### `ReadmeFacts.test.js`
 
 What the README and its 16 translations say, held to what makes it true.
 Every translation keeps the English layout line for line and links the docs
 in its own language; every link is https, `mailto:` or a repository path that
-exists; the logo has a dark-mode version and the language switcher never
-splits a name or starts a line with its dot; each intro is the docs' Getting
-Started paragraph in its language; the sentences beside the install commands
-match `npm start`, `config.example.env`, the compose files and the Docker
-Compose guide, and what to set (`HOST`, `host`) comes before the commands; the
-Helm commands match the chart and its README; the Slack, support and sign-up
-addresses are the product's; the License section names the editions as the
-editions list does; Persian keeps the punctuation of an English phrase on its
-side with a left-to-right mark; and no README carries an emoji. App's
-`ReadmeDocsLinks` holds the docs links to the docs' nav and translations.
+exists; the logo and product screenshot have dark-mode versions and the
+language switcher never splits a name or starts a line with its dot; each
+intro is the docs' Getting Started paragraph in its language; Docker Compose
+offers the one-line installer, states the minimum memory from the Docker
+Compose guide and links the guides for manual setup; the Helm commands match
+the chart and its README, with `host` explained before the commands; the
+Slack, support, sales and sign-up addresses are the product's; the License
+section names the editions as the editions list does; Persian keeps the
+punctuation of an English phrase on its side with a left-to-right mark; and
+no README carries an emoji.
 
 ### `ContainerAgentLogSeverity.test.js`
 
