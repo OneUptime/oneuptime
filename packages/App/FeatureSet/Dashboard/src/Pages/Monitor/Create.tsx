@@ -72,6 +72,7 @@ import {
   canReadMonitorSite,
   getMonitorSiteFormField,
 } from "../../Components/Monitor/MonitorSiteField";
+import useIsMonitorSiteOffered from "../../Components/Monitor/useIsMonitorSiteOffered";
 import DeviceWebUiUtil, {
   DEVICE_MONITOR_CHECK_QUERY_PARAM,
   DeviceMonitorCheck,
@@ -428,6 +429,7 @@ const MonitorCreate: FunctionComponent<
   PageComponentProps
 > = (): ReactElement => {
   const translator: Translator = useTranslator();
+  const isSiteOffered: boolean = useIsMonitorSiteOffered();
   // Whether the server can email the project's owners, as the card says.
   const serverEmail: ServerEmail = useServerEmail();
   const monitorTemplateId: string | null =
@@ -2424,10 +2426,11 @@ const MonitorCreate: FunctionComponent<
                 /*
                  * The network site it is at (issue #22009), for a monitor of
                  * any type: its status counts toward the site's health.
-                 * Folded, as most monitors are at no site; opened from a
-                 * site's page it is that site already.
+                 * Folded, as most monitors are at no site, and only in a
+                 * project that uses Network; opened from a site's page it is
+                 * there, and is that site already.
                  */
-                ...(canReadMonitorSite()
+                ...(isSiteOffered || Boolean(initialValues["site"])
                   ? [
                       getMonitorSiteFormField({
                         stepId: "monitor-info",

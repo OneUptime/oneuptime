@@ -121,6 +121,7 @@ import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import useMonitorTemplateBulkActions from "./TemplateChange/useMonitorTemplateBulkActions";
 import useBulkMonitorSiteActions from "./useBulkMonitorSiteActions";
+import useIsMonitorSiteOffered from "./useIsMonitorSiteOffered";
 import { MonitorTemplateChangeDialogTemplate } from "./TemplateChange/MonitorTemplateChangeDialog";
 import MonitorStatusSummaryCards from "./MonitorStatusSummaryCards";
 import {
@@ -218,11 +219,17 @@ const MonitorsTable: FunctionComponent<ComponentProps> = (
   /*
    * A network site's Monitors page is this table scoped by `siteId` (issue
    * #22009), without the Network Site chip and column for the same reasons.
-   * Neither is drawn for a reader who may not see where a monitor is.
+   * Neither is drawn for a reader who may not see where a monitor is, nor in
+   * a project that does not use Network - where the chip still shows once an
+   * address, a saved view or the remembered filters set it.
    */
   const canReadSite: boolean = canReadMonitorSite();
+  const isSiteOffered: boolean = useIsMonitorSiteOffered();
   const isScopedToSite: boolean = isQueryScopedToNetworkSite(props.query);
-  const showSite: boolean = canReadSite && !isScopedToSite;
+  const siteFacets: Array<ResourceFacet> =
+    canReadSite && !isScopedToSite
+      ? [{ ...MONITOR_SITE_FACET, isShownOnlyWhenSet: !isSiteOffered }]
+      : [];
 
   const isArchivedView: boolean = Boolean(props.isArchivedView);
 
@@ -582,7 +589,7 @@ const MonitorsTable: FunctionComponent<ComponentProps> = (
     },
     ...(showStatusSummary ? [MONITOR_MONITORING_FACET] : []),
     ...(isScopedToTemplate ? [] : [monitorTemplateFacet]),
-    ...(showSite ? [MONITOR_SITE_FACET] : []),
+    ...siteFacets,
   ];
 
   /*
@@ -934,7 +941,9 @@ const MonitorsTable: FunctionComponent<ComponentProps> = (
                 ...labelBulkActions,
                 ...ownerBulkActions,
                 ...templateBulkActions,
-                ...(canReadSite ? siteBulkActions : []),
+                ...(isSiteOffered || (canReadSite && isScopedToSite)
+                  ? siteBulkActions
+                  : []),
                 ...archiveBulkActions,
                 ModalTableBulkDefaultActions.Delete,
               ],
@@ -1020,8 +1029,14 @@ const MonitorsTable: FunctionComponent<ComponentProps> = (
           incomingRequestMonitorHeartbeatCheckedAt: true,
           incomingEmailMonitorLastEmailReceivedAt: true,
           incomingEmailMonitorHeartbeatCheckedAt: true,
-          // For Set and Clear Network Site: which are at a site already.
-          ...(canReadSite ? { siteId: true } : {}),
+          /*
+           * The site each is at: what Set and Clear Network Site weigh, and
+           * its column, which the products' answer can add after the list was
+           * read - the table does not read again for a column.
+           */
+          ...(canReadSite
+            ? { siteId: true, site: { _id: true, name: true } }
+            : {}),
         }}
         noItemsMessage={props.noItemsMessage}
         showRefreshButton={true}
@@ -1133,7 +1148,7 @@ const MonitorsTable: FunctionComponent<ComponentProps> = (
           },
           ...inlineTelemetryColumns,
           ...(isScopedToTemplate ? [] : [monitorTemplateColumn]),
-          ...(showSite ? [monitorSiteColumn] : []),
+          ...(isSiteOffered && !isScopedToSite ? [monitorSiteColumn] : []),
           {
             field: {
               labels: {

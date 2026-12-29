@@ -9,6 +9,7 @@ import {
   canReadMonitorSite,
   getMonitorSiteFormField,
 } from "../MonitorSiteField";
+import useIsMonitorSiteOffered from "../useIsMonitorSiteOffered";
 import NetworkSiteElement from "../../NetworkSite/NetworkSiteElement";
 import AppLink from "../../AppLink/AppLink";
 import PageMap from "../../../Utils/PageMap";
@@ -28,7 +29,7 @@ import { getAdvancedFormSection } from "Common/UI/Components/Forms/Utils/Advance
 import LabelsElement from "Common/UI/Components/Label/Labels";
 import CardModelDetail from "Common/UI/Components/ModelDetail/CardModelDetail";
 import FieldType from "Common/UI/Components/Types/FieldType";
-import React, { FunctionComponent, ReactElement } from "react";
+import React, { FunctionComponent, ReactElement, useState } from "react";
 
 export interface ComponentProps {
   monitorId: ObjectID;
@@ -77,7 +78,8 @@ function DeviceLink(props: { device: NetworkDevice }): ReactElement {
  * monitor a person made is tied, or untied, with Edit.
  *
  * One at a network site says which too (issue #22009), whatever its type,
- * and is moved, or taken from the site, with Edit.
+ * and is moved, or taken from the site, with Edit. The form asks the site of
+ * a monitor that is at one, and in a project that uses Network.
  */
 const MonitorOverviewDetailsCard: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
@@ -89,6 +91,8 @@ const MonitorOverviewDetailsCard: FunctionComponent<ComponentProps> = (
     isDeviceTargetMonitorType(props.monitorType);
 
   const canReadSite: boolean = canReadMonitorSite();
+  const isSiteOffered: boolean = useIsMonitorSiteOffered();
+  const [isAtSite, setIsAtSite] = useState<boolean>(false);
 
   /*
    * The edit form's More fields: the labels, for a monitor a person made
@@ -109,9 +113,10 @@ const MonitorOverviewDetailsCard: FunctionComponent<ComponentProps> = (
       ]
     : [];
 
-  const siteFormFields: Fields<Monitor> = canReadSite
-    ? [getMonitorSiteFormField({ collapsibleSection: moreFields })]
-    : [];
+  const siteFormFields: Fields<Monitor> =
+    isSiteOffered || (canReadSite && isAtSite)
+      ? [getMonitorSiteFormField({ collapsibleSection: moreFields })]
+      : [];
 
   const siteFields: Array<Field<Monitor>> = canReadSite
     ? [
@@ -221,6 +226,9 @@ const MonitorOverviewDetailsCard: FunctionComponent<ComponentProps> = (
         modelType: Monitor,
         id: "model-detail-monitors",
         modelId: props.monitorId,
+        onItemLoaded: (item: Monitor): void => {
+          setIsAtSite(Boolean(item.site?._id));
+        },
         style: DetailStyle.Compact,
         showDetailsInNumberOfColumns: 1,
         fields: [

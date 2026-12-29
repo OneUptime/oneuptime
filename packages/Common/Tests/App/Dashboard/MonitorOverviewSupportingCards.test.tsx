@@ -490,6 +490,8 @@ describe("MonitorOverviewDetailsCard", () => {
       // The device a person tied it to, or the one an import made it for (#9545).
       "Network Device",
       "Network Device",
+      // The site it is at (#22009): MonitorNetworkSiteOffered.test.tsx.
+      "Network Site",
       "Created",
       "Monitor ID",
     ]);
