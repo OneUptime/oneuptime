@@ -3717,6 +3717,68 @@
       "documentedDefault": "\"UTC\""
     },
     {
+      "name": "sendReportsToNewSubscribers",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "true",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": {
+        "create": "Growth",
+        "read": "Free",
+        "update": "Growth"
+      },
+      "description": "Whether a new email subscriber gets this status page's reports when nobody chooses for them. Each subscriber can change it for themselves, and those who are subscribed already keep what they have.",
+      "title": "Send Reports to New Subscribers",
+      "defaultOnCreate": true,
+      "documentedDefault": "true"
+    },
+    {
       "name": "requireSsoForLogin",
       "sqlType": "boolean",
       "columnType": "Boolean",
@@ -5842,6 +5904,7 @@
     "reportDataInDays",
     "reportPeriodType",
     "reportTimezone",
+    "sendReportsToNewSubscribers",
     "showOverallUptimePercentOnStatusPage",
     "overallUptimePercentPrecision",
     "subscriberEmailNotificationFooterText",
