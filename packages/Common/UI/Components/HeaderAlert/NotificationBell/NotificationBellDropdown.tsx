@@ -34,7 +34,7 @@ const SECTION_ALERT_TYPES: Record<
 > = {
   [NotificationBellSectionName.WaitingForYou]: HeaderAlertType.ERROR,
   [NotificationBellSectionName.WaitingForOthers]: HeaderAlertType.INFO,
-  [NotificationBellSectionName.OnCall]: HeaderAlertType.SUCCESS,
+  [NotificationBellSectionName.OnCall]: HeaderAlertType.INFO,
   [NotificationBellSectionName.InThisProject]: HeaderAlertType.INFO,
   [NotificationBellSectionName.Information]: HeaderAlertType.INFO,
 };
