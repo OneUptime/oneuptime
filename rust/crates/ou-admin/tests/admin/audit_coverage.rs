@@ -587,6 +587,31 @@ async fn admin_health_routes_and_state_builders_cover_connected_paths() -> TestR
     let parsed_gz: Value = serde_json::from_str(&plain)?;
     assert!(parsed_gz.get("postgresSessionDiagnostics").is_some());
 
+    // A concurrent lock wait in another database on the same PostgreSQL server must not leak
+    // into this database's lock-waits response.
+    let Some((_other_db, other_pool)) = fresh_pg().await? else {
+        return Ok(());
+    };
+    sqlx::query(r#"CREATE TABLE IF NOT EXISTS "ou_audit_other_db_lock" (id int PRIMARY KEY)"#)
+        .execute(&other_pool)
+        .await?;
+    sqlx::query(
+        r#"INSERT INTO "ou_audit_other_db_lock" (id) VALUES (1) ON CONFLICT (id) DO NOTHING"#,
+    )
+    .execute(&other_pool)
+    .await?;
+    let mut other_tx = other_pool.begin().await?;
+    sqlx::query(r#"SELECT id FROM "ou_audit_other_db_lock" WHERE id = 1 FOR UPDATE"#)
+        .fetch_one(&mut *other_tx)
+        .await?;
+    let other_pool_wait = other_pool.clone();
+    let other_waiter = tokio::spawn(async move {
+        let _ = sqlx::query(r#"UPDATE "ou_audit_other_db_lock" SET id = 1 WHERE id = 1"#)
+            .execute(&other_pool_wait)
+            .await;
+    });
+    ou_db_pg::testing::until_a_statement_waits(&other_pool).await?;
+
     // Real PG lock wait visibility via postgres-lock-waits
     sqlx::query(r#"CREATE TABLE IF NOT EXISTS "ou_audit_lock_wait" (id int PRIMARY KEY)"#)
         .execute(&pool)
@@ -617,15 +642,25 @@ async fn admin_health_routes_and_state_builders_cover_connected_paths() -> TestR
     .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(lock_body["checked"], true);
-    // The statement is shown without the credential it names.
+    // Only this database's lock wait is shown, without the credential it names.
+    assert_eq!(
+        lock_body["waits"].as_array().map(Vec::len),
+        Some(1),
+        "{lock_body}"
+    );
     assert_eq!(
         lock_body["waits"][0]["waitingQuery"],
         r#"UPDATE "ou_audit_lock_wait" SET id = 1 WHERE id = 1 -- PASSWORD '***REDACTED***'"#
     );
     tx1.rollback().await?;
     let _ = waiter.await;
+    other_tx.rollback().await?;
+    let _ = other_waiter.await;
     sqlx::query(r#"DROP TABLE IF EXISTS "ou_audit_lock_wait""#)
         .execute(&pool)
+        .await?;
+    sqlx::query(r#"DROP TABLE IF EXISTS "ou_audit_other_db_lock""#)
+        .execute(&other_pool)
         .await?;
 
     Ok(())

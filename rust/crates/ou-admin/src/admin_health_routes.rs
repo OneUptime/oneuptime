@@ -489,7 +489,8 @@ async fn read_postgres_lock_waits(pool: &PgPool) -> Result<Vec<Value>, sqlx::Err
            FROM pg_stat_activity w
            JOIN LATERAL unnest(pg_blocking_pids(w.pid)) AS blocker(pid) ON true
            JOIN pg_stat_activity b ON b.pid = blocker.pid
-           WHERE w.pid <> pg_backend_pid()
+           WHERE w.datname = current_database()
+             AND w.pid <> pg_backend_pid()
            ORDER BY waiting_seconds DESC NULLS LAST
            LIMIT 20"#,
     )
