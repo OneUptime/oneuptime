@@ -272,6 +272,7 @@ Nothing at the site reports a status: its devices have their polling turned off 
 
 :::cards
 - [Network Device Monitor](/docs/monitor/network-device-monitor): Add, poll and alert on the devices that attach to these sites.
+- [Chart devices by site](/docs/monitor/network-device-monitor#charting-devices-by-site): Compare latency, packet loss or port traffic across your sites.
 - [Network Traffic](/docs/monitor/network-traffic): See a site's traffic from its devices' flow records.
 - [Inventory](/docs/inventory/overview): Network devices beside every other asset you have.
 :::
