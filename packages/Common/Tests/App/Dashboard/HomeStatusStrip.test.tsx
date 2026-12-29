@@ -484,7 +484,9 @@ describe("filtered by owner", () => {
     renderStrip({ isFilteredByOwner: true, ownerFacets: SRE_AND_ADA });
 
     for (const link of links()) {
-      expect(facetsIn(link)).toEqual([expect.objectContaining({ ...SRE_AND_ADA })]);
+      expect(facetsIn(link)).toEqual([
+        expect.objectContaining({ ...SRE_AND_ADA }),
+      ]);
     }
 
     cleanup();
