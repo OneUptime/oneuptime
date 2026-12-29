@@ -136,12 +136,13 @@ pub const STORAGE_ARRAY: HeartbeatTarget = HeartbeatTarget {
 };
 
 /// `HostService.updateLastSeen`'s row: a host's collector heard, with what its batch says
-/// of the host and its readings.
+/// of the host and its readings. Collectors commonly split system metrics and systemd/service
+/// metrics into separate batched requests, so each column set gets its own gate (`#21766`).
 pub const HOST: HeartbeatTarget = HeartbeatTarget {
     table: "Host",
     cache_namespace: "host-last-seen",
     throttle_seconds: 60,
-    gated_by_columns: false,
+    gated_by_columns: true,
     describe: "host",
 };
 
@@ -155,14 +156,22 @@ pub const CLOUD_MONITORED_RESOURCE: HeartbeatTarget = HeartbeatTarget {
 };
 
 impl HeartbeatTarget {
+    /// The namespace of the gates a write of `columns` is held by.
+    pub fn namespace_for_columns(&self, columns: &[&str]) -> String {
+        if !self.gated_by_columns || columns.is_empty() {
+            return self.cache_namespace.to_string();
+        }
+        let digest = hex::encode(Sha1::digest(columns.join(",").as_bytes()));
+        format!("{}-{}", self.cache_namespace, &digest[..12])
+    }
+
     /// The namespace of the gates a write of `metadata` is held by.
     fn namespace(&self, metadata: &[(&'static str, MetadataValue)]) -> String {
         if !self.gated_by_columns || metadata.is_empty() {
             return self.cache_namespace.to_string();
         }
         let columns: Vec<&str> = metadata.iter().map(|(column, _)| *column).collect();
-        let digest = hex::encode(Sha1::digest(columns.join(",").as_bytes()));
-        format!("{}-{}", self.cache_namespace, &digest[..12])
+        self.namespace_for_columns(&columns)
     }
 }
 

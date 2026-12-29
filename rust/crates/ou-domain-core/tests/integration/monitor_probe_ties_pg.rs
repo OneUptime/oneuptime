@@ -509,3 +509,77 @@ async fn a_tie_that_was_never_the_addresss_stays() -> TestResult {
     assert_eq!(network.tie(monitor).await?, theirs);
     Ok(())
 }
+
+/// REGRESSION (#21774 #3): A monitor OneUptime made for a network device
+/// (`autoProvisionedNetworkDeviceId`) cannot be tied to another device on update or create.
+#[tokio::test]
+async fn an_auto_provisioned_monitors_network_device_cannot_be_changed() -> TestResult {
+    const EXPECTED_ERROR: &str = "An import, an auto import rule or an alert policy made this monitor for its network device, so it is that device's already. Its Network Device cannot be changed.";
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let network = Network::on(pool).await?;
+    let (north, south) = (network.site("North").await?, network.site("South").await?);
+
+    // 1. Update refusal: monitor auto-provisioned for north.device cannot be tied to south.device.
+    let monitor = id_of(&network.monitor("10.0.0.5", &[north.probe]).await?)?;
+    network
+        .tied(
+            monitor,
+            r#""networkDeviceId" = NULL, "networkDeviceTieSource" = NULL, "autoProvisionedNetworkDeviceId" = $2"#,
+            north.device,
+        )
+        .await?;
+    let err = network
+        .service
+        .update_by(
+            table("Monitor")?,
+            UpdateBy::by_id(
+                monitor,
+                row(json!({ "networkDeviceId": south.device })),
+                InteractionProps::root(),
+            ),
+        )
+        .await
+        .err()
+        .ok_or("updating networkDeviceId on auto-provisioned monitor must fail")?;
+    assert!(
+        matches!(&err, ou_db_pg::DbError::BadData(msg) if msg == EXPECTED_ERROR),
+        "unexpected error: {err:?}"
+    );
+    assert_eq!(network.tie(monitor).await?, (None, None));
+
+    // 2. Create refusal: monitor created with both autoProvisionedNetworkDeviceId and networkDeviceId.
+    let template = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "MonitorTemplate" ("_id", "version", "projectId", "templateName", "slug", "monitorType")
+           VALUES ($1, 1, $2, 'Device Ping', $3, 'Ping')"#,
+    )
+    .bind(template)
+    .bind(network.project)
+    .bind(format!("device-ping-{}", template.simple()))
+    .execute(&network.pool)
+    .await?;
+    let create_data = row(json!({
+        "projectId": network.project,
+        "name": "Dual-device monitor",
+        "monitorType": "Ping",
+        "monitorTemplateId": template,
+        "monitorSteps": ping(&["10.0.0.5"]),
+        "autoProvisionedNetworkDeviceId": north.device,
+        "networkDeviceId": south.device,
+    }));
+    let create_props = InteractionProps {
+        tenant_id: Some(network.project.to_string()),
+        ..InteractionProps::root()
+    };
+    let create_err = network
+        .service
+        .create_with(table("Monitor")?, CreateBy::new(create_data, create_props))
+        .await
+        .err()
+        .ok_or("creating monitor with both autoProvisionedNetworkDeviceId and networkDeviceId must fail")?;
+    assert!(
+        matches!(&create_err, ou_db_pg::DbError::BadData(msg) if msg == EXPECTED_ERROR),
+        "unexpected create error: {create_err:?}"
+    );
+    Ok(())
+}

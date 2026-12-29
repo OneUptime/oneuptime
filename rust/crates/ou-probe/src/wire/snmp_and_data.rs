@@ -301,9 +301,15 @@ pub struct SnmpInterface {
     /// Cumulative inbound octets.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub in_octets: Option<u64>,
+    /// Bit width of `inOctets` (`32` from `ifInOctets`, `64` from `ifHCInOctets`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub in_octets_counter_bits: Option<u8>,
     /// Cumulative outbound octets.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub out_octets: Option<u64>,
+    /// Bit width of `outOctets` (`32` from `ifOutOctets`, `64` from `ifHCOutOctets`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub out_octets_counter_bits: Option<u8>,
     /// Cumulative inbound errors.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub in_errors: Option<u64>,

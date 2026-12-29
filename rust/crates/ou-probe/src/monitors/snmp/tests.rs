@@ -724,7 +724,9 @@ fn interfaces_merge_if_table_and_if_x_table_columns() {
             interface_type: Some(6),
             speed_in_bits_per_second: Some(1_000_000_000),
             in_octets: Some(50_000),
+            in_octets_counter_bits: Some(64),
             out_octets: Some(60_000),
+            out_octets_counter_bits: Some(64),
             in_errors: Some(2),
             out_errors: Some(4),
             in_discards: Some(1),
@@ -732,6 +734,60 @@ fn interfaces_merge_if_table_and_if_x_table_columns() {
             fibre_channel: None,
         }]
     );
+}
+
+/// REGRESSION (#21767): Counter width is recorded on SnmpInterface and 64-bit HC counters win
+/// over 32-bit counters regardless of varbind ordering.
+#[test]
+fn parse_if_mib_interfaces_tracks_counter_width_and_prefers_64_bit() {
+    let reversed = parse_if_mib_interfaces(&[
+        vb(
+            "1.3.6.1.2.1.31.1.1.1.6.1",
+            SnmpValue::Counter64(5_000_000_000_000),
+        ),
+        vb("1.3.6.1.2.1.2.2.1.10.1", SnmpValue::Counter32(123_456)),
+        vb(
+            "1.3.6.1.2.1.31.1.1.1.10.1",
+            SnmpValue::Counter64(6_000_000_000_000),
+        ),
+        vb("1.3.6.1.2.1.2.2.1.16.1", SnmpValue::Counter32(654_321)),
+    ]);
+    assert_eq!(reversed.len(), 1);
+    assert_eq!(reversed[0].in_octets, Some(5_000_000_000_000));
+    assert_eq!(reversed[0].in_octets_counter_bits, Some(64));
+    assert_eq!(reversed[0].out_octets, Some(6_000_000_000_000));
+    assert_eq!(reversed[0].out_octets_counter_bits, Some(64));
+
+    let only_32 = parse_if_mib_interfaces(&[
+        vb("1.3.6.1.2.1.2.2.1.10.2", SnmpValue::Counter32(123_456)),
+        vb("1.3.6.1.2.1.2.2.1.16.2", SnmpValue::Counter32(654_321)),
+    ]);
+    assert_eq!(only_32.len(), 1);
+    assert_eq!(only_32[0].in_octets, Some(123_456));
+    assert_eq!(only_32[0].in_octets_counter_bits, Some(32));
+    assert_eq!(only_32[0].out_octets, Some(654_321));
+    assert_eq!(only_32[0].out_octets_counter_bits, Some(32));
+}
+
+/// REGRESSION (#21774 #2): A poll with no configured OIDs returns no oidResponses (sysUpTime.0
+/// stays in systemInfo and does not pollute the "Polled OIDs" chart).
+#[test]
+fn build_oid_responses_returns_empty_when_no_oids_were_configured() {
+    let config = SnmpPollConfig::from_json(&json!({}));
+    let varbinds = vec![vb("1.3.6.1.2.1.1.3.0", SnmpValue::TimeTicks(8_641_584))];
+    let responses = super::session::build_oid_responses(&config, &varbinds, &BTreeMap::new());
+    assert!(
+        responses.is_empty(),
+        "unrequested sysUpTime.0 must not be emitted in oidResponses: {responses:?}"
+    );
+
+    let with_oid = SnmpPollConfig::from_json(&json!({
+        "oids": [{ "oid": "1.3.6.1.2.1.1.3.0", "name": "sysUpTime" }]
+    }));
+    let configured_responses =
+        super::session::build_oid_responses(&with_oid, &varbinds, &BTreeMap::new());
+    assert_eq!(configured_responses.len(), 1);
+    assert_eq!(configured_responses[0].oid, "1.3.6.1.2.1.1.3.0");
 }
 
 #[test]
