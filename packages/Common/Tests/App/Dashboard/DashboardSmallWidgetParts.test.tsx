@@ -386,9 +386,18 @@ describe("what each color of a log or a trace chart stands for", () => {
 
   test("wraps where there is room, and is one line that scrolls sideways in a short widget", () => {
     draw(ROOMY, legend());
-    expect(screen.getByTestId(DASHBOARD_CHART_LEGEND_TEST_ID)).toHaveClass(
-      "flex-wrap",
+
+    const lines: HTMLElement = screen.getByTestId(
+      DASHBOARD_CHART_LEGEND_TEST_ID,
     );
+
+    expect(lines).toHaveClass("flex-wrap");
+
+    for (const entry of Array.from(lines.children)) {
+      // A name longer than the widget is wide is cut at the line's end.
+      expect(entry).toHaveClass("min-w-0", "max-w-full");
+      expect(entry.lastElementChild).toHaveClass("truncate");
+    }
 
     cleanup();
     draw(SHORT, legend());

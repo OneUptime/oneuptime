@@ -16,7 +16,9 @@ import { Y_AXIS_WIDTH_IN_PX } from "../Utils/YAxisWidth";
  *     be told apart from - and its time axis in the height its labels need;
  *   - a very short one also gives up a title its widget says already, right
  *     above it;
- *   - a narrow one draws its value axis as wide as its ticks need.
+ *   - a narrow one draws its value axis as wide as its ticks need, and
+ *     leaves its title's line to the title: the words for the zoom's drag do
+ *     not fit beside it.
  *
  * All are read off the room each chart of the widget gets, and a chart on a
  * page that can grow has all it needs.

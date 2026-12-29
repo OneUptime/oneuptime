@@ -45,6 +45,8 @@ import ChartGroup, {
   SHORT_CHART_TITLE_ROW_CLASS_NAME,
 } from "../../../../UI/Components/Charts/ChartGroup/ChartGroup";
 import { ROOMY_CHART } from "../../../../UI/Components/Charts/ChartGroup/ChartRoom";
+import { TIME_RANGE_ZOOM_HINT_TEST_ID } from "../../../../UI/Components/Charts/TimeRangeZoom/TimeRangeZoomHint";
+import XAxisType from "../../../../UI/Components/Charts/Types/XAxis/XAxisType";
 
 function chart(
   title: string,
@@ -81,6 +83,10 @@ const ROOMY: { hostWidthInPx: number; hostHeightInPx: number } = {
 const SHORT: { hostWidthInPx: number; hostHeightInPx: number } = {
   hostWidthInPx: 408,
   hostHeightInPx: 260,
+};
+const NARROW: { hostWidthInPx: number; hostHeightInPx: number } = {
+  hostWidthInPx: 199,
+  hostHeightInPx: 390,
 };
 const VERY_SHORT: { hostWidthInPx: number; hostHeightInPx: number } = {
   hostWidthInPx: 199,
@@ -163,6 +169,35 @@ describe("a short chart", () => {
 
       expect(drawn[0]!.showLegend).toBe(false);
       expect(screen.getByTestId("series-controls")).toBeInTheDocument();
+    }
+  });
+});
+
+describe("a narrow chart", () => {
+  // A chart over time that a drag zooms.
+  function zoomable(): Chart {
+    return chart("system.cpu.utilization", 1, {
+      props: {
+        data: [],
+        xAxis: { options: { type: XAxisType.Time } },
+        onTimeRangeSelect: jest.fn(),
+      } as unknown as Chart["props"],
+    });
+  }
+
+  test("leaves its title's line to the title: a hint of the zoom has no room beside it", () => {
+    draw({ ...NARROW, charts: [zoomable()] });
+    expect(screen.queryByTestId(TIME_RANGE_ZOOM_HINT_TEST_ID)).toBeNull();
+    expect(screen.getByTestId(CHART_TITLE_ROW_TEST_ID)).toHaveTextContent(
+      /^system\.cpu\.utilization$/,
+    );
+
+    for (const size of [ROOMY, SHORT, {}]) {
+      cleanup();
+      draw({ ...size, charts: [zoomable()] });
+      expect(
+        screen.getByTestId(TIME_RANGE_ZOOM_HINT_TEST_ID),
+      ).toBeInTheDocument();
     }
   });
 });

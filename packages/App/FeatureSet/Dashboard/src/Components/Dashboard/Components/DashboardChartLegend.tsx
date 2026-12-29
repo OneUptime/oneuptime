@@ -7,8 +7,9 @@ import {
 
 /*
  * What each color of a log or a trace chart stands for, over its plot. It
- * wraps onto a second line, and in a short widget (DashboardWidgetRoom) keeps
- * to one that scrolls sideways: the second was a third of the plot.
+ * wraps onto a second line, a name longer than the widget is wide cut at the
+ * line's end, and in a short widget (DashboardWidgetRoom) keeps to one that
+ * scrolls sideways: the second was a third of the plot.
  */
 export interface DashboardChartLegendEntry {
   key: string;
@@ -41,7 +42,9 @@ const DashboardChartLegend: FunctionComponent<ComponentProps> = (
         return (
           <div
             key={entry.key}
-            className={`flex items-center gap-1${isShort ? " shrink-0" : ""}`}
+            className={`flex items-center gap-1 ${
+              isShort ? "shrink-0" : "min-w-0 max-w-full"
+            }`}
           >
             <span
               className="inline-block h-2 w-2 shrink-0 rounded-[2px]"

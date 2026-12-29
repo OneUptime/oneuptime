@@ -536,7 +536,7 @@ const ChartGroup: FunctionComponent<ComponentProps> = (
                           {getInfoIcon(chart)}
                           {getExplorerIcon(chart)}
                         </div>
-                        {getDragToZoomHint(chart)}
+                        {room.isNarrow ? null : getDragToZoomHint(chart)}
                       </div>
                       {chart.description && !room.isVeryShort && (
                         <p
