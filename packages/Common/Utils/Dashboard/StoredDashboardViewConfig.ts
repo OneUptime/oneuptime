@@ -3,6 +3,7 @@ import { isDashboardAutoRefreshInterval } from "../../Types/Dashboard/DashboardA
 import { isDashboardTimeRange } from "../../Types/Dashboard/DashboardTimeRange";
 import DashboardBaseComponent from "../../Types/Dashboard/DashboardComponents/DashboardBaseComponent";
 import DashboardComponentType from "../../Types/Dashboard/DashboardComponentType";
+import { getStoredWidgetMinimumSize } from "../../Types/Dashboard/DashboardWidgetMinimumSize";
 import DashboardVariable, {
   DashboardVariableOption,
   DashboardVariableType,
@@ -434,6 +435,11 @@ export default class StoredDashboardViewConfig {
    * takes, as every board reads it: numbers written as text are read as
    * numbers, and a missing or unreadable one is the fallback - the top left
    * corner, the size most widgets are added at, and one unit at the least.
+   *
+   * The least room is the one stored on the widget, or its kind's when that
+   * is smaller by now: a chart added when charts were at least half the
+   * board wide can be made as small as one added today (issue #22008). Only
+   * editing reads it, so no board is drawn differently for it.
    */
   public static getComponentLayout(entry: JSONObject): StoredComponentLayout {
     return {
@@ -446,10 +452,15 @@ export default class StoredDashboardViewConfig {
       heightInDashboardUnits:
         readFiniteNumber(entry["heightInDashboardUnits"]) ??
         FALLBACK_WIDGET_HEIGHT_IN_DASHBOARD_UNITS,
-      minWidthInDashboardUnits:
-        readFiniteNumber(entry["minWidthInDashboardUnits"]) ?? 1,
-      minHeightInDashboardUnits:
-        readFiniteNumber(entry["minHeightInDashboardUnits"]) ?? 1,
+      ...getStoredWidgetMinimumSize({
+        componentType: StoredDashboardViewConfig.getComponentType(entry),
+        stored: {
+          minWidthInDashboardUnits:
+            readFiniteNumber(entry["minWidthInDashboardUnits"]) ?? 1,
+          minHeightInDashboardUnits:
+            readFiniteNumber(entry["minHeightInDashboardUnits"]) ?? 1,
+        },
+      }),
     };
   }
 
