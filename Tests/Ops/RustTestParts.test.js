@@ -53,8 +53,8 @@ const testStep = job.steps.find((step) => {
   return /cargo llvm-cov nextest/.test(step.run || "");
 });
 
-// What build-tests gives cargo llvm-cov nextest-archive for a part.
-function argumentsOf(part) {
+// What build-tests gives cargo llvm-cov nextest-archive -E for a part.
+function filterOf(part) {
   const fnMatch =
     /archive_part\(\)\s*\{([\s\S]*?)cargo llvm-cov nextest-archive/.exec(
       archiveStep.run,
@@ -68,7 +68,7 @@ function argumentsOf(part) {
       "-euo",
       "pipefail",
       "-c",
-      `PART="$1"\n${body}\nprintf '%s\\n' "\${crates[@]}"`,
+      `PART="$1"\n${body}\nprintf '%s\\n' "$filter"`,
       "--",
       part,
     ],
@@ -79,26 +79,27 @@ function argumentsOf(part) {
   );
   expect(result.stderr).toBe("");
   expect(result.status).toBe(0);
-  return result.stdout.trim().split("\n");
+  return result.stdout.trim();
 }
 
-// The crates cargo tests when it is given those arguments.
+// The crates nextest archives when it is given that filterset.
 function cratesOf(part) {
-  const given = argumentsOf(part);
-  const after = (option) => {
-    return given.filter((_, index) => {
-      return given[index - 1] === option;
-    });
-  };
-  for (const crate of [...after("--package"), ...after("--exclude")]) {
+  const filter = filterOf(part);
+  const negated = /^not\((.+)\)$/.exec(filter);
+  const inner = negated ? negated[1] : filter;
+  const named = inner.split(/\s*\|\s*/).map((term) => {
+    const match = /^package\(=([^)]+)\)$/.exec(term);
+    expect(match).not.toBeNull();
+    return match[1];
+  });
+  for (const crate of named) {
     expect(CRATES).toContain(crate);
   }
-  if (!given.includes("--workspace")) {
-    return after("--package");
+  if (!negated) {
+    return named;
   }
-  expect(after("--package")).toEqual([]);
   return CRATES.filter((crate) => {
-    return !after("--exclude").includes(crate);
+    return !named.includes(crate);
   });
 }
 
@@ -110,14 +111,19 @@ describe("the parts of Rust Test", () => {
   });
 
   test("leave a crate that no part names to the part others", () => {
-    expect(argumentsOf("others")).toContain("--workspace");
+    expect(filterOf("others")).toMatch(/^not\(/);
     expect(testStep.env.PART).toBe("${{ matrix.part }}");
   });
 
   test("compiles once in build-tests and runs each shard from its prebuilt archive (#21818)", () => {
     expect(buildJob).toBeDefined();
+    expect(archiveStep.run).toContain("cargo llvm-cov clean --workspace");
     expect(archiveStep.run).toContain(
-      "cargo llvm-cov nextest --no-report --workspace --all-features -E 'none()' --no-tests=pass",
+      "cargo llvm-cov nextest-archive --no-clean --workspace --all-features",
+    );
+    expect(archiveStep.run).toContain('-E "$filter"');
+    expect(archiveStep.run).toMatch(
+      /cargo llvm-cov nextest-archive --no-clean \\\n\s+--package ou-http-kit/,
     );
     expect(archiveStep.run).not.toMatch(/cargo llvm-cov nextest[^\n]*--no-run/);
     expect(job.needs).toEqual(["build-tests"]);
