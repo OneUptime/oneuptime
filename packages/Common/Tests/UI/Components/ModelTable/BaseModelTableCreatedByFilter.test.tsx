@@ -191,6 +191,7 @@ const ROWS: Array<Row> = [
 type Read = {
   modelType: { new (): BaseModel };
   query: Record<string, unknown>;
+  select: Record<string, unknown>;
   limit: number;
   skip: number;
 };
@@ -597,7 +598,10 @@ describe("a link to a filtered list", () => {
 });
 
 describe("a saved view of a filtered list", () => {
-  const saveView: (query: JSONObject) => void = (query: JSONObject): void => {
+  const saveView: (query: JSONObject, columns?: JSONObject) => void = (
+    query: JSONObject,
+    columns?: JSONObject,
+  ): void => {
     const view: TableView = new TableView();
     view.id = new ObjectID(VIEW_ID);
     view.name = "Made by machines";
@@ -605,18 +609,22 @@ describe("a saved view of a filtered list", () => {
     view.query = query as never;
     view.sort = { name: SortOrder.Ascending } as never;
     view.itemsOnPage = 10;
+    view.columns = columns;
     views = [view];
+  };
+
+  const pickView: () => Promise<void> = async (): Promise<void> => {
+    await click(await screen.findByRole("button", { name: "Saved Views" }));
+    await click(
+      await screen.findByRole("menuitem", { name: "Made by machines" }),
+    );
   };
 
   test("filters the list as it was saved, and stays the view it is", async () => {
     // As the server hands back what the table saved.
     saveView({ createdBy: ["ApiKey", "Workflow"] });
     renderTable();
-
-    await click(await screen.findByRole("button", { name: "Saved Views" }));
-    await click(
-      await screen.findByRole("menuitem", { name: "Made by machines" }),
-    );
+    await pickView();
 
     await waitForShown(["database-by-api-key", "status-by-workflow"]);
     await waitFor(() => {
@@ -626,6 +634,36 @@ describe("a saved view of a filtered list", () => {
       createdByActorType: new Includes(["ApiKey", "Workflow"]),
     });
     expect(screen.queryByTestId("table-view-unsaved-changes")).toBeNull();
+  });
+
+  test("with the columns on: the list is read once, filtered, with who created each row", async () => {
+    saveView(
+      { createdBy: [ADA.id] },
+      { order: ["name", "createdByUser", "createdAt"], hidden: [] },
+    );
+    renderTable();
+    await waitForShown(
+      ROWS.map((row: Row): string => {
+        return row.name;
+      }),
+    );
+    expect(listReads()).toHaveLength(1);
+    expect(listReads()[0]!.select).not.toHaveProperty("createdByUser");
+
+    await pickView();
+    await waitForShown(["checkout-by-ada"]);
+    expect(await screen.findByTestId("record-creator-name")).toHaveTextContent(
+      ADA.name,
+    );
+    expect(
+      screen.getAllByRole("columnheader").map((header: HTMLElement): string => {
+        return (header.textContent || "").trim();
+      }),
+    ).toEqual(expect.arrayContaining(["Name", "Created By", "Created"]));
+
+    expect(listReads()).toHaveLength(2);
+    expect(lastQuery()).toEqual({ createdByUserId: new Includes([ADA.id]) });
+    expect(listReads()[1]!.select).toHaveProperty("createdByUser");
   });
 });
 
