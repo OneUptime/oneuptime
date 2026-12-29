@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-/// Exact 55 default `UserNotificationSetting.eventType` rows seeded when a
+/// The 56 default `UserNotificationSetting.eventType` rows seeded when a
 /// verified user joins a project (`(event_type, alert_by_push)`).
 /// Every entry sets `alertByEmail = TRUE`; the 12 marked `true` also set
 /// `alertByPush = TRUE`.
@@ -132,7 +132,7 @@ pub const DEFAULT_NOTIFICATION_SETTING_EVENTS: &[(&str, bool)] = &[
         "Send notification when I am added as an owner of a data store",
         false,
     ),
-    // Resource Owner (11)
+    // Resource Owner (12)
     (
         "Send notification when I am added as an owner of a service or infrastructure",
         false,
@@ -147,6 +147,10 @@ pub const DEFAULT_NOTIFICATION_SETTING_EVENTS: &[(&str, bool)] = &[
     ),
     (
         "Send notification when I am added as an owner of a workflow",
+        false,
+    ),
+    (
+        "Send notification when a workflow I own starts failing or works again",
         false,
     ),
     (
@@ -293,7 +297,7 @@ pub enum Occasion {
 
 /// Writes in `conn`'s transaction what a member of a project starts with, as far as they lack it:
 /// their account's address as a verified way to reach them, its rules and those of every custom
-/// channel that pages everyone, the 24 hour shift reminder and the 55 settings. Answers how many
+/// channel that pages everyone, the 24 hour shift reminder and the 56 settings. Answers how many
 /// settings it wrote. Nothing while the account's address is not verified, matching Node's
 /// `TeamMemberService.addDefaultNotificationSettingsAndRules`: it follows once it is.
 pub(crate) async fn write_defaults(
@@ -539,8 +543,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_notification_setting_events_match_node_55_rows_and_12_push_rows() {
-        assert_eq!(DEFAULT_NOTIFICATION_SETTING_EVENTS.len(), 55);
+    fn a_member_starts_with_56_settings_of_which_12_also_push() {
+        assert_eq!(DEFAULT_NOTIFICATION_SETTING_EVENTS.len(), 56);
         let push_count = DEFAULT_NOTIFICATION_SETTING_EVENTS
             .iter()
             .filter(|(_, push)| *push)
@@ -550,7 +554,7 @@ mod tests {
             .iter()
             .map(|(ev, _)| *ev)
             .collect();
-        assert_eq!(unique.len(), 55, "every default eventType must be unique");
+        assert_eq!(unique.len(), 56, "every default eventType must be unique");
         for event in SETTINGS_OF_WHO_IS_SET_UP {
             assert!(unique.contains(event), "{event}");
         }

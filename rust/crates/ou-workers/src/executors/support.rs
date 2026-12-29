@@ -19,7 +19,7 @@ use ou_blob::{BlobBackendConfig, BlobError, BlobStore};
 use ou_cache::{
     AtomicCacheBackend, CacheBackend, LocalCacheBackend, PubSubBackend, ValkeyCacheBackend,
 };
-use ou_config::EnvSource;
+use ou_config::{js, EnvSource};
 use ou_crypto::read_stored_value;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::enterprise_features::{CommunityEditionFeatures, EnterpriseFeatures};
@@ -724,6 +724,15 @@ pub fn failed(err: impl std::error::Error + 'static) -> HandlerError {
 /// What went wrong, in the error's own words (Node's `error.message`).
 pub fn describe(err: impl fmt::Display) -> String {
     err.to_string()
+}
+
+/// `text`, or as much of it as `most` characters hold with the "…" that says there is more.
+pub(crate) fn shortened(text: &str, most: usize) -> String {
+    if js::utf16_len(text) <= most {
+        text.to_owned()
+    } else {
+        format!("{}…", js::utf16_prefix(text, most.saturating_sub(1)))
+    }
 }
 
 /// The channel generations are announced on (`CacheGenerations.PUBSUB_CHANNEL`).

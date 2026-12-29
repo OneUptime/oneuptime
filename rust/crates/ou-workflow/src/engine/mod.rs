@@ -352,6 +352,9 @@ impl WorkflowEngine {
             let ran = self.run_request(req, job, &mut seen).await;
             let names_workflow = self.config.names_workflows_in_metrics;
             count_workflow_run(&ran, &seen, mode, names_workflow, started);
+            if let Some(log) = ran.as_ref().ok().filter(|_| !seen.is_cancelled) {
+                self.store.note_end_of_run(log).await;
+            }
             ran
         })
     }
