@@ -746,6 +746,13 @@ CLI or MCP server, or run the Kubernetes or infrastructure agent.
   `webhookSecretKey`, a monitor's `incomingRequestSecretKey`, a status page's
   `embeddedOverallStatusToken`. An agent that needs such a field names it in
   `select`.
+- **Each monitor is checked at its own minute of its interval.** All monitors
+  checked every 15 minutes used to be due at :00, :15, :30 and :45, so a probe
+  had them all to check at once, four times an hour. Checks are now spread over
+  the interval: they stay exactly as far apart, and run less than an hour later
+  than they did. A monitor that has to be checked at exact times keeps them
+  with a cron expression that names them: see [When probes
+  check](/docs/monitor/criteria-and-statuses#when-probes-check).
 :::
 
 ## Upgrading from OneUptime 17 → 18
