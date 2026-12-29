@@ -129,7 +129,9 @@ node "$TARGETS_HELPER" shard-config "${BUILD_TREE}/.goreleaser.yml" "$TARGETS" "
 
 # Initialize a clean local git repo at the deterministic commit timestamp so
 # GoReleaser's {{ .Version }}, {{ .CommitTimestamp }}, and {{ .CommitDate }}
-# produce zips identical to a single-runner build of the release commit.
+# produce zips identical to a single-runner build of the release commit. The
+# commit itself is this repository's own, not the release's, so nothing may put
+# it into the binary: .goreleaser.yml builds with -buildvcs=false.
 # Configure an origin remote as well: GoReleaser calls `git ls-remote --get-url`
 # while reading git state even with --skip=publish,sign,validate, and aborts
 # when no remote is configured.
