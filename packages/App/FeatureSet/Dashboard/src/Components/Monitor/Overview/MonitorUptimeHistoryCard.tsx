@@ -32,6 +32,7 @@ import Button, {
   ButtonStyleType,
 } from "Common/UI/Components/Button/Button";
 import Card from "Common/UI/Components/Card/Card";
+import { DayBarsColumn } from "Common/UI/Components/Graphs/DayBars";
 import {
   MONITORING_OFF_BAR_CLASS_NAME,
   MONITORING_OFF_BAR_COLOR,
@@ -501,57 +502,67 @@ const MonitorUptimeHistoryCard: FunctionComponent<ComponentProps> = (
           onScroll={onStripScroll}
         >
           <div className="min-w-[36rem] sm:min-w-0">
-            <MonitorUptimeGraph
-              items={[]}
-              labels={uptimeHistoryLabels}
-              uptimeBuckets={summary.buckets}
-              monitorStatuses={statusModels.all}
-              downtimeMonitorStatuses={statusModels.downtime}
-              defaultBarColor={Green}
-              startDate={summary.startDate}
-              endDate={summary.endDate}
-              /*
-               * The zone the days were cut in, the reader's own from their
-               * settings: cut again in the browser's, a bar paired with a
-               * piece of two days, and one was left with none.
-               */
-              uptimeTimezone={summary.timezone}
-              incidents={props.incidents.value || []}
-              onIncidentClick={navigateToIncident}
-              maintenanceEvents={maintenanceEvents}
-              onMaintenanceClick={navigateToMaintenance}
-              onBarClick={(
-                date: Date,
-                incidents: Array<UptimeBarTooltipIncident>,
-                daySummary: UptimeBarDaySummary,
-              ) => {
-                setSelectedDay({
-                  date: date,
-                  incidents: incidents,
-                  summary: daySummary,
-                });
-              }}
-            />
-            {/*
-             * The dates scroll with the bars. On a phone the strip starts at
-             * today, so a first-day label outside it would sit under a bar
-             * from weeks later.
-             */}
-            <div className="mt-2 flex justify-between text-xs text-gray-500">
-              {/*
-               * In the reader's language and digits ("۳۰ ژوئیه"), as every
-               * other date on the page, and on the clock the day bars were
-               * cut by.
-               */}
-              <span>
-                {OneUptimeDate.getDateAsCustomFormattedStringInTimezone({
-                  date: summary.startDate,
-                  format: "MMM D",
+            <DayBarsColumn
+              barCount={
+                DayUptimeGraphUtil.getDays({
+                  startDate: summary.startDate,
+                  endDate: summary.endDate,
                   timezone: summary.timezone,
-                })}
-              </span>
-              <span>{translator.translateText("Today")}</span>
-            </div>
+                }).length
+              }
+            >
+              <MonitorUptimeGraph
+                items={[]}
+                labels={uptimeHistoryLabels}
+                uptimeBuckets={summary.buckets}
+                monitorStatuses={statusModels.all}
+                downtimeMonitorStatuses={statusModels.downtime}
+                defaultBarColor={Green}
+                startDate={summary.startDate}
+                endDate={summary.endDate}
+                /*
+                 * The zone the days were cut in, the reader's own from their
+                 * settings: cut again in the browser's, a bar paired with a
+                 * piece of two days, and one was left with none.
+                 */
+                uptimeTimezone={summary.timezone}
+                incidents={props.incidents.value || []}
+                onIncidentClick={navigateToIncident}
+                maintenanceEvents={maintenanceEvents}
+                onMaintenanceClick={navigateToMaintenance}
+                onBarClick={(
+                  date: Date,
+                  incidents: Array<UptimeBarTooltipIncident>,
+                  daySummary: UptimeBarDaySummary,
+                ) => {
+                  setSelectedDay({
+                    date: date,
+                    incidents: incidents,
+                    summary: daySummary,
+                  });
+                }}
+              />
+              {/*
+               * The dates scroll with the bars. On a phone the strip starts at
+               * today, so a first-day label outside it would sit under a bar
+               * from weeks later.
+               */}
+              <div className="mt-2 flex justify-between text-xs text-gray-500">
+                {/*
+                 * In the reader's language and digits ("۳۰ ژوئیه"), as every
+                 * other date on the page, read from that language's side, and
+                 * on the clock the day bars were cut by.
+                 */}
+                <span dir="auto">
+                  {OneUptimeDate.getDateAsCustomFormattedStringInTimezone({
+                    date: summary.startDate,
+                    format: "MMM D",
+                    timezone: summary.timezone,
+                  })}
+                </span>
+                <span>{translator.translateText("Today")}</span>
+              </div>
+            </DayBarsColumn>
           </div>
         </div>
 

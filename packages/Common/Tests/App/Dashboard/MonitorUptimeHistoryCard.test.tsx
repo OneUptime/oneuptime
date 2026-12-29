@@ -559,6 +559,26 @@ describe("MonitorUptimeHistoryCard", () => {
     expect(lastGraphProps()["uptimeTimezone"]).toBe("Asia/Tehran");
   });
 
+  /*
+   * As wide as the bars are together (#14992), so that the first day's date
+   * starts with the first bar and "Today" ends with the last.
+   */
+  test("the strip and its dates stand in one column, as many bars wide as the strip has days", () => {
+    renderCard({});
+
+    const column: HTMLElement = screen
+      .getByTestId("uptime-graph")
+      .closest(".day-bars-column") as HTMLElement;
+
+    expect(column.style.getPropertyValue("--day-bars-count")).toBe("90");
+    expect(within(column).getByText("Jun 24")).toBeInTheDocument();
+    expect(within(column).getByText("Today")).toBeInTheDocument();
+    // The strip scrolls on a phone, the dates with it.
+    expect(
+      column.closest("[data-testid='monitor-uptime-strip']"),
+    ).not.toBeNull();
+  });
+
   test("the status models are kept across re-renders of the same summary", () => {
     const summary: OverviewSection<MonitorUptimeSummary> = loaded(summaryOf());
     const view: RenderResult = renderCard({ summary: summary });
