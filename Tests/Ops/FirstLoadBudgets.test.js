@@ -28,6 +28,7 @@ const {
   PAGES,
   WARNING_HEADROOM_SHARE,
   describe: describeResult,
+  describePrivateKeyText,
   describeSingleCopies,
   escapeAnnotation,
   firstLoadOutputs,
@@ -815,6 +816,50 @@ describe("a frontend's copies of a package", () => {
     expect(report([page], [once])).toEqual({
       lines: [describeResult(page), ...describeSingleCopies(once)],
       failed: false,
+    });
+  });
+});
+
+/*
+ * A company's security gateway cut the words "PRIVATE KEY" out of the script
+ * the Hosts and Networks pages load, with the code beside them, and the pages
+ * stopped (#21995): the build escapes them (Common/UI/esbuild-private-key-text.js),
+ * and the run reads every script it built for them.
+ */
+describe("the words of a private key in a frontend's scripts", () => {
+  const none = { frontend: "Accounts", scripts: [] };
+  const spelled = {
+    frontend: "Dashboard",
+    scripts: ["HostRoutes-2K6ICHE4.js", "chunk-FJZRT6G2.js"],
+  };
+
+  test("read as one line where no script spells them", () => {
+    expect(describePrivateKeyText(none)).toBe(
+      "No script of Accounts holds what a security gateway takes for a private key.",
+    );
+  });
+
+  test("read as a failure that names the scripts and says what to do where one does", () => {
+    const [found, fix] = describePrivateKeyText(spelled).split("\n");
+
+    expect(found).toBe(
+      `Dashboard's build spells "PRIVATE KEY" in 2 scripts: HostRoutes-2K6ICHE4.js, chunk-FJZRT6G2.js.`,
+    );
+    expect(fix).toContain("createPrivateKeyTextPlugin");
+    expect(fix).toContain("#21995");
+    expect(
+      describePrivateKeyText({ ...spelled, scripts: ["chunk-FJZRT6G2.js"] }),
+    ).toMatch(/^Dashboard's build spells "PRIVATE KEY" in a script: chunk-/);
+  });
+
+  test("fail the run, after everything else it says", () => {
+    expect(report([], [], [], [none])).toEqual({
+      lines: [describePrivateKeyText(none)],
+      failed: false,
+    });
+    expect(report([], [], [], [none, spelled])).toEqual({
+      lines: [describePrivateKeyText(none), describePrivateKeyText(spelled)],
+      failed: true,
     });
   });
 });
