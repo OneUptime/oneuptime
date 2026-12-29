@@ -1,24 +1,25 @@
 #!/usr/bin/env bash
 #
 # Cluster-free check of the air-gapped install the website describes
-# (oneuptime.com/enterprise/air-gapped, packages/Home/Utils/AirGapped.ts).
+# (oneuptime.com/enterprise/air-gapped, rust/crates/ou-home).
 #
 # The page tells a customer whose network never reaches the internet to set
 # the values in ../air-gapped-values.yaml, and says what that does: every
 # image comes from their own registry, every pod gets the pull secret, the
-# update check is off, no probe is given a public nameserver, and probes and
-# webhooks may reach private addresses (on such a network every address a
-# monitor checks or a webhook posts to is one). This suite renders the chart
-# with that file and holds the chart to each of those - for every workload
-# the chart's own templates render, so a workload added later with an image
-# the values do not move, or without the pull secret, fails here before it
-# fails on an air-gapped cluster.
+# update check is off, no probe is given a public nameserver or asks the
+# internet whether it is online, and probes and webhooks may reach private
+# addresses (on such a network every address a monitor checks or a webhook
+# posts to is one). This suite renders the chart with that file and holds the
+# chart to each of those - for every workload the chart's own templates
+# render, so a workload added later with an image the values do not move, or
+# without the pull secret, fails here before it fails on an air-gapped
+# cluster.
 #
 # It first renders the chart without the file, to show that each check would
 # fail on a stock install: the images come from Docker Hub, the update check
-# is on, the probes list public nameservers and refuse private addresses, and
-# webhooks to a private address are refused. A check that cannot fail is no
-# check.
+# is on, the probes list public nameservers, check that they reach the
+# internet and refuse private addresses, and webhooks to a private address are
+# refused. A check that cannot fail is no check.
 #
 # The Kubernetes agent gets the same treatment at the end: the page for it
 # (oneuptime.com/enterprise/air-gapped/kubernetes) shows the values in
@@ -70,6 +71,9 @@ if [ -n "$stock_probe" ]; then
     assert_present "a stock probe lists a public fallback nameserver" "$(nameservers_of "$stock_probe")" "8.8.8.8"
     assert_eq "a stock probe refuses private addresses" "false" \
         "$(env_value_of "$stock_probe" PROBE_ALLOW_PRIVATE_NETWORK_MONITORS)"
+    # Unset, the probe checks: it is on by default.
+    assert_eq "a stock probe checks that it reaches the internet" "" \
+        "$(env_value_of "$stock_probe" PROBE_INTERNET_ACCESS_CHECK_ENABLED)"
 else
     fail "a stock install rendered no probe Deployment"
 fi
@@ -110,6 +114,7 @@ no_secret=""
 probes=0
 public_dns=""
 private_refused=""
+internet_asked=""
 for file in "${WORK_DIR}"/air-gapped.d/*; do
     name="$(basename "$file")"
     images="$(images_of "$file")"
@@ -137,6 +142,8 @@ for file in "${WORK_DIR}"/air-gapped.d/*; do
             [ -n "$servers" ] && public_dns="${public_dns} ${name}=${servers}"
             allowed="$(env_value_of "$file" PROBE_ALLOW_PRIVATE_NETWORK_MONITORS)"
             [ "$allowed" = "true" ] || private_refused="${private_refused} ${name}=${allowed:-unset}"
+            asks="$(env_value_of "$file" PROBE_INTERNET_ACCESS_CHECK_ENABLED)"
+            [ "$asks" = "false" ] || internet_asked="${internet_asked} ${name}=${asks:-unset}"
             ;;
     esac
 done
@@ -152,6 +159,7 @@ else
 fi
 assert_eq "no probe is given a nameserver of its own (the cluster's DNS alone)" "" "$public_dns"
 assert_eq "every probe may check private addresses" "" "$private_refused"
+assert_eq "no probe asks the internet whether it is online" "" "$internet_asked"
 
 # Nothing else in the render names a public resolver either.
 assert_absent "nothing in the air-gapped render names 8.8.8.8" "$(cat "${WORK_DIR}/air-gapped.yaml")" "8.8.8.8"

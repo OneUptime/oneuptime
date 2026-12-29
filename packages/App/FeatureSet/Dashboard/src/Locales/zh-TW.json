@@ -70569,9 +70569,12 @@
   "Delivery Report Secret": "送達報告密鑰",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "請在用於接收簡訊送達狀態事件的 AWS SNS 主題訂閱中輸入此 HTTPS 端點。",
   "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "請在用於接收簡訊送達報告的 Azure Event Grid 訂閱中輸入此 Webhook 端點。",
+  "(lasts {{duration}})": "（持續 {{duration}}）",
+  "Check Turned Off": "檢查已關閉",
   "Deleted alert": "已刪除的警示",
   "Deleted alert episode": "已刪除的警示片段",
   "Deleted incident": "已刪除的事件",
   "Deleted incident episode": "已刪除的事件片段",
-  "Deleted on-call policy": "已刪除的待命策略"
+  "Deleted on-call policy": "已刪除的待命策略",
+  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "此探測器不會向網際網路上的任何網站詢問自己是否在線（PROBE_INTERNET_ACCESS_CHECK_ENABLED=false），因此它會如實回報每個失敗的檢查。"
 }

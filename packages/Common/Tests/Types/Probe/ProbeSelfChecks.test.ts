@@ -2,10 +2,12 @@ import ProbeSelfChecksUtil, {
   ProbeBrowserSelfCheck,
   ProbeClockSelfCheck,
   ProbeIcmpSelfCheck,
+  ProbeInternetAccessSelfCheck,
   ProbeReplicaSelfChecks,
   ProbeSelfCheckState,
   ProbeSelfChecks,
 } from "../../../Types/Probe/ProbeSelfChecks";
+import { ProbeEgress } from "../../../Types/Probe/ProbeEgress";
 import PingFallback, {
   PingFallbackCause,
   PingFallbackUtil,
@@ -270,6 +272,108 @@ describe("ProbeSelfChecksUtil.getClock (#12967)", () => {
     );
     expect(ProbeSelfChecksUtil.getClock({ replicas: [] }).state).toBe(
       ProbeSelfCheckState.NotReported,
+    );
+  });
+});
+
+describe("ProbeSelfChecksUtil.getInternetAccess (#12957, #16655)", () => {
+  const CONNECTED: ProbeEgress = {
+    reachable: true,
+    hasReached: true,
+    lostAt: null,
+    error: null,
+    holdsResults: true,
+    heldMonitorCount: 0,
+    checkedAt: "2026-12-05T10:39:30.000Z",
+  };
+  const LOST: ProbeEgress = {
+    ...CONNECTED,
+    reachable: false,
+    lostAt: "2026-12-05T10:32:00.000Z",
+    error: "google.com: getaddrinfo EAI_AGAIN google.com",
+    heldMonitorCount: 3,
+  };
+
+  test("a probe told not to check it is turned off, neither failing nor unknown", () => {
+    const internet: ProbeInternetAccessSelfCheck =
+      ProbeSelfChecksUtil.getInternetAccess(
+        selfChecks([
+          { internetAccessCheckEnabled: false },
+          { internetAccessCheckEnabled: false },
+        ]),
+      );
+
+    expect(internet).toEqual({
+      state: ProbeSelfCheckState.TurnedOff,
+      hasReached: false,
+      loss: null,
+      failingReplicaCount: 0,
+      replicaCount: 2,
+    });
+  });
+
+  test("a replica that still asks decides, while the others are restarted with the check off", () => {
+    const connected: ProbeInternetAccessSelfCheck =
+      ProbeSelfChecksUtil.getInternetAccess(
+        selfChecks([
+          { internetAccessCheckEnabled: false },
+          { egress: CONNECTED },
+        ]),
+      );
+
+    expect(connected.state).toBe(ProbeSelfCheckState.Passing);
+    expect(connected.hasReached).toBe(true);
+
+    const lost: ProbeInternetAccessSelfCheck =
+      ProbeSelfChecksUtil.getInternetAccess(
+        selfChecks([{ internetAccessCheckEnabled: false }, { egress: LOST }]),
+      );
+
+    expect(lost.state).toBe(ProbeSelfCheckState.Failing);
+    expect(lost.loss?.lostAt).toBe(LOST.lostAt);
+    expect(lost.failingReplicaCount).toBe(1);
+  });
+
+  test("a probe that checks it and has not asked yet is not reported", () => {
+    for (const checks of [
+      selfChecks([{}]),
+      selfChecks([{ internetAccessCheckEnabled: true }]),
+      { replicas: [] },
+    ]) {
+      expect(ProbeSelfChecksUtil.getInternetAccess(checks).state).toBe(
+        ProbeSelfCheckState.NotReported,
+      );
+    }
+  });
+
+  test("the page is told that the check is turned off, and reads it back", () => {
+    const checks: ProbeSelfChecks = selfChecks([
+      { internetAccessCheckEnabled: false },
+      { egress: CONNECTED },
+    ]);
+
+    expect(checks.replicas[0]!.internetAccessCheckEnabled).toBe(false);
+    expect(checks.replicas[1]).not.toHaveProperty("internetAccessCheckEnabled");
+    expect(
+      ProbeSelfChecksUtil.fromJSON(
+        JSON.parse(JSON.stringify(ProbeSelfChecksUtil.toJSON(checks))),
+      ),
+    ).toEqual(checks);
+
+    // The server says it of every replica, checked or not.
+    const answered: ProbeSelfChecks = ProbeSelfChecksUtil.fromJSON({
+      replicas: [false, true].map((isEnabled: boolean): JSONObject => {
+        return {
+          icmpCapable: true,
+          playwrightReady: true,
+          internetAccessCheckEnabled: isEnabled,
+        };
+      }),
+    });
+
+    expect(answered.replicas[0]!.internetAccessCheckEnabled).toBe(false);
+    expect(answered.replicas[1]).not.toHaveProperty(
+      "internetAccessCheckEnabled",
     );
   });
 });

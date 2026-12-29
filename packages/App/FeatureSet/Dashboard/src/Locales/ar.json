@@ -70569,9 +70569,12 @@
   "Delivery Report Secret": "سر تقارير التسليم",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "أدخل نقطة نهاية HTTPS هذه في اشتراك موضوع AWS SNS الخاص بك لأحداث حالة تسليم الرسائل النصية.",
   "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "أدخل نقطة نهاية Webhook هذه في اشتراك Azure Event Grid الخاص بك لتقارير تسليم الرسائل النصية.",
+  "(lasts {{duration}})": "(لمدة {{duration}})",
+  "Check Turned Off": "الفحص متوقف",
   "Deleted alert": "تنبيه محذوف",
   "Deleted alert episode": "حلقة تنبيهات محذوفة",
   "Deleted incident": "حادثة محذوفة",
   "Deleted incident episode": "حلقة حوادث محذوفة",
-  "Deleted on-call policy": "سياسة مناوبة محذوفة"
+  "Deleted on-call policy": "سياسة مناوبة محذوفة",
+  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "لا يسأل هذا المسبار أي موقع على الإنترنت عمّا إذا كان متصلًا (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false)، لذا يُبلغ عن كل فحص فاشل كما هو."
 }

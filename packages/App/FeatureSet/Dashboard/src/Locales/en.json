@@ -70569,9 +70569,12 @@
   "Delivery Report Secret": "Delivery Report Secret",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.",
   "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.",
+  "(lasts {{duration}})": "(lasts {{duration}})",
+  "Check Turned Off": "Check Turned Off",
   "Deleted alert": "Deleted alert",
   "Deleted alert episode": "Deleted alert episode",
   "Deleted incident": "Deleted incident",
   "Deleted incident episode": "Deleted incident episode",
-  "Deleted on-call policy": "Deleted on-call policy"
+  "Deleted on-call policy": "Deleted on-call policy",
+  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is."
 }

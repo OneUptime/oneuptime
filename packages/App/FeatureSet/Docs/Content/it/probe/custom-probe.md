@@ -587,6 +587,7 @@ La sonda legge le sue impostazioni dal proprio ambiente all'avvio: modificane un
 | `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` | `25` | Quanti dispositivi di rete la sonda interroga contemporaneamente. Aumentala per una sonda che interroga molti dispositivi. |
 | `PROBE_MAX_CONCURRENT_TRACEROUTES` | `8` | Numero massimo di traceroute che la sonda esegue contemporaneamente dopo controlli di monitor di rete falliti, da 1 a 64. |
 | `PROBE_HOLD_RESULTS_WHEN_OFFLINE` | `true` | Impostala su `false` per segnalare ogni controllo fallito di un indirizzo pubblico mentre la sonda ha perso l'accesso a internet che aveva, invece di trattenerne il risultato finché la sonda non torna. Vedi [Quando una sonda perde l'accesso a internet](#quando-una-sonda-perde-laccesso-a-internet). |
+| `PROBE_INTERNET_ACCESS_CHECK_ENABLED` | `true` | Impostala su `false` in una rete senza accesso a internet: la sonda non chiede più a nessun sito su internet se è online, e segnala ogni controllo fallito così com'è. Vedi [Quando una sonda perde l'accesso a internet](#quando-una-sonda-perde-laccesso-a-internet). |
 
 I limiti entro cui gira un monitor sintetico (quanti contemporaneamente, la loro memoria e il loro disco) sono nella pagina [Monitor sintetico](/docs/monitor/synthetic-monitor).
 
@@ -725,7 +726,9 @@ Una sonda che raggiunge internet controlla di raggiungerlo ancora all'avvio e og
 
 Imposta `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false` per segnalare ogni controllo fallito così com'è. Una sonda che non ha raggiunto nessuno di questi siti dal suo avvio, come una in una rete isolata, non trattiene mai un risultato: segnala ogni controllo come ha sempre fatto.
 
-Per le sonde che esegue un OneUptime self-hosted, imposta `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` con Docker Compose (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` per la sonda il cui nome è in `GLOBAL_PROBE_2_NAME`) ed esegui `npm start`, oppure imposta `probes.<name>.holdResultsWhenOffline: false` nei valori del chart Helm ed esegui `helm upgrade`.
+In una rete tenuta fuori da internet, imposta `PROBE_INTERNET_ACCESS_CHECK_ENABLED=false`, così il tuo firewall non vede tentativi di raggiungere questi siti. La sonda non ne interroga più nessuno: né all'avvio, né ogni dieci minuti, né dopo un controllo fallito. Non prova nemmeno i server di posta di Google, Microsoft e Apple, come fa una sonda che non può inviare ping quando un server di posta su internet non risponde sulla porta 25. Segnala ogni controllo fallito così com'è, e la pagina di una sonda personalizzata dice **Controllo disattivato** in **Accesso a internet**.
+
+Per le sonde che esegue un OneUptime self-hosted, imposta `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` con Docker Compose (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` per la sonda il cui nome è in `GLOBAL_PROBE_2_NAME`) ed esegui `npm start`, oppure imposta `probes.<name>.holdResultsWhenOffline: false` nei valori del chart Helm ed esegui `helm upgrade`. `GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false` e `probes.<name>.internetAccessCheckEnabled: false` disattivano il controllo nello stesso modo.
 
 Quando più di una sonda controlla gli stessi monitor, OneUptime nomina anche una sonda che fallisce ciò che le altre superano: più dell'80% dei suoi controlli di almeno 10 monitor che un'altra sonda ha visto attivi negli ultimi 10 minuti. Lo dice Integrità di OneUptime, e la pagina di una sonda personalizzata in **Altre sonde**.
 
