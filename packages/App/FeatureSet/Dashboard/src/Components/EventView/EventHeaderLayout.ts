@@ -22,10 +22,13 @@ import { getHandDrawnButtonStateClassName } from "Common/UI/Components/Button/Bu
  *     and picks the container query that matches. Narrower, the buttons take
  *     a row of their own under the title, at the right, and on a phone they
  *     grow to fill it;
- *   - the ⋯ (the other states) is in the header's top-right corner at every
- *     width: at the end of the buttons beside the pills, and in the corner
- *     itself when the buttons are under the title - never left alone on a
- *     row after them;
+ *   - an event's other states open from a chevron joined to the main state
+ *     button, one button in two parts that grows and wraps as any other
+ *     (EVENT_HEADER_SPLIT_CLASS_NAME);
+ *   - a ⋯ of other actions, where a header has one (an exception's,
+ *     ExceptionSummary), is in its top-right corner at every width: at the
+ *     end of the buttons beside the pills, and in the corner itself when the
+ *     buttons are under the title - never left alone on a row after them;
  *   - under the title, the record's way through its states as one track;
  *   - then what the reader needs at a glance - how long, who is on it, what
  *     it is about - as labelled facts on a grid of two to five columns;
@@ -52,7 +55,7 @@ export const EVENT_HEADER_TEST_IDS: {
   titleWords: string;
   actions: string;
   buttons: string;
-  morePlace: string;
+  splitButton: string;
   track: string;
   facts: string;
   notice: string;
@@ -65,7 +68,7 @@ export const EVENT_HEADER_TEST_IDS: {
   titleWords: "event-header-title-words",
   actions: "event-header-actions",
   buttons: "event-header-buttons",
-  morePlace: "event-header-more-place",
+  splitButton: "event-header-split-button",
   track: "event-state-track",
   facts: "event-status-facts",
   notice: "event-header-notice",
@@ -136,7 +139,7 @@ export const EVENT_HEADER_BESIDE_WIDTHS_REM: ReadonlyArray<number> = [
  * phone's, and the facts' columns at each of their steps.
  *
  * tailwind-runtime-classes: [@container(min-width:{20..80..2}rem)]:{grid,grid-cols-[minmax(0,1fr)_auto],col-start-1,row-start-1,min-h-9,pe-0,col-span-2,row-start-2,col-start-2,w-auto,static,shrink-0}
- * tailwind-runtime-classes: [@container(min-width:36rem)]:{max-w-80,flex-none}
+ * tailwind-runtime-classes: [@container(min-width:36rem)]:{max-w-80,max-w-[22.25rem],flex-none}
  * tailwind-runtime-classes: [@container(min-width:{18,34,50,64}rem)]:grid-cols-{1..5}
  */
 export function atContainerWidth(widthRem: number, classes: string): string {
@@ -225,13 +228,24 @@ export const EVENT_HEADER_BUTTONS_CLASS_NAME: string =
  * both fit wrap onto rows of their own instead of each being cut to half a
  * row; wider, it keeps its own width, at most 20rem - room for the longest
  * of the header's own words in every language ("Отметить как
- * «Запланировано»", "علامت‌گذاری به‌عنوان زمان‌بندی‌شده"), so only a
- * project's own, longer state name is ever cut.
+ * «Запланировано»", "علامت‌گذاری به‌عنوان زمان‌بندی‌شده"). Only a state's name
+ * is ever longer (EVENT_HEADER_STATE_LABEL_CLASS_NAME), and its button grows
+ * taller with it.
  */
-export const EVENT_HEADER_BUTTON_CLASS_NAME: string = `inline-flex h-9 min-w-[7rem] max-w-full flex-auto select-none items-center justify-center gap-2 whitespace-nowrap rounded-md border px-3.5 text-sm font-semibold shadow-sm transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 ${atContainerWidth(
+export const EVENT_HEADER_BUTTON_CLASS_NAME: string = `inline-flex min-h-9 min-w-[7rem] max-w-full flex-auto select-none items-center justify-center gap-2 whitespace-nowrap rounded-md border px-3.5 py-1 text-sm font-semibold shadow-sm transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 ${atContainerWidth(
   EVENT_HEADER_PHONE_WIDTH_REM,
   "max-w-80 flex-none",
 )}`;
+
+/*
+ * The words of a state button. A project names its states as it likes, so a
+ * long one goes on to a second line instead of being cut: which state the
+ * button moves the record into is what it is there to say, and a phone has
+ * no pointer to read the rest by. What two lines do not hold is cut, and the
+ * whole is the button's title.
+ */
+export const EVENT_HEADER_STATE_LABEL_CLASS_NAME: string =
+  "line-clamp-2 whitespace-normal break-words";
 
 // The wrapper a locked button's reason is reached through: laid out as the button is.
 export const EVENT_HEADER_LOCKED_WRAPPER_CLASS_NAME: string = `inline-flex min-w-[7rem] max-w-full flex-auto rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 ${atContainerWidth(
@@ -244,6 +258,24 @@ export const EVENT_HEADER_MENU_WRAPPER_CLASS_NAME: string = `flex min-w-[7rem] m
   EVENT_HEADER_PHONE_WIDTH_REM,
   "max-w-80 flex-none",
 )}`;
+
+/*
+ * The main state button and the chevron that opens the other states, joined
+ * as one button in two parts: laid out as a button is, with the chevron's
+ * 2.25rem on top of the longest the button itself can be. The menu's own box
+ * is a flex box, so the chevron is exactly as tall as the button.
+ */
+export const EVENT_HEADER_SPLIT_CLASS_NAME: string = `flex min-w-[9.25rem] max-w-full flex-auto [&>div]:flex [&>div]:shrink-0 ${atContainerWidth(
+  EVENT_HEADER_PHONE_WIDTH_REM,
+  "max-w-[22.25rem] flex-none",
+)}`;
+
+// The main button beside its chevron: square where the two meet.
+export const EVENT_HEADER_SPLIT_BUTTON_CLASS_NAME: string =
+  "relative rounded-e-none focus-visible:z-10";
+
+const EVENT_HEADER_SPLIT_CHEVRON_BASE_CLASS_NAME: string =
+  "relative -ms-px inline-flex min-h-9 w-9 shrink-0 select-none items-center justify-center rounded-e-md border shadow-sm transition-colors duration-150 [@media(pointer:coarse)]:w-11 focus:outline-none focus-visible:z-10 focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2";
 
 export const EVENT_HEADER_PRIMARY_BUTTON_CLASS_NAME: string =
   "border-indigo-600 bg-indigo-600 text-white";
@@ -275,6 +307,26 @@ export const getEventHeaderButtonClassName: (data: {
     isLocked: data.isLocked,
     hoverClassName: data.isPrimary
       ? EVENT_HEADER_PRIMARY_BUTTON_HOVER_CLASS_NAME
+      : EVENT_HEADER_NEUTRAL_BUTTON_HOVER_CLASS_NAME,
+  })}`;
+};
+
+/*
+ * The chevron of the main state button, in the button's own colours, with a
+ * line between the two so it reads as a part of its own.
+ */
+export const getEventHeaderSplitChevronClassName: (data: {
+  isPrimary: boolean;
+  isLocked: boolean;
+}) => string = (data: { isPrimary: boolean; isLocked: boolean }): string => {
+  return `${EVENT_HEADER_SPLIT_CHEVRON_BASE_CLASS_NAME} ${
+    data.isPrimary
+      ? `${EVENT_HEADER_PRIMARY_BUTTON_CLASS_NAME} border-s-indigo-400`
+      : EVENT_HEADER_NEUTRAL_BUTTON_CLASS_NAME
+  } ${getHandDrawnButtonStateClassName({
+    isLocked: data.isLocked,
+    hoverClassName: data.isPrimary
+      ? "hover:bg-indigo-700"
       : EVENT_HEADER_NEUTRAL_BUTTON_HOVER_CLASS_NAME,
   })}`;
 };
@@ -439,6 +491,8 @@ export interface EventHeaderActionWidthInput {
   hasIcon: boolean;
   // A menu's button (Open channel) adds its chevron.
   hasMenu?: boolean | undefined;
+  // The main state button with the other states' chevron joined to it.
+  isSplit?: boolean | undefined;
 }
 
 export interface EventHeaderWidthInput {
@@ -509,6 +563,8 @@ const BUTTON_ICON_PX: number = 24;
 const BUTTON_MENU_CHEVRON_PX: number = 22;
 const BUTTON_MIN_WIDTH_PX: number = 112;
 const BUTTON_MAX_WIDTH_PX: number = 320;
+// The chevron joined to the main state button (w-9).
+const SPLIT_CHEVRON_WIDTH_PX: number = 36;
 const MORE_BUTTON_WIDTH_PX: number = 36;
 const GAP_PX: number = 8;
 const ROW_GAP_PX: number = 16;
@@ -532,7 +588,10 @@ export function estimateEventHeaderButtonWidthPx(
     (action.hasIcon ? BUTTON_ICON_PX : 0) +
     (action.hasMenu ? BUTTON_MENU_CHEVRON_PX : 0);
 
-  return Math.min(BUTTON_MAX_WIDTH_PX, Math.max(BUTTON_MIN_WIDTH_PX, width));
+  return (
+    Math.min(BUTTON_MAX_WIDTH_PX, Math.max(BUTTON_MIN_WIDTH_PX, width)) +
+    (action.isSplit ? SPLIT_CHEVRON_WIDTH_PX : 0)
+  );
 }
 
 export function estimateEventHeaderChipsWidthPx(

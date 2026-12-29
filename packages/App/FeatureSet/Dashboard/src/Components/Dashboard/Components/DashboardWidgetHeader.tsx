@@ -7,7 +7,7 @@ import {
 
 /*
  * The line above a list, a log stream or a map: the widget's title, and
- * what it holds beside it - "12 pods", "2 down · 5 sites".
+ * what it holds beside it - "12 pods", "1 offline · 2 degraded".
  *
  * A title wraps where the widget has the room for it. In a short one
  * (DashboardWidgetRoom) it keeps to one line and in a narrow one to two, cut
@@ -16,7 +16,7 @@ import {
  * (DashboardWidgetLine). What the widget holds is never cut and stays on one
  * line - squeezed by a long title in a narrow widget, "3 sites" broke in two
  * - and in a narrow one it says less, so the title keeps its words: a list's
- * number alone, a map's sites that are down.
+ * number alone, the worst of a map's sites.
  */
 export const DASHBOARD_WIDGET_HEADER_TITLE_CLASS_NAME: string =
   "text-xs font-medium text-gray-500 uppercase tracking-wider";
@@ -24,7 +24,7 @@ export const DASHBOARD_WIDGET_HEADER_TITLE_CLASS_NAME: string =
 export interface ComponentProps {
   title: string;
   summary?: string | undefined;
-  // What a narrow widget says of it: the number alone.
+  // What a narrow widget says of it: "12", "1 offline".
   narrowSummary?: string | undefined;
   summaryTestId?: string | undefined;
 }
@@ -34,7 +34,9 @@ const DashboardWidgetHeader: FunctionComponent<ComponentProps> = (
 ): ReactElement => {
   const { isShort, isNarrow }: DashboardWidgetRoom = useDashboardWidgetRoom();
   const isSummaryShortened: boolean =
-    isNarrow && props.narrowSummary !== undefined;
+    isNarrow &&
+    props.narrowSummary !== undefined &&
+    props.narrowSummary !== props.summary;
 
   let titleRoomClassName: string = "break-words";
 

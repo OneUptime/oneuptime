@@ -207,11 +207,13 @@ Usali per una pagina che unisca lo stato della tua infrastruttura alla telemetri
 
 ### Network Map
 
-I tuoi siti di rete disegnati sulla mappa del mondo, ciascuno fissato alla propria latitudine e longitudine e colorato in base allo stato dei monitor aggregato su di esso. I siti vicini condividono un indicatore con il conteggio stampato all'interno; un indicatore che rappresenta esattamente un sito apre quel sito quando ci fai clic.
+I tuoi siti di rete disegnati sulla mappa del mondo, ciascuno fissato alla propria latitudine e longitudine e colorato in base a come sta. I siti vicini condividono un indicatore con il conteggio stampato all'interno; un indicatore che rappresenta esattamente un sito apre quel sito quando ci fai clic.
+
+Un indicatore è rosso quando uno dei suoi siti è offline, ambra quando nessuno è offline ma uno è degradato, verde quando tutti i suoi siti che hanno uno stato sono operativi, e grigio quando nessuno ha ancora uno stato. Un sito che non ha ancora uno stato non cambia mai il colore di un indicatore: passa il puntatore sull'indicatore per leggere quanti dei suoi siti non ne hanno uno. La legenda sotto la mappa nomina i colori, e la (i) alla fine dice quando un indicatore prende ciascuno di essi.
 
 La mappa si inquadra sui siti che ha disegnato: una rete dentro un solo paese riempie l'inquadratura con quel paese, una distribuita su più continenti si apre sul mondo. Non ci sono controlli di zoom o di spostamento: un riquadro di dashboard è un'immagine, e la pagina Network Map sotto Network è il posto dove percorrere la gerarchia.
 
-Sopra la mappa indica quanti siti sono inattivi, perché un puntino rosso di due pixel tra duecento verdi non è qualcosa che si legga alla distanza da cui si guarda una dashboard. Sotto, una riga di copertura dice che cosa la mappa non mostra: i siti senza coordinate, e se è stato raggiunto il limite di righe.
+Sopra la mappa indica quanti siti sono offline e quanti degradati, perché un puntino rosso di due pixel tra duecento verdi non è qualcosa che si legga alla distanza da cui si guarda una dashboard. Sotto, una riga di copertura dice che cosa la mappa non mostra: i siti senza coordinate, e se è stato raggiunto il limite di righe.
 
 **Impostazioni**: titolo, vista mappa o elenco, numero massimo di siti disegnati, se stampare i nomi dei siti, e filtri per tipo di sito e per stato. I nomi dei siti si nascondono automaticamente quando la mappa diventa troppo affollata per leggerli; il tooltip continua a nominare ogni indicatore.
 

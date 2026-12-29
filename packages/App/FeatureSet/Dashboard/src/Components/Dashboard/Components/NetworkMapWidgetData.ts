@@ -1,7 +1,4 @@
 import {
-  ClusterColorKey,
-  decideClusterColorKey,
-  ClusterColorMember,
   clusterRadius,
   truncateMarkerLabel,
   resolveMarkerLabels,
@@ -10,6 +7,16 @@ import {
   LABEL_FONT_SIZE,
   MAX_LABELLED_MARKERS,
 } from "../../NetworkSite/SiteMapViewModel";
+import {
+  SiteHealth,
+  SiteHealthCounts,
+  countSiteHealth,
+  describeHealthCount,
+  describeSiteCluster,
+  describeSitesHealth,
+  healthOfSites,
+  siteHealthOf,
+} from "../../NetworkSite/SiteHealth";
 import {
   GeoCluster,
   GeoClusterPoint,
@@ -29,9 +36,7 @@ import {
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import {
   formatInline,
-  formatList,
   getGlobalTranslator,
-  translationKey,
   Translator,
 } from "Common/UI/Utils/TranslateTemplate";
 import { translateRecordName } from "Common/Utils/DefaultRecordNames";
@@ -75,51 +80,6 @@ const MAX_LATITUDE: number = 90;
 const MAX_LONGITUDE: number = 180;
 
 /*
- * Marker palette, mirroring SiteGeoMap so the widget and the full Network
- * Map page never disagree about what a color means.
- */
-export const NETWORK_MAP_COLORS: Record<ClusterColorKey, string> = {
-  none: "#9ca3af", // gray-400
-  ok: "#10b981", // emerald-500
-  down: "#ef4444", // red-500
-  mixed: "#f59e0b", // amber-500
-};
-
-export interface NetworkMapLegendEntry {
-  key: ClusterColorKey;
-  label: string;
-  color: string;
-}
-
-/*
- * Legend entries in the order a reader scans for trouble: healthy first,
- * then the two degrees of "look at me", then the absence of data. Each
- * label is English, looked up where the legend is drawn.
- */
-export const NETWORK_MAP_LEGEND: Array<NetworkMapLegendEntry> = [
-  {
-    key: "ok",
-    label: translationKey("Operational"),
-    color: NETWORK_MAP_COLORS.ok,
-  },
-  {
-    key: "mixed",
-    label: translationKey("Degraded"),
-    color: NETWORK_MAP_COLORS.mixed,
-  },
-  {
-    key: "down",
-    label: translationKey("Offline"),
-    color: NETWORK_MAP_COLORS.down,
-  },
-  {
-    key: "none",
-    label: translationKey("No status"),
-    color: NETWORK_MAP_COLORS.none,
-  },
-];
-
-/*
  * A NetworkSite row as the widget's fetch hands it over — every field
  * optional, because ModelAPI returns Postgres NULLs as null and a site that
  * has never been rolled up carries no status at all.
@@ -134,6 +94,7 @@ export interface NetworkMapSiteInput {
   statusColor?: string | null | undefined;
   statusPriority?: number | null | undefined;
   isOperational?: boolean | null | undefined;
+  isOffline?: boolean | null | undefined;
 }
 
 // A site the widget can actually draw: identified, named and placeable.
@@ -146,11 +107,11 @@ export interface NetworkMapSite {
   statusName: string;
   /*
    * The customer's own color for this status, when they set one. Null means
-   * "use the palette" — the health key decides instead.
+   * "use the palette" — the health decides instead.
    */
   statusColor: string | null;
   statusPriority: number;
-  isOperational: boolean | null;
+  health: SiteHealth;
 }
 
 export interface NetworkMapSitesResult {
@@ -243,8 +204,10 @@ export const toNetworkMapSites: (
         typeof statusPriority === "number" && Number.isFinite(statusPriority)
           ? statusPriority
           : 0,
-      isOperational:
-        typeof row?.isOperational === "boolean" ? row.isOperational : null,
+      health: siteHealthOf({
+        isOperational: row?.isOperational,
+        isOffline: row?.isOffline,
+      }),
     });
   }
 
@@ -333,15 +296,15 @@ export interface NetworkMapMarker {
   ids: Array<string>;
   count: number;
   screenRadius: number;
-  colorKey: ClusterColorKey;
   /*
-   * The color actually painted. A marker that stands for ONE site uses that
-   * site's own status color when the customer set one, so a bespoke
-   * "Maintenance" status looks the same here as everywhere else in the
-   * product. Clusters fall back to the palette — mixing two customer colors
-   * into one dot would say nothing true about either.
+   * How the sites it stands for are together, which is all it is colored by
+   * (SITE_HEALTH_COLORS), one site or many: never the project's status color.
+   * A project can name a status anything and color it anything, so painting
+   * one site's own hex would mean the same status is one color alone and
+   * another inside a cluster — and a third on the Network Map page. The
+   * legend under the map only tells the truth if every marker obeys it.
    */
-  color: string;
+  health: SiteHealth;
   /** Name drawn under the marker, or "" when this marker gets no label. */
   label: string;
   /*
@@ -355,53 +318,30 @@ export interface NetworkMapMarker {
 }
 
 /*
- * What a marker says under the pointer, in the reader's words: a site's
- * name, type and status, set apart as their language does ("·", "•" in
- * Persian), or a cluster's count and its first names, as the Network Map
- * page words them.
+ * What a marker says under the pointer, in the reader's words, its facts set
+ * apart as their language does ("·", "•" in Persian): a site's name, type
+ * and status, or how many sites there are, how they are and which.
  */
-const clusterTooltip: (
-  cluster: GeoCluster,
-  siteById: Map<string, NetworkMapSite>,
+const describeMarker: (
+  sites: Array<NetworkMapSite>,
   translator: Translator,
 ) => string = (
-  cluster: GeoCluster,
-  siteById: Map<string, NetworkMapSite>,
+  sites: Array<NetworkMapSite>,
   translator: Translator,
 ): string => {
-  if (cluster.ids.length === 1) {
-    const site: NetworkMapSite | undefined = siteById.get(cluster.ids[0]!);
-    if (!site) {
-      return "";
-    }
-    const parts: Array<string> = [site.name];
-    if (site.siteType) {
-      parts.push(site.siteType);
-    }
-    parts.push(site.statusName);
-    return formatInline(parts, translator);
+  const [site]: Array<NetworkMapSite> = sites;
+  if (site && sites.length === 1) {
+    return formatInline(
+      [site.name, site.siteType, site.statusName].filter(
+        (part: string): boolean => {
+          return Boolean(part);
+        },
+      ),
+      translator,
+    );
   }
 
-  const names: Array<string> = cluster.ids
-    .slice(0, 5)
-    .map((id: string): string => {
-      return siteById.get(id)?.name || getUnnamedSiteText(translator);
-    });
-  const more: number = cluster.ids.length - names.length;
-
-  return more > 0
-    ? translator.translateTemplate(
-        "{{count}} sites: {{names}}, +{{more}} more",
-        {
-          count: translator.formatNumber(cluster.totalCount),
-          names: formatList(names, translator),
-          more: translator.formatNumber(more),
-        },
-      )
-    : translator.translateTemplate("{{count}} sites: {{names}}", {
-        count: translator.formatNumber(cluster.totalCount),
-        names: formatList(names, translator),
-      });
+  return formatInline(describeSiteCluster(sites, translator), translator);
 };
 
 export interface BuildNetworkMapMarkersInput {
@@ -509,15 +449,6 @@ export const buildNetworkMapMarkers: (
           return site !== undefined;
         });
 
-      const colorKey: ClusterColorKey = decideClusterColorKey(
-        members.map((site: NetworkMapSite): ClusterColorMember => {
-          return {
-            statusPriority: site.statusPriority,
-            isOperational: site.isOperational,
-          };
-        }),
-      );
-
       const single: NetworkMapSite | undefined =
         members.length === 1 ? members[0] : undefined;
 
@@ -535,19 +466,16 @@ export const buildNetworkMapMarkers: (
         ids: cluster.ids,
         count: cluster.totalCount,
         screenRadius: clusterRadius(cluster.totalCount),
-        colorKey: colorKey,
-        /*
-         * Always the widget's own palette, never the project's status color.
-         * A project can name a status anything and color it anything, so
-         * painting one site's own hex would mean the same status is one
-         * color alone and another inside a cluster — and a third on the
-         * Network Map page, which has always used this palette. The legend
-         * under the map only tells the truth if every marker obeys it.
-         */
-        color: NETWORK_MAP_COLORS[colorKey],
+        health: healthOfSites(
+          countSiteHealth(
+            members.map((site: NetworkMapSite): SiteHealth => {
+              return site.health;
+            }),
+          ),
+        ),
         label: showLabels && single ? truncateMarkerLabel(single.name) : "",
         labelPlacement: null,
-        tooltip: clusterTooltip(cluster, siteById, translator),
+        tooltip: describeMarker(members, translator),
       };
     },
   );
@@ -574,7 +502,7 @@ export const buildNetworkMapMarkers: (
         ids: marker.ids,
         count: marker.count,
         screenRadius: marker.screenRadius,
-        colorKey: marker.colorKey,
+        health: marker.health,
         isContainer: false,
         isApproximate: false,
         label: marker.label,
@@ -605,43 +533,84 @@ export const buildNetworkMapMarkers: (
   });
 };
 
-export interface NetworkMapStatusSummary {
-  total: number;
-  operational: number;
-  down: number;
-  unknown: number;
-}
+const countNetworkMapHealth: (
+  sites: Array<NetworkMapSite>,
+) => SiteHealthCounts = (sites: Array<NetworkMapSite>): SiteHealthCounts => {
+  return countSiteHealth(
+    sites.map((site: NetworkMapSite): SiteHealth => {
+      return site.health;
+    }),
+  );
+};
 
 /**
- * How the drawn sites are doing, counted rather than colored. The widget
- * prints this above the map so a reader who cannot pick a two-pixel red dot
- * out of two hundred green ones still learns that one is red.
+ * What is wrong with the drawn sites, the worst first: "1 offline", "2
+ * degraded". None with nothing wrong. A narrow widget has room for the first
+ * alone.
  */
-export const networkMapStatusSummary: (
+export const describeNetworkMapTroubles: (
   sites: Array<NetworkMapSite>,
-) => NetworkMapStatusSummary = (
+  translator?: Translator,
+) => Array<string> = (
   sites: Array<NetworkMapSite>,
-): NetworkMapStatusSummary => {
-  let operational: number = 0;
-  let down: number = 0;
-  let unknown: number = 0;
+  translator: Translator = getGlobalTranslator(),
+): Array<string> => {
+  const counts: SiteHealthCounts = countNetworkMapHealth(sites);
 
-  for (const site of sites) {
-    if (site.isOperational === true) {
-      operational++;
-    } else if (site.isOperational === false) {
-      down++;
-    } else {
-      unknown++;
-    }
-  }
+  return (["offline", "degraded"] as Array<SiteHealth>)
+    .filter((health: SiteHealth): boolean => {
+      return counts[health] > 0;
+    })
+    .map((health: SiteHealth): string => {
+      return describeHealthCount(health, counts[health], translator);
+    });
+};
 
-  return {
-    total: sites.length,
-    operational: operational,
-    down: down,
-    unknown: unknown,
-  };
+/**
+ * How the drawn sites are doing, counted rather than colored: "1 offline ·
+ * 2 degraded". The widget prints this above the map so a reader who cannot
+ * pick a two-pixel red dot out of two hundred green ones still learns that
+ * one is red. With nothing wrong it is the number of sites, which the line
+ * under the map gives either way.
+ */
+export const describeNetworkMapHealth: (
+  sites: Array<NetworkMapSite>,
+  translator?: Translator,
+) => string = (
+  sites: Array<NetworkMapSite>,
+  translator: Translator = getGlobalTranslator(),
+): string => {
+  const troubles: Array<string> = describeNetworkMapTroubles(sites, translator);
+
+  return troubles.length > 0
+    ? formatInline(troubles, translator)
+    : translator.translatePlural(
+        { one: "{{count}} site", other: "{{count}} sites" },
+        sites.length,
+      );
+};
+
+/** What a screen reader is told the map is, in place of its picture. */
+export const describeNetworkMap: (
+  sites: Array<NetworkMapSite>,
+  translator?: Translator,
+) => string = (
+  sites: Array<NetworkMapSite>,
+  translator: Translator = getGlobalTranslator(),
+): string => {
+  return translator.translatePlural(
+    {
+      one: "World map of {{count}} network site: {{health}}",
+      other: "World map of {{count}} network sites: {{health}}",
+    },
+    sites.length,
+    {
+      health: formatInline(
+        describeSitesHealth(countNetworkMapHealth(sites), translator),
+        translator,
+      ),
+    },
+  );
 };
 
 export interface NetworkMapCoverageInput {

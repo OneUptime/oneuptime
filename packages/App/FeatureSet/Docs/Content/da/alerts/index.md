@@ -125,7 +125,7 @@ Dens regler, dens ejere, dens feed og dens første tilstand sker stadig i begge 
 
 - **Bekræft** siger, at nogen tager sig af den. Det forhindrer advarslens vagtpolitikker i at tilkalde det næste niveau.
 - **Løs** lukker den. Advarslen forlader **Aktive advarsler**, og dens påmindelser stopper.
-- **Skift tilstand til**, i menuen **⋯** ved siden af dem, flytter den til en af dine egne tilstande, som "Under undersøgelse".
+- **Markér som {{state}}** flytter den til en af dine egne tilstande, som "Under undersøgelse". Det er den primære knap, når den tilstand er den næste i din rækkefølge; pilen på den primære knap viser de andre tilstande.
 - **Erklær hændelse** åbner en ny hændelse, udfyldt på forhånd fra advarslen, når det viser sig, at problemet rammer brugerne. Se [Tilknyttede advarsler](/docs/incidents/linked-alerts).
 
 Et skift til en anden tilstand beder dig bekræfte, med en valgfri privat note foldet sammen under **Tilføj en privat note**. Når du løser den fra dens hoved, er **Tilføj grundårsagen** også foldet sammen: hvorfor den skete, som bliver advarslens grundårsag, og som OneUptime AI's undersøgelse af den holdes op mod. Hvad hver tilstand gør, står på [Advarselstilstande og alvorsgrader](/docs/alerts/states-and-severities).

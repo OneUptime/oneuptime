@@ -547,13 +547,11 @@ describe("a map of the network's sites", () => {
   const site: (
     name: string,
     latitude: number,
-    status: string,
-    isOffline: boolean,
+    status: "Operational" | "Degraded" | "Offline",
   ) => JSONObject = (
     name: string,
     latitude: number,
-    status: string,
-    isOffline: boolean,
+    status: "Operational" | "Degraded" | "Offline",
   ): JSONObject => {
     return {
       _id: ObjectID.generate().toString(),
@@ -562,8 +560,8 @@ describe("a map of the network's sites", () => {
       longitude: 4.9,
       currentMonitorStatus: {
         name: status,
-        isOperationalState: !isOffline,
-        isOfflineState: isOffline,
+        isOperationalState: status === "Operational",
+        isOfflineState: status === "Offline",
       },
     };
   };
@@ -586,38 +584,54 @@ describe("a map of the network's sites", () => {
     return screen.getByTestId("network-map-widget-summary");
   };
 
-  test("as it is added: how many sites are down of how many, and what each color means under it", async () => {
+  test("as it is added: what is wrong with its sites, and what each color means under it", async () => {
     listsAre([
-      site("Amsterdam", 52.37, "Offline", true),
-      site("Utrecht", 48.09, "Operational", false),
+      site("Amsterdam", 52.37, "Offline"),
+      site("Utrecht", 48.09, "Degraded"),
+      site("Zwolle", 43.51, "Operational"),
     ]);
 
     const summary: HTMLElement = await drawMap(AS_ADDED);
 
-    expect(summary.textContent).toBe("1 down · 2 sites");
-    expect(screen.getByText("Operational")).toBeInTheDocument();
+    expect(summary.textContent).toBe("1 offline · 1 degraded");
+    expect(screen.getByTestId("site-health-legend")).toHaveTextContent(
+      "Operational",
+    );
     expect(
       screen.getByTestId("network-map-widget-coverage"),
     ).toBeInTheDocument();
   });
 
-  test("the smallest is all map: it says how many are down, and leaves its legend out", async () => {
+  test("the smallest is all map: it says the worst of it, and leaves its legend out", async () => {
     listsAre([
-      site("Amsterdam", 52.37, "Offline", true),
-      site("Utrecht", 48.09, "Operational", false),
+      site("Amsterdam", 52.37, "Offline"),
+      site("Utrecht", 48.09, "Degraded"),
+      site("Zwolle", 43.51, "Operational"),
     ]);
 
     const summary: HTMLElement = await drawMap(SMALLEST);
 
-    expect(summary.textContent).toBe("1 down");
-    expect(summary).toHaveAttribute("title", "1 down · 2 sites");
+    expect(summary.textContent).toBe("1 offline");
+    expect(summary).toHaveAttribute("title", "1 offline · 1 degraded");
     expect(screen.queryByTestId("network-map-widget-coverage")).toBeNull();
     // No legend: a marker's own tooltip says its site's status.
-    expect(screen.queryByText("Degraded")).toBeNull();
+    expect(screen.queryByTestId("site-health-legend")).toBeNull();
+  });
+
+  test("with one thing wrong the smallest one says it whole, once", async () => {
+    listsAre([
+      site("Utrecht", 48.09, "Degraded"),
+      site("Zwolle", 43.51, "Operational"),
+    ]);
+
+    const summary: HTMLElement = await drawMap(SMALLEST);
+
+    expect(summary.textContent).toBe("1 degraded");
+    expect(summary).not.toHaveAttribute("title");
   });
 
   test("with every site up, the smallest one says how many there are", async () => {
-    listsAre([site("Utrecht", 52.09, "Operational", false)]);
+    listsAre([site("Utrecht", 52.09, "Operational")]);
 
     const summary: HTMLElement = await drawMap(SMALLEST);
 

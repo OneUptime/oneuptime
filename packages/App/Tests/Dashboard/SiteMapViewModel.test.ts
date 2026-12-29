@@ -13,10 +13,7 @@ import {
   parallelLinkOffset,
   CONTAINER_COLLISION_FACTOR,
   CONTAINER_SIDE_FACTOR,
-  ClusterColorKey,
-  ClusterColorMember,
   GENERIC_SITE_TYPE_LABEL,
-  HealthTone,
   MAX_CLUSTER_RADIUS,
   MAX_LABELLED_MARKERS,
   MAX_MARKER_LABEL_CHARS,
@@ -38,8 +35,6 @@ import {
   clusterCellSize,
   clusterRadius,
   collisionRadiusOfMarker,
-  colorKeyForTone,
-  decideClusterColorKey,
   describeMapCoverage,
   describeMarkerHealth,
   describeMarkerSite,
@@ -51,10 +46,9 @@ import {
   mapPinFingerprint,
   pluralizeSiteType,
   markerCountForSite,
-  markerToneForSite,
+  markerHealthForSite,
   resolveMarkerLabels,
   truncateMarkerLabel,
-  unitRollupTone,
 } from "../../FeatureSet/Dashboard/src/Components/NetworkSite/SiteMapViewModel";
 import { MARKER_CLEARANCE } from "../../FeatureSet/Dashboard/src/Components/NetworkSite/Geo/MarkerLayout";
 import {
@@ -79,8 +73,9 @@ import { FastestRun, fastestRun } from "Common/Tests/Helpers/FastestRun";
 
 /*
  * Pins the SiteGeoMap view-model: pin building on the single world
- * projection, the cluster color decision matrix, the sqrt-scaled radius
- * clamp, and the zoom-awareness that makes zooming worth doing — markers
+ * projection, what a marker says and is colored by (the rule itself is
+ * pinned in SiteHealth.test.ts), the sqrt-scaled radius clamp, and the
+ * zoom-awareness that makes zooming worth doing — markers
  * that stay the same size on screen, and a cluster grid that lets a lump of
  * nearby sites break apart as you zoom into it.
  *
@@ -97,13 +92,6 @@ function site(
   statusPriority: number = 0,
 ): PinnableSite {
   return { id, latitude, longitude, statusPriority };
-}
-
-function member(
-  statusPriority: number | null | undefined,
-  isOperational: boolean | null | undefined,
-): ClusterColorMember {
-  return { statusPriority, isOperational };
 }
 
 describe("buildPins", () => {
@@ -218,69 +206,6 @@ describe("buildPins", () => {
       site("sydney", -33.87, 151.21),
     ]);
     expect(result.pins[0]!.x).not.toBeCloseTo(result.pins[1]!.x, 3);
-  });
-});
-
-describe("decideClusterColorKey", () => {
-  test("no members means no status: 'none'", () => {
-    expect(decideClusterColorKey([])).toBe("none");
-  });
-
-  test("all statusless (priority 0/null, no operational verdict): 'none'", () => {
-    expect(decideClusterColorKey([member(0, null)])).toBe("none");
-    expect(
-      decideClusterColorKey([member(0, null), member(null, undefined)]),
-    ).toBe("none");
-    expect(decideClusterColorKey([member(undefined, null)])).toBe("none");
-    // Non-finite priorities count as 0.
-    expect(decideClusterColorKey([member(Number.NaN, null)])).toBe("none");
-  });
-
-  test("every member operational: 'ok'", () => {
-    expect(decideClusterColorKey([member(1, true)])).toBe("ok");
-    expect(decideClusterColorKey([member(1, true), member(2, true)])).toBe(
-      "ok",
-    );
-    // Operational wins over a zero priority — health is known.
-    expect(decideClusterColorKey([member(0, true)])).toBe("ok");
-  });
-
-  test("ANY member down: 'down' — an outage is never hidden", () => {
-    expect(decideClusterColorKey([member(3, false)])).toBe("down");
-    expect(decideClusterColorKey([member(1, true), member(3, false)])).toBe(
-      "down",
-    );
-    expect(decideClusterColorKey([member(0, null), member(3, false)])).toBe(
-      "down",
-    );
-    // Even a zero-priority down member turns the cluster red.
-    expect(decideClusterColorKey([member(0, false), member(0, null)])).toBe(
-      "down",
-    );
-  });
-
-  test("partial/unknown health: 'mixed'", () => {
-    // Some operational, some without a verdict.
-    expect(decideClusterColorKey([member(1, true), member(0, null)])).toBe(
-      "mixed",
-    );
-    // A meaningful (non-zero) priority without an operational verdict.
-    expect(decideClusterColorKey([member(3, null)])).toBe("mixed");
-    expect(decideClusterColorKey([member(0, null), member(2, null)])).toBe(
-      "mixed",
-    );
-  });
-
-  test("is deterministic and order-independent", () => {
-    const members: Array<ClusterColorMember> = [
-      member(1, true),
-      member(0, null),
-      member(2, true),
-    ];
-    const reversed: Array<ClusterColorMember> = [...members].reverse();
-    const forward: ClusterColorKey = decideClusterColorKey(members);
-    expect(decideClusterColorKey(members)).toBe(forward);
-    expect(decideClusterColorKey(reversed)).toBe(forward);
   });
 });
 
@@ -601,6 +526,7 @@ function mapSite(
     longitude: 0,
     statusPriority: 0,
     isOperational: null,
+    isOffline: null,
     parentBreadcrumb: "",
     isContainer: true,
     isDerivedLocation: false,
@@ -608,77 +534,30 @@ function mapSite(
     unlocatedDescendantCount: 0,
     totalUnits: 0,
     operationalUnits: 0,
+    degradedUnits: 0,
+    offlineUnits: 0,
     childSiteCount: 0,
     ...overrides,
   };
 }
 
-describe("unitRollupTone", () => {
-  test("a level with no units has no tone to report", () => {
-    expect(unitRollupTone({ totalUnits: 0, operationalUnits: 0 })).toBe("none");
-    expect(unitRollupTone({ totalUnits: -4, operationalUnits: 2 })).toBe(
-      "none",
-    );
+describe("markerHealthForSite", () => {
+  test("a container with units is coloured by them", () => {
     expect(
-      unitRollupTone({ totalUnits: Number.NaN, operationalUnits: 0 }),
-    ).toBe("none");
-  });
-
-  test("everything up is ok", () => {
-    expect(unitRollupTone({ totalUnits: 69, operationalUnits: 69 })).toBe("ok");
-    expect(unitRollupTone({ totalUnits: 1, operationalUnits: 1 })).toBe("ok");
-  });
-
-  /*
-   * Half or more down is an outage, not a wobble. This is the exact rule
-   * the site card leads with, and the map reads it from the same function
-   * so a region cannot be red on its card and amber on its marker.
-   */
-  test("half or more down is an outage", () => {
-    expect(unitRollupTone({ totalUnits: 4, operationalUnits: 2 })).toBe("down");
-    expect(unitRollupTone({ totalUnits: 4, operationalUnits: 1 })).toBe("down");
-    expect(unitRollupTone({ totalUnits: 69, operationalUnits: 0 })).toBe(
-      "down",
-    );
-    expect(unitRollupTone({ totalUnits: 1, operationalUnits: 0 })).toBe("down");
-  });
-
-  test("a minority down is degraded", () => {
-    expect(unitRollupTone({ totalUnits: 4, operationalUnits: 3 })).toBe("warn");
-    expect(unitRollupTone({ totalUnits: 100, operationalUnits: 99 })).toBe(
-      "warn",
-    );
-  });
-
-  test("more healthy units than exist cannot invent a healthier tone", () => {
-    expect(unitRollupTone({ totalUnits: 4, operationalUnits: 99 })).toBe("ok");
-    expect(unitRollupTone({ totalUnits: 4, operationalUnits: -2 })).toBe(
-      "down",
-    );
-  });
-});
-
-describe("colorKeyForTone", () => {
-  test("the card's warn is the map's mixed; everything else is itself", () => {
-    expect(colorKeyForTone("warn")).toBe("mixed");
-    expect(colorKeyForTone("ok")).toBe("ok");
-    expect(colorKeyForTone("down")).toBe("down");
-    expect(colorKeyForTone("none")).toBe("none");
-  });
-});
-
-describe("markerToneForSite", () => {
-  test("a container with units is coloured by its rollup", () => {
-    expect(
-      markerToneForSite(
-        mapSite({ id: "a", totalUnits: 100, operationalUnits: 97 }),
+      markerHealthForSite(
+        mapSite({
+          id: "a",
+          totalUnits: 100,
+          operationalUnits: 97,
+          offlineUnits: 3,
+        }),
       ),
-    ).toBe("warn");
+    ).toBe("degraded");
     expect(
-      markerToneForSite(
-        mapSite({ id: "b", totalUnits: 69, operationalUnits: 0 }),
+      markerHealthForSite(
+        mapSite({ id: "b", totalUnits: 69, offlineUnits: 69 }),
       ),
-    ).toBe("down");
+    ).toBe("offline");
   });
 
   /*
@@ -687,42 +566,66 @@ describe("markerToneForSite", () => {
    * which made every marker on a large estate red and the colour useless.
    */
   test("a mostly-healthy container does not read as an outage", () => {
-    const tone: HealthTone = markerToneForSite(
-      mapSite({
-        id: "a",
-        totalUnits: 200,
-        operationalUnits: 197,
-        isOperational: false,
-      }),
-    );
-    expect(tone).toBe("warn");
+    expect(
+      markerHealthForSite(
+        mapSite({
+          id: "a",
+          totalUnits: 200,
+          operationalUnits: 197,
+          offlineUnits: 3,
+          isOperational: false,
+          isOffline: true,
+        }),
+      ),
+    ).toBe("degraded");
+  });
+
+  // #22003: units nobody has polled yet read as down, and the region red.
+  test("a container whose other units have no status yet is healthy", () => {
+    expect(
+      markerHealthForSite(
+        mapSite({
+          id: "a",
+          totalUnits: 40,
+          operationalUnits: 4,
+          isOperational: true,
+        }),
+      ),
+    ).toBe("operational");
   });
 
   test("a container with no units falls back to its own health", () => {
-    expect(markerToneForSite(mapSite({ id: "a", isOperational: false }))).toBe(
-      "down",
+    expect(
+      markerHealthForSite(
+        mapSite({ id: "a", isOperational: false, isOffline: true }),
+      ),
+    ).toBe("offline");
+    expect(
+      markerHealthForSite(
+        mapSite({ id: "d", isOperational: false, isOffline: false }),
+      ),
+    ).toBe("degraded");
+    expect(markerHealthForSite(mapSite({ id: "b", isOperational: true }))).toBe(
+      "operational",
     );
-    expect(markerToneForSite(mapSite({ id: "b", isOperational: true }))).toBe(
-      "ok",
-    );
-    expect(markerToneForSite(mapSite({ id: "c", isOperational: null }))).toBe(
+    expect(markerHealthForSite(mapSite({ id: "c", isOperational: null }))).toBe(
       "none",
     );
   });
 
   test("a single site is coloured by its own status, not by a rollup", () => {
     expect(
-      markerToneForSite(
+      markerHealthForSite(
         mapSite({
           id: "u1",
           isContainer: false,
           isUnitLevel: true,
           totalUnits: 1,
-          operationalUnits: 0,
+          offlineUnits: 1,
           isOperational: true,
         }),
       ),
-    ).toBe("ok");
+    ).toBe("operational");
   });
 });
 
@@ -745,48 +648,48 @@ describe("markerCountForSite", () => {
 });
 
 describe("describeMarkerHealth", () => {
-  test("a healthy container counts what is up", () => {
+  test("a container counts its units", () => {
     expect(
       describeMarkerHealth(
         mapSite({ id: "a", totalUnits: 12, operationalUnits: 12 }),
       ),
-    ).toBe("12 units operational");
+    ).toEqual(["12 units operational"]);
     expect(
       describeMarkerHealth(
-        mapSite({ id: "b", totalUnits: 1, operationalUnits: 1 }),
+        mapSite({
+          id: "b",
+          totalUnits: 69,
+          operationalUnits: 62,
+          degradedUnits: 1,
+          offlineUnits: 4,
+        }),
       ),
-    ).toBe("1 unit operational");
-  });
-
-  test("an unhealthy container counts what is down", () => {
-    expect(
-      describeMarkerHealth(
-        mapSite({ id: "a", totalUnits: 69, operationalUnits: 0 }),
-      ),
-    ).toBe("69 of 69 units down");
-    expect(
-      describeMarkerHealth(
-        mapSite({ id: "b", totalUnits: 4, operationalUnits: 3 }),
-      ),
-    ).toBe("1 of 4 units down");
+    ).toEqual(["4 of 69 units offline", "1 degraded", "2 with no status yet"]);
   });
 
   test("a single site says how it is, not how many of it there are", () => {
+    const unit: (overrides: Partial<MapSiteView>) => MapSiteView = (
+      overrides: Partial<MapSiteView>,
+    ): MapSiteView => {
+      return mapSite({
+        id: "u",
+        isContainer: false,
+        totalUnits: 1,
+        ...overrides,
+      });
+    };
+    expect(describeMarkerHealth(unit({ isOperational: true }))).toEqual([
+      "Operational",
+    ]);
     expect(
-      describeMarkerHealth(
-        mapSite({ id: "u", isContainer: false, isOperational: true }),
-      ),
-    ).toBe("Operational");
+      describeMarkerHealth(unit({ isOperational: false, isOffline: true })),
+    ).toEqual(["Offline"]);
     expect(
-      describeMarkerHealth(
-        mapSite({ id: "u", isContainer: false, isOperational: false }),
-      ),
-    ).toBe("Down");
-    expect(
-      describeMarkerHealth(
-        mapSite({ id: "u", isContainer: false, isOperational: null }),
-      ),
-    ).toBe("No status yet");
+      describeMarkerHealth(unit({ isOperational: false, isOffline: false })),
+    ).toEqual(["Degraded"]);
+    expect(describeMarkerHealth(unit({ isOperational: null }))).toEqual([
+      "No status yet",
+    ]);
   });
 });
 
@@ -799,11 +702,13 @@ describe("describeMarkerSite", () => {
           name: "Region 1000",
           siteType: "Region",
           totalUnits: 69,
-          operationalUnits: 0,
+          offlineUnits: 67,
           childSiteCount: 4,
         }),
       ),
-    ).toBe("Region 1000 — Region · 69 of 69 units down · 4 sites");
+    ).toBe(
+      "Region 1000 — Region · 67 of 69 units offline · 2 with no status yet · 4 sites",
+    );
   });
 
   /*
@@ -1041,6 +946,25 @@ describe("describeMapCoverage", () => {
     ).toBe("1 market on the map");
   });
 
+  test.each([
+    [6, 6, "6 sites on the map"],
+    [1, 1, "1 site on the map"],
+    [2, 6, "2 of 6 sites in view"],
+  ])(
+    "a level of mixed types counts sites: %i of %i",
+    (inViewCount: number, markerCount: number, expected: string) => {
+      expect(
+        describeMapCoverage({
+          mode: "grouped",
+          markerCount: markerCount,
+          inViewCount: inViewCount,
+          siteCount: markerCount,
+          childTypeLabel: GENERIC_SITE_TYPE_LABEL,
+        }),
+      ).toBe(expected);
+    },
+  );
+
   /*
    * In the flat view a marker really is one site, so the old wording is
    * still the true one — and counting containers as "sites" would be the
@@ -1076,7 +1000,7 @@ describe("buildMapMarkers", () => {
       latitude: 32,
       longitude: -96,
       totalUnits: 69,
-      operationalUnits: 0,
+      offlineUnits: 69,
       isDerivedLocation: true,
     }),
     mapSite({
@@ -1196,9 +1120,86 @@ describe("buildMapMarkers", () => {
     );
     expect(byId.get("r1")!.label).toBe("Region 1000");
     expect(byId.get("r1")!.count).toBe(69);
-    expect(byId.get("r1")!.colorKey).toBe("down");
-    expect(byId.get("r2")!.colorKey).toBe("ok");
-    expect(byId.get("r1")!.tooltip).toContain("69 of 69 units down");
+    expect(byId.get("r1")!.health).toBe("offline");
+    expect(byId.get("r2")!.health).toBe("operational");
+    expect(byId.get("r1")!.tooltip).toContain("69 of 69 units offline");
+  });
+
+  /*
+   * #22003: a cluster of operational sites and one nothing has polled yet
+   * was amber, "Degraded" by the legend, over sites that were all fine.
+   */
+  test("all-sites mode colors a cluster by the sites that have a status", () => {
+    const near: (
+      id: string,
+      name: string,
+      status: Partial<MapSiteView>,
+    ) => MapSiteView = (
+      id: string,
+      name: string,
+      status: Partial<MapSiteView>,
+    ): MapSiteView => {
+      return mapSite({
+        id,
+        name,
+        isContainer: false,
+        latitude: 32,
+        longitude: -96,
+        ...status,
+      });
+    };
+    const clusterOf: (sites: Array<MapSiteView>) => MapMarker = (
+      sites: Array<MapSiteView>,
+    ): MapMarker => {
+      const markers: Array<MapMarker> = buildMapMarkers({
+        sites: sites,
+        mode: "all",
+        cellSize: CLUSTER_CELL_SIZE,
+      });
+      expect(markers).toHaveLength(1);
+      return markers[0]!;
+    };
+    const up: MapSiteView = near("s1", "Dallas", { isOperational: true });
+    const unpolled: MapSiteView = near("s2", "Austin", {});
+    const degraded: MapSiteView = near("s3", "Waco", {
+      isOperational: false,
+      isOffline: false,
+    });
+    const offline: MapSiteView = near("s4", "Tyler", {
+      isOperational: false,
+      isOffline: true,
+    });
+
+    const healthy: MapMarker = clusterOf([up, unpolled]);
+    expect(healthy.health).toBe("operational");
+    expect(healthy.tooltip).toBe(
+      "2 sites · 1 operational · 1 with no status yet · Dallas, Austin",
+    );
+
+    expect(clusterOf([up, unpolled, degraded]).health).toBe("degraded");
+    expect(clusterOf([up, unpolled, degraded, offline]).health).toBe("offline");
+    expect(clusterOf([unpolled, { ...unpolled, id: "s5" }]).health).toBe(
+      "none",
+    );
+  });
+
+  test("a lone site in all-sites mode says where it belongs and how it is", () => {
+    const [marker]: Array<MapMarker> = buildMapMarkers({
+      sites: [
+        mapSite({
+          id: "s1",
+          name: "Dallas",
+          isContainer: false,
+          parentBreadcrumb: "US / Texas",
+          isOperational: false,
+          isOffline: true,
+        }),
+      ],
+      mode: "all",
+      cellSize: CLUSTER_CELL_SIZE,
+    });
+    expect(marker!.tooltip).toBe("Dallas — US / Texas · Offline");
+    expect(marker!.health).toBe("offline");
   });
 
   test("clusters in all-sites mode carry no name label", () => {
@@ -1464,7 +1465,7 @@ describe("resolveMarkerLabels", () => {
       ids: [key],
       count: 10,
       screenRadius: MIN_CLUSTER_RADIUS,
-      colorKey: "ok",
+      health: "operational",
       isContainer: true,
       isApproximate: false,
       label: key,
@@ -2995,7 +2996,7 @@ describe("collisionRadiusOfMarker", () => {
       ids: ["m"],
       count: 1,
       screenRadius: 10,
-      colorKey: "ok",
+      health: "operational",
       isContainer: false,
       isApproximate: false,
       label: "",
@@ -3056,7 +3057,7 @@ describe("layoutMapMarkers", () => {
       ids: [key],
       count: 4,
       screenRadius: MIN_CLUSTER_RADIUS,
-      colorKey: "ok",
+      health: "operational",
       isContainer: true,
       isApproximate: false,
       label: key,
@@ -3087,7 +3088,7 @@ describe("layoutMapMarkers", () => {
   test("markers come back in paint order, with everything else intact", () => {
     const markers: Array<MapMarker> = [
       marker("first", 100, 100, { count: 90 }),
-      marker("second", 400, 300, { count: 3, colorKey: "down" }),
+      marker("second", 400, 300, { count: 3, health: "offline" }),
     ];
     const placed: Array<PlacedMapMarker> = layoutMapMarkers(markers, 1);
 
@@ -3097,7 +3098,7 @@ describe("layoutMapMarkers", () => {
       }),
     ).toEqual(["first", "second"]);
     expect(placed[0]!.count).toBe(90);
-    expect(placed[1]!.colorKey).toBe("down");
+    expect(placed[1]!.health).toBe("offline");
     expect(placed[1]!.tooltip).toBe("second tooltip");
     expect(placed[1]!.ids).toEqual(["second"]);
   });

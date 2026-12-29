@@ -412,7 +412,12 @@ const site = (id, name) => ({
   childSiteCount: 0,
   deviceCount: 7,
   deviceStats: stats,
-  unitStats: { totalUnits: 1, operationalUnits: 1 },
+  unitStats: {
+    totalUnits: 1,
+    operationalUnits: 1,
+    degradedUnits: 0,
+    offlineUnits: 0,
+  },
   uptimePercent: 99.96,
   dailyUptimePercent: 99.92,
 });
