@@ -466,8 +466,7 @@ async fn run_due_rules(
     } else if !dispatched_any {
         report.skipped = report.skipped.saturating_add(1);
     } else if let Some(message) = once_sent(ctx) {
-        let executing = UserOnCallPageStatus::Executing;
-        update_user_on_call_log_status(deps, ctx.log_id, executing, Some(message)).await?;
+        update_user_on_call_log_message(deps, ctx.log_id, message).await?;
     }
     Ok(())
 }

@@ -154,6 +154,11 @@ enum Target {
         recipient_user_id: String,
         /// Away with nobody to cover, until then.
         away_until: Option<DateTime<Utc>>,
+        /// Whether `recipient_user_id` took `original_user_id`'s turn because `original_user_id`
+        /// is away under a skip override (no named substitute). `covering_for_user_id` still
+        /// names `original_user_id` (#21651), while an unaccepted stand-in does not fall back to
+        /// paging the person who is away.
+        is_skip_cover: bool,
         through: PagedThrough,
     },
     /// A team or a schedule with nobody.
@@ -217,23 +222,31 @@ impl ResolvedTargets {
                     through: through.clone(),
                 })
             };
-            let (original_user_id, recipient_user_id, away_until, through) = match target {
-                Target::Person {
-                    original_user_id,
-                    recipient_user_id,
-                    away_until,
-                    through,
-                } => (original_user_id, recipient_user_id, away_until, through),
-                Target::Nobody { reason, through } => {
-                    steps.push(TargetStep::Skip(SkippedTarget {
-                        reason,
-                        user_id: None,
-                        covering_for_user_id: None,
+            let (original_user_id, recipient_user_id, away_until, is_skip_cover, through) =
+                match target {
+                    Target::Person {
+                        original_user_id,
+                        recipient_user_id,
+                        away_until,
+                        is_skip_cover,
                         through,
-                    }));
-                    continue;
-                }
-            };
+                    } => (
+                        original_user_id,
+                        recipient_user_id,
+                        away_until,
+                        is_skip_cover,
+                        through,
+                    ),
+                    Target::Nobody { reason, through } => {
+                        steps.push(TargetStep::Skip(SkippedTarget {
+                            reason,
+                            user_id: None,
+                            covering_for_user_id: None,
+                            through,
+                        }));
+                        continue;
+                    }
+                };
             if let Some(until) = away_until {
                 steps.push(skip(SkipReason::Away(until), &original_user_id, &through));
                 continue;
@@ -249,6 +262,9 @@ impl ResolvedTargets {
                     covering_for_user_id: covering_for_user_id.clone(),
                     through: through.clone(),
                 }));
+                if is_skip_cover {
+                    continue;
+                }
                 match covering_for_user_id.take() {
                     Some(covered) if is_member(&covered) => user_id = covered,
                     _ => continue,
@@ -594,6 +610,7 @@ fn named_person(
         away_until: away.filter(|ov| ov.is_skip()).map(|ov| ov.ends_at),
         recipient_user_id: cover.unwrap_or_else(|| user_id.clone()),
         original_user_id: user_id,
+        is_skip_cover: false,
         through: PagedThrough {
             team_id: team_id.map(str::to_lowercase),
             ..PagedThrough::default()
@@ -619,6 +636,7 @@ fn person_of_schedule(
                 original_user_id: user_id.to_lowercase(),
                 recipient_user_id: user_id.to_lowercase(),
                 away_until: None,
+                is_skip_cover: false,
                 through,
             },
             NextInRotation::Nobody => nobody(SkipReason::NobodyNextInRotation, through),
@@ -628,14 +646,18 @@ fn person_of_schedule(
     match ScheduleResolution::current_on_call(layers, overrides, policy_id, now) {
         Some(slice) => {
             let recipient_user_id = slice.user_id.to_lowercase();
+            let is_skip_cover = slice
+                .override_meta
+                .as_ref()
+                .is_some_and(|meta| meta.is_skip);
             let covered = slice
                 .override_meta
-                .filter(|meta| !meta.is_skip)
                 .map(|meta| meta.original_user_id.to_lowercase());
             Target::Person {
                 original_user_id: covered.unwrap_or_else(|| recipient_user_id.clone()),
                 recipient_user_id,
                 away_until: None,
+                is_skip_cover,
                 through,
             }
         }
@@ -646,6 +668,7 @@ fn person_of_schedule(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::schedule_math::{LayerConfig, RestrictionTimes, RotationInterval, RotationUnit};
     use chrono::TimeZone;
 
     const ANN: &str = "ann";
@@ -657,6 +680,7 @@ mod tests {
             original_user_id: original.to_string(),
             recipient_user_id: recipient.to_string(),
             away_until: None,
+            is_skip_cover: false,
             through: through.clone(),
         }
     }
@@ -835,5 +859,77 @@ mod tests {
                     if recipient_user_id == paged
             ));
         }
+    }
+
+    /// A schedule skip override (person away with no named substitute) passes the turn to the next
+    /// person in the rotation and MUST record `covering_for_user_id` as the skipped person
+    /// (#21651), while never falling back to paging the away person if the stand-in left the
+    /// project.
+    #[test]
+    fn a_schedule_skip_override_records_covering_for_and_does_not_fall_back_to_away_person() {
+        let now = Utc::now();
+        let layer = LayerInput {
+            layer_id: "L1".to_string(),
+            priority: 1,
+            config: LayerConfig {
+                start_date_time_of_layer: now - Duration::days(3),
+                hand_off_time: now - Duration::hours(1),
+                rotation: RotationInterval::new(RotationUnit::Day, 1),
+                restriction_times: RestrictionTimes::default(),
+                timezone: Some("UTC".to_string()),
+            },
+            users: vec![ANN.to_string(), BEN.to_string()],
+            holidays: Vec::new(),
+        };
+        let schedule = ReadSchedule {
+            schedule: OnCallScheduleRecord {
+                id: "rota".to_string(),
+                project_id: "proj".to_string(),
+                name: "Primary".to_string(),
+                timezone: Some("UTC".to_string()),
+                covers_only_active_hours: false,
+                roster_off_hours_until: None,
+                current_user_id_on_roster: None,
+                next_user_id_on_roster: None,
+                shift_config_version: 0,
+                owner_team_ids: Vec::new(),
+                owner_user_ids: Vec::new(),
+                label_ids: Vec::new(),
+                layers: Vec::new(),
+            },
+            layers: vec![layer],
+        };
+        let through = PagedThrough {
+            schedule_id: Some("rota".to_string()),
+            ..PagedThrough::default()
+        };
+
+        // Determine who holds the current turn without overrides, then skip them.
+        let unskipped = person_of_schedule(Some(&schedule), through.clone(), None, &[], now);
+        let (away_user, stand_in) = match unskipped {
+            Target::Person {
+                recipient_user_id, ..
+            } if recipient_user_id == ANN => (ANN, BEN),
+            _ => (BEN, ANN),
+        };
+        let skip_override = [override_of(away_user, None, None)];
+
+        let target =
+            person_of_schedule(Some(&schedule), through.clone(), None, &skip_override, now);
+        // Stand-in is a project member -> paged as covering for the skipped person.
+        assert_eq!(
+            steps(vec![target.clone()], &[ANN, BEN], &[]),
+            vec![page(stand_in, Some(away_user), &through)]
+        );
+        // Stand-in left the project -> skipped as NotAProjectMember, away person is NOT paged.
+        assert_eq!(
+            steps(vec![target], &[away_user], &[]),
+            vec![skip(
+                SkipReason::NotAProjectMember,
+                stand_in,
+                Some(away_user),
+                &through
+            )]
+        );
     }
 }
