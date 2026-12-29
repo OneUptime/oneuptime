@@ -1,7 +1,7 @@
 {
   "baseline": {
-    "keys": 70187,
-    "untranslated": 7373
+    "keys": 70544,
+    "untranslated": 7300
   },
   "sameAsEnglish": [
     "\"Error\"",
@@ -591,6 +591,7 @@
     "{{count}} monitor",
     "{{count}} mons",
     "{{count}} ms",
+    "{{count}} offline",
     "{{count}} operation",
     "{{count}} person",
     "{{count}} pipeline",

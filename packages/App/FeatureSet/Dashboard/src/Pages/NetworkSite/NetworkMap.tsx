@@ -82,7 +82,7 @@ import useTranslator from "Common/UI/Utils/UseTranslator";
 import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import { translateRecordName } from "Common/Utils/DefaultRecordNames";
 import { StateListType } from "Common/Utils/StateOrder";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 
 /*
  * The drill-down network map — the franchise-network feature's
@@ -117,8 +117,9 @@ type FetchOutcome = "loaded" | "failed" | "superseded";
 const QUERY_STRING_DEBOUNCE_MS: number = 200;
 
 const PAGE_TITLE: string = "Network Map";
-const PAGE_DESCRIPTION: string =
-  "Your whole network on one map. A marker's color is the worst status there: click it to open the site.";
+const PAGE_DESCRIPTION: string = translationKey(
+  "Your whole network on one map. A marker's color says how its sites are doing: click one to open it.",
+);
 
 const NetworkSiteMap: FunctionComponent<
   PageComponentProps
@@ -741,14 +742,14 @@ const NetworkSiteMap: FunctionComponent<
       >
         {isHealthFiltered
           ? translator.translateTemplate(
-              "Showing {{attention}} of {{total}} — everything operational is hidden.",
+              "Showing {{attention}} of {{total}}: only what is offline or degraded, or has a unit that is.",
               {
                 attention: healthSummary.attention,
                 total: healthSummary.total,
               },
             )
           : translator.translateText(
-              "Narrow this level to what needs a look — a site counts if its own status is down, or if any unit beneath it is.",
+              "Narrow this level to what needs a look: a site that is offline or degraded, or has a unit in it that is.",
             )}
       </p>
     </div>
@@ -936,7 +937,7 @@ const NetworkSiteMap: FunctionComponent<
         <MapSection
           title="Sites"
           count={0}
-          hint="Everything at this level is operational."
+          hint="Nothing at this level is offline or degraded."
         >
           <div
             className="rounded-lg border border-gray-200 bg-gray-50 px-4 py-6 text-center"
@@ -953,7 +954,7 @@ const NetworkSiteMap: FunctionComponent<
             </div>
             <p className="mt-1 text-sm text-gray-500">
               {translator.translateText(
-                "Every site at this level is operational, and so is every unit beneath them. Switch back to All to see them.",
+                "Nothing at this level is offline or degraded, and no unit beneath it is either. Switch back to All to see every site.",
               )}
             </p>
           </div>
