@@ -28349,7 +28349,6 @@
   "Move devices that are already assigned to a site": "Move devices that are already assigned to a site",
   "Move down": "Mover para baixo",
   "Move each workload to a namespace of its own.": "Mova cada carga de trabalho para um namespace próprio.",
-  "Move episode to": "Mover episódio para",
   "Move group down": "Mover grupo para baixo",
   "Move group up": "Mover grupo para cima",
   "Move layer down (lower priority)": "Mover camada para baixo (menor prioridade)",
@@ -63567,6 +63566,7 @@
     "then": "depois",
     "title": "Atalhos de teclado",
     "triageAcknowledge": "Reconhecer incidente ou alerta",
+    "triageNextState": "Passar para o próximo estado",
     "triagePostUpdate": "Publicar atualização ou adicionar nota",
     "triageResolve": "Resolver incidente ou alerta"
   },

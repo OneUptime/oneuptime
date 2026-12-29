@@ -28349,7 +28349,6 @@
   "Move devices that are already assigned to a site": "انتقال دستگاه‌هایی که از قبل به یک سایت اختصاص یافته‌اند",
   "Move down": "انتقال به پایین",
   "Move each workload to a namespace of its own.": "هر بار کاری را به Namespace مخصوص خودش منتقل کنید.",
-  "Move episode to": "انتقال اپیزود به",
   "Move group down": "پایین بردن گروه",
   "Move group up": "بالا بردن گروه",
   "Move layer down (lower priority)": "انتقال لایه به پایین (اولویت پایین‌تر)",
@@ -63567,6 +63566,7 @@
     "then": "سپس",
     "title": "میان‌برهای صفحه‌کلید",
     "triageAcknowledge": "تأیید حادثه یا هشدار",
+    "triageNextState": "رفتن به وضعیت بعدی",
     "triagePostUpdate": "انتشار به‌روزرسانی یا افزودن یادداشت",
     "triageResolve": "حل کردن حادثه یا هشدار"
   },

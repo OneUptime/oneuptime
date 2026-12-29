@@ -28349,7 +28349,6 @@
   "Move devices that are already assigned to a site": "نقل الأجهزة المُسندة بالفعل إلى موقع",
   "Move down": "تحريك لأسفل",
   "Move each workload to a namespace of its own.": "انقل كل حمل عمل إلى مساحة اسم خاصة به.",
-  "Move episode to": "نقل الحلقة إلى",
   "Move group down": "نقل المجموعة لأسفل",
   "Move group up": "نقل المجموعة لأعلى",
   "Move layer down (lower priority)": "نقل الطبقة لأسفل (أولوية أدنى)",
@@ -63567,6 +63566,7 @@
     "then": "ثم",
     "title": "اختصارات لوحة المفاتيح",
     "triageAcknowledge": "تأكيد الحادثة أو التنبيه",
+    "triageNextState": "الانتقال إلى الحالة التالية",
     "triagePostUpdate": "نشر تحديث أو إضافة ملاحظة",
     "triageResolve": "حل الحادثة أو التنبيه"
   },

@@ -28349,7 +28349,6 @@
   "Move devices that are already assigned to a site": "Geräte verschieben, die bereits einem Standort zugewiesen sind",
   "Move down": "Nach unten verschieben",
   "Move each workload to a namespace of its own.": "Verschieben Sie jeden Workload in einen eigenen Namespace.",
-  "Move episode to": "Episode verschieben nach",
   "Move group down": "Gruppe nach unten verschieben",
   "Move group up": "Gruppe nach oben verschieben",
   "Move layer down (lower priority)": "Ebene nach unten verschieben (niedrigere Priorität)",
@@ -63567,6 +63566,7 @@
     "then": "dann",
     "title": "Tastenkürzel",
     "triageAcknowledge": "Vorfall oder Alarm bestätigen",
+    "triageNextState": "In den nächsten Status wechseln",
     "triagePostUpdate": "Update veröffentlichen oder Notiz hinzufügen",
     "triageResolve": "Vorfall oder Alarm lösen"
   },

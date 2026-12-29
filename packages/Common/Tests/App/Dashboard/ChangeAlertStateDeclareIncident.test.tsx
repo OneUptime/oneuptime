@@ -480,7 +480,7 @@ describe("ChangeAlertState Declare Incident button", () => {
       },
     );
 
-    test("is the only control on a resolved alert, with no More actions menu", async () => {
+    test("is the only control on a resolved alert, with no menu of states", async () => {
       alertStage = "resolved";
       respondForAlert();
 
@@ -492,7 +492,7 @@ describe("ChangeAlertState Declare Incident button", () => {
         getDeclareButton(),
       ]);
       expect(
-        screen.queryByRole("button", { name: "More actions" }),
+        screen.queryByRole("button", { name: "Change State" }),
       ).not.toBeInTheDocument();
       expect(document.getElementById(ACKNOWLEDGE_ID)).toBeNull();
       expect(document.getElementById(RESOLVE_ID)).toBeNull();

@@ -28349,7 +28349,6 @@
   "Move devices that are already assigned to a site": "Move devices that are already assigned to a site",
   "Move down": "Omlaag",
   "Move each workload to a namespace of its own.": "Verplaats elke werklast naar een eigen naamruimte.",
-  "Move episode to": "Episode verplaatsen naar",
   "Move group down": "Groep omlaag verplaatsen",
   "Move group up": "Groep omhoog verplaatsen",
   "Move layer down (lower priority)": "Laag omlaag (lagere prioriteit)",
@@ -63567,6 +63566,7 @@
     "then": "dan",
     "title": "Sneltoetsen",
     "triageAcknowledge": "Incident of waarschuwing bevestigen",
+    "triageNextState": "Naar de volgende status gaan",
     "triagePostUpdate": "Update plaatsen of notitie toevoegen",
     "triageResolve": "Incident of waarschuwing oplossen"
   },

@@ -52,13 +52,14 @@ import {
 import OneUptimeDate from "Common/Types/Date";
 import IconProp from "Common/Types/Icon/IconProp";
 import Icon from "Common/UI/Components/Icon/Icon";
-import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import EventStatusPanel, {
   EventPanelAction,
   EventStateAction,
   EventStateItem,
   EventStatusFact,
 } from "../EventView/EventStatusPanel";
+import { getEventHeaderStateActions } from "../EventView/EventHeaderStateActions";
+import { EventStateKind } from "../EventView/EventStateKinds";
 import {
   SCHEDULED_MAINTENANCE_STATE_RECHECK_MIN_INTERVAL_IN_MS,
   ScheduledMaintenancePhase,
@@ -619,63 +620,6 @@ const ChangeScheduledMaintenanceState: FunctionComponent<ComponentProps> = (
     );
   }
 
-  /*
-   * "Mark as <state>" names the project's own state, so it is one sentence
-   * with the name in it - looked up whole, never glued from pieces - in the
-   * buttons and in the dialog they open alike. The name reads by its list
-   * (Common/Utils/DefaultRecordNames): the default "Ongoing" in the reader's
-   * words, a state the project named itself as written.
-   */
-  type GetMarkAsTextFunction = (stateName: string) => string;
-
-  const getMarkAsText: GetMarkAsTextFunction = (stateName: string): string => {
-    return translator.translateTemplate("Mark as {{state}}", {
-      state: recordNameInSentence(
-        StateListType.ScheduledMaintenanceState,
-        stateName,
-      ),
-    });
-  };
-
-  const markAsOngoingText: string = getMarkAsText(
-    ongoingState?.name || "Ongoing",
-  );
-  const markAsCompleteText: string = getMarkAsText(
-    endState?.name || "Complete",
-  );
-
-  const actions: Array<EventStateAction> = [];
-
-  if (stateKind === ScheduledMaintenanceStateKind.Scheduled) {
-    if (ongoingState) {
-      actions.push({
-        stateId: ongoingState.id?.toString() || "",
-        label: markAsOngoingText,
-        icon: IconProp.Clock,
-        buttonStyle: ButtonStyleType.PRIMARY,
-        id: "sm-mark-ongoing-btn",
-      });
-    }
-
-    if (endState) {
-      actions.push({
-        stateId: endState.id?.toString() || "",
-        label: markAsCompleteText,
-        icon: IconProp.CheckCircle,
-        buttonStyle: ButtonStyleType.OUTLINE,
-        id: "sm-mark-complete-btn",
-      });
-    }
-  } else if (stateKind === ScheduledMaintenanceStateKind.Ongoing && endState) {
-    actions.push({
-      stateId: endState.id?.toString() || "",
-      label: markAsCompleteText,
-      icon: IconProp.CheckCircle,
-      buttonStyle: ButtonStyleType.PRIMARY,
-      id: "sm-mark-complete-btn",
-    });
-  }
-
   const overdueNotice: ReactElement | undefined =
     timing.isOverdue && timing.overdueSince ? (
       <OverdueNotice
@@ -700,6 +644,13 @@ const ChangeScheduledMaintenanceState: FunctionComponent<ComponentProps> = (
     setSelectedScheduledMaintenanceState(scheduledMaintenanceState);
     setShowModal(true);
   };
+
+  const actions: Array<EventStateAction> = getEventHeaderStateActions({
+    kind: EventStateKind.ScheduledMaintenance,
+    states: scheduledMaintenanceStates,
+    currentStateId: currentScheduledMaintenanceState?.id?.toString(),
+    translator: translator,
+  });
 
   /*
    * The dialog's title and button name the chosen state, in the reader's

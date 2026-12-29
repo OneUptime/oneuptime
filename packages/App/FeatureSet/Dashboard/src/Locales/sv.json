@@ -28349,7 +28349,6 @@
   "Move devices that are already assigned to a site": "Move devices that are already assigned to a site",
   "Move down": "Flytta ned",
   "Move each workload to a namespace of its own.": "Flytta varje arbetsbelastning till en egen namnrymd.",
-  "Move episode to": "Flytta episoden till",
   "Move group down": "Flytta ned gruppen",
   "Move group up": "Flytta upp gruppen",
   "Move layer down (lower priority)": "Flytta lager nedåt (lägre prioritet)",
@@ -63567,6 +63566,7 @@
     "then": "sedan",
     "title": "Kortkommandon",
     "triageAcknowledge": "Bekräfta incident eller larm",
+    "triageNextState": "Gå till nästa tillstånd",
     "triagePostUpdate": "Publicera uppdatering eller lägg till anteckning",
     "triageResolve": "Lös incident eller larm"
   },

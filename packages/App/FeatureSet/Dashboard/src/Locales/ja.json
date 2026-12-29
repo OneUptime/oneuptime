@@ -28349,7 +28349,6 @@
   "Move devices that are already assigned to a site": "すでにサイトに割り当てられているデバイスを移動",
   "Move down": "下へ移動",
   "Move each workload to a namespace of its own.": "各ワークロードを専用の Namespace に移動してください。",
-  "Move episode to": "エピソードの移動先",
   "Move group down": "グループを下へ移動",
   "Move group up": "グループを上へ移動",
   "Move layer down (lower priority)": "レイヤーを下へ移動（優先度を下げる）",
@@ -63567,6 +63566,7 @@
     "then": "次に",
     "title": "キーボードショートカット",
     "triageAcknowledge": "インシデントまたはアラートを確認済みにする",
+    "triageNextState": "次の状態に進める",
     "triagePostUpdate": "アップデートを投稿またはメモを追加",
     "triageResolve": "インシデントまたはアラートを解決する"
   },

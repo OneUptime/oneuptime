@@ -28349,7 +28349,6 @@
   "Move devices that are already assigned to a site": "Move devices that are already assigned to a site",
   "Move down": "नीचे ले जाएँ",
   "Move each workload to a namespace of its own.": "हर वर्कलोड को उसके अपने नेमस्पेस में ले जाएँ।",
-  "Move episode to": "एपिसोड को इसमें ले जाएँ",
   "Move group down": "समूह को नीचे ले जाएँ",
   "Move group up": "समूह को ऊपर ले जाएँ",
   "Move layer down (lower priority)": "लेयर नीचे ले जाएँ (नीची प्राथमिकता)",
@@ -63567,6 +63566,7 @@
     "then": "फिर",
     "title": "कीबोर्ड शॉर्टकट",
     "triageAcknowledge": "घटना या अलर्ट स्वीकार करें",
+    "triageNextState": "अगली स्थिति में ले जाएँ",
     "triagePostUpdate": "अपडेट पोस्ट करें या नोट जोड़ें",
     "triageResolve": "घटना या अलर्ट हल करें"
   },

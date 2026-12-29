@@ -18,6 +18,8 @@ import {
   EVENT_HEADER_PHONE_WIDTH_REM,
   EVENT_HEADER_PRIMARY_BUTTON_CLASS_NAME,
   EVENT_HEADER_PRIMARY_BUTTON_HOVER_CLASS_NAME,
+  EVENT_HEADER_SPLIT_BUTTON_CLASS_NAME,
+  EVENT_HEADER_SPLIT_CLASS_NAME,
   EVENT_HEADER_TEST_IDS,
   EVENT_HEADER_TITLE_CLASS_NAME,
   EVENT_HEADER_TITLE_WORDS_CLASS_NAME,
@@ -35,6 +37,7 @@ import {
   getEventHeaderFactColumns,
   getEventHeaderFactsClassName,
   getEventHeaderMoreTriggerClassName,
+  getEventHeaderSplitChevronClassName,
   getEventHeaderTopRowClassNames,
 } from "../../FeatureSet/Dashboard/src/Components/EventView/EventHeaderLayout";
 import { BUTTON_DISABLED_CLASS_NAME } from "Common/UI/Components/Button/ButtonStates";
@@ -126,7 +129,7 @@ describe("the header is a size container", () => {
       titleWords: "event-header-title-words",
       actions: "event-header-actions",
       buttons: "event-header-buttons",
-      morePlace: "event-header-more-place",
+      splitButton: "event-header-split-button",
       track: "event-state-track",
       facts: "event-status-facts",
       notice: "event-header-notice",
@@ -327,6 +330,20 @@ describe("the estimates lean wide of what Chromium draws", () => {
         hasMenu: true,
       }),
     ).toBe(plain + 24 + 22);
+  });
+
+  test("the chevron joined to the main button adds its whole width, past the button's own cap", () => {
+    expect(
+      estimateEventHeaderButtonWidthPx({ ...ACKNOWLEDGE, isSplit: true }),
+    ).toBe(estimateEventHeaderButtonWidthPx(ACKNOWLEDGE) + 36);
+    expect(
+      estimateEventHeaderButtonWidthPx({
+        label:
+          "A very long custom scheduled maintenance state label that goes on",
+        hasIcon: true,
+        isSplit: true,
+      }),
+    ).toBe(320 + 36);
   });
 
   test("the actions add their gaps and the ⋯", () => {
@@ -628,6 +645,72 @@ describe("the buttons", () => {
     }
   });
 
+  test("the main button and its chevron grow and wrap as one, with room for the chevron on top of a button's own", () => {
+    const at: (className: string) => string = (className: string): string => {
+      return `[@container(min-width:${EVENT_HEADER_PHONE_WIDTH_REM}rem)]:${className}`;
+    };
+
+    expect(classesOf(EVENT_HEADER_SPLIT_CLASS_NAME)).toEqual([
+      "flex",
+      "min-w-[9.25rem]",
+      "max-w-full",
+      "flex-auto",
+      // The menu's own box, as tall as the button and never squeezed.
+      "[&>div]:flex",
+      "[&>div]:shrink-0",
+      at("max-w-[22.25rem]"),
+      at("flex-none"),
+    ]);
+    // A button's 7rem and 20rem (max-w-80), each with the chevron's 2.25rem.
+    expect(7 + 2.25).toBe(9.25);
+    expect(20 + 2.25).toBe(22.25);
+    expect(classesOf(EVENT_HEADER_SPLIT_BUTTON_CLASS_NAME)).toContain(
+      "rounded-e-none",
+    );
+  });
+
+  test("the chevron wears its button's colours, locked or not", () => {
+    for (const isPrimary of [true, false]) {
+      const pressable: Array<string> = classesOf(
+        getEventHeaderSplitChevronClassName({ isPrimary, isLocked: false }),
+      );
+      const locked: Array<string> = classesOf(
+        getEventHeaderSplitChevronClassName({ isPrimary, isLocked: true }),
+      );
+
+      for (const classes of [pressable, locked]) {
+        expect(classes).toEqual(
+          expect.arrayContaining([
+            "min-h-9",
+            "w-9",
+            "-ms-px",
+            "rounded-e-md",
+            // Wide enough for a finger on a touch screen.
+            "[@media(pointer:coarse)]:w-11",
+            "focus-visible:ring-2",
+            ...classesOf(
+              isPrimary
+                ? EVENT_HEADER_PRIMARY_BUTTON_CLASS_NAME
+                : EVENT_HEADER_NEUTRAL_BUTTON_CLASS_NAME,
+            ),
+          ]),
+        );
+      }
+
+      expect(pressable).toContain(
+        isPrimary ? "hover:bg-indigo-700" : "hover:bg-gray-50",
+      );
+      expect(locked).toEqual(
+        expect.arrayContaining(classesOf(BUTTON_DISABLED_CLASS_NAME)),
+      );
+      expect(
+        locked.filter((className: string) => {
+          return className.startsWith("hover:");
+        }),
+      ).toEqual([]);
+    }
+  });
+
   test("a button that can be pressed has its colours and its hover", () => {
     for (const isPrimary of [true, false]) {
       const classes: Array<string> = classesOf(
@@ -667,7 +750,7 @@ describe("the buttons", () => {
 
       expect(classes).toEqual(
         expect.arrayContaining([
-          "h-9",
+          "min-h-9",
           "focus-visible:ring-2",
           "whitespace-nowrap",
           ...classesOf(BUTTON_DISABLED_CLASS_NAME),
