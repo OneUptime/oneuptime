@@ -683,7 +683,11 @@ impl ModelHooks for StatusPageSubscriberHooks {
 
         // Whoever adds a subscriber may say whether they get the page's reports. Left out, it is
         // what the page gives its new subscribers.
-        if create_by.data.get(SUBSCRIBED_TO_REPORTS).is_none_or(Value::is_null) {
+        if create_by
+            .data
+            .get(SUBSCRIBED_TO_REPORTS)
+            .is_none_or(Value::is_null)
+        {
             let given = status_page
                 .get("sendReportsToNewSubscribers")
                 .and_then(Value::as_bool)
