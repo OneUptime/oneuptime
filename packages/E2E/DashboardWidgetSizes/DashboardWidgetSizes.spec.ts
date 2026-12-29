@@ -496,6 +496,11 @@ const columnWidthOf: (page: Page) => Promise<number> = async (
 };
 
 test.afterEach(async ({ page }: { page: Page }): Promise<void> => {
+  // A test left to the other project opened no page.
+  if (test.info().status === "skipped") {
+    return;
+  }
+
   expect((await record(page)).unexpected, "reads the fixture answers").toEqual(
     [],
   );
