@@ -12,7 +12,7 @@ use ou_analytics_api::promql_loki::{
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
-use crate::monitors_parity::{steps_of, unwrap_step_container};
+use crate::monitor_lifecycle::{steps_of, unwrap_step_container};
 use crate::state::{MonitorRecord, MonitorStatusRecord};
 use crate::DomainError;
 

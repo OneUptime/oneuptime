@@ -1018,15 +1018,14 @@ pub fn read_facts_sql() -> String {
     )
 }
 
-fn is_uuid(id: &str) -> bool {
+fn lowercase_backup_run_id(id: &str) -> Option<String> {
     let bytes = id.as_bytes();
-    if bytes.len() != 36 {
-        return false;
-    }
-    bytes.iter().enumerate().all(|(idx, b)| match idx {
-        8 | 13 | 18 | 23 => *b == b'-',
-        _ => b.is_ascii_hexdigit(),
-    })
+    let valid = bytes.len() == 36
+        && bytes.iter().enumerate().all(|(idx, b)| match idx {
+            8 | 13 | 18 | 23 => *b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        });
+    valid.then(|| id.to_ascii_lowercase())
 }
 
 fn sanitize_word(value: &str) -> String {
@@ -1068,10 +1067,7 @@ pub fn queue_run_sql(to_version: &str, pending: Option<usize>, requested_by: &st
 
 /// Builds the SQL that polls a queued/running `BackupRun` and any other worker activity.
 pub fn read_run_sql(id: &str) -> Option<String> {
-    if !is_uuid(id) {
-        return None;
-    }
-    let lowered = id.to_ascii_lowercase();
+    let lowered = lowercase_backup_run_id(id)?;
     Some(format!(
         "SELECT '{PRE_UPGRADE_MARK}run:' || json_build_object({RUN_FIELDS_SQL}, 'nowMs', floor(extract(epoch FROM now()) * 1000), 'otherActivityAtMs', (SELECT floor(extract(epoch FROM max(GREATEST(o.\"heartbeatAt\", o.\"finishedAt\"))) * 1000) FROM \"BackupRun\" o WHERE o.\"_id\" <> r.\"_id\" AND o.\"deletedAt\" IS NULL))::text FROM \"BackupRun\" r WHERE r.\"_id\" = '{lowered}';"
     ))
@@ -1079,10 +1075,7 @@ pub fn read_run_sql(id: &str) -> Option<String> {
 
 /// Builds the SQL that withdraws an unclaimed queued `BackupRun`.
 pub fn withdraw_run_sql(id: &str) -> Option<String> {
-    if !is_uuid(id) {
-        return None;
-    }
-    let lowered = id.to_ascii_lowercase();
+    let lowered = lowercase_backup_run_id(id)?;
     Some(format!(
         "WITH withdrawn AS (DELETE FROM \"BackupRun\" WHERE \"_id\" = '{lowered}' AND \"status\" = 'queued' RETURNING \"_id\") SELECT '{PRE_UPGRADE_MARK}withdrawn:' || count(*)::text FROM withdrawn;"
     ))
@@ -1090,10 +1083,7 @@ pub fn withdraw_run_sql(id: &str) -> Option<String> {
 
 /// Builds the SQL that requests cancellation of a timed-out `BackupRun`.
 pub fn cancel_run_sql(id: &str) -> Option<String> {
-    if !is_uuid(id) {
-        return None;
-    }
-    let lowered = id.to_ascii_lowercase();
+    let lowered = lowercase_backup_run_id(id)?;
     Some(format!(
         "UPDATE \"BackupRun\" SET \"cancelRequestedAt\" = now(), \"updatedAt\" = now() WHERE \"_id\" = '{lowered}' AND \"cancelRequestedAt\" IS NULL;"
     ))
@@ -1625,7 +1615,7 @@ pub fn take_pre_upgrade_backup(
                 };
             }
         };
-        let Some(id) = queued_id.filter(|id| is_uuid(id)) else {
+        let Some(id) = queued_id.filter(|id| lowercase_backup_run_id(id).is_some()) else {
             return PreUpgradeOutcome::Failed {
                 id: None,
                 error: "The backup could not be queued: PostgreSQL returned no id.".to_string(),

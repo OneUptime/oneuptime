@@ -44,7 +44,7 @@ pub mod settings;
 mod start;
 mod turned_off_services;
 pub mod update;
-pub mod update_parity;
+pub mod update_check;
 pub mod upgrade_postgres;
 pub mod verify;
 pub mod wait_for;

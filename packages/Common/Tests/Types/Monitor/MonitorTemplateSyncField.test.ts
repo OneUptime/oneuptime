@@ -45,7 +45,7 @@ describe("MonitorTemplateSyncFieldUtil", () => {
     const source: string = readRustModuleSource(
       path.join(
         REPOSITORY,
-        "rust/crates/ou-domain-core/src/monitors_parity/mod.rs",
+        "rust/crates/ou-domain-core/src/monitor_lifecycle/mod.rs",
       ),
     );
     const syncFieldsPattern: RegExp =

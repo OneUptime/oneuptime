@@ -43,7 +43,7 @@ pub(super) use crate::account_emails::AccountEmailHooks;
 pub(super) use crate::billing_projects::{
     BalanceRechargesRelay, DIRECT_PLAN_UPDATE_REFUSED_MESSAGE,
 };
-pub(super) use crate::monitors_parity::validate_monitor_steps_sync_fields;
+pub(super) use crate::monitor_lifecycle::validate_monitor_steps_sync_fields;
 pub(super) use crate::monitors_probes::{
     MONITOR_STATUS_OLDEST_WITHIN_90_DAYS_DELETE_MESSAGE, MONITOR_STATUS_ONLY_EVENT_DELETE_MESSAGE,
 };

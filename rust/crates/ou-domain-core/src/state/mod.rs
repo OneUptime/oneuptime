@@ -682,7 +682,7 @@ impl CoreDomainState {
                 not_served.clone()
             };
         let probe_notifier: Arc<dyn ProbeNotifier> = Arc::new(
-            crate::monitors_parity::StoreMonitorRefresher::new(Arc::clone(&store)),
+            crate::monitor_lifecycle::StoreMonitorRefresher::new(Arc::clone(&store)),
         );
         let clickhouse = crate::network_parity::clickhouse_client_from_env(env).map(Arc::new);
         let identities = identities_of(store.as_ref(), &config, env);

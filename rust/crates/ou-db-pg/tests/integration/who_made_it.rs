@@ -361,7 +361,7 @@ const LEFT_OUT: [(&str, &str, &str); 29] = [
         BEFORE_MIGRATIONS,
     ),
     (
-        "crates/ou-ops/src/update_parity.rs",
+        "crates/ou-ops/src/update_check.rs",
         "queue_run_sql",
         BEFORE_MIGRATIONS,
     ),

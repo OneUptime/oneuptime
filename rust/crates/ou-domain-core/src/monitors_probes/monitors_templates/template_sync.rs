@@ -2,7 +2,7 @@
 
 use super::super::*;
 use super::monitor_routes::{require_project_template, require_template_target_monitor};
-use crate::monitors_parity::{lay_template_patch_over_monitor, template_fields_patch};
+use crate::monitor_lifecycle::{lay_template_patch_over_monitor, template_fields_patch};
 use ou_model_hooks::monitor_template_change::{
     stamp_policies_on_template, within_criteria_change, ResolvedRecords,
 };

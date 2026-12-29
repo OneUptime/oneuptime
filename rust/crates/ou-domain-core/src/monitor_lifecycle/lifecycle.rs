@@ -757,7 +757,7 @@ impl MonitorWrite {
 /// Registers [`MonitorLifecycleHooks`] on `"Monitor"`.
 ///
 /// Wire into `ou-domain-core/src/hooks.rs::register_model_hooks_with_billing`:
-/// `crate::monitors_parity::register_monitor_lifecycle_hooks(registry)?;`
+/// `crate::monitor_lifecycle::register_monitor_lifecycle_hooks(registry)?;`
 #[cfg(any(test, feature = "testkit"))]
 pub fn register_monitor_lifecycle_hooks(
     registry: &mut PgHookRegistry,

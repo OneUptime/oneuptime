@@ -12,7 +12,7 @@ pub mod cidr;
 pub mod naming;
 pub mod scan_targets;
 
-use crate::monitors_parity::assert_device_template_steps;
+use crate::monitor_lifecycle::assert_device_template_steps;
 use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_db_pg::relation_id;

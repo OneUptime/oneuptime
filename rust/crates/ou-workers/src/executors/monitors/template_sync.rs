@@ -6,7 +6,7 @@ use std::net::IpAddr;
 
 // ============================================================================
 // Self-contained monitor template step/customFields/criteria helpers for workers
-// (mirrors `ou-domain-core/src/monitors_parity.rs`, since `ou-workers` does
+// (mirrors `ou-domain-core/src/monitor_lifecycle.rs`, since `ou-workers` does
 // not depend on `ou-domain-core`).
 // ============================================================================
 

@@ -25,7 +25,7 @@ use crate::rollback::ROLLING_BACK_URL;
 use crate::runner::Runner;
 use crate::settings::Settings;
 use crate::update::{parse_version, SemVer};
-use crate::update_parity::run_compose_psql;
+use crate::update_check::run_compose_psql;
 use crate::upgrade_postgres::{major_of, uses_bundled_postgres};
 
 /// The migrations of the releases before 19.0, and what they take away.

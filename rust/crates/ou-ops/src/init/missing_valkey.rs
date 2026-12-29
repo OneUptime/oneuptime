@@ -14,7 +14,7 @@ use super::InitContext;
 use crate::console::{line, listed, Console, OK, WARN};
 use crate::runner::Command;
 use crate::settings::{set_setting, Environment, Settings};
-use crate::update_parity::{
+use crate::update_check::{
     uses_valkey_compose_profile, KeptOldDefaults, KEEP_OLD_DEFAULTS_SETTING,
 };
 

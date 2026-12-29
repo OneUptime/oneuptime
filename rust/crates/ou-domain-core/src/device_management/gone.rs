@@ -28,7 +28,7 @@ use super::device::Provider;
 use super::hosts::release_connection;
 use super::settings::read_interval;
 use super::sync::Owner;
-use crate::monitors_parity::{
+use crate::monitor_lifecycle::{
     extract_auto_resolve_templates, steps_of, unwrap_step_container, OpenRecords,
 };
 use crate::network_controller::runner::is_telemetry_allowed;
