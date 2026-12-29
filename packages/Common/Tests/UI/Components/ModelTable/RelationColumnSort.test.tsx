@@ -1118,6 +1118,8 @@ describe("a list's relation headers sort the whole list", () => {
     await waitFor(() => {
       expect(lastCall(calls).sort).toEqual({
         createdByUser: { name: DESC_NULLS_LAST },
+        // What is no person comes after the people, a kind at a time.
+        createdByActorType: SortOrder.Ascending,
       });
     });
 
@@ -1130,7 +1132,10 @@ describe("a list's relation headers sort the whole list", () => {
     clickHeader("Created By");
 
     await waitFor(() => {
-      expect(lastCall(calls).sort).toEqual({ createdByUser: { name: ASC } });
+      expect(lastCall(calls).sort).toEqual({
+        createdByUser: { name: ASC },
+        createdByActorType: SortOrder.Ascending,
+      });
     });
   });
 
