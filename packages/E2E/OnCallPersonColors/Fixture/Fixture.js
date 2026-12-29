@@ -50,6 +50,7 @@ import { initReactI18next } from "react-i18next";
 import ScheduleLayersPage from "../../../App/FeatureSet/Dashboard/src/Pages/OnCallDuty/OnCallDutySchedule/Layers";
 import ScheduleOverridesPage from "../../../App/FeatureSet/Dashboard/src/Pages/OnCallDuty/OnCallDutySchedule/Overrides";
 import ScheduleOverviewPage from "../../../App/FeatureSet/Dashboard/src/Pages/OnCallDuty/OnCallDutySchedule/Index";
+import ScheduleSideMenu from "../../../App/FeatureSet/Dashboard/src/Pages/OnCallDuty/OnCallDutySchedule/SideMenu";
 import ScheduleTimelinePage from "../../../App/FeatureSet/Dashboard/src/Pages/OnCallDuty/ScheduleTimeline";
 import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Holiday from "Common/Models/DatabaseModels/Holiday";
@@ -736,12 +737,17 @@ function LayersShell() {
   );
 }
 
-// A schedule's Overrides page.
+// A schedule's Overrides page, as wide as the schedule's side menu leaves it.
 function OverridesShell() {
   useDashboardNavigation();
+  const { id } = useParams();
 
   return (
-    <Page title="Overrides" breadcrumbLinks={[]}>
+    <Page
+      title="Overrides"
+      breadcrumbLinks={[]}
+      sideMenu={<ScheduleSideMenu modelId={new ObjectID(id)} />}
+    >
       <ScheduleOverridesPage
         pageRoute={Navigation.getCurrentRoute()}
         currentProject={null}

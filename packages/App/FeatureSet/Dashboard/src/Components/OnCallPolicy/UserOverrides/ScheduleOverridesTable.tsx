@@ -21,7 +21,10 @@ import UserOverrideOverlapsMark, {
   getUserOverrideOverlapsText,
 } from "./UserOverrideOverlapsMark";
 import { getGlobalUserOverrideLock } from "./GlobalUserOverrideLock";
-import { UserOverridePolicy, fetchSchedulePolicies } from "./UserOverridePolicies";
+import {
+  UserOverridePolicy,
+  fetchSchedulePolicies,
+} from "./UserOverridePolicies";
 import useScheduleOverrideScopes, {
   ScheduleOverrideScopes,
 } from "./UseScheduleOverrideScopes";
@@ -578,13 +581,15 @@ const ScheduleOverridesTable: FunctionComponent<ComponentProps> = (
       label: SCHEDULE_OVERRIDE_ALL_POLICIES_LABEL,
       value: UserOverrideScope.Global,
     },
-    ...attachedPolicies.map((policy: UserOverridePolicy): FilterButtonOption => {
-      return {
-        label: policy.name,
-        value: policy.id.toLowerCase(),
-        isUserContent: true,
-      };
-    }),
+    ...attachedPolicies.map(
+      (policy: UserOverridePolicy): FilterButtonOption => {
+        return {
+          label: policy.name,
+          value: policy.id.toLowerCase(),
+          isUserContent: true,
+        };
+      },
+    ),
   ];
 
   const openAddDialog: () => void = (): void => {
@@ -675,12 +680,13 @@ const ScheduleOverridesTable: FunctionComponent<ComponentProps> = (
         return (
           <div
             data-testid="user-override-rotation-covers"
-            className="flex items-center"
+            data-table-shrinks="true"
+            className="flex min-w-0 items-center"
           >
             <span className="inline-flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full bg-gray-100 text-gray-500 ring-1 ring-inset ring-gray-200">
               <Icon icon={IconProp.Refresh} className="h-4 w-4" />
             </span>
-            <span className="ml-3">
+            <span className="ml-3 min-w-0 truncate">
               {translator.translateText(USER_OVERRIDE_ROTATION_COVERS_TEXT)}
             </span>
           </div>
@@ -695,10 +701,20 @@ const ScheduleOverridesTable: FunctionComponent<ComponentProps> = (
       getElement: (item: OnCallDutyPolicyUserOverride): ReactElement => {
         const scope: OverrideScopeDescription = describeScope(item);
 
+        /*
+         * A policy's name can be long: beside the side menu it is cut short,
+         * so that when the override ends stays in sight (TableLayout's
+         * TABLE_SHRINKABLE_ATTRIBUTE).
+         */
         return (
-          <div className="flex min-w-0 flex-col items-start gap-1">
+          <div
+            data-table-shrinks="true"
+            className="flex min-w-0 flex-col items-start gap-1"
+          >
             <OverrideScopePill scope={scope} />
-            <span className="text-xs text-gray-500">{scope.reach}</span>
+            <span className="max-w-full truncate text-xs text-gray-500">
+              {scope.reach}
+            </span>
           </div>
         );
       },

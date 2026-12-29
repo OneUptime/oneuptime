@@ -190,6 +190,35 @@ async function expectScopesFit(page: Page): Promise<void> {
   expect(past).toEqual([]);
 }
 
+/*
+ * Beside the schedule's side menu a table that does not fit scrolls under its
+ * rows' buttons: a long policy's name gives way first, so when an override
+ * ends is always read.
+ */
+async function expectEndsAreInSight(page: Page): Promise<void> {
+  const hidden: Array<string> = await page
+    .locator("tbody tr")
+    .evaluateAll((rows: Array<HTMLElement>): Array<string> => {
+      return rows
+        .map((row: HTMLElement): Array<HTMLElement> => {
+          return Array.from(row.querySelectorAll("td")).slice(-2);
+        })
+        .filter(([ends, buttons]: Array<HTMLElement>): boolean => {
+          const value: DOMRect = (
+            ends!.firstElementChild as HTMLElement
+          ).getBoundingClientRect();
+          const cover: DOMRect = buttons!.getBoundingClientRect();
+
+          return value.right > cover.left + 1 && value.left < cover.right - 1;
+        })
+        .map(([ends]: Array<HTMLElement>): string => {
+          return ends!.textContent || "";
+        });
+    });
+
+  expect(hidden).toEqual([]);
+}
+
 for (const look of LOOKS) {
   test(`${look.name}: each override says what it changes, and one added is for this schedule`, async ({
     page,
@@ -205,6 +234,9 @@ for (const look of LOOKS) {
     await expect(pills.nth(1)).toContainText(LONG_POLICY_NAME);
     await expect(pills.nth(2)).toHaveText(look.words.thisSchedule);
     await expectScopesFit(page);
+    if (look.width === WIDE) {
+      await expectEndsAreInSight(page);
+    }
     await expectNoSidewaysScroll(page, { message: look.name });
     await screenshot(page, `schedule-overrides-${look.name}`, true);
 
