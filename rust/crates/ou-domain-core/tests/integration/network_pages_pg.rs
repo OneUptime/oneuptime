@@ -181,6 +181,50 @@ async fn the_network_pages_are_answered_as_node_answers_them() -> TestResult {
     assert_answered_as_node_does(&app, &token, include_str!("../fixtures/network_pages.json")).await
 }
 
+/// How long each monitor took to answer each probe: a page of the network that is about monitors
+/// alone, which the Network roles do not read.
+const LATENCY_MATRIX: &str = "/network-device/latency-matrix";
+
+/// A Network role reads the network and nothing else of the project (#22103). It opens each page
+/// all the same: the statuses that its devices and sites are in are the project's monitor
+/// statuses, and the monitors at a site are left out for who may not read them.
+#[tokio::test]
+async fn a_person_with_a_network_role_alone_opens_every_network_page() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    sqlx::raw_sql(include_str!("../fixtures/network_pages.sql"))
+        .execute(&pool)
+        .await?;
+    let people = nobody_yet();
+    let mut signed_in = Vec::new();
+    for (number, role) in ["NetworkViewer", "NetworkMember", "NetworkAdmin"]
+        .into_iter()
+        .enumerate()
+    {
+        let person = format!("12000000-0000-4000-8000-{number:012}");
+        signed_in.push((role, sign_in(&people, &person, &[role])?));
+    }
+    let app = server_for(&pool, people, None);
+    let pages: Vec<Page> = serde_json::from_str(include_str!("../fixtures/network_pages.json"))?;
+    let mut refused = Vec::new();
+    for (role, token) in &signed_in {
+        for page in &pages {
+            let (status, answer) = ask(&app, token, &page.route, &page.body).await?;
+            let message = answer["message"].as_str().unwrap_or_default();
+            if page.route == LATENCY_MATRIX {
+                assert!(
+                    message.contains("It is read through its Monitor"),
+                    "{answer}"
+                );
+            } else if status != page.status {
+                let (route, body) = (&page.route, &page.body);
+                refused.push(format!("{role}: {route} {body}: {status} {message}"));
+            }
+        }
+    }
+    assert!(refused.is_empty(), "{}", refused.join("\n"));
+    Ok(())
+}
+
 /// Asks `app` for the `pages` of a fixture, one after the other.
 pub(super) async fn assert_answered_as_node_does(
     app: &Router,
