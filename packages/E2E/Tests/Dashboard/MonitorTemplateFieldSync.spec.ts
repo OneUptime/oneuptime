@@ -206,7 +206,15 @@ test.describe("Monitor template field sync settings", () => {
     await modal.getByRole("button", { name: "Cancel", exact: true }).click();
     await expect(modal).toBeHidden();
 
-    await page
+    // Both were given criteria of their own: the page says so, with the sync.
+    const differ: Locator = page.getByTestId(
+      "monitor-template-criteria-differ",
+    );
+    await expect(differ).toContainText(
+      "2 of 2 linked monitors do not use these criteria",
+      { timeout: 30000 },
+    );
+    await differ
       .getByRole("button", {
         name: /^Sync Criteria to (?:2 )?Linked Monitors$/,
       })
@@ -222,13 +230,21 @@ test.describe("Monitor template field sync settings", () => {
     await capture(page, test.info(), "template-field-sync-confirmation");
     await syncDialog.getByTestId("modal-footer-submit-button").click();
     await expect(syncDialog).toBeHidden();
-    const resultDialog: Locator = page.getByRole("dialog", {
-      name: "Done",
+    // The server syncs them, and the dialog that follows it says how it ended.
+    const progressDialog: Locator = page.getByRole("dialog", {
+      name: "Sync from Template",
       exact: true,
     });
-    await expect(resultDialog).toContainText("Synced criteria onto 2 monitors");
-    await resultDialog.getByRole("button", { name: "OK", exact: true }).click();
+    await expect(progressDialog).toContainText(
+      "2 monitors were synced with API availability checks",
+      { timeout: 120000 },
+    );
     await capture(page, test.info(), "template-field-sync-summary");
+    await progressDialog
+      .getByRole("button", { name: "Done", exact: true })
+      .click();
+    await expect(progressDialog).toBeHidden();
+    await expect(differ).toBeHidden({ timeout: 30000 });
 
     for (const [index, name] of ["production-api", "staging-api"].entries()) {
       const monitor: JSONish = await getItem({
