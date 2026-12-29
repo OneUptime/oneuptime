@@ -89,27 +89,29 @@ pub(super) struct OverrideTimes {
     pub(super) id: Option<Uuid>,
     pub(super) project_id: String,
     pub(super) away_user_id: String,
-    pub(super) policy_id: Option<String>,
+    pub(super) scope: Scope,
     pub(super) starts_at: DateTime<Utc>,
     pub(super) ends_at: DateTime<Utc>,
 }
 
-/// A conflicting override, as the overlap check reads it.
+/// An override in the way of another, or still there once one is gone.
 #[derive(Debug, Clone)]
 struct Conflict {
     id: Uuid,
-    pub(super) away_user_id: Uuid,
+    away_user_id: Uuid,
     cover_user_id: Option<Uuid>,
-    pub(super) policy_id: Option<Uuid>,
-    pub(super) starts_at: DateTime<Utc>,
-    pub(super) ends_at: DateTime<Utc>,
+    schedule_id: Option<Uuid>,
+    policy_id: Option<Uuid>,
+    starts_at: DateTime<Utc>,
+    ends_at: DateTime<Utc>,
     created_at: Option<DateTime<Utc>>,
 }
 
-/// A row of the overlap check's read.
+/// A row of the read of them, its columns in the order of [`Conflict`]'s.
 type ConflictRow = (
     Uuid,
     Uuid,
+    Option<Uuid>,
     Option<Uuid>,
     Option<Uuid>,
     DateTime<Utc>,
@@ -117,65 +119,95 @@ type ConflictRow = (
     Option<DateTime<Utc>>,
 );
 
-impl Conflict {
-    /// Which of two overlapping overrides is used first (`UserOverrideUtil.getPrecedence`):
-    /// a policy's own before a global one, one that names who covers before a skip.
-    fn precedence(&self) -> u8 {
-        (if self.policy_id.is_some() { 0 } else { 2 }) + u8::from(self.cover_user_id.is_none())
+impl From<ConflictRow> for Conflict {
+    fn from(row: ConflictRow) -> Self {
+        let (
+            id,
+            away_user_id,
+            cover_user_id,
+            schedule_id,
+            policy_id,
+            starts_at,
+            ends_at,
+            created_at,
+        ) = row;
+        Self {
+            id,
+            away_user_id,
+            cover_user_id,
+            schedule_id,
+            policy_id,
+            starts_at,
+            ends_at,
+            created_at,
+        }
     }
 }
 
-/// The override of the same person, in the same scope, that `candidate` overlaps - the one used
-/// first where they overlap (`refuseOverlap`, `UserOverrideOverlap.compareUse`) - or none.
-async fn overlap_of(pool: &PgPool, candidate: &OverrideTimes) -> Result<Option<Conflict>, DbError> {
-    let (Ok(project), Ok(away)) = (
-        Uuid::parse_str(&candidate.project_id),
-        Uuid::parse_str(&candidate.away_user_id),
-    ) else {
+impl Conflict {
+    /// Which of two overlapping overrides is used first (`UserOverrideRecord::precedence`): a
+    /// schedule's own, then a policy's, then a global one, and one that names who covers before a
+    /// skip.
+    fn precedence(&self) -> u8 {
+        let scope = match (self.schedule_id, self.policy_id) {
+            (Some(_), _) => 0,
+            (None, Some(_)) => 2,
+            (None, None) => 4,
+        };
+        scope + u8::from(self.cover_user_id.is_none())
+    }
+}
+
+/// Which of a person's overrides are asked for: those on `schedule_id` and on `policy_id`, or on
+/// neither where none is named - and, `with_wider`, those that apply there without naming it.
+struct ConflictsAsked<'a> {
+    project_id: &'a str,
+    away_user_id: &'a str,
+    schedule_id: Option<&'a str>,
+    policy_id: Option<&'a str>,
+    with_wider: bool,
+    /// The time they share, from when to when.
+    window: (DateTime<Utc>, DateTime<Utc>),
+    /// The one asked for, which is not in its own way.
+    besides: Option<Uuid>,
+}
+
+/// The override `asked` for that is used first where several are (`UserOverrideOverlap.compareUse`),
+/// or none.
+async fn first_of(pool: &PgPool, asked: &ConflictsAsked<'_>) -> Result<Option<Conflict>, DbError> {
+    let id = |text: &str| Uuid::parse_str(text).ok();
+    let (Some(project), Some(away)) = (id(asked.project_id), id(asked.away_user_id)) else {
         return Ok(None);
     };
-    let policy = candidate
-        .policy_id
-        .as_deref()
-        .and_then(|id| Uuid::parse_str(id).ok());
+    let (from, until) = asked.window;
     let rows: Vec<ConflictRow> = sqlx::query_as(
-        r#"SELECT "_id", "overrideUserId", "routeAlertsToUserId", "onCallDutyPolicyId",
-               "startsAt", "endsAt", "createdAt"
+        r#"SELECT "_id", "overrideUserId", "routeAlertsToUserId", "onCallDutyPolicyScheduleId",
+               "onCallDutyPolicyId", "startsAt", "endsAt", "createdAt"
            FROM "OnCallDutyPolicyUserOverride"
            WHERE "projectId" = $1 AND "overrideUserId" = $2
-             AND "onCallDutyPolicyId" IS NOT DISTINCT FROM $3
-             AND "startsAt" < $4 AND "endsAt" > $5
-             AND ($6::uuid IS NULL OR "_id" <> $6)
+             AND ("onCallDutyPolicyId" IS NOT DISTINCT FROM $3
+                  OR ($9 AND "onCallDutyPolicyId" IS NULL))
+             AND ("onCallDutyPolicyScheduleId" IS NOT DISTINCT FROM $4
+                  OR ($9 AND "onCallDutyPolicyScheduleId" IS NULL))
+             AND "startsAt" < $5 AND "endsAt" > $6
+             AND ($7::uuid IS NULL OR "_id" <> $7)
              AND "deletedAt" IS NULL
            ORDER BY "startsAt" ASC, "createdAt" ASC
-           LIMIT $7"#,
+           LIMIT $8"#,
     )
     .bind(project)
     .bind(away)
-    .bind(policy)
-    .bind(candidate.ends_at)
-    .bind(candidate.starts_at)
-    .bind(candidate.id)
+    .bind(asked.policy_id.and_then(id))
+    .bind(asked.schedule_id.and_then(id))
+    .bind(until)
+    .bind(from)
+    .bind(asked.besides)
     .bind(OVERLAP_CONFLICTS_READ)
+    .bind(asked.with_wider)
     .fetch_all(pool)
     .await
     .map_err(|err| DbError::Database(err.to_string()))?;
-    let mut conflicts: Vec<Conflict> = rows
-        .into_iter()
-        .map(
-            |(id, away_user_id, cover_user_id, policy_id, starts_at, ends_at, created_at)| {
-                Conflict {
-                    id,
-                    away_user_id,
-                    cover_user_id,
-                    policy_id,
-                    starts_at,
-                    ends_at,
-                    created_at,
-                }
-            },
-        )
-        .collect();
+    let mut conflicts: Vec<Conflict> = rows.into_iter().map(Conflict::from).collect();
     conflicts.sort_by(|a, b| {
         a.precedence()
             .cmp(&b.precedence())
@@ -184,6 +216,21 @@ async fn overlap_of(pool: &PgPool, candidate: &OverrideTimes) -> Result<Option<C
             .then(a.id.to_string().cmp(&b.id.to_string()))
     });
     Ok(conflicts.into_iter().next())
+}
+
+/// The override of the same person, in the same scope, that `candidate` overlaps
+/// (`refuseOverlap`), or none.
+async fn overlap_of(pool: &PgPool, candidate: &OverrideTimes) -> Result<Option<Conflict>, DbError> {
+    let asked = ConflictsAsked {
+        project_id: &candidate.project_id,
+        away_user_id: &candidate.away_user_id,
+        schedule_id: candidate.scope.schedule_id(),
+        policy_id: candidate.scope.policy_id(),
+        with_wider: false,
+        window: (candidate.starts_at, candidate.ends_at),
+        besides: candidate.id,
+    };
+    first_of(pool, &asked).await
 }
 
 /// A person as `name_in_project` reads them: their name and address, whether they are a member
@@ -283,20 +330,21 @@ async fn overlap_refusal(pool: &PgPool, conflict: &Conflict, props: &Interaction
             .unwrap_or_default()
     };
     let (from, until) = (when(conflict.starts_at), when(conflict.ends_at));
-    let sentence = match (conflict.policy_id.is_some(), cover) {
-        (true, Some(cover)) => {
-            format!("{away} is already covered by {cover} on this policy from {from} to {until}.")
+    let place = match (conflict.schedule_id, conflict.policy_id) {
+        (Some(_), _) => "this schedule",
+        (None, Some(_)) => "this policy",
+        (None, None) => "every policy",
+    };
+    let sentence = match cover {
+        Some(cover) => {
+            format!("{away} is already covered by {cover} on {place} from {from} to {until}.")
         }
-        (true, None) => format!("{away} is already away on this policy from {from} to {until}, with the next person in the rotation covering."),
-        (false, Some(cover)) => {
-            format!("{away} is already covered by {cover} on every policy from {from} to {until}.")
-        }
-        (false, None) => format!("{away} is already away on every policy from {from} to {until}, with the next person in the rotation covering."),
+        None => format!("{away} is already away on {place} from {from} to {until}, with the next person in the rotation covering."),
     };
     format!("{sentence} {USER_OVERRIDE_CONFLICT_WHAT_TO_DO}")
 }
 
-/// Another active override that still covers the away person after a policy override is removed.
+/// Another active override that still covers the away person once one is removed.
 #[derive(Debug, Clone)]
 pub(super) struct StillCovering {
     pub(super) cover_user_id: Option<Uuid>,
@@ -304,73 +352,30 @@ pub(super) struct StillCovering {
     pub(super) ends_at: DateTime<Utc>,
 }
 
-/// The override (global or on the same policy) with highest precedence that still covers
-/// `removed`'s person during any time `removed` had left from `now` onward, or `None`.
+/// The override that still covers `removed`'s person where `removed` did, in what `policy_id`
+/// pages, during any time it had left from `now` onward: another on the same schedule, one on the
+/// policy, or a global one, whichever is used first. `None` when nothing does.
 pub(super) async fn still_covering_after_removal(
     pool: &PgPool,
     removed: &OverrideBefore,
+    policy_id: &str,
     now: DateTime<Utc>,
 ) -> Option<StillCovering> {
     let from = removed.starts_at.max(now);
     if removed.ends_at <= from {
         return None;
     }
-    let (Ok(project), Ok(away)) = (
-        Uuid::parse_str(&removed.project_id),
-        Uuid::parse_str(&removed.away_user_id),
-    ) else {
-        return None;
+    let asked = ConflictsAsked {
+        project_id: &removed.project_id,
+        away_user_id: &removed.away_user_id,
+        schedule_id: removed.scope.schedule_id(),
+        policy_id: Some(policy_id),
+        with_wider: true,
+        window: (from, removed.ends_at),
+        besides: Some(removed.id),
     };
-    let policy = removed
-        .policy_id
-        .as_deref()
-        .and_then(|id| Uuid::parse_str(id).ok());
-    let rows: Vec<ConflictRow> = sqlx::query_as(
-        r#"SELECT "_id", "overrideUserId", "routeAlertsToUserId", "onCallDutyPolicyId",
-               "startsAt", "endsAt", "createdAt"
-           FROM "OnCallDutyPolicyUserOverride"
-           WHERE "projectId" = $1 AND "overrideUserId" = $2
-             AND ("onCallDutyPolicyId" IS NULL OR "onCallDutyPolicyId" = $3)
-             AND "startsAt" < $4 AND "endsAt" > $5
-             AND "_id" <> $6
-             AND "deletedAt" IS NULL
-           ORDER BY "startsAt" ASC, "createdAt" ASC
-           LIMIT $7"#,
-    )
-    .bind(project)
-    .bind(away)
-    .bind(policy)
-    .bind(removed.ends_at)
-    .bind(from)
-    .bind(removed.id)
-    .bind(OVERLAP_CONFLICTS_READ)
-    .fetch_all(pool)
-    .await
-    .ok()?;
-    let mut conflicts: Vec<Conflict> = rows
-        .into_iter()
-        .map(
-            |(id, away_user_id, cover_user_id, policy_id, starts_at, ends_at, created_at)| {
-                Conflict {
-                    id,
-                    away_user_id,
-                    cover_user_id,
-                    policy_id,
-                    starts_at,
-                    ends_at,
-                    created_at,
-                }
-            },
-        )
-        .collect();
-    conflicts.sort_by(|a, b| {
-        a.precedence()
-            .cmp(&b.precedence())
-            .then(a.starts_at.cmp(&b.starts_at))
-            .then(a.created_at.cmp(&b.created_at))
-            .then(a.id.to_string().cmp(&b.id.to_string()))
-    });
-    conflicts.into_iter().next().map(|found| StillCovering {
+    let found = first_of(pool, &asked).await.ok()??;
+    Some(StillCovering {
         cover_user_id: found.cover_user_id,
         starts_at: found.starts_at,
         ends_at: found.ends_at,

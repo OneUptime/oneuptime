@@ -59,7 +59,12 @@ const PAYMENTS: &str = "33333333-3333-4333-8333-333333333331";
 const PLATFORM: &str = "33333333-3333-4333-8333-333333333332";
 const POLICY: &str = "44444444-4444-4444-8444-444444444441";
 const LABEL: &str = "55555555-5555-4555-8555-555555555551";
+/// A second policy, which pages Secondary alone.
+const BILLING: &str = "44444444-4444-4444-8444-444444444442";
+/// The schedule Primary, and its layer and the rule that pages it.
 const SCHEDULE: &str = "66666666-6666-4666-8666-666666666661";
+/// The schedule Secondary, and its layer and the rule of Payments that pages it.
+const SECONDARY: &str = "66666666-6666-4666-8666-666666666662";
 const HOST: &str = "oneuptime.example.com";
 const PATH: &str = "/api/on-call-duty-policy-user-override";
 
@@ -157,7 +162,7 @@ async fn world() -> Result<Option<World>, Box<dyn std::error::Error>> {
     let mut team_manager = UserPermission::allow("ManageTeamOnCallDutyPolicyUserOverride");
     team_manager.team_id = Some(PAYMENTS.to_string());
     team_manager.team_name = Some("Payments".to_string());
-    // Cy may add overrides on the policies with one label only.
+    // Cy may add overrides on the policies, and the schedules, with one label only.
     let mut labelled = UserPermission::allow("CreateOnCallDutyPolicyUserOverride");
     labelled.label_ids = vec![LABEL.to_string()];
     let roles: [(&'static str, &str, Vec<UserPermission>); 3] = [
@@ -288,12 +293,33 @@ impl World {
 
     /// The policy's feed, oldest first: each entry's event and what it says.
     async fn policy_feed(&self) -> Result<Vec<(String, String)>, sqlx::Error> {
+        self.feed_of(POLICY).await
+    }
+
+    async fn feed_of(&self, policy: &str) -> Result<Vec<(String, String)>, sqlx::Error> {
         sqlx::query_as(
             r#"SELECT "onCallDutyPolicyFeedEventType", "feedInfoInMarkdown" FROM "OnCallDutyPolicyFeed"
                WHERE "onCallDutyPolicyId" = $1::uuid ORDER BY "createdAt" ASC, "_id" ASC"#,
         )
-        .bind(POLICY)
+        .bind(policy)
         .fetch_all(&self.pool)
+        .await
+    }
+
+    /// What `policy`'s feed says of overrides, oldest first.
+    async fn told_of_overrides(&self, policy: &str) -> Result<Vec<(String, String)>, sqlx::Error> {
+        let mut feed = self.feed_of(policy).await?;
+        feed.retain(|(event, _)| event.starts_with("UserOverride"));
+        Ok(feed)
+    }
+
+    /// Who is on call in `schedule`, as its roster says.
+    async fn on_call_in(&self, schedule: &str) -> Result<Option<String>, sqlx::Error> {
+        sqlx::query_scalar(
+            r#"SELECT "currentUserIdOnRoster"::text FROM "OnCallDutyPolicySchedule" WHERE "_id" = $1::uuid"#,
+        )
+        .bind(schedule)
+        .fetch_one(&self.pool)
         .await
     }
 
@@ -922,5 +948,448 @@ async fn removing_a_policy_override_while_a_global_one_covers_says_who_still_cov
     timeout(StdDuration::from_secs(20), saw_skip)
         .await
         .map_err(|_| format!("expected skip channel post: {expected_skip_chat}"))?;
+    Ok(())
+}
+
+/// Primary, which Payments pages, and Secondary, which Payments pages second and Billing first;
+/// Ada is on call in both, and Cy comes after her in Secondary. Old, an archived policy, pages
+/// Secondary too.
+async fn two_schedules_of_ada(pool: &PgPool) -> TestResult {
+    schedule_of_ada(pool).await?;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "OnCallDutyPolicy" ("_id", "projectId", "name", "slug", "isArchived", "version", "createdByActorType", "createdAt", "updatedAt")
+           VALUES ('{BILLING}', '{PROJ}', 'Billing', 'billing-policy', false, 1, 'System', now(), now()),
+                  ('{OLD}', '{PROJ}', 'Old', 'old-policy', true, 1, 'System', now(), now());
+           INSERT INTO "OnCallDutyPolicySchedule" ("_id", "projectId", "name", "slug", "timezone", "version", "createdByActorType", "createdAt", "updatedAt")
+           VALUES ('{SECONDARY}', '{PROJ}', 'Secondary', 'secondary', 'UTC', 1, 'User', now(), now());
+           INSERT INTO "OnCallDutyPolicyScheduleLayer" ("_id", "projectId", "onCallDutyPolicyScheduleId", "name", "order", "startsAt", "handOffTime", "rotation", "version", "createdByActorType", "createdAt", "updatedAt")
+           VALUES ('{SECONDARY}', '{PROJ}', '{SECONDARY}', 'Layer 1', 1, now() - interval '2 hours', now() - interval '2 hours',
+                   '{{"_type": "Recurring", "value": {{"intervalType": "Week", "intervalCount": {{"_type": "PositiveNumber", "value": 1}}}}}}', 1, 'User', now(), now());
+           INSERT INTO "OnCallDutyPolicyScheduleLayerUser" ("_id", "projectId", "onCallDutyPolicyScheduleId", "onCallDutyPolicyScheduleLayerId", "userId", "order", "version", "createdAt", "updatedAt")
+           VALUES (gen_random_uuid(), '{PROJ}', '{SECONDARY}', '{SECONDARY}', '{ADA}', 1, 1, now(), now()),
+                  (gen_random_uuid(), '{PROJ}', '{SECONDARY}', '{SECONDARY}', '{CY}', 2, 1, now(), now());
+           INSERT INTO "OnCallDutyPolicyEscalationRule" ("_id", "projectId", "onCallDutyPolicyId", "name", "order", "escalateAfterInMinutes", "version", "createdAt", "updatedAt")
+           VALUES ('{SECONDARY}', '{PROJ}', '{POLICY}', 'Second line', 2, 10, 1, now(), now()),
+                  ('{BILLING}', '{PROJ}', '{BILLING}', 'First line', 1, 10, 1, now(), now()),
+                  ('{OLD}', '{PROJ}', '{OLD}', 'First line', 1, 10, 1, now(), now());
+           INSERT INTO "OnCallDutyPolicyEscalationRuleSchedule" ("_id", "projectId", "onCallDutyPolicyId", "onCallDutyPolicyEscalationRuleId", "onCallDutyPolicyScheduleId", "pageNextInRotation", "version", "createdAt", "updatedAt")
+           VALUES (gen_random_uuid(), '{PROJ}', '{POLICY}', '{SECONDARY}', '{SECONDARY}', false, 1, now(), now()),
+                  (gen_random_uuid(), '{PROJ}', '{BILLING}', '{BILLING}', '{SECONDARY}', false, 1, now(), now()),
+                  (gen_random_uuid(), '{PROJ}', '{OLD}', '{OLD}', '{SECONDARY}', false, 1, now(), now());"#,
+        OLD = "44444444-4444-4444-8444-444444444443",
+    )))
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// An override's body on `schedule`, as [`body`] makes one on the policy.
+fn body_on(
+    schedule: &str,
+    away: &str,
+    cover: Option<&str>,
+    window: (DateTime<Utc>, DateTime<Utc>),
+) -> Value {
+    let mut on_schedule = body(away, cover, window, true);
+    on_schedule["data"]["onCallDutyPolicyScheduleId"] = json!(schedule);
+    on_schedule
+}
+
+/// From a minute ago to an hour after the test's next hour.
+fn under_way() -> (DateTime<Utc>, DateTime<Utc>) {
+    (Utc::now() - Duration::minutes(1), hours(1, 2).1)
+}
+
+/// #16273: Payments pages Primary, then Secondary. Covering one shift on Secondary puts the cover
+/// on call there, for each policy that pages it, and leaves Primary as it was. Each of those
+/// policies hears of it, and that it is about Secondary alone; an archived one hears nothing.
+#[tokio::test]
+async fn an_override_on_a_schedule_changes_that_schedule_alone_and_is_told_so() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    two_schedules_of_ada(&w.pool).await?;
+    let (status, answer) = w
+        .add("owner", body_on(SECONDARY, ADA, Some(BO), under_way()))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let id = relation_id::read(&answer["_id"]).ok_or("the override's id")?;
+    assert_eq!(w.on_call_in(SECONDARY).await?.as_deref(), Some(BO));
+    assert_eq!(w.on_call_in(SCHEDULE).await?.as_deref(), Some(ADA));
+    // Whichever policy pages it, so none has a roster of its own.
+    let of_one_policy: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "ou_policy_rosters""#)
+        .fetch_one(&w.pool)
+        .await?;
+    assert_eq!(of_one_policy, 0);
+
+    let person =
+        |name: &str, id: &str| format!("[{name}](https://{HOST}/dashboard/{PROJ}/users/{id})");
+    let (ada, bo) = (person("Ada Lovelace", ADA), person("Bo Bear", BO));
+    let secondary = format!(
+        "[On-Call Schedule Secondary](https://{HOST}/dashboard/{PROJ}/on-call-duty/schedules/{SECONDARY})"
+    );
+    for policy in [POLICY, BILLING] {
+        let told = w.told_of_overrides(policy).await?;
+        assert_eq!(told.len(), 1, "{told:?}");
+        let (event, text) = &told[0];
+        assert_eq!(event, "UserOverrideAdded");
+        assert!(
+            text.starts_with(&format!(
+                "🔁 Added a User Override Rule for user **{ada}** for the {secondary}. Their shifts on this schedule go to **{bo}** from **"
+            )),
+            "{text}"
+        );
+        assert!(text.ends_with("**. No other schedule changes."), "{text}");
+    }
+    let everyone_told: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(DISTINCT "onCallDutyPolicyId") FROM "OnCallDutyPolicyFeed""#,
+    )
+    .fetch_one(&w.pool)
+    .await?;
+    assert_eq!(everyone_told, 2, "the archived policy pages nobody");
+    let in_slack = |posted: &[WorkspaceMessage]| -> Vec<String> {
+        posted
+            .iter()
+            .filter(|message| message.update_kinds == Some(vec![WorkspaceUpdateKind::Overrides]))
+            .flat_map(|message| message.markdown_by_workspace_type.clone())
+            .map(|(_, says)| says)
+            .collect()
+    };
+    let named = |policy: &str, id: &str| {
+        format!(
+            "[{policy}](https://{HOST}/dashboard/{PROJ}/on-call-duty/policies/{id}) (Secondary)"
+        )
+    };
+    let mut said = in_slack(&w.posted().await);
+    said.sort();
+    assert_eq!(said.len(), 2, "{said:?}");
+    for (says, policy) in said
+        .iter()
+        .zip([named("Billing", BILLING), named("Payments", POLICY)])
+    {
+        assert!(
+            says.starts_with(&format!(
+                "🔁 @olga added an override on {policy}: {bo} covers for {ada} from {{{{DATE("
+            )),
+            "{says}"
+        );
+    }
+
+    // Nobody named to cover instead: Cy, who comes next on Secondary, takes the turn there.
+    let (status, answer) = w
+        .send(Method::DELETE, &format!("{PATH}/{id}"), "owner", None)
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(w.on_call_in(SECONDARY).await?.as_deref(), Some(ADA));
+    let told = w.told_of_overrides(BILLING).await?;
+    assert_eq!(
+        told.last(),
+        Some(&(
+            "UserOverrideRemoved".to_string(),
+            format!("❌ Removed a User Override Rule for user **{ada}** for the {secondary}. Their shifts on this schedule go back to **{ada}**.")
+        ))
+    );
+    let (status, answer) = w
+        .add("owner", body_on(SECONDARY, ADA, None, under_way()))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(w.on_call_in(SECONDARY).await?.as_deref(), Some(CY));
+    assert_eq!(w.on_call_in(SCHEDULE).await?.as_deref(), Some(ADA));
+    let told = w.told_of_overrides(BILLING).await?;
+    let text = told
+        .last()
+        .map(|(_, text)| text.as_str())
+        .unwrap_or_default();
+    assert!(
+        text.contains("Nobody is named to cover, so from **")
+            && text.ends_with("each of their turns on this schedule goes to the next person in the rotation. No other schedule changes."),
+        "{text}"
+    );
+    Ok(())
+}
+
+/// A schedule put on a policy brings its overrides with it: nobody books the cover again, which is
+/// what one on the policy needed (#16273).
+#[tokio::test]
+async fn an_override_on_a_schedule_counts_for_a_policy_that_pages_it_later() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    two_schedules_of_ada(&w.pool).await?;
+    sqlx::query(
+        r#"DELETE FROM "OnCallDutyPolicyEscalationRuleSchedule" WHERE "onCallDutyPolicyId" = $1::uuid"#,
+    )
+    .bind(BILLING)
+    .execute(&w.pool)
+    .await?;
+    let (status, answer) = w
+        .add("owner", body_on(SECONDARY, ADA, Some(BO), under_way()))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let on_call_for_billing = || async {
+        sqlx::query_scalar::<_, Option<String>>(sqlx::AssertSqlSafe(format!(
+            r#"SELECT on_call.user_id::text FROM ({}) on_call WHERE on_call.policy_id = '{BILLING}'"#,
+            ou_model_hooks::on_call_now::ON_CALL_FOR_RULES
+        )))
+        .fetch_all(&w.pool)
+        .await
+    };
+    assert!(on_call_for_billing().await?.is_empty());
+    let (status, answer) = w
+        .send(
+            Method::POST,
+            "/api/on-call-duty-policy-escalation-rule-schedule",
+            "owner",
+            Some(json!({"data": {
+                "projectId": PROJ, "onCallDutyPolicyId": BILLING,
+                "onCallDutyPolicyEscalationRuleId": BILLING, "onCallDutyPolicyScheduleId": SECONDARY,
+            }})),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(on_call_for_billing().await?, [Some(BO.to_string())]);
+    Ok(())
+}
+
+/// Of the overrides of one person over the same hours, the narrowest is used: the schedule's own,
+/// then the policy's, then the global one. As each goes, the next one takes over, and the feed says
+/// whose pages they are now.
+#[tokio::test]
+async fn as_the_narrower_override_goes_the_wider_one_is_used_again() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    two_schedules_of_ada(&w.pool).await?;
+    let mut added = Vec::new();
+    for body in [
+        body(ADA, Some(OWNER), under_way(), true),
+        body(ADA, Some(CY), under_way(), false),
+        body_on(SECONDARY, ADA, Some(BO), under_way()),
+    ] {
+        let (status, answer) = w.add("owner", body).await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        added.push(relation_id::read(&answer["_id"]).ok_or("the override's id")?);
+    }
+    // Whom each policy reaches through each schedule, in order.
+    let on_call = || async {
+        sqlx::query_as::<_, (String, String, Option<String>)>(sqlx::AssertSqlSafe(format!(
+            r#"SELECT policy."name", on_call.schedule_name, person."name"
+               FROM ({}) on_call
+               JOIN "OnCallDutyPolicy" policy ON policy."_id" = on_call.policy_id AND NOT policy."isArchived"
+               LEFT JOIN "User" person ON person."_id" = on_call.user_id
+               ORDER BY 1, 2"#,
+            ou_model_hooks::on_call_now::ON_CALL_FOR_RULES
+        )))
+        .fetch_all(&w.pool)
+        .await
+    };
+    let row = |policy: &str, schedule: &str, person: &str| {
+        (
+            policy.to_string(),
+            schedule.to_string(),
+            Some(person.to_string()),
+        )
+    };
+    assert_eq!(
+        on_call().await?,
+        [
+            row("Billing", "Secondary", "Bo Bear"),
+            row("Payments", "Primary", "Cy Young"),
+            row("Payments", "Secondary", "Bo Bear"),
+        ]
+    );
+    let of_schedule = added.pop().ok_or("the schedule's own")?;
+    let (status, answer) = w
+        .send(
+            Method::DELETE,
+            &format!("{PATH}/{of_schedule}"),
+            "owner",
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(
+        on_call().await?,
+        [
+            row("Billing", "Secondary", "Olga Owner"),
+            row("Payments", "Primary", "Cy Young"),
+            row("Payments", "Secondary", "Cy Young"),
+        ]
+    );
+    // Each policy is told who covers there now: Payments' own cover, and the global one in Billing.
+    for (policy, name, id) in [(POLICY, "Cy Young", CY), (BILLING, "Olga Owner", OWNER)] {
+        let told = w.told_of_overrides(policy).await?;
+        let (event, text) = told.last().ok_or("nothing was told")?;
+        assert_eq!(event, "UserOverrideRemoved");
+        assert!(
+            text.contains(&format!(
+                "Another override still routes alerts to **[{name}](https://{HOST}/dashboard/{PROJ}/users/{id})** until **"
+            )),
+            "{text}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_override_is_on_a_schedule_or_on_a_policy_and_stays_there() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    two_schedules_of_ada(&w.pool).await?;
+    // On both, under either name of each column, says two things of whom it is for.
+    for (schedule, policy) in [
+        ("onCallDutyPolicyScheduleId", "onCallDutyPolicyId"),
+        ("onCallDutyPolicySchedule", "onCallDutyPolicy"),
+    ] {
+        let mut both = body(ADA, Some(BO), hours(1, 2), true);
+        both["data"][schedule] = json!(SECONDARY);
+        both["data"][policy] = json!(POLICY);
+        let (status, answer) = w.add("owner", both).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+        assert!(
+            message(&answer).starts_with(
+                "A user override is on an on-call schedule or on an on-call policy, not on both."
+            ),
+            "{answer}"
+        );
+    }
+    // Nor does the database take one written past the hooks.
+    let past_the_hooks = sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicyUserOverride" ("_id", "projectId", "onCallDutyPolicyId",
+               "onCallDutyPolicyScheduleId", "overrideUserId", "startsAt", "endsAt", "version",
+               "createdAt", "updatedAt")
+           VALUES (gen_random_uuid(), $1::uuid, $2::uuid, $3::uuid, $4::uuid, now(), now() + interval '1 hour', 1, now(), now())"#,
+    )
+    .bind(PROJ)
+    .bind(POLICY)
+    .bind(SECONDARY)
+    .bind(ADA)
+    .execute(&w.pool)
+    .await;
+    assert!(
+        past_the_hooks.err().is_some_and(|error| error
+            .to_string()
+            .contains("CHK_user_override_has_one_scope")),
+        "an override on both"
+    );
+
+    // One added stays on its schedule: an edit changes who covers, and not where.
+    let (status, answer) = w
+        .add("owner", body_on(SECONDARY, ADA, Some(BO), hours(1, 2)))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let id = relation_id::read(&answer["_id"]).ok_or("the override's id")?;
+    let saved = format!("{PATH}/{id}");
+    let edit = |data: Value| w.send(Method::PUT, &saved, "owner", Some(json!({ "data": data })));
+    let (status, answer) = edit(json!({"onCallDutyPolicyScheduleId": SCHEDULE})).await?;
+    assert!(!status.is_success(), "{answer}");
+    let (status, answer) = edit(json!({"routeAlertsToUserId": CY})).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let told = w.told_of_overrides(BILLING).await?;
+    let (event, text) = told.last().ok_or("nothing was told")?;
+    assert_eq!(event, "UserOverrideChanged");
+    assert!(
+        text.contains("Their shifts on this schedule go to **[Cy Young](")
+            && text.contains("No other schedule changes. Changed: who covers (it was **[Bo Bear]("),
+        "{text}"
+    );
+
+    // Deleted with its schedule; the others stay.
+    let (status, answer) = w
+        .add("owner", body(ADA, Some(BO), hours(1, 2), false))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let (status, answer) = w
+        .send(
+            Method::DELETE,
+            &format!("/api/on-call-duty-policy-schedule/{SECONDARY}"),
+            "owner",
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let left: Vec<Option<String>> = sqlx::query_scalar(
+        r#"SELECT "onCallDutyPolicyId"::text FROM "OnCallDutyPolicyUserOverride""#,
+    )
+    .fetch_all(&w.pool)
+    .await?;
+    assert_eq!(left, [Some(POLICY.to_string())]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn one_person_s_overrides_on_one_schedule_may_not_overlap() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    two_schedules_of_ada(&w.pool).await?;
+    // The same hours on the schedule, on another, on the policy and everywhere are four scopes.
+    for body in [
+        body_on(SECONDARY, ADA, Some(BO), hours(1, 3)),
+        body_on(SCHEDULE, ADA, Some(CY), hours(1, 3)),
+        body(ADA, Some(BO), hours(1, 3), false),
+        body(ADA, Some(BO), hours(1, 3), true),
+        // Somebody else's, and the hours after.
+        body_on(SECONDARY, CY, Some(BO), hours(1, 3)),
+        body_on(SECONDARY, ADA, None, hours(3, 4)),
+    ] {
+        let (status, answer) = w.add("owner", body).await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+    }
+    for (window, starts_with) in [
+        (
+            hours(2, 3),
+            "Ada Lovelace is already covered by Bo Bear on this schedule from ",
+        ),
+        (
+            hours(3, 5),
+            "Ada Lovelace is already away on this schedule from ",
+        ),
+    ] {
+        let (status, answer) = w
+            .add("owner", body_on(SECONDARY, ADA, Some(CY), window))
+            .await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+        let refusal = message(&answer);
+        assert!(
+            refusal.starts_with(starts_with)
+                && refusal.ends_with(". Change the times, or edit that override."),
+            "{refusal}"
+        );
+    }
+    Ok(())
+}
+
+/// Cy may add overrides on what has one label, Bo those of the people of his team: on schedules as
+/// on policies. What the add-access route answers is what an add does.
+#[tokio::test]
+async fn an_override_on_a_schedule_takes_a_grant_that_reaches_the_schedule() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    two_schedules_of_ada(&w.pool).await?;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "Label" ("_id", "projectId", "name", "slug", "color", "version", "createdByActorType", "createdAt", "updatedAt")
+           VALUES ('{LABEL}', '{PROJ}', 'Platform', 'platform-label', '#000000', 1, 'System', now(), now());
+           INSERT INTO "OnCallDutyPolicyScheduleLabel" ("onCallDutyPolicyScheduleId", "labelId") VALUES ('{SECONDARY}', '{LABEL}');"#
+    )))
+    .execute(&w.pool)
+    .await?;
+    let on = |schedule: &str| body_on(schedule, CY, Some(BO), hours(1, 2));
+    let (status, answer) = w.add("cy", on(SCHEDULE)).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+    assert!(
+        message(&answer).contains("only for records with one of these labels"),
+        "{answer}"
+    );
+    let (status, answer) = w.add("cy", on(SECONDARY)).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+
+    // Bo's team on any schedule; nobody else on any.
+    let (status, answer) = w
+        .add("bo", body_on(SCHEDULE, ADA, Some(BO), hours(1, 2)))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    for (away, cover, refusal) in [
+        (CY, Some(BO), USER_OVERRIDE_TEAM_AWAY_REFUSAL),
+        (ADA, Some(CY), USER_OVERRIDE_TEAM_COVER_REFUSAL),
+    ] {
+        let (status, answer) = w
+            .add("bo", body_on(SECONDARY, away, cover, hours(4, 5)))
+            .await?;
+        assert_eq!(
+            (status, message(&answer)),
+            (StatusCode::UNPROCESSABLE_ENTITY, refusal)
+        );
+    }
     Ok(())
 }

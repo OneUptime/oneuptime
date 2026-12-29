@@ -1,4 +1,4 @@
-//! Edit validation (`check_edit`) and policy feed wording for user overrides.
+//! Edit validation (`check_edit`) and the feeds' wording of an override changed or removed.
 
 use super::*;
 
@@ -48,7 +48,7 @@ impl UserOverrideHooks {
                         id: Some(row.id),
                         project_id: row.project_id.clone(),
                         away_user_id: row.away_user_id.clone(),
-                        policy_id: row.policy_id.clone(),
+                        scope: row.scope.clone(),
                         starts_at: next.0,
                         ends_at: next.1,
                     },
@@ -77,8 +77,8 @@ impl UserOverrideHooks {
         Ok(())
     }
 
-    /// The policy's feed and channels hear what an edit changed of an override
-    /// (`addChangedFeedItem`).
+    /// The feed and channels of each policy that hears of an override hear what an edit changed of
+    /// it (`addChangedFeedItem`).
     pub(super) async fn tell_changed(
         &self,
         service: &PgService,
@@ -86,9 +86,6 @@ impl UserOverrideHooks {
         after: &OverrideBefore,
         author: Option<&str>,
     ) {
-        let Some(policy_id) = before.policy_id.as_deref() else {
-            return;
-        };
         let cover_changed = before.cover_user_id != after.cover_user_id;
         let start_changed = before.starts_at != after.starts_at;
         let end_changed = before.ends_at != after.ends_at;
@@ -96,7 +93,10 @@ impl UserOverrideHooks {
             return;
         }
         let project_id = before.project_id.as_str();
-        let (policy_name, policy_link) = self.policy_of(project_id, policy_id).await;
+        let told = self.told_of(project_id, &before.scope).await;
+        if told.is_empty() {
+            return;
+        }
         let zones = self
             .timezones_of(
                 &std::iter::once(before.away_user_id.as_str())
@@ -115,7 +115,7 @@ impl UserOverrideHooks {
         };
         let what = self
             .what_it_does(
-                project_id,
+                after,
                 &away,
                 after.cover_user_id.as_deref().zip(cover.as_ref()),
                 (&from, &until),
@@ -145,46 +145,66 @@ impl UserOverrideHooks {
         }
         let change_args: Vec<MarkdownArg<'_>> = changes.iter().map(MarkdownArg::Markdown).collect();
         let changed = FeedMarkdown::join(&change_args, "; ");
-        let markdown = policy_sentence(
-            "✏️ Changed a User Override Rule for user **",
-            &away,
-            (&policy_name, &policy_link),
-            md(&["", " Changed: ", "."], &[m(&what), m(&changed)]),
-        );
-        self.write_feed(
-            service,
-            (project_id, policy_id),
-            "UserOverrideChanged",
-            markdown,
-            author,
-        )
-        .await;
-        // The channels hear the override as it is now; what it was stays in the feed.
-        self.post_line(after, author, chat_text::override_changed)
+        let what = md(&["", " Changed: ", "."], &[m(&what), m(&changed)]);
+        for policy in &told {
+            let lead = "✏️ Changed a User Override Rule for user **";
+            let markdown = feed_sentence(lead, &away, policy, what.clone());
+            self.write_feed(
+                service,
+                (project_id, &policy.policy_id),
+                "UserOverrideChanged",
+                markdown,
+                author,
+            )
             .await;
+            // The channels hear the override as it is now; what it was stays in the feed.
+            self.post_line(after, policy, author, chat_text::override_changed)
+                .await;
+        }
     }
 
-    /// The policy's feed and channels hear of an override removed. When another override (such as
-    /// a project-wide one) still covers the person for part of the time the removed override had
-    /// left, both say who covers them now and until when.
+    /// The feed and channels of each policy that hears of an override hear of it removed. When
+    /// another override (such as a project-wide one) still covers the person there for part of the
+    /// time the removed override had left, both say who covers them now and until when.
     pub(super) async fn tell_removed(
         &self,
         service: &PgService,
         before: &OverrideBefore,
         author: Option<&str>,
     ) {
-        let Some(policy_id) = before.policy_id.as_deref() else {
-            return;
-        };
         let project_id = before.project_id.as_str();
-        let (policy_name, policy_link) = self.policy_of(project_id, policy_id).await;
+        let told = self.told_of(project_id, &before.scope).await;
+        if told.is_empty() {
+            return;
+        }
         let away = self.person(service, &before.away_user_id, project_id).await;
+        for policy in &told {
+            self.tell_removed_to(service, before, policy, (&away, author))
+                .await;
+        }
+    }
+
+    /// [`Self::tell_removed`], of `policy`: what still covers the person there may be its own.
+    async fn tell_removed_to(
+        &self,
+        service: &PgService,
+        before: &OverrideBefore,
+        policy: &ToldPolicy,
+        (away, author): (&MarkdownText, Option<&str>),
+    ) {
+        let project_id = before.project_id.as_str();
         let still = match &self.pool {
-            Some(pool) => still_covering_after_removal(pool, before, Utc::now()).await,
+            Some(pool) => {
+                still_covering_after_removal(pool, before, &policy.policy_id, Utc::now()).await
+            }
             None => None,
         };
         let rest = match &still {
-            None => md(&["All alerts will be routed back to **", "**"], &[m(&away)]),
+            None if policy.schedule.is_some() => md(
+                &["Their shifts on this schedule go back to **", "**."],
+                &[m(away)],
+            ),
+            None => md(&["All alerts will be routed back to **", "**"], &[m(away)]),
             Some(remaining) => {
                 let cover_id = remaining.cover_user_id.map(|id| id.to_string());
                 let zones = self
@@ -217,15 +237,11 @@ impl UserOverrideHooks {
                 }
             }
         };
-        let markdown = policy_sentence(
-            "❌ Removed a User Override Rule for user **",
-            &away,
-            (&policy_name, &policy_link),
-            rest,
-        );
+        let lead = "❌ Removed a User Override Rule for user **";
+        let markdown = feed_sentence(lead, away, policy, rest);
         self.write_feed(
             service,
-            (project_id, policy_id),
+            (project_id, &policy.policy_id),
             "UserOverrideRemoved",
             markdown,
             author,
@@ -233,7 +249,7 @@ impl UserOverrideHooks {
         .await;
         match still {
             None => {
-                self.post_line(before, author, |line, _| {
+                self.post_line(before, policy, author, |line, _| {
                     chat_text::override_removed(line.policy, line.person)
                 })
                 .await;
@@ -245,23 +261,28 @@ impl UserOverrideHooks {
                     ends_at: remaining.ends_at,
                     ..before.clone()
                 };
-                self.post_line(&active, author, chat_text::override_removed_still_covered)
-                    .await;
+                let say = chat_text::override_removed_still_covered;
+                self.post_line(&active, policy, author, say).await;
             }
         }
     }
 }
 
-/// "<lead><person>** for the [On-Call Policy <name>](<link>). <rest>", as the policy's feed
-/// writes each entry about an override.
-pub(super) fn policy_sentence(
+/// "<lead><person>** for the [On-Call Policy <name>](<link>). <rest>", as `policy`'s feed writes
+/// each entry about an override: "for the [On-Call Schedule <name>](<link>)" about one on a
+/// schedule it pages through.
+pub(super) fn feed_sentence(
     lead: &str,
     person: &MarkdownText,
-    (policy_name, policy_link): (&str, &str),
+    policy: &ToldPolicy,
     rest: MarkdownText,
 ) -> MarkdownText {
+    let (on, name, link) = match &policy.schedule {
+        Some((name, link)) => ("** for the [On-Call Schedule ", name, link),
+        None => ("** for the [On-Call Policy ", &policy.name, &policy.link),
+    };
     md(
-        &[lead, "** for the [On-Call Policy ", "](", "). ", ""],
-        &[m(person), t(policy_name), t(policy_link), m(&rest)],
+        &[lead, on, "](", "). ", ""],
+        &[m(person), t(name), t(link), m(&rest)],
     )
 }
