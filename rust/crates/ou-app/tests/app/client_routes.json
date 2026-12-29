@@ -3803,6 +3803,13 @@
     },
     {
       "method": "POST",
+      "path": "/api/network-site/{}/monitor-health",
+      "callers": [
+        "packages/App/FeatureSet/Dashboard/src/Components/Network/NetworkSummaryApi.ts"
+      ]
+    },
+    {
+      "method": "POST",
       "path": "/api/network-traffic/find-address",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/NetworkTraffic/NetworkTrafficApi.ts"
