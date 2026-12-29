@@ -4133,19 +4133,27 @@ dependencies = [
 name = "ou-data-source-reader"
 version = "18.8.0"
 dependencies = [
+ "async-trait",
+ "aws-lc-rs",
  "base64 0.22.1",
  "chrono",
  "futures",
  "hex",
  "http",
+ "mongodb",
  "ou-config",
  "ou-data-classifier",
  "ou-database-agent",
  "ou-http-kit",
+ "ou-mongodb-relay",
+ "ou-oracle-reader",
+ "ou-postgres-relay",
  "ou-sandbox",
  "ou-security-connectors",
+ "ou-sqlx",
  "percent-encoding",
  "reqwest 0.12.28",
+ "rustls-pki-types",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -4154,6 +4162,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "url",
+ "uuid",
 ]
 
 [[package]]
@@ -4383,7 +4392,6 @@ name = "ou-domain-platform"
 version = "18.8.0"
 dependencies = [
  "async-trait",
- "aws-lc-rs",
  "axum",
  "base64 0.22.1",
  "bytes",
@@ -4419,7 +4427,6 @@ dependencies = [
  "ou-markdown",
  "ou-message-queues",
  "ou-model-hooks",
- "ou-mongodb-relay",
  "ou-monitor",
  "ou-notifications",
  "ou-oracle-reader",
@@ -4441,7 +4448,6 @@ dependencies = [
  "rand 0.8.8",
  "regex-automata",
  "reqwest 0.12.28",
- "rustls-pki-types",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -5215,7 +5221,6 @@ dependencies = [
  "ou-database-agent",
  "ou-http-kit",
  "ou-log-redaction",
- "ou-mongodb-relay",
  "ou-network-events",
  "ou-openstack",
  "ou-oracle-reader",

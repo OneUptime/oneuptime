@@ -4,31 +4,26 @@
 //! Reads `svv_tables`, `svv_table_info` (with graceful fallback when `SYSLOG ACCESS UNRESTRICTED`
 //! is missing), `stl_insert`/`stl_delete`/`stl_scan` last write & read times, `svv_columns`, PG
 //! view lineage, and `stl_insert`/`stl_scan` query-history lineage. Every statement runs inside
-//! `BEGIN READ ONLY` with `statement_timeout`, and TCP dialing is pinned to [`ApprovedHosts`]
+//! `BEGIN READ ONLY` with `statement_timeout`, and TCP dialing is pinned to [`ou_http_kit::Hosts`]
 //! via `PgConnectOptions::hostaddr` so TLS hostname verification stays intact.
 
-use crate::data_observability::asset_facts::{asset_kind, data_table_key};
-use crate::data_observability::check_planner::CheckLimits;
-use crate::data_observability::collection::{
-    resolve_postgres_approved_addresses, verify_postgres_hosts_approved, ApprovedHosts,
+use crate::engines::http::EngineError;
+use crate::engines::pg_hosts::{extract_postgres_hosts, resolve_postgres_dial_addresses};
+use crate::engines::{
+    asset_kind, clamp_utf16, data_table_key, read_column_row, read_count_cell, read_lineage_rows,
+    read_lookback, read_text_cell, read_view_lineage, strip_prefix_ascii_case, CatalogRead,
+    CatalogSession, CheckLimits, EngineCollectOptions, EngineSecurityMode, LineageRead, RawTable,
+    APPLICATION_NAME, CONNECT_TIMEOUT, MAX_IDENTIFIER_LENGTH, MAX_LINEAGE_EDGES_PER_COLLECTION,
+    QUERY_HISTORY_SOURCE, STATEMENT_TIMEOUT,
 };
-use crate::data_observability::engines::http::EngineError;
-use crate::data_observability::engines::{
-    read_column_row, read_count_cell, read_lineage_rows, read_lookback, read_text_cell,
-    read_view_lineage, CatalogRead, CatalogSession, LineageRead, RawTable, APPLICATION_NAME,
-    CONNECT_TIMEOUT, MAX_IDENTIFIER_LENGTH, STATEMENT_TIMEOUT,
-};
-use crate::data_observability::js::clamp_utf16;
-use crate::data_observability::lineage::QUERY_HISTORY_SOURCE;
-use crate::data_observability::table_health::{
-    TableHealthCollectOptions, MAX_LINEAGE_EDGES_PER_COLLECTION,
-};
-use crate::text_start::strip_prefix_ascii_case;
 use async_trait::async_trait;
-use ou_database_agent::connection_string::{postgres_error, project_postgres_options};
+use ou_database_agent::connection_string::{
+    postgres_error, postgres_options, project_postgres_options,
+};
 use ou_database_agent::rows::{Cell, Row};
 use ou_database_agent::session::pg_row_to_agent_row;
 use ou_database_agent::statements::REDSHIFT_BEGIN_IN_UTC;
+use ou_http_kit::Hosts;
 use sqlx::postgres::PgConnection;
 use sqlx::{AssertSqlSafe, Connection, Executor};
 use std::collections::HashMap;
@@ -97,20 +92,45 @@ pub struct RedshiftCatalog {
 impl RedshiftCatalog {
     pub async fn open(
         connection_string: &str,
-        approved: &ApprovedHosts<'_>,
+        hosts: &dyn Hosts,
+        mode: EngineSecurityMode,
     ) -> Result<Self, EngineError> {
-        verify_postgres_hosts_approved("redshift", connection_string, approved)
-            .map_err(EngineError::plain)?;
-        let normalized = normalize_redshift_connection_string(connection_string);
-        let options = project_postgres_options(&normalized)
-            .await
-            .map_err(|e| EngineError::plain(e.to_string()))?
-            .application_name(APPLICATION_NAME);
-        let addresses =
-            resolve_postgres_approved_addresses("redshift", connection_string, &options, approved)
+        let enforce_server_safety = mode == EngineSecurityMode::Server;
+        // Validate connection string and host approval before parsing options.
+        for host in extract_postgres_hosts(connection_string, enforce_server_safety)
+            .map_err(EngineError::plain)?
+        {
+            let resolved = hosts
+                .addresses(&host, 5439)
+                .await
                 .map_err(EngineError::plain)?;
+            if resolved.is_empty() {
+                return Err(EngineError::plain(format!(
+                    "Database host {host} could not be reached."
+                )));
+            }
+        }
+        let normalized = normalize_redshift_connection_string(connection_string);
+        let options = if enforce_server_safety {
+            project_postgres_options(&normalized)
+                .await
+                .map_err(|e| EngineError::plain(e.to_string()))?
+        } else {
+            postgres_options(&normalized)
+                .await
+                .map_err(|e| EngineError::plain(e.to_string()))?
+        }
+        .application_name(APPLICATION_NAME);
+        let addresses = resolve_postgres_dial_addresses(
+            connection_string,
+            &options,
+            hosts,
+            enforce_server_safety,
+        )
+        .await
+        .map_err(EngineError::plain)?;
 
-        let connecting = ou_postgres_relay::connect_at(&options, addresses);
+        let connecting = ou_postgres_relay::connect_at(&options, &addresses);
         let mut conn = tokio::time::timeout(CONNECT_TIMEOUT, connecting)
             .await
             .map_err(|_| EngineError::plain("Connecting timed out."))?
@@ -229,7 +249,7 @@ impl RedshiftCatalog {
 impl CatalogSession for RedshiftCatalog {
     async fn read_lineage(
         &mut self,
-        options: &TableHealthCollectOptions,
+        options: &EngineCollectOptions,
     ) -> Result<LineageRead, EngineError> {
         let lookback = read_lookback(options);
         if lookback == 0 {
@@ -283,10 +303,7 @@ impl CatalogSession for RedshiftCatalog {
         Ok(views)
     }
 
-    async fn read(
-        &mut self,
-        options: &TableHealthCollectOptions,
-    ) -> Result<CatalogRead, EngineError> {
+    async fn read(&mut self, options: &EngineCollectOptions) -> Result<CatalogRead, EngineError> {
         let mut warnings = Vec::new();
         let max_tables = options.max_tables as i64;
         let max_columns = options.max_columns as i64;
@@ -441,7 +458,7 @@ mod tests {
 
     #[tokio::test]
     async fn redshift_open_refuses_file_params_and_unapproved_hostaddr() {
-        let mut approved = ApprovedHosts::default();
+        let mut approved = crate::engines::TestApprovedHosts::default();
         approved.approve(
             "cluster.example.com",
             vec![std::net::IpAddr::from([198, 51, 100, 1])],
@@ -450,6 +467,7 @@ mod tests {
         let file_err = RedshiftCatalog::open(
             "host=cluster.example.com sslrootcert=/etc/passwd dbname=dev",
             &approved,
+            EngineSecurityMode::Server,
         )
         .await
         .err()
@@ -464,7 +482,9 @@ mod tests {
         let mut said = Vec::new();
         for name in ["売上", "sales"] {
             let mistyped = format!("dbname={name} host=cluster.example.com");
-            let refused = RedshiftCatalog::open(&mistyped, &approved).await.err();
+            let refused = RedshiftCatalog::open(&mistyped, &approved, EngineSecurityMode::Server)
+                .await
+                .err();
             said.extend(refused.map(EngineError::into_message));
         }
         assert_eq!(said.len(), 2);
@@ -474,11 +494,12 @@ mod tests {
             "host=cluster.example.com hostaddr=169.254.169.254 dbname=dev",
             "redshift://u:p@cluster.example.com:5439/dev?hostaddr=169.254.169.254",
         ] {
-            let hostaddr_err = RedshiftCatalog::open(payload, &approved)
-                .await
-                .err()
-                .map(EngineError::into_message)
-                .unwrap_or_default();
+            let hostaddr_err =
+                RedshiftCatalog::open(payload, &approved, EngineSecurityMode::Server)
+                    .await
+                    .err()
+                    .map(EngineError::into_message)
+                    .unwrap_or_default();
             assert_eq!(
                 hostaddr_err, "Database host 169.254.169.254 could not be reached.",
                 "{payload}"
@@ -492,10 +513,11 @@ mod tests {
     fn a_redshift_server_that_describes_types_without_end_is_an_error() -> std::io::Result<()> {
         let refused = ou_testkit::block_on_a_server_thread(|| async {
             let port = ou_postgres_relay::testing::serve(100_000, None).await?;
-            let mut approved = ApprovedHosts::default();
+            let mut approved = crate::engines::TestApprovedHosts::default();
             approved.approve("127.0.0.1", vec![std::net::IpAddr::from([127, 0, 0, 1])]);
             let server = format!("redshift://reader:secret@127.0.0.1:{port}/dev?sslmode=disable");
-            let opened = RedshiftCatalog::open(&server, &approved).await;
+            let opened =
+                RedshiftCatalog::open(&server, &approved, EngineSecurityMode::Server).await;
             let mut catalog =
                 opened.map_err(|error| std::io::Error::other(error.into_message()))?;
             let refused = catalog.rows("SELECT price FROM orders", &[]).await.err();
@@ -513,12 +535,14 @@ mod tests {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let orders = or_skip!(CancelledOrders::create().await?);
         let addresses = orders.url().socket_addrs(|| None)?;
-        let mut approved = ApprovedHosts::default();
+        let mut approved = crate::engines::TestApprovedHosts::default();
         approved.approve(
             orders.url().host_str().ok_or("no host")?,
             addresses.iter().map(|address| address.ip()).collect(),
         );
-        let opened = RedshiftCatalog::open(orders.url().as_str(), &approved).await;
+        let opened =
+            RedshiftCatalog::open(orders.url().as_str(), &approved, EngineSecurityMode::Server)
+                .await;
         let mut catalog = opened.map_err(EngineError::into_message)?;
         let zone = "SELECT current_setting('TimeZone') AS zone";
         let own = catalog.rows(zone, &[]).await;
@@ -546,10 +570,10 @@ mod tests {
         let Ok(ip) = host.parse::<std::net::IpAddr>() else {
             return;
         };
-        let mut approved = ApprovedHosts::default();
+        let mut approved = crate::engines::TestApprovedHosts::default();
         approved.approve(host, vec![ip]);
 
-        let opened = RedshiftCatalog::open(&pg_url, &approved).await;
+        let opened = RedshiftCatalog::open(&pg_url, &approved, EngineSecurityMode::Server).await;
         assert!(opened.is_ok(), "failed to open PG as Redshift: {opened:?}");
         let Ok(mut catalog) = opened else {
             return;
@@ -603,7 +627,9 @@ mod tests {
             normalize_redshift_connection_string("postgresql://u:p@h/d"),
             "postgresql://u:p@h/d"
         );
-        if let Ok(mut cat2) = RedshiftCatalog::open(&pg_url, &approved).await {
+        if let Ok(mut cat2) =
+            RedshiftCatalog::open(&pg_url, &approved, EngineSecurityMode::Server).await
+        {
             assert!(format!("{cat2:?}").contains("RedshiftCatalog"));
             let typed = cat2
                 .read_aggregate(
@@ -639,7 +665,7 @@ mod tests {
                 assert_eq!(row.get("nil"), &Cell::Null);
             }
 
-            let mut opts = TableHealthCollectOptions::new();
+            let mut opts = EngineCollectOptions::new();
             opts.query_history_lookback_in_seconds = 0;
             let lin0 = cat2.read_lineage(&opts).await;
             assert!(lin0.is_ok(), "{lin0:?}");

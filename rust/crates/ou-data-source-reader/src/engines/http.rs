@@ -7,7 +7,7 @@ use ou_security_connectors::transport::{HttpBody, HttpRequest};
 use serde_json::Value;
 use std::time::Duration;
 
-pub use ou_data_source_reader::http::{
+pub use crate::http::{
     as_sentence, aws_error_code_of, busy_of_exchange, classify_aws_answer,
     classify_bigquery_answer, classify_clickhouse_answer, classify_databricks_answer,
     classify_snowflake_answer, failed_answer_error, is_request_id, read_body_text,

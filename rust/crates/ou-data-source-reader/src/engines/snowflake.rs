@@ -1,24 +1,30 @@
 //! Snowflake collector over its SQL API v2 with key-pair JWT authentication (Node's
 //! `SnowflakeSqlApi.ts` and `SnowflakeCatalog` in `TableHealthCollector.ts` at `9d77202ce4e`).
 
-use crate::data_observability::asset_facts::{data_table_key, DataAssetColumn};
-use crate::data_observability::check_planner::CheckLimits;
-pub use crate::data_observability::engines::http::classify_snowflake_answer;
-use crate::data_observability::engines::http::{
+pub use crate::engines::http::classify_snowflake_answer;
+use crate::engines::http::{
     busy_of_exchange, failed_answer_error, is_request_id, read_body_text, read_error_code,
     unreached_error, DataSourceHttpRetry, EngineError, FailedAnswer,
 };
-use crate::data_observability::engines::{
-    json_map_to_row, read_count_cell, read_lineage_row, read_lookback, read_text_cell,
-    stringify_json, CatalogRead, CatalogSession, LineageRead, RawColumn, RawTable, SpendRead,
-    MAX_COLUMN_NAME_LENGTH, MAX_IDENTIFIER_LENGTH,
+use crate::engines::{
+    clamp_utf16, data_table_key, json_map_to_row, read_count_cell, read_lineage_row, read_lookback,
+    read_text_cell, stringify_json, CatalogRead, CatalogSession, CheckLimits, CollectedLineageEdge,
+    ColumnMapping, DataAssetColumn, EngineCollectOptions, LineageRead, RawColumn, RawTable,
+    SpendRead, MAX_COLUMN_NAME_LENGTH, MAX_IDENTIFIER_LENGTH, MAX_LINEAGE_EDGES_PER_COLLECTION,
 };
-use crate::data_observability::js::clamp_utf16;
-use crate::data_observability::lineage::columns::ColumnMapping;
-use crate::data_observability::spend_ingest::WrittenTableRef;
-use crate::data_observability::table_health::{
-    CollectedLineageEdge, TableHealthCollectOptions, MAX_LINEAGE_EDGES_PER_COLLECTION,
+use crate::snowflake::{
+    build_snowflake_column_lineage_query as shared_sf_column_lineage_query,
+    build_snowflake_query_lineage_query as shared_sf_query_lineage_query, get_snowflake_host,
+    read_snowflake_connection, snowflake_view_lineage_query as shared_sf_view_lineage_query,
+    snowflake_written_tables_query, SnowflakeConnection,
+    SNOWFLAKE_ACCOUNT_USAGE_LATENCY_IN_SECONDS,
 };
+pub use crate::snowflake::{
+    build_snowflake_spend_query, read_snowflake_column_type, read_snowflake_object_name,
+    read_snowflake_object_parts, read_snowflake_table_kind, snowflake_identifier,
+};
+pub use crate::spend::read_spend_row;
+use crate::spend::WrittenTableRef;
 use async_trait::async_trait;
 use aws_lc_rs::encoding::{AsDer, PublicKeyX509Der};
 use aws_lc_rs::rand::SystemRandom;
@@ -28,18 +34,6 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use http::Method;
-use ou_data_source_reader::snowflake::{
-    build_snowflake_column_lineage_query as shared_sf_column_lineage_query,
-    build_snowflake_query_lineage_query as shared_sf_query_lineage_query, get_snowflake_host,
-    read_snowflake_connection, snowflake_view_lineage_query as shared_sf_view_lineage_query,
-    snowflake_written_tables_query, SnowflakeConnection,
-    SNOWFLAKE_ACCOUNT_USAGE_LATENCY_IN_SECONDS,
-};
-pub use ou_data_source_reader::snowflake::{
-    build_snowflake_spend_query, read_snowflake_column_type, read_snowflake_object_name,
-    read_snowflake_object_parts, read_snowflake_table_kind, snowflake_identifier,
-};
-pub use ou_data_source_reader::spend::read_spend_row;
 use ou_database_agent::rows::Row;
 use ou_security_connectors::transport::{ConnectorTransport, HttpRequest};
 use rustls_pki_types::pem::PemObject;
@@ -461,10 +455,7 @@ impl SnowflakeCatalog {
 
 #[async_trait]
 impl CatalogSession for SnowflakeCatalog {
-    async fn read(
-        &mut self,
-        options: &TableHealthCollectOptions,
-    ) -> Result<CatalogRead, EngineError> {
+    async fn read(&mut self, options: &EngineCollectOptions) -> Result<CatalogRead, EngineError> {
         let mut warnings = Vec::new();
         let db_ident = snowflake_identifier(&self.database);
         let limit = options.max_tables.min(10_000);
@@ -622,7 +613,7 @@ impl CatalogSession for SnowflakeCatalog {
 
     async fn read_lineage(
         &mut self,
-        options: &TableHealthCollectOptions,
+        options: &EngineCollectOptions,
     ) -> Result<LineageRead, EngineError> {
         let lookback = read_lookback(options);
         if lookback == 0 {
@@ -784,7 +775,7 @@ impl CatalogSession for SnowflakeCatalog {
 
     async fn read_spend(
         &mut self,
-        options: &TableHealthCollectOptions,
+        options: &EngineCollectOptions,
     ) -> Result<SpendRead, EngineError> {
         if read_lookback(options) == 0 {
             return Ok(SpendRead::default());
@@ -1248,9 +1239,9 @@ mod tests {
         let mut catalog = SnowflakeCatalog::open(&conn_json, mock)
             .await
             .map_err(EngineError::into_message)?;
-        let opts = TableHealthCollectOptions {
+        let opts = EngineCollectOptions {
             query_history_lookback_in_seconds: 3600,
-            ..TableHealthCollectOptions::new()
+            ..EngineCollectOptions::new()
         };
         let cat_read = catalog
             .read(&opts)
@@ -1276,9 +1267,9 @@ mod tests {
         assert_eq!(agg.len(), 1);
 
         // Zero lookback early returns & non-JSON error warnings path.
-        let zero_opts = TableHealthCollectOptions {
+        let zero_opts = EngineCollectOptions {
             query_history_lookback_in_seconds: 0,
-            ..TableHealthCollectOptions::new()
+            ..EngineCollectOptions::new()
         };
         assert!(catalog
             .read_lineage(&zero_opts)

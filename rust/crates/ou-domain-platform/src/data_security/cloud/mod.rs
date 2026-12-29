@@ -221,72 +221,7 @@ pub fn note_read_in_part(posture: &mut Map<String, Value>, key: &str) {
     }
 }
 
-/// Returns `true` when `region` matches canonical AWS region naming across commercial, China,
-/// GovCloud, and ISO partitions (`us-east-1`, `ap-southeast-2`, `cn-northwest-1`,
-/// `us-gov-west-1`, `us-iso-east-1`, `us-isob-east-1`, `eu-isoe-west-1`, `us-isof-south-1`).
-pub fn is_aws_region(region: &str) -> bool {
-    let parts: Vec<&str> = region.split('-').collect();
-    let (prefix, middle, suffix) = match parts.as_slice() {
-        [p, m, s] => (*p, *m, *s),
-        [p, "gov" | "iso" | "isob" | "isoe" | "isof", m, s] => (*p, *m, *s),
-        _ => return false,
-    };
-    prefix.len() == 2
-        && prefix.bytes().all(|b| b.is_ascii_lowercase())
-        && (2..=12).contains(&middle.len())
-        && middle.bytes().all(|b| b.is_ascii_lowercase())
-        && (1..=2).contains(&suffix.len())
-        && suffix.bytes().all(|b| b.is_ascii_digit())
-}
-
-fn is_gcp_project_segment(segment: &str, min_len: usize) -> bool {
-    let bytes = segment.as_bytes();
-    (min_len..=30).contains(&bytes.len())
-        && bytes.first().is_some_and(u8::is_ascii_lowercase)
-        && bytes
-            .last()
-            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-        && bytes
-            .iter()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
-}
-
-fn is_gcp_domain_prefix(domain: &str) -> bool {
-    if domain.is_empty() || !domain.contains('.') {
-        return false;
-    }
-    domain.split('.').all(|label| {
-        let bytes = label.as_bytes();
-        !bytes.is_empty()
-            && bytes.len() <= 63
-            && bytes
-                .first()
-                .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-            && bytes
-                .last()
-                .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-            && bytes
-                .iter()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
-    })
-}
-
-/// Returns `true` when `project_id` is a valid Google Cloud project ID:
-/// - a standard project ID (`4..=30` chars: lowercase ASCII letters, digits, hyphens, starting
-///   with a letter and not ending with a hyphen; covering both modern 6..=30 IDs and legacy
-///   4–5 char IDs), OR
-/// - a legacy domain-scoped project ID (`<domain>:<project>`, total length `<= 63`, valid
-///   lowercase DNS domain labels with no path traversal, followed by a valid project segment).
-pub fn is_valid_gcp_project_id(project_id: &str) -> bool {
-    if project_id.len() > 63 {
-        return false;
-    }
-    if let Some((domain, project)) = project_id.split_once(':') {
-        !project.contains(':') && is_gcp_domain_prefix(domain) && is_gcp_project_segment(project, 1)
-    } else {
-        is_gcp_project_segment(project_id, 4)
-    }
-}
+pub use ou_data_source_reader::engines::{is_aws_region, is_valid_gcp_project_id};
 
 #[cfg(test)]
 mod tests {

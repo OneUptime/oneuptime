@@ -37,7 +37,6 @@ ou-data-source-reader.workspace = true
 ou-database-agent = { workspace = true, features = ["openssl"] }
 ou-http-kit = { workspace = true, features = ["openssl"] }
 ou-log-redaction = { version = "18.8.0", path = "../ou-log-redaction" }
-ou-mongodb-relay.workspace = true
 ou-network-events.workspace = true
 ou-openstack.workspace = true
 ou-oracle-reader.workspace = true

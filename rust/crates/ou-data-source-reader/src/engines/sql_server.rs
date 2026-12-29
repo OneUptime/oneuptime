@@ -2,28 +2,24 @@
 //! `TableHealthCollector.ts`, at `9d77202ce4e`).
 //!
 //! Connects with `ApplicationIntent=ReadOnly`, TLS encryption enabled by default, and pins TCP
-//! dialing to addresses approved by [`ApprovedHosts`] while keeping TLS SNI on the original host.
-//! Every query runs with `SET LOCK_TIMEOUT 5000; SET DEADLOCK_PRIORITY LOW;`.
+//! dialing to addresses approved by [`ou_http_kit::Hosts`] while keeping TLS SNI on the original
+//! host. Every query runs with `SET LOCK_TIMEOUT 5000; SET DEADLOCK_PRIORITY LOW;`.
 
-use crate::data_observability::asset_facts::{asset_kind, data_table_key};
-use crate::data_observability::check_planner::CheckLimits;
-use crate::data_observability::collection::ApprovedHosts;
-use crate::data_observability::engines::http::EngineError;
-use crate::data_observability::engines::{
-    read_column_row, read_count_cell, read_lookback, read_text_cell, read_view_lineage,
-    CatalogRead, CatalogSession, LineageRead, RawTable, APPLICATION_NAME, CONNECT_TIMEOUT,
-    LOCK_TIMEOUT_IN_MS, MAX_IDENTIFIER_LENGTH, STATEMENT_TIMEOUT,
+use crate::engines::http::EngineError;
+use crate::engines::{
+    asset_kind, clamp_utf16, data_table_key, read_column_row, read_count_cell, read_lookback,
+    read_text_cell, read_view_lineage, CatalogRead, CatalogSession, CheckLimits,
+    EngineCollectOptions, LineageRead, RawTable, APPLICATION_NAME, CONNECT_TIMEOUT,
+    LOCK_TIMEOUT_IN_MS, MAX_IDENTIFIER_LENGTH, MAX_LINEAGE_EDGES_PER_COLLECTION,
+    READ_REPLICA_WARNING, STATEMENT_TIMEOUT,
 };
-use crate::data_observability::js::clamp_utf16;
-use crate::data_observability::table_health::{
-    TableHealthCollectOptions, MAX_LINEAGE_EDGES_PER_COLLECTION, READ_REPLICA_WARNING,
-};
-use async_trait::async_trait;
-use ou_data_source_reader::entra::EntraClient;
-use ou_data_source_reader::sql_server::{
+use crate::entra::EntraClient;
+use crate::sql_server::{
     self, numbered_parameters, tiberius_row, SqlServerClient, SqlServerTarget,
 };
+use async_trait::async_trait;
 use ou_database_agent::rows::{Cell, Row};
+use ou_http_kit::Hosts;
 use ou_security_connectors::transport::ConnectorTransport;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -56,17 +52,32 @@ impl SqlServerCatalog {
     /// `transport` asks Microsoft Entra ID for the token of a string that signs in with one.
     pub async fn open(
         connection_string: &str,
-        approved: &ApprovedHosts<'_>,
+        hosts: &dyn Hosts,
         transport: Arc<dyn ConnectorTransport>,
     ) -> Result<Self, EngineError> {
-        let target = SqlServerTarget::read(connection_string).map_err(EngineError::plain)?;
         let entra = EntraClient::new(transport);
-        let client = sql_server::open(&target, approved, APPLICATION_NAME, &entra)
+        Self::open_with_entra(connection_string, hosts, &entra).await
+    }
+
+    /// Signs in to the server that `connection_string` names using a preconfigured [`EntraClient`]
+    /// (for example with probe machine identity enabled).
+    pub async fn open_with_entra(
+        connection_string: &str,
+        hosts: &dyn Hosts,
+        entra: &EntraClient,
+    ) -> Result<Self, EngineError> {
+        let target = SqlServerTarget::read(connection_string).map_err(EngineError::plain)?;
+        let client = sql_server::open(&target, hosts, APPLICATION_NAME, entra)
             .await
             .map_err(EngineError::plain)?;
-        Ok(Self {
+        Ok(Self::from_client(client))
+    }
+
+    /// Wraps an already-opened [`SqlServerClient`] in a [`SqlServerCatalog`].
+    pub fn from_client(client: SqlServerClient) -> Self {
+        Self {
             client: Some(client),
-        })
+        }
     }
 
     async fn run(
@@ -130,7 +141,7 @@ impl CatalogSession for SqlServerCatalog {
 
     async fn read_lineage(
         &mut self,
-        options: &TableHealthCollectOptions,
+        options: &EngineCollectOptions,
     ) -> Result<LineageRead, EngineError> {
         if read_lookback(options) == 0 {
             return Ok(LineageRead::default());
@@ -155,10 +166,7 @@ impl CatalogSession for SqlServerCatalog {
         .await)
     }
 
-    async fn read(
-        &mut self,
-        options: &TableHealthCollectOptions,
-    ) -> Result<CatalogRead, EngineError> {
+    async fn read(&mut self, options: &EngineCollectOptions) -> Result<CatalogRead, EngineError> {
         let mut warnings = Vec::new();
         let max_tables = options.max_tables as i64;
         let max_columns = options.max_columns as i64;
@@ -389,7 +397,7 @@ mod tests {
 
     #[tokio::test]
     async fn sql_server_catalog_open_refusals_and_closed_session_methods() {
-        let empty = ApprovedHosts::default();
+        let empty = crate::engines::TestApprovedHosts::default();
         let transport: Arc<dyn ConnectorTransport> =
             FakeApi::new(|_, _| Ok(answer(500, &json!({}))));
         for unreached in [
@@ -404,7 +412,7 @@ mod tests {
         if let Ok(listener) = tokio::net::TcpListener::bind("127.0.0.1:0").await {
             if let Ok(addr) = listener.local_addr() {
                 drop(listener);
-                let mut approved = ApprovedHosts::default();
+                let mut approved = crate::engines::TestApprovedHosts::default();
                 approved.approve("127.0.0.1", vec![std::net::IpAddr::from([127, 0, 0, 1])]);
                 assert!(SqlServerCatalog::open(
                     &format!(
@@ -423,7 +431,7 @@ mod tests {
         let mut cat = SqlServerCatalog { client: None };
         assert!(format!("{cat:?}").contains("SqlServerCatalog"));
         assert!(cat.is_busy().await.is_err());
-        let mut opts = TableHealthCollectOptions::new();
+        let mut opts = EngineCollectOptions::new();
         assert!(cat.read(&opts).await.is_err());
         opts.query_history_lookback_in_seconds = 0;
         assert!(cat.read_lineage(&opts).await.is_ok());

@@ -482,126 +482,9 @@ fn mongo_options_refusal(connection_string: &str) -> Option<&'static str> {
     })
 }
 
-/// Strictly parses libpq `key=value` / `key = 'escaped\'value'` conninfo strings, preserving
-/// every occurrence of every key (lowercased) so repeated `host=`, `hostaddr=`, or file-reading
-/// parameters cannot slip past validation. Returns `Err` on malformed syntax (unterminated quote,
-/// unterminated escape, or stray token without `=`).
-pub fn parse_libpq_pairs(value: &str) -> Result<Vec<(String, String)>, String> {
-    let chars: Vec<char> = value.chars().collect();
-    let mut pairs = Vec::new();
-    let mut i = 0usize;
-    while i < chars.len() {
-        while i < chars.len() && chars[i].is_whitespace() {
-            i += 1;
-        }
-        if i >= chars.len() {
-            break;
-        }
-        let key_start = i;
-        while i < chars.len() && (chars[i].is_ascii_alphanumeric() || matches!(chars[i], '_' | '-'))
-        {
-            i += 1;
-        }
-        if i == key_start {
-            return Err("Malformed PostgreSQL connection string.".to_string());
-        }
-        let key: String = chars[key_start..i]
-            .iter()
-            .collect::<String>()
-            .to_ascii_lowercase();
-        while i < chars.len() && chars[i].is_whitespace() {
-            i += 1;
-        }
-        if chars.get(i) != Some(&'=') {
-            return Err("Malformed PostgreSQL connection string.".to_string());
-        }
-        i += 1;
-        while i < chars.len() && chars[i].is_whitespace() {
-            i += 1;
-        }
-        let mut val = String::new();
-        if chars.get(i) == Some(&'\'') {
-            i += 1;
-            let mut closed = false;
-            while i < chars.len() {
-                if chars[i] == '\\' {
-                    if i + 1 >= chars.len() {
-                        return Err(
-                            "Malformed PostgreSQL connection string: unterminated escape."
-                                .to_string(),
-                        );
-                    }
-                    val.push(chars[i + 1]);
-                    i += 2;
-                    continue;
-                }
-                if chars[i] == '\'' {
-                    i += 1;
-                    closed = true;
-                    break;
-                }
-                val.push(chars[i]);
-                i += 1;
-            }
-            if !closed {
-                return Err(
-                    "Malformed PostgreSQL connection string: unterminated quoted value."
-                        .to_string(),
-                );
-            }
-        } else {
-            while i < chars.len() && !chars[i].is_whitespace() {
-                if chars[i] == '\\' {
-                    if i + 1 >= chars.len() {
-                        return Err(
-                            "Malformed PostgreSQL connection string: unterminated escape."
-                                .to_string(),
-                        );
-                    }
-                    val.push(chars[i + 1]);
-                    i += 2;
-                    continue;
-                }
-                val.push(chars[i]);
-                i += 1;
-            }
-        }
-        pairs.push((key, val));
-    }
-    Ok(pairs)
-}
-
-/// Whether a PostgreSQL `options` parameter carries `-c` or `--` GUC/session-override flags
-/// (allowing benign router tags such as Neon's `endpoint=ep-...`).
-fn has_unsafe_postgres_options(options_value: &str) -> bool {
-    options_value.split_whitespace().any(|token| {
-        token == "-c"
-            || token.starts_with("-c")
-            || token.starts_with("--")
-            || token.eq_ignore_ascii_case("-W")
-    })
-}
-
-/// Returns the effective (last) explicit `hostaddr` in a PostgreSQL/Redshift connection string,
-/// if any, so callers can enforce that `PgConnectOptions::hostaddr` is only ever populated from
-/// guard-approved addresses.
-pub(crate) fn last_postgres_hostaddr(connection_string: &str) -> Result<Option<String>, String> {
-    let value = connection_string.trim();
-    if value.contains("://") {
-        let url = url::Url::parse(value).map_err(|e| e.to_string())?;
-        Ok(named_hosts(&url, &["hostaddr"])
-            .into_iter()
-            .flat_map(|v| v.split(',').map(str::to_string).collect::<Vec<_>>())
-            .rfind(|v| !v.is_empty()))
-    } else {
-        let pairs = parse_libpq_pairs(value)?;
-        Ok(pairs
-            .into_iter()
-            .filter(|(k, _)| k == "hostaddr")
-            .flat_map(|(_, v)| v.split(',').map(str::to_string).collect::<Vec<_>>())
-            .rfind(|v| !v.is_empty()))
-    }
-}
+pub use ou_data_source_reader::engines::pg_hosts::{
+    has_unsafe_postgres_options, last_postgres_hostaddr, parse_libpq_pairs,
+};
 
 /// Validates a PostgreSQL/Redshift connection string (refusing file-reading parameters, socket
 /// paths, and unsafe `options=`) and verifies every host/hostaddr named in the string is approved
@@ -1812,6 +1695,58 @@ mod tests {
         )
         .await
         .is_err());
+
+        // Oracle Easy Connect strings prefixed with `//` extract their host cleanly (#21820).
+        assert_eq!(
+            database_connection_hosts(
+                "oracle",
+                r#"{"user":"r","password":"p","connectString":"//db.internal:1521/ORCLPDB1"}"#
+            )
+            .ok(),
+            Some(vec!["db.internal".to_string()])
+        );
+    }
+
+    #[derive(Debug)]
+    struct OneOracleHost;
+
+    #[async_trait]
+    impl DatabaseHostGuard for OneOracleHost {
+        async fn refusal(&self, host: &str) -> Option<String> {
+            (host != "198.51.100.7").then(|| format!("{host} is not allowed"))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_host_is_reached_where_the_guard_approved_it_and_any_other_is_asked_for(
+    ) -> Result<(), String> {
+        let mut nobody_to_ask = ApprovedHosts::default();
+        let approved = vec![
+            IpAddr::from([198, 51, 100, 1]),
+            IpAddr::from([198, 51, 100, 2]),
+        ];
+        nobody_to_ask.approve("DB1.example.com", approved.clone());
+        nobody_to_ask.approve("db2.example.com", Vec::new());
+        let found = Hosts::addresses(&nobody_to_ask, "db1.example.com", 1521).await?;
+        assert_eq!(found, approved);
+        for unknown in ["db2.example.com", "198.51.100.7"] {
+            let found = Hosts::addresses(&nobody_to_ask, unknown, 1521).await;
+            let why = format!("Database host {unknown} could not be reached.");
+            assert_eq!(found, Err(why));
+        }
+
+        let saved = r#"{"user":"u","password":"p","connectString":"//198.51.100.7:1521/ORCL"}"#;
+        let approved = database_connection_approval(&OneOracleHost, "oracle", saved).await?;
+        for (host, found) in [
+            ("198.51.100.7", Ok(vec![IpAddr::from([198, 51, 100, 7])])),
+            (
+                "198.51.100.8",
+                Err("198.51.100.8 is not allowed".to_string()),
+            ),
+        ] {
+            assert_eq!(Hosts::addresses(&approved, host, 1521).await, found);
+        }
+        Ok(())
     }
 
     #[test]

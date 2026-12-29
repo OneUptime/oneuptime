@@ -28,7 +28,8 @@ use crate::data_observability::engines::databricks::read_databricks_connection;
 use crate::data_observability::engines::http::DataCheckRestarts;
 use crate::data_observability::engines::mongodb::read_mongo_uri;
 use crate::data_observability::engines::{
-    open_engine_catalog, CatalogSession, RawColumn, RawTable, UnwatchedTable,
+    open_engine_catalog, CatalogSession, EngineCollectOptions, EngineLineageEdge,
+    EngineSecurityMode, RawColumn, RawTable, UnwatchedTable,
 };
 use crate::data_observability::failing_rows::mask_read_rows;
 use crate::data_observability::lineage::columns::ColumnMapping;
@@ -615,9 +616,15 @@ pub async fn collect_table_health_with_transport(
         session.close().await;
         result.map_err(|e| sanitize(&e.0))?
     } else {
-        let mut session = open_engine_catalog(engine, connection_string, approved, transport)
-            .await
-            .map_err(|e| sanitize(&e.message))?;
+        let mut session = open_engine_catalog(
+            engine,
+            connection_string,
+            approved,
+            transport,
+            EngineSecurityMode::Server,
+        )
+        .await
+        .map_err(|e| sanitize(&e.message))?;
         let result = collect_in_engine_session(session.as_mut(), engine, options, &sanitize).await;
         session.close().await;
         result.map_err(|e| sanitize(&e))?
@@ -760,6 +767,38 @@ async fn run_engine_check(
     }
 }
 
+fn engine_options_of(options: &TableHealthCollectOptions) -> EngineCollectOptions {
+    EngineCollectOptions {
+        max_tables: options.max_tables,
+        max_columns: options.max_columns,
+        exclusions: options.exclusions.clone(),
+        query_history_lookback_in_seconds: options.query_history_lookback_in_seconds,
+        skipped_tables: options.skipped_tables.clone(),
+        watched_tables: options.watched_tables.clone(),
+    }
+}
+
+fn lineage_edge_from_engine(edge: EngineLineageEdge) -> CollectedLineageEdge {
+    CollectedLineageEdge {
+        source: edge.source,
+        upstream_database: edge.upstream_database,
+        upstream_schema: edge.upstream_schema,
+        upstream_table: edge.upstream_table,
+        downstream_schema: edge.downstream_schema,
+        downstream_table: edge.downstream_table,
+        seconds_since_seen: edge.seconds_since_seen,
+        seen_by: edge.seen_by,
+        column_mappings: edge
+            .column_mappings
+            .into_iter()
+            .map(|mapping| ColumnMapping {
+                upstream_column: mapping.upstream_column,
+                downstream_column: mapping.downstream_column,
+            })
+            .collect(),
+    }
+}
+
 async fn collect_in_engine_session(
     session: &mut dyn CatalogSession,
     engine: &str,
@@ -767,13 +806,17 @@ async fn collect_in_engine_session(
     sanitize: &(dyn Fn(&str) -> String + Sync),
 ) -> Result<TableHealthSnapshot, String> {
     let collected_at = crate::data_observability::js::to_ms(Utc::now());
-    let read = session.read(options).await.map_err(|e| e.into_message())?;
+    let engine_options = engine_options_of(options);
+    let read = session
+        .read(&engine_options)
+        .await
+        .map_err(|e| e.into_message())?;
 
     let mut warnings: Vec<String> = read.warnings.clone();
 
     let (lineage_edges, is_view_lineage_complete) = if options.query_history_lookback_in_seconds > 0
     {
-        match session.read_lineage(options).await {
+        match session.read_lineage(&engine_options).await {
             Ok(lin) => {
                 warnings.extend(lin.warnings);
                 let excluded = read_exclusions(&options.exclusions);
@@ -785,6 +828,7 @@ async fn collect_in_engine_session(
                             && !is_excluded(&edge.upstream_schema, &edge.upstream_table, &excluded)
                     })
                     .take(MAX_LINEAGE_EDGES_PER_COLLECTION)
+                    .map(lineage_edge_from_engine)
                     .collect();
                 (Some(filtered), lin.is_view_lineage_complete)
             }
@@ -801,7 +845,7 @@ async fn collect_in_engine_session(
     };
 
     let spend = if options.query_history_lookback_in_seconds > 0 {
-        match session.read_spend(options).await {
+        match session.read_spend(&engine_options).await {
             Ok(sp) => {
                 warnings.extend(sp.warnings);
                 sp.is_read.then_some(sp.jobs)
@@ -1086,9 +1130,15 @@ pub async fn read_check_values_with_transport(
         session.close().await;
         Ok(results)
     } else {
-        let mut session = open_engine_catalog(engine, connection_string, approved, transport)
-            .await
-            .map_err(|e| sanitize(&e.message))?;
+        let mut session = open_engine_catalog(
+            engine,
+            connection_string,
+            approved,
+            transport,
+            EngineSecurityMode::Server,
+        )
+        .await
+        .map_err(|e| sanitize(&e.message))?;
         let mut results = Vec::with_capacity(checks.len());
         let mut restarts = DataCheckRestarts::new();
         for check in checks {
@@ -1536,7 +1586,7 @@ mod tests {
 
         async fn read(
             &mut self,
-            _options: &TableHealthCollectOptions,
+            _options: &EngineCollectOptions,
         ) -> Result<CatalogRead, EngineError> {
             let mut cols_unknown = HashSet::new();
             cols_unknown.insert(data_table_key("public", "unknown_cols"));
@@ -1607,14 +1657,14 @@ mod tests {
 
         async fn read_lineage(
             &mut self,
-            _options: &TableHealthCollectOptions,
+            _options: &EngineCollectOptions,
         ) -> Result<LineageRead, EngineError> {
             if self.lineage_err {
                 return Err(EngineError::plain("lineage denied"));
             }
             Ok(LineageRead {
                 edges: vec![
-                    CollectedLineageEdge {
+                    EngineLineageEdge {
                         source: "View Definition".into(),
                         upstream_database: None,
                         upstream_schema: "public".into(),
@@ -1625,7 +1675,7 @@ mod tests {
                         seen_by: None,
                         column_mappings: Vec::new(),
                     },
-                    CollectedLineageEdge {
+                    EngineLineageEdge {
                         source: "View Definition".into(),
                         upstream_database: None,
                         upstream_schema: "excluded".into(),
@@ -1644,7 +1694,7 @@ mod tests {
 
         async fn read_spend(
             &mut self,
-            _options: &TableHealthCollectOptions,
+            _options: &EngineCollectOptions,
         ) -> Result<SpendRead, EngineError> {
             if self.spend_err {
                 return Err(EngineError::plain("spend denied"));

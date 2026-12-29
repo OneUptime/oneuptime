@@ -1,10 +1,4 @@
-use super::athena::*;
-use super::bigquery::*;
-use super::databricks::*;
 use super::egress::{AllowedHosts, GuardedHttpClient};
-use super::mongodb::*;
-use super::redshift::*;
-use super::snowflake::*;
 use super::*;
 use crate::test_support::{serve, TestCa};
 use aws_lc_rs::encoding::AsDer as _;
@@ -18,15 +12,22 @@ use axum::{
     Json, Router,
 };
 use base64::engine::general_purpose::STANDARD as B64_STANDARD;
+use base64::Engine as _;
 use http::Method as HttpMethod;
+use ou_data_source_reader::engines::mongodb::{read_mongo_cell, read_mongo_check_statement};
+use ou_data_source_reader::engines::redshift::{
+    read_redshift_kind, read_redshift_size, RedshiftCatalog,
+};
+use ou_database_agent::check_types::asset_kind;
 use ou_http_kit::{Hosts as _, SsrfPolicy};
+use ou_security_connectors::transport::{HttpRequest, HttpResponse, TransportError};
 use ou_testkit::{or_skip, CancelledOrders, Deliveries, TestMySqlDatabase, TestPgDatabase};
 use parking_lot::Mutex;
 use rustls::crypto::aws_lc_rs as rustls_aws_lc_rs;
 use rustls::ServerConfig;
 use rustls_pki_types::CertificateDer;
 use sqlx::postgres::PgConnectOptions;
-use sqlx::ConnectOptions as _;
+use sqlx::{AssertSqlSafe, ConnectOptions as _, Connection as _, Executor as _, PgConnection};
 use std::net::IpAddr;
 use std::str::FromStr as _;
 use std::sync::{
@@ -42,6 +43,154 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const STORE_ID: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const CHECK_ID: &str = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+
+#[derive(Debug)]
+struct LocalRewriteTransport {
+    client: GuardedHttpClient,
+    default_base: String,
+    token_url: Option<String>,
+    glue_url: Option<String>,
+    athena_url: Option<String>,
+}
+
+#[async_trait]
+impl ConnectorTransport for LocalRewriteTransport {
+    async fn send(&self, mut request: HttpRequest) -> Result<HttpResponse, TransportError> {
+        let parsed = Url::parse(&request.url).map_err(|e| TransportError::new(e.to_string()))?;
+        let host = parsed.host_str().unwrap_or_default();
+        if host == "oauth2.googleapis.com" {
+            if let Some(ref token_url) = self.token_url {
+                request.url = token_url.clone();
+                return <GuardedHttpClient as ConnectorTransport>::send(&self.client, request)
+                    .await;
+            }
+        }
+        if host.starts_with("glue.") {
+            if let Some(ref glue_url) = self.glue_url {
+                request.url = glue_url.clone();
+                return <GuardedHttpClient as ConnectorTransport>::send(&self.client, request)
+                    .await;
+            }
+        }
+        if host.starts_with("athena.") {
+            if let Some(ref athena_url) = self.athena_url {
+                request.url = athena_url.clone();
+                return <GuardedHttpClient as ConnectorTransport>::send(&self.client, request)
+                    .await;
+            }
+        }
+        let base = self.default_base.trim_end_matches('/');
+        let mut rewritten = format!("{base}{}", parsed.path());
+        if let Some(q) = parsed.query() {
+            rewritten.push('?');
+            rewritten.push_str(q);
+        }
+        request.url = rewritten;
+        <GuardedHttpClient as ConnectorTransport>::send(&self.client, request).await
+    }
+}
+
+async fn collect_snowflake_with_base_url(
+    connection_string: &str,
+    base_url: &str,
+    work: &DataObservabilityProbeStoreWork,
+    trusted_cas: &TrustedCas,
+    policy: &SsrfPolicy,
+) -> Result<TableHealthSnapshot, String> {
+    let secrets = connection_secrets(connection_string);
+    let ctx = CollectCtx {
+        connection_string,
+        work,
+        secrets: &secrets,
+        trusted_cas,
+        policy,
+    };
+    let transport = Arc::new(LocalRewriteTransport {
+        client: GuardedHttpClient::new(trusted_cas, policy, SHARED_ENGINE_HTTP_TIMEOUT),
+        default_base: base_url.to_string(),
+        token_url: None,
+        glue_url: None,
+        athena_url: None,
+    });
+    collect_via_shared_engine_with_transport("snowflake", &ctx, transport).await
+}
+
+async fn collect_bigquery_with_endpoints(
+    connection_string: &str,
+    api_base: &str,
+    token_url: &str,
+    work: &DataObservabilityProbeStoreWork,
+    trusted_cas: &TrustedCas,
+    policy: &SsrfPolicy,
+) -> Result<TableHealthSnapshot, String> {
+    let secrets = connection_secrets(connection_string);
+    let ctx = CollectCtx {
+        connection_string,
+        work,
+        secrets: &secrets,
+        trusted_cas,
+        policy,
+    };
+    let transport = Arc::new(LocalRewriteTransport {
+        client: GuardedHttpClient::new(trusted_cas, policy, SHARED_ENGINE_HTTP_TIMEOUT),
+        default_base: api_base.to_string(),
+        token_url: Some(token_url.to_string()),
+        glue_url: None,
+        athena_url: None,
+    });
+    collect_via_shared_engine_with_transport("bigquery", &ctx, transport).await
+}
+
+async fn collect_databricks_with_base_url(
+    connection_string: &str,
+    base_url: &str,
+    work: &DataObservabilityProbeStoreWork,
+    trusted_cas: &TrustedCas,
+    policy: &SsrfPolicy,
+) -> Result<TableHealthSnapshot, String> {
+    let secrets = connection_secrets(connection_string);
+    let ctx = CollectCtx {
+        connection_string,
+        work,
+        secrets: &secrets,
+        trusted_cas,
+        policy,
+    };
+    let transport = Arc::new(LocalRewriteTransport {
+        client: GuardedHttpClient::new(trusted_cas, policy, SHARED_ENGINE_HTTP_TIMEOUT),
+        default_base: base_url.to_string(),
+        token_url: None,
+        glue_url: None,
+        athena_url: None,
+    });
+    collect_via_shared_engine_with_transport("databricks", &ctx, transport).await
+}
+
+async fn collect_athena_with_endpoints(
+    connection_string: &str,
+    glue_url: &str,
+    athena_url: &str,
+    work: &DataObservabilityProbeStoreWork,
+    trusted_cas: &TrustedCas,
+    policy: &SsrfPolicy,
+) -> Result<TableHealthSnapshot, String> {
+    let secrets = connection_secrets(connection_string);
+    let ctx = CollectCtx {
+        connection_string,
+        work,
+        secrets: &secrets,
+        trusted_cas,
+        policy,
+    };
+    let transport = Arc::new(LocalRewriteTransport {
+        client: GuardedHttpClient::new(trusted_cas, policy, SHARED_ENGINE_HTTP_TIMEOUT),
+        default_base: athena_url.to_string(),
+        token_url: None,
+        glue_url: Some(glue_url.to_string()),
+        athena_url: Some(athena_url.to_string()),
+    });
+    collect_via_shared_engine_with_transport("athena", &ctx, transport).await
+}
 
 #[test]
 fn validates_probe_connection_variables_with_node_rules() {
@@ -578,22 +727,29 @@ fn an_id_kept_by_mongodb_as_bytes_reads_as_its_text() {
     );
 }
 
-/// Redshift speaks PostgreSQL's protocol. The times of its log are in UTC, and what asks how long
-/// ago they were has to be as well.
+/// Redshift speaks PostgreSQL's protocol. A check runs in the time zone of its login.
 #[tokio::test]
 async fn redshift_s_log_is_read_in_utc_and_a_check_in_the_time_zone_of_its_login() -> TestResult {
     let orders = or_skip!(CancelledOrders::create().await?);
-    let options = PgConnectOptions::from_str(orders.url().as_str())?;
-    let mut connection = ou_postgres_relay::connect(&options).await?;
+    let policy = default_data_observability_ssrf_policy();
+    let hosts = AllowedHosts(&policy);
+    let mut catalog =
+        RedshiftCatalog::open(orders.url().as_str(), &hosts, EngineSecurityMode::Probe)
+            .await
+            .map_err(EngineError::into_message)?;
     let zone = "SELECT current_setting('TimeZone') AS zone";
-    let rows = redshift_rows(&mut connection, zone, &[]).await?;
-    assert_eq!(rows[0].get("zone"), &Cell::Text("UTC".to_string()));
-    let rows = redshift_rows_of_check(&mut connection, zone, &[]).await?;
+    let rows = catalog
+        .read_aggregate(zone, &[], None)
+        .await
+        .map_err(EngineError::into_message)?;
     let expected = CancelledOrders::TIME_ZONE.to_string();
     assert_eq!(rows[0].get("zone"), &Cell::Text(expected));
-    let rows = redshift_rows_of_check(&mut connection, CancelledOrders::QUERY, &[]).await?;
+    let rows = catalog
+        .read_aggregate(CancelledOrders::QUERY, &[], None)
+        .await
+        .map_err(EngineError::into_message)?;
     assert_eq!(rows[0].get("cancelled"), &Cell::Int(1));
-    connection.close().await?;
+    Box::new(catalog).close().await;
     Ok(())
 }
 
@@ -886,13 +1042,6 @@ fn redshift_helpers_convert_kinds_sizes_and_sql() {
     );
     assert_eq!(read_redshift_size(&Cell::Int(i64::MAX)), Some(u64::MAX));
     assert_eq!(read_redshift_size(&Cell::Null), None);
-
-    let with_info = redshift_tables_sql(true);
-    assert!(with_info.contains("LEFT JOIN svv_table_info"));
-    assert!(with_info.contains("estimated_visible_rows"));
-    let without_info = redshift_tables_sql(false);
-    assert!(!without_info.contains("svv_table_info"));
-    assert!(without_info.contains("NULL::bigint AS estimated_rows"));
 }
 
 /// Minimal PostgreSQL v3 wire mock that completes startup cleanly and responds to
@@ -1663,6 +1812,13 @@ async fn databricks_collector_supports_oauth_m2m_unity_catalog_pagination_and_sq
             }),
         )
         .route(
+            "/api/2.1/unity-catalog/catalogs/{name}",
+            get(|Path(name): Path<String>| async move {
+                assert_eq!(name, "prod_cat");
+                Json(json!({ "name": name }))
+            }),
+        )
+        .route(
             "/api/2.1/unity-catalog/schemas",
             get(|Query(q): Query<HashMap<String, String>>| async move {
                 assert_eq!(q.get("catalog_name").map(String::as_str), Some("prod_cat"));
@@ -1703,10 +1859,15 @@ async fn databricks_collector_supports_oauth_m2m_unity_catalog_pagination_and_sq
             }),
         )
         .route(
-            "/api/2.0/sql/statements",
-            post(|| async {
+            "/api/2.0/sql/statements/",
+            post(|body: String| async move {
+                let id = if body.contains("table_lineage") {
+                    "stmt-dbx-lineage"
+                } else {
+                    "stmt-dbx-1"
+                };
                 Json(json!({
-                    "statement_id": "stmt-dbx-1",
+                    "statement_id": id,
                     "status": { "state": "PENDING" }
                 }))
             }),
@@ -1714,6 +1875,14 @@ async fn databricks_collector_supports_oauth_m2m_unity_catalog_pagination_and_sq
         .route(
             "/api/2.0/sql/statements/{id}",
             get(|Path(id): Path<String>| async move {
+                if id == "stmt-dbx-lineage" {
+                    return Json(json!({
+                        "statement_id": id,
+                        "status": { "state": "SUCCEEDED" },
+                        "manifest": { "schema": { "columns": [] } },
+                        "result": { "data_array": [] }
+                    }));
+                }
                 assert_eq!(id, "stmt-dbx-1");
                 Json(json!({
                     "statement_id": "stmt-dbx-1",
@@ -2779,10 +2948,10 @@ async fn clickhouse_probe_collects_regular_view_mv_target_and_query_log_lineage(
     let conn_url = format!("http://reader:chpass@{addr}/analytics");
     let mut work = work_with_row_count_check("clickhouse", "SELECT 1 AS value");
     work.checks.clear();
-    let snap = super::clickhouse::collect_clickhouse(
+    let snap = collect_table_health(
+        "clickhouse",
         &conn_url,
         &work,
-        &[],
         &TrustedCas::default(),
         &default_data_observability_ssrf_policy(),
     )

@@ -2,12 +2,16 @@ use super::*;
 use crate::test_support::serve;
 use axum::{http::HeaderMap, routing::post, Json, Router};
 use http::{HeaderValue, Method};
+use ou_data_source_reader::engines::dataverse::DataverseCatalog;
+use ou_http_kit::Hosts;
 use ou_security_connectors::testing::{answer, path_of, query_of, with_header, FakeApi};
 use ou_security_connectors::transport::HttpRequest;
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 use tokio::net::TcpListener;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 const CONNECTION: &str = r#"{"url":"https://contoso.crm.dynamics.com","clientId":"22222222-2222-2222-2222-222222222222","clientSecret":"test-secret"}"#;
 const TENANT: &str = "11111111-1111-1111-1111-111111111111";
@@ -210,6 +214,15 @@ async fn columns_left_for_later_are_not_columns_that_are_gone() -> TestResult {
 
 #[tokio::test]
 async fn a_check_the_sql_endpoint_does_not_answer_says_so() -> TestResult {
+    struct LocalhostHosts;
+
+    #[async_trait]
+    impl Hosts for LocalhostHosts {
+        async fn addresses(&self, _host: &str, _port: u16) -> Result<Vec<IpAddr>, String> {
+            Ok(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)])
+        }
+    }
+
     let work = work(json!({"checks": [{
         "checkId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
         "type": "Row Count",
@@ -217,13 +230,10 @@ async fn a_check_the_sql_endpoint_does_not_answer_says_so() -> TestResult {
         "sql": "SELECT COUNT(*) AS value FROM dbo.account WHERE name = @p0",
         "params": ["O'Brien"],
     }]}))?;
-    let policy = default_data_observability_ssrf_policy();
-    let connection = read_dataverse_connection(CONNECTION).map_err(EngineError::into_message)?;
-    let mut checks = DataverseChecks {
-        reader: DataverseReader::new(connection, environment("")),
-        policy: &policy,
-        addresses: vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
-    };
+    let mut catalog = DataverseCatalog::open(CONNECTION, &LocalhostHosts, environment(""))
+        .await
+        .map_err(EngineError::into_message)?;
+    let mut checks = SharedSessionCheckRunner(&mut catalog);
     let (_, results, _) = execute_checks_and_freshness(&work, &[], Utc::now(), &mut checks).await;
     let results = results.ok_or("no results")?;
     let error = results[0].error.as_deref().unwrap_or_default();

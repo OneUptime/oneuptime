@@ -1,22 +1,18 @@
 //! Databricks Unity Catalog + SQL Statement Execution API collector (Node's `DatabricksApi.ts`
 //! and `DatabricksCatalog` in `TableHealthCollector.ts` at `9d77202ce4e`).
 
-use crate::data_observability::asset_facts::{data_table_key, DataAssetColumn};
-use crate::data_observability::check_planner::CheckLimits;
-pub use crate::data_observability::engines::http::classify_databricks_answer;
-use crate::data_observability::engines::http::{
+pub use crate::engines::http::classify_databricks_answer;
+use crate::engines::http::{
     busy_of_exchange, failed_answer_error, is_request_id, read_body_text, read_error_code,
     rpc_error_detail as error_detail, unreached_error, DataSourceBusy, DataSourceHttpRetry,
     EngineError, FailedAnswer,
 };
-use crate::data_observability::engines::{
-    json_map_to_row, read_count_json, read_lineage_row, read_lookback, stringify_json, CatalogRead,
-    CatalogSession, LineageRead, RawColumn, RawTable, MAX_COLUMN_NAME_LENGTH,
-    MAX_COLUMN_TYPE_LENGTH, MAX_IDENTIFIER_LENGTH,
-};
-use crate::data_observability::js::clamp_utf16;
-use crate::data_observability::table_health::{
-    CollectedLineageEdge, TableHealthCollectOptions, MAX_LINEAGE_EDGES_PER_COLLECTION,
+use crate::engines::{
+    clamp_utf16, data_table_key, json_map_to_row, read_count_json, read_lineage_row, read_lookback,
+    stringify_json, CatalogRead, CatalogSession, CheckLimits, CollectedLineageEdge,
+    DataAssetColumn, EngineCollectOptions, LineageRead, RawColumn, RawTable,
+    MAX_COLUMN_NAME_LENGTH, MAX_COLUMN_TYPE_LENGTH, MAX_IDENTIFIER_LENGTH,
+    MAX_LINEAGE_EDGES_PER_COLLECTION,
 };
 use async_trait::async_trait;
 use base64::engine::general_purpose::STANDARD;
@@ -41,7 +37,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
 const FINISHED_STATES: &[&str] = &["SUCCEEDED", "FAILED", "CANCELED", "CLOSED"];
 
-pub use crate::data_observability::engines::http::DATABRICKS_BUSY_STATEMENT_CODES;
+pub use crate::engines::http::DATABRICKS_BUSY_STATEMENT_CODES;
 
 /// Parsed Databricks connection (`DatabricksConnection`).
 #[derive(Clone, PartialEq, Eq)]
@@ -318,7 +314,7 @@ impl DatabricksApi {
 
     fn failure(
         &self,
-        exchange: &crate::data_observability::engines::http::HttpRetryExchange,
+        exchange: &crate::engines::http::HttpRetryExchange,
         operation: &str,
         fallback: &str,
     ) -> EngineError {
@@ -904,7 +900,7 @@ pub fn read_databricks_lineage_rows(
 
 /// Builds `system.access.table_lineage` query (`buildDatabricksLineageQuery`).
 pub fn build_databricks_lineage_query(lookback_in_seconds: u64) -> String {
-    ou_data_source_reader::warehouse::build_databricks_lineage_query(
+    crate::warehouse::build_databricks_lineage_query(
         lookback_in_seconds,
         MAX_LINEAGE_EDGES_PER_COLLECTION,
     )
@@ -940,10 +936,7 @@ impl DatabricksCatalog {
 
 #[async_trait]
 impl CatalogSession for DatabricksCatalog {
-    async fn read(
-        &mut self,
-        options: &TableHealthCollectOptions,
-    ) -> Result<CatalogRead, EngineError> {
+    async fn read(&mut self, options: &EngineCollectOptions) -> Result<CatalogRead, EngineError> {
         let mut warnings = Vec::new();
         let now = Utc::now();
         let mut tables = Vec::new();
@@ -1066,7 +1059,7 @@ impl CatalogSession for DatabricksCatalog {
 
     async fn read_lineage(
         &mut self,
-        _options: &TableHealthCollectOptions,
+        _options: &EngineCollectOptions,
     ) -> Result<LineageRead, EngineError> {
         let mut edges = self.view_edges.clone();
         edges.extend(self.history_edges.iter().cloned());
@@ -1480,9 +1473,9 @@ mod tests {
         assert_eq!(cat.api.catalog(), "main");
         assert_eq!(cat.api.warehouse_id(), Some("a1b2c3d4e5f60708"));
 
-        let opts = TableHealthCollectOptions {
+        let opts = EngineCollectOptions {
             query_history_lookback_in_seconds: 3600,
-            ..TableHealthCollectOptions::new()
+            ..EngineCollectOptions::new()
         };
         let read = cat.read(&opts).await.map_err(EngineError::into_message)?;
         assert_eq!(read.tables.len(), 2);
