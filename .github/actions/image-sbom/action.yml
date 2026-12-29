@@ -47,6 +47,8 @@ runs:
           "${NAME}" "${RUNNER_TEMP}/vulnerability-gate-sbom/${NAME}.cdx.json"
         node Scripts/Security/AddRustCrates.js \
           "${NAME}" "${RUNNER_TEMP}/vulnerability-gate-sbom/${NAME}.cdx.json"
+        node Scripts/Security/AddFping.js \
+          "${NAME}" "${RUNNER_TEMP}/vulnerability-gate-sbom/${NAME}.cdx.json"
 
     - name: Keep it for the vulnerability gate
       uses: actions/upload-artifact@v4

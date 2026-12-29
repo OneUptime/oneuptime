@@ -827,7 +827,7 @@ Hæv `probes.<name>.monitorFetchLimit` (f.eks. til `50`), og sænk `probes.<name
 
 Sonden kan ikke selv sende ICMP-ping, så ping-monitorer falder tilbage til en anden metode eller fejler. En sonde skal have capability'en `NET_RAW` eller et `net.ipv4.ping_group_range`, der omfatter dens bruger.
 
-See [What a probe needs to ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+Se [Hvad en sonde skal bruge for at pinge](/docs/probe/custom-probe#hvad-en-sonde-skal-bruge-for-at-pinge).
 
 :::tabs
 @tab Docker Compose
@@ -841,7 +841,7 @@ OneUptimes sonder `probe-1` og `probe-2` får `NET_RAW`. Nævner fundet `no-new-
 kubectl logs deploy/my-oneuptime-probe-one --tail=200
 ```
 
-Chartet giver sine sonder `NET_RAW` og sætter sysctl'en `net.ipv4.ping_group_range` til `0 2147483647` for deres pods, så de kan pinge, også hvor en politik fjerner kapabiliteten. Kan en sonde stadig ikke pinge, så tilføj denne sysctl til `probes.<name>.podSecurityContext.sysctls` i dine Helm-værdier: en liste, du sætter der, erstatter chartets.
+Chartet sætter sysctl'en `net.ipv4.ping_group_range` til `0 2147483647` for sine sonders pods, så de pinger uden kapabiliteten `NET_RAW`. Kan en sonde stadig ikke pinge, så tilføj denne sysctl til `probes.<name>.podSecurityContext.sysctls` i dine Helm-værdier: en liste, du sætter der, erstatter chartets.
 :::
 
 ### Syntetisk browser på sonde

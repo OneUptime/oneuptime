@@ -102,6 +102,14 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   `platform.preset: openshift`, and `platform.preset: none` brings back the pods
   of earlier releases. See
   [What each container may do](configuration.md#what-each-container-may-do).
+- **Unreleased (after 19.0.0)** — **The probe runs without raw sockets.** Its
+  container no longer adds the `NET_RAW` capability, so a namespace that enforces
+  Pod Security `baseline` takes every pod of the chart. Every monitor and network
+  scan works as before. Under `platform.preset: restricted` the chart now refuses a
+  capability your values add to a container, other than `NET_BIND_SERVICE`, and
+  names the value: Kubernetes took no pod with it. New: a probe can run in a
+  namespace or a cluster of its own (`probes.<key>.oneuptimeUrl`). See
+  [A probe in a namespace of its own](configuration.md#a-probe-in-a-namespace-of-its-own).
 - **Unreleased (after 18.7.0)** — **Metrics that only Node.js has are gone.**
   OneUptime no longer runs on Node.js, so its metrics no longer include
   `process_runtime_nodejs_memory_heap_*`,

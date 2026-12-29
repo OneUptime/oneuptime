@@ -3174,15 +3174,15 @@ dashboard:
   cnameRecord:
 
 # Security defaults of the probe's container. The probe runs as its image's user,
-# 65532, and not as root. It uses two capabilities, which the program its image
-# starts with hands on to it and to the tools it runs: NET_RAW for ping,
-# traceroute and network discovery, and NET_BIND_SERVICE for receivers on ports
-# below 1024, as SNMP traps come to UDP 162. Its pod opens
-# pings and those ports to it as well, for a container runtime that gives a user
-# other than root no capabilities (sysctls, unless its podSecurityContext names
-# some), and the files of a Secret that only root may read (fsGroup, unless it
-# names one). An image from before release 19 (image.overrides.probe) starts as
-# root, and gets the five more it changes users with beside these two.
+# 65532, and not as root. It adds one capability, NET_BIND_SERVICE, for receivers
+# on ports below 1024, as SNMP traps come to UDP 162. Two sysctls of its pod open
+# those ports and pings to it (unless its podSecurityContext names sysctls), so it
+# pings, traces routes and scans networks without raw sockets (NET_RAW), which Pod
+# Security "baseline" refuses. The pod's fsGroup opens the files of a Secret that
+# only root may read to it (unless its podSecurityContext names one).
+#
+# An image from before release 19 (image.overrides.probe) starts as root and
+# cannot ping without NET_RAW: it gets that and the five it changes users with.
 #
 # Kubernetes RuntimeDefault is available without provisioning files on every
 # node, so it is the operational default. RuntimeDefault blocks the
@@ -3212,7 +3212,6 @@ probeContainerSecurityContext:
       - ALL
     add:
       - NET_BIND_SERVICE
-      - NET_RAW
   seccompProfile:
     type: RuntimeDefault
 
@@ -3242,6 +3241,13 @@ probes:
     # reported offline; lower this only for an agent with an unusually small
     # maximum message size.
     snmpGetChunkSize:
+    # The address the probe reaches OneUptime at. Empty: this release's own app,
+    # by its name in the cluster. Set it for a probe in a release of its own, in
+    # another namespace or cluster (docs/configuration.md, "A probe in a
+    # namespace of its own"), such as
+    # http://oneuptime-app.oneuptime.svc.cluster.local:3002, or your
+    # installation's URL.
+    oneuptimeUrl: ""
     key:
     # Reference a Secret you manage for this probe's PROBE_KEY, instead of the
     # value the chart generates into `<release>-secrets`. PROBE_KEY is the probe's
@@ -3445,8 +3451,7 @@ probes:
     nodeSelector: {}
     podSecurityContext: {}
     # The service account the probe's pods run as; empty, the namespace's
-    # default. On OpenShift, one with an SCC of its own lets the probe capture
-    # packets (docs/configuration.md, "Pod Security").
+    # default.
     serviceAccountName: ""
     hostAliases: []
     # Affinity and topology spread for this service only. Each replaces the
@@ -3721,13 +3726,14 @@ browserOpenTelemetryExporter:
 # On OpenShift, which gives each pod its user and seccomp profile itself, the
 # pods are left to it.
 #
-# A namespace that enforces a Pod Security level needs a preset, which goes for
-# the datastores, the global Runner and the probe too:
+# A namespace that enforces Pod Security "baseline" takes every pod as it is. One
+# that enforces "restricted" needs a preset, for the datastores and the global
+# Runner:
 #   restricted     Kubernetes Pod Security "restricted". Each pod runs as the
 #                  user its image's own processes run as, never root, with the
 #                  RuntimeDefault seccomp profile, no privilege escalation and
-#                  every capability dropped. The probe then pings over
-#                  unprivileged ICMP sockets, and captures no packets.
+#                  every capability dropped. A capability you add, but
+#                  NET_BIND_SERVICE, is refused as the chart renders.
 #   openshift      The same, leaving each pod's user, group and fsGroup to
 #                  OpenShift's restricted-v2 SCC.
 #   gke-autopilot  The same as restricted, for GKE Autopilot.

@@ -1,0 +1,82 @@
+# Where a probe reaches OneUptime (#16332): its own release's app or ingest tier
+# by default, and probes.<key>.oneuptimeUrl for a probe that runs in a release of
+# its own, in another namespace or cluster. An ONEUPTIME_URL in extraEnv would
+# only name the variable twice, which server-side apply refuses.
+# Tests/Ops/HelmPodSecurityPresets.test.js renders the release that
+# docs/configuration.md describes under "A probe in a namespace of its own".
+suite: a probe reaches OneUptime at its own release's address, or at the one it is given
+release:
+  name: ou
+  namespace: oneuptime
+templates:
+  - templates/probe.yaml
+tests:
+  - it: reaches its own release's app
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ONEUPTIME_URL
+            value: http://ou-app.oneuptime.svc.cluster.local:3002
+          count: 1
+
+  - it: reaches the address it is given, in place of the app's
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      probes.one.oneuptimeUrl: https://oneuptime.example.com
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ONEUPTIME_URL
+            value: https://oneuptime.example.com
+          count: 1
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ONEUPTIME_URL
+            value: http://ou-app.oneuptime.svc.cluster.local:3002
+
+  - it: reaches it in place of the ingest tier's too
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      ingest.enabled: true
+      probes.one.oneuptimeUrl: http://oneuptime-ingest.oneuptime.svc.cluster.local:3002
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ONEUPTIME_URL
+            value: http://oneuptime-ingest.oneuptime.svc.cluster.local:3002
+          count: 1
+
+  - it: gives each probe its own
+    documentSelector:
+      path: spec.template.metadata.labels.app
+      value: ou-probe-two
+    set:
+      probes.one.oneuptimeUrl: https://oneuptime.example.com
+      probes.two.name: Two
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ONEUPTIME_URL
+            value: http://ou-app.oneuptime.svc.cluster.local:3002
+
+  - it: refuses an address without http or https, which the probe could not reach
+    set:
+      probes.one.oneuptimeUrl: oneuptime.example.com
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/probes/one/oneuptimeUrl': 'oneuptime.example.com' does not match pattern '^$|^https?://[^\\s]+$'

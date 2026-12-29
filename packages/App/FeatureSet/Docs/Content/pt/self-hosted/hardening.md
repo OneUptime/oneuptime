@@ -13,14 +13,13 @@ Não existe um DISA STIG para o OneUptime. Este guia segue o que as revisões de
 
 ## Executar os contêineres com o mínimo de privilégio
 
-O chart do Helm dá a cada contêiner o que ele precisa e nada mais, sem nada para configurar. Os serviços do OneUptime rodam como UID 1000, o gateway de entrada como o próprio usuário do nginx e a sonda como UID 65532. Nenhum deles roda como root, ganha mais direitos enquanto roda ou tem um token para a API do Kubernetes. Eles rodam sob o perfil seccomp `RuntimeDefault`, em um sistema de arquivos raiz no qual não podem gravar.
+O chart do Helm dá a cada contêiner o que ele precisa e nada mais, sem nada para configurar. Os serviços do OneUptime rodam como UID 1000, o gateway de entrada como o próprio usuário do nginx e a sonda como UID 65532. Nenhum deles roda como root, ganha mais direitos enquanto roda ou tem um token para a API do Kubernetes. Eles rodam sob o perfil seccomp `RuntimeDefault`, em um sistema de arquivos raiz no qual não podem gravar. Um namespace que impõe o Pod Security `baseline` aceita todos os pods do chart.
 
 Alguns contêineres mantêm mais, de propósito:
 
 | Contêiner | O que ele mantém | Por quê |
 | --- | --- | --- |
 | PostgreSQL e ClickHouse | Iniciam como root e depois passam ao próprio usuário. | Para dar a esse usuário os dados que uma instalação já tem. |
-| Sonda | As capabilities `NET_RAW` e `NET_BIND_SERVICE` | Para enviar pings e receber em portas abaixo de 1024. |
 | Runner global | O direito de trocar de usuário | Para executar cada etapa como um usuário próprio. |
 
 Para retirar também isso, como exige um namespace que aplica o Pod Security `restricted`, defina um único valor. Cada etapa roda então como o próprio usuário do Runner:
@@ -317,7 +316,7 @@ Isso protege o acordo de chaves TLS 1.3 contra coleta de tráfego para descripto
 
 | Requisito | Onde é atendido |
 | --- | --- |
-| Contêineres rodam sem root, sem escalonamento de privilégios, com capabilities removidas | Os padrões do chart do Helm, e `platform.preset: restricted` para os bancos de dados, a sonda e o Runner global |
+| Contêineres rodam sem root, sem escalonamento de privilégios, com capabilities removidas | Os padrões do chart do Helm, e `platform.preset: restricted` para os bancos de dados e o Runner global |
 | Nenhuma conexão de saída desnecessária | Os values para instalações air-gapped, e as suas políticas de rede |
 | Transporte criptografado | TLS no seu balanceador de carga ou ingress |
 | Login centralizado, autenticação multifator | SSO com **Exigir SSO para entrar**, os fatores do seu provedor de identidade |

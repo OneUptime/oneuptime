@@ -827,7 +827,7 @@ Helm 값에서 `probes.<name>.monitorFetchLimit` 값을 높이고(예: `50`) `pr
 
 프로브가 네이티브 ICMP 핑을 보낼 수 없어서 핑 모니터가 대체 방식으로 전환되거나 실패합니다. 프로브에는 `NET_RAW` 기능이나, 프로브의 사용자를 포함하는 `net.ipv4.ping_group_range`가 필요합니다.
 
-See [What a probe needs to ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+[프로브가 핑을 보내는 데 필요한 것](/docs/probe/custom-probe#프로브가-핑을-보내는-데-필요한-것)을 참고하세요.
 
 :::tabs
 @tab Docker Compose
@@ -841,7 +841,7 @@ OneUptime의 프로브 `probe-1`과 `probe-2`에는 `NET_RAW`가 부여됩니다
 kubectl logs deploy/my-oneuptime-probe-one --tail=200
 ```
 
-차트는 프로브에 `NET_RAW`를 부여하고 파드의 sysctl `net.ipv4.ping_group_range`를 `0 2147483647`로 설정하므로, 정책이 이 기능을 제거하는 곳에서도 핑을 보냅니다. 그래도 프로브가 핑을 보낼 수 없으면 Helm 값의 `probes.<name>.podSecurityContext.sysctls`에 이 sysctl을 추가하세요. 그곳에 설정한 목록이 차트의 목록을 대신합니다.
+차트는 프로브 파드의 sysctl `net.ipv4.ping_group_range`를 `0 2147483647`로 설정하므로, 프로브는 `NET_RAW` 기능 없이 핑을 보냅니다. 그래도 프로브가 핑을 보낼 수 없으면 Helm 값의 `probes.<name>.podSecurityContext.sysctls`에 이 sysctl을 추가하세요. 그곳에 설정한 목록이 차트의 목록을 대신합니다.
 :::
 
 ### 프로브 신세틱 브라우저

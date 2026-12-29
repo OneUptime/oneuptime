@@ -1,6 +1,8 @@
 //! Subnet sweep orchestration, SNMP probing, progress reporting, and scan execution.
 
-use super::resolvers::{count_unnamed_hosts_whose_rdns_failed, stamp_netbios_skipped_global_probe};
+use super::resolvers::{
+    can_ping_with_fping, count_unnamed_hosts_whose_rdns_failed, stamp_netbios_skipped_global_probe,
+};
 use super::status_message::clip_status_message;
 use super::*;
 use std::cmp::Reverse;
@@ -460,7 +462,7 @@ fn result_of_ping_sweep(
     if !record.is_ping_available() && alive_count == 0 {
         let reason = record.ping_failure_reason.lock();
         return Err(format!(
-            "This scan checks ICMP only, but this probe could not send ICMP echo requests at all, so it has no way to find anything. The probe needs the ping binary and the NET_RAW capability - OneUptime's own compose file and Helm chart grant both, so this usually means a hardened runtime dropped the capability, or a custom probe image left iputils-ping out. Edit the scan and pick SNMP if this probe cannot be given ICMP at all. Ping reported: {}",
+            "This scan checks ICMP only, but this probe could not send ICMP echo requests at all, so it has no way to find anything. The probe needs the ping program, and either the NET_RAW capability or a net.ipv4.ping_group_range that includes its user. OneUptime's own compose file and Helm chart see to that, so this usually means a hardened runtime took it away, or a custom probe image left iputils-ping out. Edit the scan and pick SNMP if this probe cannot be given ICMP at all. Ping reported: {}",
             if reason.is_empty() {
                 "unknown error"
             } else {
@@ -486,7 +488,7 @@ fn result_of_ping_sweep(
 }
 
 /// The part of a sweep that pings: many addresses with one `fping`, or each with a `ping` of its
-/// own where there is no `fping`.
+/// own where there is no `fping`, or it hears nobody.
 struct PingSweep<'a> {
     params: &'a SubnetScanParams,
     hosts: &'a [String],
@@ -529,6 +531,12 @@ impl PingSweep<'_> {
 
     /// Pings the next addresses with one `fping`, from `start` on.
     async fn ping_batch(&mut self, start: usize) {
+        if start == 0
+            && !can_ping_with_fping(current_process_privileges(), &self.params.fping_bin).await
+        {
+            self.is_batch_available = false;
+            return;
+        }
         let end = (start + self.batch_host_count).min(self.hosts.len());
         let batch = &self.hosts[start..end];
         let answered =

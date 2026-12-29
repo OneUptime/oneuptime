@@ -827,7 +827,7 @@ Aumenta `probes.<name>.monitorFetchLimit` (por ejemplo, a `50`) y reduce `probes
 
 La sonda no puede enviar pings ICMP nativos, así que los monitores de ping recurren a una alternativa o fallan. Una sonda necesita la capacidad `NET_RAW` o un `net.ipv4.ping_group_range` que incluya su usuario.
 
-See [What a probe needs to ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+Consulta [Qué necesita una sonda para hacer ping](/docs/probe/custom-probe#qué-necesita-una-sonda-para-hacer-ping).
 
 :::tabs
 @tab Docker Compose
@@ -841,7 +841,7 @@ Las sondas `probe-1` y `probe-2` de OneUptime reciben `NET_RAW`. Si el hallazgo 
 kubectl logs deploy/my-oneuptime-probe-one --tail=200
 ```
 
-El chart da `NET_RAW` a sus sondas y define el sysctl `net.ipv4.ping_group_range` como `0 2147483647` para sus pods, de modo que hacen ping también donde una política quita la capacidad. Si una sonda sigue sin poder hacer ping, añade ese sysctl a `probes.<name>.podSecurityContext.sysctls` en tus valores de Helm: una lista que definas ahí sustituye a la del chart.
+El chart define el sysctl `net.ipv4.ping_group_range` como `0 2147483647` para los pods de sus sondas, de modo que hacen ping sin la capacidad `NET_RAW`. Si una sonda sigue sin poder hacer ping, añade ese sysctl a `probes.<name>.podSecurityContext.sysctls` en tus valores de Helm: una lista que definas ahí sustituye a la del chart.
 :::
 
 ### Navegador sintético de la sonda
