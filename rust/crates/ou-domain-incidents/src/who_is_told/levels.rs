@@ -693,9 +693,9 @@ impl<'a> LevelReader<'a> {
         .map_err(failed("the people of an escalation rule"))?;
         candidates.extend(
             users
-                .into_iter()
+                .iter()
                 .flatten()
-                .map(|user_id| Candidate::named(user_id, None)),
+                .map(|user_id| Candidate::named(user_id.clone(), None)),
         );
 
         // In the order of a page: whoever is on call before whoever is next.
