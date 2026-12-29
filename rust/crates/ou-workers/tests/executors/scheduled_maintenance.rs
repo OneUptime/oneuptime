@@ -1,7 +1,10 @@
 //! `ScheduledMaintenance:ChangeStateToOngoing` and `ScheduledMaintenance:ChangeStateToEnded`.
 
 use crate::fixtures::{deps, run_job, run_job_failing, TestResult, WriteHooks};
+use async_trait::async_trait;
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::{CacheBackend, PubSubBackend};
+use ou_db_pg::{DbError, HookContext, ModelHooks, OnCreate, PgRow};
 use ou_runtime::app_metrics::notification::SCHEDULED_MAINTENANCE_STATE_CHANGE_FAILURE_COUNT;
 use ou_workers::cron::HandlerError;
 use ou_workers::execution::JobDeadline;
@@ -54,6 +57,7 @@ struct States {
     ongoing: Uuid,
     verifying: Uuid,
     ended: Uuid,
+    completed: Uuid,
 }
 
 async fn states(pool: &PgPool, project: Uuid) -> Result<States, sqlx::Error> {
@@ -63,7 +67,7 @@ async fn states(pool: &PgPool, project: Uuid) -> Result<States, sqlx::Error> {
     let ongoing = state(pool, project, 4, "o").await?;
     let verifying = state(pool, project, 5, "").await?;
     let ended = state(pool, project, 6, "e").await?;
-    state(pool, project, 7, "r").await?;
+    let completed = state(pool, project, 7, "r").await?;
     Ok(States {
         draft,
         scheduled,
@@ -71,6 +75,7 @@ async fn states(pool: &PgPool, project: Uuid) -> Result<States, sqlx::Error> {
         ongoing,
         verifying,
         ended,
+        completed,
     })
 }
 
@@ -380,5 +385,238 @@ async fn a_run_fails_when_the_events_cannot_be_read() -> TestResult {
     pool.close().await;
     let err = run_job_failing(&deps, TO_ENDED).await?;
     assert!(matches!(err, HandlerError::Failed(message) if message.contains("closed")));
+    Ok(())
+}
+
+/// Simulates a person ending/completing an event while the minute job's timeline create
+/// follow-ups are still running: inserts a newer timeline row in `user_state`, closes the job's
+/// row at the user's `startsAt`, and moves `ScheduledMaintenance.currentScheduledMaintenanceStateId`.
+#[derive(Debug)]
+struct ConcurrentUserMoveHook {
+    pool: PgPool,
+    project_id: Uuid,
+    event_id: Uuid,
+    user_state: Uuid,
+}
+
+#[async_trait]
+impl ModelHooks for ConcurrentUserMoveHook {
+    async fn on_create_success(
+        &self,
+        _ctx: HookContext<'_>,
+        _on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        let Some(job_entry_id) = created
+            .get("_id")
+            .and_then(Value::as_str)
+            .and_then(|s| Uuid::parse_str(s).ok())
+        else {
+            return Ok(created);
+        };
+        let user_at = Utc::now() + ChronoDuration::milliseconds(500);
+        sqlx::query(
+            r#"UPDATE "ScheduledMaintenanceStateTimeline"
+               SET "endsAt" = $2, "updatedAt" = NOW(), "version" = "version" + 1
+               WHERE "_id" = $1"#,
+        )
+        .bind(job_entry_id)
+        .bind(user_at)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+        sqlx::query(
+            r#"INSERT INTO "ScheduledMaintenanceStateTimeline"
+                 ("_id", version, "projectId", "scheduledMaintenanceId",
+                  "scheduledMaintenanceStateId", "startsAt", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, $4, $5, $5, $5)"#,
+        )
+        .bind(Uuid::now_v7())
+        .bind(self.project_id)
+        .bind(self.event_id)
+        .bind(self.user_state)
+        .bind(user_at)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+        sqlx::query(
+            r#"UPDATE "ScheduledMaintenance"
+               SET "currentScheduledMaintenanceStateId" = $2,
+                   "updatedAt" = NOW(),
+                   "version" = "version" + 1
+               WHERE "_id" = $1"#,
+        )
+        .bind(self.event_id)
+        .bind(self.user_state)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+        Ok(created)
+    }
+}
+
+/// If a person ends or completes an event while the minute job is creating its Ongoing/Ended
+/// timeline row, the job must neither overwrite `currentScheduledMaintenanceStateId` back nor
+/// stamp the person's newer timeline row with an `endsAt` before its `startsAt` (#21646).
+#[tokio::test]
+async fn a_person_ending_or_completing_during_the_job_is_not_overwritten() -> TestResult {
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let a = project(&pool).await?;
+    let s = states(&pool, a).await?;
+
+    // Case 1: TO_ONGOING races with a person moving the event to Ended.
+    let ev_start = event(&pool, a, s.scheduled, -5, 60).await?;
+    let hook = Arc::new(ConcurrentUserMoveHook {
+        pool: pool.clone(),
+        project_id: a,
+        event_id: ev_start,
+        user_state: s.ended,
+    });
+    let (deps_start, _) = deps(&pool, vec![("ScheduledMaintenanceStateTimeline", hook)]);
+    run_job(&deps_start, TO_ONGOING, JobDeadline::none()).await?;
+    assert_eq!(
+        current_state(&pool, ev_start).await?,
+        s.ended,
+        "TO_ONGOING must not overwrite Ended back to Ongoing"
+    );
+    type TimelineSpanRow = (Uuid, Option<DateTime<Utc>>, Option<DateTime<Utc>>);
+    let rows_start: Vec<TimelineSpanRow> = sqlx::query_as(
+        r#"SELECT "scheduledMaintenanceStateId", "startsAt", "endsAt"
+           FROM "ScheduledMaintenanceStateTimeline"
+           WHERE "scheduledMaintenanceId" = $1 AND "deletedAt" IS NULL
+           ORDER BY "startsAt" ASC"#,
+    )
+    .bind(ev_start)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(rows_start.len(), 2, "{rows_start:?}");
+    assert_eq!(rows_start[0].0, s.ongoing);
+    assert_eq!(rows_start[1].0, s.ended);
+    assert_eq!(
+        rows_start[1].2, None,
+        "Ended row must stay open instead of getting endsAt < startsAt: {rows_start:?}"
+    );
+
+    // Case 2: TO_ENDED races with a person moving the event to Completed.
+    let ev_end = event(&pool, a, s.ongoing, -120, -5).await?;
+    let hook = Arc::new(ConcurrentUserMoveHook {
+        pool: pool.clone(),
+        project_id: a,
+        event_id: ev_end,
+        user_state: s.completed,
+    });
+    let (deps_end, _) = deps(&pool, vec![("ScheduledMaintenanceStateTimeline", hook)]);
+    run_job(&deps_end, TO_ENDED, JobDeadline::none()).await?;
+    assert_eq!(
+        current_state(&pool, ev_end).await?,
+        s.completed,
+        "TO_ENDED must not overwrite Completed back to Ended"
+    );
+    let rows_end: Vec<TimelineSpanRow> = sqlx::query_as(
+        r#"SELECT "scheduledMaintenanceStateId", "startsAt", "endsAt"
+           FROM "ScheduledMaintenanceStateTimeline"
+           WHERE "scheduledMaintenanceId" = $1 AND "deletedAt" IS NULL
+           ORDER BY "startsAt" ASC"#,
+    )
+    .bind(ev_end)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(rows_end.len(), 2, "{rows_end:?}");
+    assert_eq!(rows_end[0].0, s.ended);
+    assert_eq!(rows_end[1].0, s.completed);
+    assert_eq!(
+        rows_end[1].2, None,
+        "Completed row must stay open instead of getting endsAt < startsAt: {rows_end:?}"
+    );
+    Ok(())
+}
+
+/// Simulates a person postponing one queued event and ending another while the job is still
+/// processing an earlier event from the same batch.
+#[derive(Debug)]
+struct PostponeNextEventHook {
+    pool: PgPool,
+    trigger_event_id: Uuid,
+    postponed_event_id: Uuid,
+    ended_event_id: Uuid,
+    ended_state: Uuid,
+}
+
+#[async_trait]
+impl ModelHooks for PostponeNextEventHook {
+    async fn on_create_success(
+        &self,
+        _ctx: HookContext<'_>,
+        _on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        let is_trigger = created
+            .get("scheduledMaintenanceId")
+            .and_then(Value::as_str)
+            .and_then(|s| Uuid::parse_str(s).ok())
+            == Some(self.trigger_event_id);
+        if !is_trigger {
+            return Ok(created);
+        }
+        sqlx::query(
+            r#"UPDATE "ScheduledMaintenance"
+               SET "startsAt" = now() + interval '8 days',
+                   "endsAt" = now() + interval '9 days',
+                   "updatedAt" = NOW(),
+                   "version" = "version" + 1
+               WHERE "_id" = $1"#,
+        )
+        .bind(self.postponed_event_id)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+        sqlx::query(
+            r#"UPDATE "ScheduledMaintenance"
+               SET "currentScheduledMaintenanceStateId" = $2,
+                   "updatedAt" = NOW(),
+                   "version" = "version" + 1
+               WHERE "_id" = $1"#,
+        )
+        .bind(self.ended_event_id)
+        .bind(self.ended_state)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+        Ok(created)
+    }
+}
+
+/// An event postponed or moved out of its phase while the job is processing earlier events in
+/// the same batch must be skipped when its turn arrives (#21646).
+#[tokio::test]
+async fn an_event_postponed_or_ended_before_its_turn_is_left_alone() -> TestResult {
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let a = project(&pool).await?;
+    let s = states(&pool, a).await?;
+    let mut ids = [
+        event(&pool, a, s.scheduled, -60, 60).await?,
+        event(&pool, a, s.scheduled, -60, 60).await?,
+        event(&pool, a, s.scheduled, -60, 60).await?,
+    ];
+    ids.sort();
+    let [first, postponed, ended_early] = [ids[0], ids[1], ids[2]];
+
+    let hook = Arc::new(PostponeNextEventHook {
+        pool: pool.clone(),
+        trigger_event_id: first,
+        postponed_event_id: postponed,
+        ended_event_id: ended_early,
+        ended_state: s.ended,
+    });
+    let (deps, _) = deps(&pool, vec![("ScheduledMaintenanceStateTimeline", hook)]);
+    let result = run_job(&deps, TO_ONGOING, JobDeadline::none()).await?;
+    assert_eq!(result.records_processed, 1);
+    assert_eq!(current_state(&pool, first).await?, s.ongoing);
+    assert_eq!(current_state(&pool, postponed).await?, s.scheduled);
+    assert!(timeline(&pool, postponed).await?.is_empty());
+    assert_eq!(current_state(&pool, ended_early).await?, s.ended);
+    assert!(timeline(&pool, ended_early).await?.is_empty());
     Ok(())
 }

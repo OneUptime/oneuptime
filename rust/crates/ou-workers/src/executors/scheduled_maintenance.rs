@@ -27,6 +27,7 @@ use ou_runtime::job_failures::one_failed;
 use serde_json::{json, Map, Value};
 use sqlx::postgres::PgRow;
 use sqlx::Row;
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -227,18 +228,6 @@ WHERE "deletedAt" IS NULL
   AND "isEndedState" = false
   AND "isResolvedState" = false"#;
 
-/// The state of an event, and its last timeline entry with the state of that.
-const STATES_OF_EVENT_SQL: &str = r#"SELECT sm."currentScheduledMaintenanceStateId",
-  last."_id", last."scheduledMaintenanceStateId"
-FROM "ScheduledMaintenance" sm
-LEFT JOIN LATERAL (
-  SELECT t."_id", t."scheduledMaintenanceStateId"
-  FROM "ScheduledMaintenanceStateTimeline" t
-  WHERE t."scheduledMaintenanceId" = sm."_id" AND t."projectId" = $2 AND t."deletedAt" IS NULL
-  ORDER BY t."startsAt" DESC NULLS LAST, t."createdAt" DESC
-  LIMIT 1) last ON TRUE
-WHERE sm."_id" = $1"#;
-
 /// Every state of these projects, the top of a project's list before the rest of it
 /// (`getAllScheduledMaintenanceStates`).
 async fn states_of_projects(
@@ -302,7 +291,13 @@ async fn event_queries_of_every_project(
 struct DueEvent {
     id: Uuid,
     project_id: Uuid,
-    notify_subscribers: bool,
+}
+
+/// A project's target state and the states from which events are still eligible to move.
+#[derive(Debug)]
+struct ProjectStates {
+    target: Option<Uuid>,
+    from_state_ids: HashSet<Uuid>,
 }
 
 /// The next page of events of `query` whose time is before `now`, after `after_id`.
@@ -325,7 +320,7 @@ async fn due_events(
         ),
     };
     let sql = format!(
-        r#"SELECT sm._id, sm."projectId", sm."{notify}" AS notify
+        r#"SELECT sm._id, sm."projectId"
 FROM "ScheduledMaintenance" sm
 {join}
 WHERE sm."deletedAt" IS NULL
@@ -334,7 +329,6 @@ WHERE sm."deletedAt" IS NULL
   AND ($2::uuid IS NULL OR sm._id > $2)
 ORDER BY sm._id ASC
 LIMIT {BATCH_SIZE}"#,
-        notify = change.notify_column,
         due = change.due_column,
     );
     let mut read = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
@@ -349,7 +343,6 @@ LIMIT {BATCH_SIZE}"#,
             Ok(DueEvent {
                 id: row.try_get("_id")?,
                 project_id: row.try_get("projectId")?,
-                notify_subscribers: row.try_get("notify")?,
             })
         })
         .collect::<Result<Vec<_>, sqlx::Error>>()
@@ -366,7 +359,7 @@ async fn change_state_of_due_events(
     let queries = event_queries_of_every_project(deps, change.from).await?;
     let now = Utc::now();
     let mut events_read: HashSet<Uuid> = HashSet::new();
-    let mut target_by_project: HashMap<Uuid, Option<Uuid>> = HashMap::new();
+    let mut states_by_project: HashMap<Uuid, ProjectStates> = HashMap::new();
     let mut moved = 0;
 
     for query in queries.iter().take_while(|_| !deadline.has_passed()) {
@@ -379,7 +372,7 @@ async fn change_state_of_due_events(
                 .take_while(|_| !deadline.has_passed())
                 .filter(|event| events_read.insert(event.id));
             for event in unread {
-                match move_event(deps, change, event, &mut target_by_project).await {
+                match move_event(deps, change, event, &mut states_by_project).await {
                     Ok(true) => moved += 1,
                     Ok(false) => {}
                     Err(err) => {
@@ -410,55 +403,111 @@ async fn change_state_of_due_events(
 }
 
 /// Moves `event` to its project's state of the kind `change` moves to, read once
-/// per project on each run; an event whose project has none is left as it is.
+/// per project on each run; an event whose project has none, or that is no longer
+/// due or in the expected phase when its turn comes, is left as it is.
 async fn move_event(
     deps: &ExecutorDeps,
     change: &StateChange,
     event: &DueEvent,
-    target_by_project: &mut HashMap<Uuid, Option<Uuid>>,
+    states_by_project: &mut HashMap<Uuid, ProjectStates>,
 ) -> Result<bool, String> {
-    let target = match target_by_project.get(&event.project_id) {
-        Some(target) => *target,
-        None => {
-            let states = states_of_projects(deps, &[event.project_id])
-                .await
-                .map_err(describe)?
-                .iter()
-                .map(StateRow::read)
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(describe)?;
-            let target = built_in_state(&states, change.to);
-            target_by_project.insert(event.project_id, target);
-            target
-        }
+    if let Entry::Vacant(slot) = states_by_project.entry(event.project_id) {
+        let states = states_of_projects(deps, &[event.project_id])
+            .await
+            .map_err(describe)?
+            .iter()
+            .map(StateRow::read)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(describe)?;
+        let target = built_in_state(&states, change.to);
+        let from_state_ids = states
+            .iter()
+            .filter(|state| {
+                state.is(change.from)
+                    || (state.is_of_its_own()
+                        && reached_built_in(&states, state) == Some(change.from))
+            })
+            .map(|state| state.id)
+            .collect();
+        slot.insert(ProjectStates {
+            target,
+            from_state_ids,
+        });
+    }
+    let Some(project_states) = states_by_project.get(&event.project_id) else {
+        return Ok(false);
     };
-    let Some(state_id) = target else {
+    let Some(state_id) = project_states.target else {
         return Ok(false);
     };
     change_scheduled_maintenance_state(
         deps,
+        change,
         event.project_id,
         event.id,
         state_id,
-        event.notify_subscribers,
+        &project_states.from_state_ids,
     )
-    .await?;
-    Ok(true)
+    .await
 }
 
 /// `ScheduledMaintenanceService.changeScheduledMaintenanceState`, as the jobs call
-/// it (subscribers not told yet, owners to be told): the project's resources
-/// under maintenance are read again everywhere; then, unless the event is in the
-/// state already, a timeline entry for the state is written and the event's current
-/// state set. An event whose last entry is in the state although it is not itself
-/// goes on with that entry: its change was cut in the middle (#17760).
+/// it (subscribers not told yet, owners to be told): re-reads the event right before
+/// moving so a postponed or already-ended event is left alone; then creates (or
+/// resumes, #17760) the timeline entry. Any fallback timeline/state sync after
+/// create only closes strictly earlier open entries and only writes the event's
+/// state when the job's own entry is still the latest one (#21646).
 async fn change_scheduled_maintenance_state(
     deps: &ExecutorDeps,
+    change: &StateChange,
     project_id: Uuid,
     event_id: Uuid,
     state_id: Uuid,
-    notify_subscribers: bool,
-) -> Result<(), String> {
+    from_state_ids: &HashSet<Uuid>,
+) -> Result<bool, String> {
+    let read_sql = format!(
+        r#"SELECT sm."currentScheduledMaintenanceStateId",
+  sm."{due}",
+  sm."{notify}",
+  last."_id",
+  last."scheduledMaintenanceStateId"
+FROM "ScheduledMaintenance" sm
+LEFT JOIN LATERAL (
+  SELECT t."_id", t."scheduledMaintenanceStateId"
+  FROM "ScheduledMaintenanceStateTimeline" t
+  WHERE t."scheduledMaintenanceId" = sm."_id" AND t."projectId" = $2 AND t."deletedAt" IS NULL
+  ORDER BY t."startsAt" DESC NULLS LAST, t."createdAt" DESC, t."_id" DESC
+  LIMIT 1) last ON TRUE
+WHERE sm."_id" = $1 AND sm."projectId" = $2 AND sm."deletedAt" IS NULL"#,
+        due = change.due_column,
+        notify = change.notify_column,
+    );
+    type EventStateRow = (
+        Uuid,
+        Option<DateTime<Utc>>,
+        bool,
+        Option<Uuid>,
+        Option<Uuid>,
+    );
+    let states: Option<EventStateRow> = sqlx::query_as(sqlx::AssertSqlSafe(read_sql.as_str()))
+        .bind(event_id)
+        .bind(project_id)
+        .fetch_optional(&deps.pool)
+        .await
+        .map_err(describe)?;
+    let Some((state_of_event, due_at, notify_subscribers, last_entry, last_state)) = states else {
+        return Ok(false);
+    };
+    if state_of_event == state_id || !from_state_ids.contains(&state_of_event) {
+        return Ok(false);
+    }
+
+    let now = Utc::now();
+    let resuming = last_entry.filter(|_| last_state == Some(state_id));
+    if resuming.is_none() && due_at.is_none_or(|due| due >= now) {
+        return Ok(false);
+    }
+
     bump_cache_generations(
         deps,
         SUPPRESSION_NAMESPACE,
@@ -468,22 +517,8 @@ async fn change_scheduled_maintenance_state(
     )
     .await;
 
-    let states: Option<(Uuid, Option<Uuid>, Option<Uuid>)> = sqlx::query_as(STATES_OF_EVENT_SQL)
-        .bind(event_id)
-        .bind(project_id)
-        .fetch_optional(&deps.pool)
-        .await
-        .map_err(describe)?;
-    let Some((state_of_event, last_entry, last_state)) = states else {
-        return Ok(());
-    };
-    if state_of_event == state_id {
-        return Ok(());
-    }
-
-    let now = Utc::now();
     let timeline_table = table("ScheduledMaintenanceStateTimeline")?;
-    let entry = match last_entry.filter(|_| last_state == Some(state_id)) {
+    let entry = match resuming {
         Some(entry) => {
             let go_on = CreateBy::new(Map::new(), root());
             deps.service
@@ -518,50 +553,70 @@ async fn change_scheduled_maintenance_state(
     };
 
     // When `ScheduledMaintenanceStateTimelineHooks` is not registered (e.g., standalone
-    // `ou-workers` runs/tests), close any earlier still-open timeline row and sync
-    // `currentScheduledMaintenanceStateId`. When hooks ARE registered, they already
-    // stitched `endsAt` and updated `currentScheduledMaintenanceStateId`, so both become no-ops.
+    // `ou-workers` runs/tests), close strictly earlier open rows and sync
+    // `currentScheduledMaintenanceStateId` ONLY while `entry` is still the latest timeline row,
+    // so a concurrent move by a person (e.g. to Ended or Completed) is never overwritten or
+    // given an `endsAt` earlier than its `startsAt`.
     if let Some(entry) = entry {
         sqlx::query(
-            r#"UPDATE "ScheduledMaintenanceStateTimeline"
-               SET "endsAt" = $2, "updatedAt" = NOW(), "version" = "version" + 1
-               WHERE "scheduledMaintenanceId" = $1
-                 AND "_id" <> $3
-                 AND "endsAt" IS NULL
-                 AND "deletedAt" IS NULL"#,
+            r#"UPDATE "ScheduledMaintenanceStateTimeline" t
+               SET "endsAt" = COALESCE(e."startsAt", e."createdAt"),
+                   "updatedAt" = NOW(),
+                   "version" = t."version" + 1
+               FROM "ScheduledMaintenanceStateTimeline" e
+               WHERE e."_id" = $2
+                 AND e."deletedAt" IS NULL
+                 AND t."scheduledMaintenanceId" = $1
+                 AND t."_id" <> e."_id"
+                 AND t."endsAt" IS NULL
+                 AND t."deletedAt" IS NULL
+                 AND (COALESCE(t."startsAt", t."createdAt"), t."createdAt", t."_id")
+                   < (COALESCE(e."startsAt", e."createdAt"), e."createdAt", e."_id")"#,
         )
         .bind(event_id)
-        .bind(now)
         .bind(entry)
         .execute(&deps.pool)
         .await
         .map_err(describe)?;
+
+        let updated: Option<Uuid> = sqlx::query_scalar(
+            r#"UPDATE "ScheduledMaintenance" sm
+               SET "currentScheduledMaintenanceStateId" = $2,
+                   "updatedAt" = NOW(),
+                   "version" = sm."version" + 1
+               WHERE sm."_id" = $1
+                 AND sm."deletedAt" IS NULL
+                 AND sm."currentScheduledMaintenanceStateId" <> $2
+                 AND (
+                   SELECT t."_id"
+                   FROM "ScheduledMaintenanceStateTimeline" t
+                   WHERE t."scheduledMaintenanceId" = sm."_id"
+                     AND t."projectId" = $3
+                     AND t."deletedAt" IS NULL
+                   ORDER BY t."startsAt" DESC NULLS LAST, t."createdAt" DESC, t."_id" DESC
+                   LIMIT 1
+                 ) = $4
+               RETURNING sm."_id""#,
+        )
+        .bind(event_id)
+        .bind(state_id)
+        .bind(project_id)
+        .bind(entry)
+        .fetch_optional(&deps.pool)
+        .await
+        .map_err(describe)?;
+        if let Some(updated_id) = updated {
+            deps.service
+                .announce_update(
+                    "ScheduledMaintenance",
+                    &[updated_id],
+                    &["currentScheduledMaintenanceStateId"],
+                )
+                .await;
+        }
     }
 
-    let current_state: Option<Uuid> = sqlx::query_scalar(
-        r#"SELECT "currentScheduledMaintenanceStateId"
-           FROM "ScheduledMaintenance"
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(event_id)
-    .fetch_optional(&deps.pool)
-    .await
-    .map_err(describe)?
-    .flatten();
-
-    if current_state != Some(state_id) {
-        let mut current = Map::new();
-        current.insert(
-            "currentScheduledMaintenanceStateId".into(),
-            json!(state_id.to_string()),
-        );
-        let event_table = table("ScheduledMaintenance")?;
-        deps.service
-            .update_one_by_id(event_table, event_id, current, None, &root())
-            .await
-            .map_err(describe)?;
-    }
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]
