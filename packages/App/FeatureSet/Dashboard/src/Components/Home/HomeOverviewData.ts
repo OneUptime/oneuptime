@@ -34,7 +34,7 @@ import { DataAttentionItem } from "Common/Types/DataObservability/DataObservabil
 import ProductKey from "Common/Types/Product/ProductKey";
 
 /*
- * Everything Home's health card, stat strip and "Needs attention" list show,
+ * Everything Home's status strip and "Needs attention" list show,
  * read in ONE request (#12710).
  *
  * The five parts - open incidents and alerts, monitors that are not
