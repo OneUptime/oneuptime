@@ -66,6 +66,8 @@ interface FixedAlert {
   alerts: Array<number>;
   // The file they were on.
   file: string;
+  // True when the file was retired after the Rust rewrite (e.g. Node Home EJS views).
+  removed?: boolean;
   // The code they were on, as it was, with what it needs to be read.
   original: string;
   // What code scanning said, once per alert.
@@ -180,6 +182,7 @@ const FIXED_ALERTS: Array<FixedAlert> = [
   {
     alerts: [1746, 1747],
     file: "packages/Home/Views/product-compare.ejs",
+    removed: true,
     original: code(
       '<script type="application/ld+json">',
       "{",
@@ -234,8 +237,6 @@ describe("product code writes nothing code scanning reports", () => {
       "packages/Common/Utils/Markdown/FeedMarkdown.ts",
       "packages/Common/Utils/RegExpEscape.ts",
       "packages/App/FeatureSet/Dashboard/src/Components/Traces/TracesViewer.tsx",
-      "packages/Home/Views/product-compare.ejs",
-      "packages/Home/Views/Partials/json-ld.ejs",
       "packages/Home/Static/js/home.js",
       "Scripts/Lint/LintByProject.js",
     ]) {
@@ -265,10 +266,17 @@ describe("product code writes nothing code scanning reports", () => {
 
   test("each fixed alert's file now reads clean", () => {
     for (const alert of FIXED_ALERTS) {
-      const text: string = fs.readFileSync(
-        path.join(REPOSITORY_DIRECTORY, alert.file),
-        "utf8",
-      );
+      const fullPath: string = path.join(REPOSITORY_DIRECTORY, alert.file);
+
+      if (alert.removed) {
+        expect({ file: alert.file, exists: fs.existsSync(fullPath) }).toEqual({
+          file: alert.file,
+          exists: false,
+        });
+        continue;
+      }
+
+      const text: string = fs.readFileSync(fullPath, "utf8");
 
       expect([alert.file, problemsIn(alert.file, text)]).toEqual([
         alert.file,
