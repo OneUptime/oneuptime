@@ -78,18 +78,19 @@ export interface PeoplePickerKindDefinition {
    */
   tag?: string | undefined;
   /*
-   * The line under a row's name in the search list, where the tag alone
-   * does not say what picking it does: a schedule's "Next in rotation" says
-   * "After whoever is on call". The tag is shown when this is left out.
+   * What picking one of them does, once, beside the section's heading, where
+   * the heading alone does not say it: "Next in rotation" is "After whoever
+   * is on call".
    */
-  searchSubtitle?: string | undefined;
+  groupNote?: string | undefined;
   /*
    * The tag is part of what a pick is: the same record can be picked as
-   * this kind and as another (a schedule, and its Next in rotation), so the
-   * chip's remove button names the tag too - "Remove Primary (Next in
-   * rotation)" - and two of them never read the same to a screen reader.
+   * this kind and as another (a schedule, and its Next in rotation), so its
+   * row in the list and its chip's remove button name the tag too - "Remove
+   * Primary (Next in rotation)" - and two of them never read the same to a
+   * screen reader.
    */
-  isTagInRemoveLabel?: boolean | undefined;
+  isTagPartOfPick?: boolean | undefined;
   // The name shown for a pick that can no longer be found.
   unknownName: string;
   avatar: PeoplePickerAvatarStyle;
@@ -422,13 +423,13 @@ export const UNKNOWN_ON_CALL_SCHEDULE_NAME: string =
 /*
  * The next person in an on-call schedule's rotation: a pick pages the person
  * after whoever is on call, from the same rotation - the backup. The same
- * schedules are listed again under a heading of their own, each named after
- * its schedule and tagged "Next in rotation".
+ * schedules are listed again under a heading of their own, which says so,
+ * each named after its schedule and, once picked, tagged "Next in rotation".
  */
 export const NEXT_IN_ROTATION_GROUP_TITLE: string =
   translationKey("Next in rotation");
 export const NEXT_IN_ROTATION_TAG: string = translationKey("Next in rotation");
-export const NEXT_IN_ROTATION_SEARCH_SUBTITLE: string = translationKey(
+export const NEXT_IN_ROTATION_GROUP_NOTE: string = translationKey(
   "After whoever is on call",
 );
 
@@ -809,9 +810,9 @@ export const PEOPLE_PICKER_KIND_DEFINITIONS: Record<
     kind: PeoplePickerKind.OnCallScheduleNextInRotation,
     groupTitle: NEXT_IN_ROTATION_GROUP_TITLE,
     tag: NEXT_IN_ROTATION_TAG,
-    searchSubtitle: NEXT_IN_ROTATION_SEARCH_SUBTITLE,
+    groupNote: NEXT_IN_ROTATION_GROUP_NOTE,
     // The same schedule can be picked as itself too.
-    isTagInRemoveLabel: true,
+    isTagPartOfPick: true,
     unknownName: UNKNOWN_ON_CALL_SCHEDULE_NAME,
     // Fast-forward: the one after.
     avatar: { type: "icon", icon: IconProp.Forward },

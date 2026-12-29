@@ -47,6 +47,7 @@ import {
   getSharedNameMarks,
   getSharedNameOptionKey,
 } from "Common/UI/Utils/SharedNameOptions";
+import OptionName from "Common/UI/Components/Dropdown/OptionName";
 import {
   SharedNameDetail,
   SharedNamePill,
@@ -2657,8 +2658,8 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
                                         : "text-gray-400"
                                     }`}
                                   />
-                                  <span className="min-w-0 flex-1 truncate">
-                                    {item.name}
+                                  <span className="min-w-0 flex-1">
+                                    <OptionName text={item.name} />
                                   </span>
                                   {/*
                                    * An address reads left to right in every
@@ -2870,6 +2871,10 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
                       LABEL_PREVIEW_LIMIT_PER_TYPE * resourceTypes.length;
                     const labelMark: SharedNameMark | undefined =
                       labelMarks.get(getSharedNameOptionKey(labelId));
+                    const labelName: string =
+                      label.name ||
+                      translator.translateText("Unnamed Label") ||
+                      "Unnamed Label";
 
                     return (
                       <div
@@ -2967,11 +2972,8 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
                             )}
                             {labelMark ? (
                               <span className="flex min-w-0 flex-col">
-                                <span className="flex min-w-0 items-center gap-2">
-                                  <span className="truncate">
-                                    {label.name ||
-                                      translator.translateText("Unnamed Label")}
-                                  </span>
+                                <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                                  <OptionName text={labelName} />
                                   <SharedNamePill mark={labelMark} />
                                 </span>
                                 <SharedNameDetail
@@ -2980,10 +2982,7 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
                                 />
                               </span>
                             ) : (
-                              <span className="truncate">
-                                {label.name ||
-                                  translator.translateText("Unnamed Label")}
-                              </span>
+                              <OptionName text={labelName} />
                             )}
                           </button>
                           {previewResources !== undefined && (

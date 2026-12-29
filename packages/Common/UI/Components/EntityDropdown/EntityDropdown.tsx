@@ -68,6 +68,7 @@ import {
   SharedNamePill,
   SharedNameValueDetail,
 } from "../Dropdown/SharedNameOptionLines";
+import OptionName from "../Dropdown/OptionName";
 import { holdsSearchWords } from "../../Utils/SearchWords";
 
 /*
@@ -2600,10 +2601,8 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
                            * it what sets this one apart.
                            */
                           <span className="min-w-0 flex-1">
-                            <span className="flex min-w-0 items-center gap-2">
-                              <span className="min-w-0 truncate">
-                                {getOptionText(opt)}
-                              </span>
+                            <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                              <OptionName text={getOptionText(opt)} />
                               <SharedNamePill mark={sharedNameMark} />
                             </span>
                             <SharedNameDetail
@@ -2616,8 +2615,8 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
                             />
                           </span>
                         ) : (
-                          <span className="min-w-0 flex-1 truncate">
-                            {getOptionText(opt)}
+                          <span className="min-w-0 flex-1">
+                            <OptionName text={getOptionText(opt)} />
                           </span>
                         )}
                         {/*
@@ -2790,6 +2789,10 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
                       labelLoadErrors[labelId];
                     const colorStr: string | undefined =
                       labelColorString(label);
+                    const labelName: string =
+                      label.name ||
+                      translator.translateText("Unnamed Label") ||
+                      "Unnamed Label";
                     return (
                       <div
                         key={labelId}
@@ -2875,11 +2878,8 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
                             )}
                             {labelSharedNameMarks.get(labelId) ? (
                               <span className="min-w-0 flex-1">
-                                <span className="flex min-w-0 items-center gap-2">
-                                  <span className="min-w-0 truncate">
-                                    {label.name ||
-                                      translator.translateText("Unnamed Label")}
-                                  </span>
+                                <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                                  <OptionName text={labelName} />
                                   <SharedNamePill
                                     mark={labelSharedNameMarks.get(labelId)!}
                                   />
@@ -2890,10 +2890,7 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
                                 />
                               </span>
                             ) : (
-                              <span className="truncate">
-                                {label.name ||
-                                  translator.translateText("Unnamed Label")}
-                              </span>
+                              <OptionName text={labelName} />
                             )}
                           </button>
                           {preview !== undefined && (

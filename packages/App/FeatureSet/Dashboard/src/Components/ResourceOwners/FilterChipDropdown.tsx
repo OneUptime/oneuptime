@@ -45,6 +45,7 @@ import React, {
   useState,
 } from "react";
 import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
+import OptionName from "Common/UI/Components/Dropdown/OptionName";
 import {
   SharedNameDetail,
   SharedNamePill,
@@ -887,11 +888,6 @@ const FilterChipDropdown: FunctionComponent<ComponentProps> = (
                         >
                           <span className="flex min-w-0 items-center gap-2.5">
                             <Avatar option={option} />
-                            {/*
-                             * A name wider than the list - "oneuptime-test -
-                             * Pod CPU Satu..." - ends in "...", the whole of
-                             * it under the pointer.
-                             */}
                             <span className="min-w-0">
                               {sharedNameMark ? (
                                 /*
@@ -900,16 +896,14 @@ const FilterChipDropdown: FunctionComponent<ComponentProps> = (
                                  * sets this one apart (#10064).
                                  */
                                 <>
-                                  <span className="flex min-w-0 items-center gap-2">
-                                    <span
-                                      className="block min-w-0 truncate font-medium"
-                                      onMouseEnter={showFullValueWhenCutShort}
-                                    >
-                                      {getFilterChipOptionLabel(
+                                  <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                                    <OptionName
+                                      text={getFilterChipOptionLabel(
                                         option,
                                         translator,
                                       )}
-                                    </span>
+                                      className="font-medium"
+                                    />
                                     <SharedNamePill mark={sharedNameMark} />
                                   </span>
                                   <SharedNameDetail
@@ -918,20 +912,19 @@ const FilterChipDropdown: FunctionComponent<ComponentProps> = (
                                   />
                                 </>
                               ) : (
-                                <span
-                                  className="block truncate font-medium"
-                                  onMouseEnter={showFullValueWhenCutShort}
-                                >
-                                  {getFilterChipOptionLabel(option, translator)}
-                                </span>
+                                <OptionName
+                                  text={getFilterChipOptionLabel(
+                                    option,
+                                    translator,
+                                  )}
+                                  className="font-medium"
+                                />
                               )}
                               {option.sublabel && (
-                                <span
-                                  className="block truncate text-xs text-gray-500"
-                                  onMouseEnter={showFullValueWhenCutShort}
-                                >
-                                  {option.sublabel}
-                                </span>
+                                <OptionName
+                                  text={option.sublabel}
+                                  className="text-xs text-gray-500"
+                                />
                               )}
                             </span>
                           </span>
