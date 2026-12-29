@@ -258,7 +258,8 @@ async fn finding3_and_4_hooks_preserve_secrets_and_enforce_defaults_and_flags() 
             "slug": name.to_lowercase().replace(' ', "-"),
             "providerType": "Gateway",
             "isProjectDefault": false,
-            "providerConfig": { "url": "https://gateway.example.com" },
+            // By its address: a name would be looked up.
+            "providerConfig": { "url": "https://93.184.216.34" },
             "providerSecrets": secrets,
         });
         let gateway = gateway.as_object().cloned().ok_or("no object")?;

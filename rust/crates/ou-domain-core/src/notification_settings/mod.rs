@@ -12,6 +12,7 @@ pub(super) use ou_db_pg::{
     CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps,
     ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, UpdateBy,
 };
+pub(super) use ou_model_hooks::WebhookAddresses;
 pub(super) use ou_notifications::model_hooks::release_twilio_numbers_for_call_sms_config;
 pub(super) use serde_json::{json, Map, Value};
 pub(super) use sqlx::PgPool;
@@ -23,5 +24,6 @@ mod call_sms_providers;
 mod notification_hooks;
 
 pub use notification_hooks::{
-    register_notification_setting_hooks, settle_project_call_sms_defaults,
+    register_notification_setting_hooks, register_notification_setting_hooks_with_webhooks,
+    settle_project_call_sms_defaults,
 };

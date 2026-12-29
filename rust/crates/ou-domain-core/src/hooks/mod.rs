@@ -80,7 +80,7 @@ pub(super) use ou_model_hooks::cache_generations::{
 };
 pub(super) use ou_model_hooks::deps::HookCache;
 pub(super) use ou_model_hooks::resource_defaults::TELEMETRY_INGESTION_KEY_GENERATION_NAMESPACE;
-pub(super) use ou_model_hooks::ScheduleRosterRefresherRelay;
+pub(super) use ou_model_hooks::{ScheduleRosterRefresherRelay, WebhookAddresses};
 pub(super) use ou_notifications::email_log::EmailAbout;
 pub(super) use ou_notifications::email_service::{EmailSendOptions, MailService};
 pub(super) use ou_notifications::operator_slack::{
@@ -314,6 +314,9 @@ pub struct CoreHookDeps {
     /// Shared hook cache (Valkey + Pub/Sub) so project deletion bumps API key and ingestion key
     /// cache generations across every replica immediately.
     pub hook_cache: Option<Arc<dyn HookCache>>,
+    /// Where outbound targets that a project's team writes (such as `ProjectCallSMSConfig`
+    /// gateways, templates, and SMPP/SNPP servers) may reach.
+    pub webhook_addresses: WebhookAddresses,
 }
 
 impl std::fmt::Debug for CoreHookDeps {
@@ -334,6 +337,7 @@ impl std::fmt::Debug for CoreHookDeps {
                 &self.public_note_approver_reconciler,
             )
             .field("has_hook_cache", &self.hook_cache.is_some())
+            .field("webhook_addresses", &self.webhook_addresses)
             .finish()
     }
 }
@@ -447,7 +451,10 @@ pub fn register_model_hooks_with_deps(
     )?;
     // Wire connection, credential, notification-setting, and custom-channel hooks, then compose
     // delete-guard, cascade, and icon-publishing hooks on top via `register_additional`.
-    crate::cloud_connections::register_connection_and_credential_hooks(registry)?;
+    crate::cloud_connections::register_connection_and_credential_hooks_with_webhooks(
+        registry,
+        deps.webhook_addresses,
+    )?;
     register_delete_and_media_hooks_with_cache(registry, cache)?;
     register_product_analytics_hooks(registry, analytics_pool, saas_analytics)?;
     Ok(())

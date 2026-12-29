@@ -385,11 +385,23 @@ async fn a_reseller_signs_in_with_text() -> TestResult {
     app.store.seed_reseller(RESELLER, "acme-resale", &password);
     let path = format!("/api/identity/reseller/auth/{RESELLER}");
     let right = json!({ "username": "acme-resale", "password": password });
+    let mut bad = no_text();
+    bad.extend([json!(""), json!("   "), json!("\t\n")]);
     for (field, words) in [
         ("/username", "Username not found"),
         ("/password", "Password not found"),
     ] {
-        refuses(&app, &path, &right, field, &no_text(), words).await?;
+        refuses(&app, &path, &right, field, &bad, words).await?;
+    }
+    for non_object in [Value::Null, json!(["unexpected"])] {
+        let (status, headers, answer) = app.post(&path, non_object.clone()).await?;
+        let said = answer["message"].as_str().or(answer["error"].as_str());
+        assert_eq!(
+            (status, said),
+            (StatusCode::BAD_REQUEST, Some("Username not found")),
+            "{path}: {non_object}"
+        );
+        assert!(!headers.contains_key(header::SET_COOKIE));
     }
     let (status, _, answer) = app.post(&path, right).await?;
     assert_eq!(status, StatusCode::OK, "{answer}");

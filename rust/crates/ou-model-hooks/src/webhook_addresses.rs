@@ -85,8 +85,14 @@ impl WebhookAddresses {
     }
 
     /// Refuses `webhook`, which the project's team wrote, where the server may not reach it.
-    pub(crate) async fn check_a_teams(&self, webhook: &str) -> Result<(), DbError> {
-        self.check(&self.policy, WEBHOOK_PRIVATE_NETWORK_HINT, webhook)
+    pub async fn check_a_teams(&self, webhook: &str) -> Result<(), DbError> {
+        self.check_a_teams_target("Webhook URL", webhook).await
+    }
+
+    /// Refuses `address` (called `label` in any refusal), which the project's team wrote, where
+    /// the server may not reach it.
+    pub async fn check_a_teams_target(&self, label: &str, address: &str) -> Result<(), DbError> {
+        self.check_labeled(label, &self.policy, WEBHOOK_PRIVATE_NETWORK_HINT, address)
             .await
     }
 
@@ -97,8 +103,13 @@ impl WebhookAddresses {
             opaque_errors: self.policy.opaque_errors,
             ..SsrfPolicy::default()
         };
-        self.check(&public_only, SIGNED_UP_SUBSCRIBER_HINT, webhook)
-            .await
+        self.check_labeled(
+            "Webhook URL",
+            &public_only,
+            SIGNED_UP_SUBSCRIBER_HINT,
+            webhook,
+        )
+        .await
     }
 
     /// Refuses `address`, which an admin of the server wrote for the server itself, where no
@@ -108,11 +119,18 @@ impl WebhookAddresses {
             allow_private_networks: true,
             ..self.policy.clone()
         };
-        self.check(&private_too, "", address).await
+        self.check_labeled("Webhook URL", &private_too, "", address)
+            .await
     }
 
-    async fn check(&self, policy: &SsrfPolicy, hint: &str, webhook: &str) -> Result<(), DbError> {
-        let refused = |sentence: &str| Err(DbError::BadData(format!("Webhook URL {sentence}")));
+    async fn check_labeled(
+        &self,
+        label: &str,
+        policy: &SsrfPolicy,
+        hint: &str,
+        webhook: &str,
+    ) -> Result<(), DbError> {
+        let refused = |sentence: &str| Err(DbError::BadData(format!("{label} {sentence}")));
         let Ok(url) = Url::parse(webhook.trim()) else {
             return refused(
                 "is not a valid URL. Use the full address, such as https://example.com.",
@@ -367,5 +385,19 @@ mod tests {
                 assert_eq!(why(checked), "Webhook URL could not be reached.");
             }
         }
+        assert_eq!(
+            why(quiet
+                .check_a_teams_target("SMPP server", "https://hooks.corp.example:2775")
+                .await),
+            "SMPP server could not be reached."
+        );
+        assert_eq!(
+            why(server(false, &[])
+                .check_a_teams_target("SNPP server", "https://10.0.0.5:444")
+                .await),
+            format!(
+                "SNPP server points to a private network address and is not allowed.{SETTINGS}"
+            )
+        );
     }
 }

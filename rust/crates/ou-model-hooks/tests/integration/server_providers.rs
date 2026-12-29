@@ -383,6 +383,42 @@ async fn a_setting_that_can_never_work_is_refused_in_nodes_words() -> TestResult
             not_allowed.to_string(),
         ),
         (
+            "sms",
+            "SMPP",
+            json!({"host": "127.0.0.1@gateway.corp.example"}),
+            "Server host is not valid.".to_string(),
+        ),
+        (
+            "sms",
+            "SMPP",
+            json!({"host": "gateway.corp.example#x"}),
+            "Server host is not valid.".to_string(),
+        ),
+        (
+            "sms",
+            "SNPP",
+            json!({"host": "gateway.corp.example/path"}),
+            "Server host is not valid.".to_string(),
+        ),
+        (
+            "sms",
+            "SNPP",
+            json!({"host": "gateway.corp.example?q=1"}),
+            "Server host is not valid.".to_string(),
+        ),
+        (
+            "sms",
+            "SNPP",
+            json!({"host": "gateway.corp.example\\x"}),
+            "Server host is not valid.".to_string(),
+        ),
+        (
+            "sms",
+            "SMPP",
+            json!({"host": "gateway corp.example"}),
+            "Server host is not valid.".to_string(),
+        ),
+        (
             "call",
             "Gateway",
             json!({"url": "http://nowhere.corp.example"}),

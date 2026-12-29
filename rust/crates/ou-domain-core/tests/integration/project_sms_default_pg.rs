@@ -76,7 +76,8 @@ impl Providers {
             "name": name,
             "providerType": "Gateway",
             "usedFor": "Calls and SMS",
-            "providerConfig": { "url": "https://sms.example.com/send" },
+            // By its address: a name would be looked up.
+            "providerConfig": { "url": "https://93.184.216.34/send" },
         }));
         provider.extend(row(more));
         let made = self

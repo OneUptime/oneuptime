@@ -2,11 +2,19 @@
 //! none, a port or a region there is not (Node `CallAndSmsProviderConfig.ts`). What settings lack
 //! is not told here: the server's may be saved before they are complete.
 
+use ou_db_pg::DbError;
 use ou_security::log_parsers::cloud_audit_resources::is_aws_region;
 use serde_json::{Map, Value};
 use url::Url;
 
 use crate::js;
+
+/// Whether `host` holds a character that URL parsing could turn into userinfo, a path, a query,
+/// a fragment, or a separator (`SSRFProtection.ts`'s `UNSAFE_TCP_HOST_PATTERN`).
+fn has_unsafe_tcp_host_char(host: &str) -> bool {
+    host.chars()
+        .any(|c| c.is_whitespace() || matches!(c, '/' | '?' | '#' | '@' | '\\'))
+}
 
 /// What a setting has to be. All but `Filled` let an empty one be.
 enum Kind {
@@ -153,28 +161,52 @@ pub(crate) fn settings_problem(provider: &str, config: &Map<String, Value>) -> O
 }
 
 /// The addresses OneUptime connects to with these settings.
-pub(crate) fn addresses(provider: &str, config: &Map<String, Value>) -> Vec<String> {
+pub(crate) fn addresses(
+    provider: &str,
+    config: &Map<String, Value>,
+) -> Result<Vec<String>, DbError> {
     let fields: &[&str] = match provider {
         "Gateway" => &["url"],
         "HTTP Template" => &["url", "callUrl", "tokenUrl"],
         "SIP Voice Gateway" => &["gatewayUrl"],
         "Azure Communication Services" => &["endpoint", "cognitiveServicesEndpoint"],
         "SMPP" | "SNPP" => {
-            return match text_of(config, "host") {
-                "" => Vec::new(),
-                host if host.contains(':') && !host.starts_with('[') => {
-                    vec![format!("https://[{host}]")]
-                }
-                host => vec![format!("https://{host}")],
+            let host = text_of(config, "host");
+            if host.is_empty() {
+                return Ok(Vec::new());
+            }
+            if has_unsafe_tcp_host_char(host) {
+                return Err(DbError::BadData("Server host is not valid.".to_string()));
+            }
+            let unwrapped = host
+                .strip_prefix('[')
+                .and_then(|s| s.strip_suffix(']'))
+                .unwrap_or(host);
+            if unwrapped.is_empty() {
+                return Err(DbError::BadData("Server host is not valid.".to_string()));
+            }
+            let url = if unwrapped.contains(':') {
+                format!("https://[{unwrapped}]")
+            } else {
+                format!("https://{unwrapped}")
             };
+            let parsed = Url::parse(&url)
+                .map_err(|_| DbError::BadData("Server host is not valid.".to_string()))?;
+            if !parsed.username().is_empty()
+                || parsed.password().is_some()
+                || parsed.host_str().is_none()
+            {
+                return Err(DbError::BadData("Server host is not valid.".to_string()));
+            }
+            return Ok(vec![url]);
         }
         _ => &[],
     };
-    fields
+    Ok(fields
         .iter()
         .map(|field| text_of(config, field).to_string())
         .filter(|address| !address.is_empty())
-        .collect()
+        .collect())
 }
 
 /// A field's text without the spaces around it, empty where it holds none (`readStr`).
@@ -383,7 +415,33 @@ mod tests {
             ("Plivo", json!({ "url": "https://a.example.com" }), vec![]),
         ] {
             let config = config.as_object().cloned().unwrap_or_default();
-            assert_eq!(addresses(provider, &config), expected, "{provider}");
+            let expected: Vec<String> = expected.into_iter().map(String::from).collect();
+            assert_eq!(addresses(provider, &config), Ok(expected), "{provider}");
+        }
+        for provider in ["SMPP", "SNPP"] {
+            for bad_host in [
+                "127.0.0.1@public.example",
+                "public.example#x",
+                "public.example/path",
+                "public.example?q=1",
+                "public.example\\x",
+                "public example",
+                "public\texample",
+                "public\nexample",
+                "[]",
+                "[::1",
+                "127.0.0.1:2775",
+            ] {
+                let config = json!({ "host": bad_host })
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default();
+                assert_eq!(
+                    addresses(provider, &config),
+                    Err(DbError::BadData("Server host is not valid.".to_string())),
+                    "{provider}: {bad_host:?}"
+                );
+            }
         }
     }
 }

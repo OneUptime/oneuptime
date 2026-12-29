@@ -906,7 +906,7 @@ async fn cloud_parity_connection_and_notification_hooks_reconcile_secrets_and_de
     c1.insert("isProjectDefault".to_string(), json!(true));
     c1.insert(
         "providerConfig".to_string(),
-        json!({"url": "https://sms.example.com/send"}),
+        json!({"url": "https://93.184.216.34/send"}),
     );
     let r1 = service.create(sms_table, c1, &root, Vec::new()).await?;
     let id1 = Uuid::parse_str(r1.record.get("_id").and_then(Value::as_str).unwrap_or(""))?;

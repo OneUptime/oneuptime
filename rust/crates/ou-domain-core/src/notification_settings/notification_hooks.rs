@@ -17,7 +17,15 @@ use ou_notifications::email_settings::{
 
 // ---------- 9. ProjectCallSMSConfigHooks ----------
 
-pub(super) struct ProjectCallSMSConfigHooks;
+pub(super) struct ProjectCallSMSConfigHooks {
+    webhook_addresses: WebhookAddresses,
+}
+
+impl ProjectCallSMSConfigHooks {
+    pub(super) fn new(webhook_addresses: WebhookAddresses) -> Self {
+        Self { webhook_addresses }
+    }
+}
 
 /// The provider of settings that name none.
 const TWILIO: &str = "Twilio";
@@ -178,6 +186,7 @@ async fn settled_provider(
     ctx: HookContext<'_>,
     written: &PgRow,
     row: &PgRow,
+    webhooks: &WebhookAddresses,
 ) -> Result<PgRow, DbError> {
     let mut settled = PgRow::new();
     let Some(id) = extract_uuid_value(row.get("_id")) else {
@@ -216,7 +225,7 @@ async fn settled_provider(
         Some(Value::Null) => Map::new(),
         Some(_) => merge_flat_provider_secrets(&kept, &given)?,
     };
-    settle_settings(provider, used_for, &mut config, &mut secrets)?;
+    settle_settings(provider, used_for, &mut config, &mut secrets, webhooks).await?;
     // A gateway's signing secret and inbound delivery-report callback tokens are never sent
     // outbound to the provider's address, and OneUptime makes them up where nobody enters one.
     if provider != GATEWAY {
@@ -265,7 +274,14 @@ impl ModelHooks for ProjectCallSMSConfigHooks {
                 parse_json_object(create_by.data.get("providerConfig"), "providerConfig")?;
             let mut secrets =
                 parse_json_object(create_by.data.get("providerSecrets"), "providerSecrets")?;
-            settle_settings(&provider, used_for, &mut config, &mut secrets)?;
+            settle_settings(
+                &provider,
+                used_for,
+                &mut config,
+                &mut secrets,
+                &self.webhook_addresses,
+            )
+            .await?;
             create_by
                 .data
                 .insert("providerConfig".to_string(), Value::Object(config));
@@ -394,7 +410,9 @@ impl ModelHooks for ProjectCallSMSConfigHooks {
 
             if writes_provider {
                 for row in &rows {
-                    let settled = settled_provider(ctx, &update_by.data, row).await?;
+                    let settled =
+                        settled_provider(ctx, &update_by.data, row, &self.webhook_addresses)
+                            .await?;
                     // One row's credentials are never another's.
                     if rows.len() == 1 {
                         update_by.data.extend(settled);
@@ -870,17 +888,29 @@ impl ModelHooks for OpenStackProjectNoticeHooks {
     }
 }
 
-/// Registers the SMS/call provider, SMTP/email, and OpenStack notice model hooks into `registry`.
-pub fn register_notification_setting_hooks(
+/// Registers the SMS/call provider, SMTP/email, and OpenStack notice model hooks into `registry`,
+/// using `webhook_addresses` for outbound target validation on `ProjectCallSMSConfig`.
+pub fn register_notification_setting_hooks_with_webhooks(
     registry: &mut PgHookRegistry,
+    webhook_addresses: WebhookAddresses,
 ) -> Result<(), HookRegistryError> {
-    registry.register_additional("ProjectCallSMSConfig", Arc::new(ProjectCallSMSConfigHooks))?;
+    registry.register_additional(
+        "ProjectCallSMSConfig",
+        Arc::new(ProjectCallSMSConfigHooks::new(webhook_addresses)),
+    )?;
     registry.register_additional("ProjectSMTPConfig", Arc::new(ProjectSMTPConfigHooks))?;
     registry.register_additional(
         "OpenStackProjectNotice",
         Arc::new(OpenStackProjectNoticeHooks),
     )?;
     Ok(())
+}
+
+/// Registers the SMS/call provider, SMTP/email, and OpenStack notice model hooks into `registry`.
+pub fn register_notification_setting_hooks(
+    registry: &mut PgHookRegistry,
+) -> Result<(), HookRegistryError> {
+    register_notification_setting_hooks_with_webhooks(registry, WebhookAddresses::default())
 }
 
 #[cfg(test)]
@@ -1008,7 +1038,8 @@ mod coverage_push_tests {
             ("accessKeyId".into(), json!("AKIA")),
         ]);
         let mut sec = Map::from_iter([("secretAccessKey".into(), json!("sec"))]);
-        settle_settings("Amazon SNS", "SMS only", &mut cfg, &mut sec)?;
+        let webhooks = WebhookAddresses::default();
+        settle_settings("Amazon SNS", "SMS only", &mut cfg, &mut sec, &webhooks).await?;
         assert!(!sec.contains_key("secretAccessKey"));
         assert_eq!(
             sec.get("webhookVerifyToken")
@@ -1018,9 +1049,16 @@ mod coverage_push_tests {
         );
         assert!(!cfg.contains_key("accessKeyId"));
 
-        let mut gw_cfg = Map::from_iter([("url".into(), json!("https://sms.example.com/send"))]);
+        let mut gw_cfg = Map::from_iter([("url".into(), json!("https://93.184.216.34/send"))]);
         let mut gw_sec = Map::new();
-        settle_settings("Gateway", "Calls and SMS", &mut gw_cfg, &mut gw_sec)?;
+        settle_settings(
+            "Gateway",
+            "Calls and SMS",
+            &mut gw_cfg,
+            &mut gw_sec,
+            &webhooks,
+        )
+        .await?;
         assert_eq!(
             gw_sec.get("secret").and_then(Value::as_str).map(str::len),
             Some(64)
