@@ -18,6 +18,8 @@ import {
 } from "./SideMenuEntryState";
 import HyphenatedWords from "../HyphenatedWords/HyphenatedWords";
 import SideMenuRowListContext, { isRowListLink } from "./SideMenuRowPage";
+import SideMenuIconLink from "./SideMenuIconLink";
+import SideMenuIconsOnlyContext from "./SideMenuIconsOnly";
 import { getCrumbTitle, getCrumbTitleEnglish } from "../Page/RecordNameInTrail";
 
 export interface ComponentProps {
@@ -94,6 +96,7 @@ const SideMenuItem: FunctionComponent<ComponentProps> = (
 ) => {
   const { translateString, language } = useTranslateValue();
   const rowList: Route | null = useContext(SideMenuRowListContext);
+  const isIconsOnly: boolean = useContext(SideMenuIconsOnlyContext);
   const mainCurrent: LinkAriaCurrent | undefined =
     getSideMenuEntryCurrent({
       link: props.link,
@@ -130,6 +133,36 @@ const SideMenuItem: FunctionComponent<ComponentProps> = (
     drawn: translatedSubItemTitle,
     language: language,
   });
+
+  if (isIconsOnly) {
+    return (
+      <>
+        <SideMenuIconLink
+          link={props.link}
+          title={translatedTitle}
+          titleLanguage={titleLanguage}
+          icon={props.icon}
+          ariaCurrent={mainCurrent}
+          className={props.className}
+          badge={props.badge}
+          badgeType={props.badgeType}
+          badgeLabel={props.badgeLabel}
+          showAlert={props.showAlert}
+          showWarning={props.showWarning}
+        />
+        {props.subItemLink && translatedSubItemTitle && (
+          <SideMenuIconLink
+            link={props.subItemLink}
+            title={translatedSubItemTitle}
+            titleLanguage={subItemTitleLanguage}
+            icon={props.subItemIcon}
+            ariaCurrent={subItemCurrent}
+            className={props.className}
+          />
+        )}
+      </>
+    );
+  }
 
   const translatedGroupLabel: string | undefined = props.groupLabel
     ? translateString(props.groupLabel) || props.groupLabel

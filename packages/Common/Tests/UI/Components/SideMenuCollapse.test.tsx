@@ -132,13 +132,14 @@ describe("Collapsible desktop SideMenu (#13493)", () => {
 
     expect(aside).toHaveAttribute("data-collapsed", "true");
     expect(aside.className).toContain(
-      "max-md:hidden md:block w-10 flex-shrink-0 mb-10",
+      "max-md:hidden md:block w-14 flex-shrink-0 mb-10",
     );
     expect(expandToggle).toHaveAttribute("aria-expanded", "false");
     expect(expandToggle).toHaveAttribute("aria-label", "Expand sidebar");
     expect(expandToggle).toHaveAttribute("aria-controls", controlsId || "");
-    expect(body).toHaveAttribute("aria-hidden", "true");
-    expect(body?.className).toContain("invisible");
+    // Its pages stay, as icons (SideMenuIconRail, #22018).
+    expect(body).not.toHaveAttribute("aria-hidden", "true");
+    expect(body?.className).not.toContain("invisible");
 
     // Expand the sidebar back.
     fireEvent.click(expandToggle);
@@ -356,7 +357,7 @@ describe("Collapsible desktop SideMenu (#13493)", () => {
     expect(mountCount).toBe(1);
   });
 
-  test("shares the top row with the filter input on filterable menus and preserves the filter query", () => {
+  test("the filter box has its row to itself, and keeps what was typed while the menu is collapsed", () => {
     render(
       <SideMenu
         sections={SAMPLE_SECTIONS}
@@ -367,27 +368,23 @@ describe("Collapsible desktop SideMenu (#13493)", () => {
     const filterInput: HTMLInputElement = screen.getByTestId(
       "side-menu-filter",
     ) as HTMLInputElement;
-    const collapseToggle: HTMLElement = screen.getByTestId(
-      "side-menu-collapse-toggle",
-    );
+    const toggle: HTMLElement = screen.getByTestId("side-menu-collapse-toggle");
 
-    expect(collapseToggle).toHaveAttribute("aria-label", "Collapse sidebar");
-    expect(collapseToggle).toHaveAttribute("aria-expanded", "true");
+    // The button is at the menu's foot, on every menu alike.
+    expect(filterInput.parentElement?.nextElementSibling).toBeNull();
+    expect(toggle).toHaveTextContent("Collapse sidebar");
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
 
     fireEvent.change(filterInput, { target: { value: "Metrics" } });
     expect(filterInput.value).toBe("Metrics");
 
-    // Collapsing hides the filter input cleanly and shows the expand button.
-    fireEvent.click(collapseToggle);
+    fireEvent.click(toggle);
 
     expect(screen.queryByTestId("side-menu-filter")).not.toBeInTheDocument();
-    expect(screen.getByTestId("side-menu-collapse-toggle")).toHaveAttribute(
-      "aria-label",
-      "Expand sidebar",
-    );
+    expect(toggle).toHaveAttribute("aria-label", "Expand sidebar");
 
     // Expanding restores the filter input with the typed query intact.
-    fireEvent.click(screen.getByTestId("side-menu-collapse-toggle"));
+    fireEvent.click(toggle);
 
     const restoredInput: HTMLInputElement = screen.getByTestId(
       "side-menu-filter",
