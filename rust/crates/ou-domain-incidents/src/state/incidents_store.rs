@@ -35,6 +35,19 @@ pub trait IncidentsStore: Send + Sync + fmt::Debug {
         project_id: &str,
         record_kind: StateTimelineRecordKind,
     ) -> Result<Vec<StateDefinition>, DomainError>;
+    /// Lists the state definitions of `record_kind` of every one of `project_ids`, each
+    /// project's in its order.
+    async fn list_states_of_projects(
+        &self,
+        project_ids: &[String],
+        record_kind: StateTimelineRecordKind,
+    ) -> Result<Vec<StateDefinition>, DomainError> {
+        let mut states = Vec::new();
+        for project_id in project_ids {
+            states.extend(self.list_states(project_id, record_kind).await?);
+        }
+        Ok(states)
+    }
     /// Upserts a state definition.
     async fn upsert_state(
         &self,
