@@ -70573,6 +70573,8 @@
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "Introduce este punto de conexión HTTPS en tu suscripción al tema de AWS SNS para eventos de estado de entrega de SMS.",
   "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Introduce este punto de conexión de webhook en tu suscripción de Azure Event Grid para informes de entrega de SMS.",
   "(lasts {{duration}})": "(dura {{duration}})",
+  "Check Turned Off": "Comprobación desactivada",
+  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "Esta sonda no pregunta a ningún sitio de internet si está en línea (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), así que informa de cada comprobación fallida tal cual.",
   "{{count}} thread above": "{{count}} hilo más arriba",
   "{{count}} thread below": "{{count}} hilo más abajo",
   "{{count}} threads above": "{{count}} hilos más arriba",

@@ -70573,6 +70573,8 @@
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "Ange den här HTTPS-slutpunkten i din AWS SNS-ämnesprenumeration för händelser om SMS-leveransstatus.",
   "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Ange den här webhook-slutpunkten i din Azure Event Grid-prenumeration för SMS-leveransrapporter.",
   "(lasts {{duration}})": "(varar {{duration}})",
+  "Check Turned Off": "Kontrollen är avstängd",
+  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "Den här sonden frågar ingen webbplats på internet om den är online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), så den rapporterar varje misslyckad kontroll som den är.",
   "{{count}} thread above": "{{count}} tråd ovanför",
   "{{count}} thread below": "{{count}} tråd nedanför",
   "{{count}} threads above": "{{count}} trådar ovanför",
