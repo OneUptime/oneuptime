@@ -16851,7 +16851,6 @@
   "Everyone on these calls sees they are recorded. Check that your organization allows it. Zoom also needs cloud recording with its audio transcript on.": "इन कॉल में शामिल हर व्यक्ति देखता है कि कॉल रिकॉर्ड हो रही हैं। जाँच लें कि आपका संगठन इसकी अनुमति देता है। Zoom को ऑडियो ट्रांसक्रिप्ट चालू रखकर क्लाउड रिकॉर्डिंग की भी ज़रूरत होती है।",
   "Everyone on this alert sees this conversation.": "इस अलर्ट से जुड़े सभी लोग यह बातचीत देखते हैं।",
   "Everyone on this incident sees this conversation.": "इस घटना से जुड़े सभी लोग यह बातचीत देखते हैं।",
-  "Everyone opens the dashboard on these. Each viewer can still pick their own.": "सभी लोग डैशबोर्ड इन्हीं के साथ खोलते हैं। हर दर्शक अब भी अपना चुन सकता है।",
   "Everyone paged by an on-call policy to respond. People paged as observers are not added.": "हर वह व्यक्ति जिसे कोई ऑन-कॉल नीति जवाब देने के लिए पेज करती है। पर्यवेक्षकों के रूप में पेज किए गए लोग नहीं जोड़े जाते।",
   "Everyone paged by an on-call policy.": "हर वह व्यक्ति जिसे कोई ऑन-कॉल नीति पेज करती है।",
   "Everyone the numbers above count, one row per person, most recently seen first. Open a person for their sessions.": "ऊपर के आँकड़ों में गिने गए सभी लोग, हर व्यक्ति की एक पंक्ति, हाल में देखे गए पहले। किसी व्यक्ति के सेशन देखने के लिए उसे खोलें।",
@@ -68304,8 +68303,8 @@
   "{{done}} of {{total}} steps done": "{{total}} में से {{done}} चरण पूरे",
   "{{down}} down of {{count}} devices": "{{down}} down of {{count}} devices",
   "{{down}} down of {{count}} devices_one": "{{down}} down of {{count}} device",
-  "{{down}} down · {{count}} sites": "{{down}} down · {{count}} sites",
-  "{{down}} down · {{count}} sites_one": "{{down}} down · {{count}} site",
+  "{{down}} down · {{count}} sites": "{{down}} डाउन · {{count}} साइटें",
+  "{{down}} down · {{count}} sites_one": "{{down}} डाउन · {{count}} साइट",
   "{{down}} down, {{degraded}} degraded of {{count}} devices": "{{down}} down, {{degraded}} degraded of {{count}} devices",
   "{{down}} down, {{degraded}} degraded of {{count}} devices_one": "{{down}} down, {{degraded}} degraded of {{count}} device",
   "{{down}} of {{count}} units down": "{{down}} of {{count}} units down",
@@ -70571,5 +70570,12 @@
   "Delivery Report Callback URL": "डिलीवरी रिपोर्ट कॉलबैक URL",
   "Delivery Report Secret": "डिलीवरी रिपोर्ट सीक्रेट",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "SMS डिलीवरी स्थिति इवेंट के लिए अपने AWS SNS विषय सदस्यता में यह HTTPS एंडपॉइंट दर्ज करें।",
-  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "SMS डिलीवरी रिपोर्ट के लिए अपनी Azure Event Grid सदस्यता में यह वेबहुक एंडपॉइंट दर्ज करें।"
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "SMS डिलीवरी रिपोर्ट के लिए अपनी Azure Event Grid सदस्यता में यह वेबहुक एंडपॉइंट दर्ज करें।",
+  "Compact (row height)": "कॉम्पैक्ट",
+  "For everyone. Viewers can still pick their own time range and auto-refresh.": "सभी के लिए। हर दर्शक अब भी अपनी समय सीमा और ऑटो-रिफ्रेश चुन सकता है।",
+  "Row height": "पंक्तियों की ऊँचाई",
+  "Short on every screen, so more fits": "हर स्क्रीन पर कम ऊँची, ताकि ज़्यादा समा सके",
+  "Standard (row height)": "मानक",
+  "Taller on a wider screen": "चौड़ी स्क्रीन पर ज़्यादा ऊँची",
+  "Updated row height": "पंक्तियों की ऊँचाई अपडेट की गई"
 }

@@ -16851,7 +16851,6 @@
   "Everyone on these calls sees they are recorded. Check that your organization allows it. Zoom also needs cloud recording with its audio transcript on.": "يرى كل من في هذه المكالمات أنها تُسجَّل. تحقق من أن مؤسستك تسمح بذلك. ويحتاج Zoom أيضًا إلى تفعيل التسجيل السحابي مع النص المكتوب للصوت.",
   "Everyone on this alert sees this conversation.": "يرى هذه المحادثة كل من يعمل على هذا التنبيه.",
   "Everyone on this incident sees this conversation.": "يرى هذه المحادثة كل من يعمل على هذه الحادثة.",
-  "Everyone opens the dashboard on these. Each viewer can still pick their own.": "يفتح الجميع لوحة المعلومات بهذه الإعدادات. لا يزال بإمكان كل مشاهد اختيار إعداداته الخاصة.",
   "Everyone paged by an on-call policy to respond. People paged as observers are not added.": "كل من تستدعيه سياسة مناوبة للاستجابة. لا يُضاف من يُستدعون كمتابعين.",
   "Everyone paged by an on-call policy.": "كل من تستدعيه سياسة مناوبة.",
   "Everyone the numbers above count, one row per person, most recently seen first. Open a person for their sessions.": "كل من تحسبهم الأرقام أعلاه، صف لكل شخص، الأحدث ظهورًا أولًا. افتح شخصًا لعرض جلساته.",
@@ -70571,5 +70570,12 @@
   "Delivery Report Callback URL": "عنوان URL لاستدعاء تقارير التسليم",
   "Delivery Report Secret": "سر تقارير التسليم",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "أدخل نقطة نهاية HTTPS هذه في اشتراك موضوع AWS SNS الخاص بك لأحداث حالة تسليم الرسائل النصية.",
-  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "أدخل نقطة نهاية Webhook هذه في اشتراك Azure Event Grid الخاص بك لتقارير تسليم الرسائل النصية."
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "أدخل نقطة نهاية Webhook هذه في اشتراك Azure Event Grid الخاص بك لتقارير تسليم الرسائل النصية.",
+  "Compact (row height)": "مضغوط",
+  "For everyone. Viewers can still pick their own time range and auto-refresh.": "للجميع. لا يزال بإمكان كل مشاهد اختيار نطاقه الزمني وتحديثه التلقائي.",
+  "Row height": "ارتفاع الصفوف",
+  "Short on every screen, so more fits": "قصيرة على كل شاشة، فيتسع المكان للمزيد",
+  "Standard (row height)": "قياسي",
+  "Taller on a wider screen": "أعلى على الشاشة الأعرض",
+  "Updated row height": "تم تحديث ارتفاع الصفوف"
 }

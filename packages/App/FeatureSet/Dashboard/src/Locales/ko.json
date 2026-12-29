@@ -16851,7 +16851,6 @@
   "Everyone on these calls sees they are recorded. Check that your organization allows it. Zoom also needs cloud recording with its audio transcript on.": "이 통화에 참여한 모든 사람에게 녹화 중임이 표시됩니다. 조직에서 이를 허용하는지 확인하세요. Zoom은 오디오 녹취록을 켠 클라우드 녹화도 필요합니다.",
   "Everyone on this alert sees this conversation.": "이 경고의 모든 사람이 이 대화를 봅니다.",
   "Everyone on this incident sees this conversation.": "이 인시던트의 모든 사람이 이 대화를 봅니다.",
-  "Everyone opens the dashboard on these. Each viewer can still pick their own.": "모든 사용자가 이 설정으로 대시보드를 엽니다. 각 사용자는 여전히 직접 선택할 수 있습니다.",
   "Everyone paged by an on-call policy to respond. People paged as observers are not added.": "대응하도록 온콜 정책이 호출하는 모든 사람. 관찰자로 호출된 사람은 추가되지 않습니다.",
   "Everyone paged by an on-call policy.": "온콜 정책이 호출하는 모든 사람.",
   "Everyone the numbers above count, one row per person, most recently seen first. Open a person for their sessions.": "위 수치에 포함된 모든 사람을 한 사람당 한 행으로, 최근에 확인된 순서로 보여 줍니다. 사람을 열면 그 사람의 세션을 볼 수 있습니다.",
@@ -68304,8 +68303,8 @@
   "{{done}} of {{total}} steps done": "{{total}}단계 중 {{done}}단계 완료",
   "{{down}} down of {{count}} devices": "{{down}} down of {{count}} devices",
   "{{down}} down of {{count}} devices_one": "{{down}} down of {{count}} device",
-  "{{down}} down · {{count}} sites": "{{down}} down · {{count}} sites",
-  "{{down}} down · {{count}} sites_one": "{{down}} down · {{count}} site",
+  "{{down}} down · {{count}} sites": "다운 {{down}}곳 · 사이트 {{count}}곳",
+  "{{down}} down · {{count}} sites_one": "다운 {{down}}곳 · 사이트 {{count}}곳",
   "{{down}} down, {{degraded}} degraded of {{count}} devices": "{{down}} down, {{degraded}} degraded of {{count}} devices",
   "{{down}} down, {{degraded}} degraded of {{count}} devices_one": "{{down}} down, {{degraded}} degraded of {{count}} device",
   "{{down}} of {{count}} units down": "{{down}} of {{count}} units down",
@@ -70571,5 +70570,12 @@
   "Delivery Report Callback URL": "전송 보고서 콜백 URL",
   "Delivery Report Secret": "전송 보고서 비밀 키",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "SMS 전송 상태 이벤트를 받으려면 AWS SNS 주제 구독에 이 HTTPS 엔드포인트를 입력하세요.",
-  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "SMS 전송 보고서를 받으려면 Azure Event Grid 구독에 이 웹훅 엔드포인트를 입력하세요."
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "SMS 전송 보고서를 받으려면 Azure Event Grid 구독에 이 웹훅 엔드포인트를 입력하세요.",
+  "Compact (row height)": "컴팩트",
+  "For everyone. Viewers can still pick their own time range and auto-refresh.": "모두에게 적용됩니다. 기간과 자동 새로고침은 각 사용자가 여전히 직접 선택할 수 있습니다.",
+  "Row height": "행 높이",
+  "Short on every screen, so more fits": "어느 화면에서나 낮아 더 많이 보입니다",
+  "Standard (row height)": "표준",
+  "Taller on a wider screen": "화면이 넓을수록 높아집니다",
+  "Updated row height": "행 높이 업데이트됨"
 }

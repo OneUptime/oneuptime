@@ -16851,7 +16851,6 @@
   "Everyone on these calls sees they are recorded. Check that your organization allows it. Zoom also needs cloud recording with its audio transcript on.": "Alle i disse opkald kan se, at de optages. Kontrollér, at jeres organisation tillader det. Zoom kræver også optagelse i skyen med lydtransskription slået til.",
   "Everyone on this alert sees this conversation.": "Alle på denne advarsel kan se denne samtale.",
   "Everyone on this incident sees this conversation.": "Alle på denne hændelse kan se denne samtale.",
-  "Everyone opens the dashboard on these. Each viewer can still pick their own.": "Alle åbner dashboardet med disse. Hver seer kan stadig vælge sine egne.",
   "Everyone paged by an on-call policy to respond. People paged as observers are not added.": "Alle, som en vagtpolitik tilkalder for at håndtere det. Personer, der tilkaldes som observatører, tilføjes ikke.",
   "Everyone paged by an on-call policy.": "Alle, som en vagtpolitik tilkalder.",
   "Everyone the numbers above count, one row per person, most recently seen first. Open a person for their sessions.": "Alle, som tallene ovenfor tæller, én række pr. person, senest set først. Åbn en person for at se vedkommendes sessioner.",
@@ -68304,8 +68303,8 @@
   "{{done}} of {{total}} steps done": "{{done}} af {{total}} trin udført",
   "{{down}} down of {{count}} devices": "{{down}} down of {{count}} devices",
   "{{down}} down of {{count}} devices_one": "{{down}} down of {{count}} device",
-  "{{down}} down · {{count}} sites": "{{down}} down · {{count}} sites",
-  "{{down}} down · {{count}} sites_one": "{{down}} down · {{count}} site",
+  "{{down}} down · {{count}} sites": "{{down}} nede · {{count}} lokationer",
+  "{{down}} down · {{count}} sites_one": "{{down}} nede · {{count}} lokation",
   "{{down}} down, {{degraded}} degraded of {{count}} devices": "{{down}} down, {{degraded}} degraded of {{count}} devices",
   "{{down}} down, {{degraded}} degraded of {{count}} devices_one": "{{down}} down, {{degraded}} degraded of {{count}} device",
   "{{down}} of {{count}} units down": "{{down}} of {{count}} units down",
@@ -70571,5 +70570,12 @@
   "Delivery Report Callback URL": "Callback-URL til leveringsrapporter",
   "Delivery Report Secret": "Hemmelighed til leveringsrapporter",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "Angiv dette HTTPS-slutpunkt i dit AWS SNS-emneabonnement for SMS-leveringsstatushændelser.",
-  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Angiv dette webhook-slutpunkt i dit Azure Event Grid-abonnement for SMS-leveringsrapporter."
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Angiv dette webhook-slutpunkt i dit Azure Event Grid-abonnement for SMS-leveringsrapporter.",
+  "Compact (row height)": "Kompakt",
+  "For everyone. Viewers can still pick their own time range and auto-refresh.": "For alle. Hver seer kan stadig vælge sit eget tidsrum og sin egen automatiske opdatering.",
+  "Row height": "Rækkehøjde",
+  "Short on every screen, so more fits": "Lave på alle skærme, så der er plads til mere",
+  "Standard (row height)": "Standard",
+  "Taller on a wider screen": "Højere på en bredere skærm",
+  "Updated row height": "Opdaterede rækkehøjde"
 }

@@ -16851,7 +16851,6 @@
   "Everyone on these calls sees they are recorded. Check that your organization allows it. Zoom also needs cloud recording with its audio transcript on.": "همه حاضران در این تماس‌ها می‌بینند که ضبط می‌شوند. بررسی کنید که سازمان شما این کار را مجاز می‌داند. Zoom همچنین به ضبط در فضای ابری با رونوشت صوتی روشن نیاز دارد.",
   "Everyone on this alert sees this conversation.": "همه افراد این هشدار این گفتگو را می‌بینند.",
   "Everyone on this incident sees this conversation.": "همه افراد این حادثه این گفتگو را می‌بینند.",
-  "Everyone opens the dashboard on these. Each viewer can still pick their own.": "همه داشبورد را با این‌ها باز می‌کنند. هر بیننده همچنان می‌تواند گزینه خودش را انتخاب کند.",
   "Everyone paged by an on-call policy to respond. People paged as observers are not added.": "هر کسی که یک سیاست آنکال او را برای پاسخ‌گویی فرا می‌خواند. کسانی که به‌عنوان ناظر فراخوانده می‌شوند افزوده نمی‌شوند.",
   "Everyone paged by an on-call policy.": "هر کسی که یک سیاست آنکال او را فرا می‌خواند.",
   "Everyone the numbers above count, one row per person, most recently seen first. Open a person for their sessions.": "همه کسانی که در اعداد بالا شمرده شده‌اند، هر نفر یک ردیف، به ترتیب آخرین مشاهده. یک نفر را باز کنید تا نشست‌هایش را ببینید.",
@@ -70571,5 +70570,12 @@
   "Delivery Report Callback URL": "نشانی بازگشتی گزارش تحویل",
   "Delivery Report Secret": "راز گزارش تحویل",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "این نقطه پایانی HTTPS را برای رویدادهای وضعیت تحویل پیامک در اشتراک موضوع AWS SNS خود وارد کنید.",
-  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "این نقطه پایانی وب‌هوک را برای گزارش‌های تحویل پیامک در اشتراک Azure Event Grid خود وارد کنید."
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "این نقطه پایانی وب‌هوک را برای گزارش‌های تحویل پیامک در اشتراک Azure Event Grid خود وارد کنید.",
+  "Compact (row height)": "فشرده",
+  "For everyone. Viewers can still pick their own time range and auto-refresh.": "برای همه. هر بیننده همچنان می‌تواند بازه زمانی و تازه‌سازی خودکار خودش را انتخاب کند.",
+  "Row height": "ارتفاع سطرها",
+  "Short on every screen, so more fits": "کوتاه در هر صفحه‌نمایشی، تا چیزهای بیشتری جا شود",
+  "Standard (row height)": "استاندارد",
+  "Taller on a wider screen": "بلندتر در صفحه‌نمایش پهن‌تر",
+  "Updated row height": "ارتفاع سطرها به‌روزرسانی شد"
 }

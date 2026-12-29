@@ -147,6 +147,10 @@ const KNOWN_FILES: Record<string, KnownFile> = {
     role: "other",
     why: "names dashboardViewConfig.refreshInterval in the refusal of a write it cannot open with",
   },
+  "Common/Types/Dashboard/DashboardRowHeight.ts": {
+    role: "other",
+    why: "says where a dashboard's row height is kept, in the comment on the type",
+  },
   "App/FeatureSet/Dashboard/src/Components/ObservabilityImport/ImportDashboardModal.tsx":
     {
       role: "other",

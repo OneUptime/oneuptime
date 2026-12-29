@@ -16851,7 +16851,6 @@
   "Everyone on these calls sees they are recorded. Check that your organization allows it. Zoom also needs cloud recording with its audio transcript on.": "Все участники этих звонков видят, что они записываются. Убедитесь, что ваша организация это разрешает. Для Zoom также нужна запись в облако с включённой аудиорасшифровкой.",
   "Everyone on this alert sees this conversation.": "Все участники этого оповещения видят этот разговор.",
   "Everyone on this incident sees this conversation.": "Все участники этого инцидента видят этот разговор.",
-  "Everyone opens the dashboard on these. Each viewer can still pick their own.": "С этими значениями панель открывается у всех. Каждый по-прежнему может выбрать свои.",
   "Everyone paged by an on-call policy to respond. People paged as observers are not added.": "Все, кого политика дежурства вызывает, чтобы реагировать. Вызванные как наблюдатели не добавляются.",
   "Everyone paged by an on-call policy.": "Все, кого вызывает политика дежурства.",
   "Everyone the numbers above count, one row per person, most recently seen first. Open a person for their sessions.": "Все, кого учитывают цифры выше, по строке на человека, сначала те, кого видели последними. Откройте человека, чтобы увидеть его сеансы.",
@@ -68304,8 +68303,8 @@
   "{{done}} of {{total}} steps done": "Выполнено шагов: {{done}} из {{total}}",
   "{{down}} down of {{count}} devices": "{{down}} down of {{count}} devices",
   "{{down}} down of {{count}} devices_one": "{{down}} down of {{count}} device",
-  "{{down}} down · {{count}} sites": "{{down}} down · {{count}} sites",
-  "{{down}} down · {{count}} sites_one": "{{down}} down · {{count}} site",
+  "{{down}} down · {{count}} sites": "Недоступно: {{down}} · Площадок: {{count}}",
+  "{{down}} down · {{count}} sites_one": "Недоступно: {{down}} · Площадок: {{count}}",
   "{{down}} down, {{degraded}} degraded of {{count}} devices": "{{down}} down, {{degraded}} degraded of {{count}} devices",
   "{{down}} down, {{degraded}} degraded of {{count}} devices_one": "{{down}} down, {{degraded}} degraded of {{count}} device",
   "{{down}} of {{count}} units down": "{{down}} of {{count}} units down",
@@ -70571,5 +70570,12 @@
   "Delivery Report Callback URL": "URL обратного вызова для отчётов о доставке",
   "Delivery Report Secret": "Секрет отчётов о доставке",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "Укажите эту HTTPS-конечную точку в подписке на тему AWS SNS для событий статуса доставки SMS.",
-  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Укажите эту вебхук-конечную точку в подписке Azure Event Grid для отчётов о доставке SMS."
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Укажите эту вебхук-конечную точку в подписке Azure Event Grid для отчётов о доставке SMS.",
+  "Compact (row height)": "Компактная",
+  "For everyone. Viewers can still pick their own time range and auto-refresh.": "Для всех. Период и автообновление каждый по-прежнему может выбрать сам.",
+  "Row height": "Высота строк",
+  "Short on every screen, so more fits": "Низкие на любом экране, поэтому помещается больше",
+  "Standard (row height)": "Стандартная",
+  "Taller on a wider screen": "Выше на более широком экране",
+  "Updated row height": "Высота строк обновлена"
 }

@@ -16851,7 +16851,6 @@
   "Everyone on these calls sees they are recorded. Check that your organization allows it. Zoom also needs cloud recording with its audio transcript on.": "Iedereen in deze gesprekken ziet dat ze worden opgenomen. Controleer of uw organisatie dat toestaat. Zoom heeft ook cloudopname met ingeschakelde audiotranscriptie nodig.",
   "Everyone on this alert sees this conversation.": "Iedereen die bij deze waarschuwing betrokken is, ziet dit gesprek.",
   "Everyone on this incident sees this conversation.": "Iedereen die bij dit incident betrokken is, ziet dit gesprek.",
-  "Everyone opens the dashboard on these. Each viewer can still pick their own.": "Iedereen opent het dashboard hiermee. Elke kijker kan nog steeds zelf kiezen.",
   "Everyone paged by an on-call policy to respond. People paged as observers are not added.": "Iedereen die door een bereikbaarheidsbeleid wordt opgeroepen om te reageren. Wie als waarnemer wordt opgeroepen, wordt niet toegevoegd.",
   "Everyone paged by an on-call policy.": "Iedereen die door een bereikbaarheidsbeleid wordt opgeroepen.",
   "Everyone the numbers above count, one row per person, most recently seen first. Open a person for their sessions.": "Iedereen die in de cijfers hierboven wordt geteld, één rij per persoon, meest recent gezien eerst. Open een persoon voor diens sessies.",
@@ -68304,8 +68303,8 @@
   "{{done}} of {{total}} steps done": "{{done}} van {{total}} stappen voltooid",
   "{{down}} down of {{count}} devices": "{{down}} down of {{count}} devices",
   "{{down}} down of {{count}} devices_one": "{{down}} down of {{count}} device",
-  "{{down}} down · {{count}} sites": "{{down}} down · {{count}} sites",
-  "{{down}} down · {{count}} sites_one": "{{down}} down · {{count}} site",
+  "{{down}} down · {{count}} sites": "{{down}} down · {{count}} locaties",
+  "{{down}} down · {{count}} sites_one": "{{down}} down · {{count}} locatie",
   "{{down}} down, {{degraded}} degraded of {{count}} devices": "{{down}} down, {{degraded}} degraded of {{count}} devices",
   "{{down}} down, {{degraded}} degraded of {{count}} devices_one": "{{down}} down, {{degraded}} degraded of {{count}} device",
   "{{down}} of {{count}} units down": "{{down}} of {{count}} units down",
@@ -70571,5 +70570,12 @@
   "Delivery Report Callback URL": "Callback-URL voor bezorgrapporten",
   "Delivery Report Secret": "Geheim voor bezorgrapporten",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "Vul dit HTTPS-eindpunt in bij uw AWS SNS-onderwerpabonnement voor SMS-bezorgstatusgebeurtenissen.",
-  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Vul dit webhook-eindpunt in bij uw Azure Event Grid-abonnement voor SMS-bezorgrapporten."
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Vul dit webhook-eindpunt in bij uw Azure Event Grid-abonnement voor SMS-bezorgrapporten.",
+  "Compact (row height)": "Compact",
+  "For everyone. Viewers can still pick their own time range and auto-refresh.": "Voor iedereen. Elke kijker kan nog steeds zelf de periode en het automatisch vernieuwen kiezen.",
+  "Row height": "Rijhoogte",
+  "Short on every screen, so more fits": "Laag op elk scherm, zodat er meer past",
+  "Standard (row height)": "Standaard",
+  "Taller on a wider screen": "Hoger op een breder scherm",
+  "Updated row height": "Rijhoogte bijgewerkt"
 }

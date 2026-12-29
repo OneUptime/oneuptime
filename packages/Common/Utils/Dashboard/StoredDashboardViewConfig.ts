@@ -1,5 +1,6 @@
 import DashboardViewConfig from "../../Types/Dashboard/DashboardViewConfig";
 import { isDashboardAutoRefreshInterval } from "../../Types/Dashboard/DashboardAutoRefresh";
+import { isDashboardRowHeight } from "../../Types/Dashboard/DashboardRowHeight";
 import { isDashboardTimeRange } from "../../Types/Dashboard/DashboardTimeRange";
 import DashboardBaseComponent from "../../Types/Dashboard/DashboardComponents/DashboardBaseComponent";
 import DashboardComponentType from "../../Types/Dashboard/DashboardComponentType";
@@ -40,8 +41,8 @@ import DashboardWidgetIds from "./DashboardWidgetIds";
  *   newer, or misspelt. Those are KEPT, so the dashboard can say which
  *   widget it cannot show and the user can remove it - and so a widget a
  *   newer version wrote survives a save made here.
- * - Variables, a default time range and an auto-refresh interval that are
- *   not what the toolbar reads.
+ * - Variables, a default time range, an auto-refresh interval and a row
+ *   height that are not what the toolbar and the board read.
  *
  * Every reader of a stored config starts here: the dashboard and the public
  * dashboard when they load one, Add to Dashboard before it appends a chart,
@@ -77,12 +78,16 @@ export type StoredComponentLayout = Pick<
 
 /*
  * The board's own settings - its height, its default time range and
- * auto-refresh, and its variables - as every board reads them off the
- * stored config (readBoardSettings).
+ * auto-refresh, its row height, and its variables - as every board reads
+ * them off the stored config (readBoardSettings).
  */
 export type StoredBoardSettings = Pick<
   DashboardViewConfig,
-  "heightInDashboardUnits" | "timeRange" | "refreshInterval" | "variables"
+  | "heightInDashboardUnits"
+  | "timeRange"
+  | "refreshInterval"
+  | "rowHeight"
+  | "variables"
 >;
 
 /*
@@ -467,9 +472,10 @@ export default class StoredDashboardViewConfig {
   /*
    * The board's own settings, as the board and its toolbar read them off
    * the object the widgets are on (unwrap): its height, the default time
-   * range and auto-refresh when they are ones a dashboard can open on, and
-   * its variables when there is a list of them. A setting the board cannot
-   * read is left out, and the board falls back as it always did.
+   * range and auto-refresh when they are ones a dashboard can open on, its
+   * row height when it is one a board can be drawn with, and its variables
+   * when there is a list of them. A setting the board cannot read is left
+   * out, and the board falls back as it always did.
    */
   public static readBoardSettings(stored: JSONObject): StoredBoardSettings {
     const settings: StoredBoardSettings = {
@@ -488,6 +494,12 @@ export default class StoredDashboardViewConfig {
 
     if (isDashboardAutoRefreshInterval(refreshInterval)) {
       settings.refreshInterval = refreshInterval;
+    }
+
+    const rowHeight: unknown = stored["rowHeight"];
+
+    if (isDashboardRowHeight(rowHeight)) {
+      settings.rowHeight = rowHeight;
     }
 
     const variables: Array<DashboardVariable> | undefined =
@@ -537,7 +549,8 @@ export default class StoredDashboardViewConfig {
     /*
      * The dashboard's defaults: a time range or an auto-refresh it cannot
      * open on - Custom, a typo, a value from another version - is read as
-     * none, so it opens on the past hour, with auto-refresh off.
+     * none, so it opens on the past hour, with auto-refresh off. So is a row
+     * height it cannot be drawn with: its rows are the standard ones.
      */
     if (board.timeRange !== undefined) {
       config.timeRange = board.timeRange;
@@ -549,6 +562,12 @@ export default class StoredDashboardViewConfig {
       config.refreshInterval = board.refreshInterval;
     } else {
       delete config.refreshInterval;
+    }
+
+    if (board.rowHeight !== undefined) {
+      config.rowHeight = board.rowHeight;
+    } else {
+      delete config.rowHeight;
     }
 
     if (board.variables !== undefined) {

@@ -16851,7 +16851,6 @@
   "Everyone on these calls sees they are recorded. Check that your organization allows it. Zoom also needs cloud recording with its audio transcript on.": "これらの通話の参加者全員に、録画中であることが表示されます。組織で許可されていることを確認してください。Zoom では、音声文字起こしを有効にしたクラウド録画も必要です。",
   "Everyone on this alert sees this conversation.": "このアラートの関係者全員がこの会話を閲覧できます。",
   "Everyone on this incident sees this conversation.": "このインシデントの関係者全員がこの会話を閲覧できます。",
-  "Everyone opens the dashboard on these. Each viewer can still pick their own.": "全員がこの設定でダッシュボードを開きます。閲覧者はそれぞれ自分で選び直せます。",
   "Everyone paged by an on-call policy to respond. People paged as observers are not added.": "対応を求めてオンコールポリシーに呼び出されたすべての人。オブザーバーとして呼び出された人は追加されません。",
   "Everyone paged by an on-call policy.": "オンコールポリシーに呼び出されたすべての人。",
   "Everyone the numbers above count, one row per person, most recently seen first. Open a person for their sessions.": "上の数値で数えたすべての人（1 人につき 1 行、最近見かけた順）。人を開くと、その人のセッションを表示します。",
@@ -68305,7 +68304,7 @@
   "{{down}} down of {{count}} devices": "{{count}} 台中 {{down}} 台がダウン",
   "{{down}} down of {{count}} devices_one": "{{down}} down of {{count}} device",
   "{{down}} down · {{count}} sites": "ダウン {{down}} か所 · {{count}} か所のサイト",
-  "{{down}} down · {{count}} sites_one": "{{down}} down · {{count}} site",
+  "{{down}} down · {{count}} sites_one": "ダウン {{down}} か所 · {{count}} か所のサイト",
   "{{down}} down, {{degraded}} degraded of {{count}} devices": "{{count}} 台中 {{down}} 台がダウン、{{degraded}} 台が機能低下",
   "{{down}} down, {{degraded}} degraded of {{count}} devices_one": "{{down}} down, {{degraded}} degraded of {{count}} device",
   "{{down}} of {{count}} units down": "{{count}} ユニット中 {{down}} ユニットがダウン",
@@ -70571,5 +70570,12 @@
   "Delivery Report Callback URL": "配信レポートコールバック URL",
   "Delivery Report Secret": "配信レポートシークレット",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "SMS 配信ステータスイベントを受け取る AWS SNS トピックサブスクリプションにこの HTTPS エンドポイントを入力してください。",
-  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "SMS 配信レポートを受け取る Azure Event Grid サブスクリプションにこの Webhook エンドポイントを入力してください。"
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "SMS 配信レポートを受け取る Azure Event Grid サブスクリプションにこの Webhook エンドポイントを入力してください。",
+  "Compact (row height)": "コンパクト",
+  "For everyone. Viewers can still pick their own time range and auto-refresh.": "全員に適用されます。時間範囲と自動更新は、閲覧者がそれぞれ選び直せます。",
+  "Row height": "行の高さ",
+  "Short on every screen, so more fits": "どの画面でも低く、より多く表示できます",
+  "Standard (row height)": "標準",
+  "Taller on a wider screen": "画面が広いほど高くなります",
+  "Updated row height": "行の高さを更新しました"
 }

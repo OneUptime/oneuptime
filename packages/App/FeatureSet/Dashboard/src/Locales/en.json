@@ -16851,7 +16851,6 @@
   "Everyone on these calls sees they are recorded. Check that your organization allows it. Zoom also needs cloud recording with its audio transcript on.": "Everyone on these calls sees they are recorded. Check that your organization allows it. Zoom also needs cloud recording with its audio transcript on.",
   "Everyone on this alert sees this conversation.": "Everyone on this alert sees this conversation.",
   "Everyone on this incident sees this conversation.": "Everyone on this incident sees this conversation.",
-  "Everyone opens the dashboard on these. Each viewer can still pick their own.": "Everyone opens the dashboard on these. Each viewer can still pick their own.",
   "Everyone paged by an on-call policy to respond. People paged as observers are not added.": "Everyone paged by an on-call policy to respond. People paged as observers are not added.",
   "Everyone paged by an on-call policy.": "Everyone paged by an on-call policy.",
   "Everyone the numbers above count, one row per person, most recently seen first. Open a person for their sessions.": "Everyone the numbers above count, one row per person, most recently seen first. Open a person for their sessions.",
@@ -70571,5 +70570,12 @@
   "Delivery Report Callback URL": "Delivery Report Callback URL",
   "Delivery Report Secret": "Delivery Report Secret",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.",
-  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports."
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.",
+  "Compact (row height)": "Compact (row height)",
+  "For everyone. Viewers can still pick their own time range and auto-refresh.": "For everyone. Viewers can still pick their own time range and auto-refresh.",
+  "Row height": "Row height",
+  "Short on every screen, so more fits": "Short on every screen, so more fits",
+  "Standard (row height)": "Standard (row height)",
+  "Taller on a wider screen": "Taller on a wider screen",
+  "Updated row height": "Updated row height"
 }
