@@ -144,6 +144,7 @@ Eine Warnung ist bestätigt, sobald sie in Ihren bestätigten Status wechselt od
 - **Die Bereitschaft alarmiert nicht mehr für sie.** Ihre Bereitschaftsrichtlinien alarmieren die nächste Stufe nicht.
 - **Bestätigen wird nicht mehr angeboten**, weder im Kopfbereich noch in Slack und Microsoft Teams, wo eine zu spät gedrückte Schaltfläche sagt, wer schneller war und wann, etwa "Alert ALT-7 was already acknowledged by Simon Lee at 6:07 PM." Wer danach auf seine Alarmierung antwortet, bestätigt die Alarmierung, und die Warnung bleibt, wo sie ist.
 - **Die Zeit bis zur Bestätigung steht fest**, ab dem ersten solchen Wechsel: die erste Kachel der **Übersicht** und eine Messung, die endet, wenn **Die Warnung wird bestätigt**.
+- **Die Warnungsliste sagt, wer sie bestätigt hat**, in der Spalte **Bestätigt von** oder, wo die Liste keinen Platz dafür hat, unter dem Status der Warnung: wer diesen ersten Wechsel vorgenommen hat, im Dashboard, in der mobilen App, über eine Alarmierung, in Slack oder in Microsoft Teams. Ein API-Schlüssel, ein Workflow oder OneUptime selbst wird als solches genannt. Eine Warnung, die behoben wurde, bevor jemand sie bestätigt hat, nennt die Person, die sie behoben hat, oder niemanden, wenn es keine Person war, und eine wieder offene nennt niemanden. Der Filter **Bestätigt von** über der Liste findet die Warnungen, die eine Person bestätigt hat.
 
 ## Was Beheben bewirkt
 

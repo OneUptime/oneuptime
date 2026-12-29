@@ -144,6 +144,7 @@ An alert is acknowledged from the moment it moves into your acknowledged state, 
 - **On-call stops paging for it.** Its on-call policies do not page the next level.
 - **Acknowledge is no longer offered**, in the header or in Slack and Microsoft Teams, where a button pressed too late says who was quicker, and when, such as "Alert ALT-7 was already acknowledged by Simon Lee at 6:07 PM." Someone who answers their page after that has the page acknowledged, and the alert stays where it is.
 - **The time to acknowledge is set**, from the first such move: the **Overview**'s first tile, and a measurement that ends when **The alert is acknowledged**.
+- **The alerts list says who acknowledged it**, in its **Acknowledged By** column or, where the list has no room for it, under the alert's state: whoever made that first move, from the dashboard, the mobile app, a page, Slack or Microsoft Teams. An API key, a workflow or OneUptime itself is named as that. An alert resolved before anybody acknowledged it names the person who resolved it, or nobody when no person did, and one that is open again names nobody. The **Acknowledged By** filter above the list finds the alerts one person acknowledged.
 
 ## What resolving does
 
