@@ -47,7 +47,7 @@ use crate::detection_rule_exceptions::{
 use crate::security_arrivals::{iso, read_storing, stored_too_late, stored_too_late_notice};
 use crate::security_case_ingest::LONGEST_WAIT_FOR_CASES;
 use crate::security_kept_matches::{
-    forget, kept_runs, still_said, Failure, Judge, JudgedEvents, KeptRun, Unwritten,
+    forget, kept_runs, still_said, Failure, Judge, JudgedEvents, Unwritten,
 };
 use crate::security_project_turns::{give_turns, Turn};
 use crate::sigma_clickhouse::{compile, field_expression};
@@ -912,11 +912,16 @@ async fn exceptions_of_due_rules(
         .iter()
         .map(|rule| rule.reads_arrivals_after(context.now))
         .fold(a_day_back, DateTime::min);
+    let rule_ids: Vec<Uuid> = rules.iter().map(|rule| rule.id).collect();
+    let kept = kept_runs(&context.deps.pool, &rule_ids).await?;
+    let oldest = kept
+        .values()
+        .map(|run| run.judged_from)
+        .fold(oldest, DateTime::min);
     let (readable_from, readable_until) = arrival_event_time_bounds(&ArrivalRange {
         arrived_after: oldest,
         arrived_until: clock,
     });
-    let rule_ids: Vec<Uuid> = rules.iter().map(|rule| rule.id).collect();
     load_exceptions_for_project(
         &context.deps.pool,
         project_id,
@@ -959,13 +964,21 @@ pub(super) async fn evaluate_scheduled_rule(
             if let Some(rule) = read_rule(&row) {
                 if rule.is_enabled && !rule.is_real_time && rule.is_due(clock) {
                     match run_scheduled(context, &rule, exceptions, reader).await {
-                        Ok(judgement) => {
-                            summary.rules_evaluated += 1;
+                        Ok(ScheduledRun {
+                            judgement,
+                            kept_failure,
+                        }) => {
                             summary.detections_created += judgement.matched_groups;
                             summary.alerts_created += judgement.alerts_created;
                             summary.incidents_created += judgement.incidents_created;
                             summary.findings_written += judgement.findings_written;
                             summary.cases_opened += judgement.cases_opened;
+                            if let Some(error) = kept_failure {
+                                summary.rules_failed += 1;
+                                record_failure(context, rule.id, &error).await;
+                            } else {
+                                summary.rules_evaluated += 1;
+                            }
                         }
                         Err(error) => {
                             summary.rules_failed += 1;
@@ -1032,14 +1045,44 @@ pub(super) async fn bind_definition(
     })
 }
 
-/// The run: a stretch judged again first, then what arrived since, a day at a time
-/// (`runScheduled`).
+/// What [`run_scheduled`] did: its totals and, when a stretch still has unwritten matches waiting
+/// for another try, what the rule says of it while later arrivals are judged all the same.
+pub(super) struct ScheduledRun {
+    pub(super) judgement: Judgement,
+    pub(super) kept_failure: Option<String>,
+}
+
+/// Moves the rule's cursor past a stretch while an earlier stretch waits for another try, leaving
+/// `lastFailedAt` and `lastError` for [`record_failure`].
+async fn advance_past_stretch(
+    context: &RunContext<'_>,
+    rule_id: Uuid,
+    judged_until: DateTime<Utc>,
+    had_matches: bool,
+) -> Result<(), String> {
+    let judged_until = json!(iso(judged_until));
+    let mut run = vec![
+        ("evaluatingUntil", Value::Null),
+        ("lastEvaluatedAt", judged_until.clone()),
+    ];
+    if had_matches {
+        run.push(("lastMatchAt", judged_until));
+    }
+    (context.deps.service)
+        .write_columns("DetectionRule", rule_id, run)
+        .await
+        .map_err(|e| format!("Where the rule's run got to could not be recorded: {e}"))?;
+    Ok(())
+}
+
+/// The run: a stretch kept for another try first, then what arrived since, a day at a time
+/// (`runScheduled`). A kept stretch that still cannot write a match never holds up later arrivals.
 pub(super) async fn run_scheduled(
     context: &RunContext<'_>,
     rule: &DetectionRule,
     exceptions: &[DetectionRuleException],
     reader: &mut RuleReader<'_>,
-) -> Result<Judgement, String> {
+) -> Result<ScheduledRun, String> {
     let definition = bind_definition(rule, reader).await?;
     let scheduled = scheduled_arrival_range(
         context.now,
@@ -1048,21 +1091,82 @@ pub(super) async fn run_scheduled(
         rule.last_failed_at,
     );
     let pool = &context.deps.pool;
-    let mut judge_again = stretch_to_judge_again(rule.last_evaluated_at, rule.evaluating_until);
-    let mut kept: Option<KeptRun> = match &judge_again {
-        Some(again) => (kept_runs(pool, &[rule.id]).await?)
-            .remove(&rule.id)
-            .filter(|kept| kept.is_of(again.arrived_after, again.arrived_until)),
-        None => None,
-    };
-    let mut arrived_after = judge_again.map_or(scheduled.arrived_after, |r| r.arrived_after);
+    let kept = kept_runs(pool, &[rule.id]).await?.remove(&rule.id);
+    let mut crashed = stretch_to_judge_again(rule.last_evaluated_at, rule.evaluating_until);
+    let mut arrived_after = crashed.map_or(scheduled.arrived_after, |r| r.arrived_after);
     let mut total = Judgement::default();
-    while judge_again.is_some() || arrived_after < scheduled.arrived_until {
-        let range =
-            judge_again.unwrap_or_else(|| next_stretch(arrived_after, scheduled.arrived_until));
-        let first_judged_at = judge_again.map(|again| {
-            kept.map_or_else(|| earliest_judgement(&again), |kept| kept.first_tried_at)
-        });
+    let mut kept_failure: Option<String> = None;
+
+    if let Some(kept_run) = kept {
+        let kept_range = ArrivalRange {
+            arrived_after: kept_run.judged_from,
+            arrived_until: kept_run.judged_until,
+        };
+        if crashed == Some(kept_range) {
+            crashed = None;
+        }
+        let began_at = Utc::now();
+        let (judged_until, mut judgement) = judge_arrivals(
+            context,
+            rule,
+            &definition,
+            &kept_range,
+            exceptions,
+            Some(kept_run.first_tried_at),
+        )
+        .await?;
+        let events = JudgedEvents {
+            source_id: rule.id,
+            project_id: rule.project_id,
+            from: kept_range.arrived_after,
+            until: judged_until,
+            began_at,
+        };
+        let next_cursor = rule
+            .last_evaluated_at
+            .map_or(judged_until, |at| floor_to_second(at).max(judged_until));
+        match judgement
+            .unwritten
+            .give_up_or_keep(pool, &events, Judge::Rule)
+            .await
+        {
+            Ok(given_up) => {
+                judgement.given_up = given_up;
+                if judgement.given_up.is_none() {
+                    forget(pool, rule.id).await;
+                }
+                record_scheduled_run(context, rule, next_cursor, &judgement).await?;
+            }
+            Err(error) => {
+                kept_failure = Some(error);
+                if rule
+                    .last_evaluated_at
+                    .is_none_or(|at| floor_to_second(at) < judged_until)
+                    || (crashed.is_none() && rule.evaluating_until.is_some())
+                {
+                    advance_past_stretch(
+                        context,
+                        rule.id,
+                        next_cursor,
+                        judgement.matched_groups > 0,
+                    )
+                    .await?;
+                }
+            }
+        }
+        arrived_after = arrived_after.max(next_cursor);
+        total.add(judgement);
+        if !context.has_time_left() {
+            return Ok(ScheduledRun {
+                judgement: total,
+                kept_failure,
+            });
+        }
+    }
+
+    while crashed.is_some() || arrived_after < scheduled.arrived_until {
+        let range = crashed.unwrap_or_else(|| next_stretch(arrived_after, scheduled.arrived_until));
+        let first_judged_at = crashed.map(|again| earliest_judgement(&again));
         let began_at = Utc::now();
         let (judged_until, mut judgement) = judge_arrivals(
             context,
@@ -1073,29 +1177,65 @@ pub(super) async fn run_scheduled(
             first_judged_at,
         )
         .await?;
-        let events = JudgedEvents {
-            source_id: rule.id,
-            project_id: rule.project_id,
-            from: range.arrived_after,
-            until: judged_until,
-            began_at,
-        };
-        let given_up = judgement
-            .unwritten
-            .give_up_or_keep(pool, &events, Judge::Rule);
-        judgement.given_up = given_up.await?;
-        record_scheduled_run(context, rule, judged_until, &judgement).await?;
-        if kept.take().is_some() && judgement.given_up.is_none() {
-            forget(pool, rule.id).await;
+        if kept_failure.is_none() {
+            let events = JudgedEvents {
+                source_id: rule.id,
+                project_id: rule.project_id,
+                from: range.arrived_after,
+                until: judged_until,
+                began_at,
+            };
+            match judgement
+                .unwritten
+                .give_up_or_keep(pool, &events, Judge::Rule)
+                .await
+            {
+                Ok(given_up) => {
+                    judgement.given_up = given_up;
+                    record_scheduled_run(context, rule, judged_until, &judgement).await?;
+                    arrived_after = judged_until;
+                    total.add(judgement);
+                    crashed = None;
+                }
+                Err(error) => {
+                    kept_failure = Some(error);
+                    advance_past_stretch(
+                        context,
+                        rule.id,
+                        judged_until,
+                        judgement.matched_groups > 0,
+                    )
+                    .await?;
+                    total.add(judgement);
+                    break;
+                }
+            }
+        } else if judgement.unwritten.is_empty() {
+            advance_past_stretch(context, rule.id, judged_until, judgement.matched_groups > 0)
+                .await?;
+            arrived_after = judged_until;
+            total.add(judgement);
+            crashed = None;
+        } else if judgement.unwritten.is_refused() {
+            let said = judgement.unwritten.as_given_up(Judge::Rule, 1);
+            tracing::warn!(rule_id = %rule.id, "DetectionRuleEvaluator: {said}");
+            advance_past_stretch(context, rule.id, judged_until, judgement.matched_groups > 0)
+                .await?;
+            arrived_after = judged_until;
+            total.add(judgement);
+            crashed = None;
+        } else {
+            total.add(judgement);
+            break;
         }
-        arrived_after = judged_until;
-        total.add(judgement);
-        judge_again = None;
         if !context.has_time_left() {
             break;
         }
     }
-    Ok(total)
+    Ok(ScheduledRun {
+        judgement: total,
+        kept_failure,
+    })
 }
 
 /// Records how far the run got, and what the rule says of it.

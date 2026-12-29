@@ -6,7 +6,9 @@
 //! ClickHouse row is `ou-telemetry`'s (`security_event_rows`).
 
 use chrono::{DateTime, Utc};
+use ou_wire::{storable_json, storable_text};
 use serde_json::{Map, Value};
+use std::borrow::Cow;
 
 /// Where a copy of the same record stored before can have its time (`storedTimeRange`).
 ///
@@ -115,4 +117,117 @@ pub struct NormalizedEvent {
     pub session_id: Option<String>,
     /// How far the request got, when somebody followed it.
     pub request_outcome: Option<String>,
+}
+
+fn sanitize_string(text: &mut String) {
+    if let Cow::Owned(cleaned) = storable_text(text) {
+        *text = cleaned;
+    }
+}
+
+fn sanitize_strings(items: &mut [String]) {
+    for item in items {
+        sanitize_string(item);
+    }
+}
+
+fn sanitize_json_map(map: &mut Map<String, Value>) {
+    let taken = Value::Object(std::mem::take(map));
+    *map = match storable_json(&taken) {
+        Cow::Borrowed(_) => match taken {
+            Value::Object(original) => original,
+            _ => Map::new(),
+        },
+        Cow::Owned(Value::Object(cleaned)) => cleaned,
+        Cow::Owned(_) => Map::new(),
+    };
+}
+
+impl NormalizedEvent {
+    /// Replaces U+0000 with U+FFFD in every text field, list item, and attribute key/value so
+    /// downstream PostgreSQL text and JSONB writes never reject an event due to embedded null
+    /// bytes.
+    pub fn sanitize_null_bytes(&mut self) {
+        sanitize_string(&mut self.event_uid);
+        sanitize_strings(&mut self.event_uid_aliases);
+        sanitize_string(&mut self.category_name);
+        sanitize_string(&mut self.class_name);
+        sanitize_string(&mut self.activity_name);
+        sanitize_string(&mut self.severity_name);
+        sanitize_string(&mut self.status_name);
+        sanitize_string(&mut self.message);
+        sanitize_string(&mut self.vendor_name);
+        sanitize_string(&mut self.product_name);
+        sanitize_string(&mut self.rule_id);
+        sanitize_string(&mut self.rule_name);
+        sanitize_strings(&mut self.mitre_tactics);
+        sanitize_strings(&mut self.mitre_techniques);
+        sanitize_string(&mut self.principal_user);
+        sanitize_string(&mut self.principal_host);
+        sanitize_string(&mut self.principal_ip);
+        sanitize_string(&mut self.principal_process);
+        sanitize_string(&mut self.process_name);
+        sanitize_string(&mut self.process_path);
+        sanitize_string(&mut self.process_command_line);
+        sanitize_string(&mut self.parent_process_name);
+        sanitize_string(&mut self.parent_process_path);
+        sanitize_string(&mut self.parent_process_command_line);
+        sanitize_string(&mut self.target_user);
+        sanitize_string(&mut self.target_host);
+        sanitize_string(&mut self.target_ip);
+        sanitize_string(&mut self.target_resource);
+        sanitize_strings(&mut self.observables);
+        sanitize_json_map(&mut self.attributes);
+        if let Some(trace_id) = &mut self.trace_id {
+            sanitize_string(trace_id);
+        }
+        if let Some(span_id) = &mut self.span_id {
+            sanitize_string(span_id);
+        }
+        if let Some(session_id) = &mut self.session_id {
+            sanitize_string(session_id);
+        }
+        if let Some(request_outcome) = &mut self.request_outcome {
+            sanitize_string(request_outcome);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn sanitize_null_bytes_replaces_nul_across_fields_and_attributes() {
+        let mut attrs = Map::new();
+        attrs.insert("key\0one".to_string(), json!("val\0ue"));
+        attrs.insert("keep\u{FFFD}".to_string(), json!("original"));
+        attrs.insert("keep\0".to_string(), json!("colliding"));
+        let mut event = NormalizedEvent {
+            principal_user: "ro\0ot".to_string(),
+            message: "failed\0sign-in".to_string(),
+            observables: vec!["ro\0ot".to_string(), "198.51.100.201".to_string()],
+            trace_id: Some("tr\0ace".to_string()),
+            attributes: attrs,
+            ..NormalizedEvent::default()
+        };
+        event.sanitize_null_bytes();
+        assert_eq!(event.principal_user, "ro\u{FFFD}ot");
+        assert_eq!(event.message, "failed\u{FFFD}sign-in");
+        assert_eq!(
+            event.observables,
+            vec!["ro\u{FFFD}ot".to_string(), "198.51.100.201".to_string()]
+        );
+        assert_eq!(event.trace_id.as_deref(), Some("tr\u{FFFD}ace"));
+        assert_eq!(
+            event.attributes.get("key\u{FFFD}one"),
+            Some(&json!("val\u{FFFD}ue"))
+        );
+        assert_eq!(
+            event.attributes.get("keep\u{FFFD}"),
+            Some(&json!("original"))
+        );
+        assert!(!event.attributes.contains_key("keep\0"));
+    }
 }

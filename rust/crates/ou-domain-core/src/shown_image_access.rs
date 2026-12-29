@@ -292,6 +292,7 @@ pub(crate) const fn is_access_refusal(err: &DbError) -> bool {
     !matches!(
         err,
         DbError::Database(_)
+            | DbError::DatabaseRefusal(_)
             | DbError::Failed(_)
             | DbError::ServiceUnavailable(_)
             | DbError::QueryTimeout(_)

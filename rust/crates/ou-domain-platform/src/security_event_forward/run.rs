@@ -22,6 +22,7 @@ use ou_db_ch::ClickHouseClient;
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_model_hooks::DashboardUrl;
 use ou_security::siem_events::SecurityEventRecord;
+use ou_wire::{storable_json, storable_text};
 use ou_workers::stored_telemetry::Storing;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
@@ -578,7 +579,7 @@ impl Run<'_> {
         )
         .bind(self.destination.id)
         .bind(iso(self.progress.cursor))
-        .bind(Value::Object(place))
+        .bind(&*storable_json(&Value::Object(place)))
         .execute(&self.deps.pool)
         .await
         .map_err(|error| format!("Where the send got to could not be written: {error}"))?;
@@ -679,8 +680,12 @@ pub(super) async fn forward_destination(
     .bind(destination.id)
     .bind(iso(progress.cursor))
     .bind(now)
-    .bind(Value::Object(result))
-    .bind(Some(error).filter(|error| !error.is_empty()))
+    .bind(&*storable_json(&Value::Object(result)))
+    .bind(
+        Some(error)
+            .filter(|error| !error.is_empty())
+            .map(|error| storable_text(&error).into_owned()),
+    )
     .bind(progress.sent > 0)
     .execute(&deps.pool)
     .await;

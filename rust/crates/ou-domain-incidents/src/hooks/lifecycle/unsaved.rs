@@ -71,6 +71,7 @@ fn is_failure(error: &DbError) -> bool {
     matches!(
         error,
         DbError::Database(_)
+            | DbError::DatabaseRefusal(_)
             | DbError::Failed(_)
             | DbError::ServiceUnavailable(_)
             | DbError::QueryTimeout(_)
@@ -79,7 +80,10 @@ fn is_failure(error: &DbError) -> bool {
 
 /// Why, as a sentence. A failure of the database's is in its driver's words, which are for the log.
 fn reason(error: &DbError) -> String {
-    if matches!(error, DbError::Database(_) | DbError::QueryTimeout(_)) {
+    if matches!(
+        error,
+        DbError::Database(_) | DbError::DatabaseRefusal(_) | DbError::QueryTimeout(_)
+    ) {
         return "OneUptime could not write it.".to_string();
     }
     let reason = error.to_string();

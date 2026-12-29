@@ -189,7 +189,9 @@ pub fn normalize(event: &JsObject, named: Option<SecurityEventFormat>) -> Option
         }
         SecurityEventFormat::Generic => None,
     };
-    Some(read.unwrap_or_else(|| generic::normalize(event)))
+    let mut normalized = read.unwrap_or_else(|| generic::normalize(event));
+    normalized.sanitize_null_bytes();
+    Some(normalized)
 }
 
 /// What a device says in CEF or LEEF, and what was sent with its line where it does not say it.
@@ -243,5 +245,32 @@ fn of_device(record: &DeviceRecord, event: &JsObject) -> NormalizedEvent {
         target_port: read_port(&field(&["dpt", "dstPort"])),
         attributes,
         ..sent
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_replaces_null_bytes_in_user_and_attributes() -> Result<(), String> {
+        let sent = SentEvents::read(
+            r#"{"user":"ro\u0000ot","message":"failed\u0000login","extra":{"k\u0000":"v\u0000"}}"#,
+            |_| Ok::<(), ()>(()),
+        )
+        .ok()
+        .flatten()
+        .and_then(|parsed| parsed.events.into_iter().next())
+        .ok_or("expected parsed event")?;
+        let event = normalize(&sent, None).ok_or("expected normalized event")?;
+        assert_eq!(event.principal_user, "ro\u{FFFD}ot");
+        assert_eq!(event.message, "failed\u{FFFD}login");
+        assert!(!event.principal_user.contains('\0'));
+        assert!(!event.message.contains('\0'));
+        assert!(event
+            .attributes
+            .iter()
+            .all(|(k, v)| !k.contains('\0') && !v.to_string().contains('\0')));
+        Ok(())
     }
 }

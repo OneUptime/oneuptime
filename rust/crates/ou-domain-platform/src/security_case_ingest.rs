@@ -52,7 +52,7 @@ use ou_db_pg::RecordActorType;
 use ou_db_pg::{CreateBy, DbError, InteractionProps, PgRow, PostgresErrorTranslator};
 use ou_markdown::FeedMarkdown;
 use ou_security::mitre::{normalize_mitre_ids, MitreIdKind};
-use ou_wire::storable_json;
+use ou_wire::{storable_json, storable_text};
 use ou_workers::ExecutorDeps;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -379,7 +379,12 @@ async fn read_taken_firings(
     )
     .bind(project_id)
     .bind(fingerprints.into_iter().collect::<Vec<_>>())
-    .bind(firings.into_iter().collect::<Vec<_>>())
+    .bind(
+        firings
+            .into_iter()
+            .map(|key| storable_text(key).into_owned())
+            .collect::<Vec<_>>(),
+    )
     .fetch_all(pool)
     .await
     .map_err(|e| format!("The firings taken already could not be read: {e}"))?;
@@ -397,7 +402,7 @@ async fn read_taken_firings(
 fn fingerprints_of(signal: &SecurityDetectionSignal) -> impl Iterator<Item = String> + '_ {
     std::iter::once(&signal.fingerprint)
         .chain(&signal.former_fingerprints)
-        .map(|fingerprint| cut_short_detection_text(fingerprint))
+        .map(|fingerprint| storable_text(&cut_short_detection_text(fingerprint)).into_owned())
 }
 
 /// The names a signal's firing may have been taken under.
@@ -463,6 +468,10 @@ async fn read_open_cases(
     case_ids: &[Uuid],
     grouping_keys: &[String],
 ) -> Result<OpenCases, String> {
+    let grouping_keys: Vec<String> = grouping_keys
+        .iter()
+        .map(|key| storable_text(key).into_owned())
+        .collect();
     let rows = sqlx::query(
         r#"SELECT "_id", "securityCasePriorityId", "groupingKey", "entities",
                   "mitreTactics", "mitreTechniques"
@@ -476,7 +485,7 @@ async fn read_open_cases(
     .bind(project_id)
     .bind(open_status_ids)
     .bind(case_ids)
-    .bind(grouping_keys)
+    .bind(&grouping_keys)
     .bind(LIMIT_PER_PROJECT)
     .fetch_all(pool)
     .await
@@ -1150,17 +1159,31 @@ async fn record_repeat(
         ))
         .bind(signal.seen_at)
         .bind(&severity)
-        .bind(entities_to_json(&entities))
+        .bind(&*storable_json(&entities_to_json(&entities)))
         .bind(
             signal
                 .event_uid
                 .as_deref()
                 .filter(|u| !u.is_empty())
-                .map(cut_short_detection_text),
+                .map(|u| storable_text(&cut_short_detection_text(u)).into_owned()),
         )
-        .bind(signal.sample_message.as_deref().filter(|s| !s.is_empty()))
-        .bind(firing_keys.as_ref().map(|keys| json!(keys)))
-        .bind(merged.as_ref().map(MatchedEvents::to_json))
+        .bind(
+            signal
+                .sample_message
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .map(|s| storable_text(s).into_owned()),
+        )
+        .bind(
+            firing_keys
+                .as_ref()
+                .map(|keys| storable_json(&json!(keys)).into_owned()),
+        )
+        .bind(
+            merged
+                .as_ref()
+                .map(|m| storable_json(&m.to_json()).into_owned()),
+        )
         .execute(&mut *tx)
         .await?;
         sqlx::query(

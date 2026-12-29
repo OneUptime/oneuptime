@@ -306,7 +306,14 @@ async fn read_monitor_name_root(
 /// again, so the monitor is left out; one that failed for anything else is tried again by Retry.
 pub(super) fn left_out_or_failed(error: &DbError) -> (&'static str, String) {
     if error.is_refusal() {
-        return ("skipped", error.to_string());
+        let reason = match error {
+            DbError::DatabaseRefusal(_) => {
+                tracing::error!(%error, "a monitor could not be moved to another template");
+                MONITOR_NOT_CHANGED_MESSAGE.to_string()
+            }
+            _ => error.to_string(),
+        };
+        return ("skipped", reason);
     }
     let reason = match error {
         DbError::Database(_) | DbError::QueryTimeout(_) => {

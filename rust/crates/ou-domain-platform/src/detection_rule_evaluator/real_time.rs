@@ -30,6 +30,7 @@ use ou_security_rules::real_time::{
     counts_in_windows, enqueue, enqueue_handover, Candidate, JobRule, RealTimeJob, TimeRange,
     MAX_ATTEMPTS, MAX_LOOKS,
 };
+use ou_wire::storable_text;
 use ou_workers::stored_telemetry::Storing;
 use ou_workers::ExecutorDeps;
 use serde::Deserialize;
@@ -88,7 +89,7 @@ impl Try {
 
     /// Whether a rule goes on without what of its matches could not be written.
     fn gives_up(self, unwritten: &Unwritten) -> bool {
-        self.is_last() || (self.number >= MOST_TRIES && unwritten.is_refused())
+        self.is_last() || unwritten.is_refused()
     }
 }
 
@@ -421,7 +422,7 @@ async fn record_failure(deps: &ExecutorDeps, rule_ids: &[Uuid], error: &str) {
         error,
         "DetectionRuleEvaluator: the rules' real-time run failed"
     );
-    let message: String = error.chars().take(1000).collect();
+    let message: String = storable_text(&error.chars().take(1000).collect::<String>()).into_owned();
     let written: Result<Vec<Uuid>, sqlx::Error> = sqlx::query_scalar(
         r#"UPDATE "DetectionRule" SET "lastError" = $2, "updatedAt" = NOW()
            WHERE "_id" = ANY($1) AND "deletedAt" IS NULL

@@ -306,7 +306,10 @@ fn assert_well_formed(request: &PageRequest) -> Result<(), PageError> {
 /// The words of a refusal, which are written to be read; none for a fault of the server's.
 fn words_of(error: &DbError) -> Option<String> {
     match error {
-        DbError::Database(_) | DbError::QueryTimeout(_) | DbError::ServiceUnavailable(_) => None,
+        DbError::Database(_)
+        | DbError::DatabaseRefusal(_)
+        | DbError::QueryTimeout(_)
+        | DbError::ServiceUnavailable(_) => None,
         refusal => Some(refusal.to_string()),
     }
 }

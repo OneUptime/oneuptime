@@ -253,7 +253,10 @@ impl PgWorkflowAiBackend {
 /// may: a refusal in its own words, a fault of the server's in the log.
 fn refused(error: DbError) -> WorkflowError {
     match error {
-        DbError::Database(_) | DbError::QueryTimeout(_) | DbError::ServiceUnavailable(_) => {
+        DbError::Database(_)
+        | DbError::DatabaseRefusal(_)
+        | DbError::QueryTimeout(_)
+        | DbError::ServiceUnavailable(_) => {
             tracing::error!(%error, "Whether a project may use AI in workflows could not be read");
             WorkflowError::Internal(
                 "OneUptime could not check whether this project may use AI. Please try again."

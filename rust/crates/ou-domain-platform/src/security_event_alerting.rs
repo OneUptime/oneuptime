@@ -23,6 +23,19 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 const LIMIT_PER_PROJECT: i64 = 10_000;
+/// `Alert.title` and `Incident.title` are `character varying(500)`.
+const MAX_RECORD_TITLE_LENGTH: usize = 500;
+
+fn cut_record_title(title: &str) -> String {
+    if title.chars().count() <= MAX_RECORD_TITLE_LENGTH {
+        return title.to_string();
+    }
+    let kept: String = title
+        .chars()
+        .take(MAX_RECORD_TITLE_LENGTH.saturating_sub(1))
+        .collect();
+    format!("{kept}…")
+}
 
 /// A match that opens an alert or an incident (`AlertableMatch`).
 #[derive(Debug, Clone, Default)]
@@ -324,7 +337,7 @@ pub async fn open_deduped_records(
         )
         .await;
         data.insert("projectId".into(), json!(project_id.to_string()));
-        data.insert("title".into(), json!(m.title));
+        data.insert("title".into(), json!(cut_record_title(&m.title)));
         data.insert("description".into(), json!(m.description));
         data.insert(
             kind.severity_column().into(),

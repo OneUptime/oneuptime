@@ -795,3 +795,88 @@ async fn where_a_run_got_to_is_written_before_more_is_sent() -> TestResult {
     assert_eq!(places.unwrap_or_default(), ["", "", last_of_the_first_page]);
     Ok(())
 }
+
+/// An event refused by the SIEM whose message contains a null byte still writes `lastSendResult`
+/// and moves the cursor so the other events are not sent again on the next run.
+#[tokio::test]
+async fn a_refused_event_with_null_byte_advances_cursor_and_does_not_resend_others() -> TestResult {
+    #[derive(Debug)]
+    struct RefusesNullByte {
+        taken: Mutex<Vec<String>>,
+    }
+
+    #[async_trait]
+    impl DestinationTransport for RefusesNullByte {
+        async fn post(&self, request: DestinationRequest) -> Result<DestinationAnswer, String> {
+            let messages: Vec<String> = request
+                .body
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .filter_map(|line| line["event"]["message"].as_str().map(str::to_string))
+                .collect();
+            if messages.iter().any(|msg| msg.contains('\0')) {
+                return Ok(DestinationAnswer {
+                    status: 400,
+                    body: json!({ "text": "Invalid\0format", "code": 6 }).to_string(),
+                });
+            }
+            self.taken.lock().extend(messages);
+            Ok(DestinationAnswer {
+                status: 200,
+                body: json!({ "text": "Success", "code": 0 }).to_string(),
+            })
+        }
+    }
+
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch) =
+        ou_testkit::or_skip!(fresh_clickhouse_tables(&["SecurityEventItemV1"]).await?);
+    let world = World::new(pool, ch).await?;
+    let at = world.cursor + Duration::seconds(5);
+    let mut rows = String::new();
+    for number in 0..5_i64 {
+        let ts = at + Duration::milliseconds(250 * number);
+        let message = if number == 2 {
+            "2\0bad-user".to_string()
+        } else {
+            number.to_string()
+        };
+        let row = json!({
+            "_id": format!("{number:08}-0000-7000-8000-000000000000"),
+            "projectId": world.project,
+            "time": format_clickhouse_datetime64(ts),
+            "createdAt": format_clickhouse_datetime(ts),
+            "retentionDate": format_clickhouse_datetime(ts + Duration::days(30)),
+            "eventUid": number.to_string(),
+            "categoryUid": 3,
+            "classUid": 3002,
+            "className": "Authentication",
+            "message": message,
+            "productName": "SSH",
+        });
+        rows.push_str(&format!("{row}\n"));
+    }
+    world
+        .ch
+        .insert_json_each_row_bytes("SecurityEventItemV1", rows.as_bytes())
+        .await?;
+
+    let transport = RefusesNullByte {
+        taken: Mutex::default(),
+    };
+    let (sent, refused, failed) = world.run(&transport).await?;
+    assert_eq!((sent, refused, failed), (4, 1, false));
+    assert_eq!(*transport.taken.lock(), ["0", "1", "3", "4"]);
+
+    let (said, result) = world.says().await?;
+    assert!(said.contains("2\u{FFFD}bad-user"), "{said}");
+    assert!(!said.contains('\0'), "{said}");
+    assert_eq!(result["notSent"], json!(1));
+    assert_eq!(result["waiting"][0]["name"], json!("2\u{FFFD}bad-user"));
+
+    // Next run: cursor moved, so the 4 accepted events are not re-sent.
+    let (sent_again, refused_again, _) = world.run(&transport).await?;
+    assert_eq!((sent_again, refused_again), (0, 0));
+    assert_eq!(*transport.taken.lock(), ["0", "1", "3", "4"]);
+    Ok(())
+}

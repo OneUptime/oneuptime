@@ -36,6 +36,7 @@ use ou_security_connectors::{
     FetchOptions, FetchPurpose, FetchResult, FetchWindow, SecurityEventConnector, TestOptions,
 };
 use ou_security_rules::real_time;
+use ou_wire::{storable_json, storable_text};
 use serde_json::{json, Map, Number, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
@@ -340,8 +341,12 @@ async fn write_outcome(
             )
             .bind(connection.id)
             .bind(completed_at)
-            .bind(json!(result))
-            .bind(last_error)
+            .bind(&*storable_json(&json!(result)))
+            .bind(
+                last_error
+                    .as_deref()
+                    .map(|error| storable_text(error).into_owned()),
+            )
             .bind(cursor.map(iso))
             .bind(result.complete.then_some(completed_at))
             .bind(ingested_at)

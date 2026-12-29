@@ -703,6 +703,7 @@ impl LlmCallTelemetry {
                 ou_db_pg::DbError::TooManyRequests(_) => "TooManyRequestsException".to_string(),
                 ou_db_pg::DbError::QueryTimeout(_) => "TimeoutException".to_string(),
                 ou_db_pg::DbError::Database(_)
+                | ou_db_pg::DbError::DatabaseRefusal(_)
                 | ou_db_pg::DbError::Failed(_)
                 | ou_db_pg::DbError::ServiceUnavailable(_) => "_OTHER".to_string(),
             },

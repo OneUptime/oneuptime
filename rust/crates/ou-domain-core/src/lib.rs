@@ -386,7 +386,7 @@ impl From<DbError> for DomainError {
                 retry_after_secs,
             },
             DbError::TooManyRequests(m) => Self::TooManyRequests(m),
-            DbError::Database(m) => Self::Internal(m),
+            DbError::Database(m) | DbError::DatabaseRefusal(m) => Self::Internal(m),
             DbError::Failed(m) => Self::Failed(m),
             DbError::ServiceUnavailable(m) => Self::ServiceUnavailable(m),
             DbError::QueryTimeout(m) => Self::QueryTimeout(m),
