@@ -70572,5 +70572,7 @@
   "Delivery Report Secret": "Секрет отчётов о доставке",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "Укажите эту HTTPS-конечную точку в подписке на тему AWS SNS для событий статуса доставки SMS.",
   "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Укажите эту вебхук-конечную точку в подписке Azure Event Grid для отчётов о доставке SMS.",
-  "(lasts {{duration}})": "(продлится {{duration}})"
+  "(lasts {{duration}})": "(продлится {{duration}})",
+  "Check Turned Off": "Проверка выключена",
+  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "Этот зонд не спрашивает ни у одного сайта в интернете, есть ли у него связь (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), поэтому он сообщает о каждой неудачной проверке как есть."
 }

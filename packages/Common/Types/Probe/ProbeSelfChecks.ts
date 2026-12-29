@@ -38,7 +38,8 @@ import {
  *
  * And whether it reaches the internet (#12957, ProbeEgress): lost, as
  * Health's ProbeEgressLost finding says, with when, why and what it holds
- * meanwhile. With them, when it failed most of its checks of monitors
+ * meanwhile, or that it is told not to check (#16655), which is a choice
+ * and no failure. With them, when it failed most of its checks of monitors
  * other probes saw up in the last ten minutes (ProbeDisagreement), as
  * OneUptime counted them.
  */
@@ -60,9 +61,14 @@ export interface ProbeReplicaSelfChecks {
   clockSkewMs: number | null;
   /*
    * Whether it reaches the internet (ProbeEgress); left out when it did
-   * not say - it has not asked yet, or is from before #12957.
+   * not say - it has not asked yet, never asks, or is from before #12957.
    */
   egress?: ProbeEgress | undefined;
+  /*
+   * False when it never asks: PROBE_INTERNET_ACCESS_CHECK_ENABLED=false.
+   * Left out otherwise.
+   */
+  internetAccessCheckEnabled?: boolean | undefined;
 }
 
 export interface ProbeSelfChecks {
@@ -79,6 +85,8 @@ export enum ProbeSelfCheckState {
   Passing = "passing",
   Failing = "failing",
   NotReported = "not-reported",
+  // The probe is told not to check it: only its internet access can be.
+  TurnedOff = "turned-off",
 }
 
 export interface ProbeIcmpSelfCheck {
@@ -119,8 +127,9 @@ export interface ProbeClockSelfCheck {
 export interface ProbeInternetAccessSelfCheck {
   /*
    * Not reported when no replica said: a probe from before #12957, or one
-   * that has not asked yet. Passing is a probe that reaches the internet,
-   * or that has not reached it since it started (hasReached false).
+   * that has not asked yet. Turned off when none said because one of them
+   * is told not to ask. Passing is a probe that reaches the internet, or
+   * that has not reached it since it started (hasReached false).
    */
   state: ProbeSelfCheckState;
   // Whether one of its replicas reached it since it started.
@@ -176,6 +185,9 @@ export default class ProbeSelfChecksUtil {
             devShmFreeBytes: readBytes(replica.devShmFreeBytes),
             clockSkewMs: ProbeClockSkewUtil.readSkewMs(replica.clockSkewMs),
             ...(egress ? { egress: egress } : {}),
+            ...(replica.internetAccessCheckEnabled === false
+              ? { internetAccessCheckEnabled: false }
+              : {}),
           };
         }),
       ...(disagreement ? { disagreement: disagreement } : {}),
@@ -196,6 +208,9 @@ export default class ProbeSelfChecksUtil {
             clockSkewMs: replica.clockSkewMs,
             ...(replica.egress
               ? { egress: ProbeEgressUtil.toJSON(replica.egress) }
+              : {}),
+            ...(replica.internetAccessCheckEnabled === false
+              ? { internetAccessCheckEnabled: false }
               : {}),
           };
         },
@@ -251,6 +266,9 @@ export default class ProbeSelfChecksUtil {
         devShmFreeBytes: readBytes(replica["devShmFreeBytes"]),
         clockSkewMs: ProbeClockSkewUtil.readSkewMs(replica["clockSkewMs"]),
         ...(egress ? { egress: egress } : {}),
+        ...(replica["internetAccessCheckEnabled"] === false
+          ? { internetAccessCheckEnabled: false }
+          : {}),
       });
     }
 
@@ -378,12 +396,19 @@ export default class ProbeSelfChecksUtil {
         return ProbeEgressUtil.isLost(replica.egress);
       },
     );
+    const isTurnedOff: boolean = selfChecks.replicas.some(
+      (replica: ProbeReplicaSelfChecks): boolean => {
+        return replica.internetAccessCheckEnabled === false;
+      },
+    );
 
     return {
       state:
-        reported.length === 0
-          ? ProbeSelfCheckState.NotReported
-          : ProbeSelfChecksUtil.getState(selfChecks, failing),
+        reported.length > 0
+          ? ProbeSelfChecksUtil.getState(selfChecks, failing)
+          : isTurnedOff
+            ? ProbeSelfCheckState.TurnedOff
+            : ProbeSelfCheckState.NotReported,
       hasReached: reported.some((replica: ProbeReplicaSelfChecks): boolean => {
         return Boolean(replica.egress?.hasReached);
       }),

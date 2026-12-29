@@ -70572,5 +70572,7 @@
   "Delivery Report Secret": "配信レポートシークレット",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "SMS 配信ステータスイベントを受け取る AWS SNS トピックサブスクリプションにこの HTTPS エンドポイントを入力してください。",
   "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "SMS 配信レポートを受け取る Azure Event Grid サブスクリプションにこの Webhook エンドポイントを入力してください。",
-  "(lasts {{duration}})": "（期間 {{duration}}）"
+  "(lasts {{duration}})": "（期間 {{duration}}）",
+  "Check Turned Off": "確認はオフ",
+  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "このプローブは、自分がオンラインかどうかをインターネット上のどのサイトにも問い合わせないため（PROBE_INTERNET_ACCESS_CHECK_ENABLED=false）、失敗したチェックをすべてそのまま報告します。"
 }
