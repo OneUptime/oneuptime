@@ -214,6 +214,8 @@ En kritisk alarm afspiller telefonens egen lyd til kritiske alarmer, medmindre p
 
 En enhed beholder systemlyden, indtil den kører en version af appen, der tilbyder valget, så en ældre app aldrig får sendt en alarm, den ikke har.
 
+På Android får **Ring Until Answered** under Alarm Sound, i versioner nyere end 1.8.0, en kritisk advarsel til at ringe, til personen åbner eller afviser den, i op til 10 minutter. Det er slået fra, til personen slår det til, og valget bliver på telefonen: serveren sender advarslen som før. iOS afspiller en advarsels lyd én gang.
+
 ### Gentagelse af en alarm, indtil den bekræftes
 
 En push-regel kan sende sin advarsel igen, indtil nogen bekræfter den. Under **Brugerindstillinger > Sådan når man mig** indstiller du **Gentag indtil bekræftelse**, når du tilføjer en push-regel, eller ændrer det senere i reglens række: hvert minut eller hvert 2., 3., 5., 10., 15. eller 30. minut. Advarslen sendes igen med det interval, højst 10 gange mere, og stopper, så snart hændelsen, advarslen eller episoden er bekræftet. Et tilkald, der fortsætter efter en bekræftelse, som et nyt tilkald, gentages, indtil nogen, det har tilkaldt, svarer, eller hændelsen, advarslen eller episoden er løst: [Når flere politikker tilkalder](/docs/on-call/policies#når-flere-politikker-tilkalder) nævner dem. Gemt pr. regel i `UserNotificationRule.repeatEveryMinutes`, hvor 0, som er standard, sender advarslen én gang.

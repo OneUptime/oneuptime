@@ -55,6 +55,24 @@ class PageAlarmModule : Module() {
       }
     }
 
+    /** Whether a critical page rings until it is answered. Null before Android 8, where the app plays no alarms. */
+    AsyncFunction("readRingsUntilAnswered") {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) PageRinger(context).isOn else null
+    }
+
+    AsyncFunction("setRingsUntilAnswered") { isOn: Boolean ->
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        PageRinger(context).isOn = isOn
+      }
+    }
+
+    /** Somebody opened the app, touched it or typed in it: no page has to ring for them any more. */
+    AsyncFunction("appIsUsed") {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        PageRinger(context).appIsUsed()
+      }
+    }
+
     OnStartObserving(PHONE_CHANGE_EVENT) {
       watcher.start(context)
     }
