@@ -2860,3 +2860,156 @@ fn a_turn_kept_by_the_nodejs_server_goes_on_after_the_upgrade() {
         assert_eq!(roster_turn_key(Some(&kept), None, Some(&other)), None);
     }
 }
+
+/// A hand-off set in the spring-forward skipped hour moves on that night only and returns to its
+/// written wall clock on every day after, whether the layer has active hours or not (#21643).
+#[test]
+fn a_skipped_spring_handoff_returns_to_its_written_wall_clock_on_later_days() -> TestResult {
+    // Exact lab reproduction from #21643: America/Denver, two people rotating daily, first
+    // hand-off 2026-02-02 02:05 MST (09:05Z), daily active hours 00:30-23:30.
+    let mut layer = rotating(
+        "L1",
+        1,
+        &[A, B],
+        "2026-02-02T09:05:00Z",
+        RotationUnit::Day,
+        1,
+    )?;
+    layer.config.timezone = Some("America/Denver".to_string());
+    layer.config.restriction_times = daily((0, 30, 0), (23, 30, 0));
+
+    // Across the 2026-03-08 spring-forward night (02:00 -> 03:00):
+    // - Mar 7 hand-off is 02:05 MST (09:05Z)
+    // - Mar 8 hand-off skips 02:05 -> 03:05 MDT (09:05Z)
+    // - Mar 9 hand-off MUST return to 02:05 MDT (08:05Z), not stay at 03:05 MDT (09:05Z)
+    let spring = resolve(
+        std::slice::from_ref(&layer),
+        "2026-03-07T07:30:00Z",
+        "2026-03-10T10:00:00Z",
+    )?;
+    assert!(
+        spring
+            .iter()
+            .any(|(_, s, _)| s == "2026-03-09T08:05:00.000Z"),
+        "expected Mar 9 hand-off back at 02:05 MDT (08:05Z), got {spring:?}"
+    );
+    assert!(
+        !spring
+            .iter()
+            .any(|(_, s, _)| s == "2026-03-09T09:05:00.000Z"),
+        "Mar 9 hand-off drifted to 03:05 MDT (09:05Z): {spring:?}"
+    );
+
+    // Months later on 2026-12-28 in MST: hand-off is at 02:05 MST (09:05Z), not 03:05 MST (10:05Z).
+    let dec = resolve(
+        std::slice::from_ref(&layer),
+        "2026-12-28T09:05:00Z",
+        "2026-12-28T12:00:00Z",
+    )?;
+    assert_eq!(
+        dec.len(),
+        1,
+        "expected a single turn starting at 09:05Z: {dec:?}"
+    );
+    assert_eq!(dec[0].1, "2026-12-28T09:05:00.000Z");
+    assert_eq!(dec[0].2, "2026-12-28T12:00:00.000Z");
+
+    // Unrestricted layer crossing spring-forward within one query window also returns to 02:05 MDT.
+    let mut unrestricted = layer.clone();
+    unrestricted.config.restriction_times = RestrictionTimes::default();
+    let unrestricted_spring = resolve(
+        &[unrestricted],
+        "2026-03-07T08:00:00Z",
+        "2026-03-10T10:00:00Z",
+    )?;
+    assert!(
+        unrestricted_spring
+            .iter()
+            .any(|(_, s, _)| s == "2026-03-09T08:05:00.000Z"),
+        "unrestricted Mar 9 hand-off drifted: {unrestricted_spring:?}"
+    );
+
+    // Monthly rotation crossing spring-forward keeps its anchor wall clock too.
+    let mut monthly = rotating(
+        "L-monthly",
+        1,
+        &[A, B],
+        "2026-02-08T09:05:00Z",
+        RotationUnit::Month,
+        1,
+    )?;
+    monthly.config.timezone = Some("America/Denver".to_string());
+    monthly.config.restriction_times = daily((0, 30, 0), (23, 30, 0));
+    let april = resolve(&[monthly], "2026-04-08T07:30:00Z", "2026-04-08T10:00:00Z")?;
+    assert!(
+        april
+            .iter()
+            .any(|(_, s, _)| s == "2026-04-08T08:05:00.000Z"),
+        "monthly April 8 hand-off drifted from 02:05 MDT (08:05Z): {april:?}"
+    );
+    Ok(())
+}
+
+/// On nights when a timezone falls back at midnight (Africa/Cairo, Asia/Beirut, America/Santiago),
+/// an overnight daily restriction covers every minute of the repeated hour with no 1-hour gap
+/// (#21643).
+#[test]
+fn an_overnight_daily_shift_has_no_gap_on_midnight_fallback_nights() -> TestResult {
+    for (zone, window_start, window_end, repeated_hour_mid) in [
+        // Africa/Cairo falls back at 2026-10-29 24:00 UTC+3 -> 23:00 UTC+2 (21:00Z..22:00Z).
+        (
+            "Africa/Cairo",
+            "2026-10-29T18:00:00Z",
+            "2026-10-30T05:00:00Z",
+            "2026-10-29T21:30:00Z",
+        ),
+        // Asia/Beirut falls back at 2026-10-24 24:00 UTC+3 -> 23:00 UTC+2 (21:00Z..22:00Z).
+        (
+            "Asia/Beirut",
+            "2026-10-24T18:00:00Z",
+            "2026-10-25T05:00:00Z",
+            "2026-10-24T21:30:00Z",
+        ),
+        // America/Santiago falls back at 2026-04-04 24:00 UTC-3 -> 23:00 UTC-4 (03:00Z..04:00Z).
+        (
+            "America/Santiago",
+            "2026-04-05T00:00:00Z",
+            "2026-04-05T11:00:00Z",
+            "2026-04-05T03:30:00Z",
+        ),
+    ] {
+        let mut layer = rotating("L1", 1, &[A], "2026-01-01T00:00:00Z", RotationUnit::Week, 1)?;
+        layer.config.timezone = Some(zone.to_string());
+        layer.config.restriction_times = daily((22, 0, 0), (6, 0, 0));
+
+        let mid = t(repeated_hour_mid)?;
+        let current =
+            ScheduleResolution::current_on_call(std::slice::from_ref(&layer), &[], None, mid);
+        assert_eq!(
+            current.as_ref().map(|ev| ev.user_id.as_str()),
+            Some(A),
+            "{zone}: nobody was on call during repeated midnight hour {repeated_hour_mid}"
+        );
+
+        let resolved = ScheduleResolution::resolve(
+            &[layer],
+            &[],
+            None,
+            t(window_start)?,
+            t(window_end)?,
+            SimulationCaps::default(),
+        );
+        let shifts = group_events_into_timeline_shifts(&resolved.events);
+        assert_eq!(
+            shifts.len(),
+            1,
+            "{zone}: overnight shift split by a gap on fallback night: {shifts:?}"
+        );
+        assert!(
+            shifts[0].start <= mid && mid < shifts[0].end,
+            "{zone}: shift {:?} did not cover {repeated_hour_mid}",
+            shifts[0]
+        );
+    }
+    Ok(())
+}

@@ -433,6 +433,13 @@ async fn open_episode(
         member_count,
     } = create_pg_episode_in_tx(&mut tx, meta, input).await?;
 
+    let flapping =
+        if kind == EpisodeKind::Alert && rule.enable_flapping_detection && member_count > 1 {
+            evaluate_pg_alert_flapping_in_tx(&mut tx, new_episode_id, rule, now, false).await?
+        } else {
+            EpisodeFlapping::default()
+        };
+
     // As Node's create of the episode: its first state, the rule's Episode Owners, its entry, its
     // label, owner and on-call rules and its channels, through its hooks; then its records. Its
     // follow-up job is queued with it, and goes on with them should this server stop.
@@ -473,6 +480,7 @@ async fn open_episode(
         }
     }
     announce_members(service, meta, &added).await;
+    tell_flapping(service, project_id, new_episode_id, rule, flapping).await;
 
     Ok((
         GroupingOutcome::CreatedEpisode {

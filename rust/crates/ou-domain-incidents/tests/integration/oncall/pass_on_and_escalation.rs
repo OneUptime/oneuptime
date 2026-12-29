@@ -1243,6 +1243,67 @@ async fn a_deleted_level_is_followed_by_the_level_at_its_place() -> TestResult {
     Ok(())
 }
 
+/// Deleting the last level of a repeating policy while a run is waiting on it must still repeat
+/// from level 1 instead of ending the pass as if nobody had been reached (#21644).
+async fn deleting_the_last_level_of_a_repeating_policy_still_repeats_from_level_1() -> TestResult {
+    let w = world().await?;
+    w.policy(2).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+    w.rule(RULE_2, 2, 10, &[THIRD]).await?;
+    let run = w.start(INCIDENT).await?;
+    w.clock.advance(Duration::minutes(11));
+    let on_two = w
+        .state
+        .escalation_engine
+        .advance_execution(&run.id, None, false)
+        .await?;
+    assert_eq!(on_two.executed_rule_id.as_deref(), Some(RULE_2));
+    assert_eq!(on_two.paged_user_ids, [THIRD]);
+
+    // Delete Level 2 while the run is waiting on it: FK nulls `lastExecutedEscalationRuleId`
+    // while `lastExecutedEscalationRuleOrder` stays 2.
+    assert!(w.store.delete_escalation_rule(POLICY, RULE_2).await?);
+    let waiting = w.run(&run.id).await?;
+    assert_eq!(waiting.last_executed_escalation_rule_id, None);
+    assert_eq!(waiting.last_executed_escalation_rule_order, 2);
+
+    w.clock.advance(Duration::minutes(11));
+    let repeated = w
+        .state
+        .escalation_engine
+        .advance_execution(&run.id, None, false)
+        .await?;
+    assert_eq!(repeated.status, OnCallDutyPolicyStatus::Executing);
+    assert_eq!(repeated.executed_rule_id.as_deref(), Some(RULE_1));
+    assert_eq!(repeated.paged_user_ids, [MEMBER]);
+    let after = w.run(&run.id).await?;
+    assert_eq!(after.executed_policy_repeats, 1);
+    Ok(())
+}
+
+/// Deleting the sole level of a policy while a run is waiting on it ends the run as completed
+/// rather than reporting an error that the policy had no escalation rules (#21644).
+async fn deleting_the_sole_level_while_waiting_completes_the_run_without_error() -> TestResult {
+    let w = world().await?;
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+    let run = w.start(INCIDENT).await?;
+    assert!(w.store.delete_escalation_rule(POLICY, RULE_1).await?);
+    let waiting = w.run(&run.id).await?;
+    assert_eq!(waiting.last_executed_escalation_rule_id, None);
+    assert_eq!(waiting.last_executed_escalation_rule_order, 1);
+
+    w.clock.advance(Duration::minutes(11));
+    let ended = w
+        .state
+        .escalation_engine
+        .advance_execution(&run.id, None, false)
+        .await?;
+    assert_eq!(ended.status, OnCallDutyPolicyStatus::ExecutionCompleted);
+    assert!(ended.paged_user_ids.is_empty());
+    Ok(())
+}
+
 async fn only_the_level_the_run_is_on_moves_it_on_undelivered() -> TestResult {
     let w = world().await?;
     w.policy(0).await?;
@@ -1323,6 +1384,8 @@ ou_domain_incidents::twin_tests!(
     a_level_waits_as_long_as_it_did_when_it_started,
     the_next_level_is_read_from_where_the_run_s_level_is_now,
     a_deleted_level_is_followed_by_the_level_at_its_place,
+    deleting_the_last_level_of_a_repeating_policy_still_repeats_from_level_1,
+    deleting_the_sole_level_while_waiting_completes_the_run_without_error,
     only_the_level_the_run_is_on_moves_it_on_undelivered,
     an_api_key_reads_no_person_s_on_call_and_is_asked_who_it_may_cover,
 );
