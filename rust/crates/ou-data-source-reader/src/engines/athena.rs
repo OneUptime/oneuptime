@@ -7,23 +7,18 @@
 //! `ClientRequestToken`, `GetQueryExecution`, `StopQueryExecution`, `GetQueryResults`) signed with
 //! AWS Signature Version 4.
 
-use crate::data_observability::asset_facts::{asset_kind, DataAssetColumn};
-use crate::data_observability::check_planner::CheckLimits;
-use crate::data_observability::engines::http::{
+use crate::engines::http::{
     aws_error_code_of, busy_of_exchange, classify_aws_answer, failed_answer_error, read_body_text,
     read_error_code, read_request_id_header, sign_aws_json_request, unreached_error,
     AwsCredentials, DataSourceBusy, DataSourceHttpRetry, EngineError, FailedAnswer,
 };
-use crate::data_observability::engines::{
-    read_count_json, read_lineage_row, read_text_json, CatalogRead, CatalogSession, LineageRead,
-    RawColumn, RawTable, MAX_COLUMN_NAME_LENGTH, MAX_COLUMN_TYPE_LENGTH, MAX_IDENTIFIER_LENGTH,
+use crate::engines::{
+    asset_kind, clamp_utf16, is_aws_region, read_count_json, read_lineage_row, read_text_json,
+    CatalogRead, CatalogSession, CheckLimits, CollectedLineageEdge, DataAssetColumn,
+    EngineCollectOptions, LineageRead, RawColumn, RawTable, MAX_COLUMN_NAME_LENGTH,
+    MAX_COLUMN_TYPE_LENGTH, MAX_IDENTIFIER_LENGTH, MAX_LINEAGE_EDGES_PER_COLLECTION,
+    VIEW_DEFINITION_SOURCE,
 };
-use crate::data_observability::js::clamp_utf16;
-use crate::data_observability::lineage::VIEW_DEFINITION_SOURCE;
-use crate::data_observability::table_health::{
-    CollectedLineageEdge, TableHealthCollectOptions, MAX_LINEAGE_EDGES_PER_COLLECTION,
-};
-use crate::data_security::cloud::is_aws_region;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_database_agent::rows::{Cell, Row};
@@ -35,7 +30,7 @@ use uuid::Uuid;
 
 const PROVIDER_TITLE: &str = "Amazon Athena";
 const GLUE_TITLE: &str = "AWS Glue";
-pub use crate::data_observability::engines::http::ATHENA_TIMED_OUT_ERROR_TYPES;
+pub use crate::engines::http::ATHENA_TIMED_OUT_ERROR_TYPES;
 const MAX_TABLE_PAGES: usize = 100;
 /// How long an Athena check query is followed before being stopped (4 minutes).
 pub const ATHENA_QUERY_DEADLINE_IN_MS: i64 = 4 * 60 * 1000;
@@ -591,12 +586,12 @@ impl AthenaApi {
 
 /// Maps a Glue `TableType` to a Data Asset kind (`readGlueKind`).
 pub fn read_glue_kind(table_type: Option<&Value>) -> &'static str {
-    ou_data_source_reader::warehouse::read_glue_kind(table_type)
+    crate::warehouse::read_glue_kind(table_type)
 }
 
 /// Extracts upstream tables referenced by a Glue `VIRTUAL_VIEW` (`readGlueViewSources`).
 pub fn read_glue_view_sources(info: &Value, default_database: &str) -> Vec<(String, String)> {
-    ou_data_source_reader::warehouse::read_glue_view_sources(info, default_database)
+    crate::warehouse::read_glue_view_sources(info, default_database)
 }
 
 /// Converts a Glue table object into a [`RawTable`] and its [`RawColumn`]s (`readGlueTable`).
@@ -740,10 +735,7 @@ impl AthenaCatalog {
 
 #[async_trait]
 impl CatalogSession for AthenaCatalog {
-    async fn read(
-        &mut self,
-        options: &TableHealthCollectOptions,
-    ) -> Result<CatalogRead, EngineError> {
+    async fn read(&mut self, options: &EngineCollectOptions) -> Result<CatalogRead, EngineError> {
         let now = Utc::now();
         let mut tables = Vec::new();
         let mut columns = Vec::new();
@@ -807,7 +799,7 @@ impl CatalogSession for AthenaCatalog {
 
     async fn read_lineage(
         &mut self,
-        _options: &TableHealthCollectOptions,
+        _options: &EngineCollectOptions,
     ) -> Result<LineageRead, EngineError> {
         Ok(LineageRead {
             edges: self
@@ -1272,7 +1264,7 @@ mod tests {
         assert!(format!("{cat:?}").contains("analytics"));
         assert_eq!(cat.api.database(), "analytics");
 
-        let opts = TableHealthCollectOptions::new();
+        let opts = EngineCollectOptions::new();
         let read = cat.read(&opts).await.map_err(EngineError::into_message)?;
         assert_eq!(read.tables.len(), 2);
         assert_eq!(read.columns.len(), 1);

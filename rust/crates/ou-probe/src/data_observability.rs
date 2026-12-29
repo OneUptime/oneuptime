@@ -16,21 +16,14 @@
 //!    `POST /probe/data-observability/result`, scrubbing all connection string secrets
 //!    from any warning or error message and never sending credentials.
 
-mod athena;
-mod bigquery;
-mod clickhouse;
-mod databricks;
+#[cfg(test)]
 mod dataverse;
 mod egress;
-mod mongodb;
-mod oracle;
-mod redshift;
-mod snowflake;
 mod sql_server;
 
 use crate::data_security::read_store;
 use crate::trusted_ca::TrustedCas;
-use base64::Engine as _;
+use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_data_classifier::data_type_catalog::{built_in_data_type, DataTypeInfo};
 use ou_data_classifier::field_name_hints::hinted_data_type_ids;
@@ -39,6 +32,22 @@ use ou_data_classifier::masking::mask_value;
 use ou_data_source_reader::dataverse::{
     get_dataverse_organization, read_dataverse_connection, read_watched_dataverse_tables,
 };
+pub use ou_data_source_reader::engines::athena::{read_athena_connection, AthenaConnection};
+pub use ou_data_source_reader::engines::bigquery::{read_bigquery_connection, BigQueryConnection};
+pub use ou_data_source_reader::engines::clickhouse::{
+    read_clickhouse_connection, ClickHouseConnection,
+};
+pub use ou_data_source_reader::engines::databricks::{
+    read_databricks_connection, DatabricksConnection,
+};
+pub use ou_data_source_reader::engines::mongodb::{read_mongo_uri, MongoUri, MongoUriHost};
+use ou_data_source_reader::engines::sql_server::SqlServerCatalog;
+use ou_data_source_reader::engines::{
+    open_engine_catalog, CatalogSession, CheckLimits, EngineCollectOptions, EngineSecurityMode,
+};
+#[cfg(test)]
+use ou_data_source_reader::engines::{QUERY_HISTORY_SOURCE, VIEW_DEFINITION_SOURCE};
+use ou_data_source_reader::http::EngineError;
 use ou_data_source_reader::secrets::{connection_secrets, sanitize_error_message};
 use ou_data_source_reader::skipped_tables::{read_skipped_tables, SkippedTables};
 use ou_data_source_reader::snowflake::{get_snowflake_host, read_snowflake_connection};
@@ -49,9 +58,7 @@ use ou_database_agent::catalog::{
     is_busy, read_mysql_catalog, read_postgres_catalog, read_view_lineage_of, CatalogRead,
     ViewLineage,
 };
-use ou_database_agent::check_types::{
-    asset_kind, ALL_DATA_CHECK_TYPES, MAX_ACCEPTED_VALUES, MAX_FAILING_ROWS,
-};
+use ou_database_agent::check_types::{ALL_DATA_CHECK_TYPES, MAX_ACCEPTED_VALUES, MAX_FAILING_ROWS};
 use ou_database_agent::connection_string::{
     mysql_error, mysql_options, postgres_error, postgres_options,
 };
@@ -61,48 +68,36 @@ use ou_database_agent::js::{
 use ou_database_agent::probe_variable::{
     is_valid_probe_connection_variable, why_a_variable_is_not_read,
 };
+#[cfg(test)]
+use ou_database_agent::rows::Cell;
 use ou_database_agent::rows::{
-    assemble_tables, filter_lineage, is_table_excluded, read_check_rows, read_column_row,
-    read_count, read_exclusions, read_freshness_age, Cell, CheckValue, ColumnRow, RawTable, Row,
+    assemble_tables, filter_lineage, is_table_excluded, read_check_rows, read_exclusions,
+    read_freshness_age, CheckValue, ColumnRow, RawTable, Row,
 };
-use ou_database_agent::session::{
-    pg_row_to_agent_row, Param, ReadOnlySession, SessionError, APPLICATION_NAME, CONNECT_TIMEOUT,
-    LOCK_TIMEOUT, STATEMENT_TIMEOUT,
-};
-use ou_database_agent::statements::{catalog_key, postgres_view_lineage_sql};
+use ou_database_agent::session::{Param, ReadOnlySession, APPLICATION_NAME, CONNECT_TIMEOUT};
+use ou_database_agent::statements::catalog_key;
 use ou_database_agent::work::{
     DatabaseAgentLineageEdge, DatabaseAgentTable, DATABASE_AGENT_MAX_CUSTOM_SQL_LENGTH,
-    VIEW_DEFINITION_SOURCE,
 };
+use ou_security_connectors::transport::ConnectorTransport;
 use percent_encoding::percent_decode_str;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
-use sqlx::postgres::PgConnection;
-use sqlx::{AssertSqlSafe, Connection as _, Executor as _};
+#[cfg(test)]
+use serde_json::json;
+use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Duration;
 use url::Url;
 
-use athena::collect_athena;
-pub use athena::{read_athena_connection, AthenaConnection};
-use bigquery::collect_bigquery;
-pub use bigquery::{read_bigquery_connection, BigQueryConnection};
-use clickhouse::collect_clickhouse;
-pub use clickhouse::{read_clickhouse_connection, ClickHouseConnection};
-use databricks::collect_databricks;
-pub use databricks::{read_databricks_connection, DatabricksConnection};
-use dataverse::collect_dataverse;
 pub use egress::default_data_observability_ssrf_policy;
-use egress::{resolve_and_pin_host, CollectCtx};
-use mongodb::collect_mongodb;
-pub use mongodb::{read_mongo_uri, MongoUri, MongoUriHost};
-use oracle::collect_oracle;
+use egress::{
+    execute_checks_and_freshness, resolve_and_pin_host, AllowedHosts, CheckQueryRunner, CollectCtx,
+    GuardedHttpClient,
+};
 use ou_http_kit::SsrfPolicy;
 use ou_oracle_reader::OracleSettings;
-use redshift::collect_redshift;
-use snowflake::collect_snowflake;
-use sql_server::collect_sql_server;
 pub(crate) use sql_server::open_sql_server;
 
 /// Maximum tables collected in a single catalog snapshot (`MAX_TABLES_PER_COLLECTION`).
@@ -115,8 +110,6 @@ pub const MAX_IDENTIFIER_LENGTH: usize = 240;
 pub const MAX_COLLECTION_WARNINGS: usize = 20;
 /// Maximum lineage edges kept in one snapshot (`MAX_LINEAGE_EDGES_PER_COLLECTION`).
 pub const MAX_LINEAGE_EDGES_PER_COLLECTION: usize = 5_000;
-/// Maximum `seenBy` string length on a query-history lineage edge (`MAX_SEEN_BY_LENGTH`).
-pub const MAX_SEEN_BY_LENGTH: usize = 100;
 /// Maximum query history lookback in seconds (7 days, `MAX_QUERY_HISTORY_LOOKBACK_IN_SECONDS`).
 pub const MAX_QUERY_HISTORY_LOOKBACK_IN_SECONDS: u64 = 7 * 24 * 60 * 60;
 /// Maximum exclusions accepted on one work item (`MAX_EXCLUSIONS`).
@@ -133,8 +126,6 @@ pub const MAX_ERROR_LENGTH: usize = 1_000;
 pub const MAX_FAILING_ROW_VALUE_LENGTH: usize = 200;
 /// Maximum columns kept per failing-row sample (`MAX_FAILING_ROW_COLUMNS`).
 pub const MAX_FAILING_ROW_COLUMNS: usize = 30;
-/// Maximum ClickHouse statement timeout in seconds (`CLICKHOUSE_STATEMENT_TIMEOUT_IN_SECONDS`).
-pub const CLICKHOUSE_STATEMENT_TIMEOUT_IN_SECONDS: u64 = 30;
 
 /// Exact warning emitted when connected to a PostgreSQL or SQL Server read replica.
 pub const READ_REPLICA_WARNING: &str = "This is a read replica. It does not count the writes it replays, or the reads on its primary, so a table's last change comes from its rows and size, and its reads are left out. Connect the primary to count both.";
@@ -142,9 +133,6 @@ pub const READ_REPLICA_WARNING: &str = "This is a read replica. It does not coun
 /// Exact warning emitted when `waitWhenBusy` skips checks because the database is busy.
 pub const BUSY_DATABASE_WARNING: &str =
     "The database looked busy, so the checks that were due wait for the next collection.";
-
-/// Lineage source for query-history derived edges (`DataAssetLineageSource.QueryHistory`).
-pub const QUERY_HISTORY_SOURCE: &str = "Query History";
 
 /// Data Observability engines recognized on the wire (`DATA_OBSERVABILITY_ENGINES`).
 pub const DATA_OBSERVABILITY_ENGINES: &[&str] = &[
@@ -1151,6 +1139,221 @@ pub async fn collect_parsed_store_with_policy(
     }
 }
 
+/// Default per-request HTTP timeout for Data Observability cloud/HTTP engines on the probe.
+const SHARED_ENGINE_HTTP_TIMEOUT: Duration = Duration::from_secs(60);
+
+struct SharedSessionCheckRunner<'a>(&'a mut dyn CatalogSession);
+
+#[async_trait]
+impl CheckQueryRunner for SharedSessionCheckRunner<'_> {
+    async fn run_check_query(
+        &mut self,
+        sql: &str,
+        params: &[String],
+        max_bytes_scanned: Option<u64>,
+    ) -> Result<Vec<Row>, EngineError> {
+        let limits = max_bytes_scanned.map(|bytes| CheckLimits {
+            max_bytes_scanned: Some(bytes),
+        });
+        self.0.read_aggregate(sql, params, limits.as_ref()).await
+    }
+}
+
+async fn collect_via_shared_engine(
+    engine: &str,
+    ctx: &CollectCtx<'_>,
+) -> Result<TableHealthSnapshot, String> {
+    let transport: Arc<dyn ConnectorTransport> = Arc::new(GuardedHttpClient::new(
+        ctx.trusted_cas,
+        ctx.policy,
+        SHARED_ENGINE_HTTP_TIMEOUT,
+    ));
+    collect_via_shared_engine_with_transport(engine, ctx, transport).await
+}
+
+async fn collect_via_shared_engine_with_transport(
+    engine: &str,
+    ctx: &CollectCtx<'_>,
+    transport: Arc<dyn ConnectorTransport>,
+) -> Result<TableHealthSnapshot, String> {
+    let hosts = AllowedHosts(ctx.policy);
+    let mut session: Box<dyn CatalogSession> = if engine == "sqlserver" {
+        let target = SqlServerTarget::read(ctx.connection_string)?;
+        let client = open_sql_server(&target, &hosts, APPLICATION_NAME, ctx.trusted_cas).await?;
+        Box::new(SqlServerCatalog::from_client(client))
+    } else {
+        open_engine_catalog(
+            engine,
+            ctx.connection_string,
+            &hosts,
+            transport,
+            EngineSecurityMode::Probe,
+        )
+        .await
+        .map_err(EngineError::into_message)?
+    };
+
+    let collected_at = Utc::now();
+    let options = EngineCollectOptions {
+        max_tables: ctx.work.max_tables,
+        max_columns: ctx.work.max_columns,
+        exclusions: ctx.work.exclusions.clone(),
+        query_history_lookback_in_seconds: i64::try_from(
+            ctx.work.query_history_lookback_in_seconds,
+        )
+        .unwrap_or(i64::MAX),
+        skipped_tables: ctx.work.skipped_tables.clone(),
+        watched_tables: ctx.work.watched_tables.clone(),
+    };
+    let read = match session.read(&options).await {
+        Ok(read) => read,
+        Err(err) => {
+            session.close().await;
+            return Err(err.into_message());
+        }
+    };
+
+    let mut extra_warnings = Vec::new();
+    let lineage = if ctx.work.query_history_lookback_in_seconds > 0 {
+        match session.read_lineage(&options).await {
+            Ok(lin) => Some(LineageRead {
+                edges: lin
+                    .edges
+                    .into_iter()
+                    .map(|edge| CollectedLineageEdge {
+                        source: edge.source,
+                        upstream_database: edge.upstream_database,
+                        upstream_schema: edge.upstream_schema,
+                        upstream_table: edge.upstream_table,
+                        downstream_schema: edge.downstream_schema,
+                        downstream_table: edge.downstream_table,
+                        seconds_since_seen: edge.seconds_since_seen,
+                        seen_by: edge.seen_by,
+                        column_mappings: edge.column_mappings,
+                    })
+                    .collect(),
+                is_view_lineage_complete: lin.is_view_lineage_complete,
+                warnings: lin.warnings,
+            }),
+            Err(err) => {
+                extra_warnings.push(format!(
+                    "Lineage could not be read: {}",
+                    utf16_prefix(&err.message, 200)
+                ));
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    let spend = if ctx.work.query_history_lookback_in_seconds > 0 {
+        match session.read_spend(&options).await {
+            Ok(sp) => Some(SpendRead {
+                jobs: sp.jobs,
+                warnings: sp.warnings,
+                is_read: sp.is_read,
+            }),
+            Err(err) => {
+                extra_warnings.push(format!(
+                    "Warehouse spend could not be read: {}",
+                    utf16_prefix(&err.message, 200)
+                ));
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    let has_reads = !ctx.work.checks.is_empty() || !ctx.work.freshness_reads.is_empty();
+    let waits = if has_reads && ctx.work.wait_when_busy {
+        session.is_busy().await.unwrap_or(false)
+    } else {
+        false
+    };
+
+    let (check_results, freshness_ages) = if waits {
+        extra_warnings.push(BUSY_DATABASE_WARNING.to_string());
+        (None, HashMap::new())
+    } else {
+        let mut runner = SharedSessionCheckRunner(session.as_mut());
+        let (check_warnings, check_results, freshness_ages) =
+            execute_checks_and_freshness(ctx.work, ctx.secrets, collected_at, &mut runner).await;
+        extra_warnings.extend(check_warnings);
+        (check_results, freshness_ages)
+    };
+    session.close().await;
+
+    let tables: Vec<RawTable> = read
+        .tables
+        .into_iter()
+        .map(|table| RawTable {
+            schema: table.schema,
+            name: table.name,
+            kind: table.kind,
+            estimated_rows: table.estimated_rows,
+            size_in_bytes: table.size_in_bytes,
+            write_count: table.write_count,
+            seconds_since_change: table.seconds_since_change,
+            read_count: table.read_count,
+            seconds_since_read: table.seconds_since_read,
+            columns: None,
+            columns_are_inferred: table.columns_are_inferred.then_some(true),
+            is_change_time_from_data: table.is_change_time_from_data.then_some(true),
+            columns_not_read: table.columns_not_read.then_some(true),
+            entity_set_name: table.entity_set_name,
+        })
+        .collect();
+    let columns: Vec<ColumnRow> = read
+        .columns
+        .into_iter()
+        .map(|col| ColumnRow {
+            schema: col.schema,
+            table: col.table,
+            column: col.column,
+        })
+        .collect();
+
+    let mut snapshot = finalize_snapshot(SnapshotInputs {
+        engine,
+        connection_string: ctx.connection_string,
+        collected_at,
+        catalog: CatalogRead {
+            tables,
+            columns,
+            warnings: read.warnings,
+            seconds_since_stats_reset: read.seconds_since_stats_reset,
+        },
+        lineage,
+        spend,
+        columns_unknown: read.columns_unknown,
+        is_table_list_partial: read.is_table_list_partial,
+        check_results,
+        freshness_ages: &freshness_ages,
+        extra_warnings,
+        work: ctx.work,
+        secrets: ctx.secrets,
+    });
+    if let Some(skipped) = read.skipped_tables {
+        snapshot.skipped_tables =
+            Some(skipped.as_ref().map_or(Value::Null, SkippedTables::to_json));
+    }
+    if let Some(unwatched) = read.unwatched_tables {
+        snapshot.unwatched_tables = Some(
+            unwatched
+                .into_iter()
+                .take(ou_data_source_reader::engines::MAX_UNWATCHED_TABLES_PER_COLLECTION)
+                .map(|table| UnwatchedTable {
+                    schema: table.schema,
+                    name: table.name,
+                })
+                .collect(),
+        );
+    }
+    Ok(snapshot)
+}
+
 async fn collect_table_health(
     engine: &str,
     connection_string: &str,
@@ -1173,18 +1376,10 @@ async fn collect_table_health(
         "mysql" => {
             collect_postgres_or_mysql(false, connection_string, work, &secrets, ssrf_policy).await
         }
-        "sqlserver" => collect_sql_server(&ctx).await,
-        "redshift" => collect_redshift(connection_string, work, &secrets, ssrf_policy).await,
-        "clickhouse" => {
-            collect_clickhouse(connection_string, work, &secrets, trusted_cas, ssrf_policy).await
+        "sqlserver" | "redshift" | "clickhouse" | "snowflake" | "bigquery" | "databricks"
+        | "athena" | "oracle" | "mongodb" | "dataverse" => {
+            collect_via_shared_engine(engine, &ctx).await
         }
-        "snowflake" => collect_snowflake(&ctx).await,
-        "bigquery" => collect_bigquery(&ctx).await,
-        "databricks" => collect_databricks(&ctx).await,
-        "athena" => collect_athena(&ctx).await,
-        "oracle" => collect_oracle(connection_string, work, &secrets, ssrf_policy).await,
-        "mongodb" => collect_mongodb(connection_string, work, &secrets, ssrf_policy).await,
-        "dataverse" => collect_dataverse(&ctx).await,
         other => Err(format!(
             "Table health collection for engine \"{other}\" is not supported by the Rust probe."
         )),
@@ -1192,30 +1387,10 @@ async fn collect_table_health(
     result.map_err(|err| sanitize_error_message(&err, &secrets))
 }
 
-fn without_redshift_scheme(value: &str) -> String {
-    let trimmed = value.trim();
-    match trimmed.get(..11) {
-        Some(prefix) if prefix.eq_ignore_ascii_case("redshift://") => {
-            format!("postgresql://{}", &trimmed[11..])
-        }
-        _ => trimmed.to_string(),
-    }
-}
-
 struct LineageRead {
     edges: Vec<CollectedLineageEdge>,
     is_view_lineage_complete: bool,
     warnings: Vec<String>,
-}
-
-impl LineageRead {
-    fn empty() -> Self {
-        Self {
-            edges: Vec::new(),
-            is_view_lineage_complete: false,
-            warnings: Vec::new(),
-        }
-    }
 }
 
 #[derive(Default)]
@@ -1519,68 +1694,6 @@ async fn collect_postgres_or_mysql(
         work,
         secrets,
     }))
-}
-
-fn read_lineage_rows(rows: &[Row], source: &str) -> Vec<CollectedLineageEdge> {
-    let is_query = source == QUERY_HISTORY_SOURCE;
-    rows.iter()
-        .filter_map(|row| {
-            let upstream_database = row
-                .get("upstream_database")
-                .as_text()
-                .map(|s| utf16_prefix(s.trim(), MAX_IDENTIFIER_LENGTH).to_string())
-                .filter(|s| !s.is_empty());
-            let upstream_schema = utf16_prefix(
-                &row.get("upstream_schema").as_text().unwrap_or_default(),
-                MAX_IDENTIFIER_LENGTH,
-            )
-            .to_string();
-            let upstream_table = utf16_prefix(
-                &row.get("upstream_table").as_text().unwrap_or_default(),
-                MAX_IDENTIFIER_LENGTH,
-            )
-            .to_string();
-            let downstream_schema = utf16_prefix(
-                &row.get("downstream_schema").as_text().unwrap_or_default(),
-                MAX_IDENTIFIER_LENGTH,
-            )
-            .to_string();
-            let downstream_table = utf16_prefix(
-                &row.get("downstream_table").as_text().unwrap_or_default(),
-                MAX_IDENTIFIER_LENGTH,
-            )
-            .to_string();
-            if upstream_table.is_empty() || downstream_table.is_empty() {
-                return None;
-            }
-            if upstream_database.is_none()
-                && upstream_schema == downstream_schema
-                && upstream_table == downstream_table
-            {
-                return None;
-            }
-            Some(CollectedLineageEdge {
-                source: source.to_string(),
-                upstream_database,
-                upstream_schema,
-                upstream_table,
-                downstream_schema,
-                downstream_table,
-                seconds_since_seen: is_query
-                    .then(|| read_count(row.get("seconds_since_seen")))
-                    .flatten(),
-                seen_by: is_query
-                    .then(|| {
-                        row.get("seen_by")
-                            .as_text()
-                            .map(|s| utf16_prefix(s.trim(), MAX_SEEN_BY_LENGTH).to_string())
-                            .filter(|s| !s.is_empty())
-                    })
-                    .flatten(),
-                column_mappings: Vec::new(),
-            })
-        })
-        .collect()
 }
 
 #[cfg(test)]

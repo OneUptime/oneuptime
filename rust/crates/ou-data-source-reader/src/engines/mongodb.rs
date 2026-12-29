@@ -7,23 +7,20 @@
 //! declared, reads `ObjectId` creation timestamps for freshness, extracts view `viewOn` lineage,
 //! and executes read-only aggregation check pipelines with forbidden-stage rejection.
 
-use crate::data_observability::asset_facts::{
-    asset_kind, data_table_key, DataAssetColumn, MAX_COLUMNS_PER_DATA_ASSET,
+use crate::engines::http::EngineError;
+use crate::engines::{
+    asset_kind, clamp_utf16, data_table_key, is_excluded, read_exclusions, read_lineage_row,
+    read_text_json, CatalogRead, CatalogSession, CheckLimits, CollectedLineageEdge,
+    DataAssetColumn, EngineCollectOptions, EngineSecurityMode, LineageRead, RawColumn, RawTable,
+    APPLICATION_NAME, CONNECT_TIMEOUT, MAX_COLUMNS_PER_DATA_ASSET, MAX_COLUMN_NAME_LENGTH,
+    MAX_IDENTIFIER_LENGTH, MAX_LINEAGE_EDGES_PER_COLLECTION, STATEMENT_TIMEOUT,
+    VIEW_DEFINITION_SOURCE,
 };
-use crate::data_observability::check_planner::CheckLimits;
-use crate::data_observability::check_rules::contains_forbidden_mongo_key;
-use crate::data_observability::collection::ApprovedHosts;
-use crate::data_observability::engines::http::EngineError;
-use crate::data_observability::engines::{
-    read_lineage_row, read_text_json, CatalogRead, CatalogSession, LineageRead, RawColumn,
-    RawTable, APPLICATION_NAME, CONNECT_TIMEOUT, MAX_COLUMN_NAME_LENGTH, MAX_IDENTIFIER_LENGTH,
-    STATEMENT_TIMEOUT,
-};
-use crate::data_observability::js::clamp_utf16;
-use crate::data_observability::lineage::VIEW_DEFINITION_SOURCE;
-use crate::data_observability::table_health::{
-    is_excluded, read_exclusions, CollectedLineageEdge, TableHealthCollectOptions,
-    MAX_LINEAGE_EDGES_PER_COLLECTION,
+pub use crate::warehouse::read_mongo_time_series_fields;
+use crate::warehouse::{
+    contains_forbidden_mongo_key, contains_forbidden_mongo_probe_key,
+    read_mongo_collection_stats as shared_mongo_collection_stats,
+    read_mongo_field_type as shared_mongo_field_type,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -31,12 +28,9 @@ use futures::TryStreamExt;
 use mongodb::bson::{self, doc, Bson, Document};
 use mongodb::options::{ClientOptions, ReadPreference, SelectionCriteria, ServerAddress};
 use mongodb::{Client as MongoClient, Collection, Database};
-use ou_data_source_reader::warehouse::{
-    read_mongo_collection_stats as shared_mongo_collection_stats,
-    read_mongo_field_type as shared_mongo_field_type,
-};
 use ou_database_agent::check_types::MAX_SEGMENTS_PER_CHECK;
 use ou_database_agent::rows::{Cell, Row};
+use ou_http_kit::Hosts;
 use ou_mongodb_relay::{describe_mongo_error, read_connection_string, MongoRelay};
 use percent_encoding::percent_decode_str;
 use serde_json::{Map, Value};
@@ -152,8 +146,22 @@ pub struct MongoCheckStatement {
     pub empty_value: Option<f64>,
 }
 
-/// Parses and validates a planned MongoDB check statement (`readMongoCheckStatement`).
+/// Parses and validates a planned MongoDB check statement (`readMongoCheckStatement`) using
+/// server security rules.
 pub fn read_mongo_check_statement(sql: &str) -> Result<MongoCheckStatement, EngineError> {
+    parse_mongo_check_statement(sql, false)
+}
+
+/// Parses and validates a planned MongoDB check statement using probe security rules (also
+/// forbidding server-wide admin stages such as `$currentOp` and `$listSessions`).
+fn read_mongo_check_statement_for_probe(sql: &str) -> Result<MongoCheckStatement, EngineError> {
+    parse_mongo_check_statement(sql, true)
+}
+
+fn parse_mongo_check_statement(
+    sql: &str,
+    forbid_admin_keys: bool,
+) -> Result<MongoCheckStatement, EngineError> {
     let parsed: Value =
         serde_json::from_str(sql).map_err(|_| EngineError::plain("Not a MongoDB check."))?;
     let Some(obj) = parsed.as_object() else {
@@ -165,7 +173,13 @@ pub fn read_mongo_check_statement(sql: &str) -> Result<MongoCheckStatement, Engi
     let Some(pipeline_arr) = obj.get("pipeline").and_then(Value::as_array) else {
         return Err(EngineError::plain("Not a MongoDB check."));
     };
-    if contains_forbidden_mongo_key(&Value::Array(pipeline_arr.clone()), 0) {
+    let pipeline_value = Value::Array(pipeline_arr.clone());
+    let forbidden = if forbid_admin_keys {
+        contains_forbidden_mongo_probe_key(&pipeline_value, 0)
+    } else {
+        contains_forbidden_mongo_key(&pipeline_value, 0)
+    };
+    if forbidden {
         return Err(EngineError::plain("Not a MongoDB check."));
     }
     let database = obj
@@ -277,31 +291,6 @@ pub fn read_mongo_sampled_fields(docs: &[Document]) -> Vec<DataAssetColumn> {
             position: (idx + 1) as u64,
         })
         .collect()
-}
-
-/// Extracts fields declared by a time-series collection's options (`readMongoTimeSeriesFields`).
-pub fn read_mongo_time_series_fields(options: Option<&Value>) -> Option<Vec<DataAssetColumn>> {
-    let ts = options?.get("timeseries")?;
-    let time_field = read_text_json(ts.get("timeField"), MAX_COLUMN_NAME_LENGTH);
-    if time_field.is_empty() {
-        return None;
-    }
-    let meta_field = read_text_json(ts.get("metaField"), MAX_COLUMN_NAME_LENGTH);
-    let mut cols = vec![DataAssetColumn {
-        name: time_field,
-        data_type: "date".to_string(),
-        is_nullable: false,
-        position: 1,
-    }];
-    if !meta_field.is_empty() {
-        cols.push(DataAssetColumn {
-            name: meta_field,
-            data_type: "mixed".to_string(),
-            is_nullable: true,
-            position: 2,
-        });
-    }
-    Some(cols)
 }
 
 /// Builds the `$sort`/`$limit`/`$facet` pipeline for sampling the newest 100 documents
@@ -464,6 +453,7 @@ pub struct MongoCatalog {
     databases: Vec<String>,
     view_edges: Vec<CollectedLineageEdge>,
     is_complete: bool,
+    mode: EngineSecurityMode,
 }
 
 /// One approved address to try: the name of its host, and the options for it alone.
@@ -481,9 +471,10 @@ struct MongoCandidate {
 ///   `load_balanced == Some(true)` (which itself connects only to its single seed), preventing
 ///   attacker-controlled replica-set `hello`/`ismaster` responses from redirecting the driver to
 ///   internal addresses.
-fn pin_mongo_client_options(
+async fn pin_mongo_client_options(
     base: &ClientOptions,
-    approved: &ApprovedHosts<'_>,
+    hosts: &dyn Hosts,
+    mode: EngineSecurityMode,
 ) -> Result<Vec<MongoCandidate>, EngineError> {
     if base.hosts.is_empty() {
         return Err(EngineError::plain(
@@ -494,12 +485,15 @@ fn pin_mongo_client_options(
     for addr in &base.hosts {
         match addr {
             ServerAddress::Tcp { host, port } => {
-                let addrs = approved
-                    .addresses_of(host)
-                    .filter(|list| !list.is_empty())
-                    .ok_or_else(|| {
-                        EngineError::plain(format!("Database host {host} could not be reached."))
-                    })?;
+                let addrs = hosts
+                    .addresses(host, port.unwrap_or(DEFAULT_PORT))
+                    .await
+                    .map_err(EngineError::plain)?;
+                if addrs.is_empty() {
+                    return Err(EngineError::plain(format!(
+                        "Database host {host} could not be reached."
+                    )));
+                }
                 for ip in addrs {
                     let mut candidate = base.clone();
                     candidate.hosts = vec![ServerAddress::Tcp {
@@ -520,8 +514,13 @@ fn pin_mongo_client_options(
             }
             #[cfg(unix)]
             ServerAddress::Unix { .. } => {
+                if mode == EngineSecurityMode::Server {
+                    return Err(EngineError::plain(
+                        "A database reached through a local socket cannot be connected from OneUptime's servers. Connect it through a probe.",
+                    ));
+                }
                 return Err(EngineError::plain(
-                    "A database reached through a local socket cannot be connected from OneUptime's servers. Connect it through a probe.",
+                    "Unsupported MongoDB server address type.",
                 ));
             }
             _ => {
@@ -542,17 +541,19 @@ fn pin_mongo_client_options(
 impl MongoCatalog {
     pub async fn open(
         connection_string: &str,
-        approved: &ApprovedHosts<'_>,
+        hosts: &dyn Hosts,
+        mode: EngineSecurityMode,
     ) -> Result<Self, EngineError> {
         let parsed_uri = read_mongo_uri(connection_string)
             .ok_or_else(|| EngineError::plain("Not a valid MongoDB connection string."))?;
         // Fail closed before the string is parsed (which performs SRV lookups for mongodb+srv://)
         // if any seed host in the URI lacks approved addresses.
         for seed in &parsed_uri.hosts {
-            if approved
-                .addresses_of(&seed.host)
-                .is_none_or(<[std::net::IpAddr]>::is_empty)
-            {
+            let addrs = hosts
+                .addresses(&seed.host, seed.port.unwrap_or(DEFAULT_PORT))
+                .await
+                .map_err(EngineError::plain)?;
+            if addrs.is_empty() {
                 return Err(EngineError::plain(format!(
                     "Database host {} could not be reached.",
                     seed.host
@@ -572,7 +573,7 @@ impl MongoCatalog {
         ));
         base_options.retry_writes = Some(false);
 
-        let candidates = pin_mongo_client_options(&base_options, approved)?;
+        let candidates = pin_mongo_client_options(&base_options, hosts, mode).await?;
         let named = parsed_uri.database;
         let mut last_error: Option<EngineError> = None;
 
@@ -617,6 +618,7 @@ impl MongoCatalog {
                         databases,
                         view_edges: Vec::new(),
                         is_complete: false,
+                        mode,
                     });
                 }
                 Err(e) => {
@@ -842,10 +844,7 @@ impl MongoCatalog {
 
 #[async_trait]
 impl CatalogSession for MongoCatalog {
-    async fn read(
-        &mut self,
-        options: &TableHealthCollectOptions,
-    ) -> Result<CatalogRead, EngineError> {
+    async fn read(&mut self, options: &EngineCollectOptions) -> Result<CatalogRead, EngineError> {
         let excluded = read_exclusions(&options.exclusions);
         let mut warnings = Vec::new();
         let mut tables = Vec::new();
@@ -960,7 +959,7 @@ impl CatalogSession for MongoCatalog {
 
     async fn read_lineage(
         &mut self,
-        _options: &TableHealthCollectOptions,
+        _options: &EngineCollectOptions,
     ) -> Result<LineageRead, EngineError> {
         Ok(LineageRead {
             edges: self
@@ -980,7 +979,10 @@ impl CatalogSession for MongoCatalog {
         _params: &[String],
         _limits: Option<&CheckLimits>,
     ) -> Result<Vec<Row>, EngineError> {
-        let statement = read_mongo_check_statement(sql)?;
+        let statement = match self.mode {
+            EngineSecurityMode::Server => read_mongo_check_statement(sql)?,
+            EngineSecurityMode::Probe => read_mongo_check_statement_for_probe(sql)?,
+        };
         let db_name = if !statement.database.is_empty() {
             statement.database.as_str()
         } else {
@@ -1093,6 +1095,19 @@ mod tests {
             r#"{"database":"shop","collection":"orders","pipeline":[{"$count":"value"}],"emptyValue":0}"#
         )
         .is_ok());
+        // Both modes allow $lookup (used by Orphan Count checks); probe mode additionally refuses
+        // server-wide admin stages such as $currentOp, and both modes refuse write stages ($out).
+        let lookup_stmt = r#"{"database":"shop","collection":"orders","pipeline":[{"$lookup":{"from":"users","localField":"userId","foreignField":"_id","as":"u"}}]}"#;
+        assert!(read_mongo_check_statement(lookup_stmt).is_ok());
+        assert!(read_mongo_check_statement_for_probe(lookup_stmt).is_ok());
+        assert!(read_mongo_check_statement_for_probe(
+            r#"{"database":"shop","collection":"orders","pipeline":[{"$currentOp":{}}]}"#,
+        )
+        .is_err());
+        assert!(read_mongo_check_statement_for_probe(
+            r#"{"database":"shop","collection":"orders","pipeline":[{"$out":"evil"}]}"#,
+        )
+        .is_err());
         // Fail closed when a forbidden operator is buried beyond nesting depth 50.
         for op in ["$out", "$merge", "$function", "$accumulator", "$where"] {
             let mut nested = json!({ op: "evil" });
@@ -1150,21 +1165,29 @@ mod tests {
 
     #[tokio::test]
     async fn mongo_pinning_fails_closed_rewrites_hosts_and_enforces_direct_connection() {
-        let empty = ApprovedHosts::default();
+        let empty = crate::engines::TestApprovedHosts::default();
         // Unapproved seed host fails closed before the string is parsed or any socket connect.
-        let err = MongoCatalog::open("mongodb://u:p@db.test.invalid:27017/shop", &empty)
-            .await
-            .err()
-            .map(EngineError::into_message);
+        let err = MongoCatalog::open(
+            "mongodb://u:p@db.test.invalid:27017/shop",
+            &empty,
+            EngineSecurityMode::Server,
+        )
+        .await
+        .err()
+        .map(EngineError::into_message);
         assert_eq!(
             err.as_deref(),
             Some("Database host db.test.invalid could not be reached.")
         );
         // Unapproved SRV host also fails closed immediately without DNS lookup.
-        let srv_err = MongoCatalog::open("mongodb+srv://u:p@cluster.test.invalid/shop", &empty)
-            .await
-            .err()
-            .map(EngineError::into_message);
+        let srv_err = MongoCatalog::open(
+            "mongodb+srv://u:p@cluster.test.invalid/shop",
+            &empty,
+            EngineSecurityMode::Server,
+        )
+        .await
+        .err()
+        .map(EngineError::into_message);
         assert_eq!(
             srv_err.as_deref(),
             Some("Database host cluster.test.invalid could not be reached.")
@@ -1186,12 +1209,16 @@ mod tests {
         base.repl_set_name = Some("rs0".to_string());
 
         // Missing approval for the second host fails closed.
-        let mut partial = ApprovedHosts::default();
+        let mut partial = crate::engines::TestApprovedHosts::default();
         partial.approve(
             "db1.example.com",
             vec![std::net::IpAddr::from([198, 51, 100, 1])],
         );
-        assert!(pin_mongo_client_options(&base, &partial).is_err());
+        assert!(
+            pin_mongo_client_options(&base, &partial, EngineSecurityMode::Server)
+                .await
+                .is_err()
+        );
 
         // Both hosts approved: produces pinned IP-only candidates with direct_connection=true.
         let mut both = partial;
@@ -1199,7 +1226,7 @@ mod tests {
             "db2.example.com",
             vec![std::net::IpAddr::from([198, 51, 100, 2])],
         );
-        let pinned = pin_mongo_client_options(&base, &both);
+        let pinned = pin_mongo_client_options(&base, &both, EngineSecurityMode::Server).await;
         assert!(pinned.is_ok());
         if let Ok(candidates) = pinned {
             assert_eq!(candidates.len(), 2);
@@ -1232,7 +1259,7 @@ mod tests {
             port: Some(27017),
         }];
         lb.load_balanced = Some(true);
-        let lb_pinned = pin_mongo_client_options(&lb, &both);
+        let lb_pinned = pin_mongo_client_options(&lb, &both, EngineSecurityMode::Server).await;
         assert!(lb_pinned.is_ok());
         if let Ok(candidates) = lb_pinned {
             assert_eq!(candidates.len(), 1);
@@ -1247,7 +1274,11 @@ mod tests {
             unix_opts.hosts = vec![ServerAddress::Unix {
                 path: std::path::PathBuf::from("/tmp/mongodb-27017.sock"),
             }];
-            assert!(pin_mongo_client_options(&unix_opts, &both).is_err());
+            assert!(
+                pin_mongo_client_options(&unix_opts, &both, EngineSecurityMode::Server)
+                    .await
+                    .is_err()
+            );
         }
     }
 
@@ -1665,10 +1696,14 @@ mod tests {
             };
             let answer = ou_mongodb_relay::testing::nested_answer(&hello, levels)?;
             let port = ou_mongodb_relay::testing::serve(answer).await?;
-            let mut approved = ApprovedHosts::default();
+            let mut approved = crate::engines::TestApprovedHosts::default();
             approved.approve("127.0.0.1", vec![std::net::IpAddr::from([127, 0, 0, 1])]);
             let address = format!("mongodb://127.0.0.1:{port}/shop");
-            std::io::Result::Ok(MongoCatalog::open(&address, &approved).await.map(|_| ()))
+            std::io::Result::Ok(
+                MongoCatalog::open(&address, &approved, EngineSecurityMode::Server)
+                    .await
+                    .map(|_| ()),
+            )
         })?
     }
 
@@ -1693,26 +1728,32 @@ mod tests {
         let Some((port, handle)) = spawn_fake_mongo_server().await else {
             return;
         };
-        let mut approved = ApprovedHosts::default();
+        let mut approved = crate::engines::TestApprovedHosts::default();
         approved.approve("127.0.0.1", vec![std::net::IpAddr::from([127, 0, 0, 1])]);
 
         // Unapproved / invalid URI fail closed.
-        assert!(MongoCatalog::open("not-a-uri", &approved).await.is_err());
         assert!(
-            MongoCatalog::open("mongodb://unapproved.example.com:27017/shop", &approved)
+            MongoCatalog::open("not-a-uri", &approved, EngineSecurityMode::Server)
                 .await
                 .is_err()
         );
+        assert!(MongoCatalog::open(
+            "mongodb://unapproved.example.com:27017/shop",
+            &approved,
+            EngineSecurityMode::Server
+        )
+        .await
+        .is_err());
 
         // 1. Open without database name -> lists databases (filtering system DBs), then reads
         //    normal ($jsonSchema + sampled), fallback ($collStats denied -> count), timeseries,
         //    view (lineage edge!), fallback list_collection_names, broken_db warning, exclusion!
         let url_all = format!("mongodb://127.0.0.1:{port}");
-        let opened = MongoCatalog::open(&url_all, &approved).await;
+        let opened = MongoCatalog::open(&url_all, &approved, EngineSecurityMode::Server).await;
         assert!(opened.is_ok(), "failed to open fake mongo: {opened:?}");
         if let Ok(mut cat) = opened {
             assert!(format!("{cat:?}").contains("MongoCatalog"));
-            let mut opts = TableHealthCollectOptions::new();
+            let mut opts = EngineCollectOptions::new();
             opts.exclusions = vec!["excluded_db".to_string()];
             let read = cat.read(&opts).await;
             assert!(read.is_ok(), "read failed: {read:?}");
@@ -1796,10 +1837,10 @@ mod tests {
 
         // 2. Open WITH named database -> runs ping command and caps max_tables cleanly.
         let url_db = format!("mongodb://127.0.0.1:{port}/shop");
-        let opened_db = MongoCatalog::open(&url_db, &approved).await;
+        let opened_db = MongoCatalog::open(&url_db, &approved, EngineSecurityMode::Server).await;
         assert!(opened_db.is_ok());
         if let Ok(mut cat) = opened_db {
-            let mut opts = TableHealthCollectOptions::new();
+            let mut opts = EngineCollectOptions::new();
             opts.max_tables = 1;
             let read = cat.read(&opts).await;
             assert!(read.is_ok());
@@ -1811,10 +1852,11 @@ mod tests {
 
         // 3. When the only database cannot be listed, fail the collection rather than reporting 0 tables.
         let url_broken = format!("mongodb://127.0.0.1:{port}/broken_db");
-        let opened_broken = MongoCatalog::open(&url_broken, &approved).await;
+        let opened_broken =
+            MongoCatalog::open(&url_broken, &approved, EngineSecurityMode::Server).await;
         assert!(opened_broken.is_ok());
         if let Ok(mut cat) = opened_broken {
-            let err = cat.read(&TableHealthCollectOptions::new()).await;
+            let err = cat.read(&EngineCollectOptions::new()).await;
             assert!(
                 err.is_err(),
                 "expected collection failure when no database could be listed"

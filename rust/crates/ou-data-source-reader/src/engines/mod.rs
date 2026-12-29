@@ -13,32 +13,36 @@ pub mod dataverse;
 pub mod http;
 pub mod mongodb;
 pub mod oracle;
+pub mod pg_hosts;
 pub mod redshift;
 pub mod snowflake;
 pub mod sql_server;
 
-use crate::data_observability::asset_facts::{data_table_key, DataAssetColumn};
-use crate::data_observability::bi::tables::{
-    read_sql_tables_for_dialect, BiTableDefaults, SqlTableDialect,
-};
-use crate::data_observability::check_planner::CheckLimits;
-use crate::data_observability::collection::ApprovedHosts;
-use crate::data_observability::engines::http::EngineError;
-use crate::data_observability::js::{clamp_utf16, js_trim};
-use crate::data_observability::lineage::columns::ColumnMapping;
-use crate::data_observability::skipped_tables::SkippedTables;
-use crate::data_observability::spend_ingest::CollectedJobSpend;
-use crate::data_observability::table_health::{
-    CollectedLineageEdge, TableHealthCollectOptions, MAX_LINEAGE_EDGES_PER_COLLECTION,
-};
+use crate::engines::http::EngineError;
+use crate::skipped_tables::SkippedTables;
+use crate::spend::CollectedJobSpend;
+use crate::sql_tables::{read_sql_tables_for_dialect, BiTableDefaults, SqlTableDialect};
+use crate::warehouse::ColumnMappingWire;
 use async_trait::async_trait;
+pub use ou_database_agent::check_types::asset_kind;
+pub use ou_database_agent::js::{js_trim, utf16_prefix};
+pub use ou_database_agent::rows::{is_table_excluded as is_excluded, read_exclusions};
 use ou_database_agent::rows::{Cell, Row};
+pub use ou_database_agent::statements::catalog_key as data_table_key;
+pub use ou_database_agent::work::{DatabaseAgentColumn as DataAssetColumn, VIEW_DEFINITION_SOURCE};
+/// Lineage source for database query history (`DataAssetLineageSource.QueryHistory`).
+pub const QUERY_HISTORY_SOURCE: &str = "Query History";
+use ou_http_kit::Hosts;
 use ou_security_connectors::ConnectorTransport;
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
+
+/// Column-to-column lineage mapping carried by engine lineage edges.
+pub type ColumnMapping = ColumnMappingWire;
 
 /// Application name sent to database servers where supported.
 pub const APPLICATION_NAME: &str = "OneUptime Data Observability";
@@ -58,6 +62,162 @@ pub const MAX_COLUMN_TYPE_LENGTH: usize = 120;
 pub const MAX_SEEN_BY_LENGTH: usize = 100;
 /// Maximum unwatched tables reported in one snapshot.
 pub const MAX_UNWATCHED_TABLES_PER_COLLECTION: usize = 10_000;
+/// The most tables one collection reads.
+pub const MAX_TABLES_PER_COLLECTION: usize = 5_000;
+/// The most columns one collection reads.
+pub const MAX_COLUMNS_PER_COLLECTION: usize = 200_000;
+/// The most columns kept on one data asset.
+pub const MAX_COLUMNS_PER_DATA_ASSET: usize = 1600;
+/// The most lineage edges one collection reports.
+pub const MAX_LINEAGE_EDGES_PER_COLLECTION: usize = 5_000;
+/// The query history a store's first collection reads, and the most any collection reads.
+pub const MAX_QUERY_HISTORY_LOOKBACK_IN_SECONDS: i64 = 7 * 24 * 60 * 60;
+/// What a read replica cannot say, as its database's warning.
+pub const READ_REPLICA_WARNING: &str = "This is a read replica. It does not count the writes it replays, or the reads on its primary, so a table's last change comes from its rows and size, and its reads are left out. Connect the primary to count both.";
+
+/// Clamps `text` to at most `max_units` UTF-16 code units, matching JavaScript's `.slice(0, n)`.
+pub fn clamp_utf16(text: &str, max_units: usize) -> Cow<'_, str> {
+    Cow::Borrowed(utf16_prefix(text, max_units))
+}
+
+/// Strips `prefix` from `text` case-insensitively (ASCII only).
+pub fn strip_prefix_ascii_case<'t>(text: &'t str, prefix: &str) -> Option<&'t str> {
+    let start = text.get(..prefix.len())?;
+    start
+        .eq_ignore_ascii_case(prefix)
+        .then(|| text.get(prefix.len()..))
+        .flatten()
+}
+
+/// Returns `true` when `region` is a valid AWS region across standard, China, GovCloud, and ISO
+/// partitions (`us-east-1`, `cn-northwest-1`, `us-gov-west-1`, `us-iso-east-1`, etc.).
+pub fn is_aws_region(region: &str) -> bool {
+    let parts: Vec<&str> = region.split('-').collect();
+    let (prefix, middle, suffix) = match parts.as_slice() {
+        [p, m, s] => (*p, *m, *s),
+        [p, "gov" | "iso" | "isob" | "isoe" | "isof", m, s] => (*p, *m, *s),
+        _ => return false,
+    };
+    prefix.len() == 2
+        && prefix.bytes().all(|b| b.is_ascii_lowercase())
+        && (2..=12).contains(&middle.len())
+        && middle.bytes().all(|b| b.is_ascii_lowercase())
+        && (1..=2).contains(&suffix.len())
+        && suffix.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn is_gcp_project_segment(segment: &str, min_len: usize) -> bool {
+    let bytes = segment.as_bytes();
+    (min_len..=30).contains(&bytes.len())
+        && bytes.first().is_some_and(u8::is_ascii_lowercase)
+        && bytes
+            .last()
+            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+}
+
+fn is_gcp_domain_prefix(domain: &str) -> bool {
+    if domain.is_empty() || !domain.contains('.') {
+        return false;
+    }
+    domain.split('.').all(|label| {
+        let bytes = label.as_bytes();
+        !bytes.is_empty()
+            && bytes.len() <= 63
+            && bytes
+                .first()
+                .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+            && bytes
+                .last()
+                .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+            && bytes
+                .iter()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+    })
+}
+
+/// Returns `true` when `project_id` is a valid Google Cloud project ID (standard or domain-scoped).
+pub fn is_valid_gcp_project_id(project_id: &str) -> bool {
+    if project_id.len() > 63 {
+        return false;
+    }
+    if let Some((domain, project)) = project_id.split_once(':') {
+        !project.contains(':') && is_gcp_domain_prefix(domain) && is_gcp_project_segment(project, 1)
+    } else {
+        is_gcp_project_segment(project_id, 4)
+    }
+}
+
+/// Whether the engine is opening a connection from OneUptime's server (which refuses local
+/// filesystem driver parameters and local Unix sockets) or from a customer-hosted custom probe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EngineSecurityMode {
+    /// OneUptime server: refuses local driver file parameters and local sockets.
+    Server,
+    /// Customer-hosted custom probe: allows customer-side driver TLS files while still enforcing
+    /// host pinning / SSRF policy through [`Hosts`].
+    Probe,
+}
+
+/// Limits passed to [`CatalogSession::read_aggregate`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CheckLimits {
+    /// Maximum bytes the query may scan, where the warehouse bills by bytes scanned.
+    pub max_bytes_scanned: Option<u64>,
+}
+
+/// Collection options passed to [`CatalogSession::read`] and [`CatalogSession::read_lineage`].
+#[derive(Debug, Clone, Default)]
+pub struct EngineCollectOptions {
+    /// Maximum tables to read.
+    pub max_tables: usize,
+    /// Maximum columns to read.
+    pub max_columns: usize,
+    /// Store scan exclusions (`schema` or `schema.table`).
+    pub exclusions: Vec<String>,
+    /// Query history lookback window in seconds (`0` disables query-history lineage).
+    pub query_history_lookback_in_seconds: i64,
+    /// Tables refused at earlier collections (`tableHealthSkippedTables`).
+    pub skipped_tables: Option<SkippedTables>,
+    /// Tables explicitly watched on the store (`watchedTables`, Dataverse).
+    pub watched_tables: Vec<String>,
+}
+
+impl EngineCollectOptions {
+    /// Default collection limits (`MAX_TABLES_PER_COLLECTION`, `MAX_COLUMNS_PER_COLLECTION`).
+    pub fn new() -> Self {
+        Self {
+            max_tables: MAX_TABLES_PER_COLLECTION,
+            max_columns: MAX_COLUMNS_PER_COLLECTION,
+            ..Self::default()
+        }
+    }
+}
+
+/// One lineage edge collected by a Data Observability engine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CollectedLineageEdge {
+    /// `Query History` or `View Definition`.
+    pub source: String,
+    /// Upstream table's database when it belongs to another database.
+    pub upstream_database: Option<String>,
+    /// Upstream table's schema.
+    pub upstream_schema: String,
+    /// Upstream table name.
+    pub upstream_table: String,
+    /// Downstream table's schema.
+    pub downstream_schema: String,
+    /// Downstream table name.
+    pub downstream_table: String,
+    /// Seconds since the last query moving data ended (`None` for views).
+    pub seconds_since_seen: Option<u64>,
+    /// User/actor whose queries moved data (`None` for views).
+    pub seen_by: Option<String>,
+    /// Column-to-column lineage mappings when known.
+    pub column_mappings: Vec<ColumnMapping>,
+}
 
 /// A table still in the database that is no longer watched (`UnwatchedTable`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,15 +286,12 @@ pub struct SpendRead {
 #[async_trait]
 pub trait CatalogSession: Send {
     /// Reads tables, views, columns, and per-table health statistics.
-    async fn read(
-        &mut self,
-        options: &TableHealthCollectOptions,
-    ) -> Result<CatalogRead, EngineError>;
+    async fn read(&mut self, options: &EngineCollectOptions) -> Result<CatalogRead, EngineError>;
 
     /// Reads view and/or query-history lineage.
     async fn read_lineage(
         &mut self,
-        _options: &TableHealthCollectOptions,
+        _options: &EngineCollectOptions,
     ) -> Result<LineageRead, EngineError> {
         Ok(LineageRead::default())
     }
@@ -142,7 +299,7 @@ pub trait CatalogSession: Send {
     /// Reads warehouse job spend (Snowflake, BigQuery).
     async fn read_spend(
         &mut self,
-        _options: &TableHealthCollectOptions,
+        _options: &EngineCollectOptions,
     ) -> Result<SpendRead, EngineError> {
         Ok(SpendRead::default())
     }
@@ -164,21 +321,22 @@ pub trait CatalogSession: Send {
     async fn close(self: Box<Self>);
 }
 
-/// Opens a [`CatalogSession`] for any of the 10 engines added in this module (`sqlserver`,
+/// Opens a [`CatalogSession`] for any of the 10 shared Data Observability engines (`sqlserver`,
 /// `redshift`, `clickhouse`, `snowflake`, `bigquery`, `databricks`, `athena`, `oracle`,
 /// `mongodb`, `dataverse`).
 pub async fn open_engine_catalog(
     engine: &str,
     connection_string: &str,
-    approved: &ApprovedHosts<'_>,
+    hosts: &dyn Hosts,
     transport: Arc<dyn ConnectorTransport>,
+    mode: EngineSecurityMode,
 ) -> Result<Box<dyn CatalogSession>, EngineError> {
     match engine {
         "sqlserver" => Ok(Box::new(
-            sql_server::SqlServerCatalog::open(connection_string, approved, transport).await?,
+            sql_server::SqlServerCatalog::open(connection_string, hosts, transport).await?,
         )),
         "redshift" => Ok(Box::new(
-            redshift::RedshiftCatalog::open(connection_string, approved).await?,
+            redshift::RedshiftCatalog::open(connection_string, hosts, mode).await?,
         )),
         "clickhouse" => Ok(Box::new(
             clickhouse::ClickHouseCatalog::open(connection_string, transport).await?,
@@ -196,16 +354,14 @@ pub async fn open_engine_catalog(
             athena::AthenaCatalog::open(connection_string, transport).await?,
         )),
         "oracle" => Ok(Box::new(
-            oracle::OracleCatalog::open(connection_string, approved).await?,
+            oracle::OracleCatalog::open(connection_string, hosts).await?,
         )),
         "mongodb" => Ok(Box::new(
-            mongodb::MongoCatalog::open(connection_string, approved).await?,
+            mongodb::MongoCatalog::open(connection_string, hosts, mode).await?,
         )),
-        "dataverse" => Ok(Box::new(dataverse::DataverseCatalog::open(
-            connection_string,
-            approved,
-            transport,
-        )?)),
+        "dataverse" => Ok(Box::new(
+            dataverse::DataverseCatalog::open(connection_string, hosts, transport).await?,
+        )),
         other => Err(EngineError::plain(format!(
             "Data Observability cannot collect {other} databases yet."
         ))),
@@ -241,21 +397,6 @@ pub fn read_count_cell(cell: &Cell) -> Option<u64> {
 pub fn read_count_json(value: Option<&Value>) -> Option<u64> {
     let cell = json_value_to_cell(value?);
     read_count_cell(&cell)
-}
-
-/// Parses a non-negative finite floating-point number from a JSON [`Value`].
-pub fn read_f64_json(value: Option<&Value>) -> Option<f64> {
-    match value? {
-        Value::Number(n) => n.as_f64().filter(|v| v.is_finite() && *v >= 0.0),
-        Value::String(s) => {
-            let t = js_trim(s);
-            (!t.is_empty())
-                .then(|| t.parse::<f64>().ok())
-                .flatten()
-                .filter(|v| v.is_finite() && *v >= 0.0)
-        }
-        _ => None,
-    }
 }
 
 /// Reads a string from a [`Cell`], clamped to `max_length` UTF-16 units (`readText`).
@@ -448,10 +589,6 @@ pub struct SqlTableRef {
     pub table: String,
 }
 
-pub fn extract_sql_tables(sql: &str) -> Vec<SqlTableRef> {
-    extract_sql_tables_for_dialect(sql, SqlTableDialect::Generic)
-}
-
 /// Extracts SQL table references (`FROM`/`JOIN`) from a view definition using dialect-specific
 /// lexical rules (`SqlTableDialect`).
 pub fn extract_sql_tables_for_dialect(sql: &str, dialect: SqlTableDialect) -> Vec<SqlTableRef> {
@@ -466,14 +603,49 @@ pub fn extract_sql_tables_for_dialect(sql: &str, dialect: SqlTableDialect) -> Ve
 }
 
 /// Clamps `options.query_history_lookback_in_seconds` as Node's `readLookback`.
-pub fn read_lookback(options: &TableHealthCollectOptions) -> u64 {
+pub fn read_lookback(options: &EngineCollectOptions) -> u64 {
     let raw = options.query_history_lookback_in_seconds;
     if raw <= 0 {
         0
     } else {
-        (raw as u64).min(
-            crate::data_observability::table_health::MAX_QUERY_HISTORY_LOOKBACK_IN_SECONDS as u64,
-        )
+        (raw as u64).min(MAX_QUERY_HISTORY_LOOKBACK_IN_SECONDS as u64)
+    }
+}
+
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct TestApprovedHosts {
+    addresses: std::collections::BTreeMap<String, Vec<std::net::IpAddr>>,
+}
+
+#[cfg(test)]
+impl TestApprovedHosts {
+    pub(crate) fn approve(&mut self, host: &str, addresses: Vec<std::net::IpAddr>) {
+        let bare = host
+            .trim()
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
+        self.addresses.insert(bare, addresses);
+    }
+}
+
+#[cfg(test)]
+#[async_trait]
+impl Hosts for TestApprovedHosts {
+    async fn addresses(&self, host: &str, _port: u16) -> Result<Vec<std::net::IpAddr>, String> {
+        let bare = host
+            .trim()
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
+        let list = self.addresses.get(&bare).cloned().unwrap_or_default();
+        if list.is_empty() {
+            return Err(format!("Database host {host} could not be reached."));
+        }
+        Ok(list)
     }
 }
 
@@ -505,10 +677,6 @@ mod tests {
             read_count_json(Some(&json!(18_000_000_000_000_000_000u64))),
             Some(18_000_000_000_000_000_000)
         );
-        assert_eq!(read_f64_json(Some(&json!(1.25))), Some(1.25));
-        assert_eq!(read_f64_json(Some(&json!(" 2.5 "))), Some(2.5));
-        assert_eq!(read_f64_json(Some(&json!(-1.0))), None);
-        assert_eq!(read_f64_json(Some(&json!(true))), None);
 
         // read_text_cell, read_text_json, stringify_json, json_value_to_cell, read_nullable_cell.
         let now = Utc::now();
@@ -555,26 +723,42 @@ mod tests {
         // open_engine_catalog dispatches unsupported engine & fails closed for sqlserver/oracle/mongodb.
         let transport: Arc<dyn ConnectorTransport> =
             FakeApi::new(|_, _| Ok(answer(200, &json!({}))));
-        let empty = ApprovedHosts::default();
-        assert!(
-            open_engine_catalog("unknown_db", "", &empty, Arc::clone(&transport))
-                .await
-                .is_err()
-        );
-        assert!(
-            open_engine_catalog("sqlserver", "not-valid", &empty, Arc::clone(&transport))
-                .await
-                .is_err()
-        );
-        assert!(
-            open_engine_catalog("oracle", "not-valid", &empty, Arc::clone(&transport))
-                .await
-                .is_err()
-        );
-        assert!(
-            open_engine_catalog("mongodb", "not-valid", &empty, Arc::clone(&transport))
-                .await
-                .is_err()
-        );
+        let empty = TestApprovedHosts::default();
+        assert!(open_engine_catalog(
+            "unknown_db",
+            "",
+            &empty,
+            Arc::clone(&transport),
+            EngineSecurityMode::Server,
+        )
+        .await
+        .is_err());
+        assert!(open_engine_catalog(
+            "sqlserver",
+            "not-valid",
+            &empty,
+            Arc::clone(&transport),
+            EngineSecurityMode::Server,
+        )
+        .await
+        .is_err());
+        assert!(open_engine_catalog(
+            "oracle",
+            "not-valid",
+            &empty,
+            Arc::clone(&transport),
+            EngineSecurityMode::Server,
+        )
+        .await
+        .is_err());
+        assert!(open_engine_catalog(
+            "mongodb",
+            "not-valid",
+            &empty,
+            Arc::clone(&transport),
+            EngineSecurityMode::Server,
+        )
+        .await
+        .is_err());
     }
 }

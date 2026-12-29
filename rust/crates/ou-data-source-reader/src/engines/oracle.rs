@@ -5,21 +5,16 @@
 //! statement of the collection. Every query runs inside a transaction that is only read and
 //! rolled back, bounded by `STATEMENT_TIMEOUT`.
 
-use crate::data_observability::asset_facts::{asset_kind, data_table_key};
-use crate::data_observability::check_planner::CheckLimits;
-use crate::data_observability::collection::ApprovedHosts;
-use crate::data_observability::engines::http::EngineError;
-use crate::data_observability::engines::{
-    read_column_row, read_count_cell, read_text_cell, read_view_lineage, CatalogRead,
-    CatalogSession, LineageRead, RawTable, CONNECT_TIMEOUT, MAX_IDENTIFIER_LENGTH,
-    STATEMENT_TIMEOUT,
-};
-use crate::data_observability::js::clamp_utf16;
-use crate::data_observability::table_health::{
-    TableHealthCollectOptions, MAX_COLUMNS_PER_COLLECTION, MAX_LINEAGE_EDGES_PER_COLLECTION,
+use crate::engines::http::EngineError;
+use crate::engines::{
+    asset_kind, clamp_utf16, data_table_key, read_column_row, read_count_cell, read_text_cell,
+    read_view_lineage, CatalogRead, CatalogSession, CheckLimits, EngineCollectOptions, LineageRead,
+    RawTable, CONNECT_TIMEOUT, MAX_COLUMNS_PER_COLLECTION, MAX_IDENTIFIER_LENGTH,
+    MAX_LINEAGE_EDGES_PER_COLLECTION, STATEMENT_TIMEOUT,
 };
 use async_trait::async_trait;
 use ou_database_agent::rows::Row;
+use ou_http_kit::Hosts;
 use ou_oracle_reader::{Bind as OracleBind, Limits, OracleDatabase, OracleSettings};
 use std::collections::{HashMap, HashSet};
 
@@ -53,16 +48,13 @@ pub struct OracleCatalog {
 }
 
 impl OracleCatalog {
-    pub async fn open(
-        connection_string: &str,
-        approved: &ApprovedHosts<'_>,
-    ) -> Result<Self, EngineError> {
+    pub async fn open(connection_string: &str, hosts: &dyn Hosts) -> Result<Self, EngineError> {
         let settings = OracleSettings::read(connection_string).map_err(EngineError::plain)?;
         let limits = Limits {
             connect: CONNECT_TIMEOUT,
             statement: STATEMENT_TIMEOUT,
         };
-        let opened = OracleDatabase::open(&settings, approved, limits).await;
+        let opened = OracleDatabase::open(&settings, hosts, limits).await;
         Ok(Self {
             session: Box::new(opened.map_err(EngineError::plain)?),
         })
@@ -78,7 +70,7 @@ impl OracleCatalog {
 impl CatalogSession for OracleCatalog {
     async fn read_lineage(
         &mut self,
-        options: &TableHealthCollectOptions,
+        options: &EngineCollectOptions,
     ) -> Result<LineageRead, EngineError> {
         let limit = options.max_tables.min(MAX_LINEAGE_EDGES_PER_COLLECTION) as i64;
         let sql = format!(
@@ -99,10 +91,7 @@ impl CatalogSession for OracleCatalog {
         )
     }
 
-    async fn read(
-        &mut self,
-        options: &TableHealthCollectOptions,
-    ) -> Result<CatalogRead, EngineError> {
+    async fn read(&mut self, options: &EngineCollectOptions) -> Result<CatalogRead, EngineError> {
         let mut warnings = Vec::new();
         let mut materialized = HashSet::new();
 
@@ -296,9 +285,8 @@ impl std::fmt::Debug for OracleCatalog {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data_observability::collection::{database_connection_approval, DatabaseHostGuard};
+    use crate::engines::TestApprovedHosts;
     use ou_database_agent::rows::Cell;
-    use ou_http_kit::Hosts;
     use std::net::IpAddr;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
@@ -392,7 +380,7 @@ mod tests {
     async fn a_catalog_is_read_with_its_sizes_columns_lineage_and_checks() -> TestResult {
         let (mut read, is_closed) = catalog(everything);
         assert!(format!("{read:?}").contains("OracleCatalog"));
-        let options = TableHealthCollectOptions::new();
+        let options = EngineCollectOptions::new();
         let found = read
             .read(&options)
             .await
@@ -446,7 +434,7 @@ mod tests {
             }
             Ok(vec![named("APP", "T1", &[("size_bytes", Cell::Int(1024))])])
         });
-        let found = read.read(&TableHealthCollectOptions::new()).await;
+        let found = read.read(&EngineCollectOptions::new()).await;
         let found = found.map_err(EngineError::into_message)?;
         assert_eq!(found.warnings.len(), 3, "{:?}", found.warnings);
         assert_eq!(found.tables[0].size_in_bytes, Some(1024));
@@ -459,15 +447,15 @@ mod tests {
     #[tokio::test]
     async fn a_catalog_whose_tables_cannot_be_read_is_an_error() {
         let (mut read, _) = catalog(|_, _| Err("ORA-00942: no privileges".to_string()));
-        let found = read.read(&TableHealthCollectOptions::new()).await;
+        let found = read.read(&EngineCollectOptions::new()).await;
         let why = found.err().map(EngineError::into_message);
         assert!(why.is_some_and(|why| why.contains("ORA-00942")));
     }
 
     #[tokio::test]
     async fn a_connection_that_cannot_be_read_or_made_says_why() {
-        let nowhere = ApprovedHosts::default();
-        let mut approved = ApprovedHosts::default();
+        let nowhere = TestApprovedHosts::default();
+        let mut approved = TestApprovedHosts::default();
         approved.approve("db.example.com", vec![IpAddr::from([198, 51, 100, 1])]);
         let named = "oracle://u:p@db.example.com:1521/ORCL";
         for (saved, hosts, said) in [
@@ -492,46 +480,16 @@ mod tests {
         }
     }
 
-    /// A guard that lets one host through.
-    #[derive(Debug)]
-    struct OneHost;
-
-    #[async_trait]
-    impl DatabaseHostGuard for OneHost {
-        async fn refusal(&self, host: &str) -> Option<String> {
-            (host != "198.51.100.7").then(|| format!("{host} is not allowed"))
-        }
-    }
-
-    #[tokio::test]
-    async fn a_host_is_reached_where_the_guard_approved_it_and_any_other_is_asked_for() -> TestResult
-    {
-        let mut nobody_to_ask = ApprovedHosts::default();
-        let approved = vec![
-            IpAddr::from([198, 51, 100, 1]),
-            IpAddr::from([198, 51, 100, 2]),
-        ];
-        nobody_to_ask.approve("DB1.example.com", approved.clone());
-        nobody_to_ask.approve("db2.example.com", Vec::new());
-        let found = Hosts::addresses(&nobody_to_ask, "db1.example.com", 1521).await?;
-        assert_eq!(found, approved);
-        for unknown in ["db2.example.com", "198.51.100.7"] {
-            let found = Hosts::addresses(&nobody_to_ask, unknown, 1521).await;
-            let why = format!("Database host {unknown} could not be reached.");
-            assert_eq!(found, Err(why));
-        }
-
-        let saved = r#"{"user":"u","password":"p","connectString":"198.51.100.7:1521/ORCL"}"#;
-        let approved = database_connection_approval(&OneHost, "oracle", saved).await?;
-        for (host, found) in [
-            ("198.51.100.7", Ok(vec![IpAddr::from([198, 51, 100, 7])])),
-            (
-                "198.51.100.8",
-                Err("198.51.100.8 is not allowed".to_string()),
-            ),
-        ] {
-            assert_eq!(Hosts::addresses(&approved, host, 1521).await, found);
-        }
+    #[test]
+    fn oracle_double_slash_easy_connect_parses_host() -> Result<(), String> {
+        let saved = r#"{"user":"r","password":"p","connectString":"//db.internal:1521/ORCLPDB1"}"#;
+        let settings = OracleSettings::read(saved)?;
+        let hosts: Vec<String> = settings
+            .connect_string
+            .addresses()
+            .map(|a| a.host.clone())
+            .collect();
+        assert_eq!(hosts, vec!["db.internal".to_string()]);
         Ok(())
     }
 }

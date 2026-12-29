@@ -1,36 +1,32 @@
 //! ClickHouse collector over its HTTP interface (Node's `ClickHouseHttpApi.ts` and
 //! `ClickHouseCatalog` in `TableHealthCollector.ts` at `9d77202ce4e`).
 
-use crate::data_observability::asset_facts::data_table_key;
-use crate::data_observability::bi::tables::SqlTableDialect;
-use crate::data_observability::check_planner::CheckLimits;
-use crate::data_observability::engines::http::{
+pub use crate::clickhouse::read_clickhouse_name;
+use crate::clickhouse::{
+    clickhouse_insert_lineage_sql, clickhouse_view_definition_sql, clickhouse_view_definitions_sql,
+    escape_clickhouse_param, is_clickhouse_view_definition_truncated,
+    read_clickhouse_insert_target, read_clickhouse_materialized_view_target,
+    CLICKHOUSE_VIEW_DEFINITION_MAX_CHARS,
+};
+use crate::engines::http::{
     busy_of_exchange, failed_answer_error, read_error_code, read_request_id_header,
     unreached_error, DataSourceHttpRetry, EngineError, FailedAnswer,
 };
-pub use crate::data_observability::engines::http::{
+pub use crate::engines::http::{
     classify_clickhouse_answer, read_clickhouse_exception, ClickHouseException,
 };
-use crate::data_observability::engines::{
-    extract_sql_tables_for_dialect, json_map_to_row, read_column_row, read_count_cell,
-    read_lineage_row, read_lookback, read_text_cell, read_view_lineage, CatalogRead,
-    CatalogSession, LineageRead, RawColumn, RawTable, MAX_IDENTIFIER_LENGTH,
+use crate::engines::{
+    clamp_utf16, data_table_key, extract_sql_tables_for_dialect, js_trim, json_map_to_row,
+    read_column_row, read_count_cell, read_lineage_row, read_lookback, read_text_cell,
+    read_view_lineage, CatalogRead, CatalogSession, CheckLimits, CollectedLineageEdge,
+    EngineCollectOptions, LineageRead, RawColumn, RawTable, MAX_IDENTIFIER_LENGTH,
+    MAX_LINEAGE_EDGES_PER_COLLECTION, MAX_TABLES_PER_COLLECTION,
 };
-use crate::data_observability::js::{clamp_utf16, js_trim};
-use crate::data_observability::table_health::{
-    CollectedLineageEdge, TableHealthCollectOptions, MAX_LINEAGE_EDGES_PER_COLLECTION,
-    MAX_TABLES_PER_COLLECTION,
-};
+use crate::sql_tables::SqlTableDialect;
 use async_trait::async_trait;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use http::Method;
-use ou_data_source_reader::clickhouse::{
-    clickhouse_insert_lineage_sql, clickhouse_view_definition_sql, clickhouse_view_definitions_sql,
-    escape_clickhouse_param, is_clickhouse_view_definition_truncated,
-    read_clickhouse_insert_target, read_clickhouse_materialized_view_target,
-    read_clickhouse_name as read_ch_name, CLICKHOUSE_VIEW_DEFINITION_MAX_CHARS,
-};
 use ou_database_agent::rows::Row;
 use ou_security_connectors::transport::{ConnectorTransport, HttpBody, HttpRequest};
 use serde_json::{Map, Value};
@@ -501,11 +497,6 @@ pub fn read_clickhouse_kind(engine: &str, name: &str) -> Option<&'static str> {
     Some("Table")
 }
 
-/// Parses `"db.table"`, ``"`db`.`table`"``, or `"table"` relative to `current_database`.
-pub fn read_clickhouse_name(value: &str, current_database: &str) -> Option<(String, String)> {
-    read_ch_name(value, current_database)
-}
-
 /// Parses `INSERT INTO [TABLE] db.table ...` target (`readInsertTarget`).
 pub fn read_insert_target(query: &str, current_database: &str) -> Option<(String, String)> {
     read_clickhouse_insert_target(query, current_database)
@@ -546,7 +537,7 @@ pub fn read_clickhouse_insert_lineage(rows: &[Map<String, Value>]) -> Vec<Collec
             let Some(text) = name.as_str() else {
                 continue;
             };
-            let Some((up_schema, up_table)) = read_ch_name(text, "").or_else(|| {
+            let Some((up_schema, up_table)) = read_clickhouse_name(text, "").or_else(|| {
                 text.split_once('.')
                     .filter(|(s, t)| !s.is_empty() && !t.is_empty())
                     .map(|(s, t)| (s.to_string(), t.to_string()))
@@ -681,7 +672,7 @@ impl ClickHouseCatalog {
 
     async fn read_times(
         &mut self,
-        options: &TableHealthCollectOptions,
+        options: &EngineCollectOptions,
         warnings: &mut Vec<String>,
     ) -> HashMap<String, u64> {
         let lookback = read_lookback(options);
@@ -734,10 +725,7 @@ impl ClickHouseCatalog {
 
 #[async_trait]
 impl CatalogSession for ClickHouseCatalog {
-    async fn read(
-        &mut self,
-        options: &TableHealthCollectOptions,
-    ) -> Result<CatalogRead, EngineError> {
+    async fn read(&mut self, options: &EngineCollectOptions) -> Result<CatalogRead, EngineError> {
         let mut warnings = Vec::new();
         let (filter_sql, filter_params) = self.database_filter("t.database");
         let tables_sql = |with_parts: bool| {
@@ -914,7 +902,7 @@ impl CatalogSession for ClickHouseCatalog {
 
     async fn read_lineage(
         &mut self,
-        options: &TableHealthCollectOptions,
+        options: &EngineCollectOptions,
     ) -> Result<LineageRead, EngineError> {
         let (filter_sql, filter_params) = self.database_filter("database");
         let mut views = read_view_lineage(|| async {
@@ -1361,7 +1349,7 @@ mod tests {
             ClickHouseCatalog::open("http://default:@ch.internal:8123", cat_mock).await
         {
             assert!(format!("{cat:?}").contains("ClickHouseCatalog"));
-            let mut opts = TableHealthCollectOptions::new();
+            let mut opts = EngineCollectOptions::new();
             opts.query_history_lookback_in_seconds = 3600;
             if let Ok(lin) = cat.read_lineage(&opts).await {
                 assert!(!lin.warnings.is_empty());
@@ -1450,7 +1438,7 @@ mod tests {
         let mut cat = ClickHouseCatalog::open("https://default:@ch.internal/analytics", mock)
             .await
             .map_err(EngineError::into_message)?;
-        let mut opts = TableHealthCollectOptions::new();
+        let mut opts = EngineCollectOptions::new();
         opts.query_history_lookback_in_seconds = 3600;
         let read = cat.read(&opts).await.map_err(EngineError::into_message)?;
         assert_eq!(read.tables.len(), 2);
@@ -1494,7 +1482,7 @@ mod tests {
         let mut cat = ClickHouseCatalog::open("http://default:@ch.internal:8123/analytics", mock)
             .await
             .map_err(EngineError::into_message)?;
-        let opts = TableHealthCollectOptions::new();
+        let opts = EngineCollectOptions::new();
         let _ = cat.read(&opts).await.map_err(EngineError::into_message)?;
         let lin = cat
             .read_lineage(&opts)
@@ -1621,7 +1609,7 @@ mod tests {
             .await
             .map_err(EngineError::into_message)?;
 
-        let mut opts = TableHealthCollectOptions::new();
+        let mut opts = EngineCollectOptions::new();
         opts.query_history_lookback_in_seconds = 3600;
         let _ = cat.read(&opts).await.map_err(EngineError::into_message)?;
         let lin = cat

@@ -1,19 +1,17 @@
 //! A Dataverse environment the server reads itself, through the reader it shares with custom probes
 //! ([`ou_data_source_reader::dataverse`]).
 
-use crate::data_observability::asset_facts::{asset_kind, data_table_key};
-use crate::data_observability::check_planner::CheckLimits;
-use crate::data_observability::collection::ApprovedHosts;
-use crate::data_observability::engines::http::EngineError;
-use crate::data_observability::engines::{
-    read_lookback, CatalogRead, CatalogSession, RawColumn, RawTable, UnwatchedTable,
-};
-use crate::data_observability::table_health::TableHealthCollectOptions;
-use async_trait::async_trait;
-use ou_data_source_reader::dataverse::{
+use crate::dataverse::{
     read_dataverse_connection, DataverseReadOptions, DataverseReader, DATAVERSE_SCHEMA,
 };
+use crate::engines::http::EngineError;
+use crate::engines::{
+    asset_kind, data_table_key, read_lookback, CatalogRead, CatalogSession, CheckLimits,
+    EngineCollectOptions, RawColumn, RawTable, UnwatchedTable,
+};
+use async_trait::async_trait;
 use ou_database_agent::rows::Row;
+use ou_http_kit::Hosts;
 use ou_security_connectors::transport::ConnectorTransport;
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -27,27 +25,24 @@ pub struct DataverseCatalog {
 }
 
 impl DataverseCatalog {
-    pub fn open(
+    pub async fn open(
         connection_string: &str,
-        approved: &ApprovedHosts<'_>,
+        hosts: &dyn Hosts,
         transport: Arc<dyn ConnectorTransport>,
     ) -> Result<Self, EngineError> {
         let connection = read_dataverse_connection(connection_string)?;
         let reader = DataverseReader::new(connection, transport);
-        let addresses = approved.addresses_of(reader.host()).unwrap_or_default();
-        Ok(Self {
-            addresses: addresses.to_vec(),
-            reader,
-        })
+        let addresses = hosts
+            .addresses(reader.host(), 443)
+            .await
+            .unwrap_or_default();
+        Ok(Self { addresses, reader })
     }
 }
 
 #[async_trait]
 impl CatalogSession for DataverseCatalog {
-    async fn read(
-        &mut self,
-        options: &TableHealthCollectOptions,
-    ) -> Result<CatalogRead, EngineError> {
+    async fn read(&mut self, options: &EngineCollectOptions) -> Result<CatalogRead, EngineError> {
         let read = self
             .reader
             .read(&DataverseReadOptions {

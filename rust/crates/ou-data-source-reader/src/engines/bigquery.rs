@@ -1,34 +1,29 @@
 //! Google BigQuery collector over its REST API with service-account OAuth2 (Node's
 //! `BigQueryApi.ts` and `BigQueryCatalog` in `TableHealthCollector.ts` at `9d77202ce4e`).
 
-use crate::data_observability::bi::tables::SqlTableDialect;
-use crate::data_observability::check_planner::CheckLimits;
-use crate::data_observability::engines::athena::describe_scan_limit;
-pub use crate::data_observability::engines::http::classify_bigquery_answer;
-use crate::data_observability::engines::http::{
+use crate::engines::athena::describe_scan_limit;
+pub use crate::engines::http::classify_bigquery_answer;
+use crate::engines::http::{
     busy_of_exchange, failed_answer_error, read_body_text, read_error_code, read_google_error,
     unreached_error, DataSourceBusy, DataSourceHttpRetry, EngineError, FailedAnswer,
 };
-use crate::data_observability::engines::snowflake::read_spend_row;
-use crate::data_observability::engines::{
-    extract_sql_tables_for_dialect, json_map_to_row, read_column_row, read_count_cell,
-    read_lineage_row, read_lineage_rows, read_lookback, read_text_cell, stringify_json,
-    CatalogRead, CatalogSession, LineageRead, RawColumn, RawTable, SpendRead,
-    MAX_IDENTIFIER_LENGTH,
+use crate::engines::snowflake::read_spend_row;
+use crate::engines::{
+    clamp_utf16, extract_sql_tables_for_dialect, is_valid_gcp_project_id, json_map_to_row,
+    read_column_row, read_count_cell, read_lineage_row, read_lineage_rows, read_lookback,
+    read_text_cell, stringify_json, CatalogRead, CatalogSession, CheckLimits, CollectedLineageEdge,
+    EngineCollectOptions, LineageRead, RawColumn, RawTable, SpendRead, MAX_IDENTIFIER_LENGTH,
+    MAX_LINEAGE_EDGES_PER_COLLECTION,
 };
-use crate::data_observability::js::clamp_utf16;
-use crate::data_observability::spend_ingest::WrittenTableRef;
-use crate::data_observability::table_health::{
-    CollectedLineageEdge, TableHealthCollectOptions, MAX_LINEAGE_EDGES_PER_COLLECTION,
-};
-use crate::data_security::cloud::is_valid_gcp_project_id;
-use async_trait::async_trait;
-use chrono::Utc;
-use http::Method;
-use ou_data_source_reader::warehouse::{
+use crate::spend::WrittenTableRef;
+use crate::sql_tables::SqlTableDialect;
+use crate::warehouse::{
     build_bigquery_lineage_query as shared_bq_lineage_query,
     build_bigquery_spend_query as shared_bq_spend_query,
 };
+use async_trait::async_trait;
+use chrono::Utc;
+use http::Method;
 use ou_database_agent::rows::Row;
 use ou_security_connectors::google::{describe_sign_in_failure, ServiceAccount};
 use ou_security_connectors::transport::{ConnectorTransport, HttpRequest};
@@ -45,7 +40,7 @@ const QUERY_WAIT_MS: u64 = 30_000;
 const QUERY_MAX_ROWS: usize = 10_000;
 const MAX_CALLS: usize = 30;
 
-pub use crate::data_observability::engines::http::BIGQUERY_BUSY_JOB_REASONS;
+pub use crate::engines::http::BIGQUERY_BUSY_JOB_REASONS;
 
 /// Parsed BigQuery connection (`BigQueryConnection`).
 #[derive(Clone, PartialEq, Eq)]
@@ -393,6 +388,7 @@ impl BigQueryApi {
 
         let mut rows = Vec::new();
         let mut schema: Option<Map<String, Value>> = None;
+        let mut seen_tokens: std::collections::HashSet<String> = std::collections::HashSet::new();
         for _ in 0..MAX_CALLS {
             if let Some(s) = answer.get("schema").and_then(Value::as_object) {
                 if s.get("fields")
@@ -410,7 +406,7 @@ impl BigQueryApi {
                     .map(str::trim)
                     .unwrap_or_default()
                     .to_string();
-                if page_token.is_empty() {
+                if page_token.is_empty() || !seen_tokens.insert(page_token.clone()) {
                     return Ok(rows);
                 }
                 let qs: String = url::form_urlencoded::Serializer::new(String::new())
@@ -578,10 +574,7 @@ fn mentions_bytes_billed(message: &str) -> bool {
 
 #[async_trait]
 impl CatalogSession for BigQueryCatalog {
-    async fn read(
-        &mut self,
-        options: &TableHealthCollectOptions,
-    ) -> Result<CatalogRead, EngineError> {
+    async fn read(&mut self, options: &EngineCollectOptions) -> Result<CatalogRead, EngineError> {
         let mut warnings = Vec::new();
         let dataset = self.connection.dataset.clone();
         let ds_ref = self.dataset_reference();
@@ -677,7 +670,7 @@ impl CatalogSession for BigQueryCatalog {
 
     async fn read_lineage(
         &mut self,
-        options: &TableHealthCollectOptions,
+        options: &EngineCollectOptions,
     ) -> Result<LineageRead, EngineError> {
         let lookback = read_lookback(options);
         let mut edges = Vec::new();
@@ -751,7 +744,7 @@ impl CatalogSession for BigQueryCatalog {
 
     async fn read_spend(
         &mut self,
-        options: &TableHealthCollectOptions,
+        options: &EngineCollectOptions,
     ) -> Result<SpendRead, EngineError> {
         if read_lookback(options) == 0 {
             return Ok(SpendRead::default());
@@ -1266,9 +1259,9 @@ mod tests {
         let mut cat = BigQueryCatalog::open(&conn_str, happy_mock)
             .await
             .map_err(EngineError::into_message)?;
-        let opts = TableHealthCollectOptions {
+        let opts = EngineCollectOptions {
             query_history_lookback_in_seconds: 3600,
-            ..TableHealthCollectOptions::new()
+            ..EngineCollectOptions::new()
         };
         let read = cat.read(&opts).await.map_err(EngineError::into_message)?;
         assert_eq!(read.tables.len(), 2);
@@ -1285,9 +1278,9 @@ mod tests {
         assert!(spend.is_read);
         assert_eq!(spend.jobs.len(), 1);
         assert!(cat
-            .read_spend(&TableHealthCollectOptions {
+            .read_spend(&EngineCollectOptions {
                 query_history_lookback_in_seconds: 0,
-                ..TableHealthCollectOptions::new()
+                ..EngineCollectOptions::new()
             })
             .await
             .map_err(EngineError::into_message)?
@@ -1344,6 +1337,65 @@ mod tests {
             .map_err(EngineError::into_message)?;
         assert!(!w_spend.is_read);
         assert!(!w_spend.warnings.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn bigquery_repeated_page_token_stops_without_looping(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let pair = RsaKeyPair::generate(KeySize::Rsa2048).map_err(|_| "rsa")?;
+        let der = pair.as_der().map_err(|_| "der")?;
+        let pem = format!(
+            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+            B64.encode(der.as_ref())
+        );
+        let sa_obj = json!({
+            "client_email": "sa@acme-analytics.iam.gserviceaccount.com",
+            "private_key": pem,
+            "token_uri": "https://oauth2.googleapis.com/token"
+        });
+        let conn = read_bigquery_connection(
+            &json!({
+                "projectId": "acme-analytics",
+                "dataset": "analytics",
+                "location": "US",
+                "serviceAccountJson": sa_obj
+            })
+            .to_string(),
+        )?;
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls_ref = Arc::clone(&calls);
+        let mock: Arc<dyn ConnectorTransport> = FakeApi::new(move |req, _before| {
+            if req.url.contains("oauth2.googleapis.com") {
+                return Ok(answer(
+                    200,
+                    &json!({"access_token": "tok", "expires_in": 3600}),
+                ));
+            }
+            let n = calls_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(answer(
+                200,
+                &json!({
+                    "jobComplete": true,
+                    "jobReference": {"jobId": "job-loop", "location": "US"},
+                    "schema": {"fields": [{"name": "v"}]},
+                    "rows": [{"f": [{"v": n.to_string()}]}],
+                    "pageToken": "stuck-token",
+                }),
+            ))
+        });
+        let mut api = BigQueryApi::new(conn, mock).map_err(EngineError::into_message)?;
+        api.retry = api.retry.without_sleep();
+        let rows = api
+            .query("SELECT 1", &[], None, "test")
+            .await
+            .map_err(EngineError::into_message)?;
+        assert_eq!(
+            rows.len(),
+            2,
+            "repeated pageToken must terminate after the first repeat instead of looping"
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
         Ok(())
     }
 }

@@ -6,6 +6,9 @@
 //! - [`secrets`]: what a connection string holds that no message may say.
 //! - [`clickhouse`]: ClickHouse HTTP parameter escaping and lineage query helpers.
 //! - [`dataverse`]: a Microsoft Dataverse environment.
+//! - [`engines`]: the ten shared Data Observability catalog engines (`athena`, `bigquery`,
+//!   `clickhouse`, `databricks`, `dataverse`, `mongodb`, `oracle`, `redshift`, `snowflake`,
+//!   `sql_server`), used by both the server and custom probes.
 //! - [`entra`]: the access tokens of Microsoft Entra ID.
 //! - [`search_cluster`]: an Elasticsearch or OpenSearch cluster, read with GET requests alone.
 //! - [`skipped_tables`]: the tables a data source keeps refusing, left alone until their next try.
@@ -17,6 +20,7 @@
 
 pub mod clickhouse;
 pub mod dataverse;
+pub mod engines;
 pub mod entra;
 pub mod http;
 pub mod search_cluster;

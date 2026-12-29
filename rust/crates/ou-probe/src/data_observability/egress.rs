@@ -323,55 +323,6 @@ impl ConnectorTransport for GuardedHttpClient {
     }
 }
 
-/// Converts a JSON value to a [`Cell`] matching `ou-database-agent::rows::Cell`.
-pub(super) fn json_value_to_cell(val: &Value) -> Cell {
-    match val {
-        Value::Null => Cell::Null,
-        Value::Bool(b) => Cell::Bool(*b),
-        Value::Number(n) => {
-            if let Some(i) = n.as_i64() {
-                Cell::Int(i)
-            } else if let Some(u) = n.as_u64() {
-                Cell::UInt(u)
-            } else if let Some(f) = n.as_f64() {
-                Cell::Float(f)
-            } else {
-                Cell::Text(n.to_string())
-            }
-        }
-        Value::String(s) => Cell::Text(s.clone()),
-        other => Cell::Text(other.to_string()),
-    }
-}
-
-/// Converts a JSON object row (lowercased keys) into a [`Row`].
-pub(super) fn json_map_to_row(map: &Map<String, Value>) -> Row {
-    Row {
-        cells: map
-            .iter()
-            .map(|(k, v)| (k.to_ascii_lowercase(), json_value_to_cell(v)))
-            .collect(),
-    }
-}
-
-/// Parses a non-negative integer count from an optional JSON value.
-pub(super) fn read_count_json(value: Option<&Value>) -> Option<u64> {
-    let cell = json_value_to_cell(value?);
-    read_count(&cell)
-}
-
-/// Stringifies an optional JSON value, clamped to `max_utf16` code units.
-pub(super) fn stringify_json(value: Option<&Value>, max_utf16: usize) -> String {
-    let raw = match value {
-        None | Some(Value::Null) => String::new(),
-        Some(Value::String(s)) => s.clone(),
-        Some(Value::Bool(b)) => b.to_string(),
-        Some(Value::Number(n)) => n.to_string(),
-        Some(other) => other.to_string(),
-    };
-    utf16_prefix(raw.trim(), max_utf16).to_string()
-}
-
 /// Async query runner implemented by each Data Observability engine client for executing
 /// planned read-only aggregate checks, failing-row samples, and freshness column reads.
 #[async_trait]

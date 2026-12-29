@@ -8,30 +8,41 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+async-trait.workspace = true
+aws-lc-rs.workspace = true
 base64.workspace = true
 chrono.workspace = true
 futures.workspace = true
 hex.workspace = true
 http.workspace = true
+mongodb.workspace = true
 ou-config.workspace = true
 ou-data-classifier.workspace = true
-ou-database-agent.workspace = true
-ou-http-kit.workspace = true
+ou-database-agent = { workspace = true, features = ["openssl"] }
+ou-http-kit = { workspace = true, features = ["openssl"] }
+ou-mongodb-relay.workspace = true
+ou-oracle-reader.workspace = true
+ou-postgres-relay = { workspace = true, features = ["openssl"] }
 ou-sandbox.workspace = true
 ou-security-connectors.workspace = true
 percent-encoding.workspace = true
 reqwest.workspace = true
+rustls-pki-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+sqlx.workspace = true
 tiberius.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
 url.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
 bytes.workspace = true
+ou-mongodb-relay = { workspace = true, features = ["testing"] }
+ou-postgres-relay = { workspace = true, features = ["testing"] }
 ou-security-connectors = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true

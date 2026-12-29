@@ -1,15 +1,7 @@
 //! Behavioral coverage tests for `data_observability` (SQL Server, ClickHouse, Redshift,
 //! PostgreSQL, MySQL, work parsing, target extraction, secret scrubbing, and failing-row masking).
 
-use super::clickhouse::{
-    collect_clickhouse, is_valid_clickhouse_database, is_valid_clickhouse_host, json_value_to_cell,
-    parse_bool_flag, read_clickhouse_connection, read_clickhouse_kind, with_json_format,
-};
 use super::egress::CollectCtx;
-use super::redshift::{
-    collect_redshift, read_redshift_kind, read_redshift_size, redshift_tables_sql,
-};
-use super::sql_server::{collect_sql_server, read_sql_server_kind};
 use super::*;
 use crate::monitors::sql::fakes::{self, script, Answer, FakeColumn};
 use crate::monitors::sql::tls_tests::{over_tls, LET_IN};
@@ -20,7 +12,14 @@ use axum::{
     routing::post,
     Router,
 };
+use ou_data_source_reader::engines::clickhouse::{
+    read_clickhouse_connection, read_clickhouse_kind,
+};
+use ou_data_source_reader::engines::redshift::{read_redshift_kind, read_redshift_size};
+use ou_data_source_reader::engines::sql_server::read_sql_server_kind;
+use ou_data_source_reader::engines::{json_value_to_cell, read_lineage_rows};
 use ou_data_source_reader::sql_server::tiberius_cell;
+use ou_database_agent::check_types::asset_kind;
 use ou_tls::testing::{Certificate, Speaks, TestError, Wanted};
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -28,6 +27,44 @@ use std::sync::Arc;
 use tiberius::numeric::Numeric;
 use tiberius::time::{Date, DateTime2, DateTimeOffset, SmallDateTime, Time};
 use tiberius::xml::XmlData;
+
+async fn collect_sql_server(ctx: &CollectCtx<'_>) -> Result<TableHealthSnapshot, String> {
+    collect_via_shared_engine("sqlserver", ctx).await
+}
+
+async fn collect_redshift(
+    connection_string: &str,
+    work: &DataObservabilityProbeStoreWork,
+    secrets: &[String],
+    policy: &SsrfPolicy,
+) -> Result<TableHealthSnapshot, String> {
+    let trusted = TrustedCas::default();
+    let ctx = CollectCtx {
+        connection_string,
+        work,
+        secrets,
+        trusted_cas: &trusted,
+        policy,
+    };
+    collect_via_shared_engine("redshift", &ctx).await
+}
+
+async fn collect_clickhouse(
+    connection_string: &str,
+    work: &DataObservabilityProbeStoreWork,
+    secrets: &[String],
+    trusted_cas: &TrustedCas,
+    policy: &SsrfPolicy,
+) -> Result<TableHealthSnapshot, String> {
+    let ctx = CollectCtx {
+        connection_string,
+        work,
+        secrets,
+        trusted_cas,
+        policy,
+    };
+    collect_via_shared_engine("clickhouse", &ctx).await
+}
 use tiberius::ColumnData;
 use tokio::net::TcpListener;
 use uuid::Uuid;
@@ -480,8 +517,6 @@ async fn redshift_postgres_and_mysql_collectors_cover_fallbacks_checks_and_fresh
     );
     assert_eq!(read_redshift_kind(&Cell::Text("OTHER".to_string())), None);
     assert_eq!(read_redshift_size(&Cell::Int(4)), Some(4 * 1024 * 1024));
-    assert!(redshift_tables_sql(true).contains("svv_table_info"));
-    assert!(!redshift_tables_sql(false).contains("svv_table_info"));
 
     // Fake PG wire server answering Redshift queries (including svv_table_info fallback, stl failure, checks, freshness, lineage)
     let now_str = Utc::now().to_rfc3339();
@@ -894,18 +929,8 @@ async fn an_answer_of_clickhouse_is_read_up_to_a_limit() -> TestResult {
 #[tokio::test]
 async fn clickhouse_connection_parsing_and_http_collection_cover_fallbacks_and_errors() -> TestResult
 {
-    assert!(is_valid_clickhouse_host("[::1]"));
-    assert!(!is_valid_clickhouse_host(""));
-    assert!(!is_valid_clickhouse_host("bad host"));
-    assert!(is_valid_clickhouse_database("analytics"));
-    assert!(!is_valid_clickhouse_database("bad/db"));
-    assert_eq!(parse_bool_flag(Some(&json!("yes"))), Some(true));
-    assert_eq!(parse_bool_flag(Some(&json!("off"))), Some(false));
-    assert_eq!(parse_bool_flag(Some(&json!(1))), Some(true));
-    assert_eq!(parse_bool_flag(Some(&json!(0))), Some(false));
-    assert_eq!(parse_bool_flag(Some(&json!("weird"))), None);
-    assert!(with_json_format("SELECT 1; ").ends_with("FORMAT JSON"));
-
+    assert!(read_clickhouse_connection("http://[::1]:8123/analytics").is_ok());
+    assert!(read_clickhouse_connection("http://bad host:8123/analytics").is_err());
     assert!(read_clickhouse_connection("clickhouse://h:9000/db").is_err());
     assert!(read_clickhouse_connection("clickhouse://h:9440/db").is_err());
     assert!(read_clickhouse_connection("clickhouse://h:8123/bad%2Fdb").is_err());
@@ -929,46 +954,22 @@ async fn clickhouse_connection_parsing_and_http_collection_cover_fallbacks_and_e
     assert!(matches!(json_value_to_cell(&json!(1.5)), Cell::Float(_)));
     assert!(matches!(json_value_to_cell(&json!([1, 2])), Cell::Text(_)));
 
+    assert_eq!(read_clickhouse_kind("Dictionary", "d"), None);
+    assert_eq!(read_clickhouse_kind("MergeTree", ".inner.mv"), None);
     assert_eq!(
-        read_clickhouse_kind(
-            &Cell::Text("Dictionary".to_string()),
-            &Cell::Text("d".to_string())
-        ),
-        None
-    );
-    assert_eq!(
-        read_clickhouse_kind(
-            &Cell::Text("MergeTree".to_string()),
-            &Cell::Text(".inner.mv".to_string())
-        ),
-        None
-    );
-    assert_eq!(
-        read_clickhouse_kind(
-            &Cell::Text("LiveView".to_string()),
-            &Cell::Text("v".to_string())
-        ),
+        read_clickhouse_kind("LiveView", "v"),
         Some(asset_kind::VIEW)
     );
     assert_eq!(
-        read_clickhouse_kind(
-            &Cell::Text("MaterializedView".to_string()),
-            &Cell::Text("mv".to_string())
-        ),
+        read_clickhouse_kind("MaterializedView", "mv"),
         Some(asset_kind::MATERIALIZED_VIEW)
     );
     assert_eq!(
-        read_clickhouse_kind(
-            &Cell::Text("Kafka".to_string()),
-            &Cell::Text("k".to_string())
-        ),
+        read_clickhouse_kind("Kafka", "k"),
         Some(asset_kind::FOREIGN_TABLE)
     );
     assert_eq!(
-        read_clickhouse_kind(
-            &Cell::Text("MergeTree".to_string()),
-            &Cell::Text("t".to_string())
-        ),
+        read_clickhouse_kind("MergeTree", "t"),
         Some(asset_kind::TABLE)
     );
 
