@@ -190,8 +190,43 @@ describe("the pagination control in German", () => {
       "Einträge 21-30+",
     );
     expect(
-      screen.getByTestId("pagination-current-page-indicator-desktop"),
+      screen.getByTestId("pagination-current-page-indicator"),
     ).toHaveTextContent("Seite 3");
+    expect(
+      screen.getByRole("button", { name: "Zu einer späteren Seite" }),
+    ).toBe(screen.getByTestId("pagination-ellipsis-end"));
+  });
+
+  test("asks for a page of a list counted to its cap in German", () => {
+    renderPagination({
+      totalItemsCount: 10000,
+      itemsOnPage: 25,
+      hasMore: true,
+      isCountCapped: true,
+    });
+
+    fireEvent.click(screen.getByTestId("pagination-page-12"));
+
+    expect(screen.getByTestId("modal-description")).toHaveTextContent(
+      "Diese Liste hat mehr als 400 Seiten. Geben Sie die Seite ein, die Sie sehen möchten.",
+    );
+    expect(screen.getByLabelText("Seitennummer")).toHaveAccessibleDescription(
+      "Eine zu hohe Nummer öffnet die letzte Seite.",
+    );
+  });
+
+  test("asks for a page of a list that nobody counts in German", () => {
+    renderPagination({
+      totalItemsCount: 121,
+      itemsOnCurrentPage: 10,
+      hasMore: true,
+    });
+
+    fireEvent.click(screen.getByTestId("pagination-page-12"));
+
+    expect(screen.getByTestId("modal-description")).toHaveTextContent(
+      "Geben Sie die Nummer der Seite ein, die Sie sehen möchten.",
+    );
   });
 
   test("shows the page of pages on a narrow screen", () => {

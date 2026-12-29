@@ -14,13 +14,13 @@ import PaginationCopy from "./PaginationCopy";
 import { getPaginationSummary } from "./PaginationSummary";
 import PaginationUtil, {
   DefaultItemsOnPageOptions,
-  DefaultMaxVisiblePages,
-  ItemRange,
+  ListPage,
   PageWindowItem,
 } from "./PaginationUtil";
 import React, {
   FunctionComponent,
   KeyboardEvent,
+  MouseEvent,
   ReactElement,
   useEffect,
   useId,
@@ -40,17 +40,24 @@ export interface ComponentProps {
   dataTestId?: string;
   /*
    * Optional. Set by analytics list endpoints that skip COUNT(*) for
-   * performance — `totalItemsCount` is then only a lower bound, so
-   * the page-count math and "X of Y" label don't apply. When set,
-   * we render prev/next-only with no numbered pages.
+   * performance: whether more rows follow this page. `totalItemsCount` is
+   * then only a lower bound, so no "of N" is printed, and the page numbers
+   * end in a gap rather than in a last page nobody counted.
    */
   hasMore?: boolean | undefined;
   /*
    * Optional. The list counted up to a cap and more rows match:
-   * `totalItemsCount` is the cap, printed "of 10,000+" (ListCount.ts).
-   * Paged by prev/next, as `hasMore` pages, which the list sets with it.
+   * `totalItemsCount` is the cap, printed "of 10,000+" (ListCount.ts). The
+   * page numbers end in a gap, as `hasMore`'s do.
    */
   isCountCapped?: boolean | undefined;
+  /*
+   * Optional. The list is read one page after another: a page is found from
+   * the one before it (a cursor), or nothing says which page is the last when
+   * one past the end is asked for. The page numbers are still the way back;
+   * none is asked for by typing it.
+   */
+  isSequential?: boolean | undefined;
   /*
    * Optional. Rows this page actually rendered. The analytics list
    * endpoints over-fetch one probe row to derive `hasMore` and count it
@@ -142,8 +149,13 @@ export const CONTROL_CLASS_NAME: string =
  * bar. Every colour here, and below, is one the dark theme remaps
  * (Common/UI/Styles/Theme.css).
  */
-export const CURRENT_PAGE_CLASS_NAME: string =
-  "cursor-default bg-indigo-50 font-semibold text-indigo-700 ring-1 ring-inset ring-indigo-200";
+const CURRENT_PAGE_CHIP_CLASS_NAME: string =
+  "bg-indigo-50 font-semibold text-indigo-700 ring-1 ring-inset ring-indigo-200";
+
+export const CURRENT_PAGE_CLASS_NAME: string = `cursor-default ${CURRENT_PAGE_CHIP_CLASS_NAME}`;
+
+// The same chip, when it also opens the jump dialog.
+export const JUMPABLE_CURRENT_PAGE_CLASS_NAME: string = `cursor-pointer ${CURRENT_PAGE_CHIP_CLASS_NAME} hover:bg-indigo-100`;
 
 // Any other page: quiet until it is hovered.
 export const PAGE_CLASS_NAME: string =
@@ -154,6 +166,10 @@ export const ARROW_CLASS_NAME: string =
 
 export const GAP_CLASS_NAME: string =
   "cursor-pointer font-medium text-gray-400 hover:bg-gray-100 hover:text-gray-700";
+
+// A gap that opens nothing: the pages it stands for, and no more.
+export const PLAIN_GAP_CLASS_NAME: string =
+  "cursor-default font-medium text-gray-400";
 
 // "Page 12 of 24": plain text between the arrows.
 export const INDICATOR_CLASS_NAME: string =
@@ -205,48 +221,57 @@ const Pagination: FunctionComponent<ComponentProps> = (
     ? CompactPaginationSize
     : DefaultPaginationSize;
 
-  /*
-   * Has-more mode: the count is a lower bound, so there is no last page to
-   * link to and no "of N" to print. Prev/next and the page size are all the
-   * control can honestly offer.
-   */
-  const isHasMoreMode: boolean = props.hasMore !== undefined;
-
   const uniqueId: string = useId();
   const itemsOnPageSelectId: string = `pagination-items-on-page-${uniqueId}`;
   const goToPageInputId: string = `pagination-go-to-page-${uniqueId}`;
-
-  const totalPageCount: number = PaginationUtil.getTotalPageCount(
-    props.totalItemsCount,
-    props.itemsOnPage,
-  );
+  const goToPageHintId: string = `pagination-go-to-page-hint-${uniqueId}`;
 
   const currentPageNumber: number = Math.max(
     Math.floor(props.currentPageNumber) || 1,
     1,
   );
 
-  const isDisabled: boolean =
-    props.isLoading || props.isError || Boolean(props.isDisabled);
+  const list: ListPage = {
+    currentPageNumber: currentPageNumber,
+    itemsOnPage: props.itemsOnPage,
+    totalItemsCount: props.totalItemsCount,
+    itemsOnCurrentPage: props.itemsOnCurrentPage,
+    hasMore: props.hasMore,
+    isCountCapped: props.isCountCapped,
+  };
+
+  // Undefined for a list nobody has counted to its end.
+  const pageCount: number | undefined = PaginationUtil.getPageCount(list);
+
+  /*
+   * A page that failed to load freezes nothing: the other pages may well
+   * load, and the bar is the way to them.
+   */
+  const isDisabled: boolean = props.isLoading || Boolean(props.isDisabled);
 
   const isPreviousDisabled: boolean = currentPageNumber <= 1 || isDisabled;
   /*
    * An empty list is one page long, so the last-page check already covers
    * it - there is nowhere forward to go from page 1 of 1.
    */
-  const isNextDisabled: boolean = isHasMoreMode
-    ? !props.hasMore || isDisabled
-    : currentPageNumber >= totalPageCount || isDisabled;
+  const isNextDisabled: boolean =
+    isDisabled ||
+    (pageCount === undefined
+      ? !props.hasMore && !props.isCountCapped
+      : currentPageNumber >= pageCount);
 
-  const pageWindow: Array<PageWindowItem> = isHasMoreMode
-    ? []
-    : PaginationUtil.getPageWindow(currentPageNumber, totalPageCount);
+  const pageWindow: Array<PageWindowItem> =
+    pageCount === undefined
+      ? PaginationUtil.getOpenEndedPageWindow(list)
+      : PaginationUtil.getPageWindow(currentPageNumber, pageCount);
 
   /*
-   * The collapsed gaps are the jump affordance: a gap is drawn exactly where
-   * pages the reader might want are not on the bar, so that is where asking
-   * for one belongs. Nothing is spent on the toolbar until they ask.
+   * The page the reader is on and the collapsed gaps are the jump
+   * affordance: the number says where they are, so that is where asking for
+   * another one belongs, and a gap is drawn exactly where pages they might
+   * want are not on the bar. Nothing is spent on the toolbar until they ask.
    */
+  const canGoToPage: boolean = !props.isSequential && pageCount !== 1;
   const [isGoToPageModalVisible, setIsGoToPageModalVisible] =
     useState<boolean>(false);
   const [goToPageValue, setGoToPageValue] = useState<string>("");
@@ -256,21 +281,6 @@ const Pagination: FunctionComponent<ComponentProps> = (
     setIsGoToPageModalVisible(false);
     setGoToPageValue("");
   }, [currentPageNumber]);
-
-  /*
-   * Narrow screens have no page list, so no gaps either: there the page
-   * indicator opens the same dialog - for exactly the lists whose page list
-   * would collapse a gap on a wider screen.
-   */
-  const canJumpFromIndicator: boolean =
-    !isHasMoreMode && totalPageCount > DefaultMaxVisiblePages;
-
-  const itemRange: ItemRange = PaginationUtil.getItemRange({
-    currentPageNumber: currentPageNumber,
-    itemsOnPage: props.itemsOnPage,
-    totalItemsCount: props.totalItemsCount,
-    itemsOnCurrentPage: props.itemsOnCurrentPage,
-  });
 
   const itemsOnPageOptions: Array<number> =
     PaginationUtil.getItemsOnPageOptions(
@@ -313,8 +323,56 @@ const Pagination: FunctionComponent<ComponentProps> = (
 
     setIsGoToPageModalVisible(false);
     navigateToPage(
-      PaginationUtil.clampPageNumber(requestedPageNumber, totalPageCount),
+      PaginationUtil.clampPageNumber(
+        requestedPageNumber,
+        pageCount ?? PaginationUtil.getMaxPageNumber(props.itemsOnPage),
+      ),
     );
+  };
+
+  /*
+   * What the jump dialog says of the pages there are to choose from: how
+   * many, that there are more than were counted, or nothing.
+   */
+  const getGoToPageDescription: () => string = (): string => {
+    if (pageCount !== undefined) {
+      return translateTemplate(PaginationCopy.goToPageDescription, {
+        count: pageCount.toLocaleString(getReaderNumberLocale()),
+      });
+    }
+
+    if (props.isCountCapped) {
+      return translateTemplate(PaginationCopy.goToPageDescriptionMoreThan, {
+        count: PaginationUtil.getCountedPageCount(list).toLocaleString(
+          getReaderNumberLocale(),
+        ),
+      });
+    }
+
+    return translate(PaginationCopy.goToPageDescriptionUncounted);
+  };
+
+  /*
+   * The line beside the controls. A page that failed to load drew no rows, so
+   * neither "Showing 41-50" nor "No monitors" would be true of it.
+   */
+  const getSummary: () => string = (): string => {
+    if (props.isLoading) {
+      return translate(PaginationCopy.loading);
+    }
+
+    if (props.isError) {
+      return "";
+    }
+
+    return getPaginationSummary({
+      itemRange: PaginationUtil.getItemRange(list),
+      totalItemsCount: props.totalItemsCount,
+      singularLabel: props.singularLabel,
+      pluralLabel: props.pluralLabel,
+      hasMore: props.hasMore,
+      isCountCapped: props.isCountCapped,
+    });
   };
 
   type GetArrowClassNameFunction = (isButtonDisabled: boolean) => string;
@@ -333,6 +391,7 @@ const Pagination: FunctionComponent<ComponentProps> = (
     pageNumber: number,
   ): ReactElement => {
     const isCurrentPage: boolean = pageNumber === currentPageNumber;
+    const opensGoToPage: boolean = isCurrentPage && canGoToPage;
 
     /*
      * The current page keeps its chip while the bar is frozen, so the reader
@@ -341,7 +400,10 @@ const Pagination: FunctionComponent<ComponentProps> = (
     let stateClassName: string = PAGE_CLASS_NAME;
 
     if (isCurrentPage) {
-      stateClassName = CURRENT_PAGE_CLASS_NAME;
+      stateClassName =
+        opensGoToPage && !isDisabled
+          ? JUMPABLE_CURRENT_PAGE_CLASS_NAME
+          : CURRENT_PAGE_CLASS_NAME;
     } else if (isDisabled) {
       stateClassName = disabledClassName(PAGE_CLASS_NAME);
     }
@@ -356,10 +418,22 @@ const Pagination: FunctionComponent<ComponentProps> = (
             { page: pageNumber.toLocaleString(getReaderNumberLocale()) },
           )}
           aria-current={isCurrentPage ? "page" : undefined}
+          aria-haspopup={opensGoToPage ? "dialog" : undefined}
+          title={opensGoToPage ? translate(PaginationCopy.goToPage) : undefined}
           disabled={isDisabled}
-          onClick={() => {
+          onClick={(event: MouseEvent<HTMLButtonElement>) => {
             if (!isCurrentPage) {
               navigateToPage(pageNumber);
+              return;
+            }
+
+            /*
+             * A double click on a page number goes there with its first click,
+             * and its second lands on the page it went to: that asks for
+             * nothing.
+             */
+            if (opensGoToPage && event.detail <= 1) {
+              openGoToPageModal();
             }
           }}
           className={`${CONTROL_CLASS_NAME} ${size.pageClassName} tabular-nums ${stateClassName}`}
@@ -370,15 +444,40 @@ const Pagination: FunctionComponent<ComponentProps> = (
     );
   };
 
-  type GetEllipsisFunction = (key: string) => ReactElement;
+  type GetEllipsisFunction = (
+    key: "ellipsis-start" | "ellipsis-end",
+  ) => ReactElement;
 
-  const getEllipsis: GetEllipsisFunction = (key: string): ReactElement => {
+  const getEllipsis: GetEllipsisFunction = (
+    key: "ellipsis-start" | "ellipsis-end",
+  ): ReactElement => {
+    if (!canGoToPage) {
+      return (
+        <li className="max-sm:hidden sm:flex" key={key} aria-hidden="true">
+          <span
+            data-testid={`pagination-${key}`}
+            className={`${CONTROL_CLASS_NAME} ${size.pageClassName} ${PLAIN_GAP_CLASS_NAME}`}
+          >
+            &hellip;
+          </span>
+        </li>
+      );
+    }
+
+    // With no last page after it, the gap stands for whatever follows.
+    const endsPageList: boolean =
+      key === "ellipsis-end" && pageCount === undefined;
+
     return (
       <li className="max-sm:hidden sm:flex" key={key}>
         <button
           type="button"
           data-testid={`pagination-${key}`}
-          aria-label={translate(PaginationCopy.pagesInBetween)}
+          aria-label={translate(
+            endsPageList
+              ? PaginationCopy.laterPages
+              : PaginationCopy.pagesInBetween,
+          )}
           aria-haspopup="dialog"
           title={translate(PaginationCopy.goToPage)}
           disabled={isDisabled}
@@ -397,20 +496,22 @@ const Pagination: FunctionComponent<ComponentProps> = (
 
   /*
    * Where the reader is, on a screen too narrow for the page list: "Page 12
-   * of 24" (or just "Page 12" when the total is unknown).
+   * of 24" (or just "Page 12" when the total is unknown). It opens the jump
+   * dialog, as the current page's number does on a wider screen.
    */
   const getCurrentPageIndicator: GetCurrentPageIndicatorFunction =
     (): ReactElement => {
-      const text: string = isHasMoreMode
-        ? translateTemplate(PaginationCopy.page, {
-            page: currentPageNumber.toLocaleString(getReaderNumberLocale()),
-          })
-        : translateTemplate(PaginationCopy.pageOfPages, {
-            page: currentPageNumber.toLocaleString(getReaderNumberLocale()),
-            total: totalPageCount.toLocaleString(getReaderNumberLocale()),
-          });
+      const text: string =
+        pageCount === undefined
+          ? translateTemplate(PaginationCopy.page, {
+              page: currentPageNumber.toLocaleString(getReaderNumberLocale()),
+            })
+          : translateTemplate(PaginationCopy.pageOfPages, {
+              page: currentPageNumber.toLocaleString(getReaderNumberLocale()),
+              total: pageCount.toLocaleString(getReaderNumberLocale()),
+            });
 
-      if (!canJumpFromIndicator) {
+      if (!canGoToPage) {
         return (
           <span
             data-testid="pagination-current-page-indicator"
@@ -458,16 +559,7 @@ const Pagination: FunctionComponent<ComponentProps> = (
           data-testid="pagination-summary"
           aria-live="polite"
         >
-          {props.isLoading
-            ? translate(PaginationCopy.loading)
-            : getPaginationSummary({
-                itemRange: itemRange,
-                totalItemsCount: props.totalItemsCount,
-                singularLabel: props.singularLabel,
-                pluralLabel: props.pluralLabel,
-                hasMore: props.hasMore,
-                isCountCapped: props.isCountCapped,
-              })}
+          {getSummary()}
         </p>
 
         <div
@@ -544,22 +636,6 @@ const Pagination: FunctionComponent<ComponentProps> = (
              */}
             <li className="flex sm:hidden">{getCurrentPageIndicator()}</li>
 
-            {isHasMoreMode && (
-              <li className="max-sm:hidden sm:flex">
-                <span
-                  data-testid="pagination-current-page-indicator-desktop"
-                  aria-current="page"
-                  className={INDICATOR_CLASS_NAME}
-                >
-                  {translateTemplate(PaginationCopy.page, {
-                    page: currentPageNumber.toLocaleString(
-                      getReaderNumberLocale(),
-                    ),
-                  })}
-                </span>
-              </li>
-            )}
-
             {pageWindow.map((item: PageWindowItem) => {
               if (typeof item === "number") {
                 return getPageNumberButton(item);
@@ -591,9 +667,7 @@ const Pagination: FunctionComponent<ComponentProps> = (
       {isGoToPageModalVisible && (
         <Modal
           title={PaginationCopy.goToPage}
-          description={translateTemplate(PaginationCopy.goToPageDescription, {
-            count: totalPageCount.toLocaleString(getReaderNumberLocale()),
-          })}
+          description={getGoToPageDescription()}
           submitButtonText={PaginationCopy.goToPage}
           closeButtonText="Cancel"
           disableSubmitButton={goToPageValue === ""}
@@ -618,9 +692,14 @@ const Pagination: FunctionComponent<ComponentProps> = (
               inputMode="numeric"
               autoFocus={true}
               min={1}
-              max={totalPageCount}
+              max={pageCount}
               value={goToPageValue}
-              placeholder={`1-${totalPageCount}`}
+              placeholder={
+                pageCount === undefined ? undefined : `1-${pageCount}`
+              }
+              aria-describedby={
+                pageCount === undefined ? goToPageHintId : undefined
+              }
               onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
                 setGoToPageValue(event.target.value);
               }}
@@ -637,6 +716,15 @@ const Pagination: FunctionComponent<ComponentProps> = (
               }}
               className="mt-2 block w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm placeholder:text-gray-400 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
             />
+            {pageCount === undefined && (
+              <p
+                id={goToPageHintId}
+                className="mt-2 text-sm text-gray-500"
+                data-testid="pagination-go-to-last-page-hint"
+              >
+                {translate(PaginationCopy.goToLastPageHint)}
+              </p>
+            )}
           </div>
         </Modal>
       )}

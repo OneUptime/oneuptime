@@ -89,6 +89,7 @@ import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import DeleteConfirmationMessage from "Common/UI/Components/DeleteConfirmation/DeleteConfirmationMessage";
 import { getRecordDisplayName } from "Common/UI/Utils/ModelDisplayName";
 import ModelFormModal from "Common/UI/Components/ModelFormModal/ModelFormModal";
+import PaginationUtil from "Common/UI/Components/Pagination/PaginationUtil";
 import { FormType } from "Common/UI/Components/Forms/ModelForm";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
@@ -1596,6 +1597,9 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
         return listRequestSequenceRef.current === sequence;
       };
 
+      // The list is read again at another page: its loader stays up for it.
+      let isReadElsewhere: boolean = false;
+
       isListRequestOutRef.current = true;
       setError("");
 
@@ -1650,6 +1654,27 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
           return;
         }
 
+        /*
+         * A page past the end of the results - an old link to page 40 of
+         * what is now 3 pages, a page number typed too high - comes back
+         * empty, with the count of what the list does hold: its last page
+         * with rows is read instead, in one step. Paging back one page per
+         * request read every page between the two (issue #4709).
+         */
+        const pageToReadInstead: number | undefined =
+          PaginationUtil.getPageBeforeEmptyPage({
+            currentPageNumber: page,
+            itemsOnPage: pageSize,
+            itemsOnCurrentPage: listResult.data.length,
+            totalItemsCount: listResult.count,
+          });
+
+        if (pageToReadInstead !== undefined) {
+          isReadElsewhere = true;
+          setPage(pageToReadInstead);
+          return;
+        }
+
         setLogs(listResult.data);
         if (skipLoadingState) {
           setLastLiveUpdatedAt(new Date());
@@ -1694,25 +1719,6 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
         if (props.onCountChange) {
           props.onCountChange(listResult.count);
         }
-
-        /*
-         * A page past the end of the results - an old link to page 40 of
-         * what is now 3 pages - comes back empty, and the list's `count` is
-         * then only the rows it skipped (a lower bound, never a total), so
-         * it cannot say which page is the last. Go back to the first page,
-         * in one step. Reading that count as a total stepped back one page
-         * per request instead: a read for every page between the link's and
-         * the last one (issue #4709).
-         */
-        const skippedRows: number = (page - 1) * pageSize;
-
-        if (
-          page > 1 &&
-          listResult.data.length === 0 &&
-          listResult.count <= skippedRows
-        ) {
-          setPage(1);
-        }
       } catch (err) {
         if (!isNewest()) {
           return;
@@ -1734,7 +1740,7 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
          * one it replaced may have been the one that did. A newer search's
          * loader stays up until its own answer lands.
          */
-        if (isNewest()) {
+        if (isNewest() && !isReadElsewhere) {
           isListRequestOutRef.current = false;
           setIsLoading(false);
           setIsLiveUpdating(false);
