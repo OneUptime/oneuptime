@@ -11,9 +11,15 @@ import * as pushDeviceApi from "../api/pushDevice";
 import { getCriticalAlertsEnabled } from "../storage/preferences";
 import { PUSH_TOKEN_KEY } from "./pushTokenUtils";
 import { setupNotificationChannels } from "../notifications/setup";
-import { NotificationChannelId } from "../notifications/channels";
-import { FakeAndroidNotificationChannels } from "../__tests__/fakeAndroidNotificationChannels";
+import * as PageAlarm from "../notifications/pageAlarm";
+import { PageHeldBackBy } from "../notifications/pageAlarm";
 import {
+  FakePageAlarm,
+  pageSound,
+  pageSoundWithoutAccess,
+} from "../__tests__/fakePageAlarm";
+import {
+  ANDROID_HELD_BACK_NOTICES,
   CriticalAlertSettingsPlace,
   IOS_CRITICAL_ALERTS_OFF_IN_SETTINGS,
 } from "../notifications/criticalAlerts";
@@ -131,11 +137,17 @@ function toldServer(): Array<boolean> {
  */
 async function renderCriticalAlerts(): Promise<{
   result: { current: CriticalAlertsState };
+  unmount: () => Promise<void>;
 }> {
-  const rendered: { result: { current: CriticalAlertsState } } =
-    (await renderHook(() => {
-      return useCriticalAlerts();
-    })) as unknown as { result: { current: CriticalAlertsState } };
+  const rendered: {
+    result: { current: CriticalAlertsState };
+    unmount: () => Promise<void>;
+  } = (await renderHook(() => {
+    return useCriticalAlerts();
+  })) as unknown as {
+    result: { current: CriticalAlertsState };
+    unmount: () => Promise<void>;
+  };
 
   await waitFor(() => {
     expect(rendered.result.current.statusMessage.length).toBeGreaterThan(0);
@@ -628,10 +640,10 @@ describe("useCriticalAlerts says why the phone's settings turned it off", () => 
     const { result } = await renderCriticalAlerts();
 
     expect(result.current.isEnabled).toBe(false);
-    expect(result.current.offInPhoneSettings).toEqual(
+    expect(result.current.phoneNotice).toEqual(
       IOS_CRITICAL_ALERTS_OFF_IN_SETTINGS,
     );
-    expect(result.current.offInPhoneSettings?.place).toBe(
+    expect(result.current.phoneNotice?.place).toBe(
       CriticalAlertSettingsPlace.IosAppSettings,
     );
     // Nothing was asked of the responder: an explanation, not an error.
@@ -643,7 +655,7 @@ describe("useCriticalAlerts says why the phone's settings turned it off", () => 
 
     const { result } = await renderCriticalAlerts();
 
-    expect(result.current.offInPhoneSettings).toBeNull();
+    expect(result.current.phoneNotice).toBeNull();
   });
 
   test("chosen and allowed: nothing to explain", async () => {
@@ -655,7 +667,7 @@ describe("useCriticalAlerts says why the phone's settings turned it off", () => 
     await waitFor(() => {
       expect(result.current.isEnabled).toBe(true);
     });
-    expect(result.current.offInPhoneSettings).toBeNull();
+    expect(result.current.phoneNotice).toBeNull();
   });
 
   test("an OS read that failed explains nothing: the phone said nothing", async () => {
@@ -667,7 +679,7 @@ describe("useCriticalAlerts says why the phone's settings turned it off", () => 
     const { result } = await renderCriticalAlerts();
 
     expect(result.current.isEnabled).toBe(false);
-    expect(result.current.offInPhoneSettings).toBeNull();
+    expect(result.current.phoneNotice).toBeNull();
   });
 
   test("its button opens this app's page in iOS Settings", async () => {
@@ -692,7 +704,7 @@ describe("useCriticalAlerts says why the phone's settings turned it off", () => 
 
     const { result } = await renderCriticalAlerts();
 
-    expect(result.current.offInPhoneSettings).not.toBeNull();
+    expect(result.current.phoneNotice).not.toBeNull();
 
     grantIos();
     const handler: (state: string) => void = addListenerSpy.mock
@@ -705,7 +717,7 @@ describe("useCriticalAlerts says why the phone's settings turned it off", () => 
     await waitFor(() => {
       expect(result.current.isEnabled).toBe(true);
     });
-    expect(result.current.offInPhoneSettings).toBeNull();
+    expect(result.current.phoneNotice).toBeNull();
   });
 
   test("turning the switch off by hand clears it: off is now the responder's choice", async () => {
@@ -714,13 +726,13 @@ describe("useCriticalAlerts says why the phone's settings turned it off", () => 
 
     const { result } = await renderCriticalAlerts();
 
-    expect(result.current.offInPhoneSettings).not.toBeNull();
+    expect(result.current.phoneNotice).not.toBeNull();
 
     await act(async () => {
       await result.current.setEnabled(false);
     });
 
-    expect(result.current.offInPhoneSettings).toBeNull();
+    expect(result.current.phoneNotice).toBeNull();
     expect(await getCriticalAlertsEnabled()).toBe(false);
   });
 });
@@ -740,9 +752,7 @@ describe("useCriticalAlerts on Android", () => {
   });
 
   test("is granted once the channel really bypasses Do Not Disturb", async () => {
-    jest
-      .spyOn(Notifications, "setNotificationChannelAsync")
-      .mockResolvedValue({ bypassDnd: true } as never);
+    jest.spyOn(PageAlarm, "readPageSound").mockResolvedValue(pageSound());
 
     const { result } = await renderCriticalAlerts();
 
@@ -750,9 +760,7 @@ describe("useCriticalAlerts on Android", () => {
   });
 
   test("turning it on after the grant reaches the server", async () => {
-    jest
-      .spyOn(Notifications, "setNotificationChannelAsync")
-      .mockResolvedValue({ bypassDnd: true } as never);
+    jest.spyOn(PageAlarm, "readPageSound").mockResolvedValue(pageSound());
 
     const { result } = await renderCriticalAlerts();
 
@@ -768,8 +776,8 @@ describe("useCriticalAlerts on Android", () => {
 
   test("without Do Not Disturb access the responder is pointed at the right screen", async () => {
     jest
-      .spyOn(Notifications, "setNotificationChannelAsync")
-      .mockResolvedValue({ bypassDnd: false } as never);
+      .spyOn(PageAlarm, "readPageSound")
+      .mockResolvedValue(pageSoundWithoutAccess());
 
     const { result } = await renderCriticalAlerts();
 
@@ -788,9 +796,9 @@ describe("useCriticalAlerts on Android", () => {
      * that anything changed - without this the switch stays stuck off until
      * the responder kills and reopens the app.
      */
-    const channelSpy: jest.SpyInstance = jest
-      .spyOn(Notifications, "setNotificationChannelAsync")
-      .mockResolvedValue({ bypassDnd: false } as never);
+    const readSpy: jest.SpyInstance = jest
+      .spyOn(PageAlarm, "readPageSound")
+      .mockResolvedValue(pageSoundWithoutAccess());
 
     const addListenerSpy: jest.SpyInstance = jest.spyOn(
       AppState,
@@ -804,7 +812,7 @@ describe("useCriticalAlerts on Android", () => {
     const handler: (state: string) => void = addListenerSpy.mock
       .calls[0]![1] as (state: string) => void;
 
-    channelSpy.mockResolvedValue({ bypassDnd: true } as never);
+    readSpy.mockResolvedValue(pageSound());
 
     await act(async () => {
       handler("active");
@@ -821,9 +829,9 @@ describe("useCriticalAlerts on Android", () => {
      * came back. Leaving that message on screen reads as though granting it
      * did not work.
      */
-    const channelSpy: jest.SpyInstance = jest
-      .spyOn(Notifications, "setNotificationChannelAsync")
-      .mockResolvedValue({ bypassDnd: false } as never);
+    const readSpy: jest.SpyInstance = jest
+      .spyOn(PageAlarm, "readPageSound")
+      .mockResolvedValue(pageSoundWithoutAccess());
 
     const addListenerSpy: jest.SpyInstance = jest.spyOn(
       AppState,
@@ -841,7 +849,7 @@ describe("useCriticalAlerts on Android", () => {
     const handler: (state: string) => void = addListenerSpy.mock
       .calls[0]![1] as (state: string) => void;
 
-    channelSpy.mockResolvedValue({ bypassDnd: true } as never);
+    readSpy.mockResolvedValue(pageSound());
 
     await act(async () => {
       handler("active");
@@ -854,8 +862,8 @@ describe("useCriticalAlerts on Android", () => {
 
   test("backgrounding does not trigger a re-check", async () => {
     jest
-      .spyOn(Notifications, "setNotificationChannelAsync")
-      .mockResolvedValue({ bypassDnd: false } as never);
+      .spyOn(PageAlarm, "readPageSound")
+      .mockResolvedValue(pageSoundWithoutAccess());
 
     const addListenerSpy: jest.SpyInstance = jest.spyOn(
       AppState,
@@ -867,17 +875,14 @@ describe("useCriticalAlerts on Android", () => {
     const handler: (state: string) => void = addListenerSpy.mock
       .calls[0]![1] as (state: string) => void;
 
-    const channelSpy: jest.SpyInstance = jest.spyOn(
-      Notifications,
-      "setNotificationChannelAsync",
-    );
-    channelSpy.mockClear();
+    const readSpy: jest.SpyInstance = jest.spyOn(PageAlarm, "readPageSound");
+    readSpy.mockClear();
 
     await act(async () => {
       handler("background");
     });
 
-    expect(channelSpy).not.toHaveBeenCalled();
+    expect(readSpy).not.toHaveBeenCalled();
   });
 });
 
@@ -889,11 +894,11 @@ describe("useCriticalAlerts on Android, against Android's own channel rules", ()
    * Disturb access screen, allows it, and comes back to the app - which is
    * still running.
    *
-   * Under the old read-only status check the last step read the bypassDnd
-   * false stored at start-up, so the setting stayed off and the screen kept
+   * Under the old read-only status check the last step read the bypass as it
+   * was stored at start-up, so the setting stayed off and the screen kept
    * asking for the access just granted, until the app was restarted.
    */
-  let android: FakeAndroidNotificationChannels;
+  let android: FakePageAlarm;
   let addListenerSpy: jest.SpyInstance;
 
   beforeEach(async () => {
@@ -904,7 +909,7 @@ describe("useCriticalAlerts on Android, against Android's own channel rules", ()
     serverSpy().mockClear();
     serverSpy().mockResolvedValue(undefined as never);
 
-    android = new FakeAndroidNotificationChannels();
+    android = new FakePageAlarm();
     android.install();
 
     // The settings screen the setting opens; the responder acts on it below.
@@ -941,6 +946,7 @@ describe("useCriticalAlerts on Android, against Android's own channel rules", ()
 
     expect(Linking.sendIntent).toHaveBeenCalledWith(
       "android.settings.NOTIFICATION_POLICY_ACCESS_SETTINGS",
+      expect.anything(),
     );
     expect(result.current.isEnabled).toBe(false);
     expect(result.current.error).toContain("Do Not Disturb access");
@@ -964,9 +970,7 @@ describe("useCriticalAlerts on Android, against Android's own channel rules", ()
       deviceToken: DEVICE_TOKEN,
       isEnabled: true,
     });
-    expect(android.stored(NotificationChannelId.CRITICAL)?.bypassDnd).toBe(
-      true,
-    );
+    expect(android.stored("oncall_alarm")?.bypassDnd).toBe(true);
     expect(
       await AsyncStorage.getItem("oneuptime_critical_alerts_enabled"),
     ).toBe("true");
@@ -1051,9 +1055,7 @@ describe("useCriticalAlerts on Android, against Android's own channel rules", ()
   });
 
   test("a channel the responder changed before granting stays off - the screen does not claim otherwise", async () => {
-    android.userChangesChannel(NotificationChannelId.CRITICAL, {
-      sound: "content://siren",
-    });
+    android.userChangesChannel("oncall_alarm");
 
     const { result } = await renderCriticalAlerts();
 
@@ -1074,15 +1076,141 @@ describe("useCriticalAlerts on Android, against Android's own channel rules", ()
       expect(result.current.isEnabled).toBe(true);
     });
 
-    android.userChangesChannel(NotificationChannelId.CRITICAL, {
-      bypassDnd: false,
-    });
+    android.userChangesChannel("oncall_alarm", { bypassDnd: false });
     await cameBackToTheApp();
 
     await waitFor(() => {
       expect(result.current.isEnabled).toBe(false);
     });
     expect(result.current.isPermissionGranted).toBe(false);
+  });
+});
+
+/*
+ * #21022: a Samsung phone on Mute, Do Not Disturb access granted, critical
+ * alerts on - and pages without a sound, while the screen said they would
+ * play one. The switch stays on, because the next page rings again as soon as
+ * the phone is off Mute; the notice says what is in the way until then.
+ */
+describe("useCriticalAlerts says when a page would be silent on this phone right now", () => {
+  let android: FakePageAlarm;
+
+  beforeEach(async () => {
+    setPlatform("android");
+    setIsDevice(true);
+    await AsyncStorage.clear();
+    await AsyncStorage.setItem(PUSH_TOKEN_KEY, DEVICE_TOKEN);
+    serverSpy().mockClear();
+    serverSpy().mockResolvedValue(undefined as never);
+
+    android = new FakePageAlarm();
+    android.isSamsung = true;
+    android.install();
+    android.grantDoNotDisturbAccess();
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  async function phoneChanges(
+    heldBackBy: PageHeldBackBy | null,
+  ): Promise<void> {
+    await act(async () => {
+      android.phoneChanges(heldBackBy);
+    });
+  }
+
+  test("on, and the phone put on Mute: the switch stays on, and the notice says so at once", async () => {
+    await AsyncStorage.setItem("oneuptime_critical_alerts_enabled", "true");
+
+    const { result } = await renderCriticalAlerts();
+
+    await waitFor(() => {
+      expect(result.current.isEnabled).toBe(true);
+    });
+    expect(result.current.phoneNotice).toBeNull();
+
+    // From the volume keys: the app never leaves the screen.
+    await phoneChanges(PageHeldBackBy.SamsungMute);
+
+    await waitFor(() => {
+      expect(result.current.phoneNotice).toEqual({
+        ...ANDROID_HELD_BACK_NOTICES[PageHeldBackBy.SamsungMute],
+        channelId: "oncall_alarm",
+      });
+    });
+    expect(result.current.isEnabled).toBe(true);
+    expect(result.current.error).toBe("");
+
+    await phoneChanges(null);
+
+    await waitFor(() => {
+      expect(result.current.phoneNotice).toBeNull();
+    });
+    // None of it is the server's business: pages go on being critical.
+    expect(toldServer()).toEqual([true]);
+  });
+
+  test("turned on while the phone is on Mute: on, with the notice in the same moment", async () => {
+    android.phoneChanges(PageHeldBackBy.SamsungMute);
+
+    const { result } = await renderCriticalAlerts();
+
+    // Off by choice: nothing to explain yet.
+    expect(result.current.phoneNotice).toBeNull();
+
+    await act(async () => {
+      await result.current.setEnabled(true);
+    });
+
+    expect(result.current.isEnabled).toBe(true);
+    expect(result.current.phoneNotice?.title).toBe("This phone is on Mute.");
+
+    await act(async () => {
+      await result.current.setEnabled(false);
+    });
+
+    expect(result.current.phoneNotice).toBeNull();
+  });
+
+  test("its button opens the phone's settings for it, for the channel that would play the page", async () => {
+    await AsyncStorage.setItem("oneuptime_critical_alerts_enabled", "true");
+    await AsyncStorage.setItem("oneuptime_critical_alert_sound", "siren");
+    android.phoneChanges(PageHeldBackBy.ChannelSilent);
+    const intent: jest.SpyInstance = jest
+      .spyOn(Linking, "sendIntent")
+      .mockResolvedValue(undefined as never);
+
+    const { result } = await renderCriticalAlerts();
+
+    await waitFor(() => {
+      expect(result.current.phoneNotice?.channelId).toBe("oncall_alarm_siren");
+    });
+
+    await act(async () => {
+      await result.current.openPhoneSettings();
+    });
+
+    expect(intent).toHaveBeenCalledWith(
+      "android.settings.CHANNEL_NOTIFICATION_SETTINGS",
+      expect.arrayContaining([
+        {
+          key: "android.provider.extra.CHANNEL_ID",
+          value: "oncall_alarm_siren",
+        },
+      ]),
+    );
+  });
+
+  test("a screen that is gone listens no more", async () => {
+    const { unmount } = await renderCriticalAlerts();
+
+    expect(android.listenerCount).toBe(1);
+
+    await unmount();
+
+    expect(android.listenerCount).toBe(0);
   });
 });
 
@@ -1150,7 +1278,7 @@ describe("useCriticalAlerts on Android answers for the alarm the responder chose
    * sound's channel: the system sound's channel bypassing tells a responder
    * who picked the klaxon nothing about the klaxon.
    */
-  let android: FakeAndroidNotificationChannels;
+  let android: FakePageAlarm;
   let addListenerSpy: jest.SpyInstance;
 
   beforeEach(async () => {
@@ -1161,7 +1289,7 @@ describe("useCriticalAlerts on Android answers for the alarm the responder chose
     serverSpy().mockClear();
     serverSpy().mockResolvedValue(undefined as never);
 
-    android = new FakeAndroidNotificationChannels();
+    android = new FakePageAlarm();
     android.install();
     jest.spyOn(Linking, "sendIntent").mockResolvedValue(undefined as never);
     addListenerSpy = jest.spyOn(AppState, "addEventListener");
@@ -1185,9 +1313,7 @@ describe("useCriticalAlerts on Android answers for the alarm the responder chose
   test("with the klaxon chosen, a klaxon channel Android will not let through keeps the switch off", async () => {
     await AsyncStorage.setItem("oneuptime_critical_alerts_enabled", "true");
     await AsyncStorage.setItem("oneuptime_critical_alert_sound", "klaxon");
-    android.userChangesChannel("oncall_critical_klaxon", {
-      sound: "content://ringtone",
-    });
+    android.userChangesChannel("oncall_alarm_klaxon");
 
     const { result } = await renderCriticalAlerts();
 
@@ -1195,9 +1321,7 @@ describe("useCriticalAlerts on Android answers for the alarm the responder chose
     await cameBackToTheApp();
 
     // The system sound's channel is through; the klaxon's is not.
-    expect(android.stored(NotificationChannelId.CRITICAL)?.bypassDnd).toBe(
-      true,
-    );
+    expect(android.stored("oncall_alarm")?.bypassDnd).toBe(true);
     expect(result.current.isPermissionGranted).toBe(false);
     expect(result.current.isEnabled).toBe(false);
   });
@@ -1216,7 +1340,7 @@ describe("useCriticalAlerts on Android answers for the alarm the responder chose
     await waitFor(() => {
       expect(result.current.isEnabled).toBe(true);
     });
-    expect(android.stored("oncall_critical_siren")?.bypassDnd).toBe(true);
+    expect(android.stored("oncall_alarm_siren")?.bypassDnd).toBe(true);
   });
 
   test("turning it on with an alarm chosen checks that alarm's channel before telling the server", async () => {
@@ -1234,7 +1358,7 @@ describe("useCriticalAlerts on Android answers for the alarm the responder chose
       isEnabled: true,
     });
     expect(result.current.isEnabled).toBe(true);
-    expect(android.stored("oncall_critical_rising")?.bypassDnd).toBe(true);
+    expect(android.stored("oncall_alarm_rising")?.bypassDnd).toBe(true);
   });
 
   test("a chosen alarm whose channel the responder switched off is refused, without a word to the server", async () => {
@@ -1243,7 +1367,7 @@ describe("useCriticalAlerts on Android answers for the alarm the responder chose
 
     const { result } = await renderCriticalAlerts();
 
-    android.userChangesChannel("oncall_critical_digital", { bypassDnd: false });
+    android.userChangesChannel("oncall_alarm_digital", { bypassDnd: false });
 
     await act(async () => {
       await result.current.setEnabled(true);
@@ -1510,7 +1634,7 @@ describe("useCriticalAlerts tells the server what the phone will do", () => {
 });
 
 describe("useCriticalAlerts on Android tells the server when Do Not Disturb access goes", () => {
-  let android: FakeAndroidNotificationChannels;
+  let android: FakePageAlarm;
   let addListenerSpy: jest.SpyInstance;
 
   beforeEach(async () => {
@@ -1521,7 +1645,7 @@ describe("useCriticalAlerts on Android tells the server when Do Not Disturb acce
     serverSpy().mockReset();
     serverSpy().mockResolvedValue(undefined as never);
 
-    android = new FakeAndroidNotificationChannels();
+    android = new FakePageAlarm();
     android.install();
     jest.spyOn(Linking, "sendIntent").mockResolvedValue(undefined as never);
     addListenerSpy = jest.spyOn(AppState, "addEventListener");
@@ -1546,9 +1670,7 @@ describe("useCriticalAlerts on Android tells the server when Do Not Disturb acce
       expect(toldServer()).toEqual([true]);
     });
 
-    android.userChangesChannel(NotificationChannelId.CRITICAL, {
-      bypassDnd: false,
-    });
+    android.userChangesChannel("oncall_alarm", { bypassDnd: false });
 
     const handler: (state: string) => void = addListenerSpy.mock
       .calls[0]![1] as (state: string) => void;

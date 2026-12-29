@@ -187,22 +187,30 @@ På ett bygge utan entitlementet visar iOS varken fråga eller reglage, och appe
 @tab Android
 Android har inget godkännandesteg hos tillverkaren, men förbikoppling av Stör ej beviljas av användaren på en systemskärm i stället för via en fråga i appen. När en person slår på inställningen öppnar appen **Settings > Notifications > Do Not Disturb access** åt personen och kontrollerar igen när personen kommer tillbaka.
 
-Två mekanismer är i spel, och de täcker olika fall:
+I versioner nyare än 1.8.0 spelar appen upp ett kritiskt larm som ett **alarm**, med telefonens alarmvolym. Om det hörs beror på hur telefonen har tystats:
 
-- Varje kritisk aviseringskanal – `oncall_critical` och kanalen för varje larmljud – begär `bypassDnd`, vilket täcker Stör ej och kräver den åtkomst som beskrivs ovan.
-- Samma kanaler använder ljudströmmen **alarm**, som hörs på en telefon vars ringsignal bara är avstängd. Den halvan behöver ingen behörighet alls.
+| Telefonen står på | De flesta Android-telefoner | Samsung-telefoner |
+| --- | --- | --- |
+| Stör ej, eller ett läge som slår på det | Ringer | Ringer, när telefonen står på Ljud |
+| Vibrera eller Tyst | Ringer | Förblir tyst |
+| Stör ej som också tystar alarm | Kan förbli tyst | Kan förbli tyst |
 
-Android fryser en kanals inställningar när kanalen skapas första gången, så de kan inte ändras med en appuppdatering – bara genom att leverera ett nytt kanal-id.
+- **Samsung**: på Vibrera och på Tyst spelar telefonen inga aviseringsljud alls, så inget larm ringer. För en lugn natt låter du den stå på Ljud och slår på Stör ej, eller ett läge som Sömn.
+- **Stör ej** släpper igenom alarm, om inte någon har stängt av dem där. Där de är avstängda ringer ett larm ändå med den åtkomst som beskrivs ovan, så länge telefonen står på Ljud och läget inte har en egen lista över tillåtna appar.
+
+Appens inställningsskärm talar om när något på telefonen skulle hålla ett larm tyst, och vad du gör åt det. Till och med version 1.8.0 ringer ett kritiskt larm bara igenom Stör ej, och förblir tyst på Vibrera och på Tyst på alla telefoner.
+
+Servern behöver inte uppdateras för detta. Den anger aviseringskanalen `oncall_critical`, eller det valda larmets egen, som tidigare, och appen spelar upp larmet på den alarmkanal den har för det. Android fryser en kanals ljud när kanalen skapas första gången, så uppdateringen kommer med nya kanaler och behåller den prioritet, den vibration och det ljud som någon hade valt för de gamla.
 :::
 
-För att kontrollera att det fungerar skickar du en testavisering till enheten från **Användarinställningar > Aviseringsmetoder > Push-aviseringar**. När enheten har kritiska larm aktiverade skickas även testet som ett kritiskt larm – så stäng av ljudet på telefonen först, så hör du om ett riktigt larm skulle nå dig. Samma lista visar om varje enhet har kritiska larm aktiverade och, för en telefon som inte har det, hur du slår på dem.
+För att kontrollera att det fungerar skickar du en testavisering till enheten från **Användarinställningar > Aviseringsmetoder > Push-aviseringar**. När enheten har kritiska larm aktiverade skickas även testet som ett kritiskt larm – så tysta telefonen först, på samma sätt som på natten, så hör du om ett riktigt larm skulle nå dig. Samma lista visar om varje enhet har kritiska larm aktiverade och, för en telefon som inte har det, hur du slår på dem.
 
 ### Välja larmljud
 
 Ett kritiskt larm spelar telefonens eget ljud för kritiska larm, om inte personen väljer ett annat. I appen erbjuder **Settings > Notifications > Alarm Sound**, som visas när Critical On-Call Alerts är på, fem kraftigare larm som är gjorda för att väcka: Klaxon, Siren, Digital alarm, Smoke alarm och Rising alarm, som börjar svagt och blir allt starkare. Vart och ett kan spelas upp innan det väljs. Valet hör till enheten och lagras i `UserPush.criticalAlertSound`, och testaviseringen spelar det också.
 
 - **iOS**: larmet anger ljudet, och iOS spelar det från appen genom tyst läge med den volym som valts på samma skärm: 25 %, 50 %, 75 % eller 100 %, som är standard. Volymen lagras i `UserPush.criticalAlertVolume`.
-- **Android**: varje larm har en egen aviseringskanal (`oncall_critical_klaxon`, `oncall_critical_siren` och så vidare), eftersom Android låser en kanals ljud när kanalen skapas. Servern skickar larmet på det valda larmets kanal, och det spelas med telefonens alarmvolym.
+- **Android**: varje larm har en egen aviseringskanal, eftersom Android låser en kanals ljud när kanalen skapas. Servern anger det valda larmets kanal (`oncall_critical_klaxon`, `oncall_critical_siren` och så vidare), och larmet spelas med telefonens alarmvolym.
 
 En enhet behåller systemljudet tills den kör en version av appen som erbjuder valet, så en äldre app får aldrig ett larm som den inte har.
 
@@ -231,7 +239,9 @@ En push-regel kan skicka sitt larm igen tills någon bekräftar det. Under **Anv
 - Kontrollera att reglaget är på för **den** enheten – inställningen gäller per enhet, och en ominstallation eller en ny telefon som konfigurerats från början skapar en ny enhetsregistrering (en telefon som konfigurerats från en säkerhetskopia av den gamla tar över den gamla telefonens registrering så snart den inte längre tar emot aviseringar, med den inställning appen hade)
 - Kontrollera jourregeln för den allvarlighetsgraden under **Användarinställningar > Så når man mig**: en push-regel på ”Normal” följer telefonens ljudinställningar, oavsett vad enhetens reglage säger
 - **iOS**: bekräfta att bygget har Apples entitlement för kritiska larm (se ovan), och att Critical Alerts är tillåtet under iOS Settings > Notifications > OneUptime On-Call
-- **Android**: bekräfta att appen har åtkomst till Stör ej under Settings > Notifications > Do Not Disturb access
+- **Android**: uppdatera OneUptime On-Call. Till och med version 1.8.0 förblir ett kritiskt larm tyst på en telefon som står på vibration eller tyst, oavsett appens inställningar
+- **Samsung**: låt telefonen stå på Ljud. På Vibrera och på Tyst spelar den inga aviseringsljud alls, oavsett appens inställningar; Stör ej, eller ett läge som Sömn, håller natten lugn och låter larm ringa
+- **Android**: bekräfta att appen har åtkomst till Stör ej under Settings > Notifications > Do Not Disturb access, och att alarm är tillåtna i Stör ej och i varje läge som slår på det
 - **Android**: om du har valt ett larmljud måste även dess egen aviseringskanal få åsidosätta Stör ej; appens skärm Alarm Sound talar om när den inte får det
 - Inställningsskärmen anger vilken av dessa som saknas; den läser tillbaka det aktuella tillståndet från operativsystemet i stället för att lita på vad appen senast begärde, och berättar för servern vad den hittar
 

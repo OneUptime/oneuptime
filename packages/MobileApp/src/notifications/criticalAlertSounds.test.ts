@@ -1,4 +1,3 @@
-import * as Notifications from "expo-notifications";
 import {
   CRITICAL_ALERT_SOUND_OPTIONS,
   CRITICAL_ALERT_VOLUME_OPTIONS,
@@ -11,31 +10,16 @@ import {
   isCriticalAlertVolumeOption,
   type CriticalAlertSoundOption,
 } from "./criticalAlertSounds";
-import {
-  CRITICAL_CHANNEL,
-  CRITICAL_CHANNELS,
-  CRITICAL_SOUND_CHANNELS,
-  NOTIFICATION_CHANNELS,
-  NotificationChannelId,
-} from "./channels";
+import { NotificationChannelId } from "./channels";
 import { describe, expect, test } from "@jest/globals";
 
 /*
  * The alarms a critical page can play. Every one is a promise in three
  * places at once - the server names it in the page, iOS has to find its file
  * in the app, and Android has to have a channel that plays it - and none of
- * them fails loudly when it is broken: iOS falls back to the default sound,
- * and Android delivers a page on a missing channel silently. So the list is
- * held, entry by entry, to the channels that play it.
+ * them fails loudly when it is broken. The Android channels are the native
+ * module's, held to this list by src/__tests__/pageAlarmModule.test.ts.
  */
-
-function channelFor(
-  id: string,
-): Notifications.NotificationChannelInput | undefined {
-  return CRITICAL_CHANNELS.find((entry: { id: string }) => {
-    return entry.id === id;
-  })?.channel;
-}
 
 describe("The sounds on offer", () => {
   test("are the system sound and five alarms, in the order the screen lists them", () => {
@@ -140,53 +124,6 @@ describe("The sounds on offer", () => {
       expect(option.previewSeconds).toBeGreaterThan(0);
       expect(option.previewSeconds).toBeLessThan(30);
     }
-  });
-});
-
-describe("Every sound has the channel that plays it", () => {
-  test.each(
-    CRITICAL_ALERT_SOUND_OPTIONS.map((option: CriticalAlertSoundOption) => {
-      return [option.id, option] as [string, CriticalAlertSoundOption];
-    }),
-  )(
-    "%s pages on a critical channel the app creates, which plays its file",
-    (_id: string, option: CriticalAlertSoundOption) => {
-      const channel: Notifications.NotificationChannelInput | undefined =
-        channelFor(option.channelId);
-
-      expect(channel).toBeDefined();
-      expect(channel!.sound).toBe(option.fileName ?? "default");
-      expect(channel!.bypassDnd).toBe(true);
-      expect(
-        NOTIFICATION_CHANNELS.some((entry: { id: string }) => {
-          return entry.id === option.channelId;
-        }),
-      ).toBe(true);
-    },
-  );
-
-  test("there is no critical channel without a sound, and no sound without one", () => {
-    expect(
-      CRITICAL_CHANNELS.map((entry: { id: string }) => {
-        return entry.id;
-      }).sort(),
-    ).toEqual(
-      CRITICAL_ALERT_SOUND_OPTIONS.map((option: CriticalAlertSoundOption) => {
-        return option.channelId;
-      }).sort(),
-    );
-    expect(CRITICAL_SOUND_CHANNELS).toHaveLength(
-      CRITICAL_ALERT_SOUND_OPTIONS.length - 1,
-    );
-  });
-
-  test("the system sound's channel is still the original definition, untouched", () => {
-    /*
-     * Android froze that channel on every phone that has it. Changing its
-     * definition here would change nothing on those phones and quietly differ
-     * on new ones.
-     */
-    expect(channelFor(NotificationChannelId.CRITICAL)).toBe(CRITICAL_CHANNEL);
   });
 });
 

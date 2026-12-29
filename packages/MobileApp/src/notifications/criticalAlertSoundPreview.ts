@@ -11,10 +11,10 @@ import logger from "../utils/logger";
  * Play an alarm sound for the responder choosing one - as a notification,
  * the way a page plays it, rather than through a media player:
  *
- *   Android - posted on the sound's own critical channel, so it plays exactly
- *             as a page would: that channel's sound, on the alarm stream, at
- *             the alarm volume. A sound that does not play here would not
- *             play for a page either.
+ *   Android - posted on the channel the server names for the sound, so it
+ *             goes the way of a page (modules/page-alarm) and plays exactly
+ *             as one would. A sound that is not heard here would not be
+ *             heard for a page either.
  *   iOS     - the bundled file, played by iOS's notification system. A local
  *             notification cannot be a critical alert, so the preview plays
  *             at the ringer volume and is silent while the iPhone is on
