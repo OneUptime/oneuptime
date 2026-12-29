@@ -70570,6 +70570,6 @@
   "A delivery report secret is generated automatically when you save. Reopen settings after saving to copy the finished callback URL, or enter a custom Delivery Report Secret under Advanced.": "सहेजने पर डिलीवरी रिपोर्ट सीक्रेट अपने आप बन जाता है। तैयार कॉलबैक URL कॉपी करने के लिए सहेजने के बाद सेटिंग्स फिर से खोलें, या उन्नत के अंतर्गत एक कस्टम डिलीवरी रिपोर्ट सीक्रेट दर्ज करें।",
   "Delivery Report Callback URL": "डिलीवरी रिपोर्ट कॉलबैक URL",
   "Delivery Report Secret": "डिलीवरी रिपोर्ट सीक्रेट",
-  "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "SMS डिलीवरी स्थिति ईवेंट के लिए अपने AWS SNS विषय सदस्यता में यह HTTPS एंडपॉइंट दर्ज करें।",
+  "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "SMS डिलीवरी स्थिति इवेंट के लिए अपने AWS SNS विषय सदस्यता में यह HTTPS एंडपॉइंट दर्ज करें।",
   "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "SMS डिलीवरी रिपोर्ट के लिए अपनी Azure Event Grid सदस्यता में यह वेबहुक एंडपॉइंट दर्ज करें।"
 }

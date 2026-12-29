@@ -7658,5 +7658,10 @@
   "Nobody can sign up with an email address at these domains or their subdomains. Accounts in use can still sign in. Someone invited at one of these domains can come in through single sign-on only.": "Ingen kan registrera sig med en e-postadress på dessa domäner eller deras underdomäner. Konton som används kan fortfarande logga in. Den som bjuds in på en av dessa domäner kan bara komma in med enkel inloggning.",
   "Edit Blocked Domains": "Redigera blockerade domäner",
   "One domain per line, such as example.com. A change applies to the next sign-up.": "En domän per rad, till exempel example.com. En ändring gäller från nästa registrering.",
-  "No domains are blocked.": "Inga domäner är blockerade."
+  "No domains are blocked.": "Inga domäner är blockerade.",
+  "A delivery report secret is generated automatically when you save. Reopen settings after saving to copy the finished callback URL, or enter a custom Delivery Report Secret under Advanced.": "En hemlighet för leveransrapporter skapas automatiskt när du sparar. Öppna inställningarna igen efter att du sparat för att kopiera den färdiga återuppringnings-URL:en, eller ange en anpassad hemlighet för leveransrapporter under Avancerat.",
+  "Delivery Report Callback URL": "Återuppringnings-URL för leveransrapporter",
+  "Delivery Report Secret": "Hemlighet för leveransrapporter",
+  "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "Ange den här HTTPS-slutpunkten i din AWS SNS-ämnesprenumeration för händelser om SMS-leveransstatus.",
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Ange den här webhook-slutpunkten i din Azure Event Grid-prenumeration för SMS-leveransrapporter."
 }

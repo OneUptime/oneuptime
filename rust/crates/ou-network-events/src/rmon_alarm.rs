@@ -201,7 +201,7 @@ fn mds_interface_name(index: u32) -> Option<String> {
     const FIRST_PORT: u32 = 0x100_0000;
     const PORTS_END: u32 = 0x200_0000;
     const FIRST_PORT_CHANNEL: u32 = 0x400_0000;
-    if (FIRST_PORT..PORTS_END).contains(&index) && index % 0x1000 == 0 {
+    if (FIRST_PORT..PORTS_END).contains(&index) && index.is_multiple_of(0x1000) {
         let port = (index - FIRST_PORT) / 0x1000;
         return Some(format!("fc{}/{}", port / 128 + 1, port % 128 + 1));
     }

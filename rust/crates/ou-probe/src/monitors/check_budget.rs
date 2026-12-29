@@ -97,7 +97,7 @@ impl CheckLimit {
     /// What people are told of a check that took longer.
     pub(crate) fn exceeded(&self) -> String {
         let seconds = self.length.as_secs().max(1);
-        let (count, unit) = if seconds >= 60 && seconds % 60 == 0 {
+        let (count, unit) = if seconds >= 60 && seconds.is_multiple_of(60) {
             (seconds / 60, "minute")
         } else {
             (seconds, "second")

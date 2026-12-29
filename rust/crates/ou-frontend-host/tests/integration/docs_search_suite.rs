@@ -1878,7 +1878,7 @@ fn check_phrases(index: &DocsAiLanguageIndex) {
     for page in &index.pages {
         for section in &page.sections {
             let address = format!("{}#{}", page.page, section.anchor);
-            if hash_of_address(&address) % 41 != 0 || section.is_other_name {
+            if !hash_of_address(&address).is_multiple_of(41) || section.is_other_name {
                 continue;
             }
             let text = page.text_of(section);

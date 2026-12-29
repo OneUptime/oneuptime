@@ -7658,5 +7658,10 @@
   "Nobody can sign up with an email address at these domains or their subdomains. Accounts in use can still sign in. Someone invited at one of these domains can come in through single sign-on only.": "هیچ‌کس نمی‌تواند با نشانی ایمیلی در این دامنه‌ها یا زیردامنه‌های آن‌ها ثبت‌نام کند. حساب‌های در حال استفاده همچنان می‌توانند وارد شوند. کسی که با نشانی‌ای در یکی از این دامنه‌ها دعوت شود، فقط با ورود یکپارچه می‌تواند وارد شود.",
   "Edit Blocked Domains": "ویرایش دامنه‌های مسدودشده",
   "One domain per line, such as example.com. A change applies to the next sign-up.": "در هر خط یک دامنه، مانند example.com. هر تغییر از ثبت‌نام بعدی اعمال می‌شود.",
-  "No domains are blocked.": "هیچ دامنه‌ای مسدود نشده است."
+  "No domains are blocked.": "هیچ دامنه‌ای مسدود نشده است.",
+  "A delivery report secret is generated automatically when you save. Reopen settings after saving to copy the finished callback URL, or enter a custom Delivery Report Secret under Advanced.": "هنگام ذخیره، یک راز گزارش تحویل به‌طور خودکار ایجاد می‌شود. پس از ذخیره، تنظیمات را دوباره باز کنید تا نشانی بازگشتی کامل را کپی کنید، یا در بخش پیشرفته یک راز گزارش تحویل سفارشی وارد کنید.",
+  "Delivery Report Callback URL": "نشانی بازگشتی گزارش تحویل",
+  "Delivery Report Secret": "راز گزارش تحویل",
+  "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "این نقطه پایانی HTTPS را برای رویدادهای وضعیت تحویل پیامک در اشتراک موضوع AWS SNS خود وارد کنید.",
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "این نقطه پایانی وب‌هوک را برای گزارش‌های تحویل پیامک در اشتراک Azure Event Grid خود وارد کنید."
 }
