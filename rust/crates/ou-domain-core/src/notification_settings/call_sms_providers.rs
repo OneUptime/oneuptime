@@ -88,12 +88,13 @@ pub(super) fn credential_title(key: &str) -> Option<&'static str> {
 /// Settles the settings of a provider other than Twilio before they are saved: an AWS role needs
 /// no access key, and an HTTP gateway that asks for no token no client secret, so none is kept,
 /// and a gateway without a secret gets one. Settings that could not send what they are used for
-/// are refused with what is missing.
-pub(super) fn settle_settings(
+/// are refused with what is missing, and outbound targets are checked against `webhooks`.
+pub(super) async fn settle_settings(
     provider: &str,
     used_for: &str,
     config: &mut Map<String, Value>,
     secrets: &mut Map<String, Value>,
+    webhooks: &WebhookAddresses,
 ) -> Result<(), DbError> {
     let is_aws = matches!(provider, "AWS End User Messaging" | "Amazon SNS");
     if is_aws && row_str(config, "authenticationType") == "IAM Role" {
@@ -132,8 +133,8 @@ pub(super) fn settle_settings(
             return Err(DbError::BadData(problem));
         }
     }
-    for (title, address) in addresses(provider, config) {
-        validate_outbound_http_url(&address, title, true)?;
+    for (label, address) in addresses(provider, config)? {
+        webhooks.check_a_teams_target(label, &address).await?;
     }
     Ok(())
 }
@@ -157,35 +158,81 @@ pub(super) fn secrets_to_store(secrets: &Map<String, Value>) -> Value {
     }
 }
 
-/// The addresses OneUptime connects to with these settings, each with its field's title.
-fn addresses(provider: &str, config: &Map<String, Value>) -> Vec<(&'static str, String)> {
-    let fields: &[(&str, &'static str)] = match provider {
-        "Gateway" => &[("url", "Gateway URL")],
-        "HTTP Template" => &[
-            ("url", "Endpoint URL"),
-            ("callUrl", "Call Endpoint URL"),
-            ("tokenUrl", "Token Endpoint URL"),
-        ],
-        "SIP Voice Gateway" => &[("gatewayUrl", "Gateway URL")],
-        "Azure Communication Services" => &[
-            ("endpoint", "Endpoint URL"),
-            ("cognitiveServicesEndpoint", "Cognitive Services Endpoint"),
-        ],
+/// Whether `host` holds a character that URL parsing could turn into userinfo, a path, a query,
+/// a fragment, or a separator (`SSRFProtection.ts`'s `UNSAFE_TCP_HOST_PATTERN`).
+fn has_unsafe_tcp_host_char(host: &str) -> bool {
+    host.chars()
+        .any(|c| c.is_whitespace() || matches!(c, '/' | '?' | '#' | '@' | '\\'))
+}
+
+fn tcp_port(config: &Map<String, Value>, default_port: u16) -> u16 {
+    let number = match config.get("port") {
+        Some(Value::Number(number)) => number.as_f64(),
+        Some(Value::String(text)) if !text.trim().is_empty() => {
+            Some(js::string_to_number(text)).filter(|number| number.is_finite())
+        }
+        _ => None,
+    };
+    match number {
+        Some(port) if port.fract() == 0.0 && (1.0..=65_535.0).contains(&port) => port as u16,
+        _ => default_port,
+    }
+}
+
+/// The addresses OneUptime connects to with these settings, each with the target label Node's
+/// `ProjectCallSMSConfigService` passes to `SSRFProtection`.
+fn addresses(
+    provider: &str,
+    config: &Map<String, Value>,
+) -> Result<Vec<(&'static str, String)>, DbError> {
+    let fields: &[&str] = match provider {
+        "Gateway" => &["url"],
+        "HTTP Template" => &["url", "callUrl", "tokenUrl"],
+        "SIP Voice Gateway" => &["gatewayUrl"],
+        "Azure Communication Services" => &["endpoint", "cognitiveServicesEndpoint"],
         "SMPP" | "SNPP" => {
-            let host = match row_str(config, "host") {
-                "" => return Vec::new(),
-                host if host.contains(':') && !host.starts_with('[') => format!("[{host}]"),
-                host => host.to_string(),
+            let host = row_str(config, "host");
+            if host.is_empty() {
+                return Ok(Vec::new());
+            }
+            if has_unsafe_tcp_host_char(host) {
+                return Err(DbError::BadData("Server host is not valid.".to_string()));
+            }
+            let unwrapped = host
+                .strip_prefix('[')
+                .and_then(|s| s.strip_suffix(']'))
+                .unwrap_or(host);
+            if unwrapped.is_empty() {
+                return Err(DbError::BadData("Server host is not valid.".to_string()));
+            }
+            let (label, default_port) = if provider == "SMPP" {
+                ("SMPP server", 2775)
+            } else {
+                ("SNPP server", 444)
             };
-            return vec![("Host", format!("https://{host}"))];
+            let port = tcp_port(config, default_port);
+            let url = if unwrapped.contains(':') {
+                format!("https://[{unwrapped}]:{port}")
+            } else {
+                format!("https://{unwrapped}:{port}")
+            };
+            let parsed = Url::parse(&url)
+                .map_err(|_| DbError::BadData("Server host is not valid.".to_string()))?;
+            if !parsed.username().is_empty()
+                || parsed.password().is_some()
+                || parsed.host_str().is_none()
+            {
+                return Err(DbError::BadData("Server host is not valid.".to_string()));
+            }
+            return Ok(vec![(label, url)]);
         }
         _ => &[],
     };
-    fields
+    Ok(fields
         .iter()
-        .map(|(field, title)| (*title, row_str(config, field).to_string()))
+        .map(|field| ("Webhook URL", row_str(config, field).to_string()))
         .filter(|(_, address)| !address.is_empty())
-        .collect()
+        .collect())
 }
 
 fn is_http_url(text: &str) -> bool {
@@ -573,5 +620,151 @@ impl Settings<'_> {
                 ),
             ],
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_http_kit::SsrfPolicy;
+    use ou_model_hooks::{DnsLookup, SandboxError};
+    use std::net::IpAddr;
+
+    #[derive(Debug)]
+    struct TestDns;
+
+    #[async_trait]
+    impl DnsLookup for TestDns {
+        async fn lookup(&self, host: &str, _port: u16) -> Result<Vec<IpAddr>, SandboxError> {
+            match host {
+                "smpp.carrier.example" | "pager.carrier.example" | "gw.carrier.example" => {
+                    Ok(vec![IpAddr::from([93, 184, 216, 34])])
+                }
+                "private.carrier.example" => Ok(vec![IpAddr::from([10, 20, 30, 40])]),
+                "gke.carrier.example" => Ok(vec![IpAddr::from([34, 118, 237, 221])]),
+                "loopback.carrier.example" => Ok(vec![IpAddr::from([127, 0, 0, 1])]),
+                _ => Err(SandboxError::HttpError("no such host".to_string())),
+            }
+        }
+    }
+
+    fn webhooks(allow_private_networks: bool, opaque_errors: bool) -> WebhookAddresses {
+        WebhookAddresses::new(SsrfPolicy {
+            allow_private_networks,
+            opaque_errors,
+            ..SsrfPolicy::default()
+        })
+        .with_dns(Arc::new(TestDns))
+    }
+
+    #[test]
+    fn smpp_and_snpp_addresses_reject_unsafe_host_characters() {
+        for provider in ["SMPP", "SNPP"] {
+            for bad_host in [
+                "127.0.0.1@smpp.carrier.example",
+                "smpp.carrier.example#x",
+                "smpp.carrier.example/path",
+                "smpp.carrier.example?q=1",
+                "smpp.carrier.example\\x",
+                "smpp carrier.example",
+                "smpp\tcarrier.example",
+                "smpp\ncarrier.example",
+                "[]",
+                "[::1",
+                "127.0.0.1:2775",
+            ] {
+                let cfg = Map::from_iter([("host".to_string(), json!(bad_host))]);
+                assert_eq!(
+                    addresses(provider, &cfg),
+                    Err(DbError::BadData("Server host is not valid.".to_string())),
+                    "{provider}: {bad_host:?}"
+                );
+            }
+        }
+        assert_eq!(
+            addresses("SMPP", &Map::from_iter([("host".into(), json!("fd00::1"))])),
+            Ok(vec![("SMPP server", "https://[fd00::1]:2775".to_string())])
+        );
+        assert_eq!(
+            addresses(
+                "SNPP",
+                &Map::from_iter([
+                    ("host".into(), json!("[fd00::1]")),
+                    ("port".into(), json!(1444))
+                ])
+            ),
+            Ok(vec![("SNPP server", "https://[fd00::1]:1444".to_string())])
+        );
+    }
+
+    #[tokio::test]
+    async fn settle_settings_enforces_async_dns_and_ssrf_policy() -> Result<(), DbError> {
+        let strict = webhooks(false, false);
+        let billed = webhooks(false, true);
+        let open = webhooks(true, false);
+
+        for host in [
+            "127.0.0.1",
+            "169.254.169.254",
+            "10.123.4.19",
+            "34.118.224.1",
+            "metadata.google.internal",
+            "kubernetes.default.svc",
+            "oneuptime-nginx",
+            "private.carrier.example",
+            "gke.carrier.example",
+            "loopback.carrier.example",
+            "missing.carrier.example",
+        ] {
+            let mut cfg = Map::from_iter([
+                ("host".into(), json!(host)),
+                ("systemId".into(), json!("esme")),
+            ]);
+            let mut sec = Map::from_iter([("password".into(), json!("secret"))]);
+            assert!(
+                settle_settings("SMPP", "SMS only", &mut cfg, &mut sec, &strict)
+                    .await
+                    .is_err(),
+                "strict must refuse SMPP {host}"
+            );
+        }
+
+        // Billed/opaque policy returns the same opaque error for private, loopback, and missing DNS.
+        for host in [
+            "private.carrier.example",
+            "loopback.carrier.example",
+            "missing.carrier.example",
+        ] {
+            let mut cfg = Map::from_iter([("host".into(), json!(host))]);
+            let mut sec = Map::new();
+            assert_eq!(
+                settle_settings("SNPP", "SMS only", &mut cfg, &mut sec, &billed).await,
+                Err(DbError::BadData(
+                    "SNPP server could not be reached.".to_string()
+                )),
+                "billed opaque {host}"
+            );
+        }
+
+        // Open self-hosted policy allows private IPs/DNS but still refuses loopback/metadata.
+        let mut priv_cfg = Map::from_iter([("host".into(), json!("private.carrier.example"))]);
+        let mut priv_sec = Map::new();
+        settle_settings("SNPP", "SMS only", &mut priv_cfg, &mut priv_sec, &open).await?;
+        let mut loop_cfg = Map::from_iter([("host".into(), json!("loopback.carrier.example"))]);
+        let mut loop_sec = Map::new();
+        assert!(
+            settle_settings("SNPP", "SMS only", &mut loop_cfg, &mut loop_sec, &open)
+                .await
+                .is_err()
+        );
+
+        // Public host succeeds under strict and billed policies.
+        let mut pub_cfg = Map::from_iter([
+            ("host".into(), json!("smpp.carrier.example")),
+            ("systemId".into(), json!("esme")),
+        ]);
+        let mut pub_sec = Map::from_iter([("password".into(), json!("secret"))]);
+        settle_settings("SMPP", "SMS only", &mut pub_cfg, &mut pub_sec, &billed).await?;
+        Ok(())
     }
 }

@@ -801,7 +801,7 @@ pub(super) async fn handle_reseller_auth(
 ) -> Result<Response, AuthError> {
     const REFUSED: &str = "Reseller not found or username and password is incorrect";
     const RESELLER_TOKEN_LIFETIME_SECONDS: i64 = 365 * 24 * 60 * 60;
-    let present = |key: &str| field_str(&body, key).filter(|s| !s.is_empty());
+    let present = |key: &str| field_str(&body, key).filter(|s| !s.trim().is_empty());
     let username =
         present("username").ok_or_else(|| AuthError::BadData("Username not found".to_string()))?;
     let password =

@@ -14,7 +14,9 @@ use super::{
 use crate::delivery_reports::with_provider_config;
 use crate::installation_brand::InstallationBrand;
 use crate::router::alt_callbacks::{alt_provider_status_callback_url, pressed_key_url};
-use crate::smpp_snpp::{SmppSettings, SnppSettings, DEFAULT_SMPP_PORT, DEFAULT_SNPP_PORT};
+use crate::smpp_snpp::{
+    has_unsafe_tcp_host_char, SmppSettings, SnppSettings, DEFAULT_SMPP_PORT, DEFAULT_SNPP_PORT,
+};
 
 /// Structured DTMF keypad prompt configuration carried on an outbound call
 /// across alternative voice providers (`A4-T3-16`: Plivo `<GetInput>`, Telnyx
@@ -300,7 +302,11 @@ fn server_address(saved: &ProviderSettings, scheme: &str, default_port: u16) -> 
         Some(port) if port.fract() == 0.0 && (1.0..=65_535.0).contains(&port) => port as u16,
         Some(_) => 0,
     };
-    format!("{scheme}://{host}:{port}")
+    if !has_unsafe_tcp_host_char(&host) && host.contains(':') && !host.starts_with('[') {
+        format!("{scheme}://[{host}]:{port}")
+    } else {
+        format!("{scheme}://{host}:{port}")
+    }
 }
 
 fn smpp_settings(saved: &ProviderSettings) -> SmppSettings {

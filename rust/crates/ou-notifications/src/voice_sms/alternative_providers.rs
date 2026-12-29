@@ -17,8 +17,8 @@ use crate::aws_sts::AwsStsClient;
 use crate::custom_channel::webhook_ssrf_policy_from_process_env;
 use crate::installation_brand::installation_brand;
 use crate::smpp_snpp::{
-    format_snpp_pager_id, send_smpp_sms, send_snpp_page, SmppSendRequest, SnppSendRequest,
-    DEFAULT_SMPP_PORT, DEFAULT_SNPP_PORT, DEFAULT_SNPP_TIMEOUT,
+    format_snpp_pager_id, has_unsafe_tcp_host_char, send_smpp_sms, send_snpp_page, SmppSendRequest,
+    SnppSendRequest, DEFAULT_SMPP_PORT, DEFAULT_SNPP_PORT, DEFAULT_SNPP_TIMEOUT,
 };
 use base64::engine::general_purpose::STANDARD;
 use chrono::Utc;
@@ -575,17 +575,37 @@ fn parse_tcp_endpoint(
             "{label}: host/endpoint URL is required."
         )));
     }
-    let with_scheme = if trimmed.contains("://") {
-        trimmed.to_owned()
-    } else {
-        format!("tcp://{trimmed}")
+    let (scheme, authority) = match trimmed.split_once("://") {
+        Some((scheme, rest)) => (scheme, rest),
+        None => ("tcp", trimmed),
     };
+    if authority.is_empty() || has_unsafe_tcp_host_char(authority) {
+        return Err(TelephonyError::Validation(
+            "Server host is not valid.".to_owned(),
+        ));
+    }
+    let with_scheme = format!("{scheme}://{authority}");
     let parsed = Url::parse(&with_scheme)
         .map_err(|e| TelephonyError::Validation(format!("{label}: invalid endpoint URL: {e}")))?;
+    if !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || !parsed.path().is_empty()
+    {
+        return Err(TelephonyError::Validation(
+            "Server host is not valid.".to_owned(),
+        ));
+    }
     let host = parsed
         .host_str()
         .ok_or_else(|| TelephonyError::Validation(format!("{label}: endpoint missing host.")))?
         .to_owned();
+    if has_unsafe_tcp_host_char(&host) {
+        return Err(TelephonyError::Validation(
+            "Server host is not valid.".to_owned(),
+        ));
+    }
     let port = parsed.port().unwrap_or(default_port);
     let scheme_tls = matches!(
         parsed.scheme().to_ascii_lowercase().as_str(),
@@ -768,6 +788,65 @@ mod alternative_providers_unit_tests {
             .dispatch(&snpp_cfg, "+15551234567", "hi", true)
             .await
             .is_err_and(|e| e.to_string().contains("paging/SMS")));
+
+        // SMPP & SNPP refuse hosts with userinfo, fragment, path, query, backslash, or whitespace
+        for bad_host in [
+            "127.0.0.1@public.example",
+            "public.example#x",
+            "public.example/path",
+            "public.example?q=1",
+            "public.example\\x",
+            "public example",
+            "public\texample",
+            "public\nexample",
+        ] {
+            for raw in [
+                format!("smpp://{bad_host}:2775"),
+                format!("snpp://{bad_host}:444"),
+                bad_host.to_owned(),
+            ] {
+                assert_eq!(
+                    parse_tcp_endpoint(&raw, 2775, "SMPP")
+                        .err()
+                        .map(|e| e.to_string())
+                        .as_deref(),
+                    Some("Server host is not valid."),
+                    "{raw:?}"
+                );
+            }
+            let bad_smpp = AlternativeProviderConfig {
+                kind: TelephonyProviderKind::Smpp,
+                base_url: format!("smpp://{bad_host}:2775"),
+                api_key: "esme".to_owned(),
+                api_secret: Some("secret".to_owned()),
+                ..AlternativeProviderConfig::default()
+            };
+            assert_eq!(
+                dispatcher
+                    .dispatch(&bad_smpp, "+15551234567", "hi", false)
+                    .await
+                    .err()
+                    .map(|e| e.to_string())
+                    .as_deref(),
+                Some("Server host is not valid."),
+                "SMPP dispatch {bad_host:?}"
+            );
+            let bad_snpp = AlternativeProviderConfig {
+                kind: TelephonyProviderKind::Snpp,
+                base_url: format!("snpp://{bad_host}:444"),
+                ..AlternativeProviderConfig::default()
+            };
+            assert_eq!(
+                dispatcher
+                    .dispatch(&bad_snpp, "+15551234567", "hi", false)
+                    .await
+                    .err()
+                    .map(|e| e.to_string())
+                    .as_deref(),
+                Some("Server host is not valid."),
+                "SNPP dispatch {bad_host:?}"
+            );
+        }
 
         Ok(())
     }

@@ -3,18 +3,46 @@
 //! check, and a change leaves what it says.
 
 use crate::api::{id_of, message_of, ok, Api, Res};
+use async_trait::async_trait;
 use axum::http::StatusCode;
-use ou_domain_core::cloud_connections::register_connection_and_credential_hooks;
+use ou_domain_core::cloud_connections::register_connection_and_credential_hooks_with_webhooks;
+use ou_http_kit::{AllowlistEntry, SsrfPolicy};
+use ou_model_hooks::{DnsLookup, SandboxError, WebhookAddresses};
 use ou_testkit::or_skip;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
+use std::net::IpAddr;
+use std::sync::Arc;
 use uuid::Uuid;
 
 type TestResult = Res<()>;
 
 const PATH: &str = "call-sms-config";
 const TABLE: &str = "ProjectCallSMSConfig";
+const PRIVATE_HINT: &str = " Self-hosted instances can allow this by setting ALLOW_PRIVATE_NETWORK_WEBHOOKS or PRIVATE_NETWORK_WEBHOOK_ALLOWLIST.";
+
+/// Deterministic test DNS: public fixture domains resolve to a public IP, while corporate/GKE/loopback
+/// test domains resolve to private or forbidden addresses without touching external DNS.
+#[derive(Debug)]
+struct Names;
+
+#[async_trait]
+impl DnsLookup for Names {
+    async fn lookup(&self, host: &str, _port: u16) -> Result<Vec<IpAddr>, SandboxError> {
+        let lower = host.trim_end_matches('.').to_ascii_lowercase();
+        match lower.as_str() {
+            "private.corp.example" => Ok(vec![IpAddr::from([10, 20, 30, 40])]),
+            "gke.corp.example" => Ok(vec![IpAddr::from([34, 118, 237, 221])]),
+            "loopback.corp.example" => Ok(vec![IpAddr::from([127, 0, 0, 1])]),
+            "oneuptime-nginx" => Ok(vec![IpAddr::from([34, 118, 237, 221])]),
+            h if h.ends_with(".example.com") || h.ends_with(".communication.azure.com") => {
+                Ok(vec![IpAddr::from([93, 184, 216, 34])])
+            }
+            _ => Err(SandboxError::HttpError("no such host".to_string())),
+        }
+    }
+}
 
 /// What the server says of each provider, and what the Dashboard's code says of many settings
 /// (`RustCallAndSmsProviderSettingsGuard.test.ts` writes them, and holds the Dashboard's
@@ -48,8 +76,16 @@ fn expected() -> Res<Expected> {
     ))?)
 }
 
+async fn started_with(policy: SsrfPolicy) -> Res<Option<Api>> {
+    let webhooks = WebhookAddresses::new(policy).with_dns(Arc::new(Names));
+    Api::start(move |registry| {
+        register_connection_and_credential_hooks_with_webhooks(registry, webhooks)
+    })
+    .await
+}
+
 async fn started() -> Res<Option<Api>> {
-    Api::start(register_connection_and_credential_hooks).await
+    started_with(SsrfPolicy::default()).await
 }
 
 /// The answer is a success, or this refusal.
@@ -267,7 +303,7 @@ async fn a_field_left_out_is_gone_and_a_credential_left_out_stays() -> TestResul
                 "name": "Carrier",
                 "providerType": "SMPP",
                 "providerConfig": {
-                    "host": "10.0.0.5",
+                    "host": "smsc.example.com",
                     "port": 2776,
                     "systemId": "oneuptime",
                     "bindMode": "transmitter",
@@ -290,7 +326,7 @@ async fn a_field_left_out_is_gone_and_a_credential_left_out_stays() -> TestResul
     );
 
     // As the form sends them: without the fields that were emptied.
-    let emptied = json!({ "host": "10.0.0.5", "port": 2776, "systemId": "oneuptime" });
+    let emptied = json!({ "host": "smsc.example.com", "port": 2776, "systemId": "oneuptime" });
     ok(api
         .update(PATH, &id, json!({ "providerConfig": emptied }))
         .await?);
@@ -362,24 +398,31 @@ async fn a_field_left_out_is_gone_and_a_credential_left_out_stays() -> TestResul
 async fn a_provider_on_the_server_itself_is_refused() -> TestResult {
     let api = or_skip!(started().await?);
     let expected = expected()?;
-    for (provider, field, title) in [
-        ("Gateway", "url", "Gateway URL"),
-        ("HTTP Template", "url", "Endpoint URL"),
-        ("HTTP Template", "callUrl", "Call Endpoint URL"),
-        ("HTTP Template", "tokenUrl", "Token Endpoint URL"),
-        ("SIP Voice Gateway", "gatewayUrl", "Gateway URL"),
-        ("Azure Communication Services", "endpoint", "Endpoint URL"),
+    for (provider, field, label) in [
+        ("Gateway", "url", "Webhook URL"),
+        ("HTTP Template", "url", "Webhook URL"),
+        ("HTTP Template", "callUrl", "Webhook URL"),
+        ("HTTP Template", "tokenUrl", "Webhook URL"),
+        ("SIP Voice Gateway", "gatewayUrl", "Webhook URL"),
+        ("Azure Communication Services", "endpoint", "Webhook URL"),
         (
             "Azure Communication Services",
             "cognitiveServicesEndpoint",
-            "Cognitive Services Endpoint",
+            "Webhook URL",
         ),
-        ("SMPP", "host", "Host"),
-        ("SNPP", "host", "Host"),
+        ("SMPP", "host", "SMPP server"),
+        ("SNPP", "host", "SNPP server"),
     ] {
-        let refusal = format!("{title} cannot target a loopback, link-local, or metadata address.");
+        let refusal = format!(
+            "{label} points to a private, loopback, or link-local address and is not allowed."
+        );
         let settings = complete(&expected, provider)?;
-        for host in ["127.0.0.1", "169.254.169.254", "[::1]"] {
+        for host in [
+            "127.0.0.1",
+            "169.254.169.254",
+            "[::1]",
+            "metadata.google.internal",
+        ] {
             let mut config = settings.config.clone();
             let address = match field {
                 "host" => host.trim_matches(['[', ']']).to_owned(),
@@ -404,6 +447,330 @@ async fn a_provider_on_the_server_itself_is_refused() -> TestResult {
             );
         }
     }
+    Ok(())
+}
+
+/// Save-time SSRF, async DNS, and unsafe TCP host validation on `ProjectCallSMSConfig` create
+/// and update, matching Node's `ProjectCallSMSConfigService` / `SSRFProtection`.
+#[tokio::test]
+async fn project_call_sms_ssrf_dns_and_unsafe_tcp_hosts_are_enforced() -> TestResult {
+    let api = or_skip!(started().await?);
+
+    // 1. Strict policy (default / ALLOW_PRIVATE_NETWORK_WEBHOOKS=false) refuses private IPs,
+    //    GKE service range, cluster-internal hostnames, single-label K8s service names, and
+    //    DNS targets resolving to private/GKE/loopback addresses or failing DNS.
+    let smpp_private = format!(
+        "SMPP server points to a private network address and is not allowed.{PRIVATE_HINT}"
+    );
+    let snpp_private = format!(
+        "SNPP server points to a private network address and is not allowed.{PRIVATE_HINT}"
+    );
+    let smpp_dns_private = format!(
+        "SMPP server resolves to a private network address and is not allowed.{PRIVATE_HINT}"
+    );
+    let smpp_dns_forbidden =
+        "SMPP server resolves to a private, loopback, or link-local address and is not allowed."
+            .to_string();
+    let smpp_dns_missing = "SMPP server hostname could not be resolved via DNS.".to_string();
+
+    for (host, port, expected_err) in [
+        ("10.123.4.19", 5432, &smpp_private),
+        ("34.118.224.1", 443, &smpp_private),
+        ("34.118.236.65", 4721, &smpp_private),
+        ("kubernetes.default.svc", 443, &smpp_private),
+        ("oneuptime-nginx", 2775, &smpp_private),
+        ("private.corp.example", 2775, &smpp_dns_private),
+        ("gke.corp.example", 2775, &smpp_dns_private),
+        ("loopback.corp.example", 2775, &smpp_dns_forbidden),
+        ("nonexistent.invalid", 2775, &smpp_dns_missing),
+    ] {
+        let answer = api
+            .create(
+                PATH,
+                json!({
+                    "name": format!("SMPP {host}"),
+                    "providerType": "SMPP",
+                    "providerConfig": { "host": host, "port": port, "systemId": "probe" },
+                    "providerSecrets": r#"{"password":"secret"}"#,
+                }),
+            )
+            .await?;
+        judge(answer, Some(expected_err), &format!("SMPP create {host}"));
+    }
+
+    for (host, port) in [
+        ("10.123.0.1", 10250),
+        ("34.118.224.1", 443),
+        ("kubernetes.default.svc", 443),
+        ("oneuptime-nginx", 444),
+    ] {
+        let answer = api
+            .create(
+                PATH,
+                json!({
+                    "name": format!("SNPP {host}"),
+                    "providerType": "SNPP",
+                    "providerConfig": { "host": host, "port": port, "loginId": "probe" },
+                    "providerSecrets": "{}",
+                }),
+            )
+            .await?;
+        judge(answer, Some(&snpp_private), &format!("SNPP create {host}"));
+    }
+
+    let webhook_private = format!(
+        "Webhook URL points to a private network address and is not allowed.{PRIVATE_HINT}"
+    );
+    let webhook_dns_private = format!(
+        "Webhook URL resolves to a private network address and is not allowed.{PRIVATE_HINT}"
+    );
+    for (url, expected_err) in [
+        ("http://oneuptime-nginx/", &webhook_private),
+        ("http://kubernetes.default.svc/", &webhook_private),
+        ("http://34.118.224.1/", &webhook_private),
+        ("http://10.0.0.5/", &webhook_private),
+        ("https://gke.corp.example/sms", &webhook_dns_private),
+        ("https://private.corp.example/sms", &webhook_dns_private),
+    ] {
+        let answer = api
+            .create(
+                PATH,
+                json!({
+                    "name": format!("HTTP {url}"),
+                    "providerType": "HTTP Template",
+                    "providerConfig": { "url": url, "method": "GET", "preset": "custom" },
+                    "providerSecrets": "{}",
+                }),
+            )
+            .await?;
+        judge(answer, Some(expected_err), &format!("HTTP Template {url}"));
+    }
+
+    // 2. SMPP and SNPP refuse hosts with [\s/?#@\\] characters on both create and update.
+    let created_smpp = ok(api
+        .create(
+            PATH,
+            json!({
+                "name": "Valid SMPP",
+                "providerType": "SMPP",
+                "providerConfig": { "host": "smsc.example.com", "port": 2775, "systemId": "oneuptime" },
+                "providerSecrets": r#"{"password":"secret"}"#,
+            }),
+        )
+        .await?);
+    let smpp_id = id_of(&created_smpp);
+    let created_snpp = ok(api
+        .create(
+            PATH,
+            json!({
+                "name": "Valid SNPP",
+                "providerType": "SNPP",
+                "providerConfig": { "host": "pager.example.com", "port": 444 },
+                "providerSecrets": "{}",
+            }),
+        )
+        .await?);
+    let snpp_id = id_of(&created_snpp);
+    let invalid_host = "Server host is not valid.".to_string();
+
+    for bad_host in [
+        "127.0.0.1@smsc.example.com",
+        "smsc.example.com#x",
+        "smsc.example.com/path",
+        "smsc.example.com?q=1",
+        "smsc.example.com\\x",
+        "smsc example.com",
+        "smsc\texample.com",
+        "smsc\nexample.com",
+        "[]",
+    ] {
+        let smpp_create = api
+            .create(
+                PATH,
+                json!({
+                    "name": "Bad SMPP",
+                    "providerType": "SMPP",
+                    "providerConfig": { "host": bad_host, "port": 2775, "systemId": "oneuptime" },
+                    "providerSecrets": r#"{"password":"secret"}"#,
+                }),
+            )
+            .await?;
+        judge(
+            smpp_create,
+            Some(&invalid_host),
+            &format!("SMPP create {bad_host:?}"),
+        );
+
+        let smpp_update = api
+            .update(
+                PATH,
+                &smpp_id,
+                json!({
+                    "providerConfig": { "host": bad_host, "port": 2775, "systemId": "oneuptime" },
+                    "providerSecrets": r#"{"password":"secret"}"#,
+                }),
+            )
+            .await?;
+        judge(
+            smpp_update,
+            Some(&invalid_host),
+            &format!("SMPP update {bad_host:?}"),
+        );
+
+        let snpp_create = api
+            .create(
+                PATH,
+                json!({
+                    "name": "Bad SNPP",
+                    "providerType": "SNPP",
+                    "providerConfig": { "host": bad_host, "port": 444 },
+                    "providerSecrets": "{}",
+                }),
+            )
+            .await?;
+        judge(
+            snpp_create,
+            Some(&invalid_host),
+            &format!("SNPP create {bad_host:?}"),
+        );
+
+        let snpp_update = api
+            .update(
+                PATH,
+                &snpp_id,
+                json!({
+                    "providerConfig": { "host": bad_host, "port": 444 },
+                }),
+            )
+            .await?;
+        judge(
+            snpp_update,
+            Some(&invalid_host),
+            &format!("SNPP update {bad_host:?}"),
+        );
+    }
+
+    // Update to a private/DNS-rebound target is also refused under strict policy.
+    let update_private = api
+        .update(
+            PATH,
+            &smpp_id,
+            json!({
+                "providerConfig": { "host": "private.corp.example", "port": 2775, "systemId": "oneuptime" },
+                "providerSecrets": r#"{"password":"secret"}"#,
+            }),
+        )
+        .await?;
+    judge(
+        update_private,
+        Some(&smpp_dns_private),
+        "SMPP update private DNS",
+    );
+
+    // 3. Opaque errors (BILLING_ENABLED=true): private DNS, loopback DNS, and missing DNS all
+    //    produce the same opaque refusal so internal hostnames cannot be enumerated.
+    let billed = or_skip!(
+        started_with(SsrfPolicy {
+            allow_private_networks: false,
+            opaque_errors: true,
+            ..SsrfPolicy::default()
+        })
+        .await?
+    );
+    let opaque_smpp = "SMPP server could not be reached.".to_string();
+    for host in [
+        "private.corp.example",
+        "gke.corp.example",
+        "loopback.corp.example",
+        "nonexistent.invalid",
+    ] {
+        let answer = billed
+            .create(
+                PATH,
+                json!({
+                    "name": format!("Billed {host}"),
+                    "providerType": "SMPP",
+                    "providerConfig": { "host": host, "port": 2775, "systemId": "oneuptime" },
+                    "providerSecrets": r#"{"password":"secret"}"#,
+                }),
+            )
+            .await?;
+        judge(answer, Some(&opaque_smpp), &format!("billed {host}"));
+    }
+
+    // 4. Self-hosted with ALLOW_PRIVATE_NETWORK_WEBHOOKS=true allows private IPs/hosts while
+    //    still refusing forbidden loopback/metadata targets and unsafe host characters.
+    let open = or_skip!(
+        started_with(SsrfPolicy {
+            allow_private_networks: true,
+            allowlist: AllowlistEntry::parse("allowlisted.internal")
+                .into_iter()
+                .collect(),
+            ..SsrfPolicy::default()
+        })
+        .await?
+    );
+    ok(open
+        .create(
+            PATH,
+            json!({
+                "name": "Private SMPP IP",
+                "providerType": "SMPP",
+                "providerConfig": { "host": "10.0.0.5", "port": 2775, "systemId": "oneuptime" },
+                "providerSecrets": r#"{"password":"secret"}"#,
+            }),
+        )
+        .await?);
+    ok(open
+        .create(
+            PATH,
+            json!({
+                "name": "Private SNPP DNS",
+                "providerType": "SNPP",
+                "providerConfig": { "host": "private.corp.example", "port": 444 },
+                "providerSecrets": "{}",
+            }),
+        )
+        .await?);
+    ok(open
+        .create(
+            PATH,
+            json!({
+                "name": "Allowlisted SNPP",
+                "providerType": "SNPP",
+                "providerConfig": { "host": "allowlisted.internal", "port": 444 },
+                "providerSecrets": "{}",
+            }),
+        )
+        .await?);
+    let open_loopback = open
+        .create(
+            PATH,
+            json!({
+                "name": "Open Loopback DNS",
+                "providerType": "SMPP",
+                "providerConfig": { "host": "loopback.corp.example", "port": 2775, "systemId": "oneuptime" },
+                "providerSecrets": r#"{"password":"secret"}"#,
+            }),
+        )
+        .await?;
+    judge(
+        open_loopback,
+        Some(&smpp_dns_forbidden),
+        "open loopback DNS",
+    );
+    let open_unsafe = open
+        .create(
+            PATH,
+            json!({
+                "name": "Open Unsafe Host",
+                "providerType": "SMPP",
+                "providerConfig": { "host": "127.0.0.1@private.corp.example", "port": 2775, "systemId": "oneuptime" },
+                "providerSecrets": r#"{"password":"secret"}"#,
+            }),
+        )
+        .await?;
+    judge(open_unsafe, Some(&invalid_host), "open unsafe host");
     Ok(())
 }
 

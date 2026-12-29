@@ -710,6 +710,7 @@ pub(super) fn register_model_hooks_inner(
             schedule_roster_refresher: deps.schedule_roster_refresher.clone(),
             public_note_approver_reconciler: relays.public_note_approvers.clone(),
             hook_cache: deps.cache.clone(),
+            webhook_addresses: deps.webhook_addresses.clone(),
         },
     )?;
     // A network alert policy's monitors are held to the project's plan, as Node's engine holds them.

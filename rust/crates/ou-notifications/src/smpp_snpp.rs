@@ -14,6 +14,7 @@ use std::time::Duration;
 use ou_http_kit::SsrfPolicy;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
+use url::Url;
 
 use crate::smpp_encoding::{segment_sms_message, SmppEncodedMessage};
 use crate::smpp_session::{
@@ -436,6 +437,11 @@ pub async fn send_smpp_sms(
     if req.host.trim().is_empty() {
         return Err(TelephonyError::Validation(
             "SMPP: Host is required.".to_owned(),
+        ));
+    }
+    if has_unsafe_tcp_host_char(req.host.trim()) {
+        return Err(TelephonyError::Validation(
+            "Server host is not valid.".to_owned(),
         ));
     }
     if req.port == 0 {
@@ -886,6 +892,13 @@ async fn send_snpp_page_once(
 // Shared SSRF-Validated TCP/TLS Helpers
 // ============================================================================
 
+/// Whether `host` holds a character that URL parsing could turn into userinfo, a path, a query,
+/// a fragment, or a separator (`SSRFProtection.ts`'s `UNSAFE_TCP_HOST_PATTERN`).
+pub(crate) fn has_unsafe_tcp_host_char(host: &str) -> bool {
+    host.chars()
+        .any(|c| c.is_whitespace() || matches!(c, '/' | '?' | '#' | '@' | '\\'))
+}
+
 /// Where the server `host` is, when `policy` allows every address it has: the connection goes
 /// there, without looking the host up again.
 pub(crate) async fn resolve_validated_tcp_target(
@@ -895,20 +908,37 @@ pub(crate) async fn resolve_validated_tcp_target(
     label: &str,
 ) -> Result<Vec<SocketAddr>, TelephonyError> {
     let host = host.trim();
+    if host.is_empty() {
+        return Err(TelephonyError::Validation(format!(
+            "{label}: host is required."
+        )));
+    }
+    if has_unsafe_tcp_host_char(host) {
+        return Err(TelephonyError::Validation(
+            "Server host is not valid.".to_owned(),
+        ));
+    }
     let bare = host
         .strip_prefix('[')
         .and_then(|s| s.strip_suffix(']'))
         .unwrap_or(host);
     if bare.is_empty() {
-        return Err(TelephonyError::Validation(format!(
-            "{label}: host is required."
-        )));
+        return Err(TelephonyError::Validation(
+            "Server host is not valid.".to_owned(),
+        ));
     }
     let url = if bare.contains(':') {
         format!("https://[{bare}]:{port}")
     } else {
         format!("https://{bare}:{port}")
     };
+    let parsed = Url::parse(&url)
+        .map_err(|_| TelephonyError::Validation("Server host is not valid.".to_owned()))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() || parsed.host_str().is_none() {
+        return Err(TelephonyError::Validation(
+            "Server host is not valid.".to_owned(),
+        ));
+    }
     let called = format!("{label} server");
     let (_, addresses) = allowed_target(policy, &called, &url)
         .await
@@ -993,6 +1023,69 @@ mod smpp_snpp_unit_tests {
                 .as_deref(),
             Some("SNPP server hostname could not be resolved via DNS.")
         );
+        for unsafe_host in [
+            "127.0.0.1@localhost",
+            "localhost#x",
+            "localhost/path",
+            "localhost?q=1",
+            "localhost\\x",
+            "local host",
+            "local\thost",
+            "local\nhost",
+            "[]",
+            "[::1",
+            "127.0.0.1:444",
+        ] {
+            assert_eq!(
+                refusal(&local_policy(), unsafe_host).await.as_deref(),
+                Some("Server host is not valid."),
+                "{unsafe_host:?}"
+            );
+            let bad_smpp = SmppSendRequest {
+                host: unsafe_host.to_owned(),
+                port: 2775,
+                use_tls: false,
+                system_id: "esme".to_owned(),
+                password: "secret".to_owned(),
+                source_addr: "OneUptime".to_owned(),
+                dest_addr: "+15551234567".to_owned(),
+                message: "hi".to_owned(),
+                settings: SmppSettings::default(),
+                custom_ca_pem: None,
+                reject_unauthorized: true,
+            };
+            assert_eq!(
+                send_smpp_sms(&local_policy(), &bad_smpp, None, DeliveryConfig::Project)
+                    .await
+                    .err()
+                    .map(|e| e.to_string())
+                    .as_deref(),
+                Some("Server host is not valid."),
+                "SMPP {unsafe_host:?}"
+            );
+            let bad_snpp = SnppSendRequest {
+                host: unsafe_host.to_owned(),
+                port: 444,
+                use_tls: false,
+                login_id: None,
+                password: None,
+                pager_id: "12345".to_owned(),
+                message: "hi".to_owned(),
+                use_multi_line_data: false,
+                timeout: Duration::from_secs(2),
+                custom_ca_pem: None,
+                reject_unauthorized: true,
+            };
+            assert_eq!(
+                send_snpp_page(&local_policy(), &bad_snpp)
+                    .await
+                    .err()
+                    .map(|e| e.to_string())
+                    .as_deref(),
+                Some("Server host is not valid."),
+                "SNPP {unsafe_host:?}"
+            );
+        }
 
         // 2. read_smpp_pdu invalid command_length (< 16) and truncated body
         let (mut s1, mut c1) = tokio::io::duplex(64);

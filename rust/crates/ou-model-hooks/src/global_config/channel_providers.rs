@@ -167,7 +167,7 @@ async fn settle_chosen(
             generate_gateway_secret().into(),
         );
     }
-    for address in addresses(provider, &own) {
+    for address in addresses(provider, &own)? {
         webhooks.check_an_admins(&address).await?;
     }
     keep(settings, provider, own);

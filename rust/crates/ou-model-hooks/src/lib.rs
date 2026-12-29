@@ -183,6 +183,8 @@ pub use deps::{
 pub use openstack_alert_links::link_older_monitors;
 pub use ou_db_pg::archivable_values;
 use ou_db_pg::{HookRegistryError, ModelHooks, PgHookRegistry};
+#[cfg(any(test, feature = "testing"))]
+pub use ou_sandbox::{DnsLookup, SandboxError};
 pub use private_user_invitations::{
     InvitationCount, InvitationDecision, PrivateUserInvitation, PrivateUserInvitations,
     PrivateUserInvitationsRelay, PrivateUserResource,

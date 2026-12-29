@@ -12,6 +12,7 @@ import EnableAuditLogOn from "../../../Types/BaseDatabase/EnableAuditLogOn";
 import { getCachedDefaultAuditLogOn } from "../../../Types/AuditLog/AuditLogCoverage";
 import EnableWorkflowOn from "../../../Types/BaseDatabase/EnableWorkflowOn";
 import ModelPermission from "../../../Types/BaseDatabase/ModelPermission";
+import QueryOperator from "../../../Types/BaseDatabase/QueryOperator";
 import { PlanType } from "../../../Types/Billing/SubscriptionPlan";
 import ColumnAccessControlDecorator, {
   getColumnAccessControlForAllColumns,
@@ -1105,6 +1106,15 @@ export default class DatabaseBaseModel {
       const tableColumnMetadata: TableColumnMetadata =
         baseModel.getTableColumnMetadata(key);
       if (tableColumnMetadata) {
+        if (
+          tableColumnMetadata.type !== TableColumnType.JSON &&
+          json[key] instanceof QueryOperator
+        ) {
+          throw new BadDataException(
+            `Invalid value for ${tableColumnMetadata.title || key}. Query operators cannot be used as field values.`,
+          );
+        }
+
         if (
           json[key] &&
           tableColumnMetadata.modelType &&

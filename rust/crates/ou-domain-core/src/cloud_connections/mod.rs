@@ -12,6 +12,7 @@ pub(super) use ou_db_pg::{
 pub(super) use ou_http_kit::ssrf::{
     classify_ip, is_forbidden_hostname, is_private_hostname, AddressTier,
 };
+pub(super) use ou_model_hooks::WebhookAddresses;
 pub(super) use rand::RngCore;
 pub(super) use serde::{Deserialize, Serialize};
 pub(super) use serde_json::{json, Map, Value};
@@ -33,9 +34,11 @@ pub use added_metrics::*;
 pub use connection_hooks::*;
 
 /// Registers the connection, secret-merging, credential, notification-settings, and custom
-/// notification channel model hooks (`#14467` Findings 3, 4, 6, 7) into `registry`.
-pub fn register_connection_and_credential_hooks(
+/// notification channel model hooks (`#14467` Findings 3, 4, 6, 7) into `registry`, using
+/// `webhook_addresses` for `ProjectCallSMSConfig` outbound target validation.
+pub fn register_connection_and_credential_hooks_with_webhooks(
     registry: &mut PgHookRegistry,
+    webhook_addresses: WebhookAddresses,
 ) -> Result<(), HookRegistryError> {
     registry.register_additional("CloudConnection", Arc::new(CloudConnectionHooks))?;
     registry.register_additional(
@@ -48,9 +51,20 @@ pub fn register_connection_and_credential_hooks(
     )?;
     registry.register_additional("AuditLogExport", Arc::new(AuditLogExportHooks))?;
     registry.register_additional("VideoCallConnection", Arc::new(VideoCallConnectionHooks))?;
-    crate::notification_settings::register_notification_setting_hooks(registry)?;
+    crate::notification_settings::register_notification_setting_hooks_with_webhooks(
+        registry,
+        webhook_addresses,
+    )?;
     crate::custom_channels::register_custom_channel_hooks(registry)?;
     Ok(())
+}
+
+/// Registers the connection, secret-merging, credential, notification-settings, and custom
+/// notification channel model hooks (`#14467` Findings 3, 4, 6, 7) into `registry`.
+pub fn register_connection_and_credential_hooks(
+    registry: &mut PgHookRegistry,
+) -> Result<(), HookRegistryError> {
+    register_connection_and_credential_hooks_with_webhooks(registry, WebhookAddresses::default())
 }
 
 /// How long a replaced stream key keeps working (24 hours, Node's `CLOUD_STREAM_PREVIOUS_KEY_GRACE_MS`).

@@ -164,7 +164,8 @@ fn in_documents() -> Vec<Setting> {
         settings
     };
     let secrets = |key: &str| json!({ "secrets": json!({ key: "first-secret" }).to_string() });
-    let mut sms = carrier("carrier.example.com");
+    // By its address: a name would be looked up.
+    let mut sms = carrier("2606:2800:220:1:248:1893:25c8:1946");
     sms["providerType"] = json!("SMPP");
     let another = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
     vec![
@@ -243,8 +244,8 @@ fn in_documents() -> Vec<Setting> {
             table: "ProjectCallSMSConfig",
             made: sms,
             credentials: json!({ "providerSecrets": json!({ "password": "first" }).to_string() }),
-            respelled: carrier("CARRIER.example.com"),
-            elsewhere: carrier("carrier-2.example.com"),
+            respelled: carrier("[2606:2800:220:1:248:1893:25C8:1946]"),
+            elsewhere: carrier("2606:2800:220:1:248:1893:25c8:1947"),
             asked: PASSWORD,
             is_open: false,
         },
