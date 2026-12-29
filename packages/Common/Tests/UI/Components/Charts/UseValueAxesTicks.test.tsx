@@ -15,6 +15,13 @@ import {
   ChartValueAxesPlan,
   useValueAxesTicks,
 } from "../../../../UI/Components/Charts/ChartLibrary/Utils/UseValueAxesTicks";
+import {
+  ChartRoom,
+  ChartRoomContext,
+  NARROW_VALUE_AXIS_WIDTH_IN_PX,
+  ROOMY_CHART,
+} from "../../../../UI/Components/Charts/ChartGroup/ChartRoom";
+import { getYAxisWidthForLabelsInPx } from "../../../../UI/Components/Charts/Utils/YAxisWidth";
 
 /*
  * THE VALUE AXES' TICKS AND TICK FORMATTERS STAY THE SAME OBJECTS WHILE WHAT
@@ -500,6 +507,128 @@ describe("the ticks a plot has room for (#10117)", () => {
     drawAgain(rateInput(5));
     expect(plan().first.ticks.ticks).toBe(measured.first.ticks.ticks);
     expect(plan().first.tickFormatter).toBe(measured.first.tickFormatter);
+  });
+});
+
+/*
+ * In a widget three columns wide an axis of 64 pixels is a third of the
+ * chart (issue #22008). There it is as wide as the ticks it draws, and no
+ * tick is cut or broken over two lines for it.
+ */
+describe("a narrow chart's value axes", () => {
+  const NARROW: ChartRoom = { ...ROOMY_CHART, isNarrow: true };
+
+  const planIn: (room: ChartRoom, input: AxesInput) => ChartValueAxesPlan = (
+    room: ChartRoom,
+    input: AxesInput,
+  ): ChartValueAxesPlan => {
+    return renderHook(
+      (): ChartValueAxesPlan => {
+        return useValueAxesTicks(input);
+      },
+      {
+        wrapper: ({
+          children,
+        }: {
+          children: React.ReactNode;
+        }): React.ReactElement => {
+          return React.createElement(
+            ChartRoomContext.Provider,
+            { value: room },
+            children,
+          );
+        },
+      },
+    ).result.current;
+  };
+
+  const percent: (overrides?: Partial<AxesInput>) => AxesInput = (
+    overrides: Partial<AxesInput> = {},
+  ): AxesInput => {
+    return inputAt({
+      data: rowsOf({ load: WIDE_PERCENT }),
+      categories: ["load"],
+      secondYAxis: undefined,
+      valueFormatter: PERCENT,
+      firstDomain: [0, "auto"],
+      yAxisWidth: 64,
+      ...overrides,
+    });
+  };
+
+  test("are as wide as their ticks, where a roomy chart's keep the width of the page's", () => {
+    const roomy: ChartValueAxesPlan = planIn(ROOMY_CHART, percent());
+    const narrow: ChartValueAxesPlan = planIn(NARROW, percent());
+
+    // The same ticks: only the room around them is given to the plot.
+    expect(narrow.first.ticks.labels).toEqual(["0%", "25%", "50%", "75%"]);
+    expect(narrow.first.ticks.labels).toEqual(roomy.first.ticks.labels);
+    expect(roomy.first.width).toBe(64);
+    expect(narrow.first.width).toBeLessThan(40);
+    // Room for every label, as it is measured, and for a wide sign.
+    expect(narrow.first.width).toBeGreaterThan(
+      getYAxisWidthForLabelsInPx({
+        labels: narrow.first.ticks.labels,
+        minWidthInPx: 0,
+      }),
+    );
+  });
+
+  test("grow with a long tick, past the width a roomy chart's have", () => {
+    const words: ValueAxisFormatter = (value: number): string => {
+      return `${value} requests a second`;
+    };
+    const narrow: ChartValueAxesPlan = planIn(
+      NARROW,
+      percent({ valueFormatter: words }),
+    );
+
+    expect(narrow.first.width).toBeGreaterThan(64);
+    expect(narrow.first.width).toBeGreaterThanOrEqual(
+      getYAxisWidthForLabelsInPx({
+        labels: narrow.first.ticks.labels,
+        minWidthInPx: 0,
+      }),
+    );
+  });
+
+  test("keep room for three digits when their ticks are single ones", () => {
+    const narrow: ChartValueAxesPlan = planIn(
+      NARROW,
+      percent({
+        data: rowsOf({ load: [0, 1, 2, 3] }),
+        valueFormatter: (value: number): string => {
+          return String(value);
+        },
+      }),
+    );
+
+    expect(narrow.first.width).toBeGreaterThanOrEqual(
+      NARROW_VALUE_AXIS_WIDTH_IN_PX,
+    );
+    expect(narrow.first.width).toBeLessThan(40);
+  });
+
+  test("the axis at the other side does the same", () => {
+    const both: AxesInput = inputAt({
+      data: rowsOf({ load: WIDE_PERCENT, cpu: WIDE_PERCENT }),
+      categories: ["load", "cpu"],
+      valueFormatter: PERCENT,
+      firstDomain: [0, "auto"],
+      secondYAxis: { ...CPU_ON_THE_RIGHT, width: 64 },
+      secondDomain: [0, "auto"],
+      yAxisWidth: 64,
+    });
+
+    expect(planIn(ROOMY_CHART, both).second?.width).toBe(64);
+    expect(planIn(NARROW, both).second?.width).toBeLessThan(40);
+  });
+
+  test("a short chart that is not narrow keeps the page's axis", () => {
+    expect(
+      planIn({ isShort: true, isVeryShort: true, isNarrow: false }, percent())
+        .first.width,
+    ).toBe(64);
   });
 });
 
