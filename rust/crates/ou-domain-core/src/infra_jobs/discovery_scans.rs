@@ -17,7 +17,7 @@
 //!    probe comes back.
 
 use crate::infra_inventory::is_hosted_probe;
-use crate::network_parity::HOSTED_PROBE_RUNS_NO_SCAN;
+use crate::network_sites::HOSTED_PROBE_RUNS_NO_SCAN;
 use crate::probe_pending_work::{self, feature};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};

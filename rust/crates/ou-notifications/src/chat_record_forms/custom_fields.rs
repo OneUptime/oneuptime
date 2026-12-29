@@ -16,10 +16,8 @@ use ou_config::js;
 use ou_markdown::{fit_text_to_length, FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::custom_fields::dates::{calendar_day, moment};
 use ou_model_hooks::custom_fields::dropdown_options;
+use ou_model_hooks::defaults::{validate_custom_field_values, CustomFieldDefinition};
 use ou_model_hooks::edit_entries::value_text;
-use ou_model_hooks::wave4_defaults_and_checks::{
-    validate_custom_field_values, CustomFieldDefinition,
-};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;

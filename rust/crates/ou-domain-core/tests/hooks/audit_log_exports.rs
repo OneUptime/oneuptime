@@ -5,7 +5,7 @@
 use crate::api::{id_of, ok, Api, Res};
 use crate::cloud_connections::google_key;
 use chrono::{DateTime, Utc};
-use ou_domain_core::cloud_parity::register_connection_and_credential_hooks;
+use ou_domain_core::cloud_connections::register_connection_and_credential_hooks;
 use ou_testkit::or_skip;
 use serde_json::{json, Value};
 

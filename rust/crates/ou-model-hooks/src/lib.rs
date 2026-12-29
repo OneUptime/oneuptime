@@ -43,6 +43,7 @@ pub mod dashboard_playlist;
 pub mod dashboard_widget_sorts;
 pub mod data_alert;
 pub mod data_alert_cause;
+pub mod defaults;
 pub mod deps;
 pub mod discovered_names;
 pub mod edit_entries;
@@ -164,7 +165,6 @@ pub mod user_totp_auth;
 pub mod user_web_authn;
 pub mod vercel_marketplace_installation;
 pub mod views;
-pub mod wave4_defaults_and_checks;
 mod webhook_addresses;
 mod weekly_windows;
 pub mod workflow;
@@ -631,7 +631,7 @@ pub fn register_model_hooks(
     )?;
     monitor_rules::register_monitor_rule_hooks(registry, deps)?;
     custom_fields::register(registry)?;
-    wave4_defaults_and_checks::register_wave4_hooks(registry, deps)?;
+    defaults::register_wave4_hooks(registry, deps)?;
     added_by_hand::register(registry, deps)?;
     registry.register_additional(
         "RumSessionErasureRequest",

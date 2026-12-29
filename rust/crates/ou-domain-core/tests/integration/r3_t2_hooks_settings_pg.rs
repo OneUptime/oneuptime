@@ -25,7 +25,7 @@ use ou_db_pg::{
     RecordingAuditEmitter, SqlxPgExecutor, UpdateBy, UserGlobalAccessPermission, UserPermission,
     UserTenantAccessPermission, UserType,
 };
-use ou_domain_core::cloud_parity::ADD_CUSTOM_CHANNEL_TO_EVERYONES_RULES_JOB;
+use ou_domain_core::custom_channels::ADD_CUSTOM_CHANNEL_TO_EVERYONES_RULES_JOB;
 use ou_domain_core::hooks::register_model_hooks;
 use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::{build_router, CoreDomainConfig, CoreDomainState};

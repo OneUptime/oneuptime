@@ -16,7 +16,7 @@ use ou_db_pg::{
 };
 use ou_domain_core::network_import::details::iso;
 use ou_domain_core::network_naming::plan_existing;
-use ou_domain_core::network_parity::register_network_hooks;
+use ou_domain_core::network_sites::register_network_hooks;
 use ou_domain_core::InMemoryCoreStore;
 use ou_monitor::criteria_types::monitor_type;
 use ou_monitor::evaluator::PgMonitorEvaluator;

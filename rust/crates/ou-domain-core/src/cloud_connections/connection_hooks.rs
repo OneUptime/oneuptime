@@ -23,7 +23,7 @@ use ou_notifications::video_calls;
 // Connection & Credential Model Hooks (`#14467` Findings 3, 4, 6, 7)
 // ============================================================================
 
-pub(super) const PROJECT_SMTP_SENDING_COLUMNS: &[&str] = &[
+pub(crate) const PROJECT_SMTP_SENDING_COLUMNS: &[&str] = &[
     "username",
     "password",
     "hostname",
@@ -49,7 +49,7 @@ pub(super) const PROJECT_SMTP_SENDING_COLUMNS: &[&str] = &[
     "postmarkServerToken",
     "resendApiKey",
 ];
-pub(super) const PROJECT_CALL_SMS_SENDING_COLUMNS: &[&str] = &[
+pub(crate) const PROJECT_CALL_SMS_SENDING_COLUMNS: &[&str] = &[
     "providerType",
     "usedFor",
     "twilioAccountSID",
@@ -325,20 +325,20 @@ async fn ensure_cloud_connection_telemetry_service(
     Ok(())
 }
 
-pub(super) fn random_hex_secret_32() -> String {
+pub(crate) fn random_hex_secret_32() -> String {
     let mut bytes = [0u8; 32];
     rand::rngs::OsRng.fill_bytes(&mut bytes);
     hex::encode(bytes)
 }
 
-pub(super) fn row_str<'a>(row: &'a Map<String, Value>, key: &str) -> &'a str {
+pub(crate) fn row_str<'a>(row: &'a Map<String, Value>, key: &str) -> &'a str {
     row.get(key)
         .and_then(Value::as_str)
         .map(str::trim)
         .unwrap_or("")
 }
 
-pub(super) fn extract_uuid_value(val: Option<&Value>) -> Option<Uuid> {
+pub(crate) fn extract_uuid_value(val: Option<&Value>) -> Option<Uuid> {
     match val {
         Some(Value::String(s)) => Uuid::parse_str(s.trim()).ok(),
         Some(Value::Object(obj)) => obj
@@ -350,7 +350,7 @@ pub(super) fn extract_uuid_value(val: Option<&Value>) -> Option<Uuid> {
     }
 }
 
-pub(super) fn row_to_json_string(map: &Map<String, Value>) -> Value {
+pub(crate) fn row_to_json_string(map: &Map<String, Value>) -> Value {
     Value::String(Value::Object(map.clone()).to_string())
 }
 

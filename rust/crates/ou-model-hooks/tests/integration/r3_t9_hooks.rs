@@ -10,7 +10,7 @@ use ou_db_pg::{
     DbError, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, PlanType,
     SqlxPgExecutor, UpdateBy, UserPermission, UserTenantAccessPermission,
 };
-use ou_model_hooks::wave4_defaults_and_checks::SCHEDULED_MAINTENANCE_CALENDAR_FEED_EXISTS_MESSAGE;
+use ou_model_hooks::defaults::SCHEDULED_MAINTENANCE_CALENDAR_FEED_EXISTS_MESSAGE;
 use ou_model_hooks::{register_model_hooks, ModelHookDeps};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};

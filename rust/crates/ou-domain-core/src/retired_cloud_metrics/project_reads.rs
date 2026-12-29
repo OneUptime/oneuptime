@@ -17,7 +17,7 @@
 use super::chart_moves::find_retired_cloud_metric_queries_of_dashboard;
 use super::moves::{find_retired_cloud_metric_queries, RetiredCloudMetricQuery};
 use super::reads::get_retired_cloud_metric_reads;
-use crate::cloud_parity::CloudAddedMetric;
+use crate::cloud_connections::CloudAddedMetric;
 use chrono::{DateTime, Utc};
 use parking_lot::Mutex;
 use serde_json::Value;

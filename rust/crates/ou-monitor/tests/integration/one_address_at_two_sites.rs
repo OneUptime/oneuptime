@@ -10,7 +10,7 @@ use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_core::infra_jobs::auto_import::PROCESS_AUTO_IMPORT_RULES;
 use ou_domain_core::network_mac_learning::{learn_from_bindings, Reader};
-use ou_domain_core::network_parity::register_network_hooks;
+use ou_domain_core::network_sites::register_network_hooks;
 use ou_model_hooks::{register_model_hooks, ModelHookDeps};
 use ou_monitor::probe_flow_syslog::{build_network_flow_v1_rows, build_probe_syslog_logs};
 use ou_monitor::snmp_trap_routing::{file_snmp_trap, lookup_device_tiers_by_probe_and_source};

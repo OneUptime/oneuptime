@@ -16,7 +16,7 @@ use ou_db_pg::{
     find_table, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, PlanType,
     SqlxPgExecutor, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
-use ou_domain_core::cloud_parity::register_connection_and_credential_hooks;
+use ou_domain_core::cloud_connections::register_connection_and_credential_hooks;
 use ou_domain_core::infra_jobs::openstack_notices_send::run_send_project_notices;
 use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::{build_router, CoreDomainConfig, CoreDomainState, CoreStore};

@@ -21,7 +21,7 @@ use ou_db_pg::{
     testing::fresh_pool, PlanType, UserGlobalAccessPermission, UserPermission,
     UserTenantAccessPermission,
 };
-use ou_domain_core::cloud_parity::{
+use ou_domain_core::cloud_connections::{
     sha256_hex, ADDED_METRIC_ALREADY_READ, ADDED_METRIC_RESOURCE_FULL,
     AZURE_ONLY_STREAMING_MESSAGE, CLOUD_RESOURCE_NOT_FOUND_MESSAGE,
     GCP_MISSING_KEY_PROJECT_MESSAGE,

@@ -9,7 +9,7 @@
 //! - Device management (`esper`, `intune`, `workspace-one`, `soti`) `test_connection`
 //!   and `"Worker"` queue `read_now`.
 
-pub(super) use crate::cloud_parity::normalize_cloud_provider;
+pub(super) use crate::cloud_connections::normalize_cloud_provider;
 pub(super) use crate::cloud_savings::cloud::ConnectionSettings;
 pub(super) use crate::cloud_savings::clouds::Clouds;
 pub(super) use crate::state::{CloudConnectionClient, ConnectionTestContext, ControllerProber};

@@ -19,9 +19,9 @@
 use super::change_window::{LookBack, LookBackPlace, CLOUD_CHANGE_MAX_LOOK_BACK_HOURS};
 use super::changes::{record, ChangeSink};
 use super::{aws_changes, azure_changes, gcp_changes};
+use crate::cloud_connections::normalize_cloud_provider;
 use crate::cloud_costs::records::ReadBudget;
 use crate::cloud_live_reads::read_connection;
-use crate::cloud_parity::normalize_cloud_provider;
 use crate::cloud_savings::clouds::Clouds;
 use crate::network_controller::runner::is_telemetry_allowed;
 use chrono::{DateTime, Utc};

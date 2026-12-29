@@ -10,7 +10,7 @@ use ou_db_pg::{
     find_table, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
 };
 use ou_domain_core::infra_jobs::discovery_scans::DISCOVERY_SCAN_STARTED_MESSAGE;
-use ou_domain_core::network_parity::register_network_hooks;
+use ou_domain_core::network_sites::register_network_hooks;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::error::Error;

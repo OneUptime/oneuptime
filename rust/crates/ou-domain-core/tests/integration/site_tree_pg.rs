@@ -8,7 +8,7 @@ use ou_db_pg::{
     SqlxPgExecutor, UpdateBy,
 };
 use ou_domain_core::hooks::register_delete_and_media_hooks;
-use ou_domain_core::network_parity::register_network_hooks;
+use ou_domain_core::network_sites::register_network_hooks;
 use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::NetworkInventoryStore;
 use ou_testkit::or_skip;

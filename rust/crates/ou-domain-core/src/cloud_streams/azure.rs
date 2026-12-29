@@ -8,7 +8,7 @@
 //! and keeps, in `CloudConnection.streamState`, the subscription they are in and the next
 //! offset of each partition of each namespace's event hub.
 
-use crate::cloud_parity::get_cloud_stream_suffix;
+use crate::cloud_connections::get_cloud_stream_suffix;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 

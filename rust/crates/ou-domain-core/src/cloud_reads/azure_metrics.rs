@@ -31,7 +31,7 @@ use super::payload::{
     CloudMetricGroup, CloudMetricPoint, OtlpAttribute,
 };
 use super::windows::{metric_window, metric_window_policy, MetricWindow};
-use crate::cloud_parity::{
+use crate::cloud_connections::{
     get_cloud_added_metrics_of_type, CloudAddedMetric, CLOUD_ADDED_METRIC_MAX_SPLIT_VALUES,
 };
 use chrono::{DateTime, SecondsFormat, Utc};

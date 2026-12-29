@@ -28,7 +28,7 @@ use ou_domain_core::network_alert_policy_engine::{
 };
 use ou_domain_core::network_controller_device_add::PgPersonProps;
 use ou_domain_core::network_import::runner::{ImportRunner, RunnerTiming};
-use ou_domain_core::network_parity::{register_network_hooks, DELETE_EMPTY_SITES_REFUSED_MESSAGE};
+use ou_domain_core::network_sites::{register_network_hooks, DELETE_EMPTY_SITES_REFUSED_MESSAGE};
 use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::{build_router, CoreDomainConfig, CoreDomainState, CoreStore};
 use ou_testkit::or_skip;

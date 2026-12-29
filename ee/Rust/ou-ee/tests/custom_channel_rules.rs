@@ -12,7 +12,7 @@ use ou_db_ch::client::{ClickHouseClient, ClickHouseConfig};
 use ou_db_pg::{
     find_table, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
 };
-use ou_domain_core::cloud_parity::custom_channels::ADD_CUSTOM_CHANNEL_TO_EVERYONES_RULES_JOB;
+use ou_domain_core::custom_channels::ADD_CUSTOM_CHANNEL_TO_EVERYONES_RULES_JOB;
 use ou_domain_core::hooks::{register_model_hooks_with_deps, CoreHookDeps};
 use ou_ee::custom_channel_rules::add_custom_channels_to_everyones_rules_paged;
 use ou_ee::license::TrustedLicenseKeyRing;

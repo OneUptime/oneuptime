@@ -10,7 +10,7 @@ use super::settings::{
     read_workspace_one_api_key, read_workspace_one_client_id, read_workspace_one_client_secret,
     read_workspace_one_password, read_workspace_one_username, DEFAULT_READ_INTERVAL, INTUNE_CLOUDS,
 };
-use crate::cloud_parity::connection_settings::{is_set, read_interval, refuse_unknown};
+use crate::cloud_connections::connection_settings::{is_set, read_interval, refuse_unknown};
 use crate::network_controller::meraki::substring_utf16;
 use ou_model_hooks::saved_credentials::DEVICE_MANAGEMENT_CONNECTION;
 use serde_json::{json, Map, Value};

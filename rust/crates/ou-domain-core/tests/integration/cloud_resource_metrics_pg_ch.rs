@@ -30,7 +30,7 @@ use ou_db_pg::{
     testing::fresh_pool, PlanType, UserGlobalAccessPermission, UserPermission,
     UserTenantAccessPermission,
 };
-use ou_domain_core::cloud_parity::{
+use ou_domain_core::cloud_connections::{
     get_cloud_added_metric_key, to_stored_cloud_added_metrics, CloudAddedMetric,
     CloudAddedMetricDimension, CLOUD_MAX_ADDED_METRICS_PER_CONNECTION,
     CLOUD_RESOURCE_NOT_FOUND_MESSAGE,

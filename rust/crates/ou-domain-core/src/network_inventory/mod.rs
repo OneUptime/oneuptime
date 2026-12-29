@@ -46,7 +46,7 @@ use told_change::told_to_audit_log;
 
 use crate::app_platforms::app_service_activity::read_app_service_site_activity;
 use crate::app_platforms::summary::{app_platforms_summary, read_app_platforms_summary_windows};
-use crate::cloud_parity::{
+use crate::cloud_connections::{
     add_cloud_added_metric, build_cloud_added_metric_from_context,
     extract_gcp_push_service_account, generate_cloud_stream_key, keep_cloud_added_metric_for,
     normalize_cloud_provider, remove_cloud_added_metric, validate_outbound_http_url,
@@ -62,7 +62,7 @@ use crate::network_controller_device_add::{
 };
 use crate::network_import::model::ImportSource;
 use crate::network_import::routes::{assert_can_run_rule, NetworkWork};
-use crate::network_parity::{
+use crate::network_sites::{
     parse_delete_empty_site_ids, DELETE_EMPTY_SITES_REFUSED_MESSAGE,
     NETWORK_SITE_DELETE_PERMISSIONS,
 };

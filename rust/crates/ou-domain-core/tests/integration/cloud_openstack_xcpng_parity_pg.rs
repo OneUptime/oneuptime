@@ -25,9 +25,8 @@ use ou_db_pg::{
     SqlxPgExecutor, UpdateBy, UserGlobalAccessPermission, UserPermission,
     UserTenantAccessPermission,
 };
-use ou_domain_core::cloud_parity::{
-    register_connection_and_credential_hooks, ADD_CUSTOM_CHANNEL_TO_EVERYONES_RULES_JOB,
-};
+use ou_domain_core::cloud_connections::register_connection_and_credential_hooks;
+use ou_domain_core::custom_channels::ADD_CUSTOM_CHANNEL_TO_EVERYONES_RULES_JOB;
 use ou_domain_core::infra_jobs::connection_reads::{
     enqueue_due_azure_event_hubs, enqueue_due_connection_reads, read_single_cloud_connection,
     CLOUD_DUE_READS, EVENT_HUBS_READ_ONE_JOB,

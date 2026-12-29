@@ -18,7 +18,7 @@
 use crate::criteria::stored_id;
 use crate::monitor_keys::KeySecrets;
 use ou_config::js::utf16_len;
-use ou_domain_core::network_parity::{
+use ou_domain_core::network_sites::{
     parse_snmp_auth_protocol, parse_snmp_priv_protocol, parse_snmp_security_level,
 };
 use serde_json::{json, Map, Value};

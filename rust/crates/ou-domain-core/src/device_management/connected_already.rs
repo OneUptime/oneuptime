@@ -4,7 +4,7 @@
 
 use super::device::Provider;
 use super::settings::{tenant_of, INTUNE_CLOUDS};
-use crate::cloud_parity::connection_settings::connected_already;
+use crate::cloud_connections::connection_settings::connected_already;
 use ou_db_pg::{CreateBy, DbError, HookContext};
 use serde_json::Value;
 

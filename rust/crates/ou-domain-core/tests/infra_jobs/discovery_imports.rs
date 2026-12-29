@@ -33,7 +33,7 @@ fn service(pool: &PgPool) -> Result<PgService, AnyError> {
     let mut hooks = PgHookRegistry::new();
     ou_model_hooks::register_model_hooks(&mut hooks, &ModelHookDeps::new())?;
     register_model_hooks_with_deps(&mut hooks, CoreHookDeps::default())?;
-    ou_domain_core::network_parity::register_network_hooks(&mut hooks)?;
+    ou_domain_core::network_sites::register_network_hooks(&mut hooks)?;
     Ok(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig {

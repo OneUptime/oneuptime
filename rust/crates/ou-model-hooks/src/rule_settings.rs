@@ -8,13 +8,13 @@
 //! settings that say different things. So the settings beside `criteria` are empty or say the
 //! same as it does, and nobody reads one that decides nothing.
 
+use crate::defaults::project_id_of;
 use crate::feed::is_uuid;
 use crate::js;
 use crate::rule_criteria::{self, operator};
 use crate::rule_criteria_hooks::{self, fields_of, is_pattern};
 use crate::rule_matching::text_pattern;
 use crate::service_references::rows_of_update;
-use crate::wave4_defaults_and_checks::project_id_of;
 use ou_db_pg::metadata::{find_column, find_relation};
 use ou_db_pg::project_references::{unavailable_references, ProjectScopedReference};
 use ou_db_pg::query::written_boolean;

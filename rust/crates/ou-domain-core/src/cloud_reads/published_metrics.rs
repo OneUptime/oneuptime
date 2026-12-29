@@ -17,6 +17,10 @@ use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row as _};
 use uuid::Uuid;
 
+use crate::cloud_connections::{
+    get_cloud_added_metrics_of_resource, is_cloud_added_metric_split, read_cloud_added_metrics,
+    CloudAddedMetric, CloudAddedMetricDimension, CloudResourceMetricsContext,
+};
 use crate::cloud_costs::aws::{is_organization as is_aws_organization, sts_region};
 use crate::cloud_costs::gcp::{
     encode as encode_gcp_component, read_key as read_gcp_key, request as gcp_request,
@@ -24,10 +28,6 @@ use crate::cloud_costs::gcp::{
 };
 use crate::cloud_costs::records::{ReadBudget, ReadError, BUDGET_SPENT_MESSAGE};
 use crate::cloud_live_reads::CLOUD_LIVE_READS_PER_MINUTE;
-use crate::cloud_parity::{
-    get_cloud_added_metrics_of_resource, is_cloud_added_metric_split, read_cloud_added_metrics,
-    CloudAddedMetric, CloudAddedMetricDimension, CloudResourceMetricsContext,
-};
 use crate::cloud_reads::aws_added;
 use crate::cloud_reads::aws_catalog;
 use crate::cloud_reads::aws_cloudwatch::{

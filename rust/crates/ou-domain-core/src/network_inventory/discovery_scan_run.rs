@@ -6,7 +6,7 @@
 //! (`DiscoveryScanRun.ts`).
 
 use super::*;
-use crate::network_parity::HOSTED_PROBE_RUNS_NO_SCAN;
+use crate::network_sites::HOSTED_PROBE_RUNS_NO_SCAN;
 use crate::probe_pending_work::{self, feature};
 
 const DISCOVERY_SCAN: &str = "NetworkDeviceDiscoveryScan";

@@ -6,8 +6,8 @@ rust/crates/ou-analytics-api/src/session_replay/mod.rs	1
 rust/crates/ou-app/src/bin/oneuptime-healthcheck.rs	1
 rust/crates/ou-auth/src/oidc_sign_out_check.rs	1
 rust/crates/ou-domain-core/src/account_emails.rs	1
-rust/crates/ou-domain-core/src/cloud_parity/connection_hooks.rs	1
-rust/crates/ou-domain-core/src/cloud_parity/custom_channels.rs	2
+rust/crates/ou-domain-core/src/cloud_connections/connection_hooks.rs	1
+rust/crates/ou-domain-core/src/custom_channels.rs	2
 rust/crates/ou-domain-core/src/device_management/gone.rs	2
 rust/crates/ou-domain-core/src/files_settings/global_config.rs	2
 rust/crates/ou-domain-core/src/hooks/invitation_emails.rs	1

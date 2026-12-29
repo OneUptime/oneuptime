@@ -5,12 +5,30 @@
 //!
 //! The name people pick a channel by is `ou_model_hooks`' to check.
 
-use super::*;
-use ou_http_kit::ssrf::{SsrfPolicy, WEBHOOK_PRIVATE_NETWORK_HINT};
+use crate::cloud_connections::{extract_uuid_value, random_hex_secret_32, row_str};
+use crate::live_clients::WORKER_QUEUE_NAME;
+use async_trait::async_trait;
+use chrono::Utc;
+use ou_db_pg::{
+    CarryForward, CreateBy, DbError, HookContext, HookRegistryError, InteractionProps, ModelHooks,
+    OnCreate, OnUpdate, PgHookRegistry, PgRow, UpdateBy,
+};
+use ou_http_kit::ssrf::{
+    classify_ip, is_forbidden_hostname, is_private_hostname, AddressTier, SsrfPolicy,
+    WEBHOOK_PRIVATE_NETWORK_HINT,
+};
+use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_notifications::custom_channel::{
     webhook_ssrf_policy_from_process_env, DEFAULT_MQTT_QOS, DEFAULT_MQTT_TOPIC_TEMPLATE,
     MQTT_TOPIC_TEMPLATE_TOKENS,
 };
+use serde_json::{json, Map, Value};
+use sqlx::PgPool;
+use std::collections::HashSet;
+use std::net::IpAddr;
+use std::sync::Arc;
+use url::Url;
+use uuid::Uuid;
 
 /// The Enterprise job that adds a channel that pages everyone to people's on-call rules: queued
 /// the moment a channel starts paging everyone, and run every five minutes besides.
@@ -400,7 +418,18 @@ async fn enqueue_add_channel_to_rules(pool: &PgPool, channel_id: Uuid) {
 
 /// The hooks of a channel. The rules that page through one it deletes go with it, by their
 /// foreign key.
-pub(super) struct CustomNotificationChannelHooks;
+struct CustomNotificationChannelHooks;
+
+/// Registers the custom notification channel model hooks into `registry`.
+pub(crate) fn register_custom_channel_hooks(
+    registry: &mut PgHookRegistry,
+) -> Result<(), HookRegistryError> {
+    registry.register_additional(
+        "CustomNotificationChannel",
+        Arc::new(CustomNotificationChannelHooks),
+    )?;
+    Ok(())
+}
 
 /// The channels an update writes that did not page everyone before it.
 struct NotPagingEveryoneBefore {

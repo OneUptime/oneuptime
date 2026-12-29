@@ -579,14 +579,14 @@ rust/crates/ou-model-hooks/src/state_lists.rs
 rust/crates/ou-model-hooks/src/state_order_guard.rs
   write_changes: UPDATE {table_name} - Node: ListOrderMaintainer.writeChanges, without hooks
 
-rust/crates/ou-model-hooks/src/wave4_defaults_and_checks.rs
+rust/crates/ou-model-hooks/src/defaults.rs
   apply_dropdown_renames: UPDATE {tbl} - Node: CustomFieldOptionRename.moveCustomFieldOptionValues, raw SQL
 
-rust/crates/ou-model-hooks/src/wave4_defaults_and_checks/custom_field_mapping.rs
+rust/crates/ou-model-hooks/src/defaults/custom_field_mapping.rs
   fill_in_page: UPDATE {0} - Node: CustomFieldMappingService.restampRecords, without hooks
   rename_copied_monitor_field: UPDATE {} - the definitions of custom fields have no workflows
 
-rust/crates/ou-model-hooks/src/wave4_defaults_and_checks/on_call_rule.rs
+rust/crates/ou-model-hooks/src/defaults/on_call_rule.rs
   start_held_runs: UPDATE OnCallDutyPolicyExecutionLog - Node: OnCallDutyPolicyExecutionLogService.claimWaitingRun, raw SQL
 
 rust/crates/ou-monitor/src/evaluator/held.rs
