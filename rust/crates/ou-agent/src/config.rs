@@ -64,14 +64,6 @@ pub enum ConfigError {
 pub enum CollectorKind {
     /// Native Linux/host server monitor (replaces Go InfrastructureAgent).
     Host,
-    /// Docker daemon stats & json-file log collector.
-    Docker,
-    /// Podman socket stats & CRI k8s-file log collector.
-    Podman,
-    /// Docker Swarm inventory snapshot & node/service gauge collector.
-    DockerSwarm,
-    /// Proxmox VE REST API cluster/node/guest/storage collector.
-    Proxmox,
     /// Host AI remediation & investigation agent.
     HostAi,
     /// Kubernetes pod log tailer (replaces KubernetesLogTailer).
@@ -89,10 +81,6 @@ impl CollectorKind {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Host => "host",
-            Self::Docker => "docker",
-            Self::Podman => "podman",
-            Self::DockerSwarm => "docker-swarm",
-            Self::Proxmox => "proxmox",
             Self::HostAi => "host-ai",
             Self::K8sLogs => "k8s-logs",
             Self::K8sCost => "k8s-cost",
@@ -117,10 +105,6 @@ impl FromStr for CollectorKind {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.trim() {
             "host" => Ok(Self::Host),
-            "docker" => Ok(Self::Docker),
-            "podman" => Ok(Self::Podman),
-            "docker-swarm" => Ok(Self::DockerSwarm),
-            "proxmox" => Ok(Self::Proxmox),
             "host-ai" => Ok(Self::HostAi),
             "k8s-logs" => Ok(Self::K8sLogs),
             "k8s-cost" => Ok(Self::K8sCost),
@@ -805,13 +789,16 @@ mod tests {
     fn a_list_of_collectors_names_each_once_and_no_unknown_one(
     ) -> Result<(), Box<dyn std::error::Error>> {
         assert!(CollectorKind::from_str("unknown").is_err());
+        for retired in ["docker", "podman", "docker-swarm", "proxmox"] {
+            assert!(CollectorKind::from_str(retired).is_err(), "{retired}");
+        }
 
-        let list = parse_collector_list("host, docker, host , k8s-ai ")?;
+        let list = parse_collector_list("host, host-ai, host , k8s-ai ")?;
         assert_eq!(
             list,
             vec![
                 CollectorKind::Host,
-                CollectorKind::Docker,
+                CollectorKind::HostAi,
                 CollectorKind::K8sAi
             ]
         );
@@ -1365,17 +1352,6 @@ mod tests {
         assert!(host_dbg.contains("[REDACTED]"));
         assert!(!host_dbg.contains("host-secret-key-111"));
         assert!(!host_dbg.contains("proxy-secret-pw-222"));
-
-        let pve_cfg = crate::proxmox::ProxmoxClientConfig {
-            candidates: vec!["https://pve.internal:8006".to_string()],
-            token_id: Some("monitoring@pve!oneuptime".to_string()),
-            token_secret: Some("pve-secret-token-333".to_string()),
-            verify_tls: true,
-            timeout: std::time::Duration::from_secs(10),
-        };
-        let pve_dbg = format!("{pve_cfg:?}");
-        assert!(pve_dbg.contains("[REDACTED]"));
-        assert!(!pve_dbg.contains("pve-secret-token-333"));
 
         let report = crate::host::ServerMonitorReport {
             secret_key: "monitor-secret-key-444".to_string(),

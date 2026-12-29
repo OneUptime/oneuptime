@@ -11,7 +11,6 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use axum::Router;
 use chrono::Utc;
 use ou_auth::account_mail::AccountMailer;
 use ou_auth::attempt_limits::AttemptLimits;
@@ -24,7 +23,7 @@ use ou_auth::oidc::{GoogleSignInConfig, MicrosoftSignInConfig, SsrfGuardedOidcHt
 use ou_auth::passkeys::CacheChallengeStore;
 use ou_auth::pg_store::{AccountCreatedObserver, PgIdentityStore};
 use ou_auth::private_user_invitations::IdentityPrivateUserInvitations;
-use ou_auth::router::{build_identity_router, IdentityAppState, SsoInviteMessageSource};
+use ou_auth::router::{IdentityAppState, SsoInviteMessageSource};
 use ou_auth::server_sending::SeatLimitChecker;
 use ou_auth::store::{IdentityStore, UserRecord};
 use ou_auth::two_factor_wrong_codes::{TwoFactorWrongCodes, WrongCodeCache};
@@ -126,24 +125,10 @@ pub fn setup_token_from_env(env: &EnvSource) -> Option<String> {
         .then(|| setup_token(env, &key))
 }
 
-/// The identity routers on `context`'s PostgreSQL and `valkey`, signing with
-/// `context.signing_key`, delivering account emails through `mailer`, and
-/// holding sign-ins to the Enterprise module's session lengths where present.
-/// `context.auth` is told of the sessions they end and builds the permissions
-/// of whoever signs in, for every server.
-pub fn router<C>(
-    context: &Context<'_>,
-    cache: Arc<C>,
-    mailer: Arc<dyn AccountMailer>,
-) -> Result<Router, String>
-where
-    C: CacheBackend + AtomicCacheBackend + DistributedLock + std::fmt::Debug + 'static,
-{
-    state(context, cache, mailer).map(build_identity_router)
-}
-
-/// The state the identity routers run on (see [`router`]), which the Enterprise module's
-/// sign-ins share.
+/// The state the identity routers run on (`context`'s PostgreSQL and `valkey`,
+/// signing with `context.signing_key`, delivering account emails through
+/// `mailer`, and holding sign-ins to the Enterprise module's session lengths
+/// where present), which the Enterprise module's sign-ins share.
 pub fn state<C>(
     context: &Context<'_>,
     cache: Arc<C>,

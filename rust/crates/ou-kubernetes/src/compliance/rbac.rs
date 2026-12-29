@@ -133,7 +133,8 @@ fn label<'a>(labels: Option<&'a KubernetesLabels>, name: &str) -> Option<&'a str
 
 /// `isBuiltInRbacObject`: one Kubernetes, its bootstrapper or a managed platform keeps
 /// up - the bootstrapping label, or a built-in name prefix.
-pub fn is_built_in_rbac_object(object: KubernetesRbacObjectMeta<'_>) -> bool {
+#[cfg(test)]
+pub(crate) fn is_built_in_rbac_object(object: KubernetesRbacObjectMeta<'_>) -> bool {
     label(object.labels, BOOTSTRAPPING_LABEL) == Some(BOOTSTRAPPING_VALUE)
         || BUILT_IN_RBAC_NAME_PREFIXES
             .iter()

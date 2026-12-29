@@ -21,32 +21,19 @@ ee/Rust/ou-ee/src/pg_scim.rs
 rust/crates/ou-agent/src/spawn_sandbox.rs
   NUL_REPLACEMENT - leftover
 
-rust/crates/ou-ai/src/code_fix/fix_production/check.rs
-  FixProductionCheck::is_checked_here - leftover
-
 rust/crates/ou-ai/src/llm/mod.rs
   LLMCompletionRequest::into_interactive - leftover
 
-rust/crates/ou-app/src/identity.rs
-  router - leftover
-
 rust/crates/ou-billing/src/plan.rs
-  ActiveMonitorPlanLimit::resolve - leftover
   ActiveMonitorPlanLimit::resolve_with_free_limit - leftover
 
 rust/crates/ou-db-ch/src/client/wal_flush.rs
   ClickHouseClient::flush_wal_detailed - leftover
   ClickHouseClient::flush_wal_with_observer - leftover
 
-rust/crates/ou-db-pg/src/rbac/mod.rs
-  ColumnWithholdingPlan::apply_to_row - leftover
-
 rust/crates/ou-db-pg/src/storable.rs
   StorableJson::to_json_string - leftover
   StorableText::truncated_chars - leftover
-
-rust/crates/ou-domain-core/src/claim_set_aside.rs
-  SET_ASIDE_FIRST_RULE_PARAMETER - leftover
 
 rust/crates/ou-domain-core/src/network_alert_policy_engine.rs
   MonitorPlanCheck::off - leftover
@@ -56,9 +43,6 @@ rust/crates/ou-domain-incidents/src/maintenance_schedule.rs
 
 rust/crates/ou-domain-incidents/src/readiness/removal.rs
   DomainPagingMethods::new - leftover
-
-rust/crates/ou-domain-incidents/src/state/oncall_models.rs
-  OnCallRuleKind::from_record_kind - leftover
 
 rust/crates/ou-domain-platform/src/data_observability/engines/clickhouse.rs
   read_clickhouse_name - leftover
@@ -75,15 +59,6 @@ rust/crates/ou-domain-platform/src/security_data_hooks/common.rs
 
 rust/crates/ou-http-kit/src/client.rs
   PinnedRequest::send_direct_trusting - leftover
-
-rust/crates/ou-kubernetes/src/compliance/node_benchmark_scoring.rs
-  get_node_benchmark_scope - leftover
-
-rust/crates/ou-kubernetes/src/compliance/rbac.rs
-  is_built_in_rbac_object - leftover
-
-rust/crates/ou-kubernetes/src/policy_objects.rs
-  read_policy_rule - leftover
 
 rust/crates/ou-mcp/src/pg_store/oauth_and_audit.rs
   PgMcpOAuthStore::new - leftover

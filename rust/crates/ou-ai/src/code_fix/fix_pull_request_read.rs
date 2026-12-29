@@ -20,7 +20,7 @@
 //! A merged fix whose effect production shows is watched in production from then on
 //! (`fieldsWhenMerged`, [`super::fix_production::verifier`]), with the check its recipe calls
 //! for ([`super::fix_production::picker`]) - only where this server runs that check
-//! ([`FixProductionCheck::is_checked_here`]): a fix it would never check is not said to be
+//! (`FixProductionCheck::is_checked_here`): a fix it would never check is not said to be
 //! watched.
 
 use std::collections::HashMap;

@@ -109,7 +109,8 @@ impl<'a> RunsByNode<'a> {
 /// `getNodeBenchmarkScope`: the runs that are scored - of the family of the newest run
 /// kube-bench finished, each node's newest; `None` when no run of a benchmark the page
 /// scores reached OneUptime.
-pub fn get_node_benchmark_scope(
+#[cfg(test)]
+fn get_node_benchmark_scope(
     runs: Option<&[KubernetesComplianceNodeBenchmarkRun]>,
 ) -> Option<NodeBenchmarkScope> {
     get_node_benchmark_scope_with_provider(runs, None, false)

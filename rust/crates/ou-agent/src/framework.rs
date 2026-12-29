@@ -692,8 +692,8 @@ mod tests {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let reg = registry(&[
             (CollectorKind::Host, "host", Mode::Fail),
-            (CollectorKind::Docker, "docker", Mode::Fail),
-            (CollectorKind::Podman, "podman", Mode::Panic),
+            (CollectorKind::HostAi, "host-ai", Mode::Fail),
+            (CollectorKind::K8sLogs, "k8s-logs", Mode::Panic),
         ]);
         let (ctx, health) = test_context()?;
         let (_tx, rx) = watch::channel(true);
@@ -701,8 +701,8 @@ mod tests {
             .run_selected(
                 &[
                     CollectorKind::Host,
-                    CollectorKind::Docker,
-                    CollectorKind::Podman,
+                    CollectorKind::HostAi,
+                    CollectorKind::K8sLogs,
                 ],
                 ctx,
                 rx,
@@ -712,7 +712,7 @@ mod tests {
             .ok_or("failing collectors must fail the run")?;
         assert_eq!(err.to_string(), "host failed");
         let collectors = health.snapshot().collectors;
-        for name in ["host", "docker", "podman"] {
+        for name in ["host", "host-ai", "k8s-logs"] {
             let state = collectors.get(name).map(|c| c.state.as_str());
             assert_eq!(state, Some("error"), "{name}");
         }
@@ -803,11 +803,11 @@ mod tests {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let reg = registry(&[
             (CollectorKind::Host, "host", Mode::Wait),
-            (CollectorKind::Docker, "docker", Mode::Fail),
+            (CollectorKind::HostAi, "host-ai", Mode::Fail),
         ]);
         assert_eq!(
             reg.registered_kinds(),
-            vec![CollectorKind::Host, CollectorKind::Docker]
+            vec![CollectorKind::Host, CollectorKind::HostAi]
         );
         assert!(format!("{reg:?}").contains("host"));
 
@@ -834,13 +834,13 @@ mod tests {
         // Error propagation
         let (_tx2, rx2) = watch::channel(true);
         let err = reg
-            .run_selected(&[CollectorKind::Docker], ctx.clone(), rx2)
+            .run_selected(&[CollectorKind::HostAi], ctx.clone(), rx2)
             .await;
         assert!(err.is_err());
 
         // Missing registration
         let (_tx3, rx3) = watch::channel(true);
-        let err2 = reg.run_selected(&[CollectorKind::Proxmox], ctx, rx3).await;
+        let err2 = reg.run_selected(&[CollectorKind::K8sCost], ctx, rx3).await;
         assert!(err2.is_err());
         Ok(())
     }
@@ -949,7 +949,7 @@ mod tests {
     /// environment, by one address for every request, and by its settings.
     fn clients_told_in_each_way() -> Result<Vec<ClientBuilder>, TestError> {
         let env = EnvSource::from_os_pairs(std::env::vars_os());
-        let config = AgentRuntimeConfig::from_env(vec![CollectorKind::Docker], &env)?;
+        let config = AgentRuntimeConfig::from_env(vec![CollectorKind::Host], &env)?;
         let address = config.proxy_url.as_deref().ok_or("no proxy is set")?;
         let by_settings = proxies_set_to(
             config.http_proxy.as_deref(),

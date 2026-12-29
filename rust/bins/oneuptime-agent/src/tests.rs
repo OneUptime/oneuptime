@@ -685,6 +685,22 @@ async fn execute_cli_rejects_empty_collector_in_daemon_and_run(
             "oneuptime-agent",
             "--no-health-server",
             "--collector",
+            "k8s-cost",
+        ],
+        EnvSource::new(),
+        &ctrl,
+        &reg,
+        rx.clone(),
+    )
+    .await
+    .is_err());
+
+    // Retired collectors are refused at argument parsing
+    assert!(execute_cli(
+        [
+            "oneuptime-agent",
+            "--no-health-server",
+            "--collector",
             "proxmox",
         ],
         EnvSource::new(),

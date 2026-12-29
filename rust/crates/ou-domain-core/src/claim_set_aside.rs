@@ -33,11 +33,6 @@ pub const SET_ASIDE_PER_CLAIM: i64 = 500;
 /// Maximum rounds run after a single claim (`SET_ASIDE_ROUNDS_PER_CLAIM`).
 pub const SET_ASIDE_ROUNDS_PER_CLAIM: usize = 4;
 
-/// Index of the first rule-specific SQL bind parameter in
-/// [`claim_set_aside_statement`] (`$1` probe, `$2` now, `$3` per-claim limit,
-/// `$4` base minutes, `$5` spread minutes).
-pub const SET_ASIDE_FIRST_RULE_PARAMETER: usize = 6;
-
 /// One index range producing a probe's rows (`ClaimRowSource`), with the probe
 /// UUID bound as `$1`.
 #[derive(Debug, Clone, Copy)]

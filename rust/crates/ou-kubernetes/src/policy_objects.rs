@@ -62,7 +62,8 @@ fn read_boolean(value: &Plain) -> Option<bool> {
 }
 
 /// `readPolicyRule`.
-pub fn read_policy_rule(value: &Plain) -> Value {
+#[cfg(test)]
+fn read_policy_rule(value: &Plain) -> Value {
     read_policy_rule_tracked(value).0
 }
 

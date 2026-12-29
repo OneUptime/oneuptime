@@ -199,7 +199,8 @@ impl FixProductionCheck {
 
     /// Whether this server checks fixes of this kind in production
     /// ([`super::verifier::FixProductionVerifier`]): every check Node ran is ported here.
-    pub fn is_checked_here(self) -> bool {
+    #[cfg(test)]
+    pub(crate) fn is_checked_here(self) -> bool {
         matches!(
             self,
             Self::Exception

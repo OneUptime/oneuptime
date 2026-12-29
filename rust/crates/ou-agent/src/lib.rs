@@ -1,14 +1,13 @@
 //! Unified OneUptime native Rust agent library (`ou-agent`).
 //!
-//! Consolidates the legacy Infrastructure, Docker, Podman, Docker Swarm,
-//! Proxmox, Kubernetes Log Tailer, Kubernetes Cost, Kubernetes AI, Host AI,
-//! and Resource AI agents into a single zero-unsafe modular crate.
+//! Consolidates the Infrastructure, Kubernetes Log Tailer, Kubernetes Cost,
+//! Kubernetes AI, Host AI, and Resource AI agents into a single zero-unsafe
+//! modular crate.
 
 pub(crate) mod ai_agent;
 pub(crate) mod ceph_ai;
 pub mod cloud_ai;
 pub mod config;
-pub mod containers;
 pub mod data_observability;
 pub mod database_ai;
 pub mod database_identity;
@@ -26,7 +25,7 @@ pub mod kubectl_guard;
 pub mod openstack_ai;
 pub mod otlp;
 pub mod posture;
-pub mod proxmox;
+pub(crate) mod proxmox;
 pub(crate) mod proxmox_ai;
 pub mod redact;
 pub mod resource_ai;
@@ -36,35 +35,19 @@ pub(crate) mod trust;
 pub mod xcp_ng_ai;
 
 use crate::config::CollectorKind;
-use crate::containers::{ContainerCollector, DockerSwarmCollector};
 use crate::framework::CollectorRegistry;
 use crate::host::HostCollector;
 use crate::k8s_ai::K8sAiCollector;
 use crate::k8s_cost::K8sCostCollector;
 use crate::k8s_logs::K8sLogsCollector;
-use crate::proxmox::ProxmoxCollector;
 use crate::resource_ai::{HostAiCollector, ResourceAiCollector};
 use std::sync::Arc;
 
-/// Builds a [`CollectorRegistry`] populated with all 10 production collectors:
-/// `host`, `docker`, `podman`, `docker-swarm`, `proxmox`, `host-ai`,
-/// `k8s-logs`, `k8s-cost`, `k8s-ai`, and `resource-ai`.
+/// Builds a [`CollectorRegistry`] populated with all 6 production collectors:
+/// `host`, `host-ai`, `k8s-logs`, `k8s-cost`, `k8s-ai`, and `resource-ai`.
 pub fn build_default_registry() -> CollectorRegistry {
     let mut registry = CollectorRegistry::new();
     registry.register(CollectorKind::Host, Arc::new(HostCollector::new()));
-    registry.register(
-        CollectorKind::Docker,
-        Arc::new(ContainerCollector::docker()),
-    );
-    registry.register(
-        CollectorKind::Podman,
-        Arc::new(ContainerCollector::podman()),
-    );
-    registry.register(
-        CollectorKind::DockerSwarm,
-        Arc::new(DockerSwarmCollector::new()),
-    );
-    registry.register(CollectorKind::Proxmox, Arc::new(ProxmoxCollector::new()));
     registry.register(CollectorKind::HostAi, Arc::new(HostAiCollector::new()));
     registry.register(CollectorKind::K8sLogs, Arc::new(K8sLogsCollector::new()));
     registry.register(CollectorKind::K8sCost, Arc::new(K8sCostCollector::new()));
@@ -308,14 +291,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_registry_contains_all_ten_collectors() -> Result<(), Box<dyn std::error::Error>> {
+    fn default_registry_contains_all_six_collectors() -> Result<(), Box<dyn std::error::Error>> {
         let reg = build_default_registry();
         for name in [
             "host",
-            "docker",
-            "podman",
-            "docker-swarm",
-            "proxmox",
             "host-ai",
             "k8s-logs",
             "k8s-cost",
@@ -326,6 +305,12 @@ mod tests {
             assert_eq!(kind.as_str(), name);
             let collector = reg.get(kind).ok_or("missing collector")?;
             assert_eq!(collector.name(), name);
+        }
+        for retired in ["docker", "podman", "docker-swarm", "proxmox"] {
+            assert!(
+                retired.parse::<CollectorKind>().is_err(),
+                "{retired} collector must not be accepted"
+            );
         }
         Ok(())
     }
