@@ -70,10 +70,19 @@ test("A resolved incident shows its postmortem: where it stands, what it says an
   await expect(section).toBeVisible();
   await expect(section.getByText("Draft", { exact: true })).toBeVisible();
   await expect(section.getByTestId("postmortem-progress")).toHaveText("1 of 3 done · 1 overdue");
-  await expect(section.getByTestId("postmortem-action-item-pm-item-1")).toContainText("Priya Shah · Overdue, due");
+  await expect(section.getByTestId("postmortem-action-item-pm-item-1")).toContainText("High priority · Priya Shah · Overdue, due");
   // The reader's own item says so.
   await expect(section.getByTestId("postmortem-action-item-pm-item-2")).toContainText("You · Due");
   await expect(section.getByTestId("postmortem-action-item-pm-item-3")).toContainText("Jordan Lee · Done");
+  // Each item's ticket is a link of its own, tall enough for a finger; a long address stays on one line inside the card.
+  await expect(section.getByRole("link", { name: "acme.atlassian.net/browse/OPS-1234" })).toBeVisible();
+  const card = await section.boundingBox();
+  for (const id of ["pm-item-1", "pm-item-2"]) {
+    const link = await section.getByTestId(`postmortem-action-item-link-${id}`).boundingBox();
+    expect(link.height).toBeGreaterThanOrEqual(44);
+    expect(link.height).toBeLessThan(60);
+    expect(link.x + link.width).toBeLessThanOrEqual(card.x + card.width + 1);
+  }
   await section.evaluate((element) => {
     element.scrollIntoView({ block: "start" });
   });
