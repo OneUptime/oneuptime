@@ -2939,6 +2939,7 @@ from; the notification metrics are described in
 | `openTelemetryExporter.ingestTracesSampleRatio` | The share of telemetry ingest requests (OTLP, logs, the compatible endpoints, uploads, probe collections) whose traces are sent, from `0` to `1` (`OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO`). Empty sends one in ten: they are most of the requests, and all alike. | `nil` (`0.1`) |
 | `openTelemetryExporter.kubernetesClusterName` | Reported as `k8s.cluster.name`, so its pods group under this cluster in Topology. | `nil` |
 | `openTelemetryExporter.captureAiMessageContent` | Record what OneUptime AI's own calls said, prompts and answers included (`OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT`). | `false` |
+| `openTelemetryExporter.workflowAttributes` | Name the workflow in its metrics of workflow runs, as `workflow.id` and `workflow.name`, so an alert outside OneUptime can tell which workflow failed (`OPENTELEMETRY_WORKFLOW_ATTRIBUTES`). They then hold the names of the workflows of every project on the server, and a series for each. | `false` |
 
 ### Prometheus and Grafana
 

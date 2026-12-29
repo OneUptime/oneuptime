@@ -96,6 +96,7 @@ OneUptime 會自行在端點後面加上 `/v1/traces`、`/v1/metrics` 和 `/v1/l
 | — | `openTelemetryExporter.existingSecret.name` | 保存標頭的你自己的 Secret，讓任何 Pod 規格都不需要保存它們 |
 | `OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY` | `openTelemetryExporter.metricsTemporality` | OneUptime 專案使用 `delta`；Prometheus 和大多數其他後端則留空，也就是累計總數 |
 | `OPENTELEMETRY_TRACES_SAMPLE_RATIO` | `openTelemetryExporter.tracesSampleRatio` | 會傳送追蹤的請求、工作和排程執行所占的比例，從 `0` 到 `1` |
+| `OPENTELEMETRY_WORKFLOW_ATTRIBUTES` | `openTelemetryExporter.workflowAttributes` | 設為 `true` 時，工作流程執行的指標會指出工作流程，即 `workflow.id` 和 `workflow.name` |
 | `OPENTELEMETRY_PROMETHEUS_PORT` | `metrics.prometheus.port` | Prometheus 端點的連接埠：請參閱 [Prometheus 和 Grafana](#prometheus-和-grafana) |
 
 ## 傳送到哪裡
@@ -334,7 +335,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 OneUptime 記錄的每個關於自身的指標，依其衡量的內容分組。名稱採用 OpenTelemetry 的名稱；抓取時，`.` 會變成 `_`，如 [Prometheus 和 Grafana](#prometheus-和-grafana) 所述。計數器只會增加：請讀取它的速率。直方圖把值計入分桶：請讀取它的百分位數。Gauge 和上下計數器是目前的值；在 Prometheus 的格式中，上下計數器是 Gauge。
 
-每個屬性只保存少數幾種值之一，例如佇列的名稱或路由的模式，絕不會是人員或記錄。例外的是 `oneuptime.telemetry.ingest.dropped.count`（它會指出專案和捨棄過濾器）以及通知指標（它們會指出自訂管道）。每個指標也都帶有服務自己的屬性：`service.name`，在 Kubernetes 上還有它的 Pod、命名空間和節點。
+每個屬性只保存少數幾種值之一，例如佇列的名稱或路由的模式，絕不會是人員或記錄。例外的是 `oneuptime.telemetry.ingest.dropped.count`（它會指出專案和捨棄過濾器）以及通知指標（它們會指出自訂管道）。當 `OPENTELEMETRY_WORKFLOW_ATTRIBUTES` 為 `true` 時，工作流程執行的指標也會指出工作流程，因此包含此 OneUptime 上每個專案的工作流程名稱，每個工作流程各有一個序列。每個指標也都帶有服務自己的屬性：`service.name`，在 Kubernetes 上還有它的 Pod、命名空間和節點。
 
 指標在 OneUptime 第一次記錄它時才會出現：探測器的指標只出現在探測器中，工作的指標則在有工作執行後才出現。
 
@@ -575,8 +576,8 @@ OneUptime 為其專案擷取的日誌、指標、追蹤等。`telemetry.signal` 
 
 | 指標 | 類型 | 單位 | 屬性 | 衡量的內容 |
 | --- | --- | --- | --- | --- |
-| `oneuptime.workflow.run.count` | 計數器 | `1` | `outcome`, `mode` | 工作流程執行次數，依 `outcome` 和 `mode` 區分 |
-| `oneuptime.workflow.run.duration` | 直方圖 | `ms` | `outcome`, `mode` | 每次執行所花的時間 |
+| `oneuptime.workflow.run.count` | 計數器 | `1` | `outcome`, `mode`, `workflow.id`, `workflow.name` | 工作流程執行次數，依 `outcome` 和 `mode` 區分，[開啟](#設定) 後也依工作流程區分 |
+| `oneuptime.workflow.run.duration` | 直方圖 | `ms` | `outcome`, `mode`, `workflow.id`, `workflow.name` | 每次執行所花的時間 |
 | `oneuptime.workflow.component.count` | 計數器 | `1` | `workflow.component.id`, `outcome` | 執行的工作流程元件，依 `workflow.component.id` 和 `outcome` 區分 |
 | `oneuptime.workflow.component.duration` | 直方圖 | `ms` | `workflow.component.id`, `outcome` | 每一個所花的時間 |
 | `oneuptime.runbook.execution.count` | 計數器 | `1` | `outcome` | 運行手冊執行次數，依 `outcome` 區分 |

@@ -2605,6 +2605,40 @@ async fn each_run_and_each_component_is_counted_as_node_counted_them() -> TestRe
     Ok(())
 }
 
+/// With `OPENTELEMETRY_WORKFLOW_ATTRIBUTES`, a run is counted with its workflow's id and name, so
+/// an operator can tell which one failed (#14848).
+#[tokio::test]
+async fn a_run_is_counted_with_its_workflow_where_an_operator_asks_for_it() -> TestResult {
+    let mut nightly = workflow(
+        "nightly",
+        vec![
+            node("t", "manual", json!({})),
+            node("x", "no-such-step", json!({})),
+        ],
+        vec![edge("t", "success", "x")],
+    );
+    nightly.name = "Nightly sync".to_string();
+    let (mut engine, _store) = engine_with(vec![nightly]);
+    let named = [
+        ("outcome", "error"),
+        ("mode", "live"),
+        ("workflow.id", "nightly"),
+        ("workflow.name", "Nightly sync"),
+    ];
+    for (setting, counted) in [(None, 0.0), (Some("false"), 0.0), (Some("true"), 1.0)] {
+        engine.config = ou_workflow::engine::WorkflowEngineConfig::from_lookup(|key| {
+            let is_asked = key == ou_workflow::engine::WORKFLOW_ATTRIBUTES_SETTING;
+            setting.filter(|_| is_asked).map(str::to_string)
+        });
+        engine.execute(request("nightly")).await?;
+        assert_eq!(WORKFLOW_RUN_COUNT.sum_of(&named), counted, "{setting:?}");
+    }
+    assert_eq!(WORKFLOW_RUN_DURATION.count_of(&named), 1);
+    // The other two say no workflow.
+    assert_eq!(WORKFLOW_RUN_COUNT.sum_of(&named[..2]), 2.0);
+    Ok(())
+}
+
 /// An unknown component anywhere in the graph — even downstream of a side-effect step or
 /// colliding on a duplicate node ID — must abort the run before ANY upstream step executes.
 #[tokio::test]
