@@ -33,7 +33,7 @@ use crate::next_reminders::{work_out_next_reminders, WORK_OUT_NEXT_REMINDERS_JOB
 use crate::owner_reminders::send_unresolved_reminders;
 use crate::rules::{
     episode_grouping_lock, episode_membership_lock, evaluate_alert_incident_rules,
-    load_state_definitions, on_incident_state_changed_sla, AlertIncidentRuleResult,
+    load_state_definitions_for_projects, on_incident_state_changed_sla, AlertIncidentRuleResult,
     ReminderRecordKind, RuleLocks,
 };
 use crate::sla::{IncidentSlaEngine, IncidentSlaRecord, IncidentSlaStatus};
@@ -55,6 +55,7 @@ use ou_workers::executors::support::{failed, root, ExecutorDeps};
 use ou_workers::queues::QueueName;
 use serde_json::{json, Map, Value};
 use sqlx::Row;
+use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -393,6 +394,7 @@ pub async fn check_sla_breaches(
     let now = Utc::now();
     let mut after_id: Option<Uuid> = None;
     let mut updated = 0u64;
+    let mut states_by_project: HashMap<Uuid, Vec<StateDefinition>> = HashMap::new();
 
     loop {
         if deadline.has_passed() {
@@ -422,6 +424,21 @@ pub async fn check_sla_breaches(
             break;
         }
 
+        let mut missing_projects: Vec<Uuid> = rows
+            .iter()
+            .filter_map(|row| row.try_get::<Uuid, _>("projectId").ok())
+            .filter(|pid| !states_by_project.contains_key(pid))
+            .collect();
+        missing_projects.sort();
+        missing_projects.dedup();
+        if !missing_projects.is_empty() {
+            let loaded =
+                load_state_definitions_for_projects(&deps.pool, "IncidentState", &missing_projects)
+                    .await
+                    .map_err(failed)?;
+            states_by_project.extend(loaded);
+        }
+
         for row in &rows {
             let sla_id: Uuid = row.try_get("_id").map_err(failed)?;
             after_id = Some(sla_id);
@@ -445,16 +462,18 @@ pub async fn check_sla_breaches(
             let at_risk_pct: Option<i32> =
                 row.try_get("atRiskThresholdInPercentage").ok().flatten();
 
+            let states = states_by_project
+                .get(&project_id)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+
             let res: Result<bool, String> = async {
-                let states = load_state_definitions(&deps.pool, "IncidentState", project_id)
-                    .await
-                    .map_err(|e| e.to_string())?;
                 if let Some(sid) = cur_state_id {
                     // An SLA that says otherwise than its incident is behind it, and has missed
                     // nothing yet.
                     let state = sid.to_string();
-                    if is_resolved_among(&states, &state)
-                        || (responded_at.is_none() && is_acknowledged_among(&states, &state))
+                    if is_resolved_among(states, &state)
+                        || (responded_at.is_none() && is_acknowledged_among(states, &state))
                     {
                         on_incident_state_changed_sla(
                             &deps.pool,

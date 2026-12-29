@@ -639,6 +639,58 @@ pub async fn load_state_definitions(
     Ok(out)
 }
 
+/// Loads all non-deleted states for `state_table` across multiple `project_ids` in one query,
+/// grouped by project in ascending `(order, createdAt, _id)` order (#21656).
+pub async fn load_state_definitions_for_projects(
+    pool: &PgPool,
+    state_table: &str,
+    project_ids: &[Uuid],
+) -> Result<HashMap<Uuid, Vec<StateDefinition>>, DomainError> {
+    let mut out: HashMap<Uuid, Vec<StateDefinition>> = HashMap::with_capacity(project_ids.len());
+    for &pid in project_ids {
+        out.entry(pid).or_default();
+    }
+    if project_ids.is_empty() {
+        return Ok(out);
+    }
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "_id", "projectId", "name", "order",
+                  COALESCE("isCreatedState", FALSE) AS "isCreatedState",
+                  COALESCE("isAcknowledgedState", FALSE) AS "isAcknowledgedState",
+                  COALESCE("isResolvedState", FALSE) AS "isResolvedState"
+           FROM "{state_table}"
+           WHERE "projectId" = ANY($1) AND "deletedAt" IS NULL
+           ORDER BY "projectId" ASC, "order" ASC, "createdAt" ASC, "_id" ASC"#
+    )))
+    .bind(project_ids)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| pg_failed(state_table, e))?;
+
+    for row in rows {
+        let id: Uuid = row.try_get("_id").map_err(|e| pg_failed("state._id", e))?;
+        let project_id: Uuid = row
+            .try_get("projectId")
+            .map_err(|e| pg_failed("state.projectId", e))?;
+        let order: Option<i32> = row
+            .try_get::<Option<i16>, _>("order")
+            .ok()
+            .flatten()
+            .map(i32::from)
+            .or_else(|| row.try_get::<Option<i32>, _>("order").ok().flatten());
+        out.entry(project_id).or_default().push(StateDefinition {
+            id: id.to_string(),
+            project_id: project_id.to_string(),
+            name: row.try_get("name").unwrap_or_default(),
+            order,
+            is_created_state: row.try_get("isCreatedState").unwrap_or(false),
+            is_acknowledged_state: row.try_get("isAcknowledgedState").unwrap_or(false),
+            is_resolved_state: row.try_get("isResolvedState").unwrap_or(false),
+        });
+    }
+    Ok(out)
+}
+
 /// Loads scheduled maintenance states in ascending `(order, createdAt)` order.
 pub async fn load_maintenance_states(
     pool: &PgPool,
