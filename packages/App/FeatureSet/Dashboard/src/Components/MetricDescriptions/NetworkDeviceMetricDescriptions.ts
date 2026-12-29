@@ -178,7 +178,7 @@ export const NETWORK_DEVICE_METRIC_DESCRIPTIONS: Record<
     "Ports that are enabled but have no link, summed over all devices from each device's last successful SNMP walk. A switch with three dead ports adds three to this number.",
   ),
   fleetSites: translationKey(
-    "Network sites in the project. Unhealthy sites are those whose health, rolled up from the devices at and beneath them, is non-operational, such as Degraded or Offline; sites with no data yet are not counted as unhealthy.",
+    "Network sites in the project. Unhealthy sites are those whose health, rolled up from the devices and monitors at and beneath them, is non-operational, such as Degraded or Offline; sites with no data yet are not counted as unhealthy.",
   ),
   fleetEndpoints: translationKey(
     "Hosts such as PCs, phones and printers found in your switches' and routers' address tables (ARP and MAC forwarding tables) during SNMP walks. Every host still on the Discovered Devices list is counted, including ones not seen recently.",

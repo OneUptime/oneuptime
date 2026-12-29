@@ -916,6 +916,12 @@ async fn home_overview_live_pg_full_columns_relations_signals_and_privacy() -> T
     let monitors = pub_inc["monitors"].as_array().ok_or("monitors relation")?;
     assert_eq!(monitors.len(), 1);
     assert_eq!(monitors[0]["name"], "Checkout API");
+    // Each row says who owns it, a monitor nobody owns too.
+    let owner_of = |part: &str, row: Uuid| body[part]["whose"][row.to_string()]["owners"].clone();
+    let owners = owner_of("activeIncidents", inc_pub_id);
+    assert_eq!(owners[0]["kind"], "user");
+    assert_eq!(owners[0]["user"]["name"], "Owner");
+    assert_eq!(owner_of("notOperationalMonitors", mon_api), json!([]));
 
     assert_eq!(body["notOperationalMonitors"]["count"], 1);
     assert_eq!(body["ongoingMaintenance"]["count"], 1);
@@ -987,6 +993,11 @@ async fn home_overview_live_pg_full_columns_relations_signals_and_privacy() -> T
         mem_body["activeIncidents"]["items"][0]["_id"],
         inc_pub_id.to_string()
     );
+    // Nor whose it is.
+    let told = mem_body["activeIncidents"]["whose"]
+        .as_object()
+        .ok_or("whose the rows are")?;
+    assert_eq!(told.keys().collect::<Vec<_>>(), [&inc_pub_id.to_string()]);
 
     Ok(())
 }

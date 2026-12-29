@@ -14,6 +14,7 @@ import CloudResourceStatusCell, {
   CLOUD_STATUS_COLUMN_CLASS_NAME,
 } from "../../../../Components/Cloud/CloudResourceStatusCell";
 import { CLOUD_HEALTH_FILTER_OPTIONS } from "../../../../Components/Cloud/CloudResourceAttention";
+import CloudResourceFoundAddress from "../../../../Components/Cloud/CloudResourceFoundAddress";
 import { getCloudResourceTypeOptions } from "../../../../Components/Cloud/CloudResourceTypeOptions";
 import OneUptimeDate from "Common/Types/Date";
 import { getCloudResourceTypeDisplayName } from "Common/Types/Cloud/CloudResourceCatalog";
@@ -130,8 +131,10 @@ const CloudAccountResources: FunctionComponent<
         }}
         showRefreshButton={true}
         name="Cloud Resources"
-        searchableFields={["name", "providerResourceId"]}
+        searchableFields={["name", "providerResourceId", "cloudEndpoints"]}
+        searchPlaceholder="Search by name, ID or address"
         selectMoreFields={{
+          cloudEndpoints: true,
           cloudResourceType: true,
           cloudProvider: true,
           cloudRegion: true,
@@ -230,7 +233,7 @@ const CloudAccountResources: FunctionComponent<
                   </AppLink>
                   {where ? (
                     <div
-                      className="max-w-[18rem] text-xs text-gray-500 truncate"
+                      className="max-w-[18rem] text-xs text-gray-500 truncate [td_&]:rtl:[margin-left:auto]"
                       title={where}
                       data-testid="cloud-account-resource-where"
                     >
@@ -239,6 +242,10 @@ const CloudAccountResources: FunctionComponent<
                   ) : (
                     <></>
                   )}
+                  <CloudResourceFoundAddress
+                    name={(item.name as string) || ""}
+                    endpoints={item.cloudEndpoints}
+                  />
                 </div>
               );
             },

@@ -82,6 +82,15 @@ Test" workflow provides both:
   On a machine where others run Docker too, `OPS_RUNTIME_NAME_PREFIX` starts
   the names of what both suites create (default `oneuptime-ops` for the App's
   project, `oneuptime` for the Runner's container).
+- **docker, and the browser runner's image.**
+  `RUN_BROWSER_RUNNER_IMAGE_RUNTIME_TESTS=1` with `BROWSER_RUNNER_IMAGE=<tag>`
+  turns on `BrowserRunnerImageRuntime.test.js`, and the Build workflow's
+  browser runner job runs it on the image it built.
+- **docker, and the images of `helm test` and the test server.**
+  `RUN_TEST_IMAGES_RUNTIME_TESTS=1` with `TEST_IMAGE=<tag>` and
+  `TEST_SERVER_IMAGE=<tag>` turns on `TestImagesRuntime.test.js`. The Build
+  workflow's test server job builds both and runs it so, and the suite checks
+  that it does.
 - **docker, for the Node.js images' heap.** `NodeImageHeapLimit.test.js` runs
   every service's start script up to node under sh, bash and (where it is
   installed) BusyBox, against cgroup files it writes for each case. With
@@ -2146,11 +2155,16 @@ What keeps the images free of the rest of what scanners reported, for every
   AI agent, cost agent and log tailer and the resource AI agent) or leave a
   stage that does not ship before the image copies out of it (the App, the
   Runner); Nginx copies none of its package but its configuration and
-  `run.sh`. Only the two images that exist to run tests keep them: the
-  suite's own and the E2E image, whose fixtures import Common's test helpers,
-  which is also why `.dockerignore` cannot leave them out. Where docker answers,
-  BuildKit builds the Probe's copies through the real `.dockerignore`, Common's
-  component screenshots left out too;
+  `run.sh`. Only the E2E image, which exists to run tests, keeps them: its
+  fixtures import Common's test helpers, which is also why `.dockerignore`
+  cannot leave them out. Where docker answers, BuildKit builds the Probe's
+  copies through the real `.dockerignore`, Common's component screenshots left
+  out too;
+- an image that starts no npm has none: the browser runner, the test server
+  and the image `helm test` runs start `FROM` plain Debian or Alpine and copy
+  the node binary out of a stage that ran the npm update, with the libraries
+  it is linked with. Built on Node.js's own image, they shipped npm, npx and
+  the packages npm brings, whose advisories scanners reported (#22070);
 - the collector version is the same everywhere the container agents run it or
   it is validated.
 
@@ -2176,6 +2190,25 @@ writes its SSH keys, git settings and kubeconfig to its home, `/home/node`, as
 user 1000, and runs `node` and `npm`, as steps did on the Node.js Runner; and
 every tool the documentation of the Bash step names is in the image. Without
 the image it holds that list to the packages `rust/Dockerfile.runner` installs.
+
+### `BrowserRunnerImageRuntime.test.js`
+
+Opt-in (`RUN_BROWSER_RUNNER_IMAGE_RUNTIME_TESTS=1`,
+`BROWSER_RUNNER_IMAGE=<tag>`): starts the built browser runner as a probe's
+runner runs (its few capabilities, its seccomp profile, Chromium's sandbox
+required) and checks that it answers and passes its own health check, runs a
+synthetic check in Chromium and one in Firefox with nothing of its own in the
+script's reach, and runs none that is sent without its key; and that the image
+has no npm, npx or corepack.
+
+### `TestImagesRuntime.test.js`
+
+Opt-in (`RUN_TEST_IMAGES_RUNTIME_TESTS=1`, `TEST_IMAGE=<tag>`,
+`TEST_SERVER_IMAGE=<tag>`): runs the chart's own `files/helm-test.js` in the
+image `helm test` runs, as the chart's pod does (read-only, without
+capabilities), against a stand-in for a OneUptime install that answers and one
+that does not, and starts the test server and asks it for a page; and that both
+run as user 1000 and have no npm, npx or corepack.
 
 ### `HostPostgresPortScripts.test.js`
 

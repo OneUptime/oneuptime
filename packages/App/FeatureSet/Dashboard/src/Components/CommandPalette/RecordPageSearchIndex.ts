@@ -3830,6 +3830,11 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
         title: "Devices",
       },
       {
+        page: PageMap.NETWORK_SITE_VIEW_MONITORS,
+        section: "Site",
+        title: "Monitors",
+      },
+      {
         page: PageMap.NETWORK_SITE_VIEW_TRAFFIC,
         section: "Site",
         title: "Traffic",

@@ -28,12 +28,11 @@ import Permission from "../../../../Types/Permission";
  * and the note must then carry an explicit false: an unsent flag makes the
  * server decide from the episode rather than from what the user saw.
  *
- * The dashboard writes these notes in two places, both through the Notes
- * page's composer: the episode's Public Notes page, and the Episode Feed's
- * "Add Public Note" dialog. Both are rendered here for real, editor and all.
- * The first describes pin why neither asks for the flag through a ModelForm
- * checkbox: a form drops a false default and the key never reaches the
- * server.
+ * The dashboard writes these notes in two places, both in the same composer:
+ * on the episode's Public Notes page, and at the top of the Episode Feed.
+ * Both are rendered here for real, editor and all. The first describes pin
+ * why neither asks for the flag through a ModelForm checkbox: a form drops a
+ * false default and the key never reaches the server.
  */
 
 let capturedPayload: JSONObject | null = null;
@@ -71,14 +70,26 @@ jest.mock("../../../../UI/Utils/User", () => {
       isMasterAdmin: (): boolean => {
         return false;
       },
-      getUserId: (): null => {
-        return null;
+      // Whose note is kept while it is written.
+      getUserId: (): unknown => {
+        const ObjectIDClass: any = jest.requireActual(
+          "../../../../Types/ObjectID",
+        ) as any;
+        return new ObjectIDClass.default(
+          "77777777-7777-4777-8777-777777777777",
+        );
+      },
+      getName: (): string => {
+        return "Maya Chen";
+      },
+      getProfilePictureRoute: (): string => {
+        return "/picture";
       },
     },
   };
 });
 
-// The feed's dialog saves the note in the project the dashboard is on.
+// The feed's composer saves the note in the project the dashboard is on.
 jest.mock("../../../../UI/Utils/Project", () => {
   return {
     __esModule: true,
@@ -182,9 +193,18 @@ import Route from "../../../../Types/API/Route";
 import ObjectID from "../../../../Types/ObjectID";
 import PublicNoteSubscriberNotificationDefault from "../../../../Types/StatusPage/PublicNoteSubscriberNotificationDefault";
 import Navigation from "../../../../UI/Utils/Navigation";
+import { resetEventNoteDraftsForTests } from "../../../../../App/FeatureSet/Dashboard/src/Components/EventNotes/EventNoteDraftStorage";
+import {
+  getIncidentEpisodePrivateNoteKind,
+  getIncidentEpisodePublicNoteKind,
+} from "../../../../../App/FeatureSet/Dashboard/src/Components/EventNotes/NoteKinds/IncidentEpisodeNoteKinds";
 import IncidentEpisodeFeedElement from "../../../../../App/FeatureSet/Dashboard/src/Components/IncidentEpisode/IncidentEpisodeFeed";
 import EpisodePublicNote from "../../../../../App/FeatureSet/Dashboard/src/Pages/Incidents/EpisodeView/PublicNote";
 import { refuseRequestsTo } from "../../../Helpers/RealNetworkRequests";
+import {
+  EventPage,
+  FeedParts,
+} from "../../../App/Dashboard/FeedNoteComposerHelpers";
 import { answerPublicNoteReach } from "../../../App/Dashboard/PublicNoteReachAnswers";
 
 /*
@@ -204,7 +224,6 @@ const NOTE_TEXT: string =
 const CHECKBOX_TITLE: string = "Notify Status Page Subscribers";
 const NOTIFYING_DESCRIPTION: string =
   "Should status page subscribers be notified?";
-const PUBLIC_NOTE_DIALOG_TITLE: string = "Add Public Note";
 
 /*
  * A plain text note field, so the tests can type into it. The dashboard's own
@@ -311,6 +330,7 @@ beforeEach(() => {
   // Whether a status page shows the event: one does, and notifies (#9735).
   answerPublicNoteReach();
   window.localStorage.clear();
+  resetEventNoteDraftsForTests();
   pageEpisode = null;
 });
 
@@ -443,236 +463,153 @@ describe("the notify flag's default reaches the server on its own", () => {
 });
 
 /*
- * The same round trip through what the dashboard itself draws: the Episode
- * Feed's "Add Public Note" dialog and the episode's Public Notes page, both
- * the Notes page composer, with the note typed in the real markdown editor's
- * source mode.
+ * The same round trip through what the dashboard itself draws: the composer
+ * at the top of the Episode Feed and the one on the episode's Public Notes
+ * page, with the note typed in the real markdown editor's source mode.
  */
-describe("what the episode dashboard posts", () => {
-  async function renderWithFeedWiring(
-    notifyStatusPageSubscribersByDefault: boolean,
-  ): Promise<HTMLElement> {
-    render(
-      <IncidentEpisodeFeedElement
-        incidentEpisodeId={new ObjectID(EPISODE_ID)}
-        notifyStatusPageSubscribersByDefault={
-          notifyStatusPageSubscribersByDefault
-        }
-      />,
-    );
+interface NotePlace {
+  name: string;
+  // Draws the place, and opens its composer on a public note.
+  open: (isNotifyingByDefault: boolean) => Promise<void>;
+}
 
-    const trigger: HTMLElement = (await screen.findByText("Actions")).closest(
-      '[aria-haspopup="menu"]',
-    ) as HTMLElement;
+async function openInFeed(isNotifyingByDefault: boolean): Promise<void> {
+  const incidentEpisodeId: ObjectID = new ObjectID(EPISODE_ID);
 
-    fireEvent.click(trigger);
-    fireEvent.click(
-      await screen.findByRole("menuitem", { name: "Add Public Note" }),
-    );
+  render(
+    <EventPage
+      actionLabel="Post Update"
+      publicNoteKind={getIncidentEpisodePublicNoteKind({
+        incidentEpisodeId,
+        isNotifyingByDefault,
+      })}
+      privateNoteKind={getIncidentEpisodePrivateNoteKind({ incidentEpisodeId })}
+      renderFeed={(parts: FeedParts): ReactElement => {
+        return (
+          <IncidentEpisodeFeedElement
+            incidentEpisodeId={incidentEpisodeId}
+            {...parts}
+          />
+        );
+      }}
+    />,
+  );
 
-    const dialog: HTMLElement = await screen.findByRole("dialog", {
-      name: PUBLIC_NOTE_DIALOG_TITLE,
+  await act(async (): Promise<void> => {
+    fireEvent.click(await screen.findByTestId("feed-add-public-note"));
+  });
+}
+
+// The page loads the episode's notify setting, then draws the notes.
+async function openOnNotesPage(isNotifyingByDefault: boolean): Promise<void> {
+  const episode: IncidentEpisode = new IncidentEpisode();
+  episode._id = EPISODE_ID;
+  episode.shouldStatusPageSubscribersBeNotifiedOnEpisodeCreated =
+    isNotifyingByDefault;
+  pageEpisode = episode;
+
+  jest
+    .spyOn(Navigation, "getLastParamAsObjectID")
+    .mockImplementation((): ObjectID => {
+      return new ObjectID(EPISODE_ID);
     });
 
-    // One step: the composer, and no form fields or Next of the old modal.
-    expect(within(dialog).getByTestId("note-composer")).toBeInTheDocument();
-    expect(within(dialog).queryByRole("button", { name: "Next" })).toBeNull();
+  const project: Project = new Project();
+  project._id = PROJECT_ID;
 
-    await act(async (): Promise<void> => {
-      fireEvent.click(within(dialog).getByTitle("Switch to markdown source"));
-    });
+  render(
+    <EpisodePublicNote
+      pageRoute={new Route("/dashboard/incidents/episodes/public-notes")}
+      currentProject={project}
+      hasPaymentMethod={true}
+    />,
+  );
 
-    return dialog;
-  }
+  const prompt: HTMLElement = await screen.findByTestId("note-composer-prompt");
 
-  function dialogNotifyCheckbox(dialog: HTMLElement): HTMLInputElement {
-    return within(dialog).getByRole("checkbox", {
-      name: "Notify status page subscribers",
-    }) as HTMLInputElement;
-  }
+  await act(async (): Promise<void> => {
+    fireEvent.click(prompt.querySelector("button")!);
+  });
+}
 
-  async function writeDialogNote(dialog: HTMLElement): Promise<void> {
-    await act(async (): Promise<void> => {
-      fireEvent.change(
-        within(dialog)
-          .getByTestId("note-composer")
-          .querySelector("textarea") as HTMLTextAreaElement,
-        { target: { value: NOTE_TEXT } },
-      );
-    });
-  }
+const NOTE_PLACES: Array<NotePlace> = [
+  { name: "at the top of the Episode Feed", open: openInFeed },
+  { name: "on the Public Notes page", open: openOnNotesPage },
+];
 
-  async function postDialogNote(dialog: HTMLElement): Promise<JSONObject> {
-    await act(async (): Promise<void> => {
-      fireEvent.click(within(dialog).getByTestId("modal-footer-submit-button"));
-    });
-
-    if (!capturedPayload) {
-      throw new Error("The dialog did not post");
+describe.each(NOTE_PLACES)(
+  "what the composer $name posts",
+  (place: NotePlace) => {
+    function composerNotifyCheckbox(): HTMLInputElement {
+      return screen.getByRole("checkbox", {
+        name: "Notify status page subscribers",
+      }) as HTMLInputElement;
     }
 
-    return capturedPayload;
-  }
+    async function writeAndPost(): Promise<JSONObject> {
+      const composer: HTMLElement = await screen.findByTestId("note-composer");
 
-  /*
-   * The Public Notes page itself: it loads the episode's notify setting, then
-   * draws the notes feed, whose composer posts the note. The note is typed in
-   * the real markdown editor's source mode.
-   */
-  async function renderWithPageWiring(
-    notifyOnEpisodeCreated: boolean,
-  ): Promise<void> {
-    const episode: IncidentEpisode = new IncidentEpisode();
-    episode._id = EPISODE_ID;
-    episode.shouldStatusPageSubscribersBeNotifiedOnEpisodeCreated =
-      notifyOnEpisodeCreated;
-    pageEpisode = episode;
-
-    jest
-      .spyOn(Navigation, "getLastParamAsObjectID")
-      .mockImplementation((): ObjectID => {
-        return new ObjectID(EPISODE_ID);
+      await act(async (): Promise<void> => {
+        fireEvent.click(
+          within(composer).getByTitle("Switch to markdown source"),
+        );
+      });
+      await act(async (): Promise<void> => {
+        fireEvent.change(
+          composer.querySelector("textarea") as HTMLTextAreaElement,
+          { target: { value: NOTE_TEXT } },
+        );
+      });
+      await act(async (): Promise<void> => {
+        fireEvent.click(within(composer).getByTestId("note-submit"));
       });
 
-    const project: Project = new Project();
-    project._id = PROJECT_ID;
+      if (!capturedPayload) {
+        throw new Error("The composer did not post");
+      }
 
-    render(
-      <EpisodePublicNote
-        pageRoute={new Route("/dashboard/incidents/episodes/public-notes")}
-        currentProject={project}
-        hasPaymentMethod={true}
-      />,
-    );
-
-    const prompt: HTMLElement = await screen.findByTestId(
-      "note-composer-prompt",
-    );
-
-    await act(async (): Promise<void> => {
-      fireEvent.click(prompt.querySelector("button")!);
-    });
-
-    await screen.findByTestId("note-composer");
-
-    await act(async (): Promise<void> => {
-      fireEvent.click(screen.getByTitle("Switch to markdown source"));
-    });
-  }
-
-  function pageNotifyCheckbox(): HTMLInputElement {
-    return screen.getByRole("checkbox", {
-      name: "Notify status page subscribers",
-    }) as HTMLInputElement;
-  }
-
-  async function writePageNote(): Promise<void> {
-    await act(async (): Promise<void> => {
-      fireEvent.change(
-        screen
-          .getByTestId("note-composer")
-          .querySelector("textarea") as HTMLTextAreaElement,
-        { target: { value: NOTE_TEXT } },
-      );
-    });
-  }
-
-  async function submitPageNote(): Promise<JSONObject> {
-    await act(async (): Promise<void> => {
-      fireEvent.click(screen.getByTestId("note-submit"));
-    });
-
-    if (!capturedPayload) {
-      throw new Error("The composer did not post");
+      return capturedPayload;
     }
 
-    return capturedPayload;
-  }
+    test("on a quiet episode, an explicit false, saying why", async () => {
+      await place.open(false);
 
-  test("the feed's dialog on a quiet episode sends an explicit false", async () => {
-    const dialog: HTMLElement = await renderWithFeedWiring(false);
+      expect(composerNotifyCheckbox()).not.toBeChecked();
+      expect(
+        screen.getByText(
+          PublicNoteSubscriberNotificationDefault.quietIncidentEpisodeDescription,
+        ),
+      ).toBeInTheDocument();
 
-    expect(dialogNotifyCheckbox(dialog)).not.toBeChecked();
-    expect(
-      within(dialog).getByText(
-        PublicNoteSubscriberNotificationDefault.quietIncidentEpisodeDescription,
-      ),
-    ).toBeInTheDocument();
+      const payload: JSONObject = await writeAndPost();
 
-    await writeDialogNote(dialog);
-    const payload: JSONObject = await postDialogNote(dialog);
-
-    expect(payload["note"]).toBe(NOTE_TEXT);
-    expect(Object.keys(payload)).toContain(NOTIFY_FIELD);
-    expect(payload[NOTIFY_FIELD]).toBe(false);
-    expect(payload["incidentEpisodeId"]).toMatchObject({ value: EPISODE_ID });
-    expect(payload["projectId"]).toMatchObject({ value: PROJECT_ID });
-  });
-
-  test("the feed's dialog on an episode that notified sends true", async () => {
-    const dialog: HTMLElement = await renderWithFeedWiring(true);
-
-    expect(dialogNotifyCheckbox(dialog)).toBeChecked();
-
-    await writeDialogNote(dialog);
-    const payload: JSONObject = await postDialogNote(dialog);
-
-    expect(payload[NOTIFY_FIELD]).toBe(true);
-  });
-
-  test("unticking the feed dialog's box on an episode that notified sends false", async () => {
-    const dialog: HTMLElement = await renderWithFeedWiring(true);
-
-    await act(async (): Promise<void> => {
-      fireEvent.click(dialogNotifyCheckbox(dialog));
+      expect(payload["note"]).toBe(NOTE_TEXT);
+      expect(Object.keys(payload)).toContain(NOTIFY_FIELD);
+      expect(payload[NOTIFY_FIELD]).toBe(false);
+      expect(payload["incidentEpisodeId"]).toMatchObject({ value: EPISODE_ID });
+      expect(payload["projectId"]).toMatchObject({ value: PROJECT_ID });
     });
-    await writeDialogNote(dialog);
-    const payload: JSONObject = await postDialogNote(dialog);
 
-    expect(Object.keys(payload)).toContain(NOTIFY_FIELD);
-    expect(payload[NOTIFY_FIELD]).toBe(false);
-  });
+    test("on an episode that notified, true", async () => {
+      await place.open(true);
 
-  test("the Public Notes page's composer on a quiet episode sends an explicit false", async () => {
-    await renderWithPageWiring(false);
+      expect(composerNotifyCheckbox()).toBeChecked();
 
-    expect(pageNotifyCheckbox()).not.toBeChecked();
-    expect(
-      screen.getByText(
-        PublicNoteSubscriberNotificationDefault.quietIncidentEpisodeDescription,
-      ),
-    ).toBeInTheDocument();
+      const payload: JSONObject = await writeAndPost();
 
-    await writePageNote();
-    const payload: JSONObject = await submitPageNote();
-
-    expect(payload["note"]).toBe(NOTE_TEXT);
-    expect(Object.keys(payload)).toContain(NOTIFY_FIELD);
-    expect(payload[NOTIFY_FIELD]).toBe(false);
-    expect(payload["incidentEpisodeId"]).toMatchObject({ value: EPISODE_ID });
-    expect(payload["projectId"]).toMatchObject({ value: PROJECT_ID });
-  });
-
-  test("the Public Notes page's composer on an episode that notified sends true", async () => {
-    await renderWithPageWiring(true);
-
-    expect(pageNotifyCheckbox()).toBeChecked();
-
-    await writePageNote();
-    const payload: JSONObject = await submitPageNote();
-
-    expect(payload[NOTIFY_FIELD]).toBe(true);
-  });
-
-  test("unticking the page's box on an episode that notified sends false", async () => {
-    await renderWithPageWiring(true);
-
-    await act(async (): Promise<void> => {
-      fireEvent.click(pageNotifyCheckbox());
+      expect(payload[NOTIFY_FIELD]).toBe(true);
     });
-    await writePageNote();
-    const payload: JSONObject = await submitPageNote();
 
-    expect(payload[NOTIFY_FIELD]).toBe(false);
-  });
-});
+    test("on an episode that notified, with the box unticked, false", async () => {
+      await place.open(true);
+
+      await act(async (): Promise<void> => {
+        fireEvent.click(composerNotifyCheckbox());
+      });
+      const payload: JSONObject = await writeAndPost();
+
+      expect(Object.keys(payload)).toContain(NOTIFY_FIELD);
+      expect(payload[NOTIFY_FIELD]).toBe(false);
+    });
+  },
+);

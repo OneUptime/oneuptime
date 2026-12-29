@@ -37,7 +37,10 @@ import ScheduleShiftUtil, {
   OnCallShift,
 } from "Common/Types/OnCallDutyPolicy/ScheduleShiftUtil";
 import { getPagedTimezone } from "Common/Types/OnCallDutyPolicy/ScheduleTimezone";
-import { UserOverrideRecord } from "Common/Types/OnCallDutyPolicy/UserOverrideUtil";
+import {
+  UserOverrideContext,
+  UserOverrideRecord,
+} from "Common/Types/OnCallDutyPolicy/UserOverrideUtil";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Tooltip from "Common/UI/Components/Tooltip/Tooltip";
 import OnCallDutyPolicyScheduleLayer from "Common/Models/DatabaseModels/OnCallDutyPolicyScheduleLayer";
@@ -69,13 +72,13 @@ export interface ComponentProps {
    */
   focusesNameOnOpen?: boolean | undefined;
   /*
-   * The user overrides in force for this schedule, already scoped to the right
-   * policy by the parent (see ./ScheduleOverrides). Applied to this layer's
+   * The user overrides in force for this schedule, already scoped to it and the
+   * right policy by the parent (see ./ScheduleOverrides). Applied to this layer's
    * rotation so "on call now" names whoever is actually covering.
    */
   overrides: Array<UserOverrideRecord>;
-  // The policy whose scoped overrides apply, or "" when policy-agnostic.
-  overridePolicyContextId: string;
+  // The schedule and the policy whose own overrides apply.
+  overrideContext: UserOverrideContext;
   // Display info for substitute users, who are by definition not on this layer.
   overrideUserInfo: Dictionary<OverrideUserInfo>;
   /*
@@ -213,10 +216,12 @@ const LayerCard: FunctionComponent<ComponentProps> = (
           override.startsAt?.toString() || "",
           override.endsAt?.toString() || "",
           override.onCallDutyPolicyId || "",
+          override.onCallDutyPolicyScheduleId || "",
         ].join(">");
       })
       .join(";"),
-    props.overridePolicyContextId,
+    props.overrideContext.currentOnCallDutyPolicyId || "",
+    props.overrideContext.currentOnCallDutyPolicyScheduleId || "",
     // The holidays the layer is off on: another calendar, or its holidays read.
     layer.holidayCalendarId?.toString() || "",
     JSON.stringify(layerHolidays || null),
@@ -229,7 +234,7 @@ const LayerCard: FunctionComponent<ComponentProps> = (
       timezone: pagedTimezone,
       numberOfShifts: 6,
       overrides: props.overrides,
-      currentOnCallDutyPolicyId: props.overridePolicyContextId || undefined,
+      overrideContext: props.overrideContext,
       holidays: layerHolidays,
     });
   }, [previewKey]);

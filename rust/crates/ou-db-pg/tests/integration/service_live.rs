@@ -1987,6 +1987,22 @@ async fn a_products_first_record_and_its_last_one_gone_are_told() -> TestResult 
     assert_eq!(told.usage_changes(ours), 0);
     make(items, ours, item(false)).await?;
     assert_eq!(told.usage_changes(ours), 1);
+
+    // Network counts its sites beside its devices: the first of either is told, and the last of
+    // both (#22009).
+    let (sites, devices) = (table("NetworkSite")?, table("NetworkDevice")?);
+    let site = make(sites, ours, fleet("Store 042")).await?;
+    assert_eq!(told.usage_changes(ours), 1);
+    let mut router = fleet("Router");
+    router["hostname"] = json!("192.0.2.1");
+    let router = make(devices, ours, router).await?;
+    assert_eq!(told.usage_changes(ours), 0);
+    service.delete_one_by_id(sites, site, false, &root).await?;
+    assert_eq!(told.usage_changes(ours), 0);
+    service
+        .delete_one_by_id(devices, router, false, &root)
+        .await?;
+    assert_eq!(told.usage_changes(ours), 1);
     Ok(())
 }
 

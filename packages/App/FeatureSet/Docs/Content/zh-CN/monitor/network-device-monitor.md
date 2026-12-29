@@ -97,7 +97,7 @@ flowchart TB
 | --- | --- | --- |
 | 主机名 | 探测器 Ping 的 IP 地址或主机名，设备有凭据后也通过 SNMP 遍历它。 | 是 |
 | 名称 | 友好名称，例如 core-switch-01。留空则以主机名命名。API 也一样：不带名称创建的设备以主机名命名。 | 否 |
-| Site | 设备所在的[网络站点](/docs/monitor/network-sites)。站点的健康状况由其设备汇总而来，设有默认探测器的站点会填入下面的探测器。 | 否 |
+| Site | 设备所在的[网络站点](/docs/monitor/network-sites)。站点的健康状况由其设备和监视器汇总而来，设有默认探测器的站点会填入下面的探测器。 | 否 |
 | 探测器 | Ping 此设备、有凭据时通过 SNMP 遍历它，并接收其 Trap、syslog 和[流记录](/docs/monitor/network-traffic)的探测器。它必须能直接到达设备：公共互联网上的探测器无法到达私有地址。 | 是 |
 
 **探测器**会尽可能自动填入：只有一个自定义探测器的项目会默认使用它，选择站点后会替换为[站点的默认探测器](/docs/monitor/network-sites#监控默认值)。它从不覆盖你自己选择的探测器。在站点上设置默认探测器后，只凭地址就能添加设备。没有自己探测器的项目会在字段下方看到提示：旁边的**添加探测器**会在新标签页中打开概览的对话框，表单保持原样；列表中项目自己的探测器排在最前面，位于**你的探测器**下。
@@ -180,6 +180,26 @@ flowchart TB
 可用的凭据是指通过[凭据链](#snmp-凭据和凭据配置文件)找到的、带团体字符串的 v1 或 v2c 凭据集，或带用户名的 v3 凭据集。空的凭据集会被跳过，因此设备绝不会用猜测的默认团体字符串去遍历。
 
 丢包率复用 [Ping 监视器](/docs/monitor/ping-monitor)的序列，所以在整个产品中读法一致。往返时间有自己的序列 `oneuptime.monitor.ping.round.trip.time`，因为在网络设备上，普通的响应时间是 SNMP 遍历的时间。设备的**指标**页面绘制接口利用率和健康 OID 的图表；最近一小时的往返时间绘制在地图上设备的详情面板中。
+
+### 按站点绘制设备图表
+
+设备的每个指标，包括其端口、OID 和 SNMP 表的指标，都带有这些属性：
+
+| 属性 | 说明的内容 |
+| --- | --- |
+| `networkDeviceId`、`deviceName` | 设备 |
+| `probeId` | 轮询该设备的探测器 |
+| `siteId`、`siteName` | 设备所在的[站点](/docs/monitor/network-sites) |
+| `siteCode` | 该站点的代码（如果有） |
+
+因此，一张图表就能比较你的各个站点，以后添加的站点也会自动加入。在[指标浏览器](/docs/telemetry/metrics-explorer)或仪表板的图表中，在**分组依据**下选择 `siteName`，或用 [PromQL](/docs/telemetry/promql) 编写：
+
+```text title="PromQL"
+# Average round-trip time of each site's devices
+avg by (siteName) (oneuptime_monitor_ping_round_trip_time)
+```
+
+你移动的设备从下一次轮询起计入新站点；你重命名的站点会以新名称作为一条新的线继续。`siteId` 保持不变，因此在名称可能改变的地方请按它过滤。不在任何站点的设备没有这几个属性中的任何一个。
 
 ### "SNMP failing" 不等于 "Down"
 

@@ -3,8 +3,13 @@ import AttentionItemList, {
   ATTENTION_OWNERS_TEST_ID,
   MAX_OWNER_NAMES,
 } from "./AttentionItemList";
-import { getIssuesRoute } from "./IssuesCopy";
+import {
+  ISSUES_WERE_DISMISSED,
+  SHOW_DISMISSED,
+  getIssuesRoute,
+} from "./IssuesCopy";
 import { isStoreWaitingForFirstRead } from "./StoreStatusPill";
+import AppLink from "../AppLink/AppLink";
 import { DataAttentionItem } from "Common/Types/DataObservability/DataObservabilityAttention";
 import { DataObservabilityStoreSummary } from "Common/Types/DataObservability/DataObservabilityApiTypes";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -22,7 +27,8 @@ import React, { FunctionComponent, ReactElement } from "react";
  * What is broken, late or drifting now, worst first - the most urgent of
  * them, each drawn as the Issues page draws it (AttentionItemList) - and,
  * when anything does, All Issues, which lists every one with filters
- * (#6549). With nothing to say, it says what was looked at and found well.
+ * (#6549). With nothing to say, it says what was looked at and found well -
+ * or how many somebody dismissed, which are not well (#14495).
  */
 
 export const NEEDS_ATTENTION_TEST_ID: string =
@@ -35,7 +41,11 @@ export interface ComponentProps {
   items: Array<DataAttentionItem>;
   // How many there are in all: more than are listed, on a busy project.
   totalCount: number;
+  // How many more there would be, had nobody dismissed them.
+  dismissedCount: number;
   stores: Array<DataObservabilityStoreSummary>;
+  // Told once an item was dismissed: the Overview is read again.
+  onChanged: () => void;
 }
 
 const OverviewNeedsAttention: FunctionComponent<ComponentProps> = (
@@ -45,7 +55,11 @@ const OverviewNeedsAttention: FunctionComponent<ComponentProps> = (
 
   const description: string | undefined =
     props.totalCount === 0
-      ? translator.translateText("Nothing is broken or late right now.")
+      ? translator.translateText(
+          props.dismissedCount > 0
+            ? "Nothing else needs attention right now."
+            : "Nothing is broken or late right now.",
+        )
       : props.totalCount > props.items.length
         ? translator.translateTemplate(
             "The {{shown}} most urgent of {{count}}, worst first: what failed, then what is late.",
@@ -78,7 +92,25 @@ const OverviewNeedsAttention: FunctionComponent<ComponentProps> = (
             : []
         }
       >
-        {props.items.length === 0 ? (
+        {props.items.length === 0 && props.dismissedCount > 0 ? (
+          <div className="flex items-start gap-3">
+            <div className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-lg bg-gray-100 text-gray-500">
+              <Icon icon={IconProp.EyeSlash} className="h-4 w-4" />
+            </div>
+            <p className="text-sm text-gray-600">
+              {translator.translatePlural(
+                ISSUES_WERE_DISMISSED,
+                props.dismissedCount,
+              )}{" "}
+              <AppLink
+                to={getIssuesRoute({ isDismissed: true })}
+                className="font-medium text-indigo-600 hover:text-indigo-700"
+              >
+                <span>{translator.translateText(SHOW_DISMISSED)}</span>
+              </AppLink>
+            </p>
+          </div>
+        ) : props.items.length === 0 ? (
           <div className="flex items-start gap-3">
             <div className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600">
               <Icon icon={IconProp.CheckCircle} className="h-4 w-4" />
@@ -98,7 +130,11 @@ const OverviewNeedsAttention: FunctionComponent<ComponentProps> = (
             </p>
           </div>
         ) : (
-          <AttentionItemList items={props.items} stores={props.stores} />
+          <AttentionItemList
+            items={props.items}
+            stores={props.stores}
+            onChanged={props.onChanged}
+          />
         )}
       </Card>
     </div>

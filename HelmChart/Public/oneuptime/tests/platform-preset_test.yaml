@@ -58,6 +58,7 @@ tests:
           path: spec.template.spec.containers[0].securityContext
           value:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
       # The services' pods had an init container that waited for PostgreSQL,
@@ -93,10 +94,13 @@ tests:
           path: spec.template.spec.containers[0].securityContext
           value:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
 
-  - it: runs home as the nonroot user (65532) under the restricted preset
+  # Home pulls the blog into a folder its image's user owns, which another user
+  # could not write.
+  - it: runs Home as its image's node user
     template: templates/home.yaml
     documentSelector:
       path: kind
@@ -109,9 +113,9 @@ tests:
           path: spec.template.spec.securityContext
           value:
             runAsNonRoot: true
-            runAsUser: 65532
-            runAsGroup: 65532
-            fsGroup: 65532
+            runAsUser: 1000
+            runAsGroup: 1000
+            fsGroup: 1000
             seccompProfile:
               type: RuntimeDefault
       - equal:
@@ -160,6 +164,7 @@ tests:
           path: spec.template.spec.containers[0].securityContext
           value:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
 
@@ -189,6 +194,7 @@ tests:
           path: spec.template.spec.containers[0].securityContext
           value:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
 
@@ -338,8 +344,8 @@ tests:
           path: spec.template.spec.containers[0].securityContext.capabilities.drop
           value: ["ALL"]
 
-  # The kubelet checks runAsNonRoot against a number: the test image's USER
-  # is node, a name, so without one the pod would not start.
+  # The kubelet checks runAsNonRoot against a number: the user of a test image
+  # up to 19.0.0 is node, a name, so without one the pod would not start.
   - it: runs the helm test pod as node, by number
     template: templates/tests/test.yaml
     set:
@@ -432,7 +438,7 @@ tests:
             seccompProfile:
               type: RuntimeDefault
 
-  - it: renders the CloudNativePG backup report's contexts as before without a preset
+  - it: keeps what the values set for the CloudNativePG backup report without a preset
     template: templates/postgresql-cnpg-backup-report.yaml
     documentSelector:
       path: kind
@@ -461,6 +467,7 @@ tests:
           value:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: false
+            runAsNonRoot: true
             capabilities:
               drop: ["ALL"]
 
@@ -622,6 +629,7 @@ tests:
           path: spec.template.spec.containers[0].securityContext
           value:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
 
@@ -643,6 +651,7 @@ tests:
           path: spec.template.spec.containers[0].securityContext
           value:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
 
@@ -711,6 +720,7 @@ tests:
           path: spec.template.spec.containers[0].securityContext
           value:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               add: ["NET_BIND_SERVICE", "NET_RAW"]
               drop: ["ALL"]
@@ -813,25 +823,32 @@ tests:
             capabilities:
               drop: ["ALL"]
 
-  # ----------------------------------------------------------- without a preset
+  # ---------------------------------------------------------- without anything
+  #
+  # platform.preset: none leaves the pods as they were in earlier releases, when
+  # the chart set no context without a preset. What it sets by default since is
+  # in container-hardening_test.yaml.
 
-  - it: renders no context without a preset, as before
+  - it: renders no context of the chart's own with the preset none, as in earlier releases
     template: templates/app.yaml
     documentSelector:
       path: kind
       value: Deployment
+    set:
+      platform.preset: none
     asserts:
       - notExists:
           path: spec.template.spec.securityContext
       - notExists:
           path: spec.template.spec.containers[0].securityContext
 
-  - it: renders the chart-wide contexts as they are without a preset
+  - it: renders the chart-wide contexts as they are with the preset none
     template: templates/app.yaml
     documentSelector:
       path: kind
       value: Deployment
     set:
+      platform.preset: none
       podSecurityContext:
         runAsUser: 1234
       containerSecurityContext:
@@ -846,12 +863,13 @@ tests:
           value:
             privileged: false
 
-  - it: renders the critical workers' contexts as before without a preset, their own over the chart-wide ones
+  - it: renders the critical workers' contexts as they are with the preset none, their own over the chart-wide ones
     template: templates/critical-worker.yaml
     documentSelector:
       path: kind
       value: Deployment
     set:
+      platform.preset: none
       criticalWorker.enabled: true
       podSecurityContext:
         runAsUser: 1234
@@ -869,7 +887,7 @@ tests:
           value:
             readOnlyRootFilesystem: true
 
-  - it: keeps the probe's capabilities and names no user for it without a preset
+  - it: keeps the probe's capabilities and names no user for its pod without a preset
     template: templates/probe.yaml
     documentSelector:
       path: kind
@@ -881,7 +899,7 @@ tests:
           path: spec.template.spec.securityContext.runAsNonRoot
       - equal:
           path: spec.template.spec.containers[0].securityContext.capabilities.add
-          value: ["CHOWN", "DAC_OVERRIDE", "KILL", "NET_BIND_SERVICE", "NET_RAW", "SETGID", "SETUID"]
+          value: ["NET_BIND_SERVICE", "NET_RAW"]
       - notExists:
           path: spec.template.spec.serviceAccountName
 
@@ -1005,7 +1023,7 @@ tests:
 
   # ----------------------------------------------------------------- NOTES
 
-  - it: warns in NOTES that a namespace enforcing restricted refuses every pod without a preset
+  - it: warns in NOTES that a namespace enforcing restricted refuses the datastores, the global Runner and the probe without a preset
     template: templates/NOTES.txt
     kubernetesProvider:
       scheme:
@@ -1023,7 +1041,29 @@ tests:
               pod-security.kubernetes.io/enforce: restricted
     asserts:
       - matchRegexRaw:
-          pattern: "\n\nWARNING: namespace oneuptime enforces Pod Security restricted, which refuses a pod unless it runs as a user other than root, with a seccomp profile, no privilege escalation and every capability dropped\\. Without platform\\.preset the pods this chart runs set none of that, and the probe adds the NET_RAW capability for ping, so Kubernetes creates none of them: the only trace is a FailedCreate event on each ReplicaSet and StatefulSet\\. Set platform\\.preset: restricted and run helm upgrade again\\.\n"
+          pattern: "\n\nWARNING: namespace oneuptime enforces Pod Security restricted, which refuses a pod unless it runs as a user other than root, with a seccomp profile, no privilege escalation and every capability dropped\\. Without a preset in platform\\.preset the datastores' pods start as root, the global Runner's switches users and the probes' add capabilities, so Kubernetes creates none of these: the only trace is a FailedCreate event on each ReplicaSet and StatefulSet\\. Set platform\\.preset: restricted and run helm upgrade again\\.\n"
+
+  - it: warns that such a namespace refuses every pod with the preset none
+    template: templates/NOTES.txt
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: oneuptime
+            labels:
+              pod-security.kubernetes.io/enforce: restricted
+    set:
+      platform.preset: none
+    asserts:
+      - matchRegexRaw:
+          pattern: "Without a preset in platform\\.preset the pods this chart runs set none of that, and the probe adds the NET_RAW capability for ping, so Kubernetes creates none of them: the only trace is a FailedCreate event on each ReplicaSet and StatefulSet\\. Set platform\\.preset: restricted and run helm upgrade again\\.\n"
 
   - it: warns in NOTES that a namespace enforcing baseline refuses the probe, and names the value that runs it
     template: templates/NOTES.txt

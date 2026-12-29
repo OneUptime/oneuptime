@@ -828,6 +828,25 @@ async fn atomic_unsubscribe_read_only_get_and_team_notice_on_live_postgres() -> 
         json!({ "statusPageResources": [{ "_id": api }] })
     );
 
+    // 7. Whoever stops the reports alone: the entry of it names nothing else.
+    let before = audit.updates().len();
+    let stopped = send_json(
+        &router,
+        Method::PUT,
+        &format!("/api/status-page/update-subscription/{page_id}/{sub_id}/{token}"),
+        &[],
+        &json!({ "isSubscribedToReports": false }),
+    )
+    .await?;
+    assert_eq!(stopped.status, StatusCode::OK, "{}", stopped.text()?);
+    let told = audit.updates().split_off(before);
+    let [told] = told.as_slice() else {
+        return Err(format!("one entry of the stopped reports: {told:?}").into());
+    };
+    assert_eq!(told.event.record_id, sub_id);
+    assert_eq!(json!(told.before), json!({ "isSubscribedToReports": true }));
+    assert_eq!(json!(told.after), json!({ "isSubscribedToReports": false }));
+
     pool.close().await;
     drop(db);
     Ok(())
@@ -2011,8 +2030,9 @@ async fn r2_t3_11_update_subscription_preserves_unsubscribed_at_and_never_resurr
 /// Regression tests for `#16571` (`R3-T3-11`):
 /// 1. `get_subscription` includes `subscriberWebhook`.
 /// 2. `subscribe` enforces `allowSubscribersToChooseResources` & `allowSubscribersToChooseEventTypes`.
-/// 3. `get_subscription` & `update_subscription` refuse blocked-project, archived, and
-///    `showSubscriberPageOnStatusPage = false` status pages.
+/// 3. `get_subscription` & `update_subscription` refuse blocked-project and archived status pages.
+///    One with `showSubscriberPageOnStatusPage = false` takes nobody new, but whoever the team
+///    subscribed reaches their subscription through the link of each email they get (#12474).
 /// 4. `manage_subscription` enforces per-channel `enable*Subscribers` toggles.
 #[tokio::test]
 async fn subscriber_routes_enforce_webhook_field_choice_flags_page_gates_and_channel_toggles(
@@ -2146,49 +2166,72 @@ async fn subscriber_routes_enforce_webhook_field_choice_flags_page_gates_and_cha
         json!("https://hooks.acme.test/status")
     );
 
-    // 4. `get_subscription` & `update_subscription` refuse blocked-project, archived, and
-    //    `showSubscriberPageOnStatusPage = false` status pages.
-    for (blocked, archived, show_sub) in [
-        (true, false, true),
-        (false, true, true),
-        (false, false, false),
-    ] {
+    // 4. `get_subscription` & `update_subscription` refuse blocked-project and archived status
+    //    pages.
+    let policy = StatusPageSubscriberPolicy {
+        status_page_id: page_id.clone(),
+        project_id: project_id.clone(),
+        page_title: "Gated Status".to_string(),
+        enable_webhook_subscribers: true,
+        ..StatusPageSubscriberPolicy::default()
+    };
+    let get_path = format!("/api/status-page/get-subscription/{page_id}/{sub_id}/{token}");
+    let update_path = format!("/api/status-page/update-subscription/{page_id}/{sub_id}/{token}");
+    for (blocked, archived) in [(true, false), (false, true)] {
         store.seed_subscriber_policy(StatusPageSubscriberPolicy {
-            status_page_id: page_id.clone(),
-            project_id: project_id.clone(),
-            page_title: "Gated Status".to_string(),
             is_project_blocked: blocked,
             is_archived: archived,
-            show_subscriber_page_on_status_page: show_sub,
-            ..StatusPageSubscriberPolicy::default()
+            ..policy.clone()
         });
-        let g = send(
-            &router,
-            Method::POST,
-            &format!("/api/status-page/get-subscription/{page_id}/{sub_id}/{token}"),
-            &[],
-            None,
-        )
-        .await?;
+        let g = send(&router, Method::POST, &get_path, &[], None).await?;
         assert_eq!(
             g.status,
             StatusCode::BAD_REQUEST,
-            "get_subscription must fail for blocked={blocked} archived={archived} show={show_sub}"
+            "get_subscription must fail for blocked={blocked} archived={archived}"
         );
-        let u = send_json(
-            &router,
-            Method::PUT,
-            &format!("/api/status-page/update-subscription/{page_id}/{sub_id}/{token}"),
-            &[],
-            &json!({ "isUnsubscribed": true }),
-        )
-        .await?;
+        let change = json!({ "isUnsubscribed": true });
+        let u = send_json(&router, Method::PUT, &update_path, &[], &change).await?;
         assert_eq!(
             u.status,
             StatusCode::BAD_REQUEST,
-            "update_subscription must fail for blocked={blocked} archived={archived} show={show_sub}"
+            "update_subscription must fail for blocked={blocked} archived={archived}"
         );
     }
+
+    // 5. A page that shows no Subscribe page answers whoever is subscribed all the same: they may
+    //    change what they get and leave. It takes nobody new, not even one who left.
+    store.seed_subscriber_policy(StatusPageSubscriberPolicy {
+        show_subscriber_page_on_status_page: false,
+        ..policy
+    });
+    let held = send(&router, Method::POST, &get_path, &[], None).await?;
+    assert_eq!(held.status, StatusCode::OK, "{}", held.text()?);
+    for change in [
+        json!({ "isSubscribedToReports": false }),
+        json!({ "isUnsubscribed": true }),
+    ] {
+        let changed = send_json(&router, Method::PUT, &update_path, &[], &change).await?;
+        assert_eq!(
+            changed.status,
+            StatusCode::OK,
+            "{change}: {}",
+            changed.text()?
+        );
+    }
+    let not_open = "Subscribes not enabled for this status page.";
+    let again = json!({ "isUnsubscribed": false });
+    let again = send_json(&router, Method::PUT, &update_path, &[], &again).await?;
+    assert_eq!(again.status, StatusCode::BAD_REQUEST);
+    assert_eq!(again.json()?["message"], json!(not_open));
+    let someone = json!({ "subscriberEmail": "new@acme.test" });
+    for route in ["subscribe", "manage-subscription"] {
+        let path = format!("/api/status-page/{route}/{page_id}");
+        let refused = send_json(&router, Method::POST, &path, &[], &someone).await?;
+        assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{route}");
+        assert_eq!(refused.json()?["message"], json!(not_open), "{route}");
+    }
+    let left = store.get_subscriber_full(&sub_id).await?.ok_or("gone")?;
+    assert!(left.record.is_unsubscribed && !left.is_subscribed_to_reports);
 
     Ok(())
 }

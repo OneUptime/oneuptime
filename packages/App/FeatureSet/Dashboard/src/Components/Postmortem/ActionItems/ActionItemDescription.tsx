@@ -4,40 +4,11 @@ import Button, {
 } from "Common/UI/Components/Button/Button";
 import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
 import MarkdownViewer from "Common/UI/Components/Markdown.tsx/LazyMarkdownViewer";
-import { readMarkdownAsPlainText } from "Common/Utils/Monitor/MonitorStatusReason";
+import { getMarkdownFirstWords } from "Common/Utils/Markdown/MarkdownFirstWords";
 import React, { FunctionComponent, ReactElement, useState } from "react";
 
 // About two lines of a row.
 const SHORT_DESCRIPTION_LENGTH: number = 160;
-
-// What stands before the words of a line: a heading's, a quote's or a list's marks.
-const LINE_MARKS: RegExp = /^\s*(?:(?:#{1,6}|>|[-*+]|\d{1,9}[.)])\s+)+/;
-
-const IMAGE_START: RegExp = /!\[/g;
-
-// A code block's fence, a rule, or the line under a table's headings.
-const LINE_WITHOUT_WORDS: RegExp = /^\s*(?:(?:```|~~~).*|[-*_=|:\s]+)$/;
-
-// The words of the first line that has any.
-const getFirstWords: (description: string) => string = (
-  description: string,
-): string => {
-  for (const line of description.split("\n")) {
-    if (LINE_WITHOUT_WORDS.test(line)) {
-      continue;
-    }
-
-    const words: string = readMarkdownAsPlainText(
-      line.replace(LINE_MARKS, "").replace(IMAGE_START, "["),
-    );
-
-    if (words) {
-      return words;
-    }
-  }
-
-  return "";
-};
 
 export interface ComponentProps {
   // Markdown, as the Edit Action Item dialog takes it.
@@ -55,7 +26,7 @@ const ActionItemDescription: FunctionComponent<ComponentProps> = (
   const [isOpen, setIsOpen] = useState<boolean>(false);
 
   const description: string = props.description.trim();
-  const firstWords: string = getFirstWords(description);
+  const firstWords: string = getMarkdownFirstWords(description);
   const isOneLine: boolean =
     firstWords === description &&
     description.length <= SHORT_DESCRIPTION_LENGTH;

@@ -77,8 +77,6 @@ interface EpisodePage {
   countField: string;
   cardTitle: string;
   feedElement: string;
-  // What follows refreshToken on the feed element, up to its closing "/>".
-  feedElementRest: string;
   viewAllPage: string;
   memberViewPage: string;
   memberSelect: string;
@@ -112,12 +110,6 @@ const EPISODE_PAGES: Array<EpisodePage> = [
     countField: "incidentCount",
     cardTitle: "Incidents in this episode",
     feedElement: "<IncidentEpisodeFeedElement",
-    /*
-     * The incident episode feed also takes the public note notify default,
-     * and where the episode stands, for Execute On-Call Policy (#7839).
-     */
-    feedElementRest:
-      "notifyStatusPageSubscribersByDefault={ notifyStatusPageSubscribersByDefault } isPrivate={!PrivateRecordPublicNotes.takesPublicNotes(episode)} standing={timing.standing} />",
     viewAllPage: "PageMap.INCIDENT_EPISODE_VIEW_INCIDENTS",
     memberViewPage: "PageMap.INCIDENT_VIEW",
     memberSelect: "INCIDENT_EPISODE_MEMBER_SELECT",
@@ -146,8 +138,6 @@ const EPISODE_PAGES: Array<EpisodePage> = [
     countField: "alertCount",
     cardTitle: "Alerts in this episode",
     feedElement: "<AlertEpisodeFeedElement",
-    // Execute On-Call Policy follows where the episode stands (#7839).
-    feedElementRest: "standing={timing.standing} />",
     viewAllPage: "PageMap.ALERT_EPISODE_VIEW_ALERTS",
     memberViewPage: "PageMap.ALERT_VIEW",
     memberSelect: "ALERT_EPISODE_MEMBER_SELECT",
@@ -409,8 +399,12 @@ describe("episode overview layout", () => {
 
       expect(source).toContain("refreshToken={headerRefreshToken}");
       expect(source).toContain("refresher={detailsRefresher}");
+      /*
+       * The feed also draws the composer the page holds, and is told where
+       * the episode stands, for Execute On-Call Policy (#7839).
+       */
       expect(source).toContain(
-        `${page.feedElement} ${page.episodeIdField}={modelId} refreshToken={contentRefreshToken} ${page.feedElementRest}`,
+        `${page.feedElement} ${page.episodeIdField}={modelId} refreshToken={contentRefreshToken} noteComposer={noteComposer.composer} standing={timing.standing} />`,
       );
       expect(source).toContain("onSaveSuccess={() => {");
       expect(source).toContain("onActionComplete={async () => {");
@@ -720,12 +714,10 @@ describe("episode feeds", () => {
       expect(source).not.toContain("<span>Actions</span>");
       expect(source).toContain('text="Execute On-Call Policy"');
       /*
-       * "Add Private Note" (and, on incident episodes, "Add Public Note")
-       * come from useFeedNoteActions, which opens the episode's Notes page
-       * composer in a dialog.
+       * Notes are written at the top of the feed, in the composer of the
+       * episode's Notes page (useFeedNoteComposer), which the page holds.
        */
-      expect(source).toContain("...noteActions.menuItems,");
-      expect(source).toContain("{noteActions.dialog}");
+      expect(source).toContain("composer={props.noteComposer}");
       /*
        * The flat card buttons are gone, and so is the icon-only Refresh:
        * Refresh, the sort order and the filter are in the feed's ⋯ menu.
@@ -745,33 +737,32 @@ describe("episode feeds", () => {
     },
   );
 
-  test("the incident episode feed can add a public note", () => {
-    const source: string = readSquashed(EPISODE_PAGES[0]!.feedPath);
+  test("an incident episode's feed can add a public note", () => {
+    const source: string = readSquashed(EPISODE_PAGES[0]!.pagePath);
 
     /*
      * "Notify status page subscribers" starts from the episode's own setting
-     * instead of always ticked: the dialog's kind is built from it.
+     * instead of always ticked: the note's kind is built from it.
      * IncidentEpisodeNoteNotifyDefaultWiring covers the rest.
      */
     expect(source).toContain(
-      "publicNoteKind: getIncidentEpisodePublicNoteKind({ incidentEpisodeId: props.incidentEpisodeId, isNotifyingByDefault: notifySubscribersByDefault, isPrivate: props.isPrivate, }),",
+      "publicNoteKind: getIncidentEpisodePublicNoteKind({ incidentEpisodeId: modelId, isNotifyingByDefault: notifyStatusPageSubscribersByDefault, isPrivate: !PrivateRecordPublicNotes.takesPublicNotes(currentLoadedEpisode), }),",
     );
     expect(source).toContain(
-      "privateNoteKind: getIncidentEpisodePrivateNoteKind({ incidentEpisodeId: props.incidentEpisodeId, }),",
+      "privateNoteKind: getIncidentEpisodePrivateNoteKind({ incidentEpisodeId: modelId, }),",
     );
-    expect(source).not.toContain(
-      "<ModelFormModal modalWidth={ModalWidth.Large}",
-    );
+    expect(source).toContain("noteComposer={noteComposer.composer}");
   });
 
   test("alert episodes have no public notes, so their feed offers none", () => {
-    const source: string = readSquashed(EPISODE_PAGES[1]!.feedPath);
+    const source: string = readSquashed(EPISODE_PAGES[1]!.pagePath);
 
     expect(source).not.toContain("Add Public Note");
     expect(source).not.toContain("publicNoteKind");
     expect(source).toContain(
-      "privateNoteKind: getAlertEpisodePrivateNoteKind({ alertEpisodeId: props.alertEpisodeId, }),",
+      "privateNoteKind: getAlertEpisodePrivateNoteKind({ alertEpisodeId: modelId, }),",
     );
+    expect(source).toContain("noteComposer={noteComposer.composer}");
   });
 });
 

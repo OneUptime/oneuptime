@@ -397,6 +397,41 @@ describe("toTimelineShift", () => {
       );
 
     expect(projected?.override?.onCallDutyPolicyId).toBe("pol-9");
+    expect("onCallDutyPolicyScheduleId" in projected!.override!).toBe(false);
+  });
+
+  // #16273
+  test("a schedule's own override keeps its schedule id, there and back", () => {
+    const projected: ScheduleTimelineShiftJson | null =
+      ScheduleTimelineUtil.toTimelineShift(
+        shift({
+          start: at("2026-09-15T12:00:00.000Z"),
+          end: at("2026-09-15T18:00:00.000Z"),
+          override: {
+            originalUserId: "user-a",
+            originalUserName: "Alice Andersson",
+            overrideStartsAt: at("2026-09-15T12:00:00.000Z"),
+            overrideEndsAt: at("2026-09-15T18:00:00.000Z"),
+            onCallDutyPolicyScheduleId: "sched-1",
+          },
+        }),
+        window,
+      );
+
+    expect(projected?.override?.onCallDutyPolicyScheduleId).toBe("sched-1");
+    expect(projected?.override?.onCallDutyPolicyId).toBeNull();
+
+    const parsed: ScheduleTimelineResponse = ScheduleTimelineUtil.parseResponse(
+      JSON.parse(
+        JSON.stringify({
+          schedules: [{ scheduleId: "sched-1", shifts: [projected] }],
+        }),
+      ),
+    );
+
+    expect(parsed.schedules[0]?.shifts[0]?.override).toEqual(
+      projected?.override,
+    );
   });
 
   test("policy-variant shifts are dropped (one person per row)", () => {

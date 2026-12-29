@@ -70,7 +70,7 @@ const PAGES: Array<RecordPage> = [
     page: "Pages/Incidents/View/Index.tsx",
     firstEarlyReturn: "if (loadedModelId !== modelIdString) {",
     secondaryActions:
-      "secondaryActions={[ ...passOn.actions, ...heroPostUpdate.actions, ...getJoinVideoCallActions(videoCalls), ...getOpenInChatActions(channelLinks), ]}",
+      "secondaryActions={[ ...passOn.actions, ...noteComposer.actions, ...getJoinVideoCallActions(videoCalls), ...getOpenInChatActions(channelLinks), ]}",
   },
   {
     name: "Alert",
@@ -78,7 +78,7 @@ const PAGES: Array<RecordPage> = [
     page: "Pages/Alerts/View/Index.tsx",
     firstEarlyReturn: "if (loadedModelId !== modelIdString) {",
     secondaryActions:
-      "secondaryActions={[ ...passOn.actions, ...heroPostUpdate.actions, ...(joinVideoCallAction ? [joinVideoCallAction] : []), ...getOpenInChatActions(channelLinks), ]}",
+      "secondaryActions={[ ...passOn.actions, ...noteComposer.actions, ...(joinVideoCallAction ? [joinVideoCallAction] : []), ...getOpenInChatActions(channelLinks), ]}",
   },
   {
     name: "Incident episode",
@@ -86,7 +86,7 @@ const PAGES: Array<RecordPage> = [
     page: "Pages/Incidents/EpisodeView/Index.tsx",
     firstEarlyReturn: "if (loadedModelId !== modelIdString) {",
     secondaryActions:
-      "secondaryActions={[ ...passOn.actions, ...heroPostUpdate.actions, ...getOpenInChatActions(channelLinks), ]}",
+      "secondaryActions={[ ...passOn.actions, ...noteComposer.actions, ...getOpenInChatActions(channelLinks), ]}",
     header: "Components/IncidentEpisode/ChangeState.tsx",
   },
   {
@@ -95,7 +95,7 @@ const PAGES: Array<RecordPage> = [
     page: "Pages/Alerts/EpisodeView/Index.tsx",
     firstEarlyReturn: "if (loadedModelId !== modelIdString) {",
     secondaryActions:
-      "secondaryActions={[ ...(declareIncidentAction ? [declareIncidentAction] : []), ...passOn.actions, ...heroPostUpdate.actions, ...getOpenInChatActions(channelLinks), ]}",
+      "secondaryActions={[ ...(declareIncidentAction ? [declareIncidentAction] : []), ...passOn.actions, ...noteComposer.actions, ...getOpenInChatActions(channelLinks), ]}",
     header: "Components/AlertEpisode/ChangeState.tsx",
   },
   {
@@ -104,7 +104,7 @@ const PAGES: Array<RecordPage> = [
     page: "Pages/ScheduledMaintenanceEvents/View/Index.tsx",
     firstEarlyReturn: "if (!isCurrentEventLoaded) {",
     secondaryActions:
-      "secondaryActions={[ ...heroPostUpdate.actions, ...getOpenInChatActions(channelLinks), ]}",
+      "secondaryActions={[ ...noteComposer.actions, ...getOpenInChatActions(channelLinks), ]}",
     header: "Components/ScheduledMaintenance/ChangeState.tsx",
   },
 ];

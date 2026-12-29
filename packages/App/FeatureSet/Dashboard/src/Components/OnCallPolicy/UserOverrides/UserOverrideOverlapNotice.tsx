@@ -41,12 +41,14 @@ import React, {
  * As soon as who is away and both times are picked, the dialog reads that
  * person's other overrides in the project at those times, and says:
  *
- *   - one in the same scope - both on this policy, or both global - keeps
- *     this one from being saved: "Jane Doe is already covered by Bob Lee on
- *     this policy from ... to ...", with "Edit that override" to change that
- *     one instead (the form says to change the times, and is not sent);
- *   - one of the other scope is allowed, and said plainly: which of the two
- *     is used while both apply (a policy's own over a global one).
+ *   - one in the same scope - both on this schedule, both on this policy,
+ *     or both global - keeps this one from being saved: "Jane Doe is already
+ *     covered by Bob Lee on this policy from ... to ...", with "Edit that
+ *     override" to change that one instead (the form says to change the
+ *     times, and is not sent);
+ *   - one of another scope is allowed, and said plainly: which of the two
+ *     is used while both apply (the narrower: a schedule's own over a
+ *     policy's, and either over a global one).
  *
  * The names and times are the reader's: their language, their time zone.
  * Only the overrides the reader may read are weighed; the server weighs
@@ -76,12 +78,14 @@ export const OVERLAP_SELECT: Select<OnCallDutyPolicyUserOverride> = {
   overrideUserId: true,
   routeAlertsToUserId: true,
   onCallDutyPolicyId: true,
+  onCallDutyPolicyScheduleId: true,
   startsAt: true,
   endsAt: true,
   createdAt: true,
   overrideUser: { name: true, email: true },
   routeAlertsToUser: { name: true, email: true },
   onCallDutyPolicy: { name: true },
+  onCallDutyPolicySchedule: { name: true },
 };
 
 // An override as it was read, with the times and ids an overlap is weighed by.
@@ -100,6 +104,8 @@ export const toReadUserOverride: (
     overrideUserId: override.overrideUserId?.toString() || "",
     routeAlertsToUserId: override.routeAlertsToUserId?.toString() || null,
     onCallDutyPolicyId: override.onCallDutyPolicyId?.toString() || null,
+    onCallDutyPolicyScheduleId:
+      override.onCallDutyPolicyScheduleId?.toString() || null,
     startsAt: OneUptimeDate.fromString(override.startsAt!),
     endsAt: OneUptimeDate.fromString(override.endsAt!),
     createdAt: override.createdAt
@@ -387,9 +393,12 @@ const UserOverrideOverlapNotice: FunctionComponent<ComponentProps> = (
       <span>
         {say(
           UserOverrideOverlap.getOtherScopeNote({
+            override: candidates[0]!,
             other: other,
             awayName: nameOf(other.override.overrideUser),
             policyName: other.override.onCallDutyPolicy?.name?.toString() || "",
+            scheduleName:
+              other.override.onCallDutyPolicySchedule?.name?.toString() || "",
             from: timeOf(other.startsAt),
             until: timeOf(other.endsAt),
           }),

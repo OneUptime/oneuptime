@@ -97,7 +97,7 @@ I dettagli di un dispositivo — nome, descrizione, ruolo, sito, etichette e ind
 | --- | --- | --- |
 | Hostname | L'indirizzo IP o l'hostname a cui la sonda invia il ping, e su cui esegue il walk SNMP quando il dispositivo ha le credenziali. | Sì |
 | Nome | Un nome descrittivo, come core-switch-01. Lascialo vuoto e il dispositivo prende il nome del suo hostname. L'API fa lo stesso: un dispositivo creato senza nome prende il nome del suo hostname. | No |
-| Site | Il [sito di rete](/docs/monitor/network-sites) in cui si trova il dispositivo. La salute del sito si ricava dai suoi dispositivi, e un sito con una sonda predefinita compila la sonda qui sotto. | No |
+| Site | Il [sito di rete](/docs/monitor/network-sites) in cui si trova il dispositivo. La salute del sito si ricava dai suoi dispositivi e monitor, e un sito con una sonda predefinita compila la sonda qui sotto. | No |
 | Sonda | La sonda che invia il ping a questo dispositivo, esegue il walk SNMP quando ha le credenziali e riceve i suoi trap, il suo syslog e i suoi [record di flusso](/docs/monitor/network-traffic). Deve raggiungere il dispositivo direttamente: una sonda su internet pubblico non può raggiungere un indirizzo privato. | Sì |
 
 **Sonda** si compila da sola quando può: un progetto con esattamente una sonda personalizzata parte da quella, e la scelta di un sito la sostituisce con la [sonda predefinita del sito](/docs/monitor/network-sites#valori-predefiniti-di-monitoraggio). Non sovrascrive mai una sonda che hai scelto tu. Imposta una sonda predefinita sui tuoi siti e potrai aggiungere un dispositivo con il solo indirizzo. Un progetto senza una sonda propria lo vede scritto sotto il campo: **Aggiungi una sonda** accanto apre la finestra della panoramica in una nuova scheda, così il modulo resta come l'hai lasciato, e le sonde del progetto compaiono per prime nell'elenco, sotto **Le tue sonde**.
@@ -180,6 +180,26 @@ Una sonda che non può inviare ping si connette invece alla porta TCP `80` del d
 Le credenziali utilizzabili sono un insieme v1 o v2c con una community string, o un insieme v3 con un nome utente, trovati tramite la [catena delle credenziali](#credenziali-snmp-e-profili-di-credenziali). Un insieme vuoto viene saltato, quindi un dispositivo non viene mai sottoposto a walk con una community predefinita tirata a indovinare.
 
 La perdita di pacchetti riusa la serie del [monitor Ping](/docs/monitor/ping-monitor), quindi si legge allo stesso modo in tutto il prodotto. Il tempo di andata e ritorno ha una serie propria, `oneuptime.monitor.ping.round.trip.time`, perché su un dispositivo di rete il semplice tempo di risposta è quello del walk SNMP. La pagina **Metriche** del dispositivo traccia l'utilizzo delle interfacce e gli OID di salute; il tempo di andata e ritorno dell'ultima ora è disegnato nel pannello del dispositivo sulla mappa.
+
+### I dispositivi per sito nei grafici
+
+Ogni metrica di un dispositivo, anche quelle delle sue porte, dei suoi OID e delle sue tabelle SNMP, porta questi attributi:
+
+| Attributo | Che cosa indica |
+| --- | --- |
+| `networkDeviceId`, `deviceName` | Il dispositivo |
+| `probeId` | La sonda che lo ha interrogato |
+| `siteId`, `siteName` | Il [sito](/docs/monitor/network-sites) in cui si trova il dispositivo |
+| `siteCode` | Il codice di quel sito, quando ne ha uno |
+
+Così un solo grafico può confrontare i tuoi siti, e un sito che aggiungi più tardi vi compare da solo. Scegli `siteName` sotto **Raggruppa per** nell'[Esploratore metriche](/docs/telemetry/metrics-explorer) o nel grafico di una dashboard, oppure scrivilo in [PromQL](/docs/telemetry/promql):
+
+```text title="PromQL"
+# Average round-trip time of each site's devices
+avg by (siteName) (oneuptime_monitor_ping_round_trip_time)
+```
+
+Un dispositivo che sposti conta nel suo nuovo sito dal polling successivo, e un sito che rinomini prosegue come una nuova linea con il suo nuovo nome. `siteId` resta lo stesso, quindi filtra per quello dove un nome può cambiare. Un dispositivo senza sito non ha nessuno dei tre.
 
 ### «SNMP failing» non significa «Down»
 

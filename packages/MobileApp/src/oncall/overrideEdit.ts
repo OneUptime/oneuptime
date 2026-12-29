@@ -13,7 +13,7 @@
  *   - When it starts: until it starts, never to the past.
  *   - When it ends: until it ends, down to now. End Now ends it at the
  *     server's own now (POST .../:id/end-now).
- *   - Who is away, and its policy, never change.
+ *   - Who is away, and what it applies to, never change.
  *   - An override that has ended is history.
  *
  * A time sent back as it is, to the minute, is no change.
@@ -203,6 +203,7 @@ export interface OverrideScopeTimes {
   overrideUserId: string;
   routeAlertsToUserId?: string | null | undefined;
   onCallDutyPolicyId?: string | null | undefined;
+  onCallDutyPolicyScheduleId?: string | null | undefined;
   startsAt: Date;
   endsAt: Date;
   createdAt?: Date | null | undefined;
@@ -218,21 +219,38 @@ const sameId: (
   return Boolean(a && b && a.toLowerCase() === b.toLowerCase());
 };
 
-// Both on the same policy, or both global.
+// Both on the same schedule, both on the same policy, or both global.
 function isSameScope(a: OverrideScopeTimes, b: OverrideScopeTimes): boolean {
-  if (!a.onCallDutyPolicyId || !b.onCallDutyPolicyId) {
-    return !a.onCallDutyPolicyId && !b.onCallDutyPolicyId;
-  }
+  const isSame: (
+    x: string | null | undefined,
+    y: string | null | undefined,
+  ) => boolean = (
+    x: string | null | undefined,
+    y: string | null | undefined,
+  ): boolean => {
+    return (!x && !y) || sameId(x, y);
+  };
 
-  return sameId(a.onCallDutyPolicyId, b.onCallDutyPolicyId);
+  return (
+    isSame(a.onCallDutyPolicyScheduleId, b.onCallDutyPolicyScheduleId) &&
+    isSame(a.onCallDutyPolicyId, b.onCallDutyPolicyId)
+  );
 }
 
-// A policy's own over a global one; one that names who covers over a skip.
+/*
+ * The narrowest first: a schedule's own over a policy's own, over a global
+ * one; then one that names who covers over a skip.
+ */
 function getPrecedence(override: OverrideScopeTimes): number {
-  return (
-    (override.onCallDutyPolicyId ? 0 : 2) +
-    (override.routeAlertsToUserId ? 0 : 1)
-  );
+  let scopeRank: number = 2;
+
+  if (override.onCallDutyPolicyScheduleId) {
+    scopeRank = 0;
+  } else if (override.onCallDutyPolicyId) {
+    scopeRank = 1;
+  }
+
+  return scopeRank * 2 + (override.routeAlertsToUserId ? 0 : 1);
 }
 
 // Of two that overlap, which decides while both apply (UserOverrideOverlap.compareUse).

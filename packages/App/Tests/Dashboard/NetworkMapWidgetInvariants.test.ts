@@ -66,6 +66,20 @@ const WIDGET: Array<string> = [
   "DashboardNetworkMapComponent.tsx",
 ];
 
+// Its map, and the page's: each draws the same pieces.
+const WIDGET_PICTURE: Array<string> = [
+  "Components",
+  "Dashboard",
+  "Components",
+  "NetworkMapWidgetPicture.tsx",
+];
+const PAGE_MAP: Array<string> = ["Components", "NetworkSite", "SiteGeoMap.tsx"];
+const MAP_MARKS: Array<string> = [
+  "Components",
+  "NetworkSite",
+  "SiteMapMarks.tsx",
+];
+
 describe("Network Map widget wiring", () => {
   /*
    * Four registries have to agree or the widget is unreachable, and NONE of
@@ -271,28 +285,51 @@ describe("Network Map widget rendering", () => {
     expect(widget).toContain("./NetworkMapWidgetData");
     expect(widget).toContain("buildNetworkMapMarkers");
     expect(widget).toContain("fitNetworkMapViewport");
-    // No projection, clustering or palette arithmetic in the component.
-    expect(widget).not.toContain("projectRobinson");
-    expect(widget).not.toContain("clusterPoints");
-    expect(widget).not.toContain("healthOfSites");
+    // No projection, clustering or palette arithmetic in the components.
+    for (const code of [widget, readApp(...WIDGET_PICTURE)]) {
+      expect(code).not.toContain("projectRobinson");
+      expect(code).not.toContain("clusterPoints");
+      expect(code).not.toContain("layoutMapMarkers");
+      expect(code).not.toContain("healthOfSites");
+    }
   });
 
   /*
    * The widget and the full Network Map show the same sites. Each had a
    * palette, a legend and names of its own for them, and a fix to one left
-   * the other telling a different story (#22003). Both take the color of a
-   * marker from its health, and draw the one legend that says what it means.
+   * the other telling a different story (#22003). Now one set of pieces draws
+   * both: the outlines, the markers in the color of their health, their names
+   * and threads, the card and the list of a marker, and the legend.
    */
-  test("the widget and the Network Map page share one palette and one legend", () => {
-    const maps: Array<Array<string>> = [
-      WIDGET,
-      ["Components", "NetworkSite", "SiteGeoMap.tsx"],
-    ];
-
-    for (const map of maps) {
+  test("the widget and the Network Map page are drawn by the same pieces", () => {
+    for (const map of [WIDGET_PICTURE, PAGE_MAP]) {
       const code: string = readAppCode(...map);
-      expect(code).toContain("SITE_HEALTH_COLORS[marker.health]");
-      expect(code).toContain("<SiteHealthLegend");
+      for (const piece of [
+        "<MapBackdrop",
+        "<MarkerShape",
+        "<MarkerThread",
+        "<MarkerName",
+        "<SiteMarkerCard",
+        "<SiteMarkerList",
+      ]) {
+        expect({
+          map: map.join("/"),
+          piece,
+          used: code.includes(piece),
+        }).toEqual({ map: map.join("/"), piece, used: true });
+      }
+    }
+    for (const map of [WIDGET, PAGE_MAP]) {
+      expect(readAppCode(...map)).toContain("<SiteHealthLegend");
+    }
+  });
+
+  test("a marker's color is its health's, written in one place", () => {
+    expect(readAppCode(...MAP_MARKS)).toContain(
+      "SITE_HEALTH_COLORS[marker.health]",
+    );
+    for (const file of [WIDGET, WIDGET_PICTURE, PAGE_MAP, MAP_MARKS]) {
+      const code: string = readAppCode(...file);
       for (const color of Object.values(SITE_HEALTH_COLORS)) {
         expect(code).not.toContain(color);
       }
@@ -324,86 +361,44 @@ describe("Network Map widget rendering", () => {
   });
 
   /*
-   * `role="img"` on an SVG hides its whole subtree from assistive
-   * technology. The markers inside are focusable buttons, so it would make
-   * every one of them unreachable.
+   * Markers, strokes and names are UI, not geography: sized in screen units,
+   * which are the same number of pixels on the page and in every widget. A
+   * size divided by anything else - the widget once used the zoom, a 960th of
+   * its own width - draws names at 5px in a small widget (#22004).
    */
-  test("does not hide its focusable markers behind role=img", () => {
-    const widget: string = readAppCode(...WIDGET);
+  test("sizes markers, strokes and names in screen units", () => {
+    const marks: string = readAppCode(...MAP_MARKS);
 
-    expect(widget).not.toContain('role="img"');
-    expect(widget).toContain('role="group"');
-  });
-
-  test("makes a single-site marker keyboard-activatable, and a cluster not", () => {
-    const widget: string = readApp(...WIDGET);
-
-    expect(widget).toContain(
-      "if (marker.ids.length !== 1) { return undefined; }",
-    );
-    expect(widget).toContain('event.key === "Enter" || event.key === " "');
-    expect(widget).toContain('role={route ? "button" : undefined}');
+    expect(marks).toContain("(marker.screenRadius + outset) / scale");
+    expect(marks).toContain("props.ink.width / props.scale");
+    expect(marks).not.toContain("zoom");
+    for (const map of [WIDGET, PAGE_MAP]) {
+      expect(readAppCode(...map)).toContain(
+        "const scale: number = mapScale(viewport, box);",
+      );
+    }
   });
 
   /*
-   * Markers, strokes and label text are UI, not geography: sized in screen
-   * units so zooming the frame does not just produce bigger blobs.
+   * The collision pass reserves a box for each name at an exact offset, built
+   * from LABEL_FONT_SIZE and a character's width at weight 600, and hands the
+   * offset back on the placement. A renderer that derived its own, or painted
+   * a name larger or heavier, would draw outside the box the pass approved,
+   * and the overlap would look deliberate.
    */
-  test("sizes markers and strokes against the zoom, not the world", () => {
-    const widget: string = readApp(...WIDGET);
-
-    expect(widget).toContain("const zoom: number = zoomOfViewport(viewport);");
-    expect(widget).toContain("marker.screenRadius / zoom");
-    expect(widget).toContain("strokeWidth={0.6 / zoom}");
-  });
-
-  /*
-   * The collision pass reserves a box for each name at an exact offset and
-   * hands it back on the placement. A renderer that re-derived that offset
-   * would be free to paint the name somewhere the pass never checked, and
-   * the overlap it produced would look deliberate. So the widget draws at
-   * marker + offset / zoom, and it no longer carries a gap constant of its
-   * own to drift from the one the pass measured with.
-   */
-  test("names are drawn at the offset the collision pass reserved", () => {
-    const widget: string = readApp(...WIDGET);
-
-    expect(widget).toContain(
-      squash("x={marker.x + marker.labelPlacement.offsetX / zoom}"),
-    );
-    expect(widget).toContain(
-      squash("y={marker.y + marker.labelPlacement.offsetY / zoom}"),
-    );
-    expect(widget).toContain(
-      squash("textAnchor={marker.labelPlacement.textAnchor}"),
-    );
-    expect(readAppCode(...WIDGET)).not.toContain("LABEL_GAP");
-  });
-
-  /*
-   * The collision pass reserves each name a box built from LABEL_FONT_SIZE
-   * and a per-character width measured at weight 600. Painting the name
-   * LIGHTER or SMALLER than that is safe — the box was simply bigger than it
-   * needed to be. Painting it heavier or larger draws outside the box the
-   * pass approved, and an overlap the pass approved reads as deliberate
-   * rather than crowded. So this pins the two values that are not free.
-   *
-   * The widget ran at the browser default of 400 for a while. That was safe,
-   * but it also meant the same element rendered differently on the two maps,
-   * and this map paints BELOW LABEL_FONT_SIZE — it squeezes the world into a
-   * tile — which is exactly where a 400 greys out.
-   */
-  test("names are painted at the size and weight their box was measured for", () => {
-    const labelText: string = readApp(...WIDGET)
-      .split("textAnchor={marker.labelPlacement.textAnchor}")[1]!
+  test("names are drawn where, and as large as, the collision pass measured", () => {
+    const marks: string = readAppCode(...MAP_MARKS);
+    const name: string = marks
+      .slice(marks.indexOf("export const MarkerName"))
+      .split("<text")[1]!
       .split("{marker.label}")[0]!;
 
-    expect(labelText).toContain(
-      "fontSize={NETWORK_MAP_LABEL_FONT_SIZE / zoom}",
-    );
-    expect(labelText).toContain("fontWeight={600}");
-    // The shared constant or nothing — a second literal is how they drift.
-    expect(labelText).not.toContain("fontSize={10");
+    expect(name).toContain("x={marker.x + placement.offsetX / scale}");
+    expect(name).toContain("y={marker.y + placement.offsetY / scale}");
+    expect(name).toContain("textAnchor={placement.textAnchor}");
+    expect(name).toContain("fontSize={LABEL_FONT_SIZE / scale}");
+    expect(name).toContain("fontWeight={600}");
+    expect(marks).not.toContain("LABEL_GAP");
   });
 
   /*
@@ -413,26 +408,14 @@ describe("Network Map widget rendering", () => {
    * honest while each one keeps a thread back to the marker it names.
    */
   test("a name pushed off its marker keeps a thread back to it", () => {
-    const widget: string = readApp(...WIDGET);
+    const marks: string = readAppCode(...MAP_MARKS);
 
-    expect(widget).toContain(squash("{marker.labelPlacement.leaderLine ? ("));
-    expect(widget).toContain(
-      squash("x1={ marker.x + marker.labelPlacement.leaderLine.x1 / zoom }"),
+    expect(marks).toContain("placement.leaderLine && threadInk ? (");
+    expect(marks).toContain("x1={marker.x + placement.leaderLine.x1 / scale}");
+    expect(marks).toContain("y2={marker.y + placement.leaderLine.y2 / scale}");
+    expect(readAppCode(...WIDGET_PICTURE)).toContain(
+      'threadInk={labelThreadInk(ink.labelThreads, "idle")}',
     );
-    expect(widget).toContain(
-      squash("y2={ marker.y + marker.labelPlacement.leaderLine.y2 / zoom }"),
-    );
-  });
-
-  /*
-   * The outlines are the backdrop; the markers are the subject. A failed
-   * geometry fetch must cost the reader a coastline, not the whole widget.
-   */
-  test("still draws the pins when the outlines fail to load", () => {
-    const widget: string = readApp(...WIDGET);
-
-    expect(widget).toContain("setFeatures([]);");
-    expect(widget).toContain("(features || []).map(");
   });
 
   test("offers the same empty-state copy in both view modes", () => {

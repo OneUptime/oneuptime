@@ -889,11 +889,11 @@ async fn the_action_items_of_a_postmortem_note_are_tracked_in_one_go_pg() -> Tes
 - [ ] Not an action item
 
 ## Action Items
-- [ ] Alert on pool usage (Owner: @maya, due 2026-11-20)
+- [ ] Alert on pool usage (Owner: @maya, Priority: High, due 2026-11-20)
   - [ ] in every region
 - [x] Rotate the signing keys
-* Write a *failover* runbook
-- [X] Archive the old token
+* Write a *failover* runbook, see [the old one](/docs/failover)
+- [X] [Archive the old token](https://tracker.example.com/browse/OPS-12)
 - [ ] [Action item 5]
 
 ## Lessons Learned
@@ -951,7 +951,8 @@ async fn the_action_items_of_a_postmortem_note_are_tracked_in_one_go_pg() -> Tes
             json!({ "trackedCount": 4, "listedCount": 4 })
         )
     );
-    // Title, status, due date, whether it says when it was closed, who closed it, whose it is.
+    // Title, status, due date, whether it says when it was closed, who closed it, whose it is,
+    // how much it matters, where it is tracked.
     type ItemRow = (
         String,
         String,
@@ -959,17 +960,19 @@ async fn the_action_items_of_a_postmortem_note_are_tracked_in_one_go_pg() -> Tes
         bool,
         Option<Uuid>,
         Option<Uuid>,
+        Option<String>,
+        Option<String>,
     );
     let items: Vec<ItemRow> = sqlx::query_as(
         r#"SELECT "title", "status", "dueDate", "closedAt" IS NOT NULL, "closedByUserId",
-                  "createdByUserId"
+                  "createdByUserId", "priority", "link"
            FROM "IncidentPostmortemActionItem"
            WHERE "incidentId" = $1 AND "deletedAt" IS NULL ORDER BY "createdAt""#,
     )
     .bind(incident_id)
     .fetch_all(&pool)
     .await?;
-    let open = |title: &str, due: Option<DateTime<Utc>>| {
+    let open = |title: &str, due: Option<DateTime<Utc>>, priority: Option<&str>| {
         (
             title.to_string(),
             "Open".to_string(),
@@ -977,9 +980,11 @@ async fn the_action_items_of_a_postmortem_note_are_tracked_in_one_go_pg() -> Tes
             false,
             None,
             Some(user_id),
+            priority.map(str::to_string),
+            None,
         )
     };
-    let done = |title: &str| {
+    let done = |title: &str, link: Option<&str>| {
         (
             title.to_string(),
             "Done".to_string(),
@@ -987,6 +992,8 @@ async fn the_action_items_of_a_postmortem_note_are_tracked_in_one_go_pg() -> Tes
             true,
             Some(user_id),
             Some(user_id),
+            None,
+            link.map(str::to_string),
         )
     };
     assert_eq!(
@@ -995,11 +1002,16 @@ async fn the_action_items_of_a_postmortem_note_are_tracked_in_one_go_pg() -> Tes
             // The start of that day in Berlin.
             open(
                 "Alert on pool usage",
-                Some("2026-11-19T23:00:00Z".parse::<DateTime<Utc>>()?)
+                Some("2026-11-19T23:00:00Z".parse::<DateTime<Utc>>()?),
+                Some("High")
             ),
-            done("Rotate the signing keys"),
-            open("Write a failover runbook", None),
-            done("Archive the old token"),
+            done("Rotate the signing keys", None),
+            // The address of a page of this server says nothing to anybody outside it.
+            open("Write a failover runbook, see the old one", None, None),
+            done(
+                "Archive the old token",
+                Some("https://tracker.example.com/browse/OPS-12")
+            ),
         ]
     );
 
@@ -1015,7 +1027,7 @@ async fn the_action_items_of_a_postmortem_note_are_tracked_in_one_go_pg() -> Tes
         feed_entries(&pool, incident_id).await?,
         [(
             "📝 Tracked 4 action items from the postmortem: **Alert on pool usage**; \
-             **Rotate the signing keys**; **Write a failover runbook** and 1 more."
+             **Rotate the signing keys**; **Write a failover runbook, see the old one** and 1 more."
                 .to_string(),
             Some(user_id),
             GRAY_500.to_string(),

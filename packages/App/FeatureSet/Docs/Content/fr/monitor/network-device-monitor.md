@@ -97,7 +97,7 @@ Les détails d'un équipement — son nom, sa description, son rôle, son site, 
 | --- | --- | --- |
 | Nom d'hôte | L'adresse IP ou le nom d'hôte que la sonde pingue, et interroge par SNMP dès que l'équipement a des identifiants. | Oui |
 | Nom | Un nom parlant, comme core-switch-01. Laissez-le vide et l'équipement est nommé d'après son nom d'hôte. L'API fait de même : un équipement créé sans nom est nommé d'après son nom d'hôte. | Non |
-| Site | Le [site réseau](/docs/monitor/network-sites) où se trouve l'équipement. La santé du site est agrégée à partir de ses équipements, et un site doté d'une sonde par défaut remplit la sonde ci-dessous. | Non |
+| Site | Le [site réseau](/docs/monitor/network-sites) où se trouve l'équipement. La santé du site est agrégée à partir de ses équipements et de ses moniteurs, et un site doté d'une sonde par défaut remplit la sonde ci-dessous. | Non |
 | Sonde | La sonde qui pingue cet équipement, l'interroge par SNMP quand il a des identifiants, et reçoit ses traps, son syslog et ses [enregistrements de flux](/docs/monitor/network-traffic). Elle doit joindre l'équipement directement : une sonde sur l'internet public ne peut pas joindre une adresse privée. | Oui |
 
 **Sonde** se remplit d'elle-même quand c'est possible : un projet avec exactement une sonde personnalisée commence sur celle-ci, et choisir un site la remplace par la [sonde par défaut du site](/docs/monitor/network-sites#valeurs-par-défaut-de-surveillance). Elle n'écrase jamais une sonde que vous avez choisie vous-même. Définissez une sonde par défaut sur vos sites et un équipement peut être ajouté par sa seule adresse. Un projet sans sonde à lui en est averti sous le champ : **Ajouter une sonde** à côté ouvre la boîte de dialogue de la vue d'ensemble dans un nouvel onglet, pour que le formulaire reste tel que vous l'avez laissé, et les sondes du projet viennent en premier dans la liste, sous **Vos sondes**.
@@ -180,6 +180,26 @@ Une sonde qui ne peut pas envoyer de pings se connecte à la place au port TCP `
 Des identifiants utilisables sont un jeu v1 ou v2c avec une communauté, ou un jeu v3 avec un nom d'utilisateur, trouvés par la [chaîne d'identifiants](#identifiants-snmp-et-profils-didentifiants). Un jeu vide est ignoré, si bien qu'un équipement n'est jamais interrogé avec une communauté par défaut devinée.
 
 La perte de paquets reprend la série du [moniteur Ping](/docs/monitor/ping-monitor), elle se lit donc de la même façon dans tout le produit. Le temps d'aller-retour a sa propre série, `oneuptime.monitor.ping.round.trip.time`, car sur un équipement réseau le simple temps de réponse est celui du parcours SNMP. La page **Métriques** de l'équipement trace l'utilisation des interfaces et les OID de santé ; le temps d'aller-retour de la dernière heure est tracé dans le panneau de l'équipement sur la carte.
+
+### Les équipements par site dans les graphiques
+
+Chaque métrique d'un équipement, y compris celles de ses ports, de ses OID et de ses tables SNMP, porte ces attributs :
+
+| Attribut | Ce qu'il nomme |
+| --- | --- |
+| `networkDeviceId`, `deviceName` | L'équipement |
+| `probeId` | La sonde qui l'a interrogé |
+| `siteId`, `siteName` | Le [site](/docs/monitor/network-sites) où se trouve l'équipement |
+| `siteCode` | Le code de ce site, quand il en a un |
+
+Un seul graphique peut ainsi comparer vos sites, et un site ajouté plus tard s'y joint de lui-même. Choisissez `siteName` sous **Regrouper par** dans l'[Explorateur de métriques](/docs/telemetry/metrics-explorer) ou dans le graphique d'un tableau de bord, ou écrivez-le en [PromQL](/docs/telemetry/promql) :
+
+```text title="PromQL"
+# Average round-trip time of each site's devices
+avg by (siteName) (oneuptime_monitor_ping_round_trip_time)
+```
+
+Un équipement que vous déplacez compte dans son nouveau site dès sa prochaine interrogation, et un site que vous renommez continue sur une nouvelle ligne, sous son nouveau nom. `siteId` reste le même : filtrez dessus là où un nom peut changer. Un équipement sans site n'a aucun des trois.
 
 ### « SNMP failing » n'est pas « Hors service »
 

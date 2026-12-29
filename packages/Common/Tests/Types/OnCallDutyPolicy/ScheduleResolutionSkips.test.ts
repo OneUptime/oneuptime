@@ -9,6 +9,7 @@ import LayerUtil, {
 import ScheduleResolution from "../../../Types/OnCallDutyPolicy/ScheduleResolution";
 import UserOverrideUtil, {
   OverrideEventMeta,
+  UserOverrideContext,
   UserOverrideRecord,
 } from "../../../Types/OnCallDutyPolicy/UserOverrideUtil";
 import { SeededRandom, seededRandom } from "../../Helpers/SeededRandom";
@@ -32,8 +33,9 @@ import { describe, expect, test } from "@jest/globals";
  * engine (ScheduleResolution + UserOverrideUtil.applySkipsToLayerEvents):
  * one person, several, the end of the list wrapping round, everybody away,
  * the same person twice in a list, restricted hours, hand-off boundaries,
- * several layers, policy scopes, which override wins when a skip and a
- * named cover overlap, time zones, and a seeded sweep of invariants.
+ * several layers, policy and schedule scopes, which override wins when a
+ * skip and a named cover overlap, time zones, and a seeded sweep of
+ * invariants.
  *
  * The base schedule of most tests: A, B, C and D take turns of a day, A
  * first, handing over at 09:00 UTC from Monday 2 March 2026 - A has Mar 2,
@@ -52,6 +54,7 @@ function resolve(data: {
   layers: Array<LayerProps>;
   overrides?: Array<UserOverrideRecord> | undefined;
   policy?: string | undefined;
+  schedule?: string | undefined;
   from?: string | undefined;
   until?: string | undefined;
   getNumberOfEvents?: number | undefined;
@@ -63,6 +66,7 @@ function resolve(data: {
       calendarEndDate: at(data.until || WEEK_END),
       overrides: data.overrides,
       currentOnCallDutyPolicyId: data.policy,
+      currentOnCallDutyPolicyScheduleId: data.schedule,
     },
     data.getNumberOfEvents !== undefined
       ? { getNumberOfEvents: data.getNumberOfEvents }
@@ -315,6 +319,7 @@ describe("One person away: each of their turns goes to the next person", () => {
       overrideStartsAt: at("2026-03-03 00:00"),
       overrideEndsAt: at("2026-03-04 12:00"),
       onCallDutyPolicyId: null,
+      onCallDutyPolicyScheduleId: null,
       isSkip: true,
     });
 
@@ -894,7 +899,155 @@ describe("Policy scopes", () => {
     );
 
     expect(meta?.onCallDutyPolicyId).toBe("P");
+    expect(meta?.onCallDutyPolicyScheduleId).toBeNull();
     expect(meta?.isSkip).toBe(true);
+  });
+});
+
+/*
+ * #16273: B is in Primary and in Secondary, and only their turn on Secondary
+ * is skipped or covered. Primary keeps paging them, whichever policy asks.
+ */
+describe("Schedule scopes", () => {
+  const POLICIES: Array<string | undefined> = [undefined, "P", "Q"];
+
+  const skipOnSecondary: UserOverrideRecord = away({
+    who: "B",
+    from: "2026-03-03 00:00",
+    until: "2026-03-04 12:00",
+    schedule: "secondary",
+  });
+
+  const whoAtNoon: (data: {
+    overrides: Array<UserOverrideRecord>;
+    schedule: string | undefined;
+    policy: string | undefined;
+  }) => string | null = (data: {
+    overrides: Array<UserOverrideRecord>;
+    schedule: string | undefined;
+    policy: string | undefined;
+  }): string | null => {
+    return onCallAt(
+      resolve({ layers: [ABCD], ...data }),
+      at("2026-03-03 12:00"),
+    );
+  };
+
+  test("a schedule's own skip applies on that schedule for every policy, and on no other schedule", () => {
+    for (const policy of POLICIES) {
+      expect({
+        policy,
+        secondary: whoAtNoon({
+          overrides: [skipOnSecondary],
+          schedule: "secondary",
+          policy,
+        }),
+        primary: whoAtNoon({
+          overrides: [skipOnSecondary],
+          schedule: "primary",
+          policy,
+        }),
+      }).toEqual({ policy, secondary: "C", primary: "B" });
+    }
+  });
+
+  test("a schedule's own cover the same", () => {
+    const cover: UserOverrideRecord = {
+      ...skipOnSecondary,
+      routeAlertsToUserId: "Z",
+    };
+
+    for (const policy of POLICIES) {
+      expect({
+        policy,
+        secondary: whoAtNoon({
+          overrides: [cover],
+          schedule: "secondary",
+          policy,
+        }),
+        primary: whoAtNoon({ overrides: [cover], schedule: "primary", policy }),
+      }).toEqual({ policy, secondary: "Z", primary: "B" });
+    }
+  });
+
+  test("the segment says which schedule's override it was", () => {
+    const events: Array<CalendarEvent> = resolve({
+      layers: [ABCD],
+      overrides: [skipOnSecondary],
+      schedule: "secondary",
+      policy: "P",
+    });
+
+    const meta: OverrideEventMeta | null = UserOverrideUtil.getOverrideMeta(
+      events.find((event: CalendarEvent) => {
+        return UserOverrideUtil.getOverrideMeta(event) !== null;
+      })!,
+    );
+
+    expect(meta?.onCallDutyPolicyScheduleId).toBe("secondary");
+    expect(meta?.onCallDutyPolicyId).toBeNull();
+    expect(meta?.isSkip).toBe(true);
+  });
+
+  /*
+   * Who is next in the rotation leaves out whoever is away HERE: C, away on
+   * Primary only, takes B's turn on Secondary; C away on Secondary does not.
+   */
+  test("the next person in the rotation is looked for among those not away on this schedule", () => {
+    const cAwayOn: (schedule: string) => UserOverrideRecord = (
+      schedule: string,
+    ): UserOverrideRecord => {
+      return away({
+        who: "C",
+        from: "2026-03-03 00:00",
+        until: "2026-03-04 12:00",
+        cover: "Z",
+        schedule,
+      });
+    };
+
+    expect(
+      whoAtNoon({
+        overrides: [skipOnSecondary, cAwayOn("primary")],
+        schedule: "secondary",
+        policy: "P",
+      }),
+    ).toBe("C");
+    expect(
+      whoAtNoon({
+        overrides: [skipOnSecondary, cAwayOn("secondary")],
+        schedule: "secondary",
+        policy: "P",
+      }),
+    ).toBe("D");
+  });
+
+  test("everybody skipped on one schedule leaves it to nobody, and the other as it was", () => {
+    const everybody: Array<UserOverrideRecord> = ["A", "B", "C", "D"].map(
+      (who: string): UserOverrideRecord => {
+        return away({
+          who,
+          from: "2026-03-02 00:00",
+          until: "2026-03-09 00:00",
+          schedule: "secondary",
+        });
+      },
+    );
+
+    expect(
+      whoAtNoon({
+        overrides: everybody,
+        schedule: "secondary",
+        policy: undefined,
+      }),
+    ).toBeNull();
+    expect(
+      whoAtNoon({
+        overrides: everybody,
+        schedule: "primary",
+        policy: undefined,
+      }),
+    ).toBe("B");
   });
 });
 
@@ -1007,29 +1160,112 @@ describe("A skip and a named cover at the same time: which one decides", () => {
     ).toBe("C");
   });
 
-  test("precedence, in full: policy cover, policy skip, global cover, global skip", () => {
-    const record: (
-      cover: string | undefined,
-      policy: string | undefined,
-    ) => UserOverrideRecord = (
-      cover: string | undefined,
-      policy: string | undefined,
-    ): UserOverrideRecord => {
-      return away({
+  // The six, the one that decides first: who has the turn where each is there.
+  const IN_ORDER: Array<{
+    name: string;
+    record: UserOverrideRecord;
+    who: string;
+  }> = [
+    {
+      name: "a schedule's cover",
+      record: away({
         who: "B",
         from: WEEK_START,
         until: WEEK_END,
-        cover,
-        policy,
-      });
-    };
+        cover: "schedule-cover",
+        schedule: "S",
+      }),
+      who: "schedule-cover",
+    },
+    {
+      name: "a schedule's skip",
+      record: away({
+        who: "B",
+        from: WEEK_START,
+        until: WEEK_END,
+        schedule: "S",
+      }),
+      who: "C",
+    },
+    {
+      name: "a policy's cover",
+      record: away({
+        who: "B",
+        from: WEEK_START,
+        until: WEEK_END,
+        cover: "policy-cover",
+        policy: "P",
+      }),
+      who: "policy-cover",
+    },
+    {
+      name: "a policy's skip",
+      record: away({
+        who: "B",
+        from: WEEK_START,
+        until: WEEK_END,
+        policy: "P",
+      }),
+      who: "C",
+    },
+    {
+      name: "a global cover",
+      record: away({
+        who: "B",
+        from: WEEK_START,
+        until: WEEK_END,
+        cover: "global-cover",
+      }),
+      who: "global-cover",
+    },
+    {
+      name: "a global skip",
+      record: away({ who: "B", from: WEEK_START, until: WEEK_END }),
+      who: "C",
+    },
+  ];
 
-    expect(UserOverrideUtil.getPrecedence(record("Z", "P"))).toBe(0);
-    expect(UserOverrideUtil.getPrecedence(record(undefined, "P"))).toBe(1);
-    expect(UserOverrideUtil.getPrecedence(record("Z", undefined))).toBe(2);
-    expect(UserOverrideUtil.getPrecedence(record(undefined, undefined))).toBe(
-      3,
-    );
+  test("precedence, in full: a schedule's, a policy's, a global one - in each, a cover before a skip", () => {
+    expect(
+      IN_ORDER.map((entry: { record: UserOverrideRecord }): number => {
+        return UserOverrideUtil.getPrecedence(entry.record);
+      }),
+    ).toEqual([0, 1, 2, 3, 4, 5]);
+  });
+
+  test("every set of the six is decided by the first of them in that order, whichever way they are read", () => {
+    for (let set: number = 1; set < 1 << IN_ORDER.length; set++) {
+      const held: typeof IN_ORDER = IN_ORDER.filter(
+        (_entry: (typeof IN_ORDER)[number], index: number): boolean => {
+          return Boolean(set & (1 << index));
+        },
+      );
+      const names: Array<string> = held.map(
+        (entry: (typeof IN_ORDER)[number]): string => {
+          return entry.name;
+        },
+      );
+      const records: Array<UserOverrideRecord> = held.map(
+        (entry: (typeof IN_ORDER)[number]): UserOverrideRecord => {
+          return entry.record;
+        },
+      );
+
+      for (const overrides of [records, [...records].reverse()]) {
+        expect({
+          names,
+          who: onCallAt(
+            resolve({
+              layers: [ABCD],
+              overrides,
+              policy: "P",
+              schedule: "S",
+            }),
+            at("2026-03-03 12:00"),
+          ),
+        }).toEqual({ names, who: held[0]!.who });
+      }
+    }
   });
 
   test("a turn handed on by a skip is never handed on again by a cover", () => {
@@ -1300,7 +1536,13 @@ describe("Invariants over a seeded sweep of schedules and time away", () => {
         overrideUserId: POOL[random(POOL.length)]!,
         startsAt: new Date(SWEEP_START.getTime() + startHour * 3600000),
         endsAt: new Date(SWEEP_START.getTime() + (startHour + hours) * 3600000),
-        onCallDutyPolicyId: random(3) === 0 ? "P" : null,
+        ...[
+          { onCallDutyPolicyId: "P" },
+          { onCallDutyPolicyScheduleId: "S" },
+          { onCallDutyPolicyScheduleId: "T" },
+          {},
+          {},
+        ][random(5)],
       };
 
       if (random(3) === 0) {
@@ -1334,11 +1576,22 @@ describe("Invariants over a seeded sweep of schedules and time away", () => {
     scenarios.push(draw(random, i));
   }
 
+  // Where the sweep is asked about: with and without the policy, and the schedule.
+  const CONTEXTS: Array<UserOverrideContext> = [
+    {},
+    { currentOnCallDutyPolicyId: "P" },
+    { currentOnCallDutyPolicyScheduleId: "S" },
+    {
+      currentOnCallDutyPolicyId: "P",
+      currentOnCallDutyPolicyScheduleId: "S",
+    },
+  ];
+
   test("segments never overlap, and nobody away is on call through the rotation", () => {
     for (const [index, scenario] of scenarios.entries()) {
-      for (const policy of [undefined, "P"]) {
+      for (const context of CONTEXTS) {
         const applicable: Array<UserOverrideRecord> =
-          UserOverrideUtil.getApplicableOverrides(scenario.overrides, policy);
+          UserOverrideUtil.getApplicableOverrides(scenario.overrides, context);
 
         const events: Array<CalendarEvent> = ScheduleResolution.resolve({
           layers: scenario.layers,
@@ -1347,7 +1600,7 @@ describe("Invariants over a seeded sweep of schedules and time away", () => {
             SWEEP_START.getTime() + SWEEP_HOURS * 3600000,
           ),
           overrides: scenario.overrides,
-          currentOnCallDutyPolicyId: policy,
+          ...context,
         }).events;
 
         for (let i: number = 1; i < events.length; i++) {
@@ -1371,11 +1624,53 @@ describe("Invariants over a seeded sweep of schedules and time away", () => {
 
           expect({
             index,
-            policy,
+            context,
             who: event.title,
             away: isAwayDuring(applicable, event.title, event),
-          }).toEqual({ index, policy, who: event.title, away: false });
+          }).toEqual({ index, context, who: event.title, away: false });
         }
+      }
+    }
+  });
+
+  // An override for another schedule, or another policy, is as good as none.
+  test("what is on call with every override is what is on call with those that apply", () => {
+    for (const [index, scenario] of scenarios.entries()) {
+      for (const context of CONTEXTS) {
+        const applicable: Array<UserOverrideRecord> = scenario.overrides.filter(
+          (record: UserOverrideRecord): boolean => {
+            return (
+              (!record.onCallDutyPolicyId ||
+                record.onCallDutyPolicyId ===
+                  context.currentOnCallDutyPolicyId) &&
+              (!record.onCallDutyPolicyScheduleId ||
+                record.onCallDutyPolicyScheduleId ===
+                  context.currentOnCallDutyPolicyScheduleId)
+            );
+          },
+        );
+
+        const [all, onlyThose] = [scenario.overrides, applicable].map(
+          (overrides: Array<UserOverrideRecord>): Array<string> => {
+            return describeEvents(
+              ScheduleResolution.resolve({
+                layers: scenario.layers,
+                calendarStartDate: SWEEP_START,
+                calendarEndDate: new Date(
+                  SWEEP_START.getTime() + SWEEP_HOURS * 3600000,
+                ),
+                overrides,
+                ...context,
+              }).events,
+            );
+          },
+        );
+
+        expect({ index, context, events: all }).toEqual({
+          index,
+          context,
+          events: onlyThose,
+        });
       }
     }
   });

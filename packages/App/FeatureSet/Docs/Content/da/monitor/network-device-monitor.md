@@ -97,7 +97,7 @@ En enheds oplysninger — navn, beskrivelse, rolle, lokation, etiketter og adres
 | --- | --- | --- |
 | Værtsnavn | Den IP-adresse eller det værtsnavn, sonden pinger og walker via SNMP, når enheden har loginoplysninger. | Ja |
 | Navn | Et genkendeligt navn, såsom core-switch-01. Lad det være tomt, og enheden bliver opkaldt efter sit værtsnavn. API'et gør det samme: en enhed, der oprettes uden navn, bliver opkaldt efter sit værtsnavn. | Nej |
-| Site | Den [netværkslokation](/docs/monitor/network-sites), enheden står i. Lokationens tilstand opsummeres fra dens enheder, og en lokation med en standardsonde udfylder sonden nedenfor. | Nej |
+| Site | Den [netværkslokation](/docs/monitor/network-sites), enheden står i. Lokationens tilstand opsummeres fra dens enheder og monitorer, og en lokation med en standardsonde udfylder sonden nedenfor. | Nej |
 | Sonde | Den sonde, der pinger enheden, walker den via SNMP, når den har loginoplysninger, og modtager dens traps, syslog og [flowposter](/docs/monitor/network-traffic). Den skal kunne nå enheden direkte: en sonde på det offentlige internet kan ikke nå en privat adresse. | Ja |
 
 **Sonde** udfylder sig selv, hvor den kan: et projekt med præcis én brugerdefineret sonde starter med den, og valg af en lokation erstatter den med [lokationens standardsonde](/docs/monitor/network-sites#overvågningsstandarder). Den overskriver aldrig en sonde, du selv har valgt. Sæt en standardsonde på dine lokationer, så kan en enhed tilføjes alene med sin adresse. Et projekt uden egen sonde får det at vide under feltet: **Tilføj en sonde** ved siden af åbner oversigtens dialog i en ny fane, så formularen bliver, som du forlod den, og projektets egne sonder står først på listen under **Dine sonder**.
@@ -180,6 +180,26 @@ En sonde, der ikke kan sende ping, opretter i stedet forbindelse til enhedens TC
 Brugbare loginoplysninger er et v1- eller v2c-sæt med en community string, eller et v3-sæt med et brugernavn, fundet gennem [kæden af loginoplysninger](#snmp-loginoplysninger-og-loginprofiler). Et tomt sæt springes over, så en enhed bliver aldrig walket med et gættet standard-community.
 
 Pakketab genbruger [Ping-monitorens](/docs/monitor/ping-monitor) serie, så det læses ens i hele produktet. Svartiden har sin egen serie, `oneuptime.monitor.ping.round.trip.time`, fordi den almindelige svartid på en netværksenhed er SNMP-walkets. Enhedens side **Metrikker** viser interfaceudnyttelse og tilstands-OID'er i grafer; svartiden for den seneste time tegnes i enhedens skuffe på kortet.
+
+### Enheder i grafer efter lokation
+
+Hver metrik for en enhed, også for dens porte, dens OID'er og dens SNMP-tabeller, har disse attributter:
+
+| Attribut | Hvad den angiver |
+| --- | --- |
+| `networkDeviceId`, `deviceName` | Enheden |
+| `probeId` | Sonden, der pollede den |
+| `siteId`, `siteName` | Den [lokation](/docs/monitor/network-sites), enheden står i |
+| `siteCode` | Lokationens kode, når den har en |
+
+Så kan én graf sammenligne dine lokationer, og en lokation, du tilføjer senere, kommer selv med. Vælg `siteName` under **Gruppér efter** i [Metrikudforsker](/docs/telemetry/metrics-explorer) eller i en graf på et dashboard, eller skriv det i [PromQL](/docs/telemetry/promql):
+
+```text title="PromQL"
+# Average round-trip time of each site's devices
+avg by (siteName) (oneuptime_monitor_ping_round_trip_time)
+```
+
+En enhed, du flytter, tæller på sin nye lokation fra sin næste polling, og en lokation, du omdøber, fortsætter som en ny linje under sit nye navn. `siteId` forbliver den samme, så filtrér efter den, hvor et navn kan ændre sig. En enhed uden lokation har ingen af de tre.
 
 ### "SNMP failing" er ikke "Down"
 

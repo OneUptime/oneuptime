@@ -216,10 +216,11 @@ export const DELETE_CONSEQUENCES: Readonly<Record<string, DeleteConsequence>> =
     },
     OnCallDutyPolicySchedule: {
       sentence: translationKey(
-        "Deleting an on-call schedule also deletes its layers and takes it out of every escalation rule that pages it.",
+        "Deleting an on-call schedule also deletes its layers and overrides, and takes it out of every escalation rule that pages it.",
       ),
       deletedWith: [
         "OnCallDutyPolicyScheduleLayer",
+        "OnCallDutyPolicyUserOverride",
         "OnCallDutyPolicyEscalationRuleSchedule",
       ],
     },

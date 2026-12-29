@@ -12,6 +12,7 @@ import {
   CRITICAL_ALERT_SOUND_OPTIONS,
   type CriticalAlertSoundOption,
 } from "../notifications/criticalAlertSounds";
+import { PREVIEW_DATA_KEY } from "../notifications/criticalAlertSoundPreview";
 import { NotificationChannelId } from "../notifications/channels";
 import { pageSound } from "./fakePageAlarm";
 
@@ -194,6 +195,11 @@ describe("The Kotlin, the JavaScript and the server speak the same names", () =>
     expect(pageAlarmModule).toContain('AsyncFunction("prepareChannels")');
     expect(pageAlarmModule).toContain('AsyncFunction("readPageSound")');
     expect(pageAlarmModule).toContain(
+      'AsyncFunction("readRingsUntilAnswered")',
+    );
+    expect(pageAlarmModule).toContain('AsyncFunction("setRingsUntilAnswered")');
+    expect(pageAlarmModule).toContain('AsyncFunction("appIsUsed")');
+    expect(pageAlarmModule).toContain(
       `private const val PHONE_CHANGE_EVENT = "${PHONE_CHANGE_EVENT}"`,
     );
   });
@@ -249,6 +255,12 @@ describe("The Kotlin, the JavaScript and the server speak the same names", () =>
     );
   });
 
+  test("the preview of an alarm sound, which plays once however long a page rings", () => {
+    expect(rules).toContain(
+      `const val PREVIEW_DATA_KEY = "${PREVIEW_DATA_KEY}"`,
+    );
+  });
+
   test("a page Google Play services draws by itself goes to the alarm channel too", () => {
     /*
      * None of the app's code runs for those (Firebase's notification
@@ -287,6 +299,27 @@ describe("A critical page plays as an alarm", () => {
   test("and the page itself says it is one, without which Android 16 plays the channel as a notification", () => {
     expect(withoutComments(kotlin("PagePresentationDelegate"))).toMatch(
       /if \(route\.isAlarm\) \{\s*category = AndroidNotification\.CATEGORY_ALARM/,
+    );
+  });
+});
+
+describe("A page that rings until it is answered", () => {
+  test("is put back into the shade when its time is up, by a receiver Android can find", () => {
+    /*
+     * Android drops a broadcast for a receiver that the manifest does not
+     * name, without a word: the page would be gone, and nobody had seen it.
+     */
+    const receiver: string | undefined = kotlin("PageRinger").match(
+      /class (\w+) : BroadcastReceiver\(\)/,
+    )?.[1];
+
+    expect(receiver).toBeDefined();
+    expect(
+      read(path.join(MODULE_ROOT, "android/src/main/AndroidManifest.xml")),
+    ).toMatch(
+      new RegExp(
+        `<receiver\\s+android:name="\\.${receiver}"\\s+android:exported="false"`,
+      ),
     );
   });
 });

@@ -127,7 +127,7 @@ Alles uit het formulier kun je op de pagina's van de gebeurtenis wijzigen, behal
 - **Openbare notities** zijn updates voor je klanten: ze verschijnen op de statuspagina's van de gebeurtenis, en elk ervan kan hun abonnees informeren met **Abonnees van de statuspagina een melding sturen**.
 - **Privénotities** kan alleen lezen wie de gebeurtenis kan zien.
 
-Schrijf er een op de pagina **Openbare notities** of **Privénotities** van de gebeurtenis, of via het menu **Acties** van de **Feed van gepland onderhoud** met **Openbare notitie toevoegen** of **Privénotitie toevoegen**. Hetzelfde menu start een runbook met **Runbook uitvoeren**. Een notitiesjabloon vult tekst in die je team vaak schrijft: zie [Onderhoudsregels en instellingen](/docs/scheduled-maintenance/settings#notitiesjablonen).
+Schrijf er een op de pagina **Openbare notities** of **Privénotities** van de gebeurtenis, of boven aan de **Feed van gepland onderhoud**; een notitie waaraan je begint, blijft bewaard tot je haar plaatst. **Runbook uitvoeren** op dezelfde kaart start een runbook. Een notitiesjabloon vult tekst in die je team vaak schrijft: zie [Onderhoudsregels en instellingen](/docs/scheduled-maintenance/settings#notitiesjablonen).
 
 ## Gebeurtenissen vanuit code maken
 

@@ -377,9 +377,9 @@ describe("dashboard feed ordering parity", () => {
   );
 
   /*
-   * A feed's main action stays in sight beside the ⋯: the notes, runbooks
-   * and on-call policies of the incident, alert, episode and maintenance
-   * feeds. Feeds with nothing to do but read show the ⋯ alone.
+   * A feed's main action stays in sight beside the ⋯: the runbooks and
+   * on-call policies of the incident, alert, episode and maintenance feeds.
+   * Feeds with nothing to do but read show the ⋯ alone.
    */
   test.each(FEED_IMPLEMENTATIONS)(
     "$name keeps only its own Actions menu beside the ⋯, if it has one",

@@ -81,7 +81,8 @@ struct Words {
     see_all: &'static str,
     /// A list cut short, before how many it shows.
     shown: &'static str,
-    /// The list's page in the Dashboard: only what is open, where there is such a page.
+    /// The list's page in the Dashboard: only what is open, where there is such a page, and all of
+    /// it, whatever filters its reader left there (`RememberedFilters.ts`).
     page: &'static str,
 }
 
@@ -108,7 +109,7 @@ impl OpenKind {
                 empty: "No open incidents.",
                 see_all: "See every open incident in",
                 shown: "Showing the newest",
-                page: "incidents/unresolved",
+                page: "incidents/unresolved?filters=none",
             },
             Self::Alerts => Words {
                 emoji: "⚠️",
@@ -117,7 +118,7 @@ impl OpenKind {
                 empty: "No open alerts.",
                 see_all: "See every open alert in",
                 shown: "Showing the newest",
-                page: "alerts/unresolved",
+                page: "alerts/unresolved?filters=none",
             },
             Self::UpcomingMaintenance => Words {
                 emoji: "🛠️",
@@ -482,6 +483,15 @@ mod tests {
     }
 
     const MOMENT: &str = "{{DATE(2026-10-08T17:15:00Z, SHORT)}} at {{TIME(2026-10-08T17:15:00Z)}}";
+
+    /// "See every open incident" opens every one, whatever filters its reader left on that list.
+    #[test]
+    fn the_link_to_a_list_opens_all_of_it() {
+        for kind in [OpenKind::Incidents, OpenKind::Alerts] {
+            let page = kind.words().page;
+            assert!(page.ends_with("/unresolved?filters=none"), "{page}");
+        }
+    }
 
     #[test]
     fn a_list_says_what_is_open_since_when() {

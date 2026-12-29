@@ -587,6 +587,12 @@ describe("the card grid", () => {
 
 describe("the site card reports device health", () => {
   const CARD: string = readCode("Components", "NetworkSite", "SiteCard.tsx");
+  // The words, shared with the map's hover card since #22009.
+  const WORDS: string = readCode(
+    "Components",
+    "NetworkSite",
+    "SiteContents.ts",
+  );
 
   /*
    * "128 devices" over a subtree holding four dark switches is a number
@@ -596,10 +602,10 @@ describe("the site card reports device health", () => {
   test("a card with something wrong leads with what is wrong", () => {
     expect(CARD).toContain("devicesNeedingAttention > 0");
     // Handed the card's translator since #4295, so it words the line itself.
-    expect(CARD).toContain("describeDeviceAttention(deviceStats, translator)");
+    expect(CARD).toContain("describeDevicesOfSite(deviceStats, translator)");
     // In the arm the gate picks, ahead of the plain device count.
     expect(CARD).toMatch(
-      /\{devicesNeedingAttention > 0 \? \( <span (?:(?!<\/?span).)*> \{describeDeviceAttention\(deviceStats, translator\)\} <\/span> \) : \(/,
+      /\{devicesNeedingAttention > 0 \? \( <span (?:(?!<\/?span).)*> \{describeDevicesOfSite\(deviceStats, translator\)\} <\/span> \) : showsDevices \? \(/,
     );
 
     /*
@@ -623,23 +629,30 @@ describe("the site card reports device health", () => {
         "{{degraded}} degraded of {{count}} devices",
       ],
     ] as Array<[string, string]>) {
-      expect(CARD).toContain(squash(`one: "${one}", other: "${other}",`));
+      expect(WORDS).toContain(squash(`one: "${one}", other: "${other}",`));
       expect(english[other]).toBe(other);
       expect(english[`${other}_one`]).toBe(one);
     }
     // {{down}} and {{degraded}} are the tallies, {{count}} the whole subtree.
-    expect(CARD).toContain(
+    expect(WORDS).toContain(
       squash(
         "const values: { down: string; degraded: string } = { down: translator.formatNumber(counts.down), degraded: translator.formatNumber(counts.degraded), };",
       ),
     );
-    expect(CARD.split("counts.total, values,").length - 1).toBe(3);
+    const ofDevices: string = WORDS.slice(
+      WORDS.indexOf("export function describeDevicesOfSite("),
+      WORDS.indexOf("export function describeMonitorsOfSite("),
+    );
+    expect(ofDevices.split("counts.total, values,").length - 1).toBe(3);
   });
 
   // Red only for what is down: devices that are only degraded read amber.
   test("the attention line has the color of what is wrong", () => {
-    expect(CARD).toContain(
-      squash('deviceStats.down > 0 ? "text-red-600" : "text-amber-700"'),
+    expect(CARD).toContain("className={contentsClassName(deviceStats)}");
+    expect(WORDS).toContain(
+      squash(
+        'if (counts.down > 0) { return "font-medium text-red-600"; } if (counts.degraded > 0) { return "font-medium text-amber-700"; } return "text-gray-500";',
+      ),
     );
   });
 

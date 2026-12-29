@@ -75,7 +75,7 @@ Lassen Sie **Statusseiten-Abonnenten benachrichtigen** angehakt, um Abonnenten z
 Klicken Sie auf **Update veröffentlichen** oder drücken Sie Ctrl+Enter (⌘+Enter auf dem Mac). Die Notiz erscheint oben in der Liste, mit einem Badge, das ihre Benachrichtigung verfolgt.
 :::
 
-Dasselbe Eingabefeld öffnet sich in einem Dialog über **Öffentliche Notiz hinzufügen** im Menü **Aktionen** des Vorfall-Feeds (siehe [Der Vorfall-Feed](#der-vorfall-feed)), eine Notiz wird also von beiden Stellen aus gleich geschrieben.
+Dasselbe Eingabefeld öffnet sich oben im Vorfall-Feed, auf der Seite **Übersicht** des Vorfalls (siehe [Der Vorfall-Feed](#der-vorfall-feed)), eine Notiz wird also von beiden Stellen aus gleich geschrieben.
 
 | Steuerelement                      | Zweck |
 | ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -85,6 +85,8 @@ Dasselbe Eingabefeld öffnet sich in einem Dialog über **Öffentliche Notiz hin
 | **Anhängen**                       | Dateien, die auf der Statusseite mit Abonnenten geteilt werden. Optional. |
 | **Jetzt veröffentlicht**                     | Wann die Notiz laut ihrer Angabe gepostet wurde: im Moment des Postens, sofern Sie hier keinen früheren Zeitpunkt wählen, in Ihrer aktuellen Zeitzone. |
 | **Statusseiten-Abonnenten benachrichtigen** | Kontrollkästchen. Standardmäßig an, außer der Vorfall wurde gemeldet, ohne Abonnenten zu benachrichtigen – dann beginnt es aus. Schalten Sie es aus, um still zu veröffentlichen. |
+
+**Eine angefangene Notiz bleibt erhalten, bis Sie sie posten.** Während Sie schreiben, zeigt das Eingabefeld **Entwurf gespeichert**: Ihr Browser bewahrt den Text der Notiz, ihren Zeitpunkt und Ihre Wahl zu den Abonnenten auf, getrennt für jeden Vorfall und jede Art von Notiz. **Schließen** klappt das Eingabefeld ohne Rückfrage zu, und Sie können die Seite verlassen oder den Tab schließen und dort weiterschreiben, wo Sie aufgehört haben, im Feed oder auf der Notizseite. Der Entwurf verschwindet, wenn Sie ihn posten, **Entwurf verwerfen** wählen oder sich abmelden, und von selbst sieben Tage nach Ihrer letzten Änderung. Mit **Anhängen** hinzugefügte Dateien werden nicht aufbewahrt: Fügen Sie sie nach einem Neuladen erneut hinzu.
 
 **Stille Vorfälle bleiben still.** Wurde ein Vorfall mit ausgeschaltetem **Statusseiten-Abonnenten benachrichtigen** (oder als privater Vorfall) gemeldet, haben seine Abonnenten nie von ihm erfahren – eine öffentliche Notiz sollte also nicht das Erste sein, was sie hören. Bei einem solchen Vorfall beginnt das Kontrollkästchen aus, mit einer Zeile darunter, die erklärt, warum. Sie können es trotzdem anhaken, um Abonnenten über diese Notiz zu informieren. Notizen ohne ausdrückliche Wahl folgen derselben Regel: Notizen aus Slack und Microsoft Teams, Workflows und API-Anfragen ohne `shouldStatusPageSubscribersBeNotifiedOnNoteCreated`. Ein ausdrückliches `true` oder `false` wird immer beibehalten. Öffentliche Notizen an [Wartungsereignissen](/docs/status-pages/subscribers#wartungsereignisse) und [Vorfallsepisoden](/docs/status-pages/subscribers#vorfall-episoden) folgen einer ähnlichen Regel, je nachdem, ob das Ereignis oder die Episode selbst beim Anlegen Abonnenten benachrichtigt hat. Ein privater Vorfall oder eine private Episode erhält überhaupt keine öffentlichen Notizen.
 
@@ -99,7 +101,7 @@ Jede Notiz zeigt, wer sie geschrieben hat, ihren Zeitpunkt, das gerenderte Markd
 
 ## Eine private Notiz posten
 
-**Notizen → Private Notizen** ist bewusst schlichter. Es ist dasselbe Eingabefeld mit dem Hinweis **Privat · Nur wer diesen Vorfall sehen kann, kann das lesen**, mit der Notiz, **Vorlagen**, **Mit KI entwerfen** und **Anhängen** für Dateien, die nur öffnen kann, wer die Notiz lesen kann. **Private Notiz hinzufügen** im Menü **Aktionen** des Vorfall-Feeds öffnet es in einem Dialog. Über die API sind private Notizen `/api/incident-internal-note`.
+**Notizen → Private Notizen** ist bewusst schlichter. Es ist dasselbe Eingabefeld mit dem Hinweis **Privat · Nur wer diesen Vorfall sehen kann, kann das lesen**, mit der Notiz, **Vorlagen**, **Mit KI entwerfen** und **Anhängen** für Dateien, die nur öffnen kann, wer die Notiz lesen kann. Die Zeile **Eine private Notiz schreiben…** oben im Vorfall-Feed öffnet es dort. Über die API sind private Notizen `/api/incident-internal-note`.
 
 Kein Zeitpunkt des Postens, kein Abonnenten-Kontrollkästchen – die Notiz wird beim Anlegen gestempelt.
 
@@ -109,7 +111,7 @@ Beide Notizarten werden im Markdown-Editor geschrieben, der Listeneinträge mit 
 
 Ein privater Vorfall steht auf keiner Statusseite und benachrichtigt keine Abonnenten (siehe [Einen Vorfall von der Statusseite fernhalten](/docs/incidents/states-and-severities#einen-vorfall-von-der-statusseite-fernhalten)), eine öffentliche Notiz daran würde also niemanden erreichen, für den sie geschrieben wurde. OneUptime bietet keine an:
 
-- **Seine Seite der öffentlichen Notizen** zeigt dort, wo das Eingabefeld war, „Dieser Vorfall ist privat, daher können ihm keine öffentlichen Notizen hinzugefügt werden. Verwenden Sie eine private Notiz.“, mit einer Schaltfläche **Private Notiz hinzufügen**, die seine privaten Notizen öffnet. **Öffentliche Notiz hinzufügen** im Menü **Aktionen** des Feeds ist gesperrt und sagt dasselbe.
+- **Seine Seite der öffentlichen Notizen** zeigt dort, wo das Eingabefeld war, „Dieser Vorfall ist privat, daher können ihm keine öffentlichen Notizen hinzugefügt werden. Verwenden Sie eine private Notiz.“, mit einer Schaltfläche **Private Notiz hinzufügen**, die seine privaten Notizen öffnet. Im Eingabefeld oben in seinem Feed ist **Öffentlich** gesperrt und sagt dasselbe.
 - **Beim Ändern seines Status** faltet der Dialog statt der öffentlichen eine private Notiz unter **Private Notiz hinzufügen** ein und fragt nicht nach Abonnenten. Die Sammelaktion **Status ändern** fügt ihre Notiz jedem privaten Vorfall, den sie bewegt, als private Notiz hinzu und benachrichtigt niemanden über sie.
 - **In Slack und Microsoft Teams** speichert ein 📣 oder 📢 an einer Nachricht in seinem Kanal die Nachricht als private Notiz, und die Bestätigung sagt, warum.
 - **Über die API, Workflows und OneUptime AI** wird eine öffentliche Notiz an ihm mit demselben Satz abgelehnt, und ein Statuswechsel, der mit einer solchen gesendet wird, wird vollständig abgelehnt, der Status ändert sich also nicht. Die Erinnerungen einer SLA-Regel an öffentliche Notizen warten, bis er wieder öffentlich ist; ihre privaten Erinnerungen werden wie gewohnt gepostet.
@@ -140,7 +142,7 @@ Das Lesen einer Notiz über die API, Terraform oder einen Workflow listet nur di
 
 ## Eine Notiz mit KI erzeugen
 
-Das Eingabefeld hat eine Schaltfläche **Mit KI entwerfen**, auf beiden Notizseiten und in den Dialogen **Öffentliche Notiz hinzufügen** und **Private Notiz hinzufügen** des Feeds. Sie sendet den Vorfall an den [LLM-Anbieter](/docs/ai/llm-provider) Ihres Projekts und setzt das erzeugte Markdown in die Notiz, wo Sie es vor dem Posten bearbeiten – nichts wird automatisch veröffentlicht.
+Das Eingabefeld hat eine Schaltfläche **Mit KI entwerfen**, auf beiden Notizseiten und oben im Feed. Sie sendet den Vorfall an den [LLM-Anbieter](/docs/ai/llm-provider) Ihres Projekts und setzt das erzeugte Markdown in die Notiz, wo Sie es vor dem Posten bearbeiten – nichts wird automatisch veröffentlicht.
 
 | Dialog                             | Was er schreibt                                                      | Vorlagen |
 | ---------------------------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------- |
@@ -153,7 +155,7 @@ Gesendet wird der Text des Vorfalls. Ein darin eingebettetes Bild oder eine Date
 
 ## Notizvorlagen
 
-Schreibt Ihr Team bei jedem Ausfall dieselben drei Updates, speichern Sie sie einmal. Das Menü **Vorlagen** des Eingabefelds listet sie, auf beiden Notizseiten und in den Notizdialogen des Feeds, und ein Klick setzt eine in die Notiz.
+Schreibt Ihr Team bei jedem Ausfall dieselben drei Updates, speichern Sie sie einmal. Das Menü **Vorlagen** des Eingabefelds listet sie, auf beiden Notizseiten und oben im Feed, und ein Klick setzt eine in die Notiz.
 
 Vorlagen werden zwischen öffentlichen und privaten Notizen geteilt: Eine einzige Vorlagenliste bedient beide, und dieselbe Vorlage lässt sich in beide Notizarten einfügen.
 
@@ -276,14 +278,17 @@ Die Karte **Vorfalls-Feed** steht unten in der linken Spalte der Seite **Übersi
 
 Manche Einträge tragen zusätzliche Details – eine Eigentümerbenachrichtigung listet etwa alle, die angeschrieben wurden, und eine Abonnentenbenachrichtigung jede Statusseite, an die sie ging, mit der Zahl gesendeter und fehlgeschlagener Nachrichten je Kanal und dem Betreff ihrer E-Mail, gefolgt – wenn sie welche gesendet hat – von den Werten benutzerdefinierter Felder, die sie in eine Nachricht eingesetzt hat, unter **Custom fields sent**. Diese Details klappen unter dem Eintrag auf: **Anzeigen, wer benachrichtigt wurde** bei einer Eigentümerbenachrichtigung, **Vollständigen Bericht anzeigen** bei der Grundursache, die eine KI-Untersuchung gepostet hat, und **Details anzeigen** bei den übrigen. **Details ausblenden** klappt sie wieder zu.
 
+Eine Notiz schreiben Sie oben in der Karte, im Eingabefeld der Notizseiten, sodass der Vorfall und seine Zeitachse beim Schreiben im Blick bleiben:
+
+- **Eine private Notiz schreiben…** – das Eingabefeld der Seite **Private Notizen**, geöffnet über die Zeile mit diesem Text: Notiz schreiben, dann **Notiz hinzufügen**.
+- **Öffentliche Notiz hinzufügen** – das Eingabefeld der Seite **Öffentliche Notizen**, geöffnet neben dieser Zeile oder mit **Update veröffentlichen** oben auf der Seite: Notiz schreiben, dann **Update veröffentlichen**. Vorlagen, **Mit KI entwerfen**, Anhänge, **Statusseiten-Abonnenten benachrichtigen** samt Empfängern und **Vorschau** sind alle dabei. Die Notiz wird jetzt gepostet; um sie zurückzudatieren, wählen Sie **Jetzt veröffentlicht**.
+
+Das offene Eingabefeld sagt immer, welche von beiden Sie schreiben. **Privat** und **Öffentlich** darin machen aus dem Geschriebenen die andere Art, es sei denn, Sie haben eine Notiz dieser Art bereits angefangen: Dann führen sie zu diesem Entwurf, und Ihr Text bleibt, wo er war. Wer nur eine Art schreiben darf, bekommt diese angeboten. Für jemanden, der keine von beiden schreiben darf, ist **Update veröffentlichen** gesperrt und nennt die fehlende Berechtigung. Nach dem Posten einer Notiz klappt das Eingabefeld zu, und der Feed zeigt sie.
+
 Die Kopfzeile der Karte hat außerdem ein Menü **Aktionen**, damit Sie handeln können, ohne die Zeitachse zu verlassen:
 
 - **Runbook ausführen** – startet ein [Runbook](/docs/runbooks/index) für diesen Vorfall.
 - **Bereitschaftsdienst-Richtlinie ausführen** – alarmiert eine oder mehrere Richtlinien auf Abruf. Jede gewählte Richtlinie alarmiert ihre Personen, bis eine von ihnen antwortet oder der Vorfall behoben ist, auch wenn jemand den Vorfall schon bestätigt hat. Bei einem behobenen Vorfall ist sie ausgeschaltet, und archivierte Richtlinien, die niemanden alarmieren, werden nicht angeboten. Schalten Sie **Als Beobachter alarmieren** ein, um die Personen der Richtlinien stattdessen nur auf dem Laufenden zu halten: Ihre Antwort sagt nur, dass sie die Alarmierung gesehen haben, und der Vorfall wird nicht bestätigt.
-- **Öffentliche Notiz hinzufügen** – das Eingabefeld der Seite **Öffentliche Notizen** in einem Dialog: Notiz schreiben, dann **Update veröffentlichen**. Vorlagen, **Mit KI entwerfen**, Anhänge, **Statusseiten-Abonnenten benachrichtigen** samt Empfängern und **Vorschau** sind alle dabei. Die Notiz wird jetzt gepostet; um sie zurückzudatieren, wählen Sie **Jetzt veröffentlicht**.
-- **Private Notiz hinzufügen** – das Eingabefeld der Seite **Private Notizen** in einem Dialog: Notiz schreiben, dann **Notiz hinzufügen**.
-
-Beide Notizaktionen sind für jemanden gesperrt, der keine Notizen schreiben darf, und nennen die fehlende Berechtigung. Nach dem Posten einer Notiz schließt sich der Dialog, und der Feed zeigt sie.
 
 Alles andere liegt hinter der Schaltfläche **⋯** daneben, derselben Schaltfläche **Weitere Optionen**, die die Kopfzeile einer Tabellenkarte hat, damit die Kopfzeile so wenige Schaltflächen wie möglich zeigt:
 

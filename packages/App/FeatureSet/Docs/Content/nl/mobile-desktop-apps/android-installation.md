@@ -110,11 +110,16 @@ Android opent zijn lijst **Toegang tot Niet storen**. Schakel de toegang in voor
 
 ### Een alarmgeluid kiezen
 Tik onder de schakelaar op **Alarm Sound**. Naast het eigen geluid van de telefoon biedt de app Klaxon, Siren, Digital alarm, Smoke alarm en Rising alarm, dat zacht begint en steeds harder wordt. Tik naast een geluid op afspelen om het te horen. Een kritieke oproep speelt op het alarmvolume van de telefoon, dus houd dat hoog.
+
+### Laten klinken tot u reageert
+Een oproep speelt zijn geluid één keer af. Zet onder het alarmgeluid **Ring Until Answered** aan, dan blijft hij klinken tot u hem opent of wegveegt, maximaal 10 minuten.
 :::
 
 Alleen dienstoproepen klinken toch, en alleen van bereikbaarheidsregels die op **Kritieke waarschuwing** staan, de standaard. Een regel op **Normaal** volgt de instellingen van de telefoon, wat de schakelaar ook zegt, zodat u gewekt kunt worden voor een kritiek incident en stil opgeroepen voor een klein incident. Stuur een **Testmelding** terwijl de telefoon stil staat zoals u hem 's nachts stilzet, om te horen wat een oproep zal doen.
 
 In versies na 1.8.0 klinkt een kritieke oproep als een wekker, dus u hoort hem ook op een telefoon die op trillen of stil staat. Tot en met 1.8.0 klinkt hij alleen door Niet storen heen: werk de app bij.
+
+Ook **Ring Until Answered** vraagt een versie na 1.8.0. Het geluid stopt ook als u de app opent of gebruikt of het meldingenpaneel omlaag trekt, en als de melding van een andere app geluid maakt. Na 10 minuten blijft de oproep in het paneel staan zonder te klinken.
 
 > [!IMPORTANT]
 > Een Samsung-telefoon speelt op **Stil** of **Trillen** helemaal geen meldingsgeluid af, dus dan klinkt er geen oproep. Laat hem voor een rustige nacht op **Geluid** staan en zet **Niet storen** aan, of een modus zoals Slapen, met wekkers daarin toegestaan. De **Settings** van de app zeggen het zolang de telefoon op Stil of Trillen staat.

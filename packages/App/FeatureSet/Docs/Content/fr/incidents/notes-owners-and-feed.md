@@ -75,7 +75,7 @@ Laissez **Notifier les abonnés à la page de statut** cochée pour notifier les
 Cliquez sur **Publier la mise à jour**, ou appuyez sur Ctrl+Entrée (⌘+Entrée sur Mac). La note apparaît en haut de la liste, avec un badge qui suit sa notification.
 :::
 
-Le même éditeur s'ouvre dans une boîte de dialogue depuis **Ajouter une note publique** dans le menu **Actions** du fil d'activité de l'incident (voir [Le fil d'activité de l'incident](#le-fil-dactivité-de-lincident)) ; une note s'écrit donc de la même façon depuis l'un ou l'autre endroit.
+Le même éditeur s'ouvre en haut du fil d'activité de l'incident, sur la page **Vue d'ensemble** de l'incident (voir [Le fil d'activité de l'incident](#le-fil-dactivité-de-lincident)) ; une note s'écrit donc de la même façon depuis l'un ou l'autre endroit.
 
 | Contrôle                                    | Rôle                                                                                                                                          |
 | ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -85,6 +85,8 @@ Le même éditeur s'ouvre dans une boîte de dialogue depuis **Ajouter une note 
 | **Joindre**                                 | Des fichiers partagés avec les abonnés sur la page de statut. Facultatif.                                                                     |
 | **Publiée maintenant**                              | L'heure de publication qu'indique la note : le moment où vous la publiez, sauf si vous choisissez ici une heure antérieure, dans votre fuseau horaire actuel. |
 | **Notifier les abonnés à la page de statut** | Case à cocher. Cochée par défaut, sauf si l'incident a été déclaré sans notifier les abonnés — elle démarre alors décochée. Décochez-la pour publier discrètement. |
+
+**Une note commencée est conservée jusqu'à ce que vous la publiiez.** Pendant que vous écrivez, l'éditeur indique **Brouillon enregistré** : votre navigateur garde le texte de la note, son heure de publication et votre choix pour les abonnés, séparément pour chaque incident et chaque type de note. **Fermer** replie l'éditeur sans rien demander, et vous pouvez quitter la page ou fermer l'onglet, puis reprendre où vous en étiez, depuis le fil ou depuis la page des notes. Le brouillon disparaît quand vous le publiez, quand vous choisissez **Abandonner le brouillon**, quand vous vous déconnectez et, de lui-même, sept jours après votre dernière modification. Les fichiers ajoutés avec **Joindre** ne sont pas conservés : après un rechargement, ajoutez-les de nouveau.
 
 **Les incidents discrets restent discrets.** Si un incident a été déclaré avec **Notifier les abonnés de la page de statut** désactivé (ou comme incident privé), ses abonnés n'en ont jamais été informés ; une note publique ne devrait donc pas être la première chose qu'ils apprennent. Sur un tel incident, la case démarre décochée, avec une ligne en dessous qui explique pourquoi. Vous pouvez toujours la cocher pour notifier les abonnés de cette note. Les notes publiées sans choix explicite suivent la même règle : les notes Slack et Microsoft Teams, les flux de travail, et les requêtes d'API qui omettent `shouldStatusPageSubscribersBeNotifiedOnNoteCreated`. Un `true` ou un `false` explicite est toujours conservé. Les notes publiques des [événements de maintenance](/docs/status-pages/subscribers#événements-de-maintenance) et des [épisodes d'incident](/docs/status-pages/subscribers#épisodes-dincident) suivent une règle semblable, selon que l'événement ou l'épisode lui-même a notifié les abonnés à sa création. Un incident ou un épisode privé n'accepte aucune note publique.
 
@@ -99,7 +101,7 @@ Chaque note montre qui l'a écrite, son heure de publication, le Markdown rendu 
 
 ## Publier une note privée
 
-**Notes → Notes privées** est volontairement plus sobre. C'est le même éditeur, qui indique **Privé · Lisible uniquement par les personnes qui peuvent voir cet incident**, avec la note, **Modèles**, **Rédiger avec l'IA** et **Joindre** pour des fichiers, que seules les personnes qui peuvent lire la note peuvent ouvrir. **Ajouter une note privée** dans le menu **Actions** du fil d'activité de l'incident l'ouvre dans une boîte de dialogue. Par l'API, les notes privées sont `/api/incident-internal-note`.
+**Notes → Notes privées** est volontairement plus sobre. C'est le même éditeur, qui indique **Privé · Lisible uniquement par les personnes qui peuvent voir cet incident**, avec la note, **Modèles**, **Rédiger avec l'IA** et **Joindre** pour des fichiers, que seules les personnes qui peuvent lire la note peuvent ouvrir. La ligne **Écrivez une note privée…**, en haut du fil d'activité de l'incident, l'ouvre sur place. Par l'API, les notes privées sont `/api/incident-internal-note`.
 
 Pas d'heure de publication, pas de case pour les abonnés — la note est horodatée à sa création.
 
@@ -109,7 +111,7 @@ Les deux types de notes s'écrivent dans l'éditeur Markdown, qui imbrique les �
 
 Un incident privé ne figure sur aucune page de statut et ne prévient aucun abonné (voir [Garder un incident hors de la page de statut](/docs/incidents/states-and-severities#garder-un-incident-hors-de-la-page-de-statut)) : une note publique sur lui n'atteindrait donc aucune des personnes pour qui elle a été écrite. OneUptime n'en propose pas :
 
-- **Sa page des notes publiques** affiche « Cet incident est privé : aucune note publique ne peut y être ajoutée. Utilisez une note privée. » à la place de l'éditeur, avec un bouton **Ajouter une note privée** qui ouvre ses notes privées. **Ajouter une note publique** dans le menu **Actions** du fil est verrouillé et dit la même chose.
+- **Sa page des notes publiques** affiche « Cet incident est privé : aucune note publique ne peut y être ajoutée. Utilisez une note privée. » à la place de l'éditeur, avec un bouton **Ajouter une note privée** qui ouvre ses notes privées. Dans l'éditeur en haut de son fil, **Public** est verrouillé et dit la même chose.
 - **Pour changer son état**, la boîte de dialogue replie une note privée sous **Ajouter une note privée** à la place de la note publique, et ne demande rien sur les abonnés. L'action groupée **Modifier l'état** ajoute sa note en note privée à chaque incident privé qu'elle déplace, et ne prévient personne à leur sujet.
 - **Dans Slack et Microsoft Teams**, un 📣 ou 📢 sur un message de son canal enregistre le message en note privée, et la confirmation dit pourquoi.
 - **Via l'API, les flux de travail et OneUptime AI**, une note publique sur lui est refusée avec la même phrase, et un changement d'état envoyé avec une note publique est refusé en bloc : l'état ne change donc pas. Les rappels de notes publiques d'une règle de SLA attendent qu'il redevienne public ; ses rappels privés sont publiés comme d'habitude.
@@ -140,7 +142,7 @@ Lire une note par l'API, Terraform ou un flux de travail ne liste que les pièce
 
 ## Générer une note avec l'IA
 
-L'éditeur a un bouton **Rédiger avec l'IA**, sur les deux pages de notes et dans les boîtes de dialogue **Ajouter une note publique** et **Ajouter une note privée** du fil d'activité. Il envoie l'incident au [fournisseur LLM](/docs/ai/llm-provider) de votre projet et dépose le Markdown généré dans la note, où vous le modifiez avant de publier — rien n'est publié automatiquement.
+L'éditeur a un bouton **Rédiger avec l'IA**, sur les deux pages de notes et en haut du fil d'activité. Il envoie l'incident au [fournisseur LLM](/docs/ai/llm-provider) de votre projet et dépose le Markdown généré dans la note, où vous le modifiez avant de publier — rien n'est publié automatiquement.
 
 | Boîte de dialogue                               | Ce qu'elle rédige                                                    | Modèles                                                           |
 | ----------------------------------------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------- |
@@ -153,7 +155,7 @@ Ce qui est envoyé, c'est le texte de l'incident. Une image ou un fichier qui y 
 
 ## Modèles de notes
 
-Si votre équipe écrit les trois mêmes mises à jour à chaque panne, enregistrez-les une fois. Le menu **Modèles** de l'éditeur les liste, sur les deux pages de notes et dans les boîtes de dialogue de notes du fil d'activité, et en choisir un l'insère dans la note.
+Si votre équipe écrit les trois mêmes mises à jour à chaque panne, enregistrez-les une fois. Le menu **Modèles** de l'éditeur les liste, sur les deux pages de notes et en haut du fil d'activité, et en choisir un l'insère dans la note.
 
 Les modèles sont partagés entre notes publiques et privées : une seule liste de modèles sert les deux, et le même modèle peut être inséré dans l'un ou l'autre type de note.
 
@@ -276,14 +278,17 @@ La carte **Fil d'activité de l'incident** se trouve en bas de la colonne de gau
 
 Certains éléments portent des détails supplémentaires — une notification aux propriétaires liste toutes les personnes à qui un message a été envoyé, par exemple, et une notification aux abonnés liste chaque page de statut à laquelle elle est allée, avec le nombre de messages envoyés et en échec sur chaque canal et l'objet sous lequel son e-mail est parti, suivi, quand elle en a envoyé, des valeurs de champs personnalisés qu'elle a placées dans un message, sous **Custom fields sent**. Ces détails se déplient sous l'élément : **Afficher qui a été notifié** sur une notification aux propriétaires, **Afficher le rapport complet** sur la cause racine qu'une investigation par IA a publiée, et **Afficher les détails** sur les autres. **Masquer les détails** les replie.
 
+Une note s'écrit en haut de la carte, dans l'éditeur des pages de notes ; l'incident et sa chronologie restent ainsi sous vos yeux pendant que vous écrivez :
+
+- **Écrivez une note privée…** — l'éditeur de la page **Notes privées**, ouvert depuis la ligne qui porte ce texte : rédigez la note, puis **Ajouter la note**.
+- **Ajouter une note publique** — l'éditeur de la page **Notes publiques**, ouvert à côté de cette ligne ou avec **Publier une mise à jour** en haut de la page : rédigez la note, puis **Publier la mise à jour**. Les modèles, **Rédiger avec l'IA**, les pièces jointes, **Notifier les abonnés à la page de statut** avec qui elle atteindra, et **Aperçu** sont tous là. La note est publiée maintenant ; pour l'antidater, choisissez **Publiée maintenant**.
+
+L'éditeur ouvert indique toujours laquelle des deux vous écrivez. **Privé** et **Public** y changent le type de ce que vous avez écrit, sauf si vous avez déjà commencé une note de l'autre type : ils mènent alors à ce brouillon, et votre texte reste où il était. Une personne qui ne peut écrire qu'un seul type se voit proposer celui-là. Pour une personne qui ne peut en écrire aucun, **Publier une mise à jour** est verrouillé, avec le nom de l'autorisation manquante. Une fois une note publiée, l'éditeur se replie et le fil l'affiche.
+
 L'en-tête de la carte a aussi un menu **Actions** pour agir sans quitter la chronologie :
 
 - **Exécuter le runbook** — lance un [runbook](/docs/runbooks/index) sur cet incident.
 - **Exécuter la politique d'astreinte** — alerte une ou plusieurs politiques à la demande. Chaque politique choisie alerte ses personnes jusqu'à ce que l'une d'elles réponde ou que l'incident soit résolu, même si quelqu'un a déjà pris l'incident en compte. Elle est désactivée sur un incident résolu, et les politiques archivées, qui n'alertent personne, ne sont pas proposées. Activez **Les alerter comme observateurs** pour plutôt tenir informées les personnes des politiques : leur réponse indique seulement qu'elles ont vu l'alerte, et l'incident n'est pas pris en compte.
-- **Ajouter une note publique** — l'éditeur de la page **Notes publiques**, dans une boîte de dialogue : rédigez la note, puis **Publier la mise à jour**. Les modèles, **Rédiger avec l'IA**, les pièces jointes, **Notifier les abonnés à la page de statut** avec qui elle atteindra, et **Aperçu** sont tous là. La note est publiée maintenant ; pour l'antidater, choisissez **Publiée maintenant**.
-- **Ajouter une note privée** — l'éditeur de la page **Notes privées**, dans une boîte de dialogue : rédigez la note, puis **Ajouter la note**.
-
-Les deux actions de note sont verrouillées, avec le nom de l'autorisation manquante, pour une personne qui ne peut pas écrire de notes. Une fois une note publiée, la boîte de dialogue se ferme et le fil l'affiche.
 
 Tout le reste se trouve derrière le bouton **⋯** à côté, le même bouton **Plus d'options** que l'en-tête de carte d'un tableau, pour que l'en-tête affiche le moins de boutons possible :
 

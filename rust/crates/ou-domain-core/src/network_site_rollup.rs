@@ -1,13 +1,14 @@
 //! A network site's health rollup.
 //!
-//! A site's status is rolled up from every device at the site and every site below it: the
-//! devices read as health buckets over the whole subtree (however large), a device that
-//! reports through a monitor by its monitor's status, any other by what its last poll found. A
-//! device that nothing speaks for has no vote: no poll has reported it yet, nobody polls it any
-//! more, or its monitor is not checked. A site under an ongoing maintenance window rolls up
-//! as it is; a site above one leaves the maintained part out of its vote, but counts it in a
-//! share's denominator. The site's policy reads the votes: the worst status wins, or the share
-//! of devices down picks the offline, degraded or operational status of the project's ladder.
+//! A site's status is rolled up from every device and every monitor at the site and every site
+//! below it, read as health buckets over the whole subtree (however large): a device that
+//! reports through a monitor by its monitor's status, any other by what its last poll found, and
+//! a monitor of the site's own by its status (`monitors`). One that nothing speaks for has no
+//! vote: no poll has reported a device yet, nobody polls it any more, or a monitor is not
+//! checked. A site under an ongoing maintenance window rolls up as it is; a site above one leaves
+//! the maintained part out of its vote, but counts it in a share's denominator. The site's policy
+//! reads the votes: the worst status wins, or the share of what is down picks the offline,
+//! degraded or operational status of the project's ladder.
 //!
 //! What changes is written in one transaction: the site's status and when its rollup is next
 //! due (the site's safety net), its status timeline, and what the change owes its alert
@@ -16,9 +17,11 @@
 //! reports any more.
 
 pub(crate) mod alerts;
+pub(crate) mod monitors;
 
 use alerts::{next_alert, settle_now, Found, NextAlert};
 use chrono::{DateTime, TimeZone, Utc};
+use monitors::monitor_votes;
 use ou_db_pg::{AuditEvent, AuditUpdate, DbError, InteractionProps, PgService};
 use ou_runtime::job_failures::one_failed;
 use serde_json::{json, Map, Value};
@@ -249,9 +252,9 @@ pub struct RollupStatusLadder {
 /// A site's health policy (`SiteHealthRollupPolicy`): anything else reads as the default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SiteHealthRollupPolicy {
-    /// The worst status any device reports wins.
+    /// The worst status any device or monitor reports wins.
     WorstStatus,
-    /// The share of devices down picks offline, degraded or operational.
+    /// The share of devices and monitors down picks offline, degraded or operational.
     PercentThreshold,
 }
 
@@ -874,12 +877,15 @@ pub async fn recompute_rollup_for_site(
     } else {
         (subtree.clone(), Vec::new())
     };
-    let groups = health_groups_for_sites(pool, site.project_id, &contributing).await?;
-    let suppressed_groups = if suppressed.is_empty() {
+    let mut groups = health_groups_for_sites(pool, site.project_id, &contributing).await?;
+    let mut suppressed_groups = if suppressed.is_empty() {
         Vec::new()
     } else {
         health_groups_for_sites(pool, site.project_id, &suppressed).await?
     };
+    let monitors = monitor_votes(pool, site.project_id, &subtree, &suppressed).await?;
+    groups.extend(monitors.voting);
+    suppressed_groups.extend(monitors.held_back);
     let statuses = project_statuses(pool, site.project_id).await?;
     let by_id: HashMap<Uuid, &ProjectStatus> =
         statuses.iter().map(|status| (status.id, status)).collect();
@@ -903,9 +909,9 @@ pub async fn recompute_rollup_for_site(
         suppressed_count,
     );
 
-    // Devices, and not one reports anything: the status they last rolled up to is frozen.
+    // Nothing at the site reports anything, or nothing is there any more: the status it last
+    // rolled up to is frozen.
     let is_silent = rolled_up.is_none()
-        && !states.is_empty()
         && !statuses.is_empty()
         && suppressed_count == 0
         && reporting_device_count(&states) == 0;

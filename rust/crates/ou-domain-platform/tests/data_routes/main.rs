@@ -32,6 +32,7 @@ mod data_security_coverage_c3f;
 mod data_security_coverage_c3g;
 mod data_security_from_ask_ai;
 mod exposure;
+mod issue_dismissals;
 mod issue_group_ai;
 mod issue_groups;
 mod lineage;

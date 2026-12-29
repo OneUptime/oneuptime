@@ -97,7 +97,7 @@ En enhets uppgifter — namn, beskrivning, roll, plats, etiketter och adresser �
 | --- | --- | --- |
 | Värdnamn | IP-adressen eller värdnamnet som sonden pingar, och walkar via SNMP när enheten har autentiseringsuppgifter. | Ja |
 | Namn | Ett lättläst namn, till exempel core-switch-01. Lämna det tomt så namnges enheten efter sitt värdnamn. API:et gör likadant: en enhet som skapas utan namn namnges efter sitt värdnamn. | Nej |
-| Site | Den [nätverksplats](/docs/monitor/network-sites) som enheten finns på. Platsens hälsa sammanfattas från dess enheter, och en plats med en standardsond fyller i sonden nedan. | Nej |
+| Site | Den [nätverksplats](/docs/monitor/network-sites) som enheten finns på. Platsens hälsa sammanfattas från dess enheter och monitorer, och en plats med en standardsond fyller i sonden nedan. | Nej |
 | Sond | Sonden som pingar enheten, walkar den via SNMP när den har autentiseringsuppgifter och tar emot dess traps, syslog och [flödesposter](/docs/monitor/network-traffic). Den måste nå enheten direkt: en sond på det publika internet kan inte nå en privat adress. | Ja |
 
 **Sond** fyller i sig själv där den kan: ett projekt med exakt en anpassad sond börjar med den, och att välja en plats ersätter den med [platsens standardsond](/docs/monitor/network-sites#standardvärden-för-övervakning). Den skriver aldrig över en sond som du själv har valt. Sätt en standardsond på dina platser så kan en enhet läggas till med bara sin adress. Ett projekt utan egen sond får veta det under fältet: **Lägg till en sond** bredvid öppnar översiktens dialog i en ny flik, så att formuläret förblir som du lämnade det, och projektets egna sonder står först i listan under **Dina sonder**.
@@ -180,6 +180,26 @@ En sond som inte kan skicka ping ansluter i stället till enhetens TCP-port `80`
 Användbara autentiseringsuppgifter är en v1- eller v2c-uppsättning med en community string, eller en v3-uppsättning med ett användarnamn, som hittas via [kedjan av autentiseringsuppgifter](#snmp-autentiseringsuppgifter-och-autentiseringsprofiler). En tom uppsättning hoppas över, så en enhet walkas aldrig med en gissad standard-community.
 
 Paketförlusten återanvänder [Ping-monitorns](/docs/monitor/ping-monitor) serie, så den läses likadant i hela produkten. Svarstiden har en egen serie, `oneuptime.monitor.ping.round.trip.time`, eftersom den vanliga svarstiden på en nätverksenhet är SNMP-walkens. Enhetens sida **Mätvärden** visar gränssnittsutnyttjande och hälso-OID:er i diagram; svarstiden för den senaste timmen ritas i enhetens panel på kartan.
+
+### Enheter per plats i diagram
+
+Varje mätvärde för en enhet, även för dess portar, OID:er och SNMP-tabeller, har dessa attribut:
+
+| Attribut | Vad det anger |
+| --- | --- |
+| `networkDeviceId`, `deviceName` | Enheten |
+| `probeId` | Sonden som avsökte den |
+| `siteId`, `siteName` | Den [plats](/docs/monitor/network-sites) som enheten finns på |
+| `siteCode` | Platsens kod, när den har en |
+
+Därmed kan ett diagram jämföra dina platser, och en plats du lägger till senare kommer med av sig själv. Välj `siteName` under **Gruppera efter** i [Mätvärdesutforskaren](/docs/telemetry/metrics-explorer) eller i ett diagram på en instrumentpanel, eller skriv det i [PromQL](/docs/telemetry/promql):
+
+```text title="PromQL"
+# Average round-trip time of each site's devices
+avg by (siteName) (oneuptime_monitor_ping_round_trip_time)
+```
+
+En enhet du flyttar räknas på sin nya plats från nästa avsökning, och en plats du byter namn på fortsätter som en ny linje under sitt nya namn. `siteId` förblir densamma, så filtrera på den där ett namn kan ändras. En enhet utan plats har ingen av de tre.
 
 ### "SNMP failing" är inte "Down"
 

@@ -1,6 +1,7 @@
 /**
  * EXHAUSTIVE tests for UserOverrideUtil:
- *   - isOverrideApplicable (global vs policy-scoped vs no-context)
+ *   - isOverrideApplicable (global vs policy-scoped vs schedule-scoped vs
+ *     no-context), and which cover has a shift when several match
  *   - splitEventByOverride (via applyOverridesToEvents)
  *   - applyOverridesToEvents (ordering, precedence, id reassignment, meta)
  *
@@ -14,11 +15,14 @@
  *   - non-transitive overrides (a substituted segment is frozen via meta),
  *   - consistent second-precision boundary handling (no inverted/zero-length
  *     segments from sub-second offsets),
- *   - policy-scoped overrides win over globals for the same user/window,
- *   - policy-scoped overrides never leak into a different policy.
+ *   - schedule-scoped overrides win over policy-scoped ones, and those over
+ *     globals, for the same user/window,
+ *   - policy-scoped overrides never leak into a different policy, nor
+ *     schedule-scoped ones into a different schedule.
  */
 import CalendarEvent from "../../../Types/Calendar/CalendarEvent";
 import UserOverrideUtil, {
+  UserOverrideContext,
   UserOverrideRecord,
   OverrideEventMeta,
   OVERRIDE_META_KEY,
@@ -69,6 +73,7 @@ function override(data: {
   startsAt: Date;
   endsAt: Date;
   policyId?: string | null | undefined;
+  scheduleId?: string | null | undefined;
 }): UserOverrideRecord {
   return {
     overrideUserId: data.from,
@@ -76,6 +81,7 @@ function override(data: {
     startsAt: data.startsAt,
     endsAt: data.endsAt,
     onCallDutyPolicyId: data.policyId,
+    onCallDutyPolicyScheduleId: data.scheduleId,
   };
 }
 
@@ -147,10 +153,17 @@ function expectedHourSegs(expected: Array<ExpectedHourSeg>): Array<Seg> {
  * ---------------------------------------------------------------------------
  */
 
-describe("isOverrideApplicable: global vs policy-scoped vs no-context", () => {
+describe("isOverrideApplicable: global vs policy-scoped vs schedule-scoped vs no-context", () => {
   const window: { startsAt: Date; endsAt: Date } = {
     startsAt: at(9),
     endsAt: at(11),
+  };
+
+  // Asked about a policy (or none), with no schedule in hand.
+  const onPolicy: (id: string | null | undefined) => UserOverrideContext = (
+    id: string | null | undefined,
+  ): UserOverrideContext => {
+    return { currentOnCallDutyPolicyId: id };
   };
 
   test("global override (policyId null) applies regardless of context", () => {
@@ -160,10 +173,16 @@ describe("isOverrideApplicable: global vs policy-scoped vs no-context", () => {
       ...window,
       policyId: null,
     });
-    expect(UserOverrideUtil.isOverrideApplicable(ov, "policy-1")).toBe(true);
-    expect(UserOverrideUtil.isOverrideApplicable(ov, undefined)).toBe(true);
-    expect(UserOverrideUtil.isOverrideApplicable(ov, null)).toBe(true);
-    expect(UserOverrideUtil.isOverrideApplicable(ov, "")).toBe(true);
+    expect(
+      UserOverrideUtil.isOverrideApplicable(ov, onPolicy("policy-1")),
+    ).toBe(true);
+    expect(UserOverrideUtil.isOverrideApplicable(ov, onPolicy(undefined))).toBe(
+      true,
+    );
+    expect(UserOverrideUtil.isOverrideApplicable(ov, onPolicy(null))).toBe(
+      true,
+    );
+    expect(UserOverrideUtil.isOverrideApplicable(ov, onPolicy(""))).toBe(true);
   });
 
   test("global override (policyId undefined / omitted) applies regardless of context", () => {
@@ -174,8 +193,12 @@ describe("isOverrideApplicable: global vs policy-scoped vs no-context", () => {
       endsAt: window.endsAt,
       // onCallDutyPolicyId omitted entirely -> undefined -> global
     };
-    expect(UserOverrideUtil.isOverrideApplicable(ov, "policy-1")).toBe(true);
-    expect(UserOverrideUtil.isOverrideApplicable(ov, undefined)).toBe(true);
+    expect(
+      UserOverrideUtil.isOverrideApplicable(ov, onPolicy("policy-1")),
+    ).toBe(true);
+    expect(UserOverrideUtil.isOverrideApplicable(ov, onPolicy(undefined))).toBe(
+      true,
+    );
   });
 
   test("policy-scoped override applies ONLY to the matching policy", () => {
@@ -185,8 +208,12 @@ describe("isOverrideApplicable: global vs policy-scoped vs no-context", () => {
       ...window,
       policyId: "policy-1",
     });
-    expect(UserOverrideUtil.isOverrideApplicable(ov, "policy-1")).toBe(true);
-    expect(UserOverrideUtil.isOverrideApplicable(ov, "policy-2")).toBe(false);
+    expect(
+      UserOverrideUtil.isOverrideApplicable(ov, onPolicy("policy-1")),
+    ).toBe(true);
+    expect(
+      UserOverrideUtil.isOverrideApplicable(ov, onPolicy("policy-2")),
+    ).toBe(false);
   });
 
   test("policy-scoped override does NOT apply when caller has no policy context", () => {
@@ -196,9 +223,13 @@ describe("isOverrideApplicable: global vs policy-scoped vs no-context", () => {
       ...window,
       policyId: "policy-1",
     });
-    expect(UserOverrideUtil.isOverrideApplicable(ov, undefined)).toBe(false);
-    expect(UserOverrideUtil.isOverrideApplicable(ov, null)).toBe(false);
-    expect(UserOverrideUtil.isOverrideApplicable(ov, "")).toBe(false);
+    expect(UserOverrideUtil.isOverrideApplicable(ov, onPolicy(undefined))).toBe(
+      false,
+    );
+    expect(UserOverrideUtil.isOverrideApplicable(ov, onPolicy(null))).toBe(
+      false,
+    );
+    expect(UserOverrideUtil.isOverrideApplicable(ov, onPolicy(""))).toBe(false);
   });
 
   test("empty-string policyId on the override is treated as global (falsy)", () => {
@@ -212,8 +243,274 @@ describe("isOverrideApplicable: global vs policy-scoped vs no-context", () => {
       ...window,
       policyId: "",
     });
-    expect(UserOverrideUtil.isOverrideApplicable(ov, undefined)).toBe(true);
-    expect(UserOverrideUtil.isOverrideApplicable(ov, "policy-1")).toBe(true);
+    expect(UserOverrideUtil.isOverrideApplicable(ov, onPolicy(undefined))).toBe(
+      true,
+    );
+    expect(
+      UserOverrideUtil.isOverrideApplicable(ov, onPolicy("policy-1")),
+    ).toBe(true);
+  });
+
+  // #16273: for one schedule, whichever policy pages it.
+  test("schedule-scoped override applies ONLY to the matching schedule, whatever the policy", () => {
+    const ov: UserOverrideRecord = override({
+      from: "A",
+      to: "B",
+      ...window,
+      scheduleId: "secondary",
+    });
+
+    for (const policyId of ["policy-1", "policy-2", undefined, null, ""]) {
+      expect(
+        UserOverrideUtil.isOverrideApplicable(ov, {
+          currentOnCallDutyPolicyId: policyId,
+          currentOnCallDutyPolicyScheduleId: "secondary",
+        }),
+      ).toBe(true);
+      expect(
+        UserOverrideUtil.isOverrideApplicable(ov, {
+          currentOnCallDutyPolicyId: policyId,
+          currentOnCallDutyPolicyScheduleId: "primary",
+        }),
+      ).toBe(false);
+    }
+  });
+
+  test("schedule-scoped override does NOT apply where no schedule is asked about: people named directly", () => {
+    const ov: UserOverrideRecord = override({
+      from: "A",
+      to: "B",
+      ...window,
+      scheduleId: "secondary",
+    });
+
+    expect(UserOverrideUtil.isOverrideApplicable(ov)).toBe(false);
+    expect(UserOverrideUtil.isOverrideApplicable(ov, {})).toBe(false);
+    expect(
+      UserOverrideUtil.isOverrideApplicable(ov, onPolicy("policy-1")),
+    ).toBe(false);
+
+    for (const scheduleId of [undefined, null, ""]) {
+      expect(
+        UserOverrideUtil.isOverrideApplicable(ov, {
+          currentOnCallDutyPolicyScheduleId: scheduleId,
+        }),
+      ).toBe(false);
+    }
+  });
+
+  test("a schedule in hand changes nothing for the policy-scoped and the global ones", () => {
+    const inSchedule: UserOverrideContext = {
+      currentOnCallDutyPolicyId: "policy-1",
+      currentOnCallDutyPolicyScheduleId: "secondary",
+    };
+
+    expect(
+      UserOverrideUtil.isOverrideApplicable(
+        override({ from: "A", to: "B", ...window, policyId: "policy-1" }),
+        inSchedule,
+      ),
+    ).toBe(true);
+    expect(
+      UserOverrideUtil.isOverrideApplicable(
+        override({ from: "A", to: "B", ...window, policyId: "policy-2" }),
+        inSchedule,
+      ),
+    ).toBe(false);
+    expect(
+      UserOverrideUtil.isOverrideApplicable(
+        override({ from: "A", to: "B", ...window }),
+        inSchedule,
+      ),
+    ).toBe(true);
+  });
+
+  /*
+   * The server and the database refuse an override that names both. A copy
+   * of one - restored, or from another version - is held to both: it never
+   * reaches further than either.
+   */
+  test("one that names both a schedule and a policy applies only where both match", () => {
+    const ov: UserOverrideRecord = override({
+      from: "A",
+      to: "B",
+      ...window,
+      policyId: "policy-1",
+      scheduleId: "secondary",
+    });
+
+    expect(
+      UserOverrideUtil.isOverrideApplicable(ov, {
+        currentOnCallDutyPolicyId: "policy-1",
+        currentOnCallDutyPolicyScheduleId: "secondary",
+      }),
+    ).toBe(true);
+    expect(
+      UserOverrideUtil.isOverrideApplicable(ov, {
+        currentOnCallDutyPolicyId: "policy-2",
+        currentOnCallDutyPolicyScheduleId: "secondary",
+      }),
+    ).toBe(false);
+    expect(
+      UserOverrideUtil.isOverrideApplicable(ov, {
+        currentOnCallDutyPolicyId: "policy-1",
+        currentOnCallDutyPolicyScheduleId: "primary",
+      }),
+    ).toBe(false);
+  });
+});
+
+/*
+ * ---------------------------------------------------------------------------
+ * The order, when several match: every set of the three covers, in every
+ * place they may be asked about, against the rule written out by hand.
+ * ---------------------------------------------------------------------------
+ */
+
+describe("which cover has the shift when several scopes match", () => {
+  const RECORDS: Record<"schedule" | "policy" | "global", UserOverrideRecord> =
+    {
+      schedule: override({
+        from: "A",
+        to: "on-schedule",
+        startsAt: at(8),
+        endsAt: at(14),
+        scheduleId: "secondary",
+      }),
+      policy: override({
+        from: "A",
+        to: "on-policy",
+        startsAt: at(8),
+        endsAt: at(14),
+        policyId: "policy-1",
+      }),
+      global: override({
+        from: "A",
+        to: "globally",
+        startsAt: at(8),
+        endsAt: at(14),
+      }),
+    };
+
+  const PLACES: Array<UserOverrideContext> = [
+    {
+      currentOnCallDutyPolicyId: "policy-1",
+      currentOnCallDutyPolicyScheduleId: "secondary",
+    },
+    {
+      currentOnCallDutyPolicyId: "policy-2",
+      currentOnCallDutyPolicyScheduleId: "secondary",
+    },
+    { currentOnCallDutyPolicyScheduleId: "secondary" },
+    {
+      currentOnCallDutyPolicyId: "policy-1",
+      currentOnCallDutyPolicyScheduleId: "primary",
+    },
+    { currentOnCallDutyPolicyScheduleId: "primary" },
+    { currentOnCallDutyPolicyId: "policy-1" },
+    { currentOnCallDutyPolicyId: "policy-2" },
+    {},
+  ];
+
+  // The narrowest that is there and applies, or the person themselves.
+  const expectedAt: (
+    held: Array<keyof typeof RECORDS>,
+    place: UserOverrideContext,
+  ) => string = (
+    held: Array<keyof typeof RECORDS>,
+    place: UserOverrideContext,
+  ): string => {
+    if (
+      held.includes("schedule") &&
+      place.currentOnCallDutyPolicyScheduleId === "secondary"
+    ) {
+      return "on-schedule";
+    }
+
+    if (
+      held.includes("policy") &&
+      place.currentOnCallDutyPolicyId === "policy-1"
+    ) {
+      return "on-policy";
+    }
+
+    return held.includes("global") ? "globally" : "A";
+  };
+
+  const kinds: Array<keyof typeof RECORDS> = ["schedule", "policy", "global"];
+
+  for (let set: number = 0; set < 1 << kinds.length; set++) {
+    const held: Array<keyof typeof RECORDS> = kinds.filter(
+      (_kind: keyof typeof RECORDS, index: number): boolean => {
+        return Boolean(set & (1 << index));
+      },
+    );
+
+    test(`with ${held.join(" + ") || "none"}: the narrowest, everywhere, in whatever order they are read`, () => {
+      for (const place of PLACES) {
+        for (const read of [held, [...held].reverse()]) {
+          const resolved: Array<CalendarEvent> =
+            UserOverrideUtil.applyOverridesToEvents({
+              events: [hourEvent("A", 8, 14)],
+              overrides: read.map(
+                (kind: keyof typeof RECORDS): UserOverrideRecord => {
+                  return RECORDS[kind];
+                },
+              ),
+              ...place,
+            });
+
+          expect({
+            place: place,
+            onCall: resolved.map((e: CalendarEvent): string => {
+              return e.title;
+            }),
+          }).toEqual({ place: place, onCall: [expectedAt(held, place)] });
+        }
+      }
+    });
+  }
+
+  test("the wider ones take over where the narrower ones end", () => {
+    const resolved: Array<CalendarEvent> =
+      UserOverrideUtil.applyOverridesToEvents({
+        events: [hourEvent("A", 8, 14)],
+        overrides: [
+          override({
+            from: "A",
+            to: "globally",
+            startsAt: at(8),
+            endsAt: at(13),
+          }),
+          override({
+            from: "A",
+            to: "on-policy",
+            startsAt: at(9),
+            endsAt: at(12),
+            policyId: "policy-1",
+          }),
+          override({
+            from: "A",
+            to: "on-schedule",
+            startsAt: at(10),
+            endsAt: at(11),
+            scheduleId: "secondary",
+          }),
+        ],
+        currentOnCallDutyPolicyId: "policy-1",
+        currentOnCallDutyPolicyScheduleId: "secondary",
+      });
+
+    expect(segs(resolved)).toEqual(
+      expectedHourSegs([
+        ["globally", 8, 9, true],
+        ["on-policy", 9, 10, true],
+        ["on-schedule", 10, 11, true],
+        ["on-policy", 11, 12, true],
+        ["globally", 12, 13, true],
+        ["A", 13, 14, false],
+      ]),
+    );
   });
 });
 

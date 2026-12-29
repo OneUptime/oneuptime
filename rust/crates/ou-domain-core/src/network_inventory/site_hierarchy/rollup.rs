@@ -1,7 +1,6 @@
 //! What the sites below each site of a level add up to (Node's `NetworkSiteHierarchyUtil` and
 //! `NetworkSiteMapUtil`).
 
-use super::super::fleet::HealthCounts;
 use super::super::reads::{StatusHealth, Statuses};
 use super::Site;
 use serde::Serialize;
@@ -83,7 +82,6 @@ pub(super) struct Rollup {
     pub child_sites: i64,
     /// Those of the lowest level: the site alone, if it is one.
     pub units: UnitStats,
-    pub devices: HealthCounts,
     pub located: i64,
     pub unlocated: i64,
     pub worst_priority: i64,
@@ -125,25 +123,19 @@ impl Rollup {
     }
 }
 
-/// The sites of a level, each with what is below it.
-pub(super) struct Rollups<'a> {
-    by_child: HashMap<&'a str, Rollup>,
-    /// The site of the level each site is, or is below.
-    child_of: HashMap<&'a str, &'a str>,
-}
+/// The sites of a level, each with the sites below it.
+pub(super) struct Rollups<'a>(HashMap<&'a str, Rollup>);
 
 impl<'a> Rollups<'a> {
     /// Of the sites of a level and those below them; `below` may name those of the level too.
     pub(super) fn of(children: &'a [Site], below: &'a [Site], statuses: &Statuses) -> Self {
         let mut by_child: HashMap<&str, Rollup> = HashMap::with_capacity(children.len());
-        let mut child_of: HashMap<&str, &str> = HashMap::with_capacity(below.len());
         for child in children {
             let mut rollup = Rollup::default();
             rollup.add(child, statuses);
             rollup.own_place = child.place();
             rollup.is_a_unit = child.is_unit_level;
             by_child.insert(&child.id, rollup);
-            child_of.insert(&child.id, &child.id);
         }
         for site in below {
             if by_child.contains_key(site.id.as_str()) {
@@ -160,23 +152,14 @@ impl<'a> Rollups<'a> {
             else {
                 continue;
             };
-            child_of.insert(&site.id, child);
             if let Some(rollup) = by_child.get_mut(child) {
                 rollup.add(site, statuses);
             }
         }
-        Self { by_child, child_of }
-    }
-
-    /// Counts in devices at a site.
-    pub(super) fn add_devices(&mut self, site: &str, devices: HealthCounts) {
-        let child = self.child_of.get(site);
-        if let Some(rollup) = child.and_then(|child| self.by_child.get_mut(child)) {
-            rollup.devices.add(devices);
-        }
+        Self(by_child)
     }
 
     pub(super) fn of_child(&self, id: &str) -> Option<&Rollup> {
-        self.by_child.get(id)
+        self.0.get(id)
     }
 }

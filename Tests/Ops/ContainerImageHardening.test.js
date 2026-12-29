@@ -10,13 +10,13 @@
  * was clean. They came from what the images carry around them:
  *
  *  - npm's bundled dependencies (tar, undici, brace-expansion, ip-address),
- *    nine CVEs in every Node image. Every Node image now runs
- *    Scripts/Docker/UpdateNpmCli.js, before any install, in the stage that
- *    ships (UpdateNpmCli.test.js covers the script itself). The script also
- *    refuses a Node.js 26 before 26.15.1 (CVE-2026-143945), so every node
- *    binary an image ships comes from a stage that runs it. (The SIP voice
- *    gateway shipped a copied-in one; it is a Rust binary now, and its image
- *    has no Node.js.)
+ *    nine CVEs in every Node image. An image that starts no npm has none: it
+ *    ships the node binary alone, on plain Debian or Alpine (#22070). One that
+ *    does (the Runner, E2E) runs Scripts/Docker/UpdateNpmCli.js, before any
+ *    install, in the stage that ships (UpdateNpmCli.test.js covers the script
+ *    itself). The script also refuses a Node.js 26 before 26.15.1
+ *    (CVE-2026-143945), so every node binary an image ships comes from a stage
+ *    that runs it.
  *  - The full Debian node images (buildpack-deps) under the Runner and E2E:
  *    compilers, kernel headers and ~70 -dev libraries, thousands of CVEs.
  *    No image may start FROM a full Debian node image.
@@ -109,8 +109,9 @@ function shippedStages(stages) {
 
 const NODE_IMAGE = /(^|\/)node:/;
 
-// A stage that has Node: FROM a node image, or a copy of the node binary and
-// global node_modules out of one (as the Nginx image's test stage does).
+// A stage that has Node with its npm: FROM a node image, or a copy of the node
+// binary and global node_modules out of one (as the Nginx image's test stage
+// does).
 function stageHasNode(stage, stages) {
   if (NODE_IMAGE.test(stage.from)) {
     return true;
@@ -126,11 +127,31 @@ function stageHasNode(stage, stages) {
   });
 }
 
-function nodeTemplates() {
+function nodeTemplates(environment = "production") {
   return TEMPLATES.filter((template) => {
-    const stages = stagesOf(template, "production");
+    const stages = stagesOf(template, environment);
     return shippedStages(stages).some((chain) => {
       return stageHasNode(chain[0], stages);
+    });
+  });
+}
+
+// The node binary, copied out of a Node image's stage.
+const NODE_BINARY_COPY = /^COPY --from=(\S+) \/usr\/local\/bin\/node /;
+
+// The templates whose image has node without npm: the binary, on another base.
+function nodeBinaryTemplates(environment = "production") {
+  return TEMPLATES.filter((template) => {
+    const stages = stagesOf(template, environment);
+    return shippedStages(stages).some((chain) => {
+      return (
+        !stageHasNode(chain[0], stages) &&
+        chain.some((stage) => {
+          return stage.instructions.some((line) => {
+            return NODE_BINARY_COPY.test(line);
+          });
+        })
+      );
     });
   });
 }
@@ -148,13 +169,39 @@ const NPM_SELF_INSTALL =
   /\bnpm\s+(install|i|update|up)\b[^&|;]*\s(-g|--global)\b[^&|;]*\bnpm(@\S*)?(\s|$)/;
 
 describe("which templates build Node images", () => {
-  test("detection finds exactly the Node images the repository builds", () => {
+  test("detection finds exactly the images that ship npm, each of which runs it", () => {
     // If this fails because an image was added or removed, update the list:
-    // it exists so a detection bug cannot make every check below vacuous.
-    expect(nodeTemplates()).toEqual([
+    // it exists so a detection bug cannot make every check below vacuous. An
+    // image belongs here only if it starts npm itself. Any other one ships
+    // the node binary alone, as the ones below do.
+    const runsNpm = (template, environment) => {
+      const { instructions: lines } = stagesOf(template, environment).pop();
+      return lines.some((line) => {
+        return /^CMD\b.*\bnpm\b/.test(line);
+      });
+    };
+
+    expect(nodeTemplates()).toEqual(["packages/E2E/Dockerfile.tpl"]);
+    // `npm run dev`, which Docker Compose's development file runs.
+    expect(nodeTemplates("development")).toEqual([
+      "packages/E2E/Dockerfile.tpl",
+      "packages/TestServer/Dockerfile.tpl",
+    ]);
+    for (const environment of ENVIRONMENTS) {
+      for (const template of nodeTemplates(environment)) {
+        expect({
+          template,
+          environment,
+          runsNpm: runsNpm(template, environment),
+        }).toEqual({ template, environment, runsNpm: true });
+      }
+    }
+  });
+
+  test("and exactly the images that ship the node binary alone", () => {
+    expect(nodeBinaryTemplates()).toEqual([
       "Tests/Dockerfile.tpl",
       "packages/BrowserRunner/Dockerfile.tpl",
-      "packages/E2E/Dockerfile.tpl",
       "packages/TestServer/Dockerfile.tpl",
     ]);
   });
@@ -222,12 +269,11 @@ describe("every Node image updates npm with Scripts/Docker/UpdateNpmCli.js", () 
     expect(lines[lines.indexOf(UPDATE_COPY) + 1]).toBe(UPDATE_RUN);
   });
 
-  const cases = [];
-  for (const template of nodeTemplates()) {
-    for (const environment of ENVIRONMENTS) {
-      cases.push([template, environment]);
-    }
-  }
+  const cases = ENVIRONMENTS.flatMap((environment) => {
+    return nodeTemplates(environment).map((template) => {
+      return [template, environment];
+    });
+  });
 
   test.each(cases)(
     "%s (%s): never installs npm's bundled snapshot with npm install -g npm",
@@ -351,8 +397,6 @@ describe("every node binary an image ships is checked against the Node.js releas
   // the stage that ships (above). An image that ships only the node binary,
   // copied out of a Node stage onto another base, must run it in the stage
   // the binary comes from: a binary copied from anything else is unchecked.
-  const NODE_BINARY_COPY = /^COPY --from=(\S+) \/usr\/local\/bin\/node /;
-
   function binaryCopies(template, environment) {
     return binaryCopiesOf(
       stagesOf(template, environment),
@@ -384,10 +428,10 @@ describe("every node binary an image ships is checked against the Node.js releas
   }
 
   /*
-   * No image ships a copied-in node binary now (the SIP voice gateway's was
-   * the last; it is Rust), so the check below finds none in the repository.
-   * These two Dockerfiles, one whose node comes from a stage that runs
-   * UpdateNpmCli.js and one whose node does not, show it still finds them.
+   * Every copied-in node binary of the repository is checked, so these two
+   * Dockerfiles, one whose node comes from a stage that runs UpdateNpmCli.js
+   * and one whose node does not, show that the check below finds one that is
+   * not.
    */
   test("finds a copied-in node binary, checked or not, so the check below is not vacuous", () => {
     const fixture = (donor) => {
@@ -446,6 +490,168 @@ describe("every node binary an image ships is checked against the Node.js releas
     expect(unchecked).toEqual([]);
   });
 });
+
+/*
+ * The browser runner's image was built on Node.js's own, so it shipped npm,
+ * npx and the 163 packages npm brings though the runner starts neither, and
+ * scanners reported each of their advisories (#22070). So did the image
+ * `helm test` runs, and the test server's. They ship the node binary on plain
+ * Debian or Alpine now.
+ *
+ * Nothing is deleted from them, either: a layer below would still hold it.
+ * Tests/Ops/BrowserRunnerImageRuntime.test.js and TestImagesRuntime.test.js
+ * look in the images themselves.
+ */
+describe("an image that starts no npm ships none", () => {
+  const cases = nodeBinaryTemplates().map((template) => {
+    return [template];
+  });
+
+  // A stage that holds an npm to copy, and what copies it.
+  const NPM_COPY =
+    /^COPY --from=\S+ (?:\S+ )*(?:\/|\/usr(?:\/local(?:\/(?:lib|bin|lib\/node_modules(?:\/\S*)?|bin\/(?:npm|npx|corepack)))?)?)\/? \S+$/;
+  const STARTS_NPM = /(^|[\s;&|"'[(])(npm|npx|corepack)(?=[\s"',\])]|$)/;
+
+  test.each(cases)(
+    "%s: no stage it is made of has npm, copies one or starts one",
+    (template) => {
+      for (const chain of shippedStages(stagesOf(template, "production"))) {
+        for (const stage of chain) {
+          expect({
+            from: stage.from,
+            node: NODE_IMAGE.test(stage.from),
+          }).toEqual({ from: stage.from, node: false });
+          expect(
+            stage.instructions.filter((line) => {
+              return NPM_COPY.test(line) || STARTS_NPM.test(line);
+            }),
+          ).toEqual([]);
+        }
+      }
+    },
+  );
+
+  // Plain Debian and Alpine have neither, and node does not start without
+  // them: `node: error while loading shared libraries`.
+  test.each(cases)(
+    "%s: installs the libraries the node binary is linked with",
+    (template) => {
+      const [chain] = shippedStages(stagesOf(template, "production"));
+      const installed = chain.flatMap((stage) => {
+        return stage.instructions.flatMap(installedPackagesIn);
+      });
+      const debian = chain[chain.length - 1].from.includes("/debian:");
+
+      expect(installed).toEqual(
+        expect.arrayContaining(
+          debian ? ["libatomic1", "libstdc++6"] : ["libatomic", "libstdc++"],
+        ),
+      );
+    },
+  );
+
+  test("the patterns find every way npm gets in, and nothing else", () => {
+    for (const line of [
+      "COPY --from=build /usr/local /usr/local",
+      "COPY --from=build /usr/local/ /usr/local/",
+      "COPY --from=build / /",
+      "COPY --from=build /usr/local/bin /usr/local/bin",
+      "COPY --from=build /usr/local/lib /usr/local/lib",
+      "COPY --from=build /usr/local/lib/node_modules /usr/local/lib/node_modules",
+      "COPY --from=build /usr/local/lib/node_modules/npm /opt/npm",
+      "COPY --from=build /usr/local/bin/node /usr/local/bin/npx /usr/local/bin/",
+    ]) {
+      expect({ line, found: NPM_COPY.test(line) }).toEqual({
+        line,
+        found: true,
+      });
+    }
+    for (const line of [
+      "RUN npx playwright install --with-deps chromium",
+      "RUN apt-get update && npx playwright install chromium",
+      "RUN npm ci",
+      'CMD [ "npm", "start" ]',
+      'CMD ["npm"]',
+      'HEALTHCHECK CMD ["npx", "check"]',
+      "RUN corepack enable",
+    ]) {
+      expect({ line, found: STARTS_NPM.test(line) }).toEqual({
+        line,
+        found: true,
+      });
+    }
+    for (const line of [
+      "COPY --from=build /usr/local/bin/node /usr/local/bin/node",
+      "COPY --from=build /usr/src /usr/src",
+      "COPY --from=build /usr/lib/oneuptime-probe /usr/lib/oneuptime-probe",
+      "RUN node node_modules/playwright/cli.js install --with-deps chromium firefox",
+      'CMD [ "node", "--enable-source-maps", "Index.js" ]',
+    ]) {
+      expect({
+        line,
+        found: NPM_COPY.test(line) || STARTS_NPM.test(line),
+      }).toEqual({ line, found: false });
+    }
+  });
+
+  // The packages the image ran with, bundled into the one file it is.
+  test("the test server ships as one file, with no packages", () => {
+    const stages = stagesOf("packages/TestServer/Dockerfile.tpl", "production");
+    const build = stages.find((stage) => {
+      return stage.name === "build";
+    });
+    const final = stages[stages.length - 1];
+
+    expect(stages).toHaveLength(2);
+    expect(
+      final.instructions.filter((line) => {
+        return /^(COPY|ADD)\b/.test(line);
+      }),
+    ).toEqual([
+      "COPY --from=build /usr/local/bin/node /usr/local/bin/node",
+      "COPY --from=build /usr/src/app/build/Index.js /usr/src/app/build/Index.js.map /usr/src/app/",
+    ]);
+    // It is type-checked before it is bundled, which checks no types.
+    expect(build.instructions[build.instructions.length - 1]).toBe(
+      "RUN npm run compile && /usr/src/Common/node_modules/.bin/esbuild Index.ts --bundle --platform=node --target=node26 --sourcemap --outfile=build/Index.js",
+    );
+    expect(final.instructions).toContain("WORKDIR /usr/src/app");
+    expect(final.instructions[final.instructions.length - 1]).toBe(
+      'CMD [ "node", "--enable-source-maps", "Index.js" ]',
+    );
+  });
+
+  // node alone: `helm test` gives it the whole script.
+  test("the image helm test runs holds nothing but node", () => {
+    const stages = stagesOf("Tests/Dockerfile.tpl", "production");
+    const final = stages[stages.length - 1];
+
+    expect(
+      final.instructions.filter((line) => {
+        return /^(COPY|ADD)\b/.test(line);
+      }),
+    ).toEqual(["COPY --from=node /usr/local/bin/node /usr/local/bin/node"]);
+  });
+
+  /*
+   * By number: the kubelet starts a container with runAsNonRoot and no
+   * runAsUser only when it can tell that the image's user is not root, which
+   * it cannot from a name (USER node).
+   */
+  test.each([["Tests/Dockerfile.tpl"], ["packages/TestServer/Dockerfile.tpl"]])(
+    "%s: runs as 1000, by number",
+    (template) => {
+      const users = stagesOf(template, "production").flatMap((stage) => {
+        return stage.instructions.filter((line) => {
+          return /^USER\b/.test(line);
+        });
+      });
+
+      expect(users).toEqual(["USER 1000:1000"]);
+    },
+  );
+});
+
 describe(".dockerignore", () => {
   test("lets the npm update script into every build context", () => {
     expect(dockerignored("Scripts/Docker/UpdateNpmCli.js")).toBe(false);
@@ -827,9 +1033,6 @@ describe("Browser runner", () => {
   const TEMPLATE = "packages/BrowserRunner/Dockerfile.tpl";
   const stages = stagesOf(TEMPLATE, "production");
   const final = stages[stages.length - 1];
-  const base = stages.find((stage) => {
-    return stage.name === "base";
-  });
   const build = stages.find((stage) => {
     return stage.name === "build";
   });
@@ -837,9 +1040,9 @@ describe("Browser runner", () => {
   const INSTALL =
     "RUN --mount=type=cache,target=/tmp/npm npm ci --prefer-offline";
   const COMPILE_AND_PRUNE =
-    "RUN npm run compile && npm prune --omit=dev --offline --no-audit --no-fund && node -e \"for (const name of ['ts-node', 'typescript']) { let found = ''; try { found = require.resolve(name, { paths: ['/usr/src/app'] }); } catch {} if (found) throw new Error(found + ' is still installed, and the image runs JavaScript'); }\" && rm -rf /usr/src/app/src /usr/src/app/tsconfig.json && chmod -R a+rX /usr/src/app";
+    "RUN npm run compile && npm prune --omit=dev --offline --no-audit --no-fund && node -e \"for (const name of ['ts-node', 'typescript']) { let found = ''; try { found = require.resolve(name, { paths: ['/usr/src/app'] }); } catch {} if (found) throw new Error(found + ' is still installed, and the image runs JavaScript'); }\" && rm -rf /usr/src/app/src /usr/src/app/tsconfig.json /usr/src/app/package-lock.json && chmod -R a+rX /usr/src/app";
   const BROWSERS =
-    "RUN apt-get update && npx playwright install --with-deps chromium firefox && apt-get purge -y --auto-remove libavcodec59 xvfb xserver-common && rm -rf /var/lib/apt/lists/* && chmod -R a+rX /ms-playwright-browsers";
+    "RUN apt-get update && node node_modules/playwright/cli.js install --with-deps chromium firefox && apt-get purge -y --auto-remove libavcodec59 xvfb xserver-common && rm -rf /var/lib/apt/lists/* && chmod -R a+rX /ms-playwright-browsers";
   const NATIVE_CHECK =
     "RUN { /usr/lib/oneuptime-probe/synthetic-process-memory 2>/dev/null; test $? -eq 2; }";
 
@@ -857,18 +1060,20 @@ describe("Browser runner", () => {
     });
   }
 
-  test("has a base stage, a build stage, and an image that starts from the base", () => {
-    expect(base).toBeDefined();
+  test("has a build stage of Node.js's image, and an image of the Debian that is built on", () => {
     expect(build).toBeDefined();
-    expect(stages).toHaveLength(3);
-    expect(build.from).toBe("base");
-    expect(final.from).toBe("base");
+    expect(stages).toHaveLength(2);
+    expect(build.from).toBe(
+      "public.ecr.aws/docker/library/node:26-bookworm-slim",
+    );
+    expect(final.from).toBe(
+      "public.ecr.aws/docker/library/debian:bookworm-slim",
+    );
     expect(final.name).toBeNull();
   });
 
   test("the toolchain is installed in the build stage only, before its first npm install", () => {
     expect(installsToolchain(build)).toBe(true);
-    expect(installsToolchain(base)).toBe(false);
     expect(installsToolchain(final)).toBe(false);
     const install = build.instructions.findIndex((line) => {
       return installedPackagesIn(line).includes("gcc");
@@ -880,8 +1085,8 @@ describe("Browser runner", () => {
     expect(install).toBeLessThan(firstNpm);
   });
 
-  test("the base installs tini and none of the probe's monitors' tools", () => {
-    const installed = base.instructions.flatMap(installedPackagesIn);
+  test("the image installs tini and none of the probe's monitors' tools", () => {
+    const installed = final.instructions.flatMap(installedPackagesIn);
     expect(installed).toContain("tini");
     for (const tool of [
       "iputils-ping",
@@ -912,21 +1117,18 @@ describe("Browser runner", () => {
     }
   });
 
-  test("the image copies only /usr/src and the checks' helpers out of the build stage, and installs with npm only Playwright's browsers", () => {
+  test("the image copies only node, /usr/src and the checks' helpers out of the build stage, and installs the browsers with the runner's Playwright", () => {
     expect(
       final.instructions.filter((line) => {
-        return /^COPY/.test(line);
+        return /^COPY --from=/.test(line);
       }),
     ).toEqual([
+      "COPY --from=build /usr/local/bin/node /usr/local/bin/node",
       "COPY --from=build /usr/src /usr/src",
       "COPY --from=build /usr/lib/oneuptime-probe /usr/lib/oneuptime-probe",
     ]);
-    expect(
-      final.instructions.filter((line) => {
-        return NPM_INSTALLS.test(line);
-      }),
-    ).toEqual([BROWSERS]);
     // With the runner's own Playwright, which the browsers must match.
+    indexOf(final.instructions, BROWSERS);
     expect(final.instructions.indexOf("WORKDIR /usr/src/app")).toBeLessThan(
       final.instructions.indexOf(BROWSERS),
     );
@@ -1619,11 +1821,9 @@ describe("Home", () => {
  */
 const TEST_FOLDER_NAME = "Tests";
 
-// The images that exist to run tests: the suite's own image, and the E2E image.
-const IMAGES_THAT_RUN_TESTS = [
-  "Tests/Dockerfile.tpl",
-  "packages/E2E/Dockerfile.tpl",
-];
+// The image that exists to run tests. The one `helm test` runs
+// (Tests/Dockerfile.tpl) carries none: the chart gives it its script.
+const IMAGES_THAT_RUN_TESTS = ["packages/E2E/Dockerfile.tpl"];
 
 // Every folder git tracks under the name Tests, the topmost one of each path.
 function trackedTestFolders() {
@@ -1801,10 +2001,10 @@ describe("the images that ship carry no tests", () => {
     "/usr/src/app/FeatureSet/MobileRecorder/Tests",
   ];
 
-  test("the two images that run tests are templates, and every other Node image is checked", () => {
+  test("the image that runs tests is a template, and every other image with node is checked", () => {
     expect(TEMPLATES).toEqual(expect.arrayContaining(IMAGES_THAT_RUN_TESTS));
     expect(
-      nodeTemplates().filter((template) => {
+      [...nodeTemplates(), ...nodeBinaryTemplates()].filter((template) => {
         return !SHIPPED_TEMPLATES.includes(template);
       }),
     ).toEqual(IMAGES_THAT_RUN_TESTS);

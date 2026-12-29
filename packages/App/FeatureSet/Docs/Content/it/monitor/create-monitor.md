@@ -32,7 +32,7 @@ Un tipo il cui controllo riguarda un indirizzo lo chiede subito dopo il tipo: l'
 
 ### Dare un nome al monitor
 
-Compilate il **Nome**. Dopo un indirizzo si compila da solo, ad esempio con `example.com`, finché non ne scrivete uno vostro. Viene usato negli avvisi e nei titoli degli incidenti. **Descrizione** ed **Etichette** sono facoltativi e attendono sotto **Altri campi**.
+Compilate il **Nome**. Dopo un indirizzo si compila da solo, ad esempio con `example.com`, finché non ne scrivete uno vostro. Viene usato negli avvisi e nei titoli degli incidenti. **Descrizione** ed **Etichette** sono facoltativi e attendono sotto **Altri campi**. In un progetto che usa Rete c'è anche **Sito di rete**: dice dove si trova il monitor, e [la salute del sito lo conta](/docs/monitor/network-sites#monitor-in-un-sito).
 
 Un monitor **Manuale** non ha bisogno d'altro, quindi **Crea monitor** è su questo passaggio. Per qualsiasi altro tipo, fate clic su **Avanti**.
 :::
@@ -91,7 +91,7 @@ Mantenete le **Sonde** selezionate o sceglietene altre. Un monitor senza sonde n
 
 ### Scegliere la frequenza dei controlli
 
-Scegliete un **Intervallo di monitoraggio**, da **Ogni minuto** a **Ogni settimana**. Ai monitor Monitor sintetico, Codice JavaScript personalizzato e Certificato SSL vengono offerti intervalli di 5 minuti o più. Una sonda concede a ogni controllo il 90% dell'intervallo: un tentativo fallito viene ripetuto solo se resta il tempo per un altro altrettanto lungo, e un tentativo di un controllo Sito web, API, Ping, IP, Porta o Certificato SSL riceve solo il tempo rimasto quando il suo timeout è più lungo. Una sonda non controlla mai un monitor due volte contemporaneamente: quando un controllo va oltre l'intervallo, il successivo parte appena finisce.
+Scegliete un **Intervallo di monitoraggio**, da **Ogni minuto** a **Ogni settimana**. Ai monitor Monitor sintetico, Codice JavaScript personalizzato e Certificato SSL vengono offerti intervalli di 5 minuti o più. Una sonda concede a ogni controllo il 90% dell'intervallo: un tentativo fallito viene ripetuto solo se resta il tempo per un altro altrettanto lungo, e un tentativo di un controllo Sito web, API, Ping, IP, Porta o Certificato SSL riceve solo il tempo rimasto quando il suo timeout è più lungo. Una sonda non controlla mai un monitor due volte contemporaneamente: quando un controllo va oltre l'intervallo, il successivo parte appena finisce. Ogni monitor viene controllato nel proprio minuto del suo intervallo, così una sonda non deve controllarli tutti insieme: vedi [Quando controllano le sonde](/docs/monitor/criteria-and-statuses#quando-controllano-le-sonde).
 
 ### Creare il monitor
 

@@ -14,18 +14,24 @@
 #
 # Stage graph:
 #
-#   base   Node.js, tini and the browsers' system libraries
-#     -> build  installs packages/BrowserRunner's packages, compiles its
-#               TypeScript to JavaScript with tsc, compiles the synthetic
-#               runtime's native helpers, prunes devDependencies (ts-node,
-#               typescript, jest), and removes TypeScript sources
-#     \-> (last) copies /usr/src and the helpers out of build, and installs
-#                the browsers with the runner's own Playwright, so they are
-#                always the ones it drives
+#   build   Node.js's own image, which has npm: installs
+#           packages/BrowserRunner's packages, compiles its TypeScript to
+#           JavaScript with tsc, compiles the synthetic runtime's native
+#           helpers, prunes devDependencies (ts-node, typescript, jest), and
+#           removes TypeScript sources
+#     -> (last)  Debian with the node binary alone, tini and the browsers'
+#                system libraries. Copies /usr/src and the helpers out of
+#                build, and installs the browsers with the runner's own
+#                Playwright, so they are always the ones it drives
 #
 # Tests/Ops/ContainerImageHardening.test.js holds the stages to this.
 
-FROM public.ecr.aws/docker/library/node:26-bookworm-slim AS base
+# ---------------------------------------------------------------------------
+# build: installs BrowserRunner's dependencies, type-checks and compiles to
+# JavaScript, compiles the synthetic runtime's native helpers, and prunes
+# devDependencies and TypeScript sources. None of this stage's layers ship.
+# ---------------------------------------------------------------------------
+FROM public.ecr.aws/docker/library/node:26-bookworm-slim AS build
 RUN mkdir /tmp/npm && chmod 2777 /tmp/npm && chown 1000:1000 /tmp/npm && npm config set cache /tmp/npm --global
 
 RUN npm config set fetch-retries 5
@@ -33,19 +39,13 @@ RUN npm config set fetch-retry-mintimeout 20000
 RUN npm config set fetch-retry-maxtimeout 60000
 
 # npm@latest with every dependency it bundles reinstalled at the newest
-# version npm's own ranges accept (Scripts/Docker/UpdateNpmCli.js).
+# version npm's own ranges accept. It also refuses a Node.js older than an
+# image may ship, and the image that ships takes its node from this stage
+# (Scripts/Docker/UpdateNpmCli.js).
 COPY ./Scripts/Docker/UpdateNpmCli.js /tmp/UpdateNpmCli.js
 RUN node /tmp/UpdateNpmCli.js && rm /tmp/UpdateNpmCli.js
 
 ENV NODE_OPTIONS="--use-openssl-ca"
-
-LABEL org.opencontainers.image.title="OneUptime Browser Runner"
-LABEL org.opencontainers.image.description="Runs OneUptime synthetic monitors' Playwright scripts in Chromium and Firefox for the probe beside it."
-LABEL org.opencontainers.image.source="https://github.com/OneUptime/oneuptime"
-LABEL org.opencontainers.image.url="https://oneuptime.com"
-LABEL org.opencontainers.image.documentation="https://oneuptime.com/docs/probe/custom-probe"
-LABEL org.opencontainers.image.vendor="OneUptime"
-LABEL org.opencontainers.image.licenses="Apache-2.0"
 
 ## Add Intermediate Certs
 COPY ./packages/Common/SslCertificates /usr/local/share/ca-certificates
@@ -53,44 +53,12 @@ COPY ./packages/Common/SslCertificates /usr/local/share/ca-certificates
 COPY ./SslCertificates /usr/local/share/ca-certificates
 {{- end }}
 
-# What the running runner needs, in one layer: tini, to reap the browsers'
-# processes; ca-certificates, for update-ca-certificates and the
-# certificates copied above; and the browsers' system libraries. The build
-# toolchain is not here: the build stage installs it, and the image that
-# ships never has it.
+# ca-certificates, for npm to reach the registry with the certificates copied
+# above, and the C compiler for the synthetic runtime's native helpers below.
 RUN apt-get update \
-    && apt-get upgrade -y \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        tini ca-certificates \
-        libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 \
-        libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 \
-        libgbm1 libgtk-3-0 libpango-1.0-0 libcairo2 libgdk-pixbuf2.0-0 \
-        libasound2 libatspi2.0-0 \
+        ca-certificates gcc libc6-dev \
     && update-ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
-
-SHELL ["/bin/bash", "-c"]
-
-RUN mkdir -p /usr/src
-
-ENV PRODUCTION=true
-
-# Playwright's browsers are installed to a fixed path any user can read.
-ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright-browsers
-
-ENTRYPOINT ["/usr/bin/tini", "--"]
-
-# ---------------------------------------------------------------------------
-# build: installs BrowserRunner's dependencies, type-checks and compiles to
-# JavaScript, compiles the synthetic runtime's native helpers, and prunes
-# devDependencies and TypeScript sources. None of this stage's layers ship.
-# ---------------------------------------------------------------------------
-FROM base AS build
-
-# C compiler for the synthetic runtime's native helpers below. Stays in this stage.
-RUN apt-get update \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        gcc libc6-dev \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /usr/src/app
@@ -119,33 +87,79 @@ RUN gcc -O2 -Wall -Wextra -Werror \
 # Only tsconfig.json and src/ enter the build stage (never Tests/). Type-check
 # and emit CommonJS JavaScript + source maps into build/dist/src/, then prune
 # development packages (ts-node, typescript, jest), verify neither ts-node nor
-# typescript remains installed, drop TypeScript sources, and make everything
+# typescript remains installed, drop TypeScript sources and the lock file,
+# which still lists those development packages, and make everything
 # world-readable so each check's non-root worker user can execute and import it.
 COPY ./packages/BrowserRunner/tsconfig.json /usr/src/app/
 COPY ./packages/BrowserRunner/src /usr/src/app/src
 RUN npm run compile \
     && npm prune --omit=dev --offline --no-audit --no-fund \
     && node -e "for (const name of ['ts-node', 'typescript']) { let found = ''; try { found = require.resolve(name, { paths: ['/usr/src/app'] }); } catch {} if (found) throw new Error(found + ' is still installed, and the image runs JavaScript'); }" \
-    && rm -rf /usr/src/app/src /usr/src/app/tsconfig.json \
+    && rm -rf /usr/src/app/src /usr/src/app/tsconfig.json /usr/src/app/package-lock.json \
     && chmod -R a+rX /usr/src/app
 
 # ---------------------------------------------------------------------------
-# The image that ships: the base, the runner and its helpers as the build
-# stage left them, and the browsers.
+# The image that ships: Debian, the node binary, the runner and its helpers as
+# the build stage left them, and the browsers. It is not built from Node.js's
+# own image, so it never had npm, npx or the packages npm brings (#22070): the
+# runner starts none of them, and scanners reported each of their advisories.
 # ---------------------------------------------------------------------------
-FROM base
+FROM public.ecr.aws/docker/library/debian:bookworm-slim
 
+ENV NODE_OPTIONS="--use-openssl-ca"
+
+LABEL org.opencontainers.image.title="OneUptime Browser Runner"
+LABEL org.opencontainers.image.description="Runs OneUptime synthetic monitors' Playwright scripts in Chromium and Firefox for the probe beside it."
+LABEL org.opencontainers.image.source="https://github.com/OneUptime/oneuptime"
+LABEL org.opencontainers.image.url="https://oneuptime.com"
+LABEL org.opencontainers.image.documentation="https://oneuptime.com/docs/probe/custom-probe"
+LABEL org.opencontainers.image.vendor="OneUptime"
+LABEL org.opencontainers.image.licenses="Apache-2.0"
+
+## Add Intermediate Certs
+COPY ./packages/Common/SslCertificates /usr/local/share/ca-certificates
+{{- if file.Exists "SslCertificates" }}
+COPY ./SslCertificates /usr/local/share/ca-certificates
+{{- end }}
+
+# What the running runner needs, in one layer: the libraries the node binary
+# is linked with (libatomic1, libstdc++6); tini, to reap the browsers'
+# processes; ca-certificates, for update-ca-certificates and the
+# certificates copied above; and the browsers' system libraries. The build
+# toolchain is not here: the build stage installs it, and the image that
+# ships never has it.
+RUN apt-get update \
+    && apt-get upgrade -y \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        libatomic1 libstdc++6 \
+        tini ca-certificates \
+        libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 \
+        libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 \
+        libgbm1 libgtk-3-0 libpango-1.0-0 libcairo2 libgdk-pixbuf2.0-0 \
+        libasound2 libatspi2.0-0 \
+    && update-ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV PRODUCTION=true
+
+# Playwright's browsers are installed to a fixed path any user can read.
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright-browsers
+
+ENTRYPOINT ["/usr/bin/tini", "--"]
+
+COPY --from=build /usr/local/bin/node /usr/local/bin/node
 COPY --from=build /usr/src /usr/src
 COPY --from=build /usr/lib/oneuptime-probe /usr/lib/oneuptime-probe
 
 WORKDIR /usr/src/app
 
 # The browsers, with the runner's own Playwright, so they are the revisions
-# it drives. Chromium and Firefox only: BrowserType enables no other. FFmpeg
-# (libavcodec59), xvfb and xserver-common go again in the same layer: the
-# browsers run headless and play WebM and Ogg with their own decoders.
+# it drives, and started with node, for there is no npx here. Chromium and
+# Firefox only: BrowserType enables no other. FFmpeg (libavcodec59), xvfb and
+# xserver-common go again in the same layer: the browsers run headless and
+# play WebM and Ogg with their own decoders.
 RUN apt-get update \
-    && npx playwright install --with-deps chromium firefox \
+    && node node_modules/playwright/cli.js install --with-deps chromium firefox \
     && apt-get purge -y --auto-remove libavcodec59 xvfb xserver-common \
     && rm -rf /var/lib/apt/lists/* \
     && chmod -R a+rX /ms-playwright-browsers

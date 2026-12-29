@@ -430,6 +430,7 @@ describe("the answer follows what the project uses (#7465)", () => {
       [ProductKey.Monitors]: ProductUsage.NotSetUp,
       [ProductKey.OnCall]: ProductUsage.NotSetUp,
       [ProductKey.Logs]: ProductUsage.NotSetUp,
+      [ProductKey.Network]: ProductUsage.NotSetUp,
       [ProductKey.Incidents]: ProductUsage.NothingYet,
     },
   };
@@ -561,6 +562,19 @@ describe("the answer follows what the project uses (#7465)", () => {
 
       expect(usageOf(ProductKey.OnCall)).toBe(ProductUsage.InUse);
     });
+
+    test.each(["NetworkSite", "NetworkDevice"])(
+      "a %s marks Network in use at once: a site needs no device first (#22009)",
+      async (tableName: string) => {
+        await ProjectProducts.load(PROJECT_A);
+
+        created(tableName);
+
+        expect(usageOf(ProductKey.Network)).toBe(ProductUsage.InUse);
+        expect(usageOf(ProductKey.Monitors)).toBe(ProductUsage.NotSetUp);
+        expect(fetcher).toHaveBeenCalledTimes(1);
+      },
+    );
 
     test("a product with nothing to set up (an incident) is in use too", async () => {
       await ProjectProducts.load(PROJECT_A);

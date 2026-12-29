@@ -69,6 +69,7 @@ Les conditions d'une règle décident sur quelles alertes elle agit, et se lisen
 | Condition                                                     | Compare avec                                                                                                   |
 | ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
 | **Moniteurs**, **Gravités d'alerte**, **Étiquettes d'alerte**, **Étiquettes du moniteur** | **Contient l'un de**, **Contient tous les** ou **Ne contient aucun de**, appliqués aux valeurs que vous choisissez. |
+| **Type de moniteur**, dans les règles d'étiquettes et de regroupement | **Égal à** ou **Différent de**, appliqué au type que vous choisissez. |
 | **Titre de l'alerte**, **Description de l'alerte**, **Nom du moniteur**, **Description du moniteur** | **Contient**, **Ne contient pas**, **Égal à**, **Différent de**, **Commence par**, **Se termine par**, sans tenir compte de la casse, ou **Correspond au modèle** et **Ne correspond pas au modèle**, pour une expression régulière ou un joker `*`. |
 
 Avec deux conditions ou plus, choisissez **Toutes requises**, où chacune doit être remplie, ou **Au moins une requise**, où une seule suffit. Les règles d'épisode portent, elles, sur la gravité, les étiquettes, le titre et la description d'un épisode.

@@ -104,8 +104,14 @@ fn worker_template_step_sync_preserves_targets_and_do_not_sync_fields() {
             "networkDeviceMonitor": { "networkDeviceId": "real-router-9", "snmpVersion": "v2c" }
         }]
     });
-    let synced_nd = worker_build_synced_steps("Network Device", &tpl_nd, Some(&cur_nd), None)
-        .unwrap_or_default();
+    let synced_nd = worker_build_synced_steps(
+        "Network Device",
+        &tpl_nd,
+        Some(&cur_nd),
+        None,
+        Targets::OfTheTemplate,
+    )
+    .unwrap_or_default();
     assert_eq!(
         synced_nd["monitorStepsInstanceArray"][0]["networkDeviceMonitor"]["networkDeviceId"],
         "real-router-9"
@@ -128,9 +134,14 @@ fn worker_template_step_sync_preserves_targets_and_do_not_sync_fields() {
             "monitorDestination": { "_type": "URL", "value": "http://10.0.5.9/old" }
         }]
     });
-    let synced_web =
-        worker_build_synced_steps("Website", &tpl_web, Some(&cur_web), Some("dev-123"))
-            .unwrap_or_default();
+    let synced_web = worker_build_synced_steps(
+        "Website",
+        &tpl_web,
+        Some(&cur_web),
+        Some("dev-123"),
+        Targets::OfTheTemplate,
+    )
+    .unwrap_or_default();
     assert_eq!(
         synced_web["monitorStepsInstanceArray"][0]["monitorDestination"]["value"],
         "https://10.0.5.9:8443/health?token={{monitorSecrets.ApiKey}}"
@@ -209,8 +220,14 @@ fn template_sync_helpers_cover_url_rewrite_do_not_sync_paths_and_edge_cases() {
             "requestBody": "{\"keep\":true}"
         }]
     });
-    let synced_api =
-        worker_build_synced_steps("API", &tpl_api, Some(&cur_api), None).unwrap_or_default();
+    let synced_api = worker_build_synced_steps(
+        "API",
+        &tpl_api,
+        Some(&cur_api),
+        None,
+        Targets::OfTheTemplate,
+    )
+    .unwrap_or_default();
     assert_eq!(
         synced_api["monitorStepsInstanceArray"][0]["requestHeaders"]["X-Custom"],
         "keep"
@@ -236,6 +253,7 @@ fn template_sync_helpers_cover_url_rewrite_do_not_sync_paths_and_edge_cases() {
             &json!({ "monitorStepsInstanceArray": [template] }),
             Some(&json!({ "monitorStepsInstanceArray": [own.clone()] })),
             None,
+            Targets::OfTheTemplate,
         );
         assert_eq!(synced, Ok(json!({ "monitorStepsInstanceArray": [own] })));
     }
@@ -246,7 +264,14 @@ fn template_sync_helpers_cover_url_rewrite_do_not_sync_paths_and_edge_cases() {
             { "id": "s2" }
         ]
     });
-    assert!(worker_build_synced_steps("API", &tpl_api, Some(&two_steps), None).is_err());
+    assert!(worker_build_synced_steps(
+        "API",
+        &tpl_api,
+        Some(&two_steps),
+        None,
+        Targets::OfTheTemplate
+    )
+    .is_err());
 
     // Network device multi-step / missing device / auto_dev_id provenance.
     let tpl_nd = json!({
@@ -255,9 +280,14 @@ fn template_sync_helpers_cover_url_rewrite_do_not_sync_paths_and_edge_cases() {
             "networkDeviceMonitor": { "networkDeviceId": "tpl-dev", "snmpVersion": "v3" }
         }]
     });
-    let synced_auto =
-        worker_build_synced_steps("Network Device", &tpl_nd, None, Some("auto-dev-7"))
-            .unwrap_or_default();
+    let synced_auto = worker_build_synced_steps(
+        "Network Device",
+        &tpl_nd,
+        None,
+        Some("auto-dev-7"),
+        Targets::OfTheTemplate,
+    )
+    .unwrap_or_default();
     assert_eq!(
         synced_auto["monitorStepsInstanceArray"][0]["networkDeviceMonitor"]["networkDeviceId"],
         "auto-dev-7"
@@ -269,9 +299,23 @@ fn template_sync_helpers_cover_url_rewrite_do_not_sync_paths_and_edge_cases() {
             { "id": "s2", "networkDeviceMonitor": { "networkDeviceId": "dev-b" } }
         ]
     });
-    assert!(worker_build_synced_steps("Network Device", &tpl_nd, Some(&multi_nd), None).is_err());
+    assert!(worker_build_synced_steps(
+        "Network Device",
+        &tpl_nd,
+        Some(&multi_nd),
+        None,
+        Targets::OfTheTemplate
+    )
+    .is_err());
     // Missing network device fails cleanly.
-    assert!(worker_build_synced_steps("Network Device", &tpl_nd, None, None).is_err());
+    assert!(worker_build_synced_steps(
+        "Network Device",
+        &tpl_nd,
+        None,
+        None,
+        Targets::OfTheTemplate
+    )
+    .is_err());
 
     // Ping / Port destination preservation.
     let tpl_ping = json!({
@@ -288,8 +332,14 @@ fn template_sync_helpers_cover_url_rewrite_do_not_sync_paths_and_edge_cases() {
             "monitorDestinationPort": 8443
         }]
     });
-    let synced_ping = worker_build_synced_steps("Port", &tpl_ping, Some(&cur_ping), Some("dev-1"))
-        .unwrap_or_default();
+    let synced_ping = worker_build_synced_steps(
+        "Port",
+        &tpl_ping,
+        Some(&cur_ping),
+        Some("dev-1"),
+        Targets::OfTheTemplate,
+    )
+    .unwrap_or_default();
     assert_eq!(
         synced_ping["monitorStepsInstanceArray"][0]["monitorDestination"],
         "10.20.30.40"
@@ -1037,7 +1087,13 @@ fn template_sync_remaining_paths_and_errors() {
             "requestBody": "keep-me"
         }]
     });
-    let merged = worker_build_synced_steps("API", &single_tpl, Some(&single_cur), None);
+    let merged = worker_build_synced_steps(
+        "API",
+        &single_tpl,
+        Some(&single_cur),
+        None,
+        Targets::OfTheTemplate,
+    );
     assert_eq!(
         merged
             .ok()
@@ -1053,25 +1109,55 @@ fn template_sync_remaining_paths_and_errors() {
             { "id": "dup" }
         ]
     });
-    assert!(worker_build_synced_steps("API", &dup_tpl, Some(&single_cur), None).is_err());
+    assert!(worker_build_synced_steps(
+        "API",
+        &dup_tpl,
+        Some(&single_cur),
+        None,
+        Targets::OfTheTemplate
+    )
+    .is_err());
 
     // Network Device empty steps / missing networkDeviceMonitor object errors.
     let empty_nd = json!({ "monitorStepsInstanceArray": [] });
-    assert!(worker_build_synced_steps("Network Device", &empty_nd, None, Some("dev-1")).is_err());
+    assert!(worker_build_synced_steps(
+        "Network Device",
+        &empty_nd,
+        None,
+        Some("dev-1"),
+        Targets::OfTheTemplate
+    )
+    .is_err());
     let bad_nd = json!({ "monitorStepsInstanceArray": [{ "id": "s1" }] });
-    assert!(worker_build_synced_steps("Network Device", &bad_nd, None, Some("dev-1")).is_err());
+    assert!(worker_build_synced_steps(
+        "Network Device",
+        &bad_nd,
+        None,
+        Some("dev-1"),
+        Targets::OfTheTemplate
+    )
+    .is_err());
 
     // Device-provisioned Website with string destination & missing host error; Ping with missing dest & object dest.
     let str_web_tpl = json!({ "monitorStepsInstanceArray": [{ "id": "s1", "monitorDestination": "https://tpl.example/a" }] });
     let no_host_cur =
         json!({ "monitorStepsInstanceArray": [{ "id": "s1", "monitorDestination": "not-a-url" }] });
-    assert!(
-        worker_build_synced_steps("Website", &str_web_tpl, Some(&no_host_cur), Some("dev-1"))
-            .is_err()
-    );
+    assert!(worker_build_synced_steps(
+        "Website",
+        &str_web_tpl,
+        Some(&no_host_cur),
+        Some("dev-1"),
+        Targets::OfTheTemplate
+    )
+    .is_err());
     let str_web_cur = json!({ "monitorStepsInstanceArray": [{ "id": "s1", "monitorDestination": "http://10.0.0.9/old" }] });
-    let synced_str_web =
-        worker_build_synced_steps("Website", &str_web_tpl, Some(&str_web_cur), Some("dev-1"));
+    let synced_str_web = worker_build_synced_steps(
+        "Website",
+        &str_web_tpl,
+        Some(&str_web_cur),
+        Some("dev-1"),
+        Targets::OfTheTemplate,
+    );
     assert_eq!(
         synced_str_web
             .ok()
@@ -1085,12 +1171,22 @@ fn template_sync_remaining_paths_and_errors() {
         json!({ "monitorStepsInstanceArray": [{ "id": "s1", "monitorDestination": "1.1.1.1" }] });
     let ping_empty_cur =
         json!({ "monitorStepsInstanceArray": [{ "id": "s1", "monitorDestination": "  " }] });
-    assert!(
-        worker_build_synced_steps("Ping", &ping_tpl, Some(&ping_empty_cur), Some("dev-1")).is_err()
-    );
+    assert!(worker_build_synced_steps(
+        "Ping",
+        &ping_tpl,
+        Some(&ping_empty_cur),
+        Some("dev-1"),
+        Targets::OfTheTemplate
+    )
+    .is_err());
     let ping_obj_cur = json!({ "monitorStepsInstanceArray": [{ "id": "s1", "monitorDestination": { "value": "10.9.8.7" } }] });
-    let synced_ping =
-        worker_build_synced_steps("Ping", &ping_tpl, Some(&ping_obj_cur), Some("dev-1"));
+    let synced_ping = worker_build_synced_steps(
+        "Ping",
+        &ping_tpl,
+        Some(&ping_obj_cur),
+        Some("dev-1"),
+        Targets::OfTheTemplate,
+    );
     assert_eq!(
         synced_ping
             .ok()
@@ -1238,6 +1334,8 @@ async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_aut
         ),
         monitoring_interval: None,
         minimum_probe_agreement: None,
+        custom_fields: None,
+        label_ids: Vec::new(),
     };
     // 1. Link with template=None -> failed; already linked with apply=false -> unchanged; apply=true with no ND binding -> skipped.
     let (r_none, _, _) = process_single_monitor_in_template_change(
@@ -1250,7 +1348,7 @@ async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_aut
             target_template_id: Some(tpl_a),
             template: None,
             template_name: "",
-            apply_template_settings: false,
+            brings: None,
             clear_template_settings: false,
             alert_policy_id: None,
         },
@@ -1267,7 +1365,7 @@ async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_aut
             target_template_id: Some(tpl_a),
             template: Some(&loaded_a),
             template_name: "Tpl A",
-            apply_template_settings: false,
+            brings: None,
             clear_template_settings: false,
             alert_policy_id: None,
         },
@@ -1284,7 +1382,7 @@ async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_aut
             target_template_id: Some(tpl_a),
             template: Some(&loaded_a),
             template_name: "Tpl A",
-            apply_template_settings: true,
+            brings: Some(&BroughtSettings::of_a_link()),
             clear_template_settings: false,
             alert_policy_id: None,
         },
@@ -1303,7 +1401,7 @@ async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_aut
             target_template_id: Some(tpl_b),
             template: None,
             template_name: "",
-            apply_template_settings: false,
+            brings: None,
             clear_template_settings: false,
             alert_policy_id: None,
         },
@@ -1320,7 +1418,7 @@ async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_aut
             target_template_id: Some(tpl_a),
             template: None,
             template_name: "",
-            apply_template_settings: false,
+            brings: None,
             clear_template_settings: false,
             alert_policy_id: None,
         },
@@ -1337,7 +1435,7 @@ async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_aut
             target_template_id: Some(tpl_a),
             template: None,
             template_name: "",
-            apply_template_settings: false,
+            brings: None,
             clear_template_settings: false,
             alert_policy_id: None,
         },
@@ -1599,6 +1697,10 @@ async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_aut
         monitor_type: "API".to_string(),
         current_template_id: Some(tpl_b),
         current_steps: Some(crit_steps),
+        current_interval: None,
+        current_probe_agreement: None,
+        current_custom_fields: None,
+        current_label_ids: Vec::new(),
         auto_dev_id: None,
     };
     let (res_skip, _, _) = apply_unlink_template_from_monitor(

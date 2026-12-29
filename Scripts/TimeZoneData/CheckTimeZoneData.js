@@ -1,5 +1,6 @@
 /*
- * Is OneUptime's time zone data as new as IANA's latest tz database release?
+ * Is OneUptime's time zone data as new as IANA's latest tz database release,
+ * and if it is not, is there a release to move to?
  *
  *   node Scripts/TimeZoneData/CheckTimeZoneData.js [--output <directory>]
  *
@@ -28,15 +29,29 @@
  * instants (issue #10039), so no zone reaches the database, whichever
  * Postgres - a node's old image, a managed one - runs it.
  *
- * It reads IANA's latest release (data.iana.org), the release each copy
+ * It reads IANA's latest release (data.iana.org) and the release each copy
  * carries (jiff-tzdb's from the crate the Cargo lockfiles pin, moment's from
- * the npm package the lockfile pins, ClickHouse's by running the image), and
- * writes check.json and issue.md to --output
- * (default output/time-zone-data). It exits 1 when a copy has been behind
- * for longer than GRACE_DAYS since IANA published the release it lacks, or
- * could not be read; upstream projects need a few weeks to ship a release,
- * and the issue ReportTimeZoneData.js keeps lists every copy behind from
- * the first day.
+ * the npm package the lockfile pins, ClickHouse's by running the image). For
+ * a copy that is behind it then reads the later releases of its project:
+ * crates.io's, npm's, and those of the lines ClickHouse still supports. A pin
+ * can only move to a release that exists, so what follows depends on it
+ * (#11829):
+ *
+ *   - a release carries the new data: the pin is to be moved, and the check
+ *     exits 1 once that release has been out for longer than GRACE_DAYS;
+ *   - none does: there is nothing to move to, and nothing fails. But a
+ *     project may never follow (chrono-tz stopped at 2025b, and the server
+ *     was an hour off in British Columbia: #14528), so WAIT_DAYS after
+ *     IANA's release it is something to do too: ask it, or replace it;
+ *   - something could not be read: that is no answer, and it exits 1.
+ *
+ * ClickHouse supports a line ("26.7") for a few months, one with long-term
+ * support for a year, and no new data reaches it after that. So the check
+ * says when the pinned line is no longer supported, and which to move to.
+ *
+ * It writes check.json and issue.md to --output (default
+ * output/time-zone-data), for ReportTimeZoneData.js, which keeps an issue
+ * while there is something to do. GH_TOKEN, when set, reads GitHub's API.
  *
  * Plain CommonJS with no dependencies: the Time Zone Data workflow runs it
  * on a bare runner. Its pure functions are exported for
@@ -49,11 +64,27 @@ const path = require("path");
 
 const REPOSITORY = path.resolve(__dirname, "..", "..");
 
-// How long a copy may lag IANA's latest release before the check fails.
+// How long a release with IANA's latest data may be out before the check
+// fails for the pin that has not moved to it.
 const GRACE_DAYS = 30;
+
+/*
+ * How long a project may take to release IANA's data before waiting for it
+ * is no longer enough. The ones that do follow took up to 98 (moment-timezone
+ * for 2025c) and 71 (jiff-tzdb for 2026b).
+ */
+const WAIT_DAYS = 180;
 
 const IANA_VERSION_URL = "https://data.iana.org/time-zones/tzdb/version";
 const IANA_NEWS_URL = "https://data.iana.org/time-zones/tzdb/NEWS";
+
+const MOMENT_TIMEZONE_URL = "https://registry.npmjs.org/moment-timezone";
+const JIFF_TZDB_URL = "https://index.crates.io/ji/ff/jiff-tzdb";
+
+const GITHUB_API = "https://api.github.com";
+const CLICKHOUSE_FILES = "https://raw.githubusercontent.com/ClickHouse";
+const CLICKHOUSE_SUPPORT_URL = `${CLICKHOUSE_FILES}/ClickHouse/master/SECURITY.md`;
+const CLICKHOUSE_RELEASES_URL = `${CLICKHOUSE_FILES}/ClickHouse/master/utils/list-versions/version_date.tsv`;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -237,18 +268,320 @@ function composeImage(composeText, service) {
   throw new Error(`docker-compose.base.yml's ${service} names no image.`);
 }
 
+// A version of numbers: "0.6.6", "26.7.38.18". Not a pre-release.
+const VERSION = /^\d+(?:\.\d+)+$/;
+
+// Below, at or above 0 as version `a` is older than, the same as or newer
+// than `b`, number by number.
+function compareVersions(a, b) {
+  const left = String(a).split(".").map(Number);
+  const right = String(b).split(".").map(Number);
+
+  for (let index = 0; index < Math.max(left.length, right.length); index++) {
+    const difference = (left[index] || 0) - (right[index] || 0);
+
+    if (difference !== 0) {
+      return difference;
+    }
+  }
+
+  return 0;
+}
+
 /*
- * Each copy against IANA's latest: "current", "behind" (still within the
- * grace period) or "overdue" (behind for longer), or "unread" when the check
- * could not read it.
+ * A project's releases, { version, date }, oldest first. One without its day,
+ * or no release at all, means `where` was not read as it is written.
+ */
+function inOrder(releases, where) {
+  if (releases.length === 0) {
+    throw new Error(`${where} lists no release.`);
+  }
+
+  for (const release of releases) {
+    if (Number.isNaN(Date.parse(release.date))) {
+      throw new Error(`${where} gives no day for ${release.version}.`);
+    }
+  }
+
+  return [...releases].sort((a, b) => {
+    return compareVersions(a.version, b.version);
+  });
+}
+
+// An npm package's releases, from the registry's document of it.
+function npmReleases(documentText) {
+  const document = JSON.parse(documentText);
+
+  return inOrder(
+    Object.entries(document.versions || {})
+      .filter(([version, manifest]) => {
+        return VERSION.test(version) && !manifest.deprecated;
+      })
+      .map(([version]) => {
+        return { version, date: (document.time || {})[version] };
+      }),
+    "npm's registry",
+  );
+}
+
+// A crate's releases, from crates.io's index: a JSON object on every line.
+function crateReleases(indexText) {
+  return inOrder(
+    String(indexText)
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => {
+        return JSON.parse(line);
+      })
+      .filter((release) => {
+        return VERSION.test(release.vers) && !release.yanked;
+      })
+      .map((release) => {
+        return { version: release.vers, date: release.pubtime };
+      }),
+    "crates.io's index",
+  );
+}
+
+// The line a ClickHouse version is of: "26.7.38.18" is of "26.7".
+function clickhouseLine(version) {
+  return String(version).split(".").slice(0, 2).join(".");
+}
+
+/*
+ * ClickHouse's releases, from the list it keeps of them:
+ * "v26.8.80.15-lts<tab>2026-12-29".
+ */
+function clickhouseReleases(listText) {
+  return inOrder(
+    [
+      ...String(listText).matchAll(
+        /^(v(\d+(?:\.\d+){3})-(\w+))\t(\d{4}-\d{2}-\d{2})$/gm,
+      ),
+    ].map(([, tag, version, kind, date]) => {
+      return {
+        version: version,
+        date: date,
+        tag: tag,
+        line: clickhouseLine(version),
+        longTerm: kind === "lts",
+      };
+    }),
+    "ClickHouse's version_date.tsv",
+  );
+}
+
+/*
+ * Whether ClickHouse still fixes each line, from the table of its
+ * SECURITY.md: "| 26.8 | ✔️ |", "| 26.7 | ❌ |", "| 25.* | ❌ |".
+ */
+function clickhouseSupport(securityText) {
+  const support = new Map();
+
+  for (const [, line, mark] of String(securityText).matchAll(
+    /^\|\s*(\d+\.(?:\d+|\*))\s*\|\s*(\S+)\s*\|\s*$/gm,
+  )) {
+    if (!/^[✔✅❌]/u.test(mark)) {
+      throw new Error(`ClickHouse's SECURITY.md says "${mark}" for ${line}.`);
+    }
+
+    support.set(line, !mark.startsWith("❌"));
+  }
+
+  if (![...support.values()].includes(true)) {
+    throw new Error("ClickHouse's SECURITY.md lists no supported line.");
+  }
+
+  return support;
+}
+
+/*
+ * Where a ClickHouse pin can go: { supported, supportedLines, lines }.
+ *
+ *   - supported: whether ClickHouse still fixes the pinned line;
+ *   - supportedLines: every line it fixes, newest first;
+ *   - lines: the ones to move to, best first, each { line, longTerm,
+ *     releases } with its releases after the pinned one, oldest first. The
+ *     pinned line comes first while it is supported; then the lines with
+ *     long-term support, a year of it; then the others, a few months. None
+ *     is older: ClickHouse does not go back a line.
+ */
+function clickhouseMoves(pinned, support, releases) {
+  const pinnedLine = clickhouseLine(pinned);
+  const supported =
+    support.get(pinnedLine) ?? support.get(`${pinnedLine.split(".")[0]}.*`);
+
+  if (supported === undefined) {
+    throw new Error(`ClickHouse's SECURITY.md does not name ${pinnedLine}.`);
+  }
+
+  const supportedLines = [...support.keys()]
+    .filter((line) => {
+      return support.get(line);
+    })
+    .sort((a, b) => {
+      return compareVersions(b, a);
+    });
+
+  const lines = supportedLines
+    .map((line) => {
+      const later = releases.filter((release) => {
+        return (
+          release.line === line && compareVersions(release.version, pinned) > 0
+        );
+      });
+
+      return {
+        line: line,
+        longTerm: later.some((release) => {
+          return release.longTerm;
+        }),
+        releases: later,
+      };
+    })
+    .filter((candidate) => {
+      return candidate.releases.length > 0;
+    });
+
+  const rank = (candidate) => {
+    if (candidate.line === pinnedLine) {
+      return 0;
+    }
+
+    return candidate.longTerm ? 1 : 2;
+  };
+
+  // A stable sort: newest first within a rank, as they are now.
+  lines.sort((a, b) => {
+    return rank(a) - rank(b);
+  });
+
+  if (!supported && lines.length === 0) {
+    throw new Error(
+      `ClickHouse no longer fixes ${pinnedLine}, and its version_date.tsv lists no later release of a line it does.`,
+    );
+  }
+
+  return { supported, supportedLines, lines };
+}
+
+/*
+ * The first of a project's releases, oldest first, that carries `wanted` or
+ * later data, or null when the newest does not. `readData` reads the tz
+ * release of one. The data only gets newer from a release to the next, so
+ * this halves the list: ClickHouse releases a line every day.
+ */
+async function firstWith(releases, wanted, readData) {
+  const carries = async (release) => {
+    return compareReleases(await readData(release), wanted) >= 0;
+  };
+
+  let first = releases.length - 1;
+
+  if (first < 0 || !(await carries(releases[first]))) {
+    return null;
+  }
+
+  let low = 0;
+
+  while (low < first) {
+    const middle = Math.floor((low + first) / 2);
+
+    if (await carries(releases[middle])) {
+      first = middle;
+    } else {
+      low = middle + 1;
+    }
+  }
+
+  return releases[first];
+}
+
+/*
+ * Where a copy behind `wanted` can go, among a project's lines of releases,
+ * best line first (moment-timezone and jiff-tzdb have one): { available,
+ * looked }. `available` is null when no release carries it, else { version,
+ * date } of the first that does, with the newest release of its line, which
+ * is the one to take; `looked` are the newest releases read.
+ */
+async function lookForData(lines, wanted, readData) {
+  const looked = [];
+
+  for (const { line, releases } of lines) {
+    const newest = releases[releases.length - 1];
+    const first = await firstWith(releases, wanted, readData);
+
+    if (first) {
+      return {
+        available: {
+          version: first.version,
+          date: first.date,
+          line: line || null,
+          newest: newest.version,
+        },
+        looked: looked,
+      };
+    }
+
+    if (newest) {
+      looked.push(newest.version);
+    }
+  }
+
+  return { available: null, looked: looked };
+}
+
+/*
+ * One copy, read: the source without its functions, the tz release it
+ * carries, where it can go if that is behind `latest`, and for ClickHouse
+ * how its line stands. `error` is what kept any of it from being read.
+ */
+async function readSource(source, latest) {
+  const { read, look, readLine, ...rest } = source;
+  const result = { ...rest, release: null, error: null };
+
+  try {
+    const release = String((await read()) || "").trim();
+
+    if (!parseRelease(release)) {
+      throw new Error(`"${release}" is not a tz database release.`);
+    }
+
+    result.release = release;
+
+    if (readLine) {
+      result.line = await readLine();
+    }
+
+    if (compareReleases(release, latest.version) < 0) {
+      Object.assign(result, await look(latest.version));
+    }
+  } catch (caught) {
+    result.error = String((caught && caught.message) || caught).slice(0, 500);
+  }
+
+  return result;
+}
+
+/*
+ * Each copy against IANA's latest:
+ *
+ *   - "current";
+ *   - "waiting": behind, and no release carries the data yet; "stalled"
+ *     once that has lasted for longer than waitDays;
+ *   - "behind": behind, and a release to move to exists; "overdue" once it
+ *     has been out for longer than graceDays;
+ *   - "unread": the copy, or what its project has released, could not be
+ *     read, so nobody knows which of these it is.
  */
 function assess(data) {
   const now = new Date(data.now).getTime();
-  const published = new Date(data.latest.published).getTime();
-  const overdueAfter = published + data.graceDays * DAY_MS;
+  const after = (date, days) => {
+    return new Date(new Date(date).getTime() + days * DAY_MS).toISOString();
+  };
 
   const sources = data.sources.map((source) => {
-    if (!source.release || !parseRelease(source.release)) {
+    if (source.error || !parseRelease(source.release)) {
       return { ...source, status: "unread" };
     }
 
@@ -256,42 +589,139 @@ function assess(data) {
       return { ...source, status: "current" };
     }
 
-    return { ...source, status: now > overdueAfter ? "overdue" : "behind" };
+    // Nobody looked for a release: not the same as there being none.
+    if (source.available === undefined) {
+      return { ...source, status: "unread" };
+    }
+
+    if (source.available === null) {
+      const until = after(data.latest.published, data.waitDays);
+
+      return {
+        ...source,
+        until: until,
+        status: now > new Date(until).getTime() ? "stalled" : "waiting",
+      };
+    }
+
+    const until = after(source.available.date, data.graceDays);
+
+    return {
+      ...source,
+      until: until,
+      status: now > new Date(until).getTime() ? "overdue" : "behind",
+    };
   });
 
-  const lagging = sources.filter((source) => {
-    return source.status === "behind" || source.status === "overdue";
-  });
+  const count = (...statuses) => {
+    return sources.filter((source) => {
+      return statuses.includes(source.status);
+    }).length;
+  };
 
   return {
     latest: data.latest,
     graceDays: data.graceDays,
-    failsFrom: new Date(overdueAfter).toISOString(),
+    waitDays: data.waitDays,
     sources: sources,
-    lagging: lagging.length,
-    fails: sources.some((source) => {
-      return source.status === "overdue" || source.status === "unread";
-    }),
+    lagging: count("behind", "overdue", "waiting", "stalled"),
+    toDo: sources.length - count("current", "waiting"),
+    fails: count("overdue", "unread") > 0,
   };
 }
 
 const STATUS_WORDS = {
   current: "Current",
+  waiting: "Not released yet",
+  stalled: "Still not released",
   behind: "Behind",
   overdue: "Behind for too long",
   unread: "Could not be read",
 };
 
-// The issue's text: every copy, its release, and how to bring it up to date.
+// "26.12, 26.11 and 26.8".
+function listed(items) {
+  return items.length < 2
+    ? items.join("")
+    : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
+}
+
+// The release that carries the new data, and the one to take.
+function availableText(source, latest) {
+  const { version, date, line, newest } = source.available;
+  const parts = [
+    `${version}, of ${String(date).slice(0, 10)}, is the first release${line ? ` of its ${line} line` : ""} with ${latest.version}${newest === version ? "" : `, and ${newest} the newest`}`,
+  ];
+
+  if (line && line !== source.line.pinned) {
+    parts.push(
+      source.line.supported
+        ? `${source.line.pinned}, the line pinned, has no release with it yet, but still gets fixes, so one may come`
+        : `${source.line.pinned}, the line pinned, will never have one`,
+    );
+  }
+
+  return parts.join(". ");
+}
+
+// What there is to do, or to wait for, about one copy that is not current.
+function sourceText(source, check) {
+  const { latest } = check;
+  const until = source.until ? source.until.slice(0, 10) : "";
+  const text = {
+    unread: () => {
+      return `${source.release ? `carries ${source.release}, and what its project has released since could not be read` : "could not be read"}, so nobody knows whether there is something to do: \`${String(
+        source.error,
+      )
+        .replace(/[`\s]+/g, " ")
+        .trim()}\`.`;
+    },
+    waiting: () => {
+      return `no release carries ${latest.version} yet${source.looked.length > 0 ? ` (read: ${listed(source.looked)})` : ""}. If there is still none on ${until}, that is something to do too: a project may have stopped following IANA.`;
+    },
+    stalled: () => {
+      return `no release carries ${latest.version}, more than ${check.waitDays} days after IANA's${source.looked.length > 0 ? ` (read: ${listed(source.looked)})` : ""}. Ask its project for one, or read the zones from another copy, as the server did when chrono-tz stopped at 2025b (#14528).`;
+    },
+    behind: () => {
+      return `${availableText(source, latest)}. To move there, ${source.update} The workflow fails from ${until} if it has not moved.`;
+    },
+    overdue: () => {
+      return `${availableText(source, latest)}. To move there, ${source.update} The workflow has failed since ${until}.`;
+    },
+  }[source.status];
+
+  return `- **${source.name}** (${source.where}): ${text()}`;
+}
+
+/*
+ * The text of the run's summary and of the issue: every copy and its release,
+ * what there is to do, what there is to wait for, and a pinned ClickHouse
+ * line that is no longer supported.
+ */
 function issueBody(check) {
+  const { latest, sources } = check;
+  const withStatus = (...statuses) => {
+    return sources.filter((source) => {
+      return statuses.includes(source.status);
+    });
+  };
+  let standing = "";
+
+  if (check.toDo === 0) {
+    standing =
+      check.lagging > 0
+        ? " There is nothing to do yet: no release carries the new data."
+        : " There is nothing to do.";
+  }
+
   const lines = [
-    `IANA's latest time zone database release is **${check.latest.version}**, of ${check.latest.date}. ${check.lagging} of the ${check.sources.length} copies of the tz database OneUptime computes and shows times with ${check.lagging === 1 ? "is" : "are"} older.`,
+    `IANA's latest time zone database release is **${latest.version}**, of ${latest.date}. ${check.lagging} of the ${sources.length} copies of the tz database OneUptime computes and shows times with ${check.lagging === 1 ? "is" : "are"} older.${standing}`,
     "",
     "| Copy | What it does | Release | Status |",
     "| --- | --- | --- | --- |",
   ];
 
-  for (const source of check.sources) {
+  for (const source of sources) {
     lines.push(
       `| ${source.name} | ${source.role} | ${source.release || "?"} | ${STATUS_WORDS[source.status]} |`,
     );
@@ -299,43 +729,42 @@ function issueBody(check) {
 
   lines.push("");
   lines.push(
-    `A copy behind IANA's latest release computes or shows times wrong wherever that release changed a zone's rules (see the release notes: https://www.iana.org/time-zones). The Time Zone Data workflow fails from ${check.failsFrom.slice(0, 10)} (${check.graceDays} days after the release) while a copy is still behind, and closes this issue once every copy is current.`,
+    `A copy behind IANA's latest release computes or shows times wrong wherever that release changed a zone's rules (see the release notes: https://www.iana.org/time-zones). The Time Zone Data workflow keeps an issue while there is something to do about that, fails once a release with the new data has been out for ${check.graceDays} days, and closes the issue once nothing is left to do.`,
   );
 
-  const lagging = check.sources.filter((source) => {
-    return source.status !== "current";
-  });
-
-  if (lagging.length > 0) {
-    lines.push("");
-    lines.push("### How to update them");
-    lines.push("");
-
-    // One line per way to update: copies updated the same way share theirs.
-    const byUpdate = new Map();
-
-    for (const source of lagging) {
-      byUpdate.set(source.update, [
-        ...(byUpdate.get(source.update) || []),
-        source,
-      ]);
-    }
-
-    for (const [update, sources] of byUpdate) {
-      const names = sources
-        .map((source) => {
-          return `**${source.name}**`;
-        })
-        .join(", ");
-
-      lines.push(`- ${names} (${sources[0].where}): ${update}`);
+  for (const [title, listedSources] of [
+    ["To do", withStatus("unread", "overdue", "behind", "stalled")],
+    ["Waiting for a release", withStatus("waiting")],
+  ]) {
+    if (listedSources.length > 0) {
+      lines.push("", `### ${title}`, "");
+      lines.push(
+        ...listedSources.map((source) => {
+          return sourceText(source, check);
+        }),
+      );
     }
   }
 
-  lines.push("");
-  lines.push(
-    "The tests that pin British Columbia's 2026b change (issue #9999): `packages/Common/Tests/Types/TimezoneBritishColumbia.test.ts` (moment-timezone) and `rust/crates/ou-tz/tests/british_columbia.rs` (the server's, jiff-tzdb).",
-  );
+  for (const { name, line } of sources) {
+    if (line && !line.supported) {
+      const { moveTo } = line;
+
+      lines.push(
+        "",
+        `### ClickHouse ${line.pinned} gets no fixes any more`,
+        "",
+        `ClickHouse fixes ${listed(line.supportedLines)} (its [SECURITY.md](https://github.com/ClickHouse/ClickHouse/blob/master/SECURITY.md)), so no later time zone data reaches ${name}, nor any other fix. The line to move to is **${moveTo.line}**, the newest${moveTo.longTerm ? " with long-term support" : ""}, now at ${moveTo.newest}. \`SUPPORTED_DATASTORE_VERSIONS\` (packages/Common/Types/Datastore/SupportedVersions.ts) and the upgrade guide's "Supported versions" move with it.`,
+      );
+    }
+  }
+
+  if (check.toDo > 0) {
+    lines.push("");
+    lines.push(
+      "The tests that pin British Columbia's 2026b change (issue #9999): `packages/Common/Tests/Types/TimezoneBritishColumbia.test.ts` (moment-timezone) and `rust/crates/ou-tz/tests/british_columbia.rs` (the server's, jiff-tzdb).",
+    );
+  }
 
   return `${lines.join("\n")}\n`;
 }
@@ -353,14 +782,64 @@ function run(command, args, options = {}) {
     .trim();
 }
 
+// The text at a URL, asked for up to three times: a check that fails for a
+// network's bad moment sends someone to look for nothing.
 async function fetchText(url) {
-  const response = await fetch(url, { redirect: "follow" });
+  const headers = {};
 
-  if (!response.ok) {
-    throw new Error(`${url} answered ${response.status}.`);
+  if (process.env.GH_TOKEN && url.startsWith(`${GITHUB_API}/`)) {
+    headers.Authorization = `Bearer ${process.env.GH_TOKEN}`;
   }
 
-  return await response.text();
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const response = await fetch(url, {
+        headers: headers,
+        redirect: "follow",
+        signal: AbortSignal.timeout(60 * 1000),
+      });
+
+      if (!response.ok) {
+        throw new Error(`it answered ${response.status}`);
+      }
+
+      return await response.text();
+    } catch (error) {
+      if (attempt === 3) {
+        throw new Error(
+          `${url} could not be read: ${(error.cause && error.cause.message) || error.message}.`,
+        );
+      }
+
+      await new Promise((resolve) => {
+        setTimeout(resolve, 5 * 1000);
+      });
+    }
+  }
+}
+
+/*
+ * The tz release a ClickHouse release is built with: `testdata/version` of
+ * the cctz that its tag holds as a submodule, which is where its build takes
+ * TZDATA_VERSION from (contrib/cctz-cmake/CMakeLists.txt). So no image has to
+ * be pulled for each line, and for each release of one.
+ */
+async function clickhouseDataRelease(release) {
+  const submodule = JSON.parse(
+    await fetchText(
+      `${GITHUB_API}/repos/ClickHouse/ClickHouse/contents/contrib/cctz?ref=${release.tag}`,
+    ),
+  );
+
+  if (submodule.type !== "submodule") {
+    throw new Error(`ClickHouse ${release.version} has no contrib/cctz.`);
+  }
+
+  return (
+    await fetchText(
+      `${CLICKHOUSE_FILES}/cctz/${submodule.sha}/testdata/version`,
+    )
+  ).trim();
 }
 
 // The tz release a moment-timezone version bundles, from its npm package.
@@ -460,6 +939,19 @@ function sourcesToRead() {
   );
   const momentVersion = momentTimezoneVersionFromLockfile(lockfile);
   const clickhouseImage = composeImage(compose, "clickhouse");
+  const clickhouseVersion = clickhouseImage.split(":").pop();
+  const after = (releases, pinned) => {
+    return releases.filter((release) => {
+      return compareVersions(release.version, pinned) > 0;
+    });
+  };
+  const readClickhouseMoves = async () => {
+    return clickhouseMoves(
+      clickhouseVersion,
+      clickhouseSupport(await fetchText(CLICKHOUSE_SUPPORT_URL)),
+      clickhouseReleases(await fetchText(CLICKHOUSE_RELEASES_URL)),
+    );
+  };
 
   // Each jiff-tzdb version, and the lockfiles that pin it.
   const jiffTzdbLockfiles = new Map();
@@ -488,9 +980,20 @@ function sourcesToRead() {
         role: "The server's rotations, handoffs, restrictions, maintenance windows, reports, summaries and status page days, and the dates it writes in the reader's zone",
         where: lockfiles.join(", "),
         update:
-          "move jiff-tzdb to the first release whose VERSION is the new release (https://crates.io/crates/jiff-tzdb/versions: one comes out for every IANA release), with `cargo update -p jiff-tzdb` in rust/ and ee/Rust/, which rust/crates/ou-tz reads.",
+          "run `cargo update -p jiff-tzdb` in rust/ and ee/Rust/: rust/crates/ou-tz reads it.",
         read: () => {
           return jiffTzdbDataRelease(version);
+        },
+        look: async (wanted) => {
+          const releases = crateReleases(await fetchText(JIFF_TZDB_URL));
+
+          return lookForData(
+            [{ releases: after(releases, version) }],
+            wanted,
+            (release) => {
+              return jiffTzdbDataRelease(release.version);
+            },
+          );
         },
       };
     }),
@@ -499,17 +1002,27 @@ function sourcesToRead() {
       role: "Times the Dashboard, status pages and the other browser bundles show and take in the reader's zone",
       where: "packages/Common/package.json",
       update:
-        "bump moment-timezone to the first release whose changelog says it carries the new release (https://github.com/moment/moment-timezone/blob/develop/changelog.md), in packages/Common/package.json and the lockfile of every package that links Common.",
+        "bump it in packages/Common/package.json and in the lockfile of every package that links Common.",
       read: () => {
         return momentDataRelease(momentVersion);
       },
+      look: async (wanted) => {
+        const releases = npmReleases(await fetchText(MOMENT_TIMEZONE_URL));
+
+        return lookForData(
+          [{ releases: after(releases, momentVersion) }],
+          wanted,
+          (release) => {
+            return momentDataRelease(release.version);
+          },
+        );
+      },
     },
     {
-      name: `ClickHouse ${clickhouseImage.split(":").pop()}`,
+      name: `ClickHouse ${clickhouseVersion}`,
       role: "Charts' days, weeks and months in the reader's zone",
       where: "docker-compose.base.yml, HelmChart/Public/oneuptime/values.yaml",
-      update:
-        "move the pin to a ClickHouse patch whose TZDATA_VERSION (SELECT value FROM system.build_options WHERE name = 'TZDATA_VERSION') is the new release, in docker-compose.base.yml, the Helm chart's clickhouse and clickhouseOperator images, .github/workflows/test.app.yaml and .oss-scanner/Dockerfile.",
+      update: `change the pin wherever \`git grep -F ${clickhouseVersion}\` finds it: Docker Compose, the Helm chart's clickhouse and clickhouseOperator images, the Rust workflow, the scanner's Dockerfile and the docs.`,
       // A pinned patch, never pushed again, so mirror.gcr.io's copy is the
       // one people pull, without Docker Hub's anonymous pull limit.
       image: mirrorImage(clickhouseImage),
@@ -519,6 +1032,29 @@ function sourcesToRead() {
           "-q",
           "SELECT value FROM system.build_options WHERE name = 'TZDATA_VERSION'",
         ]);
+      },
+      readLine: async () => {
+        const { supported, supportedLines, lines } =
+          await readClickhouseMoves();
+        const [best] = lines;
+
+        return {
+          pinned: clickhouseLine(clickhouseVersion),
+          supported: supported,
+          supportedLines: supportedLines,
+          moveTo: best
+            ? {
+                line: best.line,
+                longTerm: best.longTerm,
+                newest: best.releases[best.releases.length - 1].version,
+              }
+            : null,
+        };
+      },
+      look: async (wanted) => {
+        const { lines } = await readClickhouseMoves();
+
+        return lookForData(lines, wanted, clickhouseDataRelease);
       },
     },
   ];
@@ -536,26 +1072,18 @@ async function main() {
     await fetchText(IANA_NEWS_URL),
   );
 
-  const sources = sourcesToRead().map((source) => {
-    let release = null;
-    let error = null;
+  const sources = [];
 
-    try {
-      release = String(source.read() || "").trim() || null;
-    } catch (caught) {
-      error = String((caught && caught.message) || caught).slice(0, 500);
-    }
-
-    const { read, ...rest } = source;
-
-    return { ...rest, release: release, error: error };
-  });
+  for (const source of sourcesToRead()) {
+    sources.push(await readSource(source, latest));
+  }
 
   const check = assess({
     latest: latest,
     sources: sources,
     now: new Date().toISOString(),
     graceDays: GRACE_DAYS,
+    waitDays: WAIT_DAYS,
   });
 
   fs.mkdirSync(output, { recursive: true });
@@ -569,17 +1097,11 @@ async function main() {
     fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, issueBody(check));
   }
 
-  for (const source of check.sources) {
-    console.log(
-      `${STATUS_WORDS[source.status].padEnd(19)} ${source.release || "?"}  ${source.name}${source.error ? ` (${source.error})` : ""}`,
-    );
-  }
-
-  console.log(`IANA's latest release: ${latest.version} (${latest.date}).`);
+  console.log(issueBody(check));
 
   if (check.fails) {
     console.error(
-      `A copy of the tz database is behind ${latest.version} for more than ${GRACE_DAYS} days, or could not be read: see ${path.join(output, "issue.md")}.`,
+      `A copy of the tz database has not moved to a release with ${latest.version} that has been out for more than ${GRACE_DAYS} days, or something could not be read: see "To do" above.`,
     );
     process.exitCode = 1;
   }
@@ -588,16 +1110,23 @@ async function main() {
 module.exports = {
   CARGO_LOCKFILES,
   GRACE_DAYS,
+  WAIT_DAYS,
   assess,
+  clickhouseMoves,
+  clickhouseReleases,
+  clickhouseSupport,
   compareReleases,
   composeImage,
+  crateReleases,
   issueBody,
   jiffTzdbReleaseFromTzname,
   jiffTzdbVersionsFromCargoLock,
   mirrorImage,
   momentTimezoneVersionFromLockfile,
+  npmReleases,
   parseRelease,
   readIanaRelease,
+  readSource,
   sourcesToRead,
 };
 

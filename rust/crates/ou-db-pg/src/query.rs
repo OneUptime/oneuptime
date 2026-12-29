@@ -817,8 +817,14 @@ fn push_sort_items(
 
 /// The columns that hold one of a few words with an order of their own, the least first: a list is
 /// sorted by a word's place in it, not by its letters, which put Low between High and Medium.
-const WORDS_IN_ORDER: [(&str, &str, &str); 1] =
-    [("AIInsight", "severity", "'Low', 'Medium', 'High'")];
+const WORDS_IN_ORDER: [(&str, &str, &str); 2] = [
+    ("AIInsight", "severity", "'Low', 'Medium', 'High'"),
+    (
+        "IncidentPostmortemActionItem",
+        "priority",
+        "'Low', 'Medium', 'High'",
+    ),
+];
 
 /// Column value expression for a leaf sort column on `alias` (either `t0` or a `LEFT JOIN`ed
 /// `srtN` alias). When `via_left_join` is true, `WORDS_IN_ORDER` preserves `NULL` when the
@@ -3932,16 +3938,41 @@ mod tests {
     }
 
     #[test]
-    fn a_severity_word_sorts_by_its_place_and_not_by_its_letters(
+    fn a_word_with_a_place_sorts_by_it_and_not_by_its_letters(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let insight = find_pg_table("AIInsight").ok_or("AIInsight")?;
-        let sort = json!({"severity": "DESC", "title": "ASC"});
-        let keys = ["severity".to_string(), "title".to_string()];
-        let (_, sql) = compile_sort_with_order(insight, "t0", sort.as_object(), Some(&keys))?;
-        assert_eq!(
-            sql,
-            "COALESCE(array_position(ARRAY['Low', 'Medium', 'High'], t0.\"severity\"::text), 0) DESC, t0.\"title\" ASC, t0.\"_id\" ASC"
-        );
+        for (table, column) in [
+            ("AIInsight", "severity"),
+            ("IncidentPostmortemActionItem", "priority"),
+        ] {
+            let table = find_pg_table(table).ok_or(table)?;
+            let sort = json!({column: "DESC", "title": "ASC"});
+            let keys = [column.to_string(), "title".to_string()];
+            let (_, sql) = compile_sort_with_order(table, "t0", sort.as_object(), Some(&keys))?;
+            assert_eq!(
+                sql,
+                format!("COALESCE(array_position(ARRAY['Low', 'Medium', 'High'], t0.\"{column}\"::text), 0) DESC, t0.\"title\" ASC, t0.\"_id\" ASC")
+            );
+        }
+        Ok(())
+    }
+
+    /// Each word a list is ordered by is one its column takes, and each it takes has a place.
+    #[test]
+    fn the_words_in_order_are_the_ones_their_columns_take() -> Result<(), Box<dyn std::error::Error>>
+    {
+        for (table, column, words) in WORDS_IN_ORDER {
+            let column = find_pg_table(table)
+                .and_then(|table| table.find_column(column))
+                .ok_or(column)?;
+            let mut placed: Vec<&str> = words
+                .split(", ")
+                .map(|word| word.trim_matches('\''))
+                .collect();
+            let mut taken = column.values_it_takes().to_vec();
+            placed.sort_unstable();
+            taken.sort_unstable();
+            assert_eq!(placed, taken, "{table}");
+        }
         Ok(())
     }
 

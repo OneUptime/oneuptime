@@ -31,7 +31,7 @@ import SessionReplayMaskingMode from "../../../Types/Rum/SessionReplayMaskingMod
  * THEM (#6768, #6635), drawn from the Dashboard's shipped locale files.
  *
  * The player counted a session's browser tabs with "{{count}} open", the
- * key the Home page counts open incidents with, so Japanese and Chinese
+ * key the Home page counted open incidents with, so Japanese and Chinese
  * read "3 tabs · 2 unresolved" and Spanish counted the (feminine) tabs as
  * "abiertos". A tab's tooltip and the picker's headings named its state
  * with the bare "Open", the key every Open button reads: German
@@ -208,20 +208,21 @@ describe("a session's tabs, counted in the tabs' own words", () => {
     },
   );
 
-  test("never in the Home page's words for open incidents", async () => {
-    for (const language of ["es", "ja", "zh-CN"]) {
+  test("never in the words for open incidents", async () => {
+    for (const [language, openIncidents] of [
+      ["es", "2 abiertos"],
+      ["ja", "未解決 2 件"],
+      ["zh-CN", "2 项未解决"],
+    ] as Array<[string, string]>) {
       await readIn(language);
       renderSwitcher(eightTabs());
 
       const summary: string =
         screen.getByTestId("replay-tab-summary").textContent || "";
 
-      // ja 未解決 2 件, zh-CN 2 项未解决, es "2 abiertos": incidents, not tabs.
       expect({ language, summary }).not.toEqual({
         language,
-        summary: expect.stringContaining(
-          worded(language, "{{count}} open", { count: "2" }),
-        ),
+        summary: expect.stringContaining(openIncidents),
       });
       expect(summary).toContain(
         worded(language, "{{count}} still open", { count: "2" }),

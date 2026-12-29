@@ -1,6 +1,7 @@
 import BadDataException from "../../../Types/Exception/BadDataException";
 import MonitorTemplateSyncFieldUtil, {
   MonitorTemplateSyncField,
+  TARGET_FIELDS,
 } from "../../../Types/Monitor/MonitorTemplateSyncField";
 import MonitorType, {
   MonitorTypeHelper,
@@ -23,8 +24,33 @@ const WITHOUT_SETTINGS: Array<MonitorType> = [
   MonitorType.NetworkDevice,
 ];
 
+/*
+ * The types whose steps have settings and none of them names a thing to
+ * watch: a script reaches what it reaches in its code, and a query of
+ * telemetry says which services it reads as part of what it asks.
+ */
+const WITHOUT_TARGETS: Array<MonitorType> = [
+  MonitorType.CustomJavaScriptCode,
+  MonitorType.SyntheticMonitor,
+  MonitorType.Logs,
+  MonitorType.Metrics,
+  MonitorType.Traces,
+  MonitorType.Exceptions,
+  MonitorType.Profiles,
+  MonitorType.SecurityEvents,
+  MonitorType.Llm,
+];
+
 function pathsOf(monitorType: MonitorType): Array<string> {
   return MonitorTemplateSyncFieldUtil.getFields(monitorType).map(
+    (field: MonitorTemplateSyncField): string => {
+      return field.path;
+    },
+  );
+}
+
+function targetsOf(monitorType: MonitorType): Array<string> {
+  return MonitorTemplateSyncFieldUtil.getTargetFields(monitorType).map(
     (field: MonitorTemplateSyncField): string => {
       return field.path;
     },
@@ -68,6 +94,40 @@ describe("MonitorTemplateSyncFieldUtil", () => {
       }
     }
     expect(taken).toEqual(offered);
+  });
+
+  /*
+   * A sync asked for in the Dashboard leaves each monitor what it watches
+   * (#16490). A new type that is on neither list is one whose monitors would
+   * all be given the template's own address.
+   */
+  test("every type with settings says what its monitors watch, or is known to name nothing", (): void => {
+    const without: Array<MonitorType> = Object.values(MonitorType).filter(
+      (monitorType: MonitorType): boolean => {
+        return targetsOf(monitorType).length === 0;
+      },
+    );
+
+    expect(without.sort()).toEqual(
+      [...WITHOUT_SETTINGS, ...WITHOUT_TARGETS].sort(),
+    );
+    expect(targetsOf(MonitorType.Ping)).toEqual(["monitorDestination"]);
+    expect(targetsOf(MonitorType.Port)).toEqual([
+      "monitorDestination",
+      "monitorDestinationPort",
+    ]);
+    expect(targetsOf(MonitorType.API)).toEqual(["monitorDestination"]);
+  });
+
+  test("every target is a field of some type, listed once", (): void => {
+    const offered: Array<string> = Object.values(MonitorType).flatMap(pathsOf);
+
+    expect(new Set(TARGET_FIELDS).size).toBe(TARGET_FIELDS.length);
+    expect(
+      TARGET_FIELDS.filter((target: string): boolean => {
+        return !offered.includes(target);
+      }),
+    ).toEqual([]);
   });
 
   test("the documentation names every type with settings to leave", (): void => {

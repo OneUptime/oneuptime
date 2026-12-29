@@ -251,6 +251,25 @@ Quando uma avaliação demora demais para o seu monitor, o seu resumo avisa voc�
 
 Um décimo deixa a um monitor espaço para crescer dez vezes antes que as suas verificações se sobreponham e fiquem para trás, então você fica sabendo cedo. Abaixo de 5 segundos, uma verificação está bem, por maior que seja: avaliar 16.000 séries leva cerca de 2,5 segundos. Acima de um minuto, ela ocupa um worker e os bancos de dados que lê durante todo esse tempo, seja qual for o seu intervalo. Para acelerá-la, restrinja os filtros das suas consultas, agrupe por menos atributos ou verifique-a com menos frequência.
 
+## Quando as sondas verificam
+
+Uma sonda não verifica todos os seus monitores no mesmo momento. Cada monitor tem seu próprio minuto no seu intervalo, calculado a partir do ID do monitor: um verificado a cada 5 minutos pode ser verificado em :01, :06 e :11, e outro em :03, :08 e :13. Assim, uma sonda tem mais ou menos o mesmo número de monitores para verificar em cada minuto, em vez de todos os que são verificados a cada 15 minutos ao mesmo tempo, quatro vezes por hora. O minuto continua o mesmo quando o OneUptime reinicia e depois de uma atualização, e todas as sondas de um monitor o verificam no mesmo minuto, para que possam concordar sobre o seu status.
+
+Cada monitor mantém seu intervalo: suas verificações ficam exatamente tão espaçadas quanto antes. O que muda é em que momento do intervalo elas são executadas, e em menos de uma hora: um monitor verificado todos os dias é verificado na primeira hora depois da meia-noite UTC. Um monitor verificado a cada minuto não tem outro minuto para onde ir, e para ele nada muda. A **Visão geral** do monitor mostra quando sua próxima verificação está prevista.
+
+Para que um monitor seja verificado em horários exatos, defina o seu intervalo, pela [API](/docs/api-reference/api-reference) ou pelo [Terraform](/docs/terraform/quick-start), como uma expressão cron que os indique, em UTC. O OneUptime a segue exatamente como está escrita:
+
+| Expressão cron | Quando o monitor é verificado |
+| --- | --- |
+| `0,15,30,45 * * * *` | A cada hora em :00, :15, :30 e :45 |
+| `0 0-23 * * *` | A cada hora, na hora cheia |
+| `0 0 * * 0-6` | Todos os dias às 00:00 |
+| `0 9 * * 1-5` | De segunda a sexta às 09:00 |
+
+Uma que só diz com que frequência é distribuída, pois é o que a lista de intervalos do painel define: `*/15 * * * *`, `0 * * * *`, `0 */6 * * *` ou `0 0 * * *`.
+
+Logo depois de atualizar para uma versão do OneUptime que distribui essas verificações, cada monitor é verificado mais uma vez no horário que o agendamento antigo previa para ele, e a partir daí no seu próprio minuto.
+
 ## Quando os monitores de telemetria verificam
 
 Os monitores que leem telemetria, como os monitores de logs, de métricas, de traces, de Kubernetes, de host e de Docker, não são todos verificados no mesmo momento. Cada um tem seu próprio momento no seu intervalo, calculado a partir do ID do monitor: um monitor verificado a cada minuto é executado no mesmo segundo de cada minuto, um verificado a cada 5 minutos no mesmo momento de cada 5 minutos, e um verificado a cada hora ou com menos frequência dentro dos primeiros 5 minutos da hora ou do dia que seu intervalo indica. O momento continua o mesmo quando o OneUptime reinicia e em cada servidor, de modo que o armazenamento de telemetria é lido aos poucos ao longo do minuto, em vez de por todos os monitores ao mesmo tempo.
@@ -308,6 +327,7 @@ A lista é uma ordem. Onde monitores aparecem juntos, vence o status mais abaixo
 | A lista **Monitores** | O status atual de cada monitor. **Não operacional** lista os monitores em qualquer status exceto o operacional, com um contador vermelho ao lado. Monitores com o monitoramento desligado ficam de fora: nada os verifica, e **Desabilitado** os lista. **Desabilitado** fica sob **Todos os monitores** no menu lateral, com um contador cinza: desligar o monitoramento é uma escolha, não uma falha. Ao lado de **Não operacional**, sob **Atenção necessária**, **Sondas desconectadas** lista os monitores cujas sondas habilitadas estão todas desconectadas, e **Nenhuma sonda habilitada** os monitores que nenhuma sonda habilitada verifica: suas sondas estão todas desabilitadas, ou eles não têm nenhuma. |
 | Páginas de status | A cor de cada linha e sua disponibilidade: só contam contra ela os status em **Conta como indisponibilidade** da página. Uma nova página de status começa com todos os status exceto o operacional. Veja [Escolher o que aparece na página](/docs/status-pages/index#escolher-o-que-aparece-na-página). |
 | Grupos de monitores | O status do grupo: o pior dos seus monitores. Veja [Grupos de monitores](/docs/monitor/monitor-groups). |
+| Sites de rede | A saúde do site em que o monitor está: ali o status dele conta ao lado dos dispositivos de rede. Veja [Monitores em um site](/docs/monitor/network-sites#monitores-em-um-site). |
 | SLOs | A indisponibilidade que um SLO conta, a partir da sua própria lista de status. Veja [Quais status contam como indisponibilidade](/docs/slo/introduction#quais-status-contam-como-indisponibilidade). |
 | Dependências | Se um monitor pai segura os incidentes e alertas dos monitores que dependem dele: por padrão, enquanto ele estiver em um status offline. |
 

@@ -216,21 +216,24 @@ To change many at once, select them and open **Bulk Actions**: **Change Postmort
 
 ## Track action items
 
-A postmortem's action items are what your team will do so the incident does not happen again. Each one is a record on the incident, with an owner, a due date and a status, so none of them stays a line in the note that nobody follows up. The **Action Items** card is under the **Postmortem** card on the incident's **Postmortem** page.
+A postmortem's action items are what your team will do so the incident does not happen again. Each one is a record on the incident, with an owner, a priority, a due date and a status, so none of them stays a line in the note that nobody follows up. The **Action Items** card is under the **Postmortem** card on the incident's **Postmortem** page.
 
 - To add one, type it into the line under the list and click **Add Action Item**.
 - To give one an owner, pick **Assign to Me** or **Assign to Someone Else** in its **⋯** menu.
 - To give one a due date, pick **Edit Action Item** in its **⋯** menu and set its **Due Date**. An open action item past its due date says it is overdue, in red.
+- To say which ones matter most, set their **Priority** in the same dialog: **High**, **Medium** or **Low**. It is optional.
+- To say where the work is tracked, such as a ticket in Jira or ServiceNow, put its address in **Link**, in the same dialog. The action item then shows it as a link, which opens in a new tab. [A workflow can fill it in](#keep-jira-or-servicenow-in-step).
 - To close one, tick its box when it is done. **Mark as Won't Do** in its **⋯** menu closes it when the team decides not to do it, and **Reopen** opens it again. Each says who closed it and when.
 
 The card says how many are done, leaving out the ones marked **Won't Do**. Adding, closing and handing over an action item is recorded in the incident's feed.
 
 ### Track the action items your note lists
 
-OneUptime AI's draft and every postmortem template end with an action items section: a checklist, or a table with `Owner` and `Due Date` columns. When the note has one, the card names the items the incident does not track yet, with a button that tracks them all. Each becomes an action item:
+OneUptime AI's draft and every postmortem template end with an action items section: a checklist, or a table with `Owner`, `Priority` and `Due Date` columns. When the note has one, the card names the items the incident does not track yet, with a button that tracks them all. Each becomes an action item:
 
 - a ticked box is tracked as done;
 - a due date the note writes as a date, such as 2026-11-20, becomes its due date, in your time zone;
+- a priority of `High`, `Medium` or `Low` becomes its priority, and the first link in it becomes its link;
 - an item already tracked, by its title, is left out, so tracking again adds nothing.
 
 The section's heading can be `Action Items`, `Follow-ups`, `Next Steps` or `How We Prevent It`, or the same words in another of the Dashboard's languages.
@@ -253,9 +256,36 @@ On a private incident, the task and its pull request are read only by those who 
 
 ### See every action item
 
-**Incidents → Action Items** lists every postmortem's action items across the project, soonest due first, with each one's incident, owner, due date and status. Filter it by **Status**, **Owner** and **Due Date**, and **View** on a row opens the incident's **Postmortem** page.
+**Incidents → Action Items** lists every postmortem's action items across the project, soonest due first, with each one's incident, owner, priority, due date, status and link. Click the **Priority** column to put the most important ones on top. Filter the list by **Status**, **Owner**, **Priority** and **Due Date**, and **View** on a row opens the incident's **Postmortem** page.
 
 Reading action items takes what reading the incident takes. Adding, changing and deleting them takes the Project Owner, Project Admin, Project Member, Incident Admin or Incident Member role, or a custom role with the matching Postmortem Action Item permission. A private incident's action items, like the incident, are visible only to its owner users, the members of its owner teams, Project Admins and Project Owners.
+
+### Keep Jira or ServiceNow in step
+
+If your team tracks its work in another tool, a [workflow](/docs/workflows/index) opens a ticket there for each action item and puts the ticket's address in its **Link**. OneUptime has no sync of its own: nothing leaves it unless a workflow you turn on sends it.
+
+For Jira, start from two templates, under **Jira** in the **Create a workflow** dialog:
+
+- **Create a Jira issue when a postmortem action item is added** opens an issue for each new action item.
+- **Close the postmortem action item when its Jira issue is done** closes the action item in OneUptime when the work is done in Jira.
+
+[Action item templates](/docs/integrations/jira#action-item-templates) says what each one needs.
+
+For ServiceNow, or any other tool with an API, build the workflow from three blocks:
+
+1. The **On Create Postmortem Action Item** trigger. Under **Fields to pass on**, click **Add field** and pick what the ticket needs, such as **Description** and **Priority**.
+2. An **API Post (JSON)** block that creates the ticket, as [ServiceNow](/docs/integrations/servicenow#create-the-record) shows for an incident. Set its **Identifier** to `create-ticket`.
+3. An **Update One Postmortem Action Item** block that writes the ticket's address back. Set its **Query** to `{"_id": "{{local.components.incident-postmortem-action-item-on-create-1.returnValues.model._id}}"}`, and its **Data (JSON Object)** to:
+
+   ```json
+   {
+     "link": "https://your-instance.service-now.com/incident.do?sys_id={{local.components.create-ticket.returnValues.response-body.result.sys_id}}"
+   }
+   ```
+
+To close the action item from the other tool, let that tool call a second workflow with a **Webhook** trigger, which finds the action item by its `link`, as the second Jira template does.
+
+No workflow starts on the action items of a private incident, so they stay in OneUptime.
 
 ## Postmortems of episodes
 
@@ -283,7 +313,7 @@ Writing `showPostmortemOnStatusPage` as `true` over a written `postmortemNote` p
 
 A postmortem's comments are records of their own, at `/api/incident-postmortem-comment`: each with its `incidentId`, its `note`, the `threadId` of the comment it replies to, the `quotedText` it was left on, the `mentionedUserIds` it tells and, on the comment that starts a thread, `isResolved`. Its versions are at `/api/incident-postmortem-version`: each with its `incidentId`, `markdown`, `name` and `kind` (`Saved`, `EditingSession` or `BeforeReplace`). A version you create keeps the postmortem as it reads at that moment, whatever `markdown` you send.
 
-A postmortem's action items are records of their own, at `/api/incident-postmortem-action-item`: each with its `incidentId`, `title`, `description`, `ownerUserId`, `dueDate` and `status` (`Open`, `Done` or `WontDo`). Workflows can start when one is created, changed or deleted.
+A postmortem's action items are records of their own, at `/api/incident-postmortem-action-item`: each with its `incidentId`, `title`, `description`, `ownerUserId`, `priority` (`High`, `Medium` or `Low`), `dueDate`, `link` (an `http` or `https` address) and `status` (`Open`, `Done` or `WontDo`). Workflows can start when one is created, changed or deleted. A workflow can set these fields too.
 
 ## Troubleshooting
 

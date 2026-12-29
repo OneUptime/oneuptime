@@ -5,6 +5,7 @@ import FieldType from "../Types/FieldType";
 import {
   TABLE_NARROW_BELOW_WIDTH_IN_PX,
   TABLE_NARROW_WINDOW_BELOW_WIDTH_IN_PX,
+  TableFitStep,
 } from "./TableFit";
 
 /*
@@ -28,7 +29,10 @@ export const TABLE_FOLDED_COLUMNS_BELOW_WIDTH_IN_PX: number =
 export interface DrawnTableColumns<T extends GenericObject> {
   // The columns the table draws, in their order.
   columns: Columns<T>;
-  // Whether one was left out, so the cells show its value in their own place.
+  /*
+   * Whether every foldable column was left out, so the page's own cells show
+   * in their own place what the table does not (foldedColumns).
+   */
   areColumnsFolded: boolean;
   /*
    * The columns left out whose values the table shows itself, under another
@@ -38,27 +42,77 @@ export interface DrawnTableColumns<T extends GenericObject> {
 }
 
 /*
- * The columns a table draws. Folded, every one but those marked
- * hideBelowLargeScreen. As cards (a phone's, or a box too narrow for the
- * rows), a column the table folds under another's value (foldInto) is a
- * field of the card again - a card has the room down the page that a row
- * has not - while one the page's own cells show stays folded.
+ * Whether a column folds before the table's others do (Column.foldsFirst).
+ * Only one the table folds itself, under another's value (foldInto): the
+ * page's own cells show what they fold once every foldable column has
+ * (areColumnsFolded), so a value left to them would be nowhere until then.
  */
-export const getDrawnTableColumns: <T extends GenericObject>(
+const isFoldingFirst: <T extends GenericObject>(
+  column: Column<T>,
+) => boolean = <T extends GenericObject>(column: Column<T>): boolean => {
+  return Boolean(
+    column.hideBelowLargeScreen && column.foldInto && column.foldsFirst,
+  );
+};
+
+/*
+ * The columns that fold in the step of their own a table has for them
+ * (TableFitStep.FirstFolded). None where every foldable column folds first:
+ * that step would draw the folded table twice.
+ */
+export const getColumnsFoldingFirst: <T extends GenericObject>(
   columns: Columns<T>,
-  isFolded: boolean,
-  isCards?: boolean | undefined,
-) => DrawnTableColumns<T> = <T extends GenericObject>(
+) => Columns<T> = <T extends GenericObject>(
   columns: Columns<T>,
-  isFolded: boolean,
-  isCards?: boolean | undefined,
-): DrawnTableColumns<T> => {
-  if (!isFolded) {
-    return { columns: columns, areColumnsFolded: false, foldedColumns: [] };
+): Columns<T> => {
+  const foldingFirst: Columns<T> = columns.filter(
+    (column: Column<T>): boolean => {
+      return isFoldingFirst<T>(column);
+    },
+  );
+  const foldable: Columns<T> = columns.filter((column: Column<T>): boolean => {
+    return Boolean(column.hideBelowLargeScreen);
+  });
+
+  return foldingFirst.length < foldable.length ? foldingFirst : [];
+};
+
+/*
+ * Whether a table drawn at a step leaves a column out: first the columns
+ * that fold first, then every one marked hideBelowLargeScreen. As cards (a
+ * phone's, or a box too narrow for the rows), a column the table folds
+ * under another's value (foldInto) is a field of the card again - a card
+ * has the room down the page that a row has not - while one the page's own
+ * cells show stays folded.
+ */
+const isColumnFoldedAt: <T extends GenericObject>(
+  column: Column<T>,
+  step: TableFitStep,
+) => boolean = <T extends GenericObject>(
+  column: Column<T>,
+  step: TableFitStep,
+): boolean => {
+  if (!column.hideBelowLargeScreen || step === TableFitStep.Rows) {
+    return false;
   }
 
+  if (step === TableFitStep.FirstFolded) {
+    return isFoldingFirst<T>(column);
+  }
+
+  return step === TableFitStep.Folded || !column.foldInto;
+};
+
+// The columns a table draws at a step (isColumnFoldedAt), and what it folds.
+export const getDrawnTableColumns: <T extends GenericObject>(
+  columns: Columns<T>,
+  step: TableFitStep,
+) => DrawnTableColumns<T> = <T extends GenericObject>(
+  columns: Columns<T>,
+  step: TableFitStep,
+): DrawnTableColumns<T> => {
   const drawn: Columns<T> = columns.filter((column: Column<T>): boolean => {
-    return !column.hideBelowLargeScreen || Boolean(isCards && column.foldInto);
+    return !isColumnFoldedAt<T>(column, step);
   });
 
   // The same array when nothing is left out: nothing new to lay out.
@@ -66,16 +120,26 @@ export const getDrawnTableColumns: <T extends GenericObject>(
     return { columns: columns, areColumnsFolded: false, foldedColumns: [] };
   }
 
+  const folded: Columns<T> = columns.filter((column: Column<T>): boolean => {
+    return Boolean(column.foldInto) && isColumnFoldedAt<T>(column, step);
+  });
+
   return {
     columns: drawn,
-    areColumnsFolded: true,
-    foldedColumns: columns.filter((column: Column<T>): boolean => {
-      return Boolean(
-        column.hideBelowLargeScreen &&
-          column.foldInto &&
-          !drawn.includes(column),
-      );
-    }),
+    areColumnsFolded: step !== TableFitStep.FirstFolded,
+    /*
+     * One that folded first stays right under the value it folded into when
+     * the others join it: who acknowledged an alert is under its state, not
+     * under the severity that is folded there too.
+     */
+    foldedColumns: [
+      ...folded.filter((column: Column<T>): boolean => {
+        return isFoldingFirst<T>(column);
+      }),
+      ...folded.filter((column: Column<T>): boolean => {
+        return !isFoldingFirst<T>(column);
+      }),
+    ],
   };
 };
 

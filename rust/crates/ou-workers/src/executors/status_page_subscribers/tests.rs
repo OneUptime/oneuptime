@@ -50,6 +50,7 @@ mod next_run;
 mod page_links;
 mod postmortems;
 mod report_figures;
+mod report_readers;
 mod rollup_emails;
 mod rollup_runs;
 mod sendings;

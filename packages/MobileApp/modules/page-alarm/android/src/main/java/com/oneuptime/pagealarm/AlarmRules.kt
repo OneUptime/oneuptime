@@ -14,6 +14,9 @@ internal const val ALARM_CHANNEL = "oncall_alarm"
 /** The channel that stands in for it while the phone silences alarms (see [ringsAsAlarm]). */
 internal const val RINGER_CHANNEL = "oncall_ringer"
 
+/** Marks a notification as the preview of an alarm sound (src/notifications/criticalAlertSoundPreview.ts). */
+internal const val PREVIEW_DATA_KEY = "criticalAlertSoundPreview"
+
 /** One alarm sound: the end of its channels' ids, its name, and the file the app bundles (null: the phone's own sound). */
 internal data class AlarmSound(val suffix: String, val title: String?, val file: String?) {
   val criticalChannelId = CRITICAL_CHANNEL + suffix

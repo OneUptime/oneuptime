@@ -75,7 +75,7 @@ Låt **Avisera statussidans prenumeranter** vara ikryssad för att meddela prenu
 Klicka på **Publicera uppdatering**, eller tryck på Ctrl+Enter (⌘+Enter på en Mac). Anteckningen visas överst i listan, med ett märke som följer dess avisering.
 :::
 
-Samma redigerare öppnas i en dialog från **Lägg till offentlig anteckning** i menyn **Åtgärder** i incidentens flöde (se [Incidentens flöde](#incidentens-flöde)), så en anteckning skrivs på samma sätt från båda ställena.
+Samma redigerare öppnas högst upp i incidentens flöde, på incidentens sida **Översikt** (se [Incidentens flöde](#incidentens-flöde)), så en anteckning skrivs på samma sätt från båda ställena.
 
 | Kontroll                           | Syfte                                                                                                                                         |
 | ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -85,6 +85,8 @@ Samma redigerare öppnas i en dialog från **Lägg till offentlig anteckning** i
 | **Bifoga**                         | Filer som delas med prenumeranterna på statussidan. Valfritt.                                                                                 |
 | **Publicerad nu**                     | När anteckningen säger att den publicerades: ögonblicket då du publicerar den, om du inte väljer en tidigare tidpunkt här, i din aktuella tidszon. |
 | **Avisera statussidans prenumeranter** | Kryssruta. Påslagen som standard, om inte incidenten deklarerades utan att meddela prenumeranterna — då börjar den avstängd. Stäng av den för att publicera tyst. |
+
+**En anteckning du har börjat på sparas tills du publicerar den.** Medan du skriver säger redigeraren **Utkast sparat**: din webbläsare sparar anteckningens text, dess tidpunkt och ditt val om prenumeranter, var för sig för varje incident och varje sorts anteckning. **Stäng** fäller ihop redigeraren utan att fråga, och du kan lämna sidan eller stänga fliken och fortsätta där du var, från flödet eller från anteckningssidan. Utkastet försvinner när du publicerar det, när du väljer **Släng utkast**, när du loggar ut och av sig självt sju dagar efter din senaste ändring. Filer som lagts till med **Bifoga** sparas inte: lägg till dem igen när sidan har lästs in på nytt.
 
 **Tysta incidenter förblir tysta.** Deklarerades en incident med **Meddela statussideprenumeranter** avstängt (eller som en privat incident) har dess prenumeranter aldrig fått veta om den, så en offentlig anteckning bör inte vara det första de hör. På en sådan incident börjar kryssrutan avstängd, med en rad under som förklarar varför. Du kan fortfarande kryssa i den för att meddela prenumeranterna om den anteckningen. Anteckningar som publiceras utan ett uttryckligt val följer samma regel: anteckningar från Slack och Microsoft Teams, arbetsflöden och API-begäranden som utelämnar `shouldStatusPageSubscribersBeNotifiedOnNoteCreated`. Ett uttryckligt `true` eller `false` behålls alltid. Offentliga anteckningar på [underhållshändelser](/docs/status-pages/subscribers#underhållshändelser) och [incidentepisoder](/docs/status-pages/subscribers#incidentepisoder) följer en liknande regel, baserad på om händelsen eller episoden själv meddelade prenumeranterna när den skapades. En privat incident eller episod tar inga offentliga anteckningar alls.
 
@@ -99,7 +101,7 @@ Varje anteckning visar vem som skrev den, dess publiceringstid, den återgivna M
 
 ## Publicera en privat anteckning
 
-**Anteckningar → Privata anteckningar** är medvetet enklare. Det är samma redigerare, som säger **Privat · Bara de som kan se den här incidenten kan läsa detta**, med anteckningen, **Mallar**, **Utkast med AI** och **Bifoga** för filer, som bara de som kan läsa anteckningen kan öppna. **Lägg till privat anteckning** i menyn **Åtgärder** i incidentens flöde öppnar den i en dialog. Via API:t är privata anteckningar `/api/incident-internal-note`.
+**Anteckningar → Privata anteckningar** är medvetet enklare. Det är samma redigerare, som säger **Privat · Bara de som kan se den här incidenten kan läsa detta**, med anteckningen, **Mallar**, **Utkast med AI** och **Bifoga** för filer, som bara de som kan läsa anteckningen kan öppna. Raden **Skriv en privat anteckning…** högst upp i incidentens flöde öppnar den där. Via API:t är privata anteckningar `/api/incident-internal-note`.
 
 Ingen publiceringstid, ingen kryssruta för prenumeranter — anteckningen stämplas när den skapas.
 
@@ -109,7 +111,7 @@ Båda sorternas anteckningar skrivs i Markdown-redigeraren, som kapslar listpunk
 
 En privat incident finns inte på någon statussida och meddelar inga prenumeranter (se [Håll en incident borta från statussidan](/docs/incidents/states-and-severities#håll-en-incident-borta-från-statussidan)), så en offentlig anteckning på den skulle inte nå någon av dem den skrevs för. OneUptime erbjuder därför ingen:
 
-- **Sidan med offentliga anteckningar** säger "Den här incidenten är privat, så det går inte att lägga till offentliga anteckningar på den. Använd en privat anteckning." där redigeraren fanns, med knappen **Lägg till privat anteckning** som öppnar dess privata anteckningar. **Lägg till offentlig anteckning** i flödets meny **Åtgärder** är låst och säger samma sak.
+- **Sidan med offentliga anteckningar** säger "Den här incidenten är privat, så det går inte att lägga till offentliga anteckningar på den. Använd en privat anteckning." där redigeraren fanns, med knappen **Lägg till privat anteckning** som öppnar dess privata anteckningar. I redigeraren högst upp i dess flöde är **Offentlig** låst och säger samma sak.
 - **När dess tillstånd ändras** fäller dialogrutan in en privat anteckning under **Lägg till en privat anteckning** i stället för den offentliga, och frågar inte om prenumeranter. Massåtgärden **Ändra tillstånd** lägger till sin anteckning som en privat anteckning på varje privat incident den flyttar, och meddelar ingen om dem.
 - **I Slack och Microsoft Teams** sparar en 📣 eller 📢 på ett meddelande i dess kanal meddelandet som en privat anteckning, och bekräftelsen säger varför.
 - **Via API:et, arbetsflöden och OneUptime AI** avvisas en offentlig anteckning på den med samma mening, och en tillståndsändring som skickas med en sådan avvisas helt, så tillståndet ändras inte. En SLA-regels påminnelser om offentliga anteckningar väntar tills den är offentlig igen; dess privata påminnelser publiceras som vanligt.
@@ -140,7 +142,7 @@ Att läsa en anteckning via API:t, Terraform eller ett arbetsflöde visar bara b
 
 ## Generera en anteckning med AI
 
-Redigeraren har en knapp **Utkast med AI**, på båda anteckningssidorna och i flödets dialoger **Lägg till offentlig anteckning** och **Lägg till privat anteckning**. Den skickar incidenten till ditt projekts [LLM-leverantör](/docs/ai/llm-provider) och lägger in den genererade Markdown-texten i anteckningen, där du redigerar den innan du publicerar — inget publiceras automatiskt.
+Redigeraren har en knapp **Utkast med AI**, på båda anteckningssidorna och högst upp i flödet. Den skickar incidenten till ditt projekts [LLM-leverantör](/docs/ai/llm-provider) och lägger in den genererade Markdown-texten i anteckningen, där du redigerar den innan du publicerar — inget publiceras automatiskt.
 
 | Dialog                             | Vad den skriver                                                      | Mallar                                                            |
 | ---------------------------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------- |
@@ -153,7 +155,7 @@ Det som skickas är incidentens text. En bild eller en fil som är inbäddad i d
 
 ## Anteckningsmallar
 
-Skriver ditt team samma tre uppdateringar vid varje avbrott, spara dem en gång. Redigerarens meny **Mallar** visar dem, på båda anteckningssidorna och i flödets anteckningsdialoger, och väljer du en infogas den i anteckningen.
+Skriver ditt team samma tre uppdateringar vid varje avbrott, spara dem en gång. Redigerarens meny **Mallar** visar dem, på båda anteckningssidorna och högst upp i flödet, och väljer du en infogas den i anteckningen.
 
 Mallar delas mellan offentliga och privata anteckningar: en enda lista över mallar tjänar båda, och samma mall kan infogas i båda sorternas anteckningar.
 
@@ -276,14 +278,17 @@ Kortet **Incidentflöde** står längst ner i den vänstra kolumnen på incident
 
 Vissa poster har extra detaljer — en avisering till ägarna listar till exempel alla som fick e-post, och en avisering till prenumeranterna listar varje statussida som den gick till, med antalet skickade och misslyckade meddelanden på varje kanal och ämnet som dess e-post gick ut med, följt, när den skickade några, av värdena i anpassade fält som den lade in i ett meddelande, under **Custom fields sent**. De detaljerna fälls ut under posten: **Visa vem som aviserades** på en avisering till ägarna, **Visa hela rapporten** på grundorsaken som en AI-utredning publicerade och **Visa detaljer** på de övriga. **Dölj detaljer** fäller ihop dem igen.
 
+En anteckning skrivs högst upp på kortet, i anteckningssidornas redigerare, så att incidenten och dess tidslinje syns medan du skriver:
+
+- **Skriv en privat anteckning…** — redigeraren från sidan **Privata anteckningar**, öppnad från raden med den texten: skriv anteckningen, och sedan **Lägg till anteckning**.
+- **Lägg till offentlig anteckning** — redigeraren från sidan **Offentliga anteckningar**, öppnad bredvid den raden eller med **Publicera uppdatering** högst upp på sidan: skriv anteckningen, och sedan **Publicera uppdatering**. Mallar, **Utkast med AI**, bilagor, **Avisera statussidans prenumeranter** med vem den når, och **Förhandsgranskning** finns alla där. Anteckningen publiceras nu; för att bakåtdatera den väljer du **Publicerad nu**.
+
+Den öppna redigeraren säger alltid vilken av de två du skriver. **Privat** och **Offentlig** i den gör om det du har skrivit till den andra sorten, om du inte redan har börjat på en anteckning av den sorten: då går de till det utkastet, och din text stannar där den var. Den som bara får skriva den ena sorten erbjuds den. För den som inte får skriva någon av dem är **Publicera uppdatering** låst, med namnet på den saknade behörigheten. När en anteckning har publicerats fälls redigeraren ihop och flödet visar den.
+
 Kortets rubrik har också en meny **Åtgärder**, så att du kan agera utan att lämna tidslinjen:
 
 - **Kör runbook** — starta ett [runbook](/docs/runbooks/index) för den här incidenten.
 - **Kör jourpolicy** — larma en eller flera policyer på begäran. Varje policy du väljer larmar sina personer tills någon av dem svarar eller incidenten är löst, även när någon redan har bekräftat incidenten. Den är avstängd på en löst incident, och arkiverade policyer, som inte larmar någon, erbjuds inte. Slå på **Larma dem som observatörer** för att i stället hålla policyernas personer informerade: deras svar säger bara att de har sett larmet, och incidenten bekräftas inte.
-- **Lägg till offentlig anteckning** — redigeraren från sidan **Offentliga anteckningar**, i en dialog: skriv anteckningen, och sedan **Publicera uppdatering**. Mallar, **Utkast med AI**, bilagor, **Avisera statussidans prenumeranter** med vem den når, och **Förhandsgranskning** finns alla där. Anteckningen publiceras nu; för att bakåtdatera den väljer du **Publicerad nu**.
-- **Lägg till privat anteckning** — redigeraren från sidan **Privata anteckningar**, i en dialog: skriv anteckningen, och sedan **Lägg till anteckning**.
-
-Båda anteckningsåtgärderna är låsta, med namnet på den saknade behörigheten, för någon som inte får skriva anteckningar. När en anteckning har publicerats stängs dialogen och flödet visar den.
 
 Allt annat finns bakom knappen **⋯** bredvid, samma knapp **Fler alternativ** som en tabellkorts rubrik har, så att rubriken visar så få knappar som möjligt:
 

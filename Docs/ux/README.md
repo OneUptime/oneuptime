@@ -78,16 +78,29 @@ learned one can find their way around the next.
   step (#7759). Enforced by
   [HomePage](../../packages/Common/Tests/App/Dashboard/HomePage.test.tsx) for Home; elsewhere, not
   enforced: use judgement.
-- **A project teams share can show one team its own Home.** Teams that share a project each saw
-  every team's open work on Home (#12701). Home has the Owner chip every list has, right over its
-  health card. Set, it narrows the headline, the strip, Needs attention and Upcoming maintenance to
-  what the chip matches, and every number and View all opens its list with the same chip set, so the
-  list shows what Home counted. The totals that tell an empty project from a healthy one stay the
-  project's. Setup, and the work that has no owners - the products' own, such as exceptions - are
-  left out while Home is filtered, and Needs attention says that what the filter leaves out is not
-  listed. The page says it is filtered, says in its own words when nothing open matches - never "All
-  systems operational" - and Clear all brings the whole project back. The filter lives in Home's
-  address, so a link keeps it. A role that may not filter every kind Home counts gets no chip: one
+- **Home says how things are once.** One strip: in words, what the worst thing open means, in its
+  color, and beside it a number for each kind, each a link to the list it counts. The words never
+  repeat a number that stands beside them: "6 active incidents" over cards that said "Active
+  incidents 6 · Needs attention" pushed what needs attention off the screen to say it twice (#16257).
+  A number above zero has the color of what it counts, and a zero is gray and says nothing more.
+  Enforced by [HomeStatusStrip](../../packages/Common/Tests/App/Dashboard/HomeStatusStrip.test.tsx).
+- **What needs attention says whose it is, and whether somebody is on it.** Every row looked alike, so
+  a responder opened each to find their own (#16255). A row names its first owner and says how many more
+  there are, or No owner, and one mark, Yours, is on what its reader answers for, by the rule the bell
+  counts by. What nobody has picked up is bold and comes first, however old it is; once somebody is on
+  it, its row steps back. Nothing else is added: a row is read in one glance. Enforced by
+  [HomeNeedsAttention](../../packages/Common/Tests/App/Dashboard/HomeNeedsAttention.test.tsx).
+- **A project teams share can show one team its own Home.** Teams that share a project each saw every
+  team's open work on Home (#12701). Home has the Owner chip every list has, right over its status strip.
+  Set, it narrows the strip's words and numbers, Needs attention and Upcoming maintenance to what the chip
+  matches, and every number and View all opens its list with the same chip set, so the list shows what
+  Home counted. The totals that tell an empty project from a healthy one stay the project's. Setup, and
+  the work that has no owners - the products' own, such as exceptions - are left out while Home is
+  filtered, and Needs attention says that what the filter leaves out is not listed. The page says it is
+  filtered, says in its own words when nothing open matches - never "All systems operational" - and Clear
+  all brings the whole project back. The filter lives in Home's address, so a link keeps it, and Home
+  opens with the one its reader last set there, as the lists do (#16266): its chip is in sight, and the
+  bell counts what it leaves out. A role that may not filter every kind Home counts gets no chip: one
   unfiltered number would count other teams' work (#12729). Enforced by
   [HomeOwnerFilter](../../packages/App/Tests/Dashboard/HomeOwnerFilter.test.ts).
 - **A job that crosses products is a guided setup, on one page.** "Know when my website is down" needs a
@@ -194,6 +207,21 @@ The top bar is on every page, so it says only what a person has to know wherever
   Waiting for you, with the same three rows. The person's own come first, others' under them in plain
   colours. Enforced by
   [BellWaitingForYou](../../packages/Common/Tests/App/Dashboard/BellWaitingForYou.test.tsx).
+- **A state is not a notification.** Being on call stays true for hours: as a line of the bell it was
+  found by whoever opened it, and it made a quiet bell look busy (#16254). It is a small green pill in
+  the bar, **On duty**, on every page for as long as it lasts, in whichever project the person is on
+  call, and it opens My On-Call Policies. The bell keeps what somebody can act on. Below 1280px, where
+  the project's name needs the room, the pill is its icon alone, its words still read out. When the
+  duty cannot be read, the bell says so with Try again, and the bar never says off duty. Enforced by
+  [OnDutyInTheTopBar](../../packages/Common/Tests/App/Dashboard/OnDutyInTheTopBar.test.tsx).
+- **A record's name stays in sight.** Scrolled down on an on-call schedule, nothing on the screen said
+  which one it was, and two of them can differ by their last word (#16337). Once a page's own title has
+  scrolled away, the bar with Home and the product says whose page it is, in room it has to spare, and
+  stops when the title is back. `Page` tells it, so a page does nothing for it but name its record: with
+  `ModelPage`, or in its trail (`nameRecordInTrail`). No page draws a bar of its own for the name. That
+  covers what the person scrolled to, moves everything that sticks under the top bar, and is one more
+  place to look. Enforced by
+  [RecordNameStaysInSight](../../packages/Common/Tests/App/Dashboard/RecordNameStaysInSight.test.tsx).
 
 ### Finding a page
 
@@ -273,6 +301,12 @@ next, and how to change it last.
   the button said Resolve while the track beside it showed that state as next (#16340). Every header
   takes its buttons from `getEventHeaderStateActions`, and its keys press the same buttons. Enforced
   by [EventActionControls](../../packages/App/Tests/Dashboard/EventActionControls.test.ts).
+- **A state is offered where it fits.** A state of the project's own can be only for the alerts or
+  incidents with certain labels: the steps of a certificate's renewal were buttons on a full disk's
+  alert too (#13775). Every place that moves a record, or picks the state of a new one, offers the
+  ones that fit its labels (`StateLabelsUtil`) and keeps the one it is in, and a bulk change names
+  what it left and why. Filters, charts and settings that name a state for later list them all.
+  Enforced by [StatesForLabelsGuard](../../packages/App/Tests/Dashboard/StatesForLabelsGuard.test.ts).
 - **Raw IDs go in a small copy line, not the grid.** A record's own ID and when it was created sit in
   one "ID" line under the other fields, with a copy button. Every record's own page ends its first
   details card with that line, saying who created the record and who last modified it: fourteen
@@ -290,8 +324,14 @@ next, and how to change it last.
 - **What is created from a record keeps the record.** A monitor's Declare Incident starts with that
   monitor filled in. Enforced by
   [CreateFromRecordGuard](../../packages/App/Tests/Dashboard/CreateFromRecordGuard.test.ts).
-- **One composer for notes.** Adding a note from an event's overview uses the same composer as its
-  Notes page. Enforced by
+- **One composer for notes, in the page.** Adding a note from an event's overview uses the same
+  composer as its Notes page. It opens where it is, from one line at the top of the feed, never in a
+  dialog over the record the note is about, and every button that adds a note opens it there: the
+  header's, the feed's own, the message that says it is acknowledged (#21625). What is written is
+  kept as it is typed, in this browser, for this person, this record and this kind of note: Close
+  asks nothing and loses nothing, and only Discard draft throws a note away, after asking (#21626).
+  Every way in says which kind of note it opens, and words change from a private note to a public one
+  only by the switch in front of the person who wrote them. Enforced by
   [FeedNotesUseNotesComposerGuard](../../packages/App/Tests/Dashboard/FeedNotesUseNotesComposerGuard.test.ts).
 - **An outdated agent says so where its version is shown,** with how to upgrade it one click away.
   So does a custom probe older than the OneUptime it reports to: Custom Probes says "Update
@@ -412,6 +452,14 @@ work out, starts from a default for everything else, and folds what most people 
   is `isCompact`: 28px tall, 44px under a finger, and otherwise the same picker (#9310).
   Enforced by
   [RawSelectGuard](../../packages/Common/Tests/UI/Components/RawSelectGuard.test.ts).
+- **A picker's list shows whole names, and finds them by their words.** Names are built from parts,
+  and the last part is what tells two of them apart: "Add responder" listed "Alpha Service - Team
+  X..." twice, the Primary and the Secondary cut off, and typing "alpha primary" found neither
+  (#14304). A name in an open list goes on to the next line (`OptionName`): a phone has no pointer
+  to read a tooltip with. What is typed is looked for word by word, in any order, in the list and
+  on the server (`SearchWords`). A section's heading says once what its rows are and stays in sight
+  above them, so no row repeats it. Enforced by
+  [PickersShowWholeNamesGuard](../../packages/Common/Tests/App/Dashboard/PickersShowWholeNamesGuard.test.tsx).
 - **One color picker:** named swatches first, a custom color for an exact code. Enforced by
   [OneColorPickerGuard](../../packages/Common/Tests/UI/Components/ColorPicker/OneColorPickerGuard.test.ts).
 - **One Owners field,** not an owner-teams dropdown beside an owner-users one. Enforced by
@@ -689,7 +737,9 @@ work out, starts from a default for everything else, and folds what most people 
   is listed in `LEFT_OUT` with its reason. Enforced by
   [TableColumnResizeCoverage](../../packages/Common/Tests/UI/Components/Table/ColumnResize/TableColumnResizeCoverage.test.ts).
 - **On a narrow screen, columns fold under another column** the page names (`foldInto`): an
-  incident's severity under its state. Enforced by
+  incident's severity under its state. A column added to a list that fills its card folds before the
+  others (`foldsFirst`), so the list keeps every column it had: who acknowledged an alert goes under
+  its state while its severity, duration, labels and owners stay side by side (#21627). Enforced by
   [TableFoldIntoGuard](../../packages/App/Tests/Dashboard/TableFoldIntoGuard.test.ts).
 - **A phone's card keeps what the list is read for.** A phone draws each row as a card and leaves
   out the columns marked `hideOnMobile`: labels, owners, a second date. Never the fact people open
@@ -701,6 +751,16 @@ work out, starts from a default for everything else, and folds what most people 
   descending, where its first click goes (as the dashboard's list widgets sort it); anything else by
   the name it shows. A column of many records (labels, owners) does not sort (#8134). Enforced by
   [RelationColumnSort](../../packages/Common/Tests/UI/Components/ModelTable/RelationColumnSort.test.tsx).
+- **A list a responder comes back to is as they left it.** Somebody who looks after Payments picked
+  Payments on Active Incidents every time they came back to it (#16266). The lists of incidents, alerts,
+  their episodes, monitors and on-call open with the filters their reader last set there, each project's
+  its own (`remembersFilters` on the shared tables, `useRememberedFilters` on a page). What is remembered
+  is never a secret: the chips say it, Clear all forgets it, an empty list says that filters hide what
+  there is, and a team or severity deleted since is taken out instead of hiding the rest. An address with
+  filters in it wins, and changes nothing that is remembered. A link that says how many records there
+  are, or which ones, opens the whole list (`getWholeListRoute`): the 12 monitors of Your project are
+  12 behind the link too. Enforced by
+  [ListsThatRememberGuard](../../packages/Common/Tests/App/Dashboard/ListsThatRememberGuard.test.ts).
 - **A list marks the records that share a name.** Two monitors called "API Health Check", from before
   the project required unique names, read alike in a list and a picker. Each carries a pill beside
   its name, "Same name as another monitor", with the day it was made, and a note above the list

@@ -133,6 +133,22 @@ SLO 的規則會發布其錯誤預算策略的變化：在 SLO 進入某個級�
 
 規則為事件、警示、片段或維護事件建立的頻道，會在名稱旁的主題中寫明紀錄的進展：它的嚴重程度、狀態、Incident Commander 和標題，例如 "Critical Incident · Acknowledged · Incident Commander: Jane Doe · Payment API latency spike"。這些名稱是你專案自己的：它的嚴重程度、狀態，以及其主要事件角色的名稱。警示的主題不寫 Incident Commander，維護事件的主題寫明它的狀態和標題。對主題來說過長的標題會被截短。OneUptime 會在任何人加入頻道之前設定主題，並在其中某項變更後幾秒鐘更改它，同時進行的多項變更只改一次；Slack 會在頻道中記下每次更改。有人在 Slack 中設定的主題歸其所有：OneUptime 會保持原樣，直到它被清除。紀錄解決時被封存的頻道會保留原有的主題。要把主題交給人來管理，請在規則的 **目標** 步驟中，於 **更多欄位** 下關閉 **保持頻道主題為最新**。
 
+### 訊息中的描述
+
+宣布一筆紀錄的訊息會帶上它的描述，說明描述已被編輯的訊息也一樣。如果你的描述很長，可以選擇規則發布其中多少內容：在規則的 **更新** 步驟中，於 **更多欄位** 下設定 **訊息中的描述**；監測器的規則則在 **目標** 步驟中設定。
+
+| 選項 | 頻道看到的內容 |
+| --- | --- |
+| **完整描述** | 依 OneUptime 中所寫顯示全部內容。新規則預設使用此項。 |
+| **前幾行** | 前 5 行，最多 300 個字元，並附上指向該紀錄頁面的連結，其餘內容在那裡。 |
+| **無描述** | 訊息中的其他所有內容：標題、嚴重程度、狀態、由誰負責，以及按鈕。 |
+
+這個選項只影響描述：根本原因和補救備註仍保留在訊息中，按鈕、表情回應和討論串也照常運作。當兩條規則把同一筆紀錄發布到同一個頻道時，頻道會收到兩者中較長的那個。OneUptime 中該紀錄的頁面和動態始終有完整描述。SLO 和安全案例的規則沒有這個選項，因為它們的訊息不帶描述。
+
+在透過 API 或 Terraform 建立的規則中，這個選項是 `descriptionToPost`：`Full`、`FirstLines` 或 `None`。沒有它的規則會發布完整描述。
+
+要用自己的話來寫訊息，請讓工作流程在紀錄建立時發布它：參見 [Slack](/docs/workflows/components#slack)。這樣的訊息沒有 **Acknowledge** 和 **Resolve** 按鈕，所以請為它們保留一條規則。
+
 ### 待命訊息
 
 每次交接時，待命策略的頻道會收到一行訊息，說明誰在待命：
@@ -337,7 +353,7 @@ OneUptime 的 Slack 訊息上的按鈕同樣以您的身分執行：也就是以
 
 - **誰可以使用。** 能在 OneUptime 中做出同樣變更的人。確認、解決事件或變更其狀態需要變更其狀態的權限： **專案擁有者**、 **專案管理員**、 **專案成員**、 **事件管理員** 和 **事件成員**，或自訂角色中的 **Create Incident State Timeline**。警示、片段或維護事件需要其自身類型的同等權限（例如 **Create Alert State Timeline** ），備註需要發布該類備註的權限。其他任何人都會收到告知，並且不會有任何變更。
 - **哪些紀錄。** 與在 OneUptime 中一樣，是您可以讀取的紀錄：如果角色僅限於某些標籤，則為帶有這些標籤的事件、警示、片段和活動。任何其他紀錄上的按鈕都會說明原因，並且不會有任何變更：對於您的角色無法觸及的事件，回覆 "your access in this project does not include this incident. Ask a Project Admin for access to it."；對於您不是負責人的私人事件，回覆 "this incident is private, so only its owners, Project Owners and Project Admins can see it. Ask one of them to add you as an owner."；對於之後已刪除的事件，回覆 "the incident was not found. It may have been deleted." 在 OneUptime Cloud 上，專案方案不包含的變更會被拒絕，並說明所需的方案。
-- **Change State 提供什麼。** 依專案的順序，提供您可以讀取、紀錄接下來可以轉入的狀態：不會提供早於其目前狀態的狀態，片段也與事件、警示或維護事件一樣，因為狀態變更永遠不會讓紀錄在其清單中倒退（請參閱 [順序是真正的限制](/docs/incidents/states-and-severities#順序是真正的限制而不是顯示偏好)）。如果您一個都無法讀取，會收到 "No incident states are available to you in this project. Ask a Project Admin for access to them."；如果紀錄處於它能到達的最後一個狀態，會收到 "There is no later state to move this incident to." 這兩種情況都不會開啟空白表單。
+- **Change State 提供什麼。** 依專案的順序，提供您可以讀取、紀錄接下來可以轉入的狀態：不會提供早於其目前狀態的狀態，片段也與事件、警示或維護事件一樣，因為狀態變更永遠不會讓紀錄在其清單中倒退（請參閱 [順序是真正的限制](/docs/incidents/states-and-severities#順序是真正的限制而不是顯示偏好)）。[僅限部分標籤的狀態](/docs/incidents/states-and-severities#將狀態限定於部分事件) 在紀錄沒有其中任何標籤時不會提供。如果您一個都無法讀取，會收到 "No incident states are available to you in this project. Ask a Project Admin for access to them."；如果紀錄處於它能到達的最後一個狀態，會收到 "There is no later state to move this incident to." 這兩種情況都不會開啟空白表單。
 - **私人事件或片段上的 Add Note。** 私人事件或片段不能新增公開備註，因此它的表單不會詢問備註類型，而是新增一則私人備註。在它設為私人之前開啟的表單也會新增私人備註，並說明這一點。請參閱[私人事件只能新增私人備註](/docs/incidents/notes-owners-and-feed#私人事件只能新增私人備註)。
 - **在哪裡收到回覆。** 在帶有按鈕的訊息下方，以只有您看得到的訊息回覆；只有當 Slack 拒絕時，才會改用私人訊息。按得太晚的按鈕會說明誰先操作了、何時操作的，例如 "Incident INC-2 was already acknowledged by Simon Lee at 6:07 PM."
 - **如果您的 Slack 帳戶未連接。** 回覆會請您連接它，並附上一個 **Connect Slack account** 按鈕。該按鈕會開啟您在 OneUptime 中自己的 Slack 設定，並在您視需要登入 OneUptime 後一步連接您的帳戶。隨後 OneUptime 會以您的身分完成您按下的操作，並在同一則訊息下方回覆；對於開啟表單的按鈕或命令，它會請您再按一次或再執行一次。該按鈕只能使用一次，有效 30 分鐘，並且只對按下它的 Slack 帳戶有效：以其他人的身分登入 Slack 時，它不會連接任何帳戶。

@@ -179,6 +179,9 @@ pub(super) struct Rows {
     rows: Vec<Vec<Cell>>,
     /// Whether there are more rows than these.
     pub(super) are_cut: bool,
+    /// The column that says only when the query was read, the same in every row. A table with
+    /// column settings leaves it out until it is asked for (#22006).
+    pub(super) query_time_column: Option<&'static str>,
 }
 
 impl Rows {
@@ -235,12 +238,15 @@ impl Rows {
         let columns = columns.map(|(place, name)| {
             let mut cells = self.rows.iter().filter_map(|row| row.get(place));
             let first = cells.find(|cell| !cell.is_null()).unwrap_or(&NOTHING);
-            JsObject::from([
+            let mut column = JsObject::from([
                 ("key", name.as_str().into()),
                 ("title", name.as_str().into()),
                 ("type", first.column_type().into()),
-            ])
-            .into()
+            ]);
+            if self.query_time_column == Some(name.as_str()) {
+                column.insert("isQueryTime".to_string(), JsValue::Bool(true));
+            }
+            column.into()
         });
         let rows = self.rows.iter().map(|row| {
             let cells = self.columns.iter().enumerate().map(|(place, name)| {

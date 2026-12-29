@@ -83,6 +83,29 @@ Du flytter et varsel til en egen tilstand fra toppen av varselet. Når varselet 
 > [!NOTE]
 > På OneUptime Cloud krever det planen **Growth** eller høyere å legge til eller endre varseltilstander og alvorlighetsgrader. Alle planer kan lese dem, bruke dem og slette en tilstand du har lagt til.
 
+## Begrens en tilstand til noen varsler
+
+Noen trinn hører til én type varsel: "Fornyelse bestilt" betyr noe for et sertifikat som utløper, og ingenting for en full disk. Gi en slik tilstand en etikett, så tilbys den bare på varsler som har den etiketten.
+
+:::steps
+### Sett etikett på varslene
+
+Gå til **Varsler → Regler → Etikettregler**, og opprett en regel. Velg i trinnet **Treff** **Bare varsler som oppfyller betingelsene**, og sett betingelsen til **Monitortype**, **Er lik**, **SSL-sertifikat**. Velg i trinnet **Etiketter** etiketten som skal legges til. En regel kan like gjerne treffe en enkelt monitor eller etikettene til en monitor: se [Etikett- og eierregler](/docs/configuration/label-and-owner-rules).
+
+### Gi tilstanden etiketten
+
+Gå til **Varsler → Innstillinger → Tilstander og alvorlighetsgrad → Varselsstatus**, og rediger tilstanden. Velg under **Flere felt** etiketten i **Bare for varsler med disse etikettene**; er det flere etiketter, trenger et varsel bare én av dem. Listen viser nå kolonnen **Tilbys på** med etikettene til hver tilstand, eller **Alle varsler** for en tilstand uten noen.
+:::
+
+Et varsel uten etiketten får ikke lenger tilstanden tilbudt: ikke av knappene og fremdriftslinjen på siden sin, ikke av **Endre tilstand** i listen, ikke på tidslinjen sin og ikke i Slack, Microsoft Teams, Mattermost eller mobilappen. En masseendring lar et slikt varsel være som det er, og sier hvorfor. Når du oppretter et varsel, tilbyr **Innledende tilstand** tilstanden så snart du har valgt etiketten.
+
+- **De innebygde tilstandene gjelder alle varsler.** Å bekrefte og løse, for hånd eller automatisk, virker fra enhver tilstand.
+- **Et varsel blir i tilstanden det er i**, også når det mister etiketten, og går videre derfra.
+- **Filtre viser fortsatt alle tilstander**, så du kan finne varslene i hver av dem.
+- **En episode går etter sine egne etiketter**, som en regel på fanen **Episoderegler** kan legge til. Varslene i den flyttes med den, uansett hvilke etiketter de har.
+- **Sletter du etiketten**, forsvinner den også fra tilstanden. En tilstand som står igjen uten etiketter, tilbys på alle varsler igjen.
+- **Etikettene bestemmer hva som tilbys, ikke hva som er tillatt.** API-et, Terraform og arbeidsflyter kan flytte et varsel til enhver senere tilstand. I API-et er etikettene tilstandens `onlyForLabels`.
+
 ## Rekkefølgen håndheves
 
 Hver tilstandsendring for et varsel kontrolleres mot listen, uansett hvem som gjør den: dashbordet, Slack, Microsoft Teams, API-et, Terraform, en arbeidsflyt eller OneUptime selv.
@@ -144,6 +167,7 @@ Et varsel er bekreftet fra det øyeblikket det flyttes til bekreftet-tilstanden 
 - **Vakten slutter å tilkalle for det.** Vaktpolicyene tilkaller ikke neste nivå.
 - **Bekreft tilbys ikke lenger**, verken i toppen eller i Slack og Microsoft Teams, der en knapp som trykkes for sent, sier hvem som kom først, og når, for eksempel "Alert ALT-7 was already acknowledged by Simon Lee at 6:07 PM." Den som svarer på tilkallingen sin etter det, får tilkallingen bekreftet, og varselet blir der det er.
 - **Tiden til bekreftelse fastsettes** fra den første slike endringen: den første ruten i **Oversikt** og en måling som slutter når **Varselet blir bekreftet**.
+- **Varsellisten sier hvem som bekreftet det**, i kolonnen **Bekreftet av** eller, der listen ikke har plass til den, under varselets tilstand: den som gjorde den første endringen, fra dashbordet, mobilappen, en tilkalling, Slack eller Microsoft Teams. En API-nøkkel, en arbeidsflyt eller OneUptime selv nevnes som nettopp det. Et varsel som ble løst før noen bekreftet det, nevner personen som løste det, eller ingen når det ikke var en person, og et som er åpent igjen, nevner ingen. Filteret **Bekreftet av** over listen finner varslene én person har bekreftet.
 
 ## Hva løsning gjør
 

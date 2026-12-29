@@ -2,20 +2,23 @@ import React, { FunctionComponent, ReactElement } from "react";
 import IconProp from "../../../Types/Icon/IconProp";
 import { Translator } from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
+import Button from "../Button/Button";
 import Icon from "../Icon/Icon";
 import MoreMenu from "../MoreMenu/MoreMenu";
+import { ComponentProps as MoreMenuItemProps } from "../MoreMenu/MoreMenuItem";
 
 export interface ComponentProps {
-  // The feed's actions: MoreMenuItems such as Add Public Note.
-  children: Array<ReactElement>;
+  // The feed's actions: MoreMenuItems such as Execute Runbook.
+  children: Array<ReactElement<MoreMenuItemProps>>;
 }
 
 /*
  * A feed's main action - the Actions menu of the incident, alert, episode and
- * scheduled maintenance feeds: add a note, run a runbook, page an on-call
- * policy. FeedCard shows it beside the ⋯ that holds everything else, the way
- * a table keeps its Create button beside its ⋯, so the one thing a reader
- * comes to a feed to do besides reading it is never hidden.
+ * scheduled maintenance feeds: run a runbook, page an on-call policy. FeedCard
+ * shows it beside the ⋯ that holds everything else, the way a table keeps its
+ * Create button beside its ⋯, so what a reader can do about the event is never
+ * hidden. A feed with one action shows that action itself, for a menu of one
+ * is a click more to the same place.
  *
  * One component, so every feed's Actions looks the same and is named in the
  * reader's language.
@@ -24,6 +27,21 @@ const FeedActionsMenu: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  const onlyAction: MoreMenuItemProps | undefined =
+    props.children.length === 1 ? props.children[0]?.props : undefined;
+
+  if (onlyAction) {
+    return (
+      <Button
+        title={onlyAction.text}
+        icon={onlyAction.icon}
+        disabled={onlyAction.isDisabled}
+        tooltip={onlyAction.tooltip}
+        onClick={onlyAction.onClick}
+        dataTestId="feed-action-button"
+      />
+    );
+  }
 
   return (
     <MoreMenu

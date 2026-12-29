@@ -19,5 +19,9 @@
         <action android:name="expo.modules.notifications.NOTIFICATION_EVENT" />
       </intent-filter>
     </receiver>
+
+    <receiver
+      android:name=".RingLimitReceiver"
+      android:exported="false" />
   </application>
 </manifest>

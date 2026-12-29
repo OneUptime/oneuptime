@@ -763,10 +763,11 @@ impl PgOnCallStore {
     ) -> Result<(), DomainError> {
         sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO "OnCallDutyPolicyUserOverride" ("_id", "projectId", "onCallDutyPolicyId",
-                   "overrideUserId", "routeAlertsToUserId", "startsAt", "endsAt", "version",
-                   "createdByActorType", "createdAt", "updatedAt")
-               VALUES ($1, $2, $3, $4, $5, $6, $7, 1, '{SYSTEM_ACTOR}', now(), now())
+                   "onCallDutyPolicyScheduleId", "overrideUserId", "routeAlertsToUserId", "startsAt",
+                   "endsAt", "version", "createdByActorType", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, '{SYSTEM_ACTOR}', now(), now())
                ON CONFLICT ("_id") DO UPDATE SET "onCallDutyPolicyId" = EXCLUDED."onCallDutyPolicyId",
+                   "onCallDutyPolicyScheduleId" = EXCLUDED."onCallDutyPolicyScheduleId",
                    "overrideUserId" = EXCLUDED."overrideUserId",
                    "routeAlertsToUserId" = EXCLUDED."routeAlertsToUserId",
                    "startsAt" = EXCLUDED."startsAt", "endsAt" = EXCLUDED."endsAt",
@@ -775,6 +776,9 @@ impl PgOnCallStore {
         .bind(id_to_write(&ov.id)?)
         .bind(id_to_write(&ov.project_id)?)
         .bind(optional_id(ov.record.on_call_duty_policy_id.as_deref())?)
+        .bind(optional_id(
+            ov.record.on_call_duty_policy_schedule_id.as_deref(),
+        )?)
         .bind(id_to_write(&ov.record.override_user_id)?)
         .bind(optional_id(ov.record.route_alerts_to_user_id.as_deref())?)
         .bind(ov.record.starts_at)

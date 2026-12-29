@@ -2151,8 +2151,11 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
                 />
               )}
 
-              {/* No rows to page through while the list could not load. */}
-              {!props.listError && (
+              {/*
+               * A first page that could not load has nothing to page through.
+               * A later one keeps the way back to those that did.
+               */}
+              {(!props.listError || currentPage > 1) && (
                 <LogsPagination
                   currentPage={currentPage}
                   totalItems={totalItems}
@@ -2172,6 +2175,7 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
                   onPageSizeChange={handlePageSizeChange}
                   isDisabled={props.isLoading}
                   isLoading={props.isLoading && props.logs.length === 0}
+                  isError={Boolean(props.listError)}
                 />
               )}
             </div>

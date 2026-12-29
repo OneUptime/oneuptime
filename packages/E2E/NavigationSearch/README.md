@@ -152,6 +152,36 @@ English light and dark, German, Persian dark and Arabic, the panel is drawn
 whole inside the window, and on the mobile project each line is at least
 44px tall. Screenshots are saved as `header-bell-*.png`.
 
+`OnDutyPill.spec.ts` (#16254) covers the pill that says the reader is on
+call. `?header=true&duty=on` puts them on duty for two on-call policies
+(`ON_DUTY` in `HeaderFixture.js`). At 1280, 1024, 768, 390 and 320px, in
+English light and dark, German, French, Persian dark and Arabic, the pill
+stands between the project's name and the bell, on the header's one row, with
+nothing over anything else and no sideways scroll; it says "On duty" from
+1280px up and is its icon alone in a narrower bar, with the same name for a
+screen reader; its text is at least 4.5:1 and the project's name keeps its
+first word, from a 390px phone up. Its tooltip counts the policies, each once,
+it opens My On-Call Policies by mouse, key and touch, and the bell has no line
+for it. Screenshots are saved as `header-on-duty-*.png`.
+
+`RecordNameInTopBar.spec.ts` (#16337) covers whose page it is, once the
+page's title has scrolled away, on the desktop project. Its
+`?header=true&records=true` page (`RecordPageFixture.js`, a chunk no other
+page loads) is the Dashboard's frame (`MasterPage`) with an on-call
+schedule's and an incident's production layouts and side menus, over enough
+of a page to scroll; `pins=0..5` pins products to the bar. The bar says the
+name from the pixel the title goes until it is back, whole at 1280, 1024 and
+800px, over none of the bar's buttons, and neither the page nor anything in
+the bar moves as it comes and goes. A table's header and the side menu stick
+where they did, a card brought into view stays in sight, and a dialog is
+drawn over it. A name of 100 characters is whole beside no or two pinned
+products, and takes no room from five. On a phone it stands in the product's
+place, whose button keeps its name and still opens the menu. Dark, German
+and Persian are drawn too, another schedule's name replaces the first one's,
+and a list says none. An incident's bar of buttons starts where the top bar
+ends, does not repeat the name, and shows its state and severity whole at
+800px. Screenshots are saved as `record-name-*.png`.
+
 `PaletteOnPhonesAndDesktops.spec.ts` (#7038) drives the phone menu and
 Search (Cmd/Ctrl+K) in a real browser at 390px and 1280px, light and dark,
 in German and Persian (right to left), on the desktop project. Its

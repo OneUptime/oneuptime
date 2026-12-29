@@ -49,6 +49,7 @@ mod email_node_goldens;
 mod email_provider_checks;
 mod email_provider_refusals;
 mod email_providers;
+mod email_reports_in_the_dark;
 mod email_rich_text;
 mod email_service;
 mod email_settings;

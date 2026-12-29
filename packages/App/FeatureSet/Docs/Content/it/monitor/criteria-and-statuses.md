@@ -251,6 +251,25 @@ Quando una valutazione dura troppo per il suo monitor, il suo riepilogo ti avvis
 
 Un decimo lascia a un monitor lo spazio per crescere di dieci volte prima che i suoi controlli si sovrappongano e restino indietro, così lo sai presto. Sotto i 5 secondi, un controllo va bene per quanto sia grande: valutare 16.000 serie richiede circa 2,5 secondi. Oltre un minuto, occupa un worker e i database che legge per tutto quel tempo, qualunque sia il suo intervallo. Per velocizzarlo, restringi i filtri delle sue query, raggruppa per meno attributi o controllalo meno spesso.
 
+## Quando controllano le sonde
+
+Una sonda non controlla tutti i suoi monitor nello stesso momento. Ogni monitor ha il proprio minuto nel suo intervallo, calcolato dall'ID del monitor: uno controllato ogni 5 minuti può essere controllato ai minuti :01, :06 e :11, un altro ai minuti :03, :08 e :13. Così una sonda ha più o meno gli stessi monitor da controllare in ogni minuto, invece di tutti quelli controllati ogni 15 minuti insieme, quattro volte all'ora. Il minuto resta lo stesso quando OneUptime si riavvia e dopo un aggiornamento, e tutte le sonde di un monitor lo controllano nello stesso minuto, così possono concordare sul suo stato.
+
+Ogni monitor mantiene il suo intervallo: i suoi controlli sono distanti esattamente quanto prima. Ciò che si sposta è il momento dell'intervallo in cui vengono eseguiti, e di meno di un'ora: un monitor controllato ogni giorno viene controllato nella prima ora dopo la mezzanotte UTC. Un monitor controllato ogni minuto non ha un altro minuto in cui spostarsi, e per lui non cambia nulla. La **Panoramica** del monitor mostra quando è previsto il suo prossimo controllo.
+
+Per far controllare un monitor a orari esatti, impostate il suo intervallo, tramite l'[API](/docs/api-reference/api-reference) o [Terraform](/docs/terraform/quick-start), su un'espressione cron che li indichi, in UTC. OneUptime la segue esattamente come è scritta:
+
+| Espressione cron | Quando viene controllato il monitor |
+| --- | --- |
+| `0,15,30,45 * * * *` | Ogni ora ai minuti :00, :15, :30 e :45 |
+| `0 0-23 * * *` | Ogni ora, all'ora esatta |
+| `0 0 * * 0-6` | Ogni giorno alle 00:00 |
+| `0 9 * * 1-5` | Dal lunedì al venerdì alle 09:00 |
+
+Una che dice solo ogni quanto viene distribuita, perché è quella che imposta l'elenco degli intervalli della dashboard: `*/15 * * * *`, `0 * * * *`, `0 */6 * * *` o `0 0 * * *`.
+
+Subito dopo l'aggiornamento a una versione di OneUptime che distribuisce questi controlli, ogni monitor viene controllato ancora una volta all'ora prevista dalla vecchia pianificazione, e da allora in poi nel suo minuto.
+
 ## Quando controllano i monitor di telemetria
 
 I monitor che leggono la telemetria, come i monitor di log, metriche, tracce, Kubernetes, host e Docker, non vengono controllati tutti nello stesso momento. Ognuno ha il proprio momento nel suo intervallo, calcolato dall'ID del monitor: un monitor controllato ogni minuto viene eseguito allo stesso secondo di ogni minuto, uno controllato ogni 5 minuti nello stesso momento di ogni 5 minuti, e uno controllato ogni ora o meno spesso entro i primi 5 minuti dell'ora o del giorno indicati dal suo intervallo. Il momento resta lo stesso quando OneUptime si riavvia e su ogni server, così l'archivio della telemetria viene letto un po' alla volta nel corso del minuto invece che da tutti i monitor insieme.
@@ -308,6 +327,7 @@ L'elenco è un ordine. Dove i monitor sono mostrati insieme vince lo stato più 
 | L'elenco **Monitor** | Lo stato attuale di ogni monitor. **Non operativo** elenca i monitor in qualsiasi stato tranne quello operativo, con un contatore rosso accanto. I monitor con il monitoraggio disattivato sono esclusi: niente li controlla, e **Disabilitato** li elenca. **Disabilitato** si trova sotto **Tutti i monitor** nel menu laterale, con un contatore grigio: disattivare il monitoraggio è una scelta, non un guasto. Accanto a **Non operativo**, sotto **Attenzione richiesta**, **Sonde disconnesse** elenca i monitor le cui sonde abilitate sono tutte disconnesse, e **Nessuna sonda abilitata** i monitor che nessuna sonda abilitata controlla: le loro sonde sono tutte disabilitate, oppure non ne hanno. |
 | Pagine di stato | Il colore di ogni riga e la sua disponibilità: contano contro di essa solo gli stati in **Conta come inattività** della pagina. Una nuova pagina di stato parte con tutti gli stati tranne quello operativo. Vedere [Scegliere cosa mostra la pagina](/docs/status-pages/index#scegliere-che-cosa-compare-sulla-pagina). |
 | Gruppi di monitor | Lo stato del gruppo: il peggiore dei suoi monitor. Vedere [Gruppi di monitor](/docs/monitor/monitor-groups). |
+| Siti di rete | La salute del sito in cui si trova il monitor: lì il suo stato conta accanto ai dispositivi di rete. Vedere [Monitor in un sito](/docs/monitor/network-sites#monitor-in-un-sito). |
 | SLO | Il tempo di inattività che uno SLO conta, in base al proprio elenco di stati. Vedere [Quali stati contano come inattività](/docs/slo/introduction#quali-stati-contano-come-inattività). |
 | Dipendenze | Se un monitor padre trattiene gli incidenti e gli avvisi dei monitor che dipendono da lui: per impostazione predefinita, finché è in uno stato offline. |
 

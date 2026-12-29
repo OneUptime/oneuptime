@@ -610,8 +610,8 @@ describe("the dashboard is wired where the feature says", () => {
 
   test("the public note composer offers it while notifying, with the note being written", () => {
     /*
-     * The incident's public note kind: the Public Notes page and the Incident
-     * Feed's "Add Public Note" dialog both read it.
+     * The incident's public note kind: the Public Notes page and the composer
+     * at the top of the Incident Feed both read it.
      */
     const kind: string = readSource(
       "Components",

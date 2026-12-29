@@ -4,7 +4,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
@@ -13,7 +12,7 @@ use chrono::{DateTime, DurationRound, SecondsFormat, TimeDelta, Utc};
 use ou_app::features::Composition;
 use ou_app::ingest::build_otlp_runtime_for_composition;
 use ou_app::{workers, AppServer};
-use ou_cache::{CacheBackend, LocalCacheBackend};
+use ou_cache::CacheBackend;
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::ClickHouseClient;
 use ou_domain_core::cloud_reads::aws_changes::CloudAuditRecord;
@@ -24,11 +23,6 @@ use ou_ingest::auth::{CloudStreamConnection, OidcClaims, TelemetryState};
 use ou_ingest::replay_valkey::{
     daily_project_byte_key, monthly_application_byte_key, ReplayValkey, ValkeyReplay,
 };
-use ou_monitor::evaluator::{
-    EvaluationError, MonitorStatusWriter, PgMonitorEvaluator, StatusChange, StatusWrite,
-};
-use ou_monitor::records::MonitorRecords;
-use ou_monitor::telemetry_monitor::TelemetryMonitorEvaluator;
 use ou_telemetry_jobs::rum::replay_budget_metrics::PUBLISH_SESSION_REPLAY_BUDGET_METRICS;
 use ou_testkit::TestClickHouseDatabase;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
@@ -40,6 +34,7 @@ use sqlx::PgPool;
 use tempfile::TempDir;
 use uuid::Uuid;
 
+use crate::alerting_monitors::judged;
 use crate::support::{
     compose, composition, get, image, master_admin_cookie, mounted, on_a_stack_of_its_own,
     post_json, request, rows_once, send, signing_key, Services, TestResult, LIMIT,
@@ -58,25 +53,6 @@ fn settings(database: &str) -> [(&str, &str); 5] {
         ("SESSION_REPLAY_ENABLED_BY_DEFAULT", "true"),
         ("SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY", "1000000"),
     ]
-}
-
-/// Keeps no monitor's status: these tests ask what alerts were opened.
-#[derive(Debug)]
-struct NoStatuses;
-
-#[async_trait]
-impl MonitorStatusWriter for NoStatuses {
-    async fn current_status(&self, _: &str) -> Result<Option<String>, EvaluationError> {
-        Ok(None)
-    }
-
-    async fn last_status(&self, _: &str) -> Result<Option<String>, EvaluationError> {
-        Ok(None)
-    }
-
-    async fn change_status(&self, _: StatusChange) -> Result<StatusWrite, EvaluationError> {
-        Ok(StatusWrite::Written)
-    }
 }
 
 /// A whole server over databases of the test's own, and a project with an ingestion key.
@@ -261,27 +237,6 @@ async fn run_job(composition: &Composition, name: &'static str) -> TestResult {
     let deadline = JobDeadline::new(Some(Utc::now() + TimeDelta::minutes(5)));
     let context = WorkerJobContext::new(name, spec.queue, json!({}), deadline);
     executors.resolve(spec).execute(spec, &context).await?;
-    Ok(())
-}
-
-/// Judges a monitor on telemetry as a worker does.
-async fn judge(composition: &Composition, monitor: Uuid) -> TestResult {
-    let pool = composition.datastores.postgres.clone();
-    let records = MonitorRecords::new(
-        pool.clone(),
-        composition.database.service(),
-        &composition.env,
-    );
-    let evaluator = PgMonitorEvaluator::new(
-        pool.clone(),
-        Arc::new(NoStatuses),
-        records,
-        Arc::new(LocalCacheBackend::new(100)),
-    );
-    let clickhouse = composition.datastores.clickhouse.clone();
-    TelemetryMonitorEvaluator::new(pool, clickhouse, evaluator)
-        .evaluate_monitor(monitor, Utc::now())
-        .await?;
     Ok(())
 }
 
@@ -672,7 +627,7 @@ fn an_error_from_sentrys_sdk_is_one_unhandled_error_of_its_user() -> TestResult 
         .fetch_all(&installation.pool)
         .await?;
         assert_eq!(seen, [("shop.errors.CardDeclined".to_string(), 3)]);
-        judge(&installation.workers().await?, monitor).await?;
+        judged(monitor, &installation.workers().await?).await?;
         assert_eq!(installation.texts("Alert", "title").await?, ["Used up"]);
         Ok(())
     })
@@ -767,7 +722,7 @@ fn what_datadogs_agent_sends_is_of_its_host_its_service_and_its_trace() -> TestR
             rows_once(&installation.clickhouse, errors, 1).await?,
             [json!({ "traceId": whole, "environment": "prod", "release": "1.4.2" })]
         );
-        judge(&installation.workers().await?, monitor).await?;
+        judged(monitor, &installation.workers().await?).await?;
         assert_eq!(installation.texts("Alert", "title").await?, ["Used up"]);
 
         // A log names its trace in 32 hex digits or, as older tracers do, by its lower half in
@@ -894,7 +849,7 @@ fn a_used_up_replay_budget_opens_the_alert_it_is_watched_with() -> TestResult {
         let points = "SELECT name, toString(toFloat64(max(value))) AS used FROM MetricItemV3 GROUP BY name ORDER BY name";
         run_job(&workers, budgets).await?;
         rows_once(&installation.clickhouse, points, 4).await?;
-        judge(&workers, monitor).await?;
+        judged(monitor, &workers).await?;
         assert!(installation.texts("Alert", "title").await?.is_empty());
 
         // The rest of the day's million bytes, and 1.2 GB in the month.
@@ -930,7 +885,7 @@ fn a_used_up_replay_budget_opens_the_alert_it_is_watched_with() -> TestResult {
         ]
         .map(|(name, used)| json!({ "name": of(name), "used": used }));
         assert_eq!(rows_once(&installation.clickhouse, points, 4).await?, used);
-        judge(&workers, monitor).await?;
+        judged(monitor, &workers).await?;
         assert_eq!(installation.texts("Alert", "title").await?, ["Used up"]);
 
         let refused = record(1).await?;

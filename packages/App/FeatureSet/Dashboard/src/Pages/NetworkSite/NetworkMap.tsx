@@ -3,6 +3,7 @@ import SiteBreadcrumbs from "../../Components/NetworkSite/SiteBreadcrumbs";
 import SiteCard from "../../Components/NetworkSite/SiteCard";
 import SiteContainerGraph from "../../Components/NetworkSite/SiteContainerGraph";
 import SiteGeoMap from "../../Components/NetworkSite/SiteGeoMap";
+import SiteMonitorsNote from "../../Components/NetworkSite/SiteMonitorsNote";
 import MapSection from "../../Components/NetworkSite/NetworkMapSection";
 import { NETWORK_SITE_METRIC_DESCRIPTIONS } from "../../Components/MetricDescriptions/NetworkSiteMetricDescriptions";
 import {
@@ -363,12 +364,18 @@ const NetworkSiteMap: FunctionComponent<
       }),
   );
 
-  // The unit view's embedded topology polls itself — skip our poll there.
-  const isUnitViewRef: React.MutableRefObject<boolean> =
-    useRef<boolean>(isUnitView);
+  /*
+   * The unit view's embedded topology polls itself — skip our poll there. It
+   * knows nothing of the monitors at the unit, so a unit with some is polled
+   * like any other level.
+   */
+  const isPolledByItself: boolean =
+    isUnitView && childrenData?.ownMonitorStats.total === 0;
+  const isPolledByItselfRef: React.MutableRefObject<boolean> =
+    useRef<boolean>(isPolledByItself);
   useEffect(() => {
-    isUnitViewRef.current = isUnitView;
-  }, [isUnitView]);
+    isPolledByItselfRef.current = isPolledByItself;
+  }, [isPolledByItself]);
 
   /*
    * How many drills' own reads are running. A refresh started on top of one
@@ -394,7 +401,7 @@ const NetworkSiteMap: FunctionComponent<
    * of a read still running, the last refresh's or a drill's.
    */
   useVisibilityAwareInterval(async (): Promise<void> => {
-    if (isUnitViewRef.current) {
+    if (isPolledByItselfRef.current) {
       return;
     }
     if (drillReadsRunning.current > 0) {
@@ -583,6 +590,14 @@ const NetworkSiteMap: FunctionComponent<
             breadcrumb={childrenData?.breadcrumb || []}
             onNavigate={changeSite}
           />
+          {childrenData ? (
+            <SiteMonitorsNote
+              siteId={currentSiteId}
+              monitorStats={childrenData.ownMonitorStats}
+            />
+          ) : (
+            <></>
+          )}
         </div>
         <NetworkTopologyLiveView
           siteId={currentSiteId}
@@ -780,6 +795,14 @@ const NetworkSiteMap: FunctionComponent<
             breadcrumb={childrenData?.breadcrumb || []}
             onNavigate={changeSite}
           />
+          {childrenData ? (
+            <SiteMonitorsNote
+              siteId={currentSiteId}
+              monitorStats={childrenData.ownMonitorStats}
+            />
+          ) : (
+            <></>
+          )}
         </div>
         <Card
           title={currentSite.name}

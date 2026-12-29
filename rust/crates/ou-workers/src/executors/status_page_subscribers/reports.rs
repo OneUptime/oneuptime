@@ -776,7 +776,7 @@ enum SubscriberSend {
 }
 
 impl PreparedReport {
-    /// Sends it to every email subscriber of the page who was not sent it yet.
+    /// Sends it to every subscriber who gets the page's reports and was not sent it yet.
     async fn send(
         &self,
         deps: &ExecutorDeps,
@@ -806,8 +806,9 @@ impl PreparedReport {
                 summary.ended_early = true;
                 return Ok(summary);
             }
-            let batch = query_subscribers_batch(deps, &self.page, after).await?;
-            for subscriber in batch.subscribers.iter().filter(|one| one.email.is_some()) {
+            let mut batch = query_subscribers_batch(deps, &self.page, after).await?;
+            batch.subscribers.retain(LoadedSubscriber::gets_reports);
+            for subscriber in &batch.subscribers {
                 let language = self.language_of(subscriber);
                 if !words.contains_key(language) {
                     words.insert(language.to_owned(), self.words(language));
@@ -836,7 +837,12 @@ impl PreparedReport {
                         &subscriber.id.to_string(),
                         &subscriber.unsubscribe_token,
                     );
+                    let manage_url = format!(
+                        "{}/update-subscription/{}-{}",
+                        self.page.url, subscriber.id, subscriber.unsubscribe_token
+                    );
                     values.insert("unsubscribeUrl".to_string(), json!(unsubscribe_url));
+                    values.insert("manageSubscriptionUrl".to_string(), json!(manage_url));
                     let language = language.to_owned();
                     let template = self.template.as_ref();
                     let envelope = report_email_envelope(template, values, subject, language);
@@ -1039,7 +1045,7 @@ pub struct TestStatusPageReport {
 /// The test report of `page_id`, a page of `project_id`, to `to_email`
 /// (`StatusPageService.sendEmailReport({ email })`): the report its subscribers get next - the
 /// period its report settings give, measured up to `now` - as one without a language of their
-/// own reads it, in the page's default language, with no unsubscribe link. It is built whether
+/// own reads it, in the page's default language, with no link to a subscription. It is built whether
 /// or not the page sends its subscribers anything or has its reports switched on; a page that
 /// sends nothing at all is refused, saying why. The page's custom report template is used, as for
 /// its subscribers, only through the page's own SMTP server.
@@ -1102,7 +1108,10 @@ pub async fn build_test_status_page_report(
     let language = page.default_language.clone();
     let (mut vars, subject) =
         report_email_words(page, &period, &report_data, &language, template.is_some());
-    vars.insert("unsubscribeUrl".to_string(), json!(""));
+    // It belongs to no subscription.
+    for link in ["unsubscribeUrl", "manageSubscriptionUrl"] {
+        vars.insert(link.to_string(), json!(""));
+    }
     let envelope = report_email_envelope(template.as_ref(), vars, subject, language);
     Ok(Ok(TestStatusPageReport {
         email: OutgoingEmail {

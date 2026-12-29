@@ -708,8 +708,8 @@ describe("every file a widget is drawn from keeps the preview on the page", () =
     expect(readers).toEqual(
       expect.arrayContaining([
         "Components/Dashboard/Components/DashboardChartComponent.tsx",
-        "Components/Dashboard/Components/DashboardNetworkMapComponent.tsx",
         "Components/Dashboard/Components/DashboardResourceHoneycomb.tsx",
+        "Components/Dashboard/Components/NetworkMapWidgetPicture.tsx",
         "Components/Dashboard/Components/DashboardTextComponent.tsx",
         "Components/Dashboard/Components/DashboardProductAnalyticsWidget.tsx",
         "Components/Dashboard/Components/DashboardProductAnalyticsRetentionComponent.tsx",

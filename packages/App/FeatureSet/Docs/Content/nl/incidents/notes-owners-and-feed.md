@@ -75,7 +75,7 @@ Laat **Abonnees van de statuspagina een melding sturen** aangevinkt om abonnees 
 Klik op **Update plaatsen**, of druk op Ctrl+Enter (⌘+Enter op een Mac). De notitie verschijnt bovenaan de lijst, met een badge die haar melding volgt.
 :::
 
-Dezelfde editor opent in een dialoogvenster vanuit **Openbare notitie toevoegen** in het menu **Acties** van de incidentfeed (zie [De incidentfeed](#de-incidentfeed)), dus een notitie wordt vanaf beide plekken op dezelfde manier geschreven.
+Dezelfde editor opent boven aan de incidentfeed, op de pagina **Overzicht** van het incident (zie [De incidentfeed](#de-incidentfeed)), dus een notitie wordt vanaf beide plekken op dezelfde manier geschreven.
 
 | Bedieningselement                  | Doel                                                                                                                                          |
 | ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -85,6 +85,8 @@ Dezelfde editor opent in een dialoogvenster vanuit **Openbare notitie toevoegen*
 | **Bijvoegen**                         | Bestanden die met abonnees op de statuspagina worden gedeeld. Optioneel.                                                                      |
 | **Nu geplaatst**                     | Wanneer de notitie zegt geplaatst te zijn: het moment dat je haar plaatst, tenzij je hier een eerder tijdstip kiest, in je huidige tijdzone.   |
 | **Abonnees van de statuspagina een melding sturen** | Selectievakje. Standaard aan, tenzij het incident werd gemeld zonder abonnees op de hoogte te stellen — dan begint het uit. Zet het uit om stil te publiceren. |
+
+**Een notitie waaraan je begint, blijft bewaard tot je haar plaatst.** Terwijl je schrijft, meldt de editor **Concept opgeslagen**: je browser bewaart de tekst van de notitie, haar tijdstip en je keuze over abonnees, apart voor elk incident en elk soort notitie. **Sluiten** klapt de editor in zonder iets te vragen, en je kunt de pagina verlaten of het tabblad sluiten en verdergaan waar je was, vanuit de feed of vanaf de notitiepagina. Het concept verdwijnt wanneer je het plaatst, wanneer je **Concept verwerpen** kiest, wanneer je uitlogt, en vanzelf zeven dagen na je laatste wijziging. Bestanden die je met **Bijvoegen** toevoegt, worden niet bewaard: voeg ze na het herladen opnieuw toe.
 
 **Stille incidenten blijven stil.** Werd een incident gemeld met **Statuspagina-abonnees op de hoogte stellen** uit (of als privé-incident), dan hebben de abonnees er nooit iets over gehoord, dus een openbare notitie hoort niet het eerste te zijn wat ze horen. Op zo'n incident begint het selectievakje uit, met een regel eronder die uitlegt waarom. Je kunt het nog steeds aanvinken om abonnees over die notitie te informeren. Notities die zonder expliciete keuze worden geplaatst, volgen dezelfde regel: notities uit Slack en Microsoft Teams, workflows, en API-verzoeken die `shouldStatusPageSubscribersBeNotifiedOnNoteCreated` weglaten. Een expliciete `true` of `false` blijft altijd behouden. Openbare notities op [onderhoudsgebeurtenissen](/docs/status-pages/subscribers#onderhoudsgebeurtenissen) en [incidentepisodes](/docs/status-pages/subscribers#incidentepisoden) volgen een vergelijkbare regel, gebaseerd op of het evenement of de episode zelf bij het aanmaken abonnees een melding stuurde. Een privé-incident of privé-episode krijgt helemaal geen openbare notities.
 
@@ -99,7 +101,7 @@ Elke notitie toont wie haar schreef, haar plaatsingstijd, de weergegeven Markdow
 
 ## Een privénotitie plaatsen
 
-**Notities → Privénotities** is bewust eenvoudiger. Het is dezelfde editor, met **Privé · Alleen wie dit incident kan zien, kan dit lezen**, met de notitie, **Sjablonen**, **Concept met AI** en **Bijvoegen** voor bestanden, die alleen kunnen worden geopend door wie de notitie kan lezen. **Privénotitie toevoegen** in het menu **Acties** van de incidentfeed opent hem in een dialoogvenster. Via de API zijn privénotities `/api/incident-internal-note`.
+**Notities → Privénotities** is bewust eenvoudiger. Het is dezelfde editor, met **Privé · Alleen wie dit incident kan zien, kan dit lezen**, met de notitie, **Sjablonen**, **Concept met AI** en **Bijvoegen** voor bestanden, die alleen kunnen worden geopend door wie de notitie kan lezen. De regel **Schrijf een privénotitie…** boven aan de incidentfeed opent hem daar. Via de API zijn privénotities `/api/incident-internal-note`.
 
 Geen plaatsingstijd, geen selectievakje voor abonnees — de notitie wordt gestempeld wanneer ze wordt aangemaakt.
 
@@ -109,7 +111,7 @@ Beide soorten notities worden geschreven in de Markdown-editor, die lijstitems n
 
 Een privé-incident staat op geen enkele statuspagina en stuurt geen enkele abonnee een melding (zie [Een incident van de statuspagina houden](/docs/incidents/states-and-severities#een-incident-van-de-statuspagina-houden)), dus een openbare notitie erbij zou niemand bereiken voor wie ze geschreven is. OneUptime biedt er geen aan:
 
-- **De pagina met openbare notities** zegt "Dit incident is privé, dus er kunnen geen openbare notities aan worden toegevoegd. Gebruik een privénotitie." waar het invoerveld stond, met een knop **Privénotitie toevoegen** die de privénotities opent. **Openbare notitie toevoegen** in het menu **Acties** van de feed is vergrendeld en zegt hetzelfde.
+- **De pagina met openbare notities** zegt "Dit incident is privé, dus er kunnen geen openbare notities aan worden toegevoegd. Gebruik een privénotitie." waar het invoerveld stond, met een knop **Privénotitie toevoegen** die de privénotities opent. In de editor boven aan de feed is **Openbaar** vergrendeld en zegt hetzelfde.
 - **Bij het wijzigen van de status** vouwt het dialoogvenster een privénotitie onder **Privénotitie toevoegen** in plaats van de openbare, en vraagt niets over abonnees. De bulkactie **Status wijzigen** voegt haar notitie als privénotitie toe aan elk privé-incident dat ze verplaatst, en stuurt niemand een melding over die incidenten.
 - **In Slack en Microsoft Teams** slaat een 📣 of 📢 op een bericht in het kanaal het bericht op als privénotitie, en de bevestiging zegt waarom.
 - **Via de API, workflows en OneUptime AI** wordt een openbare notitie erbij geweigerd met dezelfde zin, en een statuswijziging die met zo'n notitie wordt verstuurd, wordt in zijn geheel geweigerd, dus de status verandert niet. De herinneringen voor openbare notities van een SLA-regel wachten tot het weer openbaar is; de privéherinneringen worden gewoon geplaatst.
@@ -140,7 +142,7 @@ Een notitie lezen via de API, Terraform of een workflow toont alleen de bijlagen
 
 ## Een notitie met AI genereren
 
-De editor heeft een knop **Concept met AI**, op beide notitiepagina's en in de dialoogvensters **Openbare notitie toevoegen** en **Privénotitie toevoegen** van de feed. Hij stuurt het incident naar de [LLM-provider](/docs/ai/llm-provider) van je project en zet de gegenereerde Markdown in de notitie, waar je die bewerkt voordat je plaatst — er wordt niets automatisch gepubliceerd.
+De editor heeft een knop **Concept met AI**, op beide notitiepagina's en boven aan de feed. Hij stuurt het incident naar de [LLM-provider](/docs/ai/llm-provider) van je project en zet de gegenereerde Markdown in de notitie, waar je die bewerkt voordat je plaatst — er wordt niets automatisch gepubliceerd.
 
 | Dialoogvenster                     | Wat het schrijft                                                     | Sjablonen                                                         |
 | ---------------------------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------- |
@@ -153,7 +155,7 @@ Wat er wordt verstuurd, is de tekst van het incident. Een afbeelding of een best
 
 ## Notitiesjablonen
 
-Schrijft je team bij elke storing dezelfde drie updates, sla ze dan één keer op. Het menu **Sjablonen** van de editor toont ze, op beide notitiepagina's en in de notitievensters van de feed, en er een kiezen zet het in de notitie.
+Schrijft je team bij elke storing dezelfde drie updates, sla ze dan één keer op. Het menu **Sjablonen** van de editor toont ze, op beide notitiepagina's en boven aan de feed, en er een kiezen zet het in de notitie.
 
 Sjablonen worden gedeeld tussen openbare en privénotities: één sjablonenlijst dient voor beide, en hetzelfde sjabloon kan in beide soorten notities worden ingevoegd.
 
@@ -276,14 +278,17 @@ De kaart **Incidentfeed** staat onderaan de linkerkolom op de pagina **Overzicht
 
 Sommige items dragen extra details — een melding aan eigenaren noemt bijvoorbeeld iedereen die werd gemaild, en een melding aan abonnees noemt elke statuspagina waarnaar ze ging, met per kanaal het aantal verstuurde en mislukte berichten en het onderwerp waarmee de e-mail uitging, gevolgd, als ze er berichten mee verstuurde, door de waarden van aangepaste velden die ze in een bericht zette, onder **Custom fields sent**. Die details klappen open onder het item: **Tonen wie een melding kreeg** bij een melding aan eigenaren, **Volledig rapport tonen** bij de hoofdoorzaak die een AI-onderzoek plaatste, en **Details tonen** bij de andere. **Details verbergen** klapt ze weer dicht.
 
+Een notitie schrijf je boven aan de kaart, in de editor van de notitiepagina's, zodat het incident en zijn tijdlijn in beeld blijven terwijl je schrijft:
+
+- **Schrijf een privénotitie…** — de editor van de pagina **Privénotities**, geopend vanaf de regel met die tekst: schrijf de notitie, en daarna **Notitie toevoegen**.
+- **Openbare notitie toevoegen** — de editor van de pagina **Openbare notities**, geopend naast die regel of met **Update plaatsen** boven aan de pagina: schrijf de notitie, en daarna **Update plaatsen**. Sjablonen, **Concept met AI**, bijlagen, **Abonnees van de statuspagina een melding sturen** met wie de notitie bereikt, en **Voorbeeld** zijn er allemaal. De notitie wordt nu geplaatst; om haar terug te dateren, kies je **Nu geplaatst**.
+
+De geopende editor zegt altijd welke van de twee je schrijft. **Privé** en **Openbaar** daarin maken van wat je schreef het andere soort, tenzij je al aan een notitie van dat soort bent begonnen: dan gaan ze naar dat concept, en blijft je tekst waar die was. Wie maar één soort mag schrijven, krijgt die aangeboden. Voor iemand die geen van beide mag schrijven, is **Update plaatsen** vergrendeld, met de naam van de ontbrekende machtiging. Nadat een notitie is geplaatst, klapt de editor in en toont de feed haar.
+
 De kop van de kaart heeft ook een menu **Acties**, zodat je kunt handelen zonder de tijdlijn te verlaten:
 
 - **Runbook uitvoeren** — start een [runbook](/docs/runbooks/index) voor dit incident.
 - **Bereikbaarheidsdienstbeleid uitvoeren** — roep op verzoek een beleid op, of meerdere tegelijk. Elk gekozen beleid roept zijn mensen op totdat een van hen antwoordt of het incident is opgelost, ook als iemand het incident al heeft bevestigd. Bij een opgelost incident staat het uit, en een gearchiveerd beleid, dat niemand oproept, wordt niet aangeboden. Zet **Als waarnemers oproepen** aan om de mensen van elk beleid in plaats daarvan op de hoogte te houden: hun antwoord zegt alleen dat ze de oproep hebben gezien, en het incident wordt niet bevestigd.
-- **Openbare notitie toevoegen** — de editor van de pagina **Openbare notities**, in een dialoogvenster: schrijf de notitie, en daarna **Update plaatsen**. Sjablonen, **Concept met AI**, bijlagen, **Abonnees van de statuspagina een melding sturen** met wie de notitie bereikt, en **Voorbeeld** zijn er allemaal. De notitie wordt nu geplaatst; om haar terug te dateren, kies je **Nu geplaatst**.
-- **Privénotitie toevoegen** — de editor van de pagina **Privénotities**, in een dialoogvenster: schrijf de notitie, en daarna **Notitie toevoegen**.
-
-Beide notitieacties zijn vergrendeld, met de naam van de ontbrekende machtiging, voor iemand die geen notities mag schrijven. Nadat een notitie is geplaatst, sluit het dialoogvenster en toont de feed haar.
 
 Al het andere zit achter de knop **⋯** ernaast, dezelfde knop **Meer opties** die de kop van een tabelkaart heeft, zodat de kop zo weinig mogelijk knoppen toont:
 

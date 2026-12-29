@@ -46,7 +46,10 @@ spec:
       imagePullSecrets:
         {{- toYaml $.Values.imagePullSecrets | nindent 8 }}
       {{- end }}
-      {{- include "oneuptime.securityContext.pod" (dict "Values" $.Values "Own" $.Values.home.podSecurityContext "User" "nonroot" "Indent" 6) }}
+      {{- with include "oneuptime.serviceAccountToken" (dict "Values" $.Values) }}
+      {{- . | nindent 6 }}
+      {{- end }}
+      {{- include "oneuptime.securityContext.pod" (dict "Values" $.Values "Own" $.Values.home.podSecurityContext "User" "node" "Indent" 6) }}
       {{- if $.Values.home.hostAliases }}
       hostAliases:
         {{- toYaml $.Values.home.hostAliases | nindent 8 }}
@@ -104,7 +107,7 @@ spec:
             timeoutSeconds: {{ $.Values.readinessProbe.timeoutSeconds }}
             failureThreshold: {{ $.Values.readinessProbe.failureThreshold | default 3 }}
           {{- end }}
-          {{- include "oneuptime.securityContext.container" (dict "Values" $.Values "Own" $.Values.home.containerSecurityContext "Indent" 10) }}
+          {{- include "oneuptime.securityContext.container" (dict "Values" $.Values "Capabilities" $.Capabilities "Own" $.Values.home.containerSecurityContext "Pod" $.Values.home.podSecurityContext "User" "node" "Indent" 10) }}
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
           env:
             {{- include "oneuptime.env.common" (dict "Values" $.Values "Release" $.Release "Capabilities" $.Capabilities "Chart" $.Chart "Template" $.Template "Files" $.Files "Subcharts" $.Subcharts "ExtraEnv" $homeExtraEnv) | nindent 12 }}

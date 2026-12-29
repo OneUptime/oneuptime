@@ -75,7 +75,7 @@ Deja **Notificar a los suscriptores de la página de estado** marcada para notif
 Haz clic en **Publicar actualización**, o pulsa Ctrl+Intro (⌘+Intro en un Mac). La nota aparece arriba de la lista, con una insignia que sigue su notificación.
 :::
 
-El mismo editor se abre en un diálogo desde **Añadir nota pública** en el menú **Acciones** del feed del incidente (consulta [El feed del incidente](#el-feed-del-incidente)), así que una nota se escribe igual desde cualquiera de los dos sitios.
+El mismo editor se abre en la parte superior del feed del incidente, en la página **Vista general** del incidente (consulta [El feed del incidente](#el-feed-del-incidente)), así que una nota se escribe igual desde cualquiera de los dos sitios.
 
 | Control                                                | Propósito                                                                                                                                     |
 | ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -85,6 +85,8 @@ El mismo editor se abre en un diálogo desde **Añadir nota pública** en el men
 | **Adjuntar**                                           | Archivos compartidos con los suscriptores en la página de estado. Opcional.                                                                   |
 | **Publicada ahora**                                         | Cuándo dice la nota que se publicó: el momento en que la publicas, salvo que elijas aquí una hora anterior, en tu zona horaria actual.        |
 | **Notificar a los suscriptores de la página de estado** | Casilla. Activada por defecto, salvo que el incidente se declarara sin notificar a los suscriptores; entonces empieza desactivada. Desactívala para publicar sin hacer ruido. |
+
+**Una nota que empiezas se conserva hasta que la publicas.** Mientras escribes, el editor dice **Borrador guardado**: tu navegador guarda el texto de la nota, su hora de publicación y tu elección sobre los suscriptores, por separado para cada incidente y cada tipo de nota. **Cerrar** pliega el editor sin preguntar, y puedes salir de la página o cerrar la pestaña y seguir donde lo dejaste, desde el feed o desde la página de notas. El borrador desaparece cuando lo publicas, cuando eliges **Descartar borrador**, cuando cierras sesión y, por sí solo, siete días después de tu último cambio. Los archivos añadidos con **Adjuntar** no se guardan: tras recargar la página, añádelos de nuevo.
 
 **Los incidentes silenciosos siguen en silencio.** Si un incidente se declaró con **Notificar a suscriptores de la página de estado** desactivado (o como incidente privado), a sus suscriptores nunca se les avisó de él, así que una nota pública no debería ser lo primero que oigan. En un incidente así la casilla empieza desactivada, con una línea debajo que explica por qué. Puedes marcarla de todos modos para notificar a los suscriptores esa nota. Las notas publicadas sin una elección explícita siguen la misma regla: las notas de Slack y Microsoft Teams, los flujos de trabajo y las solicitudes a la API que omiten `shouldStatusPageSubscribersBeNotifiedOnNoteCreated`. Un `true` o un `false` explícitos siempre se respetan. Las notas públicas de los [eventos de mantenimiento](/docs/status-pages/subscribers#eventos-de-mantenimiento) y de los [episodios de incidente](/docs/status-pages/subscribers#episodios-de-incidentes) siguen una regla parecida, según si el propio evento o episodio notificó a los suscriptores al crearse. Un incidente o episodio privado no admite ninguna nota pública.
 
@@ -99,7 +101,7 @@ Cada nota muestra quién la escribió, su hora de publicación, el Markdown rend
 
 ## Publicar una nota privada
 
-**Notas → Notas privadas** es deliberadamente más sencilla. Es el mismo editor, que dice **Privado · Solo quien puede ver este incidente puede leer esto**, con la nota, **Plantillas**, **Redactar con IA** y **Adjuntar** para archivos, que solo puede abrir quien puede leer la nota. **Añadir nota privada** en el menú **Acciones** del feed del incidente la abre en un diálogo. Por la API, las notas privadas son `/api/incident-internal-note`.
+**Notas → Notas privadas** es deliberadamente más sencilla. Es el mismo editor, que dice **Privado · Solo quien puede ver este incidente puede leer esto**, con la nota, **Plantillas**, **Redactar con IA** y **Adjuntar** para archivos, que solo puede abrir quien puede leer la nota. La línea **Escribe una nota privada…**, en la parte superior del feed del incidente, lo abre ahí mismo. Por la API, las notas privadas son `/api/incident-internal-note`.
 
 Sin hora de publicación ni casilla de suscriptores: la nota se marca con la hora en que se crea.
 
@@ -109,7 +111,7 @@ Ambos tipos de nota se escriben en el editor de Markdown, que anida elementos de
 
 Un incidente privado no está en ninguna página de estado ni avisa a ningún suscriptor (consulta [Mantener un incidente fuera de la página de estado](/docs/incidents/states-and-severities#mantener-un-incidente-fuera-de-la-página-de-estado)), así que una nota pública en él no llegaría a nadie de aquellos para quienes se escribió. OneUptime no la ofrece:
 
-- **Su página de notas públicas** dice «Este incidente es privado, así que no se le pueden añadir notas públicas. Usa una nota privada.» donde estaba el editor, con un botón **Añadir nota privada** que abre sus notas privadas. **Añadir nota pública** en el menú **Acciones** del feed está bloqueado y dice lo mismo.
+- **Su página de notas públicas** dice «Este incidente es privado, así que no se le pueden añadir notas públicas. Usa una nota privada.» donde estaba el editor, con un botón **Añadir nota privada** que abre sus notas privadas. En el editor de la parte superior de su feed, **Público** está bloqueado y dice lo mismo.
 - **Al cambiar su estado**, el diálogo pliega una nota privada bajo **Añadir una nota privada** en lugar de la pública y no pregunta por los suscriptores. La acción masiva **Cambiar estado** añade su nota como nota privada a cada incidente privado que mueve y no avisa a nadie de ellos.
 - **En Slack y Microsoft Teams**, un 📣 o 📢 en un mensaje de su canal guarda el mensaje como nota privada, y la confirmación dice por qué.
 - **A través de la API, los flujos de trabajo y OneUptime AI**, una nota pública en él se rechaza con la misma frase, y un cambio de estado enviado con una se rechaza entero, así que el estado no cambia. Los recordatorios de notas públicas de una regla de SLA esperan hasta que vuelva a ser público; sus recordatorios privados se publican como siempre.
@@ -140,7 +142,7 @@ Leer una nota mediante la API, Terraform o un flujo de trabajo solo lista los ad
 
 ## Generar una nota con IA
 
-El editor tiene un botón **Redactar con IA**, en ambas páginas de notas y en los diálogos **Añadir nota pública** y **Añadir nota privada** del feed. Envía el incidente al [proveedor de LLM](/docs/ai/llm-provider) de tu proyecto y deja el Markdown generado en la nota, donde lo editas antes de publicar: nada se publica automáticamente.
+El editor tiene un botón **Redactar con IA**, en ambas páginas de notas y en la parte superior del feed. Envía el incidente al [proveedor de LLM](/docs/ai/llm-provider) de tu proyecto y deja el Markdown generado en la nota, donde lo editas antes de publicar: nada se publica automáticamente.
 
 | Diálogo                                | Qué escribe                                                          | Plantillas                                                        |
 | -------------------------------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------- |
@@ -153,7 +155,7 @@ Lo que se envía es el texto del incidente. Una imagen o un archivo incrustado e
 
 ## Plantillas de notas
 
-Si tu equipo escribe las mismas tres actualizaciones en cada interrupción, guárdalas una vez. El menú **Plantillas** del editor las lista, en ambas páginas de notas y en los diálogos de notas del feed, y elegir una la inserta en la nota.
+Si tu equipo escribe las mismas tres actualizaciones en cada interrupción, guárdalas una vez. El menú **Plantillas** del editor las lista, en ambas páginas de notas y en la parte superior del feed, y elegir una la inserta en la nota.
 
 Las plantillas se comparten entre notas públicas y privadas: una sola lista de plantillas sirve para ambas, y la misma plantilla puede insertarse en cualquiera de los dos tipos de nota.
 
@@ -276,14 +278,17 @@ La tarjeta **Feed del incidente** está al final de la columna izquierda de la p
 
 Algunos elementos llevan detalles adicionales —una notificación a propietarios lista a todos a quienes se escribió, por ejemplo, y una notificación a suscriptores lista cada página de estado a la que fue, con el número de mensajes enviados y fallidos en cada canal y el asunto con el que salió su correo, seguido, cuando envió alguno, de los valores de campos personalizados que puso en un mensaje, en **Custom fields sent**—. Esos detalles se despliegan bajo el elemento: **Mostrar a quién se notificó** en una notificación a propietarios, **Mostrar el informe completo** en la causa raíz que publicó una investigación de IA y **Mostrar detalles** en los demás. **Ocultar detalles** los vuelve a plegar.
 
+Las notas se escriben en la parte superior de la tarjeta, en el editor de las páginas de notas, así que el incidente y su cronología siguen a la vista mientras escribes:
+
+- **Escribe una nota privada…** — el editor de la página **Notas privadas**, que se abre desde la línea con ese texto: escribe la nota y luego **Añadir nota**.
+- **Añadir nota pública** — el editor de la página **Notas públicas**, que se abre junto a esa línea o con **Publicar actualización** en la parte superior de la página: escribe la nota y luego **Publicar actualización**. Las plantillas, **Redactar con IA**, los adjuntos, **Notificar a los suscriptores de la página de estado** con a quién llegará, y **Vista previa** están todos ahí. La nota se publica ahora; para ponerle una fecha anterior, elige **Publicada ahora**.
+
+El editor abierto siempre dice cuál de las dos estás escribiendo. **Privado** y **Público** convierten lo que escribiste en el otro tipo, salvo que ya hayas empezado una nota de ese tipo: entonces llevan a ese borrador y tu texto se queda donde estaba. A quien solo puede escribir un tipo se le ofrece ese. Para quien no puede escribir ninguno, **Publicar actualización** está bloqueado y nombra el permiso que falta. Después de publicar una nota, el editor se pliega y el feed la muestra.
+
 La cabecera de la tarjeta también tiene un menú **Acciones** para que puedas actuar sin salir de la cronología:
 
 - **Ejecutar runbook** — inicia un [runbook](/docs/runbooks/index) sobre este incidente.
 - **Ejecutar política de guardia** — avisa a una o varias políticas bajo demanda. Cada política que elijas avisa a sus personas hasta que una de ellas responda o el incidente se resuelva, aunque alguien ya haya reconocido el incidente. En un incidente resuelto está desactivada, y las políticas archivadas, que no avisan a nadie, no se ofrecen. Activa **Avisarles como observadores** para mantener informadas a las personas de las políticas en su lugar: su respuesta solo dice que han visto el aviso, y el incidente no se reconoce.
-- **Añadir nota pública** — el editor de la página **Notas públicas**, en un diálogo: escribe la nota y luego **Publicar actualización**. Las plantillas, **Redactar con IA**, los adjuntos, **Notificar a los suscriptores de la página de estado** con a quién llegará, y **Vista previa** están todos ahí. La nota se publica ahora; para ponerle una fecha anterior, elige **Publicada ahora**.
-- **Añadir nota privada** — el editor de la página **Notas privadas**, en un diálogo: escribe la nota y luego **Añadir nota**.
-
-Ambas acciones de nota están bloqueadas, nombrando el permiso que falta, para quien no puede escribir notas. Después de publicar una nota, el diálogo se cierra y el feed la muestra.
 
 Todo lo demás está tras el botón **⋯** junto a él, el mismo botón **Más opciones** que tiene la cabecera de tarjeta de una tabla, para que la cabecera muestre los menos botones posibles:
 

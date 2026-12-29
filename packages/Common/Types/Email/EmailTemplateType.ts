@@ -58,6 +58,8 @@ enum EmailTemplateType {
    * Runner:UpdateLiveStatus, Server/Utils/Runner/RunnerConnectionNotification).
    */
   RunnerConnectionStatusChange = "RunnerConnectionStatusChange.hbs",
+  // A workflow started failing, or works again (#14848).
+  WorkflowFailing = "WorkflowFailing.hbs",
   AIAgentOwnerAdded = "AIAgentOwnerAdded.hbs",
   ConfirmStatusPageSubscription = "ConfirmStatusPageSubscription.hbs",
   EmailVerified = "EmailVerified.hbs",

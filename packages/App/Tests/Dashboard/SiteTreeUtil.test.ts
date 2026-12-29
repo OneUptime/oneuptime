@@ -63,6 +63,34 @@ describe("buildSiteTree", () => {
     expect(region.children[0]!.children[0]!.subtreeDeviceCount).toBe(3);
   });
 
+  /*
+   * Issue #22009. A monitor that stands for a device is left out where that
+   * device is counted, which only the server knows, so its numbers have the
+   * sites below in them already and are never added up again.
+   */
+  test("monitor counts are taken as they come, the sites below in them", () => {
+    const roots: Array<SiteTreeNode> = buildSiteTree(
+      [row("r1", "Region"), row("m1", "Market", "r1"), row("u1", "Unit", "m1")],
+      { u1: 3 },
+      { r1: 5, u1: 4 },
+    );
+
+    const region: SiteTreeNode = roots[0]!;
+    expect(region.subtreeMonitorCount).toBe(5);
+    expect(region.children[0]!.subtreeMonitorCount).toBe(0);
+    expect(region.children[0]!.children[0]!.subtreeMonitorCount).toBe(4);
+    // And the devices are still added up here.
+    expect(region.subtreeDeviceCount).toBe(3);
+  });
+
+  test("without monitor counts no site has a monitor", () => {
+    const roots: Array<SiteTreeNode> = buildSiteTree([row("r1", "Region")], {
+      r1: 2,
+    });
+
+    expect(roots[0]!.subtreeMonitorCount).toBe(0);
+  });
+
   test("a missing parent promotes the subtree to a root instead of hiding it", () => {
     const roots: Array<SiteTreeNode> = buildSiteTree(
       [row("u1", "Orphan Unit", "deleted-parent-id")],
@@ -215,6 +243,18 @@ describe("filterSiteTree: what the hierarchy draws of hundreds of sites (#10188)
     expect(idsOf(filtered.roots[1]!.children)).toEqual(["leeds"]);
     expect(filtered.roots[1]!.subtreeDeviceCount).toBe(3);
     expect(filtered.matchCount).toBe(4);
+  });
+
+  test("a site its monitors alone speak for is not an empty one (#22009)", () => {
+    const roots: Array<SiteTreeNode> = buildSiteTree(
+      [row("shop", "Shop"), row("depot", "Depot"), row("yard", "Yard")],
+      { depot: 1 },
+      { shop: 2 },
+    );
+
+    expect(
+      idsOf(filterSiteTree(roots, { search: "", hideEmpty: true }).roots),
+    ).toEqual(["depot", "shop"]);
   });
 
   test("search and hiding together; nothing found leaves no roots", () => {

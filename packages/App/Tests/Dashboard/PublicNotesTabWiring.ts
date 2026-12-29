@@ -9,14 +9,14 @@ import path from "path";
  * subscribers when it started" flag through useParentNotifyDefault and hands
  * it to the event's note kind (Components/EventNotes/NoteKinds), which the
  * feed's composer (EventNoteComposer) turns into where "Notify status page
- * subscribers" starts on a new public note, and why. The overview feed's
- * "Add Public Note" dialog builds the same kind from the default the overview
- * page loaded.
+ * subscribers" starts on a new public note, and why. The event's own page
+ * builds the same kind from the default it loaded, for the composer at the
+ * top of its feed (useFeedNoteComposer).
  *
  * What these pin is the wiring between the pieces. What the composer then
  * does with the flag - that it is what gets posted, ticked or not - is pinned
  * against the rendered feed in Common/Tests/App/Dashboard/EventNotes.test.tsx,
- * PublicNotePagesNotifyDefault.test.tsx and FeedNoteComposerDialog.test.tsx.
+ * PublicNotePagesNotifyDefault.test.tsx and FeedNoteComposer.test.tsx.
  */
 
 const DASHBOARD_SRC: string = path.join(
@@ -55,17 +55,17 @@ export const EVENT_NOTES_FILE: Array<string> = [
   "EventNotes.tsx",
 ];
 
-// The create half of the notes feed, which the feed's dialog draws too.
+// The create half of the notes feed, which the event's own feed draws too.
 export const EVENT_NOTE_COMPOSER_FILE: Array<string> = [
   "Components",
   "EventNotes",
   "EventNoteComposer.tsx",
 ];
 
-export const EVENT_NOTE_COMPOSER_DIALOG_FILE: Array<string> = [
+export const FEED_NOTE_COMPOSER_FILE: Array<string> = [
   "Components",
   "EventNotes",
-  "EventNoteComposerDialog.tsx",
+  "useFeedNoteComposer.tsx",
 ];
 
 export const PARENT_NOTIFY_DEFAULT_FILE: Array<string> = [
@@ -287,21 +287,21 @@ export function describeSharedPublicNoteWiring(): void {
   describe("the shared notes composer", () => {
     const source: string = readDashboardSource(...EVENT_NOTE_COMPOSER_FILE);
     const notes: string = readDashboardSource(...EVENT_NOTES_FILE);
-    const dialog: string = readDashboardSource(
-      ...EVENT_NOTE_COMPOSER_DIALOG_FILE,
-    );
+    const feed: string = readDashboardSource(...FEED_NOTE_COMPOSER_FILE);
 
     test("starts a new public note's checkbox from the event's default instead of hard-coding true", () => {
       expect(source).toContain(
         "const isNotifyingByDefault: boolean = kind.subscriberNotifications?.isNotifyingByDefault ?? true;",
       );
-      expect(source).toContain("shouldNotify: isNotifyingByDefault,");
+      expect(source).toContain(
+        "shouldNotify: draft.shouldNotify ?? isNotifyingByDefault,",
+      );
       expect(source).not.toContain("shouldNotify: true");
     });
 
     test("always sends the flag as a value, never leaving it to the server's fallback", () => {
       expect(source).toContain(
-        'if (isNotifyControlShown) { record["shouldStatusPageSubscribersBeNotifiedOnNoteCreated"] = draft.shouldNotify; }',
+        'if (isNotifyControlShown) { record["shouldStatusPageSubscribersBeNotifiedOnNoteCreated"] = draft.shouldNotify ?? isNotifyingByDefault; }',
       );
     });
 
@@ -323,10 +323,11 @@ export function describeSharedPublicNoteWiring(): void {
     /*
      * What the composer says of a status page is the server's answer for
      * this event (#9735): the Notes page asks once and hands it down; the
-     * feed's dialog asks for itself - never both, and never for a private
-     * incident or episode, which takes no public notes.
+     * composer in a feed asks for itself, once it is opened - never both,
+     * and never for a private incident or episode, which takes no public
+     * notes.
      */
-    test("asks where a note is shown once: the Notes page for its composer, the dialog for itself", () => {
+    test("asks where a note is shown once: the Notes page for its composer, the feed's for itself when opened", () => {
       expect(notes).toContain(
         "const reachRequest: PublicNoteReachRequest | null = isPublic && !isPrivateEvent && props.statusPageReach && mayWritePublicNotes ? { apiPath: props.statusPageReach.apiPath, eventId: props.parentId, } : null;",
       );
@@ -337,7 +338,10 @@ export function describeSharedPublicNoteWiring(): void {
         "statusPageReach={reachRequest ? reach : undefined}",
       );
       expect(source).toContain(
-        "const ownReachRequest: PublicNoteReachRequest | null = !props.statusPageReach && isPublic && kind.statusPageReach && !kind.isPrivateEvent && createGate.isAllowed ? { apiPath: kind.statusPageReach.apiPath, eventId: kind.parentId, } : null;",
+        "const isAsking: boolean = props.isOpen || !props.feed;",
+      );
+      expect(source).toContain(
+        "const ownReachRequest: PublicNoteReachRequest | null = isAsking && !props.statusPageReach && isPublic && kind.statusPageReach && !kind.isPrivateEvent && createGate.isAllowed ? { apiPath: kind.statusPageReach.apiPath, eventId: kind.parentId, } : null;",
       );
       expect(source).toContain(
         "const reach: PublicNoteReachState = props.statusPageReach || ownReach;",
@@ -363,14 +367,13 @@ export function describeSharedPublicNoteWiring(): void {
       );
       expect(notes).not.toMatch(/setIsComposerOpen\([^)]*isNotifyingByDefault/);
       expect(source).not.toMatch(/onOpenChange\([^)]*isNotifyingByDefault/);
-      expect(source).not.toMatch(/setIsOpen\([^)]*isNotifyingByDefault/);
     });
 
-    test("the Notes page and the feed's dialog are the same composer", () => {
+    test("the Notes page and the event's own feed are the same composer", () => {
       expect(notes).toContain("<EventNoteComposer<TNote> kind={props}");
-      expect(notes).toContain('presentation={{ type: "inline",');
-      expect(dialog).toContain("<EventNoteComposer<TNote> kind={props.kind}");
-      expect(dialog).toContain('presentation={{ type: "dialog",');
+      expect(feed).toContain(
+        "<EventNoteComposer<BaseModel> key={eventId} kind={kind}",
+      );
     });
   });
 

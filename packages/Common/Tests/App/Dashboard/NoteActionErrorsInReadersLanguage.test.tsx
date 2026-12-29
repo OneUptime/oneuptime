@@ -219,7 +219,8 @@ jest.mock(
   },
 );
 
-import EventNoteComposerDialog from "../../../../App/FeatureSet/Dashboard/src/Components/EventNotes/EventNoteComposerDialog";
+import EventNoteComposer from "../../../../App/FeatureSet/Dashboard/src/Components/EventNotes/EventNoteComposer";
+import { resetEventNoteDraftsForTests } from "../../../../App/FeatureSet/Dashboard/src/Components/EventNotes/EventNoteDraftStorage";
 import { EventNoteKind } from "../../../../App/FeatureSet/Dashboard/src/Components/EventNotes/EventNoteKind";
 import {
   getNoteFullTimeLabel,
@@ -321,6 +322,9 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
+  // No note started by the test before this one.
+  window.localStorage.clear();
+  resetEventNoteDraftsForTests();
   getListMock.mockResolvedValue({
     data: [],
     count: 0,
@@ -585,65 +589,67 @@ describe("posting a note", () => {
     };
 
   /*
-   * The Add Note dialog in `language`, a note typed and posted, and the
-   * post refused with `failure`: the dialog, and the composer's error line.
+   * The composer in `language`, a note typed and posted, and the post
+   * refused with `failure`: the composer, and its error line.
    */
   const postFailing: (
     language: string,
     failure: unknown,
     kind?: EventNoteKind<IncidentInternalNote | IncidentPublicNote>,
-  ) => Promise<{ dialog: HTMLElement; line: HTMLElement }> = async (
+  ) => Promise<{ composer: HTMLElement; line: HTMLElement }> = async (
     language: string,
     failure: unknown,
     kind: EventNoteKind<
       IncidentInternalNote | IncidentPublicNote
     > = privateKind(),
-  ): Promise<{ dialog: HTMLElement; line: HTMLElement }> => {
+  ): Promise<{ composer: HTMLElement; line: HTMLElement }> => {
     createMock.mockRejectedValueOnce(failure as never);
 
     render(
       <I18nextProvider i18n={instances[language]!}>
-        <EventNoteComposerDialog
+        <EventNoteComposer
           kind={kind}
-          onClose={() => {}}
+          projectId={new ObjectID("10000000-0000-4000-8000-000000000001")}
+          isOpen={true}
+          onOpenChange={() => {}}
           onPosted={() => {}}
         />
       </I18nextProvider>,
     );
 
-    const dialog: HTMLElement = screen.getByRole("dialog");
+    const composer: HTMLElement = screen.getByTestId("note-composer");
 
     if (kind.approval) {
       // The project's approval is read before the note is sent for it.
-      await within(dialog).findByTestId("note-composer-approval-notice");
+      await within(composer).findByTestId("note-composer-approval-notice");
     }
 
-    fireEvent.change(within(dialog).getByLabelText("Note text"), {
+    fireEvent.change(within(composer).getByLabelText("Note text"), {
       target: { value: "Paged the edge on-call." },
     });
     await act(async () => {
-      fireEvent.click(within(dialog).getByTestId("modal-footer-submit-button"));
+      fireEvent.click(within(composer).getByTestId("note-submit"));
     });
 
-    const line: HTMLElement = await within(dialog).findByTestId(
+    const line: HTMLElement = await within(composer).findByTestId(
       "note-composer-error",
     );
 
     expect(createMock).toHaveBeenCalledTimes(1);
 
-    return { dialog, line };
+    return { composer, line };
   };
 
   test.each(LANGUAGES)(
     "in %s, words the server wrote itself are in the reader's language, the composer's one alert",
     async (language: string) => {
-      const { dialog, line } = await postFailing(language, REFUSAL);
+      const { composer, line } = await postFailing(language, REFUSAL);
 
       expectOwnWordsInLanguage(line, language);
       expect(line).toHaveAttribute("role", "alert");
-      expectOneAlert(dialog, line);
+      expectOneAlert(composer, line);
       // The draft is kept, to post again.
-      expect(within(dialog).getByLabelText("Note text")).toHaveValue(
+      expect(within(composer).getByLabelText("Note text")).toHaveValue(
         "Paged the edge on-call.",
       );
     },
@@ -658,10 +664,10 @@ describe("posting a note", () => {
   test.each(["en", ...LANGUAGES])(
     "in %s, a failure the server could not explain says the note was not posted, why, what to do next and the reference",
     async (language: string) => {
-      const { dialog, line } = await postFailing(language, SERVER_FAILURE);
+      const { composer, line } = await postFailing(language, SERVER_FAILURE);
 
       expectServerFailureExplained(line, language, "Couldn't post the note.");
-      expectOneAlert(dialog, line);
+      expectOneAlert(composer, line);
     },
   );
 

@@ -110,11 +110,16 @@ Android öffnet seine Liste **Zugriff auf „Bitte nicht stören“**. Schalten 
 
 ### Einen Alarmton wählen
 Tippen Sie unter dem Schalter auf **Alarm Sound**. Neben dem eigenen Ton des Telefons bietet die App Klaxon, Siren, Digital alarm, Smoke alarm und Rising alarm, der leise beginnt und immer lauter wird. Tippen Sie neben einem Ton auf Wiedergabe, um ihn anzuhören. Ein kritischer Alarm spielt mit der Weckerlautstärke des Telefons, lassen Sie diese also aufgedreht.
+
+### Klingeln lassen, bis Sie reagieren
+Ein Alarm spielt seinen Ton einmal. Schalten Sie unter dem Alarmton **Ring Until Answered** ein, dann klingelt er weiter, bis Sie ihn öffnen oder wegwischen, höchstens 10 Minuten lang.
 :::
 
 Nur Bereitschaftsalarme klingeln durch, und nur aus Bereitschaftsregeln, die auf **Kritische Warnung** stehen, der Voreinstellung. Eine Regel auf **Normal** folgt den Einstellungen des Telefons, egal was der Schalter sagt, sodass Sie bei einem kritischen Vorfall geweckt und bei einem kleinen leise alarmiert werden können. Senden Sie eine **Testbenachrichtigung**, während das Telefon so stummgeschaltet ist wie nachts, um zu hören, was eine Warnung tun wird.
 
 In Versionen nach 1.8.0 klingelt ein kritischer Alarm wie ein Wecker, Sie hören ihn also auch auf einem Telefon, das auf Vibrieren oder Lautlos steht. Bis einschließlich 1.8.0 klingelt er nur durch „Bitte nicht stören“ hindurch: Aktualisieren Sie die App.
+
+Auch **Ring Until Answered** braucht eine Version nach 1.8.0. Das Klingeln endet außerdem, wenn Sie die App öffnen oder benutzen oder die Benachrichtigungsleiste herunterziehen und wenn die Benachrichtigung einer anderen App einen Ton abspielt. Nach 10 Minuten bleibt der Alarm in der Benachrichtigungsleiste, ohne zu klingeln.
 
 > [!IMPORTANT]
 > Ein Samsung-Telefon spielt auf **Lautlos** oder **Vibrieren** überhaupt keinen Benachrichtigungston ab, dann klingelt also kein Alarm. Lassen Sie es für eine ruhige Nacht auf **Ton** und schalten Sie **Nicht stören** oder einen Modus wie „Schlafen“ ein, in dem Wecker erlaubt sind. Die **Settings** der App sagen es, solange das Telefon auf Lautlos oder Vibrieren steht.

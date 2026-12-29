@@ -13,6 +13,7 @@ import {
   HIERARCHY_DESCRIPTION,
   HIERARCHY_DEVICE_COUNT,
   HIERARCHY_MATCH_COUNT,
+  HIERARCHY_MONITOR_COUNT,
   HIERARCHY_NO_MATCH,
   HIERARCHY_OPEN_STORAGE_KEY,
   HIERARCHY_PAGE_SIZE,
@@ -33,7 +34,7 @@ import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
 import NetworkSite from "Common/Models/DatabaseModels/NetworkSite";
-import { fetchSiteDeviceCounts } from "../Network/NetworkSummaryApi";
+import { SiteCounts, fetchSiteCounts } from "../Network/NetworkSummaryApi";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import Card, { CardButtonSchema } from "Common/UI/Components/Card/Card";
 import CheckboxElement from "Common/UI/Components/Checkbox/Checkbox";
@@ -60,7 +61,8 @@ import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 /*
  * THE SITES PAGE'S HIERARCHY: the drill-down mental model (Region ->
  * Franchisee -> Market -> Unit) that a flat table hides, each row with its
- * rollup status, its subtree's device count and a link into the site.
+ * rollup status, its subtree's device and monitor counts and a link into the
+ * site.
  *
  * At the size an import of a Meraki organization leaves - 700 sites, one a
  * network, all at the top (#10188) - drawing every site made the page two
@@ -72,7 +74,7 @@ import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
  *     (Show more), and a site's children only when the site is opened;
  *   - a search narrows it to the sites whose names hold every word typed,
  *     with the sites above each drawn open; and "Hide sites with no
- *     devices" leaves out every site whose subtree holds none.
+ *     devices or monitors" leaves out every site whose subtree holds none.
  */
 
 export interface ComponentProps {
@@ -131,39 +133,37 @@ const SiteHierarchyTree: FunctionComponent<ComponentProps> = (
 
       /*
        * The sites themselves are drawn, so they come back as rows. The device
-       * COUNTS do not: one row per site that has devices
-       * (fetchSiteDeviceCounts), never every device of the project.
+       * and monitor COUNTS do not: one row per site that has any
+       * (fetchSiteCounts), never every device of the project.
        */
-      const [siteResult, deviceCountBySiteId]: [
-        ListResult<NetworkSite>,
-        Record<string, number>,
-      ] = await Promise.all([
-        ModelAPI.getList<NetworkSite>({
-          modelType: NetworkSite,
-          query: {
-            projectId: projectId,
-          },
-          limit: LIMIT_PER_PROJECT,
-          skip: 0,
-          select: {
-            _id: true,
-            name: true,
-            // The type's name: the relation, and the old column as its fallback.
-            networkSiteType: {
-              name: true,
+      const [siteResult, counts]: [ListResult<NetworkSite>, SiteCounts] =
+        await Promise.all([
+          ModelAPI.getList<NetworkSite>({
+            modelType: NetworkSite,
+            query: {
+              projectId: projectId,
             },
-            siteType: true,
-            parentSiteId: true,
-            currentMonitorStatus: {
+            limit: LIMIT_PER_PROJECT,
+            skip: 0,
+            select: {
+              _id: true,
               name: true,
-              color: true,
-              isOperationalState: true,
+              // The type's name: the relation, and the old column as its fallback.
+              networkSiteType: {
+                name: true,
+              },
+              siteType: true,
+              parentSiteId: true,
+              currentMonitorStatus: {
+                name: true,
+                color: true,
+                isOperationalState: true,
+              },
             },
-          },
-          sort: {},
-        }),
-        fetchSiteDeviceCounts(),
-      ]);
+            sort: {},
+          }),
+          fetchSiteCounts(),
+        ]);
 
       const rows: Array<SiteTreeRow> = siteResult.data.map(
         (site: NetworkSite): SiteTreeRow => {
@@ -181,7 +181,7 @@ const SiteHierarchyTree: FunctionComponent<ComponentProps> = (
         },
       );
 
-      setRoots(buildSiteTree(rows, deviceCountBySiteId));
+      setRoots(buildSiteTree(rows, counts.devices, counts.monitors));
       setError("");
     } catch (err) {
       setError(API.getFriendlyMessage(err));
@@ -297,6 +297,38 @@ const SiteHierarchyTree: FunctionComponent<ComponentProps> = (
     );
   };
 
+  /*
+   * "12 devices", and "12 devices · 4 monitors" where there are monitors;
+   * these alone where they are all there is.
+   */
+  const describeWhatIsInIt: (node: SiteTreeNode) => string = (
+    node: SiteTreeNode,
+  ): string => {
+    const hasMonitors: boolean = node.subtreeMonitorCount > 0;
+
+    return formatInline(
+      [
+        ...(node.subtreeDeviceCount > 0 || !hasMonitors
+          ? [
+              translator.translatePlural(
+                HIERARCHY_DEVICE_COUNT,
+                node.subtreeDeviceCount,
+              ),
+            ]
+          : []),
+        ...(hasMonitors
+          ? [
+              translator.translatePlural(
+                HIERARCHY_MONITOR_COUNT,
+                node.subtreeMonitorCount,
+              ),
+            ]
+          : []),
+      ],
+      translator,
+    );
+  };
+
   // One level of sites: a page of them, then Show more.
   const renderLevel: (
     nodes: Array<SiteTreeNode>,
@@ -396,10 +428,7 @@ const SiteHierarchyTree: FunctionComponent<ComponentProps> = (
           )}
 
           <span className="ml-auto flex-shrink-0 text-xs text-gray-500">
-            {translator.translatePlural(
-              HIERARCHY_DEVICE_COUNT,
-              node.subtreeDeviceCount,
-            )}
+            {describeWhatIsInIt(node)}
           </span>
         </div>
 

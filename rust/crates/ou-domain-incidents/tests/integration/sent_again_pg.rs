@@ -302,7 +302,9 @@ async fn what_a_killed_server_was_sending_goes_out_a_minute_later() -> TestResul
             }
         })
         .await?;
-        server.shutdown_background();
+        // Until it is gone, a connection that it opened still answers, and then breaks.
+        let is_gone = move || server.shutdown_timeout(Duration::from_secs(20));
+        tokio::task::spawn_blocking(is_gone).await?;
         on_their_way::finish().await;
         drop(silence);
 

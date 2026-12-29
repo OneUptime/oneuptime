@@ -1,11 +1,12 @@
 # Nätverksplatser (hälsosammanfattning och upptid)
 
-En nätverksplats är en plats: en region, en marknad, en franchisetagare, ett distributionscenter, en butik. Platser ligger inuti varandra, nätverksenheter kopplas till dem, och OneUptime sammanfattar enheternas hälsa uppåt i trädet, så att en enda status på en region besvarar "är något fel där ute?".
+En nätverksplats är en plats: en region, en marknad, en franchisetagare, ett distributionscenter, en butik. Platser ligger inuti varandra, nätverksenheter och monitorer kopplas till dem, och OneUptime sammanfattar deras hälsa uppåt i trädet, så att en enda status på en region besvarar "är något fel där ute?".
 
 Du hittar dem under **Nätverk → Platser**, och på en karta under **Nätverk → Karta**. Den här sidan slår fast hur en plats status räknas fram från det som ligger under den, vad dess upptid betyder och hur schemalagt underhåll ändrar båda.
 
 :::cards
 - [Lägg till en plats](#lägg-till-en-plats): Tre steg, eller en CSV-fil för en hel miljö.
+- [Sätt monitorer på en plats](#monitorer-på-en-plats): En butiks server och kassor räknas också, inte bara dess nätverk.
 - [Ange standardvärden för övervakning](#standardvärden-för-övervakning): En sond och autentiseringsuppgifter för varje enhet på en plats.
 - [Välj hur hälsan sammanfattas](#så-beräknas-förälderns-hälsa): Sämsta status för en butik, en andel för en region.
 - [Läs upptiden](#upptid): Vad procentsatserna räknar, dag för dag.
@@ -15,15 +16,15 @@ Du hittar dem under **Nätverk → Platser**, och på en karta under **Nätverk 
 
 ```mermaid title="Hälsan stiger uppåt i platsträdet"
 flowchart BT
-    Devices1["Enheter<br/>i butik 1"]
-    Devices2["Enheter<br/>i butik 2"]
-    Devices3["Enheter<br/>i butik 3"]
+    Devices1["Enheter och<br/>monitorer<br/>i butik 1"]
+    Devices2["Enheter och<br/>monitorer<br/>i butik 2"]
+    Devices3["Enheter och<br/>monitorer<br/>i butik 3"]
     Store1["Butik 1<br/>sämsta<br/>status"]
     Store2["Butik 2<br/>sämsta<br/>status"]
     Store3["Butik 3<br/>sämsta<br/>status"]
-    MarketA["Marknad A<br/>andel<br/>enheter<br/>nere"]
-    MarketB["Marknad B<br/>andel<br/>enheter<br/>nere"]
-    Region["Region<br/>andel<br/>enheter<br/>nere"]
+    MarketA["Marknad A<br/>andel<br/>nere"]
+    MarketB["Marknad B<br/>andel<br/>nere"]
+    Region["Region<br/>andel<br/>nere"]
     Devices1 --> Store1
     Devices2 --> Store2
     Devices3 --> Store3
@@ -34,22 +35,22 @@ flowchart BT
     MarketB --> Region
 ```
 
-Varje plats status kommer från varje enhet i dess underträd, bedömda enligt platsens egen [sammanfattningspolicy](#så-beräknas-förälderns-hälsa). En plats upptid kommer från dess egen statustidslinje, och ett [underhållsfönster](#schemalagt-underhåll-för-nätverksplatser) på en plats tar ut dess enheter ur omröstningen ovanför den.
+Varje plats status kommer från varje enhet och monitor i dess underträd, bedömda enligt platsens egen [sammanfattningspolicy](#så-beräknas-förälderns-hälsa). En plats upptid kommer från dess egen statustidslinje, och ett [underhållsfönster](#schemalagt-underhåll-för-nätverksplatser) på en plats tar ut det som finns på den ur omröstningen ovanför den.
 
 ## Hierarkin
 
-Platser bildar ett träd. Varje plats har en **Platstyp** och eventuellt en överordnad plats. Platstyperna är projektets egen lista, under **Nätverk → Inställningar → Platstyper**, och ett nytt projekt börjar med Account Type, Region, Franchisee, Market och Unit, i den ordningen uppifrån, plus Data Center och Other. Typerna bildar en egen hierarki (**Parent Site Type**), som avgör vilka platser som kan vara förälder till en plats. En typ som är markerad som **Is Unit Level** är den lägsta nivån i din miljö, den enskilda butiken eller filialen: dess platser innehåller enheter, inte andra platser.
+Platser bildar ett träd. Varje plats har en **Platstyp** och eventuellt en överordnad plats. Platstyperna är projektets egen lista, under **Nätverk → Inställningar → Platstyper**, och ett nytt projekt börjar med Account Type, Region, Franchisee, Market och Unit, i den ordningen uppifrån, plus Data Center och Other. Typerna bildar en egen hierarki (**Parent Site Type**), som avgör vilka platser som kan vara förälder till en plats. En typ som är markerad som **Is Unit Level** är den lägsta nivån i din miljö, den enskilda butiken eller filialen: dess platser innehåller enheter och monitorer, inte andra platser.
 
 En plats typ, namn, beskrivning, förälder och läge redigeras på ett ställe: kortet **Site Settings** på platsens sida **Inställningar**. Platsens översikt visar dem med en länk **Redigera i Inställningar**, och listan **Platser** lägger till platser men redigerar dem inte.
 
-Platser som inte innehåller något försvinner i ett steg: **Ta bort tomma platser** i menyn överst i listan **Platser** visar varje plats utan enheter (även arkiverade), utan platser under sig och utan slutpunkt, länk, regel eller underhållshändelse som använder den. Den nämner de tio första och tar bort, när du bekräftar, exakt de visade platserna: En plats som under tiden får en enhet behålls. Den är för alla som får ta bort platser.
+Platser som inte innehåller något försvinner i ett steg: **Ta bort tomma platser** i menyn överst i listan **Platser** visar varje plats utan enheter och monitorer (även arkiverade), utan platser under sig och utan slutpunkt, länk, regel eller underhållshändelse som använder den. Den nämner de tio första och tar bort, när du bekräftar, exakt de visade platserna: En plats som under tiden får en enhet eller en monitor behålls. Den är för alla som får ta bort platser.
 
-Kortet **Hierarchy** överst på sidan **Platser** ritar trädet. Det förblir hopfällt tills du trycker på **Visa hierarki**, och förblir visat nästa gång om du låter det vara visat. Det listar först platserna på översta nivån, femtio i taget, och en plats underordnade platser när du öppnar den. **Sök efter platser på namn** hittar en plats var som helst i trädet och öppnar platserna ovanför den, och **Dölj platser utan enheter** utelämnar varje plats utan enheter i sig eller under sig.
+Kortet **Hierarchy** överst på sidan **Platser** ritar trädet. Det förblir hopfällt tills du trycker på **Visa hierarki**, och förblir visat nästa gång om du låter det vara visat. Det listar först platserna på översta nivån, femtio i taget, och en plats underordnade platser när du öppnar den. **Sök efter platser på namn** hittar en plats var som helst i trädet och öppnar platserna ovanför den, och **Dölj platser utan enheter och monitorer** utelämnar varje plats som inte har någotdera i sig eller under sig.
 
-Varje enhet kopplas till en plats. En plats underträd är platsen själv plus varje plats under den, och underträdets enheter är det som dess hälsa sammanfattas från, så en region utan egna enheter har ändå en status, eftersom enheterna under den har det.
+En enhet eller en monitor finns på en plats i taget. En plats underträd är platsen själv plus varje plats under den, och underträdets enheter och monitorer är det som dess hälsa sammanfattas från, så en region utan något eget har ändå en status, eftersom enheterna under den har det.
 
 > [!NOTE]
-> En sammanfattning räknas om när en enhets status ändras, när en enhet flyttar till en annan plats, när en plats flyttar i trädet, och genom en omgång var femte minut som fångar de fall där bara tidens gång ändrade svaret.
+> En sammanfattning räknas om när statusen för en enhet eller en monitor ändras, när någon av dem flyttar till en annan plats, när en plats flyttar i trädet, och genom en omgång var femte minut som fångar de fall där bara tidens gång ändrade svaret.
 
 ## Lägg till en plats
 
@@ -97,6 +98,25 @@ En import av en Meraki-organisation lägger till en plats för vart och ett av d
 
 Varje åtgärd är en dialogruta och en sparning för hela urvalet, och varje plats går igenom samma kontroller som en redigering på dess egen sida Inställningar. När en åtgärd är klar listar den hur många platser som ändrades, vilka som misslyckades och varför (en plats kan inte hamna under sig själv eller en plats under sig, eller under en plats av en typ som bara innehåller enheter), och vilka den inte ändrade och varför: en plats som redan låg under den överordnade platsen, eller platsen som valts som överordnad.
 
+## Monitorer på en plats
+
+En butik är mer än sitt nätverk. Servern under disken, kassorna och webbplatsen har var sin monitor: Sätt dem på platsen, så räknas deras status bredvid dess enheter, och en butik vars router svarar medan servern är nere står inte längre som grön.
+
+| Var | Vad du gör |
+| --- | --- |
+| Platsens sida **Monitorer** | **Lägg till monitorer** sätter monitorer du redan har på platsen, **Skapa monitor** gör en ny där, och **Ta bort från platsen** tar en från den. |
+| Monitorn | Välj dess **Nätverksplats** under **Fler fält** när du skapar den, eller senare på kortet **Monitordetaljer** på dess översikt. |
+| Listan **Monitorer** | Markera monitorer och välj sedan **Ange nätverksplats** eller **Rensa nätverksplats** under **Massåtgärder**. Filtret **Nätverksplats** visar monitorerna på de platser du väljer. |
+
+En monitor av vilken typ som helst kan finnas på en plats, på en i taget. En monitor som bara säger om en nätverksenhet svarar räknas inte bredvid den enheten, så att ett avbrott är en röst: se [Vad som röstar](#vad-som-röstar).
+
+Platsens översikt räknar dess monitorer i en ruta bredvid dess enheter. Tryck på hur många som är offline för att se vilka, och vad som satte deras status. Kartans verktygstips säger samma sak på en rad, till exempel "2 enheter · 1 av 4 monitorer offline". Den som inte får läsa monitorer ser platsens status utan dem.
+
+Mätvärdena som en monitor skriver har dess plats som `siteId`, `siteName` och `siteCode`, [liksom en enhets](/docs/monitor/network-device-monitor#enheter-per-plats-i-diagram), så ett diagram kan rymma båda.
+
+> [!NOTE]
+> **Nätverksplats** erbjuds i projekt som använder Nätverk: de som har en plats eller en nätverksenhet.
+
 ## Kartan
 
 **Nätverk → Karta** visar dina platser på en karta, inramad där de än ligger; klicka på en plats för att gå ner i den. En plats med platser under sig visar dem, på kartan och som en graf över länkarna mellan dem. En plats utan platser under sig men med egna enheter, eller en plats vars typ är på enhetsnivå, öppnar de enheternas levande topologi.
@@ -139,19 +159,19 @@ De når också olika långt ner i trädet:
 
 Varje plats väljer en av två sammanfattningspolicyer, på kortet **Health Rollup** på dess sida **Inställningar** (**Rollup Policy**).
 
-### Sämsta status för någon enhet (standard)
+### Sämsta status (standard)
 
-Den sämsta status som någon enhet i underträdet rapporterar blir platsens status. Hur allvarlig en status är följer av dess prioritet som monitorstatus: ett nytt projekts statusar är Operational (1), Degraded (2) och Offline (3), och högre är värre. En enda offline-enhet gör platsen offline, hur många friska enheter som än står bredvid den.
+Den sämsta status som någon enhet eller monitor i underträdet rapporterar blir platsens status. Hur allvarlig en status är följer av dess prioritet som monitorstatus: ett nytt projekts statusar är Operational (1), Degraded (2) och Offline (3), och högre är värre. En enda enhet eller monitor som är offline gör platsen offline, hur många friska som än står bredvid den.
 
 Det är rätt svar för en Unit. Fyra switchar och en brandvägg i en byggnad är inte oberoende: att en av dem är mörk är ett problem på den adressen, och att räkna medelvärde döljer ett verkligt avbrott.
 
 Det är oftast fel svar för en region över fyrahundra butiker. En mörk switch i butik 12 000 målar hela regionen Offline: sant i snävaste mening och oanvändbart i varje praktisk mening, eftersom regionen då är röd så fort någon butik någonstans har ett problem, och slutar säga något.
 
-### Procent enheter nere
+### Procentandel nere
 
-Platsens status avgörs av den andel av underträdets rapporterande enheter som inte har en driftstatus:
+Platsens status avgörs av den andel av underträdets rapporterande enheter och monitorer, räknade tillsammans, som inte har en driftstatus:
 
-| Andel enheter nere | Platsens status |
+| Andel nere | Platsens status |
 | --- | --- |
 | 0 % | Operational |
 | Över 0 %, under tröskelvärdet | Degraded: den projektstatus som varken är i drift eller offline, eller Offline när projektet saknar en sådan |
@@ -159,9 +179,9 @@ Platsens status avgörs av den andel av underträdets rapporterande enheter som 
 
 Tröskelvärdet anges per plats, som **Offline Threshold (%)**, och är 50 som standard.
 
-Inget nere är Operational hur lågt tröskelvärdet än sätts: ett tröskelvärde på 0 betyder "vilken enhet som helst nere gör detta offline", inte "en frisk region är offline".
+Inget nere är Operational hur lågt tröskelvärdet än sätts: ett tröskelvärde på 0 betyder "vad som helst nere gör detta offline", inte "en frisk region är offline".
 
-### Vilka enheter röstar
+### Vad som röstar
 
 Båda policyerna är överens här, och det spelar större roll än det låter:
 
@@ -171,6 +191,9 @@ Båda policyerna är överens här, och det spelar större roll än det låter:
 - En sondavsökt enhet, den normala sorten, röstar med utfallet av sin senaste avsökning: nåbar via ping eller SNMP, inte hur länge sedan den senast lyckades. En enhet som svarar på ping medan dess SNMP-walk misslyckas är nåbar och röstar så; platsen säger att den är uppe, och enhetens rad säger **SNMP failing** så att någon rättar autentiseringsuppgifterna.
 - En enhet med bunden monitor, en som har bytts till åsidosättningen med bunden monitor på sin sida Inställningar, röstar med statusen för den monitor som är bunden till den, eftersom inget avsöker den. Utan något bundet har den aldrig rapporterat, så den röstar inte alls.
 - En enhet med bunden monitor vars monitor inte kontrolleras, eftersom dess övervakning är avstängd eller den är arkiverad, röstar inte heller: den status monitorn har är bara det dess senaste kontroll såg. Enheten står som **Väntar**, med **Övervakning avstängd** eller **Övervakning arkiverad** bredvid, tills monitorns övervakning slås på igen eller den avarkiveras.
+- En monitor på platsen röstar med sin egen status. En som är arkiverad, eller som har övervakningen avstängd, röstar inte: dess status är bara det dess senaste kontroll såg.
+- En monitor som bara säger om en nätverksenhet svarar röstar inte där den enheten räknas, så att ett avbrott är en röst. Det är monitorn som är bunden till en enhet, en nätverksenhetsmonitor som övervakar den, och en Ping- eller IP-monitor som har lagts till eller gjorts för den. En monitor av en port eller en webbplats på samma enhet röstar för sig själv: den kan vara nere medan enheten svarar.
+- En monitor som en pågående underhållshändelse täcker röstar inte förrän händelsen är slut.
 
 En nätverksenhetsmonitor på en sondavsökt enhet ändrar inte hur enheten röstar. En monitor med ett kriterium "gränssnitt nere, alltså Offline" skulle stämpla Offline på en switch som svarar på varje ping, och en enda mörk port skulle göra en hel plats röd medan varje enhetsrad under den visar Up: platsen skulle säga emot den lista som den sammanfattar. För en avsökt enhet är avsökningen källan till dess hälsa; monitorn finns där för att skapa incidenter.
 
@@ -180,7 +203,7 @@ En rimlig start för en franchisemiljö:
 
 | Nivå | Policy | Varför |
 | --- | --- | --- |
-| Unit eller butik | Sämsta status | En enhet nere är en plats med problem. |
+| Unit eller butik | Sämsta status | En enhet eller monitor nere är en plats med problem. |
 | Marknad | Procent, tröskelvärde runt 50 % | En marknad med hälften av sina butiker nere är nere. |
 | Region | Procent, tröskelvärde 25 % till 50 % | Ett fel i en enskild butik gör regionen Degraded, inte Offline, och den blir Offline när något systematiskt händer. |
 
@@ -195,7 +218,7 @@ Varje plats har en statustidslinje: en rad per ändring av dess sammanfattade st
 - Tid som inte täcks av någon rad räknas som uppe. Tidslinjen får rader först när en sammanfattning har körts, och avsaknad av bevis är inget avbrott.
 - En rad som fortfarande är öppen löper till slutet av det uppmätta fönstret.
 
-Degraded är inte i drift, så det räknas också som nere. Med båda policyerna är alltså en plats upptid den andel av tiden då ingen rapporterande enhet under den var nere: policyn ändrar vilken status ett partiellt avbrott visar, Degraded eller Offline, inte om det räknas.
+Degraded är inte i drift, så det räknas också som nere. Med båda policyerna är alltså en plats upptid den andel av tiden då inget av det som rapporterar under den var nere: policyn ändrar vilken status ett partiellt avbrott visar, Degraded eller Offline, inte om det räknas.
 
 En plats utan några tidslinjerader alls visar `—` i stället för 100 %: en plats som inget någonsin har sammanfattats för är inte övervakad, inte perfekt.
 
@@ -227,7 +250,7 @@ Täckningen når bara nedåt. Ett fönster på en Unit sätter inte dess region 
 | --- | --- |
 | Platsens livestatus | Oförändrad. En enhet som är avstängd för planerat arbete visar fortfarande Offline på kartan och i trädet, med en märkning "Under underhåll" bredvid: den som tittar på den behöver veta att den är avstängd. |
 | Platsens upptid | Fönstret tas bort från både nertiden och den uppmätta perioden. Två timmars underhåll gör dagen 22 timmar lång, och inget inom de två timmarna räknas åt något håll. |
-| Hälsosammanfattningen för dess överordnade platser | Det underhållna underträdets enheter slutar rösta, så regionen blir inte röd av ett byte som stod i kalendern. |
+| Hälsosammanfattningen för dess överordnade platser | Det underhållna underträdets enheter och monitorer slutar rösta, så regionen blir inte röd av ett byte som stod i kalendern. |
 | Upptiden för dess överordnade platser | Opåverkad, utan något att rätta, eftersom det planerade avbrottet aldrig nådde deras tidslinjer. |
 
 Den sista raden är skälet till att överordnade platser hanteras genom att hålla tillbaka röster i stället för att ta bort fönstret från deras upptid: att ta bort det från regionens period skulle också radera ett verkligt fel någon annanstans i regionen under samma timmar.
@@ -236,42 +259,47 @@ Upptiden rättas med händelsens angivna start- och sluttid, inte med när en pr
 
 ### Samspel med monitorer
 
-Att koppla en monitor till samma händelse gör fortfarande det det alltid har gjort: den monitorns aktiva övervakning pausas under fönstret. De två är oberoende: koppla platsen för att hålla den utanför sammanfattningen och dess upptid, och koppla monitorerna för att få dem att sluta varna.
+Att koppla en monitor till samma händelse gör fortfarande det det alltid har gjort: den monitorns aktiva övervakning pausas under fönstret, och den röstar inte på sin plats förrän händelsen är slut. De två är oberoende: koppla platsen för att hålla den utanför sammanfattningen och dess upptid, och koppla monitorerna för att få dem att sluta varna. Ett fönster på bara platsen pausar inte monitorerna på den.
 
 ## Larm på en plats
 
 Kortet **Alerting** på en plats sida **Inställningar** har **Alert When Unhealthy**: ett larm öppnas när platsens sammanfattning övergår till en status som inte är i drift, och löser sig själv när platsen återhämtar sig. **Larmallvar** anger dess allvarlighetsgrad; tomt betyder projektets allvarligaste. Platsens ägare, på dess sida **Ägare**, äger larmet.
 
-Den varnar bara för ändringen: att slå på den för en plats som redan är ohälsosam förbereder nästa ändring i stället för att varna om det förflutna. Degraded är inte i drift, så en plats med procentpolicyn varnar så snart en av dess rapporterande enheter är nere, precis som en plats med policyn för sämsta status; larmet förblir öppen, utan en andra, medan platsen växlar mellan Degraded och Offline, och dess titel namnger den status som platsen nådde först.
+Den varnar bara för ändringen: att slå på den för en plats som redan är ohälsosam förbereder nästa ändring i stället för att varna om det förflutna. Degraded är inte i drift, så en plats med procentpolicyn varnar så snart en av dess rapporterande enheter eller monitorer är nere, precis som en plats med policyn för sämsta status; larmet förblir öppen, utan en andra, medan platsen växlar mellan Degraded och Offline, och dess titel namnger den status som platsen nådde först.
 
-När inget på en plats rapporterar en status längre, eftersom avsökningen av dess enheter är avstängd, de saknar sond, eller monitorerna bakom dem har övervakningen avstängd, är arkiverade eller har tagits bort, går platsen tillbaka till ingen status i stället för att behålla den senaste, och dess öppna larm löses med det som orsak. En enhet som rapporterar ett problem igen öppnar ett nytt larm. När en plats tas bort löses även dess öppna larm.
+När inget på en plats rapporterar en status längre, eftersom avsökningen av dess enheter är avstängd, de saknar sond, monitorerna på platsen eller bakom dess enheter har övervakningen avstängd, är arkiverade eller har tagits bort, eller allt har flyttats till andra platser, går platsen tillbaka till ingen status i stället för att behålla den senaste, och dess öppna larm löses med det som orsak. En enhet eller en monitor som rapporterar ett problem igen öppnar ett nytt larm. När en plats tas bort löses även dess öppna larm.
 
 ## Felsökning
 
 :::details En region är alltid röd
-Platsen har policyn för sämsta status, så en enda offline-enhet någonstans under den gör den offline. Byt regionen till **Percentage of devices down** på dess kort **Health Rollup**, med ett tröskelvärde som motsvarar hur mycket av regionen som måste vara nere innan du kallar den nere.
+Platsen har policyn för sämsta status, så en enda enhet eller monitor som är offline någonstans under den gör den offline. Byt regionen till **Procentandel nere** på dess kort **Health Rollup**, med ett tröskelvärde som motsvarar hur mycket av regionen som måste vara nere innan du kallar den nere.
 :::
 
 :::details En plats visar — i stället för en upptid
-Ingen sammanfattning har någonsin körts för platsen, så den har inga tidslinjerader: den är inte övervakad, inte perfekt. Lägg till enheter på platsen, eller på platserna under den, så startar nästa sammanfattning dess tidslinje.
+Ingen sammanfattning har någonsin körts för platsen, så den har inga tidslinjerader: den är inte övervakad, inte perfekt. Lägg till enheter eller monitorer på platsen, eller på platserna under den, så startar nästa sammanfattning dess tidslinje.
 :::
 
 :::details En enhet räknas inte för sin plats
 Arkiverade enheter, och enheter som inte har rapporterat än, röstar aldrig. En enhet med bunden monitor utan någon monitor bunden har inte heller rapporterat. Kontrollera enhetens status: en enhet som står som **Väntar** börjar rösta efter sin första avsökning. En enhet med **Övervakning avstängd** eller **Övervakning arkiverad** bredvid röstar igen så snart dess monitors övervakning slås på igen eller monitorn avarkiveras. En enhet med **Avfrågning avstängd** eller **Ingen sond** bredvid röstar igen efter sin första avsökning när dess avsökning har slagits på igen eller den har en sond.
 :::
 
+:::details En monitor räknas inte för sin plats
+En arkiverad monitor, en med övervakningen avstängd och en som en pågående underhållshändelse täcker röstar inte. Det gör inte heller en monitor som bara säger om en nätverksenhet svarar, där den enheten själv räknas: [Vad som röstar](#vad-som-röstar) säger vilka det är.
+:::
+
 :::details En plats har ingen status längre
-Inget på platsen rapporterar en status: dess enheter har avsökningen avstängd eller saknar sond, eller så har monitorerna bakom dem övervakningen avstängd, är arkiverade eller har tagits bort, så platsens senaste status togs bort och dess larm löstes. Slå på avsökningen igen för de enheterna, tilldela dem en sond, eller slå på övervakningen igen för de monitorerna eller avarkivera dem, så beräknas platsens status igen utifrån dess enheter.
+Inget på platsen rapporterar en status: dess enheter har avsökningen avstängd eller saknar sond, monitorerna på den eller bakom dess enheter har övervakningen avstängd, är arkiverade eller har tagits bort, eller så har allt flyttats till andra platser, så platsens senaste status togs bort och dess larm löstes. Slå på avsökningen igen för de enheterna, tilldela dem en sond, eller slå på övervakningen igen för de monitorerna eller avarkivera dem, så beräknas platsens status igen.
 :::
 
 :::details En plats larm utlöstes inte
-**Alert When Unhealthy** utlöses vid en övergång från en status i drift till vilken annan som helst, så en plats som redan var ohälsosam när du slog på den varnar vid sin nästa ändring, efter att den har återhämtat sig. Kontrollera också att dess enheter röstar: arkiverade enheter, enheter som väntar på sin första avsökning och enheter som ingen avsöker gör det aldrig, och enheterna på en plats under underhåll röstar inte i sammanfattningarna ovanför den.
+**Alert When Unhealthy** utlöses vid en övergång från en status i drift till vilken annan som helst, så en plats som redan var ohälsosam när du slog på den varnar vid sin nästa ändring, efter att den har återhämtat sig. Kontrollera också att det som finns på den röstar: arkiverade enheter och monitorer, enheter som väntar på sin första avsökning, enheter som ingen avsöker och monitorer med övervakningen avstängd gör det aldrig, och inget på en plats under underhåll röstar i sammanfattningarna ovanför den.
 :::
 
 ## Nästa steg
 
 :::cards
 - [Nätverksenhets-övervakning](/docs/monitor/network-device-monitor): Lägg till, avsök och varna för de enheter som kopplas till de här platserna.
+- [Enheter per plats i diagram](/docs/monitor/network-device-monitor#enheter-per-plats-i-diagram): Jämför latens, paketförlust eller porttrafik mellan dina platser.
 - [Nätverkstrafik](/docs/monitor/network-traffic): Se en plats trafik utifrån dess enheters flödesposter.
 - [Inventarium](/docs/inventory/overview): Nätverksenheter bredvid alla dina andra tillgångar.
 :::

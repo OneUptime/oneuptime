@@ -9,7 +9,6 @@ import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Link from "Common/UI/Components/Link/Link";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
-import Modal, { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import { HeldPermissions } from "Common/Types/HeldPermissions";
@@ -37,11 +36,9 @@ import React, {
 } from "react";
 import { EventNoteKind } from "./EventNoteKind";
 import {
-  clearEventNoteDraft,
+  EventNoteDraft,
   EventNoteDraftKey,
-  loadEventNoteDraft,
-  RestoredEventNoteDraft,
-  saveEventNoteDraft,
+  getEventNoteDraftStorageKey,
 } from "./EventNoteDraftStorage";
 import {
   NoteActionFailedCopy,
@@ -52,13 +49,13 @@ import {
   getRouteWithComposerOpen,
   isNoteBlank,
 } from "./EventNotesUtil";
-import NoteAvatar from "./NoteAvatar";
 import useAiOffered from "../../Utils/UseAiOffered";
 import NoteComposer, {
   AudienceBadge,
   NoteComposerValues,
   NotifyOption,
 } from "./NoteComposer";
+import NotePrompt from "./NotePrompt";
 import NoteTemplateMenu, { NoteTemplateOption } from "./NoteTemplateMenu";
 import { loadNoteTemplateOptions } from "./NoteTemplateOptions";
 import {
@@ -78,38 +75,25 @@ import {
   getPublicNotesCopyForReach,
   NotifyDescriptions,
 } from "./PublicNoteReachCopy";
+import useEventNoteDraft, { EventNoteDraftHandle } from "./useEventNoteDraft";
 import usePublicNoteReach, {
   PublicNoteReachRequest,
   PublicNoteReachState,
 } from "./usePublicNoteReach";
 
 /*
- * Where the composer is drawn.
- *
- * inline: on the Notes page, above the notes. Folded to a one-line prompt
- *         until it is opened; the page holds whether it is open, so its
- *         empty state can open it too.
- * dialog: in a dialog of its own - the overview feed's "Add Public Note" and
- *         "Add Private Note". Always open; Cancel, Escape and the backdrop
- *         close it, asking first when there is a draft to lose.
+ * The composer on an event's own page, at the top of its feed, where both
+ * kinds of note are written in one place (useFeedNoteComposer).
  */
-export type EventNoteComposerPresentation =
-  | {
-      type: "inline";
-      isOpen: boolean;
-      onOpenChange: (isOpen: boolean) => void;
-    }
-  | {
-      type: "dialog";
-      title: string;
-      onClose: () => void;
-      /*
-       * Optional control drawn at the top of the dialog above the composer
-       * (e.g. Public Status Update / Private Note switcher in the 3am hero
-       * Post Update action).
-       */
-      headerElement?: ReactElement | undefined;
-    };
+export interface FeedNoteComposerParts {
+  /*
+   * Private or Public, in the open composer (NoteAudienceSwitch). Held while
+   * the note is posted: what is on its way stays the kind it was sent as.
+   */
+  getAudienceSwitch?: ((isPosting: boolean) => ReactElement) | undefined;
+  // What the folded line offers at its end, for Templates and Draft with AI.
+  promptActions?: ReactElement | undefined;
+}
 
 export interface ComponentProps<TNote extends BaseModel> {
   kind: EventNoteKind<TNote>;
@@ -118,20 +102,33 @@ export interface ComponentProps<TNote extends BaseModel> {
    * composer says why.
    */
   projectId: ObjectID | null;
-  presentation: EventNoteComposerPresentation;
   /*
-   * After a note is saved. The Notes page reads its notes again (the
-   * composer stays open, empty, for the next one); the dialog's owner closes
-   * it and refreshes its feed.
+   * Folded to one line until it is opened. The page holds whether it is, so
+   * its own ways in open it too: an empty list's button, "Post Update" in
+   * an event's header.
+   */
+  isOpen: boolean;
+  onOpenChange: (isOpen: boolean) => void;
+  /*
+   * After a note is saved: the page reads its notes, or its feed, again. The
+   * composer is empty by then, and stays open for the next note unless the
+   * page folds it.
    */
   onPosted: () => Promise<void> | void;
   /*
    * Whether a status page shows the event, and whether a note notifies
    * anyone, as the Notes page has asked it already for its notes
-   * (usePublicNoteReach). Left out - the feed's dialog - the composer asks
-   * itself, through the kind's statusPageReach.
+   * (usePublicNoteReach). Left out - in a feed - the composer asks itself,
+   * through the kind's statusPageReach.
    */
   statusPageReach?: PublicNoteReachState | undefined;
+  feed?: FeedNoteComposerParts | undefined;
+}
+
+// Why a note was not posted, for the draft it was.
+interface PostError {
+  draftStorageKey: string;
+  message: string;
 }
 
 export interface NoteCreateGate {
@@ -144,7 +141,7 @@ export interface NoteCreateGate {
  * Whether writing a note of this kind is offered: allowed; locked with the
  * missing permission as the reason; or, while the permissions have not
  * arrived (or nothing could grant it), not offered at all. The same gate the
- * Notes page's composer and the feed's "Add ... Note" use.
+ * Notes page's composer and the feed's use.
  */
 export function getNoteCreateGate(
   modelType: {
@@ -179,13 +176,18 @@ export function isNoteCreateRefused(gate: NoteCreateGate): boolean {
   return gate.isShown && gate.isDisabled;
 }
 
+// Whether a note gate lets the reader write one now.
+export function isNoteCreateOffered(gate: NoteCreateGate): boolean {
+  return gate.isShown && !gate.isDisabled;
+}
+
 /*
  * The same, for one kind of note on one event: a private incident or
- * episode takes no public notes (EventNoteKind.isPrivateEvent), so its
- * "Add Public Note" is locked with why, whatever the permissions say - the
- * server refuses one with the same words. They point to a private note
- * instead, unless `isPrivateNoteOffered` is false: the reader may not add
- * one either (on a private record's page, their team that owns it may not).
+ * episode takes no public notes (EventNoteKind.isPrivateEvent), so "Public"
+ * is locked with why, whatever the permissions say - the server refuses one
+ * with the same words. They point to a private note instead, unless
+ * `isPrivateNoteOffered` is false: the reader may not add one either (on a
+ * private record's page, their team that owns it may not).
  */
 export function getNoteKindCreateGate(
   kind: EventNoteKind<BaseModel>,
@@ -209,6 +211,20 @@ export function getNoteKindCreateGate(
   return getNoteCreateGate(kind.modelType, options);
 }
 
+// Whose draft it is, and of which note (EventNoteDraftStorage).
+export function getEventNoteDraftKey(
+  kind: EventNoteKind<BaseModel>,
+  projectId: ObjectID | null,
+): EventNoteDraftKey {
+  return {
+    userId: User.getUserId().toString(),
+    projectId: projectId?.toString() || "",
+    recordType: kind.parentIdField,
+    recordId: kind.parentId.toString(),
+    visibility: kind.visibility,
+  };
+}
+
 /*
  * Writing a new note on an incident, alert, scheduled maintenance event or
  * episode: the draft, Templates (their {{placeholders}} filled with the
@@ -216,15 +232,20 @@ export function getNoteKindCreateGate(
  * public note - "Notify status page subscribers" with who it reaches and
  * Preview notification. Then posting it.
  *
- * The Notes page draws it inline, above the notes (EventNotes); the overview
- * feed's "Add ... Note" draws it in a dialog (EventNoteComposerDialog). Both
- * read the note's kind from the same place (NoteKinds/), so a note written
- * from the feed is the same note, written the same way, as one written on its
- * page.
+ * It opens where it is, from one line: above the notes on the Notes page
+ * (EventNotes), and at the top of the feed on the event's own page
+ * (useFeedNoteComposer), so what the note is about stays on the screen while
+ * it is written. Both read the note's kind from the same place (NoteKinds/),
+ * so a note written from the feed is the same note, written the same way, as
+ * one written on its page.
+ *
+ * What is written is kept as it is typed (useEventNoteDraft). So Close asks
+ * nothing and loses nothing: the line shows the draft. Only Discard throws
+ * it away, and asks first.
  */
 function EventNoteComposer<TNote extends BaseModel>(
   props: ComponentProps<TNote>,
-): ReactElement | null {
+): ReactElement {
   const translator: Translator = useTranslator();
   const { translateString } = useTranslateValue();
   const tx: (value: string) => string = (value: string): string => {
@@ -232,8 +253,6 @@ function EventNoteComposer<TNote extends BaseModel>(
   };
 
   const kind: EventNoteKind<TNote> = props.kind;
-  const presentation: EventNoteComposerPresentation = props.presentation;
-  const isDialog: boolean = presentation.type === "dialog";
 
   const model: TNote = useMemo(() => {
     return new kind.modelType();
@@ -255,13 +274,17 @@ function EventNoteComposer<TNote extends BaseModel>(
     privateRecordOptions,
   );
 
+  // A feed is read far more often than it is written to: it asks once opened.
+  const isAsking: boolean = props.isOpen || !props.feed;
+
   /*
    * Whether a status page shows the event, and whether a note posted now
    * notifies anyone - asked here only when the page has not asked it for
-   * the composer (the feed's dialog), and only where a public note can be
-   * written: not on a private incident or episode, which takes none.
+   * the composer, and only where a public note can be written: not on a
+   * private incident or episode, which takes none.
    */
   const ownReachRequest: PublicNoteReachRequest | null =
+    isAsking &&
     !props.statusPageReach &&
     isPublic &&
     kind.statusPageReach &&
@@ -299,7 +322,7 @@ function EventNoteComposer<TNote extends BaseModel>(
    * for approval rather than posting it (PublicNoteApproval).
    */
   const approval: UsePublicNoteApprovalResult = usePublicNoteApproval({
-    apiPath: isPublic ? kind.approval?.apiPath : undefined,
+    apiPath: isPublic && isAsking ? kind.approval?.apiPath : undefined,
     notes: [],
   });
   const isApprovalRequired: boolean = Boolean(approval.policy?.isRequired);
@@ -392,55 +415,26 @@ function EventNoteComposer<TNote extends BaseModel>(
   const isNotifyingByDefault: boolean =
     kind.subscriberNotifications?.isNotifyingByDefault ?? true;
 
-  const parentIdString: string = kind.parentId.toString();
-
-  const draftStorageKey: EventNoteDraftKey = useMemo((): EventNoteDraftKey => {
-    return {
-      recordType: kind.parentIdField,
-      recordId: parentIdString,
-      visibility: kind.visibility,
-    };
-  }, [kind.parentIdField, parentIdString, kind.visibility]);
-
-  const createEmptyDraft: () => NoteComposerValues = (): NoteComposerValues => {
-    return {
-      note: "",
-      attachments: [],
-      shouldNotify: isNotifyingByDefault,
-      postedAt: null,
-    };
-  };
-
-  const initialRestoredDraft: RestoredEventNoteDraft | null = useMemo(() => {
-    return loadEventNoteDraft(draftStorageKey);
-  }, []);
-
-  const [draft, setDraft] = useState<NoteComposerValues>(() => {
-    if (initialRestoredDraft) {
-      return {
-        note: initialRestoredDraft.note,
-        attachments: initialRestoredDraft.attachments,
-        shouldNotify: initialRestoredDraft.shouldNotify ?? isNotifyingByDefault,
-        postedAt: null,
-      };
-    }
-
-    return createEmptyDraft();
-  });
-  const [isDraftRestored, setIsDraftRestored] = useState<boolean>(
-    Boolean(initialRestoredDraft),
+  const draftKey: EventNoteDraftKey = getEventNoteDraftKey(
+    kind,
+    props.projectId,
   );
-  const [composerRevision, setComposerRevision] = useState<number>(0);
-  const [isPosting, setIsPosting] = useState<boolean>(false);
-  const [postError, setPostError] = useState<string>("");
+  const draftStorageKey: string = getEventNoteDraftStorageKey(draftKey);
+
+  // The drafts on their way to the server: another one can be opened meanwhile.
+  const [postingKeys, setPostingKeys] = useState<ReadonlyArray<string>>([]);
+  const isPosting: boolean = postingKeys.includes(draftStorageKey);
+  const [postError, setPostError] = useState<PostError | null>(null);
+
+  const written: EventNoteDraftHandle = useEventNoteDraft({
+    key: draftKey,
+    isPosting: isPosting,
+  });
+  const draft: EventNoteDraft = written.draft;
+
   const [isDiscardConfirmOpen, setIsDiscardConfirmOpen] =
     useState<boolean>(false);
   const [isAIModalOpen, setIsAIModalOpen] = useState<boolean>(false);
-  const previousDraftKeyRef: React.MutableRefObject<EventNoteDraftKey> =
-    useRef<EventNoteDraftKey>(draftStorageKey);
-  const draftRef: React.MutableRefObject<NoteComposerValues> =
-    useRef<NoteComposerValues>(draft);
-  draftRef.current = draft;
   /*
    * "Draft with AI" is offered only where AI can run: with the project's AI
    * switched off it would only open a dialog the server refuses
@@ -449,112 +443,22 @@ function EventNoteComposer<TNote extends BaseModel>(
   const isAiOffered: boolean = useAiOffered();
   const aiDraft: EventNoteKind<TNote>["ai"] = isAiOffered ? kind.ai : undefined;
 
-  const isOpen: boolean =
-    presentation.type === "dialog" ? true : presentation.isOpen;
-
-  const setIsOpen: (open: boolean) => void = (open: boolean): void => {
-    if (presentation.type === "inline") {
-      presentation.onOpenChange(open);
-    }
-  };
-
-  const dialogBodyRef: React.RefObject<HTMLDivElement> =
-    useRef<HTMLDivElement>(null);
+  const promptRef: React.RefObject<HTMLButtonElement> =
+    useRef<HTMLButtonElement>(null);
+  const shouldFocusPrompt: React.MutableRefObject<boolean> =
+    useRef<boolean>(false);
 
   /*
-   * A dialog puts the focus on its first control when it opens - here the
-   * editor's toolbar. The note is what this one is for, so it goes to the
-   * editor after that. (This runs after the dialog's own focus: a parent's
-   * effects run after its children's.)
+   * Folded by the writer, or by the page after their note was posted: the
+   * keyboard's place is the line it folded to, not the top of the page.
    */
   useEffect(() => {
-    if (!isDialog) {
-      return;
+    if (shouldFocusPrompt.current && !props.isOpen) {
+      promptRef.current?.focus();
     }
 
-    dialogBodyRef.current
-      ?.querySelector<HTMLElement>('[contenteditable="true"], textarea')
-      ?.focus();
-  }, []);
-
-  /*
-   * Keep draft text and attachments when toggling Public <-> Private on the
-   * same record (e.g. Hero Post Update modal), while loading each record's own
-   * session draft when switching to a different event.
-   */
-  useEffect(() => {
-    const previousKey: EventNoteDraftKey = previousDraftKeyRef.current;
-
-    if (
-      previousKey.recordType === draftStorageKey.recordType &&
-      previousKey.recordId === draftStorageKey.recordId &&
-      previousKey.visibility === draftStorageKey.visibility
-    ) {
-      return;
-    }
-
-    previousDraftKeyRef.current = draftStorageKey;
-    setPostError("");
-
-    const isSameRecord: boolean =
-      previousKey.recordType === draftStorageKey.recordType &&
-      previousKey.recordId === draftStorageKey.recordId;
-
-    if (isSameRecord) {
-      const currentDraft: NoteComposerValues = draftRef.current;
-      const hasCurrentContent: boolean =
-        !isNoteBlank(currentDraft.note) || currentDraft.attachments.length > 0;
-
-      if (hasCurrentContent) {
-        // Carry typed work across Public <-> Private toggle and migrate its storage key.
-        clearEventNoteDraft(previousKey);
-        saveEventNoteDraft(draftStorageKey, currentDraft);
-        return;
-      }
-    }
-
-    const restored: RestoredEventNoteDraft | null =
-      loadEventNoteDraft(draftStorageKey);
-
-    if (restored) {
-      setDraft({
-        note: restored.note,
-        attachments: restored.attachments,
-        shouldNotify: restored.shouldNotify ?? isNotifyingByDefault,
-        postedAt: null,
-      });
-      setIsDraftRestored(true);
-    } else {
-      setDraft(createEmptyDraft());
-      setIsDraftRestored(false);
-    }
-
-    setComposerRevision((revision: number) => {
-      return revision + 1;
-    });
-  }, [draftStorageKey, isNotifyingByDefault]);
-
-  // Persist unsent drafts in sessionStorage and clear when emptied.
-  useEffect(() => {
-    saveEventNoteDraft(draftStorageKey, draft);
-
-    if (isNoteBlank(draft.note) && draft.attachments.length === 0) {
-      setIsDraftRestored(false);
-    }
-  }, [draftStorageKey, draft]);
-
-  const resetComposer: (options: { isOpen: boolean }) => void = (options: {
-    isOpen: boolean;
-  }): void => {
-    clearEventNoteDraft(draftStorageKey);
-    setDraft(createEmptyDraft());
-    setIsDraftRestored(false);
-    setPostError("");
-    setComposerRevision((revision: number) => {
-      return revision + 1;
-    });
-    setIsOpen(options.isOpen);
-  };
+    shouldFocusPrompt.current = false;
+  }, [props.isOpen, written.revision]);
 
   const insertIntoDraft: (
     text: string,
@@ -563,16 +467,13 @@ function EventNoteComposer<TNote extends BaseModel>(
     text: string,
     variables?: NoteTemplateVariables | undefined,
   ): void => {
-    setDraft((current: NoteComposerValues) => {
-      return {
-        ...current,
-        note: applyTemplateToDraft(current.note, text, variables),
-      };
+    const isInserted: boolean = written.rewrite((note: string): string => {
+      return applyTemplateToDraft(note, text, variables);
     });
-    setComposerRevision((revision: number) => {
-      return revision + 1;
-    });
-    setIsOpen(true);
+
+    if (isInserted) {
+      props.onOpenChange(true);
+    }
   };
 
   /*
@@ -601,18 +502,21 @@ function EventNoteComposer<TNote extends BaseModel>(
       return;
     }
 
-    setPostError("");
+    setPostError(null);
 
     if (!props.projectId) {
-      setPostError(
-        tx(
+      setPostError({
+        draftStorageKey: draftStorageKey,
+        message: tx(
           "Select a project before posting a note. Project ID cannot be null.",
         ),
-      );
+      });
       return;
     }
 
-    setIsPosting(true);
+    setPostingKeys((keys: ReadonlyArray<string>): ReadonlyArray<string> => {
+      return [...keys, draftStorageKey];
+    });
 
     try {
       const note: TNote = new kind.modelType();
@@ -633,7 +537,7 @@ function EventNoteComposer<TNote extends BaseModel>(
          * what the box showed.
          */
         record["shouldStatusPageSubscribersBeNotifiedOnNoteCreated"] =
-          draft.shouldNotify;
+          draft.shouldNotify ?? isNotifyingByDefault;
       }
 
       if (isCreatePostedAtEditable) {
@@ -645,49 +549,28 @@ function EventNoteComposer<TNote extends BaseModel>(
         modelType: kind.modelType,
       });
 
-      clearEventNoteDraft(draftStorageKey);
-      setIsDraftRestored(false);
-
-      if (presentation.type === "inline") {
-        resetComposer({ isOpen: true });
-      }
+      written.forgetPosted(draft);
+      shouldFocusPrompt.current = true;
 
       await props.onPosted();
     } catch (err) {
-      setPostError(API.getFriendlyMessage(err));
+      setPostError({
+        draftStorageKey: draftStorageKey,
+        message: API.getFriendlyMessage(err),
+      });
     }
 
-    setIsPosting(false);
+    setPostingKeys((keys: ReadonlyArray<string>): ReadonlyArray<string> => {
+      return keys.filter((key: string): boolean => {
+        return key !== draftStorageKey;
+      });
+    });
   };
 
-  const hasDraft: boolean =
-    !isNoteBlank(draft.note) || draft.attachments.length > 0;
-
-  // Puts the composer away: folded on the page, closed in a dialog.
+  // Folds it to its line, where the draft waits.
   const close: () => void = (): void => {
-    clearEventNoteDraft(draftStorageKey);
-    setIsDraftRestored(false);
-
-    if (presentation.type === "dialog") {
-      presentation.onClose();
-      return;
-    }
-
-    resetComposer({ isOpen: false });
-  };
-
-  // Cancel, Escape on an empty note, and a dialog's X and backdrop.
-  const requestClose: () => void = (): void => {
-    if (isPosting) {
-      return;
-    }
-
-    if (!hasDraft) {
-      close();
-      return;
-    }
-
-    setIsDiscardConfirmOpen(true);
+    shouldFocusPrompt.current = true;
+    props.onOpenChange(false);
   };
 
   const loadTemplates: () => Promise<
@@ -728,7 +611,7 @@ function EventNoteComposer<TNote extends BaseModel>(
         <NoteTemplateMenu
           loadTemplates={loadTemplates}
           settingsRoute={kind.templates.settingsRoute}
-          isOpeningUpwards={isOpen}
+          isOpeningUpwards={props.isOpen}
           onPick={(template: NoteTemplateOption) => {
             void insertTemplateIntoDraft(template.note);
           }}
@@ -800,14 +683,28 @@ function EventNoteComposer<TNote extends BaseModel>(
   const getNoteComposer: () => ReactElement = (): ReactElement => {
     return (
       <NoteComposer
-        key={`composer-${composerRevision}`}
+        key={`composer-${written.revision}`}
         mode="create"
-        variant={isDialog ? "dialog" : "card"}
         visibility={kind.visibility}
+        audienceSwitch={props.feed?.getAudienceSwitch?.(isPosting)}
         copy={copy}
-        values={draft}
-        onChange={setDraft}
-        editorKey={`create-${composerRevision}`}
+        values={{
+          note: draft.note,
+          attachments: draft.attachments,
+          shouldNotify: draft.shouldNotify ?? isNotifyingByDefault,
+          postedAt: draft.postedAt,
+        }}
+        onChange={(values: NoteComposerValues): void => {
+          written.write({
+            ...values,
+            // Kept only once it is not what the event does by itself.
+            shouldNotify:
+              values.shouldNotify === isNotifyingByDefault
+                ? undefined
+                : values.shouldNotify,
+          });
+        }}
+        editorKey={`create-${written.revision}`}
         isAttachmentsEnabled={isCreateAttachmentsEnabled}
         notifyOption={createNotifyOption}
         notifyAudience={kind.subscriberNotifications?.audienceSummary}
@@ -823,7 +720,11 @@ function EventNoteComposer<TNote extends BaseModel>(
         }
         isPostedAtEditable={isCreatePostedAtEditable}
         isSubmitting={isPosting}
-        error={postError}
+        error={
+          postError?.draftStorageKey === draftStorageKey
+            ? postError.message
+            : undefined
+        }
         errorWhatFailed={
           isApprovalRequired
             ? PublicNoteApprovalCopy.sendFailed
@@ -833,19 +734,20 @@ function EventNoteComposer<TNote extends BaseModel>(
         leadingActions={composerActions}
         submitLabel={isApprovalRequired ? submitLabel : undefined}
         notice={approvalNotice}
-        isDraftRestored={isDraftRestored}
+        isDraftSaved={written.isSaved}
         onDiscardDraft={
-          isDraftRestored
+          written.hasDraft
             ? () => {
-                resetComposer({ isOpen: true });
+                setIsDiscardConfirmOpen(true);
               }
             : undefined
         }
+        isPageMainActionElsewhere={Boolean(props.feed)}
         dataTestId="note-composer"
         onSubmit={() => {
           void postNote();
         }}
-        onCancel={requestClose}
+        onCancel={close}
       />
     );
   };
@@ -863,109 +765,46 @@ function EventNoteComposer<TNote extends BaseModel>(
       return getLockedMessage(createGate.disabledReason);
     }
 
-    if (!isOpen) {
-      /*
-       * The row is laid out by its own width, not the window's. Beside a
-       * record's side menu a 768 px window leaves it some 420 px, where the
-       * prompt sat beside Templates and Draft with AI cut down to its first
-       * word ("Write a…", "Eine …"). Narrower than 36rem the actions go under
-       * the prompt, and they wrap rather than squeeze: side by side on a
-       * German phone, Draft with AI broke its label in two and ran out of its
-       * button. The Private or Public chip joins them on a wide screen, where
-       * the row has room for it and the whole prompt beside it.
-       */
+    if (!props.isOpen) {
       return (
-        <div className="[container-type:inline-size]">
-          <div
-            className="flex flex-col gap-2 rounded-xl border border-gray-200 bg-white p-2 shadow-sm [@container(min-width:36rem)]:flex-row [@container(min-width:36rem)]:items-center"
-            data-testid="note-composer-prompt"
-          >
-            <button
-              type="button"
-              onClick={() => {
-                setIsOpen(true);
-              }}
-              className="flex min-w-0 flex-1 items-center gap-3 rounded-lg px-2 py-1.5 text-left transition hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
-            >
-              <NoteAvatar
-                userId={safeUserId()}
-                name={safeUserName()}
-                size="sm"
-              />
-              <span className="truncate text-sm text-gray-500">
-                {tx(copy.composerPrompt)}
-              </span>
-            </button>
-            <div
-              className="flex flex-wrap items-center gap-1 ps-10 [@container(min-width:36rem)]:ps-0"
-              data-testid="note-composer-prompt-actions"
-            >
-              <span className="me-1 max-xl:hidden xl:inline-flex">
-                <AudienceBadge
-                  visibility={kind.visibility}
-                  copy={copy}
-                  isCompact={true}
-                />
-              </span>
-              {composerActions}
-            </div>
-          </div>
-        </div>
+        <NotePrompt
+          prompt={copy.composerPrompt}
+          isStarted={written.hasDraft}
+          startedNote={draft.note}
+          openButtonRef={promptRef}
+          onOpen={() => {
+            props.onOpenChange(true);
+          }}
+          actions={
+            props.feed ? (
+              props.feed.promptActions
+            ) : (
+              <>
+                {/*
+                 * On a wide screen, where the row has room for it and the
+                 * whole prompt beside it.
+                 */}
+                <span className="me-1 max-xl:hidden xl:inline-flex">
+                  <AudienceBadge
+                    visibility={kind.visibility}
+                    copy={copy}
+                    isCompact={true}
+                  />
+                </span>
+                {composerActions}
+              </>
+            )
+          }
+        />
       );
     }
 
     return getNoteComposer();
   };
 
-  const getDialog: (
-    title: string,
-    headerElement?: ReactElement | undefined,
-  ) => ReactElement = (
-    title: string,
-    headerElement?: ReactElement | undefined,
-  ): ReactElement => {
-    const canPost: boolean = createGate.isAllowed && !privateEventReason;
-
-    return (
-      <Modal
-        title={title}
-        modalWidth={ModalWidth.Large}
-        onClose={requestClose}
-        onSubmit={
-          canPost
-            ? () => {
-                void postNote();
-              }
-            : undefined
-        }
-        submitButtonText={canPost ? submitLabel : undefined}
-        closeButtonText={canPost ? undefined : "Close"}
-        isLoading={isPosting}
-        disableSubmitButton={isNoteBlank(draft.note)}
-      >
-        <div ref={dialogBodyRef} data-testid="note-composer-dialog">
-          {headerElement}
-          {canPost
-            ? getNoteComposer()
-            : privateEventReason
-              ? getPrivateEventMessage(privateEventReason)
-              : getLockedMessage(
-                  createGate.disabledReason ||
-                    PermissionGate.getMissingPermissionMessage(
-                      model,
-                      ModelAction.Create,
-                    ),
-                )}
-        </div>
-      </Modal>
-    );
-  };
-
   return (
     <>
-      {presentation.type === "dialog"
-        ? getDialog(presentation.title, presentation.headerElement)
-        : getComposer()}
+      {getComposer()}
 
       {isDiscardConfirmOpen && (
         <ConfirmModal
@@ -980,6 +819,8 @@ function EventNoteComposer<TNote extends BaseModel>(
           }}
           onSubmit={() => {
             setIsDiscardConfirmOpen(false);
+            setPostError(null);
+            written.discard();
             close();
           }}
         />
@@ -1002,28 +843,6 @@ function EventNoteComposer<TNote extends BaseModel>(
       )}
     </>
   );
-}
-
-function safeUserId(): ObjectID | null {
-  try {
-    return User.getUserId();
-  } catch {
-    return null;
-  }
-}
-
-function safeUserName(): string {
-  try {
-    const name: string = User.getName()?.toString() || "";
-
-    if (name) {
-      return name;
-    }
-
-    return User.getEmail()?.toString() || "You";
-  } catch {
-    return "You";
-  }
 }
 
 export default EventNoteComposer;

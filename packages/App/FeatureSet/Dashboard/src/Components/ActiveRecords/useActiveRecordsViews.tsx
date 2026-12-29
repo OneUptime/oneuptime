@@ -11,9 +11,11 @@ import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBa
 import Query from "Common/Types/BaseDatabase/Query";
 import { BellKind } from "Common/Types/Dashboard/DashboardHeaderCounts";
 import FilterButtons from "Common/UI/Components/FilterButtons/FilterButtons";
+import useRememberedFilters from "Common/UI/Hooks/useRememberedFilters";
 import EmptyStateOptions from "Common/UI/Components/ModelTable/EmptyStateOptions";
 import ModelAPI, { RequestOptions } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "Common/UI/Utils/Navigation";
+import RememberedFilters from "Common/UI/Utils/RememberedFilters";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 import React, {
   MutableRefObject,
@@ -92,15 +94,28 @@ export interface ActiveRecordsViews<TModel extends BaseModel>
   readCounts: () => void;
 }
 
-const useActiveRecordsViews: <TModel extends BaseModel>(data: {
+export interface ActiveRecordsPage<TModel extends BaseModel> {
   kind: BellKind;
   modelType: { new (): TModel };
+  // The list's saveFilterProps.tableId, which names its filters.
+  tableId: string;
   copy: ActiveRecordsPageCopy;
-}) => ActiveRecordsViews<TModel> = <TModel extends BaseModel>(data: {
-  kind: BellKind;
-  modelType: { new (): TModel };
-  copy: ActiveRecordsPageCopy;
-}): ActiveRecordsViews<TModel> => {
+}
+
+const useActiveRecordsViews: <TModel extends BaseModel>(
+  data: ActiveRecordsPage<TModel>,
+) => ActiveRecordsViews<TModel> = <TModel extends BaseModel>(
+  data: ActiveRecordsPage<TModel>,
+): ActiveRecordsViews<TModel> => {
+  /*
+   * Opened with a bare address, the list is as its reader left it: on the
+   * view they last picked, with the filters they last set (#16266).
+   */
+  useRememberedFilters({
+    listKey: data.tableId,
+    pageParams: [ACTIVE_RECORDS_VIEW_PARAM],
+  });
+
   /*
    * The view the address asks for: a line of the bell opens the one that
    * lists what it counted, and a shared link, or Back from a record, opens
@@ -123,6 +138,7 @@ const useActiveRecordsViews: <TModel extends BaseModel>(data: {
     Navigation.setQueryString({
       [ACTIVE_RECORDS_VIEW_PARAM]: next === ActiveRecordsView.All ? null : next,
     });
+    RememberedFilters.remember(data.tableId);
   };
 
   /*

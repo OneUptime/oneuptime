@@ -422,7 +422,7 @@ impl EscalationEngine {
     }
 
     /// What a page to `named` with no policy behind it does about each of them at `now`: the
-    /// project's global overrides decide who covers for whom.
+    /// project's global overrides decide who covers for whom, and a schedule's own for its turns.
     async fn direct_steps(
         &self,
         project_id: &str,

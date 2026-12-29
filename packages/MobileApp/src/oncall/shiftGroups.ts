@@ -223,11 +223,12 @@ export function canRequestCover(shift: MyOnCallShift, now: number): boolean {
 
 /**
  * The params handed to the override sheet so it opens already knowing which
- * project, which schedule and which window to cover. A policy-variant shift
- * carries its policy: it only exists inside that policy, so the cover for it
- * has to be scoped the same way or it would not apply. Any other shift
- * carries the policies that page through it, which the sheet offers to
- * someone whose permission covers only some policies.
+ * project, which schedule and which window to cover: the cover is for that
+ * schedule (#16273). A policy-variant shift carries its policy instead: it
+ * only exists inside that policy, so its cover is scoped the same way. Any
+ * other shift carries the policies that page through it, which the sheet
+ * offers to someone whose permission covers some of them, but not the
+ * schedule.
  */
 export function buildCoverParams(
   shift: MyOnCallShift,

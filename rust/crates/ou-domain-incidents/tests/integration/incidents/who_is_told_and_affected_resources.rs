@@ -1424,6 +1424,41 @@ async fn a_text_is_found_in_every_search_field_as_typed() -> TestResult {
     Ok(())
 }
 
+/// A name is found by the words of it that are typed, in any order, each in whichever of the
+/// kind's search fields holds it: a name's parts tell two of them apart (#14304).
+async fn a_text_is_found_by_its_words_in_any_order() -> TestResult {
+    let w = World::new().await?;
+    let pool = database(&w)?;
+    let [primary, secondary] = ["Alpha - Team X - Primary", "Alpha - Team X - Secondary"];
+    let ids = add_resources(&w, "Host", &[primary, secondary, "Beta - Primary"]).await?;
+    sqlx::query(r#"UPDATE "Host" SET "hostIpAddresses" = '10.20.30.40' WHERE "_id" = $1::uuid"#)
+        .bind(&ids[1])
+        .execute(pool)
+        .await?;
+    let owner = w.owner()?;
+    for (typed, found) in [
+        ("alpha primary", vec![primary]),
+        ("PRIMARY  alpha", vec![primary]),
+        // A dash of the name, typed or not, is no word of it.
+        ("alpha primary -", vec![primary]),
+        ("team alpha", vec![primary, secondary]),
+        ("10.20 alpha", vec![secondary]),
+        ("alpha beta", vec![]),
+        // Nothing else is typed.
+        ("-", vec![primary, secondary, "Beta - Primary"]),
+    ] {
+        let (count, names) =
+            offered(&w, &owner, json!({ "search": typed, "kinds": ["Host"] })).await?;
+        assert_eq!(names, found, "{typed}");
+        assert_eq!(count, u64::try_from(found.len())?, "{typed}");
+    }
+    // A text of more words than are looked for is still answered.
+    let many = "alpha ".repeat(30);
+    let (count, _) = offered(&w, &owner, json!({ "search": many, "kinds": ["Host"] })).await?;
+    assert_eq!(count, 2);
+    Ok(())
+}
+
 /// How many rows the statements in `log` returned, as sqlx tells of each.
 fn rows_read(log: &ou_testkit::CapturedLog) -> usize {
     let lines = log.lines();
@@ -1509,6 +1544,7 @@ postgres_tests!(
     a_kind_that_cannot_be_read_does_not_hide_the_others,
     a_permission_limited_to_a_label_offers_what_carries_it,
     a_search_reads_what_it_offers_and_not_the_whole_project,
+    a_text_is_found_by_its_words_in_any_order,
     a_text_is_found_in_every_search_field_as_typed,
     affected_resources_list_only_kinds_the_caller_may_read,
     an_owned_permission_offers_what_the_team_it_was_given_to_owns,

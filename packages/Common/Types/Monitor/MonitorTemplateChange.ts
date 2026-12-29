@@ -45,6 +45,14 @@ export enum MonitorTemplateChangeKind {
   Unlink = "unlink",
 }
 
+// What a sync writes to the monitors linked to its template.
+export interface MonitorTemplateSyncSettings {
+  // The template's fields, as its sync routes name them.
+  fields: Array<string>;
+  // Each monitor goes on watching what it watches (getTargetFields).
+  keepOwnTargets: boolean;
+}
+
 export interface MonitorTemplateChangeSettings {
   kind: MonitorTemplateChangeKind;
   // Link: the template's criteria, interval and probe agreement come with it.
@@ -57,6 +65,11 @@ export interface MonitorTemplateChangeSettings {
    * cleared first.
    */
   deleteTemplateWhenDone: boolean;
+  /*
+   * A sync: monitors that are linked to the template get these fields of it,
+   * and one that is not any more is left out. Its kind is Link.
+   */
+  sync?: MonitorTemplateSyncSettings | undefined;
 }
 
 /*
@@ -144,11 +157,17 @@ export const MONITOR_NO_LONGER_THE_POLICYS: string = translationKey(
   "Moved to another template or unlinked by someone since, so no longer the policy's.",
 );
 
+// A sync: a monitor unlinked, or moved to another template, before it was reached.
+export const MONITOR_NO_LONGER_LINKED: string = translationKey(
+  "Not linked to the template any more.",
+);
+
 // Every reason the change writes itself, for the Dashboard to word them all.
 export const MONITOR_TEMPLATE_CHANGE_OWN_REASONS: ReadonlyArray<string> = [
   MONITOR_NOT_REACHED_STOPPED,
   MONITOR_NOT_REACHED_FAILED,
   MONITOR_NO_LONGER_THE_POLICYS,
+  MONITOR_NO_LONGER_LINKED,
 ];
 
 // What one link or unlink did (MonitorTemplateService).
@@ -285,6 +304,27 @@ const toCount: (value: unknown) => number = (value: unknown): number => {
   return Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
 };
 
+// What a sync writes, as stored; undefined for a change that is no sync.
+function readMonitorTemplateSyncSettings(
+  value: unknown,
+): MonitorTemplateSyncSettings | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return undefined;
+  }
+
+  const sync: Record<string, unknown> = value as Record<string, unknown>;
+  const fields: unknown = sync["fields"];
+
+  return {
+    fields: (Array.isArray(fields) ? fields : []).filter(
+      (field: unknown): field is string => {
+        return typeof field === "string";
+      },
+    ),
+    keepOwnTargets: sync["keepOwnTargets"] !== false,
+  };
+}
+
 // A change's settings as stored, read back whatever they hold.
 export function readMonitorTemplateChangeSettings(
   value: unknown,
@@ -293,6 +333,8 @@ export function readMonitorTemplateChangeSettings(
     value && typeof value === "object"
       ? (value as Record<string, unknown>)
       : {};
+  const sync: MonitorTemplateSyncSettings | undefined =
+    readMonitorTemplateSyncSettings(settings["sync"]);
 
   return {
     kind:
@@ -302,6 +344,7 @@ export function readMonitorTemplateChangeSettings(
     applyTemplateSettings: settings["applyTemplateSettings"] === true,
     clearTemplateSettings: settings["clearTemplateSettings"] === true,
     deleteTemplateWhenDone: settings["deleteTemplateWhenDone"] === true,
+    ...(sync ? { sync: sync } : {}),
   };
 }
 

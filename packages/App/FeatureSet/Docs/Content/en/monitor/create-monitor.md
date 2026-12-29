@@ -32,7 +32,7 @@ A type whose check is of one address asks for it right after the type: the **Web
 
 ### Name the monitor
 
-Fill in the **Name**. After an address it fills in by itself, such as `example.com`, until you write one of your own. It is used in alerts and incident titles. **Description** and **Labels** are optional and wait under **More fields**.
+Fill in the **Name**. After an address it fills in by itself, such as `example.com`, until you write one of your own. It is used in alerts and incident titles. **Description** and **Labels** are optional and wait under **More fields**. In a project that uses Network, **Network Site** is there too: it says where the monitor is, and [the site's health counts it](/docs/monitor/network-sites#monitors-at-a-site).
 
 A **Manual** monitor needs nothing more, so **Create Monitor** is on this step. For any other type, click **Next**.
 :::
@@ -91,7 +91,7 @@ Keep the selected **Probes**, or pick others. A monitor with no probes is never 
 
 ### Choose how often to check
 
-Pick a **Monitoring Interval**, from **Every Minute** to **Every Week**. Synthetic Monitor, Custom JavaScript Code and SSL Certificate monitors are offered intervals of 5 minutes or longer. A probe gives each check 90% of the interval: a failed attempt is retried only when there is time left for another as long, and an attempt of a Website, API, Ping, IP, Port or SSL Certificate check gets only the time left when its timeout is longer. A probe never checks a monitor twice at once: when a check runs past the interval, the next starts as soon as it ends.
+Pick a **Monitoring Interval**, from **Every Minute** to **Every Week**. Synthetic Monitor, Custom JavaScript Code and SSL Certificate monitors are offered intervals of 5 minutes or longer. A probe gives each check 90% of the interval: a failed attempt is retried only when there is time left for another as long, and an attempt of a Website, API, Ping, IP, Port or SSL Certificate check gets only the time left when its timeout is longer. A probe never checks a monitor twice at once: when a check runs past the interval, the next starts as soon as it ends. Each monitor is checked at its own minute of its interval, so that a probe does not have them all to check at once: see [When probes check](/docs/monitor/criteria-and-statuses#when-probes-check).
 
 ### Create the monitor
 

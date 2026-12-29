@@ -430,6 +430,11 @@ impl OnCallStore for InMemoryOnCallStore {
             .on_call_duty_policy_id
             .map(|s| s.to_lowercase())
             .filter(|s| !s.is_empty());
+        ov.record.on_call_duty_policy_schedule_id = ov
+            .record
+            .on_call_duty_policy_schedule_id
+            .map(|s| s.to_lowercase())
+            .filter(|s| !s.is_empty());
         let mut guard = self.overrides.write();
         let added = guard.get(&ov.id).map_or(guard.len(), |(added, _)| *added);
         guard.insert(ov.id.clone(), (added, ov));

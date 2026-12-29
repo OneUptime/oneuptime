@@ -1,12 +1,21 @@
 import React, { useState } from "react";
-import { Pressable, Text, View, type ViewStyle } from "react-native";
+import {
+  Alert,
+  Linking,
+  Pressable,
+  Text,
+  View,
+  type ViewStyle,
+} from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "../theme";
 import { radius, spacing, typography } from "../theme/tokens";
 import { rgbToHex } from "../utils/color";
 import { writeDay } from "../utils/date";
 import {
+  ACTION_ITEM_PRIORITY_NAMES,
   ACTION_ITEM_STATUS_NAMES,
+  actionItemLinkText,
   isActionItemClosed,
   isActionItemOverdue,
   previewMarkdown,
@@ -25,6 +34,9 @@ import StatusPill from "./StatusPill";
 const NOTE_PREVIEW_CHARACTERS: number = 420;
 // How many action items show before "Show all".
 const ACTION_ITEMS_SHOWN: number = 5;
+// The mark at the start of an item's line, and the space after it.
+const ITEM_MARK_SIZE: number = 20;
+const ITEM_MARK_GAP: number = spacing.sm + 2;
 
 export interface PostmortemSectionProps {
   postmortem: IncidentPostmortem | null | undefined;
@@ -37,6 +49,73 @@ export interface PostmortemSectionProps {
 function dayOf(value: string): string | null {
   const date: Date = new Date(value);
   return Number.isNaN(date.getTime()) ? null : writeDay(date);
+}
+
+/*
+ * The way to the ticket an action item's work is tracked by, on a line of its
+ * own under the item: the item is read as one sentence, and a link inside it
+ * could not be reached with a screen reader. A long address loses its middle
+ * and keeps the ticket's number at its end. It answers to a finger over the
+ * space around it as well, so the line itself is no taller than its words.
+ */
+function ActionItemLink({
+  link,
+  testID,
+}: {
+  link: string;
+  testID: string;
+}): React.JSX.Element {
+  const { theme } = useTheme();
+  const address: string = actionItemLinkText(link);
+
+  return (
+    <Pressable
+      testID={testID}
+      accessibilityRole="link"
+      accessibilityLabel={address}
+      accessibilityHint="Opens in a new window"
+      onPress={(): void => {
+        void Linking.openURL(link).catch((): void => {
+          Alert.alert(
+            "Could not open link",
+            "Nothing on this device could open that link.",
+          );
+        });
+      }}
+      style={({ pressed }: { pressed: boolean }): ViewStyle => {
+        return {
+          flexDirection: "row",
+          alignItems: "center",
+          alignSelf: "flex-start",
+          maxWidth: "100%",
+          gap: spacing.xs,
+          minHeight: 44,
+          marginTop: -spacing.sm - 2,
+          marginBottom: -spacing.sm,
+          paddingStart: ITEM_MARK_SIZE + ITEM_MARK_GAP,
+          opacity: pressed ? 0.6 : 1,
+        };
+      }}
+    >
+      <Text
+        numberOfLines={1}
+        ellipsizeMode="middle"
+        style={{
+          ...typography.footnote,
+          flexShrink: 1,
+          fontWeight: "500",
+          color: theme.colors.actionPrimary,
+        }}
+      >
+        {address}
+      </Text>
+      <Ionicons
+        name="open-outline"
+        size={13}
+        color={theme.colors.actionPrimary}
+      />
+    </Pressable>
+  );
 }
 
 /*
@@ -253,77 +332,89 @@ export default function PostmortemSection({
                   : `Due ${dueDay}`
                 : null;
 
+            const priority: string | null = item.priority
+              ? ACTION_ITEM_PRIORITY_NAMES[item.priority]
+              : null;
+
             return (
-              <View
-                key={item._id}
-                testID={`postmortem-action-item-${item._id}`}
-                accessible
-                accessibilityLabel={[
-                  item.title,
-                  ACTION_ITEM_STATUS_NAMES[item.status],
-                  owner === "No owner" ? owner : `Owner: ${owner}`,
-                  closed ? null : when,
-                ]
-                  .filter(Boolean)
-                  .join(". ")}
-                style={{
-                  flexDirection: "row",
-                  alignItems: "flex-start",
-                  gap: spacing.sm + 2,
-                  paddingVertical: spacing.sm,
-                }}
-              >
-                <Ionicons
-                  name={
-                    item.status === "Done"
-                      ? "checkmark-circle"
-                      : item.status === "WontDo"
-                        ? "remove-circle-outline"
-                        : "ellipse-outline"
-                  }
-                  size={20}
-                  color={
-                    item.status === "Done"
-                      ? theme.colors.statusSuccess
-                      : theme.colors.textTertiary
-                  }
-                  style={{ marginTop: 1 }}
-                />
-                <View style={{ flex: 1, gap: 2 }}>
-                  <Text
-                    style={{
-                      ...typography.subhead,
-                      fontWeight: "500",
-                      color: closed
-                        ? theme.colors.textSecondary
-                        : theme.colors.textPrimary,
-                    }}
-                  >
-                    {item.title}
-                  </Text>
-                  <Text
-                    style={{
-                      ...typography.footnote,
-                      color: theme.colors.textSecondary,
-                    }}
-                  >
-                    {owner}
-                    {when ? (
-                      <Text
-                        style={
-                          overdue
-                            ? {
-                                color: theme.colors.statusError,
-                                fontWeight: "600",
-                              }
-                            : undefined
-                        }
-                      >
-                        {` · ${when}`}
-                      </Text>
-                    ) : null}
-                  </Text>
+              <View key={item._id} style={{ paddingVertical: spacing.sm }}>
+                <View
+                  testID={`postmortem-action-item-${item._id}`}
+                  accessible
+                  accessibilityLabel={[
+                    item.title,
+                    ACTION_ITEM_STATUS_NAMES[item.status],
+                    priority,
+                    owner === "No owner" ? owner : `Owner: ${owner}`,
+                    closed ? null : when,
+                  ]
+                    .filter(Boolean)
+                    .join(". ")}
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "flex-start",
+                    gap: ITEM_MARK_GAP,
+                  }}
+                >
+                  <Ionicons
+                    name={
+                      item.status === "Done"
+                        ? "checkmark-circle"
+                        : item.status === "WontDo"
+                          ? "remove-circle-outline"
+                          : "ellipse-outline"
+                    }
+                    size={ITEM_MARK_SIZE}
+                    color={
+                      item.status === "Done"
+                        ? theme.colors.statusSuccess
+                        : theme.colors.textTertiary
+                    }
+                    style={{ marginTop: 1 }}
+                  />
+                  <View style={{ flex: 1, gap: 2 }}>
+                    <Text
+                      style={{
+                        ...typography.subhead,
+                        fontWeight: "500",
+                        color: closed
+                          ? theme.colors.textSecondary
+                          : theme.colors.textPrimary,
+                      }}
+                    >
+                      {item.title}
+                    </Text>
+                    <Text
+                      style={{
+                        ...typography.footnote,
+                        color: theme.colors.textSecondary,
+                      }}
+                    >
+                      {priority ? `${priority} · ` : ""}
+                      {owner}
+                      {when ? (
+                        <Text
+                          style={
+                            overdue
+                              ? {
+                                  color: theme.colors.statusError,
+                                  fontWeight: "600",
+                                }
+                              : undefined
+                          }
+                        >
+                          {` · ${when}`}
+                        </Text>
+                      ) : null}
+                    </Text>
+                  </View>
                 </View>
+                {item.link ? (
+                  <ActionItemLink
+                    link={item.link}
+                    testID={`postmortem-action-item-link-${item._id}`}
+                  />
+                ) : null}
               </View>
             );
           })}

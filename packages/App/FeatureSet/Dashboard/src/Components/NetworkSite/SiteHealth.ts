@@ -1,3 +1,4 @@
+import { SiteContents } from "./SiteContents";
 import { SiteUnitStats } from "./SiteHierarchyTypes";
 import {
   formatList,
@@ -40,6 +41,12 @@ export const SITE_HEALTH_COLORS: Readonly<Record<SiteHealth, string>> = {
   none: "#9ca3af", // gray-400
 };
 
+/*
+ * What is written on one of them, how many sites a marker stands for: gray-900
+ * is readable on all four, and white on none, on amber least of all.
+ */
+export const SITE_HEALTH_TEXT_COLOR: string = "#111827";
+
 // What a site's status says of it, whatever the project calls the status.
 export interface SiteStatusFlags {
   isOperational?: boolean | null | undefined;
@@ -78,6 +85,18 @@ export const countSiteHealth: (
     counts[health]++;
   }
   return counts;
+};
+
+export const countHealthOfSites: (
+  sites: ReadonlyArray<{ health: SiteHealth }>,
+) => SiteHealthCounts = (
+  sites: ReadonlyArray<{ health: SiteHealth }>,
+): SiteHealthCounts => {
+  return countSiteHealth(
+    sites.map((site: { health: SiteHealth }): SiteHealth => {
+      return site.health;
+    }),
+  );
 };
 
 /**
@@ -296,8 +315,22 @@ export const compareSiteHealth: (
   );
 };
 
+/*
+ * A site as the card and the list of the marker it is on give it
+ * (SiteMarkerCard, SiteMarkerList).
+ */
+export interface MarkedSite extends NamedSiteHealth {
+  id: string;
+  // Its status, in the reader's words.
+  status: string;
+  // What tells it from another of its name: its type, or what it is in.
+  detail: string;
+  // The devices and monitors that make up its status, where they are known.
+  contents?: SiteContents | undefined;
+}
+
 // A marker names this many of its sites; its list names every one.
-const CLUSTER_NAMES_SHOWN: number = 5;
+export const MARKER_SITES_NAMED: number = 5;
 
 /**
  * What a marker that stands for several sites says: how many there are, how
@@ -313,7 +346,7 @@ export const describeSiteCluster: (
 ): Array<string> => {
   const names: Array<string> = [...sites]
     .sort(compareSiteHealth)
-    .slice(0, CLUSTER_NAMES_SHOWN)
+    .slice(0, MARKER_SITES_NAMED)
     .map((site: NamedSiteHealth): string => {
       return site.name;
     });
@@ -330,14 +363,7 @@ export const describeSiteCluster: (
       { one: "{{count}} site", other: "{{count}} sites" },
       sites.length,
     ),
-    ...describeSitesHealth(
-      countSiteHealth(
-        sites.map((site: NamedSiteHealth): SiteHealth => {
-          return site.health;
-        }),
-      ),
-      translator,
-    ),
+    ...describeSitesHealth(countHealthOfSites(sites), translator),
     formatList(names, translator),
   ];
 };
