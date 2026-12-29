@@ -82,6 +82,7 @@ mod network_device_refresh_pg;
 mod network_inventory_pg_ch;
 mod network_pages_pg;
 mod network_records_of_a_role_pg;
+mod network_site_health_pg;
 mod notification_method_tests_pg;
 mod notification_rule_emails_pg;
 mod openstack_capacity_pg_ch;

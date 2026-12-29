@@ -25,18 +25,18 @@ hmac.workspace = true
 http.workspace = true
 moka.workspace = true
 # What an answer should not show is kept out of it, as OneUptime AI's tools do.
-ou-ai = { version = "18.8.0", path = "../ou-ai" }
-ou-analytics-api = { version = "18.8.0", path = "../ou-analytics-api" }
+ou-ai = { version = "19.0.0", path = "../ou-ai" }
+ou-analytics-api = { version = "19.0.0", path = "../ou-analytics-api" }
 ou-base-api.workspace = true
 ou-cache.workspace = true
 ou-crypto.workspace = true
 ou-db-ch.workspace = true
 ou-db-pg.workspace = true
 # How a cloud names its resources, to say what stands around one.
-ou-domain-core = { version = "18.8.0", path = "../ou-domain-core" }
+ou-domain-core = { version = "19.0.0", path = "../ou-domain-core" }
 ou-http-kit = { workspace = true, features = ["openssl"] }
-ou-log-redaction = { version = "18.8.0", path = "../ou-log-redaction" }
-ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
+ou-log-redaction = { version = "19.0.0", path = "../ou-log-redaction" }
+ou-model-hooks = { version = "19.0.0", path = "../ou-model-hooks" }
 ou-monitor-text.workspace = true
 ou-runtime.workspace = true
 # Dates, numbers and string lengths as JavaScript reads and writes them.
@@ -63,7 +63,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 # The paused clock lets a test outlive a cached metadata document without waiting.
-ou-ai = { version = "18.8.0", path = "../ou-ai", features = ["testkit"] }
+ou-ai = { version = "19.0.0", path = "../ou-ai", features = ["testkit"] }
 ou-cache = { workspace = true, features = ["testing"] }
 ou-runtime = { workspace = true, features = ["testing"] }
 ou-security = { workspace = true, features = ["testkit"] }
@@ -78,13 +78,13 @@ ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
 # get_setup_health is tested against the Setup Health routes it calls, on a PostgreSQL
 # database of the tests' own.
-ou-domain-incidents = { version = "18.8.0", path = "../ou-domain-incidents", features = ["testing"] }
+ou-domain-incidents = { version = "19.0.0", path = "../ou-domain-incidents", features = ["testing"] }
 # trigger_runbook is tested against the runbook routes it starts a run through.
 ou-runbook = { workspace = true, features = ["testkit"] }
 # trigger_workflow is tested against the workflow service it starts a run through, and the
 # queue the run goes on.
 ou-jobs.workspace = true
-ou-workflow = { version = "18.8.0", path = "../ou-workflow" }
+ou-workflow = { version = "19.0.0", path = "../ou-workflow" }
 # get_change_details reads a repository's history from a GitLab server of a test's own.
 ou-code-host = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true

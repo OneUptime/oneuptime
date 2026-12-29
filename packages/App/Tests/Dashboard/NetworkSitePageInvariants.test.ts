@@ -1637,7 +1637,7 @@ describe("SiteGeoMap calms its ink rather than hiding it", () => {
   test("a thread's colour follows its ink", () => {
     expect(source).toContain(
       squash(
-        "const color: string = ink.isColored ? CLUSTER_COLORS[marker.colorKey] : QUIET_LINE_COLOR;",
+        "const color: string = ink.isColored ? SITE_HEALTH_COLORS[marker.health] : QUIET_LINE_COLOR;",
       ),
     );
   });

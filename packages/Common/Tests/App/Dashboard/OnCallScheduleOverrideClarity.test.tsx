@@ -71,11 +71,12 @@ jest.mock("../../../UI/Utils/Project", () => {
 });
 
 /*
- * react-big-calendar is replaced by a list that exposes the FULL event objects
- * rather than only their titles. The visual cues under test - the accent stripe
- * colour and the override class name - never reach the DOM as text, so a mock
- * that rendered titles alone could not tell a block that carries them from one
- * that does not, which is exactly the regression this file exists to catch.
+ * react-big-calendar is replaced by a list that draws each block as the page
+ * does (renderEventContent) and exposes the FULL event objects beside it. The
+ * visual cues under test - the accent stripe colour and the override class
+ * name - never reach the DOM as text, so a mock that rendered titles alone
+ * could not tell a block that carries them from one that does not, which is
+ * exactly the regression this file exists to catch.
  */
 /*
  * A Pill's hover tip (the override's scope) is drawn as its title here, so
@@ -116,7 +117,9 @@ jest.mock("../../../UI/Components/Calendar/Calendar", () => {
                 data-event-accent={event.accentColor || ""}
                 data-event-desc={event.desc || ""}
               >
-                {event.title}
+                {props.renderEventContent
+                  ? props.renderEventContent(event)
+                  : event.title}
               </li>
             );
           })}
@@ -427,8 +430,7 @@ describe("The calendar block says a shift is covered, not just who is on it", ()
 
     const event: HTMLElement = await findOverrideEvent();
 
-    expect(event.textContent).toContain(USER_B_NAME);
-    expect(event.textContent).toContain(`covering ${USER_A_NAME}`);
+    expect(event).toHaveTextContent(`⇄ ${USER_B_NAME} for ${USER_A_NAME}`);
   });
 
   test("leads the label with the swap marker so it survives a narrow column", async () => {
@@ -492,7 +494,7 @@ describe("The calendar block says a shift is covered, not just who is on it", ()
     expect(tooltip).toContain(POLICY_NAME);
   });
 
-  test("an ordinary shift gets no override class, stripe or covering wording", async () => {
+  test("an ordinary shift gets no override class, stripe or second name", async () => {
     /*
      * The other half of the contract. A marker on every block would be no
      * marker at all, so the plain segments either side of the override window
@@ -515,8 +517,7 @@ describe("The calendar block says a shift is covered, not just who is on it", ()
     expect(plain.length).toBeGreaterThan(0);
     for (const node of plain) {
       expect(node.getAttribute("data-event-accent")).toBe("");
-      expect(node.textContent).not.toContain("covering");
-      expect(node.textContent).not.toContain("⇄");
+      expect([USER_A_NAME, USER_B_NAME]).toContain(node.textContent);
     }
   });
 

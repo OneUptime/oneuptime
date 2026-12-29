@@ -20,7 +20,7 @@ chrono.workspace = true
 futures.workspace = true
 hex.workspace = true
 http.workspace = true
-ou-ai = { version = "18.8.0", path = "../ou-ai" }
+ou-ai = { version = "19.0.0", path = "../ou-ai" }
 ou-auth.workspace = true
 ou-base-api.workspace = true
 ou-cache.workspace = true
@@ -34,15 +34,15 @@ ou-ical.workspace = true
 ou-jobs.workspace = true
 ou-markdown.workspace = true
 ou-monitor-text.workspace = true
-ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
-ou-notifications = { version = "18.8.0", path = "../ou-notifications" }
+ou-model-hooks = { version = "19.0.0", path = "../ou-model-hooks" }
+ou-notifications = { version = "19.0.0", path = "../ou-notifications" }
 ou-runtime.workspace = true
 ou-schema-ir.workspace = true
 ou-testkit = { workspace = true, optional = true }
 ou-tz.workspace = true
 ou-wire.workspace = true
-ou-workers = { version = "18.8.0", path = "../ou-workers" }
-ou-workflow = { version = "18.8.0", path = "../ou-workflow" }
+ou-workers = { version = "19.0.0", path = "../ou-workers" }
+ou-workflow = { version = "19.0.0", path = "../ou-workflow" }
 parking_lot.workspace = true
 rand.workspace = true
 regex-automata.workspace = true
@@ -62,10 +62,10 @@ uuid.workspace = true
 # The signatures of a Slack request and of a link, made as their senders make them.
 hmac.workspace = true
 # What a test seeds and reads to see that a resource it makes took its project's rules.
-ou-ai = { version = "18.8.0", path = "../ou-ai", features = ["testkit"] }
+ou-ai = { version = "19.0.0", path = "../ou-ai", features = ["testkit"] }
 ou-auth = { workspace = true, features = ["testing"] }
 ou-cache = { workspace = true, features = ["testing"] }
-ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks", features = ["testing"] }
+ou-model-hooks = { version = "19.0.0", path = "../ou-model-hooks", features = ["testing"] }
 http-body-util.workspace = true
 ou-base-api = { workspace = true, features = ["testkit"] }
 # The route and engine tests run over the Postgres stores too, each in its own
@@ -73,18 +73,18 @@ ou-base-api = { workspace = true, features = ["testkit"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
 # A monitor's status is changed through its hooks, and an administrator adds a member's number
 # through its route, which that crate has.
-ou-domain-core = { version = "18.8.0", path = "../ou-domain-core", features = ["testkit"] }
+ou-domain-core = { version = "19.0.0", path = "../ou-domain-core", features = ["testkit"] }
 ou-domain-incidents = { path = ".", features = ["testing"] }
 # An outbound proxy, and tests run again in a child process behind it.
 ou-http-kit = { workspace = true, features = ["testing"] }
 # A monitor's incidents and alerts are created as the server creates them: by its evaluator.
 ou-monitor = { workspace = true, features = ["testkit"] }
 # The routes a call to a schedule comes in through.
-ou-notifications = { version = "18.8.0", path = "../ou-notifications", features = ["testkit"] }
+ou-notifications = { version = "19.0.0", path = "../ou-notifications", features = ["testkit"] }
 # What a request is answered with, and what the log says of it.
 ou-runtime = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 # What runs the notices that people are owed.
-ou-workers = { version = "18.8.0", path = "../ou-workers", features = ["testkit"] }
+ou-workers = { version = "19.0.0", path = "../ou-workers", features = ["testkit"] }
 sqlx = { workspace = true, features = ["testkit"] }
 tower.workspace = true

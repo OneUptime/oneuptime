@@ -2,6 +2,7 @@ import DefaultDashboardSize, {
   SpaceBetweenUnitsInPx,
 } from "../../Types/Dashboard/DashboardSize";
 import DashboardComponentType from "../../Types/Dashboard/DashboardComponentType";
+import { DashboardRowHeight } from "../../Types/Dashboard/DashboardRowHeight";
 import { GridRect } from "./GridLayout";
 
 /*
@@ -17,7 +18,11 @@ import { GridRect } from "./GridLayout";
  * menu. Now the board is as wide as the place it is drawn in:
  *
  *   - A wide board (DASHBOARD_SQUARE_GRID_MIN_WIDTH_IN_PX and up) is the grid
- *     it always was: square units, as wide as a twelfth of the board.
+ *     it always was: square units, as wide as a twelfth of the board. A
+ *     dashboard whose Row height is Compact keeps its rows at
+ *     DASHBOARD_MIN_ROW_HEIGHT_IN_PX there too, so a wide screen shows more
+ *     of them rather than taller ones (issue #22008); its columns, and so
+ *     its arrangement, are the same.
  *   - A narrower one keeps the grid, but only the columns narrow: every row
  *     keeps the height it had on the narrowest board before
  *     (DASHBOARD_MIN_ROW_HEIGHT_IN_PX), so a chart keeps its height instead
@@ -46,7 +51,8 @@ export const DASHBOARD_BOARD_COLUMNS: number =
 /*
  * The height of a row of the grid on the narrowest board before boards
  * fitted their place: 1000px wide, which left 950px for the grid (twelve
- * 70px units and eleven 10px gaps). A row is never shorter than this.
+ * 70px units and eleven 10px gaps). A row is never shorter than this, and a
+ * Compact dashboard's rows are this tall at every width.
  */
 export const DASHBOARD_MIN_ROW_HEIGHT_IN_PX: number = 70;
 
@@ -116,8 +122,9 @@ export interface DashboardBoardLayout {
   // True when that is wider than the board: the board scrolls sideways.
   isWiderThanBoard: boolean;
   /*
-   * A grid unit's width, and a row's height: equal on a wide board. When
-   * the widgets are stacked, the board's width and the narrowest row.
+   * A grid unit's width, and a row's height: equal on a wide board, unless
+   * the dashboard's rows are Compact. When the widgets are stacked, the
+   * board's width and the narrowest row.
    */
   columnWidthInPx: number;
   rowHeightInPx: number;
@@ -149,11 +156,14 @@ export interface DashboardStackedWidget {
 export default class DashboardBoardLayoutUtil {
   /*
    * The layout for a board of the given width. A width not measured yet
-   * (0) is laid out as the grid, as it was before it was measured.
+   * (0) is laid out as the grid, as it was before it was measured. The one
+   * place a row's height is decided, for every place a board is drawn.
    */
   public static getLayout(data: {
     boardWidthInPx: number;
     isEditMode: boolean;
+    // The dashboard's own; Standard when left out.
+    rowHeight?: DashboardRowHeight | undefined;
   }): DashboardBoardLayout {
     const boardWidthInPx: number =
       Number.isFinite(data.boardWidthInPx) && data.boardWidthInPx > 0
@@ -197,7 +207,10 @@ export default class DashboardBoardLayoutUtil {
       widthInPx,
       isWiderThanBoard,
       columnWidthInPx,
-      rowHeightInPx: Math.max(columnWidthInPx, DASHBOARD_MIN_ROW_HEIGHT_IN_PX),
+      rowHeightInPx:
+        data.rowHeight === DashboardRowHeight.Compact
+          ? DASHBOARD_MIN_ROW_HEIGHT_IN_PX
+          : Math.max(columnWidthInPx, DASHBOARD_MIN_ROW_HEIGHT_IN_PX),
       gapInPx: DASHBOARD_BOARD_GAP_IN_PX,
     };
   }

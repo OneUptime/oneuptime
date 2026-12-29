@@ -16,16 +16,17 @@
  * filtered) this file follows deliberately.
  */
 
-import { HealthTone, unitRollupTone } from "./SiteMapViewModel";
+import { SiteHealth, healthOfUnits, unitHealthCounts } from "./SiteHealth";
+import { SiteUnitStats } from "./SiteHierarchyTypes";
+import { isGenericSiteTypeLabel } from "./SiteMapViewModel";
 import { translateTemplate } from "Common/UI/Utils/TranslateTemplate";
 
 export type SiteHealthState = "attention" | "operational" | "unknown";
 
 /**
  * What the site health control is narrowed to. Two states only: at this
- * level the useful question is binary, and a map that offered "down" and
- * "degraded" separately would be inventing a distinction the site rollup
- * does not make.
+ * level the useful question is binary. A site that is offline and one that
+ * is only degraded both need a look, and the map's colors tell them apart.
  */
 export type SiteHealthFilterMode = "all" | "attention";
 
@@ -45,32 +46,25 @@ export function isSiteHealthFilterActive(mode: SiteHealthFilterMode): boolean {
  * `isOperational` and flat unit counts. Both satisfy this shape as they
  * stand, so neither has to be adapted at the call site.
  */
-export interface SiteHealthInput {
+export interface SiteHealthInput extends Partial<SiteUnitStats> {
   currentMonitorStatus?: { isOperationalState: boolean } | undefined;
   isOperational?: boolean | null | undefined;
-  unitStats?: { totalUnits: number; operationalUnits: number } | undefined;
-  totalUnits?: number | undefined;
-  operationalUnits?: number | undefined;
+  unitStats?: SiteUnitStats | undefined;
 }
 
-interface UnitRollup {
-  totalUnits: number;
-  operationalUnits: number;
-}
-
-const unitRollupFor: (site: SiteHealthInput) => UnitRollup | undefined = (
+// How the units in a site are together; "none" when there are none.
+const unitHealthFor: (site: SiteHealthInput) => SiteHealth = (
   site: SiteHealthInput,
-): UnitRollup | undefined => {
-  if (site.unitStats) {
-    return site.unitStats;
-  }
-  if (typeof site.totalUnits === "number") {
-    return {
-      totalUnits: site.totalUnits,
-      operationalUnits: site.operationalUnits ?? 0,
-    };
-  }
-  return undefined;
+): SiteHealth => {
+  const units: Partial<SiteUnitStats> = site.unitStats || site;
+  return healthOfUnits(
+    unitHealthCounts({
+      totalUnits: units.totalUnits ?? 0,
+      operationalUnits: units.operationalUnits ?? 0,
+      degradedUnits: units.degradedUnits ?? 0,
+      offlineUnits: units.offlineUnits ?? 0,
+    }),
+  );
 };
 
 /**
@@ -93,16 +87,16 @@ export function siteHealthState(site: SiteHealthInput): SiteHealthState {
   }
 
   /*
-   * The rollup verdict comes from unitRollupTone rather than from a
+   * The verdict on its units comes from SiteHealth rather than from a
    * comparison written here, so the filter, the site card's lead figure
    * and the map marker's colour are one rule with one place to change it.
-   * "warn" (a minority of units down) counts as attention just as much as
-   * "down" does: three dark stores in a region of two hundred is exactly
-   * the row that has to survive this filter.
+   * A minority of units down counts as attention just as much as a dark
+   * region does: three dark stores in a region of two hundred is exactly
+   * the row that has to survive this filter. A unit with no status yet is
+   * no reason for attention: nothing has said it is down.
    */
-  const rollup: UnitRollup | undefined = unitRollupFor(site);
-  const rollupTone: HealthTone = rollup ? unitRollupTone(rollup) : "none";
-  if (rollupTone === "warn" || rollupTone === "down") {
+  const unitHealth: SiteHealth = unitHealthFor(site);
+  if (unitHealth === "offline" || unitHealth === "degraded") {
     return "attention";
   }
 
@@ -117,11 +111,11 @@ export function siteHealthState(site: SiteHealthInput): SiteHealthState {
   }
 
   /*
-   * A fully-operational unit rollup is a verdict even with no status of
-   * its own — every unit under this site answered, which is exactly what
-   * "operational" means for a container.
+   * Units that are all operational are a verdict even with no status of
+   * its own — every unit under this site that was checked answered, which
+   * is exactly what "operational" means for a container.
    */
-  if (rollupTone === "ok") {
+  if (unitHealth === "operational") {
     return "operational";
   }
 
@@ -291,9 +285,11 @@ export function buildSiteHealthFilterOptions(
     {
       value: "all" as SiteHealthFilterMode,
       label: "All",
-      description: translateTemplate("Show every {{siteType}} at this level.", {
-        siteType: childTypeLabel,
-      }),
+      description: isGenericSiteTypeLabel(childTypeLabel)
+        ? translateTemplate("Show every site at this level.")
+        : translateTemplate("Show every {{siteType}} at this level.", {
+            siteType: childTypeLabel,
+          }),
       color: undefined,
       count: summary.total,
       testId: "network-map-health-filter-all",
@@ -302,7 +298,7 @@ export function buildSiteHealthFilterOptions(
       value: "attention" as SiteHealthFilterMode,
       label: "Needs attention",
       description:
-        "Sites whose own status is not operational, or that have at least one unit down beneath them.",
+        "Sites that are offline or degraded, or have a unit in them that is.",
       color: SITE_HEALTH_ATTENTION_COLOR,
       count: summary.attention,
       testId: "network-map-health-filter-attention",

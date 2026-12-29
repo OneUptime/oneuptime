@@ -11,13 +11,13 @@ import path from "path";
  *   it writes android.enableMinifyInReleaseBuilds=true into
  *   gradle.properties, which the generated app/build.gradle reads for
  *   minifyEnabled. Keep rules come with the libraries (React Native's,
- *   expo-modules-core's for every Expo module, the app's window-posture
- *   module included) and the template's proguard-rules.pro.
+ *   expo-modules-core's for every Expo module, the app's own two included)
+ *   and the template's proguard-rules.pro.
  * - Resource shrinking stays OFF: the critical alarm sounds in res/raw are
  *   named by file name when a notification channel is created
- *   (src/notifications/criticalAlertSounds.ts, channels.ts), which the
- *   shrinker cannot see, so it could ship a build whose critical pages ring
- *   with the default sound.
+ *   (modules/page-alarm, AlarmChannels.kt), which the shrinker cannot see,
+ *   so it could ship a build whose critical pages ring with the default
+ *   sound.
  * - Every production build keeps its mapping.txt among the build's
  *   artifacts, for retracing stack traces locally. Play takes its own copy
  *   from the bundle, where the Android Gradle plugin embeds it, so crash

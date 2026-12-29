@@ -6,7 +6,7 @@ use super::*;
 use crate::pushed_alerts::{
     requested_connection_id, PushedConnectionAlerts, PushedConnectionRefusal,
 };
-use crate::wire::{count_json, too_large_http};
+use crate::wire::{about_bytes, count_json, too_large_http};
 use async_trait::async_trait;
 use ou_security::event_normalizer::{normalize, SecurityEventFormat, SentEvents};
 use ou_security::log_parsers::json::JsObject;
@@ -61,7 +61,10 @@ pub(super) async fn security_events_ingest(
     check_project_signal_shed_429(&state.shedding, &policy, IngestSignal::SecurityEvents)?;
 
     let decoded = read_body_http(&headers, &body, LARGE_BODY_LIMIT, false).await?;
-    count_json(&decoded, &mut Unpacked::default()).map_err(too_large_http)?;
+    let count = || count_json(&decoded, &mut Unpacked::default());
+    out_of_the_way(decoded.len(), count)
+        .await
+        .map_err(too_large_http)?;
     let charge = count_batch(
         budget_gate(&state),
         &policy.project_id,
@@ -73,9 +76,11 @@ pub(super) async fn security_events_ingest(
     .await?
     .and_then(|counted| counted.charge);
 
-    let mut lines = Unpacked::default();
-    let sent = SentEvents::read(&String::from_utf8_lossy(&decoded), |text| lines.lines(text));
-    let sent = match sent {
+    let read = || {
+        let mut lines = Unpacked::default();
+        SentEvents::read(&String::from_utf8_lossy(&decoded), |text| lines.lines(text))
+    };
+    let sent = match out_of_the_way(decoded.len(), read).await {
         Ok(sent) => sent,
         Err(err) => return Err(not_taken(&state, charge.as_ref(), too_large_http(err)).await),
     };
@@ -111,7 +116,8 @@ pub(super) async fn security_events_ingest(
         .await;
     }
 
-    let mut events = match normalized(&sent.events, format) {
+    let normalize = || normalized(&sent.events, format);
+    let mut events = match out_of_the_way(decoded.len(), normalize).await {
         Ok(events) => events,
         Err(refusal) => return Err(not_taken(&state, charge.as_ref(), refusal).await),
     };
@@ -132,7 +138,11 @@ pub(super) async fn security_events_ingest(
     // Counted at the rows it stored, as Security Events usage is; a batch that
     // could not be stored, and is sent again, counts nothing.
     settle(&state, charge.as_ref(), stored.as_deref().unwrap_or(&[])).await;
-    Ok(ingested(&stored?))
+    let rows = stored?;
+    let answer = ingested(&rows);
+    // They are many small pieces: to let go of them takes about as long as to make them did.
+    out_of_the_way(about_bytes(rows.len()), || drop((sent, events, rows))).await;
+    Ok(answer)
 }
 
 /// The format a request names: in its address, else in a header, else at the top of its body.
@@ -182,10 +192,9 @@ async fn store(
         threats.stamp(project, events).await;
     }
     let arrived_at = Utc::now();
-    let rows: Vec<Value> = events
-        .iter()
-        .map(|event| build_security_event_row(event, project, &service, arrived_at))
-        .collect();
+    let row = |event| build_security_event_row(event, project, &service, arrived_at);
+    let rows = || events.iter().map(row).collect::<Vec<Value>>();
+    let rows = out_of_the_way(about_bytes(events.len()), rows).await;
     // They judge them once they can be read.
     if let Some(pool) = &state.pg_pool {
         ou_security_rules::real_time::screen(pool, project, &rows)
@@ -276,7 +285,8 @@ async fn receive_pushed_alerts(
             });
         }
     };
-    let events = match normalized(events, named.or(connection.format)) {
+    let normalize = || normalized(events, named.or(connection.format));
+    let events = match out_of_the_way(about_bytes(events.len()), normalize).await {
         Ok(events) => events,
         Err(refusal) => return Err(not_taken(state, charge.as_ref(), refusal).await),
     };
@@ -309,7 +319,8 @@ async fn not_taken(
 /// Settles a request's budget charge at the bytes of the rows it stored.
 async fn settle(state: &TelemetryState, charge: Option<&BudgetCharge>, rows: &[Value]) {
     if let (Some(gate), Some(charge)) = (budget_gate(state), charge) {
-        let stored_bytes = rows.iter().map(estimate_row_bytes).sum::<u64>();
+        let count = || rows.iter().map(estimate_row_bytes).sum();
+        let stored_bytes = out_of_the_way(about_bytes(rows.len()), count).await;
         gate.settle_charge(charge, stored_bytes).await;
     }
 }

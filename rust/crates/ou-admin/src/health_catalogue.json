@@ -1711,6 +1711,7 @@
     "probeWorkRefusedFix": "Nothing on the probe needs to change: the App replicas are not handing it its work (see Probe scheduling above), and it catches up once they do.",
     "processHeapPressure": "The {{role}} process on {{host}} used more than 90% of its heap ({{used}} of {{limit}}) in each of its last three reports. When the heap runs out, the process crashes and restarts.",
     "selfHeartbeatRefused": "The heartbeat URL answered {{status}} at {{time}}, so whoever watches this server from outside does not hear from it.",
+    "selfHeartbeatSecretRefused": "The heartbeat URL refused the heartbeat with {{status}} at {{time}}: most likely it requires a secret, and got none or a wrong one. Whoever watches this server from outside does not hear from it.",
     "setupFix": "Finish it on the Server Setup page.",
     "slowPing": "{{datastore}} took more than {{seconds}} to answer a ping.",
     "slowPingFix": "Check that {{datastore}} is not overloaded or stuck, and read its log for the reason.",
@@ -1960,6 +1961,12 @@
     "probeDevicePollFix.oneCopy": {
       "both": "It polls {{polls}} a minute, and needs to poll {{due}} a minute to poll each as often as set. To keep up, set the probe's networkDevicePollConcurrency in the Helm values to {{value}}, and give it the CPU to match. On Docker Compose, set GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY in config.env to {{value}} if GLOBAL_PROBE_1_NAME is the probe's name, or GLOBAL_PROBE_2_NETWORK_DEVICE_POLL_CONCURRENCY if GLOBAL_PROBE_2_NAME is.",
       "docker-compose-quickstart": "It polls {{polls}} a minute, and needs to poll {{due}} a minute to poll each as often as set. To keep up, set GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY in .env beside compose.quickstart.yml to {{value}} if GLOBAL_PROBE_1_NAME is the probe's name, then run docker compose -f compose.quickstart.yml up -d, and give it the CPU to match."
+    },
+    "selfHeartbeatSecretFix": {
+      "both": "Set SELF_HEARTBEAT_SECRET in config.env, or selfMonitoring.heartbeatSecret in the Helm chart's values, to a secret the heartbeat URL accepts. For a OneUptime monitor, that is one of its project's, under Monitors > Settings > Inbound Webhook Secrets.",
+      "docker-compose": "Set SELF_HEARTBEAT_SECRET in config.env to a secret the heartbeat URL accepts, and run npm start. For a OneUptime monitor, that is one of its project's, under Monitors > Settings > Inbound Webhook Secrets.",
+      "docker-compose-quickstart": "Set SELF_HEARTBEAT_SECRET in .env beside compose.quickstart.yml to a secret the heartbeat URL accepts, and run docker compose -f compose.quickstart.yml up -d. For a OneUptime monitor, that is one of its project's, under Monitors > Settings > Inbound Webhook Secrets.",
+      "kubernetes": "Set selfMonitoring.heartbeatSecret in the Helm values to a secret the heartbeat URL accepts, and run helm upgrade. For a OneUptime monitor, that is one of its project's, under Monitors > Settings > Inbound Webhook Secrets."
     },
     "telemetryLost.body-expired": {
       "both": "Give the workers that store telemetry more CPU and memory, or more replicas, and read the reasons under Why jobs failed on the Background Queues page of OneUptime Health.",

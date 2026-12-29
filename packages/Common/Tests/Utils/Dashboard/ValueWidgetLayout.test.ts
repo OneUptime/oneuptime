@@ -755,6 +755,34 @@ describe("ValueWidgetLayout", () => {
     });
   });
 
+  describe("a tile one column wide (issue #22008)", () => {
+    // A laptop's column, and four of its rows: 59px less the card is 33px.
+    const oneColumn: LayoutInput = makeInput({
+      widthInPx: 59,
+      heightInPx: 310,
+    });
+
+    it("leaves out the trend, which it cut the last figure off, and keeps the number and its line", () => {
+      const layout: ValueWidgetLayout = getValueWidgetLayout(oneColumn);
+
+      expect(layout.showStatusRow).toBe(false);
+      expect(layout.showTitle).toBe(true);
+      expect(layout.showSparkline).toBe(true);
+      expect(renderedStackHeightInPx(layout)).toBeCloseTo(
+        layout.contentHeightInPx,
+        3,
+      );
+    });
+
+    it("has room for it from two columns on, and from one on a wide screen", () => {
+      for (const widthInPx of [129, 90]) {
+        expect(
+          getValueWidgetLayout({ ...oneColumn, widthInPx }).showStatusRow,
+        ).toBe(true);
+      }
+    });
+  });
+
   describe("the status slot is hover-proof", () => {
     /*
      * The trend arrow and the hovered point's timestamp share one slot. Its

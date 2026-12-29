@@ -101,6 +101,17 @@ Each action is one dialog and one save for the whole selection, and every site g
 
 **Network → Map** shows your sites on a map, framed to wherever they are; click a site to drill in. A site with sites under it shows them, on the map and as a graph of the links between them. A site with no sites under it but devices of its own, or a site whose type is unit-level, opens those devices' live topology.
 
+The color of a marker says how the sites behind it are:
+
+| Color | A site, or several near each other | A group, such as a region |
+| --- | --- | --- |
+| Green | Every site that has a status is operational. | Every unit that has a status is operational. |
+| Amber | At least one is degraded, none is offline. | Some units are offline or degraded, but fewer than half are offline. |
+| Red | At least one is offline. | At least half of the units that have a status are offline. |
+| Gray | None has a status yet. | No unit has a status yet. |
+
+A site or unit with no status yet has not been checked, which is no sign of trouble: it never changes the color of a marker that stands for others too, and the marker's tooltip says how many there are. The [Network Map widget](/docs/dashboards/widgets#network-map) of a dashboard colors its markers the same way, each one standing for the sites near each other.
+
 A project with no sites yet still has a map: the Map shows its devices' topology instead, and grouping devices into sites puts them on the map by location.
 
 ## Monitoring Defaults

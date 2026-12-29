@@ -6,6 +6,7 @@ import {
   EntityFilterModelType,
 } from "../../../Types/Dashboard/DashboardComponents/ComponentArgument";
 import DashboardComponentType from "../../../Types/Dashboard/DashboardComponentType";
+import { getWidgetMinimumSize } from "../../../Types/Dashboard/DashboardWidgetMinimumSize";
 import { ObjectType } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import DashboardBaseComponentUtil from "./DashboardBaseComponent";
@@ -66,8 +67,7 @@ export default class DashboardCloudCostComponentUtil extends DashboardBaseCompon
       topInDashboardUnits: 0,
       leftInDashboardUnits: 0,
       componentId: ObjectID.generate(),
-      minHeightInDashboardUnits: 2,
-      minWidthInDashboardUnits: 3,
+      ...getWidgetMinimumSize(DashboardComponentType.CloudCost),
       arguments: {
         display: CloudCostWidgetDisplay.Trend,
         scope: CloudCostWidgetScope.AllAccounts,

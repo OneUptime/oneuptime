@@ -114,7 +114,7 @@ function stateWith(
     isBusy: false,
     error: "",
     statusMessage: "On-call pages will play a sound even when silenced.",
-    offInPhoneSettings: null,
+    phoneNotice: null,
     openPhoneSettings: jest.fn(async () => {
       return undefined;
     }) as unknown as CriticalAlertsState["openPhoneSettings"],

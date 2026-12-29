@@ -101,6 +101,17 @@ Varje åtgärd är en dialogruta och en sparning för hela urvalet, och varje pl
 
 **Nätverk → Karta** visar dina platser på en karta, inramad där de än ligger; klicka på en plats för att gå ner i den. En plats med platser under sig visar dem, på kartan och som en graf över länkarna mellan dem. En plats utan platser under sig men med egna enheter, eller en plats vars typ är på enhetsnivå, öppnar de enheternas levande topologi.
 
+En markörs färg säger hur platserna bakom den mår:
+
+| Färg | En plats, eller flera nära varandra | En grupp, till exempel en region |
+| --- | --- | --- |
+| Grön | Alla platser som har en status fungerar. | Alla units som har en status fungerar. |
+| Bärnstensgul | Minst en har försämrats, ingen är offline. | Några units är offline eller har försämrats, men färre än hälften är offline. |
+| Röd | Minst en är offline. | Minst hälften av de units som har en status är offline. |
+| Grå | Ingen har en status än. | Ingen unit har en status än. |
+
+En plats eller unit utan status har inte kontrollerats än, och det är inget tecken på problem: den ändrar aldrig färgen på en markör som också står för andra, och markörens verktygstips säger hur många de är. [Widgeten Nätverkskarta](/docs/dashboards/widgets#network-map) på en instrumentpanel färgar sina markörer på samma sätt, och var och en står för platserna som ligger nära varandra.
+
 Ett projekt som ännu saknar platser har ändå en karta: Map visar i stället dess enheters topologi, och att gruppera enheter i platser placerar dem på kartan efter läge.
 
 ## Standardvärden för övervakning
