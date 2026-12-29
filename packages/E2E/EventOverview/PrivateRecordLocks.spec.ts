@@ -271,7 +271,7 @@ async function expectStateButtonsLocked(
   }
 
   // No menu of other states to move it to either.
-  await expect(hero(page).getByTestId("event-header-more-place")).toHaveCount(
+  await expect(hero(page).getByTestId("event-header-split-button")).toHaveCount(
     0,
   );
 }
