@@ -73,6 +73,7 @@ const makeChild: MakeChildFunction = (
     childSiteCount: 0,
     deviceCount: 0,
     deviceStats: emptyDeviceHealthCounts(),
+    monitorStats: emptyDeviceHealthCounts(),
     unitStats: units(0),
     uptimePercent: null,
     dailyUptimePercent: null,
@@ -106,6 +107,8 @@ const makeMarker: MakeMarkerFunction = (
     locatedDescendantCount: 0,
     unlocatedDescendantCount: 0,
     ...units(0),
+    deviceStats: emptyDeviceHealthCounts(),
+    monitorStats: emptyDeviceHealthCounts(),
     childSiteCount: 0,
     ...overrides,
   };

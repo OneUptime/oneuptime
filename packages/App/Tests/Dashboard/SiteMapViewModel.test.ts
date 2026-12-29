@@ -1314,7 +1314,7 @@ describe("buildMapMarkers", () => {
           status: "No status yet",
           detail: "US / Texas",
         },
-      ].map((site: { id: string }): object => {
+      ].map((site: { id: string }): Record<string, unknown> => {
         // Each also brings what it is made of, for its card (#22009).
         return {
           ...site,
