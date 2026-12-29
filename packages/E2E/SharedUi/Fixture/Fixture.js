@@ -1311,14 +1311,6 @@ const BELL_ITEMS = [
     alertType: HeaderAlertType.ERROR,
     section: NotificationBellSection.WaitingForYou,
   },
-  {
-    id: "on-call",
-    icon: IconProp.Call,
-    title: "You are on call",
-    count: 1,
-    alertType: HeaderAlertType.SUCCESS,
-    section: NotificationBellSection.OnCall,
-  },
   /*
    * "Finish setting up your notifications" (#7040), as the Dashboard's
    * header draws it: amber, under On-Call, why under its title, and Hide
