@@ -148,6 +148,7 @@ A level never reaches another product, nor the project's settings, teams, member
 - **AI / LLM, Inventory and Forms** have a Viewer and an Admin level only, because Project Member changes nothing of them.
 - **A level is a permission like any other.** You can limit it to some labels or to owned records in the permissions table, block it, put it into a custom role, or give it to an API key. You can give a level only if you hold it yourself, as with every permission, unless you are a Project Owner.
 - **A level reads the product's records, not its telemetry.** A team with `HostViewer` sees the project's hosts, and needs `TelemetryViewer` too for their charts.
+- **Network's levels also read the names of the project's monitor statuses and probes.** A site and a device are shown with their status, and a probe polls a device. No Network level changes them.
 
 ### Granular permissions
 

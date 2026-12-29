@@ -208,8 +208,7 @@ async fn who_may_read_no_monitors_is_told_nothing_of_them() -> TestResult {
     let (_db, pool) = or_skip!(fresh_pool().await?);
     project(&pool).await?;
     let people = nobody_yet();
-    let permissions = ["NetworkViewer", "ReadProjectMonitorStatus"];
-    let token = sign_in(&people, OWNER, &permissions)?;
+    let token = sign_in(&people, OWNER, &["NetworkViewer"])?;
     let app = server_for(&pool, people, None);
     let none = counts([0; 4]);
 
