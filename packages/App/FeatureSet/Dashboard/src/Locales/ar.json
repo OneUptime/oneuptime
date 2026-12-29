@@ -70572,13 +70572,16 @@
   "Delivery Report Secret": "سر تقارير التسليم",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "أدخل نقطة نهاية HTTPS هذه في اشتراك موضوع AWS SNS الخاص بك لأحداث حالة تسليم الرسائل النصية.",
   "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "أدخل نقطة نهاية Webhook هذه في اشتراك Azure Event Grid الخاص بك لتقارير تسليم الرسائل النصية.",
+  "(lasts {{duration}})": "(لمدة {{duration}})",
   "A role OneUptime signs in to before it reads findings, such as one in the Security Hub administrator account.": "دور يسجّل OneUptime الدخول إليه قبل قراءة النتائج، مثل دور في حساب مسؤول Security Hub.",
   "Both can go on to sign in to an IAM role, such as one in another AWS account.": "يمكن لكليهما بعد ذلك تسجيل الدخول إلى دور IAM، مثل دور في حساب AWS آخر.",
+  "Check Turned Off": "الفحص متوقف",
   "Create the role with this trust policy and allow it securityhub:GetFindings. This server's own AWS identity has to be allowed sts:AssumeRole on it.": "أنشئ الدور بسياسة الثقة هذه واسمح له بـ securityhub:GetFindings. ويجب السماح لهوية AWS الخاصة بهذا الخادم بـ sts:AssumeRole عليه.",
   "Create the role with this trust policy, with the AWS account of your access key in place of 123456789012, and allow it securityhub:GetFindings. The access key's user has to be allowed sts:AssumeRole on it.": "أنشئ الدور بسياسة الثقة هذه، واضعًا حساب AWS الخاص بمفتاح الوصول لديك بدلًا من 123456789012، واسمح له بـ securityhub:GetFindings. ويجب السماح لمستخدم مفتاح الوصول بـ sts:AssumeRole عليه.",
   "Enter the ARN of an IAM role, such as arn:aws:iam::123456789012:role/OneUptimeSecurityHub.": "أدخل ARN دور IAM، مثل arn:aws:iam::123456789012:role/OneUptimeSecurityHub.",
   "IAM role ARN": "ARN دور IAM",
   "This OneUptime does not let connections sign in with the server's AWS identity. Choose an access key, or ask whoever runs this OneUptime to allow it.": "لا يسمح OneUptime هذا للاتصالات بتسجيل الدخول بهوية AWS الخاصة بالخادم. اختر مفتاح وصول، أو اطلب ممن يدير OneUptime هذا السماح بذلك.",
+  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "لا يسأل هذا المسبار أي موقع على الإنترنت عمّا إذا كان متصلًا (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false)، لذا يُبلغ عن كل فحص فاشل كما هو.",
   "This server has no AWS identity that works. Ask whoever runs this OneUptime to give it one, such as an IAM role for its pod or its instance.": "لا يملك هذا الخادم هوية AWS تعمل. اطلب ممن يدير OneUptime هذا أن يمنحه واحدة، مثل دور IAM للـ Pod أو للمثيل الذي يعمل عليه.",
   "This server's AWS identity": "هوية AWS لهذا الخادم"
 }

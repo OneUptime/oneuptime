@@ -70572,13 +70572,16 @@
   "Delivery Report Secret": "Segredo do relatório de entrega",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "Insira este endpoint HTTPS na assinatura do tópico AWS SNS para eventos de status de entrega de SMS.",
   "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Insira este endpoint de webhook na assinatura do Azure Event Grid para relatórios de entrega de SMS.",
+  "(lasts {{duration}})": "(dura {{duration}})",
   "A role OneUptime signs in to before it reads findings, such as one in the Security Hub administrator account.": "Uma função em que o OneUptime faz login antes de ler as constatações, como uma da conta de administrador do Security Hub.",
   "Both can go on to sign in to an IAM role, such as one in another AWS account.": "Com ambas, o OneUptime pode depois fazer login em uma função do IAM, como uma de outra conta da AWS.",
+  "Check Turned Off": "Verificação desativada",
   "Create the role with this trust policy and allow it securityhub:GetFindings. This server's own AWS identity has to be allowed sts:AssumeRole on it.": "Crie a função com esta política de confiança e permita a ela securityhub:GetFindings. A identidade da AWS do próprio servidor precisa ter permissão para sts:AssumeRole na função.",
   "Create the role with this trust policy, with the AWS account of your access key in place of 123456789012, and allow it securityhub:GetFindings. The access key's user has to be allowed sts:AssumeRole on it.": "Crie a função com esta política de confiança, com a conta da AWS da sua chave de acesso no lugar de 123456789012, e permita a ela securityhub:GetFindings. O usuário da chave de acesso precisa ter permissão para sts:AssumeRole na função.",
   "Enter the ARN of an IAM role, such as arn:aws:iam::123456789012:role/OneUptimeSecurityHub.": "Insira o ARN de uma função do IAM, como arn:aws:iam::123456789012:role/OneUptimeSecurityHub.",
   "IAM role ARN": "ARN da função do IAM",
   "This OneUptime does not let connections sign in with the server's AWS identity. Choose an access key, or ask whoever runs this OneUptime to allow it.": "Este OneUptime não permite que as conexões façam login com a identidade da AWS do servidor. Escolha uma chave de acesso ou peça a quem administra este OneUptime que permita isso.",
+  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "Esta sonda não pergunta a nenhum site na internet se está online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), então relata cada verificação com falha como ela é.",
   "This server has no AWS identity that works. Ask whoever runs this OneUptime to give it one, such as an IAM role for its pod or its instance.": "Este servidor não tem nenhuma identidade da AWS que funcione. Peça a quem administra este OneUptime que dê uma a ele, como uma função do IAM para o pod ou a instância.",
   "This server's AWS identity": "Identidade da AWS deste servidor"
 }

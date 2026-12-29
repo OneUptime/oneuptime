@@ -70572,13 +70572,16 @@
   "Delivery Report Secret": "送达报告密钥",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "请在用于接收短信送达状态事件的 AWS SNS 主题订阅中输入此 HTTPS 端点。",
   "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "请在用于接收短信送达报告的 Azure Event Grid 订阅中输入此 Webhook 端点。",
+  "(lasts {{duration}})": "（持续 {{duration}}）",
   "A role OneUptime signs in to before it reads findings, such as one in the Security Hub administrator account.": "OneUptime 在读取发现之前登录的角色，例如 Security Hub 管理员账号中的角色。",
   "Both can go on to sign in to an IAM role, such as one in another AWS account.": "两种方式都可以接着登录 IAM 角色，例如另一个 AWS 账户中的角色。",
+  "Check Turned Off": "检查已关闭",
   "Create the role with this trust policy and allow it securityhub:GetFindings. This server's own AWS identity has to be allowed sts:AssumeRole on it.": "使用此信任策略创建该角色，并允许它使用 securityhub:GetFindings。此服务器自己的 AWS 身份必须获准对该角色执行 sts:AssumeRole。",
   "Create the role with this trust policy, with the AWS account of your access key in place of 123456789012, and allow it securityhub:GetFindings. The access key's user has to be allowed sts:AssumeRole on it.": "使用此信任策略创建该角色（将 123456789012 换成您的访问密钥所属的 AWS 账户），并允许它使用 securityhub:GetFindings。访问密钥的用户必须获准对该角色执行 sts:AssumeRole。",
   "Enter the ARN of an IAM role, such as arn:aws:iam::123456789012:role/OneUptimeSecurityHub.": "请输入 IAM 角色的 ARN，例如 arn:aws:iam::123456789012:role/OneUptimeSecurityHub。",
   "IAM role ARN": "IAM 角色 ARN",
   "This OneUptime does not let connections sign in with the server's AWS identity. Choose an access key, or ask whoever runs this OneUptime to allow it.": "此 OneUptime 不允许连接使用服务器的 AWS 身份登录。请选择访问密钥，或请运行此 OneUptime 的人允许这样做。",
+  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "此探测器不会向互联网上的任何站点询问自己是否在线（PROBE_INTERNET_ACCESS_CHECK_ENABLED=false），因此它会如实报告每次失败的检查。",
   "This server has no AWS identity that works. Ask whoever runs this OneUptime to give it one, such as an IAM role for its pod or its instance.": "此服务器没有可用的 AWS 身份。请让运行此 OneUptime 的人为它提供一个，例如为其 Pod 或实例提供 IAM 角色。",
   "This server's AWS identity": "此服务器的 AWS 身份"
 }

@@ -70572,13 +70572,16 @@
   "Delivery Report Secret": "Delivery Report Secret",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.",
   "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.",
+  "(lasts {{duration}})": "(lasts {{duration}})",
   "A role OneUptime signs in to before it reads findings, such as one in the Security Hub administrator account.": "A role OneUptime signs in to before it reads findings, such as one in the Security Hub administrator account.",
   "Both can go on to sign in to an IAM role, such as one in another AWS account.": "Both can go on to sign in to an IAM role, such as one in another AWS account.",
+  "Check Turned Off": "Check Turned Off",
   "Create the role with this trust policy and allow it securityhub:GetFindings. This server's own AWS identity has to be allowed sts:AssumeRole on it.": "Create the role with this trust policy and allow it securityhub:GetFindings. This server's own AWS identity has to be allowed sts:AssumeRole on it.",
   "Create the role with this trust policy, with the AWS account of your access key in place of 123456789012, and allow it securityhub:GetFindings. The access key's user has to be allowed sts:AssumeRole on it.": "Create the role with this trust policy, with the AWS account of your access key in place of 123456789012, and allow it securityhub:GetFindings. The access key's user has to be allowed sts:AssumeRole on it.",
   "Enter the ARN of an IAM role, such as arn:aws:iam::123456789012:role/OneUptimeSecurityHub.": "Enter the ARN of an IAM role, such as arn:aws:iam::123456789012:role/OneUptimeSecurityHub.",
   "IAM role ARN": "IAM role ARN",
   "This OneUptime does not let connections sign in with the server's AWS identity. Choose an access key, or ask whoever runs this OneUptime to allow it.": "This OneUptime does not let connections sign in with the server's AWS identity. Choose an access key, or ask whoever runs this OneUptime to allow it.",
+  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.",
   "This server has no AWS identity that works. Ask whoever runs this OneUptime to give it one, such as an IAM role for its pod or its instance.": "This server has no AWS identity that works. Ask whoever runs this OneUptime to give it one, such as an IAM role for its pod or its instance.",
   "This server's AWS identity": "This server's AWS identity"
 }

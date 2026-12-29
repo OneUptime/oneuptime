@@ -70572,13 +70572,16 @@
   "Delivery Report Secret": "전송 보고서 비밀 키",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "SMS 전송 상태 이벤트를 받으려면 AWS SNS 주제 구독에 이 HTTPS 엔드포인트를 입력하세요.",
   "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "SMS 전송 보고서를 받으려면 Azure Event Grid 구독에 이 웹훅 엔드포인트를 입력하세요.",
+  "(lasts {{duration}})": "({{duration}} 동안)",
   "A role OneUptime signs in to before it reads findings, such as one in the Security Hub administrator account.": "OneUptime이 발견 사항을 읽기 전에 로그인하는 역할입니다(예: Security Hub 관리자 계정의 역할).",
   "Both can go on to sign in to an IAM role, such as one in another AWS account.": "두 방법 모두 이어서 IAM 역할(예: 다른 AWS 계정의 역할)에 로그인할 수 있습니다.",
+  "Check Turned Off": "확인 꺼짐",
   "Create the role with this trust policy and allow it securityhub:GetFindings. This server's own AWS identity has to be allowed sts:AssumeRole on it.": "이 신뢰 정책으로 역할을 만들고 securityhub:GetFindings를 역할에 허용하세요. 이 서버 자체의 AWS ID에는 해당 역할에 대한 sts:AssumeRole이 허용되어야 합니다.",
   "Create the role with this trust policy, with the AWS account of your access key in place of 123456789012, and allow it securityhub:GetFindings. The access key's user has to be allowed sts:AssumeRole on it.": "이 신뢰 정책의 123456789012를 액세스 키의 AWS 계정으로 바꿔 역할을 만들고 securityhub:GetFindings를 역할에 허용하세요. 액세스 키의 사용자에게는 해당 역할에 대한 sts:AssumeRole이 허용되어야 합니다.",
   "Enter the ARN of an IAM role, such as arn:aws:iam::123456789012:role/OneUptimeSecurityHub.": "IAM 역할의 ARN을 입력하세요(예: arn:aws:iam::123456789012:role/OneUptimeSecurityHub).",
   "IAM role ARN": "IAM 역할 ARN",
   "This OneUptime does not let connections sign in with the server's AWS identity. Choose an access key, or ask whoever runs this OneUptime to allow it.": "이 OneUptime은 연결이 서버의 AWS ID로 로그인하는 것을 허용하지 않습니다. 액세스 키를 선택하거나, 이 OneUptime을 운영하는 사람에게 허용해 달라고 요청하세요.",
+  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "이 프로브는 자신이 온라인인지 인터넷의 어떤 사이트에도 묻지 않으므로(PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), 실패한 검사를 모두 그대로 보고합니다.",
   "This server has no AWS identity that works. Ask whoever runs this OneUptime to give it one, such as an IAM role for its pod or its instance.": "이 서버에는 작동하는 AWS ID가 없습니다. 파드 또는 인스턴스의 IAM 역할과 같은 AWS ID를 마련해 달라고 이 OneUptime을 운영하는 사람에게 요청하세요.",
   "This server's AWS identity": "이 서버의 AWS ID"
 }

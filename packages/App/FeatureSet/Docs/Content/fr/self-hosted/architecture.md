@@ -173,12 +173,13 @@ Pour amener chaque partie à une même version et aux mêmes réglages :
 
 ## Connexions sortant de votre réseau
 
-Quatre connexions sont établies tant que vous ne changez pas un réglage :
+Cinq connexions sont établies tant que vous ne changez pas un réglage :
 
 - Une fois par jour, l'application demande à l'API de GitHub (`api.github.com`) si une version plus récente est sortie. Elle lit aussi les avis de sécurité publiés par OneUptime, pour que vos administrateurs principaux soient prévenus lorsque l'un d'eux concerne la version que vous exécutez ([Vérifications de mise à jour et de sécurité](/docs/self-hosted/update-checks)). Pour désactiver cela, définissez `updateCheck.disabled: true` dans le chart Helm, ou `DISABLE_UPDATE_CHECK=true` dans `config.env` avec Docker Compose.
 - Une fois par jour, l'application communique à `oneuptime.com` l'adresse de votre installation et la version qu'elle exécute, pour que OneUptime sache quelles installations exécutent encore une version présentant une faille de sécurité. Rien n'est envoyé au sujet de vos utilisateurs, de vos projets ou de vos données de supervision. Pour désactiver cela, définissez `instanceCheckIn.disabled: true` dans le chart Helm, ou `DISABLE_INSTANCE_CHECK_IN=true` dans `config.env` avec Docker Compose.
 - S'inscrire avec « M'avertir des correctifs de sécurité et des nouvelles versions » coché, comme c'est le cas au départ, envoie à `oneuptime.com` le nom et l'e-mail de la personne, l'entreprise et le numéro de téléphone qu'elle a indiqués, ainsi que l'adresse et la version de votre installation. Décochez cette case sur un réseau sans accès à Internet. Une fois l'appel quotidien ci-dessus désactivé, le formulaire ne propose plus cette case et rien n'est envoyé.
 - Sur Kubernetes, les sondes se rabattent sur les résolveurs publics `8.8.8.8` et `1.1.1.1` après le DNS de votre cluster. Définissez `dnsConfig.nameservers` sur `[]` pour que chaque résolution reste sur votre propre DNS.
+- Chaque sonde demande à google.com, facebook.com, microsoft.com, youtube.com et apple.com si elle joint toujours Internet : à son démarrage, toutes les dix minutes et après une vérification en échec d'une adresse publique ([Quand une sonde perd son accès à Internet](/docs/probe/custom-probe#quand-une-sonde-perd-son-accès-à-internet)). Pour désactiver cela, définissez `probes.<name>.internetAccessCheckEnabled: false` dans le chart Helm, ou `GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false` dans `config.env` avec Docker Compose.
 
 Tout le reste ne se connecte vers l'extérieur que lorsque vous l'activez, et chaque connexion a une page qui indique les adresses exactes à autoriser :
 

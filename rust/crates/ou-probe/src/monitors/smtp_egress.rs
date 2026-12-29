@@ -3,7 +3,8 @@
 //! Many hosting providers block connections to port 25 of the internet, and behind such a block
 //! every mail server looks as if it were down. A probe that cannot send pings may be at such a
 //! provider. Before it reports that a public mail server does not answer, it therefore tries
-//! some that are always there.
+//! some that are always there, unless it was told to ask nothing on the internet
+//! (`PROBE_INTERNET_ACCESS_CHECK_ENABLED=false`).
 
 use crate::monitors::network::{connect_host, SystemResolver};
 use futures::stream::{FuturesUnordered, StreamExt};
