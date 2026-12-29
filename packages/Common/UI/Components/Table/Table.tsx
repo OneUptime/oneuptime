@@ -950,6 +950,16 @@ const Table: TableFunction = <T extends GenericObject>(
     onCannotFit: onCannotFit,
   });
 
+  /*
+   * Only rows are held back while they settle. The first page's
+   * placeholders have no words to show cut off, and held back they left the
+   * card of a first visit blank until the page's fonts were in - of the
+   * incidents list on a 1280px screen, once Acknowledged By was one column
+   * more than its card has room for.
+   */
+  const areRowsSettling: boolean =
+    scrollState.isSettling && !isFirstPageLoading;
+
   const onColumnResizeStart: (
     columnId: string,
     headerCell: HTMLTableCellElement,
@@ -1962,23 +1972,21 @@ const Table: TableFunction = <T extends GenericObject>(
          * one.
          */}
         {/*
-         * Not shown while its rows settle: drawn before the page had their
-         * rules or its fonts, they are measured again a frame later and
-         * fold, become cards or scroll then (useTableScrollState's
-         * isSettling) - shown already fitted, fading in, rather than
-         * running past the card first. Hidden by its own style, not a
-         * class: the rule of a class the page has not used yet is written
-         * only after the commit that draws it. See-through, with no fade
-         * out and no pointer (TABLE_SETTLING_STYLE): its rows and their
-         * words are where they are, for the measuring and for anything that
-         * reads them, for the frame or two they settle in.
+         * Not shown while its rows settle (areRowsSettling): drawn before
+         * the page had their rules or its fonts, they are measured again a
+         * frame later and fold, become cards or scroll then
+         * (useTableScrollState's isSettling) - shown already fitted, fading
+         * in, rather than running past the card first. Hidden by its own
+         * style, not a class: the rule of a class the page has not used yet
+         * is written only after the commit that draws it. See-through, with
+         * no fade out and no pointer (TABLE_SETTLING_STYLE): its rows and
+         * their words are where they are, for the measuring and for anything
+         * that reads them, for the frame or two they settle in.
          */}
         <div
           data-testid="table-content"
-          {...(scrollState.isSettling
-            ? { [TABLE_SETTLING_ATTRIBUTE]: "true" }
-            : {})}
-          style={scrollState.isSettling ? TABLE_SETTLING_STYLE : undefined}
+          {...(areRowsSettling ? { [TABLE_SETTLING_ATTRIBUTE]: "true" } : {})}
+          style={areRowsSettling ? TABLE_SETTLING_STYLE : undefined}
           className={
             isRefetchingWithData
               ? "opacity-60 pointer-events-none transition-opacity duration-150"
