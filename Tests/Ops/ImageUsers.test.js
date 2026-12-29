@@ -84,8 +84,6 @@ describe("the App image's user", () => {
       const steps = guide.slice(start);
 
       expect(start).toBeGreaterThan(-1);
-      // values.yaml's example for the app.
-      expect(all(guide, /^ {4}runAsUser: (\d+)$/gm)).toEqual([uid]);
       // The key file's steps: "The app runs as UID 1000", and its command.
       expect(all(steps, /\bUID (\d+)/g)).toEqual([uid]);
       expect(

@@ -133,6 +133,22 @@ Une règle de notification peut appartenir à des équipes. **Équipes responsab
 
 Un canal qu'une règle crée pour un incident, une alerte, un épisode ou un événement de maintenance indique dans son sujet, à côté de son nom, où en est l'enregistrement : sa gravité, son état, son Incident Commander et son titre, par exemple « Critical Incident · Acknowledged · Incident Commander: Jane Doe · Payment API latency spike ». Les noms sont ceux de votre projet : ses gravités, ses états et le nom de son rôle d'incident principal. Le sujet d'une alerte ne nomme aucun Incident Commander, et celui d'un événement de maintenance indique son état et son titre. Un titre trop long pour le sujet est raccourci. OneUptime définit le sujet avant que quiconque rejoigne le canal, et le modifie quelques secondes après que l'un d'eux a changé, une seule fois pour des changements faits ensemble ; Slack signale chaque changement dans le canal. Un sujet que quelqu'un définit dans Slack lui appartient : OneUptime le laisse tel quel jusqu'à ce qu'il soit effacé. Un canal archivé quand son enregistrement est résolu garde le sujet qu'il avait. Pour laisser le sujet aux personnes, désactivez **Tenir à jour le sujet du canal** sous **Plus de champs** à l'étape **Destination** de la règle.
 
+### Descriptions dans les messages
+
+Le message qui annonce un enregistrement contient sa description, tout comme le message qui dit que la description a été modifiée. Quand vos descriptions sont longues, choisissez ce qu'une règle en publie : **Description dans les messages**, sous **Plus de champs** à l'étape **Mises à jour** de la règle, ou à l'étape **Destination** pour la règle d'un moniteur.
+
+| Choix | Ce que lit le canal |
+| --- | --- |
+| **Description complète** | En entier, telle qu'elle est écrite dans OneUptime. Une nouvelle règle commence par ce choix. |
+| **Premières lignes** | Les 5 premières lignes, jusqu'à 300 caractères, et un lien vers la page de l'enregistrement, où se trouve la suite. |
+| **Aucune description** | Tout le reste du message : le titre, la gravité, l'état, qui s'en occupe et les boutons. |
+
+Le choix ne porte que sur la description : la cause racine et les notes de remédiation restent dans le message, et les boutons, les réactions et les fils fonctionnent de la même façon. Quand deux règles publient un enregistrement dans le même canal, le canal reçoit la plus longue des deux. La page de l'enregistrement et son fil d'activité dans OneUptime ont toujours la description entière. Les règles des SLO et des dossiers de sécurité n'ont pas ce choix, car leurs messages ne contiennent pas de description.
+
+Dans une règle créée via l'API ou avec Terraform, le choix est `descriptionToPost` : `Full`, `FirstLines` ou `None`. Une règle qui ne l'a pas publie la description complète.
+
+Pour écrire un message avec vos propres mots, faites-le publier par un flux de travail à la création d'un enregistrement : voir [Slack](/docs/workflows/components#slack). Un tel message n'a pas les boutons **Acknowledge** et **Resolve** : gardez donc une règle pour ceux-ci.
+
 ### Messages d'astreinte
 
 À chaque relève, les canaux d'une politique d'astreinte apprennent qui est d'astreinte, en une ligne :

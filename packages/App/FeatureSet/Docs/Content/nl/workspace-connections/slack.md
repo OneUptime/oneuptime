@@ -133,6 +133,22 @@ Een meldingsregel kan bij teams horen. **Verantwoordelijke teams**, onder **Meer
 
 Een kanaal dat een regel aanmaakt voor een incident, een waarschuwing, een episode of een onderhoudsgebeurtenis, zegt in zijn onderwerp, naast zijn naam, hoe het record ervoor staat: de ernst, de status, de Incident Commander en de titel, bijvoorbeeld "Critical Incident · Acknowledged · Incident Commander: Jane Doe · Payment API latency spike". De namen zijn die van uw project: zijn ernstniveaus, zijn statussen en de naam van zijn primaire incidentrol. Het onderwerp van een waarschuwing noemt geen Incident Commander, en dat van een onderhoudsgebeurtenis zegt de status en de titel. Een titel die te lang is voor het onderwerp, wordt ingekort. OneUptime stelt het onderwerp in voordat iemand het kanaal binnenkomt, en wijzigt het een paar seconden nadat een van deze dingen verandert, één keer voor wijzigingen die samen zijn gedaan; Slack vermeldt elke wijziging in het kanaal. Een onderwerp dat iemand in Slack instelt, is van die persoon: OneUptime laat het zoals het is totdat het wordt gewist. Een kanaal dat wordt gearchiveerd wanneer zijn record is opgelost, houdt het onderwerp dat het had. Om het onderwerp aan mensen over te laten, schakelt u **Kanaalonderwerp actueel houden** uit onder **Meer velden** in de stap **Bestemming** van de regel.
 
+### Beschrijvingen in berichten
+
+Het bericht dat een record aankondigt, bevat de beschrijving ervan, en het bericht dat zegt dat de beschrijving is bewerkt ook. Zijn uw beschrijvingen lang, kies dan hoeveel ervan een regel plaatst: **Beschrijving in berichten**, onder **Meer velden** in de stap **Updates** van de regel, of in de stap **Bestemming** bij de regel van een monitor.
+
+| Keuze | Wat het kanaal leest |
+| --- | --- |
+| **Volledige beschrijving** | Alles, zoals het in OneUptime staat. Een nieuwe regel begint hiermee. |
+| **Eerste tekstregels** | De eerste 5 tekstregels, tot 300 tekens, en een link naar de pagina van het record, waar de rest staat. |
+| **Geen beschrijving** | Al het andere in het bericht: de titel, de ernst, de status, wie ermee bezig is en de knoppen. |
+
+De keuze gaat over de beschrijving en verder niets: de hoofdoorzaak en de herstelnotities blijven in het bericht, en knoppen, reacties en threads werken hetzelfde. Als twee regels een record in hetzelfde kanaal plaatsen, krijgt het kanaal de langste van de twee. De pagina van het record en de feed ervan in OneUptime hebben altijd de hele beschrijving. Regels voor SLO's en beveiligingszaken hebben deze keuze niet, omdat hun berichten geen beschrijving bevatten.
+
+In een regel die via de API of met Terraform wordt gemaakt, is de keuze `descriptionToPost`: `Full`, `FirstLines` of `None`. Een regel zonder deze keuze plaatst de volledige beschrijving.
+
+Wilt u een bericht in uw eigen woorden schrijven, laat het dan door een workflow plaatsen wanneer een record wordt aangemaakt: zie [Slack](/docs/workflows/components#slack). Zo'n bericht heeft de knoppen **Acknowledge** en **Resolve** niet, dus houd daarvoor een regel.
+
 ### Dienstberichten
 
 Bij elke overdracht horen de kanalen van een bereikbaarheidsbeleid in één regel wie dienst heeft:

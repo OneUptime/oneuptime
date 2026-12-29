@@ -2,6 +2,7 @@ import IconProp from "../../../Types/Icon/IconProp";
 import { translateTemplate } from "../../Utils/TranslateTemplate";
 import useTranslateValue from "../../Utils/Translation";
 import Icon from "../Icon/Icon";
+import IsolatedLine from "../IsolatedText/IsolatedLine";
 import PeopleAvatar from "./PeopleAvatar";
 import { getHandDrawnButtonStateClassName } from "../Button/ButtonStates";
 import {
@@ -53,9 +54,9 @@ export const PeopleChip: FunctionComponent<PeopleChipProps> = (
       : option.name
     : translateString("Loading...") || "Loading...";
 
-  // What the remove button calls the pick (isTagInRemoveLabel).
+  // What the remove button calls the pick (isTagPartOfPick).
   const removeName: string =
-    definition.isTagInRemoveLabel && translatedTag
+    definition.isTagPartOfPick && translatedTag
       ? `${name} (${translatedTag})`
       : name;
 
@@ -64,7 +65,7 @@ export const PeopleChip: FunctionComponent<PeopleChipProps> = (
       data-testid="people-chip"
       data-kind={props.kind}
       data-id={props.id}
-      className={`inline-flex max-w-full items-center gap-1.5 rounded-full bg-white py-0.5 pl-0.5 text-sm text-gray-900 ring-1 ring-inset ring-gray-200 ${
+      className={`inline-flex max-w-full items-center gap-1.5 rounded-2xl bg-white py-0.5 pl-0.5 text-sm text-gray-900 ring-1 ring-inset ring-gray-200 ${
         props.onRemove ? "pr-1" : "pr-2.5"
       }`}
     >
@@ -77,13 +78,14 @@ export const PeopleChip: FunctionComponent<PeopleChipProps> = (
           hasProfilePicture: option?.hasProfilePicture,
         }}
       />
-      <span
-        className={`min-w-0 truncate ${
+      {/* Whole, on more lines if it needs them: "... - Primary" (#14304). */}
+      <IsolatedLine
+        as="span"
+        text={name}
+        className={`min-w-0 whitespace-normal [overflow-wrap:anywhere] ${
           !option || option.isUnknown ? "italic text-gray-500" : ""
         }`}
-      >
-        {name}
-      </span>
+      />
       {translatedTag && (
         <span className="flex-shrink-0 text-xs text-gray-500">
           {translatedTag}

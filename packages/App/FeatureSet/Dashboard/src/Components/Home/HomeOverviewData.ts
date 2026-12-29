@@ -1,3 +1,4 @@
+import { ResourceOwnerEntry } from "../ResourceOwners/OwnerEntry";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import URL from "Common/Types/API/URL";
@@ -5,6 +6,9 @@ import OwnedBy, { OWNED_BY_QUERY_KEY } from "Common/Types/BaseDatabase/OwnedBy";
 import Query from "Common/Types/BaseDatabase/Query";
 import {
   DASHBOARD_HOME_OVERVIEW_ROUTE,
+  DashboardHomeOverviewOwnerJSON,
+  DashboardHomeOverviewPartJSON,
+  DashboardHomeOverviewWhoseJSON,
   getHomeOverviewSignalsOf,
   HOME_ATTENTION_LIST_LIMIT,
   HOME_OVERVIEW_PARTS,
@@ -29,12 +33,14 @@ import ScheduledMaintenance from "Common/Models/DatabaseModels/ScheduledMaintena
 import SecurityCase from "Common/Models/DatabaseModels/SecurityCase";
 import SecurityPlaybookRun from "Common/Models/DatabaseModels/SecurityPlaybookRun";
 import ServiceLevelObjective from "Common/Models/DatabaseModels/ServiceLevelObjective";
+import Team from "Common/Models/DatabaseModels/Team";
 import TelemetryException from "Common/Models/DatabaseModels/TelemetryException";
+import User from "Common/Models/DatabaseModels/User";
 import { DataAttentionItem } from "Common/Types/DataObservability/DataObservabilityAttention";
 import ProductKey from "Common/Types/Product/ProductKey";
 
 /*
- * Everything Home's health card, stat strip and "Needs attention" list show,
+ * Everything Home's status strip and "Needs attention" list show,
  * read in ONE request (#12710).
  *
  * The five parts - open incidents and alerts, monitors that are not
@@ -85,6 +91,15 @@ export interface HomeList<TModel> {
   items: Array<TModel>;
   // Every row that matches, however many were read.
   count: number;
+  // Whose each row is, by its id (#16255): of the kinds that have owners.
+  whose?: Record<string, HomeRowWhose> | undefined;
+}
+
+// DashboardHomeOverviewWhoseJSON, read back as models.
+export interface HomeRowWhose {
+  // Left out where the reader may not see them: unknown, never "No owner".
+  owners?: Array<ResourceOwnerEntry> | undefined;
+  isYours: boolean;
 }
 
 export interface HomeProductAttentionSignals {
@@ -280,6 +295,33 @@ export const WHOLE_HOME_OVERVIEW: HomeOverviewRead = {
   totals: HOME_OVERVIEW_TOTALS,
 };
 
+const readOwner: (
+  owner: DashboardHomeOverviewOwnerJSON,
+) => ResourceOwnerEntry = (
+  owner: DashboardHomeOverviewOwnerJSON,
+): ResourceOwnerEntry => {
+  return owner.kind === "team"
+    ? { kind: "team", team: BaseModel.fromJSONObject(owner.team, Team) }
+    : { kind: "user", user: BaseModel.fromJSONObject(owner.user, User) };
+};
+
+const readWhoseAnswer: (
+  whose: Record<string, DashboardHomeOverviewWhoseJSON>,
+) => Record<string, HomeRowWhose> = (
+  whose: Record<string, DashboardHomeOverviewWhoseJSON>,
+): Record<string, HomeRowWhose> => {
+  const rows: Record<string, HomeRowWhose> = {};
+
+  for (const [id, row] of Object.entries(whose)) {
+    rows[id] = {
+      owners: row.owners?.map(readOwner),
+      isYours: row.isYours === true,
+    };
+  }
+
+  return rows;
+};
+
 /*
  * A part of the answer, its rows read back as models. An answer without a
  * part that was asked for, or with one that will not read, is an answer
@@ -310,9 +352,12 @@ const readPartAnswer: <TModel extends BaseModel>(
     );
   }
 
+  const { whose } = value as unknown as DashboardHomeOverviewPartJSON;
+
   return {
     items: BaseModel.fromJSONArray(items as JSONArray, modelType),
     count: count,
+    whose: whose ? readWhoseAnswer(whose) : undefined,
   };
 };
 

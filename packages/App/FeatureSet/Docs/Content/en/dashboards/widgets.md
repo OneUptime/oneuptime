@@ -207,11 +207,11 @@ Use them for one page that mixes the state of your infrastructure with the telem
 
 ### Network Map
 
-Your network sites drawn on the world map, each pinned at its own latitude and longitude and colored by how it is. Sites close together share a marker with the count printed inside it; a marker that stands for exactly one site opens that site when you click it.
+Your network sites drawn on the world map, each pinned at its own latitude and longitude and colored by how it is. Sites close together share a marker with the count printed inside it. Point at a marker to read how each of its sites is, the worst first. Click it to open its site or, when it stands for several, to pick one from the list of them. On a public dashboard a marker says the same and opens no page.
 
 A marker is red when a site in it is offline, amber when none is offline but one is degraded, green when every site in it that has a status is operational, and gray when none of them has a status yet. A site with no status yet never changes the color of a marker: point at the marker to read how many of its sites have none. The key under the map names the colors, and the (i) at its end says when a marker takes each one.
 
-The map frames itself to the sites it drew — an estate inside one country fills the frame with that country, one spread across continents opens on the world. There are no zoom or pan controls: a dashboard tile is a picture, and the Network Map page under Network is where you walk the hierarchy.
+The map frames itself to the sites it drew — an estate inside one country fills the frame with that country, one spread across continents opens on the world. Close enough, it also draws the borders of states and provinces. There are no zoom or pan controls: a dashboard tile is a picture, and the Network Map page under Network is where you zoom in and walk the hierarchy.
 
 Above the map it says how many sites are offline and how many are degraded, because a two-pixel red dot among two hundred green ones is not something anyone reads at dashboard distance. Below it, a coverage line says what the map is not showing: sites with no coordinates, and whether the row cap was hit.
 

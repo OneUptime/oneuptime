@@ -133,6 +133,22 @@ Una regla de notificación puede pertenecer a equipos. **Equipos responsables**,
 
 Un canal que una regla crea para un incidente, una alerta, un episodio o un evento de mantenimiento dice en su tema, junto a su nombre, en qué punto está el registro: su gravedad, su estado, su Incident Commander y su título, por ejemplo "Critical Incident · Acknowledged · Incident Commander: Jane Doe · Payment API latency spike". Los nombres son los de su proyecto: sus gravedades, sus estados y el nombre de su rol de incidente principal. El tema de una alerta no nombra a ningún Incident Commander, y el de un evento de mantenimiento dice su estado y su título. Un título demasiado largo para el tema se acorta. OneUptime establece el tema antes de que nadie se una al canal y lo cambia unos segundos después de que cambie alguno de ellos, una sola vez para los cambios hechos a la vez; Slack anota cada cambio en el canal. Un tema que alguien establece en Slack es suyo: OneUptime lo deja como está hasta que se borre. Un canal archivado cuando su registro se resuelve conserva el tema que tenía. Para dejar el tema a las personas, desactive **Mantener actualizado el tema del canal** en **Más campos**, en el paso **Destino** de la regla.
 
+### Descripciones en los mensajes
+
+El mensaje que anuncia un registro incluye su descripción, y también el mensaje que dice que la descripción se editó. Si sus descripciones son largas, elija cuánto de ellas publica una regla: **Descripción en los mensajes**, en **Más campos** del paso **Actualizaciones** de la regla, o del paso **Destino** en la regla de un monitor.
+
+| Opción | Lo que lee el canal |
+| --- | --- |
+| **Descripción completa** | Toda, tal como está escrita en OneUptime. Una regla nueva empieza con ella. |
+| **Primeras líneas** | Las primeras 5 líneas, hasta 300 caracteres, y un enlace a la página del registro, donde está el resto. |
+| **Sin descripción** | Todo lo demás del mensaje: el título, la gravedad, el estado, quién se ocupa y los botones. |
+
+La opción solo afecta a la descripción: la causa raíz y las notas de remediación siguen en el mensaje, y los botones, las reacciones y los hilos funcionan igual. Cuando dos reglas publican un registro en el mismo canal, el canal recibe la más larga de las dos. La página del registro y su feed en OneUptime siempre tienen la descripción entera. Las reglas de SLO y de casos de seguridad no tienen esta opción, porque sus mensajes no llevan descripción.
+
+En una regla creada a través de la API o con Terraform, la opción es `descriptionToPost`: `Full`, `FirstLines` o `None`. Una regla que no la tiene publica la descripción completa.
+
+Para escribir un mensaje con sus propias palabras, haga que un flujo de trabajo lo publique cuando se crea un registro: consulte [Slack](/docs/workflows/components#slack). Un mensaje así no tiene los botones **Acknowledge** y **Resolve**, así que conserve una regla para ellos.
+
 ### Mensajes de guardia
 
 En cada relevo, los canales de una política de guardia se enteran de quién está de guardia, en una línea:

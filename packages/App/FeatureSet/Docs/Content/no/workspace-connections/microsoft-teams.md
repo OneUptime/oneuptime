@@ -121,6 +121,8 @@ Kanaler og chatter holder seg lesbare: hver begivenhet publiseres én gang, og p
 
 Kortet som kunngjør en hendelse, et varsel, en episode eller en vedlikeholdshendelse, sier også, over knappene sine, hvem som er på den: hvem som eier den og, for en hendelse, hvem som har hvilken hendelsesrolle, varslene som er knyttet til den, og hendelsesregelen for varsler som erklærte den. Kortet redigeres når en av dem endres. Det posten starter med, står der og ikke igjen i egne kort: en hendelse som er erklært fra et varsel, med en eierregel og en Incident Commander, er ett kort i kanalen eller chatten sin, ikke ett hver for varselet, eierne og rollen. En rolle, en eier eller et varsel som kommer senere, publiseres som en oppdatering. Postens feed i OneUptime har en oppføring for hver.
 
+Kortet som kunngjør en post, har med hele beskrivelsen av den. For å holde lange beskrivelser unna en kanal eller chat velger du **De første linjene** eller **Ingen beskrivelse** under **Beskrivelse i meldinger** i regelen: se [Beskrivelser i meldinger](/docs/workspace-connections/slack#beskrivelser-i-meldinger).
+
 **Prosjektinnstillinger** > **Arbeidsområde** > **Microsoft Teams** viser kanalene OneUptime ser i teamene dine, og chattene den er lagt til i, med **Send test** ved siden av hver. En chat vises så snart OneUptime-appen er lagt til i den i Microsoft Teams; **Refresh Chats** henter nye chatter og de nåværende navnene deres.
 
 En varslingsregel kan tilhøre team. **Ansvarlige team** under **Flere felt** forbeholder den teamene du velger: bare medlemmene deres og Prosjektadministratorer kan redigere eller slette den, og alle andre som ser reglene, ser den skrivebeskyttet. Se [Regler som tilhører team](/docs/permissions/index#regler-som-tilhører-team).

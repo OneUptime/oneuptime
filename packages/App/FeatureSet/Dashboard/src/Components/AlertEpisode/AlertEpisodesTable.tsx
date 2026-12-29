@@ -14,6 +14,14 @@ import useBulkLabelActions from "Common/UI/Components/BulkUpdate/BulkLabelAction
 import useBulkOwnerActions from "Common/UI/Components/BulkUpdate/BulkOwnerActions";
 import useValueChangeActions from "Common/UI/Components/BulkUpdate/ValueChangeActions";
 import User from "Common/UI/Utils/User";
+import {
+  getAcknowledgedByElement,
+  getAcknowledgedByExportValue,
+} from "../EventView/AcknowledgedBy";
+import {
+  getAcknowledgedByFacet,
+  isStateSayingAcknowledged,
+} from "../EventView/Acknowledger";
 import useEventStateActions from "../EventView/useEventStateActions";
 import { EventStateKind } from "../EventView/EventStateKinds";
 import { isOwnedByViewer } from "../ResourceOwners/OwnedByViewer";
@@ -32,6 +40,7 @@ import AlertSeverity from "Common/Models/DatabaseModels/AlertSeverity";
 import AlertState from "Common/Models/DatabaseModels/AlertState";
 import AlertStateUtil from "../../Utils/AlertState";
 import AlertGroupingRule from "Common/Models/DatabaseModels/AlertGroupingRule";
+import useRememberedFilters from "Common/UI/Hooks/useRememberedFilters";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -60,6 +69,12 @@ export interface ComponentProps {
   title?: string | undefined;
   description?: string | undefined;
   saveFilterProps?: SaveFilterProps | undefined;
+  /*
+   * The page is where this list lives: it opens with the filters its reader
+   * last set on it (useRememberedFilters). Not a record's own tab, whose
+   * list is about that record.
+   */
+  remembersFilters?: boolean | undefined;
 }
 
 const AlertEpisodesTable: FunctionComponent<ComponentProps> = (
@@ -116,6 +131,11 @@ const AlertEpisodesTable: FunctionComponent<ComponentProps> = (
   const tableUrlStateKey: string =
     props.saveFilterProps?.tableId || "alert-episodes-table";
 
+  // Before anything below reads the list's filters from its address.
+  useRememberedFilters(
+    props.remembersFilters ? { listKey: tableUrlStateKey } : null,
+  );
+
   /*
    * The Owner and Labels chips above the table, as on the alerts list: an
    * episode can be found by the person or the team that owns it - the
@@ -137,6 +157,7 @@ const AlertEpisodesTable: FunctionComponent<ComponentProps> = (
     ownerTeamModelType: AlertEpisodeOwnerTeam,
     resourceIdField: "alertEpisodeId",
     showLabelsFacet: true,
+    extraFacets: [getAcknowledgedByFacet()],
   });
 
   /*
@@ -399,6 +420,7 @@ const AlertEpisodesTable: FunctionComponent<ComponentProps> = (
                 _id: true,
                 name: true,
                 color: true,
+                isAcknowledgedState: true,
               },
             },
             title: "State",
@@ -458,6 +480,34 @@ const AlertEpisodesTable: FunctionComponent<ComponentProps> = (
               }
 
               return <></>;
+            },
+          },
+          {
+            // Who has it in hand, as the alerts list says it (#21627).
+            field: {
+              acknowledgedByUser: {
+                _id: true,
+                name: true,
+                email: true,
+                profilePictureId: true,
+              },
+              acknowledgedByUserId: true,
+              acknowledgedByActorType: true,
+              acknowledgedAt: true,
+            },
+            title: "Acknowledged By",
+            type: FieldType.Entity,
+            hideBelowLargeScreen: true,
+            foldInto: "currentAlertState",
+            foldsFirst: true,
+            showTitleWhenFolded: (item: AlertEpisode): boolean => {
+              return !isStateSayingAcknowledged(item);
+            },
+            getElement: (item: AlertEpisode): ReactElement => {
+              return getAcknowledgedByElement(item);
+            },
+            getExportValue: (item: AlertEpisode): string => {
+              return getAcknowledgedByExportValue(item, translator);
             },
           },
           {

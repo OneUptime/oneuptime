@@ -247,6 +247,7 @@ En hændelse er bekræftet fra det øjeblik, den går ind i din bekræftede tils
 - **SLA'en markeres som besvaret** ved den første sådanne flytning; at gå videre gennem senere tilstande beholder det tidspunkt.
 - **Tiden til bekræftelse løber til den første flytning** — nøgletalsfeltet på hændelsens **Oversigt**, metrikken **Time to Acknowledge**, en måling, der slutter, når **Hændelsen bliver bekræftet**, og MTTA i opsummeringerne i Slack og Microsoft Teams. En hændelse, der gik direkte fra **Identificeret** til **Investigating**, blev bekræftet da; en, der blev løst med det samme, blev bekræftet, da den blev løst.
 - **Et filter Bekræftet** — på et dashboards widget med en hændelsesliste for eksempel — viser hændelserne i din bekræftede tilstand og i enhver senere tilstand, op til løst.
+- **Listen over hændelser siger, hvem der bekræftede den**, i kolonnen **Bekræftet af** eller, hvor listen ikke har plads til den, under hændelsens tilstand: den, der foretog den første flytning, fra dashboardet, mobilappen, en tilkaldelse, Slack eller Microsoft Teams. En API-nøgle, en arbejdsgang eller OneUptime selv nævnes som netop det. En hændelse, der blev løst, før nogen bekræftede den, nævner den person, der løste den, eller ingen, når det ikke var en person, og en, der er åben igen, nævner ingen. Filteret **Bekræftet af** over listen finder de hændelser, én person har bekræftet.
 
 Advarsler og episoder følger samme regel med dine advarselstilstande.
 

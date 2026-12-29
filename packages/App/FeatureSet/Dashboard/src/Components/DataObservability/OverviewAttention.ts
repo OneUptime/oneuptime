@@ -344,6 +344,7 @@ export function normalizeDataObservabilityOverview(
     stores,
     attention,
     attentionCount: numberOr(value.attentionCount, attention.length),
+    dismissedAttentionCount: numberOr(value.dismissedAttentionCount, 0),
     failingCheckCount: numberOr(value.failingCheckCount, 0),
     setup: {
       ...EMPTY_DATA_OBSERVABILITY_SETUP,

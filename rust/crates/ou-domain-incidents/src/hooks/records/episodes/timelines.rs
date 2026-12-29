@@ -155,7 +155,7 @@ impl ModelHooks for EpisodeTimelineHooks {
                     previous_state_id: state_before
                         .as_deref()
                         .and_then(|id| Uuid::parse_str(id).ok()),
-                    changed_by_user_id: changed_by(&created, &on_create.create_by.props),
+                    changed_by_user_id: changed_by(&created, &on_create.create_by, &steps),
                 };
                 let feed = run_feed(pool, ctx, &self.feeds, self.cache.as_deref());
                 steps

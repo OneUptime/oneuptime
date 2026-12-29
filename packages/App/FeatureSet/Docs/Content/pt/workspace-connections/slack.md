@@ -133,6 +133,22 @@ Uma regra de notificação pode pertencer a equipes. **Equipes responsáveis**, 
 
 Um canal que uma regra cria para um incidente, um alerta, um episódio ou um evento de manutenção diz no seu tópico, ao lado do nome, em que ponto está o registro: a gravidade, o estado, o Incident Commander e o título, por exemplo "Critical Incident · Acknowledged · Incident Commander: Jane Doe · Payment API latency spike". Os nomes são os do seu projeto: as gravidades, os estados e o nome da função principal no incidente. O tópico de um alerta não nomeia nenhum Incident Commander, e o de um evento de manutenção diz o estado e o título. Um título longo demais para o tópico é encurtado. O OneUptime define o tópico antes que alguém entre no canal e o altera alguns segundos depois que um deles muda, uma só vez para mudanças feitas juntas; o Slack registra cada mudança no canal. Um tópico que alguém define no Slack é dessa pessoa: o OneUptime o deixa como está até que seja apagado. Um canal arquivado quando o registro é resolvido mantém o tópico que tinha. Para deixar o tópico com as pessoas, desative **Manter o tópico do canal atualizado** em **Mais campos**, na etapa **Destino** da regra.
 
+### Descrições nas mensagens
+
+A mensagem que anuncia um registro traz a descrição dele, e a mensagem que diz que a descrição foi editada também. Quando as suas descrições são longas, escolha quanto delas uma regra publica: **Descrição nas mensagens**, em **Mais campos** na etapa **Atualizações** da regra, ou na etapa **Destino** para a regra de um monitor.
+
+| Opção | O que o canal lê |
+| --- | --- |
+| **Descrição completa** | Toda ela, como está escrita no OneUptime. Uma regra nova começa com ela. |
+| **Primeiras linhas** | As primeiras 5 linhas, até 300 caracteres, e um link para a página do registro, onde está o restante. |
+| **Sem descrição** | Tudo o mais na mensagem: o título, a gravidade, o estado, quem está cuidando dele e os botões. |
+
+A escolha vale só para a descrição: a causa raiz e as notas de remediação continuam na mensagem, e botões, reações e threads funcionam do mesmo jeito. Quando duas regras publicam um registro no mesmo canal, o canal recebe a mais longa das duas. A página do registro e o feed dele no OneUptime sempre têm a descrição inteira. As regras de SLOs e de casos de segurança não têm essa escolha, pois as mensagens delas não trazem descrição.
+
+Em uma regra criada pela API ou com o Terraform, a escolha é `descriptionToPost`: `Full`, `FirstLines` ou `None`. Uma regra sem ela publica a descrição completa.
+
+Para escrever uma mensagem com as suas próprias palavras, faça um fluxo de trabalho publicá-la quando um registro é criado: veja [Slack](/docs/workflows/components#slack). Uma mensagem assim não tem os botões **Acknowledge** e **Resolve**, então mantenha uma regra para eles.
+
 ### Mensagens de plantão
 
 A cada passagem de turno, os canais de uma política de plantão ficam sabendo quem está de plantão, em uma linha:

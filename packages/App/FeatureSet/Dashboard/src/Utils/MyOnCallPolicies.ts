@@ -72,6 +72,28 @@ export function readOnDutyEscalationRules(
   };
 }
 
+/*
+ * How many policies the rules page the person for: a policy that pages them
+ * by name and by a schedule is one policy.
+ */
+export function countOnDutyPolicies(rules: OnDutyEscalationRules): number {
+  const policyIds: Set<string> = new Set<string>();
+
+  for (const rule of [
+    ...rules.escalationRulesByUser,
+    ...rules.escalationRulesByTeam,
+    ...rules.escalationRulesBySchedule,
+  ]) {
+    const policyId: string = keyOf(rule.onCallDutyPolicy?._id);
+
+    if (policyId) {
+      policyIds.add(policyId);
+    }
+  }
+
+  return policyIds.size;
+}
+
 function keyOf(projectId: ObjectID | string | null | undefined): string {
   return projectId ? projectId.toString().toLowerCase() : "";
 }

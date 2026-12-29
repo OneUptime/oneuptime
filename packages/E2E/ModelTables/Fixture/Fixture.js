@@ -165,6 +165,7 @@ import MonitorOwnerUser from "Common/Models/DatabaseModels/MonitorOwnerUser";
 import StatusPage from "Common/Models/DatabaseModels/StatusPage";
 import StatusPageOwnerUser from "Common/Models/DatabaseModels/StatusPageOwnerUser";
 import Team from "Common/Models/DatabaseModels/Team";
+import TeamMember from "Common/Models/DatabaseModels/TeamMember";
 import Label from "Common/Models/DatabaseModels/Label";
 import UserModel from "Common/Models/DatabaseModels/User";
 import KubernetesCluster from "Common/Models/DatabaseModels/KubernetesCluster";
@@ -198,6 +199,7 @@ import {
 import { getNameKey } from "Common/Types/Database/UniqueName";
 import { getListOrderMoveChanges } from "Common/Utils/ListOrder";
 import Color from "Common/Types/Color";
+import RecordActorType from "Common/Types/Database/RecordActor";
 import Email from "Common/Types/Email";
 import Name from "Common/Types/Name";
 import ObjectID from "Common/Types/ObjectID";
@@ -245,6 +247,12 @@ const isWithService = params.get("services") === "1";
 // ?states=certificates: alert states for one label alone (#13775).
 const isWithCertificates = params.get("states") === "certificates";
 const extraRows = Math.max(0, Number(params.get("rows") || 0));
+/*
+ * A list drawn across the window, as the Dashboard draws it: with room for
+ * every value whole on a window wide enough, where the gallery's column
+ * (1500px) has it give way.
+ */
+const isAsWideAsTheWindow = params.get("wide") === "1";
 const role = params.get("role") || "owner";
 const delay = Number(params.get("delay") || 40);
 const ownersDelay = Number(params.get("ownersDelay") || 0);
@@ -367,6 +375,35 @@ function team(index, name, description, isTeamDeleteable) {
   record.isTeamDeleteable = isTeamDeleteable;
   record.isPermissionsEditable = isTeamDeleteable;
   return record;
+}
+
+/*
+ * The people are the project's members: whom a chip that picks a person
+ * offers (ProjectUserFacetOptions).
+ */
+const MEMBERS = PEOPLE.map((person, index) => {
+  const record = withProject(new TeamMember());
+  record._id = uuid("52000000", index + 1);
+  record.userId = new ObjectID(person._id);
+  record.user = person;
+  record.hasAcceptedInvitation = true;
+  return record;
+});
+
+/*
+ * Who acknowledged a record, and since when, as the server keeps it on the
+ * record (#21627): a person, or what acknowledged it that is none.
+ */
+function acknowledge(record, by) {
+  if (!by) {
+    return;
+  }
+  record.acknowledgedAt = new Date(by.at);
+  record.acknowledgedByActorType = by.type || RecordActorType.User;
+  if (by.person) {
+    record.acknowledgedByUser = by.person;
+    record.acknowledgedByUserId = new ObjectID(by.person._id);
+  }
 }
 
 const TEAMS = isEmpty
@@ -626,6 +663,7 @@ function incident(index, data) {
   record.declaredAt = new Date(data.declaredAt);
   record.createdAt = new Date(data.declaredAt);
   record.isPrivate = Boolean(data.isPrivate);
+  acknowledge(record, data.acknowledgedBy);
   return record;
 }
 
@@ -664,6 +702,7 @@ if (isRich) {
       monitors: [MONITORS[1]],
       declaredAt: "2026-10-16T09:12:00.000Z",
       labels: [LABELS[1], LABELS[3]],
+      acknowledgedBy: { person: PEOPLE[1], at: "2026-10-16T09:15:00.000Z" },
     }),
     incident(4, {
       title: "Primary database unreachable from the EU West workers",
@@ -674,6 +713,7 @@ if (isRich) {
       declaredAt: "2026-10-12T22:40:00.000Z",
       labels: [LABELS[0], LABELS[2], LABELS[3], LABELS[4]],
       isPrivate: true,
+      acknowledgedBy: { person: PEOPLE[0], at: "2026-10-12T22:43:00.000Z" },
     }),
     incident(3, {
       title: "Marketing site serves an old build",
@@ -876,6 +916,7 @@ function alertRecord(index, data) {
   record.labels = data.labels || [];
   record.createdAt = new Date(data.createdAt);
   record.isPrivate = false;
+  acknowledge(record, data.acknowledgedBy);
   return record;
 }
 
@@ -935,6 +976,10 @@ const ALERTS = isEmpty
         monitor: ALERT_MONITORS[2],
         kubernetesClusters: [TEST_CLUSTER],
         createdAt: "2026-10-16T03:10:00.000Z",
+        acknowledgedBy: {
+          person: PEOPLE[isLong ? 3 : 1],
+          at: "2026-10-16T03:14:00.000Z",
+        },
       }),
       alertRecord(7, {
         title: "HPA Saturated at Max Replicas",
@@ -943,6 +988,7 @@ const ALERTS = isEmpty
         monitor: ALERT_MONITORS[3],
         kubernetesClusters: [TEST_CLUSTER],
         createdAt: "2026-10-15T22:40:00.000Z",
+        acknowledgedBy: { person: PEOPLE[0], at: "2026-10-15T22:52:00.000Z" },
       }),
       alertRecord(6, {
         title: "ClickHouse disk filling up",
@@ -956,6 +1002,11 @@ const ALERTS = isEmpty
         state: ALERT_ACKNOWLEDGED,
         severity: LOW_ALERT,
         createdAt: "2026-10-15T09:30:00.000Z",
+        // By a script, with one of the project's API keys.
+        acknowledgedBy: {
+          type: RecordActorType.ApiKey,
+          at: "2026-10-15T09:31:00.000Z",
+        },
       }),
       alertRecord(4, {
         title: "Checkout API latency above 1500ms",
@@ -1389,6 +1440,7 @@ const RECORDS = {
   StatusPageOwnerUser: STATUS_PAGE_OWNERS,
   StatusPageOwnerTeam: [],
   Team: TEAMS,
+  TeamMember: MEMBERS,
   TeamOwnerUser: [],
   TeamOwnerTeam: [],
   Label: LABELS,
@@ -1417,7 +1469,6 @@ const EMPTY_TABLES = [
   "MonitorCustomField",
   "MonitorProbe",
   "StatusPageCustomField",
-  "TeamMember",
   "TeamPermission",
   "ProjectUser",
   "MonitorTemplate",
@@ -2707,7 +2758,9 @@ function Shell(props) {
   Navigation.setParams(useParams());
   const Page = props.page;
   return (
-    <main className="mx-auto max-w-[1500px] px-4 py-8 sm:px-8">
+    <main
+      className={`mx-auto px-4 py-8 sm:px-8 ${isAsWideAsTheWindow ? "max-w-full" : "max-w-[1500px]"}`}
+    >
       <div className="mb-7 text-sm text-gray-500" data-testid="fixture-trail">
         {props.trail}
       </div>

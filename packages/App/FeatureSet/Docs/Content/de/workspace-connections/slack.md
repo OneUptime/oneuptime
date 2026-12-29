@@ -133,6 +133,22 @@ Eine Benachrichtigungsregel kann Teams gehören. **Zuständige Teams** unter **W
 
 Ein Kanal, den eine Regel für einen Vorfall, eine Warnung, eine Episode oder ein Wartungsereignis erstellt, sagt in seinem Thema neben seinem Namen, wo der Datensatz steht: Schweregrad, Status, Incident Commander und Titel, etwa "Critical Incident · Acknowledged · Incident Commander: Jane Doe · Payment API latency spike". Die Namen sind die Ihres Projekts: seine Schweregrade, seine Status und der Name seiner primären Vorfallsrolle. Das Thema einer Warnung nennt keinen Incident Commander, und das eines Wartungsereignisses nennt Status und Titel. Ein Titel, der für das Thema zu lang ist, wird gekürzt. OneUptime setzt das Thema, bevor jemand dem Kanal beitritt, und ändert es einige Sekunden, nachdem sich eines davon ändert, einmal für Änderungen, die zusammen vorgenommen werden; Slack vermerkt jede Änderung im Kanal. Ein Thema, das jemand in Slack setzt, gehört ihm: OneUptime lässt es, wie es ist, bis es geleert wird. Ein Kanal, der archiviert wird, wenn sein Datensatz behoben ist, behält das Thema, das er hatte. Um das Thema den Menschen zu überlassen, deaktivieren Sie **Kanalthema aktuell halten** unter **Weitere Felder** im Schritt **Ziel** der Regel.
 
+### Beschreibungen in Nachrichten
+
+Die Nachricht, die einen Datensatz ankündigt, enthält seine Beschreibung, und ebenso die Nachricht, die sagt, dass die Beschreibung bearbeitet wurde. Wenn Ihre Beschreibungen lang sind, wählen Sie, wie viel davon eine Regel postet: **Beschreibung in Nachrichten** unter **Weitere Felder** im Schritt **Aktualisierungen** der Regel, bei der Regel eines Monitors im Schritt **Ziel**.
+
+| Auswahl | Was der Kanal liest |
+| --- | --- |
+| **Vollständige Beschreibung** | Die ganze Beschreibung, so wie sie in OneUptime steht. Eine neue Regel beginnt damit. |
+| **Erste Zeilen** | Die ersten 5 Zeilen, höchstens 300 Zeichen, und ein Link zur Seite des Datensatzes, auf der der Rest steht. |
+| **Keine Beschreibung** | Alles andere in der Nachricht: Titel, Schweregrad, Status, wer daran beteiligt ist und die Schaltflächen. |
+
+Die Auswahl betrifft nur die Beschreibung: Grundursache und Behebungsnotizen bleiben in der Nachricht, und Schaltflächen, Reaktionen und Threads funktionieren wie sonst auch. Wenn zwei Regeln einen Datensatz in denselben Kanal posten, bekommt der Kanal die längere der beiden Fassungen. Die Seite des Datensatzes und sein Feed in OneUptime zeigen immer die ganze Beschreibung. Regeln für SLOs und Sicherheitsfälle haben diese Auswahl nicht, da ihre Nachrichten keine Beschreibung enthalten.
+
+In einer Regel, die über die API oder mit Terraform erstellt wird, heißt die Auswahl `descriptionToPost`: `Full`, `FirstLines` oder `None`. Eine Regel ohne sie postet die vollständige Beschreibung.
+
+Um eine Nachricht in Ihren eigenen Worten zu schreiben, lassen Sie sie von einem Workflow posten, wenn ein Datensatz erstellt wird: siehe [Slack](/docs/workflows/components#slack). Eine solche Nachricht hat die Schaltflächen **Acknowledge** und **Resolve** nicht. Behalten Sie dafür eine Regel.
+
 ### Bereitschaftsnachrichten
 
 Bei jeder Übergabe erfahren die Kanäle einer Bereitschaftsrichtlinie in einer Zeile, wer Bereitschaft hat:

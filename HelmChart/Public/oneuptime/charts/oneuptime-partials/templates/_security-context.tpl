@@ -1,14 +1,45 @@
 {{- /*
-Pod Security for every pod the chart runs (platform.preset, #12859).
+Pod Security for every pod the chart runs.
 
-A namespace that enforces Pod Security "restricted" refuses a pod unless it
-runs as a user other than root, with a seccomp profile, no privilege
-escalation and every capability dropped. "baseline", the level many platforms
-apply by default, refuses the NET_RAW capability the probe adds for ping and
-traceroute. OpenShift's default SCC, restricted-v2, also refuses a fixed user
-ID outside the namespace's range, and assigns one itself. platform.preset
-gives every pod the chart renders those fields: the services, the datastores,
-the init containers, the hook Jobs, the CronJobs and the `helm test` pod.
+HARDENED BY DEFAULT (#17125). Without platform.preset, each container the
+chart renders may do what it needs, and little more
+(oneuptime.securityContext.defaults): no privilege escalation, the
+RuntimeDefault seccomp profile, and
+
+  what runs OneUptime's code, nginx, PgBouncer, a Valkey that keeps nothing
+  on disk, and the kubectl Jobs
+              the user of its image, never root, and no capability. The
+              services, nginx, PgBouncer and the migrate Job have a read-only
+              root file system too.
+  PostgreSQL, ClickHouse, ClamAV, a Valkey with a volume
+              no user: their images start as root to give the volume to a user
+              of their own and then switch to it, so an install keeps the
+              owner its files have. They lose the capabilities no such start
+              uses.
+  the global Runner
+              its image's user, and of the capabilities the three with which
+              its sandbox launcher, installed setuid root, gives each step a
+              user of its own. It may escalate for the same reason.
+  vLLM        no privilege escalation, and nothing more: its image runs as
+              root, and what a GPU's libraries ask of the kernel differs by
+              vendor.
+
+These are the containers' own fields and not the pod's, so a sidecar that a
+service mesh or an agent adds to a pod keeps the rights it had. They only take
+rights away: no capability is added, so a cluster that took the pods before
+takes them still. What the values set wins (oneuptime.securityContext.defaults
+says how), platform.preset: none turns the defaults off, and on OpenShift,
+whose SCC gives each pod its user and its seccomp profile, there are none.
+
+PLATFORM.PRESET (#12859). A namespace that enforces Pod Security "restricted"
+refuses a pod unless it runs as a user other than root, with a seccomp
+profile, no privilege escalation and every capability dropped. "baseline", the
+level many platforms apply by default, refuses the NET_RAW capability the
+probe adds for ping and traceroute. OpenShift's default SCC, restricted-v2,
+also refuses a fixed user ID outside the namespace's range, and assigns one
+itself. platform.preset gives every pod the chart renders those fields, the
+datastores too: the services, the init containers, the hook Jobs, the CronJobs
+and the `helm test` pod.
 
   restricted     Pod Security restricted. Each pod runs as the user its
                  image's own processes run as (oneuptime.securityContext.users),
@@ -27,44 +58,63 @@ Each pod spec takes its securityContext from one include of
 oneuptime.securityContext.pod, and each container from one of
 oneuptime.securityContext.container:
 
-  {{`{{- include "oneuptime.securityContext.pod" (dict "Values" $.Values "Own" $.Values.app.podSecurityContext "User" "node" "Indent" 6) }}`}}
-  {{`{{- include "oneuptime.securityContext.container" (dict "Values" $.Values "Own" $.Values.app.containerSecurityContext "Indent" 10) }}`}}
+  {{`{{- include "oneuptime.securityContext.pod" (dict "Values" $.Values "Capabilities" $.Capabilities "Own" $.Values.app.podSecurityContext "User" "node" "Indent" 6) }}`}}
+  {{`{{- include "oneuptime.securityContext.container" (dict "Values" $.Values "Capabilities" $.Capabilities "Own" $.Values.app.containerSecurityContext "Pod" $.Values.app.podSecurityContext "User" "node" "ReadOnly" true "Indent" 10) }}`}}
 
-  Own      the workload's own context, such as app.podSecurityContext. Set,
-           it is used whole, as before; empty, the chart-wide
-           podSecurityContext or containerSecurityContext is, unless Inherit
-           is false (ClamAV's and vLLM's never inherit it).
-  User     whose user and group the pod runs as under restricted and
-           gke-autopilot: a key of oneuptime.securityContext.users.
+  Own      the workload's own context, such as app.podSecurityContext. Empty,
+           the chart-wide podSecurityContext or containerSecurityContext is
+           its context, unless Inherit is false (ClamAV's and vLLM's never
+           inherit it).
+  Pod      for a container, its pod's Own.
+  User     whose image it is, and so whose user and group it runs as: a key of
+           oneuptime.securityContext.users.
+  Root     true for a container whose image starts as root, gives the volume
+           to its own user and switches to it.
   Image    the image reference, for an image whose variants run as
            different users (PostgreSQL's Alpine image as 70, its Debian one
            as 999).
+  ReadOnly true where the container runs on a read-only root file system: it
+           writes to its volumes alone, and has one at /tmp
+           (oneuptime.scratch.entries, or a volume of the workload's). Given
+           Image too, not for an image from before release 19
+           (oneuptime.imageRunsNodeJs).
   Indent   the column `securityContext:` starts at. The block starts on a
            line of its own, and nothing is rendered when there is no context.
 
-Without a preset each renders what the chart rendered before: Own, or the
-chart-wide context, or nothing; the probe's pod has its sysctls all the same,
-unless its context names sysctls. With one, the preset's fields come first and
-what is set is laid over them key by key, so a value of yours always wins (a
-false or a 0 too, and a map such as seccompProfile whole), except that
-capabilities' add and drop are each kept apart.
+Under a preset, its fields come first and what is set is laid over them key by
+key, so a value of yours always wins (a false or a 0 too, and a map such as
+seccompProfile whole), except that capabilities' add and drop are each kept
+apart. The probe's pod has its sysctls with a preset and without, unless its
+context names sysctls.
 */}}
 
-{{- /* platform.preset: "", restricted, openshift or gke-autopilot. */}}
+{{- /* platform.preset: restricted, openshift or gke-autopilot, and "" for "" and none. */}}
 {{- define "oneuptime.platformPreset" -}}
-{{- toString ((((.Values).platform) | default dict).preset | default "") -}}
+{{- $preset := toString ((((.Values).platform) | default dict).preset | default "") -}}
+{{- if ne $preset "none" -}}{{- $preset -}}{{- end -}}
+{{- end -}}
+
+{{- /*
+"true" while the containers get the chart's defaults: without a preset, and not
+on OpenShift. Its SCCs give each pod its user, its seccomp profile and its
+capabilities; one granted for images that start as root (anyuid) takes no pod
+that names a seccomp profile, which would then run under restricted-v2, as a
+user that cannot read its volume.
+*/}}
+{{- define "oneuptime.securityContext.byDefault" -}}
+{{- $preset := toString ((((.Values).platform) | default dict).preset | default "") -}}
+{{- if and (not $preset) (not (.Capabilities.APIVersions.Has "security.openshift.io/v1")) -}}true{{- end -}}
 {{- end -}}
 
 {{- /*
 The user and group each image's processes run as, from the image itself:
 
-  nonroot     OneUptime's Home image nonroot profile: numeric nonroot user, 65532.
-  node        OneUptime's Rust App (rust/Dockerfile.app), Runner
-              (rust/Dockerfile.runner) and SIP Voice Gateway
+  node        OneUptime's Rust App (rust/Dockerfile.app) and SIP Voice Gateway
               (rust/Dockerfile.sip-voice-gateway), which keep the uid and gid
-              their Node.js images ran as, 1000, the test and test-server
-              images (USER node), and the E2E image, which starts as root and
-              has the same node user.
+              their Node.js images ran as, 1000, the Home, test and
+              test-server images (USER node), and the E2E image, which starts
+              as root and has the same node user.
+  runner      the global Runner (rust/Dockerfile.runner), as 1000 too.
   probe       the Rust Probe (rust/Dockerfile.probe), as 65532.
   kubectl     the image the chart's kubectl Jobs run (_kubectl.tpl): the
               Rust Runner's, as 1000.
@@ -81,11 +131,11 @@ walk every file of its volume.
 */}}
 {{- define "oneuptime.securityContext.users" -}}
 {{- $alpine := contains "alpine" (toString .Image) -}}
-nonroot:
-  runAsUser: 65532
-  runAsGroup: 65532
-  fsGroup: 65532
 node:
+  runAsUser: 1000
+  runAsGroup: 1000
+  fsGroup: 1000
+runner:
   runAsUser: 1000
   runAsGroup: 1000
   fsGroup: 1000
@@ -149,6 +199,98 @@ is merged one level down, so Over's add keeps Base's drop.
 {{- toYaml $merged -}}
 {{- end -}}
 
+{{- /*
+"true" for an image of a OneUptime release before 19, by its tag, and nothing
+for any other, or for a tag that names no release. OneUptime's services and
+probe ran on Node.js then: the probe's image started as root, and the images
+wrote to folders of their own. An install that keeps one of them
+(image.overrides.probe) keeps the rights it needs.
+*/}}
+{{- define "oneuptime.imageRunsNodeJs" -}}
+{{- $release := include "oneuptime.imageReleaseVersion" (toString .) -}}
+{{- if and $release (semverCompare "<19.0.0-0" $release) -}}true{{- end -}}
+{{- end -}}
+
+{{- /*
+What a container gets without platform.preset, under what the values set: its
+own context (Container) and its pod's (Pod). The values win, so that a pod
+somebody set up keeps working:
+
+  - A user set for the container or its pod is the only one, with the group it
+    has: the image's are left out. runAsUser: null leaves the user to the
+    image.
+  - A container that is told to run as root (runAsUser: 0, or runAsNonRoot:
+    false) keeps its capabilities, and its root file system.
+  - capabilities set for the container are the only ones.
+  - A privileged container, or one given SYS_ADMIN, may escalate: Kubernetes
+    refuses it otherwise.
+  - A key set for the pod is not set again for the container.
+*/}}
+{{- define "oneuptime.securityContext.defaults" -}}
+{{- $container := .Container | default dict -}}
+{{- $pod := .Pod | default dict -}}
+{{- $defaults := dict "allowPrivilegeEscalation" false -}}
+{{- if .User -}}
+{{- $_ := set $defaults "seccompProfile" (dict "type" "RuntimeDefault") -}}
+{{- end -}}
+{{- if .Root -}}
+{{- /* Kept: CHOWN, DAC_OVERRIDE, FOWNER and FSETID for the volume's owner, SETUID and SETGID to switch to it, KILL to stop what runs as it. */ -}}
+{{- $_ := set $defaults "capabilities" (dict "drop" (list "AUDIT_WRITE" "MKNOD" "NET_BIND_SERVICE" "NET_RAW" "SETFCAP" "SETPCAP" "SYS_CHROOT")) -}}
+{{- else if .User -}}
+{{- $_ := set $defaults "capabilities" (dict "drop" (list "ALL")) -}}
+{{- if and .ReadOnly (not (include "oneuptime.imageRunsNodeJs" .Image)) -}}
+{{- $_ := set $defaults "readOnlyRootFilesystem" true -}}
+{{- end -}}
+{{- /* A kubectl image of your own keeps its user: kubectl writes to that user's home. */ -}}
+{{- if not (and (eq .User "kubectl") (include "oneuptime.imageReplaced" (dict "Values" .Values "Key" "kubectl"))) -}}
+{{- $image := get (include "oneuptime.securityContext.users" . | fromYaml) .User -}}
+{{- $_ := set $defaults "runAsNonRoot" true -}}
+{{- $_ := set $defaults "runAsUser" $image.runAsUser -}}
+{{- $_ := set $defaults "runAsGroup" $image.runAsGroup -}}
+{{- end -}}
+{{- if eq .User "runner" -}}
+{{- /* Kept: SETUID and SETGID, with which the launcher gives a step a user of its own, and KILL, with which it ends one. */ -}}
+{{- $_ := set $defaults "capabilities" (dict "drop" (list "AUDIT_WRITE" "CHOWN" "DAC_OVERRIDE" "FOWNER" "FSETID" "MKNOD" "NET_BIND_SERVICE" "NET_RAW" "SETFCAP" "SETPCAP" "SYS_CHROOT")) -}}
+{{- $defaults = omit $defaults "allowPrivilegeEscalation" -}}
+{{- end -}}
+{{- end -}}
+{{- $runAs := dict -}}
+{{- range $context := list $pod $container -}}
+{{- range $key := list "runAsUser" "runAsGroup" "runAsNonRoot" -}}
+{{- if hasKey $context $key -}}
+{{- $_ := set $runAs $key (get $context $key) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if hasKey $runAs "runAsUser" -}}
+{{- $defaults = omit $defaults "runAsUser" "runAsGroup" -}}
+{{- if kindIs "invalid" $runAs.runAsUser -}}
+{{- $defaults = omit $defaults "runAsNonRoot" -}}
+{{- end -}}
+{{- else if hasKey $runAs "runAsGroup" -}}
+{{- $defaults = omit $defaults "runAsGroup" -}}
+{{- end -}}
+{{- if or (eq (toString $runAs.runAsUser) "0") (eq (toString $runAs.runAsNonRoot) "false") -}}
+{{- $defaults = omit $defaults "runAsNonRoot" "runAsUser" "runAsGroup" "capabilities" "readOnlyRootFilesystem" -}}
+{{- end -}}
+{{- if hasKey $container "capabilities" -}}
+{{- $defaults = omit $defaults "capabilities" -}}
+{{- end -}}
+{{- $added := list -}}
+{{- range ((($container).capabilities).add | default list) -}}
+{{- $added = append $added (trimPrefix "CAP_" (toString .)) -}}
+{{- end -}}
+{{- if or (eq (toString $container.privileged) "true") (has "SYS_ADMIN" $added) -}}
+{{- $defaults = omit $defaults "allowPrivilegeEscalation" "capabilities" -}}
+{{- end -}}
+{{- range $key := list "runAsNonRoot" "seccompProfile" -}}
+{{- if hasKey $pod $key -}}
+{{- $defaults = omit $defaults $key -}}
+{{- end -}}
+{{- end -}}
+{{- toYaml $defaults -}}
+{{- end -}}
+
 {{- /* The `securityContext:` block for a context, at Indent, on a new line; nothing for none. */}}
 {{- define "oneuptime.securityContext.block" -}}
 {{- if .Context -}}
@@ -202,6 +344,12 @@ group too. OpenShift gives a pod a group of its own. */ -}}
 {{- $_ := set $base "fsGroup" (int64 (get (include "oneuptime.securityContext.users" . | fromYaml) "probe").fsGroup) -}}
 {{- end -}}
 {{- end -}}
+{{- /* nginx's image starts as root. As nginx, it reads the certificate's key, which its Secret's volume keeps from others, through the group. */ -}}
+{{- if eq (toString .User) "nginx" -}}
+{{- if include "oneuptime.securityContext.byDefault" . -}}
+{{- $_ := set $base "fsGroup" (int64 (get (include "oneuptime.securityContext.users" . | fromYaml) "nginx").fsGroup) -}}
+{{- end -}}
+{{- end -}}
 {{- with include "oneuptime.telemetryWal.fsGroup" . -}}
 {{- $_ := set $base "fsGroup" (int64 .) -}}
 {{- end -}}
@@ -221,13 +369,78 @@ capabilities:
 
 {{- define "oneuptime.securityContext.container" -}}
 {{- $context := .Own -}}
-{{- if and (not $context) (ne (toString .Inherit) "false") -}}
-{{- $context = .Values.containerSecurityContext -}}
+{{- $pod := .Pod -}}
+{{- if ne (toString .Inherit) "false" -}}
+{{- $context = $context | default .Values.containerSecurityContext -}}
+{{- $pod = $pod | default .Values.podSecurityContext -}}
 {{- end -}}
+{{- $base := dict -}}
 {{- if include "oneuptime.platformPreset" . -}}
-{{- $context = include "oneuptime.securityContext.merge" (dict "Base" (include "oneuptime.securityContext.presetContainer" . | fromYaml) "Over" $context) | fromYaml -}}
+{{- $base = include "oneuptime.securityContext.presetContainer" . | fromYaml -}}
+{{- if and .ReadOnly (not (include "oneuptime.imageRunsNodeJs" .Image)) -}}
+{{- $_ := set $base "readOnlyRootFilesystem" true -}}
+{{- end -}}
+{{- else if include "oneuptime.securityContext.byDefault" . -}}
+{{- $base = include "oneuptime.securityContext.defaults" (merge (dict "Container" $context "Pod" $pod) .) | fromYaml -}}
+{{- end -}}
+{{- if $base -}}
+{{- $context = include "oneuptime.securityContext.merge" (dict "Base" $base "Over" $context) | fromYaml -}}
 {{- end -}}
 {{- include "oneuptime.securityContext.block" (dict "Context" $context "Indent" .Indent) -}}
+{{- end -}}
+
+{{- /*
+Whether a pod that asks the Kubernetes API nothing gets its service account's
+token (#17125): it does not, so code that gets into one finds none there.
+A sidecar of a service mesh may read it (automountServiceAccountToken puts it
+back in every such pod), and a service account that the values name
+(serviceAccount) was given to the pods for something, so theirs stays as that
+account has it: Account is its name. platform.preset: none leaves it as
+Kubernetes has it.
+
+  {{`{{- with include "oneuptime.serviceAccountToken" (dict "Values" $.Values) }}`}}
+  {{`{{- . | nindent 6 }}`}}
+  {{`{{- end }}`}}
+
+The probes have a value of their own (probes.<key>.automountServiceAccountToken),
+and the global Runner, which runs people's scripts, never has a token.
+*/}}
+{{- define "oneuptime.serviceAccountToken" -}}
+{{- if not (kindIs "invalid" .Values.automountServiceAccountToken) -}}
+automountServiceAccountToken: {{ .Values.automountServiceAccountToken }}
+{{- else if and (not .Account) (ne (toString (((.Values.platform) | default dict).preset)) "none") -}}
+automountServiceAccountToken: false
+{{- end -}}
+{{- end -}}
+
+{{- /*
+/tmp for a container with a read-only root file system (ReadOnly, above): the
+volume or volumeMount, by Kind, as a YAML list of one, which the merge helpers
+(oneuptime.mergeExtraVolumes and oneuptime.mergeExtraVolumeMounts) put before
+the values' own for the services that pass "Scratch". OneUptime keeps the log
+of the telemetry it accepted there (without telemetryWal.volume), the files it
+has no object storage for, and a backup under way. It is on the node's disk,
+as the container's own file system was, and lives as long as the pod. A volume
+the values mount at /tmp themselves wins.
+*/}}
+{{- define "oneuptime.scratch.entries" -}}
+{{- if .Scratch -}}
+{{- $entry := dict "name" "oneuptime-tmp" "emptyDir" (dict) -}}
+{{- $keyField := "name" -}}
+{{- if eq .Kind "volumeMount" -}}
+{{- $entry = dict "name" "oneuptime-tmp" "mountPath" "/tmp" -}}
+{{- $keyField = "mountPath" -}}
+{{- end -}}
+{{- $taken := false -}}
+{{- range (concat (.Global | default list) (.Service | default list)) -}}
+{{- if and (kindIs "map" .) (eq (trimSuffix "/" (toString (get . $keyField))) (get $entry $keyField)) -}}
+{{- $taken = true -}}
+{{- end -}}
+{{- end -}}
+{{- if not $taken -}}
+{{- toYaml (list $entry) -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 
 {{- /*
@@ -283,7 +496,7 @@ Read against the cluster: helm template says nothing.
 {{- end -}}
 {{- if eq $level "restricted" }}
 
-WARNING: namespace {{ .Release.Namespace }} enforces Pod Security restricted, which refuses a pod unless it runs as a user other than root, with a seccomp profile, no privilege escalation and every capability dropped. Without platform.preset the pods this chart runs set none of that, and the probe adds the NET_RAW capability for ping, so Kubernetes creates none of them: the only trace is a FailedCreate event on each ReplicaSet and StatefulSet. Set platform.preset: {{ $preset }} and run helm upgrade again.
+WARNING: namespace {{ .Release.Namespace }} enforces Pod Security restricted, which refuses a pod unless it runs as a user other than root, with a seccomp profile, no privilege escalation and every capability dropped. {{ if include "oneuptime.securityContext.byDefault" . }}Without a preset in platform.preset the datastores' pods start as root, the global Runner's switches users and the probes' add capabilities, so Kubernetes creates none of these{{ else }}Without a preset in platform.preset the pods this chart runs set none of that, and the probe adds the NET_RAW capability for ping, so Kubernetes creates none of them{{ end }}: the only trace is a FailedCreate event on each ReplicaSet and StatefulSet. Set platform.preset: {{ $preset }} and run helm upgrade again.
 {{- else if and (eq $level "baseline") $probes }}
 
 WARNING: namespace {{ .Release.Namespace }} enforces Pod Security baseline, which refuses the NET_RAW capability the probe adds for ping and traceroute, so Kubernetes creates no probe pod and no monitor is checked. Set platform.preset: {{ $preset }} and run helm upgrade again: the probe then runs as a user other than root, with no added capability, and pings over unprivileged ICMP sockets.

@@ -15,6 +15,7 @@ import {
   fireEvent,
   render,
   screen,
+  within,
 } from "@testing-library/react";
 import type { SpyInstance } from "jest-mock";
 import React from "react";
@@ -420,9 +421,17 @@ describe("EntityDropdown", () => {
    * cut first: "infra" read "in..." beside
    * "acme-platform-engineering/terraform-infrastr...". The name takes the
    * row now, and the line never more than half of it; the browser suite
-   * (E2E AutoRemediationRules) measures it at 390px.
+   * (E2E AutoRemediationRules) measures it at 390px. A name too long for
+   * the row goes on to the next line (#14304).
    */
   describe("an option's name and the line beside it", () => {
+    // What the option's row holds, in order.
+    const partsOf: (option: HTMLElement) => Array<HTMLElement> = (
+      option: HTMLElement,
+    ): Array<HTMLElement> => {
+      return Array.from(option.children) as Array<HTMLElement>;
+    };
+
     test("the name takes the row; the line keeps at most half of it, cut short first", () => {
       render(
         <EntityDropdown
@@ -444,17 +453,16 @@ describe("EntityDropdown", () => {
       const option: HTMLElement = screen.getByRole("option", {
         name: /^infra/,
       });
-      const spans: Array<HTMLElement> = Array.from(
-        option.querySelectorAll(":scope > span"),
-      ) as Array<HTMLElement>;
+      const spans: Array<HTMLElement> = partsOf(option);
       expect(spans).toHaveLength(2);
       const name: HTMLElement = spans[0]!;
       const line: HTMLElement = spans[1]!;
 
       expect(name).toHaveTextContent("infra");
       expect(name.className.split(" ")).toEqual(
-        expect.arrayContaining(["min-w-0", "flex-1", "truncate"]),
+        expect.arrayContaining(["min-w-0", "flex-1"]),
       );
+      expect(within(name).getByText("infra")).toHaveClass("whitespace-normal");
 
       expect(line).toHaveTextContent(
         "acme-platform-engineering/terraform-infrastructure-live",
@@ -471,16 +479,15 @@ describe("EntityDropdown", () => {
 
       fireEvent.focus(screen.getByRole("combobox", { name: "Team" }));
 
-      const spans: Array<Element> = Array.from(
-        screen
-          .getByRole("option", { name: "Members" })
-          .querySelectorAll(":scope > span"),
+      const spans: Array<HTMLElement> = partsOf(
+        screen.getByRole("option", { name: "Members" }),
       );
 
       expect(spans).toHaveLength(1);
       expect(spans[0]!.className.split(" ")).toEqual(
-        expect.arrayContaining(["min-w-0", "flex-1", "truncate"]),
+        expect.arrayContaining(["min-w-0", "flex-1"]),
       );
+      expect(screen.getByText("Members")).toHaveClass("whitespace-normal");
     });
   });
 

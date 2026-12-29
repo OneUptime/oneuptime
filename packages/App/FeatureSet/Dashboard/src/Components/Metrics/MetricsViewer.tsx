@@ -7,6 +7,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import PaginationUtil from "Common/UI/Components/Pagination/PaginationUtil";
 import TelemetryViewer from "Common/UI/Components/TelemetryViewer/TelemetryViewer";
 import TelemetryLoadErrorUtil, {
   TelemetryLoadError,
@@ -1499,8 +1500,45 @@ const MetricsViewer: FunctionComponent<Props> = (
     );
   }, [metricQuery, props.getRowGroup]);
 
+  /*
+   * Bumped by every read of the list: only the newest one draws its rows,
+   * says why it failed or moves the page. An older one, for a filter the
+   * reader has since changed, used to put its rows over the newer list's.
+   */
+  const listReadSequenceRef: React.MutableRefObject<number> = useRef<number>(0);
+
   // Fetch metric list
   const fetchMetrics: () => Promise<void> = useCallback(async () => {
+    const sequence: number = ++listReadSequenceRef.current;
+    const isNewest: () => boolean = (): boolean => {
+      return listReadSequenceRef.current === sequence;
+    };
+    // The list is read again at another page: its loader stays up for it.
+    let isReadElsewhere: boolean = false;
+
+    // A page past the end is empty: the last one with rows is read instead.
+    const readLastPageInstead: (rowCount: number, total: number) => boolean = (
+      rowCount: number,
+      total: number,
+    ): boolean => {
+      const pageToReadInstead: number | undefined =
+        PaginationUtil.getPageBeforeEmptyPage({
+          currentPageNumber: page,
+          itemsOnPage: pageSize,
+          itemsOnCurrentPage: rowCount,
+          totalItemsCount: total,
+        });
+
+      if (pageToReadInstead === undefined) {
+        return false;
+      }
+
+      isReadElsewhere = true;
+      setPage(pageToReadInstead);
+
+      return true;
+    };
+
     setIsLoading(true);
     setError("");
     try {
@@ -1521,6 +1559,10 @@ const MetricsViewer: FunctionComponent<Props> = (
           page * pageSize,
         );
         let pageMetrics: Array<MetricType> = [];
+
+        if (readLastPageInstead(pageNames.length, groupPagedNames.length)) {
+          return;
+        }
 
         if (pageNames.length > 0) {
           const result: ModelListResult<MetricType> = await ModelAPI.getList({
@@ -1549,6 +1591,10 @@ const MetricsViewer: FunctionComponent<Props> = (
             });
         }
 
+        if (!isNewest()) {
+          return;
+        }
+
         setMetrics(pageMetrics);
         setTotalCount(groupPagedNames.length);
         return;
@@ -1564,6 +1610,10 @@ const MetricsViewer: FunctionComponent<Props> = (
       });
       const getRowGroup: GetMetricRowGroup | undefined = props.getRowGroup;
       const fetched: Array<MetricType> = result.data || [];
+
+      if (!isNewest() || readLastPageInstead(fetched.length, result.count)) {
+        return;
+      }
 
       if (getRowGroup) {
         const order: Array<string> = orderMetricNamesByGroup(
@@ -1581,9 +1631,13 @@ const MetricsViewer: FunctionComponent<Props> = (
       setMetrics(fetched);
       setTotalCount(result.count);
     } catch (err) {
-      setError(API.getFriendlyMessage(err));
+      if (isNewest()) {
+        setError(API.getFriendlyMessage(err));
+      }
     } finally {
-      setIsLoading(false);
+      if (isNewest() && !isReadElsewhere) {
+        setIsLoading(false);
+      }
     }
   }, [metricQuery, page, pageSize, groupPagedNames, props.getRowGroup]);
 

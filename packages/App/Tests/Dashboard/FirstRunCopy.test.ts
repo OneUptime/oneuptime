@@ -674,7 +674,7 @@ describe("the core lists leave the empty state to the table", () => {
   });
 });
 
-describe("Home's overview tiles", () => {
+describe("Home's numbers", () => {
   const code: string = readCode("Components/Home/OverviewStats.tsx");
 
   const literalsOf: (property: string) => Array<string> = (
@@ -697,7 +697,7 @@ describe("Home's overview tiles", () => {
     return unescapeLiteral(match![1]!);
   };
 
-  test("the scan finds every tile", () => {
+  test("the scan finds every number's name", () => {
     expect(literalsOf("label")).toEqual([
       "Active incidents",
       "Active alerts",
@@ -707,12 +707,12 @@ describe("Home's overview tiles", () => {
     ]);
   });
 
-  test("the not-set-up labels are the ones the tiles show", () => {
+  test("the not-set-up labels are the ones the cells show", () => {
     expect(constant("NO_MONITORS_YET_LABEL")).toBe("No monitors yet");
     expect(constant("NO_SLOS_YET_LABEL")).toBe("No SLOs yet");
 
     /*
-     * Each is the label of one tile's not-set-up state. The monitors tile
+     * Each is the label of one cell's not-set-up state. The monitors cell
      * opens the Monitors list, not the create form: the list's empty state
      * offers Create Monitor behind the same permission gate as its header,
      * while the form would open for someone who cannot submit it.
@@ -726,28 +726,23 @@ describe("Home's overview tiles", () => {
     );
   });
 
-  test("every label and status line is translated in every locale", () => {
-    const strings: Array<string> = Array.from(
-      new Set([
-        ...literalsOf("label"),
-        ...literalsOf("attentionLabel"),
-        ...literalsOf("allClearLabel"),
-        constant("NO_MONITORS_YET_LABEL"),
-        constant("NO_SLOS_YET_LABEL"),
-      ]),
-    );
+  test("every number's name, and what stands in its place, is translated in every locale", () => {
+    const strings: Array<string> = [
+      ...literalsOf("label"),
+      constant("NO_MONITORS_YET_LABEL"),
+      constant("NO_SLOS_YET_LABEL"),
+    ];
 
-    // 5 titles, 3 attention and 5 all-clear lines (some shared), 2 new ones.
-    expect(strings.length).toBeGreaterThanOrEqual(13);
+    expect(new Set(strings).size).toBe(7);
 
     for (const value of strings) {
       expectTranslatedEverywhere(value);
     }
   });
 
-  test("the status line goes through the translator", () => {
-    // The titles and the status lines are both looked up where they are drawn.
-    expect(code).toMatch(/translator\.translateText\(tile\.statusLabel\)/);
+  test("both go through the translator", () => {
+    // Each is looked up where it is drawn.
+    expect(code).toMatch(/translator\.translateText\(tile\.notSetUpLabel\)/);
     expect(code).toMatch(/translator\.translateText\(tile\.label\)/);
   });
 });

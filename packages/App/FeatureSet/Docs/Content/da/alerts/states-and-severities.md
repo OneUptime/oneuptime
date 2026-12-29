@@ -167,6 +167,7 @@ En advarsel er bekræftet fra det øjeblik, den flytter til din bekræftede tils
 - **Vagten stopper med at tilkalde for den.** Dens vagtpolitikker tilkalder ikke det næste niveau.
 - **Bekræft tilbydes ikke længere**, hverken i hovedet eller i Slack og Microsoft Teams, hvor en knap, der trykkes på for sent, siger, hvem der kom først og hvornår, for eksempel "Alert ALT-7 was already acknowledged by Simon Lee at 6:07 PM." Den, der svarer på sin tilkaldelse derefter, får tilkaldelsen bekræftet, og advarslen bliver, hvor den er.
 - **Tiden til bekræftelse fastsættes** fra det første sådanne skift: **Oversigt**s første felt og en måling, der slutter, når **Advarslen bliver bekræftet**.
+- **Listen over advarsler siger, hvem der bekræftede den**, i kolonnen **Bekræftet af** eller, hvor listen ikke har plads til den, under advarslens tilstand: den, der foretog det første skift, fra dashboardet, mobilappen, en tilkaldelse, Slack eller Microsoft Teams. En API-nøgle, en arbejdsgang eller OneUptime selv nævnes som netop det. En advarsel, der blev løst, før nogen bekræftede den, nævner den person, der løste den, eller ingen, når det ikke var en person, og en, der er åben igen, nævner ingen. Filteret **Bekræftet af** over listen finder de advarsler, én person har bekræftet.
 
 ## Hvad løsning gør
 

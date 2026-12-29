@@ -167,6 +167,7 @@ Un avviso è riconosciuto dal momento in cui passa al vostro stato riconosciuto,
 - **La reperibilità smette di chiamare per esso.** Le sue policy di reperibilità non chiamano il livello successivo.
 - **Riconosci non viene più offerto**, né nell'intestazione né in Slack e Microsoft Teams, dove un pulsante premuto troppo tardi dice chi è arrivato prima e quando, come «Alert ALT-7 was already acknowledged by Simon Lee at 6:07 PM.» Chi risponde alla propria chiamata dopo quel momento vede la chiamata riconosciuta, e l'avviso resta dov'è.
 - **Il tempo di riconoscimento viene fissato**, dal primo di questi passaggi: il primo riquadro della **Panoramica**, e una misurazione che termina quando **L'avviso viene riconosciuto**.
+- **L'elenco degli avvisi dice chi lo ha riconosciuto**, nella colonna **Riconosciuto da** o, dove l'elenco non ha spazio per essa, sotto lo stato dell'avviso: chi ha fatto quel primo passaggio, dalla dashboard, dall'app mobile, da una chiamata, da Slack o da Microsoft Teams. Una chiave API, un flusso di lavoro o OneUptime stesso sono indicati come tali. Un avviso risolto prima che qualcuno lo riconoscesse indica la persona che lo ha risolto, o nessuno se non è stata una persona, e uno di nuovo aperto non indica nessuno. Il filtro **Riconosciuto da** sopra l'elenco trova gli avvisi riconosciuti da una persona.
 
 ## Che cosa fa la risoluzione
 

@@ -161,7 +161,7 @@ async fn a_dismissal_names_a_recommendation_of_a_known_type() -> TestResult {
     }));
     assert_eq!(
         create_refusal(&service, dismissals, typo).await?,
-        "Invalid recommendation type: monitor. Valid types are Monitor, DataCheck, DataSource, SetupHealth."
+        "Invalid recommendation type: monitor. Valid types are Monitor, DataCheck, DataSource, SetupHealth, DataIssue."
     );
     let no_id = of_project(json!({"recommendationType": "Monitor", "resourceType": "Monitor"}));
     assert_eq!(

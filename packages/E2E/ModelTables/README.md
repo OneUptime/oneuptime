@@ -18,9 +18,11 @@ The pages:
   screenshot of it: four alerts raised on monitors of the oneuptime-test
   cluster and linked to the cluster too, one created by hand about a
   database, one linked to nothing, and one raised on a standalone API
-  monitor with no linked resources; with `?states=certificates`, two alerts
-  about certificates first, and the steps of a certificate's renewal among
-  the project's alert states, for the label "certificate" alone (#13775);
+  monitor with no linked resources; two were acknowledged by a member
+  (`?data=long` gives one of them a long name), one by a script with an API
+  key, and the rest by nobody; with `?states=certificates`, two alerts about
+  certificates first, and the steps of a certificate's renewal among the
+  project's alert states, for the label "certificate" alone (#13775);
 - `/dashboard/<project>/alerts/settings/state` - Alerts > Settings > Alert
   State, a list put in order by dragging its rows, with the same
   `?states=certificates`;
@@ -87,6 +89,11 @@ The suite (`ModelTables.spec.ts`) measures in Chromium what jsdom cannot:
   breaks anyway); a row on a laptop keeps it to one line, ending in "...",
   the whole name under the pointer; a chip with a long monitor picked stays
   inside the bar on a phone, its words ending in "...";
+- the Alerts and Incidents lists say who acknowledged a record (#21627), in
+  a column where the table has room for one and under the state where it has
+  not, the first column to give way: every other column stays where it was
+  without it; the time is under the pointer; the Acknowledged By chip offers
+  the project's members in the colours the rows draw them in;
 - every row is 48px and its hairline, whatever it holds - text, pills,
   a label, avatars, a dash, the row's buttons, a drag grip - each part on
   the row's 24px line; a row's labels are listed one under another, as

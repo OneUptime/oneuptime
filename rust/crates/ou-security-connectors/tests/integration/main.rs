@@ -6,6 +6,7 @@ mod google_account;
 
 mod alert_closing;
 mod aws_security_hub;
+mod aws_security_hub_sign_in;
 mod cloudflare;
 mod connectors_remediation_edges;
 mod containment_edges;

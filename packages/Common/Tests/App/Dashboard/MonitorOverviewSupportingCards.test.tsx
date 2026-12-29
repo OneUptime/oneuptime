@@ -137,6 +137,7 @@ import IncomingMonitorLink, {
 import SecurityEventsMonitorPreview from "../../../../App/FeatureSet/Dashboard/src/Components/Monitor/SecurityEventsMonitor/SecurityEventsMonitorPreview";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
 import MonitorFeed from "../../../Models/DatabaseModels/MonitorFeed";
+import MonitorTemplate from "../../../Models/DatabaseModels/MonitorTemplate";
 import NetworkDevice from "../../../Models/DatabaseModels/NetworkDevice";
 import { JSONObject } from "../../../Types/JSON";
 import MonitorSteps from "../../../Types/Monitor/MonitorSteps";
@@ -487,6 +488,8 @@ describe("MonitorOverviewDetailsCard", () => {
       "Description",
       "Labels",
       "Monitor Type",
+      // The template it is linked to (#16490).
+      "Template",
       // The device a person tied it to, or the one an import made it for (#9545).
       "Network Device",
       "Network Device",
@@ -507,6 +510,62 @@ describe("MonitorOverviewDetailsCard", () => {
 
     (props["onSaveSuccess"] as () => void)();
     expect(onSaveSuccess).toHaveBeenCalledTimes(1);
+  });
+
+  test("a monitor linked to a template names it, a link to it, to those who may read templates (#16490)", () => {
+    type TemplateField = {
+      title: string;
+      field: Record<string, unknown>;
+      showIf: (item: Monitor) => boolean;
+      getElement: (item: Monitor) => ReactElement;
+    };
+
+    const templateFields: () => Array<TemplateField> =
+      (): Array<TemplateField> => {
+        render(
+          <MonitorOverviewDetailsCard
+            monitorId={MONITOR_ID}
+            refresher={false}
+            onSaveSuccess={getJestMockFunction()}
+            monitorType={MonitorType.Ping}
+          />,
+        );
+
+        return (
+          lastProps("card-model-detail")["modelDetailProps"] as {
+            fields: Array<TemplateField>;
+          }
+        ).fields.filter((field: TemplateField) => {
+          return field.title === "Template";
+        });
+      };
+
+    const [field]: Array<TemplateField> = templateFields();
+    expect(field!.field).toEqual({
+      monitorTemplate: { _id: true, templateName: true },
+    });
+
+    const linked: Monitor = new Monitor();
+    linked.monitorTemplate = Object.assign(new MonitorTemplate(), {
+      _id: "5ec2e7a1-9b3c-4d2e-8f10-7a6b5c4d3e23",
+      templateName: "Switches",
+    });
+
+    // Most monitors are linked to none, and have no row for it.
+    expect(field!.showIf(new Monitor())).toBe(false);
+    expect(field!.showIf(linked)).toBe(true);
+
+    render(<MemoryRouter>{field!.getElement(linked)}</MemoryRouter>);
+    expect(screen.getByRole("link", { name: "Switches" })).toHaveAttribute(
+      "href",
+      expect.stringContaining(
+        "/monitors/settings/templates/5ec2e7a1-9b3c-4d2e-8f10-7a6b5c4d3e23",
+      ),
+    );
+
+    // The whole record cannot be read with a relation its reader may not read.
+    mockPermissions = [Permission.ReadProjectMonitor];
+    expect(templateFields()).toEqual([]);
   });
 
   test("a monitor of a network device says which, each only when it is one (#9545)", () => {

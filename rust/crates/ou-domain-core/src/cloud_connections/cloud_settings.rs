@@ -46,12 +46,7 @@ struct Field {
 
 const fn text(key: &'static str, title: &'static str) -> Field {
     Field {
-        shape: ConnectorField {
-            key,
-            title,
-            kind: FieldKind::Text,
-            required: false,
-        },
+        shape: ConnectorField::optional(key, title, FieldKind::Text),
         default: None,
         method: None,
     }
@@ -59,12 +54,7 @@ const fn text(key: &'static str, title: &'static str) -> Field {
 
 const fn needed(key: &'static str, title: &'static str, kind: FieldKind) -> Field {
     Field {
-        shape: ConnectorField {
-            key,
-            title,
-            kind,
-            required: true,
-        },
+        shape: ConnectorField::required(key, title, kind),
         ..text(key, title)
     }
 }
@@ -77,12 +67,7 @@ const fn choice(
     default: &'static str,
 ) -> Field {
     Field {
-        shape: ConnectorField {
-            key,
-            title,
-            kind: FieldKind::Dropdown(options),
-            required: false,
-        },
+        shape: ConnectorField::optional(key, title, FieldKind::Dropdown(options)),
         default: Some(default),
         method: None,
     }

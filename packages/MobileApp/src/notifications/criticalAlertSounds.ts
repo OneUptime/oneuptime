@@ -15,8 +15,9 @@ import {
  *
  *   iOS     - the page names the file, and iOS plays it from the app bundle,
  *             through silent mode, at the chosen volume.
- *   Android - the page names the sound's channel (channels.ts), which plays
- *             the file on the alarm stream at the phone's alarm volume.
+ *   Android - the page names the sound by a channel id (channels.ts), and the
+ *             app plays the file as an alarm, at the phone's alarm volume
+ *             (modules/page-alarm).
  *
  * The files are synthesised by scripts/generate-critical-alert-sounds.js
  * into assets/sounds/, and bundled into the app by the expo-notifications
@@ -48,7 +49,7 @@ export interface CriticalAlertSoundOption {
   description: string;
   // The bundled file. Null for the phone's own critical sound.
   fileName: string | null;
-  // The Android channel a page with this sound arrives on.
+  // The Android channel the server names for a page with this sound.
   channelId: NotificationChannelIdValue;
   /*
    * About how long it plays, for the preview's Stop button. The bundled

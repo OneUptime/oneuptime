@@ -247,6 +247,7 @@ Un incidente queda reconocido desde el momento en que pasa a tu estado reconocid
 - **El SLA se marca como respondido**, en el primer movimiento de ese tipo; avanzar luego por estados posteriores conserva esa hora.
 - **El tiempo hasta el reconocimiento corre hasta ese primer movimiento**: el indicador de la **Vista general** del incidente, la métrica **Time to Acknowledge**, una medición que termina cuando **Se reconoce el incidente**, y el MTTA de los resúmenes de Slack y Microsoft Teams. Un incidente que pasó directamente de **Identificado** a **Investigating** quedó reconocido entonces; uno resuelto de inmediato quedó reconocido al resolverse.
 - **Un filtro Reconocido** —en el widget de lista de incidentes de un panel, por ejemplo— muestra los incidentes en tu estado reconocido y en cualquier estado posterior, antes de resolverse.
+- **La lista de incidentes dice quién lo reconoció**, en su columna **Reconocido por** o, donde la lista no tiene sitio para ella, bajo el estado del incidente: quien hizo ese primer movimiento, desde el panel, la aplicación móvil, un aviso, Slack o Microsoft Teams. Una clave de API, un flujo de trabajo o el propio OneUptime aparecen como tales. Un incidente resuelto antes de que nadie lo reconociera nombra a la persona que lo resolvió, o a nadie si no fue una persona, y uno que vuelve a estar abierto no nombra a nadie. El filtro **Reconocido por**, encima de la lista, encuentra los incidentes que reconoció una persona.
 
 Las alertas y los episodios siguen la misma regla, con tus estados de alerta.
 

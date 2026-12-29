@@ -12,7 +12,7 @@ En monitorskabelon er en gemt monitorkonfiguration (en type, kriterier, et inter
 
 ## Sådan virker skabeloner
 
-En skabelon overvåger ikke selv noget. Monitorer oprettes ud fra den eller knyttes til den, og skabelonens side viser dem som **Tilknyttede monitorer**. Når du ændrer skabelonen, ændres intet på de monitorer, før du synkroniserer: hver synkroniseringsknap kopierer én del af skabelonen til hver tilknyttet monitor, og felter, du beskytter, beholder hver monitors egen værdi.
+En skabelon overvåger ikke selv noget. Monitorer oprettes ud fra den eller knyttes til den, og skabelonens side viser dem som **Tilknyttede monitorer**. Når du ændrer skabelonen, ændres intet på de monitorer, før du synkroniserer: hver synkroniseringsknap kopierer én del af skabelonen til hver tilknyttet monitor. Det, en monitor overvåger, som dens adresse, forbliver dens eget, og det samme gør de felter, du beskytter.
 
 ```mermaid title="En skabelon og dens tilknyttede monitorer"
 flowchart TB
@@ -56,7 +56,7 @@ Skabelonen tilføjes listen. Åbn den for at se dens side med et kort for hver d
 ## Opret monitorer ud fra en skabelon
 
 - **Ny monitor.** Klik på **Opret monitor** i skabelonens række på listen eller på **Opret monitor fra skabelon** på dens side. **Opret monitor** åbner med skabelonens type og indstillinger udfyldt; ret det, du har brug for, og opret den. Den nye monitor er knyttet til skabelonen.
-- **Monitorer, du allerede har.** Klik på **Tilknyt eksisterende monitorer** under **Tilknyttede monitorer**, og vælg dem. Med **Brug skabelonens kriterier og interval** slået til får de skabelonens kriterier, interval og sondeenighed, når de tilknyttes; slået fra beholder de deres indstillinger, indtil du synkroniserer. En monitor, der er tilknyttet en anden skabelon, flyttes til denne.
+- **Monitorer, du allerede har.** Klik på **Tilknyt eksisterende monitorer** under **Tilknyttede monitorer**, og vælg dem. Med **Brug skabelonens kriterier og interval** slået til får de skabelonens kriterier, interval og sondeenighed, når de tilknyttes; slået fra beholder de deres indstillinger, indtil du synkroniserer. I begge tilfælde beholder hver af dem det, den overvåger, som sin adresse. En monitor, der er tilknyttet en anden skabelon, flyttes til denne.
 
 Værdier, der er sat under **Standardværdier for brugerdefinerede felter**, skrives til hver monitor, der oprettes ud fra skabelonen, også monitorer, som regler for automatisk import og advarselspolitikker opretter ud fra den.
 
@@ -66,16 +66,27 @@ At redigere en skabelon ændrer kun skabelonen. For at kopiere en ændring til d
 
 | Knap | Kopierer til hver tilknyttet monitor | Lader være |
 | --- | --- | --- |
-| **Synkronisér kriterier til tilknyttede monitorer** | Kriterierne og trinindstillingerne, som destinationer og anmodningsindstillinger, undtagen beskyttede felter | Overvågningsintervallet, minimum sondeenighed, navnet, beskrivelsen, etiketterne og værdierne i brugerdefinerede felter |
+| **Synkronisér kriterier til tilknyttede monitorer** | Kriterierne og trinindstillingerne, som anmodningsheadere og timeouts, undtagen beskyttede felter | Det, hver monitor overvåger, overvågningsintervallet, minimum sondeenighed, navnet, beskrivelsen, etiketterne og værdierne i brugerdefinerede felter |
 | **Synkronisér interval til tilknyttede monitorer** | Overvågningsintervallet og minimum sondeenighed | Kriterierne, navnet, beskrivelsen, etiketterne og værdierne i brugerdefinerede felter |
 | **Synkronisér etiketter til tilknyttede monitorer** | Etiketterne og intet andet | Alt andet |
 | **Synkroniser brugerdefinerede felter til tilknyttede monitorer** | De brugerdefinerede felter, som skabelonen har en standardværdi for, i stedet for det, hver monitor havde | Brugerdefinerede felter, som skabelonen lader stå tomme, og alt andet |
 
-For at synkronisere en enkelt monitor klikker du på **Synkronisér fra skabelon** i dens række under **Tilknyttede monitorer**. Det kopierer kriterierne og trinindstillingerne (undtagen beskyttede felter), overvågningsintervallet, minimum sondeenighed og etiketterne og lader monitorens navn, beskrivelse og værdier i brugerdefinerede felter være. Se [Frakobl monitorer fra en skabelon](#frakobl-monitorer-fra-en-skabelon) for at frakoble en monitor.
+For at synkronisere en enkelt monitor klikker du på **Synkronisér fra skabelon** i dens række under **Tilknyttede monitorer**. Det kopierer kriterierne og trinindstillingerne (undtagen beskyttede felter), overvågningsintervallet, minimum sondeenighed og etiketterne og lader det, monitoren overvåger, dens navn, beskrivelse og værdier i brugerdefinerede felter være. Se [Frakobl monitorer fra en skabelon](#frakobl-monitorer-fra-en-skabelon) for at frakoble en monitor.
 
-Efter en synkronisering siger en opsummering, hvor mange monitorer der blev opdateret. **Delvist synkroniseret** betyder, at nogle tilknyttede monitorer stadig har den tidligere konfiguration, som regel fordi dine tilladelser ikke dækker dem.
+Det, en monitor overvåger, er dens adresse og port eller det domæne, den database, den vært eller den klynge, den handler om. I bekræftelsen af en synkronisering er **Behold det, hver monitor overvåger** slået til; slå det fra for også at kopiere skabelonens mål til monitorerne, for eksempel når de alle skal tjekke en ny adresse.
+
+En synkronisering af alle tilknyttede monitorer kører på serveren og viser, hvor langt den er: hvor mange monitorer der blev opdateret, hvor mange der allerede var ajour, hvad der blev udeladt og hvorfor, og de åbne hændelser og advarsler, den løste. Den stopper ikke, når du lukker dialogen: skabelonens side viser en synkronisering, der stadig kører.
 
 En synkronisering, der fjerner de kriterier, som åbnede en åben hændelse eller advarsel, løser den, hvis den var sat til at blive løst af sig selv, for intet kunne løse den, når de kriterier var væk: dens tidslinje siger hvorfor, og opsummeringen siger, hvor mange der blev løst. En synkronisering, der beholder kriterierne, men tager hændelsen eller advarslen ud af dem, gør det samme. En hændelse eller advarsel forbliver åben, så længe skabelonens kriterier stadig har den, og en, der skal løses manuelt, overlades til dig. Redigerer du selv en monitors kriterier, i dashboardet, via API'et eller med Terraform, sker det samme.
+
+### Se, hvilke monitorer der afviger
+
+Når skabelonen redigeres, eller en monitors egne kriterier eller interval gør, afviger de to fra hinanden. OneUptime siger det, indtil de er ens igen:
+
+- **På skabelonens side**, over kortet med kriterierne eller intervallet: hvor mange tilknyttede monitorer der afviger, deres navne, når der er fem eller færre, og synkroniseringsknappen.
+- **På monitorens side**, over dens kriterier under **Kriterier** og over dens interval under **Sonder og interval**: skabelonens navn og **Synkronisér fra skabelon**, som kun kopierer den del til denne monitor.
+
+En monitor kan afvige med vilje, så intet ændres, før du synkroniserer. Dens navn, beskrivelse, etiketter, værdier i brugerdefinerede felter og det, den overvåger, tæller ikke som en forskel.
 
 ## Flyt monitorer til en anden skabelon
 
@@ -97,7 +108,7 @@ Lad **Brug skabelonens kriterier og interval** være slået til, så hver monito
 
 Det gør flytningen:
 
-- Monitorernes kriterier, interval og sondeenighed erstattes af skabelonens. En åben hændelse eller advarsel, som deres gamle kriterier var sat til at løse automatisk, bliver løst, og de nye kriterier åbner en ny, hvis problemet stadig er der. Hver netværksenhedsmonitor bliver ved med at holde øje med sin egen enhed, og hver monitor, der tjekker en adresse eller URL, bliver ved med at tjekke sin egen enheds adresse.
+- Monitorernes kriterier, interval og sondeenighed erstattes af skabelonens. En åben hændelse eller advarsel, som deres gamle kriterier var sat til at løse automatisk, bliver løst, og de nye kriterier åbner en ny, hvis problemet stadig er der. Hver monitor beholder det, den overvåger, som sin adresse, sin database eller sin netværksenhed.
 - Navne, beskrivelser, statushistorik, etiketter, ejere, værdier i brugerdefinerede felter og hændelsestilknytninger forbliver, som de er.
 - En monitor, som en import, en regel for automatisk import eller en netværksadvarselspolitik har oprettet, beholder den skabelon, den blev oprettet fra. Den regel opretter den aldrig igen, og en advarselspolitik slipper den: den sletter eller erstatter den ikke længere, og den giver dens enhed ingen anden monitor, heller ikke når politikken peges på en anden skabelon, eller mens den flytter sine monitorer dertil.
 - En enhed har én monitor fra hver skabelon. Når en enhed allerede har en monitor, der er oprettet til den fra den nye skabelon, udelades dens anden monitor, og ændringen nævner den, der står i vejen: slet en af de to, og flyt derefter igen.
@@ -130,7 +141,7 @@ Hvis du i stedet vil flytte monitorerne til en anden skabelon, så brug **Flyt t
 
 ## Behold værdier for hver monitor
 
-En kriteriesynkronisering kopierer også trinindstillinger som destinationer, anmodningsheadere og timeouts, medmindre du beskytter de felter. Beskyt et felt, så hver tilknyttet monitor beholder sin egen værdi for det.
+En kriteriesynkronisering kopierer også trinindstillinger som anmodningsheadere og timeouts, medmindre du beskytter de felter. Beskyt et felt, så hver tilknyttet monitor beholder sin egen værdi for det. Beskyt også det, monitorerne overvåger, som **Monitor-mål**, når ingen synkronisering nogensinde må erstatte det.
 
 :::steps
 ### Åbn skabelonen
@@ -167,7 +178,7 @@ Hvilke muligheder der findes, afhænger af monitortypen. De omfatter destination
 - Kriterier synkroniseres altid. En synkronisering af kun kriterier lader overvågningsintervallet, etiketterne og andre indstillinger på monitorniveau være.
 - Eksisterende skabeloner har ingen feltundtagelser, før du sætter dem op. Netværksenhedsmonitorer beholder fortsat automatisk deres egen enhedstilknytning, og de Ping-, IP-, Port- og NTP-monitorer, som en import fra netværksopdagelse har oprettet til enheder, bliver ved med at tjekke hver enheds egen adresse. Importens Websted-, API- og SSL-certifikatmonitorer beholder hver enheds adresse som vært i deres URL og overtager skabelonens skema, port og sti.
 
-I skabeloner med flere trin matches beskyttede værdier via trin-id'erne. Uafhængigt oprettede monitorer med ét trin kan også modtage en skabelon med ét trin. Kan et beskyttet trin ikke matches, afvises synkroniseringen, før nogen monitor opdateres, så et nyt eller omrokeret trin ikke ved et uheld kan kopiere et andet trins destination eller legitimationsoplysninger.
+I skabeloner med flere trin matches det, hver monitor beholder, via trin-id'erne. Uafhængigt oprettede monitorer med ét trin kan også modtage en skabelon med ét trin. En monitor, hvis trin ikke kan matches, bliver ladt, som den er, og synkroniseringen siger det, så et nyt eller omrokeret trin ikke ved et uheld kan kopiere et andet trins destination eller legitimationsoplysninger.
 
 > [!IMPORTANT]
 > Før du ændrer monitortypen for en gemt skabelon (med **Rediger monitorens standarder**), skal du under **Rediger kriterier** fjerne de undtagelser, der ikke gælder for den nye type. Alle en skabelons undtagelser skal findes for dens monitortype.
@@ -195,6 +206,8 @@ Hvert skabelontrin accepterer et array `doNotSyncFields` i sit objekt `MonitorSt
 
 Udelad arrayet, eller sæt det til `[]`, for at synkronisere alle understøttede trinindstillinger. Feltnavne, der ikke understøttes, og felter, der ikke gælder for skabelonens monitortype, afvises. Skabelonens array styrer synkroniseringen; den slags metadata på en tilknyttet monitor tilsidesætter det ikke.
 
+En synkronisering gennem API'et (`POST /api/monitor-template/<template id>/sync-to-linked-monitors`, eller `/sync-to-monitor/<monitor id>` for én monitor) erstatter også det, monitorerne overvåger, medmindre dens body har `"keepOwnTargets": true`. Den afvises, før nogen monitor opdateres, når en monitors trin ikke kan matches.
+
 :::details Feltnavne for doNotSyncFields efter monitortype
 | Monitortype | Feltnavne |
 | --- | --- |
@@ -218,12 +231,16 @@ Infrastrukturmonitorer (Kubernetes, Docker-container, Vært, Podman-container, P
 
 ## Fejlfinding
 
-:::details En synkronisering siger "Delvist synkroniseret"
-Nogle tilknyttede monitorer blev ikke opdateret, som regel fordi dine tilladelser ikke dækker dem. Bed en person, der kan opdatere alle tilknyttede monitorer, om at køre synkroniseringen igen.
+:::details En tilknyttet monitor gør ikke det, dens skabelon siger, som at åbne en hændelse
+Monitoren har stadig kriterierne fra før, skabelonen blev redigeret. Dens side **Kriterier** siger det: klik på **Synkronisér fra skabelon** dér, eller synkronisér alle tilknyttede monitorer fra skabelonens side.
 :::
 
-:::details En synkronisering fejler med "a template step cannot be matched to an existing monitor step"
-Et beskyttet felt kunne ikke matches til et trin på en af monitorerne, så synkroniseringen stoppede, før nogen af dem blev ændret. Giv skabelonens trin de samme id'er som monitorernes trin, eller brug en skabelon med ét trin sammen med monitorer med ét trin.
+:::details En synkronisering udelod monitorer
+Dialogen nævner hver af dem og siger hvorfor, som regel fordi dine tilladelser ikke dækker den. Bed en person, der kan opdatere alle tilknyttede monitorer, om at køre synkroniseringen igen: det, der allerede er ajour, forbliver, som det er.
+:::
+
+:::details En synkronisering udelader en monitor med "a template step cannot be matched to an existing monitor step"
+Monitoren beholder noget af sit eget, og det kunne ikke afgøres, hvilket af dens trin det hører til, så den forblev, som den er. Giv skabelonens trin de samme id'er som monitorens trin, eller brug en skabelon med ét trin sammen med monitorer med ét trin.
 :::
 
 :::details Synkroniseringsknapperne er nedtonede

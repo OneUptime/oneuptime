@@ -11,8 +11,8 @@
 use std::collections::HashMap;
 
 use ou_db_pg::workspace_messaging::{
-    WorkspaceEventType, WorkspaceInviteReason, WorkspaceRecordChannel, WorkspaceType,
-    WorkspaceUpdateKind,
+    DescriptionToPost, WorkspaceEventType, WorkspaceInviteReason, WorkspaceRecordChannel,
+    WorkspaceType, WorkspaceUpdateKind,
 };
 use ou_model_hooks::workspace_destinations::{self, stored_ids, ExistingChannels};
 use serde_json::Value;
@@ -270,6 +270,13 @@ impl ChannelRule {
                     .iter()
                     .any(|kind| chosen.iter().any(|c| c.as_str() == Some(kind.as_str())))
             })
+    }
+
+    /// How much of a record's description its messages say: all of it unless it asks for less.
+    pub(crate) fn description(&self) -> DescriptionToPost {
+        self.text("descriptionToPost")
+            .and_then(DescriptionToPost::from_value)
+            .unwrap_or_default()
     }
 
     /// Whether a hand-off's line mentions the person who comes on call: only where it posts who is

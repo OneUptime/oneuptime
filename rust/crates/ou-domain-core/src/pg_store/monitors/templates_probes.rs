@@ -160,12 +160,6 @@ impl PgCoreStore {
         let auto_import_rule_id = optional_id(change.auto_import_rule_id.as_deref())?;
         let network_alert_policy_id = optional_id(change.network_alert_policy_id.as_deref())?;
         let retry_of_change_id = optional_id(change.retry_of_change_id.as_deref())?;
-        let settings_json = json!({
-            "kind": change.settings.kind.to_ascii_lowercase(),
-            "applyTemplateSettings": change.settings.apply_template_settings,
-            "clearTemplateSettings": change.settings.clear_template_settings,
-            "deleteTemplateWhenDone": change.settings.delete_template_when_done,
-        });
         let mut results_json = json!({
             "processedCount": change.results.len(),
             "lines": change.results,
@@ -205,7 +199,7 @@ impl PgCoreStore {
             .bind(template)
             .bind(change.monitor_template_name.clone())
             .bind(&change.status)
-            .bind(settings_json)
+            .bind(change.settings.as_json())
             .bind(Value::from(change.target_monitor_ids.clone()))
             .bind(results_json)
             .bind(progress_json)

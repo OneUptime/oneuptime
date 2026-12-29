@@ -149,7 +149,7 @@ spec:
               image: {{ include "oneuptime.image" (dict "Values" .Values "ServiceName" "app") }}
               imagePullPolicy: {{ .Values.image.pullPolicy }}
               command: ["/usr/local/bin/oneuptime", "backup-check-in", "cloudnativepg"]
-              {{- include "oneuptime.securityContext.container" (dict "Values" .Values "Own" $containerSecurityContext "Indent" 14) }}
+              {{- include "oneuptime.securityContext.container" (dict "Values" .Values "Capabilities" .Capabilities "Own" $containerSecurityContext "User" "node" "ReadOnly" true "Indent" 14) }}
               resources:
                 requests:
                   cpu: 10m

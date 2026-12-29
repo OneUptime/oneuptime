@@ -179,6 +179,10 @@ TEMPLATE_STEPS.setMonitorStepsInstanceArray([
   stepProtecting(["monitorDestination", "requestHeaders"]),
 ]);
 
+/*
+ * What a sync leaves each monitor, which keeps what it watches unless the
+ * dialog's switch is off (#16490).
+ */
 function summaryIn(words: Record<string, string>, language: string): string {
   const translator: Translator = createTranslator(
     (text: string): string | undefined => {
@@ -188,7 +192,11 @@ function summaryIn(words: Record<string, string>, language: string): string {
   );
 
   return getMonitorTemplateSyncFieldSummary(
-    { monitorType: MonitorType.API, monitorSteps: TEMPLATE_STEPS },
+    {
+      monitorType: MonitorType.API,
+      monitorSteps: TEMPLATE_STEPS,
+      keepsTargets: true,
+    },
     translator,
   );
 }
@@ -242,20 +250,33 @@ beforeEach(() => {
 
   /*
    * The page asks which change of the template's monitors still runs
-   * (#11260, #11266: MonitorTemplateChangeAPI); none does. Any other read
-   * goes on to the real client, which Tests/jest.setup.ts refuses.
+   * (#11260, #11266: MonitorTemplateChangeAPI) and which of them differ from
+   * the template (#16490); none does. Any other read goes on to the real
+   * client, which Tests/jest.setup.ts refuses.
    */
+  const answers: Record<string, JSONObject> = {
+    [MONITOR_TEMPLATE_CHANGE_ROUTES.activeOfTemplate(TEMPLATE_ID)]: {
+      changes: [],
+    },
+    [MONITOR_TEMPLATE_CHANGE_ROUTES.differences(TEMPLATE_ID)]: {
+      linkedMonitors: 2,
+      criteria: { count: 0, monitors: [] },
+      interval: { count: 0, monitors: [] },
+    },
+  };
   const get: typeof API.get = API.get;
   jest.spyOn(API, "get").mockImplementation(((args: {
     url: { toString: () => string };
   }): Promise<HTTPResponse<JSONObject> | HTTPErrorResponse> => {
-    if (
-      args.url
-        .toString()
-        .endsWith(MONITOR_TEMPLATE_CHANGE_ROUTES.activeOfTemplate(TEMPLATE_ID))
-    ) {
+    const route: string | undefined = Object.keys(answers).find(
+      (candidate: string): boolean => {
+        return args.url.toString().endsWith(candidate);
+      },
+    );
+
+    if (route) {
       return Promise.resolve(
-        new HTTPResponse<JSONObject>(200, { changes: [] }, {}),
+        new HTTPResponse<JSONObject>(200, answers[route]!, {}),
       );
     }
 

@@ -96,6 +96,7 @@ import LessThanOrEqual from "../../../Types/BaseDatabase/LessThanOrEqual";
 import Query from "../../../Types/BaseDatabase/Query";
 import Color from "../../../Types/Color";
 import ObjectID from "../../../Types/ObjectID";
+import { CALENDAR_EVENT_TITLE_CLASS_NAME } from "../../../UI/Components/Calendar/CalendarEventTitle";
 import { OVERLAY_EVENT_CLASS_NAME } from "../../../UI/Components/Calendar/CalendarEventTone";
 import Navigation from "../../../UI/Utils/Navigation";
 import PermissionGate, {
@@ -423,6 +424,10 @@ describe("the external calendars on the calendar", () => {
       })!;
 
     expect(label).toHaveTextContent("Founders' Day (Public holidays)");
+    // Its title is cut short as the page's own events are; its calendar is not shown.
+    expect(
+      label.querySelector(`.${CALENDAR_EVENT_TITLE_CLASS_NAME}`),
+    ).toHaveTextContent(/^Founders' Day$/);
     expect(label.querySelector(".sr-only")).toHaveTextContent(
       "(Public holidays)",
     );

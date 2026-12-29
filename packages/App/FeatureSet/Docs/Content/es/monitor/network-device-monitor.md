@@ -181,6 +181,26 @@ Las credenciales utilizables son un conjunto v1 o v2c con una cadena de comunida
 
 La pérdida de paquetes reutiliza la serie del [monitor Ping](/docs/monitor/ping-monitor), así que se lee igual en todo el producto. El tiempo de ida y vuelta tiene una serie propia, `oneuptime.monitor.ping.round.trip.time`, porque en un dispositivo de red el tiempo de respuesta a secas es el del recorrido SNMP. La página **Métricas** del dispositivo grafica el uso de las interfaces y los OID de salud; el tiempo de ida y vuelta de la última hora se dibuja en el panel del dispositivo en el mapa.
 
+### Dispositivos por sitio en los gráficos
+
+Cada métrica de un dispositivo, también las de sus puertos, sus OID y sus tablas SNMP, lleva estos atributos:
+
+| Atributo | Qué nombra |
+| --- | --- |
+| `networkDeviceId`, `deviceName` | El dispositivo |
+| `probeId` | La sonda que lo sondeó |
+| `siteId`, `siteName` | El [sitio](/docs/monitor/network-sites) donde está el dispositivo |
+| `siteCode` | El código de ese sitio, cuando tiene uno |
+
+Así un solo gráfico puede comparar tus sitios, y un sitio que añadas después se suma por sí solo. Elige `siteName` en **Agrupar por** en el [Explorador de métricas](/docs/telemetry/metrics-explorer) o en el gráfico de un panel, o escríbelo en [PromQL](/docs/telemetry/promql):
+
+```text title="PromQL"
+# Average round-trip time of each site's devices
+avg by (siteName) (oneuptime_monitor_ping_round_trip_time)
+```
+
+Un dispositivo que mueves cuenta en su nuevo sitio desde su siguiente sondeo, y un sitio que renombras sigue como una línea nueva con su nuevo nombre. `siteId` no cambia, así que filtra por él donde un nombre pueda cambiar. Un dispositivo sin sitio no tiene ninguno de los tres.
+
 ### «SNMP fallando» no es «Caído»
 
 Un dispositivo que responde al ping pero cuyo recorrido falla está **Activo**, marcado con **SNMP fallando**, y las dos mitades importan:

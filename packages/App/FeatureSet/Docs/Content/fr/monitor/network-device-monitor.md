@@ -181,6 +181,26 @@ Des identifiants utilisables sont un jeu v1 ou v2c avec une communauté, ou un j
 
 La perte de paquets reprend la série du [moniteur Ping](/docs/monitor/ping-monitor), elle se lit donc de la même façon dans tout le produit. Le temps d'aller-retour a sa propre série, `oneuptime.monitor.ping.round.trip.time`, car sur un équipement réseau le simple temps de réponse est celui du parcours SNMP. La page **Métriques** de l'équipement trace l'utilisation des interfaces et les OID de santé ; le temps d'aller-retour de la dernière heure est tracé dans le panneau de l'équipement sur la carte.
 
+### Les équipements par site dans les graphiques
+
+Chaque métrique d'un équipement, y compris celles de ses ports, de ses OID et de ses tables SNMP, porte ces attributs :
+
+| Attribut | Ce qu'il nomme |
+| --- | --- |
+| `networkDeviceId`, `deviceName` | L'équipement |
+| `probeId` | La sonde qui l'a interrogé |
+| `siteId`, `siteName` | Le [site](/docs/monitor/network-sites) où se trouve l'équipement |
+| `siteCode` | Le code de ce site, quand il en a un |
+
+Un seul graphique peut ainsi comparer vos sites, et un site ajouté plus tard s'y joint de lui-même. Choisissez `siteName` sous **Regrouper par** dans l'[Explorateur de métriques](/docs/telemetry/metrics-explorer) ou dans le graphique d'un tableau de bord, ou écrivez-le en [PromQL](/docs/telemetry/promql) :
+
+```text title="PromQL"
+# Average round-trip time of each site's devices
+avg by (siteName) (oneuptime_monitor_ping_round_trip_time)
+```
+
+Un équipement que vous déplacez compte dans son nouveau site dès sa prochaine interrogation, et un site que vous renommez continue sur une nouvelle ligne, sous son nouveau nom. `siteId` reste le même : filtrez dessus là où un nom peut changer. Un équipement sans site n'a aucun des trois.
+
 ### « SNMP failing » n'est pas « Hors service »
 
 Un équipement qui répond au ping mais dont le parcours échoue est **En service**, marqué **SNMP failing**, et les deux moitiés comptent :

@@ -614,6 +614,7 @@ struct LoadedSubscriber {
     is_subscribed_to_all_resources: bool,
     is_subscribed_to_all_event_types: bool,
     event_types: Vec<String>,
+    is_subscribed_to_reports: bool,
     unsubscribe_token: String,
     is_added_by_team: bool,
     language: Option<String>,
@@ -631,6 +632,12 @@ impl LoadedSubscriber {
             webhook: on(Channel::Webhook, self.webhook),
             ..self
         }
+    }
+
+    /// Whether the page's reports go to them: by email, unless they turned them off. The event
+    /// types they picked say nothing about it.
+    const fn gets_reports(&self) -> bool {
+        self.is_subscribed_to_reports && self.gave(Channel::Email)
     }
 
     /// Whether they gave an address on `channel`.

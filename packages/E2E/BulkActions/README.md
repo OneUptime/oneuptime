@@ -9,7 +9,9 @@ no database, no sign-in.
 
 The pages:
 
-- the Workflows list (`Pages/Workflow/Workflows.tsx`, the default);
+- the Workflows list (`Pages/Workflow/Workflows.tsx`, the default), and one
+  workflow's own page (`?page=workflow`, under `/workflows/<id>`), both with
+  workflows that are failing at `?failing=1` (#14848);
 - the Monitors list (`?page=monitors`), whose Enable and Disable write Disable
   Monitoring the other way round;
 - a status page's Email Subscribers (`?page=subscribers`), whose only bulk
@@ -72,6 +74,11 @@ post waiting until the spec lets it through with
   added", "6 Subscribers added");
 - at 1280 and 390 pixels, dark, German, and Persian read right to left
   (`?lang=fa`), its progress percent in Persian digits.
+
+`FailingWorkflows.spec.ts` looks at a workflow whose runs fail (`?failing=1`): a
+red "Failing" beside "Enabled" in the list and on its own page, there with since
+when and the way to its runs, and nothing of it on one that was turned off. At
+1280 and 390 pixels, light and dark, in German and in Persian.
 
 The fixture records every create on `window.__fixture.creates`, every
 two-factor post on `window.__fixture.posts`, and the most of each in flight at

@@ -1,6 +1,6 @@
 /*
- * WHICH OF A TELEMETRY LIST'S ROWS ARE SELECTED, for its Bulk Actions
- * (TelemetryViewer's `bulk`). React-free, so the rules are tested alone.
+ * WHICH OF A LIST'S ROWS ARE SELECTED, for its Bulk Actions
+ * (useListSelection). React-free, so the rules are tested alone.
  *
  * A selection is the rows a person ticked on the page they are reading,
  * kept by each row's id: the same row read again (a refresh, a live
@@ -8,7 +8,7 @@
  * page, a narrower search, a row that moved out of the list after a bulk
  * action) leaves the selection - what the header's box selects.
  *
- * ...unless the list offers every row that matches (the bulk prop's
+ * ...unless the list offers every row that matches (ListBulkActions'
  * selectAllMatching) and the person took it: then the selection is every
  * match, read in one go, and it is kept whole from page to page - the rows
  * on the page carry their state as the page has it now

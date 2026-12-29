@@ -121,6 +121,8 @@ Kanaler och chattar förblir läsbara: varje händelse publiceras en gång, och 
 
 Kortet som annonserar en incident, ett larm, en episod eller en underhållshändelse säger också, ovanför sina knappar, vem som är på den: vem som äger den och, för en incident, vem som har vilken incidentroll, larmen som är länkade till den och incidentregeln för larm som deklarerade den. Kortet redigeras när något av det ändras. Det som posten börjar med står där, inte igen i egna kort: en incident som deklarerats från ett larm, med en ägarregel och en Incident Commander, är ett enda kort i sin kanal eller chatt, inte ett var för larmet, ägarna och rollen. En roll, en ägare eller ett larm som kommer senare publiceras som en uppdatering. Postens feed i OneUptime har en rad för var och en.
 
+Kortet som annonserar en post har med hela dess beskrivning. För att hålla långa beskrivningar utanför en kanal eller chatt väljer du **De första raderna** eller **Ingen beskrivning** under **Beskrivning i meddelanden** i regeln: se [Beskrivningar i meddelanden](/docs/workspace-connections/slack#beskrivningar-i-meddelanden).
+
 **Projektinställningar** > **Arbetsyta** > **Microsoft Teams** visar de kanaler som OneUptime ser i dina team, och de chattar som den har lagts till i, med **Skicka test** bredvid var och en. En chatt visas så snart OneUptime-appen har lagts till i den i Microsoft Teams; **Refresh Chats** hämtar nya chattar och deras aktuella namn.
 
 En aviseringsregel kan tillhöra team. **Ansvariga team** under **Fler fält** förbehåller den de team du väljer: bara deras medlemmar och Projektadministratörer kan redigera eller ta bort den, och alla andra som ser reglerna ser den skrivskyddad. Se [Regler som tillhör team](/docs/permissions/index#regler-som-tillhör-team).

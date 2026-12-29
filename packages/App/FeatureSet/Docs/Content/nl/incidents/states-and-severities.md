@@ -247,6 +247,7 @@ Een incident is bevestigd vanaf het moment dat het in je bevestigde status komt,
 - **De SLA wordt als beantwoord gemarkeerd**, bij de eerste zo'n verplaatsing; verder gaan door latere statussen houdt dat tijdstip.
 - **De tijd tot bevestiging loopt tot die eerste verplaatsing** — de statistiektegel op het **Overzicht** van het incident, de metriek **Time to Acknowledge**, een meting die eindigt wanneer **Het incident wordt bevestigd**, en de MTTA in de samenvattingen in Slack en Microsoft Teams. Een incident dat rechtstreeks van **Geïdentificeerd** naar **Investigating** ging, werd toen bevestigd; een incident dat meteen werd opgelost, werd bevestigd toen het werd opgelost.
 - **Een filter Bevestigd** — op de widget met een incidentenlijst van een dashboard bijvoorbeeld — toont de incidenten in je bevestigde status en in elke latere status, tot aan opgelost.
+- **De incidentenlijst zegt wie het bevestigde**, in de kolom **Bevestigd door** of, waar de lijst daar geen plaats voor heeft, onder de status van het incident: wie die eerste verplaatsing deed, vanuit het dashboard, de mobiele app, een oproep, Slack of Microsoft Teams. Een API-sleutel, een workflow of OneUptime zelf wordt als zodanig genoemd. Een incident dat werd opgelost voordat iemand het bevestigde, noemt de persoon die het oploste, of niemand als het geen persoon was, en een dat weer open is, noemt niemand. Het filter **Bevestigd door** boven de lijst vindt de incidenten die één persoon bevestigde.
 
 Waarschuwingen en episodes volgen dezelfde regel, met je waarschuwingsstatussen.
 

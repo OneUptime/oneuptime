@@ -158,6 +158,9 @@ spec:
           tolerations:
             {{- toYaml . | nindent 12 }}
           {{- end }}
+          {{- with include "oneuptime.serviceAccountToken" (dict "Values" .Values) }}
+          {{- . | nindent 10 }}
+          {{- end }}
           {{- include "oneuptime.securityContext.pod" (dict "Values" .Values "Own" $altinity.podSecurityContext "User" "clickhouse" "Indent" 10) }}
           {{- if .Values.imagePullSecrets }}
           imagePullSecrets:
@@ -167,7 +170,7 @@ spec:
             - name: clickhouse
               image: {{ include "oneuptime.imageReference" (dict "Values" $.Values "Key" "clickhouse" "Default" (printf "%s:%s" $altinity.image.repository (toString $altinity.image.tag))) | quote }}
               imagePullPolicy: {{ $altinity.image.pullPolicy | default "IfNotPresent" }}
-              {{- include "oneuptime.securityContext.container" (dict "Values" .Values "Own" $altinity.containerSecurityContext "Indent" 14) }}
+              {{- include "oneuptime.securityContext.container" (dict "Values" .Values "Capabilities" .Capabilities "Own" $altinity.containerSecurityContext "Pod" $altinity.podSecurityContext "User" "clickhouse" "Root" true "Indent" 14) }}
               {{- if $altStorageEnv }}
               env:
                 {{- $altStorageEnv | nindent 16 }}

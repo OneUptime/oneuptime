@@ -247,6 +247,7 @@ En incident är bekräftad från det ögonblick den går in i ditt bekräftade t
 - **SLA:n markeras som besvarad** vid den första sådana flytten; att gå vidare genom senare tillstånd behåller den tidpunkten.
 - **Tiden till bekräftelse löper till den första flytten** — nyckeltalsrutan på incidentens **Översikt**, mätvärdet **Time to Acknowledge**, en mätning som slutar när **Incidenten bekräftas**, och MTTA i sammanfattningarna i Slack och Microsoft Teams. En incident som gick direkt från **Identifierad** till **Investigating** bekräftades då; en som löstes direkt bekräftades när den löstes.
 - **Ett filter Bekräftad** — på en instrumentpanels widget med en incidentlista till exempel — visar incidenterna i ditt bekräftade tillstånd och i varje senare tillstånd, fram till löst.
+- **Incidentlistan säger vem som bekräftade den**, i kolumnen **Bekräftad av** eller, där listan inte har plats för den, under incidentens tillstånd: den som gjorde den första flytten, från instrumentpanelen, mobilappen, ett larm, Slack eller Microsoft Teams. En API-nyckel, ett arbetsflöde eller OneUptime självt nämns som just det. En incident som löstes innan någon bekräftade den nämner personen som löste den, eller ingen när det inte var en person, och en som är öppen igen nämner ingen. Filtret **Bekräftad av** ovanför listan hittar de incidenter som en person har bekräftat.
 
 Larm och episoder följer samma regel, med dina larmtillstånd.
 

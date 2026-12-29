@@ -133,6 +133,22 @@ En aviseringsregel kan tillhöra team. **Ansvariga team** under **Fler fält** f
 
 En kanal som en regel skapar för en incident, ett larm, en episod eller en underhållshändelse säger i sitt ämne, bredvid sitt namn, hur posten ligger till: dess allvarlighetsgrad, tillstånd, Incident Commander och titel, till exempel "Critical Incident · Acknowledged · Incident Commander: Jane Doe · Payment API latency spike". Namnen är ditt projekts egna: dess allvarlighetsgrader, dess tillstånd och namnet på dess primära incidentroll. Ett larms ämne nämner ingen Incident Commander, och en underhållshändelses ämne säger dess tillstånd och titel. En titel som är för lång för ämnet kortas av. OneUptime sätter ämnet innan någon går med i kanalen och ändrar det några sekunder efter att något av detta ändras, en gång för ändringar som görs tillsammans; Slack noterar varje ändring i kanalen. Ett ämne som någon sätter i Slack är deras: OneUptime låter det vara som det är tills det rensas. En kanal som arkiveras när dess post är löst behåller det ämne den hade. Om du vill lämna ämnet åt människor slår du av **Håll kanalens ämne uppdaterat** under **Fler fält** i regelns steg **Mål**.
 
+### Beskrivningar i meddelanden
+
+Meddelandet som annonserar en post har med postens beskrivning, och det har även meddelandet som säger att beskrivningen har redigerats. När dina beskrivningar är långa väljer du hur mycket av dem en regel publicerar: **Beskrivning i meddelanden** under **Fler fält** i regelns steg **Uppdateringar**, eller i steget **Mål** för en monitors regel.
+
+| Val | Vad kanalen läser |
+| --- | --- |
+| **Hela beskrivningen** | Allt, som det är skrivet i OneUptime. En ny regel börjar med det. |
+| **De första raderna** | De 5 första raderna, upp till 300 tecken, och en länk till postens sida, där resten finns. |
+| **Ingen beskrivning** | Allt annat i meddelandet: titeln, allvarlighetsgraden, tillståndet, vem som är på den och knapparna. |
+
+Valet gäller beskrivningen och inget annat: rotorsaken och åtgärdsanteckningarna finns kvar i meddelandet, och knappar, reaktioner och trådar fungerar på samma sätt. När två regler publicerar en post i samma kanal får kanalen den längre av de två. Postens sida och dess feed i OneUptime har alltid hela beskrivningen. Regler för SLO:er och säkerhetsärenden har inte det här valet, eftersom deras meddelanden inte har någon beskrivning.
+
+I en regel som skapas via API:et eller med Terraform heter valet `descriptionToPost`: `Full`, `FirstLines` eller `None`. En regel utan det publicerar hela beskrivningen.
+
+Vill du skriva ett meddelande med dina egna ord låter du ett arbetsflöde publicera det när en post skapas: se [Slack](/docs/workflows/components#slack). Ett sådant meddelande har inte knapparna **Acknowledge** och **Resolve**, så behåll en regel för dem.
+
 ### Jourmeddelanden
 
 Vid varje överlämning får en jourpolicys kanaler veta vem som har jour, på en rad:

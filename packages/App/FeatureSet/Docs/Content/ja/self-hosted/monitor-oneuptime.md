@@ -96,6 +96,7 @@ OneUptime は、エンドポイントに `/v1/traces`、`/v1/metrics`、`/v1/log
 | — | `openTelemetryExporter.existingSecret.name` | ヘッダーを保持する自前の Secret。Pod の spec にヘッダーを書かずに済みます |
 | `OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY` | `openTelemetryExporter.metricsTemporality` | OneUptime のプロジェクトには `delta`。Prometheus とほとんどのバックエンドには空 (累計値) |
 | `OPENTELEMETRY_TRACES_SAMPLE_RATIO` | `openTelemetryExporter.tracesSampleRatio` | トレースを送るリクエスト、ジョブ、スケジュール実行の割合。`0` から `1` まで |
+| `OPENTELEMETRY_WORKFLOW_ATTRIBUTES` | `openTelemetryExporter.workflowAttributes` | `true` にすると、ワークフローの実行のメトリクスがワークフローを `workflow.id` と `workflow.name` で示します |
 | `OPENTELEMETRY_PROMETHEUS_PORT` | `metrics.prometheus.port` | Prometheus エンドポイントのポート。 [Prometheus と Grafana](#prometheus-と-grafana) を参照 |
 
 ## 送信先
@@ -334,7 +335,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 OneUptime が自身について記録するすべてのメトリクスを、測るものごとに示します。名前は OpenTelemetry のものです。スクレイプすると、 [Prometheus と Grafana](#prometheus-と-grafana) のように `.` が `_` になります。カウンターは増えるだけなので、レートを読みます。ヒストグラムは値をバケットに数えるので、パーセンタイルを読みます。ゲージとアップダウンカウンターは現在の値です。Prometheus の形式では、アップダウンカウンターはゲージになります。
 
-各属性が持つ値は、キューの名前やルートのパターンなど、少数の値のどれかで、人やレコードを指すことはありません。例外は、プロジェクトと破棄フィルターを示す `oneuptime.telemetry.ingest.dropped.count` と、カスタムチャネルを示す通知のメトリクスです。どのメトリクスにも、サービス自身の属性 (`service.name`、Kubernetes では Pod、namespace、ノード) も付きます。
+各属性が持つ値は、キューの名前やルートのパターンなど、少数の値のどれかで、人やレコードを指すことはありません。例外は、プロジェクトと破棄フィルターを示す `oneuptime.telemetry.ingest.dropped.count` と、カスタムチャネルを示す通知のメトリクスです。`OPENTELEMETRY_WORKFLOW_ATTRIBUTES` が `true` のあいだは、ワークフローの実行のメトリクスがワークフローも示すため、この OneUptime のすべてのプロジェクトのワークフロー名が含まれ、それぞれが別の系列になります。どのメトリクスにも、サービス自身の属性 (`service.name`、Kubernetes では Pod、namespace、ノード) も付きます。
 
 メトリクスは、OneUptime が最初に記録したときに現れます。プローブのメトリクスはプローブにだけ現れ、ジョブのメトリクスはジョブが実行されたときに現れます。
 
@@ -575,8 +576,8 @@ OneUptime がプロジェクトのために取り込むログ、メトリクス�
 
 | メトリクス | 種類 | 単位 | 属性 | 測るもの |
 | --- | --- | --- | --- | --- |
-| `oneuptime.workflow.run.count` | カウンター | `1` | `outcome`, `mode` | ワークフローの実行。`outcome` と `mode` ごと |
-| `oneuptime.workflow.run.duration` | ヒストグラム | `ms` | `outcome`, `mode` | 各実行にかかった時間 |
+| `oneuptime.workflow.run.count` | カウンター | `1` | `outcome`, `mode`, `workflow.id`, `workflow.name` | ワークフローの実行。`outcome` と `mode` ごと。[オンにする](#設定) とワークフローごとにも |
+| `oneuptime.workflow.run.duration` | ヒストグラム | `ms` | `outcome`, `mode`, `workflow.id`, `workflow.name` | 各実行にかかった時間 |
 | `oneuptime.workflow.component.count` | カウンター | `1` | `workflow.component.id`, `outcome` | 実行したワークフローのコンポーネント。`workflow.component.id` と `outcome` ごと |
 | `oneuptime.workflow.component.duration` | ヒストグラム | `ms` | `workflow.component.id`, `outcome` | それぞれにかかった時間 |
 | `oneuptime.runbook.execution.count` | カウンター | `1` | `outcome` | Runbook の実行。`outcome` ごと |

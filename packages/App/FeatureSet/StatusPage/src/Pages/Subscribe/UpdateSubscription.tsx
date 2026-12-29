@@ -10,6 +10,7 @@ import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import StatusPageUtil from "../../Utils/StatusPage";
 import { getManageLinkRequestPage } from "./ManageLinkRequestPage";
 import { SubscribePageProps } from "./SubscribePageUtils";
+import { getSubscribeToReportsField } from "./SubscribeReport";
 import PageMap from "../../Utils/PageMap";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
@@ -38,6 +39,8 @@ import { FormSkeleton } from "../../Components/Skeleton/PageSkeletons";
 import Navigation from "Common/UI/Utils/Navigation";
 import SensitiveUrlToken from "Common/UI/Utils/SensitiveUrlToken";
 import SubscriberUtil from "Common/UI/Utils/StatusPage";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import useTranslator from "Common/UI/Utils/UseTranslator";
 import StatusPageSubscriber from "Common/Models/DatabaseModels/StatusPageSubscriber";
 import React, {
   FunctionComponent,
@@ -79,6 +82,7 @@ const SubscribePage: FunctionComponent<SubscribePageProps> = (
   props: SubscribePageProps,
 ): ReactElement => {
   const { t } = useTranslation();
+  const translator: Translator = useTranslator();
 
   const [credential] =
     useState<StatusPageSubscriberUnsubscribeCredential | null>(() => {
@@ -357,6 +361,21 @@ const SubscribePage: FunctionComponent<SubscribePageProps> = (
       dropdownOptions: SubscriberUtil.getDropdownPropsBasedOnEventTypes(),
       showIf: (model: FormValues<StatusPageSubscriber>) => {
         return !model || !model.isSubscribedToAllEventTypes;
+      },
+    });
+  }
+
+  if (props.reports) {
+    fields.push({
+      ...getSubscribeToReportsField({
+        reports: props.reports,
+        title: t("subscribe.report.title"),
+        translator: translator,
+      }),
+      showEvenIfPermissionDoesNotExist: true,
+      // Reports go out by email alone.
+      showIf: (model: FormValues<StatusPageSubscriber>) => {
+        return model && Boolean(model.subscriberEmail);
       },
     });
   }
