@@ -164,8 +164,10 @@ describe("the keys that name their meaning", () => {
         "Unassigned (disk not owned by a node)",
         "Up (port link)",
         "Down (port link)",
-        // A VMware health rule override, not an on-call cover (#11469).
+        // A VMware health rule override, not an on-call cover (#11469, #16273).
         "Override (health rule)",
+        "Overrides (health rules)",
+        "Add Override (health rule)",
         // A cloud resource's tag, not a Microsoft Teams tag (#11569).
         "Tag (cloud tag)",
       ].sort(),
@@ -257,6 +259,16 @@ describe("the keys that name their meaning", () => {
       "What it is",
     );
     expect(getWordOfMeaningKey("What it is")).toBeUndefined();
+    /*
+     * #16273: the VMware health rules' Overrides card, apart from an on-call
+     * schedule's Overrides page.
+     */
+    expect(getWordOfMeaningKey("Overrides (health rules)")).toBe("Overrides");
+    expect(getWordOfMeaningKey("Add Override (health rule)")).toBe(
+      "Add Override",
+    );
+    expect(getWordOfMeaningKey("Overrides")).toBeUndefined();
+    expect(getWordOfMeaningKey("Add Override")).toBeUndefined();
   });
 
   test("are no other text, not even one shaped like them: it reads as it is written", () => {

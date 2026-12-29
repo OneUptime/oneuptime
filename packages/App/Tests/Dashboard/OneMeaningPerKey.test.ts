@@ -206,6 +206,34 @@ describe("one meaning per key", () => {
     ]);
   });
 
+  /*
+   * #16273: "Overrides" is the page of an on-call schedule that lists who
+   * covers whom, and "Add Override" its button. Worded for the VMware health
+   * rules' card too, a Japanese schedule's page was named ルールの上書き
+   * ("overwritten rules"). The card has keys of its own.
+   */
+  test("an on-call schedule's Overrides page shares its words with no other page", () => {
+    expect(filesLookingUp("Overrides (health rules)")).toEqual([
+      "Pages/VMware/Settings/HealthRuleOverrides.tsx",
+    ]);
+    expect(filesLookingUp("Add Override (health rule)")).toEqual([
+      "Components/VMware/HealthRules/VMwareHealthRuleOverrideModal.tsx",
+    ]);
+
+    for (const word of ["Overrides", "Add Override"]) {
+      const files: Array<string> = filesLookingUp(word);
+
+      expect(files).toContain(
+        "Components/OnCallPolicy/UserOverrides/ScheduleOverridesTable.tsx",
+      );
+      expect(
+        files.filter((file: string): boolean => {
+          return file.includes("VMware");
+        }),
+      ).toEqual([]);
+    }
+  });
+
   test("a session's tabs are counted with keys of their own, never the Home page's", () => {
     expect(filesLookingUp("{{count}} open")).toEqual([
       "Components/Home/NeedsAttention.tsx",
