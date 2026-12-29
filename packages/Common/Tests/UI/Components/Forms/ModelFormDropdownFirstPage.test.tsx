@@ -167,6 +167,7 @@ import Field from "../../../../UI/Components/Forms/Types/Field";
 import Fields from "../../../../UI/Components/Forms/Types/Fields";
 import FormFieldSchemaType from "../../../../UI/Components/Forms/Types/FormFieldSchemaType";
 import PermissionGate from "../../../../UI/Utils/PermissionGate";
+import { searchedWords } from "../../../Helpers/SearchedWords";
 
 const MANY_MONITORS: number = 10050;
 
@@ -308,13 +309,11 @@ async function answerList(data: ListArgs): Promise<ListAnswer> {
     });
   }
 
-  const byName: unknown = call.query["name"];
-
-  if (byName instanceof Search) {
-    const text: string = byName.toString().toLowerCase();
-
+  for (const word of searchedWords(call.query, "name")) {
     indexes = indexes.filter((index: number): boolean => {
-      return rowName(tableName, index).toLowerCase().includes(text);
+      return rowName(tableName, index)
+        .toLowerCase()
+        .includes(word.toLowerCase());
     });
   }
 
@@ -566,9 +565,10 @@ describe("a model form over more than 10,000 records reads one page (#12413)", (
     );
 
     expect(searched).toBeDefined();
-    expect((searched!.query["name"] as Search<string>).toString()).toBe(
-      "Monitor 10042",
-    );
+    expect(searchedWords(searched!.query, "name")).toEqual([
+      "Monitor",
+      "10042",
+    ]);
     expect(searched!.limit).toBe(50);
     // What a search finds is listed by name.
     expect(searched!.sort).toEqual({ name: SortOrder.Ascending });

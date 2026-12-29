@@ -5,6 +5,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import React from "react";
@@ -435,10 +436,13 @@ describe("two-factor authentication status", () => {
       render(<TwoFactorStatus onSetupLoaded={onSetupLoaded} />);
       await badge();
 
-      expect(onSetupLoaded).toHaveBeenLastCalledWith({
-        status: TwoFactorAuthStatus.EnabledConfigured,
-        verifiedMethodCount: 1,
-      } as TwoFactorAuthSetup);
+      // Told in an effect, which can come after the badge is drawn.
+      await waitFor(() => {
+        expect(onSetupLoaded).toHaveBeenLastCalledWith({
+          status: TwoFactorAuthStatus.EnabledConfigured,
+          verifiedMethodCount: 1,
+        } as TwoFactorAuthSetup);
+      });
     });
 
     test("reads again when the page says a second step changed", async () => {

@@ -42,6 +42,7 @@ import ObjectID from "../../../Types/ObjectID";
 import ProjectUtil from "../../../UI/Utils/Project";
 import { getJestSpyOn } from "../../Spy";
 import { createTranslator } from "../../../Types/Translator";
+import { searchedWords } from "../../Helpers/SearchedWords";
 
 /*
  * A MONITOR'S ON-CALL POLICIES AND LABELS, PICKED AND SHOWN HOWEVER MANY THE
@@ -287,7 +288,7 @@ describe("the recommended monitors' create panel", () => {
         return query["name"] instanceof Search;
       });
 
-    expect((searched?.["name"] as Search<string>).toString()).toBe("WB Search");
+    expect(searchedWords(searched, "name")).toEqual(["WB", "Search"]);
 
     await act(async () => {
       fireEvent.click(option);
