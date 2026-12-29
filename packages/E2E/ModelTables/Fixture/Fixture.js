@@ -64,7 +64,9 @@
  * Steered by the query string:
  *   - data=rich       more incidents, monitors and status pages: labels,
  *                     owners, a private incident, several resources
- *   - data=long       long titles, names and resources with nowhere to break
+ *   - data=long       long titles, names and resources with nowhere to break,
+ *                     and who created each incident, alert, monitor and
+ *                     status page, for whoever switches that column on
  *   - data=empty      every list is empty
  *   - data=labels     the Monitors list of OneUptime issues #5187 and #5183:
  *                     monitors labelled the way that customer numbers their
@@ -1556,6 +1558,21 @@ const PROJECT_DEFAULT_COLUMNS =
         },
       }
     : null;
+
+/*
+ * data=long: who created each record, a long name among them, for whoever
+ * switches that column on (#22020). A list that does not show it is not
+ * sent it.
+ */
+if (isLong) {
+  [INCIDENTS, ALERTS, MONITORS, STATUS_PAGES].forEach((records) => {
+    records.forEach((record, index) => {
+      record.createdByActorType = RecordActorType.User;
+      record.createdByUser = PEOPLE[(index + 3) % PEOPLE.length];
+      record.createdByUserId = new ObjectID(record.createdByUser._id);
+    });
+  });
+}
 
 const PROJECT = (() => {
   const project = new Project();

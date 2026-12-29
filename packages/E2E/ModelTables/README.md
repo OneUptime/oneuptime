@@ -201,8 +201,12 @@ said "Jetzt ausführen". Its screenshots are `data-observability-*.png`.
 the picker offers **Created By** and **Created** switched off, and the list
 asks the server for neither until they are on; each creator is named as its
 record's own page names it, beside a picture where it is a person, on the
-row's one line, with the day under the pointer; a long name is cut short, so
-the list fits its card at 1280px with both columns on; the order puts the people
+row's one line, with the day under the pointer; with long names the list
+still fits its card at 1280px, and in the card a laptop leaves the Monitors,
+Incidents, Alerts and Status Pages lists beside the side menu (938 to
+1194px) the two columns make none of them scroll sideways, in English and
+German: without the room for a column they are one small line under the
+record's name, "Created Oct 14 by Ada Lovelace"; the order puts the people
 first by name, then the rest a kind at a time; the filter opens from the
 dialog's last row, offers the kinds over the project's people, finds
 someone who has left, and is a chip that a reload keeps and its x takes

@@ -32,6 +32,13 @@ const LONG_NAME: string =
   "Maximiliana Alexandrina Featherstonehaugh-Cholmondeley of the Platform Reliability Guild";
 const NOT_RECORDED: null = null;
 
+/*
+ * Windows in which this page, which draws no side menu, gives a list the
+ * card it has beside one on a laptop: 938px of 1280, 1098px of 1440 and
+ * 1194px of 1536.
+ */
+const LAPTOPS_BESIDE_THE_SIDE_MENU: Array<number> = [1002, 1162, 1258];
+
 // The fixture's monitors, newest first, and who the list says created each.
 const CREATORS: Array<[string, string | null]> = [
   ["Checkout API", ADA],
@@ -178,6 +185,42 @@ async function rowHeights(page: Page): Promise<Array<number>> {
         return row.getBoundingClientRect().height;
       });
     });
+}
+
+// A list in the card a laptop leaves it, with both columns switched on.
+async function openBesideTheSideMenu(
+  page: Page,
+  address: string,
+  laptop: number,
+): Promise<void> {
+  await page.setViewportSize({
+    width: LAPTOPS_BESIDE_THE_SIDE_MENU[laptop]!,
+    height: 900,
+  });
+  await page.goto(`${address}&wide=1`);
+  await settled(page);
+  await switchOn(page);
+  await settled(page);
+}
+
+// How far a list's rows run past its card, on each of the laptops.
+async function pastTheCard(page: Page): Promise<Array<number>> {
+  const past: Array<number> = [];
+
+  for (const width of LAPTOPS_BESIDE_THE_SIDE_MENU) {
+    await page.setViewportSize({ width: width, height: 900 });
+    await settled(page);
+    past.push(
+      await page
+        .getByTestId("table-scroll")
+        .first()
+        .evaluate((box: Element): number => {
+          return box.scrollWidth - box.clientWidth;
+        }),
+    );
+  }
+
+  return past;
 }
 
 function creatorOf(row: Locator): Locator {
@@ -374,10 +417,11 @@ test.describe("who created each monitor, and when", () => {
   /*
    * The hard case: every column the list opens with, both of these, a long
    * name for the monitor and for who created it, five labels and three
-   * owners. A value gives way before the rows scroll under their buttons.
+   * owners. The day goes under who created it, or both go under the
+   * monitor's name, before the rows scroll under their buttons.
    */
   for (const language of ["en", "de"]) {
-    test(`long names are cut short, so the list fits its card at 1280px, in ${language}`, async ({
+    test(`with long names the list still fits its card at 1280px, in ${language}`, async ({
       page,
     }: {
       page: Page;
@@ -391,17 +435,17 @@ test.describe("who created each monitor, and when", () => {
       await switchOn(page, language);
       await settled(page);
 
-      const names: Locator = page.getByTestId("record-creator-name");
+      const creator: Locator = page.getByTestId("record-creator").first();
 
-      await expect(names.first()).toHaveText(LONG_NAME);
+      await expect(creatorOf(creator)).toHaveText(LONG_NAME);
       await expect(page.getByTestId("table-scroll")).toHaveAttribute(
         "data-overflowing",
         "false",
       );
       await expectNoSidewaysScroll(page);
 
-      const [name, ...boxes] = (await boxesInOneFrame([
-        names.first(),
+      const [who, card, lastButton] = (await boxesInOneFrame([
+        creator,
         page.getByTestId("card").first(),
         page
           .locator(`#${TABLE_ID}-body > tr`)
@@ -409,18 +453,127 @@ test.describe("who created each monitor, and when", () => {
           .getByRole("button")
           .last(),
       ])) as [FrameBox, FrameBox, FrameBox];
-      const [card, lastButton] = boxes as [FrameBox, FrameBox];
 
-      // One line, whole under the pointer, and the row's buttons on the card.
-      expect(name.height).toBeLessThanOrEqual(24);
+      // Two lines in its column, or three small ones under the monitor's
+      // name, whole under the pointer, and the row's buttons on the card.
+      expect(who.height).toBeLessThanOrEqual(60);
       expect(lastButton.x + lastButton.width).toBeLessThanOrEqual(
         card.x + card.width,
       );
       await screenshot(page, `record-creator-long-1280-${language}`);
-      await names.first().hover();
+      await creator.hover();
       await expect(page.getByRole("tooltip")).toContainText(LONG_NAME);
     });
   }
+
+  /*
+   * And in the lists that are the fullest, in the card a laptop leaves them
+   * beside the side menu: whoever switches the two on never has to scroll
+   * a list sideways, or further, for them.
+   */
+  for (const language of ["en", "de"]) {
+    for (const list of [
+      "monitors?data=creators&names=long",
+      "incidents?data=long",
+      "alerts?data=long",
+      "status-pages?data=long",
+    ]) {
+      test(`switched on, they make no list scroll sideways on a laptop: ${list} in ${language}`, async ({
+        page,
+      }: {
+        page: Page;
+      }) => {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await page.goto(
+          `/dashboard/${PROJECT}/${list}&wide=1&lang=${language}`,
+        );
+        await settled(page);
+
+        const without: Array<number> = await pastTheCard(page);
+
+        await switchOn(page, language);
+
+        const withThem: Array<number> = await pastTheCard(page);
+
+        LAPTOPS_BESIDE_THE_SIDE_MENU.forEach(
+          (width: number, index: number): void => {
+            expect(
+              withThem[index],
+              `past its card in a window of ${width}px`,
+            ).toBeLessThanOrEqual(without[index]!);
+          },
+        );
+      });
+    }
+  }
+
+  test("with room for one more column, the day goes under who created it, whole on its line", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openBesideTheSideMenu(page, MONITORS, 1);
+
+    const shown: Array<string> = await titles(page);
+
+    expect(shown).toContain("Created By");
+    expect(shown).not.toContain("Created");
+
+    // Under a name, and under the dash of what nobody recorded, which is
+    // narrower than a day.
+    for (const [monitor, day] of [
+      ["Orders queue depth", /^Oct 6(, 2026)?/],
+      ["Legacy status page", /^Mar 4, 2025$/],
+    ] as Array<[string, RegExp]>) {
+      const date: Locator = rowOf(page, monitor)
+        .getByTestId("table-folded-value")
+        .getByTestId("table-date");
+
+      await expect(date).toHaveText(day);
+      expect((await date.boundingBox())!.height).toBeLessThanOrEqual(24);
+    }
+
+    await screenshot(page, "record-creator-day-under-the-name");
+  });
+
+  test("without the room for a column they are one small line under the monitor's name", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openBesideTheSideMenu(page, `${MONITORS}&names=long`, 0);
+
+    const shown: Array<string> = await titles(page);
+
+    expect(shown).not.toContain("Created By");
+    expect(shown).not.toContain("Created");
+
+    const linesOf: (monitor: string) => Locator = (
+      monitor: string,
+    ): Locator => {
+      return rowOf(page, monitor).locator(
+        '[data-testid="table-folded-value"]:visible',
+      );
+    };
+
+    await expect(linesOf("Orders queue depth")).toHaveText([
+      /^Created Oct 6(, 2026)? by Ada Lovelace$/,
+    ]);
+    // Nobody recorded who: the day alone.
+    await expect(linesOf("Legacy status page")).toHaveText([
+      /^Created Mar 4, 2025$/,
+    ]);
+    await expectNoAxeViolations(page);
+    await screenshot(page, "record-creator-line");
+
+    // Who it was in full, and when, is under the pointer there too.
+    await linesOf("Orders queue depth").hover();
+
+    const tooltip: Locator = page.getByRole("tooltip");
+
+    await expect(tooltip).toContainText(`${ADA} via an MCP client`);
+    await expect(tooltip).toContainText(/Created Oct 0?6,? 2026/);
+  });
 
   test("the pointer reads who it was in full, and when", async ({
     page,
