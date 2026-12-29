@@ -27,8 +27,8 @@
 
 use crate::node_dates::friendly_server_date;
 use crate::rules::{
-    find_matching_reminder_rule, has_reached_reminder_stop_state, MatchedReminderRule,
-    ReminderRecordKind,
+    find_matching_reminder_rule, has_maintenance_started, has_reached_reminder_stop_state,
+    MatchedReminderRule, ReminderRecordKind,
 };
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_pg::workspace_messaging::{
@@ -357,15 +357,26 @@ async fn remind(
     };
     let interval = ChronoDuration::minutes(rule.interval_minutes.max(1));
 
-    // A rule that does not remind while the event is still scheduled waits for it to start.
+    // A rule that does not remind while the event is still scheduled waits for the event to move
+    // into a started state rather than waiting on its planned `startsAt` clock (#21655).
     if matches!(of.kind, ReminderRecordKind::ScheduledMaintenance) && !rule.remind_while_scheduled {
-        if let Some(starts_at) = due.starts_at.filter(|starts_at| *starts_at > now) {
+        let has_started = match due.state_id {
+            Some(state_id) => has_maintenance_started(pool, due.project_id, state_id)
+                .await
+                .map_err(|error| error.to_string())?,
+            None => false,
+        };
+        if !has_started {
+            let reference = due
+                .starts_at
+                .filter(|starts_at| *starts_at > now)
+                .unwrap_or(now);
             move_from(
                 deps,
                 of,
                 due,
                 due.read,
-                Some(starts_at + interval),
+                Some(reference + interval),
                 None,
                 now,
             )
