@@ -272,6 +272,40 @@ async fn update_user_on_call_log_status(
     Ok(())
 }
 
+/// Updates only `statusMessage` on a page whose `status` has not changed (for example, once the
+/// first delayed notification rule fires while further rules remain pending), leaving the run's
+/// timeline step at `Notification Sent` instead of reverting it to `Executing` (#21651).
+async fn update_user_on_call_log_message(
+    deps: &UserOnCallPendingDeps<'_>,
+    log_id: Uuid,
+    status_message: &str,
+) -> Result<(), sqlx::Error> {
+    if let Some(table) = ou_db_pg::find_table("UserOnCallLog") {
+        let mut data = Map::new();
+        data.insert("statusMessage".to_string(), json!(status_message));
+        if deps
+            .service
+            .update_one_by_id(table, log_id, data, None, &InteractionProps::root())
+            .await
+            .is_ok()
+        {
+            return Ok(());
+        }
+    }
+    sqlx::query(
+        r#"UPDATE "UserOnCallLog"
+           SET "statusMessage" = $2,
+               "version" = "version" + 1,
+               "updatedAt" = NOW()
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(log_id)
+    .bind(status_message)
+    .execute(deps.pool)
+    .await?;
+    Ok(())
+}
+
 /// Atomically claims `claim_key` in `"UserOnCallLog"."executedNotificationRules"` JSONB.
 /// Returns `true` iff this caller won the claim (key was not previously present).
 pub async fn atomic_claim_notification_rule<'e>(

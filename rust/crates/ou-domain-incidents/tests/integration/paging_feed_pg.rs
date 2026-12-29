@@ -68,9 +68,14 @@ use ou_domain_incidents::policy_runs::user_on_call_pending::{
     execute_pending_user_on_call_logs, run_stuck_notification_check, UserOnCallPendingDeps,
     UserOnCallPendingReport,
 };
+use ou_domain_incidents::schedule_math::{
+    LayerConfig, RestrictionTimes, RotationInterval, RotationUnit, ScheduleResolution,
+    UserOverrideRecord,
+};
 use ou_domain_incidents::state::{
     DomainError, EscalationRuleRecord, IncidentsDomainState, IncidentsSharedParts, ManualClock,
-    NotificationDispatcher, OnCallPolicyRecord, OnCallStore, UnconfiguredAiDraftProvider,
+    NotificationDispatcher, OnCallPolicyRecord, OnCallScheduleRecord, OnCallStore,
+    StoredScheduleLayer, StoredScheduleLayerUser, StoredUserOverride, UnconfiguredAiDraftProvider,
     UnconfiguredTranscriptProvider,
 };
 use ou_model_hooks::DashboardUrl;
@@ -3738,5 +3743,232 @@ async fn a_level_deleted_while_a_run_is_on_it_is_still_named() -> TestResult {
     let told = words(edited.last().ok_or("not edited")?);
     let named = "*Level 2: DBA leads (deleted)*: if nobody acknowledges by TIME, paging stops.";
     assert!(told.contains(named), "{told}");
+    Ok(())
+}
+
+/// #21651 (1): when all of a responder's notification rules are delayed, firing the first
+/// delayed rule must keep the execution log timeline step in `Notification Sent` (not revert it
+/// to `Executing`) so every subsequent delayed notification appears in the incident feed.
+#[tokio::test]
+async fn delayed_only_rules_keep_notification_sent_and_record_later_feed_entries() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    // Replace Ada's immediate (0-min) rule with three delayed rules across two channels:
+    // 1m email, 2m SMS (distinct channel so `each_channel_is_news_once_a_page` posts "again via SMS"),
+    // and 3m email (so the page stays Executing after Tick 1 and completes only on Tick 3).
+    sqlx::query(
+        r#"UPDATE "UserNotificationRule"
+           SET "notifyAfterMinutes" = 1
+           WHERE "userId" = $1::uuid AND "deletedAt" IS NULL"#,
+    )
+    .bind(ADA)
+    .execute(&w.pool)
+    .await?;
+    let sms_id = Uuid::new_v4();
+    sqlx::query(r#"UPDATE "Project" SET "enableSmsNotifications" = TRUE WHERE "_id" = $1::uuid"#)
+        .bind(PROJ)
+        .execute(&w.pool)
+        .await?;
+    sqlx::query(
+        r#"INSERT INTO "UserSMS" ("_id", "projectId", "userId", "phone", "verificationCode",
+               "isVerified", "version")
+           VALUES ($1, $2::uuid, $3::uuid, '+14155550100', '123456', TRUE, 1)"#,
+    )
+    .bind(sms_id)
+    .bind(PROJ)
+    .bind(ADA)
+    .execute(&w.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "UserNotificationRule" ("_id", "projectId", "userId", "ruleType",
+               "incidentSeverityId", "userSmsId", "notifyAfterMinutes", "isOptOut", "version",
+               "createdAt", "updatedAt")
+           VALUES (gen_random_uuid(), $1::uuid, $2::uuid,
+               'When incident on-call policy is executed', $3::uuid, $4, 2, FALSE, 1, NOW(), NOW())"#,
+    )
+    .bind(PROJ)
+    .bind(ADA)
+    .bind(INC_SEV)
+    .bind(sms_id)
+    .execute(&w.pool)
+    .await?;
+    w.email_again_after(ADA, 3).await?;
+
+    let run = w.start().await?;
+    let started_at: DateTime<Utc> = sqlx::query_scalar(
+        r#"SELECT "createdAt" FROM "UserOnCallLog"
+           WHERE "onCallDutyPolicyExecutionLogId" = $1::uuid AND "userId" = $2::uuid
+           LIMIT 1"#,
+    )
+    .bind(&run)
+    .bind(ADA)
+    .fetch_one(&w.pool)
+    .await?;
+
+    // Before the first delayed rule is due, the timeline step is already Notification Sent.
+    let lines_initial = w.lines(&run).await?;
+    assert_eq!(lines_initial.len(), 1);
+    assert_eq!(lines_initial[0].1, "Notification Sent");
+
+    // Tick 1 (after 1 min): first delayed rule fires; 2m and 3m rules remain pending.
+    w.tick_pages(started_at + Duration::seconds(90)).await?;
+    on_their_way::finish().await;
+    let lines_after_first = w.lines(&run).await?;
+    assert_eq!(
+        lines_after_first[0].1, "Notification Sent",
+        "timeline step must not revert to Executing after first delayed rule: {lines_after_first:?}"
+    );
+    let page_msg: String = sqlx::query_scalar(
+        r#"SELECT "statusMessage" FROM "UserOnCallLog"
+           WHERE "onCallDutyPolicyExecutionLogId" = $1::uuid AND "userId" = $2::uuid
+           LIMIT 1"#,
+    )
+    .bind(&run)
+    .bind(ADA)
+    .fetch_one(&w.pool)
+    .await?;
+    assert_eq!(page_msg, "Alert Sent");
+
+    // Tick 2 (after 2 min): second delayed rule (SMS) fires and MUST appear in the incident feed.
+    w.tick_pages(started_at + Duration::seconds(150)).await?;
+    on_their_way::finish().await;
+    let lines_after_second = w.lines(&run).await?;
+    assert_eq!(lines_after_second[0].1, "Notification Sent");
+    let feed_after_second = w.feed().await?;
+    assert!(
+        feed_after_second
+            .iter()
+            .any(|(md, _)| md.contains("again via SMS")),
+        "second delayed rule was dropped from incident feed: {feed_after_second:?}"
+    );
+
+    // Tick 3 (after 3 min): final email rule completes the page without duplicating the initial entry.
+    w.tick_pages(started_at + Duration::seconds(210)).await?;
+    on_their_way::finish().await;
+    assert_eq!(w.transports.sent.lock().len(), 2);
+    let final_feed = w.feed().await?;
+    let no_channel_initial = final_feed
+        .iter()
+        .filter(|(md, _)| md.contains("is paging") && !md.contains(" via "))
+        .count();
+    assert_eq!(
+        no_channel_initial, 1,
+        "initial paging entry must not be written twice on completion: {final_feed:?}"
+    );
+    Ok(())
+}
+
+/// #21651 (2): when a schedule hands an absent responder's turn to the next person in rotation
+/// via a skip override (no named substitute), the run's timeline step records `overridedByUserId`
+/// and the incident feed explains whom they are covering for.
+#[tokio::test]
+async fn schedule_skip_override_stand_in_records_covering_for_user_and_feed_text() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    let now = Utc::now();
+    let sched_id = Uuid::new_v4().to_string();
+    let layer = StoredScheduleLayer {
+        id: Uuid::new_v4().to_string(),
+        name: "Primary".to_string(),
+        order: 1,
+        config: LayerConfig {
+            start_date_time_of_layer: now - Duration::days(3),
+            hand_off_time: now - Duration::hours(1),
+            rotation: RotationInterval::new(RotationUnit::Day, 1),
+            restriction_times: RestrictionTimes::default(),
+            timezone: Some("UTC".to_string()),
+        },
+        holiday_calendar_id: None,
+        layer_users: vec![
+            StoredScheduleLayerUser {
+                id: Uuid::new_v4().to_string(),
+                user_id: ADA.to_string(),
+                order: 1,
+            },
+            StoredScheduleLayerUser {
+                id: Uuid::new_v4().to_string(),
+                user_id: GRACE.to_string(),
+                order: 2,
+            },
+        ],
+    };
+    let schedule = OnCallScheduleRecord {
+        id: sched_id.clone(),
+        project_id: PROJ.to_string(),
+        name: "Primary Rota".to_string(),
+        timezone: Some("UTC".to_string()),
+        covers_only_active_hours: false,
+        roster_off_hours_until: None,
+        current_user_id_on_roster: None,
+        next_user_id_on_roster: None,
+        shift_config_version: 0,
+        owner_team_ids: Vec::new(),
+        owner_user_ids: Vec::new(),
+        label_ids: Vec::new(),
+        layers: vec![layer],
+    };
+    w.store.upsert_schedule(schedule.clone()).await?;
+
+    let inputs =
+        ou_domain_incidents::escalation::schedule_layer_inputs(w.store.as_ref(), &schedule).await?;
+    let current = ScheduleResolution::current_on_call(&inputs, &[], None, now)
+        .ok_or("expected an on-call user in schedule")?;
+    let (away_user, away_name, stand_in) = if current.user_id.eq_ignore_ascii_case(ADA) {
+        (ADA, "Ada Lovelace", GRACE)
+    } else {
+        (GRACE, "Grace Hopper", ADA)
+    };
+
+    // Project-wide skip override (no named cover) for the person currently on call.
+    w.store
+        .upsert_override(StoredUserOverride {
+            id: Uuid::new_v4().to_string(),
+            project_id: PROJ.to_string(),
+            record: UserOverrideRecord {
+                override_user_id: away_user.to_string(),
+                route_alerts_to_user_id: None,
+                on_call_duty_policy_id: None,
+                starts_at: now - Duration::hours(1),
+                ends_at: now + Duration::hours(4),
+            },
+        })
+        .await?;
+
+    w.store
+        .upsert_escalation_rule(EscalationRuleRecord {
+            id: RULE_1.to_string(),
+            project_id: PROJ.to_string(),
+            on_call_duty_policy_id: POLICY.to_string(),
+            name: "Schedule Level".to_string(),
+            order: 1,
+            escalate_after_in_minutes: 30,
+            user_ids: Vec::new(),
+            team_ids: Vec::new(),
+            schedule_ids: vec![sched_id],
+            next_in_rotation_schedule_ids: Vec::new(),
+        })
+        .await?;
+
+    let run = w.start().await?;
+    let row: (Option<Uuid>, Option<Uuid>) = sqlx::query_as(
+        r#"SELECT "alertSentToUserId", "overridedByUserId"
+           FROM "OnCallDutyPolicyExecutionLogTimeline"
+           WHERE "onCallDutyPolicyExecutionLogId" = $1::uuid AND "deletedAt" IS NULL
+           ORDER BY "createdAt" ASC LIMIT 1"#,
+    )
+    .bind(&run)
+    .fetch_one(&w.pool)
+    .await?;
+    assert_eq!(row.0, Some(Uuid::parse_str(stand_in)?));
+    assert_eq!(
+        row.1,
+        Some(Uuid::parse_str(away_user)?),
+        "skip-override stand-in must record overridedByUserId"
+    );
+
+    let feed = w.feed().await?;
+    assert!(
+        feed.iter()
+            .any(|(md, _)| md.contains("covering for") && md.contains(away_name)),
+        "expected covering-for sentence in incident feed, got {feed:?}"
+    );
     Ok(())
 }

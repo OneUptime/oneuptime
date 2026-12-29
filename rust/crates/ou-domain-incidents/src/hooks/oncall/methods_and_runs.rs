@@ -1267,6 +1267,11 @@ pub(super) async fn is_policy_archived(
         .is_some_and(|policy| policy.get("isArchived") == Some(&json!(true))))
 }
 
+/// Timeline step IDs whose page's `status` actually changed on a `UserOnCallLog` update.
+struct PageStatusChanges {
+    step_ids: Vec<Uuid>,
+}
+
 /// A page of a person by an on-call run (`UserOnCallLogService`).
 pub(super) struct PageHooks {
     pub(super) undelivered_levels: UndeliveredLevelsRelay,
@@ -1292,11 +1297,49 @@ impl ModelHooks for PageHooks {
         Ok(OnCreate::new(create_by))
     }
 
+    /// Records which pages are actually changing `status`, so an update that writes the same
+    /// `status` again (for instance to update `statusMessage`) leaves the run's timeline step
+    /// alone (#21651).
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        let Some(new_status) = update_by
+            .data
+            .get("status")
+            .filter(|status| !js::is_falsy(Some(status)))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+        else {
+            return Ok(OnUpdate::new(update_by));
+        };
+        let select = columns(&["_id", "status", "onCallDutyPolicyExecutionLogTimelineId"]);
+        let pages = ctx
+            .service
+            .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+            .await?;
+        let step_ids = pages
+            .iter()
+            .filter(|page| page.get("status").and_then(Value::as_str) != Some(new_status.as_str()))
+            .filter_map(|page| {
+                page.get("onCallDutyPolicyExecutionLogTimelineId")
+                    .and_then(read_id)
+                    .and_then(|id| Uuid::parse_str(&id).ok())
+            })
+            .collect();
+        Ok(OnUpdate::with_carry_forward(
+            update_by,
+            CarryForward::new(PageStatusChanges { step_ids }),
+        ))
+    }
+
     /// A page's status is its step's in the run's timeline: a page sent, failed, under way,
     /// scheduled, passed on or merged says so on the step that paged the person - but a step
     /// the person passed the page on from stays that way, one that already says what became
-    /// of the page (skipped, failed, acknowledged, merged) is not told it was sent, and only a
-    /// step that reached its person is passed on. A status no page has is refused.
+    /// of the page (skipped, failed, acknowledged, merged) is not told it was sent, one that
+    /// already sent notifications never falls back to Executing (#21651), and only a step that
+    /// reached its person is passed on. A status no page has is refused.
     async fn on_update_success(
         &self,
         ctx: HookContext<'_>,
@@ -1311,24 +1354,6 @@ impl ModelHooks for PageHooks {
             return Ok(());
         };
         let root = InteractionProps::root();
-        let select = object([
-            ("_id", json!(true)),
-            ("onCallDutyPolicyExecutionLogTimelineId", json!(true)),
-        ]);
-        let pages = ctx
-            .service
-            .find_by(
-                ctx.table,
-                on_update.update_by.query.clone(),
-                Some(&select),
-                None,
-                0,
-                LIMIT_PER_PROJECT,
-                &root,
-                false,
-            )
-            .await?
-            .rows;
         let step_status = match status.as_str() {
             Some("Completed") => "Notification Sent",
             Some("Error") => "Error",
@@ -1339,11 +1364,35 @@ impl ModelHooks for PageHooks {
             _ => return refuse("Invalid status"),
         };
         let steps = table("OnCallDutyPolicyExecutionLogTimeline")?;
-        let step_ids = pages.iter().filter_map(|page| {
-            page.get("onCallDutyPolicyExecutionLogTimelineId")
-                .and_then(read_id)
-                .and_then(|id| Uuid::parse_str(&id).ok())
-        });
+        let step_ids: Vec<Uuid> = match on_update.carry_forward.take::<PageStatusChanges>() {
+            Some(changes) => changes.step_ids,
+            None => {
+                let select = object([
+                    ("_id", json!(true)),
+                    ("onCallDutyPolicyExecutionLogTimelineId", json!(true)),
+                ]);
+                ctx.service
+                    .find_by(
+                        ctx.table,
+                        on_update.update_by.query.clone(),
+                        Some(&select),
+                        None,
+                        0,
+                        LIMIT_PER_PROJECT,
+                        &root,
+                        false,
+                    )
+                    .await?
+                    .rows
+                    .iter()
+                    .filter_map(|page| {
+                        page.get("onCallDutyPolicyExecutionLogTimelineId")
+                            .and_then(read_id)
+                            .and_then(|id| Uuid::parse_str(&id).ok())
+                    })
+                    .collect()
+            }
+        };
         for step_id in step_ids {
             let step = ctx
                 .service
@@ -1365,6 +1414,7 @@ impl ModelHooks for PageHooks {
                 .and_then(Value::as_str)
                 .unwrap_or_default();
             let keeps_its_status = now == "Passed On"
+                || (step_status == "Executing" && now == "Notification Sent")
                 || (step_status == "Notification Sent"
                     && [
                         "Skipped",
