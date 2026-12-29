@@ -4,7 +4,7 @@ import path from "path";
 import { expectNoAxeViolations } from "../SuiteHelpers/Axe";
 import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
-import { contrastOf, expectDrawnWhole } from "../SuiteHelpers/Popups";
+import { contrastOf } from "../SuiteHelpers/Popups";
 
 /*
  * On duty, in the top bar (#16254), in a real browser with production's CSS
@@ -207,7 +207,7 @@ test.describe("on duty, in the top bar", () => {
     const tooltip: Locator = page.getByRole("tooltip");
     // Two policies: the one that pages them by name and by schedule is one.
     await expect(tooltip).toHaveText("On duty for 2 policies");
-    await expectDrawnWhole(tooltip);
+    await expect(tooltip).toBeInViewport({ ratio: 1 });
     await screenshot(page, "tooltip");
 
     await bell(page, "en").click();
