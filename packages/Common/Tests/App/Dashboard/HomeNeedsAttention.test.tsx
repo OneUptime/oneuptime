@@ -490,28 +490,28 @@ describe("the groups", () => {
     ).toHaveTextContent("View all 9");
   });
 
-  test("the total open counts problems, not planned maintenance", () => {
+  /*
+   * The card's header said "6 open" in red, right above "All 7": it left the
+   * planned maintenance out, which nobody could tell, so it read as a wrong
+   * count. The filters and the groups say every number, and the strip above.
+   */
+  test("the one total is All's, of every kind listed: the header has no other", () => {
     renderCard(busy());
 
-    // 2 incidents + 1 alert + 1 monitor + 2 SLOs; the maintenance is planned.
-    expect(screen.getByTestId("home-attention-total")).toHaveTextContent(
-      "6 open",
-    );
-  });
-
-  test("maintenance alone shows no open count", () => {
-    renderCard(
-      overview({
-        ongoingMaintenance: list([
-          maintenance(1, "Database failover drill", fromNow(40 * MINUTE)),
-        ]),
-      }),
+    // 2 incidents + 1 alert + 1 monitor + 2 SLOs + 1 maintenance.
+    expect(screen.getByTestId("home-attention-filter-all").textContent).toBe(
+      "All7",
     );
 
-    expect(
-      screen.getByTestId("home-attention-group-maintenance"),
-    ).toBeVisible();
-    expect(screen.queryByTestId("home-attention-total")).toBeNull();
+    const filters: string = screen.getByTestId("home-attention-filters")
+      .textContent as string;
+    const [header]: Array<string> = (
+      screen.getByTestId("home-needs-attention").textContent as string
+    ).split(filters);
+
+    expect(header).toBe(
+      `${NEEDS_ATTENTION_TITLE}${NEEDS_ATTENTION_DESCRIPTION}`,
+    );
   });
 });
 
@@ -904,7 +904,6 @@ describe("nothing open", () => {
         .getByTestId("home-attention-empty-state-illustration")
         .querySelector("[data-icon]"),
     ).toHaveAttribute("data-icon", IconProp.CheckCircle);
-    expect(screen.queryByTestId("home-attention-total")).toBeNull();
     expect(screen.queryByTestId("home-attention-groups")).toBeNull();
   });
 
@@ -1381,10 +1380,6 @@ describe("the project's setup (Setup health, #6812)", () => {
       incidents.compareDocumentPosition(setup) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    // The open count counts problems, never the setup.
-    expect(screen.getByTestId("home-attention-total")).toHaveTextContent(
-      "1 open",
-    );
   });
 
   test("one thing is said in the singular", () => {
@@ -1404,7 +1399,6 @@ describe("the project's setup (Setup health, #6812)", () => {
     ).toBeInTheDocument();
     expect(screen.queryByTestId("home-attention-empty")).toBeNull();
     expect(screen.queryByText(ALL_CLEAR_TITLE)).toBeNull();
-    expect(screen.queryByTestId("home-attention-total")).toBeNull();
   });
 
   test.each([
@@ -1582,8 +1576,8 @@ describe("product-aware empty state and non-monitor signals (#11668)", () => {
         `home-attention-group-${AttentionGroupKey.AiInsights}`,
       ),
     ).toHaveTextContent("Checkout latency regression detected");
-    expect(screen.getByTestId("home-attention-total")).toHaveTextContent(
-      "6 open",
+    expect(screen.getByTestId("home-attention-filter-all").textContent).toBe(
+      "All6",
     );
 
     /*
