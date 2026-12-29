@@ -1,0 +1,1405 @@
+{
+  "className": "CloudCostLineItem",
+  "sourceFile": "packages/Common/Models/DatabaseModels/CloudCostLineItem.ts",
+  "tableName": "CloudCostLineItem",
+  "singularName": "Cloud Cost Line Item",
+  "pluralName": "Cloud Cost Line Items",
+  "crudApiPath": "/cloud-cost-line-item",
+  "tenantColumn": "projectId",
+  "accessControlColumn": null,
+  "isMultiTenantQueryAllowed": false,
+  "allowUserQueryWithoutTenant": false,
+  "allowAccessIfSubscriptionIsUnpaid": false,
+  "hasTimeOrderedIds": false,
+  "isOperationalResource": false,
+  "requiresEnterprise": false,
+  "enableDocumentation": true,
+  "isMasterAdminApiDocs": false,
+  "enableMcp": true,
+  "enableAuditLog": true,
+  "enableWorkflow": {
+    "create": false,
+    "read": false,
+    "update": false,
+    "delete": false
+  },
+  "slugifyColumn": null,
+  "saveSlugToColumn": null,
+  "displayNameColumn": null,
+  "canAccessIfCanReadOn": null,
+  "currentUserCanAccessColumnBy": null,
+  "uniqueColumnsTogether": [],
+  "decorators": [
+    "CrudApiEndpoint",
+    "EnableDocumentation",
+    "EnableMCP",
+    "Entity",
+    "TableAccessControl",
+    "TableBillingAccessControl",
+    "TableMetadata",
+    "TenantColumn"
+  ],
+  "tableAccessControl": {
+    "create": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "SettingsAdmin",
+      "SettingsMember",
+      "CreateCloudResource",
+      "CloudAdmin",
+      "CloudMember"
+    ],
+    "read": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "Viewer",
+      "SettingsAdmin",
+      "SettingsMember",
+      "SettingsViewer",
+      "ReadCloudResource",
+      "CloudAdmin",
+      "CloudMember",
+      "CloudViewer"
+    ],
+    "update": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "SettingsAdmin",
+      "SettingsMember",
+      "EditCloudResource",
+      "CloudAdmin",
+      "CloudMember"
+    ],
+    "delete": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "SettingsAdmin",
+      "SettingsMember",
+      "DeleteCloudResource",
+      "CloudAdmin",
+      "CloudMember"
+    ]
+  },
+  "tableBillingAccessControl": {
+    "create": "Free",
+    "read": "Free",
+    "update": "Free",
+    "delete": "Free",
+    "readableBelowPlan": false,
+    "deleteStaysGated": false
+  },
+  "primaryKeys": [
+    "_id"
+  ],
+  "columns": [
+    {
+      "name": "_id",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": true,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "ID of this object",
+      "title": "ID"
+    },
+    {
+      "name": "amount",
+      "sqlType": "decimal",
+      "columnType": "Number",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateCloudResource",
+          "CloudAdmin",
+          "CloudMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadCloudResource",
+          "CloudAdmin",
+          "CloudMember",
+          "CloudViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditCloudResource",
+          "CloudAdmin",
+          "CloudMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "How much, in the line item's currency: once, or each month. Always positive; Kind says whether it adds or takes off.",
+      "title": "Amount"
+    },
+    {
+      "name": "cloudAccountId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateCloudResource",
+          "CloudAdmin",
+          "CloudMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadCloudResource",
+          "CloudAdmin",
+          "CloudMember",
+          "CloudViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditCloudResource",
+          "CloudAdmin",
+          "CloudMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "ID of the account the line item is added to.",
+      "title": "Cloud Account ID"
+    },
+    {
+      "name": "cloudCostGroupId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateCloudResource",
+          "CloudAdmin",
+          "CloudMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadCloudResource",
+          "CloudAdmin",
+          "CloudMember",
+          "CloudViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditCloudResource",
+          "CloudAdmin",
+          "CloudMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "ID of the cost group the line item is added to.",
+      "title": "Cost Group ID"
+    },
+    {
+      "name": "createdAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was created.",
+      "title": "Created At"
+    },
+    {
+      "name": "createdByActorId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the API key, workflow or MCP client authorization that created this object. Empty when a person or OneUptime itself created it.",
+      "title": "Created By Actor ID"
+    },
+    {
+      "name": "createdByActorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What created this object: User, ApiKey, Workflow, McpClient (for a person), MasterAdmin or System (OneUptime). Empty if made before it was recorded.",
+      "title": "Created By Actor Type",
+      "allowedValues": [
+        "User",
+        "ApiKey",
+        "Workflow",
+        "McpClient",
+        "MasterAdmin",
+        "System"
+      ],
+      "example": "ApiKey"
+    },
+    {
+      "name": "createdByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadCloudResource",
+          "CloudAdmin",
+          "CloudMember",
+          "CloudViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the user who created this line item.",
+      "title": "Created by User ID"
+    },
+    {
+      "name": "currency",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": "USD",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateCloudResource",
+          "CloudAdmin",
+          "CloudMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadCloudResource",
+          "CloudAdmin",
+          "CloudMember",
+          "CloudViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditCloudResource",
+          "CloudAdmin",
+          "CloudMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "The currency of the amount, as three letters. A read in another currency leaves it out.",
+      "title": "Currency",
+      "defaultOnCreate": true,
+      "documentedDefault": "\"USD\"",
+      "example": "USD"
+    },
+    {
+      "name": "deletedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was deleted.",
+      "title": "Deleted At"
+    },
+    {
+      "name": "description",
+      "sqlType": "varchar",
+      "columnType": "Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "500",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateCloudResource",
+          "CloudAdmin",
+          "CloudMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadCloudResource",
+          "CloudAdmin",
+          "CloudMember",
+          "CloudViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditCloudResource",
+          "CloudAdmin",
+          "CloudMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Why the line item is added, in your team's words.",
+      "title": "Description"
+    },
+    {
+      "name": "endDate",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateCloudResource",
+          "CloudAdmin",
+          "CloudMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadCloudResource",
+          "CloudAdmin",
+          "CloudMember",
+          "CloudViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditCloudResource",
+          "CloudAdmin",
+          "CloudMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "For a monthly line item, the last month it counts in. Empty: every month from the start.",
+      "title": "End Date"
+    },
+    {
+      "name": "kind",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": "Charge",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateCloudResource",
+          "CloudAdmin",
+          "CloudMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadCloudResource",
+          "CloudAdmin",
+          "CloudMember",
+          "CloudViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditCloudResource",
+          "CloudAdmin",
+          "CloudMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Charge (adds to the spend) or Credit (takes off it, such as a discount).",
+      "title": "Kind",
+      "defaultOnCreate": true,
+      "documentedDefault": "\"Charge\"",
+      "allowedValues": [
+        "Charge",
+        "Credit"
+      ],
+      "example": "Charge"
+    },
+    {
+      "name": "lastModifiedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When a person, an API key, a workflow or an MCP client last changed this object. OneUptime's own updates do not count. Empty until it is changed.",
+      "title": "Last Modified At"
+    },
+    {
+      "name": "lastModifiedByActorId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the API key, workflow or MCP client authorization that last changed this object. Empty when a person last changed it.",
+      "title": "Last Modified By Actor ID"
+    },
+    {
+      "name": "lastModifiedByActorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What last changed this object: User, ApiKey, Workflow, McpClient (for a person) or MasterAdmin. Empty until it is changed after it is created.",
+      "title": "Last Modified By Actor Type",
+      "allowedValues": [
+        "User",
+        "ApiKey",
+        "Workflow",
+        "McpClient",
+        "MasterAdmin",
+        "System"
+      ],
+      "example": "User"
+    },
+    {
+      "name": "lastModifiedByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
+      "title": "Last Modified by User ID"
+    },
+    {
+      "name": "name",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateCloudResource",
+          "CloudAdmin",
+          "CloudMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadCloudResource",
+          "CloudAdmin",
+          "CloudMember",
+          "CloudViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditCloudResource",
+          "CloudAdmin",
+          "CloudMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "What the charge or credit is.",
+      "title": "Name",
+      "example": "Support contract share"
+    },
+    {
+      "name": "projectId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateCloudResource",
+          "CloudAdmin",
+          "CloudMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadCloudResource",
+          "CloudAdmin",
+          "CloudMember",
+          "CloudViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the project this line item belongs to.",
+      "title": "Project ID"
+    },
+    {
+      "name": "recurrence",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": "Monthly",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateCloudResource",
+          "CloudAdmin",
+          "CloudMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadCloudResource",
+          "CloudAdmin",
+          "CloudMember",
+          "CloudViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditCloudResource",
+          "CloudAdmin",
+          "CloudMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Once (on the start date) or Monthly (every month from the start date's month, spread over each month's days).",
+      "title": "Repeats",
+      "defaultOnCreate": true,
+      "documentedDefault": "\"Monthly\"",
+      "allowedValues": [
+        "Once",
+        "Monthly"
+      ],
+      "example": "Monthly"
+    },
+    {
+      "name": "startDate",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateCloudResource",
+          "CloudAdmin",
+          "CloudMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadCloudResource",
+          "CloudAdmin",
+          "CloudMember",
+          "CloudViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditCloudResource",
+          "CloudAdmin",
+          "CloudMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "The day a one-off line item is for, or the first month a monthly one counts in (UTC).",
+      "title": "Start Date"
+    },
+    {
+      "name": "updatedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was updated.",
+      "title": "Updated At",
+      "volatile": true
+    },
+    {
+      "name": "version",
+      "sqlType": "int4",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Object version",
+      "title": "Version",
+      "hideColumnInDocumentation": true
+    }
+  ],
+  "relations": [
+    {
+      "propertyName": "cloudAccount",
+      "relationType": "many-to-one",
+      "targetTable": "CloudAccount",
+      "joinColumn": "cloudAccountId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "The account the line item is added to. Its cost views sort it as they sort the account's costs.",
+      "title": "Cloud Account",
+      "manyToOneRelationColumn": "cloudAccountId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateCloudResource",
+          "CloudAdmin",
+          "CloudMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadCloudResource",
+          "CloudAdmin",
+          "CloudMember",
+          "CloudViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditCloudResource",
+          "CloudAdmin",
+          "CloudMember"
+        ]
+      }
+    },
+    {
+      "propertyName": "cloudCostGroup",
+      "relationType": "many-to-one",
+      "targetTable": "CloudCostGroup",
+      "joinColumn": "cloudCostGroupId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "The cost group the line item is added to.",
+      "title": "Cost Group",
+      "manyToOneRelationColumn": "cloudCostGroupId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateCloudResource",
+          "CloudAdmin",
+          "CloudMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadCloudResource",
+          "CloudAdmin",
+          "CloudMember",
+          "CloudViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditCloudResource",
+          "CloudAdmin",
+          "CloudMember"
+        ]
+      }
+    },
+    {
+      "propertyName": "createdByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "createdByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to the user who created this line item.",
+      "title": "Created by User",
+      "manyToOneRelationColumn": "createdByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadCloudResource",
+          "CloudAdmin",
+          "CloudMember",
+          "CloudViewer"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "lastModifiedByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "lastModifiedByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
+      "title": "Last Modified by User",
+      "manyToOneRelationColumn": "lastModifiedByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "project",
+      "relationType": "many-to-one",
+      "targetTable": "Project",
+      "joinColumn": "projectId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "Relation to the project this line item belongs to.",
+      "title": "Project",
+      "manyToOneRelationColumn": "projectId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateCloudResource",
+          "CloudAdmin",
+          "CloudMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadCloudResource",
+          "CloudAdmin",
+          "CloudMember",
+          "CloudViewer"
+        ],
+        "update": []
+      }
+    }
+  ],
+  "indexes": [
+    {
+      "name": null,
+      "columns": [
+        "cloudAccountId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "cloudCostGroupId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "projectId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    }
+  ],
+  "tableDescription": "Charges and credits your clouds' bills do not carry, such as a share of a support contract or an internal markup, added to an account or a cost group for chargeback.",
+  "recordsInSentence": "cloud cost line items",
+  "fieldOrder": [
+    "_id",
+    "createdAt",
+    "updatedAt",
+    "deletedAt",
+    "version",
+    "createdByActorType",
+    "createdByActorId",
+    "lastModifiedAt",
+    "lastModifiedByActorType",
+    "lastModifiedByActorId",
+    "lastModifiedByUser",
+    "lastModifiedByUserId",
+    "project",
+    "projectId",
+    "name",
+    "description",
+    "kind",
+    "amount",
+    "currency",
+    "recurrence",
+    "startDate",
+    "endDate",
+    "cloudAccount",
+    "cloudAccountId",
+    "cloudCostGroup",
+    "cloudCostGroupId",
+    "createdByUser",
+    "createdByUserId"
+  ]
+}

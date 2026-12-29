@@ -1,0 +1,1902 @@
+{
+  "className": "ScheduledMaintenanceMeasurement",
+  "sourceFile": "packages/Common/Models/DatabaseModels/ScheduledMaintenanceMeasurement.ts",
+  "tableName": "ScheduledMaintenanceMeasurement",
+  "singularName": "Scheduled Maintenance Measurement",
+  "pluralName": "Scheduled Maintenance Measurements",
+  "crudApiPath": "/scheduled-maintenance-measurement",
+  "tenantColumn": "projectId",
+  "accessControlColumn": null,
+  "isMultiTenantQueryAllowed": false,
+  "allowUserQueryWithoutTenant": false,
+  "allowAccessIfSubscriptionIsUnpaid": false,
+  "hasTimeOrderedIds": false,
+  "isOperationalResource": false,
+  "requiresEnterprise": false,
+  "enableDocumentation": true,
+  "isMasterAdminApiDocs": false,
+  "enableMcp": false,
+  "enableAuditLog": true,
+  "enableWorkflow": {
+    "create": true,
+    "read": true,
+    "update": true,
+    "delete": true
+  },
+  "slugifyColumn": null,
+  "saveSlugToColumn": null,
+  "displayNameColumn": null,
+  "canAccessIfCanReadOn": null,
+  "currentUserCanAccessColumnBy": null,
+  "uniqueColumnsTogether": [],
+  "decorators": [
+    "CrudApiEndpoint",
+    "EnableDocumentation",
+    "EnableWorkflow",
+    "Entity",
+    "Index",
+    "ListOrderColumn",
+    "TableAccessControl",
+    "TableMetadata",
+    "TenantColumn"
+  ],
+  "tableAccessControl": {
+    "create": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "CreateScheduledMaintenanceMeasurement"
+    ],
+    "read": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "Viewer",
+      "ScheduledMaintenanceAdmin",
+      "ScheduledMaintenanceMember",
+      "ScheduledMaintenanceViewer",
+      "ReadScheduledMaintenanceMeasurement"
+    ],
+    "update": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "EditScheduledMaintenanceMeasurement"
+    ],
+    "delete": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "DeleteScheduledMaintenanceMeasurement"
+    ]
+  },
+  "tableBillingAccessControl": null,
+  "primaryKeys": [
+    "_id"
+  ],
+  "columns": [
+    {
+      "name": "_id",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": true,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "ID of this object",
+      "title": "ID"
+    },
+    {
+      "name": "aggregationType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": "Avg",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateScheduledMaintenanceMeasurement"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceMeasurement"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditScheduledMaintenanceMeasurement"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "How this measurement's chart sums up many maintenance events by default - Avg (the default), P50, P90, P95, P99, Max or Min. View Chart in the dashboard opens the chart this way. Sum is deliberately absent: adding durations up across maintenance events produces a number with no meaning.",
+      "title": "Aggregation Type",
+      "defaultOnCreate": true,
+      "documentedDefault": "\"Avg\"",
+      "allowedValues": [
+        "Avg",
+        "Max",
+        "Min",
+        "P50",
+        "P90",
+        "P95",
+        "P99"
+      ]
+    },
+    {
+      "name": "backfillCompletedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceMeasurement"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When the backfill of this measurement over existing maintenance events finished",
+      "title": "Backfill Completed At"
+    },
+    {
+      "name": "backfillCursorCreatedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceMeasurement"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "How far the backfill has walked this project, so a restart resumes instead of starting over.",
+      "title": "Backfill Cursor Created At"
+    },
+    {
+      "name": "backfillCursorId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceMeasurement"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "The ID of the last maintenance event the backfill worked out, which orders the events created at the same moment.",
+      "title": "Backfill Cursor ID"
+    },
+    {
+      "name": "backfillRequestedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceMeasurement"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When a backfill of this measurement over existing maintenance events was requested",
+      "title": "Backfill Requested At"
+    },
+    {
+      "name": "createdAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was created.",
+      "title": "Created At"
+    },
+    {
+      "name": "createdByActorId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the API key, workflow or MCP client authorization that created this object. Empty when a person or OneUptime itself created it.",
+      "title": "Created By Actor ID"
+    },
+    {
+      "name": "createdByActorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What created this object: User, ApiKey, Workflow, McpClient (for a person), MasterAdmin or System (OneUptime). Empty if made before it was recorded.",
+      "title": "Created By Actor Type",
+      "allowedValues": [
+        "User",
+        "ApiKey",
+        "Workflow",
+        "McpClient",
+        "MasterAdmin",
+        "System"
+      ],
+      "example": "ApiKey"
+    },
+    {
+      "name": "createdByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceMeasurement"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "User ID who created this object (if this object was created by a User)",
+      "title": "Created by User ID"
+    },
+    {
+      "name": "deletedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was deleted.",
+      "title": "Deleted At"
+    },
+    {
+      "name": "description",
+      "sqlType": "varchar",
+      "columnType": "Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "500",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateScheduledMaintenanceMeasurement"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceMeasurement"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditScheduledMaintenanceMeasurement"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Description of what this measurement means to your team",
+      "title": "Description"
+    },
+    {
+      "name": "endAnchorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateScheduledMaintenanceMeasurement"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceMeasurement"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditScheduledMaintenanceMeasurement"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Where the measurement ends - the moment the event was created, either end of the planned window, the start of its timeline, a specific state, or a state role.",
+      "title": "End Anchor Type",
+      "allowedValues": [
+        "Created At",
+        "Scheduled Starts At",
+        "Scheduled Ends At",
+        "Timeline Start",
+        "State Entered",
+        "State Role Entered"
+      ],
+      "example": "State Role Entered"
+    },
+    {
+      "name": "endScheduledMaintenanceStateId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateScheduledMaintenanceMeasurement"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceMeasurement"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditScheduledMaintenanceMeasurement"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "ID of the state whose entry ends this measurement, when the end anchor is a specific state",
+      "title": "End Scheduled Maintenance State ID"
+    },
+    {
+      "name": "endScheduledMaintenanceStateRole",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateScheduledMaintenanceMeasurement"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceMeasurement"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditScheduledMaintenanceMeasurement"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "The role of the state that ends this measurement (Scheduled, Ongoing, Ended or Resolved), when the end anchor is a state role. Resolving by role keeps working when a project renames or replaces the state.",
+      "title": "End Scheduled Maintenance State Role",
+      "allowedValues": [
+        "Scheduled",
+        "Ongoing",
+        "Ended",
+        "Resolved"
+      ],
+      "example": "Ended"
+    },
+    {
+      "name": "endStateOccurrence",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": "First",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateScheduledMaintenanceMeasurement"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceMeasurement"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditScheduledMaintenanceMeasurement"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Which entry to use when the end state is entered more than once - the first time it was entered, or the last.",
+      "title": "End State Occurrence",
+      "defaultOnCreate": true,
+      "documentedDefault": "\"First\"",
+      "allowedValues": [
+        "First",
+        "Last"
+      ]
+    },
+    {
+      "name": "isEnabled",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "true",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateScheduledMaintenanceMeasurement"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceMeasurement"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditScheduledMaintenanceMeasurement"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Whether maintenance events are measured by it. While it is off, its numbers are neither on charts nor on the events' pages, past ones included. They come back when it is on again.",
+      "title": "Is Enabled",
+      "defaultOnCreate": true,
+      "documentedDefault": "true"
+    },
+    {
+      "name": "isSystemDefined",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": true,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceMeasurement"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Whether this measurement was created by OneUptime rather than by your team",
+      "title": "Is System Defined",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "key",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateScheduledMaintenanceMeasurement"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceMeasurement"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Stable, machine readable identifier for this measurement, unique within the project: lowercase letters, numbers and hyphens. Leave it out and it is made from the name - Time to Start becomes time-to-start, with -2, -3 and so on added when another measurement already has it. It is part of the metric name, so it cannot be changed once the measurement is created; to rename a measurement, change the Name instead.",
+      "title": "Key",
+      "example": "time-to-start"
+    },
+    {
+      "name": "lastModifiedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When a person, an API key, a workflow or an MCP client last changed this object. OneUptime's own updates do not count. Empty until it is changed.",
+      "title": "Last Modified At"
+    },
+    {
+      "name": "lastModifiedByActorId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the API key, workflow or MCP client authorization that last changed this object. Empty when a person last changed it.",
+      "title": "Last Modified By Actor ID"
+    },
+    {
+      "name": "lastModifiedByActorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What last changed this object: User, ApiKey, Workflow, McpClient (for a person) or MasterAdmin. Empty until it is changed after it is created.",
+      "title": "Last Modified By Actor Type",
+      "allowedValues": [
+        "User",
+        "ApiKey",
+        "Workflow",
+        "McpClient",
+        "MasterAdmin",
+        "System"
+      ],
+      "example": "User"
+    },
+    {
+      "name": "lastModifiedByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
+      "title": "Last Modified by User ID"
+    },
+    {
+      "name": "metricName",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": true,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceMeasurement"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Name of the metric this measurement writes to, derived from the key as oneuptime.scheduled-maintenance.measurement.<key>",
+      "title": "Metric Name",
+      "example": "oneuptime.scheduled-maintenance.measurement.time-to-start"
+    },
+    {
+      "name": "name",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateScheduledMaintenanceMeasurement"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceMeasurement"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditScheduledMaintenanceMeasurement"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Human readable name of this measurement, such as Start Delay. This is what charts call it.",
+      "title": "Name",
+      "example": "Time to Start"
+    },
+    {
+      "name": "order",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "1",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateScheduledMaintenanceMeasurement"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceMeasurement"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditScheduledMaintenanceMeasurement"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Where this measurement appears in the list of measurements, lowest number first. A new measurement is added to the end of the list. Setting a number places it there and moves no other one: two at one number are read the older first. In the dashboard, drag the rows to reorder them.",
+      "title": "Order",
+      "defaultOnCreate": true
+    },
+    {
+      "name": "projectId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateScheduledMaintenanceMeasurement"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceMeasurement"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of your OneUptime Project in which this object belongs",
+      "title": "Project ID"
+    },
+    {
+      "name": "showOnScheduledMaintenanceView",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "true",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateScheduledMaintenanceMeasurement"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceMeasurement"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditScheduledMaintenanceMeasurement"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Whether this measurement is shown on the maintenance event page",
+      "title": "Show on Scheduled Maintenance View",
+      "defaultOnCreate": true,
+      "documentedDefault": "true"
+    },
+    {
+      "name": "startAnchorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateScheduledMaintenanceMeasurement"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceMeasurement"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditScheduledMaintenanceMeasurement"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Where the measurement starts - the moment the event was created, either end of the planned window, the start of its timeline, a specific state, or a state role.",
+      "title": "Start Anchor Type",
+      "allowedValues": [
+        "Created At",
+        "Scheduled Starts At",
+        "Scheduled Ends At",
+        "Timeline Start",
+        "State Entered",
+        "State Role Entered"
+      ],
+      "example": "Created At"
+    },
+    {
+      "name": "startScheduledMaintenanceStateId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateScheduledMaintenanceMeasurement"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceMeasurement"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditScheduledMaintenanceMeasurement"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "ID of the state whose entry starts this measurement, when the start anchor is a specific state",
+      "title": "Start Scheduled Maintenance State ID"
+    },
+    {
+      "name": "startScheduledMaintenanceStateRole",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateScheduledMaintenanceMeasurement"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceMeasurement"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditScheduledMaintenanceMeasurement"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "The role of the state that starts this measurement (Scheduled, Ongoing, Ended or Resolved), when the start anchor is a state role. Resolving by role keeps working when a project renames or replaces the state.",
+      "title": "Start Scheduled Maintenance State Role",
+      "allowedValues": [
+        "Scheduled",
+        "Ongoing",
+        "Ended",
+        "Resolved"
+      ],
+      "example": "Scheduled"
+    },
+    {
+      "name": "startStateOccurrence",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": "First",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateScheduledMaintenanceMeasurement"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceMeasurement"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditScheduledMaintenanceMeasurement"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Which entry to use when the start state is entered more than once - the first time it was entered, or the last.",
+      "title": "Start State Occurrence",
+      "defaultOnCreate": true,
+      "documentedDefault": "\"First\"",
+      "allowedValues": [
+        "First",
+        "Last"
+      ]
+    },
+    {
+      "name": "unit",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": "seconds",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateScheduledMaintenanceMeasurement"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceMeasurement"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditScheduledMaintenanceMeasurement"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "The unit this measurement's charts are in: seconds (the default), minutes, hours or days. Every value is worked out in seconds and stored that way on the maintenance event; each chart point is written in this unit, so a chart in hours reads 1.5 for an hour and a half. With seconds, charts show seconds, minutes, hours or days as the numbers grow. Changing it rewrites the measurement's chart points in the new unit. A value that is not a time unit charts in seconds.",
+      "title": "Unit",
+      "defaultOnCreate": true,
+      "documentedDefault": "\"seconds\""
+    },
+    {
+      "name": "updatedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was updated.",
+      "title": "Updated At",
+      "volatile": true
+    },
+    {
+      "name": "version",
+      "sqlType": "int4",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Object version",
+      "title": "Version",
+      "hideColumnInDocumentation": true
+    }
+  ],
+  "relations": [
+    {
+      "propertyName": "createdByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "createdByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to User who created this object (if this object was created by a User)",
+      "title": "Created by User",
+      "manyToOneRelationColumn": "createdByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceMeasurement"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "endScheduledMaintenanceState",
+      "relationType": "many-to-one",
+      "targetTable": "ScheduledMaintenanceState",
+      "joinColumn": "endScheduledMaintenanceStateId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "SET NULL",
+      "description": "The state whose entry ends this measurement, when the end anchor is a specific state",
+      "title": "End Scheduled Maintenance State",
+      "manyToOneRelationColumn": "endScheduledMaintenanceStateId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateScheduledMaintenanceMeasurement"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceMeasurement"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditScheduledMaintenanceMeasurement"
+        ]
+      }
+    },
+    {
+      "propertyName": "lastModifiedByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "lastModifiedByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
+      "title": "Last Modified by User",
+      "manyToOneRelationColumn": "lastModifiedByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "project",
+      "relationType": "many-to-one",
+      "targetTable": "Project",
+      "joinColumn": "projectId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "Relation to Project Resource in which this object belongs",
+      "title": "Project",
+      "manyToOneRelationColumn": "projectId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateScheduledMaintenanceMeasurement"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceMeasurement"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "startScheduledMaintenanceState",
+      "relationType": "many-to-one",
+      "targetTable": "ScheduledMaintenanceState",
+      "joinColumn": "startScheduledMaintenanceStateId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "SET NULL",
+      "description": "The state whose entry starts this measurement, when the start anchor is a specific state",
+      "title": "Start Scheduled Maintenance State",
+      "manyToOneRelationColumn": "startScheduledMaintenanceStateId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateScheduledMaintenanceMeasurement"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceMeasurement"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditScheduledMaintenanceMeasurement"
+        ]
+      }
+    }
+  ],
+  "indexes": [
+    {
+      "name": null,
+      "columns": [
+        "endScheduledMaintenanceStateId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "isEnabled"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "key"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "name"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "order"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "projectId",
+        "key"
+      ],
+      "unique": true,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "startScheduledMaintenanceStateId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    }
+  ],
+  "tableDescription": "A named duration between two points in a maintenance event's life, computed automatically for every event",
+  "listOrder": {
+    "column": "order",
+    "descending": false,
+    "singular": "scheduled maintenance measurement",
+    "plural": "scheduled maintenance measurements",
+    "parent": "project"
+  },
+  "recordsInSentence": "scheduled maintenance measurements",
+  "fieldOrder": [
+    "_id",
+    "createdAt",
+    "updatedAt",
+    "deletedAt",
+    "version",
+    "createdByActorType",
+    "createdByActorId",
+    "lastModifiedAt",
+    "lastModifiedByActorType",
+    "lastModifiedByActorId",
+    "lastModifiedByUser",
+    "lastModifiedByUserId",
+    "project",
+    "projectId",
+    "name",
+    "key",
+    "description",
+    "metricName",
+    "startAnchorType",
+    "endAnchorType",
+    "startScheduledMaintenanceState",
+    "startScheduledMaintenanceStateId",
+    "endScheduledMaintenanceState",
+    "endScheduledMaintenanceStateId",
+    "startScheduledMaintenanceStateRole",
+    "endScheduledMaintenanceStateRole",
+    "startStateOccurrence",
+    "endStateOccurrence",
+    "unit",
+    "aggregationType",
+    "isEnabled",
+    "showOnScheduledMaintenanceView",
+    "order",
+    "isSystemDefined",
+    "backfillRequestedAt",
+    "backfillCursorCreatedAt",
+    "backfillCursorId",
+    "backfillCompletedAt",
+    "createdByUser",
+    "createdByUserId"
+  ]
+}

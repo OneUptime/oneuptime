@@ -1,0 +1,1229 @@
+{
+  "className": "DataSecurityComplianceSetting",
+  "sourceFile": "packages/Common/Models/DatabaseModels/DataSecurityComplianceSetting.ts",
+  "tableName": "DataSecurityComplianceSetting",
+  "singularName": "Compliance Setting",
+  "pluralName": "Compliance Settings",
+  "crudApiPath": "/data-security-compliance-setting",
+  "tenantColumn": "projectId",
+  "accessControlColumn": null,
+  "isMultiTenantQueryAllowed": false,
+  "allowUserQueryWithoutTenant": false,
+  "allowAccessIfSubscriptionIsUnpaid": false,
+  "hasTimeOrderedIds": false,
+  "isOperationalResource": false,
+  "requiresEnterprise": false,
+  "enableDocumentation": true,
+  "isMasterAdminApiDocs": false,
+  "enableMcp": true,
+  "enableAuditLog": true,
+  "enableWorkflow": {
+    "create": false,
+    "read": false,
+    "update": false,
+    "delete": false
+  },
+  "slugifyColumn": null,
+  "saveSlugToColumn": null,
+  "displayNameColumn": null,
+  "canAccessIfCanReadOn": null,
+  "currentUserCanAccessColumnBy": null,
+  "uniqueColumnsTogether": [],
+  "decorators": [
+    "CrudApiEndpoint",
+    "EnableAuditLog",
+    "EnableDocumentation",
+    "EnableMCP",
+    "Entity",
+    "Index",
+    "TableAccessControl",
+    "TableBillingAccessControl",
+    "TableMetadata",
+    "TenantColumn"
+  ],
+  "tableAccessControl": {
+    "create": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "SecurityAdmin",
+      "SecurityMember",
+      "CreateDataSecurityCheckSetting"
+    ],
+    "read": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "SecurityAdmin",
+      "SecurityMember",
+      "SecurityViewer",
+      "ReadDataSecurityCheckSetting"
+    ],
+    "update": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "SecurityAdmin",
+      "SecurityMember",
+      "EditDataSecurityCheckSetting"
+    ],
+    "delete": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "SecurityAdmin",
+      "DeleteDataSecurityCheckSetting"
+    ]
+  },
+  "tableBillingAccessControl": {
+    "create": "Free",
+    "read": "Free",
+    "update": "Free",
+    "delete": "Free",
+    "readableBelowPlan": false,
+    "deleteStaysGated": false
+  },
+  "primaryKeys": [
+    "_id"
+  ],
+  "columns": [
+    {
+      "name": "_id",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": true,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "ID of this object",
+      "title": "ID"
+    },
+    {
+      "name": "createdAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was created.",
+      "title": "Created At"
+    },
+    {
+      "name": "createdByActorId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the API key, workflow or MCP client authorization that created this object. Empty when a person or OneUptime itself created it.",
+      "title": "Created By Actor ID"
+    },
+    {
+      "name": "createdByActorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What created this object: User, ApiKey, Workflow, McpClient (for a person), MasterAdmin or System (OneUptime). Empty if made before it was recorded.",
+      "title": "Created By Actor Type",
+      "allowedValues": [
+        "User",
+        "ApiKey",
+        "Workflow",
+        "McpClient",
+        "MasterAdmin",
+        "System"
+      ],
+      "example": "ApiKey"
+    },
+    {
+      "name": "createdByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadDataSecurityCheckSetting"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the user who created this compliance setting.",
+      "title": "Created By User ID"
+    },
+    {
+      "name": "deletedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was deleted.",
+      "title": "Deleted At"
+    },
+    {
+      "name": "expiresAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "CreateDataSecurityCheckSetting"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadDataSecurityCheckSetting"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "EditDataSecurityCheckSetting"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "For an accepted Kubernetes finding, when it fails again. Empty: it stays accepted until revoked.",
+      "title": "Expires At"
+    },
+    {
+      "name": "framework",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "CreateDataSecurityCheckSetting"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadDataSecurityCheckSetting"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "The compliance framework this setting changes for the resource. The Kubernetes frameworks are a Kubernetes cluster's only.",
+      "title": "Framework",
+      "allowedValues": [
+        "GDPR",
+        "CCPA",
+        "HIPAA",
+        "PCI DSS",
+        "SOC 2",
+        "ISO 27001",
+        "NIST CSF",
+        "LGPD",
+        "DPDP",
+        "PSS Baseline",
+        "PSS Restricted",
+        "CIS Kubernetes",
+        "NSA/CISA Hardening"
+      ]
+    },
+    {
+      "name": "isEnabled",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "CreateDataSecurityCheckSetting"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadDataSecurityCheckSetting"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "EditDataSecurityCheckSetting"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Whether the framework or requirement applies to the resource. Off takes the resource's data stores out of its scope, and for an accepted Kubernetes finding, accepts it.",
+      "title": "Enabled",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "lastModifiedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When a person, an API key, a workflow or an MCP client last changed this object. OneUptime's own updates do not count. Empty until it is changed.",
+      "title": "Last Modified At"
+    },
+    {
+      "name": "lastModifiedByActorId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the API key, workflow or MCP client authorization that last changed this object. Empty when a person last changed it.",
+      "title": "Last Modified By Actor ID"
+    },
+    {
+      "name": "lastModifiedByActorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What last changed this object: User, ApiKey, Workflow, McpClient (for a person) or MasterAdmin. Empty until it is changed after it is created.",
+      "title": "Last Modified By Actor Type",
+      "allowedValues": [
+        "User",
+        "ApiKey",
+        "Workflow",
+        "McpClient",
+        "MasterAdmin",
+        "System"
+      ],
+      "example": "User"
+    },
+    {
+      "name": "lastModifiedByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
+      "title": "Last Modified by User ID"
+    },
+    {
+      "name": "namespace",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "CreateDataSecurityCheckSetting"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadDataSecurityCheckSetting"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "For a Kubernetes cluster's PSS Baseline, PSS Restricted or CIS Kubernetes setting, the one namespace it is for. Empty for the whole resource.",
+      "title": "Namespace"
+    },
+    {
+      "name": "note",
+      "sqlType": "varchar",
+      "columnType": "Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "500",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "CreateDataSecurityCheckSetting"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadDataSecurityCheckSetting"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "EditDataSecurityCheckSetting"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Why it does not apply to the resource, or why the Kubernetes finding is accepted.",
+      "title": "Note"
+    },
+    {
+      "name": "objectKind",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "CreateDataSecurityCheckSetting"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadDataSecurityCheckSetting"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "For an accepted Kubernetes finding, the kind of the object it is accepted for: Deployment, DaemonSet, CronJob, ClusterRoleBinding and the others. Empty for a framework, a control or a namespace.",
+      "title": "Object Kind",
+      "allowedValues": [
+        "Deployment",
+        "StatefulSet",
+        "DaemonSet",
+        "ReplicaSet",
+        "Job",
+        "CronJob",
+        "DeploymentConfig",
+        "Pod",
+        "Role",
+        "ClusterRole",
+        "RoleBinding",
+        "ClusterRoleBinding",
+        "ServiceAccount",
+        "Namespace",
+        "Node"
+      ]
+    },
+    {
+      "name": "objectName",
+      "sqlType": "varchar",
+      "columnType": "Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "500",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "CreateDataSecurityCheckSetting"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadDataSecurityCheckSetting"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "For an accepted Kubernetes finding, the name of the object it is accepted for, as Kubernetes names it. Empty for a framework, a control or a namespace.",
+      "title": "Object Name"
+    },
+    {
+      "name": "projectId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "CreateDataSecurityCheckSetting"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadDataSecurityCheckSetting"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the project this compliance setting belongs to.",
+      "title": "Project ID"
+    },
+    {
+      "name": "requirement",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "CreateDataSecurityCheckSetting"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadDataSecurityCheckSetting"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "One requirement of the framework, as Data Security names it (for example Art. 32 or CC6.1). Empty for the whole framework.",
+      "title": "Requirement"
+    },
+    {
+      "name": "resourceId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "CreateDataSecurityCheckSetting"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadDataSecurityCheckSetting"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "The resource that turned the framework off.",
+      "title": "Resource ID"
+    },
+    {
+      "name": "resourceType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "CreateDataSecurityCheckSetting"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadDataSecurityCheckSetting"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "The kind of resource that turned the framework off.",
+      "title": "Resource Type",
+      "allowedValues": [
+        "KubernetesCluster",
+        "DockerHost",
+        "PodmanHost",
+        "DatabaseServer",
+        "CloudResource",
+        "Service"
+      ]
+    },
+    {
+      "name": "turnedOffAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadDataSecurityCheckSetting"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When the framework or requirement was last turned off for the resource, or the finding accepted. Empty while it applies.",
+      "title": "Turned Off At"
+    },
+    {
+      "name": "turnedOffByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadDataSecurityCheckSetting"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the user who last turned the framework or requirement off for the resource, or accepted the finding. Empty while it applies, or when an API key turned it off.",
+      "title": "Turned Off By User ID"
+    },
+    {
+      "name": "updatedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was updated.",
+      "title": "Updated At",
+      "volatile": true
+    },
+    {
+      "name": "version",
+      "sqlType": "int4",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Object version",
+      "title": "Version",
+      "hideColumnInDocumentation": true
+    }
+  ],
+  "relations": [
+    {
+      "propertyName": "createdByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "createdByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to the user who created this compliance setting.",
+      "title": "Created By User",
+      "manyToOneRelationColumn": "createdByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadDataSecurityCheckSetting"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "lastModifiedByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "lastModifiedByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
+      "title": "Last Modified by User",
+      "manyToOneRelationColumn": "lastModifiedByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "project",
+      "relationType": "many-to-one",
+      "targetTable": "Project",
+      "joinColumn": "projectId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "Relation to the project this compliance setting belongs to.",
+      "title": "Project",
+      "manyToOneRelationColumn": "projectId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "CreateDataSecurityCheckSetting"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadDataSecurityCheckSetting"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "turnedOffByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "turnedOffByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to the user who last turned the framework or requirement off for the resource, or accepted the finding.",
+      "title": "Turned Off By User",
+      "manyToOneRelationColumn": "turnedOffByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadDataSecurityCheckSetting"
+        ],
+        "update": []
+      }
+    }
+  ],
+  "indexes": [
+    {
+      "name": null,
+      "columns": [
+        "projectId",
+        "resourceType",
+        "resourceId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    }
+  ],
+  "tableDescription": "A compliance framework, or one of its requirements, a resource turned off for its own data stores.",
+  "recordsInSentence": "compliance settings",
+  "fieldOrder": [
+    "_id",
+    "createdAt",
+    "updatedAt",
+    "deletedAt",
+    "version",
+    "createdByActorType",
+    "createdByActorId",
+    "lastModifiedAt",
+    "lastModifiedByActorType",
+    "lastModifiedByActorId",
+    "lastModifiedByUser",
+    "lastModifiedByUserId",
+    "project",
+    "projectId",
+    "resourceType",
+    "resourceId",
+    "framework",
+    "requirement",
+    "namespace",
+    "objectKind",
+    "objectName",
+    "expiresAt",
+    "isEnabled",
+    "note",
+    "turnedOffByUser",
+    "turnedOffByUserId",
+    "turnedOffAt",
+    "createdByUser",
+    "createdByUserId"
+  ]
+}

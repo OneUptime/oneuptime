@@ -1,0 +1,2433 @@
+{
+  "className": "KubernetesCluster",
+  "sourceFile": "packages/Common/Models/DatabaseModels/KubernetesCluster.ts",
+  "tableName": "KubernetesCluster",
+  "singularName": "Kubernetes Cluster",
+  "pluralName": "Kubernetes Clusters",
+  "crudApiPath": "/kubernetes-cluster",
+  "tenantColumn": "projectId",
+  "accessControlColumn": "labels",
+  "isMultiTenantQueryAllowed": false,
+  "allowUserQueryWithoutTenant": false,
+  "allowAccessIfSubscriptionIsUnpaid": false,
+  "hasTimeOrderedIds": false,
+  "isOperationalResource": false,
+  "requiresEnterprise": false,
+  "enableDocumentation": true,
+  "isMasterAdminApiDocs": false,
+  "enableMcp": false,
+  "enableAuditLog": true,
+  "enableWorkflow": {
+    "create": false,
+    "read": false,
+    "update": false,
+    "delete": false
+  },
+  "slugifyColumn": "name",
+  "saveSlugToColumn": "slug",
+  "displayNameColumn": null,
+  "canAccessIfCanReadOn": null,
+  "currentUserCanAccessColumnBy": null,
+  "uniqueColumnsTogether": [],
+  "decorators": [
+    "AccessControlColumn",
+    "CrudApiEndpoint",
+    "EnableDocumentation",
+    "Entity",
+    "Index",
+    "SlugifyColumn",
+    "TableAccessControl",
+    "TableMetadata",
+    "TenantColumn"
+  ],
+  "tableAccessControl": {
+    "create": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "SettingsAdmin",
+      "SettingsMember",
+      "CreateKubernetesCluster",
+      "KubernetesAdmin",
+      "KubernetesMember"
+    ],
+    "read": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "Viewer",
+      "SettingsAdmin",
+      "SettingsMember",
+      "SettingsViewer",
+      "ReadKubernetesCluster",
+      "KubernetesAdmin",
+      "KubernetesMember",
+      "KubernetesViewer"
+    ],
+    "update": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "SettingsAdmin",
+      "SettingsMember",
+      "EditKubernetesCluster",
+      "KubernetesAdmin",
+      "KubernetesMember"
+    ],
+    "delete": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "SettingsAdmin",
+      "SettingsMember",
+      "DeleteKubernetesCluster",
+      "KubernetesAdmin",
+      "KubernetesMember"
+    ]
+  },
+  "tableBillingAccessControl": null,
+  "primaryKeys": [
+    "_id"
+  ],
+  "columns": [
+    {
+      "name": "_id",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": true,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "clusterIdentifier": "projectId"
+        }
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "ID of this object",
+      "title": "ID"
+    },
+    {
+      "name": "agentVersion",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": "always",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "clusterIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditKubernetesCluster",
+          "KubernetesAdmin"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Version of the OneUptime Kubernetes agent reporting telemetry, as self-reported via the oneuptime.agent.version resource attribute",
+      "title": "Agent Version",
+      "example": "1.0.0"
+    },
+    {
+      "name": "aiAccessConfiguredAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "clusterIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When OneUptime AI access to this cluster was first configured: by the in-cluster Runner's first registration, or by anyone saving an AI access setting. Set by the server; never cleared, so an in-cluster Runner that registers later never overwrites a setting an operator chose.",
+      "title": "AI Access Configured At"
+    },
+    {
+      "name": "aiAccessLastError",
+      "sqlType": "varchar",
+      "columnType": "Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "clusterIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "The most recent failure OneUptime AI hit while running kubectl on this cluster, kept until the next successful command. Set by the server.",
+      "title": "AI Access Last Error",
+      "volatile": true
+    },
+    {
+      "name": "aiAccessLastVerifiedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "clusterIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When a kubectl command from OneUptime AI last succeeded on this cluster. Set by the server.",
+      "title": "AI Access Last Verified At",
+      "volatile": true
+    },
+    {
+      "name": "aiAccessRunnerBoundAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "clusterIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When a Runner was first bound to this cluster for OneUptime AI access. Set by the server; never cleared, so a cluster whose Runner was cleared or deleted is not silently re-bound when the in-cluster Runner registers again.",
+      "title": "AI Access Runner Bound At"
+    },
+    {
+      "name": "aiAccessRunnerId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": "shared",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "clusterIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "ID of the in-cluster Runner an older Kubernetes agent chart installed on this cluster. Only this cluster's own in-cluster Runner can be bound. Binding it again needs Project Owner, Project Admin or Edit AI Rule; anyone who may edit the cluster can clear it.",
+      "title": "AI Access Runner ID"
+    },
+    {
+      "name": "aiAgentResetAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "clusterIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When this cluster's AI agent was last reset: its key stopped working at once, and it registers again by itself. Set by the server.",
+      "title": "AI Agent Reset At"
+    },
+    {
+      "name": "aiKubectlCommandAllowlist",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "clusterIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Optional JSON array of kubectl command patterns that Automatic mode may run without approval even though they are riskier changes, for example: [\"kubectl set image deployment/web * -n web\"]. A pattern is compared with the command word by word: * stands for exactly one word (an image, a name), never for extra objects, flags or a second -n, every flag the command uses must be written out in the pattern, and the leading \"kubectl\" is optional. At most 100 patterns of at most 500 characters each; a pattern that is not one kubectl command line is refused. Destructive commands (Denied tier) never run regardless, and a write in a protected namespace (kube-system, kube-public, kube-node-lease) or a node drain still needs a human. Adding a pattern needs Project Owner, Project Admin or Edit AI Rule; anyone who may edit the cluster can remove patterns or clear the list.",
+      "title": "AI kubectl Allowlist"
+    },
+    {
+      "name": "aiRemediationMode",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": "Disabled",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "shared",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "clusterIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Disabled: AI never proposes or runs a change on this cluster. RequireApproval: AI composes a kubectl plan and a human approves it with one click before anything runs. Any follow-up plan asks again. Automatic: AI runs safe changes without a human — each on ONE named object: rollout restart/undo/pause/resume of one workload, scale one workload above zero, delete one named pod, cordon/uncordon one node, label/annotate one pod or workload with unreserved keys. A riskier change (patch, set image, drain, taint, scale to zero, deleting workloads or jobs, anything touching several objects) never runs without one: when the round could only find riskier fixes it ends by proposing exactly those for one-click approval; when it also ran safe fixes, a riskier fix is proposed only if verification shows the safe ones did not recover the signal (the follow-up round, which asks). Shapes on the cluster's kubectl allowlist run on their own. BypassApproval: AI does not ask. Every change the policy allows — safe AND riskier — runs on its own, follow-up rounds included, except for what always asks (below). In EVERY mode, Bypass approval included: destructive commands (Denied tier) never run; a write in a protected namespace (kube-system, kube-public, kube-node-lease), a node drain, a node taint and a patch of a Node always need a human; the in-cluster Runner never changes its own namespace or anything outside the namespaces its chart may write; and an unattended run becomes a proposal when the hourly per-cluster circuit breaker trips or another unattended round already holds the cluster. Anyone who may edit the cluster can lower the mode (to Disabled, RequireApproval, or from BypassApproval to Automatic); raising it to Automatic or BypassApproval needs Project Owner, Project Admin or Edit AI Rule.",
+      "title": "AI Remediation Mode",
+      "defaultOnCreate": true,
+      "documentedDefault": "\"Disabled\"",
+      "allowedValues": [
+        "Disabled",
+        "RequireApproval",
+        "Automatic",
+        "BypassApproval"
+      ],
+      "example": "RequireApproval"
+    },
+    {
+      "name": "archivedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "clusterIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When was this Kubernetes cluster archived?",
+      "title": "Archived At"
+    },
+    {
+      "name": "archivedByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "clusterIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "User ID who archived this object (if this object was archived by a User)",
+      "title": "Archived by User ID"
+    },
+    {
+      "name": "clusterIdentifier",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "clusterIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Unique identifier for this cluster, sourced from the k8s.cluster.name OTel resource attribute",
+      "title": "Cluster Identifier",
+      "example": "production-us-east-1"
+    },
+    {
+      "name": "complianceSummary",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "always",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "clusterIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "How the cluster stood against the Pod Security Standards and the CIS Kubernetes Benchmark when it was last scored: each framework's score and failing controls. Set by the server.",
+      "title": "Compliance Summary",
+      "volatile": true
+    },
+    {
+      "name": "complianceSummaryDueAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "<fn>",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "always",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "clusterIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When the cluster's compliance summary is to be worked out again: when what it reads changed, or when the last one is old enough. Set by the server.",
+      "title": "Compliance Summary Due At",
+      "defaultOnCreate": true,
+      "volatile": true
+    },
+    {
+      "name": "complianceSummaryRefreshedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "always",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "clusterIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When the cluster's compliance summary was last worked out. Set by the server.",
+      "title": "Compliance Summary Refreshed At",
+      "volatile": true
+    },
+    {
+      "name": "createdAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "clusterIdentifier": "projectId"
+        }
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was created.",
+      "title": "Created At"
+    },
+    {
+      "name": "createdByActorId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "clusterIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the API key, workflow or MCP client authorization that created this object. Empty when a person or OneUptime itself created it.",
+      "title": "Created By Actor ID"
+    },
+    {
+      "name": "createdByActorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "clusterIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What created this object: User, ApiKey, Workflow, McpClient (for a person), MasterAdmin or System (OneUptime). Empty if made before it was recorded.",
+      "title": "Created By Actor Type",
+      "allowedValues": [
+        "User",
+        "ApiKey",
+        "Workflow",
+        "McpClient",
+        "MasterAdmin",
+        "System"
+      ],
+      "example": "ApiKey"
+    },
+    {
+      "name": "createdByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "clusterIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "User ID who created this object (if this object was created by a User)",
+      "title": "Created by User ID"
+    },
+    {
+      "name": "deletedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "clusterIdentifier": "projectId"
+        }
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was deleted.",
+      "title": "Deleted At"
+    },
+    {
+      "name": "description",
+      "sqlType": "varchar",
+      "columnType": "Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "500",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "clusterIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Friendly description for this Kubernetes cluster",
+      "title": "Description",
+      "example": "Production cluster running in US East region on EKS"
+    },
+    {
+      "name": "inventoryChangedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "clusterIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When an object of the cluster's inventory last appeared or went, or what one declares last changed. Used by OneUptime only.",
+      "title": "Inventory Changed At"
+    },
+    {
+      "name": "isAiInvestigationEnabled",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "true",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "shared",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "clusterIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "When on, OneUptime AI runs read-only kubectl commands (get, describe, logs, events, top, rollout status) on this cluster, through the cluster's Kubernetes AI agent, while investigating incidents and alerts linked to it, and uses their output, with secret values redacted, as evidence. Nothing is ever changed by an investigation. On by default. Anyone who may edit the cluster can turn it on or off.",
+      "title": "Let AI Investigate With kubectl",
+      "defaultOnCreate": true,
+      "documentedDefault": "true"
+    },
+    {
+      "name": "isArchived",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "clusterIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Is this Kubernetes cluster archived? Archived Kubernetes clusters are hidden from lists but keep collecting telemetry.",
+      "title": "Is Archived",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "lastModifiedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "clusterIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When a person, an API key, a workflow or an MCP client last changed this object. OneUptime's own updates do not count. Empty until it is changed.",
+      "title": "Last Modified At"
+    },
+    {
+      "name": "lastModifiedByActorId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "clusterIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the API key, workflow or MCP client authorization that last changed this object. Empty when a person last changed it.",
+      "title": "Last Modified By Actor ID"
+    },
+    {
+      "name": "lastModifiedByActorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "clusterIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What last changed this object: User, ApiKey, Workflow, McpClient (for a person) or MasterAdmin. Empty until it is changed after it is created.",
+      "title": "Last Modified By Actor Type",
+      "allowedValues": [
+        "User",
+        "ApiKey",
+        "Workflow",
+        "McpClient",
+        "MasterAdmin",
+        "System"
+      ],
+      "example": "User"
+    },
+    {
+      "name": "lastModifiedByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "clusterIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
+      "title": "Last Modified by User ID"
+    },
+    {
+      "name": "lastSeenAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": "always",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "clusterIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditKubernetesCluster",
+          "KubernetesAdmin"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "When metrics were last received from this cluster",
+      "title": "Last Seen At",
+      "volatile": true
+    },
+    {
+      "name": "name",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "clusterIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Friendly name for this Kubernetes cluster",
+      "title": "Name",
+      "defaultOnCreate": true,
+      "example": "production-us-east"
+    },
+    {
+      "name": "namespaceCount",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "0",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "always",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "clusterIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditKubernetesCluster",
+          "KubernetesAdmin"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Cached count of namespaces in this cluster",
+      "title": "Namespace Count",
+      "volatile": true
+    },
+    {
+      "name": "nodeCount",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "0",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "always",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "clusterIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditKubernetesCluster",
+          "KubernetesAdmin"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Cached count of nodes in this cluster",
+      "title": "Node Count",
+      "volatile": true
+    },
+    {
+      "name": "otelCollectorStatus",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": "disconnected",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": "always",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "clusterIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditKubernetesCluster",
+          "KubernetesAdmin"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Connection status of the OTel Collector agent (connected or disconnected)",
+      "title": "OTel Collector Status",
+      "volatile": true,
+      "example": "connected"
+    },
+    {
+      "name": "podCount",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "0",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "always",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "clusterIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditKubernetesCluster",
+          "KubernetesAdmin"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Cached count of pods in this cluster",
+      "title": "Pod Count",
+      "volatile": true
+    },
+    {
+      "name": "projectId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "clusterIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of your OneUptime Project in which this object belongs",
+      "title": "Project ID"
+    },
+    {
+      "name": "provider",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": "unknown",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": "after-create",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "clusterIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Cloud provider or platform running this cluster (EKS, GKE, AKS, self-managed, unknown)",
+      "title": "Provider",
+      "example": "EKS"
+    },
+    {
+      "name": "retainTelemetryDataForDays",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "clusterIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ]
+      },
+      "billingAccessControl": {
+        "create": "Scale",
+        "read": "Free",
+        "update": "Scale"
+      },
+      "description": "Number of days to retain telemetry data for this Kubernetes cluster. Leave blank to use the project-wide default.",
+      "title": "Retain Telemetry Data For Days"
+    },
+    {
+      "name": "slug",
+      "sqlType": "varchar",
+      "columnType": "Slug",
+      "nullable": false,
+      "primary": false,
+      "unique": true,
+      "length": "100",
+      "defaultValue": null,
+      "required": true,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "clusterIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Friendly globally unique name for your object",
+      "title": "Slug"
+    },
+    {
+      "name": "telemetryRetentionConfig",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "clusterIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ]
+      },
+      "billingAccessControl": {
+        "create": "Scale",
+        "read": "Free",
+        "update": "Scale"
+      },
+      "description": "Per-pillar retention overrides for this Kubernetes cluster (logs by severity, traces by status, metrics, profiles). Unset fields fall back to the cluster default, then the project's retention settings.",
+      "title": "Telemetry Data Retention Overrides"
+    },
+    {
+      "name": "updatedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "clusterIdentifier": "projectId"
+        }
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was updated.",
+      "title": "Updated At",
+      "volatile": true
+    },
+    {
+      "name": "version",
+      "sqlType": "int4",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "clusterIdentifier": "projectId"
+        }
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Object version",
+      "title": "Version",
+      "hideColumnInDocumentation": true
+    }
+  ],
+  "relations": [
+    {
+      "propertyName": "aiAccessRunner",
+      "relationType": "many-to-one",
+      "targetTable": "Runner",
+      "joinColumn": "aiAccessRunnerId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "SET NULL",
+      "description": "The in-cluster Runner an older Kubernetes agent chart installed, which binds itself here when it first registers (unless a Runner was bound here before) and runs OneUptime AI's kubectl while the cluster's Kubernetes AI agent is not online. Only this cluster's own in-cluster Runner can be bound. Binding it again needs Project Owner, Project Admin or Edit AI Rule; anyone who may edit the cluster can clear it.",
+      "title": "AI Access Runner",
+      "manyToOneRelationColumn": "aiAccessRunnerId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ]
+      }
+    },
+    {
+      "propertyName": "archivedByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "archivedByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to User who archived this object (if this object was archived by a User)",
+      "title": "Archived by User",
+      "manyToOneRelationColumn": "archivedByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "createdByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "createdByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to User who created this object (if this object was created by a User)",
+      "title": "Created by User",
+      "manyToOneRelationColumn": "createdByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "labels",
+      "relationType": "many-to-many",
+      "targetTable": "Label",
+      "joinColumn": null,
+      "joinTable": "KubernetesClusterLabel",
+      "nullable": true,
+      "onDelete": null,
+      "description": "Labels to group and filter by.",
+      "title": "Labels",
+      "serverOwned": "shared",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ]
+      }
+    },
+    {
+      "propertyName": "lastModifiedByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "lastModifiedByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
+      "title": "Last Modified by User",
+      "manyToOneRelationColumn": "lastModifiedByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "project",
+      "relationType": "many-to-one",
+      "targetTable": "Project",
+      "joinColumn": "projectId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "Relation to Project Resource in which this object belongs",
+      "title": "Project",
+      "manyToOneRelationColumn": "projectId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      }
+    }
+  ],
+  "indexes": [
+    {
+      "name": null,
+      "columns": [
+        "aiAccessRunnerId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "clusterIdentifier"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "isArchived",
+        "complianceSummaryDueAt"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "projectId",
+        "clusterIdentifier"
+      ],
+      "unique": true,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "projectId",
+        "isArchived"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": "IDX_kubernetes_cluster_slug",
+      "columns": [
+        "slug"
+      ],
+      "unique": true,
+      "whereClause": "\"deletedAt\" IS NULL",
+      "synchronize": true
+    }
+  ],
+  "tableDescription": "Kubernetes Clusters that are being monitored in this project. Each cluster is auto-discovered when the OneUptime kubernetes-agent sends metrics, or can be manually registered.",
+  "recordsInSentence": "Kubernetes clusters",
+  "fieldOrder": [
+    "_id",
+    "createdAt",
+    "updatedAt",
+    "deletedAt",
+    "version",
+    "createdByActorType",
+    "createdByActorId",
+    "lastModifiedAt",
+    "lastModifiedByActorType",
+    "lastModifiedByActorId",
+    "lastModifiedByUser",
+    "lastModifiedByUserId",
+    "project",
+    "projectId",
+    "name",
+    "slug",
+    "description",
+    "clusterIdentifier",
+    "provider",
+    "otelCollectorStatus",
+    "agentVersion",
+    "lastSeenAt",
+    "nodeCount",
+    "podCount",
+    "namespaceCount",
+    "createdByUser",
+    "createdByUserId",
+    "isArchived",
+    "archivedAt",
+    "archivedByUser",
+    "archivedByUserId",
+    "labels",
+    "retainTelemetryDataForDays",
+    "telemetryRetentionConfig",
+    "aiAccessRunner",
+    "aiAccessRunnerId",
+    "isAiInvestigationEnabled",
+    "aiRemediationMode",
+    "aiKubectlCommandAllowlist",
+    "aiAccessLastVerifiedAt",
+    "aiAccessLastError",
+    "aiAccessConfiguredAt",
+    "aiAgentResetAt",
+    "aiAccessRunnerBoundAt",
+    "complianceSummary",
+    "complianceSummaryRefreshedAt",
+    "complianceSummaryDueAt",
+    "inventoryChangedAt"
+  ]
+}

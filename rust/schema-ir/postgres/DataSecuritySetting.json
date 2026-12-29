@@ -1,0 +1,1793 @@
+{
+  "className": "DataSecuritySetting",
+  "sourceFile": "packages/Common/Models/DatabaseModels/DataSecuritySetting.ts",
+  "tableName": "DataSecuritySetting",
+  "singularName": "Data Security Setting",
+  "pluralName": "Data Security Settings",
+  "crudApiPath": "/data-security-setting",
+  "tenantColumn": "projectId",
+  "accessControlColumn": null,
+  "isMultiTenantQueryAllowed": false,
+  "allowUserQueryWithoutTenant": false,
+  "allowAccessIfSubscriptionIsUnpaid": false,
+  "hasTimeOrderedIds": false,
+  "isOperationalResource": false,
+  "requiresEnterprise": false,
+  "enableDocumentation": true,
+  "isMasterAdminApiDocs": false,
+  "enableMcp": true,
+  "enableAuditLog": true,
+  "enableWorkflow": {
+    "create": false,
+    "read": false,
+    "update": false,
+    "delete": false
+  },
+  "slugifyColumn": null,
+  "saveSlugToColumn": null,
+  "displayNameColumn": null,
+  "canAccessIfCanReadOn": null,
+  "currentUserCanAccessColumnBy": null,
+  "uniqueColumnsTogether": [],
+  "decorators": [
+    "CrudApiEndpoint",
+    "EnableAuditLog",
+    "EnableDocumentation",
+    "EnableMCP",
+    "Entity",
+    "Index",
+    "TableAccessControl",
+    "TableBillingAccessControl",
+    "TableMetadata",
+    "TenantColumn"
+  ],
+  "tableAccessControl": {
+    "create": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "SecurityAdmin",
+      "CreateDataSecuritySetting"
+    ],
+    "read": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "SecurityAdmin",
+      "SecurityMember",
+      "SecurityViewer",
+      "ReadDataSecuritySetting"
+    ],
+    "update": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "SecurityAdmin",
+      "EditDataSecuritySetting"
+    ],
+    "delete": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "SecurityAdmin",
+      "DeleteDataSecuritySetting"
+    ]
+  },
+  "tableBillingAccessControl": {
+    "create": "Free",
+    "read": "Free",
+    "update": "Free",
+    "delete": "Free",
+    "readableBelowPlan": false,
+    "deleteStaysGated": false
+  },
+  "primaryKeys": [
+    "_id"
+  ],
+  "columns": [
+    {
+      "name": "_id",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": true,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "ID of this object",
+      "title": "ID"
+    },
+    {
+      "name": "alertSeverityId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "CreateDataSecuritySetting"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadDataSecuritySetting"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "EditDataSecuritySetting"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "The severity of the alerts raised. The project's most severe when empty.",
+      "title": "Alert Severity ID"
+    },
+    {
+      "name": "allowedValues",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "CreateDataSecuritySetting"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadDataSecuritySetting"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "EditDataSecuritySetting"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Values that are never findings, such as your own support address.",
+      "title": "Never Sensitive"
+    },
+    {
+      "name": "auditEvidence",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "The paragraph under each framework requirement an auditor reads, as OneUptime AI drafted it and people edited it.",
+      "title": "Audit Evidence"
+    },
+    {
+      "name": "contentScanIntervalInHours",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "24",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "CreateDataSecuritySetting"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadDataSecuritySetting"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "EditDataSecuritySetting"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "How often a store's content is sampled again.",
+      "title": "Scan Every (Hours)",
+      "defaultOnCreate": true,
+      "documentedDefault": "24"
+    },
+    {
+      "name": "createdAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was created.",
+      "title": "Created At"
+    },
+    {
+      "name": "createdByActorId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the API key, workflow or MCP client authorization that created this object. Empty when a person or OneUptime itself created it.",
+      "title": "Created By Actor ID"
+    },
+    {
+      "name": "createdByActorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What created this object: User, ApiKey, Workflow, McpClient (for a person), MasterAdmin or System (OneUptime). Empty if made before it was recorded.",
+      "title": "Created By Actor Type",
+      "allowedValues": [
+        "User",
+        "ApiKey",
+        "Workflow",
+        "McpClient",
+        "MasterAdmin",
+        "System"
+      ],
+      "example": "ApiKey"
+    },
+    {
+      "name": "createdByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadDataSecuritySetting"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the user who created this settings.",
+      "title": "Created By User ID"
+    },
+    {
+      "name": "declareIncidentsForCriticalIssues",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "CreateDataSecuritySetting"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadDataSecuritySetting"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "EditDataSecuritySetting"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Declare an incident, which runs your incident process, when an issue opens as Critical or becomes Critical.",
+      "title": "Declare Incidents",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "deletedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was deleted.",
+      "title": "Deleted At"
+    },
+    {
+      "name": "disabledDataTypeIds",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "CreateDataSecuritySetting"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadDataSecuritySetting"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "EditDataSecuritySetting"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Built-in data types the project's scans do not look for.",
+      "title": "Data Types Turned Off"
+    },
+    {
+      "name": "incidentSeverityId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "CreateDataSecuritySetting"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadDataSecuritySetting"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "EditDataSecuritySetting"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "The severity of the incidents declared. The project's most severe when empty.",
+      "title": "Incident Severity ID"
+    },
+    {
+      "name": "isConfigurationScanEnabled",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "true",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "CreateDataSecuritySetting"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadDataSecuritySetting"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "EditDataSecuritySetting"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Read stores' configuration and access, and run the checks.",
+      "title": "Check Configuration",
+      "defaultOnCreate": true,
+      "documentedDefault": "true"
+    },
+    {
+      "name": "isContentScanEnabled",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "true",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "CreateDataSecuritySetting"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadDataSecuritySetting"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "EditDataSecuritySetting"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Sample stores' content for sensitive data, where the content permission was granted.",
+      "title": "Scan Content",
+      "defaultOnCreate": true,
+      "documentedDefault": "true"
+    },
+    {
+      "name": "isModelScanEnabled",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "true",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "CreateDataSecuritySetting"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadDataSecuritySetting"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "EditDataSecuritySetting"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Content scans read free text for people's names and street addresses with a small model that runs inside the scanner. No value leaves the scanner.",
+      "title": "Find Names And Street Addresses",
+      "defaultOnCreate": true,
+      "documentedDefault": "true"
+    },
+    {
+      "name": "isTelemetryModelScanEnabled",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "CreateDataSecuritySetting"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadDataSecuritySetting"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "EditDataSecuritySetting"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "With Find Names And Street Addresses on, the hourly telemetry scan also reads log bodies, exception messages and AI conversations with the model.",
+      "title": "Find Names And Street Addresses In Telemetry",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "isTelemetryScanEnabled",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "true",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "CreateDataSecuritySetting"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadDataSecuritySetting"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "EditDataSecuritySetting"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Sample the project's logs, traces, exceptions, replays and AI conversations for sensitive data.",
+      "title": "Scan Telemetry",
+      "defaultOnCreate": true,
+      "documentedDefault": "true"
+    },
+    {
+      "name": "keepMaskedSamples",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "true",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "CreateDataSecuritySetting"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadDataSecuritySetting"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "EditDataSecuritySetting"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Keep up to three masked samples with each finding. Off keeps counts only.",
+      "title": "Keep Masked Samples",
+      "defaultOnCreate": true,
+      "documentedDefault": "true"
+    },
+    {
+      "name": "lastModifiedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When a person, an API key, a workflow or an MCP client last changed this object. OneUptime's own updates do not count. Empty until it is changed.",
+      "title": "Last Modified At"
+    },
+    {
+      "name": "lastModifiedByActorId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the API key, workflow or MCP client authorization that last changed this object. Empty when a person last changed it.",
+      "title": "Last Modified By Actor ID"
+    },
+    {
+      "name": "lastModifiedByActorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What last changed this object: User, ApiKey, Workflow, McpClient (for a person) or MasterAdmin. Empty until it is changed after it is created.",
+      "title": "Last Modified By Actor Type",
+      "allowedValues": [
+        "User",
+        "ApiKey",
+        "Workflow",
+        "McpClient",
+        "MasterAdmin",
+        "System"
+      ],
+      "example": "User"
+    },
+    {
+      "name": "lastModifiedByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
+      "title": "Last Modified by User ID"
+    },
+    {
+      "name": "maxBytesPerObject",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "65536",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "CreateDataSecuritySetting"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadDataSecuritySetting"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "EditDataSecuritySetting"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "The most bytes read from one object.",
+      "title": "Bytes Per Object",
+      "defaultOnCreate": true,
+      "documentedDefault": "65536"
+    },
+    {
+      "name": "maxBytesPerScan",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "52428800",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "CreateDataSecuritySetting"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadDataSecuritySetting"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "EditDataSecuritySetting"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "The most bytes one content scan reads in all.",
+      "title": "Bytes Per Scan",
+      "defaultOnCreate": true,
+      "documentedDefault": "52428800"
+    },
+    {
+      "name": "maxObjectsPerScan",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "2000",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "CreateDataSecuritySetting"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadDataSecuritySetting"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "EditDataSecuritySetting"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "The most objects one content scan of a bucket reads.",
+      "title": "Objects Per Scan",
+      "defaultOnCreate": true,
+      "documentedDefault": "2000"
+    },
+    {
+      "name": "maxRowsPerTable",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "1000",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "CreateDataSecuritySetting"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadDataSecuritySetting"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "EditDataSecuritySetting"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "The most rows read from one table.",
+      "title": "Rows Per Table",
+      "defaultOnCreate": true,
+      "documentedDefault": "1000"
+    },
+    {
+      "name": "maxTablesPerScan",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "200",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "CreateDataSecuritySetting"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadDataSecuritySetting"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "EditDataSecuritySetting"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "The most tables one database scan reads.",
+      "title": "Tables Per Scan",
+      "defaultOnCreate": true,
+      "documentedDefault": "200"
+    },
+    {
+      "name": "notifyOwners",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "true",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "CreateDataSecuritySetting"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadDataSecuritySetting"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "EditDataSecuritySetting"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Tell a store's owners when an issue opens on it.",
+      "title": "Notify Owners",
+      "defaultOnCreate": true,
+      "documentedDefault": "true"
+    },
+    {
+      "name": "openCasesForCriticalIssues",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "true",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "CreateDataSecuritySetting"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadDataSecuritySetting"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "EditDataSecuritySetting"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Open a security case, grouped by store, when an issue opens as Critical or becomes Critical.",
+      "title": "Open Security Cases",
+      "defaultOnCreate": true,
+      "documentedDefault": "true"
+    },
+    {
+      "name": "projectId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "CreateDataSecuritySetting"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadDataSecuritySetting"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the project this settings belongs to.",
+      "title": "Project ID"
+    },
+    {
+      "name": "raiseAlertsForCriticalIssues",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "CreateDataSecuritySetting"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadDataSecuritySetting"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "EditDataSecuritySetting"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Raise an alert, which pages whoever is on call, when an issue opens as Critical or becomes Critical.",
+      "title": "Raise Alerts",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "telemetrySampleSize",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "500",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "CreateDataSecuritySetting"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadDataSecuritySetting"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "EditDataSecuritySetting"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "How many recent records of each service and signal a telemetry scan reads.",
+      "title": "Telemetry Sample Size",
+      "defaultOnCreate": true,
+      "documentedDefault": "500"
+    },
+    {
+      "name": "updatedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was updated.",
+      "title": "Updated At",
+      "volatile": true
+    },
+    {
+      "name": "version",
+      "sqlType": "int4",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Object version",
+      "title": "Version",
+      "hideColumnInDocumentation": true
+    }
+  ],
+  "relations": [
+    {
+      "propertyName": "alertSeverity",
+      "relationType": "many-to-one",
+      "targetTable": "AlertSeverity",
+      "joinColumn": "alertSeverityId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "SET NULL",
+      "description": "Relation to the severity of the alerts raised.",
+      "title": "Alert Severity",
+      "manyToOneRelationColumn": "alertSeverityId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "CreateDataSecuritySetting"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadDataSecuritySetting"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "EditDataSecuritySetting"
+        ]
+      }
+    },
+    {
+      "propertyName": "createdByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "createdByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to the user who created this settings.",
+      "title": "Created By User",
+      "manyToOneRelationColumn": "createdByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadDataSecuritySetting"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "incidentSeverity",
+      "relationType": "many-to-one",
+      "targetTable": "IncidentSeverity",
+      "joinColumn": "incidentSeverityId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "SET NULL",
+      "description": "Relation to the severity of the incidents declared.",
+      "title": "Incident Severity",
+      "manyToOneRelationColumn": "incidentSeverityId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "CreateDataSecuritySetting"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadDataSecuritySetting"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "EditDataSecuritySetting"
+        ]
+      }
+    },
+    {
+      "propertyName": "lastModifiedByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "lastModifiedByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
+      "title": "Last Modified by User",
+      "manyToOneRelationColumn": "lastModifiedByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "project",
+      "relationType": "many-to-one",
+      "targetTable": "Project",
+      "joinColumn": "projectId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "Relation to the project this settings belongs to.",
+      "title": "Project",
+      "manyToOneRelationColumn": "projectId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "CreateDataSecuritySetting"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadDataSecuritySetting"
+        ],
+        "update": []
+      }
+    }
+  ],
+  "indexes": [
+    {
+      "name": null,
+      "columns": [
+        "alertSeverityId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "incidentSeverityId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "projectId"
+      ],
+      "unique": true,
+      "whereClause": null,
+      "synchronize": true
+    }
+  ],
+  "tableDescription": "How Data Security runs in a project: what it scans, how much it reads, and what it does when it finds a Critical issue.",
+  "recordsInSentence": "data security settings",
+  "fieldOrder": [
+    "_id",
+    "createdAt",
+    "updatedAt",
+    "deletedAt",
+    "version",
+    "createdByActorType",
+    "createdByActorId",
+    "lastModifiedAt",
+    "lastModifiedByActorType",
+    "lastModifiedByActorId",
+    "lastModifiedByUser",
+    "lastModifiedByUserId",
+    "project",
+    "projectId",
+    "isConfigurationScanEnabled",
+    "isContentScanEnabled",
+    "isTelemetryScanEnabled",
+    "isModelScanEnabled",
+    "isTelemetryModelScanEnabled",
+    "keepMaskedSamples",
+    "openCasesForCriticalIssues",
+    "raiseAlertsForCriticalIssues",
+    "alertSeverity",
+    "alertSeverityId",
+    "declareIncidentsForCriticalIssues",
+    "incidentSeverity",
+    "incidentSeverityId",
+    "notifyOwners",
+    "maxObjectsPerScan",
+    "maxBytesPerObject",
+    "maxBytesPerScan",
+    "maxRowsPerTable",
+    "maxTablesPerScan",
+    "telemetrySampleSize",
+    "contentScanIntervalInHours",
+    "allowedValues",
+    "disabledDataTypeIds",
+    "auditEvidence",
+    "createdByUser",
+    "createdByUserId"
+  ]
+}

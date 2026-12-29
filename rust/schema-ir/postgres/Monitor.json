@@ -1,0 +1,4103 @@
+{
+  "className": "Monitor",
+  "sourceFile": "packages/Common/Models/DatabaseModels/Monitor.ts",
+  "tableName": "Monitor",
+  "singularName": "Monitor",
+  "pluralName": "Monitors",
+  "crudApiPath": "/monitor",
+  "tenantColumn": "projectId",
+  "accessControlColumn": "labels",
+  "isMultiTenantQueryAllowed": false,
+  "allowUserQueryWithoutTenant": false,
+  "allowAccessIfSubscriptionIsUnpaid": false,
+  "hasTimeOrderedIds": false,
+  "isOperationalResource": true,
+  "requiresEnterprise": false,
+  "enableDocumentation": true,
+  "isMasterAdminApiDocs": false,
+  "enableMcp": true,
+  "enableAuditLog": true,
+  "enableWorkflow": {
+    "create": true,
+    "read": true,
+    "update": true,
+    "delete": true
+  },
+  "slugifyColumn": "name",
+  "saveSlugToColumn": "slug",
+  "displayNameColumn": null,
+  "canAccessIfCanReadOn": null,
+  "currentUserCanAccessColumnBy": null,
+  "uniqueColumnsTogether": [],
+  "decorators": [
+    "AccessControlColumn",
+    "CrudApiEndpoint",
+    "EnableAuditLog",
+    "EnableDocumentation",
+    "EnableMCP",
+    "EnableWorkflow",
+    "Entity",
+    "Index",
+    "OperationalResource",
+    "SlugifyColumn",
+    "TableAccessControl",
+    "TableMetadata",
+    "TenantColumn"
+  ],
+  "tableAccessControl": {
+    "create": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "MonitorAdmin",
+      "MonitorMember",
+      "CreateProjectMonitor"
+    ],
+    "read": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "Viewer",
+      "MonitorAdmin",
+      "MonitorMember",
+      "MonitorViewer",
+      "ReadProjectMonitor"
+    ],
+    "update": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "MonitorAdmin",
+      "MonitorMember",
+      "EditProjectMonitor"
+    ],
+    "delete": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "MonitorAdmin",
+      "MonitorMember",
+      "DeleteProjectMonitor"
+    ]
+  },
+  "tableBillingAccessControl": null,
+  "primaryKeys": [
+    "_id"
+  ],
+  "columns": [
+    {
+      "name": "_id",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": true,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "ID of this object",
+      "title": "ID"
+    },
+    {
+      "name": "archivedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When this monitor was archived. Empty while it is not archived.",
+      "title": "Archived At"
+    },
+    {
+      "name": "archivedByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "User ID who archived this object (if this object was archived by a User)",
+      "title": "Archived by User ID"
+    },
+    {
+      "name": "autoProvisionedNetworkDeviceId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the Network Device that caused this monitor to be provisioned automatically",
+      "title": "Auto-Provisioned Network Device ID"
+    },
+    {
+      "name": "createdAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was created.",
+      "title": "Created At"
+    },
+    {
+      "name": "createdByActorId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the API key, workflow or MCP client authorization that created this object. Empty when a person or OneUptime itself created it.",
+      "title": "Created By Actor ID"
+    },
+    {
+      "name": "createdByActorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What created this object: User, ApiKey, Workflow, McpClient (for a person), MasterAdmin or System (OneUptime). Empty if made before it was recorded.",
+      "title": "Created By Actor Type",
+      "allowedValues": [
+        "User",
+        "ApiKey",
+        "Workflow",
+        "McpClient",
+        "MasterAdmin",
+        "System"
+      ],
+      "example": "ApiKey"
+    },
+    {
+      "name": "createdByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "User ID who created this object (if this object was created by a User)",
+      "title": "Created by User ID"
+    },
+    {
+      "name": "createdFromMonitorTemplateId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "always",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the Monitor Template this monitor was created from, kept when it is linked to another template or unlinked. Imports, auto import rules and alert policies never make that template's monitor again for the device this monitor checks. Empty for a monitor made from no template, and for one made before this was recorded that is still linked to its template.",
+      "title": "Created From Monitor Template ID"
+    },
+    {
+      "name": "currentMonitorStatusId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": "after-create",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "CreateProjectMonitor"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "EditProjectMonitor"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Whats the current status ID of this monitor?",
+      "title": "Current Monitor Status ID",
+      "defaultOnCreate": true
+    },
+    {
+      "name": "customFields",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "CreateProjectMonitor"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "EditProjectMonitor"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Custom Fields on this resource.",
+      "title": "Custom Fields"
+    },
+    {
+      "name": "deletedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was deleted.",
+      "title": "Deleted At"
+    },
+    {
+      "name": "description",
+      "sqlType": "text",
+      "columnType": "Very Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "CreateProjectMonitor"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "EditProjectMonitor"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Friendly description that will help you remember",
+      "title": "Description",
+      "example": "Monitors the health and availability of our main production API server"
+    },
+    {
+      "name": "disableActiveMonitoring",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "CreateProjectMonitor"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "EditProjectMonitor"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Disable active monitoring for this resource?",
+      "title": "Disable Monitoring",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "disableActiveMonitoringBecauseOfManualIncident",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "True while an open incident declared by hand pauses this monitor's checks: one that lists it and pauses monitoring, on a monitor that does not keep monitoring during incidents. Set by OneUptime; it cannot be written.",
+      "title": "Disable Monitoring because of Manual Incident",
+      "defaultOnCreate": true,
+      "documentedDefault": "false",
+      "volatile": true
+    },
+    {
+      "name": "disableActiveMonitoringBecauseOfScheduledMaintenanceEvent",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Disable Monitoring because of Ongoing Maintenance Event",
+      "title": "Disable Monitoring because of Ongoing Maintenance Event",
+      "defaultOnCreate": true,
+      "documentedDefault": "false",
+      "volatile": true
+    },
+    {
+      "name": "firstMeasuredAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When a check result, heartbeat, email, agent report or evaluation first reached this monitor. Empty while nothing has measured it yet: its status is then only the one every monitor is created in. A manual monitor, whose status a person sets, holds the time it was created.",
+      "title": "First Measured At"
+    },
+    {
+      "name": "incomingEmailCustomLocalPart",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": true,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "EditProjectMonitor"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "EditProjectMonitor"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "This field is for Incoming Email Monitor only. A custom name for this monitor's inbound email address: the part before the @, on the server's inbound email domain. While set, it replaces the generated monitor-{secret key} address. Must be unique across all monitors. Set to null to go back to the generated address.",
+      "title": "Incoming Email Custom Address",
+      "example": "nightly-backups"
+    },
+    {
+      "name": "incomingEmailMonitorHeartbeatCheckedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "This field is for Incoming Email monitor only. When was the last time we checked the heartbeat?",
+      "title": "When was the last time we checked the heartbeat for incoming email?",
+      "volatile": true
+    },
+    {
+      "name": "incomingEmailMonitorLastEmailReceivedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "This field is for Incoming Email Monitor only. When was the last email received?",
+      "title": "Incoming Email Monitor Last Email Received At",
+      "volatile": true
+    },
+    {
+      "name": "incomingEmailMonitorRequest",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "This field is for Incoming Email Monitor only. Last email data received.",
+      "title": "Incoming Email Monitor Request",
+      "volatile": true
+    },
+    {
+      "name": "incomingEmailSecretKey",
+      "sqlType": "text",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": true,
+      "hashed": false,
+      "secret": true,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "EditProjectMonitor"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "EditProjectMonitor"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "This field is for Incoming Email Monitor only. Secret Key used to generate unique email address.",
+      "title": "Incoming Email Secret Key"
+    },
+    {
+      "name": "incomingEmailSecretKeyHash",
+      "sqlType": "varchar",
+      "columnType": "Hashed String",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "255",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "The lookup hash of incomingEmailSecretKey, which a request that presents the key finds this record by. OneUptime writes it with every write of the key; nobody reads or writes it through the API.",
+      "title": "Incoming Email Secret Key Hash",
+      "hideColumnInDocumentation": true
+    },
+    {
+      "name": "incomingMonitorRequest",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "The latest request this monitor received, as its logs keep it: secrets masked, and no headers or body when it keeps no request content.",
+      "title": "Incoming Monitor Request",
+      "volatile": true
+    },
+    {
+      "name": "incomingMonitorRequestAsReceived",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "The latest request as it came, for the heartbeat check to judge again. Only the server reads it.",
+      "title": "Incoming Monitor Request As Received",
+      "hideColumnInDocumentation": true
+    },
+    {
+      "name": "incomingRequestMonitorHeartbeatCheckedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "always",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "CreateProjectMonitor"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "This field is for Incoming Request monitor only. When was the last time we checked the heartbeat?",
+      "title": "When was the last time we checked the heartbeat for incoming request?",
+      "volatile": true
+    },
+    {
+      "name": "incomingRequestSecretKey",
+      "sqlType": "text",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": true,
+      "hashed": false,
+      "secret": true,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "EditProjectMonitor"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "EditProjectMonitor"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "This field is for Incoming Request Monitor only. Secret Key to authenticate the request.",
+      "title": "Incoming Request Secret Key"
+    },
+    {
+      "name": "incomingRequestSecretKeyHash",
+      "sqlType": "varchar",
+      "columnType": "Hashed String",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "255",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "The lookup hash of incomingRequestSecretKey, which a request that presents the key finds this record by. OneUptime writes it with every write of the key; nobody reads or writes it through the API.",
+      "title": "Incoming Request Secret Key Hash",
+      "hideColumnInDocumentation": true
+    },
+    {
+      "name": "incomingRequestWithoutSecretAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "About when this Incoming Request monitor last received a request without a valid incoming request secret, to the nearest five minutes - refused if its project requires one. Recorded only while the project has a secret.",
+      "title": "Last Request Without Secret At",
+      "volatile": true
+    },
+    {
+      "name": "incomingRequestWithoutSecretReason",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Why the request in Last Request Without Secret At had no valid secret: it sent none, or one that is not one of the project's.",
+      "title": "Last Request Without Secret Reason",
+      "volatile": true,
+      "allowedValues": [
+        "No Secret",
+        "Wrong Secret",
+        "Secret Not For Monitor",
+        "Expired Signature"
+      ],
+      "example": "No Secret"
+    },
+    {
+      "name": "incomingRequestWithSecretAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "About when this Incoming Request monitor last received a request that sent one of its project's incoming request secrets, to the nearest five minutes. Empty until one does.",
+      "title": "Last Request With Secret At",
+      "volatile": true
+    },
+    {
+      "name": "isAllProbesDisconnectedFromThisMonitor",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "All Probes Disconnected From This Monitor. Is this monitor not being monitored?",
+      "title": "All Probes Disconnected From This Monitor",
+      "defaultOnCreate": true,
+      "documentedDefault": "false",
+      "volatile": true
+    },
+    {
+      "name": "isArchived",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "CreateProjectMonitor"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "EditProjectMonitor"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Archived monitors are hidden from monitor lists and status pages, are not checked, and open no incidents or alerts. Unarchiving resumes monitoring.",
+      "title": "Is Archived",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "isNoProbeEnabledOnThisMonitor",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "No Probe Enabled On This Monitor. Is this monitor not being monitored?",
+      "title": "No Probe Enabled On This Monitor",
+      "defaultOnCreate": true,
+      "documentedDefault": "false",
+      "volatile": true
+    },
+    {
+      "name": "isOwnerNotifiedOfResourceCreation",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": true,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Are owners notified of when this resource is created?",
+      "title": "Are Owners Notified Of Resource Creation?",
+      "hideColumnInDocumentation": true,
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "keepMonitoringDuringIncidents",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "CreateProjectMonitor"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "EditProjectMonitor"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Keep checking this monitor while an incident declared by hand is open on it. Off, such an incident pauses its checks until the incident is resolved.",
+      "title": "Keep Monitoring During Incidents",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "keepResponseContent",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "true",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "CreateProjectMonitor"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "EditProjectMonitor"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Keep the response part that matched, and the response body and headers, in this monitor's logs and on its incidents and alerts. Secrets are masked either way.",
+      "title": "Keep Response Content",
+      "defaultOnCreate": true,
+      "documentedDefault": "true"
+    },
+    {
+      "name": "lastModifiedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When a person, an API key, a workflow or an MCP client last changed this object. OneUptime's own updates do not count. Empty until it is changed.",
+      "title": "Last Modified At"
+    },
+    {
+      "name": "lastModifiedByActorId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the API key, workflow or MCP client authorization that last changed this object. Empty when a person last changed it.",
+      "title": "Last Modified By Actor ID"
+    },
+    {
+      "name": "lastModifiedByActorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What last changed this object: User, ApiKey, Workflow, McpClient (for a person) or MasterAdmin. Empty until it is changed after it is created.",
+      "title": "Last Modified By Actor Type",
+      "allowedValues": [
+        "User",
+        "ApiKey",
+        "Workflow",
+        "McpClient",
+        "MasterAdmin",
+        "System"
+      ],
+      "example": "User"
+    },
+    {
+      "name": "lastModifiedByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
+      "title": "Last Modified by User ID"
+    },
+    {
+      "name": "minimumProbeAgreement",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "CreateProjectMonitor"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "EditProjectMonitor"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Minimum number of probes that must agree on a status before the monitor status changes. If null, all enabled and connected probes must agree.",
+      "title": "Minimum Probe Agreement"
+    },
+    {
+      "name": "monitoringInterval",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "CreateProjectMonitor"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "EditProjectMonitor"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "How often would you like OneUptime to monitor this resource? A 5-field cron expression, not a label: \"*/5 * * * *\" is every five minutes.",
+      "title": "Monitoring Interval",
+      "example": "*/5 * * * *"
+    },
+    {
+      "name": "monitorSteps",
+      "sqlType": "jsonb",
+      "columnType": "Monitor Steps",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "CreateProjectMonitor"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "EditProjectMonitor"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "What the monitor checks, and the criteria that judge each result. The Dashboard shows a step's criteria on the monitor's Criteria page.",
+      "title": "Monitor Steps"
+    },
+    {
+      "name": "monitorTemplateId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "CreateProjectMonitor"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "EditProjectMonitor"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "ID of the Monitor Template this monitor is linked to. Null for a monitor linked to no template.",
+      "title": "Monitor Template ID"
+    },
+    {
+      "name": "monitorType",
+      "sqlType": "varchar",
+      "columnType": "Monitor Type",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "CreateProjectMonitor"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What is the type of this monitor? Website? API? etc.",
+      "title": "Monitor Type"
+    },
+    {
+      "name": "name",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "CreateProjectMonitor"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "EditProjectMonitor"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Any friendly name for this monitor",
+      "title": "Name",
+      "example": "Production API Server"
+    },
+    {
+      "name": "networkAlertPolicyId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the Network Alert Policy that provisioned this monitor, when one did",
+      "title": "Network Alert Policy ID"
+    },
+    {
+      "name": "networkDeviceId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "CreateProjectMonitor"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "EditProjectMonitor"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "ID of the network device this monitor checks, when a person made it for that device. Null for a monitor that checks no device, and for one an import made (see Auto-Provisioned Network Device ID).",
+      "title": "Network Device ID"
+    },
+    {
+      "name": "networkDeviceTieSource",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Who set Network Device: Automatic (OneUptime, by the address the monitor checks seen from its probes) or Person. OneUptime updates an automatic one when the monitor's probes change, and never one a person set. Empty on a monitor tied before this was recorded.",
+      "title": "Network Device Set By",
+      "allowedValues": [
+        "Automatic",
+        "Person"
+      ],
+      "example": "Automatic"
+    },
+    {
+      "name": "noProbeCanCheckReason",
+      "sqlType": "text",
+      "columnType": "Very Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Why none of this monitor's probes can check it, as the probe says it: a synthetic monitor needs a probe with a browser to run it in, and a Ping or IP monitor one that can send pings or hears from the host otherwise. Its status is then the last one recorded. Set and cleared by OneUptime; empty while a probe checks the monitor.",
+      "title": "Why No Probe Can Check This Monitor",
+      "volatile": true
+    },
+    {
+      "name": "postUpdatesToWorkspaceChannels",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Post Updates To Workspace Channel Name",
+      "title": "Post Updates To Workspace Channel Name"
+    },
+    {
+      "name": "probeMonitorSteps",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "always",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "The monitor's steps as a probe is handed them: without their criteria, with the flags a probe reads in their place. Kept by OneUptime from Monitor Steps and emptied whenever those change. Never exposed via the API.",
+      "title": "Probe Monitor Steps",
+      "hideColumnInDocumentation": true
+    },
+    {
+      "name": "probeMonitorStepsVersion",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "always",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Which version of OneUptime's probe steps Probe Monitor Steps were made by. Kept by OneUptime. Never exposed via the API.",
+      "title": "Probe Monitor Steps Version",
+      "hideColumnInDocumentation": true
+    },
+    {
+      "name": "projectId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "CreateProjectMonitor"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of your OneUptime Project in which this object belongs",
+      "title": "Project ID"
+    },
+    {
+      "name": "releasedFromNetworkAlertPolicyId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "always",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the Network Alert Policy that made this monitor and let it go when a person moved it to another template or unlinked it. The policy never makes another monitor for the device this monitor checks. Empty for a monitor no policy let go.",
+      "title": "Released From Network Alert Policy ID"
+    },
+    {
+      "name": "serverMonitorRequestReceivedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "always",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "CreateProjectMonitor"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "This field is for Server Monitor only. When was the last time we received a request?",
+      "title": "Server Monitor Request Received At",
+      "volatile": true
+    },
+    {
+      "name": "serverMonitorResponse",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "always",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "CreateProjectMonitor"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Server Monitor Response for Server Monitor",
+      "title": "Server Monitor Response",
+      "volatile": true
+    },
+    {
+      "name": "serverMonitorSecretKey",
+      "sqlType": "text",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": true,
+      "hashed": false,
+      "secret": true,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "EditProjectMonitor"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "EditProjectMonitor"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "This field is for Server Monitor only. Secret Key to authenticate the request.",
+      "title": "Server Monitor Secret Key"
+    },
+    {
+      "name": "serverMonitorSecretKeyHash",
+      "sqlType": "varchar",
+      "columnType": "Hashed String",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "255",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "The lookup hash of serverMonitorSecretKey, which a request that presents the key finds this record by. OneUptime writes it with every write of the key; nobody reads or writes it through the API.",
+      "title": "Server Monitor Secret Key Hash",
+      "hideColumnInDocumentation": true
+    },
+    {
+      "name": "slug",
+      "sqlType": "varchar",
+      "columnType": "Slug",
+      "nullable": false,
+      "primary": false,
+      "unique": true,
+      "length": "100",
+      "defaultValue": null,
+      "required": true,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Friendly globally unique name for your object",
+      "title": "Slug"
+    },
+    {
+      "name": "telemetryMonitorLastMonitorAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "always",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "CreateProjectMonitor"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "This field is for Telemetry Monitor only. When was the last time we monitored?",
+      "title": "Telemetry Monitor Last Monitor At",
+      "volatile": true
+    },
+    {
+      "name": "telemetryMonitorNextMonitorAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "always",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "CreateProjectMonitor"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "This field is for Telemetry Monitor only. When is the next time we should monitor?",
+      "title": "Telemetry Monitor Next Monitor At",
+      "volatile": true
+    },
+    {
+      "name": "updatedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was updated.",
+      "title": "Updated At",
+      "volatile": true
+    },
+    {
+      "name": "version",
+      "sqlType": "int4",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Object version",
+      "title": "Version",
+      "hideColumnInDocumentation": true
+    }
+  ],
+  "relations": [
+    {
+      "propertyName": "archivedByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "archivedByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to User who archived this object (if this object was archived by a User)",
+      "title": "Archived by User",
+      "manyToOneRelationColumn": "archivedByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "autoProvisionedNetworkDevice",
+      "relationType": "many-to-one",
+      "targetTable": "NetworkDevice",
+      "joinColumn": "autoProvisionedNetworkDeviceId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "RESTRICT",
+      "description": "Network Device that caused this monitor to be provisioned automatically",
+      "title": "Auto-Provisioned Network Device",
+      "manyToOneRelationColumn": "autoProvisionedNetworkDeviceId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "cephClusters",
+      "relationType": "many-to-many",
+      "targetTable": "CephCluster",
+      "joinColumn": null,
+      "joinTable": "MonitorCephCluster",
+      "nullable": true,
+      "onDelete": null,
+      "description": "Ceph clusters this monitor watches. Incidents and alerts it creates are linked to them, so OneUptime AI can investigate and fix them there.",
+      "title": "Ceph Clusters",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "CreateProjectMonitor"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "EditProjectMonitor"
+        ]
+      }
+    },
+    {
+      "propertyName": "cloudResources",
+      "relationType": "many-to-many",
+      "targetTable": "CloudResource",
+      "joinColumn": null,
+      "joinTable": "MonitorCloudResource",
+      "nullable": true,
+      "onDelete": null,
+      "description": "Cloud resources this monitor watches. Incidents and alerts it creates are linked to them.",
+      "title": "Cloud Resources",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "CreateProjectMonitor"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "EditProjectMonitor"
+        ]
+      }
+    },
+    {
+      "propertyName": "createdByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "createdByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to User who created this object (if this object was created by a User)",
+      "title": "Created by User",
+      "manyToOneRelationColumn": "createdByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "currentMonitorStatus",
+      "relationType": "many-to-one",
+      "targetTable": "MonitorStatus",
+      "joinColumn": "currentMonitorStatusId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Whats the current status of this monitor?",
+      "title": "Current Monitor Status",
+      "manyToOneRelationColumn": "currentMonitorStatusId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "CreateProjectMonitor"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "EditProjectMonitor"
+        ]
+      }
+    },
+    {
+      "propertyName": "databaseServers",
+      "relationType": "many-to-many",
+      "targetTable": "DatabaseServer",
+      "joinColumn": null,
+      "joinTable": "MonitorDatabaseServer",
+      "nullable": true,
+      "onDelete": null,
+      "description": "Databases this monitor watches. Incidents and alerts it creates are linked to them, so OneUptime AI can investigate and fix them there.",
+      "title": "Databases",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "CreateProjectMonitor"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "EditProjectMonitor"
+        ]
+      }
+    },
+    {
+      "propertyName": "dependsOnMonitors",
+      "relationType": "many-to-many",
+      "targetTable": "Monitor",
+      "joinColumn": null,
+      "joinTable": "MonitorDependency",
+      "nullable": true,
+      "onDelete": null,
+      "description": "Parent monitors this monitor depends on. When a parent is offline (or in one of the configured suppression statuses), alerts and incidents from this monitor are suppressed at creation time — the monitor keeps evaluating and its status timeline still updates.",
+      "title": "Depends On Monitors",
+      "serverOwned": "shared",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "CreateProjectMonitor"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "EditProjectMonitor"
+        ]
+      }
+    },
+    {
+      "propertyName": "dockerHosts",
+      "relationType": "many-to-many",
+      "targetTable": "DockerHost",
+      "joinColumn": null,
+      "joinTable": "MonitorDockerHost",
+      "nullable": true,
+      "onDelete": null,
+      "description": "Docker hosts this monitor watches. Incidents and alerts it creates are linked to them, so OneUptime AI can investigate and fix them there.",
+      "title": "Docker Hosts",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "CreateProjectMonitor"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "EditProjectMonitor"
+        ]
+      }
+    },
+    {
+      "propertyName": "dockerSwarmClusters",
+      "relationType": "many-to-many",
+      "targetTable": "DockerSwarmCluster",
+      "joinColumn": null,
+      "joinTable": "MonitorDockerSwarmCluster",
+      "nullable": true,
+      "onDelete": null,
+      "description": "Docker Swarm clusters this monitor watches. Incidents and alerts it creates are linked to them, so OneUptime AI can investigate and fix them there.",
+      "title": "Docker Swarm Clusters",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "CreateProjectMonitor"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "EditProjectMonitor"
+        ]
+      }
+    },
+    {
+      "propertyName": "hosts",
+      "relationType": "many-to-many",
+      "targetTable": "Host",
+      "joinColumn": null,
+      "joinTable": "MonitorHost",
+      "nullable": true,
+      "onDelete": null,
+      "description": "Hosts this monitor watches. Incidents and alerts it creates are linked to them, so OneUptime AI can investigate and fix them there.",
+      "title": "Hosts",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "CreateProjectMonitor"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "EditProjectMonitor"
+        ]
+      }
+    },
+    {
+      "propertyName": "iotFleets",
+      "relationType": "many-to-many",
+      "targetTable": "IoTFleet",
+      "joinColumn": null,
+      "joinTable": "MonitorIoTFleet",
+      "nullable": true,
+      "onDelete": null,
+      "description": "IoT fleets this monitor watches. Incidents and alerts it creates are linked to them, so OneUptime AI can investigate and fix them there.",
+      "title": "IoT Fleets",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "CreateProjectMonitor"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "EditProjectMonitor"
+        ]
+      }
+    },
+    {
+      "propertyName": "kubernetesClusters",
+      "relationType": "many-to-many",
+      "targetTable": "KubernetesCluster",
+      "joinColumn": null,
+      "joinTable": "MonitorKubernetesCluster",
+      "nullable": true,
+      "onDelete": null,
+      "description": "Kubernetes clusters this monitor watches. Incidents and alerts it creates are linked to them, so OneUptime AI can investigate and fix them there.",
+      "title": "Kubernetes Clusters",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "CreateProjectMonitor"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "EditProjectMonitor"
+        ]
+      }
+    },
+    {
+      "propertyName": "labels",
+      "relationType": "many-to-many",
+      "targetTable": "Label",
+      "joinColumn": null,
+      "joinTable": "MonitorLabel",
+      "nullable": true,
+      "onDelete": null,
+      "description": "Labels to group and filter by.",
+      "title": "Labels",
+      "serverOwned": "shared",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "CreateProjectMonitor"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "EditProjectMonitor"
+        ]
+      }
+    },
+    {
+      "propertyName": "lastModifiedByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "lastModifiedByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
+      "title": "Last Modified by User",
+      "manyToOneRelationColumn": "lastModifiedByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "monitorTemplate",
+      "relationType": "many-to-one",
+      "targetTable": "MonitorTemplate",
+      "joinColumn": "monitorTemplateId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "SET NULL",
+      "description": "The template this monitor is linked to. The template's sync buttons copy its configuration onto the monitors linked to it.",
+      "title": "Monitor Template",
+      "manyToOneRelationColumn": "monitorTemplateId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "CreateProjectMonitor"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "networkAlertPolicy",
+      "relationType": "many-to-one",
+      "targetTable": "NetworkAlertPolicy",
+      "joinColumn": "networkAlertPolicyId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "SET NULL",
+      "description": "The Network Alert Policy that provisioned this monitor, when one did. A policy owns the monitors it creates: it removes them when a device leaves the policy's scope or the policy is deleted, and it never touches monitors it did not create. System-managed.",
+      "title": "Network Alert Policy",
+      "manyToOneRelationColumn": "networkAlertPolicyId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "networkDevice",
+      "relationType": "many-to-one",
+      "targetTable": "NetworkDevice",
+      "joinColumn": "networkDeviceId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "SET NULL",
+      "description": "The network device this monitor checks. It is listed on the device's pages, and imports and auto import rules count it so the device never gets a second monitor of the same kind.",
+      "title": "Network Device",
+      "manyToOneRelationColumn": "networkDeviceId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "CreateProjectMonitor"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "EditProjectMonitor"
+        ]
+      }
+    },
+    {
+      "propertyName": "openStackClouds",
+      "relationType": "many-to-many",
+      "targetTable": "OpenStackCloud",
+      "joinColumn": null,
+      "joinTable": "MonitorOpenStackCloud",
+      "nullable": true,
+      "onDelete": null,
+      "description": "OpenStack clouds this monitor watches. Incidents and alerts it creates are linked to them, so OneUptime AI can investigate and fix them there.",
+      "title": "OpenStack Clouds",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "CreateProjectMonitor"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "EditProjectMonitor"
+        ]
+      }
+    },
+    {
+      "propertyName": "podmanHosts",
+      "relationType": "many-to-many",
+      "targetTable": "PodmanHost",
+      "joinColumn": null,
+      "joinTable": "MonitorPodmanHost",
+      "nullable": true,
+      "onDelete": null,
+      "description": "Podman hosts this monitor watches. Incidents and alerts it creates are linked to them, so OneUptime AI can investigate and fix them there.",
+      "title": "Podman Hosts",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "CreateProjectMonitor"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "EditProjectMonitor"
+        ]
+      }
+    },
+    {
+      "propertyName": "project",
+      "relationType": "many-to-one",
+      "targetTable": "Project",
+      "joinColumn": "projectId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "Relation to Project Resource in which this object belongs",
+      "title": "Project",
+      "manyToOneRelationColumn": "projectId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "CreateProjectMonitor"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "proxmoxClusters",
+      "relationType": "many-to-many",
+      "targetTable": "ProxmoxCluster",
+      "joinColumn": null,
+      "joinTable": "MonitorProxmoxCluster",
+      "nullable": true,
+      "onDelete": null,
+      "description": "Proxmox clusters this monitor watches. Incidents and alerts it creates are linked to them, so OneUptime AI can investigate and fix them there.",
+      "title": "Proxmox Clusters",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "CreateProjectMonitor"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "EditProjectMonitor"
+        ]
+      }
+    },
+    {
+      "propertyName": "services",
+      "relationType": "many-to-many",
+      "targetTable": "Service",
+      "joinColumn": null,
+      "joinTable": "MonitorService",
+      "nullable": true,
+      "onDelete": null,
+      "description": "Services this monitor watches. Incidents and alerts it creates are linked to them, so OneUptime AI can investigate and fix them there.",
+      "title": "Services",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "CreateProjectMonitor"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "EditProjectMonitor"
+        ]
+      }
+    },
+    {
+      "propertyName": "storageArrays",
+      "relationType": "many-to-many",
+      "targetTable": "StorageArray",
+      "joinColumn": null,
+      "joinTable": "MonitorStorageArray",
+      "nullable": true,
+      "onDelete": null,
+      "description": "Storage arrays this monitor watches. Incidents and alerts it creates are linked to them.",
+      "title": "Storage Arrays",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "CreateProjectMonitor"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "EditProjectMonitor"
+        ]
+      }
+    },
+    {
+      "propertyName": "suppressAlertsWhenParentMonitorStatuses",
+      "relationType": "many-to-many",
+      "targetTable": "MonitorStatus",
+      "joinColumn": null,
+      "joinTable": "MonitorDependencySuppressionStatus",
+      "nullable": true,
+      "onDelete": null,
+      "description": "Parent monitor statuses that suppress this monitor's alerts and incidents. When empty, statuses flagged as offline suppress (the default). Only used when Depends On Monitors is set.",
+      "title": "Suppress Alerts When Parent Monitor Status Is",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "CreateProjectMonitor"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "EditProjectMonitor"
+        ]
+      }
+    },
+    {
+      "propertyName": "vmwareVCenters",
+      "relationType": "many-to-many",
+      "targetTable": "VMwareVCenter",
+      "joinColumn": null,
+      "joinTable": "MonitorVMwareVCenter",
+      "nullable": true,
+      "onDelete": null,
+      "description": "VMware vCenters this monitor watches. Incidents and alerts it creates are linked to them, so OneUptime AI can investigate and fix them there.",
+      "title": "vCenters",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "CreateProjectMonitor"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "EditProjectMonitor"
+        ]
+      }
+    },
+    {
+      "propertyName": "xcpNgPools",
+      "relationType": "many-to-many",
+      "targetTable": "XcpNgPool",
+      "joinColumn": null,
+      "joinTable": "MonitorXcpNgPool",
+      "nullable": true,
+      "onDelete": null,
+      "description": "XCP-ng pools this monitor watches. Incidents and alerts it creates are linked to them.",
+      "title": "XCP-ng Pools",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "CreateProjectMonitor"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "EditProjectMonitor"
+        ]
+      }
+    }
+  ],
+  "indexes": [
+    {
+      "name": null,
+      "columns": [
+        "_id"
+      ],
+      "unique": false,
+      "whereClause": "\"isArchived\" = false AND \"disableActiveMonitoring\" = false AND \"disableActiveMonitoringBecauseOfManualIncident\" = false AND \"disableActiveMonitoringBecauseOfScheduledMaintenanceEvent\" = false AND \"deletedAt\" IS NULL",
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "autoProvisionedNetworkDeviceId"
+      ],
+      "unique": false,
+      "whereClause": "\"autoProvisionedNetworkDeviceId\" IS NOT NULL",
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "createdAt",
+        "_id"
+      ],
+      "unique": false,
+      "whereClause": "\"isOwnerNotifiedOfResourceCreation\" = false AND \"deletedAt\" IS NULL",
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "currentMonitorStatusId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "incomingEmailSecretKey"
+      ],
+      "unique": false,
+      "whereClause": "\"incomingEmailSecretKey\" NOT LIKE 'U2FsdGVkX1%'",
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "incomingEmailSecretKeyHash"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "incomingRequestSecretKey"
+      ],
+      "unique": false,
+      "whereClause": "\"incomingRequestSecretKey\" NOT LIKE 'U2FsdGVkX1%'",
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "incomingRequestSecretKeyHash"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "monitorTemplateId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "monitorType",
+        "_id"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "name"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "networkAlertPolicyId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "projectId"
+      ],
+      "unique": false,
+      "whereClause": "\"disableActiveMonitoring\" = true AND \"isArchived\" = false AND \"deletedAt\" IS NULL",
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "projectId"
+      ],
+      "unique": false,
+      "whereClause": "\"isNoProbeEnabledOnThisMonitor\" = true AND \"isArchived\" = false AND \"deletedAt\" IS NULL",
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "projectId"
+      ],
+      "unique": false,
+      "whereClause": "\"isAllProbesDisconnectedFromThisMonitor\" = true AND \"isArchived\" = false AND \"deletedAt\" IS NULL",
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "projectId",
+        "isArchived",
+        "createdAt"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "serverMonitorSecretKey"
+      ],
+      "unique": false,
+      "whereClause": "\"serverMonitorSecretKey\" NOT LIKE 'U2FsdGVkX1%'",
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "serverMonitorSecretKeyHash"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": "IDX_monitor_auto_provisioned_device_template_unique",
+      "columns": [
+        "autoProvisionedNetworkDeviceId",
+        "monitorTemplateId"
+      ],
+      "unique": true,
+      "whereClause": "\"deletedAt\" IS NULL AND \"autoProvisionedNetworkDeviceId\" IS NOT NULL AND \"monitorTemplateId\" IS NOT NULL",
+      "synchronize": true
+    },
+    {
+      "name": "IDX_monitor_network_device",
+      "columns": [
+        "networkDeviceId"
+      ],
+      "unique": false,
+      "whereClause": "\"networkDeviceId\" IS NOT NULL",
+      "synchronize": true
+    },
+    {
+      "name": "IDX_MONITOR_PROJECT_NAME_KEY",
+      "columns": [
+        "projectId",
+        "name"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": false
+    }
+  ],
+  "tableDescription": "Monitor is anything that monitors your API, Websites, IP, Network or more. You can also create static monitor that does not monitor anything.",
+  "recordsInSentence": "monitors",
+  "fieldOrder": [
+    "_id",
+    "createdAt",
+    "updatedAt",
+    "deletedAt",
+    "version",
+    "createdByActorType",
+    "createdByActorId",
+    "lastModifiedAt",
+    "lastModifiedByActorType",
+    "lastModifiedByActorId",
+    "lastModifiedByUser",
+    "lastModifiedByUserId",
+    "project",
+    "projectId",
+    "name",
+    "description",
+    "slug",
+    "createdByUser",
+    "createdByUserId",
+    "isArchived",
+    "archivedAt",
+    "archivedByUser",
+    "archivedByUserId",
+    "labels",
+    "dependsOnMonitors",
+    "suppressAlertsWhenParentMonitorStatuses",
+    "hosts",
+    "kubernetesClusters",
+    "dockerHosts",
+    "podmanHosts",
+    "proxmoxClusters",
+    "xcpNgPools",
+    "openStackClouds",
+    "vmwareVCenters",
+    "cephClusters",
+    "storageArrays",
+    "cloudResources",
+    "dockerSwarmClusters",
+    "iotFleets",
+    "databaseServers",
+    "services",
+    "monitorTemplate",
+    "monitorTemplateId",
+    "createdFromMonitorTemplateId",
+    "releasedFromNetworkAlertPolicyId",
+    "autoProvisionedNetworkDevice",
+    "autoProvisionedNetworkDeviceId",
+    "networkDevice",
+    "networkDeviceId",
+    "networkDeviceTieSource",
+    "networkAlertPolicy",
+    "networkAlertPolicyId",
+    "monitorType",
+    "currentMonitorStatus",
+    "currentMonitorStatusId",
+    "monitorSteps",
+    "probeMonitorSteps",
+    "probeMonitorStepsVersion",
+    "monitoringInterval",
+    "customFields",
+    "isOwnerNotifiedOfResourceCreation",
+    "disableActiveMonitoring",
+    "keepResponseContent",
+    "incomingRequestMonitorHeartbeatCheckedAt",
+    "telemetryMonitorNextMonitorAt",
+    "telemetryMonitorLastMonitorAt",
+    "firstMeasuredAt",
+    "disableActiveMonitoringBecauseOfScheduledMaintenanceEvent",
+    "disableActiveMonitoringBecauseOfManualIncident",
+    "keepMonitoringDuringIncidents",
+    "serverMonitorRequestReceivedAt",
+    "serverMonitorSecretKey",
+    "serverMonitorSecretKeyHash",
+    "incomingRequestSecretKey",
+    "incomingRequestSecretKeyHash",
+    "incomingMonitorRequest",
+    "incomingMonitorRequestAsReceived",
+    "incomingRequestWithSecretAt",
+    "incomingRequestWithoutSecretAt",
+    "incomingRequestWithoutSecretReason",
+    "incomingEmailSecretKey",
+    "incomingEmailSecretKeyHash",
+    "incomingEmailCustomLocalPart",
+    "incomingEmailMonitorLastEmailReceivedAt",
+    "incomingEmailMonitorRequest",
+    "incomingEmailMonitorHeartbeatCheckedAt",
+    "serverMonitorResponse",
+    "isAllProbesDisconnectedFromThisMonitor",
+    "isNoProbeEnabledOnThisMonitor",
+    "noProbeCanCheckReason",
+    "minimumProbeAgreement",
+    "postUpdatesToWorkspaceChannels"
+  ]
+}

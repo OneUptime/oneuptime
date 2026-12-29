@@ -4,7 +4,6 @@
 //! the `Workflow` queue the worker runtime reads.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Read as _;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -1635,26 +1634,21 @@ fn the_private_records_and_their_parts_are_nodes() -> TestResult {
         .collect();
     assert_eq!(ours, node_parts);
 
-    let mut ir = String::new();
-    flate2::read::GzDecoder::new(std::fs::File::open(
-        root.join("rust/schema-ir/schema-ir.json.gz"),
-    )?)
-    .read_to_string(&mut ir)?;
-    let ir: Value = serde_json::from_str(&ir)?;
+    let ir = ou_schema_ir::SchemaIrDocument::from_path(
+        &root.join(ou_schema_ir::DEFAULT_SCHEMA_IR_REL_PATH),
+    )?;
     let mut read_through = BTreeSet::new();
-    for model in ir["postgresModels"].as_array().ok_or("the models")? {
-        let Some(relation) = model["canAccessIfCanReadOn"].as_str() else {
+    for model in &ir.postgres_models {
+        let Some(relation) = model.can_access_if_can_read_on.as_deref() else {
             continue;
         };
-        let target = model["relations"]
-            .as_array()
-            .ok_or("its relations")?
+        let target = model
+            .relations
             .iter()
-            .find(|candidate| candidate["propertyName"] == json!(relation))
-            .and_then(|candidate| candidate["targetTable"].as_str());
+            .find(|candidate| candidate.property_name == relation)
+            .map(|candidate| candidate.target_table.as_str());
         if target.is_some_and(|target| PRIVATE_RECORD_KINDS.contains(&target)) {
-            let table = model["tableName"].as_str().ok_or("its table")?;
-            read_through.insert((table.to_string(), relation.to_string()));
+            read_through.insert((model.table_name.clone(), relation.to_string()));
         }
     }
     let ours: BTreeSet<(String, String)> = READ_THROUGH

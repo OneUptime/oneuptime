@@ -1,0 +1,2668 @@
+{
+  "className": "IncidentEpisode",
+  "sourceFile": "packages/Common/Models/DatabaseModels/IncidentEpisode.ts",
+  "tableName": "IncidentEpisode",
+  "singularName": "Incident Episode",
+  "pluralName": "Incident Episodes",
+  "crudApiPath": "/incident-episode",
+  "tenantColumn": "projectId",
+  "accessControlColumn": "labels",
+  "isMultiTenantQueryAllowed": true,
+  "allowUserQueryWithoutTenant": false,
+  "allowAccessIfSubscriptionIsUnpaid": false,
+  "hasTimeOrderedIds": false,
+  "isOperationalResource": false,
+  "requiresEnterprise": false,
+  "enableDocumentation": true,
+  "isMasterAdminApiDocs": false,
+  "enableMcp": false,
+  "enableAuditLog": true,
+  "enableWorkflow": {
+    "create": true,
+    "read": true,
+    "update": true,
+    "delete": true
+  },
+  "slugifyColumn": null,
+  "saveSlugToColumn": null,
+  "displayNameColumn": null,
+  "canAccessIfCanReadOn": null,
+  "currentUserCanAccessColumnBy": null,
+  "uniqueColumnsTogether": [],
+  "decorators": [
+    "AccessControlColumn",
+    "CrudApiEndpoint",
+    "EnableDocumentation",
+    "EnableWorkflow",
+    "Entity",
+    "Index",
+    "MultiTenentQueryAllowed",
+    "TableAccessControl",
+    "TableMetadata",
+    "TenantColumn"
+  ],
+  "tableAccessControl": {
+    "create": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "IncidentAdmin",
+      "IncidentMember",
+      "CreateIncidentEpisode"
+    ],
+    "read": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "Viewer",
+      "IncidentAdmin",
+      "IncidentMember",
+      "IncidentViewer",
+      "ReadIncidentEpisode"
+    ],
+    "update": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "IncidentAdmin",
+      "IncidentMember",
+      "EditIncidentEpisode"
+    ],
+    "delete": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "IncidentAdmin",
+      "IncidentMember",
+      "DeleteIncidentEpisode"
+    ]
+  },
+  "tableBillingAccessControl": null,
+  "primaryKeys": [
+    "_id"
+  ],
+  "columns": [
+    {
+      "name": "_id",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": true,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "ID of this object",
+      "title": "ID"
+    },
+    {
+      "name": "allIncidentsResolvedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadIncidentEpisode"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When all incidents in this episode were first detected as resolved. Used for resolve delay calculation.",
+      "title": "All Incidents Resolved At"
+    },
+    {
+      "name": "assignedToTeamId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateIncidentEpisode"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadIncidentEpisode"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditIncidentEpisode"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Team ID that is assigned to this episode",
+      "title": "Assigned To Team ID"
+    },
+    {
+      "name": "assignedToUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateIncidentEpisode"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadIncidentEpisode"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditIncidentEpisode"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "User ID who is assigned to this episode",
+      "title": "Assigned To User ID"
+    },
+    {
+      "name": "createdAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was created.",
+      "title": "Created At"
+    },
+    {
+      "name": "createdByActorId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the API key, workflow or MCP client authorization that created this object. Empty when a person or OneUptime itself created it.",
+      "title": "Created By Actor ID"
+    },
+    {
+      "name": "createdByActorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What created this object: User, ApiKey, Workflow, McpClient (for a person), MasterAdmin or System (OneUptime). Empty if made before it was recorded.",
+      "title": "Created By Actor Type",
+      "allowedValues": [
+        "User",
+        "ApiKey",
+        "Workflow",
+        "McpClient",
+        "MasterAdmin",
+        "System"
+      ],
+      "example": "ApiKey"
+    },
+    {
+      "name": "createdByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadIncidentEpisode"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "User ID who created this object (if this object was created by a User)",
+      "title": "Created by User ID"
+    },
+    {
+      "name": "currentIncidentStateId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "after-create",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateIncidentEpisode"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadIncidentEpisode"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditIncidentEpisode"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Current Incident State ID",
+      "title": "Current Incident State ID",
+      "defaultOnCreate": true
+    },
+    {
+      "name": "declaredAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateIncidentEpisode"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadIncidentEpisode"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditIncidentEpisode"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "When this episode was declared",
+      "title": "Declared At"
+    },
+    {
+      "name": "deletedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was deleted.",
+      "title": "Deleted At"
+    },
+    {
+      "name": "description",
+      "sqlType": "text",
+      "columnType": "Markdown",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "shared",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateIncidentEpisode"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadIncidentEpisode"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditIncidentEpisode"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Description of this incident episode. This is in markdown format.",
+      "title": "Description"
+    },
+    {
+      "name": "descriptionTemplate",
+      "sqlType": "varchar",
+      "columnType": "Very Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "always",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateIncidentEpisode"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadIncidentEpisode"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Template used to generate the episode description. Stored for dynamic variable updates.",
+      "title": "Description Template"
+    },
+    {
+      "name": "episodeNumber",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "always",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateIncidentEpisode"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadIncidentEpisode"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Auto-incrementing episode number per project",
+      "title": "Episode Number"
+    },
+    {
+      "name": "episodeNumberWithPrefix",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadIncidentEpisode"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Episode number with prefix (e.g., 'IE-42' or '#42')",
+      "title": "Episode Number With Prefix"
+    },
+    {
+      "name": "firstPagedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadIncidentEpisode"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When an on-call policy or a direct page first notified someone about this episode. Empty until someone is paged. Set by OneUptime.",
+      "title": "First Paged At"
+    },
+    {
+      "name": "groupingKey",
+      "sqlType": "varchar",
+      "columnType": "Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "500",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "always",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateIncidentEpisode"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadIncidentEpisode"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Key used for grouping incidents into this episode. Generated from the Group By settings of the matching rule. When a private incident opened the episode, its title is in the key only as a keyed hash.",
+      "title": "Grouping Key"
+    },
+    {
+      "name": "incidentCount",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "0",
+      "required": true,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadIncidentEpisode"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Denormalized count of incidents in this episode",
+      "title": "Incident Count",
+      "defaultOnCreate": true,
+      "documentedDefault": "0",
+      "volatile": true
+    },
+    {
+      "name": "incidentGroupingRuleId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "always",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateIncidentEpisode"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadIncidentEpisode"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the Incident Grouping Rule that created this episode (if applicable)",
+      "title": "Incident Grouping Rule ID"
+    },
+    {
+      "name": "incidentSeverityId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "shared",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateIncidentEpisode"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadIncidentEpisode"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditIncidentEpisode"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Incident Severity ID",
+      "title": "Incident Severity ID"
+    },
+    {
+      "name": "isManuallyCreated",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateIncidentEpisode"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadIncidentEpisode"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Whether this episode was manually created vs auto-created by a rule",
+      "title": "Is Manually Created?",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "isOnCallPolicyExecuted",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadIncidentEpisode"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Whether the on-call policy has been executed for this episode",
+      "title": "Is On-Call Policy Executed?",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "isOwnerNotifiedOfEpisodeCreation",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadIncidentEpisode"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Are owners notified when this episode is created?",
+      "title": "Are Owners Notified Of Episode Creation?",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "isPrivate",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "shared",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateIncidentEpisode"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadIncidentEpisode"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditIncidentEpisode"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "If true, this incident episode is only visible to its owners (users in 'owner users' and members of 'owner teams'), Project Admins, and Project Owners.",
+      "title": "Is Private?",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "isVisibleOnStatusPage",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateIncidentEpisode"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadIncidentEpisode"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditIncidentEpisode"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Should this episode be visible on the status page?",
+      "title": "Visible on Status Page",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "lastIncidentAddedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "always",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateIncidentEpisode"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadIncidentEpisode"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditIncidentEpisode"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "When the last incident was added to this episode",
+      "title": "Last Incident Added At",
+      "volatile": true
+    },
+    {
+      "name": "lastModifiedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When a person, an API key, a workflow or an MCP client last changed this object. OneUptime's own updates do not count. Empty until it is changed.",
+      "title": "Last Modified At"
+    },
+    {
+      "name": "lastModifiedByActorId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the API key, workflow or MCP client authorization that last changed this object. Empty when a person last changed it.",
+      "title": "Last Modified By Actor ID"
+    },
+    {
+      "name": "lastModifiedByActorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What last changed this object: User, ApiKey, Workflow, McpClient (for a person) or MasterAdmin. Empty until it is changed after it is created.",
+      "title": "Last Modified By Actor Type",
+      "allowedValues": [
+        "User",
+        "ApiKey",
+        "Workflow",
+        "McpClient",
+        "MasterAdmin",
+        "System"
+      ],
+      "example": "User"
+    },
+    {
+      "name": "lastModifiedByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
+      "title": "Last Modified by User ID"
+    },
+    {
+      "name": "onCallPoliciesStartedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Internal: when the episode's create started its on-call policies, so that no later run of its create's steps runs one of them again.",
+      "title": "On-Call Policies Started At",
+      "hideColumnInDocumentation": true
+    },
+    {
+      "name": "postmortemNote",
+      "sqlType": "text",
+      "columnType": "Markdown",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateIncidentEpisode"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadIncidentEpisode"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditIncidentEpisode"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "User-documented postmortem summary for this episode",
+      "title": "Postmortem Note"
+    },
+    {
+      "name": "postUpdatesToWorkspaceChannels",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "always",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateIncidentEpisode"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadIncidentEpisode"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditIncidentEpisode"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Workspace channels to post episode updates to (e.g., Slack, Microsoft Teams)",
+      "title": "Post Updates to Workspace Channels"
+    },
+    {
+      "name": "projectId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateIncidentEpisode"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadIncidentEpisode"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of your OneUptime Project in which this object belongs",
+      "title": "Project ID"
+    },
+    {
+      "name": "remediationNotes",
+      "sqlType": "text",
+      "columnType": "Markdown",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateIncidentEpisode"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadIncidentEpisode"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditIncidentEpisode"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "User-documented remediation steps and notes for this episode",
+      "title": "Remediation Notes"
+    },
+    {
+      "name": "resolvedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "always",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateIncidentEpisode"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadIncidentEpisode"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditIncidentEpisode"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "When this episode was resolved",
+      "title": "Resolved At"
+    },
+    {
+      "name": "rootCause",
+      "sqlType": "text",
+      "columnType": "Markdown",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateIncidentEpisode"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadIncidentEpisode"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditIncidentEpisode"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "User-documented root cause of this episode",
+      "title": "Root Cause"
+    },
+    {
+      "name": "shouldStatusPageSubscribersBeNotifiedOnEpisodeCreated",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "true",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateIncidentEpisode"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadIncidentEpisode"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Should status page subscribers be notified when this episode is created?",
+      "title": "Should subscribers be notified on episode created?",
+      "defaultOnCreate": true,
+      "documentedDefault": "true"
+    },
+    {
+      "name": "subscriberNotificationClaimedAtOnEpisodeCreated",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When a subscriber notification job last started sending the notification that this episode was created.",
+      "title": "Subscriber Notification Claimed At on Episode Created",
+      "hideColumnInDocumentation": true
+    },
+    {
+      "name": "subscriberNotificationStatusMessage",
+      "sqlType": "text",
+      "columnType": "Very Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadIncidentEpisode"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Status message for subscriber notifications - includes success messages, failure reasons, or skip reasons",
+      "title": "Subscriber Notification Status Message"
+    },
+    {
+      "name": "subscriberNotificationStatusOnEpisodeCreated",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "Pending",
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadIncidentEpisode"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Status of notification sent to subscribers when this episode was created",
+      "title": "Subscriber Notification Status on Episode Created",
+      "hideColumnInDocumentation": true,
+      "defaultOnCreate": true,
+      "documentedDefault": "\"Pending\"",
+      "allowedValues": [
+        "Skipped",
+        "Pending",
+        "InProgress",
+        "Success",
+        "Failed"
+      ]
+    },
+    {
+      "name": "title",
+      "sqlType": "varchar",
+      "columnType": "Long Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "500",
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": "shared",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateIncidentEpisode"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadIncidentEpisode"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditIncidentEpisode"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Title of this incident episode",
+      "title": "Title"
+    },
+    {
+      "name": "titleTemplate",
+      "sqlType": "varchar",
+      "columnType": "Very Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "always",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateIncidentEpisode"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadIncidentEpisode"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Template used to generate the episode title. Stored for dynamic variable updates.",
+      "title": "Title Template"
+    },
+    {
+      "name": "updatedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was updated.",
+      "title": "Updated At",
+      "volatile": true
+    },
+    {
+      "name": "version",
+      "sqlType": "int4",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Object version",
+      "title": "Version",
+      "hideColumnInDocumentation": true
+    }
+  ],
+  "relations": [
+    {
+      "propertyName": "assignedToTeam",
+      "relationType": "many-to-one",
+      "targetTable": "Team",
+      "joinColumn": "assignedToTeamId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "SET NULL",
+      "description": "Team that is assigned to this episode",
+      "title": "Assigned To Team",
+      "manyToOneRelationColumn": "assignedToTeamId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateIncidentEpisode"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadIncidentEpisode"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditIncidentEpisode"
+        ]
+      }
+    },
+    {
+      "propertyName": "assignedToUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "assignedToUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "SET NULL",
+      "description": "User who is assigned to this episode",
+      "title": "Assigned To User",
+      "manyToOneRelationColumn": "assignedToUserId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateIncidentEpisode"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadIncidentEpisode"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditIncidentEpisode"
+        ]
+      }
+    },
+    {
+      "propertyName": "createdByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "createdByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to User who created this object (if this object was created by a User)",
+      "title": "Created by User",
+      "manyToOneRelationColumn": "createdByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadIncidentEpisode"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "currentIncidentState",
+      "relationType": "many-to-one",
+      "targetTable": "IncidentState",
+      "joinColumn": "currentIncidentStateId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Current state of this episode. Is the episode acknowledged? or resolved?",
+      "title": "Current Incident State",
+      "manyToOneRelationColumn": "currentIncidentStateId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateIncidentEpisode"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadIncidentEpisode"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditIncidentEpisode"
+        ]
+      }
+    },
+    {
+      "propertyName": "incidentGroupingRule",
+      "relationType": "many-to-one",
+      "targetTable": "IncidentGroupingRule",
+      "joinColumn": "incidentGroupingRuleId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "SET NULL",
+      "description": "Relation to the Incident Grouping Rule that created this episode (if applicable)",
+      "title": "Incident Grouping Rule",
+      "manyToOneRelationColumn": "incidentGroupingRuleId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateIncidentEpisode"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadIncidentEpisode"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "incidentSeverity",
+      "relationType": "many-to-one",
+      "targetTable": "IncidentSeverity",
+      "joinColumn": "incidentSeverityId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "High-water mark severity of this episode. Represents the highest severity among all member incidents.",
+      "title": "Incident Severity",
+      "manyToOneRelationColumn": "incidentSeverityId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateIncidentEpisode"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadIncidentEpisode"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditIncidentEpisode"
+        ]
+      }
+    },
+    {
+      "propertyName": "labels",
+      "relationType": "many-to-many",
+      "targetTable": "Label",
+      "joinColumn": null,
+      "joinTable": "IncidentEpisodeLabel",
+      "nullable": true,
+      "onDelete": null,
+      "description": "Labels to group and filter by.",
+      "title": "Labels",
+      "serverOwned": "shared",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateIncidentEpisode"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadIncidentEpisode"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditIncidentEpisode"
+        ]
+      }
+    },
+    {
+      "propertyName": "lastModifiedByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "lastModifiedByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
+      "title": "Last Modified by User",
+      "manyToOneRelationColumn": "lastModifiedByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "onCallDutyPolicies",
+      "relationType": "many-to-many",
+      "targetTable": "OnCallDutyPolicy",
+      "joinColumn": null,
+      "joinTable": "IncidentEpisodeOnCallDutyPolicy",
+      "nullable": true,
+      "onDelete": null,
+      "description": "List of on-call policies to execute for this episode.",
+      "title": "On-Call Policies",
+      "serverOwned": "shared",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateIncidentEpisode"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadIncidentEpisode"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditIncidentEpisode"
+        ]
+      }
+    },
+    {
+      "propertyName": "project",
+      "relationType": "many-to-one",
+      "targetTable": "Project",
+      "joinColumn": "projectId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "Relation to Project Resource in which this object belongs",
+      "title": "Project",
+      "manyToOneRelationColumn": "projectId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateIncidentEpisode"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadIncidentEpisode"
+        ],
+        "update": []
+      }
+    }
+  ],
+  "indexes": [
+    {
+      "name": null,
+      "columns": [
+        "allIncidentsResolvedAt"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "assignedToTeamId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "assignedToUserId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "createdAt",
+        "_id"
+      ],
+      "unique": false,
+      "whereClause": "\"isOwnerNotifiedOfEpisodeCreation\" = false AND \"deletedAt\" IS NULL",
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "currentIncidentStateId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "declaredAt"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "episodeNumber"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "groupingKey"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "incidentCount"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "incidentGroupingRuleId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "incidentSeverityId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "isManuallyCreated"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "isOnCallPolicyExecuted"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "isPrivate"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "isVisibleOnStatusPage"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "lastIncidentAddedAt"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "projectId",
+        "createdAt"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "projectId",
+        "currentIncidentStateId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "resolvedAt"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "subscriberNotificationStatusOnEpisodeCreated"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "title"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    }
+  ],
+  "tableDescription": "Manage incident episodes (groups of related incidents) for your project",
+  "recordsInSentence": "incident episodes",
+  "fieldOrder": [
+    "_id",
+    "createdAt",
+    "updatedAt",
+    "deletedAt",
+    "version",
+    "createdByActorType",
+    "createdByActorId",
+    "lastModifiedAt",
+    "lastModifiedByActorType",
+    "lastModifiedByActorId",
+    "lastModifiedByUser",
+    "lastModifiedByUserId",
+    "project",
+    "projectId",
+    "title",
+    "description",
+    "episodeNumber",
+    "episodeNumberWithPrefix",
+    "currentIncidentState",
+    "currentIncidentStateId",
+    "incidentSeverity",
+    "incidentSeverityId",
+    "rootCause",
+    "lastIncidentAddedAt",
+    "resolvedAt",
+    "allIncidentsResolvedAt",
+    "firstPagedAt",
+    "assignedToUser",
+    "assignedToUserId",
+    "assignedToTeam",
+    "assignedToTeamId",
+    "onCallDutyPolicies",
+    "isOnCallPolicyExecuted",
+    "onCallPoliciesStartedAt",
+    "incidentCount",
+    "titleTemplate",
+    "descriptionTemplate",
+    "isManuallyCreated",
+    "labels",
+    "createdByUser",
+    "createdByUserId",
+    "isOwnerNotifiedOfEpisodeCreation",
+    "groupingKey",
+    "incidentGroupingRule",
+    "incidentGroupingRuleId",
+    "remediationNotes",
+    "postmortemNote",
+    "postUpdatesToWorkspaceChannels",
+    "isVisibleOnStatusPage",
+    "declaredAt",
+    "shouldStatusPageSubscribersBeNotifiedOnEpisodeCreated",
+    "subscriberNotificationStatusOnEpisodeCreated",
+    "subscriberNotificationStatusMessage",
+    "subscriberNotificationClaimedAtOnEpisodeCreated",
+    "isPrivate"
+  ]
+}

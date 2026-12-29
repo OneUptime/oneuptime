@@ -208,7 +208,7 @@ async fn the_real_baseline_creates_the_node_release_s_tables() -> TestResult {
     let found = differences(&client).await?;
     assert!(
         found.is_empty(),
-        "rust/schema-ir/schema-ir.json.gz and rust/crates/ou-db-ch/baseline/schema.sql differ: \
+        "rust/schema-ir/ and rust/crates/ou-db-ch/baseline/schema.sql differ: \
          {found:#?}. A column stands in both, in the second one in two tables: `Name`, and \
          `NameLocal` that keeps its rows."
     );

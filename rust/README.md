@@ -35,7 +35,7 @@ or commit (`9d77202ce4e`) so readers know where to find it.
 - `bins/oneuptime-cli`: end-user OneUptime CLI (`ou-cli`)
 - `bins/oneuptime-ingress`: TLS/ACME certificate sync sidecar for `packages/Nginx` (`ou-ingress`)
 - `bins/oneuptime-sip-voice-gateway`: SIP voice gateway (`ou-sip-gateway`)
-- `schema-ir/schema-ir.json.gz`: canonical schema IR consumed by `ou-schema-ir` and `oneuptime generate`
+- `schema-ir/`: canonical schema IR (per-model JSON files) consumed by `ou-schema-ir` and `oneuptime generate`
 
 ## Verification
 

@@ -1,0 +1,1815 @@
+{
+  "className": "OnCallDutyPolicyExecutionLogTimeline",
+  "sourceFile": "packages/Common/Models/DatabaseModels/OnCallDutyPolicyExecutionLogTimeline.ts",
+  "tableName": "OnCallDutyPolicyExecutionLogTimeline",
+  "singularName": "On-Call Policy Execution Log Timeline",
+  "pluralName": "On-Call Policy Execution Log Timeline",
+  "crudApiPath": "/on-call-duty-policy-execution-log-timeline",
+  "tenantColumn": "projectId",
+  "accessControlColumn": null,
+  "isMultiTenantQueryAllowed": false,
+  "allowUserQueryWithoutTenant": false,
+  "allowAccessIfSubscriptionIsUnpaid": false,
+  "hasTimeOrderedIds": true,
+  "isOperationalResource": false,
+  "requiresEnterprise": false,
+  "enableDocumentation": true,
+  "isMasterAdminApiDocs": false,
+  "enableMcp": false,
+  "enableAuditLog": false,
+  "enableWorkflow": {
+    "create": false,
+    "read": false,
+    "update": false,
+    "delete": false
+  },
+  "slugifyColumn": null,
+  "saveSlugToColumn": null,
+  "displayNameColumn": null,
+  "canAccessIfCanReadOn": "onCallDutyPolicy",
+  "currentUserCanAccessColumnBy": null,
+  "uniqueColumnsTogether": [],
+  "decorators": [
+    "CanAccessIfCanReadOn",
+    "CrudApiEndpoint",
+    "EnableDocumentation",
+    "Entity",
+    "Index",
+    "OwnedThrough",
+    "TableAccessControl",
+    "TableBillingAccessControl",
+    "TableMetadata",
+    "TenantColumn",
+    "TimeOrderedIds"
+  ],
+  "tableAccessControl": {
+    "create": [],
+    "read": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "Viewer",
+      "OnCallAdmin",
+      "OnCallMember",
+      "OnCallViewer",
+      "ReadProjectOnCallDutyPolicyExecutionLogTimeline"
+    ],
+    "update": [],
+    "delete": []
+  },
+  "tableBillingAccessControl": {
+    "create": "Growth",
+    "read": "Growth",
+    "update": "Growth",
+    "delete": "Growth",
+    "readableBelowPlan": false,
+    "deleteStaysGated": false
+  },
+  "primaryKeys": [
+    "_id"
+  ],
+  "columns": [
+    {
+      "name": "_id",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": true,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "ID of this object",
+      "title": "ID"
+    },
+    {
+      "name": "acknowledgedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicyExecutionLogTimeline"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null
+    },
+    {
+      "name": "alertSentToUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicyExecutionLogTimeline"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the user who we sent alert to.",
+      "title": "Alert Sent To User ID"
+    },
+    {
+      "name": "createdAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was created.",
+      "title": "Created At"
+    },
+    {
+      "name": "createdByActorId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the API key, workflow or MCP client authorization that created this object. Empty when a person or OneUptime itself created it.",
+      "title": "Created By Actor ID"
+    },
+    {
+      "name": "createdByActorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What created this object: User, ApiKey, Workflow, McpClient (for a person), MasterAdmin or System (OneUptime). Empty if made before it was recorded.",
+      "title": "Created By Actor Type",
+      "allowedValues": [
+        "User",
+        "ApiKey",
+        "Workflow",
+        "McpClient",
+        "MasterAdmin",
+        "System"
+      ],
+      "example": "ApiKey"
+    },
+    {
+      "name": "createdByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicyExecutionLogTimeline"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "User ID who created this object (if this object was created by a User)",
+      "title": "Created by User ID"
+    },
+    {
+      "name": "deletedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was deleted.",
+      "title": "Deleted At"
+    },
+    {
+      "name": "escalationRuleName",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicyExecutionLogTimeline"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "The name of the escalation rule this timeline event belongs to, as it was when the event was written. Kept when the rule is deleted later. Empty for a step of a direct page.",
+      "title": "Escalation Rule Name",
+      "example": "Database on-call"
+    },
+    {
+      "name": "escalationRuleOrder",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicyExecutionLogTimeline"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "The level of the escalation rule this timeline event belongs to (1 for the first), as it was when the event was written. Kept when the rule is deleted later. Empty for a step of a direct page.",
+      "title": "Escalation Rule Order"
+    },
+    {
+      "name": "isAcknowledged",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicyExecutionLogTimeline"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null
+    },
+    {
+      "name": "isNextInRotation",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicyExecutionLogTimeline"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "True when this step paged the person because they are next in the schedule's rotation - after whoever is on call - rather than on call themselves. Paired with the step's schedule. A step with this set and nobody paged means nobody was next in the rotation.",
+      "title": "Paged as Next in Rotation",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "lastModifiedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When a person, an API key, a workflow or an MCP client last changed this object. OneUptime's own updates do not count. Empty until it is changed.",
+      "title": "Last Modified At"
+    },
+    {
+      "name": "lastModifiedByActorId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the API key, workflow or MCP client authorization that last changed this object. Empty when a person last changed it.",
+      "title": "Last Modified By Actor ID"
+    },
+    {
+      "name": "lastModifiedByActorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What last changed this object: User, ApiKey, Workflow, McpClient (for a person) or MasterAdmin. Empty until it is changed after it is created.",
+      "title": "Last Modified By Actor Type",
+      "allowedValues": [
+        "User",
+        "ApiKey",
+        "Workflow",
+        "McpClient",
+        "MasterAdmin",
+        "System"
+      ],
+      "example": "User"
+    },
+    {
+      "name": "lastModifiedByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
+      "title": "Last Modified by User ID"
+    },
+    {
+      "name": "notificationChannels",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicyExecutionLogTimeline"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "The channels this step's page went out to its person by - phone call, SMS, email, push notification and so on - as the person's own notifications say. Kept by OneUptime as the notifications go out: each is listed once its provider takes it, so a notification still being sent, or one that could not be sent, is not listed. Empty while none has gone out and when the page reached nobody, and not set on steps written before OneUptime kept it.",
+      "title": "Notified Via"
+    },
+    {
+      "name": "onCallDutyPolicyEscalationRuleId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicyExecutionLogTimeline"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of your On-Call Policy Escalation Rule where this timeline event belongs. Empty for a step of a direct page, which has no escalation rules.",
+      "title": "On-Call Policy Escalation Rule ID"
+    },
+    {
+      "name": "onCallDutyPolicyExecutionLogId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicyExecutionLogTimeline"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of your On-Call Policy Execution Log where this timeline event belongs.",
+      "title": "On-Call Policy Execution Log ID"
+    },
+    {
+      "name": "onCallDutyPolicyId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicyExecutionLogTimeline"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of your OneUptime on-call policy in which this object belongs. Empty for a step of a direct page, which has no on-call policy.",
+      "title": "On-Call Policy ID"
+    },
+    {
+      "name": "onCallDutyScheduleId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicyExecutionLogTimeline"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Which schedule ID did the user belong to when the alert was sent?",
+      "title": "User Belongs To Schedule ID"
+    },
+    {
+      "name": "overridedByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "CurrentUser"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the user this alert would have paged, when a user override sent it to the user in Alert Sent To User ID instead because they were away. Empty when no override applied.",
+      "title": "Overridden by User ID"
+    },
+    {
+      "name": "projectId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicyExecutionLogTimeline"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of your OneUptime Project in which this object belongs",
+      "title": "Project ID"
+    },
+    {
+      "name": "status",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicyExecutionLogTimeline"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Status of this execution timeline event",
+      "title": "Status",
+      "allowedValues": [
+        "Skipped",
+        "Started",
+        "Executing",
+        "Successfully Acknowledged",
+        "Notification Sent",
+        "Error",
+        "Passed On",
+        "Already Paged"
+      ]
+    },
+    {
+      "name": "statusMessage",
+      "sqlType": "varchar",
+      "columnType": "Long Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "500",
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicyExecutionLogTimeline"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Status message of this execution timeline event",
+      "title": "Status Message"
+    },
+    {
+      "name": "triggeredByAlertEpisodeId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicyExecutionLogTimeline"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of your OneUptime Alert Episode in which this object belongs",
+      "title": "Alert Episode ID"
+    },
+    {
+      "name": "triggeredByAlertId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicyExecutionLogTimeline"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of your OneUptime Alert in which this object belongs",
+      "title": "Alert ID"
+    },
+    {
+      "name": "triggeredByIncidentEpisodeId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicyExecutionLogTimeline"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of your OneUptime Incident Episode in which this object belongs",
+      "title": "Incident Episode ID"
+    },
+    {
+      "name": "triggeredByIncidentId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicyExecutionLogTimeline"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of your OneUptime Incident in which this object belongs",
+      "title": "Incident ID"
+    },
+    {
+      "name": "updatedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was updated.",
+      "title": "Updated At",
+      "volatile": true
+    },
+    {
+      "name": "userBelongsToTeamId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicyExecutionLogTimeline"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Which team ID did the user belong to when the alert was sent?",
+      "title": "User Belongs To Team ID"
+    },
+    {
+      "name": "userNotificationEventType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicyExecutionLogTimeline"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Type of event that triggered this on-call policy.",
+      "title": "Notification Event Type",
+      "allowedValues": [
+        "Incident Created",
+        "Alert Created",
+        "Alert Episode Created",
+        "Incident Episode Created",
+        "Test Page"
+      ]
+    },
+    {
+      "name": "version",
+      "sqlType": "int4",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Object version",
+      "title": "Version",
+      "hideColumnInDocumentation": true
+    }
+  ],
+  "relations": [
+    {
+      "propertyName": "alertSentToUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "alertSentToUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "SET NULL",
+      "description": "Relation to User who we sent alert to.",
+      "title": "Alert Sent To User",
+      "manyToOneRelationColumn": "alertSentToUserId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicyExecutionLogTimeline"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "createdByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "createdByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to User who created this object (if this object was created by a User)",
+      "title": "Created by User",
+      "manyToOneRelationColumn": "createdByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicyExecutionLogTimeline"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "lastModifiedByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "lastModifiedByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
+      "title": "Last Modified by User",
+      "manyToOneRelationColumn": "lastModifiedByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "onCallDutyPolicy",
+      "relationType": "many-to-one",
+      "targetTable": "OnCallDutyPolicy",
+      "joinColumn": "onCallDutyPolicyId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "Relation to the on-call policy this object belongs to",
+      "title": "OnCallDutyPolicy",
+      "manyToOneRelationColumn": "onCallDutyPolicyId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicyExecutionLogTimeline"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "onCallDutyPolicyEscalationRule",
+      "relationType": "many-to-one",
+      "targetTable": "OnCallDutyPolicyEscalationRule",
+      "joinColumn": "onCallDutyPolicyEscalationRuleId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "SET NULL",
+      "description": "Relation to On-Call Policy Escalation Rule where this timeline event belongs.",
+      "title": "On-Call Policy Escalation Rule",
+      "manyToOneRelationColumn": "onCallDutyPolicyEscalationRuleId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicyExecutionLogTimeline"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "onCallDutyPolicyExecutionLog",
+      "relationType": "many-to-one",
+      "targetTable": "OnCallDutyPolicyExecutionLog",
+      "joinColumn": "onCallDutyPolicyExecutionLogId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "Relation to On-Call Policy Execution Log where this timeline event belongs.",
+      "title": "On-Call Policy Execution Log",
+      "manyToOneRelationColumn": "onCallDutyPolicyExecutionLogId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicyExecutionLogTimeline"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "onCallDutySchedule",
+      "relationType": "many-to-one",
+      "targetTable": "OnCallDutyPolicySchedule",
+      "joinColumn": "onCallDutyScheduleId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "SET NULL",
+      "description": "Which schedule did the user belong to when the alert was sent?",
+      "title": "User Belongs To Schedule",
+      "manyToOneRelationColumn": "onCallDutyScheduleId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicyExecutionLogTimeline"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "overridedByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "overridedByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "The user this alert would have paged, when a user override sent it to the Alert Sent To User instead because they were away. Empty when no override applied.",
+      "title": "Overridden by User",
+      "manyToOneRelationColumn": "overridedByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicyExecutionLogTimeline"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "project",
+      "relationType": "many-to-one",
+      "targetTable": "Project",
+      "joinColumn": "projectId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "Relation to Project Resource in which this object belongs",
+      "title": "Project",
+      "manyToOneRelationColumn": "projectId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicyExecutionLogTimeline"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "triggeredByAlert",
+      "relationType": "many-to-one",
+      "targetTable": "Alert",
+      "joinColumn": "triggeredByAlertId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "Relation to Alert Resource in which this object belongs",
+      "title": "Alert",
+      "manyToOneRelationColumn": "triggeredByAlertId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicyExecutionLogTimeline"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "triggeredByAlertEpisode",
+      "relationType": "many-to-one",
+      "targetTable": "AlertEpisode",
+      "joinColumn": "triggeredByAlertEpisodeId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "Relation to Alert Episode Resource in which this object belongs",
+      "title": "Alert Episode",
+      "manyToOneRelationColumn": "triggeredByAlertEpisodeId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicyExecutionLogTimeline"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "triggeredByIncident",
+      "relationType": "many-to-one",
+      "targetTable": "Incident",
+      "joinColumn": "triggeredByIncidentId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "Relation to Incident Resource in which this object belongs",
+      "title": "Incident",
+      "manyToOneRelationColumn": "triggeredByIncidentId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicyExecutionLogTimeline"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "triggeredByIncidentEpisode",
+      "relationType": "many-to-one",
+      "targetTable": "IncidentEpisode",
+      "joinColumn": "triggeredByIncidentEpisodeId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "Relation to Incident Episode Resource in which this object belongs",
+      "title": "Incident Episode",
+      "manyToOneRelationColumn": "triggeredByIncidentEpisodeId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicyExecutionLogTimeline"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "userBelongsToTeam",
+      "relationType": "many-to-one",
+      "targetTable": "Team",
+      "joinColumn": "userBelongsToTeamId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "SET NULL",
+      "description": "Which team did the user belong to when the alert was sent?",
+      "title": "User Belongs To Team",
+      "manyToOneRelationColumn": "userBelongsToTeamId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicyExecutionLogTimeline"
+        ],
+        "update": []
+      }
+    }
+  ],
+  "indexes": [
+    {
+      "name": null,
+      "columns": [
+        "alertSentToUserId",
+        "projectId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "onCallDutyPolicyEscalationRuleId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "onCallDutyPolicyExecutionLogId",
+        "createdAt"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "onCallDutyPolicyId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "onCallDutyScheduleId"
+      ],
+      "unique": false,
+      "whereClause": "\"onCallDutyScheduleId\" IS NOT NULL",
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "projectId",
+        "createdAt"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "triggeredByAlertEpisodeId"
+      ],
+      "unique": false,
+      "whereClause": "\"triggeredByAlertEpisodeId\" IS NOT NULL",
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "triggeredByAlertId"
+      ],
+      "unique": false,
+      "whereClause": "\"triggeredByAlertId\" IS NOT NULL",
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "triggeredByIncidentEpisodeId"
+      ],
+      "unique": false,
+      "whereClause": "\"triggeredByIncidentEpisodeId\" IS NOT NULL",
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "triggeredByIncidentId"
+      ],
+      "unique": false,
+      "whereClause": "\"triggeredByIncidentId\" IS NOT NULL",
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "userBelongsToTeamId"
+      ],
+      "unique": false,
+      "whereClause": "\"userBelongsToTeamId\" IS NOT NULL",
+      "synchronize": true
+    }
+  ],
+  "tableDescription": "Timeline events for on-call policy execution log.",
+  "recordsInSentence": "on-call policy execution log timeline",
+  "fieldOrder": [
+    "_id",
+    "createdAt",
+    "updatedAt",
+    "deletedAt",
+    "version",
+    "createdByActorType",
+    "createdByActorId",
+    "lastModifiedAt",
+    "lastModifiedByActorType",
+    "lastModifiedByActorId",
+    "lastModifiedByUser",
+    "lastModifiedByUserId",
+    "project",
+    "projectId",
+    "onCallDutyPolicy",
+    "onCallDutyPolicyId",
+    "triggeredByIncident",
+    "triggeredByIncidentId",
+    "triggeredByAlert",
+    "triggeredByAlertId",
+    "triggeredByAlertEpisode",
+    "triggeredByAlertEpisodeId",
+    "triggeredByIncidentEpisode",
+    "triggeredByIncidentEpisodeId",
+    "onCallDutyPolicyExecutionLog",
+    "onCallDutyPolicyExecutionLogId",
+    "onCallDutyPolicyEscalationRule",
+    "onCallDutyPolicyEscalationRuleId",
+    "escalationRuleOrder",
+    "escalationRuleName",
+    "alertSentToUser",
+    "userNotificationEventType",
+    "alertSentToUserId",
+    "userBelongsToTeam",
+    "userBelongsToTeamId",
+    "onCallDutySchedule",
+    "onCallDutyScheduleId",
+    "isNextInRotation",
+    "statusMessage",
+    "status",
+    "notificationChannels",
+    "createdByUser",
+    "createdByUserId",
+    "isAcknowledged",
+    "acknowledgedAt",
+    "overridedByUser",
+    "overridedByUserId"
+  ]
+}

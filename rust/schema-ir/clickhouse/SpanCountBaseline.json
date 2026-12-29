@@ -1,0 +1,132 @@
+{
+  "className": "SpanCountBaseline",
+  "sourceFile": "packages/Common/Models/AnalyticsModels/SpanCountBaseline.ts",
+  "tableName": "SpanCountBaseline",
+  "singularName": "Span Count Baseline",
+  "pluralName": "Span Count Baselines",
+  "tableEngine": "AggregatingMergeTree",
+  "crudApiPath": null,
+  "partitionKey": "toYYYYMM(day)",
+  "primaryKeys": [
+    "projectId",
+    "primaryEntityId",
+    "hourOfWeek",
+    "day",
+    "minuteOfHour",
+    "statusCode"
+  ],
+  "sortKeys": [
+    "projectId",
+    "primaryEntityId",
+    "hourOfWeek",
+    "day",
+    "minuteOfHour",
+    "statusCode"
+  ],
+  "shardingKey": "cityHash64(projectId, primaryEntityId)",
+  "defaultSortColumn": "day",
+  "ttlExpression": "day + INTERVAL 90 DAY",
+  "tableSettings": "ttl_only_drop_parts = 1, non_replicated_deduplication_window = 10000",
+  "enableDocumentation": false,
+  "enableMcp": false,
+  "isOperationalResource": false,
+  "isExported": true,
+  "tableAccessControl": null,
+  "columns": [
+    {
+      "key": "projectId",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": true,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "title": "Project ID",
+      "description": "ID of project (tenant key, replicated from SpanItemV3)"
+    },
+    {
+      "key": "primaryEntityId",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "title": "Service ID",
+      "description": "Telemetry service the spans belong to (replicated from SpanItemV3)"
+    },
+    {
+      "key": "statusCode",
+      "columnType": "UInt8",
+      "clickhouseType": "UInt8",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "title": "Span Status Code",
+      "description": "SpanStatus (0 Unset, 1 Ok, 2 Error; NULL folded to 0). In the key so error-scoped monitors baseline error volume only."
+    },
+    {
+      "key": "day",
+      "columnType": "Date",
+      "clickhouseType": "DateTime",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "title": "Day",
+      "description": "Calendar day this row aggregates (toDate(startTime)). Drives the table TTL of 90 days."
+    },
+    {
+      "key": "hourOfWeek",
+      "columnType": "UInt8",
+      "clickhouseType": "UInt8",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "title": "Hour Of Week",
+      "description": "(toDayOfWeek(startTime, 1) - 1) * 24 + toHour(startTime), wrapped by toUInt8. Tue 00:00 = 0, Sun 23:00 = 143, Mon 00:00 = 232."
+    },
+    {
+      "key": "minuteOfHour",
+      "columnType": "UInt8",
+      "clickhouseType": "UInt8",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "title": "Minute Of Hour",
+      "description": "toMinute(startTime), 0..59. One cell per minute — a per-minute span count is the baseline's raw sample."
+    },
+    {
+      "key": "spanCountState",
+      "columnType": "AggregateFunction",
+      "clickhouseType": "AggregateFunction(count)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "title": "Span Count (state)",
+      "description": "AggregateFunction(count) state — spans in this minute cell. Read via countMerge(spanCountState)."
+    }
+  ],
+  "projections": [],
+  "materializedViews": [
+    "SpanCountBaseline_mv"
+  ]
+}

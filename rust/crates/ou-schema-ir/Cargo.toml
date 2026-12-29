@@ -8,9 +8,10 @@ license.workspace = true
 workspace = true
 
 [build-dependencies]
-flate2.workspace = true
+hex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 
 [dependencies]
 flate2.workspace = true

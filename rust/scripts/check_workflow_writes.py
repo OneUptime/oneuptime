@@ -50,7 +50,7 @@ import sys
 from typing import Dict, Iterable, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 LIST_PATH = "rust/scripts/writes_that_start_no_workflow.txt"
-SCHEMA_PATH = "rust/schema-ir/schema-ir.json.gz"
+SCHEMA_PATH = "rust/schema-ir"
 SOURCE_ROOTS = ("rust/crates", "rust/bins", "ee/Rust")
 
 # Not writers of records: PgService itself with the calls that tell of a write, the migrations
@@ -308,8 +308,16 @@ def tells(call: Told, write: Write) -> bool:
 
 def workflow_tables(root: pathlib.Path) -> Dict[str, Set[str]]:
     """The tables workflows can wait for, each with the writes that start them."""
-    with gzip.open(root / SCHEMA_PATH, "rt", encoding="utf-8") as file:
-        models = json.load(file)["postgresModels"]
+    schema_path = root / SCHEMA_PATH
+    if schema_path.is_dir():
+        pg_dir = schema_path / "postgres"
+        models = [
+            json.loads(model_file.read_text(encoding="utf-8"))
+            for model_file in sorted(pg_dir.glob("*.json"))
+        ]
+    else:
+        with gzip.open(schema_path, "rt", encoding="utf-8") as file:
+            models = json.load(file)["postgresModels"]
     tables: Dict[str, Set[str]] = {}
     for model in models:
         enabled = model.get("enableWorkflow") or {}

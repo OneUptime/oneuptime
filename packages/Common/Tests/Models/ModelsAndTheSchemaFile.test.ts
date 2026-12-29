@@ -1,7 +1,6 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
-import zlib from "zlib";
 import AnalyticsBaseModel from "../../Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
 import AnalyticsModels from "../../Models/AnalyticsModels/Index";
 import AllModelTypes from "../../Models/DatabaseModels/Index";
@@ -10,6 +9,8 @@ import {
   ColumnAccessControl,
   TableAccessControl,
 } from "../../Types/BaseDatabase/AccessControl";
+import EnableWorkflowOn from "../../Types/BaseDatabase/EnableWorkflowOn";
+import TableBillingAccessControl from "../../Types/BaseDatabase/TableBillingAccessControl";
 import { getColumnAccessControlForAllColumns } from "../../Types/Database/AccessControl/ColumnAccessControl";
 import {
   getTableColumns,
@@ -26,19 +27,20 @@ import Permission from "../../Types/Permission";
  * are called and hold, which values they take and who may read and change
  * them. The API reference, the OpenAPI spec, the Terraform and Crossplane
  * providers, the MCP server and the server itself read it from
- * rust/schema-ir/schema-ir.json.gz. The two are written apart. So a column
- * that one of them renames alone is a field that the Dashboard sends and
- * the server refuses, and a sentence corrected in a model alone goes on
- * telling whoever uses the API what was true before.
+ * rust/schema-ir/ (postgres/<Model>.json and clickhouse/<Model>.json). The two
+ * are written apart. So a column that one of them renames alone is a field that
+ * the Dashboard sends and the server refuses, and a sentence corrected in a
+ * model alone goes on telling whoever uses the API what was true before.
  *
- * To change the file, unpack it, change the table's JSON and pack it again:
+ * Edit the model's JSON file directly under rust/schema-ir/, then validate and
+ * regenerate derived artifacts:
  *
- *   cargo run --bin oneuptime -- generate schema-unpack
- *   cargo run --bin oneuptime -- generate schema-pack
+ *   cargo run --bin oneuptime -- generate schema-validate
+ *   cargo run --bin oneuptime -- generate all
  */
-const SCHEMA_FILE: string = path.resolve(
+const SCHEMA_DIR: string = path.resolve(
   __dirname,
-  "../../../../rust/schema-ir/schema-ir.json.gz",
+  "../../../../rust/schema-ir",
 );
 
 // What is said of a table, a column or a relation, by the name it has in the file.
@@ -53,6 +55,8 @@ interface SchemaTable extends Said {
   columns: Array<SchemaField>;
   relations?: Array<SchemaField>;
   tableAccessControl: TableAccessControl | null;
+  tableBillingAccessControl?: TableBillingAccessControl | null;
+  enableWorkflow?: EnableWorkflowOn | null;
   // Not so for the ClickHouse tables that only the server uses.
   isExported?: boolean;
 }
@@ -81,22 +85,70 @@ function whoMay(access: Partial<TableAccessControl> | null | undefined): Said {
   };
 }
 
+interface BillingPlanShape {
+  create?: string | null | undefined;
+  read?: string | null | undefined;
+  update?: string | null | undefined;
+  delete?: string | null | undefined;
+  readableBelowPlan?: boolean | undefined;
+  deleteStaysGated?: boolean | undefined;
+}
+
+function billingPlanOf(
+  billing: BillingPlanShape | null | undefined,
+): Said | null {
+  if (!billing) {
+    return null;
+  }
+
+  return {
+    create: billing.create || null,
+    read: billing.read || null,
+    update: billing.update || null,
+    delete: billing.delete || null,
+    readableBelowPlan: Boolean(billing.readableBelowPlan),
+    deleteStaysGated: Boolean(billing.deleteStaysGated),
+  };
+}
+
+function workflowFlagsOf(flags: EnableWorkflowOn | null | undefined): Said {
+  return {
+    create: Boolean(flags?.create),
+    read: Boolean(flags?.read),
+    update: Boolean(flags?.update),
+    delete: Boolean(flags?.delete),
+  };
+}
+
+function readSchemaModels(
+  subDir: "postgres" | "clickhouse",
+): Array<SchemaTable> {
+  const dir: string = path.join(SCHEMA_DIR, subDir);
+  return fs
+    .readdirSync(dir)
+    .filter((name: string): boolean => {
+      return name.endsWith(".json");
+    })
+    .sort()
+    .map((name: string): SchemaTable => {
+      return JSON.parse(fs.readFileSync(path.join(dir, name), "utf8"));
+    });
+}
+
 function saidByTheFile(): Schema {
-  const file: {
-    postgresModels: Array<SchemaTable>;
-    clickhouseModels: Array<SchemaTable>;
-  } = JSON.parse(
-    zlib.gunzipSync(fs.readFileSync(SCHEMA_FILE)).toString("utf8"),
-  );
+  const postgresModels: Array<SchemaTable> = readSchemaModels("postgres");
+  const clickhouseModels: Array<SchemaTable> = readSchemaModels("clickhouse");
   const schema: Schema = new Map();
 
-  for (const table of [...file.postgresModels, ...file.clickhouseModels]) {
+  for (const table of [...postgresModels, ...clickhouseModels]) {
     if (table.isExported === false) {
       continue;
     }
 
     schema.set(table.className, {
       ...table,
+      tableBillingAccessControl: billingPlanOf(table.tableBillingAccessControl),
+      enableWorkflow: workflowFlagsOf(table.enableWorkflow),
       ...whoMay(table.tableAccessControl),
     });
 
@@ -152,12 +204,35 @@ function saidByTheModels(): Schema {
     const access: Dictionary<ColumnAccessControl> =
       getColumnAccessControlForAllColumns(model);
 
+    const hasBillingPlan: boolean = Boolean(
+      model.createBillingPlan ||
+        model.readBillingPlan ||
+        model.updateBillingPlan ||
+        model.deleteBillingPlan ||
+        model.readableBelowPlan ||
+        model.deleteStaysGated,
+    );
+
     schema.set(modelType.name, {
       tableName: model.tableName,
       crudApiPath: model.crudApiPath?.toString() || null,
       singularName: model.singularName || null,
       pluralName: model.pluralName || null,
       tableDescription: model.tableDescription || null,
+      tableBillingAccessControl: hasBillingPlan
+        ? billingPlanOf({
+            create: model.createBillingPlan,
+            read: model.readBillingPlan,
+            update: model.updateBillingPlan,
+            delete: model.deleteBillingPlan,
+            readableBelowPlan: model.readableBelowPlan,
+            deleteStaysGated: model.deleteStaysGated,
+          })
+        : null,
+      enableWorkflow: workflowFlagsOf(model.enableWorkflowOn),
+      canAccessIfCanReadOn: model.canAccessIfCanReadOn || null,
+      tenantColumn: model.getTenantColumn() || null,
+      currentUserCanAccessColumnBy: model.getUserColumn() || null,
       ...whoMay({
         create: model.getCreatePermissions(),
         read: model.getReadPermissions(),
@@ -184,6 +259,7 @@ function saidByTheModels(): Schema {
     schema.set(modelType.name, {
       tableName: model.tableName,
       crudApiPath: model.crudApiPath?.toString() || null,
+      tableBillingAccessControl: billingPlanOf(model.tableBillingAccessControl),
       ...whoMay(model.accessControl),
     });
 
@@ -258,7 +334,22 @@ describe("The models and the server's schema", () => {
     wrong.delete("Log.traceId");
     wrong.set("Label.shade", {});
     wrong.set("Note", {});
-    change("Label", { crudApiPath: "/labels" });
+    change("Label", { crudApiPath: "/labels", tenantColumn: "teamId" });
+    change("Incident", {
+      enableWorkflow: { create: false, read: true, update: true, delete: true },
+    });
+    change("IncidentInternalNote", { canAccessIfCanReadOn: "alert" });
+    change("UserEmail", { currentUserCanAccessColumnBy: "ownerUserId" });
+    change("ApiKey", {
+      tableBillingAccessControl: {
+        create: "Enterprise",
+        read: "Growth",
+        update: "Growth",
+        delete: "Growth",
+        readableBelowPlan: true,
+        deleteStaysGated: false,
+      },
+    });
     change("Label.name", { columnType: "Long Text" });
     change("Label.description", { required: true });
     change("Log.body", { columnType: "JSON" });
@@ -280,9 +371,13 @@ describe("The models and the server's schema", () => {
     );
 
     expect(found.sort()).toEqual([
+      'ApiKey tableBillingAccessControl: the model says {"create":"Growth","read":"Growth","update":"Growth","delete":"Growth","readableBelowPlan":true,"deleteStaysGated":false}, the schema file {"create":"Enterprise","read":"Growth","update":"Growth","delete":"Growth","readableBelowPlan":true,"deleteStaysGated":false}',
       "ApiKey.apiKey shownOnce: the model says true, the schema file false",
       'ApiKey.apiKey update: the model says ["ProjectAdmin"], the schema file ["Viewer"]',
+      'Incident enableWorkflow: the model says {"create":true,"read":true,"update":true,"delete":true}, the schema file {"create":false,"read":true,"update":true,"delete":true}',
+      'IncidentInternalNote canAccessIfCanReadOn: the model says "incident", the schema file "alert"',
       'Label crudApiPath: the model says "/label", the schema file "/labels"',
+      'Label tenantColumn: the model says "projectId", the schema file "teamId"',
       "Label.color is in the models alone",
       "Label.description required: the model says false, the schema file true",
       'Label.name columnType: the model says "Text", the schema file "Long Text"',
@@ -294,6 +389,7 @@ describe("The models and the server's schema", () => {
       'Monitor.labels targetTable: the model says "Label", the schema file "Team"',
       'Monitor.labels title: the model says "Labels", the schema file "Teams"',
       "Note is in the schema file alone",
+      'UserEmail currentUserCanAccessColumnBy: the model says "userId", the schema file "ownerUserId"',
     ]);
   });
 });

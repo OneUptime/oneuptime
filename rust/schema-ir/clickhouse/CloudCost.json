@@ -1,0 +1,621 @@
+{
+  "className": "CloudCost",
+  "sourceFile": "packages/Common/Models/AnalyticsModels/CloudCost.ts",
+  "tableName": "CloudCostV1",
+  "singularName": "Cloud Cost",
+  "pluralName": "Cloud Costs",
+  "tableEngine": "MergeTree",
+  "crudApiPath": "/cloud-cost",
+  "partitionKey": "toYYYYMM(day)",
+  "primaryKeys": [
+    "projectId",
+    "cloudAccountId",
+    "day",
+    "service"
+  ],
+  "sortKeys": [
+    "projectId",
+    "cloudAccountId",
+    "day",
+    "service"
+  ],
+  "shardingKey": "cityHash64(projectId, cloudAccountId)",
+  "defaultSortColumn": "day",
+  "ttlExpression": "day + INTERVAL 400 DAY",
+  "tableSettings": "ttl_only_drop_parts = 1, non_replicated_deduplication_window = 10000",
+  "enableDocumentation": true,
+  "enableMcp": false,
+  "isOperationalResource": false,
+  "isExported": true,
+  "tableAccessControl": {
+    "create": [],
+    "read": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "Viewer",
+      "SettingsAdmin",
+      "SettingsMember",
+      "SettingsViewer",
+      "ReadCloudResource",
+      "CloudAdmin",
+      "CloudMember",
+      "CloudViewer"
+    ],
+    "update": [],
+    "delete": []
+  },
+  "columns": [
+    {
+      "key": "projectId",
+      "columnType": "Object ID",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": true,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadCloudResource",
+          "CloudAdmin",
+          "CloudMember",
+          "CloudViewer"
+        ],
+        "update": []
+      },
+      "title": "Project ID",
+      "description": "ID of project"
+    },
+    {
+      "key": "cloudAccountId",
+      "columnType": "Object ID",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadCloudResource",
+          "CloudAdmin",
+          "CloudMember",
+          "CloudViewer"
+        ],
+        "update": []
+      },
+      "title": "Cloud Account ID",
+      "description": "ID of the CloudAccount the cost belongs to: the AWS account, Azure subscription or Google Cloud project billed for it."
+    },
+    {
+      "key": "cloudConnectionId",
+      "columnType": "Object ID",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadCloudResource",
+          "CloudAdmin",
+          "CloudMember",
+          "CloudViewer"
+        ],
+        "update": []
+      },
+      "title": "Cloud Connection ID",
+      "description": "ID of the CloudConnection that read the cost."
+    },
+    {
+      "key": "provider",
+      "columnType": "Text",
+      "clickhouseType": "LowCardinality(String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": true,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadCloudResource",
+          "CloudAdmin",
+          "CloudMember",
+          "CloudViewer"
+        ],
+        "update": []
+      },
+      "title": "Cloud Provider",
+      "description": "aws, azure or gcp."
+    },
+    {
+      "key": "accountId",
+      "columnType": "Text",
+      "clickhouseType": "LowCardinality(String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": true,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadCloudResource",
+          "CloudAdmin",
+          "CloudMember",
+          "CloudViewer"
+        ],
+        "update": []
+      },
+      "title": "Account",
+      "description": "The account's id in its cloud: an AWS account id, an Azure subscription id or a Google Cloud project id."
+    },
+    {
+      "key": "day",
+      "columnType": "Date",
+      "clickhouseType": "DateTime",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadCloudResource",
+          "CloudAdmin",
+          "CloudMember",
+          "CloudViewer"
+        ],
+        "update": []
+      },
+      "title": "Day",
+      "description": "The UTC day the cost is for, at its start."
+    },
+    {
+      "key": "service",
+      "columnType": "Text",
+      "clickhouseType": "LowCardinality(String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": true,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadCloudResource",
+          "CloudAdmin",
+          "CloudMember",
+          "CloudViewer"
+        ],
+        "update": []
+      },
+      "title": "Service",
+      "description": "The cloud service billed, as its billing names it: \"Amazon Elastic Compute Cloud - Compute\", \"Virtual Machines\", \"Compute Engine\"."
+    },
+    {
+      "key": "region",
+      "columnType": "Text",
+      "clickhouseType": "LowCardinality(String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": true,
+      "codec": null,
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadCloudResource",
+          "CloudAdmin",
+          "CloudMember",
+          "CloudViewer"
+        ],
+        "update": []
+      },
+      "title": "Region",
+      "description": "The Region the cost was incurred in; empty for a global service or a cost no Region is given for."
+    },
+    {
+      "key": "resourceId",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": "idx_resource_id",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadCloudResource",
+          "CloudAdmin",
+          "CloudMember",
+          "CloudViewer"
+        ],
+        "update": []
+      },
+      "title": "Resource",
+      "description": "The resource the cost is for, as its cloud names it - an ARM id in lower case, a full resource name - matching the resource's Provider Resource ID (getCloudCostResourceKey); empty for a cost the cloud does not attribute to one resource."
+    },
+    {
+      "key": "cost",
+      "columnType": "Decimal",
+      "clickhouseType": "Float64",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadCloudResource",
+          "CloudAdmin",
+          "CloudMember",
+          "CloudViewer"
+        ],
+        "update": []
+      },
+      "title": "Cost",
+      "description": "Billed: the amount this row adds to the day's figure for its series, before credits and refunds; the sum of a series' rows for a day is the cloud's latest figure for it."
+    },
+    {
+      "key": "amortizedCost",
+      "columnType": "Decimal",
+      "clickhouseType": "Float64",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": "cost",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadCloudResource",
+          "CloudAdmin",
+          "CloudMember",
+          "CloudViewer"
+        ],
+        "update": []
+      },
+      "title": "Amortized Cost",
+      "description": "Amortized: what this row adds to the day's figure with commitment fees spread over the usage and days they cover, before credits and refunds. Rows read before amortized costs were kept read their billed cost."
+    },
+    {
+      "key": "netCost",
+      "columnType": "Decimal",
+      "clickhouseType": "Float64",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": "cost",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadCloudResource",
+          "CloudAdmin",
+          "CloudMember",
+          "CloudViewer"
+        ],
+        "update": []
+      },
+      "title": "Net Cost",
+      "description": "Net: what this row adds to the day's figure amortized, less credits, refunds and discounts. Rows read before net costs were kept read their billed cost."
+    },
+    {
+      "key": "currency",
+      "columnType": "Text",
+      "clickhouseType": "LowCardinality(String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": true,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadCloudResource",
+          "CloudAdmin",
+          "CloudMember",
+          "CloudViewer"
+        ],
+        "update": []
+      },
+      "title": "Currency",
+      "description": "The currency the cost is in, e.g. \"USD\"."
+    },
+    {
+      "key": "costInUsd",
+      "columnType": "Decimal",
+      "clickhouseType": "Float64",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": "if(upper(currency) = 'USD', cost, 0)",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadCloudResource",
+          "CloudAdmin",
+          "CloudMember",
+          "CloudViewer"
+        ],
+        "update": []
+      },
+      "title": "Cost in USD",
+      "description": "Billed, in US dollars: cost itself for a cost billed in dollars, else as the cloud converted it (Azure Cost Management's CostUSD, a Google Cloud billing export's conversion rate); 0 where the cloud gave no dollars. Rows read before dollars were kept read cost when billed in dollars, else 0."
+    },
+    {
+      "key": "amortizedCostInUsd",
+      "columnType": "Decimal",
+      "clickhouseType": "Float64",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": "if(upper(currency) = 'USD', amortizedCost, 0)",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadCloudResource",
+          "CloudAdmin",
+          "CloudMember",
+          "CloudViewer"
+        ],
+        "update": []
+      },
+      "title": "Amortized Cost in USD",
+      "description": "Amortized, in US dollars, as costInUsd is billed: amortizedCost itself for a cost billed in dollars, else as the cloud converted it; 0 where the cloud gave no dollars."
+    },
+    {
+      "key": "netCostInUsd",
+      "columnType": "Decimal",
+      "clickhouseType": "Float64",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": "if(upper(currency) = 'USD', netCost, 0)",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadCloudResource",
+          "CloudAdmin",
+          "CloudMember",
+          "CloudViewer"
+        ],
+        "update": []
+      },
+      "title": "Net Cost in USD",
+      "description": "Net, in US dollars, as costInUsd is billed: netCost itself for a cost billed in dollars, else as the cloud converted it; 0 where the cloud gave no dollars."
+    },
+    {
+      "key": "readAt",
+      "columnType": "Date",
+      "clickhouseType": "DateTime",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadCloudResource",
+          "CloudAdmin",
+          "CloudMember",
+          "CloudViewer"
+        ],
+        "update": []
+      },
+      "title": "Read At",
+      "description": "When the cloud connection read the figure."
+    },
+    {
+      "key": "tags",
+      "columnType": "Map(String, String)",
+      "clickhouseType": "Map(String, String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":3}",
+      "defaultExpression": null,
+      "documentedDefault": "{}",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadCloudResource",
+          "CloudAdmin",
+          "CloudMember",
+          "CloudViewer"
+        ],
+        "update": []
+      },
+      "title": "Tags",
+      "description": "The cost's tags (labels on Google Cloud): the billing export's, else the tags of the resource it is billed to, when it was read."
+    },
+    {
+      "key": "_id",
+      "columnType": "Object ID",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "title": "ID",
+      "description": "ID of this object"
+    },
+    {
+      "key": "createdAt",
+      "columnType": "Date",
+      "clickhouseType": "DateTime",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"DoubleDelta\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "title": "Created",
+      "description": "Date and Time when the object was created."
+    }
+  ],
+  "projections": [],
+  "materializedViews": []
+}

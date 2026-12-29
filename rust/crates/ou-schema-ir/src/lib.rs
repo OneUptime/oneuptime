@@ -1286,8 +1286,7 @@ mod tests {
     ) -> Result<(), Box<dyn std::error::Error>> {
         validate_compiled_schema().map_err(|issues| format!("compiled issues: {issues:?}"))?;
 
-        let ir_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../schema-ir/schema-ir.json.gz");
+        let ir_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schema-ir");
         let doc = SchemaIrDocument::from_path(&ir_path)?;
         let report = validate_document_or_err(&doc)?;
         assert_eq!(report.schema_version, CANONICAL_SCHEMA_VERSION);

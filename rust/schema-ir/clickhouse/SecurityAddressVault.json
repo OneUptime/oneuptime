@@ -1,0 +1,127 @@
+{
+  "className": "SecurityAddressVault",
+  "sourceFile": "packages/Common/Models/AnalyticsModels/SecurityAddressVault.ts",
+  "tableName": "SecurityAddressVaultV1",
+  "singularName": "Security Address Vault Entry",
+  "pluralName": "Security Address Vault Entries",
+  "tableEngine": "AggregatingMergeTree",
+  "crudApiPath": null,
+  "partitionKey": "toYYYYMMDD(lastSeenAt)",
+  "primaryKeys": [
+    "projectId",
+    "token"
+  ],
+  "sortKeys": [
+    "projectId",
+    "token",
+    "address"
+  ],
+  "shardingKey": null,
+  "defaultSortColumn": "lastSeenAt",
+  "ttlExpression": "lastSeenAt + INTERVAL 30 DAY DELETE",
+  "tableSettings": "ttl_only_drop_parts = 1",
+  "enableDocumentation": false,
+  "enableMcp": false,
+  "isOperationalResource": false,
+  "isExported": false,
+  "tableAccessControl": {
+    "create": [],
+    "read": [],
+    "update": [],
+    "delete": []
+  },
+  "columns": [
+    {
+      "key": "projectId",
+      "columnType": "Object ID",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": true,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "title": "Project ID",
+      "description": "The project whose Hash rule made the token: tokens are keyed per project."
+    },
+    {
+      "key": "token",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "title": "Token",
+      "description": "What the IP Address Hash rule left in place of the address: \"[HASHED:\" and 16 hex characters."
+    },
+    {
+      "key": "address",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "title": "Address",
+      "description": "The IP address behind the token, in the one spelling its token is made of: IPv4 dotted, IPv6 compressed and lower case."
+    },
+    {
+      "key": "firstSeenAt",
+      "columnType": "Date",
+      "clickhouseType": "SimpleAggregateFunction(min, DateTime)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "title": "First Seen At",
+      "description": "When ingest first wrote the address, of the rows kept. SimpleAggregateFunction(min, DateTime), so merged rows keep the earliest."
+    },
+    {
+      "key": "lastSeenAt",
+      "columnType": "Date",
+      "clickhouseType": "SimpleAggregateFunction(max, DateTime)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "title": "Last Seen At",
+      "description": "When ingest last wrote the address. SimpleAggregateFunction(max, DateTime), so merged rows keep the latest; the row is dropped 30 days after it."
+    }
+  ],
+  "projections": [],
+  "materializedViews": []
+}

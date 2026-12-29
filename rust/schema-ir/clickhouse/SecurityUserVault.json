@@ -1,0 +1,127 @@
+{
+  "className": "SecurityUserVault",
+  "sourceFile": "packages/Common/Models/AnalyticsModels/SecurityUserVault.ts",
+  "tableName": "SecurityUserVaultV1",
+  "singularName": "Security User Vault Entry",
+  "pluralName": "Security User Vault Entries",
+  "tableEngine": "AggregatingMergeTree",
+  "crudApiPath": null,
+  "partitionKey": "toYYYYMMDD(lastSeenAt)",
+  "primaryKeys": [
+    "projectId",
+    "token"
+  ],
+  "sortKeys": [
+    "projectId",
+    "token",
+    "userValue"
+  ],
+  "shardingKey": null,
+  "defaultSortColumn": "lastSeenAt",
+  "ttlExpression": "lastSeenAt + INTERVAL 30 DAY DELETE",
+  "tableSettings": "ttl_only_drop_parts = 1",
+  "enableDocumentation": false,
+  "enableMcp": false,
+  "isOperationalResource": false,
+  "isExported": false,
+  "tableAccessControl": {
+    "create": [],
+    "read": [],
+    "update": [],
+    "delete": []
+  },
+  "columns": [
+    {
+      "key": "projectId",
+      "columnType": "Object ID",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": true,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "title": "Project ID",
+      "description": "The project whose Hash rule made the token: tokens are keyed per project."
+    },
+    {
+      "key": "token",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "title": "Token",
+      "description": "What the Hash rule left in place of the user: \"[HASHED:\" and 16 hex characters."
+    },
+    {
+      "key": "userValue",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "title": "User",
+      "description": "The user the token stands for, exactly as the Hash rule hashed it: a user id, an email address, a cloud principal."
+    },
+    {
+      "key": "firstSeenAt",
+      "columnType": "Date",
+      "clickhouseType": "SimpleAggregateFunction(min, DateTime)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "title": "First Seen At",
+      "description": "When ingest first wrote the user, of the rows kept. SimpleAggregateFunction(min, DateTime), so merged rows keep the earliest."
+    },
+    {
+      "key": "lastSeenAt",
+      "columnType": "Date",
+      "clickhouseType": "SimpleAggregateFunction(max, DateTime)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "title": "Last Seen At",
+      "description": "When ingest last wrote the user. SimpleAggregateFunction(max, DateTime), so merged rows keep the latest; the row is dropped 30 days after it."
+    }
+  ],
+  "projections": [],
+  "materializedViews": []
+}

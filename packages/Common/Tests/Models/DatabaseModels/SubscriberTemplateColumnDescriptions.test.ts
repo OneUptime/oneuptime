@@ -3,7 +3,6 @@ import StatusPageSubscriberNotificationMethod from "../../../Types/StatusPage/St
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
-import zlib from "zlib";
 
 /*
  * THE API REFERENCE SAYS WHICH SUBSCRIBER TEMPLATES ARE NOT USED (#20557).
@@ -46,33 +45,21 @@ describe("the descriptions of a subscriber notification template", () => {
   });
 
   test("the schema IR says the same", () => {
-    const schema: {
-      postgresModels: Array<{
-        tableName: string;
-        tableDescription: string;
-        columns: Array<{ name: string; description: string }>;
-      }>;
+    const model: {
+      tableName: string;
+      tableDescription: string;
+      columns: Array<{ name: string; description: string }>;
     } = JSON.parse(
-      zlib
-        .gunzipSync(
-          fs.readFileSync(
-            path.join(
-              __dirname,
-              "../../../../../rust/schema-ir/schema-ir.json.gz",
-            ),
-          ),
-        )
-        .toString("utf8"),
+      fs.readFileSync(
+        path.join(
+          __dirname,
+          "../../../../../rust/schema-ir/postgres/StatusPageSubscriberNotificationTemplate.json",
+        ),
+        "utf8",
+      ),
     );
-    const model: (typeof schema.postgresModels)[number] =
-      schema.postgresModels.find(
-        (candidate: (typeof schema.postgresModels)[number]): boolean => {
-          return (
-            candidate.tableName === "StatusPageSubscriberNotificationTemplate"
-          );
-        },
-      )!;
 
+    expect(model.tableName).toBe("StatusPageSubscriberNotificationTemplate");
     expect(model.tableDescription).toBe(template.tableDescription);
 
     for (const name of ["eventType", "notificationMethod"]) {

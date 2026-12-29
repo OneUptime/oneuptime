@@ -1,0 +1,2104 @@
+{
+  "className": "KubernetesCostAllocation",
+  "sourceFile": "packages/Common/Models/AnalyticsModels/KubernetesCostAllocation.ts",
+  "tableName": "KubernetesCostAllocationV1",
+  "singularName": "Kubernetes Cost Allocation",
+  "pluralName": "Kubernetes Cost Allocations",
+  "tableEngine": "MergeTree",
+  "crudApiPath": "/kubernetes-cost-allocation",
+  "partitionKey": "toYYYYMMDD(windowStart)",
+  "primaryKeys": [
+    "projectId",
+    "kubernetesClusterId",
+    "windowStart",
+    "namespace"
+  ],
+  "sortKeys": [
+    "projectId",
+    "kubernetesClusterId",
+    "windowStart",
+    "namespace"
+  ],
+  "shardingKey": "cityHash64(projectId, kubernetesClusterId)",
+  "defaultSortColumn": "windowStart",
+  "ttlExpression": "toStartOfDay(retentionDate) + INTERVAL 1 DAY DELETE",
+  "tableSettings": "non_replicated_deduplication_window = 10000",
+  "enableDocumentation": true,
+  "enableMcp": true,
+  "isOperationalResource": false,
+  "isExported": true,
+  "tableAccessControl": {
+    "create": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "SettingsAdmin",
+      "SettingsMember",
+      "CreateKubernetesCluster",
+      "KubernetesAdmin",
+      "KubernetesMember"
+    ],
+    "read": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "Viewer",
+      "SettingsAdmin",
+      "SettingsMember",
+      "SettingsViewer",
+      "ReadKubernetesCluster",
+      "KubernetesAdmin",
+      "KubernetesMember",
+      "KubernetesViewer"
+    ],
+    "update": [],
+    "delete": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "SettingsAdmin",
+      "SettingsMember",
+      "DeleteKubernetesCluster",
+      "KubernetesAdmin",
+      "KubernetesMember"
+    ]
+  },
+  "columns": [
+    {
+      "key": "projectId",
+      "columnType": "Object ID",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": true,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "title": "Project ID",
+      "description": "ID of project"
+    },
+    {
+      "key": "kubernetesClusterId",
+      "columnType": "Object ID",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "title": "Kubernetes Cluster ID",
+      "description": "ID of the KubernetesCluster this cost row was metered on. Resolved at ingest from the cluster name (findOrCreateByClusterIdentifier), so every stored row has one."
+    },
+    {
+      "key": "clusterName",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": "idx_cluster_name",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "title": "Cluster Name",
+      "description": "Cluster identifier as reported by the agent (matches KubernetesCluster.clusterIdentifier and the resource.k8s.cluster.name metric attribute)."
+    },
+    {
+      "key": "k8sClusterEntityKey",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": "idx_k8s_cluster_entity_key",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "title": "Kubernetes Cluster Entity Key",
+      "description": "Stable 16-hex entity key of the cluster (see Common/Utils/Telemetry/EntityKey.keyForKubernetesCluster); joins cost rows to the metric rollups keyed by the same column."
+    },
+    {
+      "key": "windowStart",
+      "columnType": "DateTime64",
+      "clickhouseType": "DateTime64(9)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"DoubleDelta\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "title": "Window Start",
+      "description": "Start of the allocation window this row covers."
+    },
+    {
+      "key": "windowEnd",
+      "columnType": "DateTime64",
+      "clickhouseType": "DateTime64(9)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"DoubleDelta\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "title": "Window End",
+      "description": "End of the allocation window this row covers."
+    },
+    {
+      "key": "namespace",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": "idx_namespace",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "title": "Namespace",
+      "description": "Kubernetes namespace of the workload. Engine sentinels (\"__idle__\", \"__unallocated__\") mark non-workload capacity."
+    },
+    {
+      "key": "controllerKind",
+      "columnType": "Text",
+      "clickhouseType": "LowCardinality(String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": true,
+      "codec": null,
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "title": "Controller Kind",
+      "description": "Kind of the owning controller (deployment / statefulset / daemonset / job / cronjob / replicaset / pod)."
+    },
+    {
+      "key": "controllerName",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": "idx_controller_name",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "title": "Controller Name",
+      "description": "Name of the owning controller (the workload)."
+    },
+    {
+      "key": "podName",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": "idx_pod_name",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "title": "Pod Name",
+      "description": "Name of the pod, when the row is pod- or container-level."
+    },
+    {
+      "key": "containerName",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "title": "Container Name",
+      "description": "Name of the container, when the row is container-level."
+    },
+    {
+      "key": "nodeName",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": "idx_node_name",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "title": "Node Name",
+      "description": "Node the workload ran on during the window."
+    },
+    {
+      "key": "providerId",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "title": "Provider ID",
+      "description": "Cloud provider instance identifier of the node, when known."
+    },
+    {
+      "key": "labels",
+      "columnType": "Map(String, String)",
+      "clickhouseType": "Map(String, String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":3}",
+      "defaultExpression": null,
+      "documentedDefault": "{}",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "title": "Labels",
+      "description": "Kubernetes labels of the workload (merged pod/namespace labels as reported by the cost engine). Enables cost-by-label (team / app / env) queries."
+    },
+    {
+      "key": "labelKeys",
+      "columnType": "Array of Text",
+      "clickhouseType": "Array(String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":3}",
+      "defaultExpression": "mapKeys(labels)",
+      "documentedDefault": "[]",
+      "skipIndex": "idx_label_keys",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "title": "Label Keys",
+      "description": "Label keys extracted from labels"
+    },
+    {
+      "key": "cpuCoreHours",
+      "columnType": "Decimal",
+      "clickhouseType": "Float64",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"Gorilla\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "documentedDefault": "0",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "title": "CPU Core Hours",
+      "description": "CPU core-hours allocated over the window."
+    },
+    {
+      "key": "cpuCoreRequestAverage",
+      "columnType": "Decimal",
+      "clickhouseType": "Float64",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"Gorilla\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "documentedDefault": "0",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "title": "CPU Core Request Average",
+      "description": "Average CPU cores requested over the window."
+    },
+    {
+      "key": "cpuCoreUsageAverage",
+      "columnType": "Decimal",
+      "clickhouseType": "Float64",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"Gorilla\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "documentedDefault": "0",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "title": "CPU Core Usage Average",
+      "description": "Average CPU cores actually used over the window."
+    },
+    {
+      "key": "cpuCoreLimitAverage",
+      "columnType": "Decimal",
+      "clickhouseType": "Float64",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"Gorilla\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "documentedDefault": "0",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "title": "CPU Core Limit Average",
+      "description": "Average CPU core limit over the window. 0 when no limit is set — which is also what a row ingested before this column reads back."
+    },
+    {
+      "key": "cpuCost",
+      "columnType": "Decimal",
+      "clickhouseType": "Float64",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"Gorilla\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "documentedDefault": "0",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "title": "CPU Cost",
+      "description": "Cost of allocated CPU over the window."
+    },
+    {
+      "key": "gpuHours",
+      "columnType": "Decimal",
+      "clickhouseType": "Float64",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"Gorilla\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "documentedDefault": "0",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "title": "GPU Hours",
+      "description": "GPU-hours allocated over the window."
+    },
+    {
+      "key": "gpuCost",
+      "columnType": "Decimal",
+      "clickhouseType": "Float64",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"Gorilla\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "documentedDefault": "0",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "title": "GPU Cost",
+      "description": "Cost of allocated GPUs over the window."
+    },
+    {
+      "key": "ramByteHours",
+      "columnType": "Decimal",
+      "clickhouseType": "Float64",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"Gorilla\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "documentedDefault": "0",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "title": "RAM Byte Hours",
+      "description": "RAM byte-hours allocated over the window."
+    },
+    {
+      "key": "ramBytesRequestAverage",
+      "columnType": "Decimal",
+      "clickhouseType": "Float64",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"Gorilla\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "documentedDefault": "0",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "title": "RAM Bytes Request Average",
+      "description": "Average RAM bytes requested over the window."
+    },
+    {
+      "key": "ramBytesUsageAverage",
+      "columnType": "Decimal",
+      "clickhouseType": "Float64",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"Gorilla\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "documentedDefault": "0",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "title": "RAM Bytes Usage Average",
+      "description": "Average RAM bytes actually used over the window."
+    },
+    {
+      "key": "ramBytesLimitAverage",
+      "columnType": "Decimal",
+      "clickhouseType": "Float64",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"Gorilla\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "documentedDefault": "0",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "title": "RAM Bytes Limit Average",
+      "description": "Average RAM byte limit over the window. 0 when no limit is set — which is also what a row ingested before this column reads back."
+    },
+    {
+      "key": "ramBytesUsageMax",
+      "columnType": "Decimal",
+      "clickhouseType": "Float64",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"Gorilla\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "documentedDefault": "0",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "title": "RAM Bytes Usage Max",
+      "description": "Peak RAM bytes used during the window, from Prometheus rather than the cost engine — the engine only reports averages, and an hourly mean hides the burst that OOMKills a container. 0 when the agent has no Prometheus configured, when the scrape had no data, or on rows ingested before this column; treat 0 as 'unknown', never as a real peak."
+    },
+    {
+      "key": "ramCost",
+      "columnType": "Decimal",
+      "clickhouseType": "Float64",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"Gorilla\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "documentedDefault": "0",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "title": "RAM Cost",
+      "description": "Cost of allocated RAM over the window."
+    },
+    {
+      "key": "pvByteHours",
+      "columnType": "Decimal",
+      "clickhouseType": "Float64",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"Gorilla\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "documentedDefault": "0",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "title": "PV Byte Hours",
+      "description": "Persistent-volume byte-hours allocated over the window."
+    },
+    {
+      "key": "pvCost",
+      "columnType": "Decimal",
+      "clickhouseType": "Float64",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"Gorilla\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "documentedDefault": "0",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "title": "PV Cost",
+      "description": "Cost of persistent volumes over the window."
+    },
+    {
+      "key": "networkCost",
+      "columnType": "Decimal",
+      "clickhouseType": "Float64",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"Gorilla\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "documentedDefault": "0",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "title": "Network Cost",
+      "description": "Network egress cost over the window."
+    },
+    {
+      "key": "loadBalancerCost",
+      "columnType": "Decimal",
+      "clickhouseType": "Float64",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"Gorilla\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "documentedDefault": "0",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "title": "Load Balancer Cost",
+      "description": "Load balancer cost over the window."
+    },
+    {
+      "key": "sharedCost",
+      "columnType": "Decimal",
+      "clickhouseType": "Float64",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"Gorilla\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "documentedDefault": "0",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "title": "Shared Cost",
+      "description": "Share of cluster overhead distributed to this workload."
+    },
+    {
+      "key": "externalCost",
+      "columnType": "Decimal",
+      "clickhouseType": "Float64",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"Gorilla\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "documentedDefault": "0",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "title": "External Cost",
+      "description": "Out-of-cluster cost attributed to this workload, when the engine reports one."
+    },
+    {
+      "key": "totalCost",
+      "columnType": "Decimal",
+      "clickhouseType": "Float64",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"Gorilla\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "documentedDefault": "0",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "title": "Total Cost",
+      "description": "Total cost of the row over the window (all components). On a row where isCostAdjustment is true, the change a later reading of the window made to it, which can be negative."
+    },
+    {
+      "key": "cpuEfficiency",
+      "columnType": "Decimal",
+      "clickhouseType": "Float64",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"Gorilla\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "documentedDefault": "0",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "title": "CPU Efficiency",
+      "description": "CPU usage / request ratio over the window (0..1+)."
+    },
+    {
+      "key": "ramEfficiency",
+      "columnType": "Decimal",
+      "clickhouseType": "Float64",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"Gorilla\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "documentedDefault": "0",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "title": "RAM Efficiency",
+      "description": "RAM usage / request ratio over the window (0..1+)."
+    },
+    {
+      "key": "totalEfficiency",
+      "columnType": "Decimal",
+      "clickhouseType": "Float64",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"Gorilla\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "documentedDefault": "0",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "title": "Total Efficiency",
+      "description": "Cost-weighted cpu+ram efficiency over the window (0..1+)."
+    },
+    {
+      "key": "efficiencyWeight",
+      "columnType": "Decimal",
+      "clickhouseType": "Float64",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"Gorilla\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": "if(namespace IN ('__idle__', '__unallocated__'), 0, (greatest(cpuCost, 0) + greatest(ramCost, 0)))",
+      "documentedDefault": "0",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "title": "Efficiency Weight",
+      "description": "What this row's efficiency counts for in a cost-weighted efficiency: its CPU cost plus its RAM cost (a negative one counted as 0), and 0 for idle and unallocated capacity. A group's efficiency is the sum of weightedEfficiency over the sum of this."
+    },
+    {
+      "key": "weightedEfficiency",
+      "columnType": "Decimal",
+      "clickhouseType": "Float64",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"Gorilla\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": "if(namespace IN ('__idle__', '__unallocated__'), 0, totalEfficiency * (greatest(cpuCost, 0) + greatest(ramCost, 0)))",
+      "documentedDefault": "0",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "title": "Weighted Efficiency",
+      "description": "totalEfficiency times efficiencyWeight. Summed over a group of rows and divided by their summed efficiencyWeight, it gives the group's efficiency weighted by what its CPU and memory cost."
+    },
+    {
+      "key": "currency",
+      "columnType": "Text",
+      "clickhouseType": "LowCardinality(String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": true,
+      "codec": null,
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "title": "Currency",
+      "description": "Currency code of the cost figures as configured in the cost engine (e.g. \"USD\"). Empty when the engine reports none — treat as USD."
+    },
+    {
+      "key": "shipmentId",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "title": "Shipment ID",
+      "description": "Content hash identifying the agent delivery this row arrived in. Used to deduplicate re-shipped windows; empty for rows ingested before the shipment contract."
+    },
+    {
+      "key": "shipmentChunk",
+      "columnType": "Number",
+      "clickhouseType": "Int32",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "documentedDefault": "0",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "title": "Shipment Chunk",
+      "description": "Index of the request within its shipment that carried this row. 0 for single-request shipments and for rows ingested before the shipment contract."
+    },
+    {
+      "key": "costEngine",
+      "columnType": "Text",
+      "clickhouseType": "LowCardinality(String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": true,
+      "codec": null,
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "title": "Cost Engine",
+      "description": "The cost engine that priced this row: \"OpenCost\" or \"Kubecost\". Empty when the agent could not tell, or is older than this column."
+    },
+    {
+      "key": "costEngineService",
+      "columnType": "Text",
+      "clickhouseType": "LowCardinality(String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": true,
+      "codec": null,
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "title": "Cost Engine Service",
+      "description": "The cluster's own cost engine the agent found and read this row from, as namespace/name of its Service. Empty when the agent read the engine the chart bundled, or one named in cost.engine.url."
+    },
+    {
+      "key": "bundledEngineUnused",
+      "columnType": "Boolean",
+      "clickhouseType": "Bool",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "documentedDefault": "false",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "title": "Bundled Engine Unused",
+      "description": "Whether the chart bundled an OpenCost this row was not priced by, because the agent found the cluster's own engine and read that: a second engine the cluster need not run (cost.engine.url: auto stops bundling it)."
+    },
+    {
+      "key": "pricingSource",
+      "columnType": "Text",
+      "clickhouseType": "LowCardinality(String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": true,
+      "codec": null,
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "title": "Pricing Source",
+      "description": "Where the engine's prices for this row came from: list-prices (a cloud's public list prices), billing-integration (the same list prices, from a Kubecost that reconciles them with the cloud's bill later), rate-card (rates someone set), default-rates (the engine's built-in default rates) or unknown. Empty on rows from an agent older than this column."
+    },
+    {
+      "key": "pricingProvider",
+      "columnType": "Text",
+      "clickhouseType": "LowCardinality(String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": true,
+      "codec": null,
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "title": "Pricing Provider",
+      "description": "The cloud whose list prices priced this row, as the engine names it (\"AWS\", \"GCP\", \"Azure\", ...). Empty unless pricingSource is list-prices or billing-integration."
+    },
+    {
+      "key": "memoryPeaksFrom",
+      "columnType": "Text",
+      "clickhouseType": "LowCardinality(String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": true,
+      "codec": null,
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "title": "Memory Peaks From",
+      "description": "Where the cost agent read the row's memory peak (ramBytesUsageMax) for right-sizing: engine (the Prometheus the cluster's own cost engine reads), bundled (the Prometheus the chart bundled beside its OpenCost), configured (the one cost.engine.prometheusUrl names), or empty when it had none. Empty on rows from an agent older than this column."
+    },
+    {
+      "key": "isCostAdjustment",
+      "columnType": "Boolean",
+      "clickhouseType": "Bool",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "documentedDefault": "false",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadKubernetesCluster",
+          "KubernetesAdmin",
+          "KubernetesMember",
+          "KubernetesViewer"
+        ],
+        "update": []
+      },
+      "title": "Is Cost Adjustment",
+      "description": "True for a row that brings the costs of the row with the same window, namespace, workload, pod and container in line with a later reading of the window, as a Kubecost reconciles its prices with the cloud bill: its costs, efficiencyWeight and weightedEfficiency are the change, added to that row's, and its usage, requests, limits, efficiencies and memory peak are 0. Sum it with the other rows; count or average only the rows where it is false."
+    },
+    {
+      "key": "retentionDate",
+      "columnType": "Date",
+      "clickhouseType": "DateTime",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"DoubleDelta\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "title": "Retention Date",
+      "description": "Date after which this row is eligible for TTL deletion: windowStart plus the cluster's (or project's) telemetry retention days. Set by the server, on ingest and on create."
+    },
+    {
+      "key": "_id",
+      "columnType": "Object ID",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "title": "ID",
+      "description": "ID of this object"
+    },
+    {
+      "key": "createdAt",
+      "columnType": "Date",
+      "clickhouseType": "DateTime",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"DoubleDelta\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "title": "Created",
+      "description": "Date and Time when the object was created."
+    }
+  ],
+  "projections": [],
+  "materializedViews": []
+}
