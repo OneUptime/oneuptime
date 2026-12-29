@@ -1,4 +1,12 @@
-import { expect, Locator, Page, Route, test, TestInfo } from "@playwright/test";
+import {
+  expect,
+  Locator,
+  Page,
+  Request,
+  Route,
+  test,
+  TestInfo,
+} from "@playwright/test";
 import {
   dashboardWord,
   describePageLanguages,
@@ -6,10 +14,11 @@ import {
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 
 /*
- * The colors of a network drawn on the world map (issue #22003), in a real
- * browser: the Network Map page and the Network Map widget of a dashboard,
- * the real pages over one network of stores (NetworkMap/Fixture). See
- * README.md.
+ * A network drawn on the world map, in a real browser: the Network Map page
+ * and the Network Map widget of a dashboard, the real pages over one network
+ * of stores (NetworkMap/Fixture). See README.md.
+ *
+ * The colors (issue #22003).
  *
  * The reported map was amber, "Degraded", with nothing wrong on it: a store
  * nothing had polled yet stood beside three that were up. Meanwhile a store
@@ -20,6 +29,17 @@ import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
  *     a status up, gray no status at all;
  *   - a site with no status yet is counted in words and changes no color;
  *   - the legend is the same on both, and its (i) says what each color means.
+ *
+ * The widget (issue #22004). It drew bare outlines, names too small to read
+ * and markers that said nothing. So:
+ *
+ *   - near enough it shows state lines, and the lakes are water; a map of the
+ *     world fetches neither the lines nor the detailed outlines;
+ *   - a name is 12px in every box, the page's on a phone too;
+ *   - under the pointer a marker says how each of its sites is, the worst
+ *     first, and a press on one of several opens the list of them;
+ *   - on a public dashboard and in a widget's Live Preview it says the same
+ *     and leads nowhere.
  *
  * Screenshots are saved for review under output/playwright/network-map-ui.
  */
@@ -41,9 +61,14 @@ const PORT: string = process.env["NETWORK_MAP_FIXTURE_PORT"] || "4823";
 
 const PROJECT: string = "/dashboard/10000000-0000-4000-8000-0000000022a3";
 const MAP_PATH: string = `${PROJECT}/network-sites/map`;
-const BOARD_PATH: string = `${PROJECT}/dashboards/db000000-0000-4000-8000-0000000022a3`;
+const DASHBOARD_ID: string = "db000000-0000-4000-8000-0000000022a3";
+const BOARD_PATH: string = `${PROJECT}/dashboards/${DASHBOARD_ID}`;
+const PUBLIC_PATH: string = `/public-dashboard/${DASHBOARD_ID}`;
 
 const SCREENSHOTS: string = "../../output/playwright/network-map-ui";
+
+// A file of outlines as the app is built: "WorldLakesDetailGeometry-446KMNMK.js".
+const GEOMETRY_FILE: RegExp = /\/(World[A-Za-z]+)Geometry-[A-Z0-9]+\.js$/;
 
 // The palette (Components/NetworkSite/SiteHealth.ts).
 const RED: string = "#ef4444";
@@ -156,6 +181,13 @@ async function markerNamed(
   return found!;
 }
 
+// The marker that names a site, alone or among others.
+function markerOf(markers: Locator, name: string): Locator {
+  return markers.and(
+    markers.page().locator(`[aria-label*=${JSON.stringify(name)}]`),
+  );
+}
+
 async function openMap(page: Page, query: string = ""): Promise<void> {
   await page.goto(`${MAP_PATH}${query}`);
   await expect(page.getByTestId("site-health-legend")).toBeVisible();
@@ -184,14 +216,19 @@ async function showAllSites(page: Page): Promise<void> {
 
 test.describe("a store that has never been polled", () => {
   // The reported map: three stores of a city, one of them new.
-  const CLUSTER: string =
-    "3 sites · 2 operational · 1 with no status yet · Chicago Loop, Chicago River North, Chicago West Loop";
+  const cluster: (testInfo: TestInfo) => string = (
+    testInfo: TestInfo,
+  ): string => {
+    return isPhone(testInfo)
+      ? "4 sites · 3 operational · 1 with no status yet · Chicago Loop, Chicago River North, Milwaukee Third Ward, Chicago West Loop"
+      : "3 sites · 2 operational · 1 with no status yet · Chicago Loop, Chicago River North, Chicago West Loop";
+  };
 
   test("leaves the marker it shares green on the page and says it is there", async ({
     page,
   }: {
     page: Page;
-  }) => {
+  }, testInfo: TestInfo) => {
     await openMap(page, "?sites=healthy");
     // The region it is in: every store in it that has a status is up.
     expect(await drawnMarkers(pageMarkers(page))).toEqual([
@@ -204,7 +241,7 @@ test.describe("a store that has never been polled", () => {
 
     await showAllSites(page);
     expect(await markerNamed(pageMarkers(page), "Chicago West Loop")).toEqual({
-      words: CLUSTER,
+      words: cluster(testInfo),
       color: GREEN,
     });
   });
@@ -213,12 +250,12 @@ test.describe("a store that has never been polled", () => {
     page,
   }: {
     page: Page;
-  }) => {
+  }, testInfo: TestInfo) => {
     await openBoard(page, "?sites=healthy");
 
     expect(await markerNamed(widgetMarkers(page), "Chicago West Loop")).toEqual(
       {
-        words: CLUSTER,
+        words: cluster(testInfo),
         color: GREEN,
       },
     );
@@ -234,10 +271,12 @@ test.describe("a store that has never been polled", () => {
       ),
     ).toEqual([]);
     // Alone on its marker it is gray: nothing says how it is.
-    expect(await markerNamed(widgetMarkers(page), "Grand Rapids")).toEqual({
-      words: "Grand Rapids · Store · No status yet",
-      color: GRAY,
-    });
+    if (!isPhone(testInfo)) {
+      expect(await markerNamed(widgetMarkers(page), "Grand Rapids")).toEqual({
+        words: "Grand Rapids · Store · No status yet",
+        color: GRAY,
+      });
+    }
   });
 
   test("needs no attention, in the filter that shows only what does", async ({
@@ -379,6 +418,321 @@ test("a card says what is offline, what is degraded and what has no status yet",
   await screenshot(card, "card", testInfo);
 });
 
+/*
+ * WHAT THE MAP LIES ON, AND WHAT A MARKER OF THE WIDGET SAYS AND OPENS
+ * (#22004).
+ */
+
+function siteList(page: Page): Locator {
+  return page.getByTestId("site-marker-list");
+}
+
+// Every row of a card or a list: a site's name, and how it is.
+async function sitesIn(card: Locator): Promise<Array<Array<string>>> {
+  await expect(card.getByRole("listitem").first()).toBeVisible();
+
+  return await card
+    .getByRole("listitem")
+    .evaluateAll((rows: Array<Element>): Array<Array<string>> => {
+      return rows.map((row: Element): Array<string> => {
+        return Array.from(row.querySelectorAll("span:not([aria-hidden])"))
+          .filter((word: Element): boolean => {
+            return word.childElementCount === 0;
+          })
+          .map((word: Element): string => {
+            return word.textContent || "";
+          });
+      });
+    });
+}
+
+const CHICAGO_ROWS: Array<Array<string>> = [
+  ["Chicago Loop", "Operational"],
+  ["Chicago River North", "Operational"],
+  ["Chicago West Loop", "No status yet"],
+];
+
+// A phone's map is smaller, and Milwaukee, an hour's drive away, is in it too.
+const CHICAGO_ROWS_ON_A_PHONE: Array<Array<string>> = [
+  ["Chicago Loop", "Operational"],
+  ["Chicago River North", "Operational"],
+  ["Milwaukee Third Ward", "Operational"],
+  ["Chicago West Loop", "No status yet"],
+];
+
+function chicagoRows(testInfo: TestInfo): Array<Array<string>> {
+  return isPhone(testInfo) ? CHICAGO_ROWS_ON_A_PHONE : CHICAGO_ROWS;
+}
+
+// Sites.js numbers its sites.
+function siteId(number: number): string {
+  return `5e000000-0000-4000-8000-${String(number).padStart(12, "0")}`;
+}
+
+// Where a site opens inside OneUptime.
+function sitePath(number: number): string {
+  return `${PROJECT}/network-sites/view/${siteId(number)}`;
+}
+
+// The files of the map's outlines a page asked for, by what they hold.
+function recordGeometryFiles(page: Page): Set<string> {
+  const files: Set<string> = new Set();
+  page.on("request", (request: Request): void => {
+    const name: RegExpExecArray | null = GEOMETRY_FILE.exec(request.url());
+    if (name) {
+      files.add(name[1]!);
+    }
+  });
+  return files;
+}
+
+test("near enough, the widget shows the states and the lakes; the world fetches neither", async ({
+  page,
+}: {
+  page: Page;
+}) => {
+  const files: Set<string> = recordGeometryFiles(page);
+  const lakes: Locator = page.getByTestId("site-map-lakes").locator("path");
+  const states: Locator = page
+    .getByTestId("site-map-subdivisions")
+    .locator("path");
+
+  await openBoard(page, "?sites=all");
+  await expect(lakes).not.toHaveCount(0);
+  await expect(states).toHaveCount(0);
+  expect([...files].sort()).toEqual(["WorldCountries", "WorldLakes"]);
+
+  // Stores in a few neighboring states: the same places the page draws.
+  await openBoard(page, "?sites=region");
+  await expect(states).not.toHaveCount(0);
+  expect([...files].sort()).toEqual([
+    "WorldCountries",
+    "WorldCountriesDetail",
+    "WorldLakes",
+    "WorldLakesDetail",
+    "WorldSubdivisions",
+  ]);
+});
+
+test("a site's name is 12px wherever the map is drawn", async ({
+  page,
+}: {
+  page: Page;
+}) => {
+  // The sizes of the names on the screen, whatever the map is scaled by.
+  const sizesOf: (map: Locator) => Promise<Array<number>> = async (
+    map: Locator,
+  ): Promise<Array<number>> => {
+    return await map
+      .getByTestId("site-map-name")
+      .evaluateAll((texts: Array<Element>): Array<number> => {
+        const sizes: Array<number> = texts.map((text: Element): number => {
+          const matrix: DOMMatrix = (text as SVGTextElement).getScreenCTM()!;
+          return (
+            Math.round(
+              parseFloat(window.getComputedStyle(text).fontSize) *
+                matrix.a *
+                10,
+            ) / 10
+          );
+        });
+        return Array.from(new Set(sizes));
+      });
+  };
+
+  for (const place of [
+    {
+      name: "the page",
+      open: async (): Promise<void> => {
+        await openMap(page);
+      },
+      map: page.getByTestId("site-geo-map-canvas"),
+    },
+    {
+      name: "the widget",
+      open: async (): Promise<void> => {
+        await openBoard(page, "?sites=region");
+      },
+      map: page.getByTestId("network-map-widget-svg"),
+    },
+    {
+      name: "the smallest widget",
+      open: async (): Promise<void> => {
+        await openBoard(page, "?sites=region&board=small");
+      },
+      map: page.getByTestId("network-map-widget-svg"),
+    },
+  ]) {
+    await place.open();
+    // Once it knows its box: words that load under a map make it smaller.
+    await expect
+      .poll(
+        async (): Promise<Array<number>> => {
+          return await sizesOf(place.map);
+        },
+        { message: `the sizes of the names on ${place.name}` },
+      )
+      .toEqual([12]);
+  }
+});
+
+test("under the pointer a marker says how each of its sites is, the worst first", async ({
+  page,
+}: {
+  page: Page;
+}, testInfo: TestInfo) => {
+  test.skip(isPhone(testInfo), "A phone has no pointer to rest on a marker.");
+
+  const rows: Array<Array<string>> = [
+    ["Cleveland Flats", "Offline"],
+    ["Ann Arbor", "Degraded"],
+    ["Akron", "Operational"],
+    ["Detroit Midtown", "Operational"],
+    ["Toledo", "Operational"],
+  ];
+
+  await openBoard(page, "?sites=region&board=small");
+  await markerOf(widgetMarkers(page), "Cleveland Flats").hover();
+  expect(await sitesIn(page.getByRole("tooltip"))).toEqual(rows);
+  await screenshot(page, "widget-card", testInfo);
+
+  // A site on its own: its name, how it is and what it is.
+  await markerOf(widgetMarkers(page), "Grand Rapids").hover();
+  await expect(page.getByRole("tooltip").filter({ visible: true })).toHaveText(
+    "Grand RapidsNo status yetStore",
+  );
+
+  // The page's own card, of the same sites.
+  await openMap(page, "?sites=region");
+  await showAllSites(page);
+  await markerOf(pageMarkers(page), "Cleveland Flats").hover();
+  expect(
+    (await sitesIn(page.getByTestId("site-geo-map-hover-card")))[0],
+  ).toEqual(["Cleveland Flats", "Offline"]);
+  await screenshot(page, "map-card", testInfo);
+});
+
+test("a press on a marker of several opens the list of them, and one opens its site", async ({
+  page,
+}: {
+  page: Page;
+}, testInfo: TestInfo) => {
+  await openBoard(page, "?sites=region");
+  const marker: Locator = markerOf(widgetMarkers(page), "Chicago Loop");
+
+  await marker.click();
+  expect(await sitesIn(siteList(page))).toEqual(chicagoRows(testInfo));
+  // Every site is a link: a new tab opens it as any other does.
+  await expect(
+    siteList(page).getByRole("link", { name: "Chicago River North" }),
+  ).toHaveAttribute("href", sitePath(102));
+
+  await page.keyboard.press("Escape");
+  await expect(siteList(page)).toHaveCount(0);
+  await expect(marker).toBeFocused();
+
+  // The keyboard's way there.
+  await page.keyboard.press("Enter");
+  await siteList(page)
+    .getByRole("link", { name: "Chicago River North" })
+    .press("Enter");
+  await expect(page.getByTestId("fixture-elsewhere")).toHaveText(sitePath(102));
+
+  // A site on its own opens from its marker.
+  await openBoard(page, "?sites=region");
+  await markerOf(widgetMarkers(page), "Indianapolis").click();
+  await expect(page.getByTestId("fixture-elsewhere")).toHaveText(sitePath(112));
+});
+
+test("the page opens the same list", async ({
+  page,
+}: {
+  page: Page;
+}, testInfo: TestInfo) => {
+  await openMap(page, "?sites=region");
+  await showAllSites(page);
+
+  await markerOf(pageMarkers(page), "Chicago Loop").click();
+  expect(await sitesIn(siteList(page))).toEqual(chicagoRows(testInfo));
+  await screenshot(page, "map-list", testInfo);
+
+  // A store opens where the page opens one: on the devices in it.
+  await siteList(page).getByRole("button", { name: "Chicago Loop" }).click();
+  await expect(siteList(page)).toHaveCount(0);
+  await expect(page).toHaveURL(new RegExp(`[?&]site=${siteId(101)}`));
+  await expect
+    .poll(async (): Promise<Array<unknown>> => {
+      return await page.evaluate((): Array<unknown> => {
+        return (window.__networkMapFixture?.posts || [])
+          .filter((post: { route: string }): boolean => {
+            return post.route === "devices";
+          })
+          .map((post: { data: Record<string, unknown> }): unknown => {
+            return post.data["siteId"];
+          });
+      });
+    })
+    .toEqual([siteId(101)]);
+});
+
+test("a public dashboard says the same and leads nowhere", async ({
+  page,
+}: {
+  page: Page;
+}, testInfo: TestInfo) => {
+  await page.goto(`${PUBLIC_PATH}?sites=region`);
+  const marker: Locator = markerOf(widgetMarkers(page), "Chicago Loop");
+
+  // No side menu and no margins: on a phone its map is the wider one.
+  await marker.click();
+  expect(await sitesIn(siteList(page))).toEqual(CHICAGO_ROWS);
+  await screenshot(page, "public-list", testInfo);
+  await siteList(page).getByRole("button", { name: "Close site list" }).click();
+  await expect(siteList(page)).toHaveCount(0);
+
+  // A site on its own says how it is where it is pressed, and opens nothing.
+  const alone: Locator = markerOf(widgetMarkers(page), "Indianapolis");
+  await alone.click();
+  await expect(page.getByRole("tooltip").filter({ visible: true })).toHaveText(
+    "IndianapolisOperationalStore",
+  );
+  await expect(alone).toHaveRole("img");
+
+  await expect(page).toHaveURL(`${PUBLIC_PATH}?sites=region`);
+  await expect(page.locator("a[href*='/dashboard/']")).toHaveCount(0);
+  await expectNoSidewaysScroll(page);
+});
+
+test("a widget's Live Preview says the same and never leaves the page", async ({
+  page,
+}: {
+  page: Page;
+}, testInfo: TestInfo) => {
+  test.skip(isPhone(testInfo), "A dashboard is edited on a larger screen.");
+
+  await openBoard(page, "?sites=region");
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  await page.getByRole("button", { name: "Edit widget" }).click();
+  const preview: Locator = page.getByTestId("widget-settings-preview");
+  const markers: Locator = preview.getByTestId("network-map-widget-marker");
+  const address: string = page.url();
+
+  await markerOf(markers, "Chicago Loop").click();
+  expect(await sitesIn(siteList(page))).toEqual(CHICAGO_ROWS);
+  await expect(siteList(page).getByRole("link")).toHaveCount(0);
+  await screenshot(page, "preview-list", testInfo);
+  await siteList(page).getByText("Chicago Loop", { exact: true }).click();
+  await page.keyboard.press("Escape");
+  await expect(siteList(page)).toHaveCount(0);
+
+  await markerOf(markers, "Indianapolis").click();
+  await expect(page.getByRole("tooltip").filter({ visible: true })).toHaveText(
+    "IndianapolisOperationalStore",
+  );
+  await expect(preview).toBeVisible();
+  await expect(page).toHaveURL(address);
+});
+
 // ?theme= and ?lang= of the fixture, and the names the screenshots get.
 const LOOKS: Array<{ name: string; query: string; language: string }> = [
   { name: "light", query: "", language: "en" },
@@ -397,10 +751,14 @@ for (const look of LOOKS) {
     await expect(page.getByTestId("site-health-legend")).toContainText(
       dashboardWord(look.language, "Degraded"),
     );
-    // The page's own map is drawn at least 480px wide, a phone's screen is not.
-    if (!isPhone(testInfo)) {
-      await expectNoSidewaysScroll(page);
-    }
+    // Regions beside a site on its own, which the key under the map tells apart.
+    await expect(page.getByTestId("site-geo-map-hint")).toContainText(
+      dashboardWord(
+        look.language,
+        "Each marker is one site or a group of sites — click to open it.",
+      ),
+    );
+    await expectNoSidewaysScroll(page);
     await screenshot(page, `map-${look.name}`, testInfo);
 
     for (const board of ["regular", "small"]) {
@@ -410,6 +768,10 @@ for (const look of LOOKS) {
       );
       await expectNoSidewaysScroll(page);
       await screenshot(page, `widget-${board}-${look.name}`, testInfo);
+      await markerOf(widgetMarkers(page), "Chicago Loop").click();
+      await expect(siteList(page)).toBeVisible();
+      await expectNoSidewaysScroll(page);
+      await screenshot(page, `list-${board}-${look.name}`, testInfo);
     }
   });
 }
