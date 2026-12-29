@@ -21,7 +21,7 @@ export const SITE_MONITORS_TITLE: string = translationKey(
 );
 
 export const SITE_MONITORS_DESCRIPTION: string = translationKey(
-  "Their status counts toward this site's health, beside its devices. The own monitor of a device here is not counted again: its device is.",
+  "Their status counts toward this site's health, beside its devices. A device and its own monitor count as one.",
 );
 
 export const SITE_MONITORS_EMPTY: string = translationKey(

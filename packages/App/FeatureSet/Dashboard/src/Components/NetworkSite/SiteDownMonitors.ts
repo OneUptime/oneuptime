@@ -27,7 +27,7 @@ import {
  */
 
 export const SITE_DOWN_MONITORS_TITLE: string = translationKey(
-  "Monitors Not Operational",
+  "Not Operational Monitors",
 );
 
 export const SITE_DOWN_MONITORS_DESCRIPTION: string = translationKey(

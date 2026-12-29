@@ -31,7 +31,7 @@ export const MONITOR_SITE_QUERY_PARAM: string = "siteId";
 export const MONITOR_SITE_FIELD_TITLE: string = translationKey("Network Site");
 
 export const MONITOR_SITE_FIELD_DESCRIPTION: string = translationKey(
-  "Where this monitor is. Its status counts toward the health of the site, as the devices there do.",
+  "Where this monitor is. Its status counts toward the site's health, beside the devices there.",
 );
 
 export const MONITOR_SITE_FIELD_PLACEHOLDER: string =

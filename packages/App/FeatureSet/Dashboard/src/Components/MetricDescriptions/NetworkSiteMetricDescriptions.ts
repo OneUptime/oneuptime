@@ -59,7 +59,7 @@ export const NETWORK_SITE_METRIC_DESCRIPTIONS: Record<
     "Devices assigned directly to this site, not counting those in child sites. Up and down use each device's most recent check; devices still pending are in neither.",
   ),
   monitors: translationKey(
-    "Monitors assigned directly to this site, not counting those in child sites. A network device's own monitor is left out, as its device is counted already. One in maintenance or not checked yet is only in the total.",
+    "Monitors assigned directly to this site, not counting those in child sites. A network device's own monitor is left out, as its device is counted already. One in maintenance or with monitoring off is only in the total.",
   ),
   childSites: translationKey(
     "Sites directly beneath this one in the hierarchy, one level down. Their own child sites are not counted here.",
