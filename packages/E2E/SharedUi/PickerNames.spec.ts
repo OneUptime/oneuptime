@@ -7,6 +7,7 @@ import {
 } from "@playwright/test";
 import fs from "fs";
 import path from "path";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 import { luminanceOf } from "../SuiteHelpers/Popups";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 
@@ -267,10 +268,10 @@ async function expectAsWideAsItsField(
   page: Page,
   size: WindowSize,
 ): Promise<void> {
-  const field: { x: number; width: number } = await boxOf(
+  const [field, popup] = (await boxesInOneFrame([
     page.getByTestId("people-picker"),
-  );
-  const popup: { x: number; width: number } = await boxOf(list(page));
+    list(page),
+  ])) as [FrameBox, FrameBox];
 
   if (size === LAPTOP) {
     expect(Math.abs(popup.x - field.x)).toBeLessThanOrEqual(1);
@@ -443,9 +444,11 @@ for (const size of [LAPTOP, SMALL_PHONE]) {
       .getByTestId("people-search-group-heading")
       .first();
     await expect(heading).toContainText("On-call schedules");
-    expect(
-      Math.round((await boxOf(heading)).y - (await boxOf(listbox)).y),
-    ).toBe(0);
+    const [headingBox, listBox] = (await boxesInOneFrame([
+      heading,
+      listbox,
+    ])) as [FrameBox, FrameBox];
+    expect(Math.round(headingBox.y - listBox.y)).toBe(0);
   });
 }
 
@@ -535,15 +538,12 @@ for (const size of [LAPTOP, SMALL_PHONE]) {
     await expect(chips).toHaveCount(4);
     await expect(chips.first()).toContainText(LONGEST);
 
-    const field: { x: number; width: number } = await boxOf(
-      page.getByTestId("people-picker"),
-    );
-
     for (const chip of await chips.all()) {
-      const box: { x: number; width: number } = await boxOf(chip);
-      const remove: { x: number; width: number } = await boxOf(
+      const [field, box, remove] = (await boxesInOneFrame([
+        page.getByTestId("people-picker"),
+        chip,
         chip.getByRole("button"),
-      );
+      ])) as [FrameBox, FrameBox, FrameBox];
 
       expect(box.x).toBeGreaterThanOrEqual(field.x - 1);
       expect(box.x + box.width).toBeLessThanOrEqual(field.x + field.width + 1);
@@ -645,10 +645,10 @@ for (const size of [LAPTOP, SMALL_PHONE]) {
 
     // The avatar at the row's right, and the name against it.
     const row: Locator = rowNamed(page, PRIMARY).first();
-    const icon: { x: number } = await boxOf(row.locator("svg").first());
-    const name: { x: number; width: number } = await boxOf(
+    const [icon, name] = (await boxesInOneFrame([
+      row.locator("svg").first(),
       row.getByText(PRIMARY),
-    );
+    ])) as [FrameBox, FrameBox];
     expect(name.x + name.width).toBeLessThanOrEqual(icon.x);
     await screenshot(page, `picker-names-persian-${size.width}`);
 

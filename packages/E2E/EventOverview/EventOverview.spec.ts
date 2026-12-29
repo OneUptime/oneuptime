@@ -13936,10 +13936,7 @@ test.describe("notes from the feed", () => {
         await expect(composer.getByTestId("note-draft-saved")).toBeVisible();
 
         await expectNoSidewaysScroll(page, { tolerance: 1 });
-        const card: Box = await documentBox(composer);
-        expect(card.width).toBeLessThanOrEqual(390);
-
-        for (const part of [
+        const parts: Array<string> = [
           "note-audience-private",
           "note-audience-public",
           "note-template-menu-button",
@@ -13948,8 +13945,17 @@ test.describe("notes from the feed", () => {
           "note-draft-discard-button",
           "note-composer-close",
           "note-submit",
-        ]) {
-          const box: Box = await documentBox(composer.getByTestId(part));
+        ];
+        const [card, ...boxes] = (await documentBoxes(page, [
+          composer,
+          ...parts.map((part: string): Locator => {
+            return composer.getByTestId(part);
+          }),
+        ])) as [Box, ...Array<Box>];
+        expect(card.width).toBeLessThanOrEqual(390);
+
+        for (const [index, box] of boxes.entries()) {
+          const part: string = parts[index]!;
           expect({ part, left: box.x >= card.x }).toEqual({ part, left: true });
           expect({
             part,
