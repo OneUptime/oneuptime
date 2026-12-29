@@ -69,7 +69,7 @@ const NEW_STRINGS: Array<{ key: string; drawnIn: string }> = [
   },
   {
     key: "This execution reached nobody. Usually its escalation rules had no responders, their schedules had nobody on call, or the people they named were away.",
-    drawnIn: "ExecutionLogs/ExecutionLogsTable.tsx",
+    drawnIn: "ExecutionLogs/RunStatus.tsx",
   },
 ];
 
@@ -191,6 +191,7 @@ describe("the empty-level strings in the Dashboard's locales", () => {
       "EscalationRule/EscalationRules.tsx",
       "OnCallPolicySummary.tsx",
       "ExecutionLogs/ExecutionLogsTable.tsx",
+      "ExecutionLogs/RunStatus.tsx",
     ].map((file: string): string => {
       return fs.readFileSync(path.join(ON_CALL_COMPONENTS, file), "utf8");
     });
