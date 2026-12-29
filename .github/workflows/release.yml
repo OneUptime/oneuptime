@@ -3341,21 +3341,14 @@ jobs:
       # the header of Scripts/Release/GenerateReleaseNotes.js says how to write
       # them again once it is published. Tests/Ops/ReleaseNotes.test.js holds
       # all of this.
-      #
-      # The notes name the toolchain the infrastructure agent was built with,
-      # as this commit pins it (.github/actions/setup-release-toolchain, which
-      # infrastructure-agent-build installs and checks), so anyone can build
-      # it again from the tag the same way, and get the same bytes (#11464).
       - name: Write the release notes
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ needs.read-version.outputs.major_minor }}
         run: |
-          TOOLCHAIN="$(node ./Scripts/Release/ReleaseToolchain.js describe --with-syft)" || TOOLCHAIN=""
           node ./Scripts/Release/GenerateReleaseNotes.js \
             --version "$VERSION" \
             --to "$GITHUB_SHA" \
-            --toolchain "$TOOLCHAIN" \
             --output "$RUNNER_TEMP/release-notes.md" \
             --fallback-on-error
           cat "$RUNNER_TEMP/release-notes.md" >> "$GITHUB_STEP_SUMMARY"
