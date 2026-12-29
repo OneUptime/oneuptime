@@ -240,7 +240,37 @@ async fn a_profile_update_changes_only_what_it_names() -> TestResult {
         .await?
         .ok_or("imported user missing")?;
     assert!(
-        imported.is_email_verified,
+        !imported.is_email_verified,
+        "billing-enabled cloud bulk profile import should leave created users unverified"
+    );
+    drop(fx);
+
+    let self_hosted = Fixture::build(
+        CoreDomainConfig {
+            billing_enabled: false,
+            ..CoreDomainConfig::default()
+        },
+        |_| {},
+    )?;
+    let reply = self_hosted
+        .post("/api/user/bulk-update-profiles")
+        .by_master()
+        .json(json!({
+            "csvText": "email,name\nselfhosted-import@acme.test,Self Hosted\n",
+            "createMissingUsers": true,
+        }))
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(reply.json["createdCount"], 1);
+    assert_eq!(reply.json["failed"], json!([]));
+    let self_hosted_imported = self_hosted
+        .store
+        .find_user_by_email("selfhosted-import@acme.test")
+        .await?
+        .ok_or("self-hosted imported user missing")?;
+    assert!(
+        self_hosted_imported.is_email_verified,
         "self-hosted bulk profile import should mark created users verified"
     );
     Ok(())
