@@ -36,7 +36,7 @@ NAMESPACE=oneuptime-e2e
 CLUSTER="${CROSSPLANE_E2E_CLUSTER:-oneuptime-crossplane-e2e}"
 REGISTRY="${CLUSTER}-registry"
 REGISTRY_IMAGE="${CROSSPLANE_E2E_REGISTRY_IMAGE:-registry:2.8.3}"
-CROSSPLANE_VERSION="${CROSSPLANE_E2E_CROSSPLANE_VERSION:-2.4.3}"
+CROSSPLANE_VERSION="${CROSSPLANE_E2E_CROSSPLANE_VERSION:-2.5.0}"
 KIND_NETWORK="${KIND_EXPERIMENTAL_DOCKER_NETWORK:-kind}"
 # Names in OneUptime carry the run's own suffix, so a run never trips over
 # what an earlier one left in the project.

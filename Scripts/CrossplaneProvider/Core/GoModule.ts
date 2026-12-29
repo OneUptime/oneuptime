@@ -16,7 +16,10 @@
  *      of the minor it requires: a patch release keeps the API its minor is
  *      built for, and carries the security fixes. Never a newer minor than
  *      Upjet's own: controller-runtime v0.25 against Upjet's v0.23 compiles,
- *      and fails at run time.
+ *      and fails at run time. That goes for what a patch release requires
+ *      itself, too, since Go builds with the highest version anything
+ *      requires: crossplane-runtime v2.4.5 requires controller-runtime v0.25,
+ *      so the set stays at v2.4.4, which requires v0.23.
  *   3. Go: the go line of that go.mod, if it is above GO_VERSION.
  *   4. The rest (kingpin, pkg/errors, crossplane-tools, golang.org/x/tools):
  *      their newest release.
@@ -43,13 +46,13 @@ export const UPJET_MODULE: string = "github.com/crossplane/upjet/v2";
 
 export const REQUIREMENTS: Record<string, string> = {
   "github.com/alecthomas/kingpin/v2": "v2.4.0",
-  "github.com/crossplane/crossplane-runtime/v2": "v2.4.3",
+  "github.com/crossplane/crossplane-runtime/v2": "v2.4.4",
   "github.com/crossplane/crossplane-tools":
     "v0.0.0-20260719180100-659f1dc036c5",
-  "github.com/crossplane/crossplane/apis/v2": "v2.4.3",
+  "github.com/crossplane/crossplane/apis/v2": "v2.4.4",
   [UPJET_MODULE]: "v2.5.1",
   "github.com/pkg/errors": "v0.9.1",
-  "golang.org/x/tools": "v0.53.0",
+  "golang.org/x/tools": "v0.54.0",
   "sigs.k8s.io/controller-runtime": "v0.23.3",
   "sigs.k8s.io/controller-tools": "v0.20.1",
 };
@@ -59,7 +62,7 @@ export const REQUIREMENTS: Record<string, string> = {
  * for (1.35), at its newest patch. The Terraform provider's dependencies
  * would otherwise raise them to one it is not.
  */
-export const KUBERNETES_VERSION: string = "v0.35.10";
+export const KUBERNETES_VERSION: string = "v0.35.12";
 
 /*
  * The requirements Upjet's own go.mod decides (step 2 above): each is kept
