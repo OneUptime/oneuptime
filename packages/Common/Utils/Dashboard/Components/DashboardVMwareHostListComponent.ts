@@ -4,6 +4,7 @@ import ObjectID from "../../../Types/ObjectID";
 import DashboardBaseComponentUtil from "./DashboardBaseComponent";
 import { ComponentArgument } from "../../../Types/Dashboard/DashboardComponents/ComponentArgument";
 import DashboardComponentType from "../../../Types/Dashboard/DashboardComponentType";
+import { getWidgetMinimumSize } from "../../../Types/Dashboard/DashboardWidgetMinimumSize";
 import { getVMwareCommonArguments } from "./DashboardVMwareResourceListShared";
 
 export default class DashboardVMwareHostListComponentUtil extends DashboardBaseComponentUtil {
@@ -16,8 +17,7 @@ export default class DashboardVMwareHostListComponentUtil extends DashboardBaseC
       topInDashboardUnits: 0,
       leftInDashboardUnits: 0,
       componentId: ObjectID.generate(),
-      minHeightInDashboardUnits: 3,
-      minWidthInDashboardUnits: 6,
+      ...getWidgetMinimumSize(DashboardComponentType.VMwareHostList),
       arguments: {
         maxRows: 25,
       },

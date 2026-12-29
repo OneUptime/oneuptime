@@ -136,6 +136,8 @@ Ställ in appens batterianvändning på **Obegränsad** i Androids inställninga
 
 :::details Kritiska larm ringer inte igenom tyst läge
 Öppna **Settings** i appen: raden under **Critical On-Call Alerts** säger vad som saknas på den telefonen. Kontrollera sedan under **Användarinställningar → Så når man mig** att jourregeln som skickade larmet är satt till **Kritiskt larm**, inte **Normal**. Varje telefon har sitt eget reglage.
+
+På Android uppdaterar du också appen: till och med version 1.8.0 förblir ett kritiskt larm tyst på en telefon som står på vibration eller tyst. En Samsung-telefon måste stå på **Ljud**, med **Stör ej** för en lugn natt: se [Ring igenom tyst läge](/docs/mobile-desktop-apps/android-installation#ring-igenom-tyst-läge).
 :::
 
 ### Skrivbordsapp

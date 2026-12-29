@@ -234,6 +234,17 @@ Press `g`, then a letter, to go straight to a product. Press the letter within 1
 
 The shortcuts stay out of your way. `?`, `/` and `g` do nothing while you type in a field, and nothing navigates away while a dialog is open, so a stray key cannot lose a half-filled form. Every other product is a search away with `Mod` + `K`.
 
+### On an incident, an alert or an episode
+
+These keys work on the page of an incident, an alert or one of their episodes. They do what the buttons in its header do, and ask before they change anything.
+
+| Keys | What it does |
+| --- | --- |
+| `a` | Acknowledge it. |
+| `n` | Move it to the next state. |
+| `r` | Resolve it. |
+| `u` | Post an update. |
+
 ## Next steps
 
 :::cards

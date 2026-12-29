@@ -32,7 +32,13 @@ import DashboardComponentType from "Common/Types/Dashboard/DashboardComponentTyp
 import {
   DashboardDateTime,
   getDashboardDateTime,
+  DashboardRowTimeLabeller,
+  getDashboardRowTimeLabeller,
 } from "../Utils/DashboardDateTime";
+import {
+  DashboardWidgetRoom,
+  useDashboardWidgetRoom,
+} from "./DashboardWidgetRoom";
 import {
   getSecurityEventSeverityColor,
   getSecurityEventSeverityText,
@@ -76,6 +82,7 @@ const DashboardSecurityEventsListComponentElement: FunctionComponent<
   ComponentProps
 > = (props: ComponentProps): ReactElement => {
   const translator: Translator = useTranslator();
+  const { isNarrow }: DashboardWidgetRoom = useDashboardWidgetRoom();
   const [securityEvents, setSecurityEvents] = useState<Array<SecurityEvent>>(
     [],
   );
@@ -211,6 +218,15 @@ const DashboardSecurityEventsListComponentElement: FunctionComponent<
     void fetchData();
   }, [fetchData, props.refreshTick]);
 
+  // The time is the first column: a narrow widget showed its date, and no event.
+  const getRowTime: DashboardRowTimeLabeller | null = isNarrow
+    ? getDashboardRowTimeLabeller(
+        securityEvents.map((securityEvent: SecurityEvent): Date | undefined => {
+          return securityEvent.time;
+        }),
+      )
+    : null;
+
   const rows: Array<ReactElement> = securityEvents.map(
     (securityEvent: SecurityEvent, index: number): ReactElement => {
       const severity: string =
@@ -244,7 +260,10 @@ const DashboardSecurityEventsListComponentElement: FunctionComponent<
             className="whitespace-nowrap px-3 py-1.5 text-xs text-gray-500 tabular-nums"
             title={time?.title}
           >
-            {getValueOrQuietDash(time?.label, { isSmall: true })}
+            {getValueOrQuietDash(
+              getRowTime?.(securityEvent.time) || time?.label,
+              { isSmall: true },
+            )}
           </td>
           <td className="whitespace-nowrap px-3 py-1.5" title={severityText}>
             <span className="inline-flex items-center gap-1">

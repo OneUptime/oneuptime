@@ -187,22 +187,30 @@ Sur une compilation sans l'entitlement, iOS n'affiche ni demande ni interrupteur
 @tab Android
 Android n'a pas d'étape d'approbation par le fabricant, mais le contournement de Ne pas déranger est accordé par l'utilisateur sur un écran système plutôt que par une demande dans l'application. Quand une personne active le réglage, l'application lui ouvre **Settings > Notifications > Do Not Disturb access** et vérifie à nouveau à son retour.
 
-Deux mécanismes interviennent, et ils couvrent des cas différents :
+Dans les versions ultérieures à la 1.8.0, l'application joue une alerte critique comme une **alarme**, au volume d'alarme du téléphone. Qu'on l'entende ou non dépend de la façon dont le téléphone a été mis en silencieux :
 
-- Chaque canal de notification critique – `oncall_critical` et celui de chaque son d'alarme – demande `bypassDnd`, ce qui couvre Ne pas déranger et nécessite l'accès décrit ci-dessus.
-- Les mêmes canaux utilisent le flux audio **alarme**, audible sur un téléphone dont la sonnerie est simplement coupée. Cette moitié ne nécessite aucune autorisation.
+| Le téléphone est sur | La plupart des téléphones Android | Téléphones Samsung |
+| --- | --- | --- |
+| Ne pas déranger, ou un mode qui l'active | Sonne | Sonne, avec le téléphone sur Son |
+| Vibreur ou Muet | Sonne | Reste silencieux |
+| Ne pas déranger qui coupe aussi les alarmes | Peut rester silencieux | Peut rester silencieux |
 
-Android fige les réglages d'un canal à sa première création : ils ne peuvent donc pas être modifiés par une mise à jour de l'application – seulement en livrant un nouvel identifiant de canal.
+- **Samsung** : sur Vibreur et sur Muet, le téléphone ne joue aucun son de notification, donc aucune alerte ne sonne. Pour une nuit calme, laissez-le sur Son et activez Ne pas déranger, ou un mode comme Sommeil.
+- **Ne pas déranger** laisse passer les alarmes, sauf si quelqu'un les y a désactivées. Là où elles le sont, une alerte sonne quand même avec l'accès décrit ci-dessus, tant que le téléphone est sur Son et que le mode n'a pas sa propre liste d'applications autorisées.
+
+L'écran des réglages de l'application indique quand quelque chose sur le téléphone rendrait une alerte muette, et quoi faire. Jusqu'à la version 1.8.0, une alerte critique ne sonne qu'à travers Ne pas déranger, et reste silencieuse sur Vibreur et sur Muet sur tous les téléphones.
+
+Le serveur n'a pas besoin d'être mis à jour pour cela. Il nomme le canal de notification `oncall_critical`, ou celui de l'alarme choisie, comme avant, et l'application joue l'alerte sur le canal d'alarme qu'elle garde pour lui. Android fige le son d'un canal à sa première création : la mise à jour apporte donc de nouveaux canaux, et garde l'importance, la vibration et le son qu'une personne avait choisis pour les anciens.
 :::
 
-Pour vérifier que cela fonctionne, envoyez une notification de test à l'appareil depuis **Paramètres utilisateur > Méthodes de notification > Notifications push**. Si l'appareil a les alertes critiques activées, le test est lui aussi envoyé comme alerte critique – mettez donc d'abord le téléphone en silencieux, et vous entendrez si une vraie alerte vous atteindrait. La même liste indique pour chaque appareil si les alertes critiques sont activées et, pour un téléphone où elles ne le sont pas, comment les activer.
+Pour vérifier que cela fonctionne, envoyez une notification de test à l'appareil depuis **Paramètres utilisateur > Méthodes de notification > Notifications push**. Si l'appareil a les alertes critiques activées, le test est lui aussi envoyé comme alerte critique – mettez donc d'abord le téléphone en silencieux, comme il l'est la nuit, et vous entendrez si une vraie alerte vous atteindrait. La même liste indique pour chaque appareil si les alertes critiques sont activées et, pour un téléphone où elles ne le sont pas, comment les activer.
 
 ### Choisir le son d'alarme
 
 Une alerte critique joue le son d'alerte critique propre au téléphone, sauf si la personne en choisit un autre. Dans l'application, **Settings > Notifications > Alarm Sound**, affiché dès que Critical On-Call Alerts est activé, propose cinq alarmes plus fortes, faites pour réveiller : Klaxon, Siren, Digital alarm, Smoke alarm et Rising alarm, qui commence doucement puis devient de plus en plus fort. Chacune peut être écoutée avant d'être choisie. Le choix appartient à l'appareil et est enregistré dans `UserPush.criticalAlertSound`, et la notification de test le joue aussi.
 
 - **iOS** : l'alerte nomme le son, et iOS le joue depuis l'application malgré le mode silencieux, au volume choisi sur le même écran : 25 %, 50 %, 75 % ou 100 %, la valeur par défaut. Le volume est enregistré dans `UserPush.criticalAlertVolume`.
-- **Android** : chaque alarme a son propre canal de notification (`oncall_critical_klaxon`, `oncall_critical_siren`, etc.), car Android fixe le son d'un canal à sa création. Le serveur envoie l'alerte sur le canal de l'alarme choisie, et elle sonne au volume d'alarme du téléphone.
+- **Android** : chaque alarme a son propre canal de notification, car Android fixe le son d'un canal à sa création. Le serveur nomme le canal de l'alarme choisie (`oncall_critical_klaxon`, `oncall_critical_siren`, etc.), et l'alerte sonne au volume d'alarme du téléphone.
 
 Un appareil garde le son du système jusqu'à ce qu'il exécute une version de l'application qui propose ce choix : une ancienne application ne reçoit donc jamais une alarme qu'elle n'a pas.
 
@@ -231,7 +239,9 @@ Une règle push peut renvoyer son alerte jusqu'à ce que quelqu'un la prenne en 
 - Vérifiez que l'interrupteur est activé pour **cet** appareil – le réglage est propre à chaque appareil, et une réinstallation ou un nouveau téléphone configuré de zéro crée un nouvel enregistrement d'appareil (un téléphone configuré à partir d'une sauvegarde de l'ancien reprend l'enregistrement de l'ancien téléphone dès que celui-ci ne reçoit plus de notifications, avec le réglage qu'avait l'application)
 - Vérifiez la règle d'astreinte de cette gravité sous **Paramètres utilisateur > Comment me joindre** : une règle push réglée sur « Standard » suit les réglages sonores du téléphone, quel que soit l'interrupteur de l'appareil
 - **iOS** : confirmez que la compilation porte l'entitlement d'alertes critiques d'Apple (voir ci-dessus), et que Critical Alerts est autorisé sous iOS Settings > Notifications > OneUptime On-Call
-- **Android** : confirmez que l'application a l'accès à Ne pas déranger sous Settings > Notifications > Do Not Disturb access
+- **Android** : mettez OneUptime On-Call à jour. Jusqu'à la version 1.8.0, une alerte critique reste silencieuse sur un téléphone en vibreur ou en silencieux, quels que soient les réglages de l'application
+- **Samsung** : laissez le téléphone sur Son. Sur Vibreur et sur Muet, il ne joue aucun son de notification, quels que soient les réglages de l'application ; Ne pas déranger, ou un mode comme Sommeil, garde la nuit calme et laisse sonner les alertes
+- **Android** : confirmez que l'application a l'accès à Ne pas déranger sous Settings > Notifications > Do Not Disturb access, et que les alarmes sont autorisées dans Ne pas déranger et dans chaque mode qui l'active
 - **Android** : si vous avez choisi un son d'alarme, le canal de notification propre à ce son doit lui aussi être autorisé à outrepasser Ne pas déranger ; l'écran Alarm Sound de l'application indique quand ce n'est pas le cas
 - L'écran de réglages indique lequel de ces éléments manque ; il relit l'état actuel auprès du système plutôt que de se fier à ce que l'application a demandé en dernier, et indique au serveur ce qu'il trouve
 

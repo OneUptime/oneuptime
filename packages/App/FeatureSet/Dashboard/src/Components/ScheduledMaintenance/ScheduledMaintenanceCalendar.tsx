@@ -51,6 +51,7 @@ import Button, {
 import Calendar, {
   DefaultCalendarView,
 } from "Common/UI/Components/Calendar/Calendar";
+import CalendarEventTitle from "Common/UI/Components/Calendar/CalendarEventTitle";
 import { CalendarEventAppearance } from "Common/UI/Components/Calendar/CalendarEventTone";
 import Card, { CardButtonSchema } from "Common/UI/Components/Card/Card";
 import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
@@ -68,6 +69,7 @@ import Navigation from "Common/UI/Utils/Navigation";
 import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import ProjectUtil from "Common/UI/Utils/Project";
 import Toast from "Common/UI/Utils/Toast";
+import { joinList } from "Common/UI/Utils/ListSeparator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import {
@@ -510,11 +512,11 @@ const ScheduledMaintenanceCalendar: FunctionComponent<ComponentProps> = (
         if (isOverlayEvent(event)) {
           return (
             <span
-              className="oneuptime-calendar-event-overlay block truncate"
+              className="oneuptime-calendar-event-overlay block"
               data-testid="scheduled-maintenance-calendar-overlay-event"
               data-calendar-id={event.externalCalendarId}
             >
-              {event.title}
+              <CalendarEventTitle title={event.title} />
               <span className="sr-only">{` (${event.calendarName})`}</span>
             </span>
           );
@@ -533,26 +535,32 @@ const ScheduledMaintenanceCalendar: FunctionComponent<ComponentProps> = (
         return (
           <button
             type="button"
-            className="oneuptime-calendar-event-link block w-full truncate text-left"
+            className="oneuptime-calendar-event-link block w-full text-start"
             data-testid="scheduled-maintenance-calendar-event"
             data-maintenance-id={maintenanceEvent.maintenanceId}
             aria-haspopup="dialog"
             aria-expanded={isSelected}
-            aria-label={
-              maintenanceEvent.stateName
-                ? `${maintenanceEvent.title}, ${maintenanceEvent.stateName}`
-                : maintenanceEvent.title
-            }
+            // Its title, its state and when: a month's block says neither.
+            aria-label={joinList(
+              [
+                maintenanceEvent.title,
+                maintenanceEvent.stateName,
+                describeWindow(
+                  maintenanceEvent.startsAt,
+                  maintenanceEvent.endsAt,
+                ),
+              ].filter(Boolean),
+            )}
             onClick={(clickEvent: React.MouseEvent<HTMLButtonElement>) => {
               clickEvent.stopPropagation();
               openEventPopover(maintenanceEvent, clickEvent.currentTarget);
             }}
           >
-            {maintenanceEvent.title}
+            <CalendarEventTitle title={maintenanceEvent.title} />
           </button>
         );
       },
-      [selectedEvent, openEventPopover],
+      [selectedEvent, openEventPopover, describeWindow],
     );
 
   const onEventClick: (event: CalendarEvent) => void = useCallback(

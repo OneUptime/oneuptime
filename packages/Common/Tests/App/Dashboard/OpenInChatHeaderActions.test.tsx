@@ -357,18 +357,19 @@ describe("in the header", () => {
     expect(link).toHaveAttribute("rel", "noopener noreferrer");
     expect(link).toHaveAttribute("id", "open-in-slack");
 
-    // After the state buttons, before More actions.
+    // After the state buttons and the menu of states joined to them.
     const resolve: HTMLElement = within(group).getByRole("button", {
       name: "Resolve",
     });
-    const more: HTMLElement = within(group).getByRole("button", {
-      name: "More actions",
+    const otherStates: HTMLElement = within(group).getByRole("button", {
+      name: "Change State",
     });
     expect(
       resolve.compareDocumentPosition(link) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(
-      link.compareDocumentPosition(more) & Node.DOCUMENT_POSITION_FOLLOWING,
+      otherStates.compareDocumentPosition(link) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
 
     // A link, so the page's own click handler never runs instead of it.

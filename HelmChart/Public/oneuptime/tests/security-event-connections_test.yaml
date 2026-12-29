@@ -1,0 +1,123 @@
+# securityEventConnections.allowServerAwsIdentity lets every project's AWS
+# Security Hub connections sign in as this server's own AWS identity (#14913).
+# That identity is one for all projects, so:
+#
+#   - it is off until the operator turns it on, whatever else is set;
+#   - it reaches both halves that sign in: the app, which tests a connection and
+#     tells its form what it may ask, and the worker, which polls;
+#   - only true or false is taken: a quoted "true" is refused at install time
+#     instead of being read as one or the other.
+suite: security event connections
+release:
+  name: oneuptime
+  namespace: oneuptime
+tests:
+  - it: does not let connections sign in as the server by default
+    templates:
+      - templates/app.yaml
+    # app.yaml renders a Service and a Deployment under one name.
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SECURITY_EVENT_CONNECTIONS_ALLOW_SERVER_AWS_IDENTITY
+            value: "false"
+
+  # An IAM role on the pods and Cloud > Connect's key are identities to sign in
+  # with, not a leave to use them.
+  - it: stays off when the server has an AWS identity
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      serviceAccount:
+        create: true
+        annotations:
+          eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/OneUptime
+      cloudConnect.aws.accessKeyId: AKIAIOSFODNN7EXAMPLE
+      cloudConnect.aws.secretAccessKey: wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SECURITY_EVENT_CONNECTIONS_ALLOW_SERVER_AWS_IDENTITY
+            value: "false"
+
+  # A values file from before this block, or one that clears it.
+  - it: stays off without the block
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      securityEventConnections: null
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SECURITY_EVENT_CONNECTIONS_ALLOW_SERVER_AWS_IDENTITY
+            value: "false"
+
+  - it: lets them when the operator says so
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      securityEventConnections.allowServerAwsIdentity: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SECURITY_EVENT_CONNECTIONS_ALLOW_SERVER_AWS_IDENTITY
+            value: "true"
+
+  - it: tells the worker, which polls the connections
+    templates:
+      - templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      # The worker deployment ships disabled; turn it on so it renders.
+      worker:
+        enabled: true
+      securityEventConnections.allowServerAwsIdentity: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SECURITY_EVENT_CONNECTIONS_ALLOW_SERVER_AWS_IDENTITY
+            value: "true"
+
+  - it: refuses the quoted string "true"
+    templates:
+      - templates/app.yaml
+    set:
+      securityEventConnections.allowServerAwsIdentity: "true"
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/securityEventConnections/allowServerAwsIdentity': got string, want boolean
+
+  # A misspelt key would otherwise leave the switch silently off.
+  - it: refuses an unknown key in the block
+    templates:
+      - templates/app.yaml
+    set:
+      securityEventConnections.allowServerIdentity: true
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/securityEventConnections': additional properties 'allowServerIdentity' not allowed

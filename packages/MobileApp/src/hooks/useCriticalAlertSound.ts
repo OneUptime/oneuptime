@@ -14,11 +14,12 @@ import {
   stopCriticalAlertSoundPreview,
 } from "../notifications/criticalAlertSoundPreview";
 import {
-  CriticalAlertAvailability,
   CriticalAlertStatus,
+  type CriticalAlertsPhoneNotice,
   getCriticalAlertStatus,
-  openAndroidDoNotDisturbAccessSettings,
+  openCriticalAlertSettings,
 } from "../notifications/criticalAlerts";
+import { onPhoneChange } from "../notifications/pageAlarm";
 import {
   getCriticalAlertSound,
   getCriticalAlertVolume,
@@ -49,17 +50,18 @@ export interface CriticalAlertSoundState {
   // Why the last change did not stick, for the screen to show as it is.
   error: string;
   /*
-   * Android only: set while the chosen sound's channel cannot ring through Do
-   * Not Disturb, saying what to do about it.
+   * Android only: set while the chosen sound would not ring - it may not
+   * interrupt Do Not Disturb, or a page would be silent as the phone is right
+   * now - saying what to do about it.
    */
-  channelWarning: string;
+  phoneNotice: CriticalAlertsPhoneNotice | null;
   // The sound whose preview is playing, if one is.
   previewingSound: CriticalAlertSoundIdValue | null;
   /*
-   * Android only: opens the Do Not Disturb access list the warning names.
-   * Coming back to the app checks the chosen sound's channel again.
+   * Opens the place phoneNotice names, in the phone's settings. Coming back
+   * to the app checks the chosen sound again.
    */
-  openDoNotDisturbAccess: () => Promise<void>;
+  openPhoneSettings: () => Promise<void>;
   setSound: (sound: CriticalAlertSoundIdValue) => Promise<void>;
   setVolume: (volume: number) => Promise<void>;
   preview: (sound: CriticalAlertSoundIdValue) => Promise<void>;
@@ -77,16 +79,6 @@ const VOLUME_SAVE_ERROR: string =
 
 const PREVIEW_ERROR: string =
   "Could not play the preview. Check that notifications are allowed for this app.";
-
-/*
- * While the chosen sound's channel cannot ring through Do Not Disturb, the
- * server is told this phone's critical alerts are off (criticalAlertsReport),
- * so pages come as ordinary notifications: said as it is, under the banner's
- * title ("This sound cannot ring through Do Not Disturb"), with the two ways
- * to fix it - the first of them one tap away on the banner's button.
- */
-export const CHANNEL_WARNING: string =
-  "Until it can, on-call pages arrive as ordinary notifications, silent in Do Not Disturb. Allow OneUptime On-Call in Do Not Disturb access, or let this sound's channel override Do Not Disturb in the app's notification settings.";
 
 /*
  * The alarm sound and volume for critical pages on this phone, for the screen
@@ -107,7 +99,8 @@ export function useCriticalAlertSound(): CriticalAlertSoundState {
   const [isLoaded, setIsLoaded] = useState<boolean>(false);
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [error, setError] = useState<string>("");
-  const [channelWarning, setChannelWarning] = useState<string>("");
+  const [phoneNotice, setPhoneNotice] =
+    useState<CriticalAlertsPhoneNotice | null>(null);
   const [previewingSound, setPreviewingSound] =
     useState<CriticalAlertSoundIdValue | null>(null);
 
@@ -128,9 +121,7 @@ export function useCriticalAlertSound(): CriticalAlertSoundState {
 
   /*
    * Android pages each sound on a channel of its own, and that channel has to
-   * ring through Do Not Disturb. Reading the status writes the critical
-   * channels again, which is what lets Android raise a channel's bypass once
-   * the access is granted.
+   * ring - through Do Not Disturb as well.
    */
   const checkChannel: (chosen: CriticalAlertSoundIdValue) => Promise<void> =
     useCallback(async (chosen: CriticalAlertSoundIdValue): Promise<void> => {
@@ -143,11 +134,7 @@ export function useCriticalAlertSound(): CriticalAlertSoundState {
       });
 
       if (isMountedRef.current) {
-        setChannelWarning(
-          status.availability === CriticalAlertAvailability.Granted
-            ? ""
-            : CHANNEL_WARNING,
-        );
+        setPhoneNotice(status.phoneNotice ?? null);
       }
     }, []);
 
@@ -405,9 +392,9 @@ export function useCriticalAlertSound(): CriticalAlertSoundState {
     );
 
   /*
-   * Granting Do Not Disturb access happens in the phone's settings, with this
-   * app in the background: coming back is the moment to check the channel
-   * again, so the warning goes as soon as the alarm can ring through.
+   * What the notice asks for is changed in the phone's settings, with this
+   * app in the background, or from the volume keys with it open: both are the
+   * moment to check again, so the notice goes as soon as the alarm can ring.
    */
   useEffect((): (() => void) => {
     if (Platform.OS !== "android" || !isLoaded) {
@@ -416,31 +403,40 @@ export function useCriticalAlertSound(): CriticalAlertSoundState {
       };
     }
 
+    const checkAgain: () => void = (): void => {
+      checkChannel(sound).catch((checkError: unknown): void => {
+        logger.warn(
+          "[CriticalAlerts] Could not check the alarm sound's channel:",
+          checkError,
+        );
+      });
+    };
+
     const subscription: { remove: () => void } = AppState.addEventListener(
       "change",
       (nextState: AppStateStatus): void => {
-        if (nextState !== "active") {
-          return;
+        if (nextState === "active") {
+          checkAgain();
         }
-
-        checkChannel(sound).catch((checkError: unknown): void => {
-          logger.warn(
-            "[CriticalAlerts] Could not check the alarm sound's channel:",
-            checkError,
-          );
-        });
       },
     );
+    const stopListening: () => void = onPhoneChange(checkAgain);
 
     return (): void => {
       subscription.remove();
+      stopListening();
     };
   }, [checkChannel, isLoaded, sound]);
 
-  const openDoNotDisturbAccess: () => Promise<void> =
+  const openPhoneSettings: () => Promise<void> =
     useCallback(async (): Promise<void> => {
-      await openAndroidDoNotDisturbAccessSettings();
-    }, []);
+      if (phoneNotice) {
+        await openCriticalAlertSettings(
+          phoneNotice.place,
+          phoneNotice.channelId,
+        );
+      }
+    }, [phoneNotice]);
 
   return {
     sounds: CRITICAL_ALERT_SOUND_OPTIONS,
@@ -450,9 +446,9 @@ export function useCriticalAlertSound(): CriticalAlertSoundState {
     isLoaded,
     isSaving,
     error,
-    channelWarning,
+    phoneNotice,
     previewingSound,
-    openDoNotDisturbAccess,
+    openPhoneSettings,
     setSound,
     setVolume,
     preview,

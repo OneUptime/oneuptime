@@ -281,7 +281,7 @@
       "När den går ner",
       "Om det inte kommer något svar, eller svaret är ett fel, öppnar OneUptime en incident (Kritisk incident). En statusändring kräver att båda anslutna sonderna är överens.",
       "Vem som får veta",
-      "Jourpolicyn ”Standardjourpolicy” larmar Ada Lovelace vid varje ny incident och varje nytt larm. Du äger den här övervakningen, så du får e-post när dess status ändras.",
+      "Jourpolicyn ”Standardjourpolicy” larmar Ada Lovelace vid varje ny incident och varje nytt larm. Du äger den här monitorn, men Övervakningsstatus ändrad är avstängt i dina aviseringsinställningar, så du får ingen e-post när dess status ändras.",
       "Testat",
       "Ada Lovelace bekräftade det via e-post efter 14 sekunder.",
       "Nästa steg",
@@ -302,7 +302,7 @@
       "link: Tillbaka till konfigurationen"
     ],
     "width": 784,
-    "height": 674
+    "height": 694
   },
   "paging-reach-you": {
     "text": [

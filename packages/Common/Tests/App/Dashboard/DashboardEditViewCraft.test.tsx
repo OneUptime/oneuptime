@@ -752,6 +752,15 @@ describe("DashboardToolbar inline time range, manual refresh & CountdownCircle",
 });
 
 describe("DashboardViewer end-to-end edit velocity & empty board flows", () => {
+  /*
+   * jsdom lays nothing out: every widget would be 0px wide, and one that
+   * narrow has no room on its bar for Delete and Duplicate (issue #22008).
+   * The board of a laptop, beside the side menu.
+   */
+  beforeEach(() => {
+    jest.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(947);
+  });
+
   function setupMockDashboard(config: DashboardViewConfig): void {
     mockGetItem.mockReset();
     mockUpdateById.mockReset();

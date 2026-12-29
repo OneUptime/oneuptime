@@ -78,7 +78,7 @@ Sleep een rij aan haar handgreep om haar te verplaatsen; de nieuwe volgorde word
 
 Een status die je toevoegt, heeft geen vlag, dus zijn plek is zijn betekenis. Zet een stap voor beperking tussen **Bevestigd** en **Opgelost**, en een stap voor triage boven **Bevestigd**. Een status onder **Opgelost** telt overal als opgelost.
 
-Je zet een waarschuwing in een eigen status via het menu **⋯** in de kop van de waarschuwing, onder **Status wijzigen naar**, dat elke status na de huidige toont. De bevestiging heet **Waarschuwing markeren als {{state}}**, met de naam van de status erin.
+Je zet een waarschuwing in een eigen status via de kop van de waarschuwing. Zodra de waarschuwing is bevestigd, is de hoofdknop de volgende status in je volgorde, **Markeren als {{state}}**, met **Oplossen** ernaast, en de pijl op de hoofdknop toont elke andere status na de huidige, onder **Status wijzigen naar**. De bevestiging heet **Waarschuwing markeren als {{state}}**, met de naam van de status erin.
 
 > [!NOTE]
 > In OneUptime Cloud vraagt het toevoegen of wijzigen van waarschuwingsstatussen en ernstniveaus het abonnement **Growth** of hoger. Elk abonnement kan ze lezen, gebruiken en een toegevoegde status verwijderen.
@@ -129,13 +129,13 @@ Archiveer een status of ernst die uw team niet meer moet gebruiken, in plaats va
 
 | Manier               | Waar                                                                                      | Wat er wordt gevraagd                                                                                                                |
 | -------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| **Knoppen in de kop** | De kop van de waarschuwing: **Bevestigen**, **Oplossen** en **Status wijzigen naar** in het menu **⋯** | Een korte bevestiging, **Waarschuwing bevestigen**, **Waarschuwing oplossen** of **Waarschuwing markeren als {{state}}**, met een optionele notitie onder **Privénotitie toevoegen**. Bij oplossen is ook een optionele hoofdoorzaak ingeklapt onder **Hoofdoorzaak toevoegen**. |
+| **Knoppen in de kop** | De kop van de waarschuwing: **Bevestigen**, **Markeren als {{state}}** en **Oplossen**, en **Status wijzigen naar** onder de pijl op de hoofdknop | Een korte bevestiging, **Waarschuwing bevestigen**, **Waarschuwing oplossen** of **Waarschuwing markeren als {{state}}**, met een optionele notitie onder **Privénotitie toevoegen**. Bij oplossen is ook een optionele hoofdoorzaak ingeklapt onder **Hoofdoorzaak toevoegen**. |
 | **Statustijdlijn**   | **Statustijdlijn** in het zijmenu van de waarschuwing                                     | Een rij die je met de hand toevoegt, met **Waarschuwingsstatus** en **Begint op**.                                                    |
 | **Rij in de lijst** | Het menu **⋯** op de rij van een waarschuwing in de lijst met waarschuwingen: **Bevestigen**, **Oplossen** en **Status wijzigen** | De bevestiging uit de kop, met de naam van de waarschuwing. Een waarschuwing die een andere wijziging intussen verder heeft gezet, blijft zoals ze is, en het venster zegt waarom. Die vraagt niet om de hoofdoorzaak. |
 | **Bulkwijziging**    | **Bevestigen**, **Oplossen** of **Status wijzigen** op een selectie in de lijst met waarschuwingen                        | De status, en één privénotitie die aan elke waarschuwing wordt toegevoegd. Waarschuwingen die al in of na die status staan, worden overgeslagen. |
 | **Automatisch**      | Een monitor, een episode, een gekoppeld incident of je eigen code                         | **Waarschuwing automatisch oplossen** in de criteria van een monitor, een statuswijziging van een episode, de incidentschakelaars op [Gekoppelde waarschuwingen](/docs/incidents/linked-alerts) of een rij die wordt aangemaakt via `/api/alert-state-timeline`. |
 
-De kop biedt **Bevestigen** en **Oplossen** zolang de waarschuwing nog niet is bevestigd, en daarna alleen **Oplossen**. Een opgeloste waarschuwing toont geen van beide. Wie met zijn rol de status van de waarschuwing niet mag wijzigen, ziet de knoppen vergrendeld en geen menu met andere statussen: wijs er een aan en je ziet welke rechten dat zouden toestaan.
+De kop biedt **Bevestigen** en **Oplossen** zolang de waarschuwing nog niet is bevestigd. Daarna is de hoofdknop de volgende status in je volgorde, met **Oplossen** ernaast, of alleen **Oplossen** als er geen andere status eerst komt. Een opgeloste waarschuwing toont noch **Bevestigen** noch **Oplossen**. Wie met zijn rol de status van de waarschuwing niet mag wijzigen, ziet de knoppen vergrendeld en geen menu met andere statussen: wijs er een aan en je ziet welke rechten dat zouden toestaan.
 
 ## Wat bevestigen doet
 
@@ -144,6 +144,7 @@ Een waarschuwing is bevestigd vanaf het moment dat ze naar je bevestigde status 
 - **Het oproepen voor haar stopt.** Haar bereikbaarheidsbeleid roept het volgende niveau niet op.
 - **Bevestigen wordt niet meer aangeboden**, niet in de kop en niet in Slack en Microsoft Teams, waar een knop die te laat wordt ingedrukt zegt wie eerder was en wanneer, zoals "Alert ALT-7 was already acknowledged by Simon Lee at 6:07 PM." Wie daarna zijn oproep beantwoordt, krijgt de oproep bevestigd, en de waarschuwing blijft waar ze is.
 - **De tijd tot bevestiging ligt vast**, vanaf de eerste zo'n overgang: de eerste tegel van **Overzicht**, en een meting die eindigt wanneer **De waarschuwing wordt bevestigd**.
+- **De lijst met waarschuwingen zegt wie haar bevestigde**, in de kolom **Bevestigd door** of, waar de lijst daar geen plaats voor heeft, onder de status van de waarschuwing: wie die eerste overgang maakte, vanuit het dashboard, de mobiele app, een oproep, Slack of Microsoft Teams. Een API-sleutel, een workflow of OneUptime zelf wordt als zodanig genoemd. Een waarschuwing die werd opgelost voordat iemand haar bevestigde, noemt de persoon die haar oploste, of niemand als het geen persoon was, en een die weer open is, noemt niemand. Het filter **Bevestigd door** boven de lijst vindt de waarschuwingen die één persoon bevestigde.
 
 ## Wat oplossen doet
 

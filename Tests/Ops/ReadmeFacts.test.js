@@ -10,8 +10,7 @@
  *
  *  - each translation keeps the English layout line for line: the same
  *    headings, list items, HTML, code blocks, images and links, and each
- *    docs link opens the same page in the translation's own language. App's
- *    ReadmeDocsLinks holds those pages to the docs' nav;
+ *    docs link opens the same page in the translation's own language;
  *  - every link is a full https URL, a mailto: address or a path from the
  *    repository root, so it lands in the same place from Docs/translations/,
  *    and every path names a file or directory that is there;
@@ -20,19 +19,18 @@
  *    language switcher never splits a name or starts a line with its dot;
  *  - each README says what OneUptime is in the docs' own Getting Started
  *    paragraph, in its language, and the chart's README in the same words;
- *  - the sentences beside the Docker Compose commands say what the commands
- *    do: the line npm start ends with, the address it serves, the first
- *    account, HOST, and the memory the Docker Compose guide asks for. What
- *    to set comes BEFORE the commands that need it, HOST before the Docker
- *    Compose block and host before the Helm one;
+ *  - Docker Compose offers the one-line installer, states the minimum memory
+ *    from the Docker Compose guide, and links the Self-Hosting and Docker
+ *    Compose guides for manual setup rather than duplicating config.env steps;
  *  - the Helm commands add the repository the chart's own README adds, and
  *    install the chart this repository builds, under the release name that
- *    README upgrades and uninstalls, with a value the chart has;
+ *    README upgrades and uninstalls, with a value the chart has (`host`,
+ *    explained before the commands);
  *  - the sign-up, Slack, support and sales addresses are the ones the
  *    product, the website and the docs give;
  *  - the License section names the editions as the editions list does;
- *  - in Persian, an English phrase that ends in punctuation (OneUptime is
- *    up!, ee/) keeps it on its own side of a right-to-left line;
+ *  - in Persian, an English phrase that ends in punctuation (ee/) keeps it
+ *    on its own side of a right-to-left line;
  *  - and no README carries an emoji.
  *
  * ReadmeQuickStart pins the Docker Compose block itself, and
@@ -67,17 +65,14 @@ const RIGHT_TO_LEFT_MARK = "\u{200F}";
 const LEFT_TO_RIGHT_MARK = "\u{200E}";
 const GETTING_STARTED = "introduction/getting-started.md";
 const FENCE = "```";
-const STEP_THREE = /[3\u{06F3}]/u;
 /*
- * The README's code blocks, in order: the one-line installer, offered first,
- * the Docker Compose quick start, and the two Helm commands. Each block is
- * two fences, so block n opens at fence 2n.
+ * The README's code blocks, in order: the one-line Docker Compose installer
+ * and the two Helm commands. Each block is two fences, so block n opens at
+ * fence 2n.
  */
 const INSTALLER_BLOCK = 0;
-const QUICK_START_BLOCK = 1;
-const HELM_BLOCK = 2;
+const HELM_BLOCK = 1;
 const INSTALLER = "curl -fsSL https://oneuptime.com/install.sh | bash";
-const HOST_STEP = "# 3. Set HOST to the address people will use";
 
 // The logo pair the docs' header shows, light and dark.
 const LIGHT_LOGO = "packages/App/FeatureSet/Docs/Static/images/logo-light.svg";
@@ -312,21 +307,8 @@ function cellsOf(row) {
     });
 }
 
-// The value a KEY=value line of an env file gives KEY, or undefined.
-function envValue(contents, key) {
-  const line = contents.split("\n").find((entry) => {
-    return entry.startsWith(`${key}=`);
-  });
-
-  return line === undefined ? undefined : line.slice(key.length + 1);
-}
-
 function slackInvitesOf(text) {
   return text.match(SLACK_INVITE) || [];
-}
-
-function withoutLeftToRightMarks(text) {
-  return text.split(LEFT_TO_RIGHT_MARK).join("");
 }
 
 // The line numbers (from 0) of a file's fences, opening and closing.
@@ -729,11 +711,9 @@ describe("what the README says OneUptime is", () => {
 
 describe("installing with Docker Compose", () => {
   const packageJson = JSON.parse(read("package.json"));
-  const configExample = read("config.example.env");
-  const quickStart = codeBlocksOf(ENGLISH.text)[QUICK_START_BLOCK];
 
   test.each(byLanguage)(
-    "%s offers the one-line installer first, the command the Docker Compose guide gives",
+    "%s offers the one-line installer, the command the Docker Compose guide gives",
     (_language, readme) => {
       expect(codeBlocksOf(readme.text)[INSTALLER_BLOCK]).toEqual([INSTALLER]);
       expect(read(`${DOCS_CONTENT}/en/${COMPOSE_GUIDE}`).split("\n")).toContain(
@@ -745,17 +725,6 @@ describe("installing with Docker Compose", () => {
       );
       expect(read("packages/Home/Scripts/Install.sh")).toContain(
         "Which address will people use to open OneUptime?",
-      );
-    },
-  );
-
-  test.each(byLanguage)(
-    "%s quotes the line npm start ends with",
-    (_language, readme) => {
-      // Persian keeps the "!" beside "up" with a left-to-right mark, which
-      // nobody sees.
-      expect(withoutLeftToRightMarks(readme.text)).toContain(
-        "**OneUptime is up!**",
       );
     },
   );
@@ -778,16 +747,6 @@ describe("installing with Docker Compose", () => {
     );
   });
 
-  test.each(byLanguage)(
-    "%s sends the reader to http://localhost, where a new config.env serves OneUptime",
-    (_language, readme) => {
-      expect(readme.text).toContain("`http://localhost`");
-      expect(envValue(configExample, "HOST")).toBe("localhost");
-      expect(envValue(configExample, "HTTP_PROTOCOL")).toBe("http");
-      expect(envValue(configExample, "ONEUPTIME_HTTP_PORT")).toBe("80");
-    },
-  );
-
   /*
    * #12837: the first account becomes the instance's admin, and only a
    * sign-up that holds the server's setup token creates it. npm start prints
@@ -803,89 +762,31 @@ describe("installing with Docker Compose", () => {
     expect(statusCheck.indexOf("/accounts/register?setup=")).toBeGreaterThan(
       statusCheck.indexOf("OneUptime is up!"),
     );
-    expect(ENGLISH.text).toContain(
-      "it prints the sign-up link that creates the instance's admin account, on `http://localhost` or your server's address: open it and sign up. Only that link, which holds your server's setup token, can create the first account.",
-    );
   });
 
   test.each(byLanguage)(
-    "%s says to set HOST in config.env on a server, the setting every container reads",
-    (_language, readme) => {
-      expect(readme.text).toContain("`HOST`");
-      expect(readme.text).toContain("`config.env`");
-      expect(trimmedLines(read("docker-compose.base.yml"))).toContain(
-        "HOST: ${HOST}",
-      );
-    },
-  );
-
-  test("HOST is set in step 3, inside the block, before step 4 starts OneUptime, in the words of the guide's Set the host name step", () => {
-    const guide = read(`${DOCS_CONTENT}/en/${COMPOSE_GUIDE}`);
-    const hostStep = guide.indexOf("### Set the host name");
-    const startStep = guide.indexOf("### Start OneUptime");
-    const guideWords =
-      "the domain name or IP address people will use to reach OneUptime";
-    const localhostWords =
-      "Keep `localhost` only to try OneUptime on your own computer.";
-
-    expect(quickStart).toContain("cp config.example.env config.env");
-    // Copying the block cannot skip HOST: step 3 sets it, after the copy
-    // and before the start.
-    expect(quickStart.indexOf(HOST_STEP)).toBeGreaterThan(
-      quickStart.indexOf("cp config.example.env config.env"),
-    );
-    expect(
-      quickStart.slice(quickStart.indexOf("# 4. Start everything")),
-    ).toEqual(["# 4. Start everything", "npm start"]);
-    // The guide sets the host name before it starts OneUptime, and so does
-    // the README, in the same words.
-    expect(hostStep).toBeGreaterThan(0);
-    expect(startStep).toBeGreaterThan(hostStep);
-    expect(guide.slice(hostStep, startStep)).toContain(
-      `Open \`config.env\` and set \`HOST\` to ${guideWords}, without \`http://\`. ${localhostWords}`,
-    );
-    expect(ENGLISH.text).toContain(
-      `In step 3, put ${guideWords} in place of \`<your-address>\`, without \`http://\`: that is \`HOST\` in \`config.env\`. ${localhostWords}`,
-    );
-  });
-
-  test.each(byLanguage)(
-    "%s says to set HOST before the commands, not after them",
-    (_language, readme) => {
+    "%s keeps Docker Compose setup to the one-line installer and links the guides for manual setup",
+    (language, readme) => {
       const lines = readme.text.split("\n");
       const fences = fenceIndexesOf(readme.text);
-      const open = fences[2 * QUICK_START_BLOCK];
-      const close = fences[2 * QUICK_START_BLOCK + 1];
-      const before = lineBefore(lines, open);
-      const nextHeading = lines.findIndex((line, index) => {
-        return index > close && HEADING.test(line);
-      });
-      const afterBlock = lines.slice(close + 1, nextHeading);
+      const close = fences[2 * INSTALLER_BLOCK + 1];
+      const after = lineAfter(lines, close);
+      const prefix =
+        language === "en"
+          ? `${WEBSITE_ORIGIN}${DOCS_PATH}`
+          : `${WEBSITE_ORIGIN}${DOCS_PATH}${language}/`;
 
-      // The paragraph right above the block: the address in place of the
-      // placeholder in step 3, HOST in config.env, without http://, localhost
-      // only on your own computer.
-      for (const words of [
-        "`<your-address>`",
-        "`HOST`",
-        "`config.env`",
-        "`http://`",
-        "`localhost`",
-      ]) {
-        expect({ words, said: before.includes(words) }).toEqual({
-          words,
-          said: true,
-        });
-      }
-      expect(before).toMatch(STEP_THREE);
-      // And the paragraph below it no longer asks for it, after the fact.
-      expect(afterBlock.join("\n")).not.toContain("`HOST`");
-      expect(afterBlock.join("\n")).toContain("`http://localhost`");
+      expect(after).toContain(`${prefix}installation/self-hosting-guide`);
+      expect(after).toContain(`${prefix}installation/docker-compose`);
+      // Manual config.env / HOST / sed steps stay in the docs, not the README.
+      expect(readme.text).not.toContain("config.env");
+      expect(readme.text).not.toContain("<your-address>");
+      expect(readme.text).not.toContain("`HOST`");
     },
   );
 
   test.each(byLanguage)(
-    "%s asks for the memory its own Docker Compose guide gives as the minimum",
+    "%s asks for the memory its own Docker Compose guide gives as the minimum, on Linux",
     (language, readme) => {
       const english = read(`${DOCS_CONTENT}/en/${COMPOSE_GUIDE}`).split("\n");
       const memoryRow = english.findIndex((line) => {
@@ -906,35 +807,9 @@ describe("installing with Docker Compose", () => {
 
       expect(minimum.length).toBeGreaterThan(0);
       expect(readme.text).toContain(minimum);
+      expect(readme.text).toContain("Linux");
     },
   );
-
-  test("the README names the server and tools the guide asks for", () => {
-    const guide = read(`${DOCS_CONTENT}/en/${COMPOSE_GUIDE}`);
-
-    expect(guide).toContain(
-      "- **Docker** with the **Docker Compose v2** plugin (the `docker compose` command).",
-    );
-    expect(guide).toContain("- **Git**, to fetch OneUptime.");
-    expect(guide).toContain("- **Node.js and npm**");
-    expect(guide).toContain("Debian, Ubuntu or RHEL-based Linux");
-    expect(ENGLISH.text).toContain(
-      "You need a Linux server with at least 8 GB of memory. On a new Ubuntu, Debian or RHEL-based server, one command installs Docker, Git and Node.js where they are missing, asks for the address people will use and starts OneUptime:",
-    );
-    expect(ENGLISH.text).toContain(
-      "Or do it step by step, with Docker, Docker Compose, Git and Node.js installed.",
-    );
-
-    for (const readme of READMES) {
-      for (const name of ["Linux", "Docker Compose", "Git", "Node.js"]) {
-        expect({
-          readme: readme.language,
-          name,
-          named: readme.text.includes(name),
-        }).toEqual({ readme: readme.language, name, named: true });
-      }
-    }
-  });
 });
 
 describe("installing with Helm", () => {
@@ -993,7 +868,7 @@ describe("installing with Helm", () => {
       const open = fences[2 * HELM_BLOCK];
       const close = fences[2 * HELM_BLOCK + 1];
 
-      expect(fences).toHaveLength(6);
+      expect(fences).toHaveLength(4);
       expect(lineBefore(lines, open)).toContain("`host`");
       expect(lineAfter(lines, close)).not.toContain("`host`");
       expect(lineAfter(lines, close)).toContain(`(/${CHART_README})`);
@@ -1017,84 +892,17 @@ describe("the addresses the README gives", () => {
     },
   );
 
-  /*
-   * Where "no card" stops (#8246, #8422). A project needs no card on
-   * OneUptime Cloud, but every monitor except a Manual one is billed as it
-   * is used, so on the Free plan the first website check asks for a payment
-   * method. The README said "The free plan needs no credit card." It says
-   * what the Dashboard's Welcome page says on Cloud, in its language's
-   * Dashboard words.
-   */
-  const WELCOME = read(
-    "packages/App/FeatureSet/Dashboard/src/Pages/Onboarding/Welcome.tsx",
-  );
-  const WELCOME_CARD_LINE = (WELCOME.match(
-    /WELCOME_CARD_LINE: string = translationKey\(\s*"([^"]+)"/,
-  ) || [])[1];
-
-  function dashboardWords(language, key) {
-    const find = (node) => {
-      if (!node || typeof node !== "object") {
-        return undefined;
-      }
-
-      if (typeof node[key] === "string") {
-        return node[key];
-      }
-
-      for (const value of Object.values(node)) {
-        const found = find(value);
-
-        if (found) {
-          return found;
-        }
-      }
-
-      return undefined;
-    };
-
-    return find(
-      JSON.parse(
-        read(`packages/App/FeatureSet/Dashboard/src/Locales/${language}.json`),
-      ),
-    );
-  }
-
-  // The line that links sign-up: "Sign up and create a project. ..."
+  // The line that links sign-up: "[Sign up](...) and create a project."
   function signUpLineOf(text) {
     return text.split("\n").find((line) => {
       return line.includes(`(${WEBSITE_ORIGIN}/accounts/register)`);
     });
   }
 
-  test("Welcome says where no card stops, on OneUptime Cloud only", () => {
-    const billing = WELCOME.indexOf("{BILLING_ENABLED && (");
-    const drawn = WELCOME.indexOf(
-      "translator.translateText(WELCOME_CARD_LINE)",
-    );
-
-    expect(WELCOME_CARD_LINE).toBe(
-      "A project needs no card. On the Free plan, checking a website needs a payment method.",
-    );
-    expect(billing).toBeGreaterThan(0);
-    expect(drawn).toBeGreaterThan(billing);
-    expect(drawn - billing).toBeLessThan(200);
-  });
-
-  test.each(byLanguage)(
-    "%s says where no card stops, in the words Welcome says it in",
-    (language, readme) => {
-      const words = dashboardWords(language, WELCOME_CARD_LINE);
-
-      expect([language, typeof words]).toEqual([language, "string"]);
-      expect(signUpLineOf(readme.text)).toContain(words);
-    },
-  );
-
-  test("the English no longer says the free plan needs no card", () => {
-    expect(ENGLISH.text).not.toContain("The free plan needs no credit card.");
+  test("the English README keeps OneUptime Cloud sign-up simple and does not claim no credit card", () => {
+    expect(ENGLISH.text).not.toMatch(/no (?:credit )?card/i);
     expect(signUpLineOf(ENGLISH.text)).toBe(
-      `[Sign up](${WEBSITE_ORIGIN}/accounts/register) and create a project. ${WELCOME_CARD_LINE}`,
+      `[Sign up](${WEBSITE_ORIGIN}/accounts/register) and create a project.`,
     );
   });
 
@@ -1345,8 +1153,7 @@ describe("Persian keeps English punctuation in place", () => {
       });
 
     expect(unmarked).toEqual([]);
-    // The places this matters today.
-    expect(persian.text).toContain(`**OneUptime is up!${LEFT_TO_RIGHT_MARK}**`);
+    // The place this matters today.
     expect(persian.text).toContain(`[\`ee/\`](/ee)${LEFT_TO_RIGHT_MARK}`);
   });
 

@@ -587,6 +587,7 @@ De sonde leest zijn instellingen bij het starten uit zijn omgeving: wijzig er ee
 | `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` | `25` | Hoeveel netwerkapparaten de sonde tegelijk bevraagt. Verhoog het voor een sonde die veel apparaten bevraagt. |
 | `PROBE_MAX_CONCURRENT_TRACEROUTES` | `8` | Maximaal aantal traceroutes dat de sonde tegelijk uitvoert na mislukte controles van netwerkmonitors, van 1 tot 64. |
 | `PROBE_HOLD_RESULTS_WHEN_OFFLINE` | `true` | Zet op `false` om elke mislukte controle van een openbaar adres te melden zolang de sonde de internettoegang kwijt is die ze had, in plaats van het resultaat vast te houden tot de sonde terug is. Zie [Wanneer een sonde haar internettoegang verliest](#wanneer-een-sonde-haar-internettoegang-verliest). |
+| `PROBE_INTERNET_ACCESS_CHECK_ENABLED` | `true` | Zet op `false` in een netwerk zonder internettoegang: de sonde vraagt dan geen enkele site op het internet of ze online is, en meldt elke mislukte controle zoals die is. Zie [Wanneer een sonde haar internettoegang verliest](#wanneer-een-sonde-haar-internettoegang-verliest). |
 
 De limieten waarbinnen een synthetische monitor draait (hoeveel tegelijk, hun geheugen en hun schijf) staan op de pagina [Synthetische monitor](/docs/monitor/synthetic-monitor).
 
@@ -725,7 +726,9 @@ Een sonde die het internet bereikt, controleert bij het starten en elke tien min
 
 Stel `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false` in om elke mislukte controle te melden zoals die is. Een sonde die sinds het starten geen van deze sites heeft bereikt, zoals een sonde in een air-gapped netwerk, houdt nooit een resultaat vast: ze meldt elke controle zoals ze altijd deed.
 
-Voor de sondes die een zelf gehoste OneUptime draait, stelt u met Docker Compose `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` in (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` voor de sonde met de naam uit `GLOBAL_PROBE_2_NAME`) en voert u `npm start` uit, of u stelt `probes.<name>.holdResultsWhenOffline: false` in de waarden van de Helm-chart in en voert `helm upgrade` uit.
+Stel in een netwerk dat van het internet wordt afgehouden `PROBE_INTERNET_ACCESS_CHECK_ENABLED=false` in, zodat uw firewall geen pogingen ziet om deze sites te bereiken. De sonde vraagt er dan geen enkele op: niet bij het starten, niet elke tien minuten en niet na een mislukte controle. Ze probeert ook de mailservers van Google, Microsoft en Apple niet, zoals een sonde die niet kan pingen doet wanneer een mailserver op het internet niet antwoordt op poort 25. Ze meldt elke mislukte controle zoals die is, en de pagina van een aangepaste sonde zegt **Controle uitgeschakeld** onder **Internettoegang**.
+
+Voor de sondes die een zelf gehoste OneUptime draait, stelt u met Docker Compose `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` in (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` voor de sonde met de naam uit `GLOBAL_PROBE_2_NAME`) en voert u `npm start` uit, of u stelt `probes.<name>.holdResultsWhenOffline: false` in de waarden van de Helm-chart in en voert `helm upgrade` uit. `GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false` en `probes.<name>.internetAccessCheckEnabled: false` zetten de controle op dezelfde manier uit.
 
 Wanneer meer dan één sonde dezelfde monitoren controleert, noemt OneUptime ook een sonde die laat mislukken wat de andere laten slagen: meer dan 80% van haar controles van minstens 10 monitoren die een andere sonde in de afgelopen 10 minuten online zag. OneUptime-gezondheid zegt dat, en de pagina van een aangepaste sonde onder **Andere sondes**.
 

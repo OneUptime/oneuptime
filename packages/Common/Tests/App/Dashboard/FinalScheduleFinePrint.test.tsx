@@ -75,7 +75,7 @@ jest.mock("../../../UI/Utils/Project", () => {
   };
 });
 
-// The grid: a list of its events' titles and tooltips, and what it was told.
+// The grid: a list of its blocks' words and tooltips, and what it was told.
 jest.mock("../../../UI/Components/Calendar/Calendar", () => {
   return {
     __esModule: true,
@@ -90,7 +90,9 @@ jest.mock("../../../UI/Components/Calendar/Calendar", () => {
                 data-testid="calendar-event"
                 data-tooltip={String(event.desc || "")}
               >
-                {event.title}
+                {props.renderEventContent
+                  ? props.renderEventContent(event)
+                  : event.title}
               </li>
             );
           })}

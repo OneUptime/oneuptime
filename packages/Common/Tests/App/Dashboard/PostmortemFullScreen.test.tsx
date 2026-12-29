@@ -184,6 +184,7 @@ jest.mock(
 
 import IncidentPostmortem from "../../../../App/FeatureSet/Dashboard/src/Pages/Incidents/View/Postmortem";
 import PageComponentProps from "../../../../App/FeatureSet/Dashboard/src/Pages/PageComponentProps";
+import { POSTMORTEM_COMMENTS_LIST_TEST_ID } from "../../../../App/FeatureSet/Dashboard/src/Components/Postmortem/Document/PostmortemCommentsPanel";
 import {
   POSTMORTEM_EXIT_FULL_SCREEN_BUTTON_TEST_ID,
   POSTMORTEM_FULL_SCREEN_BAR_TEST_ID,
@@ -877,12 +878,14 @@ describe("its bar", () => {
 
     expect(view().contains(column)).toBe(true);
     expect(within(column).getByTestId("postmortem-comments")).toBeVisible();
-    // Beside the postmortem from a laptop's width, held in view, scrolling by itself.
+    // Beside the postmortem from a laptop's width, held in view, its threads scrolling by themselves.
     expect(column.className).toContain("lg:sticky");
-    expect(column.className).toContain("lg:overflow-y-auto");
-    expect(column.parentElement!.className).toContain(
-      "lg:grid-cols-[minmax(0,1fr)_20rem]",
-    );
+    expect(
+      within(column).getByTestId(POSTMORTEM_COMMENTS_LIST_TEST_ID).className,
+    ).toContain("lg:overflow-y-auto");
+    expect(
+      column.closest<HTMLElement>("[class*='grid-cols-']")!.className,
+    ).toContain("lg:grid-cols-[minmax(0,1fr)_20rem]");
   });
 });
 

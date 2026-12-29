@@ -1774,7 +1774,13 @@ På den selvstændige hurtigstart skal du sætte den samme linje i filen `.env` 
 
 Hver anmodning er en POST af den OneUptime-version, serveren kører, og intet andet. Toppen af **OneUptime-tilstand** i Admin Dashboard viser, hvornår den seneste blev sendt, og hvad URL'en svarede. Med `SELF_HEARTBEAT_URL` tom sender OneUptime ingen.
 
-Anmodningerne har ingen hemmelig header, så opret monitoren i et projekt, der ikke [kræver en hemmelighed ved hver anmodning](/docs/monitor/incoming-request-monitor#kræv-en-hemmelighed-ved-hver-anmodning): et, der gør, svarer dem `401`.
+Når monitorens projekt [kræver en hemmelighed ved hver anmodning](/docs/monitor/incoming-request-monitor#kræv-en-hemmelighed-ved-hver-anmodning), eller en anden tjeneste beder om et bearer-token, skal du også angive den hemmelighed:
+
+```bash title="config.env"
+SELF_HEARTBEAT_SECRET=YOUR_SECRET
+```
+
+Hver anmodning har den så med som `Authorization: Bearer`, og ingen anden adresse får den tilsendt. Uden en hemmelighed, eller med en forkert, svarer et sådant projekt `401`, og **OneUptime-tilstand** siger det.
 
 ### Tjek dens adresse
 

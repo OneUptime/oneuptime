@@ -237,7 +237,7 @@ test.describe("the logs explorer reads its list once per page load (#4709)", () 
     );
   });
 
-  test("an old link to a page past the end goes back to page 1 in one step", async ({
+  test("an old link to a page past the end opens the last page in one step", async ({
     page,
   }: {
     page: Page;
@@ -254,8 +254,8 @@ test.describe("the logs explorer reads its list once per page load (#4709)", () 
     const reads: Array<RecordedRequest> = await listReads(page, LOG_TABLE);
 
     /*
-     * Page 40, empty, then page 1 - not 39, 38, ... a read each, which
-     * reading the list's lower-bound count as a total did.
+     * Page 40, empty, then page 1, the only one there is - not 39, 38, ... a
+     * read each, which reading the list's lower-bound count as a total did.
      */
     expect(
       reads.map((read: RecordedRequest): number | undefined => {
@@ -263,6 +263,55 @@ test.describe("the logs explorer reads its list once per page load (#4709)", () 
       }),
       describeReads(reads),
     ).toEqual([39 * LOGS_PAGE_SIZE, 0]);
+    expect(pageParam(page)).toBeNull();
+  });
+
+  /*
+   * #22017: the bar of the logs was "‹ Page 1 ›" until their total was
+   * there. The number of the page shown asks which page to see, and one past
+   * the end opens the last: the explorer has counted its logs by then, so it
+   * reads that page alone.
+   */
+  test("a page number typed past the end opens the last page, in one read", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openLogs(page, "?range=Past%201%20Day");
+    const footer: Locator = page.getByTestId("logs-pagination");
+
+    // The total the explorer reads beside the list, not the list's own bound.
+    await expect(footer.getByTestId("pagination-summary")).toHaveText(
+      /^Showing 1-100 of [\d,]+ logs$/,
+    );
+    await footer.locator('[aria-current="page"]').click();
+    await page.keyboard.type("99999");
+    await page.keyboard.press("Enter");
+    await expect(footer.getByTestId("pagination-next-button")).toBeDisabled();
+    await expect(footer.getByTestId("pagination-summary")).toContainText(
+      "Showing",
+    );
+    await page.waitForTimeout(SETTLE_MS);
+
+    const reads: Array<RecordedRequest> = await listReads(page, LOG_TABLE);
+    const lastPage: number = Number(pageParam(page));
+
+    expect(lastPage).toBeGreaterThan(1);
+    await expect(footer.locator('[aria-current="page"]')).toHaveText(
+      String(lastPage),
+    );
+    expect(
+      reads.map((read: RecordedRequest): number | undefined => {
+        return read.skip;
+      }),
+      describeReads(reads),
+    ).toEqual([0, (lastPage - 1) * LOGS_PAGE_SIZE]);
+
+    // And back to the first page in one click.
+    await footer.getByTestId("pagination-page-1").click();
+    await expect(footer.getByTestId("pagination-summary")).toContainText(
+      "Showing 1-100",
+    );
     expect(pageParam(page)).toBeNull();
   });
 

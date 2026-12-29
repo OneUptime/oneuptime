@@ -23,6 +23,8 @@ import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import {
   DashboardDateTime,
   getDashboardDateTime,
+  DashboardRowTimeLabeller,
+  getDashboardRowTimeLabeller,
 } from "../Utils/DashboardDateTime";
 import Query from "Common/Types/BaseDatabase/Query";
 import JSONFunctions from "Common/Types/JSONFunctions";
@@ -32,6 +34,11 @@ import {
 } from "Common/Types/Log/LogQueryToFilter";
 import DashboardVariableInterpolation from "Common/Utils/Dashboard/VariableInterpolation";
 import DashboardWidgetLine from "./DashboardWidgetLine";
+import DashboardWidgetHeader from "./DashboardWidgetHeader";
+import {
+  DashboardWidgetRoom,
+  useDashboardWidgetRoom,
+} from "./DashboardWidgetRoom";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 
@@ -82,6 +89,7 @@ const DashboardLogStreamComponentElement: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  const { isShort, isNarrow }: DashboardWidgetRoom = useDashboardWidgetRoom();
   const [logs, setLogs] = useState<Array<Log>>([]);
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -223,6 +231,14 @@ const DashboardLogStreamComponentElement: FunctionComponent<ComponentProps> = (
     return <DashboardWidgetError icon={IconProp.List} error={error} />;
   }
 
+  const getRowTime: DashboardRowTimeLabeller | null = isNarrow
+    ? getDashboardRowTimeLabeller(
+        logs.map((log: Log): Date | undefined => {
+          return log.time;
+        }),
+      )
+    : null;
+
   return (
     <div
       className="h-full overflow-auto flex flex-col"
@@ -232,21 +248,14 @@ const DashboardLogStreamComponentElement: FunctionComponent<ComponentProps> = (
       }}
     >
       {props.component.arguments.title && (
-        <div className="flex items-center justify-between gap-2 mb-2 px-1">
-          <span className="text-xs font-medium text-gray-500 uppercase tracking-wider">
-            {props.component.arguments.title}
-          </span>
-          {/*
-           * One line beside a title that wraps, as a list's count is:
-           * squeezed by a long title, "12 entries" broke in two.
-           */}
-          <span className="shrink-0 whitespace-nowrap text-xs text-gray-500 tabular-nums">
-            {translator.translatePlural(
-              { one: "{{count}} entry", other: "{{count}} entries" },
-              logs.length,
-            )}
-          </span>
-        </div>
+        <DashboardWidgetHeader
+          title={props.component.arguments.title}
+          summary={translator.translatePlural(
+            { one: "{{count}} entry", other: "{{count}} entries" },
+            logs.length,
+          )}
+          narrowSummary={translator.formatNumber(logs.length)}
+        />
       )}
       <div className="flex-1 overflow-auto rounded-md border border-gray-100">
         <div className="divide-y divide-gray-50">
@@ -266,18 +275,34 @@ const DashboardLogStreamComponentElement: FunctionComponent<ComponentProps> = (
             return (
               <div
                 key={index}
-                className="flex items-start gap-2 px-3 py-1.5 hover:bg-gray-50/50 transition-colors duration-100 group"
+                className={`flex items-start gap-2 px-3 hover:bg-gray-50/50 transition-colors duration-100 group ${
+                  isShort ? "py-0.5" : "py-1.5"
+                }`}
               >
-                <div className="flex items-center gap-1.5 shrink-0 mt-0.5">
+                {/*
+                 * A narrow widget says the severity by its dot alone, its
+                 * word under the pointer and for a screen reader: with it, and
+                 * the date, there was no room left for the line itself.
+                 */}
+                <div
+                  className={`flex items-center gap-1.5 shrink-0 ${
+                    isNarrow ? "h-4" : "mt-0.5"
+                  }`}
+                  title={isNarrow ? severity : undefined}
+                >
                   <div
                     className={`w-1.5 h-1.5 rounded-full ${colors.dot}`}
                   ></div>
-                  <span
-                    className={`text-xs font-medium ${colors.text} ${colors.bg} px-1 py-0.5 rounded w-12 text-center`}
-                    style={{ fontSize: "10px" }}
-                  >
-                    {severity.substring(0, 4).toUpperCase()}
-                  </span>
+                  {isNarrow ? (
+                    <span className="sr-only">{severity}</span>
+                  ) : (
+                    <span
+                      className={`text-xs font-medium ${colors.text} ${colors.bg} px-1 py-0.5 rounded w-12 text-center`}
+                      style={{ fontSize: "10px" }}
+                    >
+                      {severity.substring(0, 4).toUpperCase()}
+                    </span>
+                  )}
                 </div>
                 {time && (
                   <span
@@ -285,7 +310,9 @@ const DashboardLogStreamComponentElement: FunctionComponent<ComponentProps> = (
                     style={{ fontSize: "11px" }}
                     title={time.title}
                   >
-                    {getValueOrQuietDash(time.label, { isSmall: true })}
+                    {getValueOrQuietDash(getRowTime?.(log.time) || time.label, {
+                      isSmall: true,
+                    })}
                   </span>
                 )}
                 {/*
@@ -297,6 +324,7 @@ const DashboardLogStreamComponentElement: FunctionComponent<ComponentProps> = (
                 <DashboardWidgetLine
                   as="span"
                   text={body}
+                  title={body}
                   className="text-[11px] leading-4 text-gray-600 truncate flex-1 font-mono"
                 />
               </div>

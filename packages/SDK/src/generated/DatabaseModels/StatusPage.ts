@@ -87,6 +87,7 @@ export interface StatusPage {
   reportTimezone?: string | null;
   requireSsoForLogin?: boolean;
   sendNextReportBy?: Date | null;
+  sendReportsToNewSubscribers?: boolean;
   sendSubscriberNotifications?: boolean;
   showAnnouncementHistoryInDays?: number;
   showAnnouncementsOnStatusPage?: boolean;
@@ -196,6 +197,7 @@ export type StatusPageColumn =
   | "reportTimezone"
   | "requireSsoForLogin"
   | "sendNextReportBy"
+  | "sendReportsToNewSubscribers"
   | "sendSubscriberNotifications"
   | "showAnnouncementHistoryInDays"
   | "showAnnouncementsOnStatusPage"
@@ -338,6 +340,7 @@ export const StatusPageDescriptor: DatabaseModelDescriptor<
     reportTimezone: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     requireSsoForLogin: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "StatusPageAdmin", "StatusPageMember", "StatusPageViewer", "ReadProjectStatusPage", "Public"], update: TABLE_UPDATE } },
     sendNextReportBy: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, serverOwned: "always", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    sendReportsToNewSubscribers: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     sendSubscriberNotifications: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     showAnnouncementHistoryInDays: { type: "Number", sqlType: "integer", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     showAnnouncementsOnStatusPage: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },

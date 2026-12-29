@@ -65,7 +65,7 @@ Utløs et varsel når teamet ditt bør se på noe før noen utenfor merker det, 
 
 **Varsler** og **Episoder** er åpne; **KI**, **Arbeidsområde**, **Regler**, **Innstillinger** og **Utvikler** starter sammenfoldet, og en seksjon åpner seg selv når du er på en av sidene i den. Konfigurasjonen av varsler ligger her, ikke i **Prosjektinnstillinger**.
 
-Listen viser **Varselnummer**, **Tittel**, **Tilstand**, **Alvorlighetsgrad**, **Berørte ressurser** (tilknyttet infrastruktur eller tjenester, eller varselets monitor hvis ingen er tilknyttet), **Opprettet**, **Løst** (når det ble løst; kolonnen er skjult til du slår den på under **Kolonner** i menyen **⋯** på listen), **Varighet**, **Episode**, **Etiketter** og **Eiere**. Velg varsler for å handle på flere samtidig: **Bekreft**, **Løs**, **Endre tilstand**, **Endre alvorlighetsgrad**, **Tildel til meg**, **Legg til eier**, **Fjern eier**, **Legg til etiketter**, **Fjern etiketter**, **Knytt til en hendelse**, **Erklær hendelse** eller slett dem.
+Listen viser **Varselnummer**, **Tittel**, **Tilstand**, **Alvorlighetsgrad**, **Bekreftet av** (hvem som gjorde det, med tidspunktet under pekeren), **Berørte ressurser** (tilknyttet infrastruktur eller tjenester, eller varselets monitor hvis ingen er tilknyttet), **Opprettet**, **Løst** (når det ble løst; kolonnen er skjult til du slår den på under **Kolonner** i menyen **⋯** på listen), **Varighet**, **Episode**, **Etiketter** og **Eiere**. Velg varsler for å handle på flere samtidig: **Bekreft**, **Løs**, **Endre tilstand**, **Endre alvorlighetsgrad**, **Tildel til meg**, **Legg til eier**, **Fjern eier**, **Legg til etiketter**, **Fjern etiketter**, **Knytt til en hendelse**, **Erklær hendelse** eller slett dem.
 
 Menyen **⋯** på slutten av raden til hvert varsel gjør det samme for bare det varselet: **Bekreft** og **Løs** så lenge varselet kan ta det steget, **Endre tilstand**, **Endre alvorlighetsgrad**, **Tildel til meg** til du eier det, og **Legg til eier** for å gi det videre til noen andre.
 
@@ -125,7 +125,7 @@ Reglene, eierne, feeden og den første tilstanden skjer likevel i begge tilfelle
 
 - **Bekreft** sier at noen tar seg av det. Det hindrer varselets vaktpolicyer i å tilkalle neste nivå.
 - **Løs** lukker det. Varselet forlater **Aktive varsler**, og påminnelsene stopper.
-- **Endre tilstand til**, i menyen **⋯** ved siden av, flytter det til en egen tilstand, som "Under undersøkelse".
+- **Merk som {{state}}** flytter det til en egen tilstand, som "Under undersøkelse". Det er hovedknappen når den tilstanden er den neste i rekkefølgen din; pilen på hovedknappen viser de andre tilstandene.
 - **Erklær hendelse** åpner en ny hendelse, forhåndsutfylt fra varselet, når det viser seg at problemet rammer brukerne. Se [Koblede varsler](/docs/incidents/linked-alerts).
 
 Et bytte til en annen tilstand ber deg bekrefte, med et valgfritt privat notat sammenfoldet under **Legg til et privat notat**. Når du løser det fra toppen, er også **Legg til rotårsaken** sammenfoldet: hvorfor det skjedde, som blir varselets rotårsak, og som undersøkelsen til OneUptime AI måles mot. Hva hver tilstand gjør, står på [Varseltilstander og alvorlighetsgrader](/docs/alerts/states-and-severities).

@@ -19,6 +19,7 @@ use crate::criteria::stored_id;
 use crate::criteria::types::why_ports_were_not_read;
 use crate::evaluation_summary::OnCallPageTiming;
 use crate::evaluator::{says_nothing, EvaluationError, PgMonitorEvaluator};
+use crate::metric_site::MetricSite;
 use crate::monitor_metrics::{names, serialize_metric_points_ndjson, MonitorMetricPoint};
 use crate::network_device_addresses::{name_looked_up, PolledAddresses};
 use crate::network_device_ping::{failure_cause_of_poll, ping_for_monitors};
@@ -193,13 +194,16 @@ pub async fn process_network_device_poll(
     result.device_id = Some(device_id);
 
     let Some(dev_row) = sqlx::query(
-        r#"SELECT "projectId", "name", "hostname", "siteId", "lastWalkLog",
-                  "lastPollReceivedAt", "lastPolledAt", "refreshRequestedAt",
-                  "monitoringMethod", "snmpTables",
-                  "oidTemplateId", "snmpTableSnapshot", "transceiverSnapshot",
-                  "lldpNeighbors", "cdpNeighbors", "discoveredDetails", "lastRebootedAt"
-           FROM "NetworkDevice"
-           WHERE "_id" = $1 AND "probeId" = $2 AND "isPollingEnabled" AND "deletedAt" IS NULL
+        r#"SELECT d."projectId", d."name", d."hostname", d."siteId", d."lastWalkLog",
+                  d."lastPollReceivedAt", d."lastPolledAt", d."refreshRequestedAt",
+                  d."monitoringMethod", d."snmpTables",
+                  d."oidTemplateId", d."snmpTableSnapshot", d."transceiverSnapshot",
+                  d."lldpNeighbors", d."cdpNeighbors", d."discoveredDetails", d."lastRebootedAt",
+                  s."name" AS "siteName", s."code" AS "siteCode"
+           FROM "NetworkDevice" d
+           LEFT JOIN "NetworkSite" s ON s."_id" = d."siteId" AND s."deletedAt" IS NULL
+           WHERE d."_id" = $1 AND d."probeId" = $2 AND d."isPollingEnabled"
+             AND d."deletedAt" IS NULL
            LIMIT 1"#,
     )
     .bind(device_id)
@@ -217,6 +221,7 @@ pub async fn process_network_device_poll(
     let hostname: Option<String> = dev_row.try_get("hostname")?;
     let discovered_details: Option<Value> = dev_row.try_get("discoveredDetails")?;
     let site_id: Option<Uuid> = dev_row.try_get("siteId")?;
+    let site = MetricSite::of_row(&dev_row)?;
     let prev_walk_log: Option<Value> = dev_row.try_get("lastWalkLog")?;
     let last_poll_received: Option<DateTime<Utc>> = dev_row.try_get("lastPollReceivedAt")?;
     let last_polled: Option<DateTime<Utc>> = dev_row.try_get("lastPolledAt")?;
@@ -419,6 +424,7 @@ pub async fn process_network_device_poll(
             project_id,
             device_id,
             device_name: &device_name,
+            site: site.as_ref(),
             probe_id,
             is_online,
             report: &report,
@@ -922,6 +928,8 @@ pub struct WalkMetricPointsInput<'a> {
     pub project_id: Uuid,
     pub device_id: Uuid,
     pub device_name: &'a str,
+    /// The site the device is at, if it is at one.
+    pub site: Option<&'a MetricSite>,
     pub probe_id: Uuid,
     pub is_online: bool,
     pub report: &'a Value,
@@ -936,6 +944,7 @@ pub fn build_walk_metric_points(input: &WalkMetricPointsInput<'_>) -> Vec<Monito
         project_id,
         device_id,
         device_name,
+        site,
         probe_id,
         is_online,
         report,
@@ -948,6 +957,9 @@ pub fn build_walk_metric_points(input: &WalkMetricPointsInput<'_>) -> Vec<Monito
     base.insert("probeId".to_string(), probe_id.to_string());
     if !device_name.trim().is_empty() {
         base.insert("deviceName".to_string(), device_name.trim().to_string());
+    }
+    if let Some(site) = site {
+        site.name_in(&mut base);
     }
 
     let mut points = Vec::new();

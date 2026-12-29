@@ -454,6 +454,7 @@ const DashboardCanvas: FunctionComponent<ComponentProps> = (
   const layout: DashboardBoardLayout = DashboardBoardLayoutUtil.getLayout({
     boardWidthInPx: boardWidthInPx ?? 0,
     isEditMode: props.isEditMode,
+    rowHeight: props.dashboardViewConfig?.rowHeight,
   });
 
   const isStacked: boolean =

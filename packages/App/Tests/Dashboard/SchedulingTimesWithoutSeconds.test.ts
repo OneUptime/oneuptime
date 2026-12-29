@@ -1,4 +1,5 @@
 import {
+  formatHandOffEnd,
   formatHandOffInstant,
   formatHeadlineHandOffInstant,
   formatShiftInstant,
@@ -57,6 +58,26 @@ function scheduleTimes(): Array<Formatter> {
       "the hand-off a final schedule's headline names",
       (): string => {
         return formatHeadlineHandOffInstant(SAVED_WITH_SECONDS, NEW_YORK, NOW);
+      },
+    ],
+    [
+      "the end of the next shift, on the day it starts",
+      (): string => {
+        return formatHandOffEnd({
+          start: new Date(SAVED_WITH_SECONDS.getTime() - 60 * 60 * 1000),
+          end: SAVED_WITH_SECONDS,
+          timezone: NEW_YORK,
+        });
+      },
+    ],
+    [
+      "the end of the next shift, on a later day",
+      (): string => {
+        return formatHandOffEnd({
+          start: NOW,
+          end: SAVED_WITH_SECONDS,
+          timezone: NEW_YORK,
+        });
       },
     ],
     [

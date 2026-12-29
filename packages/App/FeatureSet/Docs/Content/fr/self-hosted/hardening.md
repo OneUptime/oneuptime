@@ -5,7 +5,7 @@ Verrouillez un OneUptime auto-hébergé pour un réseau réglementé ou isolé :
 Il n'existe pas de DISA STIG pour OneUptime. Ce guide suit ce que les revues STIG et SRG demandent couramment à une application sur Kubernetes, et indique où une exigence est satisfaite par votre plateforme plutôt que par OneUptime. Votre évaluateur décide de ce dont votre autorisation a besoin.
 
 :::cards
-- [Moindre privilège](#exécuter-les-conteneurs-avec-le-moindre-privilège): Contextes de sécurité, et quels conteneurs s'exécutent en root et pourquoi.
+- [Moindre privilège](#exécuter-les-conteneurs-avec-le-moindre-privilège): Ce que chaque conteneur peut faire, et lesquels peuvent en faire plus et pourquoi.
 - [Réseau](#garder-le-trafic-à-lintérieur-de-votre-périmètre): Aucune connexion sortante de lui-même, et politiques réseau.
 - [Identité](#contrôler-qui-se-connecte): L'authentification unique pour tout le monde, deux facteurs, limites de session.
 - [FIPS 140](#cryptographie-et-fips-140): Ce qu'utilisent les images de OneUptime, et où placer un module validé.
@@ -13,29 +13,26 @@ Il n'existe pas de DISA STIG pour OneUptime. Ce guide suit ce que les revues STI
 
 ## Exécuter les conteneurs avec le moindre privilège
 
-L'application, le worker et le telemetry writer s'exécutent sous l'UID 1000, et la sonde sous l'UID 65532. Dites-le à Kubernetes, et retirez-leur ce qu'ils n'utilisent jamais :
+Le chart Helm donne à chaque conteneur ce dont il a besoin et rien de plus, sans rien à régler. Les services de OneUptime s'exécutent sous l'UID 1000, la passerelle d'entrée sous l'utilisateur propre à nginx et la sonde sous l'UID 65532. Aucun ne s'exécute en root, n'obtient de droits supplémentaires pendant son exécution ni ne détient de jeton pour l'API Kubernetes. Ils s'exécutent sous le profil seccomp `RuntimeDefault`, sur un système de fichiers racine où ils ne peuvent pas écrire.
+
+Certains conteneurs gardent davantage, à dessein :
+
+| Conteneur | Ce qu'il garde | Pourquoi |
+| --- | --- | --- |
+| PostgreSQL et ClickHouse | Ils démarrent en root, puis passent à leur propre utilisateur. | Pour donner à cet utilisateur les données qu'une installation a déjà. |
+| Sonde | Les capacités `NET_RAW` et `NET_BIND_SERVICE` | Pour envoyer des pings et recevoir sur des ports inférieurs à 1024. |
+| Runner global | Le droit de changer d'utilisateur | Pour exécuter chaque étape sous un utilisateur à elle. |
+
+Pour retirer aussi cela, comme l'exige un namespace qui impose Pod Security `restricted`, définissez une seule valeur. Chaque étape s'exécute alors sous l'utilisateur propre au Runner :
 
 ```yaml title="values.yaml"
-app:
-  podSecurityContext:
-    runAsNonRoot: true
-    runAsUser: 1000
-    seccompProfile:
-      type: RuntimeDefault
-  containerSecurityContext:
-    allowPrivilegeEscalation: false
-    capabilities:
-      drop:
-        - ALL
+platform:
+  preset: restricted
 ```
 
-Définissez la même chose sous `worker` et `telemetryWriter` quand vous les exécutez. Chaque service prend ses propres `podSecurityContext` et `containerSecurityContext` ; ceux du niveau supérieur s'appliquent à chaque service qui n'en définit aucun. Essayez d'abord ces paramètres sur un cluster de préproduction, avec vos propres politiques d'admission.
+Sur OpenShift, mettez `openshift`, et sur GKE Autopilot `gke-autopilot`. [Ce que chaque conteneur peut faire](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#what-each-container-may-do) liste tous les conteneurs et leur utilisateur. Ce que vous définissez dans le `podSecurityContext` ou le `containerSecurityContext` d'un service l'emporte sur les valeurs du chart.
 
-Un conteneur démarre en root, à dessein :
-
-| Conteneur | Pourquoi | Ce qui le limite |
-| --- | --- | --- |
-| Passerelle d'entrée (nginx) | C'est le seul point d'entrée qui sert l'installation. | Vos politiques réseau et le niveau Pod Security de Kubernetes que vous imposez à son namespace. |
+Le chart ne fixe pas de limites de CPU, à dessein. Un conteneur qui atteint la sienne est arrêté pour le reste de chaque dixième de seconde, même sur un nœud inactif, et toutes les requêtes auxquelles il répond attendent. Définissez `<service>.resources.limits.cpu` si l'une de vos politiques en exige.
 
 ## Garder le trafic à l'intérieur de votre périmètre
 
@@ -320,7 +317,7 @@ Cela protège l'accord de clés TLS 1.3 contre la collecte de trafic en vue d'un
 
 | Exigence | Où elle est satisfaite |
 | --- | --- |
-| Conteneurs exécutés sans root, sans élévation de privilèges, avec les capacités retirées | Contextes de sécurité de `app`, `worker` et `telemetryWriter`, comme ci-dessus ; les valeurs par défaut de la sonde |
+| Conteneurs exécutés sans root, sans élévation de privilèges, avec les capacités retirées | Les valeurs par défaut du chart Helm, et `platform.preset: restricted` pour les bases de données, la sonde et le Runner global |
 | Aucune connexion sortante inutile | Les valeurs de l'installation isolée, et vos politiques réseau |
 | Transport chiffré | TLS sur votre équilibreur de charge ou votre ingress |
 | Connexion centralisée, authentification multifacteur | Le SSO avec **Exiger le SSO pour la connexion**, les facteurs de votre fournisseur d'identité |

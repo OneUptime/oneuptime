@@ -10,9 +10,10 @@
 # app also mounts its PostgreSQL password as a file of its own
 # (oneuptime-postgres-password, tests/postgres-password-file_test.yaml),
 # what the chart found in its values (oneuptime-chart-findings,
-# tests/chart-findings_test.yaml), and telemetry's write-ahead log
-# (telemetry-wal, tests/telemetry-wal_test.yaml), so each count of app's
-# volumes and mounts below includes those three.
+# tests/chart-findings_test.yaml), telemetry's write-ahead log
+# (telemetry-wal, tests/telemetry-wal_test.yaml) and a /tmp of its own
+# (oneuptime-tmp, tests/container-hardening_test.yaml), so each count of app's
+# volumes and mounts below includes those four.
 suite: extra env and volume precedence
 release:
   name: oneuptime
@@ -92,10 +93,10 @@ tests:
     asserts:
       - lengthEqual:
           path: spec.template.spec.volumes
-          count: 5
+          count: 6
       - lengthEqual:
           path: spec.template.spec.containers[0].volumeMounts
-          count: 5
+          count: 6
       - contains:
           path: spec.template.spec.volumes
           content:
@@ -136,10 +137,10 @@ tests:
     asserts:
       - lengthEqual:
           path: spec.template.spec.volumes
-          count: 4
+          count: 5
       - lengthEqual:
           path: spec.template.spec.containers[0].volumeMounts
-          count: 4
+          count: 5
       - contains:
           path: spec.template.spec.volumes
           content:
@@ -372,7 +373,7 @@ tests:
     asserts:
       - lengthEqual:
           path: spec.template.spec.volumes
-          count: 6
+          count: 7
       - contains:
           path: spec.template.spec.volumes
           content:
@@ -471,11 +472,11 @@ tests:
     asserts:
       - lengthEqual:
           path: spec.template.spec.volumes
-          count: 4
+          count: 5
       # Only the PostgreSQL password's, chart findings' and telemetry WAL's own mounts: none for "injected".
       - lengthEqual:
           path: spec.template.spec.containers[0].volumeMounts
-          count: 3
+          count: 4
       - contains:
           path: spec.template.spec.containers[0].volumeMounts
           content:

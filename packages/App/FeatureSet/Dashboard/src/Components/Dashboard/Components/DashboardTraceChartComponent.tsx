@@ -48,6 +48,19 @@ import DashboardWidgetTimeRangeZoom, {
 import useDashboardHistogramZoom from "../Utils/UseDashboardHistogramZoom";
 import DashboardWidgetZoomHint from "./DashboardWidgetZoomHint";
 import {
+  DashboardWidgetRoom,
+  useDashboardWidgetRoom,
+} from "./DashboardWidgetRoom";
+import {
+  NARROW_VALUE_AXIS_WIDTH_IN_PX,
+  SHORT_TIME_AXIS_HEIGHT_IN_PX,
+  TIME_AXIS_HEIGHT_IN_PX,
+} from "Common/UI/Components/Charts/ChartGroup/ChartRoom";
+import DashboardChartTitle from "./DashboardChartTitle";
+import DashboardChartLegend, {
+  DashboardChartLegendEntry,
+} from "./DashboardChartLegend";
+import {
   TimeseriesRow,
   buildTraceAnalyticsRequest,
   formatCount,
@@ -74,6 +87,7 @@ const DashboardTraceChartComponentElement: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  const { isShort, isNarrow }: DashboardWidgetRoom = useDashboardWidgetRoom();
   const [rows, setRows] = useState<Array<TimeseriesRow>>([]);
   /*
    * The window and bucket width `rows` were fetched for, replaced together
@@ -243,7 +257,8 @@ const DashboardTraceChartComponentElement: FunctionComponent<ComponentProps> = (
   /*
    * The value axis and the tooltip write a figure as the tiles of a board
    * do, in the reader's language ("۴۲ میلی‌ثانیه", "1,5K"), and the axis is
-   * as wide as its widest tick, never narrower than it was (#8349).
+   * as wide as its widest tick, never narrower than it was (#8349) unless
+   * the widget is (DashboardWidgetRoom).
    */
   const valueFormatter: (value: number) => string = useMemo(() => {
     return isDuration
@@ -259,9 +274,9 @@ const DashboardTraceChartComponentElement: FunctionComponent<ComponentProps> = (
         isStacked: !isDuration,
       }),
       formatter: valueFormatter,
-      minWidthInPx: 56,
+      minWidthInPx: isNarrow ? NARROW_VALUE_AXIS_WIDTH_IN_PX : 56,
     });
-  }, [pivotedData, seriesKeys, isDuration, valueFormatter]);
+  }, [pivotedData, seriesKeys, isDuration, valueFormatter, isNarrow]);
 
   const syncProps: { syncId?: string } = props.chartSyncId
     ? { syncId: props.chartSyncId }
@@ -284,6 +299,9 @@ const DashboardTraceChartComponentElement: FunctionComponent<ComponentProps> = (
           minTickGap={40}
           interval="preserveStartEnd"
           dy={4}
+          height={
+            isShort ? SHORT_TIME_AXIS_HEIGHT_IN_PX : TIME_AXIS_HEIGHT_IN_PX
+          }
         />
         <YAxis
           tick={{ fontSize: 10, fill: "var(--ou-chart-tick, #94a3b8)" }}
@@ -439,35 +457,24 @@ const DashboardTraceChartComponentElement: FunctionComponent<ComponentProps> = (
   return (
     <div className="group/zoomhint relative flex h-full w-full flex-col">
       {props.component.arguments.title && (
-        <div className="mb-1 flex items-baseline gap-2 px-1">
-          <div className="min-w-0 text-sm font-medium text-gray-700">
-            {props.component.arguments.title}
-          </div>
-          <DashboardWidgetZoomHint
-            zoom={timeRangeZoom}
-            isChartShown={isChartShown}
-            className="ml-auto"
-          />
-        </div>
+        <DashboardChartTitle
+          title={props.component.arguments.title}
+          zoom={timeRangeZoom}
+          isChartShown={isChartShown}
+        />
       )}
       {seriesKeys.length > 1 && (
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 px-1 pb-1">
-          {seriesKeys.map((key: string, index: number) => {
-            return (
-              <div key={key} className="flex items-center gap-1">
-                <span
-                  className="inline-block h-2 w-2 rounded-[2px]"
-                  style={{
-                    backgroundColor: colorForSeries(key, index),
-                  }}
-                />
-                <span className="max-w-[180px] truncate text-xs text-gray-500">
-                  {labelForSeries(key)}
-                </span>
-              </div>
-            );
-          })}
-        </div>
+        <DashboardChartLegend
+          entries={seriesKeys.map(
+            (key: string, index: number): DashboardChartLegendEntry => {
+              return {
+                key,
+                label: labelForSeries(key),
+                color: colorForSeries(key, index),
+              };
+            },
+          )}
+        />
       )}
       {/*
        * The double-click lands here rather than on the chart so that it also

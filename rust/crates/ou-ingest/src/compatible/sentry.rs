@@ -13,6 +13,7 @@ mod values;
 
 use super::*;
 use envelope::{read_envelope, read_event, SentryTelemetry};
+use ou_telemetry::otlp_codec::OtlpProfilesRequest;
 
 #[derive(Debug, Deserialize, Default)]
 pub(super) struct SentryQuery {
@@ -126,7 +127,7 @@ async fn store_telemetry(
     state: &TelemetryState,
     policy: &TelemetryKeyPolicy,
     headers: &HeaderMap,
-    telemetry: &SentryTelemetry,
+    telemetry: SentryTelemetry,
 ) -> Result<(), Response> {
     let otlp_handles_pg_exceptions = state
         .otlp_service
@@ -139,7 +140,7 @@ async fn store_telemetry(
                 state,
                 policy,
                 headers,
-                &telemetry.traces,
+                telemetry.traces,
                 telemetry.trace_bytes,
                 OverBudget::Dropped,
             )
@@ -150,13 +151,13 @@ async fn store_telemetry(
                 state,
                 policy,
                 headers,
-                &telemetry.logs,
+                telemetry.logs,
                 telemetry.log_bytes,
                 OverBudget::Dropped,
             )
             .await?;
         }
-        return store_profiles(state, policy, headers, telemetry).await;
+        return store_profiles(state, policy, headers, telemetry.profiles).await;
     }
 
     let Some(pool) = state.pg_pool.as_ref() else {
@@ -204,7 +205,7 @@ async fn store_telemetry(
                 state,
                 policy,
                 headers,
-                &telemetry.traces,
+                telemetry.traces,
                 telemetry.trace_bytes,
                 OverBudget::Dropped,
             )
@@ -285,7 +286,7 @@ async fn store_telemetry(
                 state,
                 policy,
                 headers,
-                &telemetry.logs,
+                telemetry.logs,
                 telemetry.log_bytes,
                 OverBudget::Dropped,
             )
@@ -323,17 +324,17 @@ async fn store_telemetry(
         }
     }
 
-    store_profiles(state, policy, headers, telemetry).await
+    store_profiles(state, policy, headers, telemetry.profiles).await
 }
 
 async fn store_profiles(
     state: &TelemetryState,
     policy: &TelemetryKeyPolicy,
     headers: &HeaderMap,
-    telemetry: &SentryTelemetry,
+    profiles: Vec<(OtlpProfilesRequest, u64)>,
 ) -> Result<(), Response> {
-    for (profile, bytes) in &telemetry.profiles {
-        ingest_otlp_profiles(state, policy, headers, profile, *bytes, OverBudget::Dropped).await?;
+    for (profile, bytes) in profiles {
+        ingest_otlp_profiles(state, policy, headers, profile, bytes, OverBudget::Dropped).await?;
     }
     Ok(())
 }
@@ -378,10 +379,14 @@ pub(super) async fn sentry_envelope(
     }
 
     let decoded = read_body_http(&headers, &body, LARGE_BODY_LIMIT, false).await?;
-    let telemetry = read_envelope(&decoded, Utc::now()).map_err(sentry_failure)?;
-    store_telemetry(&state, &policy, &headers, &telemetry).await?;
+    let read = || read_envelope(&decoded, Utc::now());
+    let telemetry = out_of_the_way(decoded.len(), read)
+        .await
+        .map_err(sentry_failure)?;
+    let event_id = telemetry.event_id.clone();
+    store_telemetry(&state, &policy, &headers, telemetry).await?;
 
-    Ok(sentry_answer(telemetry.event_id))
+    Ok(sentry_answer(event_id))
 }
 
 pub(super) async fn sentry_store(
@@ -420,10 +425,14 @@ pub(super) async fn sentry_store(
     }
 
     let decoded = read_body_http(&headers, &body, LARGE_BODY_LIMIT, false).await?;
-    let telemetry = read_event(&decoded, Utc::now()).map_err(sentry_failure)?;
-    store_telemetry(&state, &policy, &headers, &telemetry).await?;
+    let read = || read_event(&decoded, Utc::now());
+    let telemetry = out_of_the_way(decoded.len(), read)
+        .await
+        .map_err(sentry_failure)?;
+    let event_id = telemetry.event_id.clone();
+    store_telemetry(&state, &policy, &headers, telemetry).await?;
 
-    Ok(sentry_answer(telemetry.event_id))
+    Ok(sentry_answer(event_id))
 }
 
 fn sentry_failure(refusal: BodyRefusal) -> Response {

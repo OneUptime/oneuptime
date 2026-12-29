@@ -2787,6 +2787,86 @@ fn relation_read_rules_honor_can_read_on_relation_query_and_column_readers(
     Ok(())
 }
 
+/// An on-call run, and a person's own page of it, name what triggered them and which policy ran
+/// (#16336). Whoever may read the run reads that much of each through it, whatever else they may
+/// not: the Dashboard asks for all of it in one read, which one refused column would fail.
+#[test]
+fn a_reader_of_a_run_reads_what_triggered_it() -> Result<(), Box<dyn std::error::Error>> {
+    let rbac = RbacEngine::new();
+    let trigger = json!({
+        "triggeredByIncident": {
+            "title": true, "incidentNumber": true, "incidentNumberWithPrefix": true
+        },
+        "triggeredByIncidentId": true,
+        "triggeredByAlert": { "title": true, "alertNumber": true, "alertNumberWithPrefix": true },
+        "triggeredByAlertId": true,
+        "triggeredByAlertEpisode": {
+            "title": true, "episodeNumber": true, "episodeNumberWithPrefix": true
+        },
+        "triggeredByAlertEpisodeId": true,
+        "triggeredByIncidentEpisode": {
+            "title": true, "episodeNumber": true, "episodeNumberWithPrefix": true
+        },
+        "triggeredByIncidentEpisodeId": true,
+        "userNotificationEventType": true,
+        "onCallDutyPolicy": { "name": true },
+        "onCallDutyPolicyId": true,
+        "status": true,
+        "createdAt": true,
+    });
+    let of_a_run = json!({
+        "statusMessage": true,
+        "pagingStartsAt": true,
+        "aiHoldOutcome": true,
+        "pageAgainNumber": true,
+        "isObserverPage": true,
+        "testPageFireDrillId": true,
+        "testPageFireDrillMonitorId": true,
+        "testPageFireDrillMonitor": { "name": true },
+        "triggeredByWorkflowId": true,
+        "triggeredByWorkflowName": true,
+        "triggeredByUser": { "name": true, "email": true },
+        "acknowledgedByUser": { "name": true, "email": true },
+    });
+    let of_a_page = json!({
+        "onCallDutyPolicyEscalationRule": { "name": true },
+        "onCallDutyPolicyEscalationRuleId": true,
+        "acknowledgedAt": true,
+    });
+
+    let viewer = vec![UserPermission::allow("OnCallViewer")];
+    for (table, more, permissions) in [
+        ("OnCallDutyPolicyExecutionLog", of_a_run, viewer),
+        // Their own page, with no role at all in the project.
+        ("UserOnCallLog", of_a_page, Vec::new()),
+    ] {
+        let table = find_table(table).ok_or(table)?;
+        let reader = user_with_perms(P1, permissions);
+        let held = RbacEngine::held_permissions_for(&reader, Some(P1));
+        let mut select = object(trigger.clone());
+        select.extend(object(more));
+
+        rbac.check_select_permission(table, &select, &reader, &held)?;
+        let kept = rbac.without_unreadable_columns(table, &select, &reader);
+        assert_eq!(kept, select, "{}", table.table_name);
+    }
+
+    // The same viewer opens none of the records themselves.
+    let viewer = user_with_perms(P1, vec![UserPermission::allow("OnCallViewer")]);
+    let held = RbacEngine::held_permissions_for(&viewer, Some(P1));
+    for table in ["Incident", "Alert", "IncidentEpisode", "AlertEpisode"] {
+        let table = find_table(table).ok_or(table)?;
+        let title = object(json!({ "title": true }));
+        assert!(
+            rbac.check_select_permission(table, &title, &viewer, &held)
+                .is_err(),
+            "{}",
+            table.table_name
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn billing_unknown_plan_refuses_non_free_gate_when_billing_enabled(
 ) -> Result<(), Box<dyn std::error::Error>> {

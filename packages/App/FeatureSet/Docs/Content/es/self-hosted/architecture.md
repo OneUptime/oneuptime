@@ -173,12 +173,13 @@ Para llevar todas las partes a una misma versión y a los mismos ajustes:
 
 ## Conexiones que salen de tu red
 
-Se hacen cuatro conexiones a menos que cambies un ajuste:
+Se hacen cinco conexiones a menos que cambies un ajuste:
 
 - Una vez al día, la aplicación pregunta a la API de GitHub (`api.github.com`) si hay una versión más reciente. También lee los avisos de seguridad que ha publicado OneUptime, para que tus administradores maestros sepan cuándo alguno afecta a la versión que ejecutas ([Comprobaciones de actualizaciones y seguridad](/docs/self-hosted/update-checks)). Para desactivarlo, establece `updateCheck.disabled: true` en el chart de Helm, o `DISABLE_UPDATE_CHECK=true` en `config.env` con Docker Compose.
 - Una vez al día, la aplicación comunica a `oneuptime.com` la dirección de tu instalación y la versión que ejecuta, para que OneUptime sepa qué instalaciones siguen ejecutando una versión con un problema de seguridad. No se envía nada sobre tus usuarios, proyectos o datos de monitorización. Para desactivarlo, establece `instanceCheckIn.disabled: true` en el chart de Helm, o `DISABLE_INSTANCE_CHECK_IN=true` en `config.env` con Docker Compose.
 - Registrarse con «Notificarme sobre parches de seguridad y nuevas versiones» marcado, como está al principio, envía a `oneuptime.com` el nombre y el correo de la persona, la empresa y el teléfono que haya indicado, y la dirección y la versión de tu instalación. Desmárcalo en una red sin acceso a internet. Con la llamada diaria de arriba desactivada, el formulario ya no lo ofrece y no se envía nada.
 - En Kubernetes, las sondas recurren a los resolutores públicos `8.8.8.8` y `1.1.1.1` después del DNS de tu propio clúster. Establece `dnsConfig.nameservers` en `[]` para que todas las consultas se queden en tu propio DNS.
+- Cada sonda pregunta a google.com, facebook.com, microsoft.com, youtube.com y apple.com si sigue llegando a internet: al arrancar, cada diez minutos y tras una comprobación fallida de una dirección pública ([Cuando una sonda pierde su acceso a internet](/docs/probe/custom-probe#cuando-una-sonda-pierde-su-acceso-a-internet)). Para desactivarlo, establece `probes.<name>.internetAccessCheckEnabled: false` en el chart de Helm, o `GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false` en `config.env` con Docker Compose.
 
 Todo lo demás solo se conecta hacia fuera cuando lo activas, y cada conexión tiene una página que indica las direcciones exactas que hay que permitir:
 

@@ -287,6 +287,9 @@
       "select": "Velg hendelsestyper å abonnere på",
       "selectDescription": "Vennligst velg hendelsestypene du vil abonnere på."
     },
+    "report": {
+      "title": "Abonner på oppetidsrapporten"
+    },
     "update": {
       "title": "Oppdater abonnement",
       "description": "Du kan oppdatere abonnementsinnstillingene dine eller avslutte abonnementet her.",
@@ -560,6 +563,23 @@
   "Completed in the Last {{count}} Days_one": "Fullført i løpet av det siste døgnet",
   "None is planned, and none took place in the last {{count}} days.": "Ingenting er planlagt, og ingenting har funnet sted de siste {{count}} dagene.",
   "None is planned, and none took place in the last {{count}} days._one": "Ingenting er planlagt, og ingenting har funnet sted det siste døgnet.",
+  "A summary of uptime and incidents, every hour.": "En oversikt over oppetid og hendelser, hver time.",
+  "A summary of uptime and incidents, every {{count}} hours.": "En oversikt over oppetid og hendelser, hver {{count}}. time.",
+  "A summary of uptime and incidents, every {{count}} hours._one": "En oversikt over oppetid og hendelser, hver {{count}}. time.",
+  "A summary of uptime and incidents, every day.": "En oversikt over oppetid og hendelser, hver dag.",
+  "A summary of uptime and incidents, every {{count}} days.": "En oversikt over oppetid og hendelser, hver {{count}}. dag.",
+  "A summary of uptime and incidents, every {{count}} days._one": "En oversikt over oppetid og hendelser, hver {{count}}. dag.",
+  "A summary of uptime and incidents, every week.": "En oversikt over oppetid og hendelser, hver uke.",
+  "A summary of uptime and incidents, every {{count}} weeks.": "En oversikt over oppetid og hendelser, hver {{count}}. uke.",
+  "A summary of uptime and incidents, every {{count}} weeks._one": "En oversikt over oppetid og hendelser, hver {{count}}. uke.",
+  "A summary of uptime and incidents, every month.": "En oversikt over oppetid og hendelser, hver måned.",
+  "A summary of uptime and incidents, every {{count}} months.": "En oversikt over oppetid og hendelser, hver {{count}}. måned.",
+  "A summary of uptime and incidents, every {{count}} months._one": "En oversikt over oppetid og hendelser, hver {{count}}. måned.",
+  "A summary of uptime and incidents, every year.": "En oversikt over oppetid og hendelser, hvert år.",
+  "A summary of uptime and incidents, every {{count}} years.": "En oversikt over oppetid og hendelser, hvert {{count}}. år.",
+  "A summary of uptime and incidents, every {{count}} years._one": "En oversikt over oppetid og hendelser, hvert {{count}}. år.",
+  "The next one is sent on {{date}} and covers {{startDate}} to {{endDate}}.": "Den neste sendes {{date}} og dekker {{startDate}} til {{endDate}}.",
+  "The next one is sent on {{date}} and covers {{coveredDate}}.": "Den neste sendes {{date}} og dekker {{coveredDate}}.",
   "serverMessages": {
     "signInToView": "Du har ikke tilgang til denne statussiden. Logg på for å se den.",
     "sessionExpired": "Økten er utløpt. Logg på igjen.",

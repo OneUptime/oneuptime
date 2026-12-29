@@ -23,8 +23,10 @@ jobs:
   # cheapest-first -- lint, then the cluster-free helm-unittest suites, then the
   # ones that need a real API server (secrets-lifecycle installs and upgrades the
   # chart on a throwaway KinD cluster; no images are pulled, since the release
-  # goes up without --wait and without hooks). A failing suite does not stop the
-  # rest, so one run reports everything that is broken.
+  # goes up without --wait and without hooks. container-hardening runs the
+  # databases there too, with the rights the chart leaves them, and pulls their
+  # images from mirror.gcr.io). A failing suite does not stop the rest, so one
+  # run reports everything that is broken.
   helm-test:
     runs-on: ubuntu-latest
     env:

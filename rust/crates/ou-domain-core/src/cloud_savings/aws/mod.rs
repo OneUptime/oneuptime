@@ -23,12 +23,17 @@ pub(super) use crate::cloud_reads::oneuptime_aws_sessions::{
     remember as remember_aws_session, AwsRolePurpose, RememberAwsSession,
 };
 pub(super) use chrono::{DateTime, Duration as ChronoDuration, Utc};
+pub use ou_http_kit::is_aws_role_arn as is_role_arn;
 pub(super) use ou_notifications::aws_role_checks::AwsRoleCheckVerdict;
 pub(super) use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 pub(super) use serde_json::{json, Value};
 pub(super) use sha2::{Digest, Sha256};
 
 mod compute_database;
+#[cfg(any(test, feature = "testkit"))]
+pub mod fake_sts;
+#[cfg(test)]
+mod role_sign_in_tests;
 mod storage_dispatch;
 #[cfg(test)]
 mod tests;
@@ -181,31 +186,6 @@ pub fn role_session_name(connection_id: &str) -> String {
         id
     };
     format!("OneUptime-{id}").chars().take(64).collect()
-}
-
-/// Node's `isAwsRoleArn`.
-pub fn is_role_arn(value: &str) -> bool {
-    let parts: Vec<&str> = value.split(':').collect();
-    if parts.len() != 6 || parts[0] != "arn" || parts[2] != "iam" {
-        return false;
-    }
-    if !matches!(parts[1], "aws" | "aws-us-gov" | "aws-cn") {
-        return false;
-    }
-    let account = parts[4];
-    if !parts[3].is_empty() || account.len() != 12 || !account.bytes().all(|b| b.is_ascii_digit()) {
-        return false;
-    }
-    let resource = parts[5];
-    let Some(name) = resource.strip_prefix("role/") else {
-        return false;
-    };
-    !name.is_empty()
-        && resource.len() <= 517
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "+=,.@_-/".contains(c))
-        && !resource.ends_with('/')
 }
 
 /// The STS Region for a connection: its first Region's partition's home.
@@ -1132,10 +1112,75 @@ fn describe_role_failure(error: CloudError, check: bool) -> CloudError {
     }
 }
 
+/// A sign-in to one IAM role for one project ([`sign_in_to_role`]).
+#[derive(Debug, Clone, Copy)]
+pub struct RoleSignIn<'a> {
+    /// The project: the role is signed in to with its own external id, and no other.
+    pub project_id: &'a str,
+    /// The connection that names the role; the nil id for one that is not saved. What is kept of a
+    /// sign-in is kept for the project, the connection and the role together.
+    pub connection_id: &'a str,
+    /// The role.
+    pub role_arn: &'a str,
+    /// Where STS is asked: the home Region of the role's partition.
+    pub region: &'a str,
+    /// The project's own access key, for a role it signs in to itself; `None` signs in as this
+    /// OneUptime.
+    pub own_key: Option<&'a AwsKeys>,
+}
+
+impl RoleSignIn<'_> {
+    /// What its check and its session are kept by. A session one access key got is not another's.
+    fn key(&self) -> String {
+        let key = format!(
+            "{}|{}|{}",
+            self.project_id, self.connection_id, self.role_arn
+        );
+        let Some(own) = self.own_key else {
+            return key;
+        };
+        let mut digest = Sha256::new();
+        for part in [
+            own.access_key_id.as_str(),
+            own.secret_access_key.as_str(),
+            own.session_token.as_deref().unwrap_or(""),
+        ] {
+            digest.update(part.as_bytes());
+            digest.update([0]);
+        }
+        format!("{key}|{}", hex::encode(digest.finalize()))
+    }
+}
+
+/// A session of a role, to sign requests with.
+#[derive(Debug, Clone)]
+pub struct RoleSession {
+    /// Its keys.
+    pub keys: AwsKeys,
+    /// From when to when it holds, for one that AWS handed out just now; `None` for a kept one.
+    pub issued: Option<(DateTime<Utc>, DateTime<Utc>)>,
+}
+
+/// Why a role was not signed in to. What AWS answered names who asked: where that was this
+/// OneUptime, it is for the log and never for the project.
+#[derive(Debug, Clone)]
+pub enum RoleSignInFailure {
+    /// This OneUptime has no AWS identity to sign in with, and why.
+    NoServerIdentity(String),
+    /// The role lets OneUptime in with any external id, so for any project.
+    TakesAnyExternalId,
+    /// AWS did not say whether the role requires the project's external id.
+    Check(CloudError),
+    /// AWS did not let the key in to the role.
+    SignIn(CloudError),
+    /// AWS answered, and gave no credentials.
+    NoSession,
+}
+
 async fn request_role_session(
     clouds: &Clouds,
-    server: &AwsKeys,
-    region: &str,
+    sign_in: &RoleSignIn<'_>,
+    signer: &AwsKeys,
     fields: &[(&str, String)],
     step: &str,
 ) -> Result<String, CloudError> {
@@ -1143,7 +1188,7 @@ async fn request_role_session(
         let query = Query {
             keys: &keys,
             service: "sts",
-            region,
+            region: sign_in.region,
             step,
             // A sign-in hands out a session and changes nothing.
             url: None,
@@ -1151,30 +1196,48 @@ async fn request_role_session(
         };
         send(clouds, &query, fields).await
     };
-    clouds.ask_aws_as_server(server, region, ask).await
+    if sign_in.own_key.is_some() {
+        return ask(signer.clone()).await;
+    }
+    clouds.ask_aws_as_server(signer, sign_in.region, ask).await
 }
 
-/// Signs in to the role with the project's own external id, once a check found that the
-/// role refuses any other (Node's `assumeRole`). Only AWS's refusal of the other id is a pass:
-/// an answer that says nothing of the role signs in to nothing, and the next read checks again.
-/// What a check found is kept for every server (`AwsRoleChecks`). A session is kept here, until
-/// five minutes before it ends, and is used only while the role's last check is a pass.
-async fn assume_role_with_options(
+/// Signs in to a role with the project's own external id. This OneUptime's identity signs in for
+/// every project, so a role is used through it only once a check found that the role refuses any
+/// other external id (Node's `assumeRole`): only AWS's refusal of the other id is a pass, and an
+/// answer that says nothing of the role signs in to nothing, and the next read checks again.
+/// What a check found is kept for every server (`AwsRoleChecks`). A project's own access key opens
+/// what that project may open, and needs no such check.
+///
+/// A session is kept here, until five minutes before it ends, and is used only while the role's
+/// last check is a pass.
+///
+/// # Errors
+///
+/// Why the role was not signed in to, for the caller to say in its own words.
+pub async fn sign_in_to_role(
     clouds: &Clouds,
-    settings: &ConnectionSettings,
-    role_arn: &str,
+    sign_in: &RoleSignIn<'_>,
     options: AssumeRoleOptions,
-) -> Result<AwsKeys, CloudError> {
-    let project_id = settings.project_id.to_string();
-    let key = format!("{}|{}|{role_arn}", project_id, settings.connection_id);
+) -> Result<RoleSession, RoleSignInFailure> {
+    let &RoleSignIn {
+        project_id,
+        connection_id,
+        role_arn,
+        ..
+    } = sign_in;
+    let key = sign_in.key();
     let keeps = !options.no_cache || options.keeps_verdict;
     let now = Utc::now();
-    let kept = if options.no_cache {
+    let is_checked = sign_in.own_key.is_none();
+    let kept = if options.no_cache || !is_checked {
         None
     } else {
         clouds.aws_role_checks.verdict(&key).await
     };
-    if kept == Some(AwsRoleCheckVerdict::RequiresExternalId) {
+    let may_reuse =
+        !options.no_cache && (!is_checked || kept == Some(AwsRoleCheckVerdict::RequiresExternalId));
+    if may_reuse {
         if let Some(keys) = clouds
             .aws_sessions
             .lock()
@@ -1184,32 +1247,30 @@ async fn assume_role_with_options(
                     .then(|| keys.clone())
             })
         {
-            return Ok(keys);
+            return Ok(RoleSession { keys, issued: None });
         }
     }
-    let region = sts_region(settings);
-    let server = clouds.aws_server_keys(region).await.map_err(|reason| {
-        tracing::warn!(
-            "Cloud savings: this OneUptime could not sign in to a customer's AWS role: it has no Cloud Connect access key (CLOUD_CONNECT_AWS_ACCESS_KEY_ID), and its own AWS credentials did not work. {reason}"
-        );
-        CloudError::settings(words::NO_SERVER_IDENTITY)
-    })?;
-    let session_name = role_session_name(&settings.connection_id.to_string());
+    let signer = match sign_in.own_key {
+        Some(own) => own.clone(),
+        None => clouds
+            .aws_server_keys(sign_in.region)
+            .await
+            .map_err(RoleSignInFailure::NoServerIdentity)?,
+    };
+    let session_name = role_session_name(connection_id);
     if kept == Some(AwsRoleCheckVerdict::TakesAnyExternalId) {
         clouds.aws_sessions.lock().remove(&key);
-        return Err(CloudError::settings(role_without_external_id_message(
-            &project_id,
-        )));
+        return Err(RoleSignInFailure::TakesAnyExternalId);
     }
     // When this sign-in checked the role itself: a pass from then on, once it works.
     let mut checked_at_ms = None;
-    if kept.is_none() {
+    if is_checked && kept.is_none() {
         let started_ms = Utc::now().timestamp_millis();
         let probe_id = format!("oneuptime-{}", hex::encode(rand::random::<[u8; 16]>()));
         let probe = request_role_session(
             clouds,
-            &server,
-            region,
+            sign_in,
+            &signer,
             &[
                 ("Action", "AssumeRole".to_string()),
                 ("Version", STS_VERSION.to_string()),
@@ -1226,55 +1287,47 @@ async fn assume_role_with_options(
             // A proxy's page, or a part of an answer.
             Ok(answer) if read_tag(&answer, "AccessKeyId").is_empty() => {
                 let unread = CloudError::not_now("its answer held no session and no error");
-                return Err(describe_role_failure(unread, true));
+                return Err(RoleSignInFailure::Check(unread));
             }
             Ok(_) => {
                 tracing::warn!(
-                    "Cloud savings: role {role_arn} (project {project_id}, connection {}) let this OneUptime sign in with an external id no project has, so it is not used: its trust policy needs the sts:ExternalId condition. The session AWS handed out was dropped unread.",
-                    settings.connection_id
+                    "AWS role {role_arn} (project {project_id}, connection {connection_id}) let this OneUptime sign in with an external id no project has, so it is not used: its trust policy needs the sts:ExternalId condition. The session AWS handed out was dropped unread."
                 );
                 if keeps {
                     let verdict = AwsRoleCheckVerdict::TakesAnyExternalId;
                     clouds.aws_role_checks.keep(&key, verdict, started_ms).await;
                     clouds.aws_sessions.lock().remove(&key);
                 }
-                return Err(CloudError::settings(role_without_external_id_message(
-                    &project_id,
-                )));
+                return Err(RoleSignInFailure::TakesAnyExternalId);
             }
             Err(error) if error_code(&error.body) == TRUST_REFUSAL_CODE => {
                 checked_at_ms = Some(started_ms);
             }
-            Err(error) => return Err(describe_role_failure(error, true)),
+            Err(error) => return Err(RoleSignInFailure::Check(error)),
         }
     }
     let issued_at = Utc::now();
     let text = request_role_session(
         clouds,
-        &server,
-        region,
+        sign_in,
+        &signer,
         &[
             ("Action", "AssumeRole".to_string()),
             ("Version", STS_VERSION.to_string()),
             ("RoleArn", role_arn.to_string()),
             ("RoleSessionName", session_name),
-            ("ExternalId", external_id_for_project(&project_id)),
+            ("ExternalId", external_id_for_project(project_id)),
             ("DurationSeconds", ROLE_SESSION_SECONDS.to_string()),
         ],
         "role sign-in",
     )
     .await
-    .map_err(|error| describe_role_failure(error, false))?;
+    .map_err(RoleSignInFailure::SignIn)?;
     let access_key_id = read_tag(&text, "AccessKeyId");
     let secret_access_key = read_tag(&text, "SecretAccessKey");
     let session_token = read_tag(&text, "SessionToken");
     if access_key_id.is_empty() || secret_access_key.is_empty() || session_token.is_empty() {
-        return Err(CloudError {
-            message: words::NO_CREDENTIALS_RETURNED.to_string(),
-            kind: FailureKind::Other,
-            status: None,
-            body: String::new(),
-        });
+        return Err(RoleSignInFailure::NoSession);
     }
     if let Some(checked_at_ms) = checked_at_ms.filter(|_| keeps) {
         let verdict = AwsRoleCheckVerdict::RequiresExternalId;
@@ -1286,16 +1339,84 @@ async fn assume_role_with_options(
     let until = DateTime::parse_from_rfc3339(&read_tag(&text, "Expiration"))
         .map(|at| at.with_timezone(&Utc))
         .unwrap_or_else(|_| issued_at + ChronoDuration::seconds(ROLE_SESSION_SECONDS));
-    if !settings.connection_id.is_nil() {
+    let keys = AwsKeys {
+        access_key_id,
+        secret_access_key,
+        session_token: Some(session_token),
+    };
+    if !options.no_cache {
+        let mut sessions = clouds.aws_sessions.lock();
+        sessions.retain(|_, (_, until)| *until > now);
+        sessions.insert(key, (keys.clone(), until));
+    }
+    Ok(RoleSession {
+        keys,
+        issued: Some((issued_at, until)),
+    })
+}
+
+/// Forgets the kept session `refused` of a role, which AWS does not take any more: somebody
+/// revoked it, or made the role again. One signed in to since stays.
+pub fn forget_role_session(clouds: &Clouds, sign_in: &RoleSignIn<'_>, refused: &AwsKeys) {
+    let key = sign_in.key();
+    let mut sessions = clouds.aws_sessions.lock();
+    if sessions
+        .get(&key)
+        .is_some_and(|(kept, _)| kept.access_key_id == refused.access_key_id)
+    {
+        sessions.remove(&key);
+    }
+}
+
+/// Signs in to a cloud connection's role ([`sign_in_to_role`]), and says why it could not in Cloud
+/// Connect's words. A new session is remembered as OneUptime's own, so that its calls are
+/// recognized in CloudTrail.
+async fn assume_role_with_options(
+    clouds: &Clouds,
+    settings: &ConnectionSettings,
+    role_arn: &str,
+    options: AssumeRoleOptions,
+) -> Result<AwsKeys, CloudError> {
+    let project_id = settings.project_id.to_string();
+    let connection_id = settings.connection_id.to_string();
+    let sign_in = RoleSignIn {
+        project_id: &project_id,
+        connection_id: &connection_id,
+        role_arn,
+        region: sts_region(settings),
+        own_key: None,
+    };
+    let session = sign_in_to_role(clouds, &sign_in, options)
+        .await
+        .map_err(|failure| match failure {
+            RoleSignInFailure::NoServerIdentity(reason) => {
+                tracing::warn!(
+                    "Cloud savings: this OneUptime could not sign in to a customer's AWS role: it has no Cloud Connect access key (CLOUD_CONNECT_AWS_ACCESS_KEY_ID), and its own AWS credentials did not work. {reason}"
+                );
+                CloudError::settings(words::NO_SERVER_IDENTITY)
+            }
+            RoleSignInFailure::TakesAnyExternalId => {
+                CloudError::settings(role_without_external_id_message(&project_id))
+            }
+            RoleSignInFailure::Check(error) => describe_role_failure(error, true),
+            RoleSignInFailure::SignIn(error) => describe_role_failure(error, false),
+            RoleSignInFailure::NoSession => CloudError {
+                message: words::NO_CREDENTIALS_RETURNED.to_string(),
+                kind: FailureKind::Other,
+                status: None,
+                body: String::new(),
+            },
+        })?;
+    if let Some((issued_at, until)) = session.issued.filter(|_| !settings.connection_id.is_nil()) {
         if let Some(cache) = clouds.cache.as_deref() {
             remember_aws_session(
                 cache,
                 RememberAwsSession {
                     project_id: &project_id,
-                    connection_id: &settings.connection_id.to_string(),
+                    connection_id: &connection_id,
                     role_arn,
                     purpose: AwsRolePurpose::CloudConnect,
-                    access_key_id: &access_key_id,
+                    access_key_id: &session.keys.access_key_id,
                     issued_at_ms: issued_at.timestamp_millis(),
                     expires_at_ms: until.timestamp_millis(),
                 },
@@ -1304,18 +1425,7 @@ async fn assume_role_with_options(
             .await;
         }
     }
-    let keys = AwsKeys {
-        access_key_id,
-        secret_access_key,
-        session_token: Some(session_token),
-    };
-    if !options.no_cache {
-        clouds
-            .aws_sessions
-            .lock()
-            .insert(key, (keys.clone(), until));
-    }
-    Ok(keys)
+    Ok(session.keys)
 }
 
 /// AWS refused the call: which permission, and how the connection grants it - a resize

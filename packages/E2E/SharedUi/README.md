@@ -127,7 +127,17 @@ The suite checks what jsdom cannot:
   menu items named with the view and the focus back on Saved Views after
   each dialog, its row read from the right in Persian (#6922); and a
   secret's "Click to reveal" is a button found by its words, the secret by
-  its test id (#7964).
+  its test id (#7964);
+- names that differ only at their end, "Alpha Service - Team X - Primary" and
+  its Secondary, in every picker's list (`?section=pickers`,
+  `PickerNames.spec.ts`, `Fixture/Pickers.js`): an escalation rule's
+  responders in its dialog, the same list from a small button, a record's
+  dropdown, a plain one and a list's filter. No name is cut at 1280, 390 or
+  360 pixels, up to the 100 characters one can have; the list is as wide as
+  its field; "primary alpha" finds the Primary; a section's heading stays in
+  sight and never lies over the row the arrow keys are on; the pointer
+  scrolls nothing; what is picked stays readable; dark, in Persian and in
+  German (#14304).
 
 `Fixture/Fixture.js` records every read on `window.__fixture.reads`, every
 write on `window.__fixture.updates`, and every read it does not model on
@@ -152,6 +162,6 @@ node SharedUi/Fixture/server.js
 
 Then open
 `http://127.0.0.1:4329/dashboard/10000000-0000-4000-8000-000000000001/shared-ui`,
-with `?section=buttons|dialogs|sections|pills|avatars|states|keyboard|popups|layered-popups|a11y` for one part,
+with `?section=buttons|dialogs|sections|pills|avatars|states|keyboard|popups|layered-popups|a11y|pickers` for one part,
 `&theme=dark`, `&lang=de|ja|fa|zh-CN`, `&layout=side-menu` or `&read=<ms>`.
 `SHARED_UI_FIXTURE_PORT` moves it to another port.

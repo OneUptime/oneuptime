@@ -318,14 +318,14 @@ describe("PeoplePicker", () => {
           return readText(option);
         }),
     ).toEqual(["Ada Lovelaceada@example.com", "Bob Stonebob@example.com"]);
-    // A team says it is one, under its name.
+    // The heading says that these are teams: no row repeats it (#14304).
     expect(
       within(groups[1]!)
         .getAllByRole("option")
         .map((option: HTMLElement) => {
           return readText(option);
         }),
-    ).toEqual(["DatabaseTeam", "PlatformTeam"]);
+    ).toEqual(["Database", "Platform"]);
 
     // One request per kind, scoped to the project.
     expect(
@@ -477,7 +477,7 @@ describe("PeoplePicker", () => {
           screen.getAllByRole("option").map((option: HTMLElement) => {
             return readText(option);
           }),
-        ).toEqual(["DatabaseTeam"]);
+        ).toEqual(["Database"]);
       },
       { timeout: PEOPLE_SEARCH_DEBOUNCE_MS * 20 },
     );

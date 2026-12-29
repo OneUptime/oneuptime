@@ -114,7 +114,7 @@ You don't have to set up sticky sessions for the app's replicas. A page opens it
 
 ## Running many monitors
 
-Every worker of every probe asks the app pods for the monitors that are due, a batch at a time, and each due monitor goes to exactly one of them. All the one-minute monitors come due together at the start of each minute, so what matters is how quickly a whole minute's worth is handed out. The numbers below were measured with 39,700 monitors (28,200 checked every minute and 11,500 every five minutes) on one probe of 20 replicas, every database statement made 50 or 100 ms slower than on an idle machine, as on a busy one.
+Every worker of every probe asks the app pods for the monitors that are due, a batch at a time, and each due monitor goes to exactly one of them. All the one-minute monitors come due together at the start of each minute, so what matters is how quickly a whole minute's worth is handed out. Those checked less often each have their own minute of their interval, so a minute brings only a share of them: see [When probes check](/docs/monitor/criteria-and-statuses#when-probes-check). The numbers below were measured before that, with 39,700 monitors (28,200 checked every minute and 11,500 every five minutes, all in the same one) on one probe of 20 replicas, every database statement made 50 or 100 ms slower than on an idle machine, as on a busy one.
 
 ### Hand monitors out in bigger batches
 

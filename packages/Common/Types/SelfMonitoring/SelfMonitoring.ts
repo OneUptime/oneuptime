@@ -209,6 +209,8 @@ export interface SelfMonitoringOutsideHeartbeat {
   lastSentAt: string | null;
   // Whether that one was answered with a 2xx; null when none was sent.
   lastAnswered: boolean | null;
+  // What it was answered; null when nothing answered it, or none was sent.
+  lastStatusCode: number | null;
 }
 
 /*
@@ -315,6 +317,10 @@ export const readSelfMonitoringStatus: (
       lastAnswered:
         typeof heartbeat["lastAnswered"] === "boolean"
           ? (heartbeat["lastAnswered"] as boolean)
+          : null,
+      lastStatusCode:
+        typeof heartbeat["lastStatusCode"] === "number"
+          ? (heartbeat["lastStatusCode"] as number)
           : null,
     },
   };

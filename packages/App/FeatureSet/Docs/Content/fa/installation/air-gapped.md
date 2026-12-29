@@ -82,6 +82,7 @@ dnsConfig:
 probes:
   one:
     allowPrivateNetworkMonitors: true
+    internetAccessCheckEnabled: false
 webhooks:
   allowPrivateNetwork: true
 ```
@@ -94,6 +95,7 @@ webhooks:
 | `updateCheck.disabled` | بررسی روزانهٔ نسخه‌های تازه و اطلاعیه‌های امنیتی را، که با API مربوط به GitHub انجام می‌شود، متوقف می‌کند. [بررسی‌های به‌روزرسانی و امنیت](/docs/self-hosted/update-checks) را ببینید. |
 | `instanceCheckIn.disabled` | تماس روزانه با `oneuptime.com` را متوقف می‌کند، و همچنین پیشنهاد فرم ثبت‌نام برای دریافت ایمیل‌های اطلاع‌رسانی نسخه‌ها از آن را. |
 | `dnsConfig.nameservers` | سرورهای DNS عمومی را که پراب‌ها به‌عنوان جایگزین به سراغشان می‌روند کنار می‌گذارد، تا هر جست‌وجوی DNS روی DNS خود شما بماند. |
+| `probes.one.internetAccessCheckEnabled` | نمی‌گذارد پراب از سایت‌های شناخته‌شده، مانند `google.com`، بپرسد که هنوز به اینترنت می‌رسد یا نه: هر بررسی ناموفق را همان‌طور که هست گزارش می‌کند. روی یک [پراب سفارشی](/docs/probe/custom-probe) درون شبکهٔ ایزوله، `PROBE_INTERNET_ACCESS_CHECK_ENABLED=false` را تنظیم کنید. |
 | `probes.one.allowPrivateNetworkMonitors`، `webhooks.allowPrivateNetwork` | به مانیتورها و وب‌هوک‌ها اجازه می‌دهد به نشانی‌های خصوصی برسند، و هر نشانی درون شبکهٔ ایزوله خصوصی است. [دسترسی به شبکه خصوصی](/docs/self-hosted/private-network-access) را ببینید. |
 
 برای Enterprise Edition، `type: enterprise-edition` را زیر `image` اضافه کنید. سپس از چارت درون بسته نصب کنید:
@@ -149,6 +151,7 @@ bash air-gap.sh load --bundle oneuptime-air-gap-14.0.102 --install oneuptime
 ```bash title="config.env"
 DISABLE_UPDATE_CHECK=true
 DISABLE_INSTANCE_CHECK_IN=true
+GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false
 PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true
 ALLOW_PRIVATE_NETWORK_WEBHOOKS=true
 ```

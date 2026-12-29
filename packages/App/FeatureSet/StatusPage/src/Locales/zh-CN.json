@@ -287,6 +287,9 @@
       "select": "选择要订阅的事件类型",
       "selectDescription": "请选择您想订阅的事件类型。"
     },
+    "report": {
+      "title": "订阅可用率报告"
+    },
     "update": {
       "title": "更新订阅",
       "description": "您可以在此更新订阅偏好或取消订阅。",
@@ -560,6 +563,23 @@
   "Completed in the Last {{count}} Days_one": "最近 1 天内已完成",
   "None is planned, and none took place in the last {{count}} days.": "没有计划中的维护，最近 {{count}} 天内也没有进行过维护。",
   "None is planned, and none took place in the last {{count}} days._one": "没有计划中的维护，最近 1 天内也没有进行过维护。",
+  "A summary of uptime and incidents, every hour.": "可用率和事件摘要，每小时发送一次。",
+  "A summary of uptime and incidents, every {{count}} hours.": "可用率和事件摘要，每 {{count}} 小时发送一次。",
+  "A summary of uptime and incidents, every {{count}} hours._one": "可用率和事件摘要，每 {{count}} 小时发送一次。",
+  "A summary of uptime and incidents, every day.": "可用率和事件摘要，每天发送一次。",
+  "A summary of uptime and incidents, every {{count}} days.": "可用率和事件摘要，每 {{count}} 天发送一次。",
+  "A summary of uptime and incidents, every {{count}} days._one": "可用率和事件摘要，每 {{count}} 天发送一次。",
+  "A summary of uptime and incidents, every week.": "可用率和事件摘要，每周发送一次。",
+  "A summary of uptime and incidents, every {{count}} weeks.": "可用率和事件摘要，每 {{count}} 周发送一次。",
+  "A summary of uptime and incidents, every {{count}} weeks._one": "可用率和事件摘要，每 {{count}} 周发送一次。",
+  "A summary of uptime and incidents, every month.": "可用率和事件摘要，每月发送一次。",
+  "A summary of uptime and incidents, every {{count}} months.": "可用率和事件摘要，每 {{count}} 个月发送一次。",
+  "A summary of uptime and incidents, every {{count}} months._one": "可用率和事件摘要，每 {{count}} 个月发送一次。",
+  "A summary of uptime and incidents, every year.": "可用率和事件摘要，每年发送一次。",
+  "A summary of uptime and incidents, every {{count}} years.": "可用率和事件摘要，每 {{count}} 年发送一次。",
+  "A summary of uptime and incidents, every {{count}} years._one": "可用率和事件摘要，每 {{count}} 年发送一次。",
+  "The next one is sent on {{date}} and covers {{startDate}} to {{endDate}}.": "下一份将于 {{date}} 发送，涵盖 {{startDate}} 至 {{endDate}}。",
+  "The next one is sent on {{date}} and covers {{coveredDate}}.": "下一份将于 {{date}} 发送，涵盖 {{coveredDate}}。",
   "serverMessages": {
     "signInToView": "你无权访问此状态页面。请登录后查看。",
     "sessionExpired": "会话已过期。请重新登录。",
