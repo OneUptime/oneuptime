@@ -438,7 +438,7 @@ These change how OneUptime behaves after the upgrade. Read them if you update fr
 - **從 18.7.0 之後的版本起，基礎設施代理程式不再針對 Arch Linux、Termux 發布，也不再以預先建置的 OpenBSD 套件發布。** 它針對 Linux（`.tar.gz`、`.deb`、`.rpm` 和 Alpine `.apk`）、FreeBSD（x86-64 `.tar.gz`）、macOS 和 Windows 發布，安裝方式見[伺服器 / 虛擬機器監控](/docs/monitor/server-monitor)頁面，並會自動選擇 systemd、OpenRC（Alpine/Gentoo/Artix）、SysV init、FreeBSD `rc.d` 或 OpenBSD `rc.d`/`rcctl`（從原始碼建置時）。在 Arch Linux 上，執行代理程式的 `stop` 和 `uninstall`，用 `sudo pacman -R oneuptime-infrastructure-agent` 移除其套件，然後用安裝指令碼安裝它，並再次執行 `configure` 和 `start`。在 Termux 上，請保留 18.7.0 的代理程式，它會繼續回報，但不會再得到修正。
 - **從 18.7.6 之後的版本起，帳戶的電子郵件地址不能再儲存為空白或錯誤的地址。請為先前失去地址的帳戶重新填寫地址。** 在 18.7.1 至 18.7.6 中，透過 API 儲存空白的電子郵件地址會讓帳戶失去地址，此後再也沒有人能登入該帳戶。若要找出這類帳戶，請將 **管理員儀表板 → 使用者** 下的清單依 **電子郵件** 排序：它們排在最前面，沒有地址。逐一開啟，選擇 **編輯使用者**，然後重新輸入其地址。
 - **從 19.0.0 起，MCP 伺服器的 `get_` 和 `list_` 工具會省略機密欄位。** 在 18.7 及之前，它們會在回答中包含這些欄位：工作流程的 `webhookSecretKey`、監測器的 `incomingRequestSecretKey`、狀態頁面的 `embeddedOverallStatusToken`。需要此類欄位的代理程式在 `select` 中指明其名稱。
-- **每個監測器都在其間隔內自己的分鐘檢查。** 以前，所有每 15 分鐘檢查一次的監測器都在 :00、:15、:30 和 :45 到期，因此探測器每小時要四次同時檢查它們全部。現在檢查會分散在整個間隔內：檢查之間的間隔完全不變，執行時間比以前晚不到一小時。必須在精確時間檢查的監測器，可以用寫明這些時間的 cron 運算式保留它們：請參閱 [探測器何時檢查](/docs/monitor/criteria-and-statuses#探測器何時檢查)。
+- **從 19.1.0 起，每個監測器都在其間隔內自己的分鐘檢查。** 以前，所有每 15 分鐘檢查一次的監測器都在 :00、:15、:30 和 :45 到期，因此探測器每小時要四次同時檢查它們全部。現在檢查會分散在整個間隔內：檢查之間的間隔完全不變，執行時間比以前晚不到一小時。必須在精確時間檢查的監測器，可以用寫明這些時間的 cron 運算式保留它們：請參閱 [探測器何時檢查](/docs/monitor/criteria-and-statuses#探測器何時檢查)。
 :::
 
 ## 從 OneUptime 17 → 18 升級
