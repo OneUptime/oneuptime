@@ -10,14 +10,16 @@ import path from "path";
  * cannot show is checked here: the colours the browser paints on the layer
  * card's avatars, the Final Schedule's calendar blocks and legend, and the
  * timeline's bars and legend - distinct, the same for a person everywhere on
- * a page, and readable - in the light and the dark theme.
+ * a page, and readable - in the light and the dark theme. The same pages with
+ * the schedule's Overrides page say what each override changes (#16273), and
+ * that it fits a wide screen and a phone.
  */
 const port: string =
   process.env["ON_CALL_PERSON_COLORS_FIXTURE_PORT"] || "4789";
 
 export default defineConfig({
   testDir: "./OnCallPersonColors",
-  testMatch: ["OnCallPersonColors.spec.ts"],
+  testMatch: ["OnCallPersonColors.spec.ts", "ScheduleOverrides.spec.ts"],
   fullyParallel: false,
   workers: 1,
   timeout: 90000,

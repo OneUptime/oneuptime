@@ -1,9 +1,11 @@
 /*
  * Offline fixture for the colours the on-call screens draw people in
- * (#13789): "four of the five people on my rotation are the same green".
- * The pages are the production ones from this branch - a schedule's Layers
- * page and its Overview, and the Schedule Timeline - with only the ModelAPI /
- * API data boundary and the signed-in user's permissions replaced.
+ * (#13789): "four of the five people on my rotation are the same green". And
+ * for what an override added on a schedule changes (#16273), on the same
+ * pages. They are the production ones from this branch - a schedule's Layers
+ * and Overrides pages, its Overview, and the Schedule Timeline - with only
+ * the ModelAPI / API data boundary and the signed-in user's permissions
+ * replaced.
  *
  * The project:
  *
@@ -20,10 +22,16 @@
  * Wednesday 9 December 2026, 10:00 UTC, so every run draws the same week.
  *
  * Steered by the query string:
- *   - theme=dark  dark mode (set before the bundle by server.js)
+ *   - theme=dark       dark mode (set before the bundle by server.js)
+ *   - lang=de          the Dashboard's German words (fa: Persian, right to
+ *                      left)
+ *   - seed=overrides   Primary on-call is paged by two policies, one of a
+ *                      long name, and an override of each kind changes who is
+ *                      on call for it: its own, one policy's and a global one
  *
  * Recorded on window.__fixture: every read of a table or an address this
- * fixture does not model (`unhandled`; the spec fails on any).
+ * fixture does not model (`unhandled`; the specs fail on any), and what the
+ * page saved (`saved`).
  */
 import "Common/UI/Styles/Theme.css";
 import React from "react";
@@ -40,12 +48,14 @@ import i18next from "i18next";
 import { followLanguageForDates } from "Common/UI/Utils/DateDisplayLanguage";
 import { initReactI18next } from "react-i18next";
 import ScheduleLayersPage from "../../../App/FeatureSet/Dashboard/src/Pages/OnCallDuty/OnCallDutySchedule/Layers";
+import ScheduleOverridesPage from "../../../App/FeatureSet/Dashboard/src/Pages/OnCallDuty/OnCallDutySchedule/Overrides";
 import ScheduleOverviewPage from "../../../App/FeatureSet/Dashboard/src/Pages/OnCallDuty/OnCallDutySchedule/Index";
 import ScheduleTimelinePage from "../../../App/FeatureSet/Dashboard/src/Pages/OnCallDuty/ScheduleTimeline";
 import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Holiday from "Common/Models/DatabaseModels/Holiday";
 import HolidayCalendar from "Common/Models/DatabaseModels/HolidayCalendar";
 import Label from "Common/Models/DatabaseModels/Label";
+import OnCallDutyPolicy from "Common/Models/DatabaseModels/OnCallDutyPolicy";
 import OnCallDutyPolicyEscalationRuleSchedule from "Common/Models/DatabaseModels/OnCallDutyPolicyEscalationRuleSchedule";
 import OnCallDutyPolicySchedule from "Common/Models/DatabaseModels/OnCallDutyPolicySchedule";
 import OnCallDutyPolicyScheduleLayer from "Common/Models/DatabaseModels/OnCallDutyPolicyScheduleLayer";
@@ -58,6 +68,8 @@ import User from "Common/Models/DatabaseModels/User";
 import WorkspaceProjectAuthToken from "Common/Models/DatabaseModels/WorkspaceProjectAuthToken";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
+import Includes from "Common/Types/BaseDatabase/Includes";
+import IsNull from "Common/Types/BaseDatabase/IsNull";
 import Email from "Common/Types/Email";
 import EventInterval from "Common/Types/Events/EventInterval";
 import Recurring from "Common/Types/Events/Recurring";
@@ -81,8 +93,15 @@ import { localeResources } from "../../SuiteHelpers/FixtureLocales";
 
 const PROJECT_ID = "10000000-0000-4000-8000-000000013789";
 
+const params = new URLSearchParams(window.location.search);
+const language = ["de", "fa"].includes(params.get("lang"))
+  ? params.get("lang")
+  : "en";
+const hasOverrides = params.get("seed") === "overrides";
+
 window.__fixture = {
   unhandled: [],
+  saved: [],
 };
 
 // ---- who is signed in -------------------------------------------------------
@@ -272,13 +291,119 @@ const MEMBERS = ROSTERS.flatMap((roster) => {
   });
 });
 
+/*
+ * What ?seed=overrides adds: the policies that page Primary on-call, and an
+ * override of each kind. The person signed in is a member too, since Add
+ * User Override starts with them away, and one name is long.
+ */
+const ME = person("20000000-0000-4000-8000-000000013789", "Olivia Owens");
+const LONG_NAME = person(
+  "30000000-0000-4000-8000-0000000000aa",
+  "Maximiliana Featherstonehaugh-Wriothesley",
+);
+
+function policy(id, name) {
+  return record(OnCallDutyPolicy, {
+    _id: id,
+    projectId: new ObjectID(PROJECT_ID),
+    name: name,
+  });
+}
+
+const PRODUCTION = policy(
+  "90000000-0000-4000-8000-000000000001",
+  "Production incidents",
+);
+const CHECKOUT = policy(
+  "90000000-0000-4000-8000-000000000002",
+  "Checkout and card payments, Europe and North America",
+);
+
+function override(id, away, cover, startsAt, endsAt, scope) {
+  return record(OnCallDutyPolicyUserOverride, {
+    _id: id,
+    projectId: new ObjectID(PROJECT_ID),
+    overrideUserId: new ObjectID(away._id),
+    overrideUser: away,
+    routeAlertsToUserId: cover ? new ObjectID(cover._id) : undefined,
+    routeAlertsToUser: cover || undefined,
+    startsAt: new Date(startsAt),
+    endsAt: new Date(endsAt),
+    ...scope,
+  });
+}
+
+if (hasOverrides) {
+  for (const somebody of [ME, LONG_NAME]) {
+    MEMBERS.push(
+      record(TeamMember, {
+        _id: `80000000-0000-4000-8000-0000000000${MEMBERS.length}`,
+        projectId: new ObjectID(PROJECT_ID),
+        teamId: new ObjectID(TEAM._id),
+        userId: new ObjectID(somebody._id),
+        user: somebody,
+        hasAcceptedInvitation: true,
+      }),
+    );
+  }
+}
+
+const PAGED_BY = hasOverrides
+  ? [PRODUCTION, CHECKOUT].map((paging, index) => {
+      return record(OnCallDutyPolicyEscalationRuleSchedule, {
+        _id: `a0000000-0000-4000-8000-00000000000${index}`,
+        projectId: new ObjectID(PROJECT_ID),
+        onCallDutyPolicyId: new ObjectID(paging._id),
+        onCallDutyPolicy: paging,
+        onCallDutyPolicyScheduleId: new ObjectID(PRIMARY._id),
+      });
+    })
+  : [];
+
+const OVERRIDES = hasOverrides
+  ? [
+      // Under way: Catherine's turn on Primary on-call today, for this schedule alone.
+      override(
+        "b0000000-0000-4000-8000-000000000001",
+        CATHERINE,
+        LONG_NAME,
+        "2026-12-09T08:00:00.000Z",
+        "2026-12-10T09:00:00.000Z",
+        { onCallDutyPolicyScheduleId: new ObjectID(PRIMARY._id) },
+      ),
+      // David is away the week after, whatever pages him, with nobody named to cover.
+      override(
+        "b0000000-0000-4000-8000-000000000002",
+        DAVID,
+        null,
+        "2026-12-14T09:00:00.000Z",
+        "2026-12-18T17:00:00.000Z",
+        {},
+      ),
+      // Grace covers for Emory on what one policy pages.
+      override(
+        "b0000000-0000-4000-8000-000000000003",
+        EMORY,
+        GRACE,
+        "2026-12-11T09:00:00.000Z",
+        "2026-12-12T09:00:00.000Z",
+        {
+          onCallDutyPolicyId: new ObjectID(CHECKOUT._id),
+          onCallDutyPolicy: CHECKOUT,
+        },
+      ),
+    ]
+  : [];
+
 const TABLES = {
+  OnCallDutyPolicy: hasOverrides ? [PRODUCTION, CHECKOUT] : [],
   OnCallDutyPolicySchedule: [PRIMARY, PAYMENTS],
   OnCallDutyPolicyScheduleLayer: [PRIMARY_LAYER, PAYMENTS_LAYER],
   OnCallDutyPolicyScheduleLayerUser: LAYER_USERS,
-  // No time away, no holiday calendar, no policy pages these schedules yet.
-  OnCallDutyPolicyUserOverride: [],
-  OnCallDutyPolicyEscalationRuleSchedule: [],
+  // No time away and no policy that pages these schedules, unless seeded.
+  OnCallDutyPolicyUserOverride: OVERRIDES,
+  OnCallDutyPolicyEscalationRuleSchedule: PAGED_BY,
+  // No holiday calendar.
   HolidayCalendar: [],
   Holiday: [],
   Team: [TEAM],
@@ -291,6 +416,7 @@ const TABLES = {
 
 // The tables read by name: a read of any other is unhandled.
 const MODELLED = [
+  OnCallDutyPolicy,
   OnCallDutyPolicySchedule,
   OnCallDutyPolicyScheduleLayer,
   OnCallDutyPolicyScheduleLayerUser,
@@ -324,9 +450,10 @@ function idOf(value) {
 }
 
 /*
- * What a query asks a row to hold, where it asks for one id or value:
- * everything else it asks (a search, a list of ids) is answered with every
- * row, which is all the pages here need.
+ * What a query asks a row to hold, where it asks for one id or value. Of
+ * nothing there, or of one of several ids, rowsFor asks the row itself, and
+ * everything else a query asks (a search, a time) is answered with every row,
+ * which is all the pages here need.
  */
 function wanted(value) {
   if (value instanceof ObjectID || typeof value === "string") {
@@ -341,6 +468,17 @@ function wanted(value) {
 function rowsFor(name, query) {
   return (TABLES[name] || []).filter((row) => {
     for (const [key, value] of Object.entries(query || {})) {
+      if (value instanceof IsNull && row[key]) {
+        return false;
+      }
+
+      if (
+        value instanceof Includes &&
+        !value.values.map((id) => idOf(id)).includes(idOf(row[key]))
+      ) {
+        return false;
+      }
+
       const asked = wanted(value);
 
       if (asked === undefined || key.startsWith("_")) {
@@ -413,6 +551,22 @@ ModelAPI.getItem = async (options) => {
   });
 
   return found ? copyOf(found, modelType) : null;
+};
+
+// An override saved, as the server keeps one: with the people it names.
+ModelAPI.createOrUpdate = async ({ model, modelType }) => {
+  const memberOf = (id) => {
+    return MEMBERS.find((member) => {
+      return id && idOf(member.userId) === idOf(id);
+    })?.user;
+  };
+
+  model._id = `b0000000-0000-4000-8000-0000000000${10 + OVERRIDES.length}`;
+  model.overrideUser = memberOf(model.overrideUserId);
+  model.routeAlertsToUser = memberOf(model.routeAlertsToUserId);
+  OVERRIDES.push(model);
+  window.__fixture.saved.push(BaseModel.toJSON(model, modelType));
+  return new HTTPResponse(200, BaseModel.toJSON(model, modelType), {});
 };
 
 // Who is on call from `start` to `end`, a shift a day, as the server expands a layer.
@@ -529,19 +683,28 @@ API.post = async (options) => {
   return new HTTPResponse(200, {}, {});
 };
 
+// The other languages ?lang= draws, each in a chunk of its own (FixtureLocales.js).
+const LOCALE_LOADERS = {
+  de: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/de.json");
+  },
+  fa: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/fa.json");
+  },
+};
+
 /*
  * The Dashboard looks every string up by its English text, so the
  * separators i18next reads in a key (the "." and ":" of a sentence) are
- * turned off, as the Dashboard's own setup does. English only: what is
- * checked here is colour, which no language changes.
+ * turned off, as the Dashboard's own setup does.
  */
 await i18next.use(initReactI18next).init({
-  lng: "en",
+  lng: language,
   fallbackLng: "en",
   resources: await localeResources({
-    language: "en",
+    language: language,
     english: EN,
-    loaders: {},
+    loaders: LOCALE_LOADERS,
   }),
   interpolation: { escapeValue: false },
   keySeparator: false,
@@ -549,8 +712,8 @@ await i18next.use(initReactI18next).init({
 });
 // Dates in the reader's language, as Utils/i18n.ts sets them.
 followLanguageForDates(i18next);
-document.documentElement.lang = "en";
-document.documentElement.dir = "ltr";
+document.documentElement.lang = language;
+document.documentElement.dir = language === "fa" ? "rtl" : "ltr";
 
 function useDashboardNavigation() {
   Navigation.setNavigateHook(useNavigate());
@@ -565,6 +728,21 @@ function LayersShell() {
   return (
     <Page title="Layers" breadcrumbLinks={[]}>
       <ScheduleLayersPage
+        pageRoute={Navigation.getCurrentRoute()}
+        currentProject={null}
+        hasPaymentMethod={true}
+      />
+    </Page>
+  );
+}
+
+// A schedule's Overrides page.
+function OverridesShell() {
+  useDashboardNavigation();
+
+  return (
+    <Page title="Overrides" breadcrumbLinks={[]}>
+      <ScheduleOverridesPage
         pageRoute={Navigation.getCurrentRoute()}
         currentProject={null}
         hasPaymentMethod={true}
@@ -623,6 +801,10 @@ createRoot(document.getElementById("root")).render(
       <PageRoute
         path="/dashboard/:projectId/on-call-duty/schedules/:id/layers"
         element={<LayersShell />}
+      />
+      <PageRoute
+        path="/dashboard/:projectId/on-call-duty/schedules/:id/overrides"
+        element={<OverridesShell />}
       />
       <PageRoute
         path="/dashboard/:projectId/on-call-duty/schedules/:id"
