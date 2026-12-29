@@ -344,8 +344,8 @@ tests:
           path: spec.template.spec.containers[0].securityContext.capabilities.drop
           value: ["ALL"]
 
-  # The kubelet checks runAsNonRoot against a number: the test image's USER
-  # is node, a name, so without one the pod would not start.
+  # The kubelet checks runAsNonRoot against a number: the user of a test image
+  # up to 19.0.0 is node, a name, so without one the pod would not start.
   - it: runs the helm test pod as node, by number
     template: templates/tests/test.yaml
     set:

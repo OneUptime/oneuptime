@@ -17,7 +17,9 @@
  *   - a synthetic check runs in Chromium and in Firefox, with nothing of the
  *     runner's in its script's reach, and its result comes back as the
  *     probe reads it;
- *   - and nothing in its log says a module could not be found.
+ *   - nothing in its log says a module could not be found;
+ *   - and the image has no npm, npx or corepack, which the runner starts none
+ *     of (#22070).
  *
  * Needs Docker and the image. The Build workflow builds the image on every
  * pull request and runs this suite against it with
@@ -37,6 +39,7 @@ const net = require("net");
 const path = require("path");
 const yaml = require("js-yaml");
 const { spawnSync } = require("child_process");
+const { npmIn } = require("./Utils/NpmInImage");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const RUN = process.env.RUN_BROWSER_RUNNER_IMAGE_RUNTIME_TESTS === "1";
@@ -245,6 +248,31 @@ describeRuntime(
     test("its log names no module it could not find", () => {
       const logs = docker(["logs", containerName]);
       expect(`${logs.stdout}\n${logs.stderr}`).not.toMatch(MISSING_MODULE);
+    });
+
+    // The one its health check asks with, which Compose waits for.
+    test("its own health check passes", () => {
+      const { Healthcheck } = JSON.parse(
+        docker(["inspect", "--format", "{{json .Config}}", containerName])
+          .stdout,
+      );
+      expect(Healthcheck.Test[0]).toBe("CMD");
+      const check = docker([
+        "exec",
+        containerName,
+        ...Healthcheck.Test.slice(1),
+      ]);
+      expect({ status: check.status, stderr: check.stderr }).toEqual({
+        status: 0,
+        stderr: "",
+      });
+    });
+
+    test("has node, and no npm, npx or corepack", () => {
+      expect(
+        docker(["exec", containerName, "node", "--version"]).stdout,
+      ).toMatch(/^v26\./);
+      expect(npmIn(IMAGE)).toEqual([]);
     });
   },
 );
