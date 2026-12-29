@@ -3,33 +3,25 @@
 /**
  * The probe image, run as it ships, doing what a probe does.
  *
- * The probe image (rust/Dockerfile.probe) ships the Rust probe binary and
- * browser/synthetic runtime without build toolchains. This runs the built
- * image as docker-compose.base.yml runs a probe (every capability dropped but
- * the ones it needs, Playwright's seccomp profile, the Chromium sandbox
- * required), and as the Helm chart does, and checks:
+ * rust/Dockerfile.probe puts the probe onto distroless with the programs that
+ * it starts, each with its libraries, and nothing else: no shell and no package
+ * manager (#22068). This runs the built image as docker-compose.base.yml runs a
+ * probe (every capability dropped but the ones it needs) and as the Helm chart
+ * does, against a stand-in for the OneUptime server on this machine, and checks:
  *
- *   - started with its own command, against a stand-in for the OneUptime
- *     server on this machine, the probe says it is alive with its id and key,
- *     asks for work, stays up and answers /status/live, and nothing in its
- *     log says a module could not be found;
- *   - the running probe loaded only JavaScript: no TypeScript module, and
- *     neither ts-node nor TypeScript's compiler (asked over its inspector:
- *     Utils/LoadedModules.js);
- *   - the probe's own monitor code, run with node in the image: a synthetic
- *     check in Chromium and one in Firefox (a worker forked under a uid of
- *     its own, held to its memory with the process-memory helper), a
- *     custom-code check (isolated-vm, a native addon), the SQL Server
- *     trusted-connection driver (msnodesqlv8, which loads Microsoft's ODBC
- *     driver through unixODBC), the tools its monitors run (ping,
- *     traceroute, dig and tcpdump), and a packet capture as the dashboard
- *     starts one, with the container's NET_RAW and nothing more;
- *   - and none of the development packages the prune takes away resolves;
+ *   - started with its own command, the probe says it is alive with its id and
+ *     key, asks for work, stays up and answers /status/live;
  *   - where Linux keeps pings and the ports below 1024 for root, the probe
  *     pings all the same and takes SNMP traps on UDP 162, and in a container
  *     without the capabilities for it says what it cannot do and why;
- *   - what the probe starts to ping, trace a route and capture packets works
- *     there too, and nothing in the image takes the rights of another user.
+ *   - what the probe starts to ping, scan a network, trace a route and capture
+ *     packets works there too, started as the probe starts it;
+ *   - given a check, a scan and a capture of every kind that starts a program,
+ *     the probe does them, and signs in to a SQL Server with Kerberos, whose
+ *     library it loads itself;
+ *   - it trusts a certificate authority put into the image's folder of them;
+ *   - the image has those programs and no others, says which packages they come
+ *     from, and none of them takes the rights of another user.
  *
  * Needs Docker and the image. The Build workflow builds the probe image on
  * every pull request and runs this suite against it with
@@ -39,8 +31,8 @@
  *   RUN_PROBE_IMAGE_RUNTIME_TESTS=1 PROBE_IMAGE=<tag> npx jest ProbeImageRuntime
  *
  * The containers have names of their own and are removed afterwards; the one
- * started with the probe's command runs on the host's network (so it reaches
- * the stand-in on 127.0.0.1) with free ports of its own.
+ * started with the probe's command runs on the host's network, as with Docker
+ * Compose, with a free port of its own.
  * OPS_RUNTIME_NAME_PREFIX (default oneuptime) starts their names, for a
  * machine where others run Docker too.
  */
@@ -49,10 +41,13 @@ const crypto = require("crypto");
 const dgram = require("dgram");
 const fs = require("fs");
 const http = require("http");
+const https = require("https");
 const net = require("net");
+const os = require("os");
 const path = require("path");
+const zlib = require("zlib");
 const yaml = require("js-yaml");
-const { spawnSync } = require("child_process");
+const { spawn, spawnSync } = require("child_process");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const RUN = process.env.RUN_PROBE_IMAGE_RUNTIME_TESTS === "1";
@@ -218,6 +213,25 @@ function docker(args, options = {}) {
   });
 }
 
+// The same, beside others.
+function dockerBeside(args, { input = "", ...options } = {}) {
+  return new Promise((resolve) => {
+    const run = spawn("docker", args, options);
+    let stdout = "";
+    let stderr = "";
+    run.stdout.setEncoding("utf8").on("data", (text) => {
+      stdout += text;
+    });
+    run.stderr.setEncoding("utf8").on("data", (text) => {
+      stderr += text;
+    });
+    run.on("close", (status, signal) => {
+      resolve({ status: status ?? signal, stdout, stderr });
+    });
+    run.stdin.end(input);
+  });
+}
+
 function freePort() {
   return new Promise((resolve, reject) => {
     const server = net.createServer();
@@ -238,7 +252,12 @@ function readBody(request) {
       chunks.push(chunk);
     });
     request.on("end", () => {
-      const text = Buffer.concat(chunks).toString("utf8");
+      const sent = Buffer.concat(chunks);
+      const text = (
+        request.headers["content-encoding"] === "gzip"
+          ? zlib.gunzipSync(sent)
+          : sent
+      ).toString("utf8");
       try {
         resolve(text ? JSON.parse(text) : {});
       } catch {
@@ -254,157 +273,151 @@ function sleep(milliseconds) {
   });
 }
 
-const MISSING_MODULE =
-  /Cannot find module|MODULE_NOT_FOUND|ERR_MODULE_NOT_FOUND/;
-
 /*
  * The part of the OneUptime server a probe talks to, as far as this needs:
  * every request under /probe-ingest is recorded and answered with an empty
- * JSON object, which says the probe is alive and gives it no work.
+ * JSON object, which says the probe is alive and gives it no work. `work` has
+ * what a route gives out instead, once. With `certificate`, it speaks HTTPS.
  */
-function standInServer() {
+function standInServer({ work = {}, certificate } = {}) {
   const requests = [];
+  const left = new Map(Object.entries(work));
 
-  const server = http.createServer(async (request, response) => {
+  const answer = async (request, response) => {
     const body = request.method === "POST" ? await readBody(request) : {};
     requests.push({ method: request.method, url: request.url, body });
 
+    const route = request.url.replace("/probe-ingest", "");
+    const given = left.get(route) || {};
+    left.delete(route);
     response.writeHead(request.url.startsWith("/probe-ingest/") ? 200 : 404, {
       "Content-Type": "application/json",
     });
-    response.end("{}");
-  });
+    response.end(JSON.stringify(given));
+  };
+  const server = certificate
+    ? https.createServer(certificate, answer)
+    : http.createServer(answer);
 
-  return { server, requests };
+  return { server, requests, scheme: certificate ? "https" : "http" };
+}
+
+// Runs the image as `name` against the stand-in: the id and the key it got.
+async function startProbe(name, stand, flags) {
+  if (!stand.server.listening) {
+    await new Promise((resolve) => {
+      stand.server.listen(0, "0.0.0.0", resolve);
+    });
+  }
+  const probeId = crypto.randomUUID();
+  const probeKey = crypto.randomBytes(24).toString("hex");
+  const { port } = stand.server.address();
+  const started = docker([
+    "run",
+    "-d",
+    "--name",
+    name,
+    ...flags,
+    "--add-host",
+    "host.docker.internal:host-gateway",
+    "-e",
+    `ONEUPTIME_URL=${stand.scheme}://host.docker.internal:${port}`,
+    "-e",
+    `PROBE_ID=${probeId}`,
+    "-e",
+    `PROBE_KEY=${probeKey}`,
+    IMAGE,
+  ]);
+  expect(started.stderr).toBe("");
+  expect(started.status).toBe(0);
+  return { probeId, probeKey };
+}
+
+function logsOf(name) {
+  const { stdout, stderr } = docker(["logs", name]);
+  return `${stdout}\n${stderr}`;
+}
+
+function isRunning(name) {
+  const state = docker(["inspect", "--format", "{{.State.Running}}", name]);
+  return state.stdout.trim() === "true";
+}
+
+// What the probe `name` sent to a route, once it is as `is` says.
+async function sent(name, stand, route, is, meanwhile) {
+  const deadline = Date.now() + WAIT_FOR_PROBE_MS;
+  while (Date.now() < deadline && isRunning(name)) {
+    const body = stand.requests
+      .filter((request) => {
+        return request.url === `/probe-ingest${route}`;
+      })
+      .map((request) => {
+        return request.body;
+      })
+      .find(is);
+    if (body) {
+      return body;
+    }
+    await meanwhile?.();
+    await sleep(1000);
+  }
+  throw new Error(`the probe sent no such ${route}: ${logsOf(name)}`);
+}
+
+function containerName(topic) {
+  return `${NAME_PREFIX}-probe-${topic}-${crypto.randomBytes(4).toString("hex")}`;
 }
 
 describeRuntime("the probe image, started with its own command", () => {
-  const containerName = `${NAME_PREFIX}-probe-runtime-${crypto.randomBytes(4).toString("hex")}`;
-  const probeId = crypto.randomUUID();
-  const probeKey = crypto.randomBytes(24).toString("hex");
-
-  let stand;
+  const name = containerName("runtime");
+  const stand = standInServer();
+  let probe;
   let probePort;
-  let logs = "";
-  let running = "";
-
-  function alive() {
-    return stand.requests.find((request) => {
-      return request.url === "/probe-ingest/alive";
-    });
-  }
-
-  function askedForWorkAfterAlive() {
-    const aliveAt = stand.requests.indexOf(alive());
-    return stand.requests.slice(aliveAt + 1).filter((request) => {
-      return request.url.startsWith("/probe-ingest/");
-    });
-  }
 
   beforeAll(async () => {
     expect(docker(["image", "inspect", IMAGE]).status).toBe(0);
-
-    stand = standInServer();
-    const serverPort = await freePort();
-    await new Promise((resolve) => {
-      stand.server.listen(serverPort, "127.0.0.1", resolve);
-    });
     probePort = await freePort();
-
-    const started = docker([
-      "run",
-      "-d",
-      "--name",
-      containerName,
+    probe = await startProbe(name, stand, [
       "--network",
       "host",
       ...composeRuntimeFlags(),
       "-e",
-      `ONEUPTIME_URL=http://127.0.0.1:${serverPort}`,
-      "-e",
-      `PROBE_ID=${probeId}`,
-      "-e",
-      `PROBE_KEY=${probeKey}`,
-      "-e",
       `PORT=${probePort}`,
-      IMAGE,
     ]);
-    expect(started.stderr).toBe("");
-    expect(started.status).toBe(0);
-
-    const deadline = Date.now() + WAIT_FOR_PROBE_MS;
-    while (Date.now() < deadline) {
-      const state = docker([
-        "inspect",
-        "--format",
-        "{{.State.Running}}",
-        containerName,
-      ]);
-      if (state.stdout.trim() !== "true") {
-        break;
-      }
-      if (alive() && askedForWorkAfterAlive().length > 0) {
-        break;
-      }
-      await sleep(1000);
-    }
-    // A little longer, so a module one of its jobs loads late gets loaded.
-    await sleep(10000);
-
-    running = docker([
-      "inspect",
-      "--format",
-      "{{.State.Running}}",
-      containerName,
-    ]).stdout.trim();
-    const logRun = docker(["logs", containerName]);
-    logs = `${logRun.stdout}\n${logRun.stderr}`;
   });
 
   afterAll(async () => {
-    docker(["rm", "-f", "-v", containerName]);
-    if (stand) {
-      await new Promise((resolve) => {
-        stand.server.close(resolve);
-      });
-    }
+    docker(["rm", "-f", "-v", name]);
+    await new Promise((resolve) => {
+      stand.server.close(resolve);
+    });
   });
 
-  test("it says it is alive with its id and key, and asks for work", () => {
-    const request = alive();
+  test("it says it is alive with its id and key, and asks for work from then on", async () => {
+    expect(await sent(name, stand, "/alive", Boolean)).toMatchObject(probe);
 
-    expect({ alive: Boolean(request), logs: request ? "" : logs }).toEqual({
-      alive: true,
-      logs: "",
-    });
-    expect(request.method).toBe("POST");
-    expect(request.body.probeId).toBe(probeId);
-    expect(request.body.probeKey).toBe(probeKey);
-    expect(askedForWorkAfterAlive().length).toBeGreaterThan(0);
+    stand.requests.length = 0;
+    await sent(name, stand, "/monitor/list", Boolean);
   });
 
-  test("it stays up, and its own server answers /status/live", async () => {
-    expect({ running, logs: running === "true" ? "" : logs }).toEqual({
-      running: "true",
-      logs: "",
-    });
+  test("it stays up without an error, and its own server answers /status/live", async () => {
     const live = await fetch(`http://127.0.0.1:${probePort}/status/live`);
-    expect(live.status).toBe(200);
-  });
 
-  test("nothing in its log says a module could not be found", () => {
-    const missing = logs.split("\n").filter((line) => {
-      return MISSING_MODULE.test(line);
-    });
-    expect(missing).toEqual([]);
-    // The log is the probe's, so the check is not vacuous.
-    expect(logs.length).toBeGreaterThan(0);
+    expect(live.status).toBe(200);
+    expect(isRunning(name)).toBe(true);
+    const lines = logsOf(name).split("\n");
+    expect(lines.join()).toContain("Settings of this probe");
+    expect(
+      lines.filter((line) => {
+        return / ERROR /.test(line);
+      }),
+    ).toEqual([]);
   });
 
   test("the bundled Rust healthcheck passes and the container runs as nonroot 65532", () => {
     const check = docker([
       "exec",
-      containerName,
+      name,
       "/usr/local/bin/oneuptime-healthcheck",
     ]);
     expect({
@@ -412,8 +425,35 @@ describeRuntime("the probe image, started with its own command", () => {
       output: `${check.stdout}${check.stderr}`,
     }).toEqual({ status: 0, output: expect.any(String) });
 
-    const uid = docker(["exec", containerName, "id", "-u"]);
-    expect(uid.stdout.trim()).toBe("65532");
+    const [, ...processes] = docker(["top", name, "-eo", "pid,uid"])
+      .stdout.trim()
+      .split("\n");
+    const users = processes.map((line) => {
+      return line.trim().split(/\s+/)[1];
+    });
+    expect([...new Set(users)]).toEqual(["65532"]);
+  });
+
+  // What the docs have people run in a probe's container, which has no shell.
+  test("docker exec tells its clock, finds the addresses of a name, and asks an address from it", () => {
+    const run = (...command) => {
+      const { status, stdout, stderr } = docker(["exec", name, ...command]);
+      return { status, said: `${stdout}${stderr}`.trim() };
+    };
+
+    const clock = run("oneuptime", "in-container", "date");
+    expect(clock.status).toBe(0);
+    expect(Math.abs(Date.parse(clock.said) - Date.now())).toBeLessThan(60000);
+    const found = run("oneuptime", "lookup", "localhost");
+    expect(found.status).toBe(0);
+    expect(["127.0.0.1", "::1"]).toEqual(
+      expect.arrayContaining(found.said.split("\n")),
+    );
+    const live = `http://127.0.0.1:${probePort}/status/live`;
+    expect(run("oneuptime", "in-container", "fetch", live)).toEqual({
+      status: 0,
+      said: "200",
+    });
   });
 });
 
@@ -442,75 +482,23 @@ describeRuntime("the probe image, where pings and low ports are root's", () => {
     ),
   );
   let stand;
-  let containerName;
+  let name;
 
   beforeEach(() => {
     stand = standInServer();
-    containerName = `${NAME_PREFIX}-probe-ports-${crypto.randomBytes(4).toString("hex")}`;
+    name = containerName("ports");
   });
 
   afterEach(async () => {
-    docker(["rm", "-f", "-v", containerName]);
+    docker(["rm", "-f", "-v", name]);
     await new Promise((resolve) => {
       stand.server.close(resolve);
     });
   });
 
-  // Runs the image, and says at which port of this machine its UDP 162 is.
-  async function startProbe(flags) {
-    await new Promise((resolve) => {
-      stand.server.listen(0, "0.0.0.0", resolve);
-    });
-    const trapPort = await freePort();
-    const started = docker([
-      "run",
-      "-d",
-      "--name",
-      containerName,
-      ...KEPT_FOR_ROOT,
-      ...flags,
-      "-p",
-      `127.0.0.1:${trapPort}:162/udp`,
-      "--add-host",
-      "host.docker.internal:host-gateway",
-      "-e",
-      `ONEUPTIME_URL=http://host.docker.internal:${stand.server.address().port}`,
-      "-e",
-      `PROBE_ID=${crypto.randomUUID()}`,
-      "-e",
-      `PROBE_KEY=${crypto.randomBytes(24).toString("hex")}`,
-      IMAGE,
-    ]);
-    expect(started.stderr).toBe("");
-    expect(started.status).toBe(0);
-    return trapPort;
-  }
-
-  // The bodies the probe sent to a route, once one of them is as `is` says.
-  async function sent(route, is, meanwhile) {
-    const deadline = Date.now() + WAIT_FOR_PROBE_MS;
-    while (Date.now() < deadline) {
-      const body = stand.requests
-        .filter((request) => {
-          return request.url === `/probe-ingest${route}`;
-        })
-        .map((request) => {
-          return request.body;
-        })
-        .find(is);
-      if (body) {
-        return body;
-      }
-      await meanwhile?.();
-      await sleep(1000);
-    }
-    const { stdout, stderr } = docker(["logs", containerName]);
-    throw new Error(`the probe sent no such ${route}: ${stdout}\n${stderr}`);
-  }
-
   // What a heartbeat says of the probe's pings.
   async function saidOfPings() {
-    const { diagnostics } = await sent("/alive", (body) => {
+    const { diagnostics } = await sent(name, stand, "/alive", (body) => {
       return Boolean(body.diagnostics);
     });
     const { icmpCapable, icmpError } = diagnostics;
@@ -524,11 +512,20 @@ describeRuntime("the probe image, where pings and low ports are root's", () => {
   ])(
     "as %s runs it, it pings and takes SNMP traps on UDP 162",
     async (_name, flags) => {
-      const trapPort = await startProbe(flags);
+      // The port of this machine at which its UDP 162 is.
+      const trapPort = await freePort();
+      await startProbe(name, stand, [
+        ...KEPT_FOR_ROOT,
+        ...flags,
+        "-p",
+        `127.0.0.1:${trapPort}:162/udp`,
+      ]);
       const socket = dgram.createSocket("udp4");
 
       try {
         const { snmpTraps } = await sent(
+          name,
+          stand,
           "/probe/snmp-trap/batch",
           (body) => {
             return body.snmpTraps?.length > 0;
@@ -543,6 +540,8 @@ describeRuntime("the probe image, where pings and low ports are root's", () => {
       }
 
       const { snmpTrapReceiver } = await sent(
+        name,
+        stand,
         "/probe/snmp-trap/receiver",
         () => {
           return true;
@@ -554,11 +553,18 @@ describeRuntime("the probe image, where pings and low ports are root's", () => {
         icmpCapable: true,
         icmpError: null,
       });
+      // As the docs have people try the probe's network.
+      const ping = docker(["exec", name, "ping", "-n", "-c", "1", "127.0.0.1"]);
+      expect({ status: ping.status, said: ping.stderr }).toEqual({
+        status: 0,
+        said: "",
+      });
     },
   );
 
   test("without any capability it does its other work, and says why it does not ping and which ports are closed", async () => {
-    await startProbe([
+    await startProbe(name, stand, [
+      ...KEPT_FOR_ROOT,
       "--cap-drop",
       "ALL",
       "-e",
@@ -566,6 +572,8 @@ describeRuntime("the probe image, where pings and low ports are root's", () => {
     ]);
 
     const { snmpTrapReceiver } = await sent(
+      name,
+      stand,
       "/probe/snmp-trap/receiver",
       (body) => {
         return Boolean(body.snmpTrapReceiver);
@@ -582,42 +590,57 @@ describeRuntime("the probe image, where pings and low ports are root's", () => {
         };
       }),
     );
-    await sent("/monitor/list", () => {
+    await sent(name, stand, "/monitor/list", () => {
       return true;
     });
     expect(await saidOfPings()).toEqual({
       icmpCapable: false,
       icmpError: expect.stringContaining("CAP_NET_RAW"),
     });
-    const { stdout, stderr } = docker(["logs", containerName]);
-    expect(`${stdout}${stderr}`).toContain(
+    expect(logsOf(name)).toContain(
       "SNMP trap receiver could not bind UDP port 162 (EACCES).",
     );
   });
 });
 
 /*
- * A shell in the place of the probe, started as the image starts the probe,
- * starts what the probe starts. Started by Docker itself, or by `docker exec`,
- * a tool has rights that it does not get from the probe.
+ * What the probe starts, each in the place of the probe: in a container of its
+ * own, started as the image starts the probe. Started by Docker itself, or by
+ * `docker exec`, it has rights that it does not get from the probe.
  */
 describeRuntime("the probe image, what the probe starts", () => {
   const TOOLS = {
-    ping: "ping -n -c 1 -W 5 127.0.0.1",
-    // As a network scan and the polls of network devices start it.
-    fping:
-      "echo 127.0.0.1 | fping -a -q -r 1 -B 1 -t 1000 -i 1 -f - && fping -4 -C 2 -p 1000 -t 1000 -i 1 127.0.0.1",
-    traceroute: "traceroute -I -n -m 1 127.0.0.1",
-    // With something to capture.
-    tcpdump:
-      "ping -n -c 5 127.0.0.1 >/dev/null & timeout 10 tcpdump -n -i lo -c 1 icmp",
+    ping: { command: "ping -n -c 1 -W 5 127.0.0.1" },
+    // Of an IPv6 address, as the checks of an OpenStack cloud start it.
+    ping6: { command: "ping6 -n -c 1 -W 5 ::1" },
+    "fping, for a network scan": {
+      command: "fping -a -q -r 1 -B 1 -t 1000 -i 1 -f -",
+      input: "127.0.0.1\n",
+    },
+    "fping, for the polls of network devices": {
+      command: "fping -4 -C 2 -p 1000 -t 1000 -i 1 127.0.0.1",
+    },
+    traceroute: { command: "traceroute -I -n -m 1 127.0.0.1" },
+    tcpdump: { command: "tcpdump -n -i lo -c 1 icmp", needsRawSockets: true },
   };
+  const IPV6 = ["--sysctl", "net.ipv6.conf.lo.disable_ipv6=0"];
   const ALL = Object.keys(TOOLS);
   // Only a packet capture needs them (#16332).
-  const WITHOUT_RAW_SOCKETS = ["ping", "fping", "traceroute"];
+  const WITHOUT_RAW_SOCKETS = ALL.filter((tool) => {
+    return !TOOLS[tool].needsRawSockets;
+  });
+  // platform.preset: no capability, and both settings open in the pod.
+  const NO_CAPABILITY = [
+    "--cap-drop",
+    "ALL",
+    "--sysctl",
+    "net.ipv4.ping_group_range=0 2147483647",
+  ];
+  const NO_NEW_PRIVILEGES = ["--security-opt", "no-new-privileges:true"];
+  const AS_ROOT = ["--user", "0"];
 
-  // The exit codes of the tools, run one after another.
-  function exitCodes(flags, tools) {
+  // What starts the probe, which the image's own command begins with.
+  function starter() {
     const inspected = docker([
       "image",
       "inspect",
@@ -626,34 +649,45 @@ describeRuntime("the probe image, what the probe starts", () => {
       IMAGE,
     ]);
     expect(inspected.stderr).toBe("");
-    const [first, ...others] = [
-      ...JSON.parse(inspected.stdout).slice(0, -1),
-      "/bin/sh",
-    ];
-    const run = docker(
+    const [program, ...others] = JSON.parse(inspected.stdout);
+    expect(others).toEqual(["/usr/local/bin/oneuptime"]);
+    return program;
+  }
+
+  // How a tool ended, and what it said if it failed.
+  async function ran(tool, flags) {
+    const { command, input, needsRawSockets } = TOOLS[tool];
+    const name = containerName("tool");
+    const run = dockerBeside(
       [
         "run",
         "--rm",
+        "-i",
+        "--name",
+        name,
         ...KEPT_FOR_ROOT,
+        ...IPV6,
         ...flags,
         "--entrypoint",
-        first,
+        starter(),
         IMAGE,
-        ...others,
-        "-c",
-        tools
-          .map((tool) => {
-            return `(${TOOLS[tool]}) >&2; echo "${tool} $?"`;
-          })
-          .join("\n"),
+        ...command.split(" "),
       ],
-      { timeout: 60000 },
+      { input, timeout: 2 * 60 * 1000 },
     );
-    const codes = run.stdout.trim().split("\n");
-    const failed = codes.some((code) => {
-      return !code.endsWith(" 0");
+    let ended = false;
+    run.then(() => {
+      ended = true;
     });
-    return { codes, said: failed ? run.stderr : "" };
+    // Something to capture.
+    while (needsRawSockets && !ended) {
+      await dockerBeside(
+        `exec --user 0 ${name} ping -n -c 1 127.0.0.1`.split(" "),
+      );
+      await sleep(500);
+    }
+    const { status, stdout, stderr } = await run;
+    return { tool, status, said: status === 0 ? "" : `${stdout}${stderr}` };
   }
 
   test.each([
@@ -668,98 +702,387 @@ describeRuntime("the probe image, what the probe starts", () => {
     // Docker 26 and later: older ones give a probe with these flags no rights.
     [
       "a Docker Compose file of an earlier release",
-      [
-        "--cap-drop",
-        "ALL",
-        "--cap-add",
-        "NET_RAW",
-        "--security-opt",
-        "no-new-privileges:true",
-      ],
+      ["--cap-drop", "ALL", "--cap-add", "NET_RAW", ...NO_NEW_PRIVILEGES],
       ALL,
     ],
-    // platform.preset: no capability, and both settings open in the pod.
     [
       "the Helm chart with a preset",
-      [
-        "--cap-drop",
-        "ALL",
-        "--security-opt",
-        "no-new-privileges:true",
-        "--sysctl",
-        "net.ipv4.ping_group_range=0 2147483647",
-      ],
+      [...NO_CAPABILITY, ...NO_NEW_PRIVILEGES],
       WITHOUT_RAW_SOCKETS,
     ],
-  ])("as %s runs it, they work", (_name, flags, tools) => {
-    expect(exitCodes(flags, tools)).toEqual({
-      codes: tools.map((tool) => {
-        return `${tool} 0`;
+    // Linux does not start a program at all whose file has a right in effect
+    // (cap_net_raw=ep, up to 18.7) that the container may not have.
+    ["a container without any capability", NO_CAPABILITY, WITHOUT_RAW_SOCKETS],
+    [
+      "root in a container without any capability",
+      [...NO_CAPABILITY, ...AS_ROOT],
+      WITHOUT_RAW_SOCKETS,
+    ],
+    [
+      "root in one that can get no more of them",
+      [...NO_CAPABILITY, ...NO_NEW_PRIVILEGES, ...AS_ROOT],
+      WITHOUT_RAW_SOCKETS,
+    ],
+  ])("as %s runs it, they work", async (_name, flags, tools) => {
+    const all = tools.map((tool) => {
+      return ran(tool, flags);
+    });
+    expect(await Promise.all(all)).toEqual(
+      tools.map((tool) => {
+        return { tool, status: 0, said: "" };
       }),
-      said: "",
-    });
-  });
-
-  test("nothing in the image takes the rights of another user or group", () => {
-    const found = docker([
-      "run",
-      "--rm",
-      "--user",
-      "0",
-      "--entrypoint",
-      "find",
-      IMAGE,
-      ..."/ -xdev -type f -perm /6000".split(" "),
-    ]);
-    expect({ status: found.status, files: found.stdout }).toEqual({
-      status: 0,
-      files: "",
-    });
+    );
   });
 });
 
-describeRuntime("the probe image, running its native monitor tools", () => {
-  test.each([
-    ["ping", ["/usr/bin/ping", "-c", "1", "-W", "5", "127.0.0.1"]],
-    ["traceroute", ["/usr/bin/traceroute", "-n", "-m", "1", "127.0.0.1"]],
-    ["dig", ["/usr/bin/dig", "-v"]],
-    // Packet captures started from the dashboard run it (the probe's packet_capture module).
-    ["tcpdump", ["/usr/bin/tcpdump", "--version"]],
-    ["oneuptime", ["/usr/local/bin/oneuptime", "--help"]],
-  ])(
-    "%s is installed and runs under the probe's capabilities",
-    (_name, cmd) => {
-      const [entrypoint, ...args] = cmd;
-      const run = docker(
-        [
-          "run",
-          "--rm",
-          ...composeRuntimeFlags(),
-          "--entrypoint",
-          entrypoint,
-          IMAGE,
-          ...args,
-        ],
-        { timeout: 30000 },
-      );
-      expect({
-        status: run.status,
-        output: run.status === 0 ? "" : `${run.stdout}\n${run.stderr}`,
-      }).toEqual({ status: 0, output: "" });
-    },
-  );
+/*
+ * A SQL Server, as far as its sign-in: it answers the packet in which a client
+ * says what it speaks, without TLS, and says no more.
+ */
+function sqlServer() {
+  // The version, 6 bytes from 11 on; how it encrypts, 1 byte at 17; the end.
+  const options = [0, 0, 11, 0, 6, 1, 0, 17, 0, 1, 0xff, 16, 0, 0, 0, 0, 0, 2];
+  const header = [4, 1, 0, 8 + options.length, 0, 0, 1, 0];
+  return net.createServer((socket) => {
+    socket.on("error", () => {});
+    socket.once("data", () => {
+      socket.write(Buffer.from([...header, ...options]));
+    });
+  });
+}
 
-  test("the Rust probe image carries no Node.js or Chromium runtime", () => {
-    const check = docker([
-      "run",
-      "--rm",
-      "--entrypoint",
-      "/bin/sh",
-      IMAGE,
-      "-c",
-      "command -v node || command -v chromium || true",
+describeRuntime("the probe image, at work", () => {
+  const name = containerName("work");
+  const database = sqlServer();
+  let stand;
+
+  const here = { _type: "IP", value: "127.0.0.1" };
+  const monitor = (id, monitorType, step) => {
+    return {
+      _id: id,
+      projectId: "project",
+      monitorType,
+      monitorSteps: {
+        monitorStepsInstanceArray: [{ id: "step", retryCount: 0, ...step }],
+      },
+    };
+  };
+
+  // What the probe found, once it has sent it.
+  async function resultOf(id) {
+    const of = ({ probeMonitorResponses: results }) => {
+      return results.find((result) => {
+        return result.monitorId.value === id;
+      });
+    };
+    return of(await sent(name, stand, "/probe/response/ingest-batch", of));
+  }
+
+  beforeAll(async () => {
+    await new Promise((resolve) => {
+      database.listen(0, "0.0.0.0", resolve);
+    });
+    stand = standInServer({
+      work: {
+        "/monitor/list": [
+          monitor("ping", "Ping", { monitorDestination: here }),
+          monitor("closed-port", "Port", {
+            monitorDestination: here,
+            monitorDestinationPort: { _type: "Port", value: 9 },
+          }),
+          monitor("sql-server", "SQL Query", {
+            sqlMonitor: {
+              databaseType: "Microsoft SQL Server",
+              host: "host.docker.internal",
+              port: database.address().port,
+              databaseName: "app",
+              useWindowsIntegratedAuthentication: true,
+              query: "SELECT 1 AS one",
+            },
+          }),
+        ],
+        "/probe/discovery-scan/list": [{ _id: "scan", ipRange: "127.0.0.1" }],
+        "/probe/packet-capture/list": {
+          packetCaptures: [
+            {
+              id: "capture",
+              interfaceName: "lo",
+              bpfFilter: "icmp",
+              maxDurationInSeconds: 120,
+              maxPackets: 1,
+              maxFileSizeInBytes: 1024 * 1024,
+            },
+          ],
+        },
+      },
+    });
+    await startProbe(name, stand, [
+      ...composeRuntimeFlags(),
+      "-e",
+      "PROBE_PACKET_CAPTURE_ENABLED=true",
+      // Its failed checks are reported on a machine without the internet too.
+      "-e",
+      "PROBE_INTERNET_ACCESS_CHECK_ENABLED=false",
     ]);
-    expect(check.status).toBe(0);
-    expect(check.stdout.trim()).toBe("");
+  });
+
+  afterAll(async () => {
+    docker(["rm", "-f", "-v", name]);
+    for (const server of [stand.server, database]) {
+      await new Promise((resolve) => {
+        server.close(resolve);
+      });
+    }
+  });
+
+  test("a Ping monitor pings", async () => {
+    const { isOnline, pingResponse, pingFallback } = await resultOf("ping");
+
+    expect(isOnline).toBe(true);
+    expect(pingResponse.packetsReceived).toBe(pingResponse.packetsSent);
+    // It would say so if it had tried a connection instead.
+    expect(pingFallback).toBeUndefined();
+  });
+
+  test("a Port monitor that fails has the route to its host", async () => {
+    const { isOnline, networkPathTrace } = await resultOf("closed-port");
+
+    expect(isOnline).toBe(false);
+    expect(networkPathTrace.traceRoute).toMatchObject({
+      isComplete: true,
+      hops: [{ address: "127.0.0.1" }],
+    });
+  });
+
+  test("a SQL Server monitor with Windows Integrated Authentication asks Kerberos, without kinit", async () => {
+    const { isOnline, failureCause } = await resultOf("sql-server");
+
+    expect(isOnline).toBe(false);
+    expect(failureCause).toContain("No Kerberos credentials available");
+    expect(failureCause).toContain("The probe asked Kerberos for MSSQLSvc/");
+  });
+
+  test("a packet capture has a packet", async () => {
+    const { status, pcapBase64 } = await sent(
+      name,
+      stand,
+      "/probe/packet-capture/response/ingest",
+      Boolean,
+      () => {
+        docker(["exec", name, "ping", "-n", "-c", "1", "127.0.0.1"]);
+      },
+    );
+
+    expect(status).toBe("Completed");
+    // A capture's header has 24 bytes.
+    expect(Buffer.from(pcapBase64, "base64").length).toBeGreaterThan(24);
+  });
+
+  test("a network scan finds a host that answers, with fping", async () => {
+    const { discoveredDevices } = await sent(
+      name,
+      stand,
+      "/probe/discovery-scan/result",
+      ({ isPartial }) => {
+        return !isPartial;
+      },
+    );
+
+    expect(discoveredDevices).toMatchObject([{ ipAddress: "127.0.0.1" }]);
+    // It would say so if it had pinged one address after another instead.
+    expect(logsOf(name)).not.toContain("fping");
+  });
+});
+
+/*
+ * On Debian the probe trusted each certificate in /etc/ssl/certs, where people
+ * mount one of their own. Distroless names a file of that folder alone, which
+ * SSL_CERT_DIR makes up for.
+ */
+describeRuntime("the probe image, given a certificate authority", () => {
+  const trusting = containerName("trusting");
+  const other = containerName("other");
+  let folder;
+  let stand;
+
+  beforeAll(() => {
+    folder = fs.mkdtempSync(path.join(os.tmpdir(), "probe-image-runtime-"));
+    const [key, certificate] = ["server.key", "server.pem"].map((file) => {
+      return path.join(folder, file);
+    });
+    const made = spawnSync(
+      "openssl",
+      [
+        ..."req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1".split(
+          " ",
+        ),
+        ..."-nodes -days 2 -subj /CN=OneUptime".split(" "),
+        ..."-addext subjectAltName=DNS:host.docker.internal".split(" "),
+        "-keyout",
+        key,
+        "-out",
+        certificate,
+      ],
+      { encoding: "utf8" },
+    );
+    expect({ status: made.status, said: made.stderr }).toMatchObject({
+      status: 0,
+    });
+    fs.chmodSync(certificate, 0o644);
+    stand = standInServer({
+      certificate: {
+        key: fs.readFileSync(key),
+        cert: fs.readFileSync(certificate),
+      },
+    });
+  });
+
+  afterAll(async () => {
+    docker(["rm", "-f", "-v", trusting, other]);
+    await new Promise((resolve) => {
+      stand.server.close(resolve);
+    });
+    fs.rmSync(folder, { recursive: true, force: true });
+  });
+
+  test("it trusts one mounted into /etc/ssl/certs, and refuses a server without it", async () => {
+    await startProbe(other, stand, []);
+    const { probeId } = await startProbe(trusting, stand, [
+      "-v",
+      `${path.join(folder, "server.pem")}:/etc/ssl/certs/company.pem:ro`,
+    ]);
+
+    await sent(trusting, stand, "/alive", (body) => {
+      return body.probeId === probeId;
+    });
+    expect(
+      stand.requests.filter((request) => {
+        return request.body.probeId !== probeId;
+      }),
+    ).toEqual([]);
+    expect(logsOf(other)).toContain("certificate");
+  });
+});
+
+describeRuntime("the probe image, what is in it", () => {
+  const name = containerName("files");
+  // Each file, as `tar -tv` lists it: its mode, its path and what it links to.
+  let files;
+
+  beforeAll(() => {
+    expect(docker(["create", "--name", name, IMAGE]).stderr).toBe("");
+    const listed = spawnSync(
+      "sh",
+      ["-c", `docker export ${name} | tar -tvf - --numeric-owner`],
+      { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
+    );
+    expect(listed.stderr).toBe("");
+    files = listed.stdout
+      .trim()
+      .split("\n")
+      .map((line) => {
+        const [, mode, file] = /^(\S+)(?:\s+\S+){4}\s+(.+)$/.exec(line);
+        return { mode, file: `/${file}` };
+      });
+  });
+
+  afterAll(() => {
+    docker(["rm", "-f", "-v", name]);
+  });
+
+  test("the programs that the probe starts, and no shell, package manager or other program", () => {
+    const programs = files
+      .map(({ file }) => {
+        return file;
+      })
+      .filter((file) => {
+        return /\/s?bin\/./.test(file);
+      });
+
+    expect(programs.sort()).toEqual([
+      "/usr/bin/fping",
+      "/usr/bin/ping",
+      "/usr/bin/ping4 -> ping",
+      "/usr/bin/ping6 -> ping",
+      "/usr/bin/tcpdump",
+      "/usr/bin/traceroute",
+      "/usr/local/bin/oneuptime",
+      "/usr/local/bin/oneuptime-healthcheck",
+      "/usr/local/bin/oneuptime-network-rights",
+    ]);
+  });
+
+  /*
+   * A vulnerability scanner reads them. It takes a file that none of them has
+   * for a build of somebody else's, and lists faults of it that Debian fixed.
+   */
+  test("a record of Debian's package for each of its programs and libraries", () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), "probe-packages-"));
+    const recorded = {};
+    try {
+      const copied = docker([
+        "cp",
+        `${name}:/var/lib/dpkg/status.d/.`,
+        `${folder}/`,
+      ]);
+      expect({ status: copied.status, said: copied.stderr }).toMatchObject({
+        status: 0,
+      });
+      for (const list of fs.readdirSync(folder)) {
+        const named = /^(.+)\.md5sums$/.exec(list)?.[1];
+        if (!named) {
+          continue;
+        }
+        const record = fs.readFileSync(path.join(folder, named), "utf8");
+        expect(record.split("\n")).toContain(`Package: ${named}`);
+        expect(record).toMatch(/^Version: \S+$/m);
+        for (const line of fs
+          .readFileSync(path.join(folder, list), "utf8")
+          .trim()
+          .split("\n")) {
+          recorded[`/${line.split(/\s+/)[1]}`] = named;
+        }
+      }
+    } finally {
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+
+    const theirs = files.flatMap(({ mode, file }) => {
+      const itIs =
+        mode.startsWith("-") &&
+        file !== "/usr/bin/fping" &&
+        /^\/usr\/bin\/|\.so(\.\d+)*$/.test(file);
+      return itIs ? [file] : [];
+    });
+    expect(
+      theirs.filter((file) => {
+        return !recorded[file];
+      }),
+    ).toEqual([]);
+    expect(
+      theirs.map((file) => {
+        return recorded[file];
+      }),
+    ).toEqual(
+      expect.arrayContaining([
+        "iputils-ping",
+        "libc6",
+        "libcap2",
+        "libgssapi-krb5-2",
+        "libkrb5-3",
+        "libssl3",
+        "tcpdump",
+        "traceroute",
+      ]),
+    );
+  });
+
+  test("nothing takes the rights of another user or group", () => {
+    expect(files.length).toBeGreaterThan(100);
+    expect(
+      files.filter(({ mode }) => {
+        return /^-(..[sS]|.{5}[sS])/.test(mode);
+      }),
+    ).toEqual([]);
   });
 });
