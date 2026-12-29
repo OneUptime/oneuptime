@@ -199,6 +199,11 @@ const AGENT_FILES: Array<AgentFilesPin> = [
     version: "0.167.1",
     digest: "fb83f42397ad7b3dbb7148f30f607f9ee0e01642438a66a12a02a9948bfe47aa",
   },
+  /*
+   * 0.167.2: how many alarms vCenter has triggered on each host and
+   * datastore (vcenter.host.alarm.count, vcenter.datastore.alarm.count,
+   * #21623).
+   */
   {
     kind: AgentKind.VMwareAgent,
     directory: "VMwareAgent",
@@ -206,8 +211,8 @@ const AGENT_FILES: Array<AgentFilesPin> = [
       "agents/VMwareAgent/docker-compose.yml",
       "agents/VMwareAgent/otel-collector-config.yaml",
     ],
-    version: "0.167.1",
-    digest: "bae3806b82c0a5507e34b083c032e7ca72416b907b5950ba8cf03f8c2f2de4b3",
+    version: "0.167.2",
+    digest: "2ee413ff960e39c5e465a149cf76e688ee7404c2a4bae32f00de0c526ceb2640",
   },
   /*
    * 0.165.1: NetApp ONTAP, Dell PowerStore and Dell PowerScale beside Pure
@@ -614,12 +619,12 @@ describe("the Docker Swarm agent after #5076's config change, the task labels an
     }
   });
 
-  test("Ceph's and VMware's files report 0.167.1 on collector 0.167.0", () => {
+  test("Ceph's files report 0.167.1 and VMware's 0.167.2 on collector 0.167.0", () => {
     expect(CEPH_AGENT_VERSION).toBe("0.167.1");
-    expect(VMWARE_AGENT_VERSION).toBe("0.167.1");
+    expect(VMWARE_AGENT_VERSION).toBe("0.167.2");
   });
 
-  test("a Ceph or VMware agent on any files of collector 0.161.0, 0.165.0, 0.166.0 or 0.167.0 is told to upgrade", () => {
+  test("a Ceph or VMware agent on any earlier files of collector 0.161.0, 0.165.0, 0.166.0 or 0.167.0 is told to upgrade", () => {
     for (const agentVersion of [
       "0.161.0",
       "0.165.0",
@@ -647,6 +652,7 @@ describe("the Docker Swarm agent after #5076's config change, the task labels an
       "0.166.0",
       "0.166.1",
       "0.167.0",
+      "0.167.1",
     ]) {
       expect(
         getAgentVersionState({
@@ -656,7 +662,7 @@ describe("the Docker Swarm agent after #5076's config change, the task labels an
         }),
       ).toEqual({
         status: AgentVersionStatus.Outdated,
-        latestVersion: "0.167.1",
+        latestVersion: "0.167.2",
       });
     }
   });
