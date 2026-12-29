@@ -439,6 +439,7 @@ OneUptime 19 runs the server, probe, Runner, CLI and agents on Rust instead of N
 - **从 18.7.0 之后的版本起，基础设施代理不再面向 Arch Linux、Termux 发布，也不再以预构建的 OpenBSD 软件包发布。** 它面向 Linux（`.tar.gz`、`.deb`、`.rpm` 和 Alpine `.apk`）、FreeBSD（x86-64 `.tar.gz`）、macOS 和 Windows 发布，安装方式见[服务器 / 虚拟机监控](/docs/monitor/server-monitor)页面，并会自动选择 systemd、OpenRC（Alpine/Gentoo/Artix）、SysV init、FreeBSD `rc.d` 或 OpenBSD `rc.d`/`rcctl`（从源代码构建时）。在 Arch Linux 上，运行代理的 `stop` 和 `uninstall`，用 `sudo pacman -R oneuptime-infrastructure-agent` 删除其软件包，然后用安装脚本安装它，并再次运行 `configure` 和 `start`。在 Termux 上，请保留 18.7.0 的代理，它会继续上报，但不会再得到修复。
 - **从 18.7.6 之后的版本起，账号的电子邮件地址不能再保存为空或错误的地址。请为此前丢失地址的账号重新填写地址。** 在 18.7.1 至 18.7.6 中，通过 API 保存空的电子邮件地址会让账号失去地址，此后再也没有人能登录该账号。要找到这样的账号，请将 **管理员仪表板 → 用户** 下的列表按 **电子邮件** 排序：它们排在最前面，没有地址。逐个打开，选择 **编辑用户**，然后重新输入其地址。
 - **从 19.0.0 起，MCP 服务器的 `get_` 和 `list_` 工具会省略机密字段。** 在 18.7 及之前，它们会在回答中包含这些字段：工作流的 `webhookSecretKey`、监视器的 `incomingRequestSecretKey`、状态页的 `embeddedOverallStatusToken`。需要此类字段的代理在 `select` 中指明其名称。
+- **从 19.1.0 起，每个监视器都在其间隔内自己的分钟检查。** 以前，所有每 15 分钟检查一次的监视器都在 :00、:15、:30 和 :45 到期，因此探测器每小时要四次同时检查它们全部。现在检查会分散在整个间隔内：检查之间的间隔完全不变，运行时间比以前晚不到一小时。必须在精确时间检查的监视器，可以用写明这些时间的 cron 表达式保留它们：请参阅 [探测器何时检查](/docs/monitor/criteria-and-statuses#探测器何时检查)。
 :::
 
 ## 从 OneUptime 17 → 18 升级

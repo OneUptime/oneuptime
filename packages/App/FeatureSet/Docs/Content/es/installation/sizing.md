@@ -114,7 +114,7 @@ No necesitas configurar sesiones persistentes (sticky sessions) para las réplic
 
 ## Ejecutar muchos monitores
 
-Cada worker de cada sonda pide a los pods de la aplicación, por lotes, los monitores que toca comprobar, y cada monitor pendiente va a exactamente uno de ellos. Todos los monitores que se comprueban cada minuto vencen a la vez al comienzo de cada minuto, así que lo que importa es lo rápido que se reparten los monitores de un minuto entero. Las cifras de abajo se midieron con 39.700 monitores (28.200 comprobados cada minuto y 11.500 cada cinco minutos) en una sonda de 20 réplicas, con cada sentencia de la base de datos 50 o 100 ms más lenta que en una máquina sin carga, como en una base de datos ocupada.
+Cada worker de cada sonda pide a los pods de la aplicación, por lotes, los monitores que toca comprobar, y cada monitor pendiente va a exactamente uno de ellos. Todos los monitores que se comprueban cada minuto vencen a la vez al comienzo de cada minuto, así que lo que importa es lo rápido que se reparten los monitores de un minuto entero. Los que se comprueban con menos frecuencia tienen cada uno su propio minuto en su intervalo, así que un minuto trae solo una parte de ellos: consulte [Cuándo comprueban las sondas](/docs/monitor/criteria-and-statuses#cuándo-comprueban-las-sondas). Las cifras de abajo se midieron antes de eso, con 39.700 monitores (28.200 comprobados cada minuto y 11.500 cada cinco minutos, todos en el mismo) en una sonda de 20 réplicas, con cada sentencia de la base de datos 50 o 100 ms más lenta que en una máquina sin carga, como en una base de datos ocupada.
 
 ### Repartir los monitores en lotes más grandes
 

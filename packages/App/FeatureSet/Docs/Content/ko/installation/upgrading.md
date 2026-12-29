@@ -439,6 +439,7 @@ OneUptime 19 runs the server, probe, Runner, CLI and agents on Rust instead of N
 - **18.7.0 다음 릴리스부터 인프라 에이전트는 Arch Linux용, Termux용, 미리 빌드된 OpenBSD 패키지로는 더 이상 게시되지 않습니다.** Linux(`.tar.gz`, `.deb`, `.rpm`, Alpine `.apk`), FreeBSD(x86-64 `.tar.gz`), macOS, Windows용으로 게시되며, [서버 / VM 모니터](/docs/monitor/server-monitor) 페이지에 나온 방법으로 설치합니다. systemd, OpenRC(Alpine/Gentoo/Artix), SysV init, FreeBSD `rc.d`, 또는 OpenBSD `rc.d`/`rcctl`(소스에서 빌드한 경우)은 스스로 고릅니다. Arch Linux에서는 에이전트의 `stop`과 `uninstall`을 실행하고, `sudo pacman -R oneuptime-infrastructure-agent`으로 패키지를 제거한 다음, 설치 스크립트로 설치하고 `configure`와 `start`를 다시 실행하십시오. Termux에서는 18.7.0 에이전트를 그대로 두십시오. 보고는 계속하지만 더 이상 수정은 제공되지 않습니다.
 - **18.7.6 다음 릴리스부터는 계정의 이메일 주소를 비우거나 잘못된 형식으로 저장할 수 없습니다. 그전에 주소를 잃은 계정에는 다시 주소를 지정하세요.** 18.7.1부터 18.7.6까지는 API로 빈 이메일 주소를 저장하면 계정에 주소가 남지 않아 아무도 다시 로그인할 수 없었습니다. 그런 계정을 찾으려면 **관리자 대시보드 → 사용자** 목록을 **이메일**로 정렬하세요. 주소가 없는 계정이 맨 앞에 나옵니다. 각 계정을 열고 **사용자 편집**을 선택한 다음 주소를 다시 입력하세요.
 - **19.0.0부터 MCP 서버의 `get_`와 `list_` 도구는 비밀 필드를 뺍니다.** 18.7까지는 워크플로의 `webhookSecretKey`, 모니터의 `incomingRequestSecretKey`, 상태 페이지의 `embeddedOverallStatusToken`을 응답에 담았습니다. 그런 필드가 필요한 에이전트는 `select`에 이름을 지정합니다.
+- **19.1.0부터 각 모니터는 간격 안의 자기 분에 확인됩니다.** 지금까지 15분마다 확인되는 모니터는 모두 :00, :15, :30, :45에 때가 되어, 프로브가 한 시간에 네 번 모두 한꺼번에 확인해야 했습니다. 이제 확인이 간격 전체에 분산됩니다. 확인 사이의 간격은 정확히 그대로이고, 이전보다 늦어지는 시간은 1시간 미만입니다. 정확한 시각에 확인해야 하는 모니터는 그 시각을 적은 cron 표현식으로 유지할 수 있습니다. [프로브가 확인하는 시점](/docs/monitor/criteria-and-statuses#프로브가-확인하는-시점)을 참조하세요.
 :::
 
 ## OneUptime 17 → 18 업그레이드
