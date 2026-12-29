@@ -70576,5 +70576,11 @@
   "Deleted incident": "Incidente excluído",
   "Deleted incident episode": "Episódio de incidentes excluído",
   "Deleted on-call policy": "Política de plantão excluída",
-  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "Esta sonda não pergunta a nenhum site na internet se está online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), então relata cada verificação com falha como ela é."
+  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "Esta sonda não pergunta a nenhum site na internet se está online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), então relata cada verificação com falha como ela é.",
+  "{{count}} thread above": "{{count}} discussão acima",
+  "{{count}} thread below": "{{count}} discussão abaixo",
+  "{{count}} threads above": "{{count}} discussões acima",
+  "{{count}} threads above_one": "{{count}} discussão acima",
+  "{{count}} threads below": "{{count}} discussões abaixo",
+  "{{count}} threads below_one": "{{count}} discussão abaixo"
 }

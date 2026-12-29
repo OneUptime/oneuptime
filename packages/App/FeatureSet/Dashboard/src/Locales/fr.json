@@ -70576,5 +70576,11 @@
   "Deleted incident": "Incident supprimé",
   "Deleted incident episode": "Épisode d'incident supprimé",
   "Deleted on-call policy": "Politique d'astreinte supprimée",
-  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "Cette sonde ne demande à aucun site sur Internet si elle est en ligne (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false) : elle signale donc chaque vérification échouée telle quelle."
+  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "Cette sonde ne demande à aucun site sur Internet si elle est en ligne (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false) : elle signale donc chaque vérification échouée telle quelle.",
+  "{{count}} thread above": "{{count}} discussion plus haut",
+  "{{count}} thread below": "{{count}} discussion plus bas",
+  "{{count}} threads above": "{{count}} discussions plus haut",
+  "{{count}} threads above_one": "{{count}} discussion plus haut",
+  "{{count}} threads below": "{{count}} discussions plus bas",
+  "{{count}} threads below_one": "{{count}} discussion plus bas"
 }

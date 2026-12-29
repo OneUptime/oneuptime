@@ -70576,5 +70576,11 @@
   "Deleted incident": "حادثة محذوفة",
   "Deleted incident episode": "حلقة حوادث محذوفة",
   "Deleted on-call policy": "سياسة مناوبة محذوفة",
-  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "لا يسأل هذا المسبار أي موقع على الإنترنت عمّا إذا كان متصلًا (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false)، لذا يُبلغ عن كل فحص فاشل كما هو."
+  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "لا يسأل هذا المسبار أي موقع على الإنترنت عمّا إذا كان متصلًا (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false)، لذا يُبلغ عن كل فحص فاشل كما هو.",
+  "{{count}} thread above": "{{count}} سلسلة تعليقات في الأعلى",
+  "{{count}} thread below": "{{count}} سلسلة تعليقات في الأسفل",
+  "{{count}} threads above": "{{count}} من سلاسل التعليقات في الأعلى",
+  "{{count}} threads above_one": "{{count}} سلسلة تعليقات في الأعلى",
+  "{{count}} threads below": "{{count}} من سلاسل التعليقات في الأسفل",
+  "{{count}} threads below_one": "{{count}} سلسلة تعليقات في الأسفل"
 }

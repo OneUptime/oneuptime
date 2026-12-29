@@ -26,7 +26,10 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  * Resolve and Reopen; Edit only for whoever wrote a comment, Delete for them
  * and for the project's owners and admins; a comment on words selected in
  * the postmortem, or on all of it; @mentions picked from the project's
- * people, and only those still named when it is posted are told.
+ * people, and only those still named when it is posted are told. Beside a
+ * long postmortem they scroll along with it, the threads elsewhere counted
+ * above and below (#16271): when and where to is PostmortemCommentsFollower.test,
+ * what a person sees and presses of it is here.
  */
 
 const createMock: MockFunction = getJestMockFunction();
@@ -55,12 +58,17 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
 
 import PostmortemCommentsPanel, {
   ComponentProps,
+  POSTMORTEM_COMMENTS_LIST_TEST_ID,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Postmortem/Document/PostmortemCommentsPanel";
 import { PostmortemCommentsState } from "../../../../App/FeatureSet/Dashboard/src/Components/Postmortem/Document/usePostmortemComments";
 import IncidentPostmortemComment from "../../../Models/DatabaseModels/IncidentPostmortemComment";
 import User from "../../../Models/DatabaseModels/User";
+import OneUptimeDate from "../../../Types/Date";
 import ObjectID from "../../../Types/ObjectID";
-import { MentionCandidate } from "../../../UI/Components/CollaborativeEditor/CollaborativeEditorExtensions";
+import {
+  COMMENT_THREAD_ATTRIBUTE,
+  MentionCandidate,
+} from "../../../UI/Components/CollaborativeEditor/CollaborativeEditorExtensions";
 
 const WAIT: { timeout: number } = { timeout: 10000 };
 
@@ -164,6 +172,14 @@ const PEOPLE: Array<MentionCandidate> = [
   { id: BOB, label: "Bob Jones", detail: "bob@example.com" },
 ];
 
+// The postmortem beside the comments, and what it scrolls in full screen.
+const documentRef: React.MutableRefObject<HTMLElement | null> = {
+  current: null,
+};
+const scrollerRef: React.MutableRefObject<HTMLElement | null> = {
+  current: null,
+};
+
 const reloadMock: MockFunction = getJestMockFunction();
 const onSelectThreadMock: MockFunction = getJestMockFunction();
 const onPendingQuoteDoneMock: MockFunction = getJestMockFunction();
@@ -207,6 +223,9 @@ const panelOf: (overrides?: Partial<ComponentProps>) => React.ReactElement = (
           return person.label.toLowerCase().startsWith(query.toLowerCase());
         });
       }}
+      documentRef={documentRef}
+      scrollerRef={scrollerRef}
+      isFullScreen={false}
       {...overrides}
     />
   );
@@ -1016,5 +1035,546 @@ describe("a new comment", () => {
       (createMock.mock.calls[0]![0] as { model: IncidentPostmortemComment })
         .model.mentionedUserIds,
     ).toEqual([]);
+  });
+});
+
+/*
+ * On a wide window: the list of threads scrolls by itself, two threads tall,
+ * each thread as tall as the next. The words of thread 1 are at the top of
+ * the postmortem, those of thread 2 a window further down, and so on.
+ */
+describe("beside a long postmortem, the threads scroll along with it (#16271)", () => {
+  const LIST_PX: number = 400;
+  const THREAD_PX: number = 200;
+  const WORDS_EVERY_PX: number = 1000;
+
+  const idOf: (index: number) => string = (index: number): string => {
+    return `aaaaaaaa-aaaa-4aaa-8aaa-${String(index).padStart(12, "0")}`;
+  };
+
+  let postmortemScrolledBy: number = 0;
+  let restore: Array<() => void> = [];
+
+  const threadsOnWords: (count: number) => Array<IncidentPostmortemComment> = (
+    count: number,
+  ): Array<IncidentPostmortemComment> => {
+    return Array.from({ length: count }, (_value: unknown, index: number) => {
+      return write({
+        id: idOf(index + 1),
+        note: `What about ${index + 1}?`,
+        by: ALICE,
+        byName: "Alice Smith",
+        quotedText: `words ${index + 1}`,
+        createdAt: "2026-12-01T09:00:00Z",
+      });
+    });
+  };
+
+  const discussionOf: (
+    comments: Array<IncidentPostmortemComment>,
+  ) => Partial<ComponentProps> = (
+    comments: Array<IncidentPostmortemComment>,
+  ): Partial<ComponentProps> => {
+    return {
+      comments: {
+        comments: comments,
+        hasLoaded: true,
+        error: "",
+        reload: async (): Promise<void> => {},
+      },
+      positions: new Map<string, number>(
+        comments
+          .filter((comment: IncidentPostmortemComment): boolean => {
+            return Boolean(comment.quotedText);
+          })
+          .map(
+            (
+              comment: IncidentPostmortemComment,
+              index: number,
+            ): [string, number] => {
+              return [String(comment._id), index * 100];
+            },
+          ),
+      ),
+    };
+  };
+
+  const listOf: () => HTMLElement = (): HTMLElement => {
+    return screen.getByTestId(POSTMORTEM_COMMENTS_LIST_TEST_ID);
+  };
+
+  const redefine: (
+    name: "clientHeight" | "scrollHeight",
+    read: (element: HTMLElement) => number,
+  ) => void = (
+    name: "clientHeight" | "scrollHeight",
+    read: (element: HTMLElement) => number,
+  ): void => {
+    Object.defineProperty(HTMLElement.prototype, name, {
+      configurable: true,
+      get(this: HTMLElement): number {
+        return read(this);
+      },
+    });
+    restore.push((): void => {
+      delete (HTMLElement.prototype as unknown as Record<string, unknown>)[
+        name
+      ];
+    });
+  };
+
+  beforeEach(() => {
+    postmortemScrolledBy = 0;
+
+    const style: HTMLStyleElement = document.createElement("style");
+    style.textContent = `[data-testid="${POSTMORTEM_COMMENTS_LIST_TEST_ID}"] { overflow-y: auto }`;
+    document.head.append(style);
+    restore.push((): void => {
+      style.remove();
+    });
+
+    const isList: (element: HTMLElement) => boolean = (
+      element: HTMLElement,
+    ): boolean => {
+      return (
+        element.getAttribute("data-testid") === POSTMORTEM_COMMENTS_LIST_TEST_ID
+      );
+    };
+    const countIn: (element: HTMLElement) => number = (
+      element: HTMLElement,
+    ): number => {
+      return element.querySelectorAll("[data-thread-id]").length;
+    };
+
+    redefine("clientHeight", (element: HTMLElement): number => {
+      return isList(element) ? LIST_PX : 0;
+    });
+    redefine("scrollHeight", (element: HTMLElement): number => {
+      return isList(element) ? countIn(element) * THREAD_PX : 0;
+    });
+
+    const boxes: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement): DOMRect {
+        let top: number = 0;
+        let height: number = 0;
+
+        if (isList(this)) {
+          height = LIST_PX;
+        } else if (this === documentRef.current) {
+          top = -postmortemScrolledBy;
+          height = 50 * WORDS_EVERY_PX;
+        } else if (this.hasAttribute(COMMENT_THREAD_ATTRIBUTE)) {
+          top = Number(this.dataset["at"]) - postmortemScrolledBy;
+          height = 20;
+        } else if (this.dataset["threadId"]) {
+          top =
+            Array.from(this.parentElement!.children).indexOf(this) * THREAD_PX -
+            this.closest<HTMLElement>(
+              `[data-testid="${POSTMORTEM_COMMENTS_LIST_TEST_ID}"]`,
+            )!.scrollTop;
+          height = THREAD_PX;
+        }
+
+        return {
+          top: top,
+          bottom: top + height,
+          height: height,
+          left: 0,
+          right: 0,
+          width: 0,
+          x: 0,
+          y: top,
+        } as DOMRect;
+      } as never) as never;
+    restore.push((): void => {
+      (boxes as unknown as { mockRestore: () => void }).mockRestore();
+    });
+
+    const postmortem: HTMLElement = document.createElement("div");
+
+    for (let index: number = 0; index < 50; index++) {
+      const words: HTMLElement = document.createElement("span");
+      words.setAttribute(COMMENT_THREAD_ATTRIBUTE, idOf(index + 1));
+      words.dataset["at"] = String(index * WORDS_EVERY_PX);
+      postmortem.append(words);
+    }
+
+    document.body.append(postmortem);
+    documentRef.current = postmortem;
+    restore.push((): void => {
+      postmortem.remove();
+      documentRef.current = null;
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+
+    for (const undo of restore) {
+      undo();
+    }
+
+    restore = [];
+  });
+
+  const row: (direction: "above" | "below") => HTMLElement | null = (
+    direction: "above" | "below",
+  ): HTMLElement | null => {
+    return screen.queryByTestId(`postmortem-threads-${direction}-button`);
+  };
+
+  const scrollPostmortem: (to: number) => Promise<void> = async (
+    to: number,
+  ): Promise<void> => {
+    fireEvent.wheel(documentRef.current!);
+    postmortemScrolledBy = to;
+    fireEvent.scroll(document);
+
+    // The comments come to rest: the thread of the words on screen is in view.
+    await waitFor(() => {
+      const index: number = Math.round(to / WORDS_EVERY_PX);
+      const thread: HTMLElement = threadOf(idOf(index + 1));
+      const top: number = thread.getBoundingClientRect().top;
+
+      expect(top).toBeGreaterThanOrEqual(-1);
+      expect(top).toBeLessThanOrEqual(LIST_PX - THREAD_PX + 1);
+    }, WAIT);
+  };
+
+  test("the threads elsewhere are counted, above and below, one as one; with none that way there is nothing to press", async () => {
+    renderPanel(discussionOf(threadsOnWords(5)));
+
+    expect(row("above")).toBeNull();
+    expect(row("below")).toHaveTextContent("3 threads below");
+    expect(row("below")).toHaveAccessibleName("3 threads below");
+
+    await scrollPostmortem(2 * WORDS_EVERY_PX);
+
+    await waitFor(() => {
+      expect(row("above")).toHaveTextContent(/^\d threads? above$/);
+      expect(row("below")).toHaveTextContent(/^\d threads? below$/);
+    }, WAIT);
+
+    await scrollPostmortem(4 * WORDS_EVERY_PX);
+
+    await waitFor(() => {
+      expect(row("above")).toHaveTextContent("3 threads above");
+      expect(row("below")).toBeNull();
+    }, WAIT);
+  });
+
+  test("one thread elsewhere is “1 thread below”", () => {
+    renderPanel(discussionOf(threadsOnWords(3)));
+
+    expect(row("below")).toHaveTextContent("1 thread below");
+  });
+
+  test("everything in view: no counts, and their places are kept so the threads do not shift when there are", () => {
+    renderPanel(discussionOf(threadsOnWords(2)));
+
+    expect(row("above")).toBeNull();
+    expect(row("below")).toBeNull();
+    expect(screen.getByTestId("postmortem-threads-above")).toBeInTheDocument();
+    expect(screen.getByTestId("postmortem-threads-below")).toBeInTheDocument();
+  });
+
+  test("the threads whose words are on screen are marked, and only marked: nothing is hidden or moved to another place in the list", async () => {
+    renderPanel(discussionOf(threadsOnWords(6)));
+
+    const order: () => Array<string | null> = (): Array<string | null> => {
+      return screen
+        .getAllByTestId("postmortem-comment-thread")
+        .map((thread: HTMLElement): string | null => {
+          return thread.getAttribute("data-thread-id");
+        });
+    };
+    const inOrder: Array<string | null> = order();
+
+    expect(threadOf(idOf(1))).toHaveAttribute("data-on-screen", "true");
+    expect(threadOf(idOf(2))).toHaveAttribute("data-on-screen", "false");
+
+    await scrollPostmortem(3 * WORDS_EVERY_PX);
+
+    expect(threadOf(idOf(4))).toHaveAttribute("data-on-screen", "true");
+    expect(threadOf(idOf(1))).toHaveAttribute("data-on-screen", "false");
+    expect(order()).toEqual(inOrder);
+  });
+
+  test("pressed, the count goes on to the next threads", async () => {
+    renderPanel(discussionOf(threadsOnWords(5)));
+
+    fireEvent.pointerDown(row("below")!);
+    fireEvent.click(row("below")!);
+
+    await waitFor(() => {
+      expect(listOf().scrollTop).toBe(2 * THREAD_PX);
+      expect(row("above")).toHaveTextContent("2 threads above");
+      expect(row("below")).toHaveTextContent("1 thread below");
+    }, WAIT);
+
+    fireEvent.click(row("above")!);
+
+    await waitFor(() => {
+      expect(listOf().scrollTop).toBe(0);
+      expect(row("above")).toBeNull();
+    }, WAIT);
+  });
+
+  test("by keyboard: the counts come before the threads, and Tab goes on to the first thread in view, not back to the first of all", async () => {
+    renderPanel(discussionOf(threadsOnWords(9)));
+    await scrollPostmortem(5 * WORDS_EVERY_PX);
+    await waitFor(() => {
+      expect(row("above")).not.toBeNull();
+      expect(row("below")).not.toBeNull();
+    }, WAIT);
+
+    const above: HTMLElement = row("above")!;
+    const below: HTMLElement = row("below")!;
+
+    for (const [first, then] of [
+      [above, below],
+      [below, listOf()],
+    ] as Array<[HTMLElement, HTMLElement]>) {
+      expect(
+        first.compareDocumentPosition(then) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    }
+
+    // From the first of the two, on to the second as ever: nothing is taken from the browser.
+    above.focus();
+    expect(fireEvent.keyDown(above, { key: "Tab" })).toBe(true);
+    // Back, too.
+    below.focus();
+    expect(fireEvent.keyDown(below, { key: "Tab", shiftKey: true })).toBe(true);
+    expect(below).toHaveFocus();
+
+    expect(fireEvent.keyDown(below, { key: "Tab" })).toBe(false);
+
+    const thread: HTMLElement =
+      document.activeElement!.closest<HTMLElement>("[data-thread-id]")!;
+    const top: number = thread.getBoundingClientRect().top;
+
+    expect(top).toBeGreaterThanOrEqual(-1);
+    expect(top).toBeLessThan(THREAD_PX);
+    expect(thread).not.toBe(threadOf(idOf(1)));
+  });
+
+  test("by keyboard, once there are none left that way, the focus goes to the threads: the button it was on is gone", async () => {
+    renderPanel(discussionOf(threadsOnWords(4)));
+
+    const below: HTMLElement = row("below")!;
+
+    below.focus();
+    fireEvent.keyDown(below, { key: "Enter" });
+    fireEvent.click(below);
+
+    await waitFor(() => {
+      expect(row("below")).toBeNull();
+    }, WAIT);
+    expect(listOf()).toContainElement(document.activeElement as HTMLElement);
+  });
+
+  test("a new comment is written over the threads, not among them: it stays in view as they scroll", () => {
+    renderPanel({
+      ...discussionOf(threadsOnWords(5)),
+      pendingQuote: { text: "the archive is unreachable" },
+    });
+
+    const box: HTMLElement = screen.getByTestId(
+      "postmortem-comment-new-thread",
+    );
+
+    expect(listOf()).not.toContainElement(box);
+    expect(
+      box.compareDocumentPosition(listOf()) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  test("under the postmortem, on a narrow window, there are no counts: the threads are all there, down the page", () => {
+    document.head.querySelector("style:last-of-type")!.textContent = "";
+    renderPanel(discussionOf(threadsOnWords(9)));
+
+    expect(row("above")).toBeNull();
+    expect(row("below")).toBeNull();
+    expect(threadOf(idOf(1))).not.toHaveAttribute("data-on-screen");
+  });
+});
+
+/*
+ * The panel is drawn whenever the postmortem is written, by anyone, and
+ * whenever the comments are read again. A thread is drawn again only when
+ * something in it changed: with 200 of them a letter took a fifth of a
+ * second to show (#16271).
+ */
+describe("only what changed is drawn again (#16271)", () => {
+  // What is asked how long ago it was: every comment, each time it is drawn.
+  let drawn: Array<string> = [];
+  let ago: ReturnType<typeof jest.spyOn>;
+
+  beforeEach(() => {
+    drawn = [];
+    ago = jest
+      .spyOn(OneUptimeDate, "fromNow")
+      .mockImplementation((date: Date): string => {
+        drawn.push(date.toISOString());
+        return "a while ago";
+      }) as never;
+  });
+
+  afterEach(() => {
+    (ago as unknown as { mockRestore: () => void }).mockRestore();
+  });
+
+  const readAgain: (
+    change?: (comments: Array<IncidentPostmortemComment>) => void,
+  ) => PostmortemCommentsState = (
+    change?: (comments: Array<IncidentPostmortemComment>) => void,
+  ): PostmortemCommentsState => {
+    const comments: Array<IncidentPostmortemComment> = DISCUSSION.map(
+      (comment: IncidentPostmortemComment): IncidentPostmortemComment => {
+        return Object.assign(new IncidentPostmortemComment(), comment);
+      },
+    );
+    change?.(comments);
+
+    return {
+      comments: comments,
+      hasLoaded: true,
+      error: "",
+      reload: async (): Promise<void> => {},
+    };
+  };
+
+  const people: ComponentProps["getMentionCandidates"] = async (): Promise<
+    Array<MentionCandidate>
+  > => {
+    return PEOPLE;
+  };
+
+  test("the postmortem written in, and the comments read again as they were: no thread is", () => {
+    const panel: RenderResult = renderPanel({ getMentionCandidates: people });
+
+    // Three open comments, in two threads.
+    expect(drawn).toHaveLength(3);
+
+    panel.rerender(
+      panelOf({
+        getMentionCandidates: people,
+        comments: readAgain(),
+        positions: new Map<string, number>([[THREAD_ON_WORDS, 13]]),
+        onSelectThread: (): void => {},
+        onPendingQuoteDone: (): void => {},
+      }),
+    );
+
+    expect(drawn).toHaveLength(3);
+  });
+
+  test("a reply edited by someone else: its thread is, with what it says now, and no other", () => {
+    const panel: RenderResult = renderPanel({ getMentionCandidates: people });
+
+    drawn = [];
+    panel.rerender(
+      panelOf({
+        getMentionCandidates: people,
+        comments: readAgain(
+          (comments: Array<IncidentPostmortemComment>): void => {
+            comments.find((comment: IncidentPostmortemComment): boolean => {
+              return comment._id === MY_REPLY;
+            })!.note = "Yes, and one replica.";
+          },
+        ),
+      }),
+    );
+
+    expect(threadOf(THREAD_ON_WORDS)).toHaveTextContent(
+      "Yes, and one replica.",
+    );
+    // The two comments of the thread on words.
+    expect(drawn.sort()).toEqual([
+      "2026-12-01T09:00:00.000Z",
+      "2026-12-01T09:30:00.000Z",
+    ]);
+  });
+
+  test("a thread opened, or a reply started: that thread is, and no other", () => {
+    const panel: RenderResult = renderPanel({ getMentionCandidates: people });
+
+    drawn = [];
+    panel.rerender(
+      panelOf({
+        getMentionCandidates: people,
+        activeThreadId: THREAD_ON_WORDS,
+      }),
+    );
+    expect(threadOf(THREAD_ON_WORDS)).toHaveAttribute("data-active", "true");
+    expect(drawn).toHaveLength(2);
+
+    drawn = [];
+    fireEvent.click(
+      within(threadOf(THREAD_ON_ALL)).getByTestId(
+        "postmortem-comment-reply-button",
+      ),
+    );
+    expect(
+      within(threadOf(THREAD_ON_ALL)).getByTestId(
+        "postmortem-comment-reply-text",
+      ),
+    ).toBeVisible();
+    expect(drawn).toEqual(["2026-12-01T08:00:00.000Z"]);
+  });
+
+  test("a minute later every comment says anew how long ago it was written", () => {
+    jest.useFakeTimers();
+
+    try {
+      jest.setSystemTime(new Date("2026-12-01T12:00:20Z"));
+      renderPanel({ getMentionCandidates: people });
+      expect(drawn).toHaveLength(3);
+
+      act(() => {
+        jest.advanceTimersByTime(30 * 1000);
+      });
+      expect(drawn).toHaveLength(3);
+
+      act(() => {
+        jest.advanceTimersByTime(30 * 1000);
+      });
+      expect(drawn).toHaveLength(6);
+    } finally {
+      cleanup();
+      jest.useRealTimers();
+    }
+  });
+
+  test("a reply is saved to the incident the panel is on now, though its thread was drawn before", async () => {
+    const other: string = "33333333-3333-4333-8333-333333333333";
+    const panel: RenderResult = renderPanel({ getMentionCandidates: people });
+
+    panel.rerender(
+      panelOf({
+        getMentionCandidates: people,
+        incidentId: new ObjectID(other),
+      }),
+    );
+    fireEvent.click(
+      within(threadOf(THREAD_ON_ALL)).getByTestId(
+        "postmortem-comment-reply-button",
+      ),
+    );
+    fireEvent.change(screen.getByTestId("postmortem-comment-reply-text"), {
+      target: { value: "Yes, tomorrow." },
+    });
+    fireEvent.click(screen.getByTestId("postmortem-comment-reply-submit"));
+
+    await waitFor(() => {
+      expect(createMock).toHaveBeenCalledTimes(1);
+    }, WAIT);
+    expect(
+      (
+        createMock.mock.calls[0]![0] as { model: IncidentPostmortemComment }
+      ).model.incidentId?.toString(),
+    ).toBe(other);
   });
 });
