@@ -29,9 +29,12 @@ section says how to title a change.
 - A push to the `release` branch starts the release run,
   `.github/workflows/release.yml` ("Push Release Images to Docker Hub and GitHub
   Container Registry"). It refuses a version that already has a GitHub release.
-- The run builds and pushes every image (Docker Hub and GHCR), runs the release
-  E2E suites (SaaS, self-hosted, enterprise) against those images, runs the
-  release before on the database this release migrated
+- The run builds and pushes every image (Docker Hub and GHCR), generates
+  multi-arch CycloneDX SBOMs (`generate-sboms`) and scans them for fixable
+  critical, high or known exploited vulnerabilities
+  (`scan-sbom-vulnerabilities`, see "When the release run fails"), runs the
+  release E2E suites (SaaS, self-hosted, enterprise) against those images, runs
+  the release before on the database this release migrated
   (`test-previous-release-on-new-schema`, see "When the release run fails"),
   updates the release before to this one with the commands people type
   (`test-update-from-previous-release`, see there too), checks that
@@ -428,6 +431,20 @@ Keep `PrioritizeReleaseRuns.sh` running through it. The release is out when
   - "Look for what people had": each line `WRONG:` names something an update to
     this release takes from everybody. That is a failure in the code: fix it in
     the release branch, as in step 5.
+- `scan-sbom-vulnerabilities` failed, and `push-release-tags` and
+  `finalize-github-release` wait for it. It writes a Grype report for every
+  multi-arch release SBOM, uploads `release-vulnerability-reports`, and then
+  runs the same fixable-vulnerability gate as `Build / Vulnerability gate`
+  (`Scripts/Security/ImageVulnerabilities.js gate`). A finding with no fix yet
+  never fails it.
+  - A fixable critical, high or known exploited vulnerability (for example an
+    `arm64`-only finding or an advisory published after the release pull
+    request passed): its run summary names what to upgrade, the Dockerfile or
+    lockfile lines that pin it, and how to clear it. Upgrade it in the release
+    branch (or accept it with a time-bounded entry in
+    `Scripts/Security/image-vulnerability-exceptions.json` when no upstream
+    release fixes it yet), as in step 5.
+  - A transient Grype database or scanner failure: `gh run rerun <run id> --failed`.
 - `docs-screens / Draw every docs screenshot again` failed: a docs screenshot
   no longer shows its page, and `push-release-tags` waits for it. Its log names
   the shots. That is a failure in the code: draw them again in the release

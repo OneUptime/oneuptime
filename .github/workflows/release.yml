@@ -2026,6 +2026,11 @@ jobs:
   #
   # docs-screens is needed for the same reason: a stale docs screenshot holds
   # the tags, the GitHub release and everything after them back (#7510).
+  #
+  # scan-sbom-vulnerabilities is needed so a fixable critical, high or known
+  # exploited vulnerability in any multi-arch image this release built (or a
+  # failed scan) stops the release before `release` tags move, Helm charts
+  # publish, or the GitHub release goes out. Unfixable findings never fail it.
   push-release-tags:
     name: Push release tags before GitHub release
     needs:
@@ -2035,6 +2040,7 @@ jobs:
       - docs-screens
       - merge-core-docker-images
       - home-docker-image-merge
+      - scan-sbom-vulnerabilities
       - test-e2e-release-saas
       - test-e2e-release-self-hosted
       - test-e2e-release-enterprise
@@ -3611,14 +3617,17 @@ jobs:
           retention-days: 30
           overwrite: true
 
-  # A Grype vulnerability report for each SBOM generate-sboms wrote, and a
-  # summary by severity, for the release to attach: a security reviewer reads
-  # what each image carried on the day it shipped. Grype reads the SBOMs, so
-  # no image is pulled again. It reports and fails on nothing it finds; a
-  # failed scan lets the release go out without the reports, as a failed app
-  # build does (finalize-github-release attaches them only when this
-  # succeeded), so a vulnerability database that cannot be reached never
-  # holds a release back.
+  # A Grype vulnerability report for each SBOM generate-sboms wrote, a summary
+  # by severity for the release to attach, and the release's own fixable-
+  # vulnerability gate (Scripts/Security/ImageVulnerabilities.js gate): Grype
+  # reads the multi-arch SBOMs, so no image is pulled again. The reports are
+  # uploaded as an artifact before the gate runs so they stay inspectable if
+  # the gate fails. The gate fails only on fixable critical, high or known
+  # exploited vulnerabilities in shipped product images that
+  # Scripts/Security/image-vulnerability-exceptions.json does not accept
+  # (never on unfixable vulnerabilities); push-release-tags and
+  # finalize-github-release wait for this job so a failure stops the release
+  # before tags move, Helm charts publish, or the GitHub release goes out.
   scan-sbom-vulnerabilities:
     name: Scan the SBOMs for vulnerabilities
     if: github.ref == 'refs/heads/release'
@@ -3628,8 +3637,10 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
         with:
-          sparse-checkout: Scripts/GHA
+          node-version: 26
 
       - name: Download the SBOMs
         uses: actions/download-artifact@v4
@@ -3657,6 +3668,9 @@ jobs:
           if-no-files-found: error
           retention-days: 30
           overwrite: true
+
+      - name: Fail on fixable vulnerabilities
+        run: node Scripts/Security/ImageVulnerabilities.js gate --reports vulnerabilities --require-product-images
 
   # The Android release APK.
   # Required secrets setup guide: packages/MobileApp/docs/RELEASE_SIGNING.md
@@ -4477,6 +4491,7 @@ jobs:
       && needs.draft-github-release.result == 'success'
       && needs.helm-chart-deploy.result == 'success'
       && needs.generate-sboms.result == 'success'
+      && needs.scan-sbom-vulnerabilities.result == 'success'
       && needs.infrastructure-agent-build.result == 'success'
       && needs.oneuptime-cli-release-assets.result == 'success'
       && needs.generate-build-number.result == 'success'
@@ -4529,14 +4544,12 @@ jobs:
         run: node Scripts/Release/AttachReleaseAssets.js --repository "$GITHUB_REPOSITORY" --release-id "$RELEASE_ID" --tag "$VERSION" --when-published skip release-assets/sboms/*.cdx.json
 
       - name: Download the vulnerability reports
-        if: needs.scan-sbom-vulnerabilities.result == 'success'
         uses: actions/download-artifact@v4
         with:
           name: release-vulnerability-reports
           path: release-assets/vulnerabilities
 
       - name: Attach vulnerability reports to release
-        if: needs.scan-sbom-vulnerabilities.result == 'success'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_ID: ${{ needs.draft-github-release.outputs.release_id }}
@@ -4791,9 +4804,9 @@ jobs:
     needs: [read-version, finalize-github-release]
     # Once every job it needs has succeeded, read by name after !cancelled():
     # a plain `if` is `success() && ...`, and success() is false once any job
-    # before this one failed, needed or not. The Android agent's APK, an app
-    # build and the SBOM scan may fail without holding the release back, and
-    # each kept this job from running in 17.1.0 and 17.2.0.
+    # before this one failed, needed or not. The Android agent's APK and an app
+    # build may fail without holding the release back, and each kept this job
+    # from running in 17.1.0 and 17.2.0.
     # Tests/Ops/JobsAfterToleratedFailures.test.js holds every job to this.
     if: >-
       ${{ !cancelled()
@@ -4849,9 +4862,9 @@ jobs:
     needs: [read-version, finalize-github-release]
     # Once every job it needs has succeeded, read by name after !cancelled():
     # a plain `if` is `success() && ...`, and success() is false once any job
-    # before this one failed, needed or not. The Android agent's APK, an app
-    # build and the SBOM scan may fail without holding the release back, and
-    # each kept this job from running in 17.1.0 and 17.2.0.
+    # before this one failed, needed or not. The Android agent's APK and an app
+    # build may fail without holding the release back, and each kept this job
+    # from running in 17.1.0 and 17.2.0.
     # Tests/Ops/JobsAfterToleratedFailures.test.js holds every job to this.
     if: >-
       ${{ !cancelled()
@@ -5100,9 +5113,9 @@ jobs:
     needs: [read-version, finalize-github-release]
     # Once every job it needs has succeeded, read by name after !cancelled():
     # a plain `if` is `success() && ...`, and success() is false once any job
-    # before this one failed, needed or not. The Android agent's APK, an app
-    # build and the SBOM scan may fail without holding the release back, and
-    # each kept this job from running in 17.1.0 and 17.2.0.
+    # before this one failed, needed or not. The Android agent's APK and an app
+    # build may fail without holding the release back, and each kept this job
+    # from running in 17.1.0 and 17.2.0.
     # Tests/Ops/JobsAfterToleratedFailures.test.js holds every job to this.
     if: >-
       ${{ !cancelled()
