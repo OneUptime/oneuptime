@@ -118,9 +118,9 @@ interface CommentsPanelClassNames {
 export const POSTMORTEM_COMMENTS_PANEL_CLASS_NAMES: CommentsPanelClassNames = {
   writing: "xl:max-h-[50dvh] xl:shrink-0 xl:overflow-y-auto",
   above:
-    "relative z-10 hidden h-7 shrink-0 xl:-mt-4 xl:flex [@media(pointer:coarse)]:h-11",
+    "relative z-10 max-xl:hidden h-7 shrink-0 xl:-mt-4 xl:flex [@media(pointer:coarse)]:h-11",
   below:
-    "relative z-10 hidden h-6 shrink-0 xl:order-last xl:flex [@media(pointer:coarse)]:h-11",
+    "relative z-10 max-xl:hidden h-6 shrink-0 xl:order-last xl:flex [@media(pointer:coarse)]:h-11",
   view: "xl:relative xl:-me-3 xl:-ms-6 xl:-mt-1 xl:flex xl:min-h-0 xl:flex-1 xl:flex-col",
   list: "peer bg-white xl:min-h-0 xl:flex-1 xl:overflow-y-auto xl:scroll-py-6 xl:pe-3 xl:ps-6 xl:pt-1 xl:[overflow-anchor:none] xl:[scrollbar-width:thin]",
 };
@@ -129,9 +129,9 @@ export const POSTMORTEM_FULL_SCREEN_COMMENTS_PANEL_CLASS_NAMES: CommentsPanelCla
   {
     writing: "lg:max-h-[50dvh] lg:shrink-0 lg:overflow-y-auto",
     above:
-      "relative z-10 hidden h-7 shrink-0 lg:-mt-4 lg:flex [@media(pointer:coarse)]:h-11",
+      "relative z-10 max-lg:hidden h-7 shrink-0 lg:-mt-4 lg:flex [@media(pointer:coarse)]:h-11",
     below:
-      "relative z-10 hidden h-6 shrink-0 lg:order-last lg:flex [@media(pointer:coarse)]:h-11",
+      "relative z-10 max-lg:hidden h-6 shrink-0 lg:order-last lg:flex [@media(pointer:coarse)]:h-11",
     view: "lg:relative lg:-me-3 lg:-ms-6 lg:-mt-1 lg:flex lg:min-h-0 lg:flex-1 lg:flex-col",
     list: "peer bg-white lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:scroll-py-6 lg:pe-3 lg:ps-6 lg:pt-1 lg:[overflow-anchor:none] lg:[scrollbar-width:thin]",
   };
@@ -142,9 +142,9 @@ export const POSTMORTEM_FULL_SCREEN_COMMENTS_PANEL_CLASS_NAMES: CommentsPanelCla
  * scrolling cost half as much again.
  */
 const FADE_ABOVE_CLASS_NAME: string =
-  "pointer-events-none absolute inset-x-0 top-0 hidden h-5 bg-[linear-gradient(to_bottom,var(--ou-surface-primary),transparent)] peer-data-[more-above=true]:block";
+  "pointer-events-none absolute inset-x-0 top-0 h-5 bg-[linear-gradient(to_bottom,var(--ou-surface-primary),transparent)] peer-[:not([data-more-above=true])]:hidden";
 const FADE_BELOW_CLASS_NAME: string =
-  "pointer-events-none absolute inset-x-0 bottom-0 hidden h-5 bg-[linear-gradient(to_top,var(--ou-surface-primary),transparent)] peer-data-[more-below=true]:block";
+  "pointer-events-none absolute inset-x-0 bottom-0 h-5 bg-[linear-gradient(to_top,var(--ou-surface-primary),transparent)] peer-[:not([data-more-below=true])]:hidden";
 
 const MINUTE_IN_MS: number = 60 * 1000;
 
