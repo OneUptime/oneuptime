@@ -495,6 +495,12 @@ const EVENT_LIBRARY: Record<
     label: "Added as workflow owner",
     description: "You are added as an owner of a workflow.",
   },
+  // Told once when a workflow starts failing, and once when it works again (#14848).
+  [NotificationSettingEventType.SEND_WORKFLOW_FAILING_OWNER_NOTIFICATION]: {
+    label: "Workflow failing",
+    description:
+      "A workflow you own starts failing, and works again. Sent once each time.",
+  },
   [NotificationSettingEventType.SEND_RUNBOOK_OWNER_ADDED_NOTIFICATION]: {
     label: "Added as runbook owner",
     description: "You are added as an owner of a runbook.",
@@ -1018,6 +1024,7 @@ const monitoring: Array<SectionDef> = [
     [
       NotificationSettingEventType.SEND_DASHBOARD_OWNER_ADDED_NOTIFICATION,
       NotificationSettingEventType.SEND_WORKFLOW_OWNER_ADDED_NOTIFICATION,
+      NotificationSettingEventType.SEND_WORKFLOW_FAILING_OWNER_NOTIFICATION,
       NotificationSettingEventType.SEND_RUNBOOK_OWNER_ADDED_NOTIFICATION,
       NotificationSettingEventType.SEND_RUNNER_OWNER_ADDED_NOTIFICATION,
       NotificationSettingEventType.SEND_RUNNER_STATUS_CHANGED_OWNER_NOTIFICATION,
