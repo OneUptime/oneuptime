@@ -28,6 +28,8 @@ const PHONE: { width: number; height: number } = { width: 390, height: 844 };
 
 const ADA: string = "Ada Lovelace";
 const ADA_EMAIL: string = "ada@acme-commerce.example";
+const LONG_NAME: string =
+  "Maximiliana Alexandrina Featherstonehaugh-Cholmondeley of the Platform Reliability Guild";
 const NOT_RECORDED: null = null;
 
 // The fixture's monitors, newest first, and who the list says created each.
@@ -128,6 +130,8 @@ async function open(
     language?: string;
     // Both columns on already, as whoever switched them on finds them.
     isShown?: boolean;
+    // Long names for a monitor and its creator, labels and owners beside.
+    isLongNamed?: boolean;
   } = {},
 ): Promise<void> {
   await page.setViewportSize({
@@ -154,7 +158,7 @@ async function open(
   }
 
   await page.goto(
-    `${MONITORS}&theme=${options.theme || "light"}&lang=${options.language || "en"}`,
+    `${MONITORS}&theme=${options.theme || "light"}&lang=${options.language || "en"}${options.isLongNamed ? "&names=long" : ""}`,
   );
   await settled(page);
 }
@@ -206,15 +210,38 @@ async function titles(page: Page): Promise<Array<string>> {
     });
 }
 
-async function openPicker(page: Page): Promise<Locator> {
-  await page.getByRole("button", { name: "More options" }).first().click();
-  await page.getByRole("menuitem", { name: "Columns", exact: true }).click();
+async function openPicker(
+  page: Page,
+  language: string = "en",
+): Promise<Locator> {
+  await page
+    .getByRole("button", { name: dashboardWord(language, "More options") })
+    .first()
+    .click();
+  await page
+    .getByRole("menuitem", {
+      name: dashboardWord(language, "Columns"),
+      exact: true,
+    })
+    .click();
 
   const dialog: Locator = page.getByRole("dialog");
 
   await expect(dialog.getByTestId("column-customization-list")).toBeVisible();
 
   return dialog;
+}
+
+// Switches both columns on, as a person does: in the column picker.
+async function switchOn(page: Page, language: string = "en"): Promise<void> {
+  const picker: Locator = await openPicker(page, language);
+
+  await picker.getByTestId("column-toggle-createdByUser").check();
+  await picker.getByTestId("column-toggle-createdAt").check();
+  await screenshot(page, "record-creator-picker");
+  await picker.getByTestId("modal-footer-submit-button").click();
+  await expect(picker).toHaveCount(0);
+  await expect(page.getByTestId("record-creator").first()).toBeVisible();
 }
 
 async function openFilters(page: Page): Promise<Locator> {
@@ -272,20 +299,16 @@ test.describe("who created each monitor, and when", () => {
     ).toEqual([]);
 
     const picker: Locator = await openPicker(page);
-    const createdBy: Locator = picker.getByTestId(
-      "column-toggle-createdByUser",
-    );
-    const created: Locator = picker.getByTestId("column-toggle-createdAt");
 
-    await expect(createdBy).not.toBeChecked();
-    await expect(created).not.toBeChecked();
-    await createdBy.check();
-    await created.check();
-    await screenshot(page, "record-creator-picker");
-    await picker.getByTestId("modal-footer-submit-button").click();
+    await expect(
+      picker.getByTestId("column-toggle-createdByUser"),
+    ).not.toBeChecked();
+    await expect(
+      picker.getByTestId("column-toggle-createdAt"),
+    ).not.toBeChecked();
+    await page.keyboard.press("Escape");
     await expect(picker).toHaveCount(0);
-
-    await expect(page.getByTestId("record-creator").first()).toBeVisible();
+    await switchOn(page);
 
     const after: Array<string> = await titles(page);
 
@@ -347,6 +370,57 @@ test.describe("who created each monitor, and when", () => {
     await expectNoSidewaysScroll(page);
     await screenshot(page, "record-creator-list");
   });
+
+  /*
+   * The hard case: every column the list opens with, both of these, a long
+   * name for the monitor and for who created it, five labels and three
+   * owners. A value gives way before the rows scroll under their buttons.
+   */
+  for (const language of ["en", "de"]) {
+    test(`long names are cut short, so the list fits its card at 1280px, in ${language}`, async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      await open(page, {
+        width: 1280,
+        isShown: false,
+        isLongNamed: true,
+        language: language,
+      });
+      await switchOn(page, language);
+      await settled(page);
+
+      const names: Locator = page.getByTestId("record-creator-name");
+
+      await expect(names.first()).toHaveText(LONG_NAME);
+      await expect(page.getByTestId("table-scroll")).toHaveAttribute(
+        "data-overflowing",
+        "false",
+      );
+      await expectNoSidewaysScroll(page);
+
+      const [name, ...boxes] = (await boxesInOneFrame([
+        names.first(),
+        page.getByTestId("card").first(),
+        page
+          .locator(`#${TABLE_ID}-body > tr`)
+          .first()
+          .getByRole("button")
+          .last(),
+      ])) as [FrameBox, FrameBox, FrameBox];
+      const [card, lastButton] = boxes as [FrameBox, FrameBox];
+
+      // One line, whole under the pointer, and the row's buttons on the card.
+      expect(name.height).toBeLessThanOrEqual(24);
+      expect(lastButton.x + lastButton.width).toBeLessThanOrEqual(
+        card.x + card.width,
+      );
+      await screenshot(page, `record-creator-long-1280-${language}`);
+      await names.first().hover();
+      await expect(page.getByRole("tooltip")).toContainText(LONG_NAME);
+    });
+  }
 
   test("the pointer reads who it was in full, and when", async ({
     page,

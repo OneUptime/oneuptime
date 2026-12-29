@@ -35,7 +35,8 @@ The pages:
   card shows four and the fold of five too); with `?data=creators`, monitors
   that say who created them, in every way there is: a person, one who has
   left the project since, an API key, a workflow, an MCP client for a
-  person, OneUptime itself, and one from before it was kept (#22020);
+  person, OneUptime itself, and one from before it was kept (#22020), and
+  with `&names=long` long names for them, labels and owners beside;
 - `/dashboard/<project>/status-pages` - Status Pages (a long name beside a
   column of prose);
 - `/dashboard/<project>/settings/teams` - Settings > Teams (the fixture
@@ -200,7 +201,8 @@ said "Jetzt ausführen". Its screenshots are `data-observability-*.png`.
 the picker offers **Created By** and **Created** switched off, and the list
 asks the server for neither until they are on; each creator is named as its
 record's own page names it, beside a picture where it is a person, on the
-row's one line, with the day under the pointer; the order puts the people
+row's one line, with the day under the pointer; a long name is cut short, so
+the list fits its card at 1280px with both columns on; the order puts the people
 first by name, then the rest a kind at a time; the filter opens from the
 dialog's last row, offers the kinds over the project's people, finds
 someone who has left, and is a chip that a reload keeps and its x takes
@@ -249,10 +251,10 @@ node ModelTables/Fixture/server.js
 Then open
 `http://127.0.0.1:4319/dashboard/10000000-0000-4000-8000-000000000001/incidents`
 (or any page above), adding `?data=rich`, `?data=long`, `?data=labels`,
-`?data=creators` or `?data=empty`, `?services=1` (the first alert is linked to a service as well
-as the cluster and the second to that service alone),
+`?data=creators` (and `&names=long`) or `?data=empty`, `?services=1` (the first alert is linked
+to a service as well as the cluster and the second to that service alone),
 `?states=certificates` (alert states for one label alone, and two alerts
-that have it), `?rows=<n>` (n more rows on every list), `?role=viewer`, `?delay=<ms>` (each
-list read takes this long), `?fail=<table>` (`Incident`, `Monitor`, ... or
+that have it), `?rows=<n>` (n more rows on every list), `?role=viewer`,
+`?delay=<ms>` (each list read takes this long), `?fail=<table>` (`Incident`, `Monitor`, ... or
 `all`), `?lang=de|ja|fa` or `?theme=dark`. `--watch` rebuilds the bundle as
 the sources change.

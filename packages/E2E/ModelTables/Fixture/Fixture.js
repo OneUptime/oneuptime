@@ -77,6 +77,8 @@
  *                     person, someone who has left the project since, an
  *                     API key, a workflow, an MCP client for a person,
  *                     OneUptime itself, and one from before that was kept
+ *   - names=long      with data=creators: long names for a monitor and for
+ *                     who created it, and labels and owners beside them
  *   - states=certificates  the project of OneUptime issue #13775: the steps
  *                     of a certificate's renewal are alert states between
  *                     Acknowledged and Resolved, for the alerts labelled
@@ -249,6 +251,7 @@ const isLong = dataKind === "long";
 const isEmpty = dataKind === "empty";
 const isNumberedLabels = dataKind === "labels";
 const isCreators = dataKind === "creators";
+const isLongNamed = isCreators && params.get("names") === "long";
 /*
  * ?services=1: the first alert is linked to a service as well as the cluster
  * (exercising AffectedResourcesCell's +N popover), and the second to that
@@ -368,7 +371,7 @@ const PEOPLE = [
   user(2, "Grace Hopper", "grace@acme-commerce.example"),
   user(3, "Alan Turing", "alan@acme-commerce.example"),
   // A name longer than its column's 20rem, for the people gallery.
-  ...(isLong
+  ...(isLong || isLongNamed
     ? [
         user(
           4,
@@ -598,11 +601,15 @@ const NUMBERED_LABEL_MONITORS = [
  */
 const TERRAFORM = withProject(new ApiKey());
 TERRAFORM._id = uuid("52000000", 1);
-TERRAFORM.name = "Terraform";
+TERRAFORM.name = isLongNamed
+  ? "terraform-production-eu-west-1-platform-reliability-guild"
+  : "Terraform";
 
 const ONBOARDING = withProject(new Workflow());
 ONBOARDING._id = uuid("53000000", 1);
-ONBOARDING.name = "Customer onboarding";
+ONBOARDING.name = isLongNamed
+  ? "Customer onboarding for every retail tenant of the partner programme"
+  : "Customer onboarding";
 
 function createdBy(record, createdAt, type, creator) {
   record.createdAt = new Date(createdAt);
@@ -618,10 +625,19 @@ function createdBy(record, createdAt, type, creator) {
 
 const CREATOR_MONITORS = [
   createdBy(
-    monitor(1, "Checkout API", "The payment path", MonitorType.API, DEGRADED),
+    monitor(
+      1,
+      isLongNamed
+        ? "Checkout API - request saturation across every replica of the public gateway in eu-west-1 and us-east-2"
+        : "Checkout API",
+      "The payment path",
+      MonitorType.API,
+      DEGRADED,
+      { labels: isLongNamed ? LABELS.slice(0, 5) : [] },
+    ),
     "2026-10-14T09:12:00.000Z",
     RecordActorType.User,
-    PEOPLE[0],
+    PEOPLE[isLongNamed ? 3 : 0],
   ),
   createdBy(
     monitor(
@@ -1217,7 +1233,17 @@ const MONITOR_OWNERS = isRich
         PEOPLE[0],
       ),
     ]
-  : [];
+  : isLongNamed
+    ? PEOPLE.slice(0, 3).map((person, index) => {
+        return ownerUser(
+          MonitorOwnerUser,
+          "monitorId",
+          21 + index,
+          uuid("60000000", 1),
+          person,
+        );
+      })
+    : [];
 
 // ----------------------------------------------------------- status pages
 
