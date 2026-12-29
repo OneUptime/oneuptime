@@ -644,6 +644,7 @@ const incidentStates = {
     name: "Identified",
     color: "#f59e0b",
     order: 2,
+    isCreatedState: false,
     isAcknowledgedState: true,
     isResolvedState: false,
   }),
@@ -651,6 +652,7 @@ const incidentStates = {
     name: "Resolved",
     color: "#10b981",
     order: 3,
+    isCreatedState: false,
     isResolvedState: true,
   }),
 };
@@ -685,6 +687,7 @@ const alertStates = {
     name: "Acknowledged",
     color: "#f59e0b",
     order: 2,
+    isCreatedState: false,
     isAcknowledgedState: true,
     isResolvedState: false,
   }),
@@ -692,6 +695,7 @@ const alertStates = {
     name: "Resolved",
     color: "#10b981",
     order: 3,
+    isCreatedState: false,
     isResolvedState: true,
   }),
 };
