@@ -39,6 +39,7 @@ use uuid::Uuid;
 
 const SPANS: &str = "SpanItemV3";
 const EXCEPTIONS: &str = "ExceptionItemV3";
+const CHANGES: &str = "ChangeEventV1";
 const OLD: &str = "1.4.0";
 const NEW: &str = "1.5.0";
 
@@ -97,7 +98,7 @@ impl Server {
     }
 
     async fn start() -> TestResult<Option<Self>> {
-        Self::with_tables(&[SPANS, EXCEPTIONS]).await
+        Self::with_tables(&[SPANS, EXCEPTIONS, CHANGES]).await
     }
 
     async fn checkout(&self) -> TestResult<Checkout<'_>> {
@@ -217,10 +218,10 @@ fn nanoseconds(at: DateTime<Utc>) -> String {
     at.timestamp_nanos_opt().unwrap_or_default().to_string()
 }
 
-/// A request the service answered in `took` milliseconds, `ago` seconds ago.
-fn request(ago: i64, took: i64, has_failed: bool) -> Value {
+/// A request the service answered in `took` milliseconds, `ago` seconds before `anchor`.
+fn request_at(anchor: DateTime<Utc>, ago: i64, took: i64, has_failed: bool) -> Value {
     let id = Uuid::new_v4().simple().to_string();
-    let start = Utc::now() - Duration::seconds(ago);
+    let start = anchor - Duration::seconds(ago);
     json!({
         "traceId": id,
         "spanId": id[..16],
@@ -230,6 +231,11 @@ fn request(ago: i64, took: i64, has_failed: bool) -> Value {
         "endTimeUnixNano": nanoseconds(start + Duration::milliseconds(took)),
         "status": { "code": if has_failed { 2 } else { 1 } },
     })
+}
+
+/// A request the service answered in `took` milliseconds, `ago` seconds ago.
+fn request(ago: i64, took: i64, has_failed: bool) -> Value {
+    request_at(Utc::now(), ago, took, has_failed)
 }
 
 /// `request`, in which an exception was raised.
@@ -263,13 +269,18 @@ struct Traffic {
 }
 
 impl Traffic {
-    fn spans(&self) -> Vec<Value> {
+    fn spans(&self, anchor: DateTime<Utc>) -> Vec<Value> {
         let mut spans = Vec::new();
         for bucket in 0..self.buckets {
             for number in 0..self.each {
                 let is_slow = number >= self.each - self.slow;
                 let took = self.took + bucket % 5 + number + if is_slow { self.slower } else { 0 };
-                spans.push(request((bucket + 1) * 30, took, number < self.failed));
+                spans.push(request_at(
+                    anchor,
+                    (bucket + 1) * 30,
+                    took,
+                    number < self.failed,
+                ));
             }
         }
         for span in spans.iter_mut().take(self.exceptions) {
@@ -299,9 +310,10 @@ async fn a_release_is_judged_as_the_last_node_build_judged_it() -> TestResult {
     assert_eq!(comparisons.len(), 9);
     for comparison in comparisons {
         let checkout = server.checkout().await?;
+        let anchor = Utc::now();
         for (version, traffic) in [(OLD, &comparison.baseline), (NEW, &comparison.canary)] {
             if let Some(traffic) = traffic {
-                checkout.send(version, &traffic.spans()).await?;
+                checkout.send(version, &traffic.spans(anchor)).await?;
             }
         }
         let versions = json!({ "baseline-version": OLD, "canary-version": NEW });

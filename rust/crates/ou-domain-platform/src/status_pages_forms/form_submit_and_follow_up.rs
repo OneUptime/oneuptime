@@ -1185,7 +1185,11 @@ mod tests {
         PgHookRegistry, PgRow, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
         UserPermission, UserTenantAccessPermission, WorkflowTriggerEmitter,
     };
+    use ou_domain_incidents::hooks::{
+        register_model_hooks as register_incident_hooks, IncidentsHookDeps,
+    };
     use ou_http_kit::ssrf::SsrfPolicy;
+    use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
     use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
     use ou_notifications::email_log::EmailLogRow;
     use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
@@ -2706,6 +2710,23 @@ mod tests {
             is_billing_enabled: false,
             ..PlatformConfig::default()
         };
+        let mut hooks = PgHookRegistry::new();
+        register_base_model_hooks(
+            &mut hooks,
+            &ModelHookDeps::default().with_postgres(pool.clone()),
+        )?;
+        register_incident_hooks(
+            &mut hooks,
+            &IncidentsHookDeps::new(false).with_postgres(pool.clone()),
+        )?;
+        let hooked_service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig {
+                encryption_secret: cfg.encryption_secret.clone(),
+                hooks,
+                ..PgServiceConfig::default()
+            },
+        ));
         let pg_store = Arc::new(PgPlatformStore::new(pool.clone(), &cfg));
         let base_state = PlatformDomainState::in_memory();
         let mut state_val = PlatformDomainState::with_components(
@@ -2713,7 +2734,8 @@ mod tests {
             pg_store,
             base_state.data_source_executor.clone(),
             base_state.oauth_provider.clone(),
-        );
+        )
+        .with_hooked_service(hooked_service);
         state_val.mail_service = Some(mail_service);
         state_val.form_rate_limit = FormRateLimit::new(
             Arc::new(InMemoryRateLimitStore::new()),

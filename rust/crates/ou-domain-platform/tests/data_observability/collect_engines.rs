@@ -951,14 +951,15 @@ async fn clickhouse_collects_with_readonly_fallback_and_against_real_local_click
                 }),
             ));
         }
-        if sql.contains("create_table_query") && sql.contains("engine = 'View'") {
+        if sql.contains("as_select") && sql.contains("engine = 'View'") {
             return Ok(answer(
                 200,
                 &json!({
                     "data": [{
                         "database": "analytics",
                         "name": "ok_events",
-                        "definition": "CREATE VIEW analytics.ok_events AS SELECT id FROM analytics.events"
+                        "definition": "SELECT id FROM analytics.events",
+                        "is_truncated": 0
                     }]
                 }),
             ));

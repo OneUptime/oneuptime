@@ -27,7 +27,7 @@ use ou_ai::store::{LlmLogRecord, LlmLogStatus};
 use ou_ai::{AiLogRequest, AiLogResponse, ProjectLlm};
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
-use ou_data_classifier::ner_model::ScanPlaces;
+use ou_data_classifier::ner_model::{ScanPart, ScanPlaces};
 use ou_db_ch::statement::{format_clickhouse_datetime, format_clickhouse_datetime64};
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::{DbError, InteractionProps, UserPermission, UserTenantAccessPermission};
@@ -1395,6 +1395,22 @@ async fn sampler_pg_reconciler_edges_actions_refusals_and_telemetry_pr_cap() -> 
     assert!(!res1.warnings.is_empty());
 
     // A scan that has read its bytes leaves the other tables to the next one, which goes on there.
+    let total_tables: usize = usize::try_from(
+        sqlx::query_scalar::<_, i64>(
+            r#"SELECT COUNT(*)
+               FROM information_schema.tables t
+               JOIN pg_catalog.pg_namespace n ON n.nspname = t.table_schema
+               JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = t.table_name
+               WHERE t.table_type = 'BASE TABLE'
+                 AND t.table_schema NOT IN ('pg_catalog', 'information_schema')
+                 AND t.table_schema NOT LIKE 'pg\_toast%'
+                 AND t.table_schema NOT LIKE 'pg\_temp\_%'
+                 AND NOT c.relispartition"#,
+        )
+        .fetch_one(&platform.pool)
+        .await?,
+    )?;
+    assert!(total_tables > 5, "expected >5 tables, got {total_tables}");
     let mut setup_bytes = setup.clone();
     setup_bytes.limits.max_tables = 5;
     setup_bytes.limits.max_bytes_total = 1;
@@ -1409,9 +1425,26 @@ async fn sampler_pg_reconciler_edges_actions_refusals_and_telemetry_pr_cap() -> 
     .await?;
     assert!(!res2.is_complete);
     assert_eq!(res2.read_log, [format!("{schema}.customers")]);
+    assert!(
+        res2.warnings.iter().any(|w| {
+            w == &format!(
+                "{} tables were not sampled: the scan reads at most 5 tables.",
+                total_tables - 5
+            )
+        }),
+        "warnings: {:?}",
+        res2.warnings
+    );
     assert_eq!(
         res2.warnings.last().map(String::as_str),
-        Some("The scan read its 1 bytes after 1 of 5 tables.")
+        Some(format!("The scan read its 1 bytes after 1 of {total_tables} tables.").as_str())
+    );
+    assert_eq!(
+        ScanPlaces::read(res2.next_state.as_ref()).part,
+        Some(ScanPart {
+            passed: 1,
+            all: total_tables,
+        })
     );
     let next = sample_database(
         "postgresql",

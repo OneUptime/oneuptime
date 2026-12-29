@@ -12,8 +12,8 @@ use axum::Json;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_base_api::{AuthResolver, PgAuthResolver, PgAuthSettings, SsoCheckStatus};
 use ou_db_pg::{
-    find_table, DbError, InteractionProps, PgRow, PgService, PgServiceConfig, RbacEngine,
-    SqlxPgExecutor, UserTenantAccessPermission, UserType,
+    find_table, DbError, InteractionProps, PgRow, PgService, PgServiceConfig, ProjectPlan,
+    RbacEngine, SqlxPgExecutor, UserTenantAccessPermission, UserType,
 };
 use ou_model_hooks::state_order;
 use serde_json::{json, Map, Value};
@@ -731,16 +731,25 @@ pub(super) async fn hydrate_multi_tenant_permissions(
         .map(|global| global.project_ids.clone())
         .unwrap_or_default();
 
-    let resolver = PgAuthResolver::with_signing_key(
-        pool.clone(),
-        PgAuthSettings {
-            encryption_secret: Some(state.config.encryption_secret.clone()),
-            previous_encryption_secret: state.config.previous_encryption_secret.clone(),
-            billing_enabled: state.config.is_billing_enabled,
-            ..Default::default()
-        },
-        state.config.token_signing_key.clone(),
-    );
+    let owned_resolver;
+    let resolver: &dyn AuthResolver = match state.auth_resolver.as_deref() {
+        Some(resolver) => resolver,
+        None => {
+            owned_resolver = PgAuthResolver::with_signing_key(
+                pool.clone(),
+                PgAuthSettings {
+                    encryption_secret: Some(state.config.encryption_secret.clone()),
+                    previous_encryption_secret: state.config.previous_encryption_secret.clone(),
+                    billing_enabled: state.config.is_billing_enabled,
+                    subscription_plans: state.config.subscription_plans.clone(),
+                    enterprise_edition: state.config.is_enterprise_edition,
+                    ..Default::default()
+                },
+                state.config.token_signing_key.clone(),
+            );
+            &owned_resolver
+        }
+    };
 
     if candidate_project_ids.is_empty() {
         let global = resolver
@@ -753,19 +762,71 @@ pub(super) async fn hydrate_multi_tenant_permissions(
         }
     }
 
-    for pid in candidate_project_ids {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut all_project_ids: Vec<String> = Vec::new();
+    let existing_tenant_ids: Vec<String> = multi_tenant_props
+        .user_tenant_access_permission
+        .keys()
+        .cloned()
+        .collect();
+    for pid in candidate_project_ids.into_iter().chain(existing_tenant_ids) {
         let key = pid.trim().to_ascii_lowercase();
-        if key.is_empty()
-            || multi_tenant_props
-                .user_tenant_access_permission
-                .contains_key(&key)
-        {
+        if !key.is_empty() && seen.insert(key) {
+            all_project_ids.push(pid);
+        }
+    }
+
+    for pid in all_project_ids {
+        let key = pid.trim().to_ascii_lowercase();
+        let has_perms = multi_tenant_props
+            .user_tenant_access_permission
+            .contains_key(&key);
+        let needs_plan = state.config.is_billing_enabled
+            && !multi_tenant_props.is_master_admin
+            && !multi_tenant_props.project_plans.contains_key(&key);
+        if has_perms && !needs_plan {
             continue;
         }
         let Some(project) = resolver.get_project(&pid).await.map_err(map_db_error)? else {
             continue;
         };
         if project.is_blocked && !multi_tenant_props.is_master_admin {
+            if has_perms {
+                multi_tenant_props
+                    .user_tenant_access_permission
+                    .remove(&key);
+            }
+            continue;
+        }
+        if needs_plan {
+            if let Some(plan) = project.current_plan {
+                multi_tenant_props.project_plans.insert(
+                    key.clone(),
+                    ProjectPlan {
+                        plan,
+                        is_subscription_unpaid: project.is_subscription_unpaid,
+                    },
+                );
+            } else {
+                match resolver.get_current_plan(&pid).await {
+                    Ok(Some(plan)) => {
+                        multi_tenant_props.project_plans.insert(key.clone(), plan);
+                    }
+                    Ok(None) => {}
+                    Err(DbError::Database(why)) => {
+                        return Err(map_db_error(DbError::Database(why)));
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            project_id = %pid,
+                            %error,
+                            "header counts leaving out project whose plan cannot be determined"
+                        );
+                    }
+                }
+            }
+        }
+        if has_perms {
             continue;
         }
         if project.requires_sso {
@@ -1113,6 +1174,15 @@ pub(super) async fn dashboard_header_counts(
 
     let service = dashboard_pg_service(pool, &state);
     let mut multi_tenant_props = props.clone();
+    if let (Some(active_pid), Some(plan)) = (props.normalized_tenant_id(), props.current_plan) {
+        multi_tenant_props.project_plans.insert(
+            active_pid,
+            ProjectPlan {
+                plan,
+                is_subscription_unpaid: props.is_subscription_unpaid,
+            },
+        );
+    }
     multi_tenant_props.tenant_id = None;
     multi_tenant_props.is_multi_tenant_request = true;
     multi_tenant_props.is_root = false;

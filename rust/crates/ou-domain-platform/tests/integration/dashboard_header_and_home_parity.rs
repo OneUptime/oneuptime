@@ -4,7 +4,7 @@ use crate::common;
 use crate::common::{member_headers, send_json, user_headers, TestResult};
 use axum::http::{Method, StatusCode};
 use ou_base_api::session_token::{sign_session_token, SessionTokenFields};
-use ou_base_api::{PgAuthResolver, PgAuthSettings};
+use ou_base_api::{PgAuthResolver, PgAuthSettings, SubscriptionPlan};
 use ou_db_pg::{
     find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor,
     UserGlobalAccessPermission,
@@ -19,8 +19,18 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use uuid::Uuid;
 
+const ENTERPRISE_MONTHLY_PLAN_ID: &str = "plan_enterprise_monthly";
+
+fn test_subscription_plans() -> Vec<SubscriptionPlan> {
+    vec![SubscriptionPlan {
+        name: "Enterprise".to_string(),
+        monthly_plan_id: ENTERPRISE_MONTHLY_PLAN_ID.to_string(),
+        yearly_plan_id: "plan_enterprise_yearly".to_string(),
+    }]
+}
+
 fn pg_router(pool: sqlx::PgPool) -> axum::Router {
-    let config = PlatformConfig::default();
+    let config = PlatformConfig::default().with_subscription_plans(test_subscription_plans());
     let pg_store = Arc::new(PgPlatformStore::new(pool, &config));
     let state = Arc::new(PlatformDomainState::with_components(
         config,
@@ -33,12 +43,16 @@ fn pg_router(pool: sqlx::PgPool) -> axum::Router {
 
 async fn insert_project(pool: &sqlx::PgPool, id: Uuid, name: &str) -> TestResult {
     sqlx::query(
-        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdAt", "updatedAt")
-           VALUES ($1, 1, $2, $3, NOW(), NOW())"#,
+        r#"INSERT INTO "Project" (
+               "_id", "version", "name", "slug",
+               "paymentProviderPlanId", "paymentProviderSubscriptionStatus",
+               "createdAt", "updatedAt"
+           ) VALUES ($1, 1, $2, $3, $4, 'active', NOW(), NOW())"#,
     )
     .bind(id)
     .bind(name)
     .bind(format!("p-{}", id.simple()))
+    .bind(ENTERPRISE_MONTHLY_PLAN_ID)
     .execute(pool)
     .await?;
     Ok(())
@@ -1387,6 +1401,244 @@ async fn master_admin_header_counts_and_multi_tenant_reads_scope_to_member_proje
             .count,
         3
     );
+
+    Ok(())
+}
+
+/// Multi-tenant header counts hydrate each project's billing plan when billing is enabled:
+/// paid projects are counted, while unpaid projects and projects without a known plan fail
+/// closed and are excluded. With billing disabled (self-hosted), planless projects count too.
+#[tokio::test]
+async fn header_counts_billing_enabled_counts_paid_and_excludes_unpaid_or_unknown_plan_projects(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+
+    let proj_paid = Uuid::new_v4();
+    let proj_unpaid = Uuid::new_v4();
+    let proj_unknown = Uuid::new_v4();
+    let user_id = Uuid::new_v4();
+    insert_user(&pool, user_id, "billing-user@example.test", "Billing User").await?;
+
+    for (pid, name, plan_id, sub_status) in [
+        (
+            proj_paid,
+            "Paid Co",
+            Some(ENTERPRISE_MONTHLY_PLAN_ID),
+            Some("active"),
+        ),
+        (
+            proj_unpaid,
+            "Unpaid Co",
+            Some(ENTERPRISE_MONTHLY_PLAN_ID),
+            Some("unpaid"),
+        ),
+        (proj_unknown, "No Plan Co", None, None),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "Project" (
+                   "_id", "version", "name", "slug",
+                   "paymentProviderPlanId", "paymentProviderSubscriptionStatus",
+                   "createdAt", "updatedAt"
+               ) VALUES ($1, 1, $2, $3, $4, $5, NOW(), NOW())"#,
+        )
+        .bind(pid)
+        .bind(name)
+        .bind(format!("bp-{}", pid.simple()))
+        .bind(plan_id)
+        .bind(sub_status)
+        .execute(&pool)
+        .await?;
+
+        let team_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'Owners', $3, NOW(), NOW())"#,
+        )
+        .bind(team_id)
+        .bind(pid)
+        .bind(format!("bt-{}", team_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "TeamPermission" ("_id", "version", "projectId", "teamId", "permission", "isBlockPermission", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, 'ProjectOwner', FALSE, NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(pid)
+        .bind(team_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId", "hasAcceptedInvitation", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, $4, TRUE, NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(pid)
+        .bind(team_id)
+        .bind(user_id)
+        .execute(&pool)
+        .await?;
+
+        let state_id = Uuid::new_v4();
+        let sev_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "IncidentState" (
+                   "_id", "version", "projectId", "name", "slug", "color", "order",
+                   "isCreatedState", "isAcknowledgedState", "isResolvedState",
+                   "createdAt", "updatedAt"
+               ) VALUES ($1, 1, $2, 'Created', $3, '#ef4444', 1, TRUE, FALSE, FALSE, NOW(), NOW())"#,
+        )
+        .bind(state_id)
+        .bind(pid)
+        .bind(format!("bis-{}", state_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "IncidentSeverity" (
+                   "_id", "version", "projectId", "name", "slug", "color", "order",
+                   "createdAt", "updatedAt"
+               ) VALUES ($1, 1, $2, 'Critical', $3, '#dc2626', 1, NOW(), NOW())"#,
+        )
+        .bind(sev_id)
+        .bind(pid)
+        .bind(format!("bisev-{}", sev_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        for num in [1, 2] {
+            let inc_id = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO "Incident" (
+                       "_id", "version", "projectId", "title", "slug",
+                       "currentIncidentStateId", "incidentSeverityId",
+                       "incidentNumber", "incidentNumberWithPrefix",
+                       "createdAt", "updatedAt"
+                   ) VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW())"#,
+            )
+            .bind(inc_id)
+            .bind(pid)
+            .bind(format!("{name} inc {num}"))
+            .bind(format!("binc-{}", inc_id.simple()))
+            .bind(state_id)
+            .bind(sev_id)
+            .bind(num)
+            .bind(format!("#{num}"))
+            .execute(&pool)
+            .await?;
+        }
+    }
+
+    let make_router_and_token = |billing_enabled: bool| -> TestResult<(axum::Router, String)> {
+        let config = PlatformConfig {
+            is_billing_enabled: billing_enabled,
+            subscription_plans: test_subscription_plans(),
+            ..PlatformConfig::default()
+        };
+        let signing_key = config.token_signing_key.clone();
+        let resolver = Arc::new(PgAuthResolver::with_signing_key(
+            pool.clone(),
+            PgAuthSettings {
+                encryption_secret: Some(config.encryption_secret.clone()),
+                previous_encryption_secret: config.previous_encryption_secret.clone(),
+                billing_enabled: config.is_billing_enabled,
+                subscription_plans: config.subscription_plans.clone(),
+                enterprise_edition: config.is_enterprise_edition,
+                ..Default::default()
+            },
+            signing_key.clone(),
+        ));
+        let pg_store = Arc::new(PgPlatformStore::new(pool.clone(), &config));
+        let state = Arc::new(
+            PlatformDomainState::with_components(
+                config,
+                Arc::clone(&pg_store) as Arc<dyn PlatformStore>,
+                Arc::new(InMemoryDataSourceExecutor::default()),
+                Arc::new(InMemoryOAuthProvider),
+            )
+            .with_auth_resolver(Arc::clone(&resolver) as Arc<dyn ou_base_api::AuthResolver>),
+        );
+        let router = build_api_router(state, PlatformAuth::new(resolver));
+        Ok((router, signing_key))
+    };
+
+    let (billed_router, signing_key) = make_router_and_token(true)?;
+    let session_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "UserSession" ("_id", "version", "userId", "refreshToken", "refreshTokenExpiresAt", "isRevoked")
+           VALUES ($1, 1, $2, $3, NOW() + interval '1 day', FALSE)"#,
+    )
+    .bind(session_id)
+    .bind(user_id)
+    .bind(session_id.to_string())
+    .execute(&pool)
+    .await?;
+    let tok = sign_session_token(
+        &signing_key,
+        &SessionTokenFields {
+            user_id: user_id.to_string(),
+            email: "billing-user@example.test".to_string(),
+            name: "Billing User".to_string(),
+            timezone: None,
+            is_master_admin: false,
+            is_global_login: true,
+            session_id: session_id.to_string(),
+            signed_in_at_ms: None,
+            last_active_at_ms: None,
+        },
+        chrono::Utc::now().timestamp() - 1,
+        900,
+    );
+    let auth = format!("Bearer {tok}");
+    let paid_str = proj_paid.to_string();
+
+    // Billing enabled: only the 2 incidents in proj_paid are counted; unpaid and planless are excluded.
+    let billed_resp = send_json(
+        &billed_router,
+        Method::POST,
+        "/api/dashboard/header-counts",
+        &[
+            ("authorization", auth.as_str()),
+            ("tenantid", paid_str.as_str()),
+        ],
+        &json!({}),
+    )
+    .await?;
+    assert_eq!(
+        billed_resp.status,
+        StatusCode::OK,
+        "body: {:?}",
+        billed_resp.text()
+    );
+    let billed_body = billed_resp.json()?;
+    assert_eq!(billed_body["incidentsCount"], 2, "{billed_body}");
+
+    // Also works without a tenantid header (all projects hydrated via resolver).
+    let tenantless_resp = send_json(
+        &billed_router,
+        Method::POST,
+        "/api/dashboard/header-counts",
+        &[("authorization", auth.as_str())],
+        &json!({}),
+    )
+    .await?;
+    assert_eq!(tenantless_resp.status, StatusCode::OK);
+    assert_eq!(tenantless_resp.json()?["incidentsCount"], 2);
+
+    // Billing disabled (self-hosted): all 6 incidents across all 3 projects are counted.
+    let (unbilled_router, _) = make_router_and_token(false)?;
+    let unbilled_resp = send_json(
+        &unbilled_router,
+        Method::POST,
+        "/api/dashboard/header-counts",
+        &[
+            ("authorization", auth.as_str()),
+            ("tenantid", paid_str.as_str()),
+        ],
+        &json!({}),
+    )
+    .await?;
+    assert_eq!(unbilled_resp.status, StatusCode::OK);
+    assert_eq!(unbilled_resp.json()?["incidentsCount"], 6);
 
     Ok(())
 }
