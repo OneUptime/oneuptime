@@ -217,10 +217,10 @@ Les réglages propres à l'agent IA se trouvent sous [Agent IA](#agent-ia).
 | --- | --- | --- |
 | Datacenter | `vcenter.datacenter.name` | `vcenter.datacenter.cluster.count`, `vcenter.datacenter.host.count`, `vcenter.datacenter.vm.count`, `vcenter.datacenter.datastore.count`, `vcenter.datacenter.disk.space`, `vcenter.datacenter.cpu.limit`, `vcenter.datacenter.memory.limit` |
 | Cluster | + `vcenter.cluster.name` | `vcenter.cluster.cpu.effective`, `vcenter.cluster.cpu.limit`, `vcenter.cluster.memory.effective`, `vcenter.cluster.memory.limit`, `vcenter.cluster.host.count`, `vcenter.cluster.vm.count`, `vcenter.cluster.vm_template.count`, `vcenter.cluster.vsan.*` (débit, opérations, latence, congestions) |
-| Hôte ESXi | + `vcenter.host.name` (et `vcenter.cluster.name` quand l'hôte est dans un cluster) | `vcenter.host.cpu.usage` / `.capacity` / `.utilization` / `.reserved`, `vcenter.host.memory.usage` / `.utilization` / `.capacity`, `vcenter.host.disk.latency.avg` / `.latency.max` / `.throughput`, `vcenter.host.network.usage` / `.throughput` / `.packet.rate` / `.packet.drop.rate` / `.packet.error.rate`, `vcenter.host.vsan.*` |
+| Hôte ESXi | + `vcenter.host.name` (et `vcenter.cluster.name` quand l'hôte est dans un cluster) | `vcenter.host.cpu.usage` / `.capacity` / `.utilization` / `.reserved`, `vcenter.host.memory.usage` / `.utilization` / `.capacity`, `vcenter.host.disk.latency.avg` / `.latency.max` / `.throughput`, `vcenter.host.network.usage` / `.throughput` / `.packet.rate` / `.packet.drop.rate` / `.packet.error.rate`, `vcenter.host.vsan.*`, `vcenter.host.alarm.count` |
 | Machine virtuelle | + `vcenter.host.name`, `vcenter.vm.name`, `vcenter.vm.id` (UUID d'instance) ; `vcenter.resource_pool.*` ou `vcenter.virtual_app.*` | `vcenter.vm.disk.usage`, `vcenter.vm.disk.utilization`, `vcenter.vm.memory.usage` / `.utilization` / `.ballooned` / `.swapped` / `.swapped_ssd` ; VM allumées uniquement : `vcenter.vm.cpu.usage`, `vcenter.vm.cpu.readiness`, `vcenter.vm.cpu.utilization`, `vcenter.vm.disk.latency.avg` / `.latency.max` / `.throughput`, `vcenter.vm.network.*`, `vcenter.vm.vsan.*` |
 | Modèle de VM | `vcenter.vm_template.name`, `vcenter.vm_template.id` | `vcenter.vm.disk.usage` uniquement |
-| Datastore | + `vcenter.datastore.name` | `vcenter.datastore.disk.usage`, `vcenter.datastore.disk.utilization` |
+| Datastore | + `vcenter.datastore.name` | `vcenter.datastore.disk.usage`, `vcenter.datastore.disk.utilization`, `vcenter.datastore.alarm.count` |
 | Pool de ressources | + `vcenter.resource_pool.name`, `vcenter.resource_pool.inventory_path` | `vcenter.resource_pool.cpu.usage` / `.cpu.shares`, `vcenter.resource_pool.memory.usage` / `.memory.shares` / `.memory.ballooned` / `.memory.swapped` / `.memory.granted` |
 
 Les métriques de comptage et de capacité se déclinent selon des **attributs de point de données**, qui sont précisément ce sur quoi vous filtrez et regroupez dans les critères de moniteur :
@@ -230,6 +230,7 @@ Les métriques de comptage et de capacité se déclinent selon des **attributs d
 | `direction` | `read` / `write` pour le disque, `transmitted` / `received` pour le réseau | Latence et débit disque, débit réseau et taux de paquets |
 | `disk_state` | `available` / `used` | `vcenter.datastore.disk.usage`, `vcenter.vm.disk.usage`, `vcenter.datacenter.disk.space` |
 | `status` | `red` / `yellow` / `green` / `gray` (le statut global de l'objet dans vSphere) | `vcenter.datacenter.cluster.count` / `.host.count` / `.vm.count` |
+| `vcenter.alarm.state` | `red` / `yellow` | `vcenter.host.alarm.count`, `vcenter.datastore.alarm.count` |
 | `power_state` | Hôtes : `on` / `off` / `standby` / `unknown` ; VM : `on` / `off` / `suspended` / `unknown` | `vcenter.datacenter.host.count` / `.vm.count`, `vcenter.cluster.vm.count` |
 | `effective` | `true` / `false` (stockés sous forme de chaînes) | `vcenter.cluster.host.count` |
 | `object` | L'instance de carte réseau, de disque ou de vCPU (comme `vmnic0`) | Séries disque et réseau par périphérique des hôtes et des VM |
@@ -240,7 +241,7 @@ Les unités sont les unités OTLP propres au récepteur, que OneUptime met à l'
 
 OneUptime écrit aussi les débits de swap selon lesquels il évalue chaque VM et chaque pool de ressources, `oneuptime.vmware.vm.memory.swap_out.rate` / `.swap_in.rate` et `oneuptime.vmware.resource_pool.memory.swap_out.rate` / `.swap_in.rate`, à partir de ce qu'envoie le récepteur : voir [Mémoire en swap ne veut pas dire swap en cours](#mémoire-en-swap-ne-veut-pas-dire-swap-en-cours).
 
-`vcenter.host.memory.capacity` est désactivée par défaut en amont ; la configuration fournie l'active, car OneUptime divise par elle pour l'utilisation mémoire des hôtes. Un commentaire dans `otel-collector-config.yaml` liste les autres métriques facultatives (`vcenter.vm.cpu.time`, `vcenter.vm.memory.granted`, `vcenter.host.memory.active`, `vcenter.host.memory.ballooned`, `vcenter.host.memory.granted`, `vcenter.vm.network.broadcast.packet.rate`, `vcenter.vm.network.multicast.packet.rate`) : activez n'importe laquelle de la même manière.
+`vcenter.host.memory.capacity`, `vcenter.host.alarm.count` et `vcenter.datastore.alarm.count` sont désactivées par défaut en amont ; la configuration fournie les active. OneUptime divise par la première pour l'utilisation mémoire des hôtes, et les deux autres disent quels hôtes et quels datastores ont une alarme dans vCenter : elles sont arrivées avec la version 0.167.2 de l'agent, et un agent plus ancien dit seulement à OneUptime combien d'hôtes d'un datacenter ont un problème. Un commentaire dans `otel-collector-config.yaml` liste les autres métriques facultatives (`vcenter.vm.cpu.time`, `vcenter.vm.memory.granted`, `vcenter.host.memory.active`, `vcenter.host.memory.ballooned`, `vcenter.host.memory.granted`, `vcenter.vm.network.broadcast.packet.rate`, `vcenter.vm.network.multicast.packet.rate`) : activez n'importe laquelle de la même manière.
 
 ### État d'alimentation des VM
 
@@ -252,7 +253,7 @@ Le récepteur n'envoie aucune métrique d'état d'alimentation pour une VM. Il e
 
 La page **Vue d'ensemble** répond d'abord à la question « ce vCenter est-il en bonne santé ». Son en-tête dit si les données arrivent et comment va le vCenter : **Sain**, **Dégradé** tant que quelque chose demande un coup d'œil, **Défaillant** tant que quelque chose demande quelqu'un tout de suite, ou **Santé inconnue** tant que le vCenter est déconnecté, car son dernier rapport n'est plus la vérité. Ses puces comptent les datacenters, les clusters, les hôtes ESXi que vCenter joint sur l'ensemble, les VM allumées sur l'ensemble, les modèles et les datastores, et toutes sauf les datacenters ouvrent leur liste.
 
-Vient ensuite **Attention requise** : tout ce qui demande quelqu'un, le plus urgent d'abord, chaque élément avec sa raison et à un pas de sa page. Un hôte ESXi que vCenter ne joint plus, un datastore plein à plus de 90 % et une VM dont l'hôte met la mémoire en swap en ce moment sont critiques. Un hôte occupé à plus de 90 %, un datastore plein à plus de 80 %, une VM qui attend un CPU libre, dont l'hôte reprend la mémoire, ou qui relit de la mémoire en swap ou en garde plus de 1 GiB, un cluster avec des hôtes non effectifs ou sans la mémoire pour en perdre un, et les alarmes que vCenter compte dans chaque datacenter demandent un coup d'œil. Votre projet peut modifier ou désactiver chacun de ces seuils : voir [Règles de santé](#règles-de-santé). Quand rien ne demande d'attention, il n'y a pas de carte.
+Vient ensuite **Attention requise** : tout ce qui demande quelqu'un, le plus urgent d'abord, chaque élément avec sa raison et à un pas de sa page. Un hôte ESXi que vCenter ne joint plus, un datastore plein à plus de 90 % et une VM dont l'hôte met la mémoire en swap en ce moment sont critiques. Un hôte occupé à plus de 90 %, un datastore plein à plus de 80 %, une VM qui attend un CPU libre, dont l'hôte reprend la mémoire, ou qui relit de la mémoire en swap ou en garde plus de 1 GiB, et un cluster avec des hôtes non effectifs ou sans la mémoire pour en perdre un demandent un coup d'œil. Ce que vCenter lui-même signale sur un objet y figure aussi : voir [Problèmes signalés par vCenter](#problèmes-signalés-par-vcenter). Votre projet peut modifier ou désactiver chacun de ces seuils : voir [Règles de santé](#règles-de-santé). Quand rien ne demande d'attention, il n'y a pas de carte.
 
 En dessous viennent les hôtes effectifs, le CPU et la mémoire des hôtes pondérés par la capacité, le datastore le plus plein et le pire temps de CPU ready d'une VM, avec leurs graphiques ; **Hôtes ESXi**, l'état et la charge de chaque hôte à un pas de sa page ; et les plus grands consommateurs.
 
@@ -262,13 +263,27 @@ vCenter ne remonte l'utilisation du CPU et de la mémoire d'un hôte que tant qu
 
 | État | Quand |
 | --- | --- |
-| **Connecté** | vCenter le joint et il remonte ce qu'il utilise. Il demande un coup d'œil tant que son CPU ou sa mémoire est occupé à plus de 90 %. |
+| **Connecté** | vCenter le joint et il remonte ce qu'il utilise. Il demande un coup d'œil tant que son CPU ou sa mémoire est occupé à plus de 90 % ou que vCenter signale un problème sur lui. |
 | **Ne répond pas** | vCenter a perdu le contact avec lui : il a planté, perdu son alimentation ou son réseau de gestion, ou a été déconnecté. Critique : ses VM affichent **Déconnecté** et sont arrêtées, sauf si vSphere HA les a redémarrées ailleurs. |
 | **Hors tension** | Quelqu'un l'a mis hors tension depuis vCenter. Pas un problème en soi. |
 | **En veille** | vSphere DPM l'a mis en veille pour économiser de l'énergie, et le réveille quand le cluster en a besoin. Pas un problème en soi. |
 | **Hors tension ou en veille** | Il ne remonte aucune utilisation, et son datacenter a des hôtes hors tension et d'autres en veille. |
 | **Aucune utilisation signalée** | Il ne remonte aucune utilisation, et ce que compte son datacenter ne dit pas pourquoi. Il demande un coup d'œil. |
 | **Ne remonte plus de données** | vCenter ne l'a pas remonté depuis plus de 15 minutes. |
+
+### Problèmes signalés par vCenter
+
+vCenter déclenche des alarmes sur les hôtes, les VM, les clusters et les datastores, et liste des problèmes de configuration, comme SSH resté activé ou un cluster qui ne peut pas basculer. **Attention requise** nomme l'objet et le problème, sa liste le dit sous le statut de l'objet, les objets touchés d'abord, et la page de l'objet les liste tous sous **Problèmes dans vCenter**. Ce qu'il y a à dire dépend de ce qui collecte le vCenter :
+
+| Collecté par | Ce que dit OneUptime |
+| --- | --- |
+| Une sonde, à partir de la version 19.1.0 | Chaque problème par son nom, si c'est une alarme ou un problème de configuration, critique ou un avertissement, depuis quand, et si quelqu'un l'a pris en compte dans vCenter |
+| L'agent VMware, à partir de la version 0.167.2 | Combien d'alarmes critiques et d'avertissement a chaque hôte et chaque datastore ; pour les VM et les clusters, seulement combien ont un problème critique dans un datacenter |
+| Un agent ou une sonde plus ancien | Combien d'hôtes, de VM et de clusters d'un datacenter ont un problème |
+
+Là où OneUptime ne sait pas lesquels, la liste et la page de l'objet disent comment le savoir : mettez à niveau l'agent, [laissez une sonde collecter le vCenter](/docs/telemetry/vmware-agentless), ou regardez sous _Monitor → Issues and Alarms_ dans le vSphere Client. Le rôle Read-Only suffit pour tout cela.
+
+Ce que OneUptime dit déjà n'est pas dit deux fois : les alarmes d'un hôte que vCenter ne joint plus, les alarmes de CPU et de mémoire d'un hôte occupé et l'alarme d'utilisation d'un datastore plein ne figurent que sous **Problèmes dans vCenter**, tout comme les avertissements d'une VM. OneUptime ne fait que lire les alarmes : prenez-les en compte ou réinitialisez-les dans vCenter.
 
 ### Mémoire en swap ne veut pas dire swap en cours
 
@@ -289,7 +304,7 @@ OneUptime écrit le débit selon lequel il évalue sous forme de métriques prop
 
 ### Règles de santé
 
-Chaque seuil ci-dessus est une règle que votre projet peut modifier : ouvrez **Produits → Infrastructure → VMware**, puis **Paramètres → Règles de santé**. Les règles s'appliquent à chaque vCenter du projet, sauf s'il a des [règles qui lui sont propres](#règles-pour-un-vcenter-un-cluster-un-hôte-ou-une-vm) : **Attention requise**, la page de chaque objet, la colonne Statut et les barres des listes, et la Topologie. Les tuiles de la Vue d'ensemble qui font la moyenne sur les hôtes ou les VM gardent leurs propres seuils. Laissez un seuil vide pour désactiver sa règle. Ce qui n'a pas de seuil est toujours affiché : un hôte que vCenter ne joint plus, un cluster sans la mémoire pour perdre un hôte, et les alarmes que vCenter compte.
+Chaque seuil ci-dessus est une règle que votre projet peut modifier : ouvrez **Produits → Infrastructure → VMware**, puis **Paramètres → Règles de santé**. Les règles s'appliquent à chaque vCenter du projet, sauf s'il a des [règles qui lui sont propres](#règles-pour-un-vcenter-un-cluster-un-hôte-ou-une-vm) : **Attention requise**, la page de chaque objet, la colonne Statut et les barres des listes, et la Topologie. Les tuiles de la Vue d'ensemble qui font la moyenne sur les hôtes ou les VM gardent leurs propres seuils. Laissez un seuil vide pour désactiver sa règle. Ce qui n'a pas de seuil est toujours affiché : un hôte que vCenter ne joint plus, un cluster sans la mémoire pour perdre un hôte, et les problèmes que vCenter signale.
 
 | Carte | Règle | Par défaut |
 | --- | --- | --- |

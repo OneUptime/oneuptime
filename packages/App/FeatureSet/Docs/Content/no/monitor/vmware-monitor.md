@@ -102,7 +102,7 @@ Receiveren `vcenter` sender én OpenTelemetry-ressurs per vSphere-objekt og navn
 | Datalager           | `vcenter.datacenter.name`, `vcenter.datastore.name`                                                                            |
 | Ressurspool         | `vcenter.datacenter.name`, `vcenter.resource_pool.name`, `vcenter.resource_pool.inventory_path` (+ `vcenter.cluster.name` eller `vcenter.host.name`) |
 
-I monitorfiltre og grupperingsnøkler begynner ressursattributter med `resource.` (`resource.vcenter.host.name`), mens datapunktattributter ikke gjør det (`disk_state`, `power_state`, `status`, `effective`, `direction`, `object`, `type`). Det boolske attributtet `effective` lagres som teksten `"true"` eller `"false"`, så filtrer det med teksten. Filtrer på et identitetsattributt for å treffe ett objekt, og grupper etter det for å vurdere hvert objekt for seg.
+I monitorfiltre og grupperingsnøkler begynner ressursattributter med `resource.` (`resource.vcenter.host.name`), mens datapunktattributter ikke gjør det (`disk_state`, `power_state`, `status`, `effective`, `direction`, `object`, `type`, `vcenter.alarm.state`, `vcenter.problem.name`). Det boolske attributtet `effective` lagres som teksten `"true"` eller `"false"`, så filtrer det med teksten. Filtrer på et identitetsattributt for å treffe ett objekt, og grupper etter det for å vurdere hvert objekt for seg.
 
 ## Ferdige varslingsmaler
 
@@ -156,13 +156,13 @@ VM Memory Swapping og Resource Pool Memory Swapped ble tidligere utløst ved alt
 
 ## Innsamlede målinger
 
-Målingene nedenfor er katalogen monitorskjemaet tilbyr: receiverens `vcenter.*`-serier og swapratene OneUptime skriver som `oneuptime.vmware.*`. Enhetene er receiverens egne: `MHz`, `%`, `MiBy` (mebibyte), `By` (byte), `KiBy`, `ms`, `us` (mikrosekunder), `{KiBy/s}`, `By/s` og antall. En måling merket _av som standard_ samles ikke inn før du slår den på i agentens `otel-collector-config.yaml`; den medfølgende konfigurasjonen slår allerede på `vcenter.host.memory.capacity`.
+Målingene nedenfor er katalogen monitorskjemaet tilbyr: receiverens `vcenter.*`-serier og swapratene OneUptime skriver som `oneuptime.vmware.*`. Enhetene er receiverens egne: `MHz`, `%`, `MiBy` (mebibyte), `By` (byte), `KiBy`, `ms`, `us` (mikrosekunder), `{KiBy/s}`, `By/s` og antall. En måling merket _av som standard_ samles ikke inn før du slår den på i agentens `otel-collector-config.yaml`; den medfølgende konfigurasjonen slår allerede på `vcenter.host.memory.capacity`, `vcenter.host.alarm.count` og `vcenter.datastore.alarm.count`.
 
 ### Datasenter
 
 | Måling                              | Enhet               | Beskrivelse                                                                                                                                                    |
 | ------------------------------------ | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `vcenter.datacenter.cluster.count`   | `{clusters}`        | Klynger i datasenteret, delt opp etter `status` (`red` / `yellow` / `green` / `gray`). Summer for totalen; filtrer `status = red` for klynger med en kritisk alarm |
+| `vcenter.datacenter.cluster.count`   | `{clusters}`        | Klynger i datasenteret, delt opp etter `status` (`red` / `yellow` / `green` / `gray`). Summer for totalen; filtrer `status = red` for klynger med et kritisk problem |
 | `vcenter.datacenter.cpu.limit`       | `MHz`               | Total CPU tilgjengelig for datasenteret på tvers av alle ESXi-verter                                                                                           |
 | `vcenter.datacenter.datastore.count` | `{datastores}`      | Datastorer i datasenteret                                                                                                                                      |
 | `vcenter.datacenter.disk.space`      | `By`                | Datastoreplass på tvers av datasenteret, delt opp etter `disk_state` (`used` / `available`). used ÷ (used + available) er lagringsutnyttelsen for hele datasenteret |
@@ -181,6 +181,7 @@ Målingene nedenfor er katalogen monitorskjemaet tilbyr: receiverens `vcenter.*`
 | `vcenter.cluster.memory.limit`      | `By`                          | Totalt fysisk minne for hver ESXi-vert i klyngen                                                                                                             |
 | `vcenter.cluster.vm.count`          | `{virtual_machines}`          | Virtuelle maskiner i klyngen, delt opp etter `power_state`. Summer for totalen; filtrer `power_state = on` for VM-er som kjører                              |
 | `vcenter.cluster.vm_template.count` | `{virtual_machine_templates}` | Maler for virtuelle maskiner i klyngen                                                                                                                       |
+| `vcenter.cluster.problem` | `{problems}` | 1 for hvert problem vCenter melder om på objektet: en utløst alarm eller et konfigurasjonsproblem. Datapunktattributtene `vcenter.problem.name`, `vcenter.problem.type` (`alarm` / `configuration-issue`) og `vcenter.problem.severity` (`critical` / `warning`) sier hvilket. Ingenting sendes så lenge det ikke er noe. Bare en vCenter som samles inn av en sonde, har den |
 
 ### Vert (ESXi)
 
@@ -206,6 +207,8 @@ Målingene nedenfor er katalogen monitorskjemaet tilbyr: receiverens `vcenter.*`
 | `vcenter.host.network.usage`             | `{KiBy/s}`    | Samlet sende- og mottaksrate på tvers av vertens NIC-er, per `object`                                                                                             |
 | `vcenter.host.memory.swap_in.rate`       | `By/s`        | Hvor raskt verten leser swappet minne tilbake fra swapfilene sine, fra vSpheres `mem.swapinRate`, i gjennomsnitt siden forrige innsamling. Sendes bare av en sonde: agentens receiver leser den ikke |
 | `vcenter.host.memory.swap_out.rate`      | `By/s`        | Hvor raskt verten swapper ut minne til swapfilene sine, fra vSpheres `mem.swapoutRate`, i gjennomsnitt siden forrige innsamling. Sendes bare av en sonde |
+| `vcenter.host.alarm.count` | `{alarms}` | Antall alarmer som er utløst i vCenter på ESXi-verten, fordelt etter datapunktattributtet `vcenter.alarm.state` (`red` = kritisk, `yellow` = advarsel). 0 så lenge det ikke er noen. Av som standard oppstrøms; OneUptime-agentens konfigurasjon slår den på fra versjon 0.167.2 |
+| `vcenter.host.problem` | `{problems}` | 1 for hvert problem vCenter melder om på objektet: en utløst alarm eller et konfigurasjonsproblem. Datapunktattributtene `vcenter.problem.name`, `vcenter.problem.type` (`alarm` / `configuration-issue`) og `vcenter.problem.severity` (`critical` / `warning`) sier hvilket. Ingenting sendes så lenge det ikke er noe. Bare en vCenter som samles inn av en sonde, har den |
 
 ### Virtuell maskin
 
@@ -234,6 +237,7 @@ Målingene nedenfor er katalogen monitorskjemaet tilbyr: receiverens `vcenter.*`
 | `vcenter.vm.network.usage`                 | `{KiBy/s}`    | VM-ens samlede sende- og mottaksrate, per `object`                                                                                                                             |
 | `oneuptime.vmware.vm.memory.swap_out.rate` | `By/s`        | Hvor raskt verten swapper ut minnet til VM-en til disk akkurat nå: vSpheres `mem.swapoutRate` der en sonde samler inn vCenteret, ellers regnet ut fra veksten i `vcenter.vm.memory.swapped` mellom to rapporter. Skrives av OneUptime, med et attributt `source` (`vsphere` eller `derived`) |
 | `oneuptime.vmware.vm.memory.swap_in.rate`  | `By/s`        | Hvor raskt VM-en leser det swappede minnet sitt tilbake: vSpheres `mem.swapinRate`, ellers regnet ut fra nedgangen i det swappede minnet. Skrives av OneUptime, med et attributt `source` |
+| `vcenter.vm.problem` | `{problems}` | 1 for hvert problem vCenter melder om på objektet: en utløst alarm eller et konfigurasjonsproblem. Datapunktattributtene `vcenter.problem.name`, `vcenter.problem.type` (`alarm` / `configuration-issue`) og `vcenter.problem.severity` (`critical` / `warning`) sier hvilket. Ingenting sendes så lenge det ikke er noe. Bare en vCenter som samles inn av en sonde, har den |
 
 ### Datastore
 
@@ -241,6 +245,8 @@ Målingene nedenfor er katalogen monitorskjemaet tilbyr: receiverens `vcenter.*`
 | ------------------------------------ | ----- | -------------------------------------------------------------------------------------------------------------------------------------------- |
 | `vcenter.datastore.disk.usage`       | `By`  | Plass på datastoren, delt opp etter `disk_state` (`used` / `available`). used + available er datastorens kapasitet                         |
 | `vcenter.datastore.disk.utilization` | `%`   | Prosentandel (0–100) av datastorens kapasitet som er i bruk. En full datastore setter hver VM som skriver til den, på pause, så varsle i god tid før 100 % |
+| `vcenter.datastore.alarm.count` | `{alarms}` | Antall alarmer som er utløst i vCenter på datastoren, fordelt etter datapunktattributtet `vcenter.alarm.state` (`red` = kritisk, `yellow` = advarsel). 0 så lenge det ikke er noen. Av som standard oppstrøms; OneUptime-agentens konfigurasjon slår den på fra versjon 0.167.2 |
+| `vcenter.datastore.problem` | `{problems}` | 1 for hvert problem vCenter melder om på objektet: en utløst alarm eller et konfigurasjonsproblem. Datapunktattributtene `vcenter.problem.name`, `vcenter.problem.type` (`alarm` / `configuration-issue`) og `vcenter.problem.severity` (`critical` / `warning`) sier hvilket. Ingenting sendes så lenge det ikke er noe. Bare en vCenter som samles inn av en sonde, har den |
 
 ### Ressurspool
 

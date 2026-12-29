@@ -30,8 +30,9 @@ Om de paar minuten meldt de sonde zich bij vCenter aan met het account dat u heb
 | Grootste vCenter | Ongeveer 48 MiB aan metrieken per verzameling | Geen limiet |
 | ESXi-syslog en de AI-agent | Niet inbegrepen | Inbegrepen |
 | Of een VM nu swapt | De eigen swapsnelheden van vSphere (`mem.swapoutRate`, `mem.swapinRate`) | Berekend uit hoe het geswapte geheugen tussen twee meldingen verandert |
+| Problemen die vCenter meldt | Elk bij naam, alarmen en configuratieproblemen | Hoeveel alarmen elke host en elke datastore heeft |
 
-Beide verzenden dezelfde gegevens, en een sonde voegt de eigen swapsnelheden van vSphere toe, die de collector van de agent niet kan lezen: zie [Geswapt geheugen betekent niet dat er geswapt wordt](/docs/telemetry/vmware#geswapt-geheugen-betekent-niet-dat-er-geswapt-wordt). U kunt een vCenter op elk moment van de een naar de ander overzetten op de pagina **Instellingen**.
+Beide verzenden dezelfde gegevens, en een sonde voegt de eigen swapsnelheden van vSphere toe, die de collector van de agent niet kan lezen: zie [Geswapt geheugen betekent niet dat er geswapt wordt](/docs/telemetry/vmware#geswapt-geheugen-betekent-niet-dat-er-geswapt-wordt). Een sonde noemt ook de alarmen en configuratieproblemen die vCenter meldt bij naam, terwijl de agent alleen alarmen telt: zie [Problemen die vCenter meldt](/docs/telemetry/vmware#problemen-die-vcenter-meldt). U kunt een vCenter op elk moment van de een naar de ander overzetten op de pagina **Instellingen**.
 
 ## Voordat u begint
 
