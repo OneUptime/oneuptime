@@ -132,9 +132,13 @@ the web build does not use the module.
   ./gradlew :page-alarm:compileReleaseKotlin :page-alarm:testReleaseUnitTest :expo:compileReleaseKotlin
   ```
 
-  `testReleaseUnitTest` runs `AlarmRulesTest`; `:expo:compileReleaseKotlin`
-  compiles the module list Expo generates, which names `PageAlarmModule`. The
-  **MobileApp Android Modules** workflow runs them for every change here.
+  `testReleaseUnitTest` runs `AlarmRulesTest`, plain Kotlin, and two suites
+  that Robolectric runs with Android's own notification code (it fetches 200 MB
+  the first time): `PagePresentationDelegateTest`, from a push to the
+  notification Android gets, and `PageRingerTest`. They ask Android whether it
+  would play the page. `:expo:compileReleaseKotlin` compiles the module list
+  Expo generates, which names `PageAlarmModule`. The **MobileApp Android
+  Modules** workflow runs them for every change here.
 
 ## On a device
 

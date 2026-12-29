@@ -68,7 +68,7 @@ internal class PageRinger(private val context: Context) {
       .putExtra(EXTRA_PAGE, silenced(page))
       .putExtra(EXTRA_ENDS_AT, SystemClock.elapsedRealtime() + LIMIT_MS)
 
-    return Notification.Builder.recoverBuilder(context, page)
+    return changed(page)
       .setTimeoutAfter(LIMIT_MS)
       .setDeleteIntent(
         PendingIntent.getBroadcast(context, 0, limit, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
@@ -113,7 +113,7 @@ internal class PageRinger(private val context: Context) {
 
   /** The same notification without its sound and vibration, and without a limit. */
   fun silenced(notification: Notification): Notification =
-    Notification.Builder.recoverBuilder(context, notification)
+    changed(notification)
       .setTimeoutAfter(0)
       .setDeleteIntent(null)
       // How androidx silences one: its sound is left to the summary of its group, and the group has none.
@@ -121,6 +121,11 @@ internal class PageRinger(private val context: Context) {
       .setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY)
       .build()
       .apply { flags = flags and Notification.FLAG_INSISTENT.inv() }
+
+  // Of a copy: Android's builder changes the very notification it is given, and the page that rings would become the
+  // silent one that is made from it.
+  private fun changed(notification: Notification): Notification.Builder =
+    Notification.Builder.recoverBuilder(context, notification.clone())
 
   private fun ringingPages() =
     manager.activeNotifications.filter { it.notification.flags and Notification.FLAG_INSISTENT != 0 }
