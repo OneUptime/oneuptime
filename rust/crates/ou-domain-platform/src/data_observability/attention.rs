@@ -11,6 +11,7 @@
 //! project has, and each is then judged as its reader sees it.
 
 use crate::data_observability::circuit_breaker::{describe_stop, read_stop_reasons, StopReason};
+use crate::data_observability::issue_dismissals::{Dismissal, Dismissals, IssueId};
 use crate::data_observability::pipeline_schedule::{
     data_pipeline_lateness, DataPipelineTimeliness, MAX_LATENESS_WATCH_IN_SECONDS,
 };
@@ -39,7 +40,7 @@ const ALERTS_PER_READ: u32 = 2_000;
 const MAX_LATE_TABLES_READ: u32 = 50_000;
 
 /// A kind of thing that needs someone (`DataAttentionKind`), worst first.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum AttentionKind {
     /// A database's last collection failed.
     CollectionFailed,
@@ -147,6 +148,8 @@ pub struct AttentionItem {
     pub data_reconciliation_id: Option<Uuid>,
     /// The open alert about it that its reader may see.
     pub alert: Option<AttentionAlert>,
+    /// Who dismissed it, and when.
+    pub dismissal: Option<Dismissal>,
 }
 
 impl AttentionItem {
@@ -165,13 +168,35 @@ impl AttentionItem {
             data_product_id: None,
             data_reconciliation_id: None,
             alert: None,
+            dismissal: None,
         }
+    }
+
+    /// Which issue it is: what a dismissal of it names.
+    pub fn issue(&self) -> Option<IssueId> {
+        let record = match self.kind {
+            AttentionKind::CollectionFailed => self.data_store_id,
+            AttentionKind::TableLate => self.data_asset_id,
+            AttentionKind::PipelineFailed
+            | AttentionKind::PipelineStopped
+            | AttentionKind::PipelineLate => self.data_pipeline_id,
+            AttentionKind::CheckFailing | AttentionKind::CheckCouldNotRun => self.data_check_id,
+            AttentionKind::DataProductLate => self.data_product_id,
+            AttentionKind::ReconciliationDrifted | AttentionKind::ReconciliationCouldNotRun => {
+                self.data_reconciliation_id
+            }
+        };
+        record.map(|record| IssueId {
+            kind: self.kind,
+            record,
+        })
     }
 
     /// The item, as the pages read it.
     pub fn to_json(&self) -> Value {
         let id = |id: Option<Uuid>| id.map(|id| id.to_string());
         json!({
+            "id": self.issue().map(|issue| issue.to_string()),
             "kind": self.kind.as_str(),
             "name": self.name,
             "where": self.place,
@@ -185,6 +210,7 @@ impl AttentionItem {
             "dataProductId": id(self.data_product_id),
             "dataReconciliationId": id(self.data_reconciliation_id),
             "alert": self.alert.as_ref().map(AttentionAlert::to_json),
+            "dismissal": self.dismissal.as_ref().map(Dismissal::to_json),
         })
     }
 }
@@ -593,9 +619,11 @@ pub async fn health_of_checks(
 /// What needs someone, with what it was worked out from (`DataObservabilityAttention`).
 #[derive(Debug, Clone, Default)]
 pub struct Attention {
-    /// Every item, worst first.
+    /// Every item nobody dismissed, worst first.
     pub items: Vec<AttentionItem>,
-    /// The checks failing.
+    /// The ones somebody did, worst first.
+    pub dismissed: Vec<AttentionItem>,
+    /// The checks failing, dismissed or not.
     pub failing_check_count: usize,
     /// The checks a person made: a reconciliation's own two, and dbt's tests, are not counted.
     pub check_count: u64,
@@ -620,7 +648,8 @@ pub async fn read_attention(
     let product_columns = columns(&["_id", "name", "statusChangedAt"]);
     let reconciliation_columns =
         columns(&["_id", "name", "status", "statusMessage", "statusChangedAt"]);
-    let (pipelines, pipeline_count, checks, check_count, products, reconciliations) = tokio::join!(
+    let (dismissals, pipelines, pipeline_count, checks, check_count, products, reconciliations) = tokio::join!(
+        Dismissals::as_far_as_known(pool, scope.project_id),
         read_pipelines(service, pool, scope, now),
         count(
             service,
@@ -757,6 +786,12 @@ pub async fn read_attention(
     }
     add_open_alerts(service, pool, scope, items).await;
     sort_attention_items(items);
+    for item in items.iter_mut() {
+        item.dismissal = item.issue().and_then(|issue| dismissals.of(issue)).cloned();
+    }
+    (attention.dismissed, attention.items) = std::mem::take(items)
+        .into_iter()
+        .partition(|item| item.dismissal.is_some());
     attention
 }
 

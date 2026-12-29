@@ -97,6 +97,8 @@ const NAMES_ALONE: Array<string> = [
   "packages/App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/SkipLayerUserModal.tsx",
   // An upcoming shift's Get cover: a menu of its policies.
   "packages/App/FeatureSet/Dashboard/src/Components/OnCallPolicy/CalendarFeed/UpcomingShiftRow.tsx",
+  // An override added from a schedule: the policies that use it, under "Applies to".
+  "packages/App/FeatureSet/Dashboard/src/Components/OnCallPolicy/UserOverrides/ScheduleOverrideScopePicker.tsx",
 ];
 
 /*

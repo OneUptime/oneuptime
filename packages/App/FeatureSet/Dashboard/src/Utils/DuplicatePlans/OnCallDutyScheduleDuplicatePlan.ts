@@ -11,7 +11,7 @@ const OnCallDutyScheduleDuplicatePlan: DuplicatePlan<OnCallDutyPolicySchedule> =
   {
     modelType: OnCallDutyPolicySchedule,
     description: translationKey(
-      "The copy has this schedule's layers and the people in them. Owners, calendar links and its place in on-call policies stay with the original.",
+      "The copy has this schedule's layers and their people. Owners, overrides, calendar links and its place in on-call policies stay with the original.",
     ),
     fields: [
       getCopyNameField<OnCallDutyPolicySchedule>(

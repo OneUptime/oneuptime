@@ -181,7 +181,7 @@ RUN node /usr/src/Common/UI/esbuild-precompress.js --check \
 RUN node -r ts-node/register/transpile-only render-pages.js /usr/src/app
 
 # ---------------------------------------------------------------------------
-# The Community server, as rust/Dockerfile.oneuptime builds it.
+# The Community server.
 # ---------------------------------------------------------------------------
 FROM ${RUST_IMAGE} AS binary
 
@@ -190,6 +190,8 @@ RUN apt-get update -qq && apt-get install -y -qq pkg-config libssl-dev && rm -rf
 # The telemetry write-ahead log's directory (TELEMETRY_WAL_DIR), which the
 # runtime stage gives the app's user (#14872).
 RUN mkdir -p /var/lib/oneuptime/telemetry-wal
+# Cargo's settings for rust/ and ee/Rust/.
+COPY .cargo/ ./.cargo/
 COPY rust/ ./rust/
 WORKDIR /src/rust
 ARG CARGO_BUILD_JOBS=8
@@ -206,9 +208,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 # installs Alpine's. These are Debian's, from PostgreSQL's own apt repository,
 # which the postgres image has: in /usr/lib/postgresql/<major>/bin, where
 # ee/Server/Backup/Postgres/PostgresTools.ts looks for them too. Each is
-# copied with the libraries it loads onto distroless, as
-# rust/Dockerfile.oneuptime copies ping, but for those distroless has
-# (glibc's, libgcc's, libstdc++ and OpenSSL), which stay as it has them: the
+# copied with the libraries it loads onto distroless, but for those distroless
+# has (glibc's, libgcc's, libstdc++ and OpenSSL), which stay as it has them: the
 # binary loads them as well.
 # ---------------------------------------------------------------------------
 FROM ${POSTGRES_TOOLS_IMAGE} AS postgres-tools

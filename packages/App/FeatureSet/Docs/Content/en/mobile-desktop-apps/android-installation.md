@@ -110,11 +110,16 @@ Android opens its **Do Not Disturb access** list. Turn the access on for OneUpti
 
 ### Choose an alarm sound
 Tap **Alarm Sound** under the switch. Besides the phone's own sound, it offers Klaxon, Siren, Digital alarm, Smoke alarm and Rising alarm, which starts soft and gets louder. Press play beside a sound to hear it. A critical page plays at the phone's alarm volume, so keep that turned up.
+
+### Ring until you answer
+A page plays its sound once. Turn on **Ring Until Answered** under the alarm sound, and it keeps ringing until you open or dismiss it, for up to 10 minutes.
 :::
 
 Only on-call pages ring through, and only from steps of How to Reach Me set to **Critical alert**, the default. A step set to **Standard** follows the phone's settings whatever the switch says, so you can be woken for a critical incident and paged quietly for a minor one. Send a **Test Notification** with the phone silenced the way you silence it at night, to hear what a page will do.
 
 In versions newer than 1.8.0, a critical page rings as an alarm, so you also hear it on a phone set to vibrate or silent. Up to 1.8.0 it rings through Do Not Disturb only: update the app.
+
+**Ring Until Answered** needs a version newer than 1.8.0 too. The ringing also stops when you open or use the app or pull down the notification shade, and when another app's notification makes a sound. After 10 minutes the page stays in the shade without ringing.
 
 > [!IMPORTANT]
 > A Samsung phone plays no notification sound at all on **Mute** or **Vibrate**, so no page rings then. For a quiet night, keep it on **Sound** and turn on **Do not disturb**, or a Mode such as Sleep, with alarms allowed in it. The app's **Settings** say so while the phone is on Mute or Vibrate.

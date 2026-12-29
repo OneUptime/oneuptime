@@ -7,6 +7,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import PaginationUtil from "Common/UI/Components/Pagination/PaginationUtil";
 import TelemetryViewer from "Common/UI/Components/TelemetryViewer/TelemetryViewer";
 import ExceptionSavedView from "Common/Models/DatabaseModels/ExceptionSavedView";
 import TelemetrySavedViewState from "Common/Types/Telemetry/TelemetrySavedViewState";
@@ -2195,6 +2196,8 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
     const isNewest: () => boolean = (): boolean => {
       return listReadSequenceRef.current === sequence;
     };
+    // The list is read again at another page: its loader stays up for it.
+    let isReadElsewhere: boolean = false;
 
     setIsLoading(true);
     setError("");
@@ -2216,6 +2219,21 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
         return;
       }
 
+      // A page past the end is empty: the last one with rows is read instead.
+      const pageToReadInstead: number | undefined =
+        PaginationUtil.getPageBeforeEmptyPage({
+          currentPageNumber: page,
+          itemsOnPage: pageSize,
+          itemsOnCurrentPage: (result.data || []).length,
+          totalItemsCount: result.count,
+        });
+
+      if (pageToReadInstead !== undefined) {
+        isReadElsewhere = true;
+        setPage(pageToReadInstead);
+        return;
+      }
+
       setExceptions(result.data || []);
       setListWindow(readWindow);
       setListQuery(query);
@@ -2229,7 +2247,7 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
       setError(API.getFriendlyMessage(err));
     } finally {
       // Only the newest read ends the loading: the list waits for its answer.
-      if (isNewest()) {
+      if (isNewest() && !isReadElsewhere) {
         setIsLoading(false);
       }
     }

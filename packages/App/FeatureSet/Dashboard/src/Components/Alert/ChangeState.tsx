@@ -68,6 +68,10 @@ import { getDeclareIncidentFromAlertAction } from "./DeclareIncidentFromAlert";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import ResolvedStateUtil from "Common/Utils/ResolvedState";
 import AcknowledgedStateUtil from "Common/Utils/AcknowledgedState";
+import StateLabelsUtil, {
+  ONLY_FOR_LABELS_SELECT,
+  RecordLabels,
+} from "Common/Utils/StateLabels";
 import { StateListType } from "Common/Utils/StateOrder";
 import { getEventEndDateForCurrentState } from "../../Utils/EventDuration";
 import {
@@ -94,6 +98,12 @@ export interface ComponentProps {
    */
   states?: Array<AlertState> | undefined;
   stateTimeline?: Array<AlertStateTimeline> | undefined;
+  /*
+   * The alert's labels, as the page read them: a state that is only for
+   * others is none of its buttons, not in its menu and no step of its track
+   * (Common/Utils/StateLabels, #13775). Without them every state is.
+   */
+  labels?: RecordLabels;
   eventNumber?: string | undefined;
   title?: string | undefined;
   eventStartsAt?: Date | undefined;
@@ -275,6 +285,7 @@ const ChangeAlertState: FunctionComponent<ComponentProps> = (
           color: true,
           order: true,
           isArchived: true,
+          ...ONLY_FOR_LABELS_SELECT,
         },
         sort: {
           order: SortOrder.Ascending,
@@ -544,6 +555,7 @@ const ChangeAlertState: FunctionComponent<ComponentProps> = (
     kind: EventStateKind.Alert,
     states: alertStates,
     currentStateId: currentAlertState?.id?.toString(),
+    labels: props.labels,
     translator: translator,
   });
 
@@ -700,7 +712,11 @@ const ChangeAlertState: FunctionComponent<ComponentProps> = (
     <Fragment>
       {liveRegion}
       <EventStatusPanel
-        states={alertStates.map((state: AlertState): EventStateItem => {
+        states={StateLabelsUtil.getStatesOfferedOn<AlertState>({
+          states: alertStates,
+          labels: props.labels,
+          currentStateId: currentAlertState?.id?.toString(),
+        }).map((state: AlertState): EventStateItem => {
           return {
             id: state.id?.toString() || "",
             name: state.name || "",

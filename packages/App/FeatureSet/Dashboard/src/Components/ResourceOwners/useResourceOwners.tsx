@@ -27,6 +27,7 @@ import useLiveRefresh, {
 } from "Common/UI/Utils/UseLiveRefresh";
 import PermissionGate from "Common/UI/Utils/PermissionGate";
 import ProjectUtil from "Common/UI/Utils/Project";
+import RememberedFilters from "Common/UI/Utils/RememberedFilters";
 import TableFilterUrlState from "Common/UI/Utils/TableFilterUrlState";
 import React, {
   ReactElement,
@@ -58,7 +59,9 @@ import { ResourceFacet } from "./ResourceFacet";
 import { FacetColumnQuery, buildFacetColumnQuery } from "./FacetColumnQuery";
 import {
   OPTION_FACET_OPERATORS,
+  getPicksNotFound,
   isTypedValueFacetKind,
+  markPicksNotFound,
 } from "./FilterChipDropdownTypes";
 import { ResourceOwnerEntry } from "./OwnerEntry";
 import { isOwnerFilterRefused as isOwnerTablesFilterRefused } from "./OwnerFilterPermission";
@@ -76,9 +79,12 @@ import {
 import {
   OwnerChipCandidate,
   OwnerChipViewer,
+  OwnerPicksRead,
   PickedOwners,
   getOwnerChipKnownOptions,
   getOwnerChipOption,
+  getOwnerKey,
+  getOwnerPicksNotFound,
   getOwnerQuickPickOptions,
   getPickedOwners,
   getResolvedOwnerChipOptions,
@@ -1071,6 +1077,52 @@ const useResourceOwners: <TResource extends BaseModel>(
     return map;
   }, [extraFacets]);
 
+  /*
+   * Set by a change made by hand, until the change is in the address: a page
+   * that remembers its list's filters keeps them then (RememberedFilters).
+   * A link's selection, and one put right as it is read, are not.
+   */
+  const isChangedByHandRef: React.MutableRefObject<boolean> =
+    React.useRef<boolean>(false);
+
+  const changedByHand: () => void = useCallback((): void => {
+    isChangedByHandRef.current = true;
+  }, []);
+
+  /*
+   * Whether the chips still hold what the reader left another day (#16266),
+   * not what a link or a saved view set. A record they name that is gone
+   * since - deleted, or out of the reader's reach - is then taken out of its
+   * chip once it is looked up: nobody asked for it today, and it would hide
+   * what there is behind a filter nobody can pick any more. A link's and a
+   * saved view's stay, drawn "No longer available", to keep or take out.
+   */
+  const isRememberedRef: React.MutableRefObject<boolean> =
+    React.useRef<boolean>(RememberedFilters.isRestored(persistKey));
+
+  const takeOutGonePicks: (
+    gone: Array<string>,
+    updatePicks: (update: (picks: Array<string>) => Array<string>) => void,
+  ) => void = useCallback(
+    (
+      gone: Array<string>,
+      updatePicks: (update: (picks: Array<string>) => Array<string>) => void,
+    ): void => {
+      if (!isRememberedRef.current || gone.length === 0) {
+        return;
+      }
+
+      // What is left is what is remembered from now on.
+      changedByHand();
+      updatePicks((picks: Array<string>): Array<string> => {
+        return picks.filter((pick: string): boolean => {
+          return !gone.includes(pick);
+        });
+      });
+    },
+    [changedByHand],
+  );
+
   /**
    * Set one facet's values and operator together, clearing anything it conflicts
    * with.
@@ -1089,6 +1141,8 @@ const useResourceOwners: <TResource extends BaseModel>(
       values: Array<string>,
       operator: FilterOperator,
     ): void => {
+      changedByHand();
+
       const conflicting: Array<string> = facetConflicts[facetKey] || [];
       const facet: ResourceFacet = facetByKey[facetKey] || {
         key: facetKey,
@@ -1126,7 +1180,7 @@ const useResourceOwners: <TResource extends BaseModel>(
         return next;
       });
     },
-    [facetConflicts, facetByKey],
+    [changedByHand, facetConflicts, facetByKey],
   );
 
   const setFacetSelection: (
@@ -1171,6 +1225,7 @@ const useResourceOwners: <TResource extends BaseModel>(
   );
 
   const clearAllFacets: () => void = useCallback((): void => {
+    changedByHand();
     setSelectedOwnerKeys([]);
     setSelectedLabelIds([]);
     setFacetSelections({});
@@ -1325,12 +1380,21 @@ const useResourceOwners: <TResource extends BaseModel>(
         ),
       );
 
+      const read: OwnerPicksRead = {
+        picked: picked,
+        found: found.flat().map(toOwnerChipCandidate),
+      };
+
+      takeOutGonePicks(
+        getOwnerPicksNotFound(read).map(getOwnerKey),
+        setSelectedOwnerKeys,
+      );
+
       // Picks no longer in the project are named as the owners picker names them.
       return [
         ...known,
         ...getResolvedOwnerChipOptions({
-          picked: picked,
-          found: found.flat().map(toOwnerChipCandidate),
+          ...read,
           unknownNames: {
             user:
               translateText(
@@ -1346,7 +1410,7 @@ const useResourceOwners: <TResource extends BaseModel>(
         }),
       ];
     },
-    [ownerChipKnownOptions],
+    [ownerChipKnownOptions, takeOutGonePicks],
   );
 
   /**
@@ -1416,37 +1480,40 @@ const useResourceOwners: <TResource extends BaseModel>(
         return [];
       }
 
-      try {
-        const result: ListResult<Label> = await ModelAPI.getList<Label>({
-          modelType: Label,
-          query: {
-            projectId: projectId,
-            _id: new Includes(ids),
-          } as Query<Label>,
-          limit: ids.length,
-          skip: 0,
-          select: {
-            _id: true,
-            name: true,
-            color: true,
-            ...getSharedNameSelect(Label),
-          },
-          sort: {},
-        });
-        return result.data.map((l: Label) => {
-          const label: string = l.name?.toString() || "";
+      // A read that fails reaches the chip, which keeps what it holds.
+      const result: ListResult<Label> = await ModelAPI.getList<Label>({
+        modelType: Label,
+        query: {
+          projectId: projectId,
+          _id: new Includes(ids),
+        } as Query<Label>,
+        limit: ids.length,
+        skip: 0,
+        select: {
+          _id: true,
+          name: true,
+          color: true,
+          ...getSharedNameSelect(Label),
+        },
+        sort: {},
+      });
+      const options: Array<FilterChipDropdownOption> = markPicksNotFound(
+        ids,
+        result.data.map((l: Label): FilterChipDropdownOption => {
           return {
             value: l._id as string,
-            label: label,
+            label: l.name?.toString() || "",
             color: l.color?.toString() || "#9ca3af",
             sharedName: getSharedNameFacts(l),
           };
-        });
-      } catch {
-        return [];
-      }
+        }),
+      );
+
+      takeOutGonePicks(getPicksNotFound(options), setSelectedLabelIds);
+
+      return options;
     },
-    [],
+    [takeOutGonePicks],
   );
 
   const filterBar: ReactElement = useMemo((): ReactElement => {
@@ -1485,10 +1552,13 @@ const useResourceOwners: <TResource extends BaseModel>(
             popoverWidthClassName="w-72"
             operator={ownerOperator}
             onOperatorChange={(op: FilterOperator) => {
+              changedByHand();
               setOwnerOperator(op);
             }}
             supportedOperators={["is", "is_not", "is_empty", "is_not_empty"]}
             onChange={(value: string | Array<string> | null) => {
+              changedByHand();
+
               if (value === null) {
                 setSelectedOwnerKeys([]);
                 return;
@@ -1512,10 +1582,13 @@ const useResourceOwners: <TResource extends BaseModel>(
             searchPlaceholder="Search labels..."
             operator={labelOperator}
             onOperatorChange={(op: FilterOperator) => {
+              changedByHand();
               setLabelOperator(op);
             }}
             supportedOperators={["is", "is_not", "is_empty", "is_not_empty"]}
             onChange={(value: string | Array<string> | null) => {
+              changedByHand();
+
               if (value === null) {
                 setSelectedLabelIds([]);
                 return;
@@ -1605,13 +1678,36 @@ const useResourceOwners: <TResource extends BaseModel>(
                 values: Array<string>,
               ) => Promise<Array<FilterChipDropdownOption>>)
             | undefined = facet.resolveOptions
-            ? (values: Array<string>) => {
+            ? async (
+                values: Array<string>,
+              ): Promise<Array<FilterChipDropdownOption>> => {
                 const projectId: ObjectID | null =
                   ProjectUtil.getCurrentProjectId();
                 if (!projectId) {
-                  return Promise.resolve([]);
+                  return [];
                 }
-                return facet.resolveOptions!(projectId, values);
+
+                const options: Array<FilterChipDropdownOption> =
+                  markPicksNotFound(
+                    values,
+                    await facet.resolveOptions!(projectId, values),
+                  );
+
+                takeOutGonePicks(
+                  getPicksNotFound(options),
+                  (update: (picks: Array<string>) => Array<string>): void => {
+                    setFacetSelections(
+                      (all: { [facetKey: string]: Array<string> }) => {
+                        return {
+                          ...all,
+                          [facet.key]: update(all[facet.key] || []),
+                        };
+                      },
+                    );
+                  },
+                );
+
+                return options;
               }
             : undefined;
           return (
@@ -1697,6 +1793,9 @@ const useResourceOwners: <TResource extends BaseModel>(
   const restoreFacetState: (state: JSONObject | null) => void = (
     state: JSONObject | null,
   ): void => {
+    changedByHand();
+    isRememberedRef.current = false;
+
     // Same clamp as the URL restore — a saved view is just as old and as editable.
     const parsed: FacetSelectionState = sanitizeFacetSelectionState(
       parseFacetSelectionState(state),
@@ -1739,6 +1838,11 @@ const useResourceOwners: <TResource extends BaseModel>(
       "facets",
       hasActiveFilters ? facetSaveState : null,
     );
+
+    if (isChangedByHandRef.current) {
+      isChangedByHandRef.current = false;
+      RememberedFilters.remember(persistKey);
+    }
   }, [persistKey, hasActiveFilters, facetSaveState, areFacetsLoading]);
 
   /*

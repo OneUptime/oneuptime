@@ -216,21 +216,24 @@ For å endre mange samtidig velger du dem og åpner **Massehandlinger**: **Endre
 
 ## Følg opp handlingspunkter
 
-Handlingspunktene i en etteranalyse er det teamet ditt skal gjøre for at hendelsen ikke skal skje igjen. Hvert av dem er en post på hendelsen, med en eier, en frist og en status, så ingen av dem blir stående som en linje i notatet som ingen følger opp. Kortet **Handlingspunkter** ligger under kortet **Etteranalyse** på hendelsens side **Etteranalyse**.
+Handlingspunktene i en etteranalyse er det teamet ditt skal gjøre for at hendelsen ikke skal skje igjen. Hvert av dem er en post på hendelsen, med en eier, en prioritet, en frist og en status, så ingen av dem blir stående som en linje i notatet som ingen følger opp. Kortet **Handlingspunkter** ligger under kortet **Etteranalyse** på hendelsens side **Etteranalyse**.
 
 - For å legge til et skriver du det på linjen under listen og klikker på **Legg til handlingspunkt**.
 - For å gi et en eier velger du **Tildel til meg** eller **Tildel til en annen** i menyen **⋯** for punktet.
 - For å gi et en frist velger du **Rediger handlingspunkt** i menyen **⋯** for punktet og setter **Frist**. Et åpent handlingspunkt som har passert fristen, viser med rødt at det er forsinket.
+- For å vise hvilke som er viktigst, setter du **Prioritet** i den samme dialogboksen: **Høy**, **Middels** eller **Lav**. Den er valgfri.
+- For å vise hvor arbeidet følges opp, for eksempel i en sak i Jira eller ServiceNow, skriver du adressen i **Lenke**, i den samme dialogboksen. Handlingspunktet viser den da som en lenke som åpnes i en ny fane. [En arbeidsflyt kan fylle den ut](#hold-jira-eller-servicenow-oppdatert).
 - For å lukke et huker du av for det når det er gjort. **Merk som «Utføres ikke»** i menyen **⋯** for punktet lukker det når teamet bestemmer seg for ikke å gjøre det, og **Gjenåpne** åpner det igjen. Hvert punkt viser hvem som lukket det og når.
 
 Kortet viser hvor mange som er gjort, uten å regne med dem som er merket **Utføres ikke**. Når et handlingspunkt legges til, lukkes eller overlates til noen andre, registreres det i hendelsens feed.
 
 ### Følg opp handlingspunktene i notatet ditt
 
-Utkastet fra OneUptime AI og alle maler for etteranalyse slutter med en del for handlingspunkter: en sjekkliste, eller en tabell med kolonnene `Owner` og `Due Date`. Når notatet har en slik del, viser kortet punktene som hendelsen ikke følger opp ennå, med en knapp som legger dem alle til. Hvert av dem blir et handlingspunkt:
+Utkastet fra OneUptime AI og alle maler for etteranalyse slutter med en del for handlingspunkter: en sjekkliste, eller en tabell med kolonnene `Owner`, `Priority` og `Due Date`. Når notatet har en slik del, viser kortet punktene som hendelsen ikke følger opp ennå, med en knapp som legger dem alle til. Hvert av dem blir et handlingspunkt:
 
 - et avkrysset punkt blir et handlingspunkt som er gjort;
 - en frist som notatet skriver som en dato, for eksempel 2026-11-20, blir fristen, i tidssonen din;
+- en prioritet `High`, `Medium` eller `Low` blir prioriteten, og den første lenken i punktet blir lenken;
 - et punkt med samme tittel som et handlingspunkt som allerede følges opp, utelates, så det legger ikke til noe å gjøre det på nytt.
 
 Overskriften på delen kan være `Action Items`, `Follow-ups`, `Next Steps` eller `How We Prevent It`, eller de samme ordene på et annet av dashbordets språk.
@@ -253,9 +256,36 @@ For en privat hendelse leses oppgaven og pull-forespørselen bare av dem som få
 
 ### Se alle handlingspunkter
 
-**Hendelser → Handlingspunkter** viser handlingspunktene fra alle etteranalyser i prosjektet, med den nærmeste fristen først, hver med hendelse, eier, frist og status. Filtrer listen etter **Status**, **Eier** og **Frist**, og **Vis** i en rad åpner hendelsens side **Etteranalyse**.
+**Hendelser → Handlingspunkter** viser handlingspunktene fra alle etteranalyser i prosjektet, med den nærmeste fristen først, hver med hendelse, eier, prioritet, frist, status og lenke. Klikk på kolonnen **Prioritet** for å få de viktigste øverst. Filtrer listen etter **Status**, **Eier**, **Prioritet** og **Frist**, og **Vis** i en rad åpner hendelsens side **Etteranalyse**.
 
 Å lese handlingspunkter krever det samme som å lese hendelsen. Å legge dem til, endre dem og slette dem krever rollen Prosjekteier, Prosjektadministrator, Prosjektmedlem, Hendelsesadministrator eller Hendelsesmedlem, eller en egendefinert rolle med den tilsvarende tillatelsen for handlingspunkter i etteranalyser. Handlingspunktene til en privat hendelse er, som hendelsen selv, bare synlige for brukerne som eier den, medlemmene av teamene som eier den, Prosjektadministratorer og Prosjekteiere.
+
+### Hold Jira eller ServiceNow oppdatert
+
+Følger teamet ditt opp arbeidet i et annet verktøy, oppretter en [arbeidsflyt](/docs/workflows/index) en sak der for hvert handlingspunkt og setter inn adressen til saken som **Lenke**. OneUptime har ingen innebygd synkronisering: Ingenting forlater det med mindre en arbeidsflyt du slår på, sender det.
+
+For Jira starter du fra to maler, under **Jira** i dialogboksen **Opprett en arbeidsflyt**:
+
+- **Create a Jira issue when a postmortem action item is added** oppretter en sak for hvert nytt handlingspunkt.
+- **Close the postmortem action item when its Jira issue is done** lukker handlingspunktet i OneUptime når arbeidet er ferdig i Jira.
+
+[Maler for handlingspunkter](/docs/integrations/jira#maler-for-handlingspunkter) forteller hva hver av dem trenger.
+
+For ServiceNow, eller et annet verktøy med et API, bygger du arbeidsflyten av tre blokker:
+
+1. Triggeren **Ved oppretting: Handlingspunkt fra etteranalyse**. Klikk på **Legg til felt** under **Felt som sendes videre**, og velg det saken trenger, for eksempel **Beskrivelse** og **Prioritet**.
+2. En **API-kall POST (JSON)**-blokk som oppretter saken, slik [ServiceNow](/docs/integrations/servicenow#opprett-posten) viser for en hendelse. Sett **Identifier** til `create-ticket`.
+3. En **Oppdater Handlingspunkt fra etteranalyse (én post)**-blokk som skriver adressen til saken tilbake. Sett **Spørring** til `{"_id": "{{local.components.incident-postmortem-action-item-on-create-1.returnValues.model._id}}"}`, og **Data (JSON-objekt)** til:
+
+   ```json
+   {
+     "link": "https://your-instance.service-now.com/incident.do?sys_id={{local.components.create-ticket.returnValues.response-body.result.sys_id}}"
+   }
+   ```
+
+For å lukke handlingspunktet fra det andre verktøyet lar du det kalle en annen arbeidsflyt med en **Webhook**-trigger, som finner handlingspunktet på `link`, slik den andre Jira-malen gjør.
+
+Ingen arbeidsflyt starter for handlingspunktene til en privat hendelse, så de blir i OneUptime.
 
 ## Etteranalyser for episoder
 
@@ -283,7 +313,7 @@ En `postmortemNote` som skrives via API-et, flettes inn i etteranalysen teamet d
 
 Kommentarene til en etteranalyse er egne poster, under `/api/incident-postmortem-comment`: hver med sin `incidentId`, sin `note`, `threadId` for kommentaren den svarer på, `quotedText` den ble lagt igjen på, `mentionedUserIds` den varsler og, på kommentaren som starter en tråd, `isResolved`. Versjonene ligger under `/api/incident-postmortem-version`: hver med sin `incidentId`, `markdown`, `name` og `kind` (`Saved`, `EditingSession` eller `BeforeReplace`). En versjon du oppretter, tar vare på etteranalysen slik den lyder i det øyeblikket, uansett hvilken `markdown` du sender.
 
-Handlingspunktene i en etteranalyse er egne poster, under `/api/incident-postmortem-action-item`: hver med `incidentId`, `title`, `description`, `ownerUserId`, `dueDate` og `status` (`Open`, `Done` eller `WontDo`). Arbeidsflyter kan starte når et opprettes, endres eller slettes.
+Handlingspunktene i en etteranalyse er egne poster, under `/api/incident-postmortem-action-item`: hver med `incidentId`, `title`, `description`, `ownerUserId`, `priority` (`High`, `Medium` eller `Low`), `dueDate`, `link` (en `http`- eller `https`-adresse) og `status` (`Open`, `Done` eller `WontDo`). Arbeidsflyter kan starte når et opprettes, endres eller slettes. En arbeidsflyt kan også fylle ut disse feltene selv.
 
 ## Feilsøking
 

@@ -14,9 +14,9 @@ use ou_domain_incidents::escalation::{
 };
 use ou_domain_incidents::schedule_math::{
     apply_restrictions, parse_timezone, step_rotation, DailyRestriction, DayOfWeek, HolidayDates,
-    LayerConfig, LayerInput, RestrictionTimes, RestrictionType, RotationInterval, RotationUnit,
-    ScheduleLayersSaveUtil, ScheduleResolution, SimulationCaps, UserOverrideRecord, WallClockTime,
-    WeeklyRestriction,
+    LayerConfig, LayerInput, OverrideContext, RestrictionTimes, RestrictionType, RotationInterval,
+    RotationUnit, ScheduleLayersSaveUtil, ScheduleResolution, SimulationCaps, UserOverrideRecord,
+    WallClockTime, WeeklyRestriction,
 };
 use ou_domain_incidents::state::{
     EscalationRuleRecord, HolidayCalendarRecord, MonitorSummary, OnCallPolicyRecord,
@@ -412,7 +412,7 @@ fn four_step_resolution_skips_priority_seam_covers_holidays_and_cap() -> TestRes
     let res = ScheduleResolution::resolve(
         &[l1.clone(), l2.clone()],
         &[],
-        Some(POL_ID),
+        OverrideContext::of_policy(Some(POL_ID)),
         base_start,
         day2,
         SimulationCaps::default(),
@@ -440,6 +440,7 @@ fn four_step_resolution_skips_priority_seam_covers_holidays_and_cap() -> TestRes
         override_user_id: USER_A.to_string(),
         route_alerts_to_user_id: None,
         on_call_duty_policy_id: Some(POL_ID.to_string()),
+        on_call_duty_policy_schedule_id: None,
         starts_at: Utc
             .with_ymd_and_hms(2026, 6, 1, 10, 0, 0)
             .single()
@@ -452,7 +453,7 @@ fn four_step_resolution_skips_priority_seam_covers_holidays_and_cap() -> TestRes
     let with_skip = ScheduleResolution::resolve(
         &[l1.clone(), l2.clone()],
         std::slice::from_ref(&skip_a),
-        Some(POL_ID),
+        OverrideContext::of_policy(Some(POL_ID)),
         base_start,
         day3,
         SimulationCaps::default(),
@@ -471,7 +472,7 @@ fn four_step_resolution_skips_priority_seam_covers_holidays_and_cap() -> TestRes
     assert!(ev_11
         .override_meta
         .as_ref()
-        .is_some_and(|m| m.is_skip && m.precedence == 1));
+        .is_some_and(|m| m.is_skip && m.precedence == 3));
     // At 11:00 on Jun 2, base turn index did NOT shift -> still USER_B!
     let jun2_11 = Utc
         .with_ymd_and_hms(2026, 6, 2, 11, 0, 0)
@@ -488,7 +489,8 @@ fn four_step_resolution_skips_priority_seam_covers_holidays_and_cap() -> TestRes
     let skip_b = UserOverrideRecord {
         override_user_id: USER_B.to_string(),
         route_alerts_to_user_id: None,
-        on_call_duty_policy_id: None, // global skip
+        on_call_duty_policy_id: None,
+        on_call_duty_policy_schedule_id: None, // global skip
         starts_at: Utc
             .with_ymd_and_hms(2026, 6, 1, 10, 0, 0)
             .single()
@@ -501,16 +503,17 @@ fn four_step_resolution_skips_priority_seam_covers_holidays_and_cap() -> TestRes
     let both_away = ScheduleResolution::current_on_call_user(
         &[l1.clone(), l2.clone()],
         &[skip_a.clone(), skip_b.clone()],
-        Some(POL_ID),
+        OverrideContext::of_policy(Some(POL_ID)),
         at_11,
     );
     assert_eq!(both_away.as_deref(), Some(USER_C));
 
-    // Precedence test: Policy cover (0) beats Policy skip (1) beats Global cover (2) beats Global skip (3).
+    // Precedence test: Policy cover (2) beats Policy skip (3) beats Global cover (4) beats Global skip (5).
     let global_cover = UserOverrideRecord {
         override_user_id: USER_A.to_string(),
         route_alerts_to_user_id: Some(USER_D.to_string()),
         on_call_duty_policy_id: None,
+        on_call_duty_policy_schedule_id: None,
         starts_at: Utc
             .with_ymd_and_hms(2026, 6, 1, 10, 0, 0)
             .single()
@@ -520,14 +523,14 @@ fn four_step_resolution_skips_priority_seam_covers_holidays_and_cap() -> TestRes
             .single()
             .ok_or("dt")?,
     };
-    assert_eq!(global_cover.precedence(), 2);
-    assert_eq!(skip_a.precedence(), 1);
-    assert_eq!(skip_b.precedence(), 3);
-    // Policy-scoped skip (1) beats global cover (2) when policy_id matches!
+    assert_eq!(global_cover.precedence(), 4);
+    assert_eq!(skip_a.precedence(), 3);
+    assert_eq!(skip_b.precedence(), 5);
+    // Policy-scoped skip (3) beats global cover (4) when policy_id matches!
     let winner = ScheduleResolution::current_on_call_user(
         std::slice::from_ref(&l1),
         &[skip_a.clone(), global_cover.clone()],
-        Some(POL_ID),
+        OverrideContext::of_policy(Some(POL_ID)),
         at_11,
     );
     assert_eq!(winner.as_deref(), Some(USER_B));
@@ -535,7 +538,7 @@ fn four_step_resolution_skips_priority_seam_covers_holidays_and_cap() -> TestRes
     let blind_winner = ScheduleResolution::current_on_call_user(
         std::slice::from_ref(&l1),
         &[skip_a, global_cover],
-        None,
+        OverrideContext::default(),
         at_11,
     );
     assert_eq!(blind_winner.as_deref(), Some(USER_D));
@@ -547,11 +550,21 @@ fn four_step_resolution_skips_priority_seam_covers_holidays_and_cap() -> TestRes
         "2026-06-01",
         "2026-06-01",
     ));
-    assert!(
-        ScheduleResolution::current_on_call_user(&[l1_hol.clone()], &[], None, at_11).is_none()
-    );
+    assert!(ScheduleResolution::current_on_call_user(
+        &[l1_hol.clone()],
+        &[],
+        OverrideContext::default(),
+        at_11
+    )
+    .is_none());
     assert_eq!(
-        ScheduleResolution::current_on_call_user(&[l1_hol], &[], None, jun2_11).as_deref(),
+        ScheduleResolution::current_on_call_user(
+            &[l1_hol],
+            &[],
+            OverrideContext::default(),
+            jun2_11
+        )
+        .as_deref(),
         Some(USER_B)
     );
 
@@ -559,7 +572,7 @@ fn four_step_resolution_skips_priority_seam_covers_holidays_and_cap() -> TestRes
     let capped = ScheduleResolution::resolve(
         &[l1],
         &[],
-        None,
+        OverrideContext::default(),
         Utc.with_ymd_and_hms(2026, 7, 1, 0, 0, 0)
             .single()
             .ok_or("dt")?,
@@ -957,6 +970,7 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
                 override_user_id: USER_B.to_string(),
                 route_alerts_to_user_id: Some(USER_C.to_string()),
                 on_call_duty_policy_id: Some(POL_ID.to_string()),
+                on_call_duty_policy_schedule_id: None,
                 starts_at: base_start,
                 ends_at: base_start + chrono::Duration::days(2),
             },

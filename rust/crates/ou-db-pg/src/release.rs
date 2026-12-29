@@ -377,6 +377,27 @@ fn newest_migrations() -> Vec<SqlMigration> {
                 .to_string(),
             non_transactional: true,
         },
+        migration!(timestamp: 1_809_359_020_000, name: "KeepWhoAcknowledgedRecords"),
+        SqlMigration {
+            timestamp: 1_809_359_021_000,
+            name: "FindRecordsByWhoAcknowledgedThem".to_string(),
+            sql: include_str!("../migrations/1809359021000-FindRecordsByWhoAcknowledgedThem.sql")
+                .to_string(),
+            non_transactional: true,
+        },
+        SqlMigration {
+            timestamp: 1_809_359_030_000,
+            name: "LetUserOverridesNameASchedule".to_string(),
+            sql: include_str!("../migrations/1809359030000-LetUserOverridesNameASchedule.sql")
+                .to_string(),
+            non_transactional: true,
+        },
+        migration!(timestamp: 1_809_359_050_000, name: "LimitStatesToLabels"),
+        migration!(timestamp: 1_809_359_051_000, name: "LabelByMonitorType"),
+        migration!(timestamp: 1_809_359_060_000, name: "LetSubscribersChooseReports"),
+        migration!(timestamp: 1_809_359_100_000, name: "KeepPriorityAndLinkOfActionItems"),
+        migration!(timestamp: 1_809_359_120_000, name: "KeepWhenHealthOfChecksChanged"),
+        migration!(timestamp: 1_809_359_160_000, name: "KeepSinceWhenWorkflowsFail"),
     ]
 }
 

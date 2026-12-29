@@ -954,7 +954,6 @@ const EventStatusPanel: FunctionComponent<ComponentProps> = (
       <EventStickyCommandBar
         isVisible={isStickyBarVisible}
         identifier={props.identifier}
-        title={props.title}
         currentState={currentState}
         stateList={props.stateList}
         severity={props.severity}

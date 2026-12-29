@@ -41,6 +41,9 @@ import { getRunnableDataSourceQueries } from "../Utils/DataSourceWidget";
 import DashboardWidgetTimeRangeZoom, {
   DashboardWidgetTimeRangeZoomHandlers,
 } from "../Utils/DashboardWidgetTimeRangeZoom";
+import useFollowedMonitorStatus, {
+  FollowedMonitor,
+} from "../Utils/UseFollowedMonitorStatus";
 
 export interface ComponentProps extends DashboardBaseComponentProps {
   component: DashboardDataSourceValueComponentType;
@@ -260,6 +263,13 @@ const DashboardDataSourceValueComponentElement: FunctionComponent<
     useDashboardWidgetPlace(props.isEditMode),
   );
 
+  // The monitor it follows, if any (issue #16498).
+  const followedMonitor: FollowedMonitor = useFollowedMonitorStatus({
+    monitorId: props.component.arguments.statusMonitorId,
+    componentId: props.componentId,
+    refreshTick: props.refreshTick,
+  });
+
   // A public dashboard is served no query of it to run: nothing to draw.
   if (isPublicDashboard() && !isConfigured) {
     return <DataSourceWidgetPlaceholder icon={IconProp.Hashtag} />;
@@ -270,8 +280,8 @@ const DashboardDataSourceValueComponentElement: FunctionComponent<
       widthInPx={props.dashboardComponentWidthInPx}
       heightInPx={props.dashboardComponentHeightInPx}
       isEditMode={props.isEditMode}
-      isLoading={isLoading}
-      hasEverLoaded={results.length > 0}
+      isLoading={isLoading || followedMonitor.isFirstRead}
+      hasEverLoaded={results.length > 0 && !followedMonitor.isFirstRead}
       error={error}
       value={reducedValue}
       points={sparklineData}
@@ -295,6 +305,8 @@ const DashboardDataSourceValueComponentElement: FunctionComponent<
       warningThreshold={props.component.arguments.warningThreshold}
       criticalThreshold={props.component.arguments.criticalThreshold}
       trendDirection={props.component.arguments.trendDirection}
+      valueMappings={props.component.arguments.valueMappings}
+      followedStatus={followedMonitor.status}
       onTimeRangeSelect={timeRangeZoom.onTimeRangeSelect}
       onTimeRangeReset={timeRangeZoom.onTimeRangeReset}
     />

@@ -114,6 +114,135 @@
       "title": "ID"
     },
     {
+      "name": "acknowledgedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When this incident was last acknowledged. Empty while it is open, and when it was resolved without anyone acknowledging it. Set by OneUptime.",
+      "title": "Acknowledged At"
+    },
+    {
+      "name": "acknowledgedByActorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What acknowledged this incident: User, ApiKey, Workflow, McpClient (for a person), MasterAdmin or System (OneUptime). Set by OneUptime.",
+      "title": "Acknowledged By Actor Type",
+      "allowedValues": [
+        "User",
+        "ApiKey",
+        "Workflow",
+        "McpClient",
+        "MasterAdmin",
+        "System"
+      ],
+      "example": "User"
+    },
+    {
+      "name": "acknowledgedByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "User ID who acknowledged this incident (if a User did). Set by OneUptime.",
+      "title": "Acknowledged by User ID"
+    },
+    {
       "name": "aiInvestigationDecision",
       "sqlType": "jsonb",
       "columnType": "JSON",
@@ -3188,6 +3317,32 @@
   ],
   "relations": [
     {
+      "propertyName": "acknowledgedByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "acknowledgedByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to User who acknowledged this incident (if a User did). Set by OneUptime.",
+      "title": "Acknowledged by User",
+      "manyToOneRelationColumn": "acknowledgedByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": []
+      }
+    },
+    {
       "propertyName": "alertIncidentRule",
       "relationType": "many-to-one",
       "targetTable": "AlertIncidentRule",
@@ -4522,6 +4677,15 @@
     {
       "name": null,
       "columns": [
+        "acknowledgedByUserId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
         "aiInvestigationWaitUntil"
       ],
       "unique": false,
@@ -4793,6 +4957,10 @@
     "declaredAt",
     "impactStartedAt",
     "firstPagedAt",
+    "acknowledgedAt",
+    "acknowledgedByUser",
+    "acknowledgedByUserId",
+    "acknowledgedByActorType",
     "slug",
     "createdByUser",
     "createdByUserId",

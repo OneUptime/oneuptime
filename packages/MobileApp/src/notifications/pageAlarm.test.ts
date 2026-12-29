@@ -85,6 +85,37 @@ describe("with the native module (Android)", () => {
     ).rejects.toThrow("binder died");
   });
 
+  test.each<[boolean]>([[true], [false]])(
+    "reads and keeps whether pages ring until answered: %s",
+    async (isOn: boolean) => {
+      const readRingsUntilAnswered: jest.Mock = jest.fn(async () => {
+        return isOn;
+      });
+      const setRingsUntilAnswered: jest.Mock = jest.fn(async () => {
+        return undefined;
+      });
+      const pageAlarm: typeof PageAlarmModule = load({
+        readRingsUntilAnswered,
+        setRingsUntilAnswered,
+      });
+
+      expect(await pageAlarm.readRingsUntilAnswered()).toBe(isOn);
+
+      await pageAlarm.saveRingsUntilAnswered(!isOn);
+      expect(setRingsUntilAnswered).toHaveBeenCalledWith(!isOn);
+    },
+  );
+
+  test("tells it that the app is used, which answers a page that rings", async () => {
+    const appIsUsed: jest.Mock = jest.fn(async () => {
+      return undefined;
+    });
+
+    await load({ appIsUsed }).noteAppIsUsed();
+
+    expect(appIsUsed).toHaveBeenCalledTimes(1);
+  });
+
   test("listens to changes of the phone until told to stop", () => {
     const remove: jest.Mock = jest.fn();
     const addListener: jest.Mock = jest.fn(() => {
@@ -109,6 +140,11 @@ describe("without it (iOS, the web, Expo Go)", () => {
 
     await expect(pageAlarm.preparePageAlarm()).resolves.toBeUndefined();
     expect(await pageAlarm.readPageSound("oncall_critical")).toBeNull();
+    expect(await pageAlarm.readRingsUntilAnswered()).toBeNull();
+    await expect(pageAlarm.noteAppIsUsed()).resolves.toBeUndefined();
+    await expect(
+      pageAlarm.saveRingsUntilAnswered(true),
+    ).resolves.toBeUndefined();
     expect(() => {
       pageAlarm.onPhoneChange(jest.fn())();
     }).not.toThrow();

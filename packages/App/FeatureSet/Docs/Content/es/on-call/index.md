@@ -96,7 +96,7 @@ Abre **Guardia** desde el menú **Productos** de la barra superior. Se abre en *
 
 **Políticas** y **Programaciones** están abiertas; las demás secciones empiezan plegadas, y una sección se abre sola cuando estás en una de sus páginas. **Espacio de trabajo** muestra las herramientas de chat que el proyecto ha conectado, o **Conectar un espacio de trabajo** si no tiene ninguna.
 
-Cuando estás de guardia para una política, la campana de arriba a la derecha lo indica. Haz clic en ella para abrir **Mis políticas de guardia**: cada política para la que estás de guardia, en todos tus proyectos, y si apareces en ella directamente, en un equipo o en una programación.
+Mientras estás de guardia para una política, en cualquiera de tus proyectos, la barra superior dice **De guardia**. En una pantalla pequeña es un auricular verde. Haz clic ahí para abrir **Mis políticas de guardia**: cada política para la que estás de guardia, en todos tus proyectos, y si apareces en ella directamente, en un equipo o en una programación.
 
 ## Solución de problemas
 
@@ -109,7 +109,7 @@ Abre **Guardia → Preparación** y haz clic en **Cobertura** en su fila. Verás
 :::
 
 :::details Una persona de vacaciones sigue recibiendo avisos
-Añade una sustitución de usuario con ella en **¿Quién está ausente?**. Una en **Guardia → Programaciones → Sustituciones de usuarios** cubre todas las políticas; una en la página **Sustituciones de usuarios** de una política cubre solo esa política. Consulta [Sustituciones de usuarios](/docs/on-call/user-overrides).
+Añade una sustitución de usuario con ella en **¿Quién está ausente?**. Una en la página **Sustituciones** de una programación cubre solo esa programación; una en **Guardia → Programaciones → Sustituciones de usuarios** cubre todas las políticas; una en la página **Sustituciones de usuarios** de una política cubre solo esa política. Consulta [Sustituciones de usuarios](/docs/on-call/user-overrides).
 :::
 
 ## Próximos pasos

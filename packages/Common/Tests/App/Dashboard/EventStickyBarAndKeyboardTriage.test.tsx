@@ -404,13 +404,20 @@ describe("EventStatusPanel sticky command bar on scroll (#11992)", () => {
     const bar: HTMLElement = screen.getByTestId(
       EVENT_STICKY_COMMAND_BAR_TEST_IDS.bar,
     );
-    expect(bar).toHaveStyle({ top: "var(--app-header-height, 0px)" });
+    /*
+     * Right under the top bar. An episode's and a maintenance event's pages
+     * keep their blocks apart by margins, and one of those moved the bar
+     * down, with the page showing through between the two.
+     */
+    expect(bar).toHaveStyle({
+      top: "var(--app-header-height, 0px)",
+      margin: "0px",
+    });
     expect(
       within(bar).getByTestId(EVENT_STICKY_COMMAND_BAR_TEST_IDS.identifier),
     ).toHaveTextContent("INC-42");
-    expect(
-      within(bar).getByTestId(EVENT_STICKY_COMMAND_BAR_TEST_IDS.title),
-    ).toHaveTextContent("Checkout API returning 502s across us-east-1");
+    // What it is called stands in the top bar, whole (RecordNameStaysInSight).
+    expect(bar).not.toHaveTextContent("Checkout API returning 502s");
     expect(
       within(bar).getByTestId(EVENT_STICKY_COMMAND_BAR_TEST_IDS.duration),
     ).toBeInTheDocument();
@@ -449,7 +456,7 @@ describe("EventStatusPanel sticky command bar on scroll (#11992)", () => {
    * own, which can be any length. It squeezed the record's title out and, on
    * a phone, pushed Resolve past the edge of the screen.
    */
-  test("gives way in the right order: the title, then the main button's name, never Resolve", () => {
+  test("gives way in the right order: the pills, then the main button's name, never Resolve", () => {
     const longName: string = "Mark as Waiting for customer confirmation";
 
     render(
@@ -537,16 +544,16 @@ describe("EventStatusPanel sticky command bar on scroll (#11992)", () => {
     );
     expect(resolve).toHaveClass("shrink-0", "max-w-32", "sm:max-w-56");
 
-    // The number is never cut; the title and the pills give way before it.
+    // The number is never cut; the pills and the duration give way before it.
     const identifier: HTMLElement = within(bar).getByTestId(
       EVENT_STICKY_COMMAND_BAR_TEST_IDS.identifier,
     );
-    const title: HTMLElement = within(bar).getByTestId(
-      EVENT_STICKY_COMMAND_BAR_TEST_IDS.title,
-    );
+    const givesWay: HTMLElement | null = within(bar).getByTestId(
+      EVENT_STICKY_COMMAND_BAR_TEST_IDS.duration,
+    ).parentElement;
     expect(identifier).toHaveClass("shrink-0");
-    expect(title.parentElement).toHaveClass("min-w-0", "overflow-hidden");
-    expect(title.parentElement).not.toContainElement(identifier);
+    expect(givesWay).toHaveClass("min-w-0", "overflow-hidden");
+    expect(givesWay).not.toContainElement(identifier);
 
     // On a phone the first other action is its icon, still named...
     const postUpdate: HTMLElement = within(bar).getByTestId(

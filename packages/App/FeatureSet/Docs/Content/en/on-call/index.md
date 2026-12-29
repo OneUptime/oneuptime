@@ -96,7 +96,7 @@ Open **On-Call** from the **Products** menu in the top bar. It opens on **On-Cal
 
 **Policies** and **Schedules** are open; the other sections start folded, and a section opens by itself when you are on one of its pages. **Workspace** lists the chat tools the project has connected, or **Connect a workspace** when it has none.
 
-When you are on duty for a policy, the bell at the top right says so. Click it to open **My On-Call Policies**: every policy you are on call for, in all your projects, and whether you are named on it, in a team or on a schedule.
+While you are on duty for a policy, in any of your projects, the top bar says **On duty**. On a small screen it is a green telephone. Click it to open **My On-Call Policies**: every policy you are on call for, in all your projects, and whether you are named on it, in a team or on a schedule.
 
 ## Troubleshooting
 
@@ -109,7 +109,7 @@ Open **On-Call → Readiness** and click **Coverage** on their row. It shows the
 :::
 
 :::details A person on holiday is still being paged
-Add a user override with them under **Who is away?**. One under **On-Call → Schedules → User Overrides** covers every policy; one on a policy's own **User Overrides** page covers that policy only. See [User Overrides](/docs/on-call/user-overrides).
+Add a user override with them under **Who is away?**. One on a schedule's **Overrides** page covers that schedule only; one under **On-Call → Schedules → User Overrides** covers every policy; one on a policy's own **User Overrides** page covers that policy only. See [User Overrides](/docs/on-call/user-overrides).
 :::
 
 ## Next steps

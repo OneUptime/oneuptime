@@ -7,6 +7,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import PaginationUtil from "Common/UI/Components/Pagination/PaginationUtil";
 import TelemetryViewer from "Common/UI/Components/TelemetryViewer/TelemetryViewer";
 import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import Dropdown, {
@@ -1883,6 +1884,8 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
       const isSuperseded: () => boolean = (): boolean => {
         return requestSeq !== spansRequestSeqRef.current;
       };
+      // The list is read again at another page: its loader stays up for it.
+      let isReadElsewhere: boolean = false;
       spansInFlightRef.current = true;
       if (!options.skipLoadingState) {
         setIsLoading(true);
@@ -1917,6 +1920,19 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
         if (isSuperseded()) {
           return;
         }
+        // A page past the end is empty: the last one with rows is read instead.
+        const pageToReadInstead: number | undefined =
+          PaginationUtil.getPageBeforeEmptyPage({
+            currentPageNumber: page,
+            itemsOnPage: pageSize,
+            itemsOnCurrentPage: result.data.length,
+            totalItemsCount: result.count,
+          });
+        if (pageToReadInstead !== undefined) {
+          isReadElsewhere = true;
+          setPage(pageToReadInstead);
+          return;
+        }
         setSpans(result.data);
         setTotalCount(result.count);
         setListError(undefined);
@@ -1949,7 +1965,7 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
          * The newest request clears the loader whatever started it: the one
          * it replaced may have been the one that put the loader up.
          */
-        if (!isSuperseded()) {
+        if (!isSuperseded() && !isReadElsewhere) {
           spansInFlightRef.current = false;
           setIsLoading(false);
         }

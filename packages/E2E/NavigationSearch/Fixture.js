@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { Suspense, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   BrowserRouter,
@@ -28,7 +28,7 @@ import {
 } from "./HeaderFixture";
 
 /*
- * The header page reads ?lang= its own way (HeaderFixture.js: en, de, ar or
+ * The header page reads ?lang= its own way (HeaderFixture.js: en, de, fr, ar or
  * fa).
  * Every other page is English, or the Dashboard's German (?lang=de) or
  * Arabic (?lang=ar, read from right to left). Read once: links navigate
@@ -60,6 +60,10 @@ const LOCALE_LOADERS = {
   fa: () => {
     return import("../../App/FeatureSet/Dashboard/src/Locales/fa.json");
   },
+  // French, whose words in the header's bar are the longest together.
+  fr: () => {
+    return import("../../App/FeatureSet/Dashboard/src/Locales/fr.json");
+  },
 };
 
 await i18n.use(initReactI18next).init({
@@ -86,6 +90,17 @@ if (isHeaderMode) {
   installHeaderFixture();
 }
 
+/*
+ * ?header=true&records=true: a record's own page under the header, a chunk of
+ * its own, which no other test's page loads (RecordPageFixture.js).
+ */
+const showsRecordPages =
+  isHeaderMode &&
+  new URLSearchParams(window.location.search).get("records") === "true";
+const RecordPageFixture = React.lazy(() => {
+  return import("./RecordPageFixture");
+});
+
 // The production catalog, filtering, keyboard handling and links run unchanged.
 // A synthetic project URL supplies route context without an account or database.
 function Fixture() {
@@ -111,6 +126,14 @@ function Fixture() {
   Navigation.setParams(useParams());
   const { moreMenuItems, moreMenuCategoriesOpenByDefault } =
     useDashboardNavigationItems();
+
+  if (showsRecordPages) {
+    return (
+      <Suspense fallback={null}>
+        <RecordPageFixture />
+      </Suspense>
+    );
+  }
 
   // The header and nav bar of every page: ?header=true (HeaderFixture.js).
   if (isHeaderMode) {

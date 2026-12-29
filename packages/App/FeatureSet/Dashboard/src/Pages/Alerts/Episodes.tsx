@@ -8,6 +8,7 @@ const EpisodesPage: FunctionComponent<
 > = (): ReactElement => {
   return (
     <AlertEpisodesTable
+      remembersFilters={true}
       query={{
         projectId: ProjectUtil.getCurrentProjectId()!,
       }}

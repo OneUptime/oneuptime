@@ -131,10 +131,12 @@ import {
   SubscriberStatusChoice,
   getSubscriberAddChoiceColumns,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/StatusPage/SubscriberFormChoices";
+import StatusPageEnglish from "../../../../App/FeatureSet/StatusPage/src/Locales/en.json";
 import {
   SUBSCRIBER_INFO_STEP_ID,
   getEmailSubscriberAddChoiceFields,
   getSubscriberInternalNoteField,
+  getSubscriberReportsField,
   getSubscriberStatusFields,
   getSubscriberWelcomeField,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/StatusPage/SubscriberFormFields";
@@ -662,6 +664,133 @@ describe("the fields the subscriber lists' forms share", () => {
     expect(note.fieldType).toBe(FormFieldSchemaType.LongText);
     expect(note.collapsibleSection).toBe(moreFields);
     expect(note.stepId).toBe(SUBSCRIBER_INFO_STEP_ID);
+  });
+
+  test("the uptime report is one checkbox, named as on the status page, starting as the page's new subscribers do", () => {
+    const field: ModelField<StatusPageSubscriber> =
+      getSubscriberReportsField(true);
+
+    expect(field.field).toEqual({ isSubscribedToReports: true });
+    expect(field.title).toBe("Subscribe to the Uptime Report");
+    expect(field.title).toBe(StatusPageEnglish.subscribe.report.title);
+    expect(field.description).toBe(
+      "The report this status page emails on a schedule.",
+    );
+    expect(field.fieldType).toBe(FormFieldSchemaType.Checkbox);
+    expect(field.required).toBe(false);
+    expect(field.defaultValue).toBe(true);
+    // In sight: with what they hear about, and not under More fields.
+    expect(field.stepId).toBe("notifications");
+    expect(field.collapsibleSection).toBeUndefined();
+
+    expect(getSubscriberReportsField(false).defaultValue).toBe(false);
+  });
+});
+
+/*
+ * On a page that sends reports, Add and Edit ask whether an email subscriber
+ * gets them (#12474). The field names the second step, which is there only
+ * when the page lets subscribers choose what they hear about: with no steps
+ * the form is one page, and the question is on it.
+ */
+describe("the uptime report, through the real form", () => {
+  const REPORT: string = "Subscribe to the Uptime Report";
+
+  async function renderReportForm(data: {
+    stored?: JSONObject | undefined;
+    sendsToNewSubscribers: boolean;
+  }): Promise<void> {
+    if (data.stored) {
+      storedSubscriber = {
+        _id: SUBSCRIBER_ID,
+        subscriberEmail: "ana@example.com",
+        ...data.stored,
+      };
+    }
+
+    await act(async (): Promise<void> => {
+      render(
+        <ModelForm<StatusPageSubscriber>
+          modelType={StatusPageSubscriber}
+          id="email-subscriber-report-form"
+          name="Email Subscriber"
+          fields={[
+            EMAIL_FIELD,
+            getSubscriberReportsField(data.sendsToNewSubscribers),
+          ]}
+          formType={data.stored ? FormType.Update : FormType.Create}
+          {...(data.stored
+            ? { modelIdToEdit: new ObjectID(SUBSCRIBER_ID) }
+            : {})}
+          onSuccess={(): void => {
+            // Not asserted on.
+          }}
+          submitButtonText="Save"
+        />,
+      );
+    });
+
+    if (data.stored) {
+      await waitFor(() => {
+        expect(screen.getByPlaceholderText(EMAIL_PLACEHOLDER)).toHaveValue(
+          "ana@example.com",
+        );
+      });
+      return;
+    }
+
+    fireEvent.change(screen.getByPlaceholderText(EMAIL_PLACEHOLDER), {
+      target: { value: "ana@example.com" },
+    });
+  }
+
+  function reportCheckbox(): HTMLInputElement {
+    return screen.getByRole("checkbox", { name: REPORT }) as HTMLInputElement;
+  }
+
+  test.each([true, false])(
+    "Add starts where the page's setting for new subscribers is (%s), and sends it",
+    async (sendsToNewSubscribers: boolean) => {
+      await renderReportForm({ sendsToNewSubscribers });
+
+      expect(reportCheckbox().checked).toBe(sendsToNewSubscribers);
+
+      const request: CapturedRequest = await submit("Save");
+
+      expect(request.model["isSubscribedToReports"]).toBe(
+        sendsToNewSubscribers,
+      );
+    },
+  );
+
+  test("Edit shows what the subscriber has, not what a new one would start with, and saving something else keeps it", async () => {
+    await renderReportForm({
+      stored: { isSubscribedToReports: false },
+      sendsToNewSubscribers: true,
+    });
+
+    await waitFor(() => {
+      expect(reportCheckbox().checked).toBe(false);
+    });
+
+    const request: CapturedRequest = await submit("Save");
+
+    expect(request.model["isSubscribedToReports"]).toBe(false);
+  });
+
+  test("Edit turns it on for someone who had stopped it", async () => {
+    await renderReportForm({
+      stored: { isSubscribedToReports: false },
+      sendsToNewSubscribers: true,
+    });
+
+    await act(async (): Promise<void> => {
+      fireEvent.click(reportCheckbox());
+    });
+
+    const request: CapturedRequest = await submit("Save");
+
+    expect(request.model["isSubscribedToReports"]).toBe(true);
   });
 });
 

@@ -41,7 +41,8 @@ import {
  *     Gauge's query, its warning and critical thresholds and a gauge's
  *     range; a Table's metric columns, their thresholds and unit, its
  *     formula columns, the widget's filter and group-by, and its older
- *     queries. Pub/Sub's thresholds, a gauge's range among them, are 60
+ *     queries; the numbers a Value's and a column's value mappings are
+ *     about. Pub/Sub's thresholds, a gauge's range among them, are 60
  *     times what they were and its formulas read it divided by 60; a chart
  *     draws the messages published a minute, its "/s" unit dropped.
  *   - an SLO's metric (metricQueryConfig): its name, and a histogram's
@@ -158,6 +159,21 @@ function queryThresholds(query: unknown): Array<RetiredCloudMetricThreshold> {
     "warningThreshold",
     "criticalThreshold",
   ]);
+}
+
+/*
+ * The numbers the value mappings of a widget, or of a table's column, are
+ * about (#22006): compared with the metric's values as thresholds are. A
+ * mapping's word is no number, and stays.
+ */
+function valueMappingThresholds(
+  holder: UnknownRecord,
+): Array<RetiredCloudMetricThreshold> {
+  return asArray(asRecord(holder["valueMappings"])?.["mappings"]).flatMap(
+    (mapping: unknown): Array<RetiredCloudMetricThreshold> => {
+      return thresholdsOn(asRecord(mapping), ["value", "from", "to"]);
+    },
+  );
 }
 
 // The query configs of a widget's `keys`, in order: each a query of its own.
@@ -278,10 +294,13 @@ function readTableColumns(args: UnknownRecord): Array<RetiredCloudMetricRead> {
       splitBy,
       aggregation: column["aggregation"],
       legendUnit: { holder: column, key: "unit" },
-      thresholds: thresholdsOn(asRecord(column["thresholds"]), [
-        "warning",
-        "critical",
-      ]),
+      thresholds: [
+        ...thresholdsOn(asRecord(column["thresholds"]), [
+          "warning",
+          "critical",
+        ]),
+        ...valueMappingThresholds(column),
+      ],
       formulas,
     });
   }
@@ -310,6 +329,7 @@ function readComponent(
           return [
             ...queryThresholds(query),
             ...thresholdsOn(args, ["warningThreshold", "criticalThreshold"]),
+            ...valueMappingThresholds(args),
           ];
         },
         formulas: [],

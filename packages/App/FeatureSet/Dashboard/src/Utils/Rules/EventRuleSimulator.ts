@@ -39,6 +39,7 @@ export interface SimulatedEventInput {
   monitorId?: string | undefined;
   monitorName?: string | undefined;
   monitorDescription?: string | undefined;
+  monitorType?: string | undefined;
   monitorLabelIds?: Array<string> | undefined;
   labelIds: Array<string>;
 }
@@ -63,6 +64,8 @@ export interface SimulatedRuleItem {
   descriptionPattern?: string | undefined;
   monitorNamePattern?: string | undefined;
   monitorDescriptionPattern?: string | undefined;
+  // Label rules and alert grouping rules can be for one type of monitor.
+  monitorType?: string | undefined;
   // Outcomes by stage:
   ownerTeamNames?: Array<string> | undefined;
   ownerUserNames?: Array<string> | undefined;
@@ -442,6 +445,14 @@ function matchesStructuredFilter(
         expected: value,
       });
     }
+
+    if (field === "monitorType") {
+      return matchesTextOperator({
+        operator,
+        actual: input.monitorType || "",
+        expected: value,
+      });
+    }
   }
 
   return false;
@@ -537,6 +548,15 @@ function matchesLegacyFields(
       input.monitorDescription || "",
       rule.monitorDescriptionPattern,
     )
+  ) {
+    return false;
+  }
+
+  const wantedMonitorType: string = (rule.monitorType || "").trim();
+
+  if (
+    wantedMonitorType.length > 0 &&
+    wantedMonitorType.toLowerCase() !== (input.monitorType || "").toLowerCase()
   ) {
     return false;
   }

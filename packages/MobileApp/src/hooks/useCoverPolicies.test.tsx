@@ -20,6 +20,10 @@ import type { CoverPolicy, OverrideAddAccess } from "../api/onCallOverrides";
  * the sheet, and about the project's otherwise; it never offers a policy
  * the answer does not name, and a server too old to answer (404) leaves the
  * sheet locked, as before.
+ *
+ * Opened from a schedule, it asks about that schedule as well (#16273): an
+ * override for one is sent only to a server that says it may be added
+ * there, as an older one would save it for every schedule.
  */
 
 jest.mock("../api/onCallOverrides", () => {
@@ -59,6 +63,7 @@ async function renderCoverPolicies(data: {
   projectId: string | null;
   enabled: boolean;
   shiftPolicies?: CoverPolicy[];
+  shiftScheduleId?: string;
 }): Promise<{ result: { current: CoverPoliciesState } }> {
   const client: QueryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
@@ -78,17 +83,31 @@ async function renderCoverPolicies(data: {
   );
 }
 
-function answering(mayCover: string[]): void {
+// The policies and schedules they may cover; null schedules from a server older than those.
+function answering(
+  mayCover: string[],
+  mayCoverSchedules: string[] | null = [],
+): void {
   accessSpy().mockImplementation(
     async (
       _projectId: string,
-      ids: string[],
+      asked: {
+        onCallDutyPolicyIds: string[];
+        onCallDutyPolicyScheduleIds: string[];
+      },
     ): Promise<OverrideAddAccess | null> => {
       return {
         global: false,
-        onCallDutyPolicyIds: ids.filter((id: string): boolean => {
-          return mayCover.includes(id);
-        }),
+        onCallDutyPolicyIds: asked.onCallDutyPolicyIds.filter(
+          (id: string): boolean => {
+            return mayCover.includes(id);
+          },
+        ),
+        onCallDutyPolicyScheduleIds: mayCoverSchedules
+          ? asked.onCallDutyPolicyScheduleIds.filter((id: string): boolean => {
+              return mayCoverSchedules.includes(id);
+            })
+          : null,
       };
     },
   );
@@ -143,21 +162,26 @@ describe("useCoverPolicies", () => {
     answer({
       global: false,
       onCallDutyPolicyIds: [PLATFORM.policyId, PAYMENTS.policyId],
+      onCallDutyPolicyScheduleIds: [],
     });
 
     await waitFor(() => {
       expect(result.current).toEqual({
         status: "offered",
         policies: [PAYMENTS, PLATFORM],
+        isOnSchedule: false,
       });
     });
 
     expect(listSpy()).toHaveBeenCalledWith("project-1");
-    expect(accessSpy()).toHaveBeenCalledWith("project-1", [
-      PAYMENTS.policyId,
-      CHECKOUT.policyId,
-      PLATFORM.policyId,
-    ]);
+    expect(accessSpy()).toHaveBeenCalledWith("project-1", {
+      onCallDutyPolicyIds: [
+        PAYMENTS.policyId,
+        CHECKOUT.policyId,
+        PLATFORM.policyId,
+      ],
+      onCallDutyPolicyScheduleIds: [],
+    });
   });
 
   test("from Get cover, asks about the shift's own policies, each once, and lists none of the project's", async () => {
@@ -173,14 +197,98 @@ describe("useCoverPolicies", () => {
       expect(result.current).toEqual({
         status: "offered",
         policies: [CHECKOUT],
+        isOnSchedule: false,
       });
     });
 
     expect(listSpy()).not.toHaveBeenCalled();
-    expect(accessSpy()).toHaveBeenCalledWith("project-2", [
-      PAYMENTS.policyId,
-      CHECKOUT.policyId,
-    ]);
+    expect(accessSpy()).toHaveBeenCalledWith("project-2", {
+      onCallDutyPolicyIds: [PAYMENTS.policyId, CHECKOUT.policyId],
+      onCallDutyPolicyScheduleIds: [],
+    });
+  });
+
+  test("asks about the shift's schedule too, and says whether it may be covered alone", async () => {
+    answering([CHECKOUT.policyId], ["schedule-secondary"]);
+
+    const { result } = await renderCoverPolicies({
+      projectId: "project-2",
+      enabled: true,
+      shiftPolicies: [PAYMENTS, CHECKOUT],
+      shiftScheduleId: "schedule-secondary",
+    });
+
+    await waitFor(() => {
+      expect(result.current).toEqual({
+        status: "offered",
+        policies: [CHECKOUT],
+        isOnSchedule: true,
+      });
+    });
+
+    expect(accessSpy()).toHaveBeenCalledWith("project-2", {
+      onCallDutyPolicyIds: [PAYMENTS.policyId, CHECKOUT.policyId],
+      onCallDutyPolicyScheduleIds: ["schedule-secondary"],
+    });
+  });
+
+  test("a schedule no policy pages through yet can still be covered alone", async () => {
+    answering([], ["schedule-secondary"]);
+
+    const { result } = await renderCoverPolicies({
+      projectId: "project-2",
+      enabled: true,
+      shiftPolicies: [],
+      shiftScheduleId: "schedule-secondary",
+    });
+
+    await waitFor(() => {
+      expect(result.current).toEqual({
+        status: "offered",
+        policies: [],
+        isOnSchedule: true,
+      });
+    });
+
+    expect(listSpy()).not.toHaveBeenCalled();
+  });
+
+  test("not when the answer leaves the schedule out, nor when the server knows of no such override", async () => {
+    answering([PAYMENTS.policyId], []);
+
+    const refused: { result: { current: CoverPoliciesState } } =
+      await renderCoverPolicies({
+        projectId: "project-2",
+        enabled: true,
+        shiftPolicies: [PAYMENTS],
+        shiftScheduleId: "schedule-secondary",
+      });
+
+    await waitFor(() => {
+      expect(refused.result.current).toEqual({
+        status: "offered",
+        policies: [PAYMENTS],
+        isOnSchedule: false,
+      });
+    });
+
+    answering([PAYMENTS.policyId], null);
+
+    const older: { result: { current: CoverPoliciesState } } =
+      await renderCoverPolicies({
+        projectId: "project-2",
+        enabled: true,
+        shiftPolicies: [PAYMENTS],
+        shiftScheduleId: "schedule-secondary",
+      });
+
+    await waitFor(() => {
+      expect(older.result.current).toEqual({
+        status: "offered",
+        policies: [PAYMENTS],
+        isOnSchedule: false,
+      });
+    });
   });
 
   test("a shift no policy pages through offers nothing, and asks the server nothing", async () => {
@@ -191,7 +299,11 @@ describe("useCoverPolicies", () => {
     });
 
     await waitFor(() => {
-      expect(result.current).toEqual({ status: "offered", policies: [] });
+      expect(result.current).toEqual({
+        status: "offered",
+        policies: [],
+        isOnSchedule: false,
+      });
     });
 
     expect(accessSpy()).not.toHaveBeenCalled();
@@ -206,7 +318,11 @@ describe("useCoverPolicies", () => {
     });
 
     await waitFor(() => {
-      expect(result.current).toEqual({ status: "offered", policies: [] });
+      expect(result.current).toEqual({
+        status: "offered",
+        policies: [],
+        isOnSchedule: false,
+      });
     });
   });
 

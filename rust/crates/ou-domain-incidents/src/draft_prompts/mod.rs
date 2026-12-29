@@ -368,6 +368,8 @@ The postmortem should:
 
 Use a standard incident postmortem format with sections for: Executive Summary, Timeline, Root Cause Analysis, Impact, Action Items, and Lessons Learned.
 
+Write the Action Items section as a table with the columns Action, Owner, Priority and Due Date, one action item a row. A priority is High, Medium or Low. Give an owner or a due date (YYYY-MM-DD) only where the incident data has one, and leave the cell empty otherwise.
+
 Write in a professional, clear, and concise manner. Use markdown formatting for better readability.
 
 Grounding rules (important):

@@ -17,7 +17,10 @@ import RestrictionTimes, {
 import ScheduleShiftUtil, {
   OnCallShift,
 } from "../../../Types/OnCallDutyPolicy/ScheduleShiftUtil";
-import { UserOverrideRecord } from "../../../Types/OnCallDutyPolicy/UserOverrideUtil";
+import {
+  UserOverrideContext,
+  UserOverrideRecord,
+} from "../../../Types/OnCallDutyPolicy/UserOverrideUtil";
 
 /*
  * https://github.com/OneUptime/oneuptime/issues/3411
@@ -38,6 +41,8 @@ const USER_A: string = "aaaaaaaa-1111-4111-8111-111111111111";
 const USER_B: string = "bbbbbbbb-2222-4222-8222-222222222222";
 const POLICY_ID: string = "44444444-4444-4444-8444-444444444444";
 const OTHER_POLICY_ID: string = "55555555-5555-4555-8555-555555555555";
+const SCHEDULE_ID: string = "66666666-6666-4666-8666-666666666666";
+const OTHER_SCHEDULE_ID: string = "77777777-7777-4777-8777-777777777777";
 
 function makeUser(id: string): User {
   const user: User = new User();
@@ -103,7 +108,7 @@ function override(
 
 function preview(params: {
   overrides?: Array<UserOverrideRecord> | undefined;
-  currentOnCallDutyPolicyId?: string | undefined;
+  overrideContext?: UserOverrideContext | undefined;
 }): LayerPreviewResult {
   return getLayerPreviewEvents({
     layer: makeLayer(),
@@ -111,7 +116,7 @@ function preview(params: {
     timezone: "UTC",
     numberOfShifts: 6,
     overrides: params.overrides,
-    currentOnCallDutyPolicyId: params.currentOnCallDutyPolicyId,
+    overrideContext: params.overrideContext,
   });
 }
 
@@ -142,7 +147,7 @@ describe("Per-layer preview honours shift overrides (issue #3411)", () => {
       onCallNowUserId(
         preview({
           overrides: [override(POLICY_ID)],
-          currentOnCallDutyPolicyId: POLICY_ID,
+          overrideContext: { currentOnCallDutyPolicyId: POLICY_ID },
         }),
       ),
     ).toBe(USER_B);
@@ -159,10 +164,38 @@ describe("Per-layer preview honours shift overrides (issue #3411)", () => {
       onCallNowUserId(
         preview({
           overrides: [override(OTHER_POLICY_ID)],
-          currentOnCallDutyPolicyId: POLICY_ID,
+          overrideContext: { currentOnCallDutyPolicyId: POLICY_ID },
         }),
       ),
     ).toBe(USER_A);
+  });
+
+  test("an override on the schedule applies there, whichever policy it is previewed for, and on no other", () => {
+    const own: UserOverrideRecord = {
+      ...override(null),
+      onCallDutyPolicyScheduleId: SCHEDULE_ID,
+    };
+
+    for (const [context, expected] of [
+      [{ currentOnCallDutyPolicyScheduleId: SCHEDULE_ID }, USER_B],
+      [
+        {
+          currentOnCallDutyPolicyScheduleId: SCHEDULE_ID,
+          currentOnCallDutyPolicyId: POLICY_ID,
+        },
+        USER_B,
+      ],
+      [{ currentOnCallDutyPolicyScheduleId: OTHER_SCHEDULE_ID }, USER_A],
+      [{ currentOnCallDutyPolicyId: POLICY_ID }, USER_A],
+      // No context at all: never read as a global override.
+      [undefined, USER_A],
+    ] as Array<[UserOverrideContext | undefined, string]>) {
+      expect(
+        onCallNowUserId(
+          preview({ overrides: [own], overrideContext: context }),
+        ),
+      ).toBe(expected);
+    }
   });
 
   test("the rotation resumes for the original user once the override window ends", () => {

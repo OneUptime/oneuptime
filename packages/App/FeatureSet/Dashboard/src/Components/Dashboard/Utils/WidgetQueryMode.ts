@@ -46,6 +46,10 @@ const SHARED_ARGUMENT_KEYS: ReadonlyArray<string> = [
   "maxRows",
   "warningThreshold",
   "criticalThreshold",
+  "thresholdStyle",
+  "trendDirection",
+  "valueMappings",
+  "statusMonitorId",
   "minValue",
   "maxValue",
   "units",
@@ -190,6 +194,18 @@ export function switchWidgetQueryMode(data: {
         dataSourceId: PROJECT_METRICS_DATA_SOURCE_ID,
         query: seedQuery,
       };
+    }
+
+    /*
+     * The columns of the two kinds of table are not the same settings, so
+     * none carry over: this one starts as a new table does (issue #22006),
+     * unless it was one before and is switched back to what it had.
+     */
+    if (
+      nextType === DashboardComponentType.DataSourceTable &&
+      !data.stashedArguments
+    ) {
+      nextArgs["columns"] = [];
     }
   }
 

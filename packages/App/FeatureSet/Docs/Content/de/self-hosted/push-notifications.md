@@ -214,6 +214,8 @@ Ein kritischer Alarm spielt den eigenen Ton des Telefons für kritische Warnunge
 
 Ein Gerät behält den Systemton, bis darauf eine Version der App läuft, die die Auswahl anbietet; so bekommt eine ältere App nie einen Alarmton geschickt, den sie nicht hat.
 
+Unter Android lässt **Ring Until Answered** unter Alarm Sound in Versionen nach 1.8.0 einen kritischen Alarm klingeln, bis die Person ihn öffnet oder wegwischt, höchstens 10 Minuten lang. Es ist ausgeschaltet, bis die Person es einschaltet, und die Wahl bleibt auf dem Telefon: Der Server sendet den Alarm wie bisher. iOS spielt den Ton eines Alarms einmal ab.
+
 ### Einen Alarm bis zur Bestätigung wiederholen
 
 Eine Push-Regel kann ihre Warnung erneut senden, bis jemand ihn bestätigt. Unter **Benutzereinstellungen > Wie ich erreichbar bin** legen Sie **Wiederholen bis zur Bestätigung** beim Hinzufügen einer Push-Regel fest oder ändern es später in der Zeile der Regel: jede Minute oder alle 2, 3, 5, 10, 15 oder 30 Minuten. Die Warnung wird in diesem Abstand erneut gesendet, höchstens 10 weitere Male, und hört auf, sobald der Vorfall, die Warnung oder die Episode bestätigt ist. Eine Alarmierung, die nach einer Bestätigung weitergeht, etwa eine erneute Alarmierung, wiederholt sich, bis jemand antwortet, den sie alarmiert hat, oder bis der Vorfall, die Warnung oder die Episode behoben ist: [Wenn mehrere Richtlinien alarmieren](/docs/on-call/policies#wenn-mehrere-richtlinien-alarmieren) nennt sie. Gespeichert pro Regel in `UserNotificationRule.repeatEveryMinutes`, wobei 0, die Voreinstellung, die Warnung nur einmal sendet.

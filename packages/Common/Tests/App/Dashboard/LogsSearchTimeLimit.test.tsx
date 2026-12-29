@@ -538,6 +538,45 @@ describe("a search stopped at the time limit (#4707)", () => {
     expect(screen.queryByTestId("logs-pagination")).not.toBeInTheDocument();
   });
 
+  /*
+   * A page far into the list takes the longest of all. Typed into "Go to
+   * page", it must not leave the reader on the message with no way back to
+   * the pages that can be read (#22017).
+   */
+  test("a page that took too long keeps the way back to those that did not", async () => {
+    await renderExplorer();
+    await waitForRows();
+
+    listOutcome = (args: ListArgs) => {
+      return args.skip > 0 ? stoppedAtTimeLimit() : "answer";
+    };
+
+    fireEvent.click(screen.getByTestId("pagination-page-1"));
+    fireEvent.change(screen.getByTestId("pagination-go-to-page-input"), {
+      target: { value: "5000" },
+    });
+    fireEvent.keyDown(screen.getByTestId("pagination-go-to-page-input"), {
+      key: "Enter",
+    });
+    await waitForSearchMessage();
+    await flush();
+
+    expect(lastListCall().skip).toBe(499900);
+    expect(rowsShown()).toBe(false);
+    expect(screen.getByTestId("pagination-page-5000")).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    // Neither "No logs" nor a range: nothing is known of that page.
+    expect(screen.getByTestId("pagination-summary")).toBeEmptyDOMElement();
+
+    fireEvent.click(screen.getByTestId("pagination-page-1"));
+    await waitForRows();
+
+    expect(searchMessage()).toBeUndefined();
+    expect(lastListCall().skip).toBe(0);
+  });
+
   test("the rows of the search before it are cleared, not passed off as this one's", async () => {
     await renderExplorer();
     await waitForRows();

@@ -214,7 +214,7 @@ describe("fetchAlertEpisodes", () => {
 
     const calls: Array<Array<unknown>> = postSpy().mock.calls;
     expect(calls).toHaveLength(2);
-    expect(calls[0]![0]).toBe("/api/alert-state/get-list?skip=0&limit=20");
+    expect(calls[0]![0]).toBe("/api/alert-state/get-list?skip=0&limit=1000");
     expect(calls[0]![2]).toEqual({ headers: { tenantid: "project-1" } });
     expect(lastUrl()).toBe("/api/alert-episode/get-list?skip=0&limit=20");
     expect(lastQuery()).toEqual({
@@ -587,7 +587,7 @@ describe("fetchAlertEpisodeStates", () => {
      */
     await fetchAlertEpisodeStates("project-1");
 
-    expect(lastUrl()).toBe("/api/alert-state/get-list?skip=0&limit=20");
+    expect(lastUrl()).toBe("/api/alert-state/get-list?skip=0&limit=1000");
   });
 
   test("sends the project id as the tenant header", async () => {

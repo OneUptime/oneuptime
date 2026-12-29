@@ -331,6 +331,17 @@ export default interface Field<TEntity> {
       | ((option: DropdownOption, record: BaseModel) => DropdownOption)
       | undefined;
     /*
+     * Which of the listed records are offered, by what the form holds so
+     * far: a state that is only for some labels is, once the form's Labels
+     * include one of them (issue #13775). The record the field holds stays
+     * in its list whatever this says of it. For a list short enough to come
+     * whole, as a project's states do: what it leaves out of a page is not
+     * made up for from the next. Unset, every record listed is offered.
+     */
+    isOptionOffered?:
+      | ((option: DropdownOption, values: FormValues<TEntity>) => boolean)
+      | undefined;
+    /*
      * Allow creating a new related record inline from the dropdown menu
      * without abandoning the form. Enabled automatically on high-frequency
      * models (Label, Team, MonitorGroup, OnCallDutyPolicy) when the user has

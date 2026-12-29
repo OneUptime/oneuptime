@@ -20,6 +20,7 @@ const AlertsPage: FunctionComponent<PageComponentProps> = (): ReactElement => {
   return (
     <Fragment>
       <AlertsTable
+        remembersFilters={true}
         query={{
           projectId: ProjectUtil.getCurrentProjectId()!,
         }}

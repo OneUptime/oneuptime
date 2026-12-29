@@ -34,7 +34,9 @@ import FieldType from "Common/UI/Components/Types/FieldType";
 import Navigation from "Common/UI/Utils/Navigation";
 import AlertState from "Common/Models/DatabaseModels/AlertState";
 import ProjectUtil from "Common/UI/Utils/Project";
+import Alert from "Common/Models/DatabaseModels/Alert";
 import AlertStateTimeline from "Common/Models/DatabaseModels/AlertStateTimeline";
+import { useStateTimelineFormFields } from "../../../Components/EventView/useOfferedStates";
 import useStateTimelineRowDelete, {
   StateTimelineRowDeleteProps,
 } from "../../../Components/StateTimeline/StateTimelineRowDelete";
@@ -102,6 +104,15 @@ const AlertViewStateTimeline: FunctionComponent<PageComponentProps> = (
 ): ReactElement => {
   const translator: Translator = useTranslator();
   const modelId: ObjectID = Navigation.getLastParamAsObjectID(1);
+
+  // Of the project's states, the ones this alert's labels allow (#13775).
+  const formFields: Array<ModelField<AlertStateTimeline>> =
+    useStateTimelineFormFields<AlertStateTimeline, Alert>({
+      fields: ALERT_STATE_TIMELINE_FORM_FIELDS,
+      list: StateListType.AlertState,
+      recordType: Alert,
+      recordId: modelId,
+    });
 
   /*
    * The alert's only state can't be deleted, and every other row's Delete
@@ -176,7 +187,7 @@ const AlertViewStateTimeline: FunctionComponent<PageComponentProps> = (
         ariaLabel="State timeline of this alert"
         emptyMessage="No state recorded for this alert yet."
         isCreateable={true}
-        formFields={ALERT_STATE_TIMELINE_FORM_FIELDS}
+        formFields={formFields}
         onBeforeCreate={onBeforeCreate}
         singularName={stateRowDelete.singularName}
         isDeleteable={true}
@@ -282,7 +293,7 @@ const AlertViewStateTimeline: FunctionComponent<PageComponentProps> = (
         noItemsMessage={"No state recorded for this alert yet."}
         sortBy="startsAt"
         sortOrder={SortOrder.Descending}
-        formFields={ALERT_STATE_TIMELINE_FORM_FIELDS}
+        formFields={formFields}
         showRefreshButton={true}
         viewPageRoute={Navigation.getCurrentRoute()}
         filters={[

@@ -2,6 +2,7 @@ import DashboardChartComponent from "../../../Types/Dashboard/DashboardComponent
 import { ObjectType } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import DashboardBaseComponentUtil from "./DashboardBaseComponent";
+import { getStatusMonitorArgument } from "./DashboardWidgetStateArguments";
 import {
   ComponentArgument,
   ComponentArgumentSection,
@@ -146,6 +147,8 @@ export default class DashboardChartComponentUtil extends DashboardBaseComponentU
       id: "chartDescription",
       section: DisplaySection,
     });
+
+    componentArguments.push(getStatusMonitorArgument({ sectionOrder: 3 }));
 
     return componentArguments;
   }

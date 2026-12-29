@@ -8,6 +8,7 @@ import {
 } from "@testing-library/react-native";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
 import App from "./App";
+import * as PageAlarm from "./notifications/pageAlarm";
 import { darkColors, lightColors, useTheme } from "./theme";
 
 /*
@@ -94,13 +95,31 @@ const mockActivity: { touches: number; starts: number; stops: number } = {
   stops: 0,
 };
 
+// Who hears of an activity, and how many did when the noticing started.
+const mockActivityListeners: {
+  heard: Set<(atMs: number) => void>;
+  atStart: number;
+} = { heard: new Set(), atStart: 0 };
+
 jest.mock("./auth/userActivity", () => {
   return {
     recordUserActivity: (): void => {
       mockActivity.touches++;
+      mockActivityListeners.heard.forEach(
+        (listener: (atMs: number) => void): void => {
+          listener(0);
+        },
+      );
+    },
+    onUserActivity: (listener: (atMs: number) => void): (() => void) => {
+      mockActivityListeners.heard.add(listener);
+      return (): void => {
+        mockActivityListeners.heard.delete(listener);
+      };
     },
     startUserActivityTracking: (): (() => void) => {
       mockActivity.starts++;
+      mockActivityListeners.atStart = mockActivityListeners.heard.size;
       return (): void => {
         mockActivity.stops++;
       };
@@ -203,6 +222,8 @@ jest.mock("./components/OfflineBanner", () => {
 });
 
 afterEach(() => {
+  jest.restoreAllMocks();
+  mockActivityListeners.atStart = 0;
   mockSystemScheme = "light";
   mockThemeControl.setPreference = null;
   mockSheet.open = false;
@@ -347,5 +368,56 @@ describe("react-query hears when the app leaves the screen or the network", () =
     await rendered.unmount();
 
     expect(mockQueryManagers.stops).toBe(1);
+  });
+});
+
+/*
+ * With Ring Until Answered on, a page that arrives keeps ringing
+ * (notifications/pageAlarm), and using the app answers it.
+ */
+describe("Using the app quiets a page that rings", () => {
+  test("at every touch", async () => {
+    const note: jest.SpiedFunction<typeof PageAlarm.noteAppIsUsed> = jest
+      .spyOn(PageAlarm, "noteAppIsUsed")
+      .mockResolvedValue(undefined);
+    await render(<App />);
+
+    await fireEvent(screen.getByTestId("root-navigator"), "touchStart");
+    expect(note).toHaveBeenCalledTimes(1);
+
+    await fireEvent(screen.getByTestId("offline-banner"), "touchStart");
+    expect(note).toHaveBeenCalledTimes(2);
+  });
+
+  test("from the first moment, before the opening of the app is noticed", async () => {
+    await render(<App />);
+
+    expect(mockActivityListeners.atStart).toBe(1);
+  });
+
+  test("a phone that cannot do it keeps the app usable", async () => {
+    jest
+      .spyOn(PageAlarm, "noteAppIsUsed")
+      .mockRejectedValue(new Error("no module"));
+    const warned: jest.SpiedFunction<typeof console.warn> = jest
+      .spyOn(console, "warn")
+      .mockImplementation(() => {
+        return undefined;
+      });
+    await render(<App />);
+
+    await fireEvent(screen.getByTestId("root-navigator"), "touchStart");
+
+    await waitFor((): void => {
+      expect(warned).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.getByTestId("root-navigator")).toBeTruthy();
+  });
+
+  test("and no longer once the app is gone", async () => {
+    const rendered: Awaited<ReturnType<typeof render>> = await render(<App />);
+    await rendered.unmount();
+
+    expect(mockActivityListeners.heard.size).toBe(0);
   });
 });

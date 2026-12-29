@@ -124,6 +124,7 @@ Arraste uma linha pela alça para movê-la. A nova ordem é salva quando você a
 | **Nome**        | Sim         | Pelo menos dois caracteres. O texto de exemplo sugere algo como «Investigating».                                                                                                                                                                                   |
 | **Descrição**   | Não         | Texto livre explicando quando um incidente fica neste estado.                                                                                                                                                                                                      |
 | **Cor**         | Sim         | Já escolhida quando o formulário abre: uma cor que nenhum estado da lista usa ainda, para que um estado novo nunca saia do mesmo vermelho do de cima. Escolha outra na fileira de cores com nome (Vermelho, Laranja, Verde-limão, Verde, Azul-petróleo, Azul, Índigo, Roxo, Magenta, Rosa), ou use **Cor personalizada** para uma cor exata da marca, como `#fd625e`. |
+| **Somente para incidentes com estes rótulos** | Não | Em **Mais campos**, para um estado que você adicionou. Com rótulos, o estado só é oferecido nos incidentes que têm um deles; vazio, em todos os incidentes. Veja [Limitar um estado a alguns incidentes](#limitar-um-estado-a-alguns-incidentes). |
 
 A cor tinge a etiqueta do estado e o ponto antes do nome dele em todo seletor de estado: os formulários de declaração e de modelo, a ação em massa **Alterar estado**, o menu de estados do cabeçalho e as condições de regras e filtros. Cada um desses seletores lista os estados na ordem em que esta página os coloca.
 
@@ -138,6 +139,29 @@ Você não pode definir os três indicadores por este formulário — eles perte
 
 > [!NOTE]
 > No OneUptime Cloud, adicionar ou alterar estados e severidades de incidentes requer o plano **Growth** ou superior. Qualquer plano pode lê-los, usá-los e excluir os que você adicionou.
+
+## Limitar um estado a alguns incidentes
+
+Algumas etapas pertencem a um só tipo de incidente: «Autoridade notificada» significa algo em um vazamento de dados e nada em uma página lenta. Dê um rótulo a um estado assim, e ele só será oferecido nos incidentes que têm esse rótulo.
+
+:::steps
+### Rotular os incidentes
+
+Quem declara o incidente pode escolher o rótulo, ou uma regra o adiciona: em **Incidentes → Regras → Regras de Rótulos**, uma regra pode corresponder a um incidente pelo título, pela severidade, pelos monitores, pelos rótulos deles ou pelo **Tipo de monitor** deles. Veja [Regras de rótulos e proprietários](/docs/configuration/label-and-owner-rules).
+
+### Dar o rótulo ao estado
+
+Vá para **Incidentes → Configurações → Estados e gravidades → Estado do incidente** e edite o estado. Em **Mais campos**, escolha o rótulo em **Somente para incidentes com estes rótulos**; se houver vários rótulos, basta um deles no incidente. A lista agora mostra a coluna **Oferecido em** com os rótulos de cada estado, ou **Todos os incidentes** para um estado sem nenhum.
+:::
+
+A um incidente sem o rótulo o estado deixa de ser oferecido: nem nos botões e na barra de progresso da sua página, nem em **Alterar estado** na lista, nem na sua linha do tempo, nem no Slack, no Microsoft Teams, no Mattermost ou no aplicativo móvel. Uma mudança em massa deixa esse incidente como está e diz por quê. Quando você declara um incidente, **Estado Inicial** oferece o estado assim que você escolhe o rótulo.
+
+- **Os estados integrados valem para todos os incidentes.** Confirmar e resolver, à mão ou automaticamente, funciona a partir de qualquer estado.
+- **Um incidente fica no estado em que está**, mesmo depois de perder o rótulo, e segue a partir dali.
+- **Os filtros continuam listando todos os estados**, para que você encontre os incidentes de qualquer um deles.
+- **Um episódio segue os próprios rótulos**, que uma regra da aba **Regras de episódios** pode adicionar. Os incidentes dele mudam junto, quaisquer que sejam os seus rótulos.
+- **Se você excluir o rótulo**, ele também sai do estado. Um estado que ficou sem rótulos volta a ser oferecido em todos os incidentes.
+- **Os rótulos decidem o que é oferecido, não o que é permitido.** A API, o Terraform e os workflows podem levar um incidente a qualquer estado posterior. Na API, os rótulos são o campo `onlyForLabels` do estado.
 
 ## A ordem é uma restrição real, não uma preferência de exibição
 
@@ -223,6 +247,7 @@ Um incidente está confirmado a partir do momento em que passa para o seu estado
 - **O SLA é marcado como respondido**, no primeiro movimento desse tipo; avançar depois por estados posteriores mantém esse horário.
 - **O tempo até a confirmação corre até esse primeiro movimento** — o bloco de estatística da **Visão geral** do incidente, a métrica **Time to Acknowledge**, uma medição que termina quando **O incidente é confirmado**, e o MTTA nos resumos do Slack e do Microsoft Teams. Um incidente movido direto de **Identificado** para **Investigating** foi confirmado naquele momento; um resolvido logo de cara foi confirmado quando foi resolvido.
 - **Um filtro Confirmado** — no widget de lista de incidentes de um painel, por exemplo — mostra os incidentes no seu estado confirmado e em qualquer estado posterior, antes da resolução.
+- **A lista de incidentes diz quem o confirmou**, na coluna **Confirmado por** ou, onde a lista não tem espaço para ela, abaixo do estado do incidente: quem fez esse primeiro movimento, pelo painel, pelo aplicativo móvel, por um acionamento, pelo Slack ou pelo Microsoft Teams. Uma chave de API, um workflow ou o próprio OneUptime aparecem como tais. Um incidente resolvido antes que alguém o confirmasse mostra a pessoa que o resolveu, ou ninguém quando não foi uma pessoa, e um que está aberto de novo não mostra ninguém. O filtro **Confirmado por**, acima da lista, encontra os incidentes que uma pessoa confirmou.
 
 Alertas e episódios seguem a mesma regra, com seus estados de alerta.
 

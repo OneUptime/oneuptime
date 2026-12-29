@@ -42,7 +42,9 @@ use ou_domain_incidents::policy_runs::schedule_roster::{
 use ou_domain_incidents::policy_runs::shift_reminders::{
     run_shift_reminder_sweep, ShiftReminderDeps, EVENT_BEFORE_SHIFT_STARTS, EVENT_SHIFT_REASSIGNED,
 };
-use ou_domain_incidents::schedule_math::{parse_timezone, LayerInput, ScheduleResolution};
+use ou_domain_incidents::schedule_math::{
+    parse_timezone, LayerInput, OverrideContext, ScheduleResolution,
+};
 use ou_domain_incidents::state::{
     IncidentsDomainState, IncidentsSharedParts, ManualClock, OnCallStore, ReferenceAiDraftProvider,
     ReferenceTranscriptProvider, UndeliveredNotificationDispatcher,
@@ -998,7 +1000,7 @@ async fn a_layer_made_one_request_at_a_time_shows_and_tells_who_is_on_call_once(
     let snapshot = ScheduleResolution::roster_snapshot(
         &layers_paged(&pool, schedule).await?,
         &[],
-        None,
+        OverrideContext::default(),
         false,
         now,
     );
@@ -1171,7 +1173,7 @@ async fn the_roster_of_any_schedule_made_through_the_api_is_who_its_pages_go_to(
     for schedule in schedules {
         let layers = layers_paged(&pool, schedule).await?;
         let paged = |at: DateTime<Utc>| {
-            ScheduleResolution::current_on_call_user(&layers, &[], None, at)
+            ScheduleResolution::current_on_call_user(&layers, &[], OverrideContext::default(), at)
                 .and_then(|user| Uuid::parse_str(&user).ok())
         };
         let (current, next) = roster(&pool, schedule).await?;
@@ -1430,7 +1432,8 @@ async fn the_links_told_of_a_schedule_put_on_a_policy_or_an_override_taken_away_
             about("cy", "You are now on-call for Payments"),
         ]
     );
-    for page in ["policies/", "user-overrides?coverStartsAt="] {
+    let get_cover = format!("schedules/{}/overrides?coverStartsAt=", seeded.schedule);
+    for page in ["policies/", get_cover.as_str()] {
         let page = format!("{on_the_dashboard}{page}");
         assert!(
             links.iter().any(|link| link.starts_with(&page)),

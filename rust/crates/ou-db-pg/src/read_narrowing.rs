@@ -25,7 +25,7 @@ use std::collections::BTreeSet;
 use ou_schema_ir::PgTableDescriptor;
 
 use crate::labelled_references::labelled_references;
-use crate::metadata::{current_user_column, parent_access_rule};
+use crate::metadata::{current_user_column, other_parent_rule, parent_access_rule};
 use crate::owned_scope::owned_through;
 
 /// The columns the read hooks of the models that tell their changes put conditions on, or read
@@ -96,7 +96,10 @@ pub fn columns_any_read_may_narrow_by(table: &PgTableDescriptor) -> BTreeSet<&'s
     for reference in labelled_references(table) {
         columns.insert(reference.column);
     }
-    if let Some(rule) = parent_access_rule(table) {
+    for rule in [parent_access_rule(table), other_parent_rule(table)]
+        .into_iter()
+        .flatten()
+    {
         // Both the relation and the column holding its id: a read's conditions name either.
         if let Some(relation) = table
             .relations()

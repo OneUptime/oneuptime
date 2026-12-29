@@ -276,6 +276,10 @@ Going back to the release you ran before an upgrade takes OneUptime's code back,
 | Kubernetes with Helm | `helm rollback my-oneuptime` | The database, as the newer release's migration Job left it, and every persistent volume. | When a major version's notes say so: restore the volume snapshot or the PostgreSQL backup you took before the upgrade. |
 | Kubernetes with Helm and CloudNativePG | `helm rollback my-oneuptime` | The CloudNativePG cluster and its data: the chart never deletes its `Cluster`. | When a major version's notes say so: CloudNativePG restores a volume snapshot as a new cluster that starts from it (`bootstrap.recovery`). |
 
+A release that does not know these yet handles them differently. See to them before you go back:
+
+- **Overrides on one on-call schedule** count for every policy and schedule in a release before 19.1.0: whoever covers gets all of the away person's pages, and somebody skipped with nobody to cover is not paged at all until the override ends. Delete those that have not ended under each schedule's **Overrides**, and add the ones you still need on a policy instead.
+
 #### Going back on Docker Compose
 
 ```bash

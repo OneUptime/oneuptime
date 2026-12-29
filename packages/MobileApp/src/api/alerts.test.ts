@@ -192,7 +192,7 @@ describe("fetchAlerts", () => {
 
     const calls: Array<Array<unknown>> = postMock().mock.calls;
     expect(calls).toHaveLength(2);
-    expect(calls[0]![0]).toBe("/api/alert-state/get-list?skip=0&limit=20");
+    expect(calls[0]![0]).toBe("/api/alert-state/get-list?skip=0&limit=1000");
     expect(calls[0]![2]).toEqual({ headers: { tenantid: "project-1" } });
     expect(lastUrl()).toBe("/api/alert/get-list?skip=0&limit=20");
     expect(lastBody()["query"]).toEqual({
@@ -535,7 +535,7 @@ describe("fetchAlertStates", () => {
 
     await fetchAlertStates("project-1");
 
-    expect(lastUrl()).toBe("/api/alert-state/get-list?skip=0&limit=20");
+    expect(lastUrl()).toBe("/api/alert-state/get-list?skip=0&limit=1000");
   });
 
   test("selects the three flags the action buttons are decided by", async () => {

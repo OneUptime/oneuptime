@@ -6,13 +6,13 @@ import {
   keepSelectedOnPage,
   refreshSelectedFromPage,
   setRowSelected,
-} from "../../../../UI/Components/TelemetryViewer/TelemetryViewerSelection";
+} from "../../../UI/Components/BulkUpdate/ListSelection";
 
 /*
- * WHICH OF A TELEMETRY LIST'S ROWS ARE TICKED (TelemetryViewerSelection),
- * for the list's Bulk Actions: kept by each row's id, so a row read again
- * stays ticked with its new state, and kept to the page, so a selection is
- * never wider than what the person sees.
+ * WHICH OF A LIST'S ROWS ARE TICKED (ListSelection), for the list's Bulk
+ * Actions: kept by each row's id, so a row read again stays ticked with its
+ * new state, and kept to the page, so a selection is never wider than what
+ * the person sees.
  */
 
 interface Row {

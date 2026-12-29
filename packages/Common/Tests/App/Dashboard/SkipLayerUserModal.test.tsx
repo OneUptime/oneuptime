@@ -30,8 +30,9 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  *   - Who is away? is the person whose row it was, not whoever is signed in;
  *   - Who covers? reads "Next person in the rotation", and Starts is now, so
  *     all that is left is when they are back;
- *   - saved that way it is a skip for every policy: the person away, no
- *     cover, no policy;
+ *   - saved that way it is a skip on this schedule: the person away, no
+ *     cover, no policy; "Applies to" makes it one for every policy, or for
+ *     one policy that uses the schedule (issue #16273);
  *   - picking somebody under Who covers? makes it a named cover instead, and
  *     the person away is not offered to cover for themselves;
  *   - without an end, nothing is sent;
@@ -39,8 +40,8 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  *     somebody else on the schedule, they follow; changed to somebody the
  *     page cannot name, or to nobody, the title is "Skip until..." and the
  *     button saves - never naming a person the form will not skip;
- *   - the description says what the fields do not (how far it reaches, what
- *     happens when it ends, how to end it early), true whoever covers.
+ *   - the description says what the fields do not - how to end it early -
+ *     true whoever covers.
  */
 
 let signedInUserId: string | null = null;
@@ -150,6 +151,7 @@ jest.mock("../../../UI/Utils/Project", () => {
   };
 });
 
+import { ScheduleOverrideScope } from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/UserOverrides/ScheduleOverrideScopes";
 import SkipLayerUserModal, {
   getSkippedPersonName,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/SkipLayerUserModal";
@@ -161,6 +163,8 @@ import OneUptimeDate from "../../../Types/Date";
 import Email from "../../../Types/Email";
 import { JSONObject } from "../../../Types/JSON";
 import Name from "../../../Types/Name";
+import ObjectID from "../../../Types/ObjectID";
+import { UserOverrideScope } from "../../../Types/OnCallDutyPolicy/UserOverrideUtil";
 import Timezone from "../../../Types/Timezone";
 
 jest.setTimeout(30000);
@@ -179,7 +183,20 @@ const PEOPLE: Record<string, { name: string; email: string }> = {
 
 // The description: what the fields do not say, true whoever covers.
 const DESCRIPTION: string =
-  "This applies to every on-call policy. To end it early, delete it under On-Call > Schedules > User Overrides.";
+  "To end it early, choose End Now on this schedule's Overrides page.";
+
+const SCHEDULE_ID: string = "0d500000-0000-4000-8000-0000000000e1";
+const PAYMENTS: string = "0d500000-0000-4000-8000-0000000000d1";
+
+// Where somebody over the whole project may add it: this schedule first.
+const EVERYWHERE: Array<ScheduleOverrideScope> = [
+  { kind: UserOverrideScope.Schedule },
+  { kind: UserOverrideScope.Global },
+  {
+    kind: UserOverrideScope.Policy,
+    policy: { id: PAYMENTS, name: "Payments" },
+  },
+];
 
 // The dialog opens at 12:34 on 3 March 2026, UTC.
 const NOW: Date = OneUptimeDate.fromString("2026-03-03T12:34:00.000Z");
@@ -258,6 +275,7 @@ afterEach(() => {
 
 async function renderModal(
   nameById?: Record<string, string> | undefined,
+  scopes: Array<ScheduleOverrideScope> = EVERYWHERE,
 ): Promise<HTMLElement> {
   render(
     <MemoryRouter>
@@ -265,6 +283,8 @@ async function renderModal(
         userId={ALEX}
         name="Alex Chen"
         nameById={nameById}
+        onCallDutyPolicyScheduleId={new ObjectID(SCHEDULE_ID)}
+        scopes={scopes}
         onClose={() => {
           onClose();
         }}
@@ -349,6 +369,33 @@ async function openPicker(
   return popup;
 }
 
+// What "Applies to" offers, and what each choice says of itself.
+function openScopes(modal: HTMLElement): Array<HTMLElement> {
+  fireEvent.keyDown(
+    within(modal).getByRole("combobox", { name: /^Applies to/ }),
+    { key: "ArrowDown", code: "ArrowDown" },
+  );
+
+  return screen.getAllByRole("option");
+}
+
+async function pickScope(modal: HTMLElement, label: string): Promise<void> {
+  const option: HTMLElement | undefined = openScopes(modal).find(
+    (candidate: HTMLElement): boolean => {
+      return (
+        within(candidate).getByTestId("dropdown-option-label").textContent ===
+        label
+      );
+    },
+  );
+
+  expect(option).toBeDefined();
+
+  await act(async (): Promise<void> => {
+    fireEvent.click(option!);
+  });
+}
+
 function setEnds(modal: HTMLElement, at: Date): void {
   fireEvent.change(timeInput(modal, "Ends"), {
     target: { value: OneUptimeDate.toDateTimeLocalString(at) },
@@ -428,7 +475,7 @@ describe("Skip until... on a person in a layer", () => {
     ).toBeInTheDocument();
   });
 
-  test("asks the four questions of the one time-away form", async () => {
+  test("asks where it applies, then the four questions of the one time-away form", async () => {
     const modal: HTMLElement = await renderModal();
 
     const labels: Array<string> = Array.from(modal.querySelectorAll("label"))
@@ -439,7 +486,13 @@ describe("Skip until... on a person in a layer", () => {
         return text.length > 0;
       });
 
-    expect(labels).toEqual(["Who is away?", "Who covers?", "Starts", "Ends"]);
+    expect(labels).toEqual([
+      "Applies to",
+      "Who is away?",
+      "Who covers?",
+      "Starts",
+      "Ends",
+    ]);
   });
 
   test("Who is away? is the person whose row it was, not who is signed in", async () => {
@@ -463,7 +516,7 @@ describe("Skip until... on a person in a layer", () => {
     expect(timeInput(modal, "Ends").value).toBe("");
   });
 
-  test("saved with an end, it skips them for every policy: no cover, no policy", async () => {
+  test("saved with an end, it skips them on this schedule: no cover, no policy", async () => {
     const modal: HTMLElement = await renderModal();
 
     setEnds(modal, BACK_ON);
@@ -477,6 +530,7 @@ describe("Skip until... on a person in a layer", () => {
 
     expect(idOf(sent.overrideUserId)).toBe(ALEX);
     expect(sent.routeAlertsToUserId).toBeFalsy();
+    expect(idOf(sent.onCallDutyPolicyScheduleId)).toBe(SCHEDULE_ID);
     expect(sent.onCallDutyPolicyId).toBeFalsy();
     expect(idOf(sent.projectId)).toBe(PROJECT_ID);
     expect(OneUptimeDate.fromString(sent.startsAt!).toISOString()).toBe(
@@ -573,6 +627,118 @@ describe("Skip until... on a person in a layer", () => {
 
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(createOrUpdateMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("where a skip applies (#16273)", () => {
+  // What the form saved it for: the schedule, the policy, or neither.
+  function sentFor(): { schedule: string | null; policy: string | null } {
+    const sent: OnCallDutyPolicyUserOverride = sentOverride();
+
+    return {
+      schedule: idOf(sent.onCallDutyPolicyScheduleId),
+      policy: idOf(sent.onCallDutyPolicyId),
+    };
+  }
+
+  test("each choice says what it changes, and it starts on this schedule", async () => {
+    const modal: HTMLElement = await renderModal();
+
+    expect(within(modal).getByText("This schedule")).toBeInTheDocument();
+    expect(
+      within(modal).getByText(
+        "Only shifts on this schedule, whichever policies use it. No other schedule changes.",
+      ),
+    ).toBeInTheDocument();
+    // On one schedule, the person is still paged from the others.
+    expect(modal).toHaveTextContent(
+      "This schedule does not page them while they are away. Others still do.",
+    );
+
+    expect(
+      openScopes(modal).map((option: HTMLElement): string => {
+        return option.textContent || "";
+      }),
+    ).toEqual([
+      "This scheduleOnly shifts on this schedule, whichever policies use it. No other schedule changes.",
+      "All policiesEvery schedule and every policy that pages the person who is away.",
+      "PaymentsOnly pages from Payments, on every schedule it uses.",
+    ]);
+  });
+
+  test("All policies picked last, after the times: a global override is what is saved", async () => {
+    const modal: HTMLElement = await renderModal();
+
+    setEnds(modal, BACK_ON);
+    await pickScope(modal, "All policies");
+
+    expect(modal).toHaveTextContent("They are not paged while they are away.");
+
+    await submit(modal);
+
+    await waitFor(() => {
+      expect(createOrUpdateMock).toHaveBeenCalledTimes(1);
+    });
+    expect(sentFor()).toEqual({ schedule: null, policy: null });
+  });
+
+  test("a policy picked: the skip is for it, and never for the schedule as well", async () => {
+    const modal: HTMLElement = await renderModal();
+
+    await pickScope(modal, "Payments");
+
+    expect(modal).toHaveTextContent(
+      "This policy does not page them while they are away. Others still do.",
+    );
+
+    setEnds(modal, BACK_ON);
+    await submit(modal);
+
+    await waitFor(() => {
+      expect(createOrUpdateMock).toHaveBeenCalledTimes(1);
+    });
+    expect(sentFor()).toEqual({ schedule: null, policy: PAYMENTS });
+  });
+
+  test("changing where it applies keeps the times and who is away", async () => {
+    const modal: HTMLElement = await renderModal();
+
+    setEnds(modal, BACK_ON);
+    const ends: string = timeInput(modal, "Ends").value;
+
+    await pickScope(modal, "All policies");
+    await pickScope(modal, "This schedule");
+
+    expect(timeInput(modal, "Ends").value).toBe(ends);
+    expect(chipIds(picker(modal, "Who is away?"))).toEqual([ALEX]);
+
+    await submit(modal);
+
+    await waitFor(() => {
+      expect(createOrUpdateMock).toHaveBeenCalledTimes(1);
+    });
+    expect(sentFor()).toEqual({ schedule: SCHEDULE_ID, policy: null });
+  });
+
+  test("where they may add it on the schedule only, that is said and not asked", async () => {
+    const modal: HTMLElement = await renderModal(undefined, [
+      { kind: UserOverrideScope.Schedule },
+    ]);
+
+    expect(
+      within(modal).getByTestId("schedule-override-scope-only"),
+    ).toHaveTextContent("This schedule");
+    expect(
+      within(modal).queryByTestId("schedule-override-scope-dropdown"),
+    ).toBeNull();
+
+    setEnds(modal, BACK_ON);
+    await submit(modal);
+
+    await waitFor(() => {
+      expect(createOrUpdateMock).toHaveBeenCalledTimes(1);
+    });
+    expect(sentFor()).toEqual({ schedule: SCHEDULE_ID, policy: null });
   });
 });
 

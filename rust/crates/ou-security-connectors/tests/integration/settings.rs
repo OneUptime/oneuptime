@@ -101,6 +101,7 @@ fn a_form_still_being_filled_in_needs_its_credentials_alone() {
 fn credentials_a_form_sends_are_laid_over_the_stored_ones() {
     let aws = Provider::AwsSecurityHub.definition();
     let stored = object(json!({ "secretAccessKey": "old", "sessionToken": "stale" }));
+    let config = object(json!({ "region": "us-east-1", "accessKeyId": "ASIAIOSFODNN7EXAMPLE" }));
     for (provided, merged) in [
         (
             json!({}),
@@ -117,12 +118,17 @@ fn credentials_a_form_sends_are_laid_over_the_stored_ones() {
         ),
     ] {
         assert_eq!(
-            merge_secrets(aws, &stored, &object(provided)),
+            merge_secrets(aws, &config, &stored, &object(provided)),
             Ok(object(merged))
         );
     }
     assert_eq!(
-        merge_secrets(aws, &stored, &object(json!({ "sesionToken": null }))),
+        merge_secrets(
+            aws,
+            &config,
+            &stored,
+            &object(json!({ "sesionToken": null }))
+        ),
         Err(
             "Credentials contains an unknown setting \"sesionToken\" for AWS Security Hub."
                 .to_owned()

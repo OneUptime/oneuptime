@@ -6,6 +6,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod aws_sign_in;
 mod handed_on;
 mod imports;
 mod pushed;

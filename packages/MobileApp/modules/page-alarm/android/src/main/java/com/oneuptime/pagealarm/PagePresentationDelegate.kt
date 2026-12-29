@@ -38,10 +38,18 @@ internal class PagePresentationDelegate(context: Context) : ExpoPresentationDele
 
   /** Draws [notification] and posts it before it returns, or throws. */
   suspend fun present(notification: Notification, behavior: NotificationBehaviorRecord?) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+      post(notification, createNotification(notification, behavior))
+      return
+    }
+
+    val ringer = PageRinger(context)
     val sound = alarmSoundFor(notification.notificationRequest.trigger?.getNotificationChannel())
 
-    if (sound == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
-      post(notification, createNotification(notification, behavior))
+    if (sound == null) {
+      val drawn = createNotification(notification, behavior)
+      // Android plays one notification sound at a time, and this one's would end the ringing of a page.
+      post(notification, if (ringer.isRinging()) ringer.silenced(drawn) else drawn)
       return
     }
 
@@ -61,8 +69,8 @@ internal class PagePresentationDelegate(context: Context) : ExpoPresentationDele
     notification: Notification,
     behavior: NotificationBehaviorRecord?,
     route: PageRoute
-  ): AndroidNotification =
-    CriticalPageBuilder(context, notification, route.channel)
+  ): AndroidNotification {
+    val page = CriticalPageBuilder(context, notification, route.channel)
       .apply { setAllowedBehavior(behavior) }
       .build()
       .apply {
@@ -70,6 +78,13 @@ internal class PagePresentationDelegate(context: Context) : ExpoPresentationDele
           category = AndroidNotification.CATEGORY_ALARM
         }
       }
+    val ringer = PageRinger(context)
+    val request = notification.notificationRequest
+    // The preview of an alarm sound plays it once.
+    val isPreview = request.content.body?.has(PREVIEW_DATA_KEY) == true
+
+    return if (ringer.isOn && !isPreview) ringer.untilAnswered(page, request.identifier, getNotifyId(request)) else page
+  }
 
   @SuppressLint("MissingPermission")
   private fun post(notification: Notification, drawn: AndroidNotification) {

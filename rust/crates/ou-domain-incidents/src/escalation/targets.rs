@@ -322,8 +322,9 @@ struct ReadSchedule {
 
 impl EscalationEngine {
     /// Who the targets `named` come to at `now`. The project's global overrides decide who
-    /// covers for whom, and those of `policy_id`; a page with no policy knows the global ones
-    /// only. A schedule applies them itself, so a cover's own override is never followed.
+    /// covers for whom, those of `policy_id`, and, for the turns of a schedule, those of that
+    /// schedule; a page with no policy knows no policy's. A schedule applies them itself, so a
+    /// cover's own override is never followed.
     pub(super) async fn resolve_targets(
         &self,
         project_id: &str,
@@ -602,12 +603,9 @@ impl EscalationEngine {
                                         sched, calendars,
                                     )
                                 });
-                            ScheduleResolution::current_on_call(
-                                layers,
-                                overrides,
-                                policy_override_key.as_deref(),
-                                now,
-                            )
+                            let context = OverrideContext::in_schedule(&sched_key)
+                                .for_policy(policy_override_key.as_deref());
+                            ScheduleResolution::current_on_call(layers, overrides, context, now)
                         } else {
                             None
                         };
@@ -750,8 +748,9 @@ fn away_line(until: DateTime<Utc>) -> String {
     )
 }
 
-/// The user override of `user_id` in force at `now` that decides for a page of `policy_id`:
-/// that policy's own before a global one, never another policy's (`getAwayOverrides`).
+/// The user override of `user_id` in force at `now` that decides for a page of `policy_id` that
+/// names them outright: that policy's own before a global one, never another policy's, and never
+/// one on a schedule, which is about their turns in it only (`getAwayOverrides`).
 fn override_in_force<'a>(
     user_id: &str,
     policy_id: Option<&str>,
@@ -762,7 +761,7 @@ fn override_in_force<'a>(
         .iter()
         .filter(|ov| {
             ov.ends_at > ov.starts_at
-                && ov.applies_to_policy(policy_id)
+                && ov.applies_in(OverrideContext::of_policy(policy_id))
                 && ov.override_user_id.eq_ignore_ascii_case(user_id)
                 && ov.starts_at <= now
                 && now < ov.ends_at
@@ -807,10 +806,15 @@ fn person_of_schedule(
     now: DateTime<Utc>,
 ) -> Target {
     let layers = read.map(|read| read.layers.as_slice()).unwrap_or_default();
+    let schedule_id = through.schedule_id.clone();
+    let context = OverrideContext {
+        schedule_id: schedule_id.as_deref(),
+        policy_id,
+    };
     let nobody = |reason, through| Target::Nobody { reason, through };
     if through.is_next_in_rotation {
         // Nobody away is ever next.
-        return match ScheduleResolution::next_in_rotation(layers, overrides, policy_id, now) {
+        return match ScheduleResolution::next_in_rotation(layers, overrides, context, now) {
             NextInRotation::Person(user_id) => Target::Person {
                 original_user_id: user_id.to_lowercase(),
                 recipient_user_id: user_id.to_lowercase(),
@@ -822,7 +826,7 @@ fn person_of_schedule(
             NextInRotation::NobodyOnCall => nobody(SkipReason::NobodyOnCall, through),
         };
     }
-    match ScheduleResolution::current_on_call(layers, overrides, policy_id, now) {
+    match ScheduleResolution::current_on_call(layers, overrides, context, now) {
         Some(slice) => {
             let recipient_user_id = slice.user_id.to_lowercase();
             let is_skip_cover = slice
@@ -1005,8 +1009,58 @@ mod tests {
             override_user_id: user.to_string(),
             route_alerts_to_user_id: cover.map(str::to_string),
             on_call_duty_policy_id: policy.map(str::to_string),
+            on_call_duty_policy_schedule_id: None,
             starts_at,
             ends_at: starts_at + Duration::hours(4),
+        }
+    }
+
+    fn on_schedule(user: &str, cover: Option<&str>, schedule: &str) -> UserOverrideRecord {
+        UserOverrideRecord {
+            on_call_duty_policy_schedule_id: Some(schedule.to_string()),
+            ..override_of(user, cover, None)
+        }
+    }
+
+    /// A schedule `id` of [`ANN`] and [`BEN`], whose turns are a day each.
+    fn rota(id: &str, now: DateTime<Utc>) -> ReadSchedule {
+        ReadSchedule {
+            schedule: OnCallScheduleRecord {
+                id: id.to_string(),
+                project_id: "proj".to_string(),
+                name: "Primary".to_string(),
+                timezone: Some("UTC".to_string()),
+                covers_only_active_hours: false,
+                roster_off_hours_until: None,
+                current_user_id_on_roster: None,
+                next_user_id_on_roster: None,
+                shift_config_version: 0,
+                owner_team_ids: Vec::new(),
+                owner_user_ids: Vec::new(),
+                label_ids: Vec::new(),
+                layers: Vec::new(),
+            },
+            layers: vec![LayerInput {
+                layer_id: "L1".to_string(),
+                priority: 1,
+                config: LayerConfig {
+                    start_date_time_of_layer: now - Duration::days(3),
+                    hand_off_time: now - Duration::hours(1),
+                    rotation: RotationInterval::new(RotationUnit::Day, 1),
+                    restriction_times: RestrictionTimes::default(),
+                    timezone: Some("UTC".to_string()),
+                },
+                users: vec![ANN.to_string(), BEN.to_string()],
+                holidays: Vec::new(),
+            }],
+        }
+    }
+
+    fn through_schedule(id: &str, is_next_in_rotation: bool) -> PagedThrough {
+        PagedThrough {
+            team_id: None,
+            schedule_id: Some(id.to_string()),
+            is_next_in_rotation,
         }
     }
 
@@ -1047,41 +1101,8 @@ mod tests {
     #[test]
     fn a_schedule_skip_override_records_covering_for_and_does_not_fall_back_to_away_person() {
         let now = Utc::now();
-        let layer = LayerInput {
-            layer_id: "L1".to_string(),
-            priority: 1,
-            config: LayerConfig {
-                start_date_time_of_layer: now - Duration::days(3),
-                hand_off_time: now - Duration::hours(1),
-                rotation: RotationInterval::new(RotationUnit::Day, 1),
-                restriction_times: RestrictionTimes::default(),
-                timezone: Some("UTC".to_string()),
-            },
-            users: vec![ANN.to_string(), BEN.to_string()],
-            holidays: Vec::new(),
-        };
-        let schedule = ReadSchedule {
-            schedule: OnCallScheduleRecord {
-                id: "rota".to_string(),
-                project_id: "proj".to_string(),
-                name: "Primary".to_string(),
-                timezone: Some("UTC".to_string()),
-                covers_only_active_hours: false,
-                roster_off_hours_until: None,
-                current_user_id_on_roster: None,
-                next_user_id_on_roster: None,
-                shift_config_version: 0,
-                owner_team_ids: Vec::new(),
-                owner_user_ids: Vec::new(),
-                label_ids: Vec::new(),
-                layers: Vec::new(),
-            },
-            layers: vec![layer],
-        };
-        let through = PagedThrough {
-            schedule_id: Some("rota".to_string()),
-            ..PagedThrough::default()
-        };
+        let schedule = rota("rota", now);
+        let through = through_schedule("rota", false);
 
         // Determine who holds the current turn without overrides, then skip them.
         let unskipped = person_of_schedule(Some(&schedule), through.clone(), None, &[], now);
@@ -1110,5 +1131,76 @@ mod tests {
                 &through
             )]
         );
+    }
+
+    /// One on a schedule is about the person's turns in it, and about nothing else (#16273): a
+    /// policy that names them outright, or through a team, goes on paging them.
+    #[test]
+    fn an_override_on_a_schedule_never_stands_in_for_a_person_a_policy_names() {
+        let now = Utc::now();
+        for overrides in [
+            [on_schedule(ANN, Some(FAY), "rota")],
+            [on_schedule(ANN, None, "rota")],
+        ] {
+            for (team_id, policy_id) in [
+                (None, None),
+                (None, Some("policy")),
+                (Some("night"), Some("policy")),
+            ] {
+                assert!(
+                    matches!(
+                        named_person(ANN, team_id, policy_id, &overrides, now),
+                        Target::Person { ref recipient_user_id, away_until: None, .. }
+                            if recipient_user_id == ANN
+                    ),
+                    "{team_id:?} {policy_id:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_override_on_a_schedule_decides_for_that_schedule_whichever_policy_pages_it() {
+        let now = Utc::now();
+        let (primary, secondary) = (rota("primary", now), rota("secondary", now));
+        let paged = |read: &ReadSchedule, is_next, policy_id, overrides: &[UserOverrideRecord]| {
+            let through = through_schedule(&read.schedule.id, is_next);
+            match person_of_schedule(Some(read), through, policy_id, overrides, now) {
+                Target::Person {
+                    recipient_user_id, ..
+                } => recipient_user_id,
+                Target::Nobody { reason, .. } => format!("{reason:?}"),
+            }
+        };
+        let on_call = paged(&secondary, false, None, &[]);
+        let after = paged(&secondary, true, None, &[]);
+
+        // The others say otherwise, and are asked only where the schedule's own is not.
+        let overrides = [
+            override_of(&on_call, Some("global"), None),
+            override_of(&on_call, Some("of policy"), Some("policy")),
+            on_schedule(&on_call, Some(FAY), "SECONDARY"),
+        ];
+        for policy_id in [None, Some("policy"), Some("another")] {
+            assert_eq!(paged(&secondary, false, policy_id, &overrides), FAY);
+            assert_eq!(paged(&secondary, true, policy_id, &overrides), after);
+        }
+        assert_eq!(paged(&primary, false, None, &overrides), "global");
+        assert_eq!(
+            paged(&primary, false, Some("policy"), &overrides),
+            "of policy"
+        );
+
+        // Skipped there, the turn goes on to whoever comes next; everywhere else it stays.
+        let skipped = [on_schedule(&on_call, None, "secondary")];
+        assert_eq!(paged(&secondary, false, Some("policy"), &skipped), after);
+        assert_eq!(paged(&primary, false, Some("policy"), &skipped), on_call);
+        // And they are not next either, while they are away from it.
+        let next_away = [on_schedule(&after, Some(FAY), "secondary")];
+        assert_eq!(
+            paged(&secondary, true, None, &next_away),
+            "NobodyNextInRotation"
+        );
+        assert_eq!(paged(&primary, true, None, &next_away), after);
     }
 }

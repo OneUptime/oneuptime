@@ -79,7 +79,7 @@ Rediger et dashboard, klik på **Tilføj widget**, og vælg en widget fra gruppe
 - Vælg **Datakilde**, og skriv **Forespørgsel**. Editoren navngiver forespørgselssproget og viser et eksempel for typen.
 - På et diagram lægger **Tilføj forespørgsel** flere forespørgsler på de samme akser, og **Legend (optional)** navngiver hver serie ud fra dens etiketter: `{{instance}} — errors` skriver seriens etiket `instance` forrest.
 - På en værdi eller en måler gør **Saml** punkterne til ét tal: den seneste værdi (standard), den første, gennemsnittet, summen, minimum eller maksimum. **Enhed** tilføjer et suffiks og skalerer de kendte enheder: `Bytes` læses som 1.5 MB, `ms` som 2.4 s.
-- På en tabel virker enhver skrivebeskyttet forespørgsel, og dens rækker vises, som de kommer tilbage.
+- På en tabel virker enhver skrivebeskyttet forespørgsel, og dens rækker vises, som de kommer tilbage. Fjern under **Kolonner** fluebenet ved en kolonne for at skjule den, træk kolonnerne i den rækkefølge, du vil have, og åbn en for at give den et navn, for at vælge decimaler og enhed for dens tal eller for at farve den efter tærskler eller [værditilknytninger](/docs/dashboards/widgets#værditilknytninger). En skjult kolonne sorterer stadig rækkerne. En ny tabel skjuler kolonnen `timestamp` fra en PromQL-forespørgsel, som er ens i alle rækker.
 
 ## Skriv en forespørgsel
 

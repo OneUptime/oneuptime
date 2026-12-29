@@ -1,4 +1,5 @@
 import OnCallDutyPolicy from "./OnCallDutyPolicy";
+import OnCallDutyPolicySchedule from "./OnCallDutyPolicySchedule";
 import Project from "./Project";
 import User from "./User";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
@@ -82,7 +83,7 @@ import { PlanType } from "../../Types/Billing/SubscriptionPlan";
   pluralName: "User Overrides",
   icon: IconProp.Call,
   tableDescription:
-    "While someone is away, a user override sends the alerts that would page them to the person who covers, for a set time. With nobody named to cover, it skips them instead: each of their turns in an on-call schedule goes to the next person in the rotation. An override on an on-call policy applies to that policy only; one without a policy applies to every on-call policy. One person's overrides on the same policy, or their global ones, may not overlap in time.",
+    "While someone is away, a user override sends the alerts that would page them to the person who covers, for a set time. With nobody named to cover, it skips them instead: each of their turns in an on-call schedule goes to the next person in the rotation. An override on an on-call schedule applies to their shifts on that schedule only, whichever on-call policies page it. An override on an on-call policy applies to that policy only. One on neither applies to every on-call policy. Where several apply at once, the one on the schedule is used, then the one on the policy, then the one for every policy. One person's overrides on the same schedule, on the same policy, or for every policy, may not overlap in time.",
 })
 /*
  * Deleting a user deletes the overrides that send their alerts to them (ON
@@ -154,9 +155,14 @@ export default class OnCallDutyPolicyUserOverride extends BaseModel {
   public projectId?: ObjectID = undefined;
 
   /*
-   * If this is null then it's a global override
-   * If this is set then it's a policy specific override
-   * Policy specifc override will take precedence over global override
+   * WHERE AN OVERRIDE APPLIES, the narrowest first, which is the order they
+   * are used in where several cover the same turn (UserOverrideUtil):
+   *   - on an on-call schedule: the shifts of the person who is away on that
+   *     schedule, whichever policies page it, now or later (#16273);
+   *   - on an on-call policy: every page from that policy;
+   *   - on neither, a global override: every page.
+   * Never on a schedule and a policy both: the server refuses it, and so
+   * does the database (CHK_user_override_has_one_scope).
    */
 
   @ColumnAccessControl({
@@ -187,7 +193,7 @@ export default class OnCallDutyPolicyUserOverride extends BaseModel {
     modelType: OnCallDutyPolicy,
     title: "On-Call Policy",
     description:
-      "The on-call policy this override applies to. Empty for a global override, which applies to every on-call policy.",
+      "The on-call policy this override applies to. Empty for an override on an on-call schedule, and for a global override, which applies to every on-call policy.",
   })
   public onCallDutyPolicy?: OnCallDutyPolicy = undefined;
 
@@ -219,9 +225,73 @@ export default class OnCallDutyPolicyUserOverride extends BaseModel {
     canReadOnRelationQuery: true,
     title: "On-Call Policy ID",
     description:
-      "ID of the on-call policy this override applies to. Leave it empty for a global override, which applies to every on-call policy.",
+      "ID of the on-call policy this override applies to. Leave it empty for an override on an on-call schedule, or for a global override, which applies to every on-call policy.",
   })
   public onCallDutyPolicyId?: ObjectID = undefined;
+
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.OnCallAdmin,
+      Permission.OnCallMember,
+      Permission.CreateOnCallDutyPolicyUserOverride,
+      Permission.ManageTeamOnCallDutyPolicyUserOverride,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.OnCallAdmin,
+      Permission.OnCallMember,
+      Permission.OnCallViewer,
+      Permission.ReadOnCallDutyPolicyUserOverride,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    manyToOneRelationColumn: "onCallDutyPolicyScheduleId",
+    type: TableColumnType.Entity,
+    modelType: OnCallDutyPolicySchedule,
+    title: "On-Call Schedule",
+    description:
+      "The on-call schedule this override applies to: the shifts of the user who is away on this schedule, and nothing else, whichever on-call policies page it. Empty for an override on an on-call policy, and for a global override.",
+  })
+  public onCallDutyPolicySchedule?: OnCallDutyPolicySchedule = undefined;
+
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.OnCallAdmin,
+      Permission.OnCallMember,
+      Permission.CreateOnCallDutyPolicyUserOverride,
+      Permission.ManageTeamOnCallDutyPolicyUserOverride,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.OnCallAdmin,
+      Permission.OnCallMember,
+      Permission.OnCallViewer,
+      Permission.ReadOnCallDutyPolicyUserOverride,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.ObjectID,
+    required: false,
+    canReadOnRelationQuery: true,
+    title: "On-Call Schedule ID",
+    description:
+      "ID of the on-call schedule this override applies to: the shifts of the user who is away on this schedule, and nothing else, whichever on-call policies page it, now or later. An override is on a schedule, on an on-call policy, or on neither for a global override, never on both.",
+  })
+  public onCallDutyPolicyScheduleId?: ObjectID = undefined;
 
   @ColumnAccessControl({
     create: [

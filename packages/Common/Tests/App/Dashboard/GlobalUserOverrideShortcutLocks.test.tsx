@@ -22,34 +22,33 @@ import {
 import getJestMockFunction, { MockFunction } from "../../MockType";
 
 /*
- * THE SHORTCUTS THAT ADD A GLOBAL OVERRIDE SAY UP FRONT WHO MAY USE THEM
- * (issue #5617, after PR #5651; Dashboard/src/Components/OnCallPolicy/
- * UserOverrides/GlobalUserOverrideLock).
+ * THE SHORTCUTS THAT ADD AN OVERRIDE SAY UP FRONT WHO MAY USE THEM
+ * (issue #5617, after PR #5651, and on the schedule since #16273;
+ * Dashboard/src/Components/OnCallPolicy/UserOverrides/
+ * GlobalUserOverrideLock and UseScheduleOverrideScopes).
  *
  * "Skip until..." on a person in a schedule layer and "Get cover" on an
- * upcoming shift each open a form that saves a global override - one that
- * names no policy - and the server takes a permission to add overrides over
- * the whole project for one. Someone whose permission covers only some
- * policies (their team's label, or the policies their team owns) used to
- * fill in the form and be refused on save, or land on a page that said so.
- * Now each shortcut offers them the policies the server says they may
- * cover instead (GlobalUserOverrideShortcutPolicies holds that); here the
- * schedule and the shifts are ones no policy pages through, so there is
- * none to offer. On the real Layers page and the real Upcoming shifts card,
- * with only the network stubbed:
+ * upcoming shift each open a form that saves an override on the schedule.
+ * Someone whose permission covers only some schedules and policies (their
+ * team's label, or what their team owns) may not be allowed there, and
+ * would fill in the form and be refused on save. So each shortcut asks the
+ * server where they may add one, and offers that
+ * (GlobalUserOverrideShortcutPolicies holds that); here the server gives no
+ * answer, so there is nothing to offer. On the real Layers page and the
+ * real Upcoming shifts card, with only the network stubbed:
  *
  *   - for them, each shortcut stays where it was, locked: it opens nothing,
- *     says why on a press (and to a screen reader, as its description), in
- *     the words the Global User Overrides page uses;
+ *     and says why on a press (and to a screen reader, as its description);
  *   - someone who may not add overrides at all is told the permission it
- *     takes, as that page's Add says;
- *   - someone over the whole project, and a master admin, see no change;
- *   - nothing is locked before the permission snapshot lands;
+ *     takes, as the page's own Add says;
+ *   - someone over the whole project, and a master admin, is never locked;
+ *   - nothing is locked before the permission snapshot lands: the dialog
+ *     opens on the schedule, and the server decides;
  *   - Get cover reads each shift's own project - the card lists every
- *     project's shifts - and links as before for a project this browser has
- *     no snapshot of yet, where the page it opens decides;
- *   - cover for a shift that exists only inside one policy is that policy's
- *     own override, not a global one, and links to its page as before.
+ *     project's shifts - and links for a project this browser has no
+ *     snapshot of yet, where the page it opens decides;
+ *   - cover for a shift that exists only inside one policy is on the
+ *     schedule too, which that policy pages through.
  */
 
 const PROJECT_ID: string = "0d519000-0000-4000-8000-000000000001";
@@ -249,7 +248,12 @@ jest.mock("../../../UI/Components/Calendar/Calendar", () => {
 
 import UpcomingShiftsCard from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/CalendarFeed/UpcomingShiftsCard";
 import Layers from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/Layers";
-import { getGlobalUserOverrideShortcutLock } from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/UserOverrides/GlobalUserOverrideLock";
+import {
+  GlobalUserOverrideShortcutKind,
+  SCHEDULE_OVERRIDE_ADD_REFUSAL,
+  getGlobalUserOverrideShortcut,
+  getGlobalUserOverrideShortcutLock,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/UserOverrides/GlobalUserOverrideLock";
 import OnCallDutyPolicySchedule from "../../../Models/DatabaseModels/OnCallDutyPolicySchedule";
 import OnCallDutyPolicyScheduleLayer from "../../../Models/DatabaseModels/OnCallDutyPolicyScheduleLayer";
 import OnCallDutyPolicyScheduleLayerUser from "../../../Models/DatabaseModels/OnCallDutyPolicyScheduleLayerUser";
@@ -268,7 +272,6 @@ import HeldPermissionsUtil, {
 import { JSONArray, JSONObject } from "../../../Types/JSON";
 import Name from "../../../Types/Name";
 import ObjectID from "../../../Types/ObjectID";
-import { GLOBAL_USER_OVERRIDE_ADD_REFUSAL } from "../../../Types/OnCallDutyPolicy/GlobalUserOverrideAccess";
 import { MaterializedShiftJson } from "../../../Types/OnCallDutyPolicy/MaterializedShift";
 import RestrictionTimes, {
   RestrictionType,
@@ -528,7 +531,7 @@ async function pressAndReadTooltip(control: HTMLElement): Promise<string> {
   return tooltip.textContent || "";
 }
 
-describe("why a shortcut that adds a global override is locked", () => {
+describe("why a shortcut that adds an override is locked", () => {
   const lockFor: (rows: Array<UserPermission>) => string | null = (
     rows: Array<UserPermission>,
   ): string | null => {
@@ -537,12 +540,12 @@ describe("why a shortcut that adds a global override is locked", () => {
     });
   };
 
-  test("a reader limited to their team's label, or to what it owns, gets the global page's reason", () => {
+  test("a reader limited to their team's label, or to what it owns, is told that neither the schedule nor its policies are theirs", () => {
     expect(lockFor([ON_CALL_MEMBER_ON_TEAM_A_LABEL, READS_EVERY_POLICY])).toBe(
-      GLOBAL_USER_OVERRIDE_ADD_REFUSAL,
+      SCHEDULE_OVERRIDE_ADD_REFUSAL,
     );
     expect(lockFor([ON_CALL_MEMBER_ON_OWNED])).toBe(
-      GLOBAL_USER_OVERRIDE_ADD_REFUSAL,
+      SCHEDULE_OVERRIDE_ADD_REFUSAL,
     );
   });
 
@@ -555,7 +558,7 @@ describe("why a shortcut that adds a global override is locked", () => {
           labelIds: [TEAM_A_LABEL],
         }),
       ]),
-    ).toBe(GLOBAL_USER_OVERRIDE_ADD_REFUSAL);
+    ).toBe(SCHEDULE_OVERRIDE_ADD_REFUSAL);
   });
 
   test("a reader who may not add overrides at all is told the permission it takes", () => {
@@ -590,6 +593,11 @@ describe("why a shortcut that adds a global override is locked", () => {
   test("before the snapshot lands nothing is locked: the server decides, as before", () => {
     expect(lockFor([])).toBeNull();
     expect(getGlobalUserOverrideShortcutLock()).toBeNull();
+    // Not known yet is no refusal: everything is offered, and the server decides.
+    expect(getGlobalUserOverrideShortcut()).toEqual({
+      kind: GlobalUserOverrideShortcutKind.Global,
+      reason: null,
+    });
   });
 });
 
@@ -660,11 +668,11 @@ describe("Skip until… on the Layers page", () => {
       expect(button).toHaveAttribute("aria-disabled", "true");
       // Still reached with Tab, so its reason can be read.
       expect(button).not.toBeDisabled();
-      expect(reasonOf(button)).toBe(GLOBAL_USER_OVERRIDE_ADD_REFUSAL);
+      expect(reasonOf(button)).toBe(SCHEDULE_OVERRIDE_ADD_REFUSAL);
     }
 
     expect(await pressAndReadTooltip(skipButtonOf(ALICE))).toBe(
-      GLOBAL_USER_OVERRIDE_ADD_REFUSAL,
+      SCHEDULE_OVERRIDE_ADD_REFUSAL,
     );
 
     await act(async (): Promise<void> => {});
@@ -679,7 +687,7 @@ describe("Skip until… on the Layers page", () => {
     await renderLayers();
 
     expect(skipButtonOf(BOB)).toHaveAttribute("aria-disabled", "true");
-    expect(reasonOf(skipButtonOf(BOB))).toBe(GLOBAL_USER_OVERRIDE_ADD_REFUSAL);
+    expect(reasonOf(skipButtonOf(BOB))).toBe(SCHEDULE_OVERRIDE_ADD_REFUSAL);
 
     fireEvent.click(skipButtonOf(BOB));
     await act(async (): Promise<void> => {});
@@ -743,7 +751,9 @@ describe("Skip until… on the Layers page", () => {
 
     fireEvent.click(skipButtonOf(ALICE));
 
-    expect(await screen.findByTestId("modal")).toBeInTheDocument();
+    const modal: HTMLElement = await screen.findByTestId("modal");
+
+    expect(await within(modal).findByText("This schedule")).toBeInTheDocument();
   });
 });
 
@@ -789,6 +799,11 @@ describe("Get cover on the Upcoming shifts card", () => {
     return link ? link.getAttribute("href")!.split("?")[0]! : null;
   }
 
+  // The Overrides page of the shifts' schedule, in a project.
+  function schedulePage(projectId: string): string {
+    return `/dashboard/${projectId}/on-call-duty/schedules/${SCHEDULE_ID}/overrides`;
+  }
+
   function lockedCoverOf(shiftRow: HTMLElement): HTMLElement | null {
     return within(shiftRow).queryByTestId("upcoming-shift-cover-locked");
   }
@@ -810,11 +825,11 @@ describe("Get cover on the Upcoming shifts card", () => {
     expect(
       within(locked).getByTestId("upcoming-shift-cover-context"),
     ).toHaveTextContent("(");
-    expect(reasonOf(locked)).toBe(GLOBAL_USER_OVERRIDE_ADD_REFUSAL);
+    expect(reasonOf(locked)).toBe(SCHEDULE_OVERRIDE_ADD_REFUSAL);
     expect(coverPath(shiftRow)).toBeNull();
 
     expect(await pressAndReadTooltip(locked)).toBe(
-      GLOBAL_USER_OVERRIDE_ADD_REFUSAL,
+      SCHEDULE_OVERRIDE_ADD_REFUSAL,
     );
     expect(window.location.pathname).toBe(
       `/dashboard/${PROJECT_ID}/user-settings/calendar-feed`,
@@ -829,7 +844,7 @@ describe("Get cover on the Upcoming shifts card", () => {
     ];
 
     expect(reasonOf(lockedCoverOf(shiftRow)!)).toBe(
-      GLOBAL_USER_OVERRIDE_ADD_REFUSAL,
+      SCHEDULE_OVERRIDE_ADD_REFUSAL,
     );
     expect(coverPath(shiftRow)).toBeNull();
   });
@@ -846,7 +861,7 @@ describe("Get cover on the Upcoming shifts card", () => {
     );
   });
 
-  test("for a member over the whole project: it links to the global User Overrides page, as before", async () => {
+  test("for a member over the whole project: it links to the schedule's Overrides page", async () => {
     holding([ON_CALL_MEMBER_OVER_THE_PROJECT]);
 
     const [shiftRow] = (await renderCard([shift({ shiftKey: "own" })])) as [
@@ -854,9 +869,7 @@ describe("Get cover on the Upcoming shifts card", () => {
     ];
 
     expect(lockedCoverOf(shiftRow)).toBeNull();
-    expect(coverPath(shiftRow)).toBe(
-      `/dashboard/${PROJECT_ID}/on-call-duty/user-overrides`,
-    );
+    expect(coverPath(shiftRow)).toBe(schedulePage(PROJECT_ID));
   });
 
   test("for a master admin: a link, as before", async () => {
@@ -886,15 +899,11 @@ describe("Get cover on the Upcoming shifts card", () => {
       }),
     ])) as [HTMLElement, HTMLElement];
 
-    expect(coverPath(here)).toBe(
-      `/dashboard/${PROJECT_ID}/on-call-duty/user-overrides`,
-    );
+    expect(coverPath(here)).toBe(schedulePage(PROJECT_ID));
     expect(lockedCoverOf(here)).toBeNull();
 
     expect(coverPath(there)).toBeNull();
-    expect(reasonOf(lockedCoverOf(there)!)).toBe(
-      GLOBAL_USER_OVERRIDE_ADD_REFUSAL,
-    );
+    expect(reasonOf(lockedCoverOf(there)!)).toBe(SCHEDULE_OVERRIDE_ADD_REFUSAL);
   });
 
   test("the other way round too: limited here, over the whole project there", async () => {
@@ -913,12 +922,10 @@ describe("Get cover on the Upcoming shifts card", () => {
     ])) as [HTMLElement, HTMLElement];
 
     expect(coverPath(here)).toBeNull();
-    expect(coverPath(there)).toBe(
-      `/dashboard/${OTHER_PROJECT_ID}/on-call-duty/user-overrides`,
-    );
+    expect(coverPath(there)).toBe(schedulePage(OTHER_PROJECT_ID));
   });
 
-  test("a project this browser has no permissions of yet: it links as before, and the page it opens decides", async () => {
+  test("a project this browser has no permissions of yet: it links all the same, and the page it opens decides", async () => {
     holding([ON_CALL_MEMBER_ON_TEAM_A_LABEL]);
 
     const [shiftRow] = (await renderCard([
@@ -930,13 +937,11 @@ describe("Get cover on the Upcoming shifts card", () => {
     ])) as [HTMLElement];
 
     expect(lockedCoverOf(shiftRow)).toBeNull();
-    expect(coverPath(shiftRow)).toBe(
-      `/dashboard/${UNOPENED_PROJECT_ID}/on-call-duty/user-overrides`,
-    );
+    expect(coverPath(shiftRow)).toBe(schedulePage(UNOPENED_PROJECT_ID));
   });
 
-  test("a shift that exists only inside one policy is covered on that policy's page, as before: not a global override", async () => {
-    holding([ON_CALL_MEMBER_ON_TEAM_A_LABEL]);
+  test("a shift that exists only inside one policy is covered on its schedule too: the policy pages through it", async () => {
+    holding([ON_CALL_MEMBER_OVER_THE_PROJECT]);
 
     const [shiftRow] = (await renderCard([
       shift({
@@ -950,9 +955,7 @@ describe("Get cover on the Upcoming shifts card", () => {
     ])) as [HTMLElement];
 
     expect(lockedCoverOf(shiftRow)).toBeNull();
-    expect(coverPath(shiftRow)).toBe(
-      `/dashboard/${PROJECT_ID}/on-call-duty/policies/${POLICY_ID}/user-overrides`,
-    );
+    expect(coverPath(shiftRow)).toBe(schedulePage(PROJECT_ID));
   });
 
   test("a shift you cover for someone else still offers nothing, locked or not", async () => {

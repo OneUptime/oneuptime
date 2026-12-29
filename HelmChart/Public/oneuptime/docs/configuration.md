@@ -2996,6 +2996,7 @@ from; the notification metrics are described in
 | `openTelemetryExporter.ingestTracesSampleRatio` | The share of telemetry ingest requests (OTLP, logs, the compatible endpoints, uploads, probe collections) whose traces are sent, from `0` to `1` (`OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO`). Empty sends one in ten: they are most of the requests, and all alike. | `nil` (`0.1`) |
 | `openTelemetryExporter.kubernetesClusterName` | Reported as `k8s.cluster.name`, so its pods group under this cluster in Topology. | `nil` |
 | `openTelemetryExporter.captureAiMessageContent` | Record what OneUptime AI's own calls said, prompts and answers included (`OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT`). | `false` |
+| `openTelemetryExporter.workflowAttributes` | Name the workflow in its metrics of workflow runs, as `workflow.id` and `workflow.name`, so an alert outside OneUptime can tell which workflow failed (`OPENTELEMETRY_WORKFLOW_ATTRIBUTES`). They then hold the names of the workflows of every project on the server, and a series for each. | `false` |
 
 ### Prometheus and Grafana
 
@@ -3123,6 +3124,7 @@ together and says which to clear. `slackApp`, `microsoftTeamsApp`, `zoomApp`,
 | `externalMcp.connectTimeoutInMs`   | Outbound timeout (ms) for External MCP handshakes, SSE opens, and OAuth token requests (1000–300000). Sets `EXTERNAL_MCP_CONNECT_TIMEOUT_MS`. | `20000` |
 | `externalMcp.listTimeoutInMs`      | Outbound timeout (ms) for each External MCP `tools/list` page (1000–300000). Sets `EXTERNAL_MCP_LIST_TIMEOUT_MS`. | `30000` |
 | `externalMcp.toolCallTimeoutInMs`  | Default outbound timeout (ms) for one External MCP `tools/call` request when the server does not set a per-server override in Project Settings (1000–3600000). Sets `EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS`. | `300000` |
+| `securityEventConnections.allowServerAwsIdentity` | Let AWS Security Hub connections sign in as this server's own AWS identity (on Amazon EKS, its pods' IAM role) instead of with an access key. Everyone who can add a connection, in every project, can then read the findings that identity may read. Never applies when `billing.enabled` is `true`. Sets `SECURITY_EVENT_CONNECTIONS_ALLOW_SERVER_AWS_IDENTITY`. See [AWS Security Hub](https://oneuptime.com/docs/integrations/aws-security-hub). | `false` |
 | `extraTemplates`                   | Extra templates to add to the deployment.| `[]`    |
 | `script.workflowScriptTimeoutInMs` | Timeout for workflow scripts.            | `5000`  |
 | `script.workflowTimeoutInMs`       | Wall-clock timeout for a workflow execution attempt. | `120000` |

@@ -262,7 +262,7 @@ OneUptimeReplay.captureSession("installation test");
 | `block-selector-unreadable` | این مرورگر نمی‌تواند یکی از گزینشگرهای **گزینشگرهای مسدودسازی** در صفحه **سیاست بازپخش** برنامه یا یکی از `blockSelectors` روی شیء سراسری راه‌اندازی را بخواند، پس هیچ صفحه‌ای را ضبط نمی‌کند: نمی‌داند آن گزینشگر چه چیزی را باید کنار می‌گذاشت. `selector` نام آن را نشان می‌دهد. آن را اصلاح کنید، یا بدون CSSای بنویسید که مرورگرهای قدیمی نمی‌شناسند. |
 | `session-rotated` | نشستی تازه آغاز شد (کاربر پس از ۳۰ دقیقه بیکاری برگشت، نشست به ۴ ساعت رسید، `identify()` کاربری جز کاربری را نام برد که نشست از آنِ او بود — `rotationReason: "identity-change"` — یا زبانه دیگری از همان بازدیدکننده زودتر یکی آغاز کرد — `rotationReason: "adopted"`). ضبط زیر شناسه‌ای تازه ادامه می‌یابد، به شنونده‌های `onSessionChange` گفته می‌شود، و از آن پس درخواست‌ها به مبدأ خودتان شناسه تازه را حمل می‌کنند. |
 | `command-queue-not-an-array` | ‏`window.OneUptimeReplayQueue` آرایه نیست، پس هر فرمانی که رویش صف شده بود نادیده گرفته شد. باید آرایه‌ای از مدخل‌های `[command, ...arguments]` باشد. |
-| `command-queue-unknown-command` | نام فرمانی صف‌شده شناخته نشد — املا را در برابر [JavaScript API](/docs/telemetry/session-replay#api-JavaScript) بررسی کنید. |
+| `command-queue-unknown-command` | نام فرمانی صف‌شده شناخته نشد — املا را در برابر [JavaScript API](/docs/telemetry/session-replay#api-javascript) بررسی کنید. |
 | `command-queue-command-failed` | فرمانی صف‌شده هنگام اعمال شدن پرتاب کرد — `command` و `name` خطا در جزئیات‌اند. باقی صف همچنان اجرا شد. معمولاً آرگومانی با شکل اشتباه (رشته‌ای آنجا که شیء خصیصه‌ها انتظار می‌رود). |
 
 #### وضعیت‌های POST قطعه

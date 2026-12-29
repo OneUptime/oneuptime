@@ -15,6 +15,7 @@ import useResourceOwners from "../../Components/ResourceOwners/useResourceOwners
 import User from "Common/Models/DatabaseModels/User";
 import UserElement from "../../Components/User/User";
 import AppLink from "../../Components/AppLink/AppLink";
+import CloudResourceFoundAddress from "../../Components/Cloud/CloudResourceFoundAddress";
 import React, { Fragment, FunctionComponent, ReactElement } from "react";
 import { getCloudResourceTypeDisplayName } from "Common/Types/Cloud/CloudResourceCatalog";
 import { CloudResourceKind } from "Common/Types/Cloud/CloudResourceKind";
@@ -111,8 +112,10 @@ const CloudArchivedPage: FunctionComponent<
             ),
           );
         }}
-        searchableFields={["name", "description"]}
+        searchableFields={["name", "description", "cloudEndpoints"]}
+        searchPlaceholder="Search by name, description or address"
         selectMoreFields={{
+          cloudEndpoints: true,
           cloudAccountId: true,
           cloudRegion: true,
           cloudResourceType: true,
@@ -159,6 +162,10 @@ const CloudArchivedPage: FunctionComponent<
                       })}
                     </div>
                   )}
+                  <CloudResourceFoundAddress
+                    name={name}
+                    endpoints={item.cloudEndpoints}
+                  />
                 </div>
               );
             },

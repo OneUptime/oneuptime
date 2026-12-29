@@ -1,11 +1,15 @@
 import { describe, expect, test } from "@jest/globals";
 import {
+  ACTION_ITEM_PRIORITY_NAMES,
   ACTION_ITEM_STATUS_NAMES,
+  actionItemLinkText,
   isActionItemClosed,
   isActionItemOverdue,
   orderActionItems,
+  parseActionItemPriority,
   parseActionItemStatus,
   previewMarkdown,
+  readActionItemLink,
   summarizeActionItems,
   type ActionItemForOrdering,
 } from "./postmortem";
@@ -33,6 +37,65 @@ describe("action item statuses", () => {
     expect(isActionItemClosed("Done")).toBe(true);
     expect(isActionItemClosed("WontDo")).toBe(true);
     expect(isActionItemClosed("Open")).toBe(false);
+  });
+});
+
+describe("action item priorities", () => {
+  test("read the way the Dashboard names them", () => {
+    expect(ACTION_ITEM_PRIORITY_NAMES).toEqual({
+      High: "High priority",
+      Medium: "Medium priority",
+      Low: "Low priority",
+    });
+  });
+
+  test("an item nobody gave one has none, nor one this build does not know", () => {
+    expect(parseActionItemPriority("High")).toBe("High");
+    expect(parseActionItemPriority("Medium")).toBe("Medium");
+    expect(parseActionItemPriority("Low")).toBe("Low");
+    expect(parseActionItemPriority(null)).toBeNull();
+    expect(parseActionItemPriority(undefined)).toBeNull();
+    expect(parseActionItemPriority("")).toBeNull();
+    expect(parseActionItemPriority("Critical")).toBeNull();
+  });
+});
+
+describe("action item links", () => {
+  test("a web address, in either form the API sends one", () => {
+    expect(readActionItemLink("https://acme.atlassian.net/browse/OPS-1")).toBe(
+      "https://acme.atlassian.net/browse/OPS-1",
+    );
+    expect(
+      readActionItemLink({
+        _type: "URL",
+        value: "http://tracker.acme.test/7",
+      }),
+    ).toBe("http://tracker.acme.test/7");
+  });
+
+  test("anything else is no link, so the phone never opens it", () => {
+    for (const value of [
+      null,
+      undefined,
+      "",
+      "OPS-1234",
+      "tel:+15555550100",
+      "javascript:alert(1)",
+      "oneuptime://incidents/1",
+      { _type: "URL", value: null },
+      { href: "https://acme.test" },
+    ]) {
+      expect(readActionItemLink(value)).toBeNull();
+    }
+  });
+
+  test("is shown as its address, without the scheme every link has", () => {
+    expect(actionItemLinkText("https://acme.atlassian.net/browse/OPS-1")).toBe(
+      "acme.atlassian.net/browse/OPS-1",
+    );
+    expect(actionItemLinkText("HTTP://tracker.acme.test/")).toBe(
+      "tracker.acme.test",
+    );
   });
 });
 
@@ -92,6 +155,53 @@ describe("orderActionItems", () => {
       "open-undated",
       "wontdo-new",
       "done-old",
+    ]);
+  });
+
+  test("of items due the same day the one that matters most comes first, and one with no priority last", () => {
+    const day: string = "2026-09-30T00:00:00Z";
+    const items: Array<ActionItemForOrdering & { id: string }> = [
+      { id: "undated-none", status: "Open" },
+      { id: "undated-high", status: "Open", priority: "High" },
+      { id: "day-none", status: "Open", dueDate: day, priority: null },
+      { id: "day-low", status: "Open", dueDate: day, priority: "Low" },
+      { id: "day-high", status: "Open", dueDate: day, priority: "High" },
+      { id: "day-medium", status: "Open", dueDate: day, priority: "Medium" },
+      {
+        id: "sooner-low",
+        status: "Open",
+        dueDate: "2026-09-29T00:00:00Z",
+        priority: "Low",
+      },
+      // Closed items are by when they were closed, whatever their priority.
+      {
+        id: "done-high",
+        status: "Done",
+        closedAt: "2026-09-11T10:00:00Z",
+        priority: "High",
+      },
+      {
+        id: "done-low",
+        status: "Done",
+        closedAt: "2026-09-12T10:00:00Z",
+        priority: "Low",
+      },
+    ];
+
+    expect(
+      orderActionItems(items).map((item: { id: string }) => {
+        return item.id;
+      }),
+    ).toEqual([
+      "sooner-low",
+      "day-high",
+      "day-medium",
+      "day-low",
+      "day-none",
+      "undated-high",
+      "undated-none",
+      "done-low",
+      "done-high",
     ]);
   });
 

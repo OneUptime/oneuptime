@@ -54,6 +54,11 @@ import {
   isOverlapRefusal,
   type OverrideSavedTimes,
 } from "../oncall/overrideEdit";
+import {
+  describeOverrideScope,
+  getOverrideScope,
+  getOverrideScopeIds,
+} from "../oncall/overrideScope";
 import { useOverrideTeamLimits } from "../hooks/useOverrideTeamLimits";
 import {
   useOverrideTeamPeople,
@@ -209,12 +214,12 @@ export default function EditOnCallOverrideScreen(): React.JSX.Element {
    * an override naming anybody outside those teams is not theirs to change,
    * and the server refuses any edit of it - so the sheet says why in place
    * of the form. One of theirs offers only those teams' people to cover,
-   * saying which teams above the list. Global overrides and a policy's are
-   * reached by different grants (oncall/overrideTeamAccess).
+   * saying which teams above the list. Global overrides, and those of one
+   * policy or one schedule, are reached by different grants
+   * (oncall/overrideTeamAccess).
    */
-  const isGlobal: boolean = !(
-    override.onCallDutyPolicyId || override.onCallDutyPolicy?._id
-  );
+  const isGlobal: boolean =
+    getOverrideScope(getOverrideScopeIds(override)) === "global";
   const teamLimit: OverrideTeamLimit | null = useOverrideTeamLimits(
     override.projectId,
   )("update", isGlobal);
@@ -417,10 +422,7 @@ export default function EditOnCallOverrideScreen(): React.JSX.Element {
                 sent.routeAlertsToUserId !== undefined
                   ? sent.routeAlertsToUserId
                   : savedCoverId,
-              onCallDutyPolicyId:
-                override.onCallDutyPolicyId ||
-                override.onCallDutyPolicy?._id ||
-                null,
+              ...getOverrideScopeIds(override),
               startsAt: sent.startsAt || saved.startsAt,
               endsAt: sent.endsAt || saved.endsAt,
             },
@@ -516,7 +518,7 @@ export default function EditOnCallOverrideScreen(): React.JSX.Element {
             tone="secondary"
             style={{ marginTop: spacing.xxs }}
           >
-            {override.onCallDutyPolicy?.name || "All on-call policies"}
+            {describeOverrideScope(override)}
           </AppText>
           <AppText
             variant="footnote"
@@ -641,7 +643,7 @@ export default function EditOnCallOverrideScreen(): React.JSX.Element {
             tone="secondary"
             style={{ marginTop: spacing.xxs }}
           >
-            {override.onCallDutyPolicy?.name || "All on-call policies"}
+            {describeOverrideScope(override)}
           </AppText>
           <AppText
             variant="footnote"

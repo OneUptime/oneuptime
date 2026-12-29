@@ -134,12 +134,12 @@ pub(super) fn props_without(
 
 /// An override a write adds, edits or deletes, as the team rule weighs it
 /// (`OverrideNamingPeople`): ids in lower case.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct OverridePeople {
     /// Its id; none for one being added.
     pub(super) id: Option<String>,
-    /// Its policy; none for a global override.
-    pub(super) policy_id: Option<String>,
+    /// Where it applies.
+    pub(super) scope: Scope,
     pub(super) away_user_id: Option<String>,
     /// None for a skip: the rotation covers.
     pub(super) cover_user_id: Option<String>,
@@ -163,7 +163,7 @@ impl OverridePeople {
         };
         Self {
             id: id_in("_id"),
-            policy_id: id_in("onCallDutyPolicyId"),
+            scope: Scope::of_row(row),
             away_user_id: id_in("overrideUserId"),
             cover_user_id: id_in("routeAlertsToUserId"),
         }
@@ -187,8 +187,8 @@ pub(super) fn people_of_write(data: &PgRow) -> Result<(Option<String>, Option<St
 /// What the team rule asks of the caller's other grants: which of the overrides a caller
 /// holding fewer of their rows may write (`getReached`).
 pub(super) enum Reach<'a> {
-    /// An add on `policy_id` (none: global).
-    Create { policy_id: Option<&'a str> },
+    /// An add in `scope`.
+    Create { scope: &'a Scope },
     /// An edit or a delete of the rows `ids`, writing `data`.
     Rows {
         write: Write,
@@ -205,7 +205,7 @@ async fn reached(
     props: &InteractionProps,
 ) -> Result<HashSet<String>, DbError> {
     let outcome = match reach {
-        Reach::Create { policy_id } => may_caller_add(ctx, *policy_id, props).await.map(|may| {
+        Reach::Create { scope } => may_caller_add(ctx, scope, props).await.map(|may| {
             if may {
                 HashSet::from([NEW_OVERRIDE_KEY.to_string()])
             } else {
@@ -220,12 +220,12 @@ async fn reached(
     }
 }
 
-/// Whether `props` may add an override on `policy_id` (`mayCallerAdd`): the table's and the
-/// columns' create checks, the scope of the caller's grants over the policy, and - for a global
-/// one - a grant over the whole project.
+/// Whether `props` may add an override in `scope` (`mayCallerAdd`): the table's and the columns'
+/// create checks, the scope of the caller's grants over the schedule or the policy, and - for a
+/// global one - a grant over the whole project.
 async fn may_caller_add(
     ctx: HookContext<'_>,
-    policy_id: Option<&str>,
+    scope: &Scope,
     props: &InteractionProps,
 ) -> Result<bool, DbError> {
     let now = Utc::now();
@@ -233,8 +233,8 @@ async fn may_caller_add(
     if let Some(project) = props.tenant_id.as_deref() {
         row.insert("projectId".to_string(), json!(project));
     }
-    if let Some(policy_id) = policy_id {
-        row.insert("onCallDutyPolicyId".to_string(), json!(policy_id));
+    if let Some((column, id)) = scope.columns() {
+        row.insert(column.to_string(), json!(id));
     }
     row.insert("startsAt".to_string(), json!(now.to_rfc3339()));
     row.insert(
@@ -247,7 +247,7 @@ async fn may_caller_add(
     ctx.service
         .check_create_scope_of(ctx.table, &row, props, None)
         .await?;
-    Ok(policy_id.is_some() || may_change_global(props, Write::Create)?)
+    Ok(*scope != Scope::Global || may_change_global(props, Write::Create)?)
 }
 
 /// Where the caller may add an override (`UserOverrideAddAccess`).
@@ -257,35 +257,68 @@ pub(crate) struct AddAccess {
     pub(crate) global: bool,
     /// The policies they may add one on, of those asked about.
     pub(crate) policy_ids: Vec<String>,
+    /// The schedules they may add one on, of those asked about.
+    pub(crate) schedule_ids: Vec<String>,
 }
 
 /// Where the caller may add an override, asked without adding one (`getAddAccess`): on each of
-/// `policy_ids`, and globally, by an add's own checks.
+/// `policy_ids` and of `schedule_ids`, and globally, by an add's own checks.
 pub(crate) async fn add_access(
     service: &PgService,
     policy_ids: &[String],
+    schedule_ids: &[String],
     props: &InteractionProps,
 ) -> Result<AddAccess, DbError> {
     let ctx = HookContext {
         service,
         table: table("OnCallDutyPolicyUserOverride")?,
     };
-    let may = |policy_id: Option<String>| async move {
-        match may_caller_add(ctx, policy_id.as_deref(), props).await {
+    let may = |scope: Scope| async move {
+        match may_caller_add(ctx, &scope, props).await {
             Err(error) if is_refusal(&error) => Ok(false),
             other => other,
         }
     };
     let mut access = AddAccess {
-        global: may(None).await?,
-        policy_ids: Vec::new(),
+        global: may(Scope::Global).await?,
+        ..AddAccess::default()
     };
     for policy_id in policy_ids {
-        if may(Some(policy_id.clone())).await? {
+        if may(Scope::Policy(policy_id.clone())).await? {
             access.policy_ids.push(policy_id.clone());
         }
     }
+    let read = schedules_read(service, schedule_ids, props).await?;
+    for schedule_id in schedule_ids.iter().filter(|id| read.contains(*id)) {
+        if may(Scope::Schedule(schedule_id.clone())).await? {
+            access.schedule_ids.push(schedule_id.clone());
+        }
+    }
     Ok(access)
+}
+
+/// Of `schedule_ids`, those the caller reads: nobody adds an override on another.
+async fn schedules_read<'a>(
+    service: &PgService,
+    schedule_ids: &'a [String],
+    props: &InteractionProps,
+) -> Result<HashSet<&'a String>, DbError> {
+    let asked: HashMap<Uuid, &String> = schedule_ids
+        .iter()
+        .filter_map(|id| Some((Uuid::parse_str(id).ok()?, id)))
+        .collect();
+    if asked.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let ids: Vec<Uuid> = asked.keys().copied().collect();
+    let schedules = table("OnCallDutyPolicySchedule")?;
+    match service.readable_ids(schedules, &ids, props).await {
+        Err(error) if is_refusal(&error) => Ok(HashSet::new()),
+        read => Ok(read?
+            .iter()
+            .filter_map(|id| asked.get(id).copied())
+            .collect()),
+    }
 }
 
 /// Ends override `id`, under way, at the server's `now`, for the caller (`endNow`): read as
@@ -353,7 +386,7 @@ async fn rows_reached(
     )]
     .into_iter()
     .collect();
-    let select = columns(&["_id", "onCallDutyPolicyId"]);
+    let select = columns(&["_id", "onCallDutyPolicyScheduleId", "onCallDutyPolicyId"]);
     let rows = match write {
         Write::Delete => {
             let mut delete_by = DeleteBy::new(query, props.clone());
@@ -373,7 +406,7 @@ async fn rows_reached(
     Ok(rows
         .iter()
         .map(OverridePeople::of_row)
-        .filter(|row| row.policy_id.is_some() || may_change_global)
+        .filter(|row| row.scope != Scope::Global || may_change_global)
         .map(|row| row.key())
         .collect())
 }
@@ -501,7 +534,7 @@ pub(super) async fn check_team_access(
         return Ok(());
     }
     // The teams whose grant reaches each override: one over the whole project every one, one
-    // narrowed to labels or owned policies those on the policies its rows reach.
+    // narrowed to labels or to what is owned those on the schedules and policies its rows reach.
     let mut teams_by_override: HashMap<String, Vec<String>> = limited
         .iter()
         .map(|override_| (override_.key(), Vec::new()))
@@ -510,11 +543,11 @@ pub(super) async fn check_team_access(
         let keys: Vec<String> = if is_project_wide {
             limited.iter().map(|override_| override_.key()).collect()
         } else {
-            let on_policies: Vec<&&OverridePeople> = limited
+            let on_something: Vec<&&OverridePeople> = limited
                 .iter()
-                .filter(|override_| override_.policy_id.is_some())
+                .filter(|override_| override_.scope != Scope::Global)
                 .collect();
-            if on_policies.is_empty() {
+            if on_something.is_empty() {
                 Vec::new()
             } else {
                 let only_this_team = props_without(props, |row| {
@@ -523,7 +556,7 @@ pub(super) async fn check_team_access(
                             != Some(team_id.as_str())
                 });
                 let reached = reached(ctx, reach, &only_this_team).await?;
-                on_policies
+                on_something
                     .iter()
                     .map(|override_| override_.key())
                     .filter(|key| reached.contains(key))

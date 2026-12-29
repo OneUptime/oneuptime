@@ -9,7 +9,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use crate::escalation::schedule_layer_inputs;
-use crate::schedule_math::{ScheduleResolution, UserOverrideRecord};
+use crate::schedule_math::{OverrideContext, ScheduleResolution, UserOverrideRecord};
 use crate::state::{DomainClock, DomainError, OnCallStore};
 
 /// Reads who is on call from the schedules and the covers of `store`, at the time of `clock`.
@@ -47,9 +47,11 @@ impl DomainOnCallDuty {
             .into_iter()
             .map(|stored| stored.record)
             .collect();
-        // No policy: a cover of one on-call policy alone does not count.
+        // No policy: a cover of one on-call policy alone does not count, and one on this schedule
+        // does.
+        let context = OverrideContext::in_schedule(&schedule.id);
         let now = self.clock.now();
-        let Some(on_call) = ScheduleResolution::current_on_call(&layers, &overrides, None, now)
+        let Some(on_call) = ScheduleResolution::current_on_call(&layers, &overrides, context, now)
         else {
             return Ok(None);
         };
