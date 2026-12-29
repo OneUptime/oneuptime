@@ -8,6 +8,7 @@ const UnresolvedEpisodesPage: FunctionComponent<
 > = (): ReactElement => {
   return (
     <IncidentEpisodesTable
+      remembersFilters={true}
       query={{
         projectId: ProjectUtil.getCurrentProjectId()!,
         resolvedAt: null as any,

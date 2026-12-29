@@ -40,6 +40,7 @@ import Select from "../../../Types/BaseDatabase/Select";
 import { Logger } from "../../Utils/Logger";
 import Navigation from "../../Utils/Navigation";
 import { openDocumentationLink } from "../../Utils/DocsLinkEvents";
+import RememberedFilters from "../../Utils/RememberedFilters";
 import TableFilterUrlState from "../../Utils/TableFilterUrlState";
 import CreateFormAddress from "../../Utils/CreateFormAddress";
 import TableViewUrlState, {
@@ -135,6 +136,7 @@ import { getRecordDisplayName } from "../../Utils/ModelDisplayName";
 import Icon from "../Icon/Icon";
 import Filter from "../ModelFilter/Filter";
 import { DropdownOption, DropdownOptionLabel } from "../Dropdown/Dropdown";
+import PaginationUtil from "../Pagination/PaginationUtil";
 import Pill, { PillSize } from "../Pill/Pill";
 import { PillTone } from "../Pill/PillTone";
 import LayeredPopover, {
@@ -1282,6 +1284,44 @@ export const getEntityFilterHeldValues: (rawValue: unknown) => Array<string> = (
 };
 
 /*
+ * The same filter without some of the records it holds, or nothing when it
+ * holds no other: for one remembered from another day (#16266), whose
+ * records can be gone since.
+ */
+export const getEntityFilterWithout: (
+  rawValue: unknown,
+  values: ReadonlyArray<string>,
+) => unknown = (rawValue: unknown, values: ReadonlyArray<string>): unknown => {
+  const left: Array<string> = getEntityFilterHeldValues(rawValue).filter(
+    (value: string): boolean => {
+      return !values.includes(value);
+    },
+  );
+
+  if (left.length === 0) {
+    return undefined;
+  }
+
+  if (rawValue instanceof Includes) {
+    return new Includes(left);
+  }
+
+  if (rawValue instanceof IncludesAll) {
+    return new IncludesAll(left);
+  }
+
+  if (rawValue instanceof IncludesNone) {
+    return new IncludesNone(left);
+  }
+
+  if (rawValue instanceof IncludesNoneOrNull) {
+    return new IncludesNoneOrNull(left);
+  }
+
+  return left;
+};
+
+/*
  * The choices a filter that searches the server offers beside the records
  * it finds (#10764): the options it was handed - a value no record holds,
  * such as the "Unknown Service" telemetry that named no service is filed
@@ -2423,6 +2463,21 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
     };
   }, []);
 
+  /*
+   * Set by a change of the filters made by hand - in the Filter dialog, on a
+   * chip, by a saved view - until the change is in the address.
+   */
+  const isFilterChangedByHandRef: MutableRefObject<boolean> =
+    React.useRef<boolean>(false);
+
+  /*
+   * Whether the filters are still what the reader left another day (#16266),
+   * not a link's or a saved view's: a record they name that is gone since is
+   * then taken out of them, once looked up (heldFilterOptions).
+   */
+  const isFilterRememberedRef: MutableRefObject<boolean> =
+    React.useRef<boolean>(RememberedFilters.isRestored(urlStateKey));
+
   // Surfaces two tables on one page accidentally sharing a URL namespace.
   useEffect(() => {
     return TableFilterUrlState.claimKey(urlStateKey);
@@ -2466,7 +2521,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
   const [hasMore, setHasMore] = useState<boolean | undefined>(undefined);
   /*
    * The count stopped at its cap: totalItemsCount is the cap, read
-   * "10,000+", and the list pages by previous and next (ListCount.ts). The
+   * "10,000+", and the page numbers have no last one (ListCount.ts). The
    * ref is what a read asks with, including a live read's closure.
    */
   const [isCountCapped, setIsCountCapped] = useState<boolean>(false);
@@ -2636,6 +2691,20 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
 
   const selectedLabelIdsKey: string = selectedLabelIds.join(",");
 
+  /*
+   * What the search box asks for, and what it asked for when the list was
+   * last read: a load that finds the two apart is the search's own, shown by
+   * the search box (getTableLoadingState). The search an address opened the
+   * list with is not one of those: its first load is the list's.
+   */
+  const searchKey: string = JSON.stringify([
+    debouncedSearchText.trim(),
+    selectedLabelIdsKey,
+  ]);
+  const lastReadSearchKeyRef: MutableRefObject<string> =
+    React.useRef<string>(searchKey);
+  const [isLoadOfNewSearch, setIsLoadOfNewSearch] = useState<boolean>(false);
+
   useEffect(() => {
     const handle: ReturnType<typeof setTimeout> = setTimeout(() => {
       setDebouncedSearchText(searchText);
@@ -2741,6 +2810,14 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
    */
   const isFirstRenderRef: MutableRefObject<boolean> = React.useRef(true);
 
+  /*
+   * Set while the reader is being taken back to page 1 for a new search. The
+   * effect that reads the list runs once before the page has moved, and
+   * leaves the reading to the move: page 1,200 of the new search would be
+   * read first, for nobody, and a page that far in is the costly one.
+   */
+  const isMovingToFirstPageRef: MutableRefObject<boolean> = React.useRef(false);
+
   useEffect(() => {
     if (isFirstRenderRef.current) {
       isFirstRenderRef.current = false;
@@ -2748,7 +2825,10 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
     }
 
     // reset to first page whenever the active search term or labels change
-    setCurrentPageNumber(1);
+    if (currentPageNumber !== 1) {
+      isMovingToFirstPageRef.current = true;
+      setCurrentPageNumber(1);
+    }
   }, [debouncedSearchText, selectedLabelIdsKey]);
 
   /*
@@ -3137,6 +3217,13 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
    * over the rows they asked for.
    */
   const fetchGenerationRef: MutableRefObject<number> = React.useRef(0);
+  /*
+   * The same count, of the reads the reader asked for alone: only the newest
+   * of them draws. A page far into a long list takes the server seconds, and
+   * a search made meanwhile answers first - the far page's rows, landing
+   * last, were put over what the search found.
+   */
+  const readerFetchGenerationRef: MutableRefObject<number> = React.useRef(0);
 
   /*
    * The ids of the rows on the page, as last read: null until the first
@@ -3324,9 +3411,11 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
       sayItemChanged(hasOwnDeleteWord ? ITEM_REMOVED : ITEM_DELETED, item);
 
       if (data.length === 1 && currentPageNumber > 1) {
+        // The page before, read by the page number's own effect.
         setCurrentPageNumber(currentPageNumber - 1);
+      } else {
+        await fetchItems();
       }
-      await fetchItems();
     } catch (err) {
       setErrorModalWhatFailed(
         getDeleteWhatFailed(
@@ -3335,9 +3424,8 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
         ),
       );
       setErrorModalText(API.getFriendlyMessage(err));
+      setIsLoading(false);
     }
-
-    setIsLoading(false);
   };
 
   const serializeToTableColumns: VoidFunction = (): void => {
@@ -4000,12 +4088,6 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
      */
     quiet?: boolean | undefined;
     /*
-     * When the page asked for has no rows left but earlier pages do - a bulk
-     * Delete that took every row of the last page - go to the last page that
-     * has rows, instead of an empty page under a "Showing 21-20 of 20".
-     */
-    stayInRange?: boolean | undefined;
-    /*
      * A read nobody asked for: the list keeping itself current
      * (useLiveRows). Quiet, and a read that fails keeps the rows on
      * screen rather than putting an error where they were - the next change
@@ -4059,7 +4141,6 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
 
   const fetchItems: FetchItemsFunction = async (options?: {
     quiet?: boolean | undefined;
-    stayInRange?: boolean | undefined;
     isBackground?: boolean | undefined;
     createdIds?: Array<string> | undefined;
   }): Promise<void> => {
@@ -4067,15 +4148,36 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
     const isQuiet: boolean = Boolean(options?.quiet) || isBackground;
 
     fetchGenerationRef.current += 1;
+
+    if (!isBackground) {
+      readerFetchGenerationRef.current += 1;
+    }
+
     const generation: number = fetchGenerationRef.current;
+    const readerGeneration: number = readerFetchGenerationRef.current;
+
+    /*
+     * The reader moved on while this read was out - another page, a search,
+     * a filter: the read they asked for last owns the rows, the page and the
+     * loader. A live read gives way to any newer read; one the reader asked
+     * for only to a newer one of theirs.
+     */
+    const isOvertaken: () => boolean = (): boolean => {
+      return isBackground
+        ? generation !== fetchGenerationRef.current
+        : readerGeneration !== readerFetchGenerationRef.current;
+    };
 
     if (!isBackground) {
       setError("");
     }
 
     if (!isQuiet) {
+      setIsLoadOfNewSearch(searchKey !== lastReadSearchKeyRef.current);
       setIsLoading(true);
     }
+
+    lastReadSearchKeyRef.current = searchKey;
 
     if (props.onFetchInit) {
       props.onFetchInit(currentPageNumber, itemsOnPage);
@@ -4108,42 +4210,35 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
         }),
       });
 
-      if (
-        options?.stayInRange &&
-        listResult.data.length === 0 &&
-        listResult.count > 0 &&
-        currentPageNumber > 1
-      ) {
-        /*
-         * The page number's own effect fetches the last page with rows; the
-         * empty one is never drawn.
-         */
-        setCurrentPageNumber(
-          Math.max(
-            1,
-            Math.min(
-              currentPageNumber - 1,
-              Math.ceil(listResult.count / itemsOnPage),
-            ),
-          ),
-        );
+      if (isOvertaken()) {
+        return;
+      }
 
-        if (!isQuiet) {
-          setIsLoading(false);
-        }
+      /*
+       * A page past the end - a number typed too high, a link to page 40 of
+       * what is now 3 pages, a last page whose rows were all deleted: the
+       * last page with rows is read instead, by the page number's own
+       * effect, and the empty one is never drawn.
+       */
+      const pageToReadInstead: number | undefined =
+        PaginationUtil.getPageBeforeEmptyPage({
+          currentPageNumber: currentPageNumber,
+          itemsOnPage: itemsOnPage,
+          itemsOnCurrentPage: listResult.data.length,
+          totalItemsCount: listResult.count,
+        });
 
+      if (pageToReadInstead !== undefined) {
+        // A reader who has moved to another page since stays on that one.
+        setCurrentPageNumber((pageNumber: number): number => {
+          return pageNumber === currentPageNumber
+            ? pageToReadInstead
+            : pageNumber;
+        });
         return;
       }
 
       if (isBackground) {
-        /*
-         * The reader moved on while this read was out - another page, a
-         * search, a filter: the read they asked for owns the rows.
-         */
-        if (generation !== fetchGenerationRef.current) {
-          return;
-        }
-
         // A list that could not be read before reads now: the error goes.
         setError("");
       }
@@ -4219,12 +4314,16 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
          * next change reads again.
          */
         Logger.error(API.getFriendlyMessage(err));
-      } else {
+      } else if (!isOvertaken()) {
         setError(API.getFriendlyMessage(err));
       }
     }
 
-    if (!isQuiet) {
+    /*
+     * The newest read the reader asked for ends the loading, whichever read
+     * began it: the one it overtook leaves the loader to it.
+     */
+    if (!isBackground && !isOvertaken()) {
       setIsLoading(false);
     }
   };
@@ -4473,6 +4572,8 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
             }
           }}
           onViewChange={async (tableView: TableView | null) => {
+            isFilterChangedByHandRef.current = true;
+            isFilterRememberedRef.current = false;
             setTableView(tableView);
             setPendingTableViewId(undefined);
 
@@ -4696,6 +4797,12 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
   };
 
   useEffect(() => {
+    if (isMovingToFirstPageRef.current) {
+      // The page is about to change, which runs this again.
+      isMovingToFirstPageRef.current = false;
+      return;
+    }
+
     fetchItems().catch((err: Error) => {
       setError(API.getFriendlyMessage(err));
     });
@@ -5447,7 +5554,9 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
    * reader's reach, so its chip reads "Owner is Payments", never a raw id
    * or nothing at all. A value no record answers to any more reads "No
    * longer available": the filter still applies, as it was saved, until it
-   * is taken out. By filter key, then by value (an id lower-cased).
+   * is taken out. Only one remembered from another day goes by itself:
+   * nobody asked for it today, and it would hide what there is. By filter
+   * key, then by value (an id lower-cased).
    */
   const [heldFilterOptions, setHeldFilterOptions] = useState<
     Record<string, Record<string, DropdownOption>>
@@ -5522,6 +5631,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
 
     (async () => {
       const named: Record<string, Record<string, DropdownOption>> = {};
+      const gone: Record<string, Array<string>> = {};
 
       for (const read of reads) {
         const isIdColumn: boolean = read.search.valueField === "_id";
@@ -5543,6 +5653,10 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
           for (const value of read.values) {
             const lookup: string = isIdColumn ? value.toLowerCase() : value;
             const record: BaseModel | undefined = byValue.get(lookup);
+
+            if (!record) {
+              gone[read.key] = [...(gone[read.key] || []), value];
+            }
 
             options[lookup] = record
               ? // The value as the filter holds it, so its picker finds it.
@@ -5580,6 +5694,20 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
           return next;
         },
       );
+
+      if (isFilterRememberedRef.current && Object.keys(gone).length > 0) {
+        const next: Dictionary<unknown> = { ...filterData };
+
+        for (const [key, values] of Object.entries(gone)) {
+          next[key] = getEntityFilterWithout(next[key], values);
+
+          if (next[key] === undefined) {
+            delete next[key];
+          }
+        }
+
+        onFilterChanged(next as FilterData<TBaseModel>);
+      }
     })();
 
     return () => {
@@ -5639,6 +5767,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
   const onFilterChanged: OnFilterChangedFunction = (
     filterData: FilterData<TBaseModel>,
   ): void => {
+    isFilterChangedByHandRef.current = true;
     setFilterData(filterData);
     setCurrentPageNumber(1);
 
@@ -5680,6 +5809,12 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
         },
       ),
     });
+
+    // In the address: a page that remembers its list's filters keeps them.
+    if (isFilterChangedByHandRef.current) {
+      isFilterChangedByHandRef.current = false;
+      RememberedFilters.remember(urlStateKey);
+    }
   }, [
     urlStateKey,
     filterData,
@@ -5876,7 +6011,9 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
    * When the load is driven by the search box, suppress the table-level
    * loading state so existing rows stay visible and the only spinner is
    * the one in the search bar. Sort / pagination / refresh loads still
-   * show the table loader because there is no other indicator for those.
+   * show the table loader because there is no other indicator for those,
+   * within a search too: a page far into what it found can take seconds, and
+   * the footer would name that page's rows under the rows of another.
    */
   type ShouldSuppressTableLoadingFunction = () => boolean;
   const isSearchActive: ShouldSuppressTableLoadingFunction = (): boolean => {
@@ -5884,7 +6021,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
   };
 
   const getTableLoadingState: () => boolean = (): boolean => {
-    return isSearchActive() ? false : isLoading;
+    return isLoading && !(isSearchActive() && isLoadOfNewSearch);
   };
 
   type HasFilterAppliedFunction = (
@@ -6435,8 +6572,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
         })()}
         onBulkActionEnd={async () => {
           clearBulkSelectionState();
-          // A bulk Delete can empty the page it was started on.
-          await fetchItems({ stayInRange: true });
+          await fetchItems();
         }}
         onBulkActionStart={() => {}}
         bulkSelectedItems={bulkSelectedItems}

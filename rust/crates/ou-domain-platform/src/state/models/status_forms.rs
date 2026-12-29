@@ -136,6 +136,8 @@ pub struct StatusPageSubscriberFull {
     pub is_subscribed_to_all_event_types: bool,
     /// Specific event types when `is_subscribed_to_all_event_types == false`.
     pub status_page_event_types: Vec<String>,
+    /// Whether it gets the page's uptime reports by email, whatever event types it picked.
+    pub is_subscribed_to_reports: bool,
 }
 
 impl StatusPageSubscriberFull {
@@ -160,6 +162,7 @@ impl StatusPageSubscriberFull {
             is_subscribed_to_all_resources: all_resources,
             is_subscribed_to_all_event_types: true,
             status_page_event_types: Vec::new(),
+            is_subscribed_to_reports: true,
         }
     }
 }
@@ -204,6 +207,8 @@ pub struct StatusPageSubscriberPolicy {
     pub enable_slack_subscribers: bool,
     pub enable_microsoft_teams_subscribers: bool,
     pub enable_webhook_subscribers: bool,
+    /// Whether a sign-up that does not say gets the page's uptime reports.
+    pub send_reports_to_new_subscribers: bool,
     /// Restricts subscribers to private users of the status page (email only).
     pub limit_subscribers_to_private_users: bool,
     /// Optional allowlist of email domains (lowercased, stripped of leading `@`).
@@ -238,6 +243,7 @@ impl Default for StatusPageSubscriberPolicy {
             enable_slack_subscribers: true,
             enable_microsoft_teams_subscribers: true,
             enable_webhook_subscribers: true,
+            send_reports_to_new_subscribers: true,
             limit_subscribers_to_private_users: false,
             allowed_subscriber_email_domains: Vec::new(),
             is_free_plan: false,

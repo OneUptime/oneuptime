@@ -1217,17 +1217,21 @@ every boot.
 
 ## Security & scheduling
 
-On a cluster that enforces Pod Security, set `platform.preset` (see
+The chart gives each container what it needs and no more (see
+[What each container may do](#what-each-container-may-do) below). On a cluster
+that enforces Pod Security, set `platform.preset` (see
 [Pod Security](#pod-security) below). The contexts below are the Kubernetes
-`securityContext` of every pod and container the chart runs, and a service's own
+`securityContext` of the pods and containers the chart runs. They are laid over
+the chart's own settings, key by key, and win. A service's own
 `podSecurityContext` or `containerSecurityContext` replaces the chart-wide one.
 
 | Parameter                  | Description                | Default |
 |----------------------------|----------------------------|---------|
-| `platform.preset`          | `restricted`, `openshift` or `gke-autopilot`: runs every pod under Pod Security `restricted`, OpenShift's `restricted-v2` SCC or GKE Autopilot. Empty runs the pods as before. | `""` |
+| `platform.preset`          | `restricted`, `openshift` or `gke-autopilot`: runs every pod under Pod Security `restricted`, OpenShift's `restricted-v2` SCC or GKE Autopilot. `none` leaves the chart's own security settings out, as in earlier releases. | `""` |
 | `podSecurityContext`       | Pod security context.      | `{}`    |
 | `containerSecurityContext` | Container security context.| `{}`    |
-| `probeContainerSecurityContext` | Probe-only container security defaults, merged beneath chart-wide and per-probe overrides: `allowPrivilegeEscalation: false`, `RuntimeDefault` seccomp and a few capabilities. The probe runs as its image's user, `65532`, and uses two of them: `NET_RAW` to ping and to capture packets, and `NET_BIND_SERVICE` for receivers on ports below 1024. Not used under `platform.preset`. Its pod's `fsGroup` is that user's group, unless you set another, so the probe reads the files of a Secret whatever their `defaultMode`. | see `values.yaml` |
+| `automountServiceAccountToken` | Whether the pods that ask the Kubernetes API nothing get their service account's token: OneUptime's services, nginx, PgBouncer and the datastores. Empty: they do not, except for the services that run as a service account you name (`serviceAccount`), whose token stays as that account has it. Set it to `true` where something you add to the pods reads the token, such as a service mesh's sidecar. | `null` |
+| `probeContainerSecurityContext` | Probe-only container security defaults, merged beneath chart-wide and per-probe overrides: `allowPrivilegeEscalation: false`, `RuntimeDefault` seccomp and two capabilities. The probe runs as its image's user, `65532`, and uses `NET_RAW` to ping, and `NET_BIND_SERVICE` for receivers on ports below 1024. Not used under `platform.preset`. Its pod's `fsGroup` is that user's group, unless you set another, so the probe reads the files of a Secret whatever their `defaultMode`. | see `values.yaml` |
 | `probes.<key>.serviceAccountName` | The service account a probe's pods run as. Empty: the namespace's default. | `""` |
 | `nodeSelector`             | Node selector.             | `{}`    |
 | `tolerations`              | Tolerations.               | `[]`    |
@@ -1242,14 +1246,72 @@ On a cluster that enforces Pod Security, set `platform.preset` (see
 and `nodeSelector` it never inherits the chart-wide value. A service's value
 replaces the chart-wide one; the two are not merged.
 
+### What each container may do
+
+Without any value, every container the chart runs has no privilege escalation
+(but the global Runner's, below) and the `RuntimeDefault` seccomp profile, and:
+
+| Containers | User | Capabilities | Root file system |
+|------------|------|--------------|------------------|
+| OneUptime's services, the migrate Job, the doctor CronJob, the `helm test` pod | `1000` | none | read-only |
+| nginx | `101` | none | read-only |
+| PgBouncer | `70` | none | read-only |
+| The probe | `65532` | `NET_RAW` and `NET_BIND_SERVICE` (`probeContainerSecurityContext`) | read-only |
+| The probe's browser runner | `65532` | none | writable |
+| The chart's kubectl Jobs, Home, the SIP voice gateway | `1000` | none | writable |
+| Valkey | `999` | none | writable |
+| The global Runner | `1000` | `SETUID`, `SETGID` and `KILL`, for the launcher that gives each step a user of its own. It may escalate for the same reason. | writable |
+| PostgreSQL, ClickHouse, ClickHouse Keeper, ClamAV, and Valkey with `valkey.master.persistence.enabled` | They start as root, as their images do, give their volume to a user of their own and switch to it. | `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `FSETID`, `KILL`, `SETGID` and `SETUID`, which that start takes | writable |
+
+vLLM gets no privilege escalation and nothing more: its image runs as root, and
+what a GPU's libraries ask of the kernel differs by vendor.
+
+- **The databases start as root on purpose.** An install's volumes keep the owner
+  their files have, whichever image runs. To run a database as its own user from
+  the start, name the user its image has:
+
+  ```yaml
+  postgresql:
+    primary:
+      podSecurityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        fsGroupChangePolicy: OnRootMismatch
+  ```
+
+  [Pod Security](#pod-security) lists the users, and `platform.preset: restricted`
+  sets them all.
+- **A read-only root file system** comes with a `/tmp` of the pod's own, an
+  `emptyDir` on the node's disk, unless your `extraVolumeMounts` mount one there.
+- **No token.** The pods that ask the Kubernetes API nothing get no service
+  account token (`automountServiceAccountToken`). The chart's kubectl Jobs and the
+  doctor CronJob keep theirs, whose rights are in a Role of their own.
+- **What you set wins.** A context of yours is laid over these settings key by key,
+  and `null` takes a key out: `app.containerSecurityContext.readOnlyRootFilesystem:
+  false` for a script that writes to the app's image, for example. A container that
+  you run as root keeps its capabilities and its root file system.
+- **On OpenShift** the chart sets none of this without `platform.preset: openshift`:
+  the cluster's SCCs give each pod its user, its capabilities and its seccomp
+  profile.
+- **`platform.preset: none`** turns all of it off, as in earlier releases.
+
+There is no CPU limit on purpose. A limit does not protect a neighbour, which the
+CPU requests do already: Kubernetes stops a container that reached it for the rest
+of each 100 ms, however idle the node is, and every request that container is
+answering waits. Scanners that ask for one (such as KICS and Trivy) rate it as
+information or low. Set `<service>.resources.limits.cpu` where a policy of yours
+requires it.
+
 ### Pod Security
 
-A namespace that enforces Pod Security `restricted` refuses every pod the chart
-runs by default: none runs as a user other than root with a seccomp profile.
-`baseline`, the level many platforms apply by default, refuses the probe, which
-adds the `NET_RAW` capability for ping. Kubernetes then creates no pod, and the
-only trace is a `FailedCreate` event on the ReplicaSet. When the install's notes
-find such a namespace, they say so.
+A namespace that enforces Pod Security `restricted` refuses the datastores' pods
+and the global Runner's by default, and the probe's. `baseline`, the level many
+platforms apply by default, refuses the probe, which adds the `NET_RAW` capability
+for ping. Kubernetes then creates no pod, and the only trace is a `FailedCreate`
+event on the ReplicaSet. When the install's notes find such a namespace, they say
+so.
 
 `platform.preset` gives every pod the chart renders the fields those levels ask
 for: the services, the datastores, the init containers, the hook Jobs, the
@@ -1273,7 +1335,7 @@ files they already have:
 
 | Pods | User and group |
 |------|----------------|
-| OneUptime's services, the migrate Job, the `helm test` pod | `1000` (`node`) |
+| OneUptime's services, Home, the migrate Job, the `helm test` pod | `1000` (`node`) |
 | The probe, with its browser runner | `65532` (`nonroot`) |
 | The global Runner, and the chart's kubectl Jobs (the Runner image, or `image.overrides.kubectl`) | `1000` (`node`) |
 | nginx | `101` |
@@ -1916,7 +1978,7 @@ By default the log lies on a volume on the node's disk (`telemetryWal.volume: di
 | `telemetryWal.volume` | Where the log lies | What to know |
 |---|---|---|
 | `disk` | On a volume on the node's disk (`emptyDir`), for as long as the pod lives. | Default. A container that restarts goes on with its log. The node's disk is written as before. |
-| `""` | In the container, on its node's disk. | A container that restarts begins an empty log: what the last one had accepted and ClickHouse had not stored is gone. |
+| `""` | In the pod's `/tmp`, on its node's disk. | As `disk`, without a size of its own. |
 | `memory` | On a volume in the node's memory (`emptyDir` with `medium: Memory`). | The log writes to no disk. What it holds counts towards the pod's memory limit, which has to be at least 1Gi above `telemetryWal.size`. |
 | `claim` | On a volume of `telemetryWal.storageClass` for each pod, made with the pod and deleted with it. | For a faster class than the nodes' own disks. A new pod waits for its volume. Needs Kubernetes 1.23 or later. |
 
@@ -1945,11 +2007,6 @@ telemetryWal:
   node with such a pod, as it does for the ingress gateway's. With `disk`, the
   cluster autoscaler keeps such a node unless it runs with
   `--skip-nodes-with-local-storage=false`.
-- In a container whose file system is read-only
-  (`containerSecurityContext.readOnlyRootFilesystem: true`), keep one of the
-  three volume kinds (`disk`, the default, `memory`, or `claim`). If you set
-  `telemetryWal.volume` to `""` without mounting a volume of your own, the log
-  stays in memory with room for 24 MiB.
 - For a volume of another kind, leave `telemetryWal.volume` empty, mount yours
   with `extraVolumes` and `extraVolumeMounts`, and name its directory as
   `TELEMETRY_WAL_DIR` in `extraEnv`: see
@@ -3067,6 +3124,7 @@ together and says which to clear. `slackApp`, `microsoftTeamsApp`, `zoomApp`,
 | `externalMcp.connectTimeoutInMs`   | Outbound timeout (ms) for External MCP handshakes, SSE opens, and OAuth token requests (1000–300000). Sets `EXTERNAL_MCP_CONNECT_TIMEOUT_MS`. | `20000` |
 | `externalMcp.listTimeoutInMs`      | Outbound timeout (ms) for each External MCP `tools/list` page (1000–300000). Sets `EXTERNAL_MCP_LIST_TIMEOUT_MS`. | `30000` |
 | `externalMcp.toolCallTimeoutInMs`  | Default outbound timeout (ms) for one External MCP `tools/call` request when the server does not set a per-server override in Project Settings (1000–3600000). Sets `EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS`. | `300000` |
+| `securityEventConnections.allowServerAwsIdentity` | Let AWS Security Hub connections sign in as this server's own AWS identity (on Amazon EKS, its pods' IAM role) instead of with an access key. Everyone who can add a connection, in every project, can then read the findings that identity may read. Never applies when `billing.enabled` is `true`. Sets `SECURITY_EVENT_CONNECTIONS_ALLOW_SERVER_AWS_IDENTITY`. See [AWS Security Hub](https://oneuptime.com/docs/integrations/aws-security-hub). | `false` |
 | `extraTemplates`                   | Extra templates to add to the deployment.| `[]`    |
 | `script.workflowScriptTimeoutInMs` | Timeout for workflow scripts.            | `5000`  |
 | `script.workflowTimeoutInMs`       | Wall-clock timeout for a workflow execution attempt. | `120000` |

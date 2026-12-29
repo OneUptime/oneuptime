@@ -48,6 +48,7 @@ pub mod deps;
 pub mod discovered_names;
 pub mod edit_entries;
 pub mod email_rollup;
+mod entry_text;
 pub mod entry_words;
 pub mod episode_members;
 pub mod feed;

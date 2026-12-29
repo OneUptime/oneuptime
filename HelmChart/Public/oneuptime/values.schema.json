@@ -6433,6 +6433,13 @@
                 "null"
             ]
         },
+        "automountServiceAccountToken": {
+            "type": [
+                "boolean",
+                "null"
+            ],
+            "description": "Whether the pods that ask the Kubernetes API nothing get their service account's token. Empty: only those that run as a service account you name."
+        },
         "platform": {
             "type": "object",
             "description": "Pod Security for every pod the chart renders (#12859).",
@@ -6443,9 +6450,10 @@
                         "",
                         "restricted",
                         "openshift",
-                        "gke-autopilot"
+                        "gke-autopilot",
+                        "none"
                     ],
-                    "description": "restricted: Kubernetes Pod Security restricted. openshift: the same, with each pod's user, group and fsGroup left to OpenShift's restricted-v2 SCC. gke-autopilot: the same as restricted, for GKE Autopilot. Empty runs the pods as before."
+                    "description": "Empty: each container has what it needs and no more. restricted: Kubernetes Pod Security restricted, the datastores and the probe included. openshift: the same, with each pod's user, group and fsGroup left to OpenShift's restricted-v2 SCC. gke-autopilot: the same as restricted, for GKE Autopilot. none: no security settings of the chart's own, as in earlier releases."
                 }
             },
             "additionalProperties": false
@@ -10564,6 +10572,17 @@
                         }
                     },
                     "additionalProperties": false
+                }
+            },
+            "additionalProperties": false
+        },
+        "securityEventConnections": {
+            "type": "object",
+            "description": "Security Events > Connections: what the connections of every project may use of this server.",
+            "properties": {
+                "allowServerAwsIdentity": {
+                    "type": "boolean",
+                    "description": "Whether an AWS Security Hub connection may sign in as this server's own AWS identity instead of with an access key. Everyone who can add a connection can then read the findings that identity may read."
                 }
             },
             "additionalProperties": false

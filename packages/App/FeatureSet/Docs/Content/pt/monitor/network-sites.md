@@ -272,6 +272,7 @@ Nada no site informa um status: os dispositivos dele estão com a sondagem desat
 
 :::cards
 - [Monitor de dispositivos de rede](/docs/monitor/network-device-monitor): Adicione, consulte e receba alertas sobre os dispositivos ligados a estes sites.
+- [Dispositivos por site nos gráficos](/docs/monitor/network-device-monitor#dispositivos-por-site-nos-gráficos): Compare a latência, a perda de pacotes ou o tráfego das portas entre os seus sites.
 - [Tráfego de rede](/docs/monitor/network-traffic): Veja o tráfego de um site a partir dos registros de fluxo dos dispositivos dele.
 - [Inventário](/docs/inventory/overview): Os dispositivos de rede ao lado de todos os seus outros ativos.
 :::

@@ -22,6 +22,7 @@ import {
   getToolImportOutcomeLabel,
 } from "./ToolImportText";
 import PageMap from "../../Utils/PageMap";
+import { getWholeListRoute } from "../../Utils/RememberingLists";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import Route from "Common/Types/API/Route";
 import URL from "Common/Types/API/URL";
@@ -544,9 +545,7 @@ function getMonitoringFinishSteps(data: {
       ),
       link: {
         title: translator.translateTemplate("Open Monitors"),
-        route: RouteUtil.populateRouteParams(
-          RouteMap[PageMap.MONITORS] as Route,
-        ),
+        route: getWholeListRoute(PageMap.MONITORS),
       },
     },
     {
@@ -556,9 +555,7 @@ function getMonitoringFinishSteps(data: {
       ),
       link: {
         title: translator.translateTemplate("Open On-Call Policies"),
-        route: RouteUtil.populateRouteParams(
-          RouteMap[PageMap.ON_CALL_DUTY_POLICIES] as Route,
-        ),
+        route: getWholeListRoute(PageMap.ON_CALL_DUTY_POLICIES),
       },
     },
   ];
@@ -612,9 +609,7 @@ function getOnCallFinishSteps(data: {
       ),
       link: {
         title: translator.translateTemplate("Open On-Call Schedules"),
-        route: RouteUtil.populateRouteParams(
-          RouteMap[PageMap.ON_CALL_DUTY_SCHEDULES] as Route,
-        ),
+        route: getWholeListRoute(PageMap.ON_CALL_DUTY_SCHEDULES),
       },
     },
     {
@@ -683,9 +678,7 @@ function getOnCallFinishSteps(data: {
       ),
       link: {
         title: translator.translateTemplate("Open Monitors"),
-        route: RouteUtil.populateRouteParams(
-          RouteMap[PageMap.MONITORS] as Route,
-        ),
+        route: getWholeListRoute(PageMap.MONITORS),
       },
     },
     {

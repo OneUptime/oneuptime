@@ -17,6 +17,7 @@ import ObjectID from "../../../Types/ObjectID";
 import { BILLING_ENABLED, getAllEnvVars } from "../../Config";
 import ModelAPI, { ListResult } from "../../Utils/ModelAPI/ModelAPI";
 import ProjectUtil from "../../Utils/Project";
+import { searchForEveryWord } from "../../Utils/SearchWords";
 import {
   SharedNameFacts,
   getSharedNameFacts,
@@ -26,6 +27,7 @@ import {
   translateTemplate,
   translationKey,
 } from "../../Utils/TranslateTemplate";
+import { withSearch } from "../EntityDropdown/EntityDropdownQuery";
 import {
   PeoplePickerKind,
   PeoplePickerOption,
@@ -76,18 +78,19 @@ export interface PeoplePickerKindDefinition {
    */
   tag?: string | undefined;
   /*
-   * The line under a row's name in the search list, where the tag alone
-   * does not say what picking it does: a schedule's "Next in rotation" says
-   * "After whoever is on call". The tag is shown when this is left out.
+   * What picking one of them does, once, beside the section's heading, where
+   * the heading alone does not say it: "Next in rotation" is "After whoever
+   * is on call".
    */
-  searchSubtitle?: string | undefined;
+  groupNote?: string | undefined;
   /*
    * The tag is part of what a pick is: the same record can be picked as
-   * this kind and as another (a schedule, and its Next in rotation), so the
-   * chip's remove button names the tag too - "Remove Primary (Next in
-   * rotation)" - and two of them never read the same to a screen reader.
+   * this kind and as another (a schedule, and its Next in rotation), so its
+   * row in the list and its chip's remove button name the tag too - "Remove
+   * Primary (Next in rotation)" - and two of them never read the same to a
+   * screen reader.
    */
-  isTagInRemoveLabel?: boolean | undefined;
+  isTagPartOfPick?: boolean | undefined;
   // The name shown for a pick that can no longer be found.
   unknownName: string;
   avatar: PeoplePickerAvatarStyle;
@@ -105,6 +108,13 @@ export interface PeoplePickerKindDefinition {
 }
 
 export const PEOPLE_PICKER_SEARCH_LIMIT: number = 25;
+
+/*
+ * How many team memberships are read for one word of several, "dana" of "kim
+ * dana": who does not hold the other words is taken out afterwards
+ * (searchForEveryWord), and somebody in four teams is four of them.
+ */
+export const PEOPLE_PICKER_WORD_SEARCH_LIMIT: number = 200;
 
 const readString: (value: unknown) => string = (value: unknown): string => {
   if (value === undefined || value === null) {
@@ -241,8 +251,6 @@ const searchUsers: (
 ) => Promise<Array<PeoplePickerOption>> = async (
   data: PeoplePickerSearchData,
 ): Promise<Array<PeoplePickerOption>> => {
-  const searchText: string = data.searchText.trim();
-
   /*
    * Kept to some teams (onlyMembersOfTeamIds): their accepted members, as
    * the server counts the people a team-scoped permission reaches - an
@@ -254,43 +262,71 @@ const searchUsers: (
     return [];
   }
 
-  const inTeams: Record<string, unknown> = teamIds
-    ? { teamId: new Includes(teamIds), hasAcceptedInvitation: true }
-    : {};
+  const members: Record<string, unknown> = {
+    projectId: data.projectId,
+    ...(teamIds
+      ? { teamId: new Includes(teamIds), hasAcceptedInvitation: true }
+      : {}),
+  };
 
   /*
-   * The term is matched against the name AND the email. A query has no OR
-   * across two relation fields, so it is one query for each, joined below.
+   * A text is matched against the name AND the email. A query has no OR
+   * across two relation fields, so it is one query for each, joined below -
+   * nor two conditions on one of them, so of several words one is searched
+   * for, and the others are looked for in what it finds.
    */
-  const queries: Array<Query<TeamMember>> = searchText
-    ? [
-        {
-          projectId: data.projectId,
-          ...inTeams,
-          user: { name: new Search(searchText) },
-        } as unknown as Query<TeamMember>,
-        {
-          projectId: data.projectId,
-          ...inTeams,
-          user: { email: new Search(searchText) },
-        } as unknown as Query<TeamMember>,
-      ]
-    : [{ projectId: data.projectId, ...inTeams } as Query<TeamMember>];
+  const searchFor: (
+    text: string,
+    limit: number,
+  ) => Promise<Array<PeoplePickerOption>> = async (
+    text: string,
+    limit: number,
+  ): Promise<Array<PeoplePickerOption>> => {
+    const queries: Array<Record<string, unknown>> = text
+      ? [
+          { ...members, user: { name: new Search(text) } },
+          { ...members, user: { email: new Search(text) } },
+        ]
+      : [members];
 
-  const results: Array<ListResult<TeamMember>> = await Promise.all(
-    queries.map((query: Query<TeamMember>) => {
-      return ModelAPI.getList<TeamMember>({
-        modelType: TeamMember,
-        query: query,
-        limit: data.limit,
-        skip: 0,
-        select: MEMBER_USER_SELECT as never,
-        sort: {},
-      });
-    }),
-  );
+    return membersToUserOptions(
+      await Promise.all(
+        queries.map((query: Record<string, unknown>) => {
+          return ModelAPI.getList<TeamMember>({
+            modelType: TeamMember,
+            query: query as Query<TeamMember>,
+            limit: limit,
+            skip: 0,
+            select: MEMBER_USER_SELECT as never,
+            sort: {},
+          });
+        }),
+      ),
+    );
+  };
 
-  return membersToUserOptions(results);
+  const found: Array<PeoplePickerOption> = await searchForEveryWord({
+    searchText: data.searchText,
+    search: (
+      text: string,
+      isOneWordOfSeveral: boolean,
+    ): Promise<Array<PeoplePickerOption>> => {
+      return searchFor(
+        text,
+        isOneWordOfSeveral
+          ? Math.max(data.limit, PEOPLE_PICKER_WORD_SEARCH_LIMIT)
+          : data.limit,
+      );
+    },
+    getTexts: (option: PeoplePickerOption): Array<string | undefined> => {
+      return [option.name, option.description];
+    },
+    getKey: (option: PeoplePickerOption): string => {
+      return option.id;
+    },
+  });
+
+  return found.sort(byName);
 };
 
 const getUsersByIds: (
@@ -322,16 +358,13 @@ const searchTeams: (
 ) => Promise<Array<PeoplePickerOption>> = async (
   data: PeoplePickerSearchData,
 ): Promise<Array<PeoplePickerOption>> => {
-  const searchText: string = data.searchText.trim();
-  const query: Record<string, unknown> = { projectId: data.projectId };
-
-  if (searchText) {
-    query["name"] = new Search(searchText);
-  }
-
   const result: ListResult<Team> = await ModelAPI.getList<Team>({
     modelType: Team,
-    query: query as Query<Team>,
+    query: withSearch(
+      { projectId: data.projectId },
+      "name",
+      data.searchText,
+    ) as Query<Team>,
     limit: data.limit,
     skip: 0,
     select: { _id: true, name: true, ...getSharedNameSelect(Team) },
@@ -390,13 +423,13 @@ export const UNKNOWN_ON_CALL_SCHEDULE_NAME: string =
 /*
  * The next person in an on-call schedule's rotation: a pick pages the person
  * after whoever is on call, from the same rotation - the backup. The same
- * schedules are listed again under a heading of their own, each named after
- * its schedule and tagged "Next in rotation".
+ * schedules are listed again under a heading of their own, which says so,
+ * each named after its schedule and, once picked, tagged "Next in rotation".
  */
 export const NEXT_IN_ROTATION_GROUP_TITLE: string =
   translationKey("Next in rotation");
 export const NEXT_IN_ROTATION_TAG: string = translationKey("Next in rotation");
-export const NEXT_IN_ROTATION_SEARCH_SUBTITLE: string = translationKey(
+export const NEXT_IN_ROTATION_GROUP_NOTE: string = translationKey(
   "After whoever is on call",
 );
 
@@ -539,14 +572,11 @@ const searchSchedulesAs: (
   return async (
     data: PeoplePickerSearchData,
   ): Promise<Array<PeoplePickerOption>> => {
-    const searchText: string = data.searchText.trim();
-    const query: Record<string, unknown> = { projectId: data.projectId };
-
-    if (searchText) {
-      query["name"] = new Search(searchText);
-    }
-
-    return await listSchedules({ query: query, limit: data.limit, kind });
+    return await listSchedules({
+      query: withSearch({ projectId: data.projectId }, "name", data.searchText),
+      limit: data.limit,
+      kind,
+    });
   };
 };
 
@@ -693,18 +723,15 @@ const searchPolicies: (
 ) => Promise<Array<PeoplePickerOption>> = async (
   data: PeoplePickerSearchData,
 ): Promise<Array<PeoplePickerOption>> => {
-  const searchText: string = data.searchText.trim();
-  // The policies the On-Call Policies page lists: those not archived.
-  const query: Record<string, unknown> = {
-    projectId: data.projectId,
-    isArchived: false,
-  };
-
-  if (searchText) {
-    query["name"] = new Search(searchText);
-  }
-
-  return await listPolicies({ query: query, limit: data.limit });
+  return await listPolicies({
+    // The policies the On-Call Policies page lists: those not archived.
+    query: withSearch(
+      { projectId: data.projectId, isArchived: false },
+      "name",
+      data.searchText,
+    ),
+    limit: data.limit,
+  });
 };
 
 const getPoliciesByIds: (
@@ -783,9 +810,9 @@ export const PEOPLE_PICKER_KIND_DEFINITIONS: Record<
     kind: PeoplePickerKind.OnCallScheduleNextInRotation,
     groupTitle: NEXT_IN_ROTATION_GROUP_TITLE,
     tag: NEXT_IN_ROTATION_TAG,
-    searchSubtitle: NEXT_IN_ROTATION_SEARCH_SUBTITLE,
+    groupNote: NEXT_IN_ROTATION_GROUP_NOTE,
     // The same schedule can be picked as itself too.
-    isTagInRemoveLabel: true,
+    isTagPartOfPick: true,
     unknownName: UNKNOWN_ON_CALL_SCHEDULE_NAME,
     // Fast-forward: the one after.
     avatar: { type: "icon", icon: IconProp.Forward },

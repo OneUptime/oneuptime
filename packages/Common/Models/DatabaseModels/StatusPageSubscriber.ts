@@ -925,6 +925,49 @@ export default class StatusPageSubscriber extends BaseModel {
       Permission.EditStatusPageSubscriber,
     ],
   })
+  /*
+   * No static defaultValue: when a create leaves this out, the server takes it
+   * from the status page (sendReportsToNewSubscribers), so a fixed "true" in the
+   * published API schema would be wrong for a page that turned that off.
+   */
+  @TableColumn({
+    isDefaultValueColumn: true,
+    type: TableColumnType.Boolean,
+    title: "Is Subscribed to Reports",
+    description:
+      "Whether this subscriber gets the status page's reports by email. If left out, this follows the status page's Send Reports to New Subscribers setting.",
+  })
+  public isSubscribedToReports?: boolean = undefined;
+
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.StatusPageAdmin,
+      Permission.StatusPageMember,
+      Permission.CreateStatusPageSubscriber,
+      Permission.Public,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.StatusPageAdmin,
+      Permission.StatusPageMember,
+      Permission.StatusPageViewer,
+      Permission.ReadStatusPageSubscriber,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.StatusPageAdmin,
+      Permission.StatusPageMember,
+      Permission.EditStatusPageSubscriber,
+    ],
+  })
   @TableColumn({
     required: false,
     type: TableColumnType.EntityArray,

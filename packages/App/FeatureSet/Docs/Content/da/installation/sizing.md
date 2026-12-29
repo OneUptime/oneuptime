@@ -114,7 +114,7 @@ Du behøver ikke at sætte sticky sessions op for appens replikaer. En side åbn
 
 ## Kør mange monitorer
 
-Hver worker i hver sonde beder app-pods om de monitorer, der skal tjekkes, en portion ad gangen, og hver monitor, der skal tjekkes, går til præcis én af dem. Alle monitorer, der tjekkes hvert minut, skal tjekkes på samme tid i starten af hvert minut, så det, der tæller, er, hvor hurtigt et helt minuts monitorer bliver delt ud. Tallene nedenfor er målt med 39.700 monitorer (28.200 tjekket hvert minut og 11.500 hvert femte minut) på én sonde med 20 replikaer, hvor hver databaseforespørgsel var 50 eller 100 ms langsommere end på en maskine uden belastning, som på en travl database.
+Hver worker i hver sonde beder app-pods om de monitorer, der skal tjekkes, en portion ad gangen, og hver monitor, der skal tjekkes, går til præcis én af dem. Alle monitorer, der tjekkes hvert minut, skal tjekkes på samme tid i starten af hvert minut, så det, der tæller, er, hvor hurtigt et helt minuts monitorer bliver delt ud. De, der tjekkes sjældnere, har hver sit eget minut i deres interval, så et minut kun bringer en del af dem: se [Hvornår sonder kontrollerer](/docs/monitor/criteria-and-statuses#hvornår-sonder-kontrollerer). Tallene nedenfor er målt før det, med 39.700 monitorer (28.200 tjekket hvert minut og 11.500 hvert femte minut, alle i det samme) på én sonde med 20 replikaer, hvor hver databaseforespørgsel var 50 eller 100 ms langsommere end på en maskine uden belastning, som på en travl database.
 
 ### Del monitorer ud i større portioner
 

@@ -20,7 +20,10 @@ own, `none` for a failed lookup), `private=1` (a page only signed-in readers see
 three), `notMonitored=1` (resources nothing checks, drawn as Not monitored: a group of
 their own, "Legacy", and the grid's API cell in Asia Pacific), `logo=none` (a page with
 no logo, named in its header), `allOperational=1` (every resource operational and no
-incident, maintenance event or announcement under way: the page most visitors see) and
+incident, maintenance event or announcement under way: the page most visitors see),
+`reports=1` (a page that emails an uptime report every month; `reports=off`, one that
+starts new subscribers without it), `choices=1` (its subscribers pick their resources
+and event types) and
 `lang` (the page's default language: its HTML is sent
 in it, with the `<html lang dir>` the page servers write, and the app shows it to a
 visitor who never chose another - `lang=ar` is an Arabic page, right to left). The server's `/hold` and `/release` hold Tailwind and the
@@ -88,6 +91,16 @@ Status Page or the guided setup is: its header names it where the logo would be,
 link to its Overview beside the header's links, at 390 and 1280 pixels, light and
 dark, in English and Arabic, and the browser tab is named after the page on every page
 of it, never OneUptime (#7467). Its screenshots are `name-*.png`.
+
+`StatusPageReportChoice.spec.ts` opens Subscribe by Email, and Update Subscription as a
+subscriber's emails link to it, on a page that emails a report every month (`reports=1`),
+in English, German and Persian, light and dark, at 390 and 1280 pixels: the report is a
+checkbox in sight, not in the folded Preferences, whose description says how often one is
+sent, when the next one is and what it covers. A new subscriber who leaves it out still
+subscribes to everything else; on a page that starts new subscribers without it
+(`reports=off`) it is off until they turn it on, here from the keyboard; a subscriber
+stops the report alone; and a page that sends none offers none (#12474). Its screenshots
+are `report-*.png`.
 
 This checks real browser rendering and the app's theme handling; the API, the
 database and the deployed app's routing are outside this fixture.

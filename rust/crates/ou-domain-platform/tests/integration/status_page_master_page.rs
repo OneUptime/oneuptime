@@ -607,13 +607,118 @@ async fn returns_ordered_links_sso_count_and_reachable_forms_flag() -> TwinResul
     Ok(())
 }
 
+/// A page that emails its subscribers a report says how: its Subscribe pages offer the report as a
+/// choice, with its schedule beside it (#12474). One that sends none says nothing, and offers none.
+async fn tells_of_the_reports_it_sends_and_of_none_when_it_sends_none() -> TwinResult {
+    let (state, store) = common::twin_platform();
+    let project = Uuid::new_v4().to_string();
+    let router = common::router(Arc::clone(&state));
+    let reports_of = |id: String| {
+        let router = router.clone();
+        async move {
+            let resp = send(
+                &router,
+                Method::GET,
+                &format!("/api/status-page/master-page/{id}"),
+                &[],
+                None,
+            )
+            .await?;
+            assert_eq!(resp.status, StatusCode::OK);
+            let body = resp.json()?;
+            let page = body["statusPage"].as_object().ok_or("no page")?.clone();
+            TestResult::Ok(page.get("reports").cloned())
+        }
+    };
+
+    let quiet = sample_master_page(&project);
+    store.seed_status_page_master_page(quiet.clone()).await?;
+    assert_eq!(reports_of(quiet.id).await?, Some(Value::Null));
+
+    let mut monthly = sample_master_page(&project);
+    monthly.reports = Some(json!({
+        "sendReportsToNewSubscribers": false,
+        "sendNextReportBy": "2126-11-01T09:00:00+00:00",
+        "reportStartDateTime": "2126-11-01T09:00:00+00:00",
+        "reportRecurringInterval": {
+            "_type": "Recurring",
+            "value": {
+                "intervalType": "Month",
+                "intervalCount": { "_type": "PositiveNumber", "value": 1 },
+            },
+        },
+        "reportTimezone": "Asia/Kolkata",
+        "reportPeriodType": "Previous Calendar Period",
+        "reportDataInDays": 30,
+    }));
+    store.seed_status_page_master_page(monthly.clone()).await?;
+    assert_eq!(reports_of(monthly.id).await?, monthly.reports);
+    Ok(())
+}
+
+/// What a page must have to send a report: the switch, a report that is due, and its subscribers
+/// not muted. The worker that sends them asks for the same three.
+async fn a_page_offers_a_report_only_when_one_is_to_be_sent() -> TwinResult {
+    let (state, store) = common::twin_platform();
+    let router = common::router(Arc::clone(&state));
+    let pool = store.pool().ok_or("no database")?;
+    let page = sample_master_page(&Uuid::new_v4().to_string());
+    store.seed_status_page_master_page(page.clone()).await?;
+    let id = Uuid::parse_str(&page.id)?;
+
+    for (is_enabled, sends_messages, next_one, offers) in [
+        (true, true, Some("2126-11-01T09:00:00Z"), true),
+        (false, true, Some("2126-11-01T09:00:00Z"), false),
+        (true, false, Some("2126-11-01T09:00:00Z"), false),
+        (true, true, None, false),
+    ] {
+        sqlx::query(
+            r#"UPDATE "StatusPage"
+               SET "isReportEnabled" = $2, "sendSubscriberNotifications" = $3,
+                   "sendNextReportBy" = $4::text::timestamptz
+               WHERE "_id" = $1"#,
+        )
+        .bind(id)
+        .bind(is_enabled)
+        .bind(sends_messages)
+        .bind(next_one)
+        .execute(pool)
+        .await?;
+        let resp = send(
+            &router,
+            Method::GET,
+            &format!("/api/status-page/master-page/{id}"),
+            &[],
+            None,
+        )
+        .await?;
+        assert_eq!(resp.status, StatusCode::OK);
+        let reports = resp.json()?["statusPage"]["reports"].clone();
+        assert_eq!(
+            reports.is_object(),
+            offers,
+            "enabled={is_enabled} messages={sends_messages} next={next_one:?}: {reports}"
+        );
+        if offers {
+            // New subscribers of a page that never said otherwise get them.
+            assert_eq!(reports["sendReportsToNewSubscribers"], json!(true));
+        } else {
+            assert_eq!(reports, Value::Null);
+        }
+    }
+    Ok(())
+}
+
 ou_domain_platform::twin_tests!(
     rejects_invalid_uuid_missing_archived_and_blocked_status_pages,
     isolates_custom_content_by_verified_origin_and_blocks_spoofing,
     derives_public_title_access_flags_and_never_leaks_internal_columns,
     handles_get_vs_post_images_cross_project_ownership_and_cache_headers,
     returns_ordered_links_sso_count_and_reachable_forms_flag,
+    tells_of_the_reports_it_sends_and_of_none_when_it_sends_none,
 );
+
+ou_domain_platform::postgres_tests!(a_page_offers_a_report_only_when_one_is_to_be_sent);
 
 #[tokio::test]
 async fn domain_lookup_failure_fails_closed_but_serves_safe_master_page() -> TestResult {

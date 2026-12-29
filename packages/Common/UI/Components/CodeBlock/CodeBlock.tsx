@@ -100,6 +100,14 @@ export const CODE_BLOCK_WRAP_CLASS_NAME: string =
 export const CODE_BLOCK_COPY_BUTTON_GUTTER_CLASS_NAME: string = "!pr-14";
 
 /*
+ * How far the copy button, 32px tall, stands from the top of its block. A
+ * block of one line is 39px tall: at top-2 the button reached past its end.
+ */
+export function getCopyButtonTopClassName(code: string): string {
+  return code.trimEnd().includes("\n") ? "top-2" : "top-1";
+}
+
+/*
  * Each line of wrapped code is a block of its own, with a hanging indent:
  * its first row starts where the line does, and the rows it wraps onto
  * start CODE_BLOCK_WRAPPED_LINE_INDENT characters past the spaces it
@@ -225,7 +233,7 @@ const CodeBlock: FunctionComponent<ComponentProps> = (
           onClick={() => {
             void handleCopy();
           }}
-          className={`absolute top-2 right-2 p-2 rounded-md bg-gray-700 hover:bg-gray-600 transition-all hover:opacity-100 focus-visible:opacity-100 group-hover:opacity-100 z-10 ${
+          className={`absolute ${getCopyButtonTopClassName(props.code)} right-2 p-2 rounded-md bg-gray-700 hover:bg-gray-600 transition-all hover:opacity-100 focus-visible:opacity-100 group-hover:opacity-100 z-10 ${
             failed
               ? "text-red-300 hover:text-red-200 opacity-100"
               : copied

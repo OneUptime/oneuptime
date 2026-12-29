@@ -74,6 +74,9 @@ export interface ResourceFacet {
    * Companion to `loadOptions`. Resolves a set of previously-selected
    * values (e.g. from a saved view) into options so the chip can show
    * proper labels even when the values aren't in the current search page.
+   * A value it leaves out is gone - deleted, or out of the reader's reach -
+   * and drawn "No longer available"; a read that fails throws, or names the
+   * value by its key, so nothing is called gone for a lost connection.
    */
   resolveOptions?:
     | ((
@@ -87,6 +90,13 @@ export interface ResourceFacet {
    * `currentMonitorStatus`).
    */
   queryField?: string | undefined;
+  /**
+   * The column "is empty" and "is not empty" ask about, where it is not
+   * `queryField`. The Acknowledged By chip picks people by their id, and an
+   * alert an API key acknowledged has no person's id: asked of that column,
+   * "is empty" would list it beside the alerts nobody acknowledged.
+   */
+  emptinessQueryField?: string | undefined;
   /**
    * Convert selected raw string values into the query value. Defaults:
    * - multi-select: new Includes(values) (raw strings)

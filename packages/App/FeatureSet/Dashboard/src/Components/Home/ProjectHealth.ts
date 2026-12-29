@@ -7,9 +7,10 @@ import {
 } from "Common/UI/Utils/TranslateTemplate";
 
 /*
- * The one-line answer Home leads with: is anything wrong in this project,
- * and if so, how badly. The strip under it has the five numbers; this picks
- * the one that matters most and says it in words.
+ * The words Home leads with: is anything wrong in this project, and if so,
+ * how badly. How many is said by the numbers beside them, never here too: a
+ * headline of "6 active incidents" next to a cell that said the same made
+ * people read everything twice (#16257).
  *
  * Pure, so every combination of counts can be tested without a renderer.
  * The copy is English, looked up where it is drawn (ProjectHealthCard), so a
@@ -65,28 +66,25 @@ export interface ProjectHealth {
   summary: ProjectHealthText;
 }
 
-export const INCIDENTS_HEADLINE: PluralTemplate = {
-  one: "{{count}} active incident",
-  other: "{{count}} active incidents",
-};
-
-export const INCIDENTS_SUMMARY: string = translationKey(
-  "Your users are affected. Open an incident to see who is responding and to post updates.",
+export const INCIDENTS_HEADLINE: string = translationKey(
+  "Your users are affected",
 );
 
-export const NEEDS_ATTENTION_HEADLINE: PluralTemplate = {
-  one: "{{count}} issue needs attention",
-  other: "{{count}} issues need attention",
-};
+export const INCIDENTS_SUMMARY: string = translationKey(
+  "Open an incident to see who is responding and to post updates.",
+);
+
+export const NEEDS_ATTENTION_HEADLINE: string = translationKey(
+  "Something needs attention",
+);
 
 export const NEEDS_ATTENTION_SUMMARY: string = translationKey(
   "No incident is open, but your team should take a look before users notice.",
 );
 
-export const MAINTENANCE_HEADLINE: PluralTemplate = {
-  one: "{{count}} maintenance event in progress",
-  other: "{{count}} maintenance events in progress",
-};
+export const MAINTENANCE_HEADLINE: string = translationKey(
+  "Maintenance is in progress",
+);
 
 export const MAINTENANCE_SUMMARY: string = translationKey(
   "Everything else is operational, and there are no open incidents or alerts.",
@@ -167,38 +165,32 @@ export const getProjectHealth: (
   counts: HomeCounts,
   options?: ProjectHealthOptions,
 ): ProjectHealth => {
-  const activeIncidents: number = Math.max(0, counts.activeIncidents);
-
-  if (activeIncidents > 0) {
+  if (counts.activeIncidents > 0) {
     return {
       kind: ProjectHealthKind.Incidents,
       tone: ProjectHealthTone.Danger,
       icon: IconProp.Alert,
-      headline: { plural: INCIDENTS_HEADLINE, count: activeIncidents },
+      headline: { text: INCIDENTS_HEADLINE },
       summary: { text: INCIDENTS_SUMMARY },
     };
   }
 
-  const issues: number = getIssuesNeedingAttentionCount(counts);
-
-  if (issues > 0) {
+  if (getIssuesNeedingAttentionCount(counts) > 0) {
     return {
       kind: ProjectHealthKind.NeedsAttention,
       tone: ProjectHealthTone.Warning,
       icon: IconProp.ExclaimationCircle,
-      headline: { plural: NEEDS_ATTENTION_HEADLINE, count: issues },
+      headline: { text: NEEDS_ATTENTION_HEADLINE },
       summary: { text: NEEDS_ATTENTION_SUMMARY },
     };
   }
 
-  const ongoingMaintenance: number = Math.max(0, counts.ongoingMaintenance);
-
-  if (ongoingMaintenance > 0) {
+  if (counts.ongoingMaintenance > 0) {
     return {
       kind: ProjectHealthKind.Maintenance,
       tone: ProjectHealthTone.Info,
       icon: IconProp.Clock,
-      headline: { plural: MAINTENANCE_HEADLINE, count: ongoingMaintenance },
+      headline: { text: MAINTENANCE_HEADLINE },
       summary: { text: MAINTENANCE_SUMMARY },
     };
   }

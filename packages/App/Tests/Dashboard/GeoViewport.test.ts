@@ -4,20 +4,24 @@ import {
   FIT_MAX_ZOOM,
   MAX_ZOOM,
   MIN_ZOOM,
+  MapBox,
   MapViewport,
+  SCREEN_UNIT_PX,
   SUBDIVISION_GEOMETRY_MIN_ZOOM,
   ViewportPoint,
   WORLD_VIEWPORT,
   clampViewport,
   countPointsInViewport,
   fitViewportToPoints,
+  mapScale,
   panViewport,
-  screenLengthToViewportLength,
+  reshapeViewport,
   shouldUseDetailGeometry,
   shouldUseSubdivisionGeometry,
   viewBoxOfViewport,
   viewportContainsPoint,
   viewportsMatch,
+  wholeWorldViewport,
   zoomOfViewport,
   zoomViewport,
 } from "../../FeatureSet/Dashboard/src/Components/NetworkSite/Geo/GeoViewport";
@@ -32,14 +36,30 @@ import { projectRobinson } from "../../FeatureSet/Dashboard/src/Components/Netwo
  *
  *   - a fit actually contains every site, whichever continent they are on,
  *     and NEVER depends on which country they happen to be in;
- *   - a viewport is always drawable — world aspect ratio, inside the world,
- *     within the zoom limits — no matter what a caller hands in;
+ *   - a viewport is always drawable — the shape of the box it is drawn in,
+ *     inside the world, within the zoom limits — no matter what a caller
+ *     hands in;
  *   - zoom holds its focal point still, pan cannot escape the world, and
  *     hostile input (NaN, Infinity, zero-size) degrades to the whole world
  *     rather than to a blank map.
  */
 
 const WORLD_ASPECT: number = WORLD_VIEWPORT.height / WORLD_VIEWPORT.width;
+
+/*
+ * Boxes a map is drawn in: the page on a desktop and on a phone, and a
+ * dashboard's widget as its owner may drag it.
+ */
+const BOXES: Record<string, MapBox> = {
+  "the page on a desktop": { width: 1200, height: 625 },
+  "the page on a phone": { width: 342, height: 256.5 },
+  "a widget as it is added": { width: 640, height: 300 },
+  "a small square widget": { width: 180, height: 180 },
+  "a wide, low widget": { width: 1180, height: 140 },
+  "a tall, narrow widget": { width: 240, height: 700 },
+};
+
+const EVERY_BOX: Array<[string, MapBox]> = Object.entries(BOXES);
 
 function point(x: number, y: number): ViewportPoint {
   return { x, y };
@@ -76,17 +96,28 @@ function containsPoint(viewport: MapViewport, target: ViewportPoint): boolean {
   );
 }
 
-function expectDrawable(viewport: MapViewport): void {
-  // World aspect ratio: any other shape would silently letterbox the SVG.
-  expect(viewport.height / viewport.width).toBeCloseTo(WORLD_ASPECT, 9);
-  // Inside the world.
-  expect(viewport.x).toBeGreaterThanOrEqual(-1e-9);
-  expect(viewport.y).toBeGreaterThanOrEqual(-1e-9);
+/*
+ * Whether a map of this shape can be drawn with the frame: in the world's own
+ * shape, unless another box is named.
+ */
+function expectDrawable(
+  viewport: MapViewport,
+  box: MapBox = WORLD_VIEWPORT,
+): void {
+  const wholeWorld: MapViewport = wholeWorldViewport(box);
+  // The shape of its box: any other would silently letterbox the SVG.
+  expect(viewport.height / viewport.width).toBeCloseTo(
+    wholeWorld.height / wholeWorld.width,
+    9,
+  );
+  // Inside the world, or in the middle of what is over beside it.
+  expect(viewport.x).toBeGreaterThanOrEqual(Math.min(0, wholeWorld.x) - 1e-9);
+  expect(viewport.y).toBeGreaterThanOrEqual(Math.min(0, wholeWorld.y) - 1e-9);
   expect(viewport.x + viewport.width).toBeLessThanOrEqual(
-    WORLD_VIEWPORT.width + 1e-9,
+    WORLD_VIEWPORT.width - Math.min(0, wholeWorld.x) + 1e-9,
   );
   expect(viewport.y + viewport.height).toBeLessThanOrEqual(
-    WORLD_VIEWPORT.height + 1e-9,
+    WORLD_VIEWPORT.height - Math.min(0, wholeWorld.y) + 1e-9,
   );
   // Within the zoom limits.
   const zoom: number = zoomOfViewport(viewport);
@@ -106,23 +137,28 @@ describe("WORLD_VIEWPORT", () => {
 });
 
 describe("clampViewport", () => {
-  test("derives height from width, so the two can never disagree", () => {
-    // A caller asking for a square frame gets the world's shape instead.
-    const clamped: MapViewport = clampViewport({
-      x: 100,
-      y: 100,
-      width: 200,
-      height: 200,
-    });
-    expect(clamped.width).toBe(200);
-    expect(clamped.height).toBe(200 * WORLD_ASPECT);
-    expectDrawable(clamped);
+  test("a frame keeps its own shape, which is its box's", () => {
+    const square: MapViewport = { x: 100, y: 100, width: 200, height: 200 };
+    expect(clampViewport(square)).toEqual(square);
+    expectDrawable(clampViewport(square), square);
   });
 
   test("a viewport wider than the world collapses to the world", () => {
     expect(
-      clampViewport({ x: -500, y: -500, width: 5000, height: 5000 }),
+      clampViewport({
+        x: -500,
+        y: -500,
+        width: 5000,
+        height: 5000 * WORLD_ASPECT,
+      }),
     ).toEqual(WORLD_VIEWPORT);
+  });
+
+  test("a frame of another shape collapses to the whole world in that shape", () => {
+    // Taller than the world: what is over is shared out above and below it.
+    expect(
+      clampViewport({ x: -500, y: -500, width: 5000, height: 5000 }),
+    ).toEqual({ x: 0, y: -230, width: 960, height: 960 });
   });
 
   test("clamps zoom at MAX_ZOOM instead of magnifying further", () => {
@@ -130,7 +166,7 @@ describe("clampViewport", () => {
       x: 480,
       y: 250,
       width: 0.001,
-      height: 0.001,
+      height: 0.001 * WORLD_ASPECT,
     });
     expect(zoomOfViewport(tooDeep)).toBeCloseTo(MAX_ZOOM, 9);
     expectDrawable(tooDeep);
@@ -161,6 +197,8 @@ describe("clampViewport", () => {
     ["infinite width", { x: 0, y: 0, width: Infinity, height: 250 }],
     ["zero width", { x: 0, y: 0, width: 0, height: 250 }],
     ["negative width", { x: 0, y: 0, width: -480, height: 250 }],
+    ["NaN height", { x: 0, y: 0, width: 480, height: Number.NaN }],
+    ["zero height", { x: 0, y: 0, width: 480, height: 0 }],
   ])(
     "%s degrades to the whole world, not to a blank map",
     (_name: string, viewport: MapViewport) => {
@@ -187,7 +225,10 @@ describe("clampViewport", () => {
       width: 300,
       height: 999,
     });
-    expect(clampViewport(once)).toEqual(once);
+    const twice: MapViewport = clampViewport(once);
+    expect(viewportsMatch(twice, once)).toBe(true);
+    expect(twice.width).toBeCloseTo(once.width, 9);
+    expect(twice.height).toBeCloseTo(once.height, 9);
   });
 });
 
@@ -580,7 +621,15 @@ describe("viewBoxOfViewport", () => {
 
   test("clamps first, so a bad viewport can never reach the DOM", () => {
     expect(
-      viewBoxOfViewport({ x: -50, y: -50, width: 99_999, height: 1 }),
+      viewBoxOfViewport({
+        x: -50,
+        y: -50,
+        width: 99_999,
+        height: 99_999 * WORLD_ASPECT,
+      }),
+    ).toBe("0 0 960 500");
+    expect(
+      viewBoxOfViewport({ x: 100, y: 50, width: Number.NaN, height: 250 }),
     ).toBe("0 0 960 500");
   });
 });
@@ -670,27 +719,28 @@ describe("viewportContainsPoint and countPointsInViewport", () => {
   });
 });
 
+// The world's own shape at a zoom, from its top left corner.
+function worldAtZoom(zoom: number): MapViewport {
+  return clampViewport({
+    x: 0,
+    y: 0,
+    width: WORLD_VIEWPORT.width / zoom,
+    height: WORLD_VIEWPORT.height / zoom,
+  });
+}
+
 describe("shouldUseDetailGeometry", () => {
   test("the whole world draws the small overview outlines", () => {
     expect(shouldUseDetailGeometry(WORLD_VIEWPORT)).toBe(false);
   });
 
   test("switches exactly at the threshold zoom", () => {
-    const atThreshold: MapViewport = clampViewport({
-      x: 0,
-      y: 0,
-      width: WORLD_VIEWPORT.width / DETAIL_GEOMETRY_MIN_ZOOM,
-      height: 0,
-    });
-    expect(shouldUseDetailGeometry(atThreshold)).toBe(true);
-
-    const justBelow: MapViewport = clampViewport({
-      x: 0,
-      y: 0,
-      width: WORLD_VIEWPORT.width / (DETAIL_GEOMETRY_MIN_ZOOM - 0.1),
-      height: 0,
-    });
-    expect(shouldUseDetailGeometry(justBelow)).toBe(false);
+    expect(shouldUseDetailGeometry(worldAtZoom(DETAIL_GEOMETRY_MIN_ZOOM))).toBe(
+      true,
+    );
+    expect(
+      shouldUseDetailGeometry(worldAtZoom(DETAIL_GEOMETRY_MIN_ZOOM - 0.1)),
+    ).toBe(false);
   });
 
   test("the deepest zoom wants detail", () => {
@@ -724,21 +774,14 @@ describe("shouldUseSubdivisionGeometry", () => {
   });
 
   test("switches exactly at the threshold zoom", () => {
-    const atThreshold: MapViewport = clampViewport({
-      x: 0,
-      y: 0,
-      width: WORLD_VIEWPORT.width / SUBDIVISION_GEOMETRY_MIN_ZOOM,
-      height: 0,
-    });
-    expect(shouldUseSubdivisionGeometry(atThreshold)).toBe(true);
-
-    const justBelow: MapViewport = clampViewport({
-      x: 0,
-      y: 0,
-      width: WORLD_VIEWPORT.width / (SUBDIVISION_GEOMETRY_MIN_ZOOM - 0.1),
-      height: 0,
-    });
-    expect(shouldUseSubdivisionGeometry(justBelow)).toBe(false);
+    expect(
+      shouldUseSubdivisionGeometry(worldAtZoom(SUBDIVISION_GEOMETRY_MIN_ZOOM)),
+    ).toBe(true);
+    expect(
+      shouldUseSubdivisionGeometry(
+        worldAtZoom(SUBDIVISION_GEOMETRY_MIN_ZOOM - 0.1),
+      ),
+    ).toBe(false);
   });
 
   test("the deepest zoom wants them", () => {
@@ -760,12 +803,7 @@ describe("shouldUseSubdivisionGeometry", () => {
     );
 
     for (let zoom: number = MIN_ZOOM; zoom <= MAX_ZOOM; zoom += 0.25) {
-      const viewport: MapViewport = clampViewport({
-        x: 0,
-        y: 0,
-        width: WORLD_VIEWPORT.width / zoom,
-        height: 0,
-      });
+      const viewport: MapViewport = worldAtZoom(zoom);
       if (shouldUseSubdivisionGeometry(viewport)) {
         expect(shouldUseDetailGeometry(viewport)).toBe(true);
       }
@@ -778,12 +816,7 @@ describe("shouldUseSubdivisionGeometry", () => {
    * federal subjects inside an outline that size are hatching.
    */
   test("countries get a scale of their own before the states arrive", () => {
-    const continental: MapViewport = clampViewport({
-      x: 0,
-      y: 0,
-      width: WORLD_VIEWPORT.width / DETAIL_GEOMETRY_MIN_ZOOM,
-      height: 0,
-    });
+    const continental: MapViewport = worldAtZoom(DETAIL_GEOMETRY_MIN_ZOOM);
     expect(shouldUseDetailGeometry(continental)).toBe(true);
     expect(shouldUseSubdivisionGeometry(continental)).toBe(false);
   });
@@ -833,30 +866,232 @@ describe("shouldUseSubdivisionGeometry", () => {
   });
 });
 
-describe("screenLengthToViewportLength", () => {
-  test("at zoom 1 a screen length is a viewBox length", () => {
-    expect(screenLengthToViewportLength(7, WORLD_VIEWPORT)).toBe(7);
+/*
+ * A map is drawn in a box of any shape: the page's is wide on a desktop and
+ * taller on a phone, and a dashboard's widget is what its owner drags it to.
+ * A frame of another shape than its box would leave empty bands in it, and
+ * the sites smaller than they need to be.
+ */
+describe("a frame has the shape of its box", () => {
+  test.each(EVERY_BOX)(
+    "%s: the whole world is in it, in the middle",
+    (_name: string, box: MapBox) => {
+      const wholeWorld: MapViewport = wholeWorldViewport(box);
+      expect(wholeWorld.width / wholeWorld.height).toBeCloseTo(
+        box.width / box.height,
+        1,
+      );
+      expect(wholeWorld.x).toBeLessThanOrEqual(0);
+      expect(wholeWorld.y).toBeLessThanOrEqual(0);
+      expect(wholeWorld.x + wholeWorld.width / 2).toBeCloseTo(480, 9);
+      expect(wholeWorld.y + wholeWorld.height / 2).toBeCloseTo(250, 9);
+      // One side of it is the world's: it is no smaller than it has to be.
+      expect(
+        Math.min(wholeWorld.width / 960, wholeWorld.height / 500),
+      ).toBeCloseTo(1, 9);
+      expect(zoomOfViewport(wholeWorld)).toBeCloseTo(1, 9);
+      expect(viewportsMatch(clampViewport(wholeWorld), wholeWorld)).toBe(true);
+    },
+  );
+
+  test("a box of the world's shape, measured in whole pixels, is the world", () => {
+    expect(wholeWorldViewport({ width: 1168, height: 608 })).toEqual(
+      WORLD_VIEWPORT,
+    );
+    expect(wholeWorldViewport({ width: 700, height: 365 })).toEqual(
+      WORLD_VIEWPORT,
+    );
   });
 
-  test("shrinks with zoom, so markers stay the same size on screen", () => {
-    const zoomed: MapViewport = zoomViewport(WORLD_VIEWPORT, 4);
-    expect(screenLengthToViewportLength(8, zoomed)).toBeCloseTo(2, 9);
+  test.each([
+    ["nothing", undefined],
+    ["null", null],
+    ["a box of no width", { width: 0, height: 300 }],
+    ["a box of no height", { width: 300, height: 0 }],
+    ["a box that is not a number", { width: Number.NaN, height: 300 }],
+  ])(
+    "a map not measured yet is drawn as the world: %s",
+    (_name: string, box: MapBox | null | undefined) => {
+      expect(wholeWorldViewport(box)).toEqual(WORLD_VIEWPORT);
+      expect(fitViewportToPoints([], box)).toEqual(WORLD_VIEWPORT);
+      expect(
+        fitViewportToPoints([CITIES["seattle"]!, CITIES["miami"]!], box),
+      ).toEqual(fitViewportToPoints([CITIES["seattle"]!, CITIES["miami"]!]));
+    },
+  );
+
+  test.each(EVERY_BOX)(
+    "%s: every site is in the opening frame, clear of its edges",
+    (_name: string, box: MapBox) => {
+      const estates: Array<Array<ViewportPoint>> = [
+        [CITIES["seattle"]!, CITIES["miami"]!],
+        [CITIES["london"]!, CITIES["berlin"]!, CITIES["madrid"]!],
+        [CITIES["nairobi"]!],
+        [city(50, 10), city(-20, 10)],
+      ];
+      for (const points of estates) {
+        const fitted: MapViewport = fitViewportToPoints(points, box);
+        expectDrawable(fitted, box);
+        const pixelsPerUnit: number = box.width / fitted.width;
+        // A marker and its name need 30px, or a quarter of a box that small.
+        const marginX: number = Math.min(30, box.width / 4);
+        const marginY: number = Math.min(30, box.height / 4);
+        for (const target of points) {
+          const x: number = (target.x - fitted.x) * pixelsPerUnit;
+          const y: number = (target.y - fitted.y) * pixelsPerUnit;
+          expect(x).toBeGreaterThanOrEqual(marginX - 1e-6);
+          expect(x).toBeLessThanOrEqual(box.width - marginX + 1e-6);
+          expect(y).toBeGreaterThanOrEqual(marginY - 1e-6);
+          expect(y).toBeLessThanOrEqual(box.height - marginY + 1e-6);
+        }
+      }
+    },
+  );
+
+  /*
+   * The zoom controls lie in the corner of the page's map, 42px in from its
+   * edge, and the largest marker is 48px across: the one furthest out used to
+   * open half under them.
+   */
+  test("on the page the outermost marker opens clear of the controls", () => {
+    // In a window of 1280px, beside the menu.
+    const page: MapBox = { width: 792, height: 412 };
+    const points: Array<ViewportPoint> = [
+      CITIES["seattle"]!,
+      CITIES["miami"]!,
+      CITIES["berlin"]!,
+    ];
+    const fitted: MapViewport = fitViewportToPoints(points, page);
+    const edge: number = fitted.x + fitted.width;
+    for (const target of points) {
+      expect(
+        ((edge - target.x) / fitted.width) * page.width,
+      ).toBeGreaterThanOrEqual(42 + 48 / 2);
+    }
   });
 
-  test("a non-finite length is zero rather than a broken attribute", () => {
-    expect(screenLengthToViewportLength(Number.NaN, WORLD_VIEWPORT)).toBe(0);
-    expect(screenLengthToViewportLength(Infinity, WORLD_VIEWPORT)).toBe(0);
+  test("a wide box is filled with map, not with empty bands", () => {
+    const points: Array<ViewportPoint> = [CITIES["seattle"]!, CITIES["miami"]!];
+    const wide: MapBox = BOXES["a wide, low widget"]!;
+    const fitted: MapViewport = fitViewportToPoints(points, wide);
+    expect(fitted.width / fitted.height).toBeCloseTo(
+      wide.width / wide.height,
+      6,
+    );
+    expect(fitted.width).toBeGreaterThan(fitViewportToPoints(points).width * 2);
   });
 
-  test("a degenerate viewport does not produce a degenerate length", () => {
+  test.each(EVERY_BOX)(
+    "%s: zooming and panning keep the shape",
+    (_name: string, box: MapBox) => {
+      let viewport: MapViewport = fitViewportToPoints(
+        [CITIES["seattle"]!, CITIES["miami"]!],
+        box,
+      );
+      for (let step: number = 1; step <= 40; step++) {
+        viewport =
+          step % 3 === 0
+            ? panViewport(viewport, step * 17, -step * 9)
+            : zoomViewport(viewport, step % 2 === 0 ? 1.7 : 0.7);
+        expectDrawable(viewport, box);
+      }
+    },
+  );
+
+  test("a map turned or resized keeps what was on it", () => {
+    const phone: MapBox = BOXES["the page on a phone"]!;
+    const desktop: MapBox = BOXES["the page on a desktop"]!;
+    const moved: MapViewport = zoomViewport(
+      fitViewportToPoints([CITIES["london"]!, CITIES["berlin"]!], phone),
+      2,
+    );
+    const turned: MapViewport = reshapeViewport(moved, desktop);
+
+    expectDrawable(turned, desktop);
+    expect(turned.x).toBeLessThanOrEqual(moved.x + 1e-9);
+    expect(turned.y).toBeLessThanOrEqual(moved.y + 1e-9);
+    expect(turned.x + turned.width).toBeGreaterThanOrEqual(
+      moved.x + moved.width - 1e-9,
+    );
+    expect(turned.y + turned.height).toBeGreaterThanOrEqual(
+      moved.y + moved.height - 1e-9,
+    );
+    expect(turned.x + turned.width / 2).toBeCloseTo(
+      moved.x + moved.width / 2,
+      6,
+    );
+  });
+
+  test("in its own box a frame stays as it is", () => {
+    for (const [, box] of EVERY_BOX) {
+      const fitted: MapViewport = fitViewportToPoints(
+        [CITIES["mumbai"]!, CITIES["tokyo"]!],
+        box,
+      );
+      expect(viewportsMatch(reshapeViewport(fitted, box), fitted)).toBe(true);
+    }
+  });
+});
+
+/*
+ * Markers and names are sized in screen units, so that zooming in tells two
+ * sites apart instead of drawing both larger, and so that they are the same
+ * size in every box. A widget's names used to be a 960th of its own width
+ * each unit, which is 5px in a widget of 400px (#22004).
+ */
+describe("mapScale", () => {
+  // How many pixels a length of the layout comes to on the screen.
+  const pixelsOf: (
+    screenUnits: number,
+    viewport: MapViewport,
+    box: MapBox,
+  ) => number = (
+    screenUnits: number,
+    viewport: MapViewport,
+    box: MapBox,
+  ): number => {
+    const lengthOnTheMap: number = screenUnits / mapScale(viewport, box);
+    return lengthOnTheMap * (box.width / viewport.width);
+  };
+
+  test.each(EVERY_BOX)(
+    "%s: a name is 12px at every zoom",
+    (_name: string, box: MapBox) => {
+      for (const factor of [1, 2, 6, 20, 64]) {
+        const viewport: MapViewport = zoomViewport(
+          wholeWorldViewport(box),
+          factor,
+        );
+        // LABEL_FONT_SIZE is 10 screen units.
+        expect(pixelsOf(10, viewport, box)).toBeCloseTo(12, 0);
+        expect(pixelsOf(1, viewport, box)).toBeCloseTo(SCREEN_UNIT_PX, 1);
+      }
+    },
+  );
+
+  test("grows with the zoom, so what is drawn there shrinks on the map", () => {
+    const box: MapBox = BOXES["a widget as it is added"]!;
+    const wholeWorld: MapViewport = wholeWorldViewport(box);
+    expect(mapScale(zoomViewport(wholeWorld, 4), box)).toBeCloseTo(
+      mapScale(wholeWorld, box) * 4,
+      9,
+    );
+  });
+
+  test("a map not measured yet is as large as one of 960 screen units", () => {
+    expect(mapScale(WORLD_VIEWPORT)).toBe(1);
+    expect(mapScale(WORLD_VIEWPORT, null)).toBe(1);
+    expect(mapScale(worldAtZoom(4), { width: 0, height: 0 })).toBeCloseTo(4, 9);
+    expect(mapScale(WORLD_VIEWPORT, { width: 960 * 1.2, height: 600 })).toBe(1);
+  });
+
+  test("a degenerate frame has a scale all the same", () => {
     expect(
-      screenLengthToViewportLength(7, {
-        x: 0,
-        y: 0,
-        width: 0,
-        height: 0,
-      }),
-    ).toBe(7);
+      mapScale(
+        { x: 0, y: 0, width: 0, height: 0 },
+        { width: 1200, height: 625 },
+      ),
+    ).toBe(1);
   });
 });
 

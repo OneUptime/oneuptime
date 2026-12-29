@@ -11,7 +11,7 @@ export enum NotificationBellSection {
   WaitingForYou = "WaitingForYou",
   // The same, of others alone: drawn plainly, and never in the number.
   WaitingForOthers = "WaitingForOthers",
-  // The person's own on-call duty.
+  // How the person is reached when they are on call: what is left to set up.
   OnCall = "OnCall",
   // What is counted in the open project alone.
   InThisProject = "InThisProject",
@@ -70,8 +70,10 @@ export interface NotificationItem {
  *     attention - open work that waits for others alone, an open security
  *     case, an on-call setup to finish - and gray where there is only
  *     something to read;
- *   - nothing (null) with nothing to say. Being on duty is a state, not a
- *     notification: it never marks the bell.
+ *   - nothing (null) with nothing to say.
+ *
+ * A state, such as being on duty, is no notification: it has no line here,
+ * and is in sight for as long as it lasts (the Dashboard's OnDutyPill).
  */
 export interface NotificationBellBadge {
   // How many things wait for the reader; null for a dot.

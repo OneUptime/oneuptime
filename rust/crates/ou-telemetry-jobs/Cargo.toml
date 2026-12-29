@@ -27,11 +27,11 @@ ou-db-ch.workspace = true
 ou-db-pg.workspace = true
 ou-markdown.workspace = true
 ou-message-queues.workspace = true
-ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
+ou-model-hooks = { version = "19.0.0", path = "../ou-model-hooks" }
 ou-runtime.workspace = true
 ou-schema-ir.workspace = true
 ou-telemetry.workspace = true
-ou-workers = { version = "18.8.0", path = "../ou-workers" }
+ou-workers = { version = "19.0.0", path = "../ou-workers" }
 serde_json.workspace = true
 sha2.workspace = true
 sqlx.workspace = true
@@ -44,15 +44,15 @@ bytes.workspace = true
 fred.workspace = true
 ou-cache = { workspace = true, features = ["testing"] }
 # What a test seeds and reads to see that a resource it makes took its project's rules.
-ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks", features = ["testing"] }
+ou-model-hooks = { version = "19.0.0", path = "../ou-model-hooks", features = ["testing"] }
 # The tests run over Node's PostgreSQL tables, each in a database of its own
 # copied from the baseline (`ou_db_pg::testing`).
 ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
-ou-notifications = { version = "18.8.0", path = "../ou-notifications", features = ["testkit"] }
+ou-notifications = { version = "19.0.0", path = "../ou-notifications", features = ["testkit"] }
 ou-telemetry = { workspace = true, features = ["testkit"] }
 ou-telemetry-jobs = { path = ".", features = ["testkit"] }
 ou-testkit.workspace = true
-ou-workers = { version = "18.8.0", path = "../ou-workers", features = ["testkit"] }
+ou-workers = { version = "19.0.0", path = "../ou-workers", features = ["testkit"] }
 sqlx = { workspace = true, features = ["testkit"] }
 tempfile.workspace = true
