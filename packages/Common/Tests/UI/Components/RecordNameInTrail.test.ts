@@ -4,6 +4,7 @@ import URL from "../../../Types/API/URL";
 import Link from "../../../Types/Link";
 import {
   getRecordCrumbName,
+  getRecordOfTrail,
   nameRecordInTrail,
 } from "../../../UI/Components/Page/RecordNameInTrail";
 
@@ -416,4 +417,76 @@ describe("getRecordCrumbName - what the tab and the phone menu call the record",
       getRecordCrumbName({ title: "Owners", to: new Route("/x") }),
     ).toBeUndefined();
   });
+});
+
+/*
+ * The record a page is about, as its trail calls it: what the top bar says
+ * once a page that draws a title of its own has scrolled away (#16337).
+ */
+describe("the record of a trail", () => {
+  const monitors: Link = {
+    title: "Monitors",
+    to: new Route(`/dashboard/${PROJECT_ID}/monitors`),
+  };
+
+  test("is the crumb that was named, wherever it stands in the trail", () => {
+    expect(
+      getRecordOfTrail(
+        nameRecordInTrail({
+          links: trailOnCriteria(),
+          recordId: MONITOR_ID,
+          recordName: "Website: acme.com",
+        }),
+      ),
+    ).toEqual({ number: undefined, name: "Website: acme.com" });
+  });
+
+  test("is told by its number too, where it has one", () => {
+    expect(
+      getRecordOfTrail(
+        nameRecordInTrail({
+          links: trailOnCriteria(),
+          recordId: MONITOR_ID,
+          recordName: "Manually declared",
+          recordNumber: "INC-18",
+        }),
+      ),
+    ).toEqual({ number: "INC-18", name: "Manually declared" });
+  });
+
+  test("is a crumb whose title is a record's name, and the last of several", () => {
+    const repository: Link = {
+      title: "acme/checkout",
+      to: new Route(`/dashboard/${PROJECT_ID}/code/repositories/1`),
+      isRecordName: true,
+    };
+    const task: Link = {
+      title: "Task #42",
+      to: new Route(`/dashboard/${PROJECT_ID}/code/tasks/42`),
+      isRecordName: true,
+    };
+
+    expect(getRecordOfTrail([monitors, repository, task])?.name).toBe(
+      "Task #42",
+    );
+    // A page under the record is still that record's.
+    expect(getRecordOfTrail([repository, monitors])?.name).toBe(
+      "acme/checkout",
+    );
+  });
+
+  test.each([
+    ["no trail", undefined],
+    ["an empty trail", []],
+    ["a trail that names no record", trailOnCriteria()],
+    [
+      "a name of spaces",
+      [{ title: "View Monitor", to: monitors.to, recordName: "  " }],
+    ],
+  ] as Array<[string, Array<Link> | undefined]>)(
+    "is none for %s",
+    (_case: string, links: Array<Link> | undefined) => {
+      expect(getRecordOfTrail(links)).toBeNull();
+    },
+  );
 });
