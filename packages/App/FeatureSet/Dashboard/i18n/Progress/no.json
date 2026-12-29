@@ -23,6 +23,7 @@
     "Agent",
     "Alabama",
     "Alarm",
+    "Alarm: {{name}}",
     "Alaska",
     "Alias",
     "Amazon EKS",
