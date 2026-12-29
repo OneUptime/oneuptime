@@ -8,7 +8,13 @@ import {
   test,
 } from "@jest/globals";
 import "@testing-library/jest-dom";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import * as fs from "fs";
 import * as path from "path";
 import * as React from "react";
@@ -99,6 +105,7 @@ import NeedsAttention, {
   NOTHING_MONITORED_TITLE,
   UNAVAILABLE_DESCRIPTION,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Home/NeedsAttention";
+import { OWNERS_CLEAR_HEADLINE } from "../../../../App/FeatureSet/Dashboard/src/Components/Home/ProjectHealth";
 import {
   COULD_NOT_LOAD_THIS_LIST,
   toHeadline,
@@ -339,7 +346,8 @@ function linkOf(element: HTMLElement): string {
 
 /*
  * The query of an address, read the way the list it opens reads it: each
- * parameter's value decoded and parsed. Nothing, when there is none.
+ * parameter's value decoded and parsed, but for the word that asks for the
+ * whole list. Nothing, when there is none.
  */
 function listStateIn(href: string): Record<string, unknown> | null {
   const query: string = href.includes("?") ? href.split("?")[1]! : "";
@@ -352,10 +360,18 @@ function listStateIn(href: string): Record<string, unknown> | null {
 
   return Object.fromEntries(
     names.map((name: string): [string, unknown] => {
-      return [name, JSON.parse(params.get(name) || "null")];
+      return [
+        name,
+        name === "filters"
+          ? params.get(name)
+          : JSON.parse(params.get(name) || "null"),
+      ];
     }),
   );
 }
+
+// A list that remembers its reader's filters is asked for whole (#16266).
+const WHOLE_LIST: Record<string, unknown> = { filters: "none" };
 
 // The SLOs list's chips that show the SLOs at risk, as its bar reads them.
 const SLOS_AT_RISK_STATE: Record<string, unknown> = {
@@ -422,35 +438,47 @@ describe("the groups", () => {
   test("each kind says its total and opens its full list, in its own product", () => {
     renderCard(busy());
 
-    const expected: Array<[AttentionGroupKey, string, PageMap, string]> = [
+    const expected: Array<
+      [
+        AttentionGroupKey,
+        string,
+        PageMap,
+        string,
+        Record<string, unknown> | null,
+      ]
+    > = [
       [
         AttentionGroupKey.Incidents,
         "2",
         PageMap.UNRESOLVED_INCIDENTS,
         "incidents/unresolved",
+        WHOLE_LIST,
       ],
       [
         AttentionGroupKey.Alerts,
         "1",
         PageMap.UNRESOLVED_ALERTS,
         "alerts/unresolved",
+        WHOLE_LIST,
       ],
       [
         AttentionGroupKey.Monitors,
         "1",
         PageMap.MONITORS_INOPERATIONAL,
         "monitors/inoperational",
+        WHOLE_LIST,
       ],
-      [AttentionGroupKey.Slos, "2", PageMap.SLOS, "slos"],
+      [AttentionGroupKey.Slos, "2", PageMap.SLOS, "slos", SLOS_AT_RISK_STATE],
       [
         AttentionGroupKey.Maintenance,
         "1",
         PageMap.ONGOING_SCHEDULED_MAINTENANCE_EVENTS,
         "scheduled-maintenance-events/ongoing",
+        null,
       ],
     ];
 
-    for (const [key, count, pageMap, address] of expected) {
+    for (const [key, count, pageMap, address, state] of expected) {
       expect(
         screen.getByTestId(`home-attention-group-${key}-count`),
       ).toHaveTextContent(count);
@@ -464,10 +492,7 @@ describe("the groups", () => {
       expect(href.split("?")[0]).toBe(routeOf(pageMap));
       expect(href.split("?")[0]).toBe(`/dashboard/${PROJECT_ID}/${address}`);
       expect(href).not.toContain("/home");
-      expect({ key, state: listStateIn(href) }).toEqual({
-        key,
-        state: key === AttentionGroupKey.Slos ? SLOS_AT_RISK_STATE : null,
-      });
+      expect({ key, state: listStateIn(href) }).toEqual({ key, state });
     }
   });
 
@@ -875,6 +900,138 @@ describe("whose each row is, and whether somebody is on it (#16255)", () => {
   });
 });
 
+/*
+ * The kind picked above the list is kept in Home's address beside the Owner
+ * chip, so that a reload, Back and Home's own memory bring it back (#16266).
+ */
+describe("the kind picked above the list (#16266)", () => {
+  const HOME_PATH: string = `/dashboard/${PROJECT_ID}/home/`;
+
+  function Card(props: { data: HomeOverviewData | null }): React.ReactElement {
+    return (
+      <MemoryRouter>
+        <NeedsAttention
+          data={props.data}
+          isLoading={props.data === null}
+          now={NOW}
+        />
+      </MemoryRouter>
+    );
+  }
+
+  function openHome(
+    query: string,
+    data: HomeOverviewData | null,
+  ): (next: HomeOverviewData | null) => void {
+    window.history.replaceState(null, "", `${HOME_PATH}${query}`);
+    const { rerender } = render(<Card data={data} />);
+
+    return (next: HomeOverviewData | null): void => {
+      rerender(<Card data={next} />);
+    };
+  }
+
+  function pickKind(key: AttentionGroupKey | "all"): void {
+    fireEvent.click(screen.getByTestId(`home-attention-filter-${key}`));
+  }
+
+  function listedKinds(): Array<AttentionGroupKey> {
+    return Object.values(AttentionGroupKey).filter(
+      (key: AttentionGroupKey): boolean => {
+        return rowsOf(key).length > 0;
+      },
+    );
+  }
+
+  const EVERY_KIND: Array<AttentionGroupKey> = [
+    AttentionGroupKey.Incidents,
+    AttentionGroupKey.Alerts,
+    AttentionGroupKey.Monitors,
+    AttentionGroupKey.Slos,
+    AttentionGroupKey.Maintenance,
+  ];
+
+  afterEach(() => {
+    window.history.replaceState(null, "", "/");
+  });
+
+  test("goes into the address, and All takes it out again", () => {
+    openHome("?home-facets=%7B%7D", busy());
+    expect(listedKinds()).toEqual(EVERY_KIND);
+
+    pickKind(AttentionGroupKey.Alerts);
+    expect(listedKinds()).toEqual([AttentionGroupKey.Alerts]);
+    expect(window.location.search).toBe("?home-facets=%7B%7D&attention=alerts");
+
+    pickKind("all");
+    expect(listedKinds()).toEqual(EVERY_KIND);
+    expect(window.location.search).toBe("?home-facets=%7B%7D");
+  });
+
+  test("Home opens on the kind its address names, with its chip pressed", () => {
+    openHome("?attention=alerts", busy());
+
+    expect(listedKinds()).toEqual([AttentionGroupKey.Alerts]);
+    expect(screen.getByTestId("home-attention-filter-alerts")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+  });
+
+  test("a kind nobody has heard of is every kind", () => {
+    openHome("?attention=everything", busy());
+
+    expect(listedKinds()).toEqual(EVERY_KIND);
+  });
+
+  test("with none of the kind open any more, every kind is listed, and stays so until one is picked", () => {
+    const withoutAlerts: HomeOverviewData = {
+      ...busy(),
+      activeAlerts: list<Alert>([]),
+    };
+    const update: (next: HomeOverviewData | null) => void = openHome(
+      "?attention=alerts",
+      null,
+    );
+    // Nobody knows yet that there is none.
+    expect(window.location.search).toBe("?attention=alerts");
+
+    update(withoutAlerts);
+    expect(listedKinds()).toContain(AttentionGroupKey.Incidents);
+    expect(window.location.search).toBe("");
+
+    // The next alert to open does not take the incidents off the list.
+    update(busy());
+    expect(listedKinds()).toEqual(EVERY_KIND);
+  });
+
+  test("a kind that is read after the rest is waited for", () => {
+    const exception: TelemetryException = Object.assign(
+      new TelemetryException(),
+      { _id: id(104), exceptionType: "TypeError", lastSeenAt: ago(MINUTE) },
+    );
+    const update: (next: HomeOverviewData | null) => void = openHome(
+      "?attention=exceptions",
+      busy(),
+    );
+    expect(window.location.search).toBe("?attention=exceptions");
+
+    update({
+      ...busy(),
+      unresolvedExceptions: { items: [exception], count: 1 },
+    });
+    expect(listedKinds()).toEqual([AttentionGroupKey.Exceptions]);
+
+    cleanup();
+    openHome("?attention=exceptions", {
+      ...busy(),
+      unresolvedExceptions: { items: [], count: 0 },
+    });
+    expect(listedKinds()).toEqual(EVERY_KIND);
+    expect(window.location.search).toBe("");
+  });
+});
+
 describe("nothing open", () => {
   /*
    * Each state with nothing to list is the product's empty state - the one
@@ -932,6 +1089,35 @@ describe("nothing open", () => {
     expect(empty).not.toHaveTextContent(ALL_CLEAR_TITLE);
     // Nothing to create from here: the checklist and Create do that.
     expect(within(empty).queryByRole("button")).toBeNull();
+  });
+
+  test("filtered by owner: nothing matches, and the filter is cleared right there (#16266)", () => {
+    let cleared: number = 0;
+
+    render(
+      <MemoryRouter>
+        <NeedsAttention
+          data={overview()}
+          isLoading={false}
+          now={NOW}
+          isFilteredByOwner={true}
+          onClearOwnerFilter={() => {
+            cleared++;
+          }}
+        />
+      </MemoryRouter>,
+    );
+
+    const empty: HTMLElement = screen.getByTestId("home-attention-empty");
+
+    expect(empty).toHaveTextContent(OWNERS_CLEAR_HEADLINE);
+    // Never as if all were well: other teams' work is not listed.
+    expect(empty).not.toHaveTextContent(ALL_CLEAR_TITLE);
+
+    fireEvent.click(
+      within(empty).getByRole("button", { name: "Clear Filters" }),
+    );
+    expect(cleared).toBe(1);
   });
 
   test("while loading, placeholders", () => {

@@ -40,6 +40,8 @@
  *                 the member may read the schedules (and labels and teams)
  *                 but not who owns them - a custom role
  *   - fail=people the first read of the project's people fails (a 502)
+ *   - gone=payments
+ *                 the Payments team was deleted, and its schedule has nobody
  *
  * Recorded on window.__fixture: every list read (`listRequests`, its query
  * as the API would carry it), every read of a table this fixture does not
@@ -118,6 +120,8 @@ const mayNotReadOwners = params.get("role") === "noowners";
  * flaky network would; every read after it works.
  */
 let peopleReadsToFail = params.get("fail") === "people" ? 1 : 0;
+// ?gone=payments: the Payments team, deleted since the list was last open.
+const isPaymentsGone = params.get("gone") === "payments";
 
 window.__fixture = {
   listRequests: [],
@@ -282,16 +286,16 @@ const TABLES = {
     ownerUser("Bo's Escalation", BO),
   ],
   OnCallDutyPolicyScheduleOwnerTeam: [
-    ownerTeam("Payments Primary", PAYMENTS),
+    ...(isPaymentsGone ? [] : [ownerTeam("Payments Primary", PAYMENTS)]),
     ownerTeam("SRE Weekdays", SRE),
     ownerTeam("SRE Weekends", SRE),
   ],
   TeamMember: [
     member(1, SRE, ADA),
     member(2, SRE, BO),
-    member(3, PAYMENTS, GRACE),
+    member(3, isPaymentsGone ? SRE : PAYMENTS, GRACE),
   ],
-  Team: [SRE, PAYMENTS],
+  Team: isPaymentsGone ? [SRE] : [SRE, PAYMENTS],
   Label: [NIGHT_SHIFT],
   // Saved views and the chat workspaces the side menu names: none here.
   TableView: [],

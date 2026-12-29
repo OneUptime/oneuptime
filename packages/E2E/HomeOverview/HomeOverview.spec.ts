@@ -266,7 +266,8 @@ async function whereIs(
 
 /*
  * The query of the address a link opened, read the way the list reads it:
- * each parameter's value decoded and parsed. Nothing, when there is none.
+ * each parameter's value decoded and parsed - but for ?filters=none, which
+ * is a word. Nothing, when there is none.
  */
 function listStateIn(search: string): Record<string, unknown> | null {
   const params: URLSearchParams = new URLSearchParams(search);
@@ -278,7 +279,9 @@ function listStateIn(search: string): Record<string, unknown> | null {
 
   return Object.fromEntries(
     names.map((name: string): [string, unknown] => {
-      return [name, JSON.parse(params.get(name) || "null")];
+      const value: string = params.get(name) || "null";
+
+      return [name, name === "filters" ? value : JSON.parse(value)];
     }),
   );
 }
@@ -294,11 +297,15 @@ interface ProductList {
   path: string;
   page: string;
   /*
-   * The list's own filters the link sets, decoded, when that list holds
-   * more than Home counted: the SLOs list's Status and Enabled chips.
+   * What the link says in the address, decoded: the SLOs list's Status and
+   * Enabled chips, as that list holds more than Home counted, and for a
+   * list that remembers its reader's filters, that it opens whole (#16266).
    */
   state: Record<string, unknown> | null;
 }
+
+// Home counted every record, so the list opens with every record.
+const WHOLE_LIST: Record<string, unknown> = { filters: "none" };
 
 // The SLOs list's chips that show the SLOs at risk, as its bar reads them.
 const SLOS_AT_RISK_STATE: Record<string, unknown> = {
@@ -317,21 +324,21 @@ const PRODUCT_LISTS: Array<ProductList> = [
     group: "incidents",
     path: `/dashboard/${PROJECT_ID}/incidents/unresolved`,
     page: "UNRESOLVED_INCIDENTS",
-    state: null,
+    state: WHOLE_LIST,
   },
   {
     stat: "active-alerts",
     group: "alerts",
     path: `/dashboard/${PROJECT_ID}/alerts/unresolved`,
     page: "UNRESOLVED_ALERTS",
-    state: null,
+    state: WHOLE_LIST,
   },
   {
     stat: "not-operational-monitors",
     group: "monitors",
     path: `/dashboard/${PROJECT_ID}/monitors/inoperational`,
     page: "MONITORS_INOPERATIONAL",
-    state: null,
+    state: WHOLE_LIST,
   },
   {
     stat: "ongoing-maintenance",
@@ -2759,6 +2766,106 @@ test.describe("whose each row is", () => {
       ),
     ).toBeVisible();
     await screenshot(page, "home-rows-why-yours", { fullPage: false });
+  });
+});
+
+/*
+ * Home opens as its reader left it (#16266): on the owner and on the kind of
+ * open work they picked, both in plain sight, with one click to clear them.
+ */
+test.describe("Home, opened again", () => {
+  const ownerChip: (page: Page) => Locator = (page: Page): Locator => {
+    return page
+      .getByTestId("facet-filter-bar")
+      .getByRole("button", { name: /^Owner(?:$| \u00B7)/ });
+  };
+
+  async function pickMe(page: Page): Promise<void> {
+    await ownerChip(page).click();
+    await page
+      .getByRole("listbox")
+      .getByRole("option", { name: "Me", exact: true })
+      .click();
+    // More than one can be picked, so the list closes on a click beside it.
+    await page.mouse.click(5, 5);
+    await expect(page.getByRole("listbox")).toHaveCount(0);
+  }
+
+  test("filtered by owner, it says so and offers to clear it, on a laptop and on a phone", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openReady(page);
+    await expect(stat(page, "active-incidents")).toHaveText("2");
+    await pickMe(page);
+    await expect(stat(page, "active-incidents")).toHaveText("1");
+
+    for (const width of [1280, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      await openReady(page);
+
+      await expect(ownerChip(page)).toHaveAccessibleName(/^Owner \u00B7 Me/);
+      await expect(ownerChip(page)).toBeInViewport({ ratio: 1 });
+      await expect(
+        page.getByTestId("facet-filter-bar-clear-all"),
+      ).toBeInViewport({ ratio: 1 });
+      await expect(stat(page, "active-incidents")).toHaveText("1");
+      await expect(page.getByTestId("home-health-owner-scope")).toBeVisible();
+      await expectNoSidewaysScroll(page);
+      await screenshot(page, `home-remembered-${width}`, { fullPage: false });
+    }
+
+    await page.getByTestId("facet-filter-bar-clear-all").click();
+    await expect(stat(page, "active-incidents")).toHaveText("2");
+    await openReady(page);
+    await expect(stat(page, "active-incidents")).toHaveText("2");
+    await expect(page.getByTestId("facet-filter-bar-clear-all")).toHaveCount(0);
+  });
+
+  test("the kind of open work picked is still picked, and All forgets it", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openReady(page);
+    await page.getByTestId("home-attention-filter-alerts").click();
+    await expect(page.getByTestId("home-attention-row-incidents")).toHaveCount(
+      0,
+    );
+
+    await openReady(page);
+    await expect(
+      page.getByTestId("home-attention-filter-alerts"),
+    ).toHaveAttribute("aria-pressed", "true");
+    await expect(
+      page.getByTestId("home-attention-row-alerts").first(),
+    ).toBeVisible();
+    await expect(page.getByTestId("home-attention-row-incidents")).toHaveCount(
+      0,
+    );
+
+    await page.getByTestId("home-attention-filter-all").click();
+    await openReady(page);
+    await expect(
+      page.getByTestId("home-attention-row-incidents").first(),
+    ).toBeVisible();
+  });
+
+  test("a link to Home shows what it says, and leaves alone what is remembered", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openReady(page);
+    await pickMe(page);
+    await expect(stat(page, "active-incidents")).toHaveText("1");
+
+    await openReady(page, "filters=none");
+    await expect(stat(page, "active-incidents")).toHaveText("2");
+
+    await openReady(page);
+    await expect(stat(page, "active-incidents")).toHaveText("1");
   });
 });
 

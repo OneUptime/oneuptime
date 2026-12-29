@@ -40,6 +40,7 @@ import IncidentState from "Common/Models/DatabaseModels/IncidentState";
 import IncidentStateUtil from "../../Utils/IncidentState";
 import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import useRememberedFilters from "Common/UI/Hooks/useRememberedFilters";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -67,6 +68,12 @@ export interface ComponentProps {
   description?: string | undefined;
   disableCreate?: boolean | undefined;
   saveFilterProps?: SaveFilterProps | undefined;
+  /*
+   * The page is where this list lives: it opens with the filters its reader
+   * last set on it (useRememberedFilters). Not a record's own tab, whose
+   * list is about that record.
+   */
+  remembersFilters?: boolean | undefined;
 }
 
 const IncidentEpisodesTable: FunctionComponent<ComponentProps> = (
@@ -122,6 +129,11 @@ const IncidentEpisodesTable: FunctionComponent<ComponentProps> = (
    */
   const tableUrlStateKey: string =
     props.saveFilterProps?.tableId || "incident-episodes-table";
+
+  // Before anything below reads the list's filters from its address.
+  useRememberedFilters(
+    props.remembersFilters ? { listKey: tableUrlStateKey } : null,
+  );
 
   /*
    * The Owner and Labels chips above the table, as on the incidents list: an

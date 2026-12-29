@@ -1,7 +1,11 @@
 import AttentionRowOwner from "./AttentionRowOwner";
 import { HomeList, HomeOverviewData, HomeRowWhose } from "./HomeOverviewData";
 import { getHomeListRoute } from "./HomeListRoute";
-import { HomeOwnerFacets } from "./HomeOwnerFilter";
+import {
+  HOME_ATTENTION_PARAM,
+  HOME_URL_STATE_KEY,
+  HomeOwnerFacets,
+} from "./HomeOwnerFilter";
 import { OWNERS_CLEAR_HEADLINE } from "./ProjectHealth";
 import { formatRelativeTime, toDate } from "./HomeRelativeTime";
 import { HOME_ROW_CARD_BODY_CLASS_NAME } from "./HomeRowCard";
@@ -17,6 +21,7 @@ import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import Route from "Common/Types/API/Route";
 import { Amber500, Gray500, Indigo500, Red500 } from "Common/Types/BrandColors";
 import Color from "Common/Types/Color";
+import { HomeOverviewSignal } from "Common/Types/Dashboard/DashboardHomeOverview";
 import OneUptimeDate from "Common/Types/Date";
 import Dictionary from "Common/Types/Dictionary";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -35,10 +40,13 @@ import { COULD_NOT_LOAD_THIS_LIST } from "Common/UI/Components/Table/EmptyTableM
 import TableEmptyState, {
   TableEmptyStateKind,
 } from "Common/UI/Components/Table/TableEmptyState";
+import { CLEAR_FILTERS } from "Common/UI/Components/Table/TableEmptyStateBuilders";
 import {
   getPillColors,
   getPillDotStyle,
 } from "Common/UI/Components/Pill/PillColors";
+import Navigation from "Common/UI/Utils/Navigation";
+import RememberedFilters from "Common/UI/Utils/RememberedFilters";
 import {
   PluralTemplate,
   translationKey,
@@ -71,6 +79,7 @@ import TelemetryException from "Common/Models/DatabaseModels/TelemetryException"
 import React, {
   FunctionComponent,
   ReactElement,
+  useEffect,
   useRef,
   useState,
 } from "react";
@@ -945,7 +954,54 @@ export interface ComponentProps {
    */
   isFilteredByOwner?: boolean | undefined;
   ownerFacets?: HomeOwnerFacets | null | undefined;
+  // Empties the Owner chip, when nothing open matches it.
+  onClearOwnerFilter?: (() => void) | undefined;
 }
+
+/*
+ * The kind picked above the list, from Home's address (#16266): kept there
+ * beside the Owner chip, and remembered with it. Anything else is all kinds.
+ */
+type AttentionKind = AttentionGroupKey | "all";
+
+const getKindInAddress: () => AttentionKind = (): AttentionKind => {
+  const kind: string | null =
+    Navigation.getQueryStringByName(HOME_ATTENTION_PARAM);
+
+  return (
+    Object.values(AttentionGroupKey).find((key: AttentionGroupKey): boolean => {
+      return key === kind;
+    }) || "all"
+  );
+};
+
+/*
+ * The kinds that can land after the rest, a product's own open work each
+ * (UseHomeOverview): until its signal is read, nobody knows that none is open.
+ */
+const LATER_KINDS: Partial<Record<AttentionGroupKey, HomeOverviewSignal>> = {
+  [AttentionGroupKey.SecurityCases]: HomeOverviewSignal.OpenSecurityCases,
+  [AttentionGroupKey.SecurityApprovals]:
+    HomeOverviewSignal.PendingSecurityApprovals,
+  [AttentionGroupKey.DataSecurityIssues]:
+    HomeOverviewSignal.OpenDataSecurityIssues,
+  [AttentionGroupKey.DataObservabilityIssues]:
+    HomeOverviewSignal.OpenDataObservabilityIssues,
+  [AttentionGroupKey.Exceptions]: HomeOverviewSignal.UnresolvedExceptions,
+  [AttentionGroupKey.AiInsights]: HomeOverviewSignal.NewAiInsights,
+};
+
+const isKindRead: (
+  data: HomeOverviewData | null,
+  kind: AttentionGroupKey,
+) => boolean = (
+  data: HomeOverviewData | null,
+  kind: AttentionGroupKey,
+): boolean => {
+  const signal: HomeOverviewSignal | undefined = LATER_KINDS[kind];
+
+  return data !== null && (!signal || data[signal] !== undefined);
+};
 
 // Where the Setup section opens: Setup health, saying it came from Home.
 export const getSetupHealthRouteFromHome: () => Route = (): Route => {
@@ -956,9 +1012,8 @@ const NeedsAttention: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
-  const [selectedGroupKey, setSelectedGroupKey] = useState<
-    AttentionGroupKey | "all"
-  >("all");
+  const [selectedGroupKey, setSelectedGroupKey] =
+    useState<AttentionKind>(getKindInAddress);
   const hasFilteredRef: React.MutableRefObject<boolean> =
     useRef<boolean>(false);
 
@@ -966,13 +1021,49 @@ const NeedsAttention: FunctionComponent<ComponentProps> = (
     ? getAttentionGroups(props.data, translator)
     : [];
 
-  const activeFilterKey: AttentionGroupKey | "all" =
+  const activeFilterKey: AttentionKind =
     selectedGroupKey !== "all" &&
     groups.some((group: AttentionGroup): boolean => {
       return group.key === selectedGroupKey;
     })
       ? selectedGroupKey
       : "all";
+
+  const showKind: (kind: AttentionKind) => void = (
+    kind: AttentionKind,
+  ): void => {
+    setSelectedGroupKey(kind);
+    Navigation.setQueryString({
+      [HOME_ATTENTION_PARAM]: kind === "all" ? null : kind,
+    });
+  };
+
+  const pickKind: (kind: AttentionKind) => void = (
+    kind: AttentionKind,
+  ): void => {
+    if (activeFilterKey !== kind) {
+      hasFilteredRef.current = true;
+    }
+
+    showKind(kind);
+    RememberedFilters.remember(HOME_URL_STATE_KEY);
+  };
+
+  /*
+   * With nothing open of the kind picked, every kind is listed - and stays
+   * listed until one is picked again: the next alert to open would otherwise
+   * take the incidents off the list by itself.
+   */
+  const isPickedKindEmpty: boolean =
+    selectedGroupKey !== "all" &&
+    activeFilterKey === "all" &&
+    isKindRead(props.data, selectedGroupKey);
+
+  useEffect((): void => {
+    if (isPickedKindEmpty) {
+      showKind("all");
+    }
+  }, [isPickedKindEmpty]);
 
   const visibleGroups: Array<AttentionGroup> =
     activeFilterKey === "all"
@@ -1278,6 +1369,18 @@ const NeedsAttention: FunctionComponent<ComponentProps> = (
             kind={TableEmptyStateKind.AllClear}
             title={OWNERS_CLEAR_HEADLINE}
             description={OWNERS_ALL_CLEAR_DESCRIPTION}
+            actions={
+              props.onClearOwnerFilter
+                ? [
+                    {
+                      title: CLEAR_FILTERS,
+                      icon: IconProp.Close,
+                      onClick: props.onClearOwnerFilter,
+                      dataTestId: "home-attention-clear-owner-filter",
+                    },
+                  ]
+                : undefined
+            }
             isCompact={true}
             dataTestId="home-attention-empty-state"
           />
@@ -1342,10 +1445,7 @@ const NeedsAttention: FunctionComponent<ComponentProps> = (
               aria-pressed={activeFilterKey === "all"}
               data-testid="home-attention-filter-all"
               onClick={() => {
-                if (activeFilterKey !== "all") {
-                  hasFilteredRef.current = true;
-                }
-                setSelectedGroupKey("all");
+                pickKind("all");
               }}
               className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition-colors duration-150 ease-out focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
                 activeFilterKey === "all"
@@ -1374,10 +1474,7 @@ const NeedsAttention: FunctionComponent<ComponentProps> = (
                   aria-pressed={isSelected}
                   data-testid={`home-attention-filter-${group.key}`}
                   onClick={() => {
-                    if (activeFilterKey !== group.key) {
-                      hasFilteredRef.current = true;
-                    }
-                    setSelectedGroupKey(group.key);
+                    pickKind(group.key);
                   }}
                   className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition-colors duration-150 ease-out focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
                     isSelected
