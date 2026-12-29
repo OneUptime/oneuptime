@@ -1229,6 +1229,10 @@ const SETTINGS = {
   CLOUD_CONNECT_AWS_SECRET_ACCESS_KEY: {
     path: "cloudConnect.aws.secretAccessKey",
   },
+  SECURITY_EVENT_CONNECTIONS_ALLOW_SERVER_AWS_IDENTITY: {
+    path: "securityEventConnections.allowServerAwsIdentity",
+    as: asBoolean,
+  },
   GITHUB_APP_ID: { path: "gitHubApp.id" },
   GITHUB_APP_NAME: { path: "gitHubApp.name" },
   GITHUB_APP_CLIENT_ID: { path: "gitHubApp.clientId" },

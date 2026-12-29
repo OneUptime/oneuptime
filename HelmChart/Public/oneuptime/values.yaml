@@ -5361,6 +5361,21 @@ cloudConnect:
     #   accessKeyIdKey: accessKeyId
     #   secretAccessKeyKey: secretAccessKey
 
+# Security Events > Connections: whether an AWS Security Hub connection may sign
+# in as this OneUptime's own AWS identity instead of with an access key, so that
+# no long-lived key is stored: on Amazon EKS, the IAM role of OneUptime's pods
+# (serviceAccount.annotations for IAM roles for service accounts, or an EKS Pod
+# Identity association). Allow that role securityhub:GetFindings, or
+# sts:AssumeRole on the role a connection names, such as one in the account that
+# holds your Security Hub findings.
+# The identity is the whole server's. Set to true, everyone who can add a
+# connection, in every project, can read the findings it may read: leave it off
+# when projects on this server belong to people who should not see that. It does
+# nothing on a server that charges for its plans (billing.enabled).
+# See https://oneuptime.com/docs/integrations/aws-security-hub
+securityEventConnections:
+  allowServerAwsIdentity: false
+
 # GitHub Example Configuration
 #
 # `name` must match the app's real name on GitHub: its mention handle is derived

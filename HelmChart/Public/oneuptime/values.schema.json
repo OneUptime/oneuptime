@@ -10530,6 +10530,17 @@
             },
             "additionalProperties": false
         },
+        "securityEventConnections": {
+            "type": "object",
+            "description": "Security Events > Connections: what the connections of every project may use of this server.",
+            "properties": {
+                "allowServerAwsIdentity": {
+                    "type": "boolean",
+                    "description": "Whether an AWS Security Hub connection may sign in as this server's own AWS identity instead of with an access key. Everyone who can add a connection can then read the findings that identity may read."
+                }
+            },
+            "additionalProperties": false
+        },
         "gitHubApp": {
             "type": "object",
             "properties": {

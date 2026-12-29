@@ -3062,6 +3062,7 @@ together and says which to clear. `slackApp`, `microsoftTeamsApp`, `zoomApp`,
 | `externalMcp.connectTimeoutInMs`   | Outbound timeout (ms) for External MCP handshakes, SSE opens, and OAuth token requests (1000–300000). Sets `EXTERNAL_MCP_CONNECT_TIMEOUT_MS`. | `20000` |
 | `externalMcp.listTimeoutInMs`      | Outbound timeout (ms) for each External MCP `tools/list` page (1000–300000). Sets `EXTERNAL_MCP_LIST_TIMEOUT_MS`. | `30000` |
 | `externalMcp.toolCallTimeoutInMs`  | Default outbound timeout (ms) for one External MCP `tools/call` request when the server does not set a per-server override in Project Settings (1000–3600000). Sets `EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS`. | `300000` |
+| `securityEventConnections.allowServerAwsIdentity` | Let AWS Security Hub connections sign in as this server's own AWS identity (on Amazon EKS, its pods' IAM role) instead of with an access key. Everyone who can add a connection, in every project, can then read the findings that identity may read. Never applies when `billing.enabled` is `true`. Sets `SECURITY_EVENT_CONNECTIONS_ALLOW_SERVER_AWS_IDENTITY`. See [AWS Security Hub](https://oneuptime.com/docs/integrations/aws-security-hub). | `false` |
 | `extraTemplates`                   | Extra templates to add to the deployment.| `[]`    |
 | `script.workflowScriptTimeoutInMs` | Timeout for workflow scripts.            | `5000`  |
 | `script.workflowTimeoutInMs`       | Wall-clock timeout for a workflow execution attempt. | `120000` |

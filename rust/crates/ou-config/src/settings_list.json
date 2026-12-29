@@ -754,6 +754,7 @@
     {"name":"MICROSOFT_TEAMS_MEETINGS_APP_TENANT_ID","type":"string","group":"integrations","owner":"oneuptime","takes":"text","restart":"process","helmValue":"microsoftTeamsMeetingsApp.tenantId"},
     {"name":"CLOUD_CONNECT_AWS_ACCESS_KEY_ID","type":"string","group":"integrations","secret":true,"owner":"oneuptime","takes":"a secret","restart":"process","helmValue":"cloudConnect.aws.accessKeyId"},
     {"name":"CLOUD_CONNECT_AWS_SECRET_ACCESS_KEY","type":"secret","group":"integrations","secret":true,"owner":"oneuptime","takes":"a secret","restart":"process","helmValue":"cloudConnect.aws.secretAccessKey"},
+    {"name":"SECURITY_EVENT_CONNECTIONS_ALLOW_SERVER_AWS_IDENTITY","type":"boolean","group":"integrations","default":"false","owner":"oneuptime","takes":"true or false","restart":"process","helmValue":"securityEventConnections.allowServerAwsIdentity"},
     {"name":"GITHUB_APP_ID","type":"string","group":"integrations","owner":"oneuptime","takes":"text","restart":"process","helmValue":"gitHubApp.id"},
     {"name":"GITHUB_APP_NAME","type":"string","group":"integrations","owner":"oneuptime","takes":"text","restart":"process","helmValue":"gitHubApp.name"},
     {"name":"GITHUB_APP_CLIENT_ID","type":"string","group":"integrations","owner":"oneuptime","takes":"text","restart":"process","helmValue":"gitHubApp.clientId"},
