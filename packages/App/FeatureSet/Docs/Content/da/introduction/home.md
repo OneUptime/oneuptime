@@ -148,12 +148,26 @@ To bjælker løber hen over toppen af hver side.
 | Hvor | Hvad der er |
 | --- | --- |
 | Øverst til venstre | Projektvælgeren: skift til et andet af dine projekter, eller opret et nyt. |
-| Øverst til højre | **Søg** og **Spørg AI**, notifikationsklokken med det, der kræver dig nu (aktive hændelser og advarsler, de vagtpolitikker, du har vagt i, ventende invitationer, og det, der står åbent i de produkter, du bruger), **Hjælp**, og dit billede, som åbner menuen for din [konto](/docs/introduction/your-account). |
+| Øverst til højre | **Søg** og **Spørg AI**, notifikationsklokken med [det, der venter på dig](#hvad-klokken-tæller), **Hjælp**, og dit billede, som åbner menuen for din [konto](/docs/introduction/your-account). |
 | Under dem | **Hjem** og **Produkter** til venstre, **Brugerindstillinger** til højre: hvordan OneUptime kontakter dig i dette projekt. |
 
 **Hjælp** starter med det, der hjælper dig med at lære: **Hurtigstart**, **Sådan virker OneUptime**, **Ordliste** og denne dokumentation (**Dokumentation**). Under dem ligger listen **Tastaturgenveje** og support via e-mail og på Slack. På en tablet eller i et smalt vindue er **Spørg AI** udeladt for at spare plads: den findes blandt handlingerne i **Søg**. På en telefon flytter **Søg** og **Hjælp** øverst i menuknappens liste, **Hjælp** lige under **Søg**; klokken og dit billede bliver.
 
 Et ord med en prikket linje under, som **Sonder** i formularen til en ny monitor, fortæller, hvad det betyder, når du peger på det, tabber til det eller trykker på det. Dets **Læs mere** åbner ordet i [Ordliste](/docs/introduction/glossary).
+
+### Hvad klokken tæller
+
+Klokken tæller de hændelser, advarsler og episoder, som ingen har bekræftet endnu, i alle de projekter, du hører til, og skiller dine fra alle andres.
+
+| På klokken | Hvad det betyder |
+| --- | --- |
+| Et rødt tal | Så mange venter på dig: Du eller et af dine teams ejer dem eller den episode, de er i, du har en [hændelsesrolle](/docs/incidents/settings#hændelsesroller) på dem, eller du har vagt i en vagtpolitik, de tilkalder. En, som ingen ejer, og som ikke tilkalder nogen, venter på alle, så den er også med i dit tal. |
+| En prik | Intet venter på dig, men andre har noget at bekræfte, eller et produkt, du bruger, har noget åbent. |
+| Ingenting | Der er ikke mere at bekræfte. |
+
+Tryk på klokken for at se, hvad der ligger bag tallet: **Venter på dig**, derefter **Venter på andre**. Hver linje åbner listen over præcis det, den talte, på tværs af dine projekter: **Aktive hændelser**, **Aktive advarsler** eller listen over deres episoder. Der er **Alle**, **Ikke bekræftet**, **Venter på dig** og **Venter på andre** ét klik fra hinanden. Det, nogen bekræfter, forlader klokken inden for sekunder og bliver på sin liste, til det er løst.
+
+Klokken har også de vagtpolitikker, du har vagt i, dine ventende invitationer og, under **I dette projekt**, det, der står åbent i de produkter, du bruger, som uløste undtagelser. Intet af det er med i det røde tal.
 
 ### Sider og lister
 

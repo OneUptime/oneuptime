@@ -176,6 +176,25 @@ and phone summary: change the suite in the same pull request as the menu.
 - **Every entry in the More menu has an icon.** Enforced by
   [MoreMenuItemIconsGuard](../../packages/App/Tests/MoreMenuItemIconsGuard.test.ts).
 
+### The top bar
+
+The top bar is on every page, so it says only what a person has to know wherever they are.
+
+- **The bell's red number is what waits for the person reading it.** It counts the incidents, alerts
+  and episodes nobody has acknowledged that are theirs to pick up - they or their team owns them, they
+  hold a role on them, they are on duty for a policy they page - and the ones that are nobody's,
+  because an incident nobody owns and nobody looks at is the worst that can happen. It counts items,
+  never kinds of item: four incidents and three alerts read 7, where they read "2" (#16253). What
+  waits for others alone, and the open project's other work, puts a dot there with no number (#16262):
+  a number that is mostly somebody else's teaches people not to look. The server decides whose an item
+  is, for the bell and for the list alike. Enforced by
+  [BellWaitingForYou](../../packages/Common/Tests/App/Dashboard/BellWaitingForYou.test.tsx).
+- **A line of the bell says what it counted, and opens exactly that.** "3 Unacknowledged Incidents",
+  never "3 Active Incidents" beside a Home that says 6, and pressing it opens Active Incidents on
+  Waiting for you, with the same three rows. The person's own come first, others' under them in plain
+  colours. Enforced by
+  [BellWaitingForYou](../../packages/Common/Tests/App/Dashboard/BellWaitingForYou.test.tsx).
+
 ### Finding a page
 
 - **Every page has a breadcrumb trail.** The trail says where a page is and is the way back up. A new
