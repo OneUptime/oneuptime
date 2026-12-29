@@ -612,7 +612,8 @@ test.describe("a list whose total is unknown", () => {
     );
     await page.keyboard.type("57");
     await page.keyboard.press("Enter");
-    await expect(pageList(footer)).toHaveText(["1", "…", "57", "58", "…"]);
+    // As a counted list draws page 57, less the last number: "1 … 57 … 240".
+    await expect(pageList(footer)).toHaveText(["1", "…", "57", "…"]);
 
     await currentPage(footer).click();
     await page.keyboard.type("9000");
@@ -639,7 +640,7 @@ test.describe("a list read one page after another", () => {
       "total=5000&hasMore=1&page=4&sequential=1",
     );
 
-    await expect(pageList(footer)).toHaveText(["1", "…", "4", "5", "…"]);
+    await expect(pageList(footer)).toHaveText(["1", "…", "4", "…"]);
     // The gaps stand for pages and are read out to nobody.
     await expect(footer.getByRole("button", { name: "…" })).toHaveCount(0);
 

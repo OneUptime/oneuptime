@@ -267,10 +267,12 @@ test.describe("the logs explorer reads its list once per page load (#4709)", () 
   });
 
   /*
-   * #22017: the bar of a list nobody counts was "‹ Page 1 ›". Its page number
-   * now asks which page to see, and a number past the end opens the last.
+   * #22017: the bar of the logs was "‹ Page 1 ›" until their total was
+   * there. The number of the page shown asks which page to see, and one past
+   * the end opens the last: the explorer has counted its logs by then, so it
+   * reads that page alone.
    */
-  test("a page number typed past the end opens the last page, two reads later", async ({
+  test("a page number typed past the end opens the last page, in one read", async ({
     page,
   }: {
     page: Page;
@@ -278,6 +280,10 @@ test.describe("the logs explorer reads its list once per page load (#4709)", () 
     await openLogs(page, "?range=Past%201%20Day");
     const footer: Locator = page.getByTestId("logs-pagination");
 
+    // The total the explorer reads beside the list, not the list's own bound.
+    await expect(footer.getByTestId("pagination-summary")).toHaveText(
+      /^Showing 1-100 of [\d,]+ logs$/,
+    );
     await footer.locator('[aria-current="page"]').click();
     await page.keyboard.type("99999");
     await page.keyboard.press("Enter");
@@ -299,7 +305,7 @@ test.describe("the logs explorer reads its list once per page load (#4709)", () 
         return read.skip;
       }),
       describeReads(reads),
-    ).toEqual([0, 99998 * LOGS_PAGE_SIZE, (lastPage - 1) * LOGS_PAGE_SIZE]);
+    ).toEqual([0, (lastPage - 1) * LOGS_PAGE_SIZE]);
 
     // And back to the first page in one click.
     await footer.getByTestId("pagination-page-1").click();
