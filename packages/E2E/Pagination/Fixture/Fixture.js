@@ -42,7 +42,9 @@ const LOCALE_LOADERS = {
   },
 };
 
-const language = LOCALE_LOADERS[params.get("lang")] ? params.get("lang") : "en";
+const language = ["de", "fa"].includes(params.get("lang"))
+  ? params.get("lang")
+  : "en";
 
 // As the Dashboard sets it up: a string is looked up by its English text.
 await i18next.use(initReactI18next).init({
