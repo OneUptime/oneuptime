@@ -1,14 +1,14 @@
 //! Target record creation (Incident, Scheduled Maintenance, Alert) from validated public form submissions.
 
 use super::submission::{
-    answer_uuids, format_number_with_prefix, merge_uuids, pg_filter_project_ids,
-    pg_filter_project_owner_users, resolve_submission_title, slug_of, target_setting_bool,
-    target_setting_uuid, target_setting_uuids, SortedFormAnswers,
+    answer_uuids, merge_uuids, pg_filter_project_ids, pg_filter_project_owner_users,
+    resolve_submission_title, slug_of, target_setting_bool, target_setting_uuid,
+    target_setting_uuids, SortedFormAnswers,
 };
 use super::validation::parse_datetime_answer;
 use super::*;
 use crate::dashboards_integrations::map_db_error;
-use crate::pg_store::{failed, id_of, SYSTEM_ACTOR};
+use crate::pg_store::{failed, id_of};
 use crate::state::FormRecord;
 use crate::PlatformError;
 use chrono::{DateTime, Utc};
@@ -94,8 +94,6 @@ fn extract_created_target_info(
 pub(crate) struct TargetInternalNoteInput<'a> {
     pub(crate) table_name: &'a str,
     pub(crate) fk_column: &'a str,
-    pub(crate) join_table: &'a str,
-    pub(crate) join_fk_column: &'a str,
     pub(crate) project_uuid: Uuid,
     pub(crate) target_uuid: Uuid,
     pub(crate) note_body: &'a str,
@@ -104,91 +102,47 @@ pub(crate) struct TargetInternalNoteInput<'a> {
 }
 
 /// Creates a private internal note on an `Incident`, `Alert`, or `ScheduledMaintenance`
-/// through `PgService::create_with` (so internal-note hooks execute), falling back to raw SQL
-/// only when no hooked `PgService` is attached.
+/// through `PgService::create_with` so internal-note hooks execute.
 pub(crate) async fn pg_create_target_internal_note(
-    pool: &PgPool,
-    service: Option<&PgService>,
+    service: &PgService,
     input: TargetInternalNoteInput<'_>,
 ) -> Result<Uuid, PlatformError> {
     let TargetInternalNoteInput {
         table_name,
         fk_column,
-        join_table,
-        join_fk_column,
         project_uuid,
         target_uuid,
         note_body,
         attachment_file_ids,
         props,
     } = input;
-    if let Some(pg_service) = service {
-        let note_table = find_table(table_name)
-            .ok_or_else(|| PlatformError::Internal(format!("Unknown table: {table_name}")))?;
-        let mut data = PgRow::new();
-        data.insert("projectId".to_string(), json!(project_uuid.to_string()));
-        data.insert(fk_column.to_string(), json!(target_uuid.to_string()));
-        data.insert("note".to_string(), json!(note_body));
-        data.insert("postedAt".to_string(), json!(Utc::now().to_rfc3339()));
-        insert_non_empty_stubs(&mut data, "attachments", attachment_file_ids);
-        let created = pg_service
-            .create_with(note_table, CreateBy::new(data, props))
-            .await
-            .map_err(map_db_error)?;
-        let note_uuid = created
-            .record
-            .get("_id")
-            .and_then(Value::as_str)
-            .and_then(id_of)
-            .unwrap_or_else(Uuid::new_v4);
-        return Ok(note_uuid);
-    }
-
-    let note_uuid = Uuid::new_v4();
-    let created_by = props.user_id.as_deref().and_then(id_of);
-    let insert_sql = format!(
-        r#"INSERT INTO "{table_name}" (
-               "_id", "projectId", "{fk_column}", "createdByUserId", "note",
-               "postedAt", "version", "createdByActorType", "createdAt", "updatedAt"
-           ) VALUES ($1, $2, $3, $4, $5, NOW(), 1, $6, NOW(), NOW())"#
-    );
-    sqlx::query(sqlx::AssertSqlSafe(insert_sql.as_str()))
-        .bind(note_uuid)
-        .bind(project_uuid)
-        .bind(target_uuid)
-        .bind(created_by)
-        .bind(note_body)
-        .bind(SYSTEM_ACTOR)
-        .execute(pool)
+    let note_table = find_table(table_name)
+        .ok_or_else(|| PlatformError::Internal(format!("Unknown table: {table_name}")))?;
+    let mut data = PgRow::new();
+    data.insert("projectId".to_string(), json!(project_uuid.to_string()));
+    data.insert(fk_column.to_string(), json!(target_uuid.to_string()));
+    data.insert("note".to_string(), json!(note_body));
+    data.insert("postedAt".to_string(), json!(Utc::now().to_rfc3339()));
+    insert_non_empty_stubs(&mut data, "attachments", attachment_file_ids);
+    let created = service
+        .create_with(note_table, CreateBy::new(data, props))
         .await
-        .map_err(failed)?;
-
-    let attach_sql = format!(
-        r#"INSERT INTO "{join_table}" ("{join_fk_column}", "fileId")
-           VALUES ($1, $2) ON CONFLICT DO NOTHING"#
-    );
-    for file_id in attachment_file_ids {
-        sqlx::query(sqlx::AssertSqlSafe(attach_sql.as_str()))
-            .bind(note_uuid)
-            .bind(*file_id)
-            .execute(pool)
-            .await
-            .map_err(failed)?;
-    }
-
+        .map_err(map_db_error)?;
+    let note_uuid = created
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .and_then(id_of)
+        .unwrap_or_else(Uuid::new_v4);
     Ok(note_uuid)
 }
 
 /// Leaves a submission's private note on the record it created (`FormService.addSubmissionNote`).
 /// Best-effort: the record stands without its note, and its submitter must not be told to send the
 /// same submission again.
-async fn leave_submission_note(
-    pool: &PgPool,
-    service: &PgService,
-    input: TargetInternalNoteInput<'_>,
-) {
+async fn leave_submission_note(service: &PgService, input: TargetInternalNoteInput<'_>) {
     let (table, record_id) = (input.table_name, input.target_uuid);
-    if let Err(error) = pg_create_target_internal_note(pool, Some(service), input).await {
+    if let Err(error) = pg_create_target_internal_note(service, input).await {
         tracing::error!(
             %table,
             %record_id,
@@ -334,13 +288,10 @@ async fn pg_create_incident_via_service(
         title,
     )?;
     leave_submission_note(
-        pool,
         pg_service,
         TargetInternalNoteInput {
             table_name: "IncidentInternalNote",
             fk_column: "incidentId",
-            join_table: "IncidentInternalNoteFile",
-            join_fk_column: "incidentInternalNoteId",
             project_uuid,
             target_uuid: incident_uuid,
             note_body,
@@ -472,13 +423,10 @@ async fn pg_create_scheduled_maintenance_via_service(
         title,
     )?;
     leave_submission_note(
-        pool,
         pg_service,
         TargetInternalNoteInput {
             table_name: "ScheduledMaintenanceInternalNote",
             fk_column: "scheduledMaintenanceId",
-            join_table: "ScheduledMaintenanceInternalNoteFile",
-            join_fk_column: "scheduledMaintenanceInternalNoteId",
             project_uuid,
             target_uuid: sm_uuid,
             note_body,
@@ -589,13 +537,10 @@ async fn pg_create_alert_via_service(
         title,
     )?;
     leave_submission_note(
-        pool,
         pg_service,
         TargetInternalNoteInput {
             table_name: "AlertInternalNote",
             fk_column: "alertId",
-            join_table: "AlertInternalNoteFile",
-            join_fk_column: "alertInternalNoteId",
             project_uuid,
             target_uuid: alert_uuid,
             note_body,
@@ -905,203 +850,9 @@ async fn own_or_of_template(
     pg_filter_project_ids(pool, table, project_uuid, of_template).await
 }
 
-async fn pg_attach_incident_relations(
-    pool: &PgPool,
-    project_uuid: Uuid,
-    incident_uuid: Uuid,
-    settings: Option<&Value>,
-    tpl: &IncidentTemplateDefaults,
-    lists: &IncidentLists,
-    final_status_pages: &[Uuid],
-) -> Result<(), PlatformError> {
-    for &lid in &lists.labels {
-        sqlx::query(
-            r#"INSERT INTO "IncidentLabel" ("incidentId", "labelId")
-               VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
-        )
-        .bind(incident_uuid)
-        .bind(lid)
-        .execute(pool)
-        .await
-        .map_err(failed)?;
-    }
-    for &mid in &lists.monitors {
-        sqlx::query(
-            r#"INSERT INTO "IncidentMonitor" ("incidentId", "monitorId")
-               VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
-        )
-        .bind(incident_uuid)
-        .bind(mid)
-        .execute(pool)
-        .await
-        .map_err(failed)?;
-    }
-    for &pid in &lists.policies {
-        sqlx::query(
-            r#"INSERT INTO "IncidentOnCallDutyPolicy" ("incidentId", "onCallDutyPolicyId")
-               VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
-        )
-        .bind(incident_uuid)
-        .bind(pid)
-        .execute(pool)
-        .await
-        .map_err(failed)?;
-    }
-
-    for &spid in final_status_pages {
-        sqlx::query(
-            r#"INSERT INTO "IncidentStatusPage" ("incidentId", "statusPageId")
-               VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
-        )
-        .bind(incident_uuid)
-        .bind(spid)
-        .execute(pool)
-        .await
-        .map_err(failed)?;
-    }
-
-    for hid in pg_filter_project_ids(pool, "Host", project_uuid, &tpl.host_ids).await? {
-        sqlx::query(
-            r#"INSERT INTO "IncidentHost" ("incidentId", "hostId")
-               VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
-        )
-        .bind(incident_uuid)
-        .bind(hid)
-        .execute(pool)
-        .await
-        .map_err(failed)?;
-    }
-    for kid in pg_filter_project_ids(pool, "KubernetesCluster", project_uuid, &tpl.k8s_ids).await? {
-        sqlx::query(
-            r#"INSERT INTO "IncidentKubernetesCluster" ("incidentId", "kubernetesClusterId")
-               VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
-        )
-        .bind(incident_uuid)
-        .bind(kid)
-        .execute(pool)
-        .await
-        .map_err(failed)?;
-    }
-    for did in pg_filter_project_ids(pool, "DockerHost", project_uuid, &tpl.docker_ids).await? {
-        sqlx::query(
-            r#"INSERT INTO "IncidentDockerHost" ("incidentId", "dockerHostId")
-               VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
-        )
-        .bind(incident_uuid)
-        .bind(did)
-        .execute(pool)
-        .await
-        .map_err(failed)?;
-    }
-    for phid in pg_filter_project_ids(pool, "PodmanHost", project_uuid, &tpl.podman_ids).await? {
-        sqlx::query(
-            r#"INSERT INTO "IncidentPodmanHost" ("incidentId", "podmanHostId")
-               VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
-        )
-        .bind(incident_uuid)
-        .bind(phid)
-        .execute(pool)
-        .await
-        .map_err(failed)?;
-    }
-    for sid in pg_filter_project_ids(pool, "Service", project_uuid, &tpl.service_ids).await? {
-        sqlx::query(
-            r#"INSERT INTO "IncidentService" ("incidentId", "serviceId")
-               VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
-        )
-        .bind(incident_uuid)
-        .bind(sid)
-        .execute(pool)
-        .await
-        .map_err(failed)?;
-    }
-
-    let all_owner_users = merge_uuids(
-        target_setting_uuids(settings, "ownerUserIds"),
-        tpl.owner_users.clone(),
-    );
-    for uid in pg_filter_project_owner_users(pool, project_uuid, &all_owner_users).await? {
-        sqlx::query(
-            r#"INSERT INTO "IncidentOwnerUser" (
-                   "_id", "projectId", "userId", "incidentId",
-                   "version", "createdByActorType", "createdAt", "updatedAt"
-               ) VALUES ($1, $2, $3, $4, 1, $5, NOW(), NOW())"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(project_uuid)
-        .bind(uid)
-        .bind(incident_uuid)
-        .bind(SYSTEM_ACTOR)
-        .execute(pool)
-        .await
-        .map_err(failed)?;
-    }
-
-    let all_owner_teams = merge_uuids(
-        target_setting_uuids(settings, "ownerTeamIds"),
-        tpl.owner_teams.clone(),
-    );
-    for tid in pg_filter_project_ids(pool, "Team", project_uuid, &all_owner_teams).await? {
-        sqlx::query(
-            r#"INSERT INTO "IncidentOwnerTeam" (
-                   "_id", "projectId", "teamId", "incidentId",
-                   "version", "createdByActorType", "createdAt", "updatedAt"
-               ) VALUES ($1, $2, $3, $4, 1, $5, NOW(), NOW())"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(project_uuid)
-        .bind(tid)
-        .bind(incident_uuid)
-        .bind(SYSTEM_ACTOR)
-        .execute(pool)
-        .await
-        .map_err(failed)?;
-    }
-
-    Ok(())
-}
-
-async fn pg_insert_incident_note(
-    pool: &PgPool,
-    project_uuid: Uuid,
-    incident_uuid: Uuid,
-    note_body: &str,
-    attachment_file_ids: &[Uuid],
-) -> Result<(), PlatformError> {
-    let note_uuid = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "IncidentInternalNote" (
-               "_id", "projectId", "incidentId", "createdByUserId", "note",
-               "postedAt", "version", "createdByActorType", "createdAt", "updatedAt"
-           ) VALUES ($1, $2, $3, NULL, $4, NOW(), 1, $5, NOW(), NOW())"#,
-    )
-    .bind(note_uuid)
-    .bind(project_uuid)
-    .bind(incident_uuid)
-    .bind(note_body)
-    .bind(SYSTEM_ACTOR)
-    .execute(pool)
-    .await
-    .map_err(failed)?;
-
-    for file_id in attachment_file_ids {
-        sqlx::query(
-            r#"INSERT INTO "IncidentInternalNoteFile" ("incidentInternalNoteId", "fileId")
-               VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
-        )
-        .bind(note_uuid)
-        .bind(*file_id)
-        .execute(pool)
-        .await
-        .map_err(failed)?;
-    }
-
-    Ok(())
-}
-
 pub(super) async fn pg_create_incident(
     pool: &PgPool,
-    service: Option<&PgService>,
+    service: &PgService,
     project_uuid: Uuid,
     form: &FormRecord,
     sorted: &SortedFormAnswers,
@@ -1174,123 +925,33 @@ pub(super) async fn pg_create_incident(
     let is_scoped_to_status_pages = !final_status_pages.is_empty() || tpl.is_scoped_to_status_pages;
     let lists = load_incident_lists(pool, project_uuid, settings, sorted, &tpl).await?;
 
-    if let Some(pg_service) = service {
-        return pg_create_incident_via_service(
-            pool,
-            pg_service,
-            IncidentServiceCreate {
-                project_uuid,
-                settings,
-                sorted,
-                tpl: &tpl,
-                lists: &lists,
-                title: &title,
-                description: description.as_deref(),
-                state_id,
-                severity_id,
-                valid_change_monitor_status,
-                impact_started_at,
-                merged_custom_fields,
-                final_status_pages: &final_status_pages,
-                is_scoped_to_status_pages,
-                note_body,
-            },
-        )
-        .await;
-    }
-
-    // Atomically take next incident number (fallback when no hooked PgService is wired).
-    let counter_row = take_next_form_number(pool, project_uuid, FormCounterKind::Incident).await?;
-    let (incident_number, prefix) = counter_row.unwrap_or((1, None));
-    let number_with_prefix = format_number_with_prefix(prefix.as_deref(), incident_number);
-
-    let incident_uuid = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "Incident" (
-               "_id", "projectId", "title", "description", "slug",
-               "createdByUserId", "currentIncidentStateId", "incidentSeverityId",
-               "changeMonitorStatusToId",
-               "shouldStatusPageSubscribersBeNotifiedOnIncidentCreated",
-               "subscriberNotificationStatusOnIncidentCreated",
-               "customFields", "createdIncidentTemplateId",
-               "incidentNumber", "incidentNumberWithPrefix",
-               "isVisibleOnStatusPage", "isScopedToStatusPages", "isPrivate",
-               "declaredAt", "impactStartedAt",
-               "version", "createdByActorType", "createdAt", "updatedAt"
-           ) VALUES (
-               $1, $2, $3, $4, $5,
-               NULL, $6, $7,
-               $8,
-               FALSE, 'Skipped',
-               $9, $10,
-               $11, $12,
-               FALSE, $13, FALSE,
-               NOW(), $14,
-               1, $15, NOW(), NOW()
-           )"#,
-    )
-    .bind(incident_uuid)
-    .bind(project_uuid)
-    .bind(&title)
-    .bind(&description)
-    .bind(slug_of(&title, "incident"))
-    .bind(state_id)
-    .bind(severity_id)
-    .bind(valid_change_monitor_status)
-    .bind(Value::Object(merged_custom_fields))
-    .bind(tpl.template_id.map(|u| u.to_string()))
-    .bind(incident_number)
-    .bind(&number_with_prefix)
-    .bind(is_scoped_to_status_pages)
-    .bind(impact_started_at)
-    .bind(SYSTEM_ACTOR)
-    .execute(pool)
-    .await
-    .map_err(failed)?;
-
-    // Record initial state timeline entry.
-    sqlx::query(
-        r#"INSERT INTO "IncidentStateTimeline" (
-               "_id", "projectId", "incidentId", "incidentStateId",
-               "shouldStatusPageSubscribersBeNotified", "subscriberNotificationStatus",
-               "startsAt", "version", "createdByActorType", "createdAt", "updatedAt"
-           ) VALUES ($1, $2, $3, $4, FALSE, 'Skipped', NOW(), 1, $5, NOW(), NOW())"#,
-    )
-    .bind(Uuid::now_v7())
-    .bind(project_uuid)
-    .bind(incident_uuid)
-    .bind(state_id)
-    .bind(SYSTEM_ACTOR)
-    .execute(pool)
-    .await
-    .map_err(failed)?;
-
-    pg_attach_incident_relations(
+    pg_create_incident_via_service(
         pool,
-        project_uuid,
-        incident_uuid,
-        settings,
-        &tpl,
-        &lists,
-        &final_status_pages,
+        service,
+        IncidentServiceCreate {
+            project_uuid,
+            settings,
+            sorted,
+            tpl: &tpl,
+            lists: &lists,
+            title: &title,
+            description: description.as_deref(),
+            state_id,
+            severity_id,
+            valid_change_monitor_status,
+            impact_started_at,
+            merged_custom_fields,
+            final_status_pages: &final_status_pages,
+            is_scoped_to_status_pages,
+            note_body,
+        },
     )
-    .await?;
-
-    pg_insert_incident_note(
-        pool,
-        project_uuid,
-        incident_uuid,
-        note_body,
-        &sorted.note_attachment_file_ids,
-    )
-    .await?;
-
-    Ok((incident_uuid, Some(number_with_prefix), title))
+    .await
 }
 
 pub(super) async fn pg_create_scheduled_maintenance(
     pool: &PgPool,
-    service: Option<&PgService>,
+    service: &PgService,
     project_uuid: Uuid,
     form: &FormRecord,
     sorted: &SortedFormAnswers,
@@ -1334,223 +995,30 @@ pub(super) async fn pg_create_scheduled_maintenance(
         "Skipped"
     };
 
-    if let Some(pg_service) = service {
-        return pg_create_scheduled_maintenance_via_service(
-            pool,
-            pg_service,
-            MaintenanceServiceCreate {
-                project_uuid,
-                settings,
-                sorted,
-                title: &title,
-                description: description.as_deref(),
-                state_id,
-                starts_at,
-                ends_at,
-                is_visible,
-                notify_subscribers,
-                notif_status,
-                note_body,
-            },
-        )
-        .await;
-    }
-
-    let counter_row =
-        take_next_form_number(pool, project_uuid, FormCounterKind::ScheduledMaintenance).await?;
-    let (sm_number, prefix) = counter_row.unwrap_or((1, None));
-    let number_with_prefix = format_number_with_prefix(prefix.as_deref(), sm_number);
-
-    let sm_uuid = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "ScheduledMaintenance" (
-               "_id", "projectId", "title", "description", "slug",
-               "createdByUserId", "currentScheduledMaintenanceStateId",
-               "startsAt", "endsAt",
-               "shouldStatusPageSubscribersBeNotifiedOnEventCreated",
-               "shouldStatusPageSubscribersBeNotifiedWhenEventChangedToOngoing",
-               "shouldStatusPageSubscribersBeNotifiedWhenEventChangedToEnded",
-               "subscriberNotificationStatusOnEventScheduled",
-               "customFields", "scheduledMaintenanceNumber",
-               "scheduledMaintenanceNumberWithPrefix", "isVisibleOnStatusPage",
-               "version", "createdByActorType", "createdAt", "updatedAt"
-           ) VALUES (
-               $1, $2, $3, $4, $5,
-               NULL, $6,
-               $7, $8,
-               $9, $9, $9,
-               $10,
-               $11, $12,
-               $13, $14,
-               1, $15, NOW(), NOW()
-           )"#,
-    )
-    .bind(sm_uuid)
-    .bind(project_uuid)
-    .bind(&title)
-    .bind(&description)
-    .bind(slug_of(&title, "scheduled-maintenance"))
-    .bind(state_id)
-    .bind(starts_at)
-    .bind(ends_at)
-    .bind(notify_subscribers)
-    .bind(notif_status)
-    .bind(Value::Object(sorted.custom_fields.clone()))
-    .bind(sm_number)
-    .bind(&number_with_prefix)
-    .bind(is_visible)
-    .bind(SYSTEM_ACTOR)
-    .execute(pool)
-    .await
-    .map_err(failed)?;
-
-    sqlx::query(
-        r#"INSERT INTO "ScheduledMaintenanceStateTimeline" (
-               "_id", "projectId", "scheduledMaintenanceId", "scheduledMaintenanceStateId",
-               "shouldStatusPageSubscribersBeNotified", "subscriberNotificationStatus",
-               "startsAt", "version", "createdByActorType", "createdAt", "updatedAt"
-           ) VALUES ($1, $2, $3, $4, $5, $6, NOW(), 1, $7, NOW(), NOW())"#,
-    )
-    .bind(Uuid::now_v7())
-    .bind(project_uuid)
-    .bind(sm_uuid)
-    .bind(state_id)
-    .bind(notify_subscribers)
-    .bind(notif_status)
-    .bind(SYSTEM_ACTOR)
-    .execute(pool)
-    .await
-    .map_err(failed)?;
-
-    let all_monitors = merge_uuids(
-        answer_uuids(sorted.target_fields.get("monitors")),
-        target_setting_uuids(settings, "monitorIds"),
-    );
-    for mid in pg_filter_project_ids(pool, "Monitor", project_uuid, &all_monitors).await? {
-        sqlx::query(
-            r#"INSERT INTO "ScheduledMaintenanceMonitor" ("scheduledMaintenanceId", "monitorId")
-               VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
-        )
-        .bind(sm_uuid)
-        .bind(mid)
-        .execute(pool)
-        .await
-        .map_err(failed)?;
-    }
-
-    let all_pages = merge_uuids(
-        answer_uuids(sorted.target_fields.get("statusPages")),
-        target_setting_uuids(settings, "statusPageIds"),
-    );
-    for spid in pg_filter_project_ids(pool, "StatusPage", project_uuid, &all_pages).await? {
-        sqlx::query(
-            r#"INSERT INTO "ScheduledMaintenanceStatusPage" ("scheduledMaintenanceId", "statusPageId")
-               VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
-        )
-        .bind(sm_uuid)
-        .bind(spid)
-        .execute(pool)
-        .await
-        .map_err(failed)?;
-    }
-
-    let all_labels = merge_uuids(
-        answer_uuids(sorted.target_fields.get("labels")),
-        target_setting_uuids(settings, "labelIds"),
-    );
-    for lid in pg_filter_project_ids(pool, "Label", project_uuid, &all_labels).await? {
-        sqlx::query(
-            r#"INSERT INTO "ScheduledMaintenanceLabel" ("scheduledMaintenanceId", "labelId")
-               VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
-        )
-        .bind(sm_uuid)
-        .bind(lid)
-        .execute(pool)
-        .await
-        .map_err(failed)?;
-    }
-
-    for uid in pg_filter_project_owner_users(
+    pg_create_scheduled_maintenance_via_service(
         pool,
-        project_uuid,
-        &target_setting_uuids(settings, "ownerUserIds"),
+        service,
+        MaintenanceServiceCreate {
+            project_uuid,
+            settings,
+            sorted,
+            title: &title,
+            description: description.as_deref(),
+            state_id,
+            starts_at,
+            ends_at,
+            is_visible,
+            notify_subscribers,
+            notif_status,
+            note_body,
+        },
     )
-    .await?
-    {
-        sqlx::query(
-            r#"INSERT INTO "ScheduledMaintenanceOwnerUser" (
-                   "_id", "projectId", "userId", "scheduledMaintenanceId",
-                   "version", "createdByActorType", "createdAt", "updatedAt"
-               ) VALUES ($1, $2, $3, $4, 1, $5, NOW(), NOW())"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(project_uuid)
-        .bind(uid)
-        .bind(sm_uuid)
-        .bind(SYSTEM_ACTOR)
-        .execute(pool)
-        .await
-        .map_err(failed)?;
-    }
-
-    for tid in pg_filter_project_ids(
-        pool,
-        "Team",
-        project_uuid,
-        &target_setting_uuids(settings, "ownerTeamIds"),
-    )
-    .await?
-    {
-        sqlx::query(
-            r#"INSERT INTO "ScheduledMaintenanceOwnerTeam" (
-                   "_id", "projectId", "teamId", "scheduledMaintenanceId",
-                   "version", "createdByActorType", "createdAt", "updatedAt"
-               ) VALUES ($1, $2, $3, $4, 1, $5, NOW(), NOW())"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(project_uuid)
-        .bind(tid)
-        .bind(sm_uuid)
-        .bind(SYSTEM_ACTOR)
-        .execute(pool)
-        .await
-        .map_err(failed)?;
-    }
-
-    let note_uuid = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "ScheduledMaintenanceInternalNote" (
-               "_id", "projectId", "scheduledMaintenanceId", "createdByUserId", "note",
-               "postedAt", "version", "createdByActorType", "createdAt", "updatedAt"
-           ) VALUES ($1, $2, $3, NULL, $4, NOW(), 1, $5, NOW(), NOW())"#,
-    )
-    .bind(note_uuid)
-    .bind(project_uuid)
-    .bind(sm_uuid)
-    .bind(note_body)
-    .bind(SYSTEM_ACTOR)
-    .execute(pool)
     .await
-    .map_err(failed)?;
-
-    for file_id in &sorted.note_attachment_file_ids {
-        sqlx::query(
-            r#"INSERT INTO "ScheduledMaintenanceInternalNoteFile" ("scheduledMaintenanceInternalNoteId", "fileId")
-               VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
-        )
-        .bind(note_uuid)
-        .bind(*file_id)
-        .execute(pool)
-        .await
-        .map_err(failed)?;
-    }
-
-    Ok((sm_uuid, Some(number_with_prefix), title))
 }
 
 pub(super) async fn pg_create_alert(
     pool: &PgPool,
-    service: Option<&PgService>,
+    service: &PgService,
     project_uuid: Uuid,
     form: &FormRecord,
     sorted: &SortedFormAnswers,
@@ -1612,278 +1080,21 @@ pub(super) async fn pg_create_alert(
         .and_then(Value::as_str)
         .and_then(parse_datetime_answer);
 
-    if let Some(pg_service) = service {
-        return pg_create_alert_via_service(
-            pool,
-            pg_service,
-            AlertServiceCreate {
-                project_uuid,
-                settings,
-                sorted,
-                title: &title,
-                description: description.as_deref(),
-                valid_monitor_id,
-                state_id,
-                severity_id,
-                impact_started_at,
-                note_body,
-            },
-        )
-        .await;
-    }
-
-    let counter_row = take_next_form_number(pool, project_uuid, FormCounterKind::Alert).await?;
-    let (alert_number, prefix) = counter_row.unwrap_or((1, None));
-    let number_with_prefix = format_number_with_prefix(prefix.as_deref(), alert_number);
-
-    let alert_uuid = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "Alert" (
-               "_id", "projectId", "title", "description",
-               "createdByUserId", "monitorId", "currentAlertStateId", "alertSeverityId",
-               "customFields", "alertNumber", "alertNumberWithPrefix",
-               "isPrivate", "impactStartedAt",
-               "version", "createdByActorType", "createdAt", "updatedAt"
-           ) VALUES (
-               $1, $2, $3, $4,
-               NULL, $5, $6, $7,
-               $8, $9, $10,
-               FALSE, $11,
-               1, $12, NOW(), NOW()
-           )"#,
-    )
-    .bind(alert_uuid)
-    .bind(project_uuid)
-    .bind(&title)
-    .bind(&description)
-    .bind(valid_monitor_id)
-    .bind(state_id)
-    .bind(severity_id)
-    .bind(Value::Object(sorted.custom_fields.clone()))
-    .bind(alert_number)
-    .bind(&number_with_prefix)
-    .bind(impact_started_at)
-    .bind(SYSTEM_ACTOR)
-    .execute(pool)
-    .await
-    .map_err(failed)?;
-
-    sqlx::query(
-        r#"INSERT INTO "AlertStateTimeline" (
-               "_id", "projectId", "alertId", "alertStateId",
-               "startsAt", "version", "createdByActorType", "createdAt", "updatedAt"
-           ) VALUES ($1, $2, $3, $4, NOW(), 1, $5, NOW(), NOW())"#,
-    )
-    .bind(Uuid::now_v7())
-    .bind(project_uuid)
-    .bind(alert_uuid)
-    .bind(state_id)
-    .bind(SYSTEM_ACTOR)
-    .execute(pool)
-    .await
-    .map_err(failed)?;
-
-    let all_labels = merge_uuids(
-        answer_uuids(sorted.target_fields.get("labels")),
-        target_setting_uuids(settings, "labelIds"),
-    );
-    for lid in pg_filter_project_ids(pool, "Label", project_uuid, &all_labels).await? {
-        sqlx::query(
-            r#"INSERT INTO "AlertLabel" ("alertId", "labelId")
-               VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
-        )
-        .bind(alert_uuid)
-        .bind(lid)
-        .execute(pool)
-        .await
-        .map_err(failed)?;
-    }
-
-    for pid in pg_filter_project_ids(
+    pg_create_alert_via_service(
         pool,
-        "OnCallDutyPolicy",
-        project_uuid,
-        &target_setting_uuids(settings, "onCallDutyPolicyIds"),
+        service,
+        AlertServiceCreate {
+            project_uuid,
+            settings,
+            sorted,
+            title: &title,
+            description: description.as_deref(),
+            valid_monitor_id,
+            state_id,
+            severity_id,
+            impact_started_at,
+            note_body,
+        },
     )
-    .await?
-    {
-        sqlx::query(
-            r#"INSERT INTO "AlertOnCallDutyPolicy" ("alertId", "onCallDutyPolicyId")
-               VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
-        )
-        .bind(alert_uuid)
-        .bind(pid)
-        .execute(pool)
-        .await
-        .map_err(failed)?;
-    }
-
-    for uid in pg_filter_project_owner_users(
-        pool,
-        project_uuid,
-        &target_setting_uuids(settings, "ownerUserIds"),
-    )
-    .await?
-    {
-        sqlx::query(
-            r#"INSERT INTO "AlertOwnerUser" (
-                   "_id", "projectId", "userId", "alertId",
-                   "version", "createdByActorType", "createdAt", "updatedAt"
-               ) VALUES ($1, $2, $3, $4, 1, $5, NOW(), NOW())"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(project_uuid)
-        .bind(uid)
-        .bind(alert_uuid)
-        .bind(SYSTEM_ACTOR)
-        .execute(pool)
-        .await
-        .map_err(failed)?;
-    }
-
-    for tid in pg_filter_project_ids(
-        pool,
-        "Team",
-        project_uuid,
-        &target_setting_uuids(settings, "ownerTeamIds"),
-    )
-    .await?
-    {
-        sqlx::query(
-            r#"INSERT INTO "AlertOwnerTeam" (
-                   "_id", "projectId", "teamId", "alertId",
-                   "version", "createdByActorType", "createdAt", "updatedAt"
-               ) VALUES ($1, $2, $3, $4, 1, $5, NOW(), NOW())"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(project_uuid)
-        .bind(tid)
-        .bind(alert_uuid)
-        .bind(SYSTEM_ACTOR)
-        .execute(pool)
-        .await
-        .map_err(failed)?;
-    }
-
-    let note_uuid = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "AlertInternalNote" (
-               "_id", "projectId", "alertId", "createdByUserId", "note",
-               "postedAt", "version", "createdByActorType", "createdAt", "updatedAt"
-           ) VALUES ($1, $2, $3, NULL, $4, NOW(), 1, $5, NOW(), NOW())"#,
-    )
-    .bind(note_uuid)
-    .bind(project_uuid)
-    .bind(alert_uuid)
-    .bind(note_body)
-    .bind(SYSTEM_ACTOR)
-    .execute(pool)
     .await
-    .map_err(failed)?;
-
-    for file_id in &sorted.note_attachment_file_ids {
-        sqlx::query(
-            r#"INSERT INTO "AlertInternalNoteFile" ("alertInternalNoteId", "fileId")
-               VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
-        )
-        .bind(note_uuid)
-        .bind(*file_id)
-        .execute(pool)
-        .await
-        .map_err(failed)?;
-    }
-
-    Ok((alert_uuid, Some(number_with_prefix), title))
-}
-
-#[derive(Debug, Clone, Copy)]
-enum FormCounterKind {
-    Incident,
-    ScheduledMaintenance,
-    Alert,
-}
-
-/// Atomically takes a project's next record number for a public-form fallback write, moving the
-/// counter to `GREATEST(COALESCE(counter, 0) + 1, COALESCE(startAt, 0))` (`ProjectService.takeNextNumber`).
-async fn take_next_form_number(
-    pool: &PgPool,
-    project_uuid: Uuid,
-    kind: FormCounterKind,
-) -> Result<Option<(i32, Option<String>)>, PlatformError> {
-    let sql = match kind {
-        FormCounterKind::Incident => {
-            r#"UPDATE "Project"
-               SET "incidentCounter" = GREATEST(
-                   COALESCE("incidentCounter", 0) + 1,
-                   COALESCE("incidentNumbersStartAt", 0)
-               )
-               WHERE "_id" = $1 AND "deletedAt" IS NULL
-               RETURNING "incidentCounter", "incidentNumberPrefix""#
-        }
-        FormCounterKind::ScheduledMaintenance => {
-            r#"UPDATE "Project"
-               SET "scheduledMaintenanceCounter" = GREATEST(
-                   COALESCE("scheduledMaintenanceCounter", 0) + 1,
-                   COALESCE("scheduledMaintenanceNumbersStartAt", 0)
-               )
-               WHERE "_id" = $1 AND "deletedAt" IS NULL
-               RETURNING "scheduledMaintenanceCounter", "scheduledMaintenanceNumberPrefix""#
-        }
-        FormCounterKind::Alert => {
-            r#"UPDATE "Project"
-               SET "alertCounter" = GREATEST(
-                   COALESCE("alertCounter", 0) + 1,
-                   COALESCE("alertNumbersStartAt", 0)
-               )
-               WHERE "_id" = $1 AND "deletedAt" IS NULL
-               RETURNING "alertCounter", "alertNumberPrefix""#
-        }
-    };
-    sqlx::query_as(sql)
-        .bind(project_uuid)
-        .fetch_optional(pool)
-        .await
-        .map_err(failed)
-}
-
-#[cfg(test)]
-mod counter_tests {
-    use super::*;
-
-    type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-    #[tokio::test]
-    async fn public_form_fallback_counters_respect_raised_start_at() -> TestResult {
-        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-        let project_id = Uuid::new_v4();
-        sqlx::query(
-            r#"INSERT INTO "Project" (
-                   "_id", "version", "name", "slug",
-                   "incidentCounter", "incidentNumbersStartAt", "incidentNumberPrefix",
-                   "scheduledMaintenanceCounter", "scheduledMaintenanceNumbersStartAt", "scheduledMaintenanceNumberPrefix",
-                   "alertCounter", "alertNumbersStartAt", "alertNumberPrefix"
-               ) VALUES ($1, 1, 'Acme', 'acme-form-num', 5, 1000, 'INC-', 3, 2000, 'SM-', 7, 3000, 'ALT-')"#,
-        )
-        .bind(project_id)
-        .execute(&pool)
-        .await?;
-
-        assert_eq!(
-            take_next_form_number(&pool, project_id, FormCounterKind::Incident).await?,
-            Some((1000, Some("INC-".to_string())))
-        );
-        assert_eq!(
-            take_next_form_number(&pool, project_id, FormCounterKind::Incident).await?,
-            Some((1001, Some("INC-".to_string())))
-        );
-        assert_eq!(
-            take_next_form_number(&pool, project_id, FormCounterKind::ScheduledMaintenance).await?,
-            Some((2000, Some("SM-".to_string())))
-        );
-        assert_eq!(
-            take_next_form_number(&pool, project_id, FormCounterKind::Alert).await?,
-            Some((3000, Some("ALT-".to_string())))
-        );
-        Ok(())
-    }
 }

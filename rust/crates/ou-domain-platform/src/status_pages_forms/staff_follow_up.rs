@@ -425,7 +425,7 @@ pub(super) async fn staff_follow_up_reply(
         ));
     }
 
-    if let (Some(pool), Some(project_uuid), Some(target_uuid), Some((nt, fk, jt, jfk))) = (
+    if let (Some(pool), Some(project_uuid), Some(target_uuid), Some((nt, fk, _, _))) = (
         state.store.pg_pool(),
         id_of(&rec.project_id),
         id_of(&rec.record_id),
@@ -437,13 +437,10 @@ pub(super) async fn staff_follow_up_reply(
             .unwrap_or_else(|| Arc::new(dashboard_pg_service(pool, &state)));
         let note_body = format_follow_up_reply_note(message);
         pg_create_target_internal_note(
-            pool,
-            Some(note_service.as_ref()),
+            note_service.as_ref(),
             TargetInternalNoteInput {
                 table_name: nt,
                 fk_column: fk,
-                join_table: jt,
-                join_fk_column: jfk,
                 project_uuid,
                 target_uuid,
                 note_body: &note_body,

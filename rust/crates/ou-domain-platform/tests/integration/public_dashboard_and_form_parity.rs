@@ -7,6 +7,10 @@
 use crate::common;
 use crate::common::{send, send_json, TestResult};
 use axum::http::{Method, StatusCode};
+use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_domain_incidents::hooks::{
+    register_model_hooks as register_incident_hooks, IncidentsHookDeps,
+};
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::public_form::FORM_SUBMISSION_BODY_MESSAGE;
 use ou_domain_platform::state::{
@@ -16,6 +20,7 @@ use ou_domain_platform::state::{
     SloStatus, SloWindowType, StatusPageRecord,
 };
 use ou_domain_platform::status_pages_forms::{FORM_PAGE_HEADER, FORM_PAGE_HEADER_VALUE};
+use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
 use serde_json::{json, Value};
 use sqlx::Row;
 use std::collections::{BTreeMap, BTreeSet};
@@ -682,12 +687,32 @@ async fn public_dashboard_slo_and_stored_shape_on_live_postgres() -> TestResult 
     let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let config = PlatformConfig::default();
     let pg_store = Arc::new(PgPlatformStore::new(pool.clone(), &config));
-    let state = Arc::new(PlatformDomainState::with_components(
-        config,
-        Arc::clone(&pg_store) as Arc<dyn PlatformStore>,
-        Arc::new(InMemoryDataSourceExecutor::default()),
-        Arc::new(InMemoryOAuthProvider),
+    let mut hooks = PgHookRegistry::new();
+    register_base_model_hooks(
+        &mut hooks,
+        &ModelHookDeps::default().with_postgres(pool.clone()),
+    )?;
+    register_incident_hooks(
+        &mut hooks,
+        &IncidentsHookDeps::new(false).with_postgres(pool.clone()),
+    )?;
+    let hooked_service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: config.encryption_secret.clone(),
+            hooks,
+            ..PgServiceConfig::default()
+        },
     ));
+    let state = Arc::new(
+        PlatformDomainState::with_components(
+            config,
+            Arc::clone(&pg_store) as Arc<dyn PlatformStore>,
+            Arc::new(InMemoryDataSourceExecutor::default()),
+            Arc::new(InMemoryOAuthProvider),
+        )
+        .with_hooked_service(hooked_service),
+    );
     let router = common::router(Arc::clone(&state));
 
     let project_id = Uuid::new_v4();
@@ -1120,12 +1145,32 @@ async fn public_form_get_and_submit_full_lifecycle_on_live_postgres() -> TestRes
     let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let config = PlatformConfig::default();
     let pg_store = Arc::new(PgPlatformStore::new(pool.clone(), &config));
-    let state = Arc::new(PlatformDomainState::with_components(
-        config,
-        Arc::clone(&pg_store) as Arc<dyn PlatformStore>,
-        Arc::new(InMemoryDataSourceExecutor::default()),
-        Arc::new(InMemoryOAuthProvider),
+    let mut hooks = PgHookRegistry::new();
+    register_base_model_hooks(
+        &mut hooks,
+        &ModelHookDeps::default().with_postgres(pool.clone()),
+    )?;
+    register_incident_hooks(
+        &mut hooks,
+        &IncidentsHookDeps::new(false).with_postgres(pool.clone()),
+    )?;
+    let hooked_service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: config.encryption_secret.clone(),
+            hooks,
+            ..PgServiceConfig::default()
+        },
     ));
+    let state = Arc::new(
+        PlatformDomainState::with_components(
+            config,
+            Arc::clone(&pg_store) as Arc<dyn PlatformStore>,
+            Arc::new(InMemoryDataSourceExecutor::default()),
+            Arc::new(InMemoryOAuthProvider),
+        )
+        .with_hooked_service(hooked_service),
+    );
     let router = common::router(Arc::clone(&state));
 
     let project_id = Uuid::new_v4();
