@@ -1236,7 +1236,7 @@ describe("OneUptime Health on the standalone quickstart (#13059)", () => {
       });
     }
 
-    expect(sentences).toHaveLength(11 + 4 + 10);
+    expect(sentences).toHaveLength(12 + 4 + 10);
 
     for (const sentence of sentences) {
       expectQuickstartWords(sentence);
