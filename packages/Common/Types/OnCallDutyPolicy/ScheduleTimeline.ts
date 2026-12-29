@@ -52,8 +52,10 @@ export interface ScheduleTimelineOverrideJson {
   originalUserName: string;
   overrideStartsAt: string;
   overrideEndsAt: string;
-  // Set when the override is scoped to one on-call policy; null when global.
+  // Set when the override is on one on-call policy; null otherwise.
   onCallDutyPolicyId: string | null;
+  // Set when it is on the schedule alone; with neither, it is global.
+  onCallDutyPolicyScheduleId?: string;
   /*
    * Present (true) when nobody was named to cover: the original user is
    * skipped, and the rotation gave the shift to the next person.
@@ -307,6 +309,12 @@ export default class ScheduleTimelineUtil {
             overrideStartsAt: shift.override.overrideStartsAt.toISOString(),
             overrideEndsAt: shift.override.overrideEndsAt.toISOString(),
             onCallDutyPolicyId: shift.override.onCallDutyPolicyId ?? null,
+            ...(shift.override.onCallDutyPolicyScheduleId
+              ? {
+                  onCallDutyPolicyScheduleId:
+                    shift.override.onCallDutyPolicyScheduleId,
+                }
+              : {}),
             ...(shift.override.isSkip ? { isSkip: true } : {}),
           }
         : null,
@@ -642,6 +650,14 @@ export default class ScheduleTimelineUtil {
             raw["onCallDutyPolicyId"],
           ),
         };
+
+        const scheduleId: string | null = ScheduleTimelineUtil.readString(
+          raw["onCallDutyPolicyScheduleId"],
+        );
+
+        if (scheduleId) {
+          override.onCallDutyPolicyScheduleId = scheduleId;
+        }
 
         if (raw["isSkip"] === true) {
           override.isSkip = true;

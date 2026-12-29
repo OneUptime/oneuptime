@@ -11,6 +11,7 @@ import LayerUtil, {
 } from "./Layer";
 import UserOverrideUtil, {
   OverrideEventMeta,
+  UserOverrideContext,
   UserOverrideRecord,
 } from "./UserOverrideUtil";
 
@@ -46,21 +47,24 @@ import UserOverrideUtil, {
  * (resolveNextInRotation): the layer that has whoever is on call, and the
  * next person in its turn order who is not away.
  *
+ * Which overrides count is the context's to say (UserOverrideContext): the
+ * schedule that is resolved, whose own overrides are used first, and the
+ * on-call policy it is resolved for; none for policy-blind.
+ *
  * The expansion is the expensive step. A caller that resolves the same
  * window in several policy contexts (the calendar feeds' per-policy
  * variants) expands once (expand) and resolves each context from it
  * (resolveExpanded); everyone else calls resolve.
  */
 
-export interface ScheduleResolutionInput extends MultiLayerProps {
+export interface ScheduleResolutionInput
+  extends MultiLayerProps, UserOverrideContext {
   /*
    * The user overrides of the schedule's people - with a cover, or a skip -
-   * in any scope. The ones that do not apply in this policy context are left
-   * out here (UserOverrideUtil.isOverrideApplicable).
+   * in any scope. The ones that do not apply in this context are left out
+   * here (UserOverrideUtil.isOverrideApplicable).
    */
   overrides?: Array<UserOverrideRecord> | undefined;
-  // The on-call policy the schedule is resolved for; none for policy-blind.
-  currentOnCallDutyPolicyId?: string | null | undefined;
 }
 
 export interface ScheduleResolutionOptions {
@@ -70,28 +74,25 @@ export interface ScheduleResolutionOptions {
   maxSimulationIterations?: number | undefined;
 }
 
-export interface ResolveExpandedOptions {
+export interface ResolveExpandedOptions extends UserOverrideContext {
   overrides?: Array<UserOverrideRecord> | undefined;
-  currentOnCallDutyPolicyId?: string | null | undefined;
   getNumberOfEvents?: number | undefined;
 }
 
 /*
  * The schedule's layers at one moment, for "who is next in the rotation"
- * (resolveNextInRotation): the layers, the people's overrides, the policy
- * the schedule is paged through, and the moment.
+ * (resolveNextInRotation): the layers, the people's overrides, the schedule
+ * and the policy it is paged through, and the moment.
  */
-export interface NextInRotationInput {
+export interface NextInRotationInput extends UserOverrideContext {
   layers: Array<LayerProps>;
   at: Date;
   overrides?: Array<UserOverrideRecord> | undefined;
-  currentOnCallDutyPolicyId?: string | null | undefined;
 }
 
-export interface ResolveNextInRotationOptions {
+export interface ResolveNextInRotationOptions extends UserOverrideContext {
   at: Date;
   overrides?: Array<UserOverrideRecord> | undefined;
-  currentOnCallDutyPolicyId?: string | null | undefined;
 }
 
 /*
@@ -116,6 +117,16 @@ export interface NextInRotation {
 // The moment a resolution "at" a time looks at: one second from it.
 const ONE_MOMENT_IN_SECONDS: number = 1;
 
+// The part of what a caller gave that says which overrides count.
+const contextOf: (given: UserOverrideContext) => UserOverrideContext = (
+  given: UserOverrideContext,
+): UserOverrideContext => {
+  return {
+    currentOnCallDutyPolicyId: given.currentOnCallDutyPolicyId,
+    currentOnCallDutyPolicyScheduleId: given.currentOnCallDutyPolicyScheduleId,
+  };
+};
+
 export default class ScheduleResolution {
   /*
    * Who is on call over the window: every segment, in start order, its title
@@ -133,8 +144,8 @@ export default class ScheduleResolution {
 
     return {
       events: ScheduleResolution.resolveExpanded(expanded, {
+        ...contextOf(input),
         overrides: input.overrides,
-        currentOnCallDutyPolicyId: input.currentOnCallDutyPolicyId,
         getNumberOfEvents: options?.getNumberOfEvents,
       }),
       truncated: expanded.truncated,
@@ -166,17 +177,18 @@ export default class ScheduleResolution {
   }
 
   /*
-   * Steps 2-4 for one policy context, from an expansion. Never changes the
+   * Steps 2-4 for one context, from an expansion. Never changes the
    * expansion, so it can be resolved again for another context.
    */
   public static resolveExpanded(
     expanded: ExpandedLayers,
     options?: ResolveExpandedOptions | undefined,
   ): Array<CalendarEvent> {
+    const context: UserOverrideContext = contextOf(options || {});
     const applicable: Array<UserOverrideRecord> =
       UserOverrideUtil.getApplicableOverrides(
         options?.overrides || [],
-        options?.currentOnCallDutyPolicyId,
+        context,
       );
 
     const skips: Array<UserOverrideRecord> = applicable.filter(
@@ -199,9 +211,9 @@ export default class ScheduleResolution {
 
     if (applicable.length > skips.length && merged.length > 0) {
       merged = UserOverrideUtil.applyOverridesToEvents({
+        ...context,
         events: merged,
         overrides: applicable,
-        currentOnCallDutyPolicyId: options?.currentOnCallDutyPolicyId,
       });
     }
 
@@ -252,9 +264,9 @@ export default class ScheduleResolution {
     });
 
     return ScheduleResolution.resolveNextInRotationExpanded(expanded, {
+      ...contextOf(input),
       at: at,
       overrides: input.overrides,
-      currentOnCallDutyPolicyId: input.currentOnCallDutyPolicyId,
     });
   }
 
@@ -272,8 +284,8 @@ export default class ScheduleResolution {
 
     const onCallEvents: Array<CalendarEvent> =
       ScheduleResolution.resolveExpanded(expanded, {
+        ...contextOf(options),
         overrides: options.overrides,
-        currentOnCallDutyPolicyId: options.currentOnCallDutyPolicyId,
       });
 
     const onCall: CalendarEvent | undefined = onCallEvents.find(
@@ -338,7 +350,7 @@ export default class ScheduleResolution {
             end: OneUptimeDate.addRemoveSeconds(at, ONE_MOMENT_IN_SECONDS),
             overrides: UserOverrideUtil.getApplicableOverrides(
               options.overrides || [],
-              options.currentOnCallDutyPolicyId,
+              options,
             ),
             excludeUserIds: [onCallUserId, turnUserId],
           });
