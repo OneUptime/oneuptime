@@ -181,7 +181,7 @@
  *              watches itself. "same": every monitor has what the template
  *              says. A sync brings the monitors what they lack: of all of
  *              them it is a change (POST /monitor-template-change/start) that
- *              runs for one read and is done at the next.
+ *              runs for three reads and is done at the next.
  *
  * A telemetry monitor's rule preview (POST /telemetry/<signal>/monitor-
  * preview) is answered with a steady count per window and one spike two
@@ -223,6 +223,7 @@ import { followLanguageForDates } from "Common/UI/Utils/DateDisplayLanguage";
 import TelemetryRulePreviewUtil from "Common/Types/Monitor/TelemetryRulePreview";
 import EN from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
 import { localeResources } from "../../SuiteHelpers/FixtureLocales";
+import { answerSharedNames } from "../../SuiteHelpers/SharedNameAnswers";
 import { answerUniqueNames } from "../../SuiteHelpers/UniqueNameAnswers";
 import { countByGroupOf } from "../../SuiteHelpers/CountByGroupAnswers";
 import MonitorViewLayout from "../../../App/FeatureSet/Dashboard/src/Pages/Monitor/View/Layout";
@@ -2790,12 +2791,12 @@ function templateDifferences() {
 let templateChange = null;
 
 /*
- * A read of the change: at a third of the way the first time, done the next,
- * when the monitors have what it brings.
+ * A read of the change: at a third of the way the first times, so that its
+ * progress can be seen, and then done, when the monitors have what it brings.
  */
 function readTemplateChange() {
   templateChange.reads += 1;
-  const isDone = templateChange.reads > 1;
+  const isDone = templateChange.reads > 3;
   const processed = isDone ? LINKED_MONITORS : Math.ceil(LINKED_MONITORS / 3);
 
   if (
@@ -2891,6 +2892,39 @@ function answerMonitorTemplate(method, path, body) {
     };
   }
   return undefined;
+}
+
+/*
+ * What the list of a template's monitors asks about its rows: when each was
+ * checked last and how long that took (#12427), and which of them share a
+ * name (#11021).
+ */
+function answerMonitorList(method, path, url) {
+  if (method === "POST" && path.endsWith("/monitor/list-telemetry")) {
+    return {
+      monitors: templateLinks.map((link, index) => {
+        return {
+          monitorId: link.id,
+          lastCheckedAt: ago((20 + 15 * index) * SECOND).toISOString(),
+          responseTimeInMs: 148 + 27 * index,
+        };
+      }),
+    };
+  }
+  if (method !== "GET") {
+    return null;
+  }
+  return answerSharedNames({
+    url,
+    kinds: [
+      {
+        modelType: Monitor,
+        records: () => {
+          return table(Monitor);
+        },
+      },
+    ],
+  });
 }
 
 fixture.monitors = Object.fromEntries(
@@ -3390,9 +3424,15 @@ ModelAPI.count = async (options) => {
   const known = knownTable(options.modelType, "count", {
     query: serialize(options.query),
   });
-  return (known?.records || []).filter((record) => {
+  const found = (known?.records || []).filter((record) => {
     return matches(record, options.query);
-  }).length;
+  });
+  // A template's monitors that no list here holds (?template=many) count too.
+  const unseen =
+    modelName === tableName(Monitor) && options.query?.monitorTemplateId
+      ? UNSEEN_LINKS.linked
+      : 0;
+  return found.length + unseen;
 };
 
 // The tiles over a list of monitors: their number by status, in one read.
@@ -4618,6 +4658,11 @@ async function handleApi(method, options) {
     if (answer) {
       return ok(answer);
     }
+  }
+
+  const ofTheList = answerMonitorList(method, parsed.pathname, url);
+  if (ofTheList) {
+    return ok(ofTheList);
   }
 
   /*
