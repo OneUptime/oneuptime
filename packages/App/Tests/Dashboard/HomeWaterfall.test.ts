@@ -20,7 +20,7 @@ import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
  * sources (the App suite runs in a plain Node environment): tolerant
  * patterns and structural extraction, never exact byte strings. The batch's
  * behaviour (seven reads in flight before any answers) is checked rendered
- * in Common/Tests/App/Dashboard/HomeOverviewStatsFirstRun.test.tsx.
+ * in Common/Tests/App/Dashboard/HomePage.test.tsx.
  */
 
 const APP_ROOT: string = path.join(__dirname, "..", "..");

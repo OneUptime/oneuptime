@@ -118,7 +118,13 @@ pub struct WorkflowEngineConfig {
     pub shared_memory: &'static SharedMemory,
     /// SSRF egress policy for API components and JS sandbox.
     pub ssrf_policy: SsrfPolicy,
+    /// Whether the metrics of the runs say which workflow ran ([`WORKFLOW_ATTRIBUTES_SETTING`]).
+    pub names_workflows_in_metrics: bool,
 }
+
+/// The setting that has OneUptime's own metrics of a workflow's runs name the workflow (#14848).
+/// Off unless an operator turns it on: each workflow of the server is then a series of its own.
+pub const WORKFLOW_ATTRIBUTES_SETTING: &str = "OPENTELEMETRY_WORKFLOW_ATTRIBUTES";
 
 /// The caps on a run's stored text (#14400): `WORKFLOW_MAX_LOG_CHARS` (the
 /// characters of its log kept, its head and tail, default 512 KiB) and
@@ -165,8 +171,8 @@ impl WorkflowEngineConfig {
 
     /// Builds a [`WorkflowEngineConfig`] reading `WORKFLOW_TIMEOUT_IN_MS`,
     /// `WORKFLOW_SCRIPT_TIMEOUT_IN_MS`, `WORKFLOW_MAX_LOG_CHARS`,
-    /// `WORKFLOW_MAX_RESUME_DATA_BYTES` and what webhooks may reach
-    /// (`ou_notifications::custom_channel::webhook_ssrf_policy`) from `lookup`
+    /// `WORKFLOW_MAX_RESUME_DATA_BYTES`, [`WORKFLOW_ATTRIBUTES_SETTING`] and what webhooks may
+    /// reach (`ou_notifications::custom_channel::webhook_ssrf_policy`) from `lookup`
     /// (`#14456` F3/F4, `#14459` F8, `#14400`).
     pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Self {
         let parse_u64 = |key: &str, default: u64| {
@@ -181,13 +187,16 @@ impl WorkflowEngineConfig {
             parse_u64("WORKFLOW_SCRIPT_TIMEOUT_IN_MS", DEFAULT_SCRIPT_TIMEOUT_MS);
         let ssrf_policy =
             ou_notifications::custom_channel::webhook_ssrf_policy_from_lookup(&lookup);
-        let limits_env = ou_config::EnvSource::from_pairs(
-            ["WORKFLOW_MAX_LOG_CHARS", "WORKFLOW_MAX_RESUME_DATA_BYTES"]
-                .into_iter()
-                .filter_map(|key| lookup(key).map(|value| (key, value))),
+        let env = ou_config::EnvSource::from_pairs(
+            [
+                "WORKFLOW_MAX_LOG_CHARS",
+                "WORKFLOW_MAX_RESUME_DATA_BYTES",
+                WORKFLOW_ATTRIBUTES_SETTING,
+            ]
+            .into_iter()
+            .filter_map(|key| lookup(key).map(|value| (key, value))),
         );
-        let (max_log_chars, max_resume_data_bytes) =
-            workflow_storage_limits(&limits_env, &mut Vec::new());
+        let (max_log_chars, max_resume_data_bytes) = workflow_storage_limits(&env, &mut Vec::new());
         Self {
             workflow_timeout_ms,
             script_timeout_ms,
@@ -197,6 +206,7 @@ impl WorkflowEngineConfig {
             max_settings_mb: MAX_SETTINGS_MB,
             shared_memory: &OF_ALL_RUNS,
             ssrf_policy,
+            names_workflows_in_metrics: env.is_switch_on(WORKFLOW_ATTRIBUTES_SETTING),
         }
     }
 
@@ -335,9 +345,16 @@ impl WorkflowEngine {
                 "live"
             };
             let started = Instant::now();
-            let mut cancelled = false;
-            let ran = self.run_request(req, job, &mut cancelled).await;
-            count_workflow_run(&ran, cancelled, mode, started);
+            let mut seen = RunSeen {
+                workflow_id: req.workflow_id.clone(),
+                ..RunSeen::default()
+            };
+            let ran = self.run_request(req, job, &mut seen).await;
+            let names_workflow = self.config.names_workflows_in_metrics;
+            count_workflow_run(&ran, &seen, mode, names_workflow, started);
+            if let Some(log) = ran.as_ref().ok().filter(|_| !seen.is_cancelled) {
+                self.store.note_end_of_run(log).await;
+            }
             ran
         })
     }
@@ -472,17 +489,29 @@ pub(super) fn kept_trigger_values(req: &ExecuteWorkflowRequest) -> JsValue {
     }
 }
 
+/// What a run shows of itself beside its log.
+#[derive(Debug, Default)]
+struct RunSeen {
+    /// Its workflow, by id, and by name once it is read.
+    workflow_id: String,
+    workflow_name: String,
+    /// Whether it did not go on: its workflow or project may not run, or another job had it.
+    is_cancelled: bool,
+}
+
 /// A workflow run counted in OneUptime's own metrics, as Node's `RunWorkflow` counted each
 /// (`recordWorkflowRunMetric`): by `outcome` (`success`, `error`, `timeout`, `suspended` while it
-/// waits, `cancelled` for a run that did not go on) and `mode` (`live`, `dry_run`, `test_run`).
+/// waits, `cancelled` for a run that did not go on) and `mode` (`live`, `dry_run`, `test_run`),
+/// and by its workflow where an operator asks for it ([`WORKFLOW_ATTRIBUTES_SETTING`]).
 fn count_workflow_run(
     ran: &Result<WorkflowLogRecord, WorkflowError>,
-    cancelled: bool,
+    seen: &RunSeen,
     mode: &str,
+    names_workflow: bool,
     started: Instant,
 ) {
     let outcome = match ran {
-        Ok(_) if cancelled => "cancelled",
+        Ok(_) if seen.is_cancelled => "cancelled",
         Ok(log) => match log.workflow_status {
             WorkflowStatus::Success => "success",
             WorkflowStatus::Error => "error",
@@ -495,11 +524,16 @@ fn count_workflow_run(
         },
         Err(_) => "error",
     };
+    let mut attributes = vec![("outcome", outcome), ("mode", mode)];
+    if names_workflow {
+        attributes.push(("workflow.id", &seen.workflow_id));
+        attributes.push(("workflow.name", &seen.workflow_name));
+    }
     automation::record(
         &automation::WORKFLOW_RUN_COUNT,
         &automation::WORKFLOW_RUN_DURATION,
         started.elapsed().as_secs_f64() * 1000.0,
-        &[("outcome", outcome), ("mode", mode)],
+        &attributes,
     );
 }
 

@@ -138,7 +138,7 @@ impl PgMonitorEvaluator {
             &mut probes,
             reporting_probe_id,
             &effective_step_id,
-            monitor.monitoring_interval.as_deref(),
+            (monitor_id, monitor.monitoring_interval.as_deref()),
             fence.map_or(Duration::ZERO, ProbeLastLogWriteFence::interval),
             now,
         );

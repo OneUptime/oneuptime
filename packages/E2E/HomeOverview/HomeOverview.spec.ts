@@ -11,6 +11,7 @@ import {
   HOME_OVERVIEW_PARTS,
   HOME_OVERVIEW_TOTALS,
 } from "Common/Types/Dashboard/DashboardHomeOverview";
+import { expectNoAxeViolations } from "../SuiteHelpers/Axe";
 import { expectCardsFit } from "../SuiteHelpers/CardBodyFit";
 import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
@@ -187,6 +188,7 @@ function stat(page: Page, key: string): Locator {
   return page.getByTestId(`home-stat-${key}`);
 }
 
+// What a cell says in place of a number, before there is anything to count.
 function statStatus(page: Page, key: string): Locator {
   return page.getByTestId(`home-stat-${key}-status`);
 }
@@ -195,13 +197,15 @@ interface StripCell {
   key: string;
   cellTop: number;
   numberTop: number;
-  statusTop: number;
+  nameTop: number;
+  // Beside its number, on a phone, a name of two lines is centred on it.
+  nameMiddle: number;
   clipped: boolean;
 }
 
 /*
- * Where each cell of the strip draws its number and status, and whether any
- * of its text is cut off ("...") or reaches past the cell.
+ * Where each cell of the strip draws its number and its name, and whether
+ * any of its text is cut off ("...") or reaches past the cell.
  */
 async function stripCells(page: Page): Promise<Array<StripCell>> {
   return page
@@ -211,6 +215,12 @@ async function stripCells(page: Page): Promise<Array<StripCell>> {
         element: Element | null,
       ): number => {
         return Math.round(element?.getBoundingClientRect().top ?? -1);
+      };
+      const middle: (element: Element | null) => number = (
+        element: Element | null,
+      ): number => {
+        const box: DOMRect | undefined = element?.getBoundingClientRect();
+        return box ? Math.round(box.top + box.height / 2) : -1;
       };
       const isClipped: (element: Element | null) => boolean = (
         element: Element | null,
@@ -223,8 +233,8 @@ async function stripCells(page: Page): Promise<Array<StripCell>> {
           .replace("home-stat-", "")
           .replace("-tile", "");
         const cell: Element | null = tile.closest("a");
-        const status: Element | null = tile.querySelector(
-          `[data-testid="home-stat-${key}-status"]`,
+        const name: Element | null = tile.querySelector(
+          `[data-testid="home-stat-${key}-label"]`,
         );
 
         return {
@@ -233,12 +243,13 @@ async function stripCells(page: Page): Promise<Array<StripCell>> {
           numberTop: top(
             tile.querySelector(`[data-testid="home-stat-${key}"]`),
           ),
-          statusTop: top(status),
+          nameTop: top(name),
+          nameMiddle: middle(name),
           clipped:
             isClipped(cell) ||
             isClipped(tile) ||
             isClipped(tile.firstElementChild) ||
-            isClipped(status?.querySelector("span") || null),
+            isClipped(name),
         };
       });
     });
@@ -255,7 +266,8 @@ async function whereIs(
 
 /*
  * The query of the address a link opened, read the way the list reads it:
- * each parameter's value decoded and parsed. Nothing, when there is none.
+ * each parameter's value decoded and parsed - but for ?filters=none, which
+ * is a word. Nothing, when there is none.
  */
 function listStateIn(search: string): Record<string, unknown> | null {
   const params: URLSearchParams = new URLSearchParams(search);
@@ -267,7 +279,9 @@ function listStateIn(search: string): Record<string, unknown> | null {
 
   return Object.fromEntries(
     names.map((name: string): [string, unknown] => {
-      return [name, JSON.parse(params.get(name) || "null")];
+      const value: string = params.get(name) || "null";
+
+      return [name, name === "filters" ? value : JSON.parse(value)];
     }),
   );
 }
@@ -283,11 +297,15 @@ interface ProductList {
   path: string;
   page: string;
   /*
-   * The list's own filters the link sets, decoded, when that list holds
-   * more than Home counted: the SLOs list's Status and Enabled chips.
+   * What the link says in the address, decoded: the SLOs list's Status and
+   * Enabled chips, as that list holds more than Home counted, and for a
+   * list that remembers its reader's filters, that it opens whole (#16266).
    */
   state: Record<string, unknown> | null;
 }
+
+// Home counted every record, so the list opens with every record.
+const WHOLE_LIST: Record<string, unknown> = { filters: "none" };
 
 // The SLOs list's chips that show the SLOs at risk, as its bar reads them.
 const SLOS_AT_RISK_STATE: Record<string, unknown> = {
@@ -306,21 +324,21 @@ const PRODUCT_LISTS: Array<ProductList> = [
     group: "incidents",
     path: `/dashboard/${PROJECT_ID}/incidents/unresolved`,
     page: "UNRESOLVED_INCIDENTS",
-    state: null,
+    state: WHOLE_LIST,
   },
   {
     stat: "active-alerts",
     group: "alerts",
     path: `/dashboard/${PROJECT_ID}/alerts/unresolved`,
     page: "UNRESOLVED_ALERTS",
-    state: null,
+    state: WHOLE_LIST,
   },
   {
     stat: "not-operational-monitors",
     group: "monitors",
     path: `/dashboard/${PROJECT_ID}/monitors/inoperational`,
     page: "MONITORS_INOPERATIONAL",
-    state: null,
+    state: WHOLE_LIST,
   },
   {
     stat: "ongoing-maintenance",
@@ -399,7 +417,7 @@ async function attentionGroups(page: Page): Promise<Array<string>> {
  */
 
 test.describe("a busy project", () => {
-  test("leads with the open incidents, in red, over the five numbers", async ({
+  test("leads with what the open incidents mean, in red, beside the five numbers", async ({
     page,
   }: {
     page: Page;
@@ -411,10 +429,10 @@ test.describe("a busy project", () => {
       "incidents",
     );
     await expect(page.getByTestId("home-health-headline")).toHaveText(
-      "2 active incidents",
+      "Your users are affected",
     );
     await expect(page.getByTestId("home-health-summary")).toHaveText(
-      "Your users are affected. Open an incident to see who is responding and to post updates.",
+      "Open an incident to see who is responding and to post updates.",
     );
     await expect(page.getByTestId("home-health-updated")).toHaveText(
       "Updated just now",
@@ -428,15 +446,10 @@ test.describe("a busy project", () => {
     // The disabled and the archived SLO are not counted.
     await expect(stat(page, "slos-needing-attention")).toHaveText("2");
 
-    await expect(statStatus(page, "active-incidents")).toHaveText(
-      "Needs attention",
-    );
-    await expect(statStatus(page, "ongoing-maintenance")).toHaveText(
-      "In progress",
-    );
-    await expect(statStatus(page, "slos-needing-attention")).toHaveText(
-      "Budget burning",
-    );
+    // Each number once in the strip: the words never repeat one (#16257).
+    expect(
+      (await page.getByTestId("home-project-health").innerText()).match(/\d+/g),
+    ).toEqual(["2", "3", "2", "1", "2"]);
 
     await screenshot(page, "home-busy");
   });
@@ -455,8 +468,10 @@ test.describe("a busy project", () => {
       "slos",
       "maintenance",
     ]);
-    // 2 incidents + 3 alerts + 2 monitors + 2 SLOs; maintenance is planned.
-    await expect(page.getByTestId("home-attention-total")).toHaveText("9 open");
+    // 2 incidents + 3 alerts + 2 monitors + 2 SLOs + 1 maintenance.
+    await expect(page.getByTestId("home-attention-filter-all")).toHaveText(
+      "All10",
+    );
 
     const incident: Locator = page
       .getByTestId("home-attention-row-incidents")
@@ -544,7 +559,7 @@ test.describe("a busy project", () => {
       }).toEqual({ pathname: list.path, state: list.state });
 
       await page.goBack();
-      await expect(page.getByTestId("home-attention-total")).toBeVisible();
+      await expect(page.getByTestId("home-attention-groups")).toBeVisible();
     }
   });
 
@@ -701,7 +716,7 @@ test.describe("a busy project", () => {
  * to the cards' edges (HOME_ROW_CARD_BODY_CLASS_NAME), each row padded back.
  */
 test.describe("Home's cards line up with their titles", () => {
-  test("Explore and the row under the health card, on a laptop and a phone; a tab's focus ring has room", async ({
+  test("Explore and the row under the status strip, on a laptop and a phone; a tab's focus ring has room", async ({
     page,
   }: {
     page: Page;
@@ -839,9 +854,6 @@ test.describe("the verdicts", () => {
     await openReady(page, "scenario=healthy");
 
     await expect(stat(page, "slos-needing-attention")).toHaveText("0");
-    await expect(statStatus(page, "slos-needing-attention")).toHaveText(
-      "Budgets healthy",
-    );
 
     await stat(page, "slos-needing-attention").click();
 
@@ -868,7 +880,7 @@ test.describe("the verdicts", () => {
       "needs-attention",
     );
     await expect(page.getByTestId("home-health-headline")).toHaveText(
-      "4 issues need attention",
+      "Something needs attention",
     );
     expect(await attentionGroups(page)).toEqual(["alerts", "monitors", "slos"]);
   });
@@ -881,10 +893,9 @@ test.describe("the verdicts", () => {
     await openReady(page, "scenario=maintenance");
 
     await expect(page.getByTestId("home-health-headline")).toHaveText(
-      "1 maintenance event in progress",
+      "Maintenance is in progress",
     );
     expect(await attentionGroups(page)).toEqual(["maintenance"]);
-    await expect(page.getByTestId("home-attention-total")).toHaveCount(0);
   });
 
   test("a new project: Home is its quickstart, and nothing else", async ({
@@ -965,9 +976,7 @@ test.describe("the verdicts", () => {
   }) => {
     await openReady(page, "scenario=many");
 
-    await expect(page.getByTestId("home-health-headline")).toHaveText(
-      "9 active incidents",
-    );
+    await expect(stat(page, "active-incidents")).toHaveText("9");
     await expect(page.getByTestId("home-attention-row-incidents")).toHaveCount(
       5,
     );
@@ -2048,7 +2057,7 @@ test.describe("failures and Refresh", () => {
     await page.getByTestId("home-health-try-again").click();
 
     await expect(page.getByTestId("home-health-headline")).toHaveText(
-      "2 active incidents",
+      "Your users are affected",
     );
   });
 
@@ -2101,7 +2110,7 @@ test.describe("failures and Refresh", () => {
     expect(refreshed.parts).toEqual([...HOME_OVERVIEW_PARTS]);
     expect(refreshed.totals).toEqual([...HOME_OVERVIEW_TOTALS]);
     await expect(page.getByTestId("home-health-headline")).toHaveText(
-      "2 active incidents",
+      "Your users are affected",
     );
   });
 });
@@ -2208,7 +2217,7 @@ test.describe("screens and themes", () => {
     await screenshot(page, "home-mobile");
   });
 
-  test("768px: one column, the strip two to a row", async ({
+  test("768px: one column, the strip's numbers on one row under its words", async ({
     page,
   }: {
     page: Page;
@@ -2218,14 +2227,14 @@ test.describe("screens and themes", () => {
 
     await expectNoSidewaysScroll(page);
 
-    const [first, second, third] = (await boxesInOneFrame([
+    const [words, first, last] = (await boxesInOneFrame([
+      page.getByTestId("home-health-headline"),
       stat(page, "active-incidents"),
-      stat(page, "active-alerts"),
-      stat(page, "not-operational-monitors"),
+      stat(page, "slos-needing-attention"),
     ])) as [FrameBox, FrameBox, FrameBox];
 
-    expect(Math.abs(first.y - second.y)).toBeLessThan(2);
-    expect(third.y).toBeGreaterThan(first.y + 10);
+    expect(first.y).toBeGreaterThan(words.y + words.height);
+    expect(Math.abs(first.y - last.y)).toBeLessThan(2);
 
     await screenshot(page, "home-tablet");
   });
@@ -2239,7 +2248,7 @@ test.describe("screens and themes", () => {
 
     // The words come from de.json, the times from Intl in German.
     await expect(page.getByTestId("home-health-headline")).toHaveText(
-      "2 aktive Vorfälle",
+      "Ihre Benutzer sind betroffen",
     );
     await expect(page.getByTestId("home-health-updated")).not.toHaveText(
       "Updated just now",
@@ -2271,10 +2280,10 @@ test.describe("screens and themes", () => {
     page: Page;
   }) => {
     /*
-     * "Erfordert Aufmerksamkeit" and "Nicht betriebsbereite Monitore" take two
-     * lines where the English takes one. They wrap rather than end in "...",
-     * and the cells beside them keep their numbers and statuses on the same
-     * line, at every width.
+     * "Nicht betriebsbereite Monitore" takes two lines or three where the
+     * English takes one or two. It wraps rather than ends in "...", and the
+     * cells beside it keep their numbers and names on the same line, at every
+     * width.
      */
     for (const width of [1440, 768, 390]) {
       await page.setViewportSize({ width, height: 1000 });
@@ -2293,7 +2302,9 @@ test.describe("screens and themes", () => {
 
         if (
           cell.numberTop !== first.numberTop ||
-          cell.statusTop !== first.statusTop
+          (width < 768
+            ? Math.abs(cell.nameMiddle - first.nameMiddle) > 1
+            : cell.nameTop !== first.nameTop)
         ) {
           outOfLine.push(cell.key);
         }
@@ -2323,10 +2334,9 @@ test.describe("screens and themes", () => {
 
     // A compound longer than the cell is wide, as a translation can have.
     await page
-      .getByTestId("home-stat-not-operational-monitors-tile")
-      .evaluate((tile: Element): void => {
-        tile.firstElementChild!.textContent =
-          "Bereitschaftsrichtlinienverwaltungsübersicht";
+      .getByTestId("home-stat-not-operational-monitors-label")
+      .evaluate((name: Element): void => {
+        name.textContent = "Bereitschaftsrichtlinienverwaltungsübersicht";
       });
 
     const clipped: Array<string> = (await stripCells(page))
@@ -2374,7 +2384,494 @@ test.describe("screens and themes", () => {
 
 /*
  * ---------------------------------------------------------------------------
- * The row under the health card
+ * The status strip
+ * ---------------------------------------------------------------------------
+ *
+ * Home led with a red card, "6 active incidents", over a row of cards that
+ * said "Active incidents 6 - Needs attention" (#16257): on a laptop the two
+ * took the place of the list people came for. One strip says it once: the
+ * words, and beside them - under them, where there is no room - a number for
+ * each kind, each a link to its list.
+ */
+
+interface Look {
+  label: string;
+  query: string;
+}
+
+const LOOKS: Array<Look> = [
+  { label: "in English", query: "" },
+  { label: "in the dark theme", query: "theme=dark" },
+  { label: "in German", query: "lang=de" },
+  { label: "in Persian, dark, right to left", query: "lang=fa&theme=dark" },
+];
+
+// The most the strip may take of a screen of this width, in any language.
+const STRIP_HEIGHTS: Array<{ width: number; height: number; most: number }> = [
+  { width: 1440, height: 900, most: 100 },
+  { width: 1280, height: 800, most: 100 },
+  { width: 1024, height: 768, most: 176 },
+  { width: 768, height: 1024, most: 192 },
+  { width: 390, height: 844, most: 330 },
+  { width: 320, height: 640, most: 380 },
+];
+
+test.describe("the status strip", () => {
+  for (const look of LOOKS) {
+    test(`${look.label}: at every width it is short, whole and readable, and names lie beside or under their numbers`, async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      for (const size of STRIP_HEIGHTS) {
+        await page.setViewportSize({ width: size.width, height: size.height });
+        await openReady(page, look.query);
+
+        const at: string = `at ${size.width}px, ${look.label}`;
+        const strip: Locator = page.getByTestId("home-project-health");
+        const [box, words, number] = (await boxesInOneFrame([
+          strip,
+          page.getByTestId("home-health-headline"),
+          stat(page, "active-incidents"),
+        ])) as [FrameBox, FrameBox, FrameBox];
+
+        expect(box.height, at).toBeLessThanOrEqual(size.most);
+
+        // Beside the words from xl up, under them below it.
+        if (size.width >= 1280) {
+          expect(Math.abs(number.y - words.y), at).toBeLessThan(12);
+        } else {
+          expect(number.y, at).toBeGreaterThan(words.y + words.height);
+        }
+
+        const cells: Array<StripCell> = await stripCells(page);
+
+        expect(cells, at).toHaveLength(5);
+        expect(
+          cells
+            .filter((cell: StripCell): boolean => {
+              return cell.clipped;
+            })
+            .map((cell: StripCell): string => {
+              return cell.key;
+            }),
+          at,
+        ).toEqual([]);
+
+        await expectNoAxeViolations(page, {
+          include: ['[data-testid="home-project-health"]'],
+          message: at,
+        });
+        await expectNoSidewaysScroll(page, { message: at });
+        await screenshot(
+          page,
+          `home-strip-${look.query.replace(/[^a-z]+/g, "-") || "en"}-${size.width}`,
+          { fullPage: false },
+        );
+      }
+    });
+  }
+
+  test("filtered by owner: whose numbers these are, in the strip, and each opens its list for the same owner", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    const mine: string = encodeURIComponent(
+      JSON.stringify({ selectedOwnerKeys: ["me"], ownerOperator: "is" }),
+    );
+
+    for (const width of [1280, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      await openReady(page, `home-facets=${mine}`);
+
+      await expect(page.getByTestId("home-health-headline")).toHaveText(
+        "Your users are affected",
+      );
+      await expect(page.getByTestId("home-health-owner-scope")).toHaveText(
+        "Counting only what matches the owner filter.",
+      );
+      await expect(stat(page, "active-incidents")).toHaveText("1");
+      await expect(stat(page, "active-alerts")).toHaveText("1");
+      await expect(stat(page, "not-operational-monitors")).toHaveText("1");
+      await expect(stat(page, "ongoing-maintenance")).toHaveText("0");
+      await expect(stat(page, "slos-needing-attention")).toHaveText("0");
+      await expectNoSidewaysScroll(page);
+      await screenshot(page, `home-strip-owner-${width}`, { fullPage: false });
+    }
+
+    await stat(page, "active-alerts").click();
+    await expect(page.getByTestId("stub-page")).toHaveAttribute(
+      "data-page",
+      "UNRESOLVED_ALERTS",
+    );
+    expect(listStateIn((await whereIs(page)).search)).toEqual({
+      "alerts-table-facets": {
+        selectedOwnerKeys: ["me"],
+        ownerOperator: "is",
+      },
+    });
+  });
+
+  test("what needs attention is on the first screen: its first incident on a laptop, its title on a phone", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await openReady(page);
+    await expect(
+      page.getByTestId("home-attention-row-incidents").first(),
+    ).toBeInViewport({ ratio: 1 });
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openReady(page);
+    await expect(
+      page.getByRole("heading", { name: "Needs attention", exact: true }),
+    ).toBeInViewport({ ratio: 1 });
+  });
+
+  test("nothing jumps: the strip that loads is as tall as the strip that has loaded", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    for (const size of [
+      { width: 1280, height: 800 },
+      { width: 390, height: 844 },
+    ]) {
+      await page.setViewportSize(size);
+      await openReady(page);
+
+      const loaded: number = (await page
+        .getByTestId("home-project-health")
+        .boundingBox())!.height;
+
+      await open(page, "hold=overview");
+      await expect(page.getByTestId("home-health-loading")).toBeVisible();
+
+      const loading: number = (await page
+        .getByTestId("home-project-health")
+        .boundingBox())!.height;
+
+      expect(Math.abs(loaded - loading), `at ${size.width}px`).toBeLessThan(4);
+    }
+  });
+
+  test("each number and its name are one link, with a ring for the keyboard", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openReady(page);
+
+    const link: Locator = page
+      .getByTestId("home-overview-stats")
+      .getByRole("link", { name: "3 Active alerts" });
+
+    await expect(link).toBeVisible();
+    // Tab, not focus(): the ring is the keyboard's (:focus-visible).
+    await page.getByTestId("home-health-refresh").focus();
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Tab");
+    await expect(link).toBeFocused();
+    await expect(link).not.toHaveCSS("box-shadow", "none");
+    await screenshot(page, "home-strip-focus", { fullPage: false });
+
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("stub-page")).toHaveAttribute(
+      "data-page",
+      "UNRESOLVED_ALERTS",
+    );
+  });
+});
+
+/*
+ * Whose each row of Needs attention is, and whether somebody is on it yet
+ * (#16255), from a wide desktop to a small phone.
+ */
+interface AttentionRowBox {
+  title: string;
+  height: number;
+  // How much of the row its name has, at least.
+  titleShare: number;
+  // What does not fit where it is drawn: only a name may end in "...".
+  cut: Array<string>;
+}
+
+async function attentionRowBoxes(page: Page): Promise<Array<AttentionRowBox>> {
+  return page
+    .locator(
+      '[data-testid="home-needs-attention"] [data-testid^="home-attention-row-"][data-id]',
+    )
+    .evaluateAll((rows: Array<Element>): Array<AttentionRowBox> => {
+      return rows.map((row: Element): AttentionRowBox => {
+        const link: Element = row.closest("a")!;
+        const title: Element = row.querySelector(".truncate")!;
+        const edge: DOMRect = link.getBoundingClientRect();
+
+        return {
+          title: title.textContent || "",
+          height: edge.height,
+          titleShare: title.getBoundingClientRect().width / edge.width,
+          cut: [
+            "home-attention-row-pill",
+            "home-attention-row-yours",
+            "home-attention-row-owner",
+          ].filter((testId: string): boolean => {
+            const part: Element | null = row.querySelector(
+              `[data-testid="${testId}"]`,
+            );
+
+            if (!part) {
+              return false;
+            }
+
+            const box: DOMRect = part.getBoundingClientRect();
+
+            return (
+              box.width === 0 || box.left < edge.left || box.right > edge.right
+            );
+          }),
+        };
+      });
+    });
+}
+
+test.describe("whose each row is", () => {
+  for (const look of LOOKS) {
+    test(`${look.label}: at every width a row is short, and its name comes before whose it is`, async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      for (const width of [1440, 1280, 1024, 768, 390, 320]) {
+        await page.setViewportSize({ width, height: 1000 });
+        await openReady(
+          page,
+          ["scenario=many", look.query].filter(Boolean).join("&"),
+        );
+
+        const at: string = `at ${width}px, ${look.label}`;
+        const rows: Array<AttentionRowBox> = await attentionRowBoxes(page);
+
+        // Five incidents, three alerts, two monitors, two SLOs, one maintenance.
+        expect(rows, at).toHaveLength(13);
+
+        for (const row of rows) {
+          expect(row.cut, `${row.title} ${at}`).toEqual([]);
+          expect(row.height, `${row.title} ${at}`).toBeLessThanOrEqual(
+            width < 640 ? 96 : 66,
+          );
+          expect(row.titleShare, `${row.title} ${at}`).toBeGreaterThan(0.4);
+        }
+
+        await expectNoAxeViolations(page, {
+          include: ['[data-testid="home-needs-attention"]'],
+          message: at,
+        });
+        await expectNoSidewaysScroll(page, { message: at });
+        await page.getByTestId("home-needs-attention").scrollIntoViewIfNeeded();
+        await screenshot(
+          page,
+          `home-rows-${look.query.replace(/[^a-z]+/g, "-") || "en"}-${width}`,
+        );
+      }
+    });
+  }
+
+  test("the owner's name, how many more, and Yours on what is theirs or pages them", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openReady(page);
+
+    const alerts: Locator = page.getByTestId("home-attention-row-alerts");
+
+    // Nobody is on the first two; the newest one has been picked up.
+    await expect(alerts).toHaveText([
+      /^Disk 85% full on logs-2/,
+      /^Error rate above 2% on Search service/,
+      /^CPU above 90% on orders-db-1/,
+    ]);
+
+    const [disk, search, cpu]: [Locator, Locator, Locator] = [
+      alerts.nth(0),
+      alerts.nth(1),
+      alerts.nth(2),
+    ];
+
+    await expect(disk.getByTestId("home-attention-row-owner")).toHaveAttribute(
+      "title",
+      "Maya Chen, Platform",
+    );
+    await expect(disk.getByText("+1", { exact: true })).toBeVisible();
+    await expect(disk.getByTestId("home-attention-row-yours")).toBeVisible();
+
+    // Nobody's, but it pages a policy she is on duty for.
+    await expect(search.getByTestId("home-attention-row-owner")).toHaveText(
+      "No owner",
+    );
+    await expect(search.getByTestId("home-attention-row-yours")).toBeVisible();
+
+    await expect(cpu.getByTestId("home-attention-row-owner")).toHaveAttribute(
+      "title",
+      "Platform",
+    );
+    await expect(cpu.getByTestId("home-attention-row-yours")).toHaveCount(0);
+
+    // Bold while nobody is on it, plain once somebody is.
+    await expect(
+      disk.getByText("Disk 85% full on logs-2", { exact: true }),
+    ).toHaveCSS("font-weight", "600");
+    await expect(
+      cpu.getByText("CPU above 90% on orders-db-1", { exact: true }),
+    ).toHaveCSS("font-weight", "400");
+  });
+
+  test("an older one nobody is on is never hidden behind newer ones somebody is on", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openReady(page, "scenario=many");
+
+    const incidents: Locator = page.getByTestId("home-attention-row-incidents");
+
+    await expect(incidents).toHaveCount(5);
+    // Acknowledged, and newer than all but one of the five.
+    await expect(
+      incidents.filter({
+        hasText: "Elevated latency on payment authorizations",
+      }),
+    ).toHaveCount(0);
+  });
+
+  test("the pointer finds why a row is theirs", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openReady(page);
+    await page
+      .getByTestId("home-attention-row-incidents")
+      .first()
+      .getByTestId("home-attention-row-yours")
+      .hover();
+
+    await expect(
+      page.getByText(
+        "You or one of your teams owns it, you hold a role on it, or you are on call for it.",
+      ),
+    ).toBeVisible();
+    await screenshot(page, "home-rows-why-yours", { fullPage: false });
+  });
+});
+
+/*
+ * Home opens as its reader left it (#16266): on the owner and on the kind of
+ * open work they picked, both in plain sight, with one click to clear them.
+ */
+test.describe("Home, opened again", () => {
+  const ownerChip: (page: Page) => Locator = (page: Page): Locator => {
+    return page
+      .getByTestId("facet-filter-bar")
+      .getByRole("button", { name: /^Owner(?:$| \u00B7)/ });
+  };
+
+  async function pickMe(page: Page): Promise<void> {
+    await ownerChip(page).click();
+    await page
+      .getByRole("listbox")
+      .getByRole("option", { name: "Me", exact: true })
+      .click();
+    // More than one can be picked, so the list closes on a click beside it.
+    await page.mouse.click(5, 5);
+    await expect(page.getByRole("listbox")).toHaveCount(0);
+  }
+
+  test("filtered by owner, it says so and offers to clear it, on a laptop and on a phone", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openReady(page);
+    await expect(stat(page, "active-incidents")).toHaveText("2");
+    await pickMe(page);
+    await expect(stat(page, "active-incidents")).toHaveText("1");
+
+    for (const width of [1280, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      await openReady(page);
+
+      await expect(ownerChip(page)).toHaveAccessibleName(/^Owner \u00B7 Me/);
+      await expect(ownerChip(page)).toBeInViewport({ ratio: 1 });
+      await expect(
+        page.getByTestId("facet-filter-bar-clear-all"),
+      ).toBeInViewport({ ratio: 1 });
+      await expect(stat(page, "active-incidents")).toHaveText("1");
+      await expect(page.getByTestId("home-health-owner-scope")).toBeVisible();
+      await expectNoSidewaysScroll(page);
+      await screenshot(page, `home-remembered-${width}`, { fullPage: false });
+    }
+
+    await page.getByTestId("facet-filter-bar-clear-all").click();
+    await expect(stat(page, "active-incidents")).toHaveText("2");
+    await openReady(page);
+    await expect(stat(page, "active-incidents")).toHaveText("2");
+    await expect(page.getByTestId("facet-filter-bar-clear-all")).toHaveCount(0);
+  });
+
+  test("the kind of open work picked is still picked, and All forgets it", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openReady(page);
+    await page.getByTestId("home-attention-filter-alerts").click();
+    await expect(page.getByTestId("home-attention-row-incidents")).toHaveCount(
+      0,
+    );
+
+    await openReady(page);
+    await expect(
+      page.getByTestId("home-attention-filter-alerts"),
+    ).toHaveAttribute("aria-pressed", "true");
+    await expect(
+      page.getByTestId("home-attention-row-alerts").first(),
+    ).toBeVisible();
+    await expect(page.getByTestId("home-attention-row-incidents")).toHaveCount(
+      0,
+    );
+
+    await page.getByTestId("home-attention-filter-all").click();
+    await openReady(page);
+    await expect(
+      page.getByTestId("home-attention-row-incidents").first(),
+    ).toBeVisible();
+  });
+
+  test("a link to Home shows what it says, and leaves alone what is remembered", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openReady(page);
+    await pickMe(page);
+    await expect(stat(page, "active-incidents")).toHaveText("1");
+
+    await openReady(page, "filters=none");
+    await expect(stat(page, "active-incidents")).toHaveText("2");
+
+    await openReady(page);
+    await expect(stat(page, "active-incidents")).toHaveText("1");
+  });
+});
+
+/*
+ * ---------------------------------------------------------------------------
+ * The row under the status strip
  * ---------------------------------------------------------------------------
  *
  * "We have quite a bit of empty space between cards." From xl up, Needs
@@ -2408,7 +2905,7 @@ async function openSettled(page: Page, query: string): Promise<void> {
     "loading",
     { timeout: 30000 },
   );
-  // Skeletons: the health card's, the strip's, the list's and the cards'.
+  // Skeletons: the strip's, the list's and the cards'.
   await expect(page.locator('[data-testid$="-loading"]')).toHaveCount(0);
   /*
    * One-shot entrance animations (ou-animate-fade-in / ou-animate-panel-in,

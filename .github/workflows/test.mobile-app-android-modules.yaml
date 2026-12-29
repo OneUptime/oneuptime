@@ -1,0 +1,91 @@
+name: MobileApp Android Modules
+
+# The app's own native Android modules (packages/MobileApp/modules) are Kotlin
+# whose tests nothing else here runs, and a change to one of them starts no
+# other native build: the app's binaries are built by hand, for a release. One
+# of them rings on-call pages. So they are compiled the way the app's build
+# does it, and their JVM tests run, for a change to them or to what they are
+# built from.
+on:
+  pull_request:
+    paths:
+      - "packages/MobileApp/modules/**"
+      - "packages/MobileApp/plugins/**"
+      - "packages/MobileApp/app.config.js"
+      - "packages/MobileApp/app.json"
+      - "packages/MobileApp/package.json"
+      - "packages/MobileApp/package-lock.json"
+      - ".github/workflows/test.mobile-app-android-modules.yaml"
+  push:
+    branches:
+      - main
+    paths:
+      - "packages/MobileApp/modules/**"
+      - "packages/MobileApp/plugins/**"
+      - "packages/MobileApp/app.config.js"
+      - "packages/MobileApp/app.json"
+      - "packages/MobileApp/package.json"
+      - "packages/MobileApp/package-lock.json"
+      - ".github/workflows/test.mobile-app-android-modules.yaml"
+  workflow_dispatch:
+
+# Read-only: this job checks out the code, compiles and tests it, nothing more.
+permissions:
+  contents: read
+
+# A pull request's newer commit supersedes its run in flight. A run on main
+# finishes: it also writes the Gradle cache that pull requests read.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: Compile and unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: packages/MobileApp/package-lock.json
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-strict-match: true
+
+      - name: Install MobileApp dependencies
+        uses: ./.github/actions/npm-install
+        with:
+          working-directory: packages/MobileApp
+
+      - name: Generate native Android project
+        run: cd packages/MobileApp && npx expo prebuild --platform android --no-install
+
+      # :expo:compileReleaseKotlin compiles the list of modules Expo links into
+      # the app, which names both of these.
+      - name: Compile the modules and run their tests
+        run: >-
+          cd packages/MobileApp/android && ./gradlew
+          :page-alarm:testReleaseUnitTest
+          :window-posture:testReleaseUnitTest
+          :expo:compileReleaseKotlin
+          --no-daemon --stacktrace
+
+      - name: Keep the reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mobile-app-android-modules-reports
+          path: packages/MobileApp/modules/*/android/build/reports
+          if-no-files-found: ignore
+          retention-days: 7

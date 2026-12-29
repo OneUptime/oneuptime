@@ -28,6 +28,7 @@ const IncidentsPage: FunctionComponent<
 
   return (
     <IncidentsTable
+      remembersFilters={true}
       query={{
         projectId: ProjectUtil.getCurrentProjectId()!,
         currentIncidentStateId: new Includes(

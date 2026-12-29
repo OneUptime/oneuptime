@@ -534,6 +534,8 @@ const ProductAnalyticsPeopleCard: FunctionComponent<
           totalItemsCount={pageSize * (pageNumber - 1) + rows.length}
           itemsOnPage={pageSize}
           hasMore={Boolean(people?.hasMore)}
+          // The route never says how many people there are, past the last too.
+          isSequential={true}
           paginationDataTestId="product-analytics-people-pagination"
           onNavigateToPage={(next: number, itemsOnPage: number): void => {
             if (itemsOnPage !== pageSize) {

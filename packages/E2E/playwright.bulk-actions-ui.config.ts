@@ -10,7 +10,9 @@ import path from "path";
  * deletes and creates it records (and, on request, refuses or holds). What
  * jsdom cannot show is checked here: the menus opening where they do, the
  * dialogs fitting a phone, the tooltip on a locked action, dark mode, and a
- * bulk run's progress dialog while the run goes on (BulkRuns.spec.ts).
+ * bulk run's progress dialog while the run goes on (BulkRuns.spec.ts). And a
+ * workflow that is failing, in its list and on its own page
+ * (FailingWorkflows.spec.ts).
  *
  * The Enterprise Licenses specs need ee/ and are skipped without it.
  */
@@ -22,6 +24,7 @@ export default defineConfig({
     "BulkActions.spec.ts",
     "EnterpriseLicenses.spec.ts",
     "BulkRuns.spec.ts",
+    "FailingWorkflows.spec.ts",
   ],
   fullyParallel: false,
   workers: 1,

@@ -68,11 +68,6 @@ const OTHERS: NotificationItem = item(
   NotificationBellSection.WaitingForOthers,
   { count: 12, alertType: HeaderAlertType.WARNING },
 );
-const ON_DUTY: NotificationItem = item(
-  "oncall",
-  NotificationBellSection.OnCall,
-  { alertType: HeaderAlertType.SUCCESS },
-);
 const EXCEPTIONS: NotificationItem = item(
   "exceptions",
   NotificationBellSection.InThisProject,
@@ -126,7 +121,6 @@ describe("the mark on the bell", () => {
       getNotificationBellBadge([
         INCIDENTS,
         OTHERS,
-        ON_DUTY,
         SETUP,
         EXCEPTIONS,
         INVITATION,
@@ -146,21 +140,20 @@ describe("the mark on the bell", () => {
       count: null,
       alertType: HeaderAlertType.WARNING,
     });
-    expect(getNotificationBellBadge([ON_DUTY, SETUP])).toEqual({
+    expect(getNotificationBellBadge([SETUP])).toEqual({
       count: null,
       alertType: HeaderAlertType.WARNING,
     });
   });
 
   test("what is only to read is a gray dot", () => {
-    expect(getNotificationBellBadge([ON_DUTY, INVITATION])).toEqual({
+    expect(getNotificationBellBadge([INVITATION])).toEqual({
       count: null,
       alertType: HeaderAlertType.INFO,
     });
   });
 
-  test("being on duty marks nothing, and neither does nothing", () => {
-    expect(getNotificationBellBadge([ON_DUTY])).toBeNull();
+  test("nothing marks nothing", () => {
     expect(getNotificationBellBadge([])).toBeNull();
   });
 
@@ -234,7 +227,6 @@ describe("the panel", () => {
       drawBell([
         INVITATION,
         EXCEPTIONS,
-        ON_DUTY,
         { ...SETUP, onDismiss: () => {} },
         OTHERS,
         INCIDENTS,
@@ -266,9 +258,8 @@ describe("the panel", () => {
         return button.getAttribute("data-testid") || "";
       });
 
-    // The duty first, as it was given, then the setup item and its Hide.
+    // The setup item, then its Hide.
     expect(opened).toEqual([
-      "notification-bell-item-oncall",
       "notification-bell-item-setup",
       "notification-bell-item-setup-dismiss",
     ]);

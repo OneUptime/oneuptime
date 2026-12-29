@@ -93,7 +93,7 @@ pub(super) async fn handle_get_list(
                 return Ok(list_csv_response(rows_to_csv(&select, &[])));
             }
             let list_data: ListData<Value> =
-                ListData::new(Vec::new(), skip, skip, limit).with_has_more(false);
+                ListData::new(Vec::new(), 0, skip, limit).with_has_more(false);
             return Ok((StatusCode::OK, Json(list_data)).into_response());
         }
         let selects_hidden = select.is_empty()
@@ -132,6 +132,12 @@ pub(super) async fn handle_get_list(
         }
     }
 
+    // An empty first page is an empty list. A later one lies past the end, wherever that is.
+    let count_past_the_end = (skip > 0).then(|| CountRequest {
+        query: query.clone(),
+        group_by: group_by.clone(),
+        exact: true,
+    });
     let overfetch_limit = limit.saturating_add(1);
     let gen = StatementGenerator::new(table, state.client.database());
     let mut compiled = gen.to_find_statement(&FindRequest {
@@ -200,10 +206,15 @@ pub(super) async fn handle_get_list(
         serialize_analytics_row_for_wire(table, row);
     }
 
-    let lower_bound = skip
-        .saturating_add(rows.len() as u64)
-        .saturating_add(u64::from(has_more));
-    let list_data = ListData::new(rows, lower_bound, skip, limit).with_has_more(has_more);
+    // A page has seen every row up to its last, and one more when others follow. A page past the
+    // end has seen none, so they are counted: whoever asked for it learns where the list ends.
+    let count = match count_past_the_end.filter(|_| rows.is_empty() && !has_more) {
+        Some(request) => count_rows(&state, table, &request).await?,
+        None => skip
+            .saturating_add(rows.len() as u64)
+            .saturating_add(u64::from(has_more)),
+    };
+    let list_data = ListData::new(rows, count, skip, limit).with_has_more(has_more);
     Ok((StatusCode::OK, Json(list_data)).into_response())
 }
 
@@ -360,16 +371,22 @@ pub(super) async fn handle_count(
         exact,
     };
 
-    let compiled = compile_count(table, state.client.database(), &count_req)?;
+    let count = count_rows(&state, table, &count_req).await?;
+    Ok((StatusCode::OK, Json(json!({ "count": count }))).into_response())
+}
 
+/// How many rows of `table` match `request`, whose query is held to its reader already.
+async fn count_rows(
+    state: &AnalyticsApiState,
+    table: &ChTableDescriptor,
+    request: &CountRequest,
+) -> Result<u64, RouteError> {
+    let compiled = compile_count(table, state.client.database(), request)?;
     let rows = state
         .client
         .query_statement_json_values(&compiled.statement, &compiled.settings)
-        .await
-        .map_err(RouteError::from)?;
-
-    let count = count_in_answer(&rows).unwrap_or(0);
-    Ok((StatusCode::OK, Json(json!({ "count": count }))).into_response())
+        .await?;
+    Ok(count_in_answer(&rows).unwrap_or(0))
 }
 
 /// The statement a count of `table` runs, as the count route compiles it: spans and logs

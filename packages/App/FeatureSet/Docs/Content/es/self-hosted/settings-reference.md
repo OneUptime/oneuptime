@@ -887,6 +887,7 @@ En Kubernetes, un ajuste definido de forma distinta para distintas partes de One
 | `GLOBAL_PROBE_1_PROMETHEUS_PORT` |  | text |  |  | npm start / helm upgrade |
 | `GLOBAL_PROBE_2_PROMETHEUS_PORT` |  | text |  |  | npm start / helm upgrade |
 | `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` | Record what OneUptime AI's own calls said - the system prompt, the messages, the tool calls and their results, and the answer - in the telemetry sent above,... | true or false |  | `openTelemetryExporter.captureAiMessageContent` | npm start / helm upgrade |
+| `OPENTELEMETRY_WORKFLOW_ATTRIBUTES` | Names the workflow in OneUptime's own metrics of workflow runs, so an alert outside OneUptime can tell which one failed. | true or false |  | `openTelemetryExporter.workflowAttributes` | npm start / helm upgrade |
 | `PUBLIC_OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT` | Optional browser RUM exporter configuration. | text |  | `browserOpenTelemetryExporter.endpoint` | npm start / helm upgrade |
 | `PUBLIC_OPENTELEMETRY_EXPORTER_OTLP_BROWSER_INGESTION_KEY` |  | text |  | `browserOpenTelemetryExporter.browserIngestionKey` | npm start / helm upgrade |
 | `ENABLE_QUEUE_DASHBOARD` | Queue Dashboard When enabled, exposes the queue inspector UI at `/worker/inspect/queue/<QUEUE_DASHBOARD_SECRET>`. | true or false | `false` | `queueDashboard.enabled` | npm start / helm upgrade |
@@ -916,6 +917,7 @@ En Kubernetes, un ajuste definido de forma distinta para distintas partes de One
 | `MICROSOFT_TEAMS_MEETINGS_APP_TENANT_ID` |  | text |  | `microsoftTeamsMeetingsApp.tenantId` | npm start / helm upgrade |
 | `CLOUD_CONNECT_AWS_ACCESS_KEY_ID` | Cloud &gt; Connect. | a secret |  | `cloudConnect.aws.accessKeyId` | npm start / helm upgrade |
 | `CLOUD_CONNECT_AWS_SECRET_ACCESS_KEY` |  | a secret |  | `cloudConnect.aws.secretAccessKey` | npm start / helm upgrade |
+| `SECURITY_EVENT_CONNECTIONS_ALLOW_SERVER_AWS_IDENTITY` | Whether AWS Security Hub connections (Security Events &gt; Connections) may sign in as this server's own AWS identity, so that no access key is stored. | true or false | `false` | `securityEventConnections.allowServerAwsIdentity` | npm start / helm upgrade |
 | `GITHUB_APP_ID` | GitHub App Configuration Create a GitHub App at https://github.com/settings/apps Required for connecting GitHub repositories to OneUptime The GitHub App must... | text |  | `gitHubApp.id` | npm start / helm upgrade |
 | `GITHUB_APP_NAME` |  | text |  | `gitHubApp.name` | npm start / helm upgrade |
 | `GITHUB_APP_CLIENT_ID` |  | text |  | `gitHubApp.clientId` | npm start / helm upgrade |

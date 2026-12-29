@@ -45,57 +45,36 @@ OneUptime 是一個開源的可觀測性平台。它檢查你的網站、API 和
 - **[工作流程和運行手冊](https://oneuptime.com/docs/zh-TW/workflows/index)**：把例行工作自動化，並連接 Jira、ServiceNow 以及你的團隊已在使用的其他工具。
 - **[OneUptime AI](https://oneuptime.com/docs/zh-TW/ai/ai-sre)**：調查新的事件和警示，並發布附有出處的根本原因分析。開啟修正後，它可以開啟一個包含修正的拉取請求，交給你的團隊審查。
 - **[API、CLI 和 Terraform](https://oneuptime.com/docs/zh-TW/api-reference/api-reference)**：從你的指令碼和 CI 自動化 OneUptime，並以程式碼管理監測器、狀態頁面和待命。
-- **[MCP 伺服器](https://oneuptime.com/docs/zh-TW/ai/mcp-server)** (`https://oneuptime.com/mcp`)：連接 Claude、Cursor、搭配 GitHub Copilot 的 VS Code 或任何其他 Model Context Protocol（MCP）用戶端，然後請它調查事件、查詢日誌和追蹤、確認警示或設定監測器。
+- **[MCP 伺服器](https://oneuptime.com/docs/zh-TW/ai/mcp-server)** (`https://oneuptime.com/mcp`)：連接 Claude、Cursor、VS Code 或任何 MCP 用戶端，以調查事件、查詢日誌和追蹤或管理監測器。
 
-逐步指南會帶你從頭到尾完成一項工作，無論是在 OneUptime Cloud 上還是在你自己的伺服器上：[在網站或 API 停擺時收到通知](https://oneuptime.com/docs/zh-TW/guides/website-down)、[透過電話、簡訊或推播接收呼叫](https://oneuptime.com/docs/zh-TW/guides/paging)和[發布狀態頁面](https://oneuptime.com/docs/zh-TW/guides/status-page)。
-
-其餘內容都在[文件](https://oneuptime.com/docs/zh-TW/introduction/getting-started)中。
+指南：[在網站或 API 停擺時收到通知](https://oneuptime.com/docs/zh-TW/guides/website-down)、[透過電話、簡訊或推播接收呼叫](https://oneuptime.com/docs/zh-TW/guides/paging)和[發布狀態頁面](https://oneuptime.com/docs/zh-TW/guides/status-page)。其餘內容都在[文件](https://oneuptime.com/docs/zh-TW/introduction/getting-started)中。
 
 ## 開始使用
 
 ### OneUptime Cloud
 
-[註冊](https://oneuptime.com/accounts/register)並建立一個專案。建立專案不需要信用卡。在 Free 方案中，檢查網站需要新增付款方式。
+[註冊](https://oneuptime.com/accounts/register)並建立一個專案。
 
 ### 用 Docker Compose 自行託管
 
-你需要一台記憶體至少 8 GB 的 Linux 伺服器。在全新的 Ubuntu、Debian 或以 RHEL 為基礎的伺服器上，一個指令就能裝好缺少的 Docker、Git 和 Node.js，詢問大家將使用的位址，並啟動 OneUptime：
+在記憶體至少 8 GB 的 Linux 伺服器上執行：
 
 ```bash
 curl -fsSL https://oneuptime.com/install.sh | bash
 ```
 
-也可以一步步來，先裝好 Docker、Docker Compose、Git 和 Node.js。在第 3 步中，把 `<your-address>` 換成大家連到 OneUptime 時使用的網域名稱或 IP 位址，不要加上 `http://`：這就是 `config.env` 中的 `HOST`。只有在自己的電腦上試用 OneUptime 時才保留 `localhost`。
-
-```bash
-# 1. Clone the release branch
-git clone --depth 1 --single-branch --branch release https://github.com/OneUptime/oneuptime.git
-cd oneuptime
-
-# 2. Create your config
-cp config.example.env config.env
-
-# 3. Set HOST to the address people will use
-sed -i.bak "s/^HOST=.*/HOST=<your-address>/" config.env && rm config.env.bak
-
-# 4. Start everything
-npm start
-```
-
-`npm start` 會先檢查伺服器，為 `config.env` 中的每個密鑰產生各自的隨機值，然後啟動 OneUptime。當 `npm start` 輸出 **OneUptime is up!** 後，開啟 `http://localhost` 或伺服器的位址並註冊。第一個帳號會成為這個執行個體的管理員。
-
-接著依照[自架部署指南](https://oneuptime.com/docs/zh-TW/installation/self-hosting-guide)完成 HTTPS、電子郵件和簡訊設定，直到 OneUptime 能向你傳送告警。[Docker Compose 指南](https://oneuptime.com/docs/zh-TW/installation/docker-compose)介紹了伺服器規格、備份和更新。
+安裝程式會自動設定先決條件、詢問你的伺服器位址並啟動 OneUptime。手動設定、HTTPS、電子郵件、備份和更新請參閱[自架部署指南](https://oneuptime.com/docs/zh-TW/installation/self-hosting-guide)與[Docker Compose 指南](https://oneuptime.com/docs/zh-TW/installation/docker-compose)。
 
 ### 用 Helm 部署到 Kubernetes
 
-如需大規模正式環境或高可用性，請安裝 Helm chart。把 `host` 設為大家連線到 OneUptime 時使用的網域名稱或 IP 位址：
+用於正式環境或高可用性時，將 `host` 設為你的網域或 IP：
 
 ```bash
 helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install my-oneuptime oneuptime/oneuptime --set host=oneuptime.example.com
 ```
 
-[chart 的 README](/HelmChart/Public/oneuptime/README.md) 介紹了儲存、HTTPS、資料庫和升級。
+儲存、HTTPS、資料庫和升級請參閱 [chart 的 README](/HelmChart/Public/oneuptime/README.md)。
 
 ## Community 與 Enterprise
 

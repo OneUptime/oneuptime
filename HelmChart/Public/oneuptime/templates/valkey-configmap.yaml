@@ -22,7 +22,6 @@ data:
 
     # General
     daemonize no
-    pidfile /var/run/valkey.pid
     loglevel notice
     databases 16
 {{- $ioThreads := include "oneuptime.valkey.ioThreads" . }}

@@ -5,7 +5,6 @@ import {
   CriticalAlertAvailability,
   CriticalAlertStatus,
   getCriticalAlertStatus,
-  isCriticalChannelBypassingDnd,
   requestCriticalAlertPermission,
 } from "./criticalAlerts";
 import {
@@ -14,7 +13,7 @@ import {
   type CriticalAlertSoundOption,
 } from "./criticalAlertSounds";
 import { setupNotificationChannels } from "./setup";
-import { FakeAndroidNotificationChannels } from "../__tests__/fakeAndroidNotificationChannels";
+import { FakePageAlarm } from "../__tests__/fakePageAlarm";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 
 /*
@@ -23,11 +22,11 @@ import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
  * A status read off the system sound's channel would tell a responder who
  * picked the klaxon they were covered while the klaxon channel stayed silent.
  *
- * Driven against a fake of Android's own channel rules
- * (fakeAndroidNotificationChannels), not a mock that flips answers.
+ * Driven against a phone that keeps its channels by Android's own rules
+ * (fakePageAlarm), not a mock that flips answers.
  */
 
-let android: FakeAndroidNotificationChannels;
+let android: FakePageAlarm;
 
 function setPlatform(os: "ios" | "android" | "web"): void {
   (Platform as unknown as { OS: string }).OS = os;
@@ -37,15 +36,19 @@ function setIsDevice(isDevice: boolean): void {
   (Device as unknown as { isDevice: boolean }).isDevice = isDevice;
 }
 
+// Each sound, and the channel this phone plays it on.
 const SOUND_CHANNELS: Array<[CriticalAlertSoundIdValue, string]> =
   CRITICAL_ALERT_SOUND_OPTIONS.map((option: CriticalAlertSoundOption) => {
-    return [option.id, option.channelId] as [CriticalAlertSoundIdValue, string];
+    return [
+      option.id,
+      option.channelId.replace("oncall_critical", "oncall_alarm"),
+    ] as [CriticalAlertSoundIdValue, string];
   });
 
 beforeEach(() => {
   setPlatform("android");
   setIsDevice(true);
-  android = new FakeAndroidNotificationChannels();
+  android = new FakePageAlarm();
   android.install();
 });
 
@@ -54,16 +57,6 @@ afterEach(() => {
 });
 
 describe("the app's start", () => {
-  test("creates a channel for every alarm sound, playing that sound", async () => {
-    await setupNotificationChannels();
-
-    for (const option of CRITICAL_ALERT_SOUND_OPTIONS) {
-      expect(android.stored(option.channelId)?.sound).toBe(
-        option.fileName ?? "default",
-      );
-    }
-  });
-
   test("before Do Not Disturb access, none of them bypasses it", async () => {
     await setupNotificationChannels();
 
@@ -141,9 +134,7 @@ describe("the chosen sound's channel is the one that answers", () => {
      * sound's channel is fine.
      */
     await setupNotificationChannels();
-    android.userChangesChannel("oncall_critical_klaxon", {
-      sound: "content://ringtone",
-    });
+    android.userChangesChannel("oncall_alarm_klaxon");
     android.grantDoNotDisturbAccess();
 
     expect(
@@ -162,18 +153,18 @@ describe("the chosen sound's channel is the one that answers", () => {
     android.grantDoNotDisturbAccess();
     await getCriticalAlertStatus();
 
-    android.userChangesChannel("oncall_critical_siren", { bypassDnd: false });
+    android.userChangesChannel("oncall_alarm_siren", { bypassDnd: false });
 
     expect(
       (await getCriticalAlertStatus({ sound: "siren" })).availability,
     ).toBe(CriticalAlertAvailability.Denied);
     // And the check never switches it back on.
-    expect(android.stored("oncall_critical_siren")?.bypassDnd).toBe(false);
+    expect(android.stored("oncall_alarm_siren")?.bypassDnd).toBe(false);
   });
 
   test("a sound channel the responder let through Do Not Disturb themselves reads as granted", async () => {
     await setupNotificationChannels();
-    android.userChangesChannel("oncall_critical_digital", { bypassDnd: true });
+    android.userChangesChannel("oncall_alarm_digital", { bypassDnd: true });
 
     expect(
       (await getCriticalAlertStatus({ sound: "digital" })).availability,
@@ -185,85 +176,33 @@ describe("the chosen sound's channel is the one that answers", () => {
 
   test("no sound given is the system sound's channel", async () => {
     await setupNotificationChannels();
-    android.userChangesChannel("oncall_critical", { bypassDnd: true });
+    android.userChangesChannel("oncall_alarm", { bypassDnd: true });
 
-    expect(await isCriticalChannelBypassingDnd()).toBe(true);
-    expect(await isCriticalChannelBypassingDnd("klaxon")).toBe(false);
+    expect((await getCriticalAlertStatus()).availability).toBe(
+      CriticalAlertAvailability.Granted,
+    );
+    expect(
+      (await getCriticalAlertStatus({ sound: "klaxon" })).availability,
+    ).toBe(CriticalAlertAvailability.Denied);
   });
 
   test("a sound this build does not know is answered for the system sound, the one every phone has", async () => {
     await setupNotificationChannels();
-    android.userChangesChannel("oncall_critical", { bypassDnd: true });
+    android.userChangesChannel("oncall_alarm", { bypassDnd: true });
 
     expect(
-      await isCriticalChannelBypassingDnd(
-        "foghorn" as CriticalAlertSoundIdValue,
-      ),
-    ).toBe(true);
-  });
-});
-
-describe("when writing the chosen sound's channel fails", () => {
-  test("the answer is read back from that channel, not the system sound's", async () => {
-    android.grantDoNotDisturbAccess();
-    await setupNotificationChannels();
-
-    const write: jest.SpyInstance =
-      Notifications.setNotificationChannelAsync as unknown as jest.SpyInstance;
-    write.mockImplementation(async (id: string) => {
-      throw new Error(`binder died writing ${id}`);
-    });
-    const read: jest.SpyInstance =
-      Notifications.getNotificationChannelAsync as unknown as jest.SpyInstance;
-
-    expect(await isCriticalChannelBypassingDnd("rising")).toBe(true);
-    expect(read).toHaveBeenCalledWith("oncall_critical_rising");
-    expect(read).not.toHaveBeenCalledWith("oncall_critical");
-  });
-
-  test("a failed write of another sound's channel does not stop the chosen one being written and answered", async () => {
-    await setupNotificationChannels();
-    android.grantDoNotDisturbAccess();
-
-    const write: jest.SpyInstance =
-      Notifications.setNotificationChannelAsync as unknown as jest.SpyInstance;
-    const realWrite: (
-      id: string,
-      channel: Notifications.NotificationChannelInput,
-    ) => Promise<Notifications.NotificationChannel | null> =
-      write.getMockImplementation() as never;
-    write.mockImplementation(
-      async (id: string, channel: Notifications.NotificationChannelInput) => {
-        if (id === "oncall_critical_klaxon") {
-          throw new Error("binder died");
-        }
-        return realWrite(id, channel);
-      },
-    );
-
-    expect(await isCriticalChannelBypassingDnd("smoke_alarm")).toBe(true);
-    expect(android.stored("oncall_critical_smoke_alarm")?.bypassDnd).toBe(true);
-  });
-
-  test("a failed write and a failed read are denied, not guessed", async () => {
-    await setupNotificationChannels();
-
-    (
-      Notifications.setNotificationChannelAsync as unknown as jest.SpyInstance
-    ).mockRejectedValue(new Error("binder died") as never);
-    (
-      Notifications.getNotificationChannelAsync as unknown as jest.SpyInstance
-    ).mockRejectedValue(new Error("binder died") as never);
-
-    expect(
-      (await getCriticalAlertStatus({ sound: "klaxon" })).availability,
-    ).toBe(CriticalAlertAvailability.Denied);
+      (
+        await getCriticalAlertStatus({
+          sound: "foghorn" as CriticalAlertSoundIdValue,
+        })
+      ).availability,
+    ).toBe(CriticalAlertAvailability.Granted);
   });
 });
 
 describe("on iOS the sound changes nothing about the permission", () => {
   test.each(SOUND_CHANNELS)(
-    "%s is granted when iOS allows critical alerts, with no channel written",
+    "%s is granted when iOS allows critical alerts, with no channel asked about",
     async (sound: CriticalAlertSoundIdValue) => {
       setPlatform("ios");
       jest.spyOn(Notifications, "getPermissionsAsync").mockResolvedValue({
@@ -274,7 +213,7 @@ describe("on iOS the sound changes nothing about the permission", () => {
       expect(
         (await getCriticalAlertStatus({ sound: sound })).availability,
       ).toBe(CriticalAlertAvailability.Granted);
-      expect(android.writes).toEqual([]);
+      expect(android.reads).toEqual([]);
     },
   );
 });

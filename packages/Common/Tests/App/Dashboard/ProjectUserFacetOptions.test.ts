@@ -144,6 +144,41 @@ describe("a project member offered by a Users or Teams facet", () => {
     }
   });
 
+  /*
+   * Beside a list that shows the same people - who acknowledged each alert,
+   * under the Acknowledged By chip - a person had one colour in the chip and
+   * another in the row (#21627).
+   */
+  test("is drawn with their own avatar: their picture, or their colour everywhere else", async () => {
+    const pictureId: ObjectID = new ObjectID(
+      "0000000f-0000-4000-8000-000000000001",
+    );
+    rows[0]!.user!.profilePictureId = pictureId;
+
+    const options: Array<FilterChipDropdownOption> =
+      await loadProjectUserOptions(PROJECT_ID, "");
+
+    expect(options[0]!.person).toEqual({
+      kind: "user",
+      userId: MEMBERS[0]!.id,
+      hasProfilePicture: true,
+    });
+    expect(options[1]!.person).toEqual({
+      kind: "user",
+      userId: MEMBERS[1]!.id,
+      hasProfilePicture: false,
+    });
+
+    const reads: Array<Array<unknown>> = (
+      ModelAPI.getList as unknown as { mock: { calls: Array<Array<unknown>> } }
+    ).mock.calls;
+
+    expect(
+      (reads[0]![0] as { select: { user: Record<string, boolean> } }).select
+        .user["profilePictureId"],
+    ).toBe(true);
+  });
+
   test("is offered once, however many teams they are on", async () => {
     rows = [...MEMBERS.map(teamMemberOf), ...MEMBERS.map(teamMemberOf)];
 

@@ -7,7 +7,9 @@ use super::{
     HTTP_DURATION_BUCKETS_IN_MS, WORKER_JOB_DURATION_BUCKETS_IN_MS,
 };
 
-const RUN: &[&str] = &["outcome", "mode"];
+/// Which workflow ran is only said where an operator asks for it, with
+/// `OPENTELEMETRY_WORKFLOW_ATTRIBUTES`.
+const RUN: &[&str] = &["outcome", "mode", "workflow.id", "workflow.name"];
 const COMPONENT: &[&str] = &["workflow.component.id", "outcome"];
 const STEP: &[&str] = &["runbook.step.type", "outcome"];
 const RUNNER_JOB: &[&str] = &["job.kind", "job.subtype", "outcome"];

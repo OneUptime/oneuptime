@@ -5520,6 +5520,13 @@
       ]
     },
     {
+      "method": "GET",
+      "path": "/api/security-event-connection/aws-role-setup",
+      "callers": [
+        "packages/App/FeatureSet/Dashboard/src/Components/SecurityEvents/AwsSecurityHubSignIn.tsx"
+      ]
+    },
+    {
       "method": "POST",
       "path": "/api/security-event-connection/field-choices",
       "callers": [

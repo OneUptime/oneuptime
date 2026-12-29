@@ -1136,6 +1136,91 @@ async fn an_incident_opens_its_slack_channel_and_is_told_there_as_it_changes() -
     Ok(())
 }
 
+/// #14506: an incident with a long description is told in each workspace with as much of it as the
+/// workspace's rule asks for, when it is created and when the description is edited. Its feed has
+/// all of it.
+#[tokio::test]
+async fn a_long_description_is_told_as_shortly_as_a_rule_asks() -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    for (workspace, description) in [("Slack", "FirstLines"), ("MicrosoftTeams", "None")] {
+        world.connect(workspace).await?;
+        let rule = json!({ "shouldCreateNewChannel": true, "descriptionToPost": description });
+        world.rule(workspace, rule).await?;
+    }
+    let bob = world.person("bob", "U_BOB").await?;
+    let steps = |doing: &str| {
+        let steps = (1..=8).map(|step| format!("{step}. {doing} host {step}"));
+        steps.collect::<Vec<_>>().join("\n")
+    };
+    let incident = world
+        .create(
+            "Incident",
+            json!({
+                "projectId": world.project, "title": "Checkout down",
+                "description": steps("Restart"), "incidentSeverityId": world.severity,
+            }),
+            json!({}),
+        )
+        .await?;
+    world.run_follow_up(&incident).await?;
+    let page = format!(
+        "https://ou.test/dashboard/{}/incidents/{incident}",
+        world.project
+    );
+    let link = format!("<{page}|Read the full description>");
+
+    let slack = words(&world.sent_soon("chat.postMessage", 1).await[0]);
+    assert!(
+        slack.contains("Checkout down") && slack.contains("Restart host 5"),
+        "{slack}"
+    );
+    assert!(
+        slack.contains(&link) && !slack.contains("host 6"),
+        "{slack}"
+    );
+    let teams = world.sent_soon("/v3/conversations/", 1).await[0].to_string();
+    assert!(
+        teams.contains("Checkout down") && !teams.contains("Restart"),
+        "{teams}"
+    );
+
+    world
+        .update_as(
+            "Incident",
+            &incident,
+            json!({ "description": steps("Replace") }),
+            bob,
+        )
+        .await?;
+    let slack = words(&world.sent_soon("chat.postMessage", 2).await[1]);
+    assert!(
+        slack.contains("*Incident Description*:") && slack.contains("Replace host 5"),
+        "{slack}"
+    );
+    assert!(
+        slack.contains(&link) && !slack.contains("host 6"),
+        "{slack}"
+    );
+    let teams = world.sent_soon("/v3/conversations/", 2).await[1].to_string();
+    assert!(
+        teams.contains("**Incident Description** changed.") && !teams.contains("Replace"),
+        "{teams}"
+    );
+
+    for (event_type, last) in [
+        ("IncidentCreated", "8. Restart host 8"),
+        ("IncidentUpdated", "8. Replace host 8"),
+    ] {
+        let said = world.entries(INCIDENT_FEED, &incident, event_type).await?;
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].0.contains(last), "{said:?}");
+        assert!(!said[0].0.contains("Read the full description"), "{said:?}");
+    }
+    Ok(())
+}
+
 /// #18534: however many alerts of another project wait for their channels, a new incident has its
 /// own within the next two turns of a worker.
 #[tokio::test]

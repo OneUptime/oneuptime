@@ -45,6 +45,8 @@ const COPY: ActiveRecordsPageCopy = {
   },
 };
 
+const TABLE_ID: string = "active-incident-episodes-table";
+
 const ActiveIncidentEpisodes: FunctionComponent<CrossProjectPageProps> = (
   props: CrossProjectPageProps,
 ): ReactElement => {
@@ -52,6 +54,7 @@ const ActiveIncidentEpisodes: FunctionComponent<CrossProjectPageProps> = (
     useActiveRecordsViews<IncidentEpisode>({
       kind: BellKind.IncidentEpisodes,
       modelType: IncidentEpisode,
+      tableId: TABLE_ID,
       copy: COPY,
     });
 
@@ -77,10 +80,10 @@ const ActiveIncidentEpisodes: FunctionComponent<CrossProjectPageProps> = (
       <ModelTable<IncidentEpisode>
         modelType={IncidentEpisode}
         name="Active Incident Episodes"
-        id="active-incident-episodes-table"
-        userPreferencesKey="active-incident-episodes-table"
+        id={TABLE_ID}
+        userPreferencesKey={TABLE_ID}
         saveFilterProps={{
-          tableId: "active-incident-episodes-table",
+          tableId: TABLE_ID,
         }}
         isDeleteable={false}
         query={views.query}

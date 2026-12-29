@@ -144,6 +144,7 @@ Een waarschuwing is bevestigd vanaf het moment dat ze naar je bevestigde status 
 - **Het oproepen voor haar stopt.** Haar bereikbaarheidsbeleid roept het volgende niveau niet op.
 - **Bevestigen wordt niet meer aangeboden**, niet in de kop en niet in Slack en Microsoft Teams, waar een knop die te laat wordt ingedrukt zegt wie eerder was en wanneer, zoals "Alert ALT-7 was already acknowledged by Simon Lee at 6:07 PM." Wie daarna zijn oproep beantwoordt, krijgt de oproep bevestigd, en de waarschuwing blijft waar ze is.
 - **De tijd tot bevestiging ligt vast**, vanaf de eerste zo'n overgang: de eerste tegel van **Overzicht**, en een meting die eindigt wanneer **De waarschuwing wordt bevestigd**.
+- **De lijst met waarschuwingen zegt wie haar bevestigde**, in de kolom **Bevestigd door** of, waar de lijst daar geen plaats voor heeft, onder de status van de waarschuwing: wie die eerste overgang maakte, vanuit het dashboard, de mobiele app, een oproep, Slack of Microsoft Teams. Een API-sleutel, een workflow of OneUptime zelf wordt als zodanig genoemd. Een waarschuwing die werd opgelost voordat iemand haar bevestigde, noemt de persoon die haar oploste, of niemand als het geen persoon was, en een die weer open is, noemt niemand. Het filter **Bevestigd door** boven de lijst vindt de waarschuwingen die één persoon bevestigde.
 
 ## Wat oplossen doet
 
