@@ -82,8 +82,9 @@ fn setting_select() -> Map<String, Value> {
         .collect()
 }
 
-/// Refuses `props` changing - or deleting - the workflow `row` says the settings of, unless it
-/// runs as the default or they hold what it runs as (`WorkflowRunAsAuthority.assertMayAct`).
+/// Refuses `props` changing the workflow `row` says the settings of, unless they hold what it
+/// runs as (`WorkflowRunAsAuthority.assertMayAct`): one that runs with the default permissions
+/// asks for an author who reaches the whole project.
 async fn assert_may_change(
     ctx: &HookContext<'_>,
     row: &PgRow,
@@ -124,7 +125,9 @@ fn changes_what_it_runs_as(row: &PgRow, run_as: RunAsKind, custom_role_id: Optio
 impl ModelHooks for WorkflowRunAsHooks {
     /// `giveRunAsOnCreate`, asked once the create has passed its permission checks: a workflow
     /// created with raised Run As is given its permissions only by a person or project API key
-    /// who holds them (`assertMayGive`), and may not reference global variables.
+    /// who holds them (`assertMayGive`), and may not reference global variables. One created to
+    /// run with the default permissions is created only by a caller who reaches the whole
+    /// project, and is given no giver.
     async fn on_create_permitted(
         &self,
         ctx: HookContext<'_>,
@@ -136,9 +139,6 @@ impl ModelHooks for WorkflowRunAsHooks {
         }
         let run_as = run_as::read_run_as(on_create.create_by.data.get("runAs"))
             .unwrap_or(RunAsKind::ProjectOwner);
-        if run_as == RunAsKind::Default {
-            return Ok(());
-        }
         let project_id = id_in(&on_create.create_by.data, "projectId")
             .or_else(|| props.normalized_tenant_id())
             .ok_or_else(|| {
@@ -160,6 +160,11 @@ impl ModelHooks for WorkflowRunAsHooks {
             &props,
         )
         .await?;
+        // Nobody gives a workflow the default permissions: there are no permissions of theirs
+        // for its steps to act with, so its giver columns stay empty.
+        if run_as == RunAsKind::Default {
+            return Ok(());
+        }
         run_as::assert_no_global_variables(
             run_as,
             role.as_ref().map(|r| r.name.as_str()),
@@ -329,14 +334,22 @@ impl ModelHooks for WorkflowRunAsHooks {
             .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &setting_select())
             .await?;
         for row in &rows {
+            // Deleting a workflow stops what it does and authors no step, so one that runs with
+            // the default permissions is deleted wherever the table's own RBAC lets the caller
+            // delete it.
+            if run_as::read_run_as(row.get("runAs")) == Some(RunAsKind::Default) {
+                continue;
+            }
             assert_may_change(&ctx, row, &delete_by.props).await?;
         }
         Ok(OnDelete::new(delete_by))
     }
 
-    /// The trigger keys of a workflow that runs as more than the default are shown only to who
-    /// may change it: with a key anyone starts the workflow, with a payload of their own, and
-    /// its steps act with its permissions (`hideTriggerKeysOfRaisedWorkflows`).
+    /// The trigger keys of a workflow are shown only to who may change it: with a key anyone
+    /// starts the workflow, with a payload of their own, and its steps act with its permissions
+    /// (`hideTriggerKeysOfRaisedWorkflows`). A workflow that runs with the default permissions
+    /// acts on the whole project, so its keys are shown only to an author who reaches the whole
+    /// project as well.
     async fn on_find_success(
         &self,
         ctx: HookContext<'_>,
@@ -386,11 +399,11 @@ impl ModelHooks for WorkflowRunAsHooks {
                 .iter()
                 .find(|setting| id_in(setting, "_id").is_some_and(|found| found == id))
             else {
+                hide_trigger_keys(row);
                 continue;
             };
-            if id_in(setting, "projectId").is_none()
-                || run_as::read_run_as(setting.get("runAs")) == Some(RunAsKind::Default)
-            {
+            if id_in(setting, "projectId").is_none() {
+                hide_trigger_keys(row);
                 continue;
             }
             match assert_may_change(&ctx, setting, props).await {

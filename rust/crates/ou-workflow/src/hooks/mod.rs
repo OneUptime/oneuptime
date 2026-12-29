@@ -29,7 +29,11 @@ use schedules::WorkflowScheduleHooks;
 
 pub use notice::{ClusterKeySource, WorkflowServiceNotice};
 pub use run_as_holders::{WorkflowRunAsHooks, RUN_AS_ONE_WORKFLOW_PROBLEM};
-pub use variable::{WorkflowVariableHooks, OAUTH2_COLUMNS, OAUTH2_EDITABLE_SETTINGS_COLUMNS};
+pub(crate) use variable::{assert_may_write_global_variables, GLOBAL_UPDATE_PERMISSIONS};
+pub use variable::{
+    WorkflowVariableHooks, GLOBAL_VARIABLE_REFUSED_MESSAGE, OAUTH2_COLUMNS,
+    OAUTH2_EDITABLE_SETTINGS_COLUMNS,
+};
 
 /// What the workflow models' hooks need beside the service a write runs through: the app's
 /// database, for the columns Node writes without hooks (`updateColumnsByIdWithoutHooks`) and

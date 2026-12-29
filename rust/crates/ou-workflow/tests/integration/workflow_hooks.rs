@@ -1138,7 +1138,8 @@ async fn a_custom_roles_workflow_is_changed_by_who_holds_every_permission_of_it(
     let variable_of = |name: &str| json!({ "projectId": PROJECT, "name": name, "content": "v", "workflowId": workflow });
     let holder = |rows: Vec<UserPermission>| {
         let mut rows = rows;
-        rows.push(UserPermission::allow("ProjectAdmin"));
+        rows.push(UserPermission::allow("CreateWorkflowVariable"));
+        rows.push(UserPermission::allow("Viewer"));
         person(ADMIN, rows)
     };
 
@@ -2112,5 +2113,480 @@ async fn run_as_give_authority_global_variables_and_owned_scope_refusal() -> Tes
         "expected clear Owned-scope explanation for workflow (#14380), got: {role_err}"
     );
     let _ = root;
+    Ok(())
+}
+
+/// Live PostgreSQL end-to-end checks holding Default Run As authoring, trigger key visibility,
+/// and global/default workflow variable writes to unblocked project-wide holders.
+#[tokio::test]
+async fn default_run_as_and_global_variables_require_unblocked_project_wide_holders() -> TestResult
+{
+    let Some(harness) = start().await? else {
+        return Ok(());
+    };
+    let root = InteractionProps::root();
+    let wf_table = table("Workflow")?;
+    let var_table = table("WorkflowVariable")?;
+    let label_a = seed_label(&harness.pool).await?;
+
+    let scoped_author = person(
+        ADMIN,
+        vec![
+            UserPermission::allow("ReadWorkflow"),
+            labelled("WorkflowAdmin", &[&label_a]),
+            labelled("CreateWorkflowVariable", &[&label_a]),
+            labelled("EditWorkflowVariable", &[&label_a]),
+            labelled("DeleteWorkflowVariable", &[&label_a]),
+        ],
+    );
+    let owned_author = person(
+        ADMIN,
+        vec![
+            UserPermission::allow("ReadWorkflow"),
+            UserPermission::allow("WorkflowAdmin").with_scope(PermissionScope::Owned),
+            UserPermission::allow("CreateWorkflowVariable").with_scope(PermissionScope::Owned),
+            UserPermission::allow("EditWorkflowVariable").with_scope(PermissionScope::Owned),
+            UserPermission::allow("DeleteWorkflowVariable").with_scope(PermissionScope::Owned),
+        ],
+    );
+    let blocked_author = person(
+        ADMIN,
+        vec![
+            UserPermission::allow("ReadWorkflow"),
+            UserPermission::allow("WorkflowAdmin"),
+            UserPermission::block("DeleteMonitor"),
+        ],
+    );
+    let mixed_var_author = person(
+        ADMIN,
+        vec![
+            UserPermission::allow("ReadWorkflow"),
+            UserPermission::allow("ReadWorkflowVariable"),
+            UserPermission::allow("CreateWorkflowVariable"),
+            labelled("EditWorkflowVariable", &[&label_a]),
+            labelled("DeleteWorkflowVariable", &[&label_a]),
+        ],
+    );
+
+    // 1. Scoped, owned, and blocked authors cannot create a Default workflow (explicit or omitted).
+    for (who, props) in [
+        ("scoped", &scoped_author),
+        ("owned", &owned_author),
+        ("blocked", &blocked_author),
+    ] {
+        for run_as in [None, Some(json!("Default"))] {
+            let mut payload = json!({
+                "projectId": PROJECT,
+                "name": format!("Default {who} {}", Uuid::new_v4().simple()),
+                "slug": format!("default-{who}-{}", Uuid::new_v4().simple()),
+                "labels": [{ "_id": label_a }],
+            });
+            if let Some(value) = run_as {
+                payload["runAs"] = value;
+            }
+            let err = not_authorized(
+                harness
+                    .service
+                    .create(wf_table, row(payload), props, Vec::new())
+                    .await,
+            )?;
+            assert_eq!(err, run_as::DEFAULT_GIVE_REFUSED_MESSAGE, "{who}");
+        }
+    }
+
+    // 2. A label-scoped author can still create a CustomRole workflow held at their own label,
+    //    and cannot switch it to Default afterwards.
+    let role_a = seed_role(
+        &harness.pool,
+        "Team A Bot",
+        &[("WorkflowAdmin", "Labels", &[&label_a])],
+    )
+    .await?;
+    let custom_wf = harness
+        .service
+        .create(
+            wf_table,
+            row(json!({
+                "projectId": PROJECT,
+                "name": "Scoped CustomRole WF",
+                "slug": format!("scoped-cr-{}", Uuid::new_v4().simple()),
+                "labels": [{ "_id": label_a }],
+                "runAs": "CustomRole",
+                "runAsCustomRoleId": role_a,
+            })),
+            &scoped_author,
+            Vec::new(),
+        )
+        .await?;
+    let custom_wf_id = custom_wf
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .ok_or("custom workflow id")?
+        .to_string();
+    let lower_err = not_authorized(
+        change_workflow(
+            &harness,
+            by_id(&custom_wf_id),
+            json!({ "runAs": "Default" }),
+            &scoped_author,
+        )
+        .await,
+    )?;
+    assert_eq!(lower_err, run_as::DEFAULT_GIVE_REFUSED_MESSAGE);
+
+    // 3. Seed an existing Default workflow on label_a owned by ADMIN, with trigger keys.
+    let default_wf = seed_workflow(&harness.pool, json!({ "runAs": "Default" })).await?;
+    sqlx::query(
+        r#"INSERT INTO "WorkflowLabel" ("workflowId", "labelId") VALUES ($1::uuid, $2::uuid)"#,
+    )
+    .bind(&default_wf)
+    .bind(&label_a)
+    .execute(&harness.pool)
+    .await?;
+    seed(
+        &harness.pool,
+        "WorkflowOwnerUser",
+        json!({ "projectId": PROJECT, "workflowId": default_wf, "userId": ADMIN }),
+        json!({}),
+    )
+    .await?;
+    let email_key = Uuid::new_v4().to_string();
+    change_workflow(
+        &harness,
+        by_id(&default_wf),
+        json!({
+            "webhookSecretKey": "default-webhook-secret",
+            "incomingEmailSecretKey": email_key,
+        }),
+        &root,
+    )
+    .await?;
+
+    // Trigger keys on Default workflows are hidden from scoped, owned, and blocked readers, and
+    // shown to unblocked project-wide editors.
+    let wf_admin = person(ADMIN, vec![UserPermission::allow("WorkflowAdmin")]);
+    assert_eq!(
+        trigger_keys(&harness, &default_wf, &wf_admin).await?,
+        (
+            Some("default-webhook-secret".to_string()),
+            Some(email_key.clone()),
+            true
+        )
+    );
+    for (who, props) in [
+        ("scoped", &scoped_author),
+        ("owned", &owned_author),
+        ("blocked", &blocked_author),
+        (
+            "project member with labelled edit",
+            &person(
+                ADMIN,
+                vec![
+                    UserPermission::allow("ProjectMember"),
+                    labelled("EditWorkflow", &[&label_a]),
+                ],
+            ),
+        ),
+    ] {
+        assert_eq!(
+            trigger_keys(&harness, &default_wf, props).await?,
+            (None, None, true),
+            "{who} must not read trigger keys of a Default workflow"
+        );
+    }
+
+    // Scoped, owned, and blocked authors cannot modify the Default workflow, but can still turn
+    // it off.
+    for (who, props) in [
+        ("scoped", &scoped_author),
+        ("owned", &owned_author),
+        ("blocked", &blocked_author),
+    ] {
+        let edit_err = not_authorized(
+            change_workflow(
+                &harness,
+                by_id(&default_wf),
+                json!({ "name": format!("Tampered by {who}") }),
+                props,
+            )
+            .await,
+        )?;
+        assert_eq!(edit_err, run_as::DEFAULT_CHANGE_REFUSED_MESSAGE, "{who}");
+    }
+    assert_eq!(
+        change_workflow(
+            &harness,
+            by_id(&default_wf),
+            json!({ "isEnabled": false }),
+            &scoped_author,
+        )
+        .await?,
+        1
+    );
+    assert!(!stored_workflow(&harness.pool, &default_wf).await?.2);
+
+    // 4. Global WorkflowVariables and Default-workflow local WorkflowVariables reject scoped,
+    //    owned, blocked, and mixed-permission callers across create, update, and delete.
+    let global_var_id = seed_variable(&harness.pool, json!({ "name": "global_secret" })).await?;
+    let local_var_id = seed_variable(
+        &harness.pool,
+        json!({ "name": "local_secret", "workflowId": default_wf }),
+    )
+    .await?;
+
+    for (who, props) in [("scoped", &scoped_author), ("blocked", &blocked_author)] {
+        let err = not_authorized(
+            create(
+                &harness,
+                json!({ "projectId": PROJECT, "name": format!("g_{who}"), "content": "v" }),
+                props,
+            )
+            .await,
+        )?;
+        assert_eq!(err, ou_workflow::hooks::GLOBAL_VARIABLE_REFUSED_MESSAGE);
+    }
+    // Owned-scoped variable creation on a global variable (no workflow) is already refused by
+    // @OwnedThrough before the hook runs.
+    let owned_global_err = not_authorized(
+        create(
+            &harness,
+            json!({ "projectId": PROJECT, "name": "g_owned", "content": "v" }),
+            &owned_author,
+        )
+        .await,
+    )?;
+    assert!(
+        owned_global_err.contains("only for the Workflows you or your teams own"),
+        "{owned_global_err}"
+    );
+
+    for (who, props) in [
+        ("scoped", &scoped_author),
+        ("owned", &owned_author),
+        ("blocked", &blocked_author),
+    ] {
+        let err = not_authorized(
+            create(
+                &harness,
+                json!({
+                    "projectId": PROJECT,
+                    "name": format!("l_{who}"),
+                    "content": "v",
+                    "workflowId": default_wf,
+                }),
+                props,
+            )
+            .await,
+        )?;
+        assert_eq!(err, run_as::DEFAULT_CHANGE_REFUSED_MESSAGE);
+    }
+
+    // Scoped (variable-only, whose EditWorkflowVariable is narrowed to label_a without a Workflow
+    // update grant) and blocked callers hit the global-variable hook on update and delete; a
+    // WorkflowAdmin narrowed to label_a matches zero global rows on update via parent scope and
+    // hits the hook on delete; owned scope already matches zero global rows via @OwnedThrough.
+    let scoped_var_only = person(
+        ADMIN,
+        vec![
+            UserPermission::allow("ReadWorkflow"),
+            UserPermission::allow("ReadWorkflowVariable"),
+            labelled("EditWorkflowVariable", &[&label_a]),
+            labelled("DeleteWorkflowVariable", &[&label_a]),
+        ],
+    );
+    for (who, props) in [
+        ("scoped variable-only", &scoped_var_only),
+        ("blocked", &blocked_author),
+    ] {
+        let err = not_authorized(
+            update(
+                &harness,
+                by_id(&global_var_id),
+                json!({ "content": "x" }),
+                props,
+            )
+            .await,
+        )
+        .map_err(|e| format!("global update ({who}): {e}"))?;
+        assert_eq!(
+            err,
+            ou_workflow::hooks::GLOBAL_VARIABLE_REFUSED_MESSAGE,
+            "global update ({who})"
+        );
+    }
+    for (who, props) in [
+        ("scoped", &scoped_author),
+        ("scoped variable-only", &scoped_var_only),
+        ("blocked", &blocked_author),
+    ] {
+        let err = not_authorized(
+            harness
+                .service
+                .delete_by(
+                    var_table,
+                    DeleteBy::new(row(by_id(&global_var_id)), props.clone()),
+                )
+                .await,
+        )
+        .map_err(|e| format!("global delete ({who}): {e}"))?;
+        assert_eq!(
+            err,
+            ou_workflow::hooks::GLOBAL_VARIABLE_REFUSED_MESSAGE,
+            "global delete ({who})"
+        );
+    }
+    for props in [&scoped_author, &owned_author] {
+        assert_eq!(
+            update(
+                &harness,
+                by_id(&global_var_id),
+                json!({ "content": "x" }),
+                props,
+            )
+            .await?,
+            0
+        );
+    }
+
+    // Scoped, owned, blocked, and mixed callers cannot update or delete local variables of a
+    // Default workflow (even one the owned caller owns).
+    for (who, props) in [
+        ("scoped", &scoped_author),
+        ("owned", &owned_author),
+        ("blocked", &blocked_author),
+        ("mixed", &mixed_var_author),
+    ] {
+        let err = not_authorized(
+            update(
+                &harness,
+                by_id(&local_var_id),
+                json!({ "content": "x" }),
+                props,
+            )
+            .await,
+        )
+        .map_err(|e| format!("local update ({who}): {e}"))?;
+        assert_eq!(
+            err,
+            run_as::DEFAULT_CHANGE_REFUSED_MESSAGE,
+            "local update ({who})"
+        );
+
+        let err = not_authorized(
+            harness
+                .service
+                .delete_by(
+                    var_table,
+                    DeleteBy::new(row(by_id(&local_var_id)), props.clone()),
+                )
+                .await,
+        )
+        .map_err(|e| format!("local delete ({who}): {e}"))?;
+        assert_eq!(
+            err,
+            run_as::DEFAULT_CHANGE_REFUSED_MESSAGE,
+            "local delete ({who})"
+        );
+    }
+
+    // Unblocked project-wide variable holders still create, update, and delete both global and
+    // Default-workflow local variables (leaving Default workflow giver columns empty).
+    let var_creator = person(
+        ADMIN,
+        vec![
+            UserPermission::allow("ReadWorkflow"),
+            UserPermission::allow("CreateWorkflowVariable"),
+        ],
+    );
+    let var_editor = person(
+        ADMIN,
+        vec![
+            UserPermission::allow("ReadWorkflow"),
+            UserPermission::allow("ReadWorkflowVariable"),
+            UserPermission::allow("EditWorkflowVariable"),
+        ],
+    );
+    let var_deleter = person(
+        ADMIN,
+        vec![
+            UserPermission::allow("ReadWorkflow"),
+            UserPermission::allow("ReadWorkflowVariable"),
+            UserPermission::allow("DeleteWorkflowVariable"),
+        ],
+    );
+    let created_global = create(
+        &harness,
+        json!({ "projectId": PROJECT, "name": "ok_global", "content": "v1" }),
+        &var_creator,
+    )
+    .await?;
+    assert_eq!(
+        update(
+            &harness,
+            by_id(&created_global),
+            json!({ "content": "v2" }),
+            &var_editor,
+        )
+        .await?,
+        1
+    );
+    assert_eq!(
+        harness
+            .service
+            .delete_by(
+                var_table,
+                DeleteBy::new(row(by_id(&created_global)), var_deleter.clone()),
+            )
+            .await?,
+        1
+    );
+
+    let created_local = create(
+        &harness,
+        json!({
+            "projectId": PROJECT,
+            "name": "ok_local",
+            "content": "v1",
+            "workflowId": default_wf,
+        }),
+        &var_creator,
+    )
+    .await?;
+    assert_eq!(giver_of(&harness.pool, &default_wf).await?.0, None);
+    assert_eq!(
+        update(
+            &harness,
+            by_id(&created_local),
+            json!({ "content": "v2" }),
+            &var_editor,
+        )
+        .await?,
+        1
+    );
+    assert_eq!(
+        harness
+            .service
+            .delete_by(
+                var_table,
+                DeleteBy::new(row(by_id(&created_local)), var_deleter),
+            )
+            .await?,
+        1
+    );
+
+    // 5. Deleting a Default workflow remains governed by Workflow's own delete RBAC.
+    assert_eq!(
+        harness
+            .service
+            .delete_one_by_id(
+                wf_table,
+                Uuid::parse_str(&default_wf)?,
+                false,
+                &scoped_author
+            )
+            .await?,
+        1
+    );
     Ok(())
 }

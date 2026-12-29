@@ -12,8 +12,8 @@ use chrono::{DateTime, SubsecRound, Utc};
 use ou_config::each_once;
 use ou_db_pg::grant_ceiling;
 use ou_db_pg::{
-    find_table, DbError, InteractionProps, PermissionScope, PgService, UserGlobalAccessPermission,
-    UserPermission, UserTenantAccessPermission, UserType,
+    find_table, holds_project_wide, DbError, InteractionProps, PermissionScope, PgService,
+    UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission, UserType,
 };
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -369,6 +369,85 @@ fn holds_unblocked_project_owner(props: &InteractionProps) -> bool {
         .is_some_and(|project| grant_ceiling::holds_unblocked_project_owner(props, &project))
 }
 
+/// The permissions a caller must hold across the whole project to create a workflow that runs
+/// with the default permissions, or to choose those permissions for one
+/// (`DEFAULT_GIVE_PERMISSIONS`): the permissions that create or edit workflows.
+const DEFAULT_GIVE_PERMISSIONS: [&str; 8] = [
+    "ProjectOwner",
+    "ProjectAdmin",
+    "ProjectMember",
+    "WorkflowAdmin",
+    "CreateWorkflow",
+    "EditWorkflow",
+    "CreateAllOperationalResources",
+    "EditAllOperationalResources",
+];
+
+/// The permissions a caller must hold across the whole project to change a workflow that runs
+/// with the default permissions, read its trigger keys, or run one step of it on its own
+/// (`DEFAULT_CHANGE_PERMISSIONS`).
+const DEFAULT_CHANGE_PERMISSIONS: [&str; 5] = [
+    "ProjectOwner",
+    "ProjectAdmin",
+    "WorkflowAdmin",
+    "EditWorkflow",
+    "EditAllOperationalResources",
+];
+
+/// The permissions accepted by [`assert_may_act`] for `RunAsAction::ChangeVariable` on a
+/// workflow that runs with the default permissions.
+const DEFAULT_CHANGE_VARIABLE_PERMISSIONS: [&str; 9] = [
+    "ProjectOwner",
+    "ProjectAdmin",
+    "ProjectMember",
+    "WorkflowAdmin",
+    "EditWorkflow",
+    "EditAllOperationalResources",
+    "CreateWorkflowVariable",
+    "EditWorkflowVariable",
+    "DeleteWorkflowVariable",
+];
+
+/// Why a caller may not choose the default permissions for a workflow
+/// (`getWorkflowRunAsDefaultGiveRefusedMessage`).
+pub const DEFAULT_GIVE_REFUSED_MESSAGE: &str = "A workflow that runs with the project's default permissions acts on every record of the project, so choosing that for one takes a permission that builds workflows across the whole project - Project Owner, Project Admin, Project Member, Workflow Admin, Create Workflow or Edit Workflow - with no label scope, owned-only scope or team block narrowing it.";
+
+/// Why a caller may not change a workflow that runs with the default permissions, or one of its
+/// variables (`getWorkflowRunAsDefaultChangeRefusedMessage`).
+pub const DEFAULT_CHANGE_REFUSED_MESSAGE: &str = "A workflow that runs with the project's default permissions acts on every record of the project, so changing it, or one of its variables, takes a permission that edits workflows across the whole project - Project Owner, Project Admin, Workflow Admin or Edit Workflow - with no label scope, owned-only scope or team block narrowing it.";
+
+/// Whether `props` holds one of `accepted` across the whole of `project_id`, with no block the
+/// project's teams place on it (`holdsUnblockedProjectWide`). OneUptime's own writes and a master
+/// admin do; a workflow's own steps do not. A grant narrowed to some labels, or to what its
+/// holder owns, reaches only those records, while a workflow that runs with the default
+/// permissions acts on every record of the project: such a grant may not author one.
+pub fn holds_unblocked_project_wide(
+    props: &InteractionProps,
+    project_id: &str,
+    accepted: &[&str],
+) -> bool {
+    if props.is_root || props.is_master_admin {
+        return true;
+    }
+    if props.user_type == UserType::Workflow {
+        return false;
+    }
+    let own = own_props(props, project_id);
+    if own
+        .tenant_access(project_id)
+        .is_some_and(|access| access.is_sso_sign_in_awaited)
+    {
+        return false;
+    }
+    if !grant_ceiling::caller_rows(&own, project_id, true).is_empty() {
+        return false;
+    }
+    holds_project_wide(
+        &grant_ceiling::caller_rows(&own, project_id, false),
+        accepted,
+    )
+}
+
 /// Whether a caller who may not hand on every permission may hand on `row`
 /// (`assertCanGrantPermission`): it holds the permission at the same or a broader scope, and
 /// no block of it reaches the row.
@@ -419,6 +498,14 @@ pub async fn assert_may_give(
     let run_as =
         read_run_as(run_as).ok_or_else(|| DbError::BadData(UNKNOWN_RUN_AS_MESSAGE.to_string()))?;
     if run_as == RunAsKind::Default {
+        // A workflow that runs with the default permissions acts on every record of the project,
+        // so whoever chooses those permissions for it must reach the whole project too
+        // (`assertMayGive`), with no label scope, owned-only scope or team block narrowing them.
+        if !holds_unblocked_project_wide(props, project_id, &DEFAULT_GIVE_PERMISSIONS) {
+            return Err(DbError::NotAuthorized(
+                DEFAULT_GIVE_REFUSED_MESSAGE.to_string(),
+            ));
+        }
         return Ok(None);
     }
     let role = if run_as == RunAsKind::CustomRole {
@@ -464,6 +551,21 @@ pub async fn assert_may_act(
     }
     let run_as = read_run_as(run_as).unwrap_or(RunAsKind::ProjectOwner);
     if run_as == RunAsKind::Default {
+        // Anyone the workflow's own permissions let run or decide keeps running it: a full run
+        // authors no steps. Changing it, running a single step with pinned outputs, or changing
+        // one of its variables takes an unblocked project-wide holder (`assertMayAct`).
+        let accepted: Option<&[&str]> = match action {
+            RunAsAction::Change => Some(&DEFAULT_CHANGE_PERMISSIONS),
+            RunAsAction::ChangeVariable => Some(&DEFAULT_CHANGE_VARIABLE_PERMISSIONS),
+            RunAsAction::Run | RunAsAction::Decide => None,
+        };
+        if let Some(accepted) = accepted {
+            if !holds_unblocked_project_wide(props, project_id, accepted) {
+                return Err(DbError::NotAuthorized(
+                    DEFAULT_CHANGE_REFUSED_MESSAGE.to_string(),
+                ));
+            }
+        }
         return Ok(());
     }
     let mut role = None;
@@ -1144,5 +1246,284 @@ mod tests {
             &own_props(&owner_props, "proj-1")
         )
         .is_none());
+    }
+
+    /// The project these checks read.
+    const PROJECT: &str = "proj-1";
+
+    /// A person of `PROJECT` holding `permissions`.
+    fn caller(permissions: Vec<UserPermission>) -> InteractionProps {
+        props_for_holder(
+            PROJECT,
+            UserType::User,
+            Some("u1".to_string()),
+            None,
+            permissions,
+        )
+    }
+
+    /// A service with no database behind it: the checks of the default permissions read no row.
+    fn service() -> Result<PgService, sqlx::Error> {
+        let pool = sqlx::PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/none")?;
+        Ok(PgService::new(
+            std::sync::Arc::new(ou_db_pg::SqlxPgExecutor::new(pool, None)),
+            ou_db_pg::PgServiceConfig::default(),
+        ))
+    }
+
+    /// A grant narrowed to some labels builds workflows only on those labels, while a workflow
+    /// that runs with the default permissions acts on every record of the project: the grant may
+    /// not choose those permissions, change one that has them, or change its variables - though
+    /// it may still hand on a custom role held at its own labels.
+    #[tokio::test]
+    async fn a_label_scoped_author_may_not_choose_or_change_the_default_permissions(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let service = service().map_err(|error| error.to_string())?;
+        let default_value = json!("Default");
+        let default = Some(&default_value);
+        let on_team_a = ["team-a"];
+        for permission in [
+            "CreateWorkflow",
+            "EditWorkflow",
+            "WorkflowAdmin",
+            "ProjectMember",
+            "CreateAllOperationalResources",
+            "EditAllOperationalResources",
+        ] {
+            let props = caller(vec![
+                UserPermission::allow("ReadWorkflow"),
+                UserPermission::allow(permission).with_labels(on_team_a),
+            ]);
+            let given = assert_may_give(&service, default, None, PROJECT, &props).await;
+            assert!(
+                matches!(given, Err(DbError::NotAuthorized(_))),
+                "{permission} chose the default permissions: {given:?}"
+            );
+            for action in [RunAsAction::Change, RunAsAction::ChangeVariable] {
+                let acted = assert_may_act(&service, default, None, PROJECT, &props, action).await;
+                assert!(
+                    matches!(acted, Err(DbError::NotAuthorized(_))),
+                    "{permission} {action:?}: {acted:?}"
+                );
+            }
+            // A custom role held at those same labels is still theirs to give.
+            let role = RunAsRole {
+                id: "role-1".to_string(),
+                name: "Team A Bot".to_string(),
+                rows: vec![UserPermission {
+                    scope: Some(PermissionScope::Labels),
+                    ..UserPermission::allow(permission).with_labels(on_team_a)
+                }],
+            };
+            assert_eq!(
+                find_missing_permission(
+                    RunAsKind::CustomRole,
+                    Some(&role),
+                    &own_props(&props, PROJECT)
+                ),
+                None,
+                "{permission} may not hand on a custom role held at its own labels"
+            );
+        }
+        Ok(())
+    }
+
+    /// A grant held over what its holder owns, one the project's teams block, an awaited SSO
+    /// session, or a workflow's own step reaches less than the whole project, so it may not
+    /// choose or change the default permissions either.
+    #[tokio::test]
+    async fn an_owned_blocked_or_workflow_caller_may_not_choose_or_change_default(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let service = service().map_err(|error| error.to_string())?;
+        let default_value = json!("Default");
+        let default = Some(&default_value);
+        let on_team_a = ["team-a"];
+        for (who, permissions) in [
+            (
+                "owned",
+                vec![UserPermission::allow("EditWorkflow").with_scope(PermissionScope::Owned)],
+            ),
+            (
+                "owned project member",
+                vec![UserPermission::allow("ProjectMember").with_scope(PermissionScope::Owned)],
+            ),
+            (
+                "blocked",
+                vec![
+                    UserPermission::allow("EditWorkflow"),
+                    UserPermission::block("DeleteMonitor"),
+                ],
+            ),
+            (
+                "blocked for a label",
+                vec![
+                    UserPermission::allow("WorkflowAdmin"),
+                    UserPermission::block("WorkflowAdmin").with_labels(on_team_a),
+                ],
+            ),
+            (
+                "blocked variable editor",
+                vec![
+                    UserPermission::allow("EditWorkflowVariable"),
+                    UserPermission::block("DeleteMonitor"),
+                ],
+            ),
+            (
+                "labelled project admin",
+                vec![UserPermission::allow("ProjectAdmin")
+                    .with_scope(PermissionScope::Labels)
+                    .with_labels(on_team_a)],
+            ),
+        ] {
+            let props = caller(permissions);
+            let given = assert_may_give(&service, default, None, PROJECT, &props).await;
+            assert!(
+                matches!(given, Err(DbError::NotAuthorized(_))),
+                "{who} chose the default permissions: {given:?}"
+            );
+            for action in [RunAsAction::Change, RunAsAction::ChangeVariable] {
+                let acted = assert_may_act(&service, default, None, PROJECT, &props, action).await;
+                assert!(
+                    matches!(acted, Err(DbError::NotAuthorized(_))),
+                    "{who} {action:?}: {acted:?}"
+                );
+            }
+        }
+
+        // A workflow step cannot author or change a default-permission workflow.
+        let workflow_step = props_for_holder(
+            PROJECT,
+            UserType::Workflow,
+            None,
+            None,
+            vec![
+                UserPermission::allow("CreateWorkflow"),
+                UserPermission::allow("EditWorkflow"),
+                UserPermission::allow("WorkflowAdmin"),
+            ],
+        );
+        assert!(matches!(
+            assert_may_give(&service, default, None, PROJECT, &workflow_step).await,
+            Err(DbError::NotAuthorized(_))
+        ));
+        for action in [RunAsAction::Change, RunAsAction::ChangeVariable] {
+            assert!(matches!(
+                assert_may_act(&service, default, None, PROJECT, &workflow_step, action).await,
+                Err(DbError::NotAuthorized(_))
+            ));
+        }
+
+        // A session awaiting SSO sign-in is refused as well.
+        let mut sso_awaited = caller(vec![UserPermission::allow("WorkflowAdmin")]);
+        if let Some(access) = sso_awaited.user_tenant_access_permission.get_mut(PROJECT) {
+            access.is_sso_sign_in_awaited = true;
+        }
+        assert!(matches!(
+            assert_may_give(&service, default, None, PROJECT, &sso_awaited).await,
+            Err(DbError::NotAuthorized(_))
+        ));
+        Ok(())
+    }
+
+    /// A caller who builds workflows across the whole project, unblocked, keeps choosing the
+    /// default permissions and changing a workflow that has them - as whoever deletes a custom
+    /// role's workflows does - and a workflow member, even one limited to a label and blocked
+    /// from editing operational resources, keeps running and approving one that has them: a run
+    /// authors no step.
+    #[tokio::test]
+    async fn a_project_wide_author_still_chooses_and_changes_the_default_permissions(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let service = service().map_err(|error| error.to_string())?;
+        let default_value = json!("Default");
+        let default = Some(&default_value);
+        for permission in [
+            "ProjectOwner",
+            "ProjectAdmin",
+            "WorkflowAdmin",
+            "EditWorkflow",
+            "EditAllOperationalResources",
+        ] {
+            let props = caller(vec![UserPermission::allow(permission)]);
+            assert_may_give(&service, default, None, PROJECT, &props)
+                .await
+                .map_err(|error| error.to_string())?;
+            for action in [RunAsAction::Change, RunAsAction::ChangeVariable] {
+                assert_may_act(&service, default, None, PROJECT, &props, action)
+                    .await
+                    .map_err(|error| error.to_string())?;
+            }
+        }
+        for permission in [
+            "ProjectMember",
+            "CreateWorkflow",
+            "CreateAllOperationalResources",
+        ] {
+            let props = caller(vec![UserPermission::allow(permission)]);
+            assert_may_give(&service, default, None, PROJECT, &props)
+                .await
+                .map_err(|error| error.to_string())?;
+            // Create-only workflow permissions do not pass `RunAsAction::Change`.
+            assert!(matches!(
+                assert_may_act(
+                    &service,
+                    default,
+                    None,
+                    PROJECT,
+                    &props,
+                    RunAsAction::Change
+                )
+                .await,
+                Err(DbError::NotAuthorized(_))
+            ));
+        }
+        // A project-wide variable holder passes `ChangeVariable` on a default workflow.
+        for permission in [
+            "CreateWorkflowVariable",
+            "EditWorkflowVariable",
+            "DeleteWorkflowVariable",
+        ] {
+            let props = caller(vec![UserPermission::allow(permission)]);
+            assert_may_act(
+                &service,
+                default,
+                None,
+                PROJECT,
+                &props,
+                RunAsAction::ChangeVariable,
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        }
+        // A label-scoped ProjectMember + label-scoped EditWorkflow cannot edit a Default workflow,
+        // and even a project-wide ProjectMember with only label-scoped EditWorkflow cannot pass
+        // `RunAsAction::Change` on a Default workflow.
+        let on_team_a = ["team-a"];
+        let mixed = caller(vec![
+            UserPermission::allow("ProjectMember"),
+            UserPermission::allow("EditWorkflow").with_labels(on_team_a),
+        ]);
+        assert!(matches!(
+            assert_may_act(
+                &service,
+                default,
+                None,
+                PROJECT,
+                &mixed,
+                RunAsAction::Change
+            )
+            .await,
+            Err(DbError::NotAuthorized(_))
+        ));
+
+        let member = caller(vec![
+            UserPermission::allow("WorkflowMember").with_labels(on_team_a),
+            UserPermission::block("EditAllOperationalResources"),
+        ]);
+        for action in [RunAsAction::Run, RunAsAction::Decide] {
+            assert_may_act(&service, default, None, PROJECT, &member, action)
+                .await
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(())
     }
 }
