@@ -114,12 +114,15 @@ import BaseModelTable, {
 } from "../../../../UI/Components/ModelTable/BaseModelTable";
 import FieldType from "../../../../UI/Components/Types/FieldType";
 import PermissionGate from "../../../../UI/Utils/PermissionGate";
+import RememberedFilters from "../../../../UI/Utils/RememberedFilters";
 import TableFilterUrlState from "../../../../UI/Utils/TableFilterUrlState";
 
 const PROJECT_ID: string = "00000000-0000-4000-8000-0000000000aa";
 const TABLE_ID: string = "created-by-filter-table";
 const FORM_ID: string = `${TABLE_ID}-filter-form`;
 const VIEW_ID: string = "a1b2c3d4-0001-4000-8000-000000000001";
+// No membership and no record names them.
+const NOBODY_ID: string = "99999999-9999-4999-8999-999999999999";
 
 type Person = { id: string; name: string; email: string };
 
@@ -594,6 +597,59 @@ describe("a link to a filtered list", () => {
     renderTable({ query: { name: "checkout-by-ada" } });
 
     await waitForShown(["checkout-by-ada"]);
+  });
+});
+
+/*
+ * A list that opens with the filters its reader left another day (#16266)
+ * takes out what they hold and is gone since: nobody asked for it today.
+ */
+describe("a list that opens as its reader left it", () => {
+  const openRemembering: (createdBy: Array<string>) => void = (
+    createdBy: Array<string>,
+  ): void => {
+    jest.spyOn(RememberedFilters, "isRestored").mockReturnValue(true);
+    TableFilterUrlState.write(TABLE_ID, "filter", { createdBy: createdBy });
+    TableFilterUrlState.resetClaimedKeys();
+    renderTable();
+  };
+
+  test("someone none of whose records is left is taken out, and a kind stays", async () => {
+    openRemembering([NOBODY_ID, "ApiKey"]);
+
+    await waitFor(() => {
+      expect(chips()).toEqual(["Created By is API key"]);
+    });
+    await waitForShown(["database-by-api-key"]);
+    expect(addressed()).toEqual(["ApiKey"]);
+  });
+
+  test("someone who left the project stays: what they created is still there", async () => {
+    openRemembering([KATHERINE.id]);
+
+    await waitFor(() => {
+      expect(chips()).toEqual(["Created By is Katherine Johnson"]);
+    });
+    await waitForShown(["webhook-by-katherine"]);
+    expect(addressed()).toEqual([KATHERINE.id]);
+  });
+
+  test("whoever could not be looked up just now is not taken for gone", async () => {
+    let isAsked: boolean = false;
+
+    mockGetList.mockImplementation(async (): Promise<unknown> => {
+      isAsked = true;
+      throw new Error("No connection");
+    });
+    openRemembering([ADA.id, "ApiKey"]);
+
+    await waitForShown(["checkout-by-ada", "database-by-api-key"]);
+    await waitFor(() => {
+      expect(isAsked).toBe(true);
+    });
+    await act(async () => {});
+    expect(addressed()).toEqual([ADA.id, "ApiKey"]);
+    expect(shownRows()).toEqual(["checkout-by-ada", "database-by-api-key"]);
   });
 });
 
