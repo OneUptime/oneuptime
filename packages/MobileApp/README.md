@@ -14,8 +14,8 @@ instructions for maintainers and AI agents.
 - Node.js 20.19.4+, 22.13+ or 24.3+ (what React Native 0.86 and Metro accept)
 - npm
 - [Expo Go](https://expo.dev/go) app on your iOS or Android device, for a quick
-  look at screens. Push notifications, critical alerts and the Android posture
-  module (`modules/window-posture`) need a native build (below).
+  look at screens. Push notifications, critical alerts and the app's own Android
+  modules (`modules/`) need a native build (below).
 - A running OneUptime instance (or use `https://oneuptime.com`)
 
 For native builds:
@@ -93,6 +93,7 @@ MobileApp/
 │   ├── theme/         # Colors, typography, spacing, theme context
 │   └── App.tsx        # Root component with providers
 ├── modules/
+│   ├── page-alarm/     # Android module: plays critical pages as an alarm
 │   └── window-posture/ # Android module: where the window folds, and how it is held
 ├── assets/            # App icons and splash screen
 ├── app.json           # Expo configuration
@@ -454,13 +455,18 @@ on-call pages play a sound even when the handset is silenced or in Do Not
 Disturb. It is per device and off by default, and only on-call pages are
 escalated - never owner subscriptions or note-posted notices.
 
-- **Android** uses the `oncall_critical` notification channel, which requests
-  `bypassDnd` and plays on the alarm audio stream. The Do Not Disturb bypass
-  needs the user to grant this app **Do Not Disturb access** in system
-  settings; the app opens that screen when the switch is turned on, and turns
-  the setting on when the user comes back with access granted. Channel
-  settings are frozen by Android at creation, so changing them means shipping a
-  new channel id, not editing `src/notifications/channels.ts`.
+- **Android** plays them as an alarm, at the phone's alarm volume, with the
+  app's own native module, `modules/page-alarm`. Mute and Vibrate do not
+  silence an alarm, except on a Samsung phone, which plays no notification
+  sound at all on either, and Do Not Disturb lets alarms through unless
+  somebody turned them off in it. For that case the user grants this app **Do
+  Not Disturb access** in system settings: the app opens that screen when the
+  switch is turned on, and turns the setting on when the user comes back with
+  access granted. While something on the phone would keep a page quiet, the
+  settings screen says what, and opens the right setting. The server names the
+  channel `oncall_critical`, and the module plays the page on `oncall_alarm`:
+  read [its README](modules/page-alarm/README.md) before you change a channel,
+  because Android never lets an app change a channel's sound.
 - **iOS** needs Apple's critical-alerts entitlement. Apple has granted it to
   the team that publishes the official app, and the `production` profile in
   `eas.json` sets `EXPO_IOS_CRITICAL_ALERTS_ENTITLEMENT: "true"`, so store

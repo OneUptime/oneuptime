@@ -57,11 +57,15 @@
  *   - data=connected  one database just connected, not read yet: no table
  *                     counted, nothing wrong, one of the five steps done
  *   - data=fail       the Overview's read fails every time, as an outage would
+ *   - dismissed=some  two of data=busy's things that need someone were
+ *                     dismissed (#14495): one by someone whose account is gone
+ *   - dismissed=all   every one of them was
  *
  * And Data Observability's Issues page (#6549), at
  * /dashboard/:projectId/data-observability/issues under the same layout:
  * every issue of the scenario, filtered and paged as the server does it
- * (DataObservabilityIssues), each request's body kept (`issueRequests`).
+ * (DataObservabilityIssues), each request's body kept (`issueRequests`), and
+ * each dismissed or restored one (`issueChanges`) as the next read has it.
  * The menu beside every Data Observability page asks how many things need
  * someone (#6552): the Overview's own count, failing as the Overview does.
  *   - lang=de|fa      the Dashboard's German or Persian words (Persian reads
@@ -71,7 +75,8 @@
  * Recorded on window.__productOnboardingFixture: every count asked
  * (`counts`: the table and the query as sent), every create (`creates`),
  * every read of Data Observability's own routes (`dataReads`: the route;
- * `issueRequests`: what the Issues page asked for)
+ * `issueRequests`: what the Issues page asked for; `issueChanges`: what was
+ * dismissed or restored)
  * and every read of a table this fixture does not model, or any other
  * request it does not answer (`unhandled`; the spec fails on any). It also
  * lists every product the explanations page draws (`products`: its key,
@@ -146,6 +151,7 @@ import PermissionUtil from "Common/UI/Utils/Permission";
 import ProjectUtil from "Common/UI/Utils/Project";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import UserUtil from "Common/UI/Utils/User";
+import ToastRegion from "Common/UI/Components/Toast/ToastRegion";
 import EN from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
 import { localeResources } from "../../SuiteHelpers/FixtureLocales";
 import { answerSharedNames } from "../../SuiteHelpers/SharedNameAnswers";
@@ -178,6 +184,7 @@ const fixture = {
   creates: [],
   dataReads: [],
   issueRequests: [],
+  issueChanges: [],
   unhandled: [],
   // Every product the explanations page draws, in the registry's order.
   products: Object.entries(PRODUCT_ONBOARDINGS).map(([product, onboarding]) => {
@@ -693,7 +700,7 @@ function dataStore(id, name, kind, fields) {
 }
 
 function attentionItem(kind, name, fields) {
-  return {
+  const item = {
     kind,
     name,
     where: null,
@@ -707,8 +714,19 @@ function attentionItem(kind, name, fields) {
     dataProductId: null,
     dataReconciliationId: null,
     alert: null,
+    dismissal: null,
     ...fields,
   };
+  const record =
+    item.dataCheckId ||
+    item.dataPipelineId ||
+    item.dataReconciliationId ||
+    item.dataProductId ||
+    item.dataAssetId ||
+    item.dataStoreId;
+
+  // As the server names an issue: what is wrong, and with which record.
+  return { ...item, id: `${kind}:${record}` };
 }
 
 const BUSY_STORES = [
@@ -799,8 +817,54 @@ const BUSY_ATTENTION = [
   }),
 ];
 
+// Who dismissed an issue and when, by the issue's ID (issue_dismissals.rs).
+const dismissals = new Map(
+  {
+    some: [
+      [BUSY_ATTENTION[3].id, { at: hoursAgo(4), by: "Grace Hopper" }],
+      [BUSY_ATTENTION[5].id, { at: hoursAgo(30), by: null }],
+    ],
+    all: BUSY_ATTENTION.map((item) => {
+      return [item.id, { at: hoursAgo(4), by: "Grace Hopper" }];
+    }),
+  }[params.get("dismissed")] || [],
+);
+
+function issuesOf({ isDismissed }) {
+  return (isDataBusy ? BUSY_ATTENTION : [])
+    .filter((item) => {
+      return dismissals.has(item.id) === isDismissed;
+    })
+    .map((item) => {
+      return { ...item, dismissal: dismissals.get(item.id) || null };
+    });
+}
+
+function changeIssues({ isDismissed, issueIds }) {
+  const outcomes = {};
+
+  fixture.issueChanges.push({ isDismissed, issueIds });
+
+  for (const id of issueIds) {
+    outcomes[id] = dismissals.has(id) === isDismissed ? "Unchanged" : "Changed";
+
+    if (isDismissed) {
+      dismissals.set(id, {
+        at: new Date().toISOString(),
+        by: UserUtil.getName().toString(),
+      });
+    } else {
+      dismissals.delete(id);
+    }
+  }
+
+  return { outcomes };
+}
+
 function dataOverview() {
   if (dataScenario === "busy") {
+    const attention = issuesOf({ isDismissed: false });
+
     return {
       storeCount: 3,
       assetCount: 1824,
@@ -820,8 +884,9 @@ function dataOverview() {
         },
       ],
       stores: BUSY_STORES,
-      attention: BUSY_ATTENTION,
-      attentionCount: 23,
+      attention,
+      attentionCount: attention.length > 0 ? 23 - dismissals.size : 0,
+      dismissedAttentionCount: dismissals.size,
       failingCheckCount: 3,
       // Alerts are off on the warehouse: the one step left.
       setup: {
@@ -851,6 +916,7 @@ function dataOverview() {
       stores: [BUSY_STORES[0]],
       attention: [],
       attentionCount: 0,
+      dismissedAttentionCount: 0,
       failingCheckCount: 0,
       setup: {
         storeCount: 1,
@@ -885,6 +951,7 @@ function dataOverview() {
       ],
       attention: [],
       attentionCount: 0,
+      dismissedAttentionCount: 0,
       failingCheckCount: 0,
       setup: {
         storeCount: 1,
@@ -963,7 +1030,7 @@ function issueOwnerKey(item) {
 }
 
 function dataIssues(request) {
-  const all = isDataBusy ? BUSY_ATTENTION : [];
+  const all = issuesOf({ isDismissed: request.isDismissed === true });
   const kinds =
     Array.isArray(request.kinds) && request.kinds.length > 0
       ? request.kinds
@@ -1000,6 +1067,7 @@ function dataIssues(request) {
     items: items.slice(skip, skip + limit),
     count: items.length,
     totalCount: all.length,
+    dismissedCount: dismissals.size,
     skip,
     limit,
     stores: isDataBusy ? BUSY_STORES : [],
@@ -1015,6 +1083,12 @@ function dataObservabilityAnswer(url) {
       return { count: dataOverview().attentionCount || 0 };
     },
     "/data-observability/issues": dataIssues,
+    "/data-observability/issues/dismiss": ({ issueIds }) => {
+      return changeIssues({ isDismissed: true, issueIds });
+    },
+    "/data-observability/issues/restore": ({ issueIds }) => {
+      return changeIssues({ isDismissed: false, issueIds });
+    },
     "/data-observability/quality": () => {
       return {};
     },
@@ -1280,78 +1354,82 @@ const EXPLANATIONS_ROUTE = "/dashboard/:projectId/product-explanations";
 
 /*
  * Navigates as the Dashboard does (its src/Index.tsx): each navigation renders
- * at once, not in a React transition (Tests/Ops/E2EFixtureRouters).
+ * at once, not in a React transition (Tests/Ops/E2EFixtureRouters). Beside
+ * it, as there, the corner where a change is said to have worked.
  */
 createRoot(document.getElementById("root")).render(
-  <BrowserRouter useTransitions={false}>
-    <Routes>
-      <PageRoute element={<Shell />}>
-        <PageRoute
-          element={
-            <MonitorLayout
-              {...pageProps}
-              pageRoute={RouteMap[PageMap.MONITORS]}
-            />
-          }
-        >
+  <>
+    <BrowserRouter useTransitions={false}>
+      <Routes>
+        <PageRoute element={<Shell />}>
           <PageRoute
-            path={MONITORS_ROUTE}
             element={
-              <MonitorsPage
+              <MonitorLayout
                 {...pageProps}
                 pageRoute={RouteMap[PageMap.MONITORS]}
               />
             }
-          />
-        </PageRoute>
-        <PageRoute
-          element={
-            <StatusPagesLayout
-              {...pageProps}
-              pageRoute={RouteMap[PageMap.STATUS_PAGES]}
+          >
+            <PageRoute
+              path={MONITORS_ROUTE}
+              element={
+                <MonitorsPage
+                  {...pageProps}
+                  pageRoute={RouteMap[PageMap.MONITORS]}
+                />
+              }
             />
-          }
-        >
+          </PageRoute>
           <PageRoute
-            path={STATUS_PAGES_ROUTE}
             element={
-              <StatusPagesPage
+              <StatusPagesLayout
                 {...pageProps}
                 pageRoute={RouteMap[PageMap.STATUS_PAGES]}
               />
             }
-          />
-        </PageRoute>
-        <PageRoute
-          element={
-            <DataObservabilityLayout
-              {...pageProps}
-              pageRoute={RouteMap[PageMap.DATA_OBSERVABILITY_OVERVIEW]}
+          >
+            <PageRoute
+              path={STATUS_PAGES_ROUTE}
+              element={
+                <StatusPagesPage
+                  {...pageProps}
+                  pageRoute={RouteMap[PageMap.STATUS_PAGES]}
+                />
+              }
             />
-          }
-        >
+          </PageRoute>
           <PageRoute
-            path={DATA_OBSERVABILITY_ROUTE}
             element={
-              <DataObservabilityOverviewPage
+              <DataObservabilityLayout
                 {...pageProps}
                 pageRoute={RouteMap[PageMap.DATA_OBSERVABILITY_OVERVIEW]}
               />
             }
-          />
-          <PageRoute
-            path={DATA_OBSERVABILITY_ISSUES_ROUTE}
-            element={
-              <DataObservabilityIssuesPage
-                {...pageProps}
-                pageRoute={RouteMap[PageMap.DATA_OBSERVABILITY_ISSUES]}
-              />
-            }
-          />
+          >
+            <PageRoute
+              path={DATA_OBSERVABILITY_ROUTE}
+              element={
+                <DataObservabilityOverviewPage
+                  {...pageProps}
+                  pageRoute={RouteMap[PageMap.DATA_OBSERVABILITY_OVERVIEW]}
+                />
+              }
+            />
+            <PageRoute
+              path={DATA_OBSERVABILITY_ISSUES_ROUTE}
+              element={
+                <DataObservabilityIssuesPage
+                  {...pageProps}
+                  pageRoute={RouteMap[PageMap.DATA_OBSERVABILITY_ISSUES]}
+                />
+              }
+            />
+          </PageRoute>
+          <PageRoute path={EXPLANATIONS_ROUTE} element={<ExplanationsPage />} />
+          <PageRoute path="*" element={<StubPage />} />
         </PageRoute>
-        <PageRoute path={EXPLANATIONS_ROUTE} element={<ExplanationsPage />} />
-        <PageRoute path="*" element={<StubPage />} />
-      </PageRoute>
-    </Routes>
-  </BrowserRouter>,
+      </Routes>
+    </BrowserRouter>
+    <ToastRegion />
+  </>,
 );

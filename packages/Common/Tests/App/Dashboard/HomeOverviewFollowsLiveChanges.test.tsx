@@ -30,7 +30,8 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  * announcements for the open project and reads again the part each moves:
  *
  *   - for every kind it counts: incidents, alerts, monitors, maintenance
- *     events and SLOs, each kind of change, each its own part;
+ *     events and SLOs, each kind of change, each its own part, and for who
+ *     owns an incident or an alert (#16255);
  *   - at once, then at most once every 30 seconds however many changes of
  *     that kind arrive (one coalesced read a part);
  *   - quietly: what is on screen stays, the refresh button stays still, and
@@ -493,6 +494,17 @@ describe("what Home listens for", () => {
         ),
         // An SLO is announced as it changes: its status, its budget.
         `ServiceLevelObjective:Update:${PROJECT_ID}`,
+        // Whose an incident or an alert is, which its row says (#16255).
+        ...[
+          "IncidentOwnerUser",
+          "IncidentOwnerTeam",
+          "AlertOwnerUser",
+          "AlertOwnerTeam",
+        ].flatMap((name: string): Array<string> => {
+          return ["Create", "Delete"].map((eventType: string): string => {
+            return `${name}:${eventType}:${PROJECT_ID}`;
+          });
+        }),
       ].sort(),
     );
   });
@@ -540,6 +552,18 @@ describe("Home reads again the part a change moves", () => {
       "ServiceLevelObjective",
       "Update",
       "fetchSlosNeedingAttention",
+    ],
+    [
+      "a person given an incident",
+      "IncidentOwnerUser",
+      "Create",
+      "fetchActiveIncidents",
+    ],
+    [
+      "a team taken off an alert",
+      "AlertOwnerTeam",
+      "Delete",
+      "fetchActiveAlerts",
     ],
   ])(
     "%s reads its own part again, and nothing else",

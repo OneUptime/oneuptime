@@ -332,9 +332,9 @@ fn columns_hold(filter: &LegacyRuleFilter, record: &AskedRecord<'_>) -> Option<b
     all([a_monitor_meets, its_texts_match])
 }
 
-/// The monitor type an alert grouping rule's `monitorType` column names, trimmed: `None` when it
-/// names none. Setup Health's chains read the column with it too
-/// (`who_is_told::record_rules`), so the two agree on what the rule groups.
+/// The monitor type the `monitorType` column of an alert grouping rule or a label rule names,
+/// trimmed: `None` when it names none. Setup Health's chains read the column with it too
+/// (`who_is_told::record_rules`), so the two agree on what the rule matches.
 pub(crate) fn wanted_monitor_type(column: Option<&str>) -> Option<&str> {
     column.map(str::trim).filter(|wanted| !wanted.is_empty())
 }

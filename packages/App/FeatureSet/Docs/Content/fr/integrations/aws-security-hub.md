@@ -1,9 +1,10 @@
 # AWS Security Hub
 
-Importez les constats d'[AWS Security Hub](https://aws.amazon.com/security-hub/) dans les événements de sécurité de OneUptime : les constats de GuardDuty, Inspector, Macie et IAM Access Analyzer, les propres vérifications de contrôles de Security Hub, et les constats des produits partenaires. Vous les y recherchez à côté de vos logs, traces et métriques, vous les corrélez avec toutes les autres sources, et vous prévenez l'astreinte pour ceux qui comptent. OneUptime les lit avec une clé d'accès que vous créez, autorisée à une seule action en lecture seule, et ne modifie rien dans AWS. Il n'y a ni agent, ni règle EventBridge, ni export S3 à configurer.
+Importez les constats d'[AWS Security Hub](https://aws.amazon.com/security-hub/) dans les événements de sécurité de OneUptime : les constats de GuardDuty, Inspector, Macie et IAM Access Analyzer, les propres vérifications de contrôles de Security Hub, et les constats des produits partenaires. Vous les y recherchez à côté de vos logs, traces et métriques, vous les corrélez avec toutes les autres sources, et vous prévenez l'astreinte pour ceux qui comptent. OneUptime les lit avec une clé d'accès ou un rôle IAM que vous n'autorisez qu'à une seule action en lecture seule, et ne modifie rien dans AWS. Il n'y a ni agent, ni règle EventBridge, ni export S3 à configurer.
 
 :::cards
 - [Configurer la connexion](#configurer-la-connexion): Une politique IAM, une clé d'accès et le formulaire de la connexion.
+- [Se connecter à un rôle IAM](#se-connecter-à-un-rôle-iam): Lire un autre compte AWS, ou ne stocker aucune clé dans OneUptime.
 - [Ce qui est importé](#ce-qui-est-importé): Comment chaque constat devient un événement de sécurité.
 - [Fonctionnement des interrogations](#fonctionnement-des-interrogations): La fenêtre que lit chaque interrogation, et pourquoi elle chevauche la précédente de 10 minutes.
 - [Dépannage](#dépannage): Ce que signifie chaque erreur, et ce qu'il faut changer.
@@ -14,7 +15,7 @@ Importez les constats d'[AWS Security Hub](https://aws.amazon.com/security-hub/)
 ```mermaid title="D'un constat à un événement de sécurité"
 flowchart TB
     finding["Un service ou une<br/>vérification de<br/>contrôle crée<br/>un constat"] --> poll["OneUptime interroge<br/>à l'intervalle de<br/>la connexion"]
-    poll --> sign["Il signe la requête<br/>avec votre<br/>clé d'accès"]
+    poll --> sign["Il signe la requête<br/>avec votre clé<br/>ou votre rôle"]
     sign --> list["Il liste les constats<br/>créés depuis<br/>la dernière fois"]
     list --> event["Chacun est stocké<br/>comme Detection ou<br/>Compliance Finding"]
 ```
@@ -27,10 +28,11 @@ Chaque minute, OneUptime interroge chaque connexion activée dont l'intervalle d
 - Un compte AWS où Security Hub est activé dans la région que vous connectez. Security Hub est régional : une connexion lit les constats qu'un compte détient dans une région.
 - Pour lire les constats de chaque compte et de chaque région via une seule connexion, le compte administrateur délégué de Security Hub, dans sa région d'origine, avec l'[agrégation entre régions](https://docs.aws.amazon.com/securityhub/latest/userguide/finding-aggregation.html) activée. **Security Hub → Settings → Regions** indique la région d'origine.
 - Du HTTPS sortant de l'application et des workers OneUptime vers `securityhub.<region>.amazonaws.com`, ou `securityhub.<region>.amazonaws.com.cn` en Chine, et une horloge exacte sur leurs hôtes : AWS refuse une requête signée avec plus de 5 minutes d'écart.
+- Pour se connecter à un rôle IAM, du HTTPS sortant vers AWS STS également : `sts.us-east-1.amazonaws.com`, ou `sts.us-gov-west-1.amazonaws.com` pour les régions GovCloud et `sts.cn-north-1.amazonaws.com.cn` pour la Chine.
 
 ## Configurer la connexion
 
-La connexion signe ses requêtes avec une clé d'accès IAM. L'identité de la clé a besoin d'une seule action, `securityhub:GetFindings`, et de rien d'autre : la connexion ne modifie jamais un constat.
+La connexion signe ses requêtes avec une clé d'accès IAM. L'identité de la clé a besoin d'une seule action, `securityhub:GetFindings`, et de rien d'autre : la connexion ne modifie jamais un constat. Elle peut aussi [se connecter à un rôle IAM](#se-connecter-à-un-rôle-iam) avant de lire, et sur votre propre serveur elle peut [ne stocker aucune clé](#ne-stocker-aucune-clé-dans-oneuptime).
 
 :::steps
 ### Autoriser la lecture des constats
@@ -70,13 +72,119 @@ Cliquez sur **Tester ces paramètres** sous **Tester avant d'enregistrer**. Le t
 | Réglage | Ce qu'il faut saisir |
 | --- | --- |
 | **Région** | Le code de la région, par exemple `us-east-1`, `eu-central-1` ou `us-gov-west-1` : pour les constats d'autres comptes, la région d'origine du compte administrateur. |
+| **Comment OneUptime se connecte** | Avec une **Clé d'accès**, ou avec l'**Identité AWS de ce serveur**, qui ne stocke aucune clé. Le formulaire ne le demande que sur un serveur qui [l'autorise](#ne-stocker-aucune-clé-dans-oneuptime). |
 | **ID de clé d'accès** | L'ID de la clé : 16 à 128 lettres ou chiffres, en général 20, commençant par `AKIA`, ou par `ASIA` pour des identifiants temporaires. |
+| **ARN du rôle IAM** | Facultatif : le rôle auquel OneUptime [se connecte](#se-connecter-à-un-rôle-iam) avant de lire. Avec une clé d'accès, il se trouve sous **Plus de champs**. |
 | **Clé d'accès secrète** | Le secret de la clé. Il est chiffré, jamais renvoyé par l'API et jamais réaffiché. Remplacez-le avec **Mettre à jour les identifiants** sur la connexion. |
 | **Jeton de session** | Seulement pour des identifiants temporaires, qui en ont besoin : une clé `ASIA` est refusée sans lui, et une clé `AKIA` est refusée avec lui. |
 
-Les identifiants temporaires de `aws sts assume-role` ou `aws sts get-session-token` expirent, au bout de 12 heures au plus pour un rôle assumé, et l'interrogation s'arrête jusqu'à ce que vous en colliez de nouveaux avec **Mettre à jour les identifiants**. Une clé de longue durée avec cette politique étroite, renouvelée selon votre propre calendrier, continue d'interroger sans intervention. Pour passer d'identifiants temporaires à une clé de longue durée, saisissez la nouvelle clé dans **Mettre à jour les identifiants** et activez **Supprimer le champ Jeton de session enregistré**.
+Les identifiants temporaires de `aws sts assume-role` ou `aws sts get-session-token` expirent, au bout de 12 heures au plus pour un rôle assumé, et l'interrogation s'arrête jusqu'à ce que vous en colliez de nouveaux avec **Mettre à jour les identifiants**. Pour continuer d'interroger sans intervention, laissez OneUptime [se connecter lui-même au rôle](#se-connecter-à-un-rôle-iam), ou utilisez une clé de longue durée avec cette politique étroite, renouvelée selon votre propre calendrier. Pour passer d'identifiants temporaires à une clé de longue durée, saisissez la nouvelle clé dans **Mettre à jour les identifiants** et activez **Supprimer le champ Jeton de session enregistré**.
 
 L'étape **Interrogation** contient aussi une **Description** facultative, le **Intervalle d'interrogation (minutes)**, un nombre entier de `1` à `1440` qui vaut `5` au départ, et **Activé**, qui est activé au départ.
+
+## Se connecter à un rôle IAM
+
+Une connexion peut se connecter à un rôle IAM avant de lire, par exemple un rôle du compte administrateur de Security Hub quand votre clé d'accès appartient à un autre compte. Chaque session avec le rôle dure une heure, et OneUptime obtient la suivante avant qu'elle ne se termine.
+
+:::steps
+### Créer le rôle
+
+Dans le compte dont vous voulez les constats, créez un rôle avec la politique `OneUptimeSecurityHubRead` de [Configurer la connexion](#configurer-la-connexion) et une politique d'approbation comme celle-ci :
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Principal": { "AWS": "arn:aws:iam::123456789012:root" },
+      "Action": "sts:AssumeRole",
+      "Condition": {
+        "StringEquals": {
+          "sts:ExternalId": "oneuptime-0123456789abcdef0123456789abcdef"
+        }
+      }
+    }
+  ]
+}
+```
+
+Le formulaire a la vôtre prête à copier, avec l'ID externe propre à votre projet : sous **ARN du rôle IAM**, ouvrez **Configurer le rôle dans AWS**. Avec une clé d'accès, mettez le compte AWS de la clé à la place de `123456789012`.
+
+### Laisser OneUptime s'y connecter
+
+Attachez cette politique, avec l'ARN de votre rôle, à l'utilisateur de la clé d'accès, ou au rôle avec lequel votre serveur OneUptime s'exécute :
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": "sts:AssumeRole",
+      "Resource": "arn:aws:iam::123456789012:role/OneUptimeSecurityHub"
+    }
+  ]
+}
+```
+
+Il ne lui faut rien d'autre : c'est le rôle qui lit les constats.
+
+### Saisir le rôle
+
+Saisissez l'ARN du rôle comme **ARN du rôle IAM** dans le formulaire de la connexion, et cliquez sur **Tester ces paramètres**. **Sign in to the IAM role** est une vérification à part : vous voyez donc de quel côté corriger.
+:::
+
+L'ID externe est propre à votre projet, et n'est pas un secret. Quand OneUptime se connecte avec l'identité de son propre serveur, il refuse un rôle dont la politique d'approbation n'exige pas cet ID : tous les projets du serveur se connectent avec la même identité, donc n'importe lequel d'entre eux qui connaît l'ARN du rôle pourrait lire votre compte. La vérification a lieu environ une fois par jour, et apparaît dans le CloudTrail du rôle comme un `AccessDenied` pour `sts:AssumeRole`.
+
+## Ne stocker aucune clé dans OneUptime
+
+Sur un serveur que vous exploitez vous-même, une connexion peut se connecter avec l'identité AWS que le serveur a déjà, par exemple le rôle IAM de son pod sur Amazon EKS. Aucune clé n'est stockée, et les identifiants se renouvellent d'eux-mêmes. [Se connecter avec le rôle IAM du serveur](/docs/emails/email-providers#se-connecter-avec-le-rôle-iam-du-serveur) montre comment exécuter OneUptime avec un rôle sur Amazon EKS, ECS et EC2, et hors d'AWS.
+
+> [!WARNING]
+> Le serveur a une seule identité AWS pour tous ses projets. Dès que vous l'autorisez, toute personne qui peut ajouter une connexion, dans n'importe quel projet, peut lire les constats que cette identité peut lire. Laissez ce réglage désactivé quand des projets du serveur appartiennent à des personnes qui ne devraient pas les voir. OneUptime Cloud ne l'autorise jamais.
+
+C'est désactivé tant que la personne qui exploite le serveur ne l'autorise pas :
+
+:::tabs
+@tab Docker Compose
+Définissez cette valeur dans `config.env`, puis exécutez `npm start` :
+
+```bash title="config.env"
+SECURITY_EVENT_CONNECTIONS_ALLOW_SERVER_AWS_IDENTITY=true
+```
+@tab Kubernetes
+Définissez cette valeur dans vos valeurs Helm, puis exécutez `helm upgrade` :
+
+```yaml title="values.yaml"
+securityEventConnections:
+  allowServerAwsIdentity: true
+```
+:::
+
+Le formulaire de la connexion demande maintenant **Comment OneUptime se connecte**. Choisissez **Identité AWS de ce serveur**, et il ne demande aucune clé. Sans **ARN du rôle IAM**, c'est le rôle propre au serveur qui lit les constats et qui a besoin de la politique `OneUptimeSecurityHubRead`. Avec un ARN, OneUptime se connecte d'abord à ce rôle. Quand le serveur a une clé d'accès [Cloud Connect](/docs/telemetry/cloud-accounts) dans `CLOUD_CONNECT_AWS_ACCESS_KEY_ID`, c'est l'utilisateur de cette clé qui se connecte au rôle.
+
+Si vous désactivez de nouveau le réglage, ces connexions s'arrêtent à leur prochaine interrogation. Donnez une clé d'accès à chacune d'elles pour continuer.
+
+### Avec Terraform
+
+La même connexion dans le [fournisseur Terraform](/docs/terraform/index). Il n'y a aucune clé à stocker, donc `secrets` est un objet vide :
+
+```hcl title="security-hub.tf"
+resource "oneuptime_security_event_connection" "security_hub" {
+  name           = "Security Hub"
+  provider_value = "aws-security-hub"
+
+  config = jsonencode({
+    region     = "us-east-1"
+    authMethod = "server-identity"
+    roleArn    = "arn:aws:iam::123456789012:role/OneUptimeSecurityHub"
+  })
+  secrets = jsonencode({})
+}
+```
+
+Pour vous connecter avec une clé d'accès, omettez `authMethod`, ajoutez `accessKeyId` à `config` et mettez `secretAccessKey` dans `secrets`. `roleArn` est facultatif dans les deux cas.
 
 ## Ce qui est importé
 
@@ -151,7 +259,8 @@ Cliquez sur **Diagnostics** sur une connexion pour voir ses exécutions récente
 | Vérification | Ce qu'elle vérifie |
 | --- | --- |
 | **Configuration** | Chaque réglage est présent et bien formé. Rien n'est contacté quand cela échoue. |
-| **Authenticate with AWS** | AWS accepte une requête `GetFindings` signée pour un constat créé dans les 24 dernières heures. AWS vérifie la signature avant la politique IAM, donc un refus de la politique passe quand même cette vérification : la clé est bonne. |
+| **Authenticate with AWS** | AWS accepte une requête `GetFindings` signée pour un constat créé dans les 24 dernières heures. AWS vérifie la signature avant la politique IAM, donc un refus de la politique passe quand même cette vérification : la clé est bonne. Avec un rôle : AWS accepte l'identité qui s'y connecte. |
+| **Sign in to the IAM role** | Seulement avec un rôle : sa politique d'approbation laisse entrer OneUptime avec l'ID externe de votre projet. |
 | **Read findings** | Security Hub répond à cette requête : l'identité a le droit d'appeler `securityhub:GetFindings`, et Security Hub est activé dans la région. |
 | **Findings available to import** | Combien de constats ont été créés dans les 24 dernières heures et les 7 derniers jours, une page de 100 pour chacun, si bien que `100+` signifie davantage. Aucun en 7 jours est un avertissement, pas un échec. |
 | **Background workers**, **Poll scheduler**, **Security event storage** | Le côté de OneUptime lui-même : un processus prend les tâches de la file Worker, la tâche d'interrogation s'exécute chaque minute, et le stockage des événements de sécurité répond. |
@@ -161,7 +270,16 @@ Chaque requête d'un test a un délai de 20 secondes. Un test n'importe jamais r
 
 ## Dépannage
 
-La **Dernière erreur** de la connexion conserve le message d'erreur complet, identifiants masqués, derrière un préfixe qui nomme l'étape en échec. Quand une connexion a une erreur, sélectionnez **Voir l'erreur** dans sa colonne **Actions** pour la lire, et **Copier l'erreur** dans la boîte de dialogue pour la copier. Chaque message commence par `AWS Security Hub findings request` ; lisez ce qui suit.
+La **Dernière erreur** de la connexion conserve le message d'erreur complet, identifiants masqués, derrière un préfixe qui nomme l'étape en échec. Quand une connexion a une erreur, sélectionnez **Voir l'erreur** dans sa colonne **Actions** pour la lire, et **Copier l'erreur** dans la boîte de dialogue pour la copier. Un message qui commence par `AWS Security Hub findings request` concerne la lecture des constats : cherchez ce qui suit. Les autres concernent la connexion à un rôle, ou avec l'identité du serveur.
+
+:::details Dernière erreur nomme un rôle, la clé d'accès ou l'identité AWS du serveur
+- `AWS did not let the access key sign in to the role` ou `AWS did not let OneUptime sign in to the role` : le rôle n'existe pas, sa politique d'approbation nomme un autre compte ou un autre ID externe, ou l'identité qui se connecte n'est pas autorisée à effectuer `sts:AssumeRole` sur lui. Comparez les deux politiques avec [Se connecter à un rôle IAM](#se-connecter-à-un-rôle-iam).
+- `The role lets OneUptime sign in without your project's external ID` : ajoutez la condition `sts:ExternalId` de **Configurer le rôle dans AWS** à la politique d'approbation du rôle. Lancez ensuite **Tester la connexion**, qui vérifie à nouveau le rôle aussitôt.
+- `AWS did not accept the access key` : elle est mal saisie, supprimée ou désactivée, ou ses identifiants temporaires ont expiré. Enregistrez-en une nouvelle avec **Mettre à jour les identifiants**.
+- `This OneUptime does not let connections sign in as its own AWS identity` : le réglage du serveur est désactivé. Demandez à la personne qui l'exploite de [l'autoriser](#ne-stocker-aucune-clé-dans-oneuptime), ou donnez une clé d'accès à la connexion.
+- `This server has no AWS credentials of its own that work` ou `AWS did not accept this server's own AWS credentials` : le serveur ne s'exécute avec aucun rôle IAM, ou ses identifiants sont incorrects. Le journal du serveur dit ce qu'il a essayé.
+- `AWS did not answer while OneUptime signed in to the role` : vérifiez le DNS, les pare-feu et les proxys entre l'application et les workers OneUptime et AWS STS, dont les adresses sont dans [Avant de commencer](#avant-de-commencer).
+:::
 
 :::details Dernière erreur indique `failed (HTTP 401)` ou `failed (HTTP 403)`
 AWS a refusé la requête. Le message cite le code d'erreur d'AWS, ou les propres mots d'AWS quand il n'a envoyé aucun code :
@@ -187,11 +305,11 @@ AWS a refusé la requête. Le message cite le code d'erreur d'AWS, ou les propre
 - `did not complete` : la requête n'a pas reçu de réponse : un délai dépassé, un nom qui ne se résout pas, un certificat auquel OneUptime ne fait pas confiance, ou une adresse refusée. Les points de terminaison de Security Hub sont publics : vérifiez donc le DNS, les pare-feu et les proxys entre l'application et les workers OneUptime et `securityhub.<region>.amazonaws.com`.
 :::
 
-:::details Dernière interrogation vaut Never et Dernière erreur est vide
+:::details Dernière interrogation vaut Jamais et Dernière erreur est vide
 Aucune interrogation ne s'est terminée pour cette connexion. Lancez **Tester la connexion** : ses vérifications **Background workers** et **Poll scheduler** nomment la cause. Sur une installation auto-hébergée, la cause habituelle est `DISABLE_QUEUE_WORKERS=true` sur l'application, sans déploiement de workers séparé qui prenne les tâches : réglez-le sur `false`, ou lancez le déploiement des workers (Helm : `worker.enabled: true`).
 :::
 
-:::details Une exécution est Partial
+:::details Une exécution a le statut Partiel
 - `Stopped after 20 findings requests` : la fenêtre contenait plus que les 2 000 constats qu'une exécution lit. Rien n'est perdu : l'interrogation suivante commence après le dernier constat lu. Une connexion qui reste **Partiel** d'interrogation en interrogation rattrape un retard, et ses valeurs **Dernière interrogation** et **Dernier événement importé** continuent d'avancer. Si elle ne rattrape jamais, le compte crée plus de 2 000 constats par intervalle d'interrogation : raccourcissez le **Intervalle d'interrogation (minutes)**.
 - `More records were created in the one minute from ... than one poll can read` : l'interrogation est passée au-delà de cette minute. Importez-la avec **Importer cette plage de temps** dans **Diagnostics**. Une importation lit autant qu'une interrogation.
 :::

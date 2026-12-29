@@ -63,11 +63,15 @@ Picked with query parameters on a list's address:
 - `data=connected`: one database connected a minute ago, its catalog not read yet: no table counted,
   nothing wrong, one of the five first steps done.
 - `data=fail`: the Overview's read fails every time, as an outage would.
+- `dismissed=some|all`: with `data=busy`, two of the things that need someone were dismissed (one by
+  somebody whose account is gone), or every one was (#14495). What a test dismisses or restores is kept
+  as the server keeps it until the page is loaded again.
 - `lang=de|fa`: the Dashboard's German or Persian words (Persian reads right to left).
 - `theme=dark`.
 
 Every count is recorded on `window.__productOnboardingFixture` (`counts`: the table and the query
-as sent), every create (`creates`), every read of Data Observability's own routes (`dataReads`), with
+as sent), every create (`creates`), every read of Data Observability's own routes (`dataReads`), what
+its Issues page asked for, dismissed and restored (`issueRequests`, `issueChanges`), with
 `unhandled` for anything the fixture does not model; the
 spec fails on an unhandled request, on an uncaught page error and on any request that leaves the
 fixture server.

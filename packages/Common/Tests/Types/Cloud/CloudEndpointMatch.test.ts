@@ -6,6 +6,7 @@ import {
   CloudEndpointCandidate,
   CloudEndpointSuggestion,
   getCloudEndpointComparisonNames,
+  getCloudEndpointsHolding,
   getMonitorDestinationHosts,
   matchCloudEndpoints,
 } from "../../../Types/Cloud/CloudEndpointMatch";
@@ -44,6 +45,35 @@ function candidate(
     ...data,
   };
 }
+
+describe("the endpoints a search found a resource by", () => {
+  const endpoints: Array<string> = [
+    "web-alb-1234.us-east-1.elb.amazonaws.com",
+    "203.0.113.10",
+    "2001:db8::10",
+  ];
+
+  test.each([
+    ["an address, whole", "203.0.113.10", ["203.0.113.10"]],
+    ["an address, in part", "0.113.", ["203.0.113.10"]],
+    ["an IPv6 address in capitals", "2001:DB8::", ["2001:db8::10"]],
+    [
+      "a host name, in part, with spaces round it",
+      " ELB.amazon ",
+      [endpoints[0]],
+    ],
+    ["several", "10", ["203.0.113.10", "2001:db8::10"]],
+    ["none", "198.51.100.1", []],
+    ["nothing typed", "  ", []],
+  ])("%s", (_case: string, text: string, holding: Array<unknown>) => {
+    expect(getCloudEndpointsHolding(endpoints, text)).toEqual(holding);
+  });
+
+  test("a resource whose inventory lists none has none", () => {
+    expect(getCloudEndpointsHolding(null, "203.0.113.10")).toEqual([]);
+    expect(getCloudEndpointsHolding({}, "203.0.113.10")).toEqual([]);
+  });
+});
 
 describe("the hosts a monitor checks", () => {
   test("each step's destination as a host: a URL's, a host name, an address", () => {

@@ -121,6 +121,8 @@ SLO 的規則會發布其錯誤預算策略的變化：在 SLO 進入某個級�
 
 宣布事件、警示、片段或維護事件的卡片，也會在按鈕上方寫明由誰負責：誰是擁有者；對於事件，還有誰擔任哪個事件角色、與它連結的警示，以及宣告它的警示事件規則。其中任何一項變更時，這張卡片都會被編輯。紀錄一開始就有的內容寫在這張卡片裡，不會再單獨發卡片：一個由警示宣告、帶有擁有者規則和 Incident Commander 的事件，在其頻道或聊天中只是一張卡片，而不是警示、擁有者和角色各一張。之後才加入的角色、擁有者或警示會作為更新發布。OneUptime 中該紀錄的動態會為每一項保留一個條目。
 
+宣布一筆紀錄的卡片會帶上它的完整描述。要讓較長的描述不出現在頻道或聊天中，請在規則的 **訊息中的描述** 下選擇 **前幾行** 或 **無描述**：參見 [訊息中的描述](/docs/workspace-connections/slack#訊息中的描述)。
+
 **專案設定** > **工作區** > **Microsoft Teams** 列出 OneUptime 在您的團隊中看得到的頻道，以及已新增它的聊天，每一項旁邊都有 **傳送測試**。在 Microsoft Teams 中將 OneUptime 應用程式新增到聊天後，該聊天就會出現； **Refresh Chats** 會取得新的聊天及其目前名稱。
 
 通知規則可以屬於團隊。**更多欄位** 下的 **負責團隊** 將規則限定給你選擇的團隊：只有這些團隊的成員與專案管理員可以編輯或刪除它，其他能看到規則的人只能以唯讀方式檢視。請參閱 [屬於團隊的規則](/docs/permissions/index#屬於團隊的規則)。
@@ -288,7 +290,7 @@ OneUptime 卡片上的按鈕以按下者的身分執行，無論是在個人聊�
 
 - **誰可以使用。** 能在 OneUptime 中做出同樣變更的人。確認、解決事件或變更其狀態需要變更其狀態的權限： **專案擁有者**、 **專案管理員**、 **專案成員**、 **事件管理員** 和 **事件成員**，或自訂角色中的 **Create Incident State Timeline**。警示、片段或維護事件需要其自身類型的同等權限（例如 **Create Alert State Timeline** ），備註需要發布該類備註的權限。與 OneUptime 中的狀態面板一樣，它們不要求編輯事件或警示本身的權限。其他任何人都會收到告知，並且不會有任何變更。
 - **哪些紀錄。** 與在 OneUptime 中一樣，是此人可以讀取的紀錄：如果角色僅限於某些標籤，則為帶有這些標籤的事件、警示、片段和活動。任何其他紀錄上的按鈕都會說明原因，並且不會有任何變更：對於此人的角色無法觸及的事件，回覆 "your access in this project does not include this incident. Ask a Project Admin for access to it."；對於此人不是負責人的私人事件，回覆 "this incident is private, so only its owners, Project Owners and Project Admins can see it. Ask one of them to add you as an owner."；對於之後已刪除的事件，回覆 "the incident was not found. It may have been deleted." 在 OneUptime Cloud 上，專案方案不包含的變更會被拒絕，並說明所需的方案。
-- **Change State 提供什麼。** 依專案的順序，提供此人可以讀取、紀錄接下來可以轉入的狀態：不會提供早於其目前狀態的狀態，片段也與事件、警示或維護事件一樣，因為狀態變更永遠不會讓紀錄在其清單中倒退（請參閱 [順序是真正的限制](/docs/incidents/states-and-severities#順序是真正的限制而不是顯示偏好)）。如果此人一個都無法讀取，機器人會說 "No incident states are available to you in this project. Ask a Project Admin for access to them."；如果紀錄處於它能到達的最後一個狀態，則會說 "There is no later state to move this incident to." 這兩種情況都不會顯示空白卡片。
+- **Change State 提供什麼。** 依專案的順序，提供此人可以讀取、紀錄接下來可以轉入的狀態：不會提供早於其目前狀態的狀態，片段也與事件、警示或維護事件一樣，因為狀態變更永遠不會讓紀錄在其清單中倒退（請參閱 [順序是真正的限制](/docs/incidents/states-and-severities#順序是真正的限制而不是顯示偏好)）。[僅限部分標籤的狀態](/docs/incidents/states-and-severities#將狀態限定於部分事件) 在紀錄沒有其中任何標籤時不會提供。如果此人一個都無法讀取，機器人會說 "No incident states are available to you in this project. Ask a Project Admin for access to them."；如果紀錄處於它能到達的最後一個狀態，則會說 "There is no later state to move this incident to." 這兩種情況都不會顯示空白卡片。
 - **私人事件上的 Add Note。** 私人事件不能新增公開備註，因此它的卡片不會詢問備註類型，而是新增一則私人備註。在它設為私人之前送出的卡片也會新增私人備註，並說明這一點。請參閱[私人事件只能新增私人備註](/docs/incidents/notes-owners-and-feed#私人事件只能新增私人備註)。
 - **在哪裡收到回覆。** 在同一個對話中（在頻道中即卡片的討論串中）以提及此人的回覆答覆，因此 Microsoft Teams 會通知此人。按得太晚的按鈕會說明誰先操作了、何時操作的，例如 "Incident INC-2 was already acknowledged by Simon Lee at 6:07 PM."
 - **如果此人的帳戶未連接。** 回覆會請此人連接，並附上一個 **Connect Microsoft Teams account** 按鈕。該按鈕會開啟此人在 OneUptime 中自己的 Microsoft Teams 設定，並在視需要登入 OneUptime 後一步連接帳戶。隨後 OneUptime 會以此人的身分完成其按下的操作，並在同一個對話中回覆；對於開啟表單的按鈕或命令，它會請此人再按一次或再輸入一次。該按鈕只能使用一次，有效 30 分鐘，並且只對按下它的 Microsoft 帳戶有效。

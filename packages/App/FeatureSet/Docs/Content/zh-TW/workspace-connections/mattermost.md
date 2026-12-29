@@ -110,6 +110,8 @@ Mattermost 沒有可供 OneUptime 將您導向過去的登入頁面，因此 One
 
 規則為事件、警示、片段或維護事件建立的頻道，會在標頭中寫明紀錄的進展，就像 Slack 頻道在主題中寫明一樣：參見 [頻道主題](/docs/workspace-connections/slack#頻道主題)。Mattermost 會在頻道中記下標頭的每次更改。要把標頭交給人來管理，請在規則的 **目標** 步驟中，於 **更多欄位** 下關閉 **保持頻道標頭為最新**。
 
+宣布一筆紀錄的訊息會帶上它的完整描述。要讓較長的描述不出現在頻道中，請在規則的 **訊息中的描述** 下選擇 **前幾行** 或 **無描述**：參見 [訊息中的描述](/docs/workspace-connections/slack#訊息中的描述)。
+
 若要發布到現有頻道，請輸入其網址中顯示的名稱，例如 `chat.example.com/team/channels/incidents` 中的 `incidents`，或輸入其顯示名稱。OneUptime 第一次在公開頻道發布時會自行加入。在規則向私人頻道發布之前，請先在 Mattermost 中將機器人新增到該頻道。當機器人屬於多個團隊時，規則還會選擇其頻道所在的團隊：請參閱 [多個團隊](#多個團隊)。
 
 人員會透過其已連接的 Mattermost 帳戶加入規則的頻道；否則，當您的伺服器向機器人顯示電子郵件地址時（ **System Console** > **Site Configuration** > **Users and Teams** > **Show Email Address** ），會透過使用其電子郵件地址的 Mattermost 帳戶加入。OneUptime 會在頻道中用一則訊息列出它無法加入的所有人，並附上連接其帳戶的連結。

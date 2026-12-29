@@ -45,50 +45,29 @@ OneUptime はオープンソースのオブザーバビリティプラットフ�
 - **[ワークフローと Runbook](https://oneuptime.com/docs/ja/workflows/index)**: 定型作業を自動化し、Jira、ServiceNow など、チームがすでに使っているツールと接続します。
 - **[OneUptime AI](https://oneuptime.com/docs/ja/ai/ai-sre)**: 新しいインシデントやアラートを調査し、出典付きの根本原因分析を投稿します。修正をオンにすると、チームがレビューする修正のプルリクエストを開くこともできます。
 - **[API、CLI、Terraform](https://oneuptime.com/docs/ja/api-reference/api-reference)**: スクリプトや CI から OneUptime を自動化し、モニター、ステータスページ、オンコールをコードとして管理します。
-- **[MCP サーバー](https://oneuptime.com/docs/ja/ai/mcp-server)** (`https://oneuptime.com/mcp`): Claude、Cursor、GitHub Copilot 付きの VS Code など、Model Context Protocol(MCP)の任意のクライアントを接続し、インシデントの調査、ログやトレースの照会、アラートの確認、モニターの設定を依頼できます。
+- **[MCP サーバー](https://oneuptime.com/docs/ja/ai/mcp-server)** (`https://oneuptime.com/mcp`): Claude、Cursor、VS Code などの MCP クライアントを接続し、インシデントの調査、ログやトレースの照会、モニターの管理ができます。
 
-ステップバイステップのガイドは、OneUptime Cloud でも自分のサーバーでも、1 つの作業を最初から最後まで案内します: [ウェブサイトや API が落ちたときに知る](https://oneuptime.com/docs/ja/guides/website-down)、[電話、SMS、プッシュで呼び出しを受ける](https://oneuptime.com/docs/ja/guides/paging)、[ステータスページを公開する](https://oneuptime.com/docs/ja/guides/status-page)。
-
-そのほかのことはすべて[ドキュメント](https://oneuptime.com/docs/ja/introduction/getting-started)にあります。
+ガイド: [ウェブサイトや API が落ちたときに知る](https://oneuptime.com/docs/ja/guides/website-down)、[電話、SMS、プッシュで呼び出しを受ける](https://oneuptime.com/docs/ja/guides/paging)、[ステータスページを公開する](https://oneuptime.com/docs/ja/guides/status-page)。そのほかのことはすべて[ドキュメント](https://oneuptime.com/docs/ja/introduction/getting-started)にあります。
 
 ## 使い始める
 
 ### OneUptime Cloud
 
-[サインアップ](https://oneuptime.com/accounts/register)してプロジェクトを作成します。プロジェクトにクレジットカードは不要です。Free プランでは、Web サイトのチェックに支払い方法の登録が必要です。
+[サインアップ](https://oneuptime.com/accounts/register)してプロジェクトを作成します。
 
 ### Docker Compose でセルフホストする
 
-8 GB 以上のメモリを持つ Linux サーバーが必要です。新しい Ubuntu、Debian、RHEL 系のサーバーなら、1 つのコマンドで、足りない Docker、Git、Node.js をインストールし、アクセスに使うアドレスを尋ね、OneUptime を起動できます:
+8 GB 以上のメモリを持つ Linux サーバーで次を実行します:
 
 ```bash
 curl -fsSL https://oneuptime.com/install.sh | bash
 ```
 
-手順を追って進める場合は、Docker、Docker Compose、Git、Node.js をインストールしておきます。手順 3 では、`<your-address>` を OneUptime へのアクセスに使うドメイン名または IP アドレスに `http://` なしで置き換えます。これが `config.env` の `HOST` になります。`localhost` のままにするのは、自分のコンピューターで OneUptime を試す場合だけにしてください。
-
-```bash
-# 1. Clone the release branch
-git clone --depth 1 --single-branch --branch release https://github.com/OneUptime/oneuptime.git
-cd oneuptime
-
-# 2. Create your config
-cp config.example.env config.env
-
-# 3. Set HOST to the address people will use
-sed -i.bak "s/^HOST=.*/HOST=<your-address>/" config.env && rm config.env.bak
-
-# 4. Start everything
-npm start
-```
-
-`npm start` はサーバーを確認し、`config.env` のすべてのシークレットにそれぞれランダムな値を設定して、OneUptime を起動します。`npm start` が **OneUptime is up!** と表示したら、`http://localhost` またはサーバーのアドレスを開いてサインアップします。最初のアカウントがインスタンスの管理者になります。
-
-続いて [セルフホスティングガイド](https://oneuptime.com/docs/ja/installation/self-hosting-guide)に沿って、OneUptime から通知を受け取れるまで HTTPS、メール、SMS を設定します。サーバーのサイズ、バックアップ、更新については [Docker Compose ガイド](https://oneuptime.com/docs/ja/installation/docker-compose)を参照してください。
+インストーラーが必要なツールを導入し、サーバーのアドレスを尋ねて OneUptime を起動します。手動セットアップ、HTTPS、メール、バックアップ、更新については [セルフホスティングガイド](https://oneuptime.com/docs/ja/installation/self-hosting-guide)と [Docker Compose ガイド](https://oneuptime.com/docs/ja/installation/docker-compose)を参照してください。
 
 ### Helm で Kubernetes にインストールする
 
-大規模な本番環境や高可用性が必要なら、Helm チャートをインストールします。`host` には、OneUptime にアクセスするときに使うドメイン名または IP アドレスを指定します。
+本番環境や高可用性構成では、`host` にドメインまたは IP を指定します:
 
 ```bash
 helm repo add oneuptime https://helm-chart.oneuptime.com/

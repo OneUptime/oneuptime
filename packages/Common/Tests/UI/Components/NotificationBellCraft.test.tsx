@@ -101,9 +101,9 @@ describe("NotificationBell popover craft (#11990)", () => {
         items={[
           INCIDENTS,
           makeItem(
-            "oncall",
-            HeaderAlertType.SUCCESS,
-            NotificationBellSection.OnCall,
+            "exceptions",
+            HeaderAlertType.WARNING,
+            NotificationBellSection.InThisProject,
           ),
           makeItem(
             "invitations",
@@ -126,7 +126,7 @@ describe("NotificationBell popover craft (#11990)", () => {
       "notification-bell-item-incidents",
     );
     const second: HTMLElement = screen.getByTestId(
-      "notification-bell-item-oncall",
+      "notification-bell-item-exceptions",
     );
     const third: HTMLElement = screen.getByTestId(
       "notification-bell-item-invitations",

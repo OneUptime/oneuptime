@@ -1,11 +1,12 @@
 import * as Notifications from "expo-notifications";
 import * as Device from "expo-device";
+import Constants from "expo-constants";
 import { Linking, Platform } from "react-native";
-import { CRITICAL_CHANNELS } from "./channels";
 import {
   getCriticalAlertSoundOption,
   type CriticalAlertSoundIdValue,
 } from "./criticalAlertSounds";
+import { PageHeldBackBy, readPageSound, type PageSound } from "./pageAlarm";
 import logger from "../utils/logger";
 
 /*
@@ -23,13 +24,15 @@ import logger from "../utils/logger";
  *             user's consent, reported back as
  *             permissions.ios.allowsCriticalAlerts - which is null, not
  *             false, until an entitled build has asked for it.
- *   Android - needs the notification channel to actually carry bypassDnd,
- *             which the OS grants only after the user gives this app
- *             Notification Policy Access in system settings - and only to a
- *             channel the app writes after that. Writing bypassDnd: true
- *             without the access succeeds and produces a channel with
- *             bypassDnd: false, which stays false until the app writes the
- *             channel again (isCriticalChannelBypassingDnd).
+ *   Android - plays a critical page as an alarm (pageAlarm.ts), which rings
+ *             on a silenced phone, and in Do Not Disturb as long as that lets
+ *             alarms through. Do Not Disturb access is the second way
+ *             through, for a phone that silences alarms there and for a page
+ *             Google Play services has to draw by itself, so critical alerts
+ *             are not on without it. The user gives it in system settings.
+ *
+ * And a phone that allows everything can still be silent right now: a Samsung
+ * on Mute, an alarm volume at zero. That is said as well (phoneNotice).
  */
 
 export enum CriticalAlertAvailability {
@@ -73,41 +76,45 @@ export interface CriticalAlertStatus {
    */
   isUncertain?: boolean | undefined;
   /*
-   * On a denied status: what the Settings screen says when the responder has
-   * Critical On-Call Alerts on and the phone's own settings turn them off -
-   * why the switch reads off, what pages do meanwhile, and where to turn
-   * them back on. `reason` says what to do when turning the switch on.
+   * What the Settings screen says when the responder has Critical On-Call
+   * Alerts on and this phone keeps pages from ringing: on a denied status,
+   * why the switch reads off; on a granted one, why a page would be silent
+   * all the same, with the phone as it is now. `reason` says what to do when
+   * turning the switch on, and once it is on, what pages do.
    */
-  offInPhoneSettings?: CriticalAlertsOffInPhoneSettings | undefined;
+  phoneNotice?: CriticalAlertsPhoneNotice | undefined;
 }
 
 /*
- * The footnote under the switch, in the order a responder reads it: what
- * turned critical alerts off (said first, in bold - it is why the switch
- * reads off), then what on-call pages do meanwhile and the switch to turn on
- * - one short line each, beside a button that opens the place.
+ * The footnote under the switch, in the order a responder reads it: what is
+ * in the way (said first, in bold), then what on-call pages do meanwhile and
+ * what to change - one short line each, beside a button that opens the place.
  */
-export interface CriticalAlertsOffInPhoneSettings {
+export interface CriticalAlertsPhoneNotice {
   title: string;
   message: string;
   place: CriticalAlertSettingsPlace;
   /*
    * "danger" while pages do not reach the phone at all (notifications off
-   * for the app); "warning" while they still come, as ordinary ones.
+   * for the app); "warning" while they still come, but would not ring.
    */
-  tone: CriticalAlertsOffTone;
+  tone: "warning" | "danger";
+  // With AndroidAlarmChannel: the notification channel to open.
+  channelId?: string | undefined;
 }
 
-export type CriticalAlertsOffTone = "warning" | "danger";
-
 /*
- * Where offInPhoneSettings sends the responder: the phone's settings page
- * that turns critical alerts back on (openCriticalAlertSettings), or the App
- * Store, which the app does not open for them.
+ * Where a phoneNotice sends the responder: the phone's settings page that
+ * puts it right (openCriticalAlertSettings), or the App Store, which the app
+ * does not open for them.
  */
 export enum CriticalAlertSettingsPlace {
   IosAppSettings = "ios-app-settings",
   AndroidDoNotDisturbAccess = "android-do-not-disturb-access",
+  AndroidDoNotDisturb = "android-do-not-disturb",
+  AndroidNotifications = "android-notifications",
+  AndroidAlarmChannel = "android-alarm-channel",
+  AndroidSound = "android-sound",
   AppStore = "app-store",
 }
 
@@ -123,11 +130,32 @@ const IOS_NOTIFICATIONS_OFF_REASON: string =
 const ANDROID_DENIED_REASON: string =
   "Android has not granted Do Not Disturb access to this app. Allow it in Settings > Notifications > Do Not Disturb access, then try again.";
 
+const ANDROID_ALARM_DENIED_REASON: string =
+  "This alarm may not override Do Not Disturb on this phone. Let it override Do Not Disturb in its notification settings, then try again.";
+
+const ANDROID_NOTIFICATIONS_OFF_REASON: string =
+  "Notifications are turned off for this app. Turn them on for OneUptime On-Call in Android's settings, then try again.";
+
 const UNSUPPORTED_REASON: string =
   "Critical alerts are only available on a physical iOS or Android device.";
 
-const GRANTED_REASON: string =
+// The app has no notification channels to play an alarm on before Android 8.
+const ANDROID_UNSUPPORTED_REASON: string =
+  "Critical alerts need Android 8 or newer.";
+
+const IOS_GRANTED_REASON: string =
   "On-call pages will play a sound even when this device is silenced or in Do Not Disturb.";
+
+const ANDROID_GRANTED_REASON: string =
+  "On-call pages ring at your phone's alarm volume, even on silent or in Do Not Disturb.";
+
+/*
+ * One UI starts no notification sound at all on Mute or on Vibrate, alarms
+ * included, so a Samsung owner is told before it matters. The names are the
+ * ones on a Samsung phone.
+ */
+const SAMSUNG_GRANTED_REASON: string =
+  "On-call pages ring at your alarm volume, even in Do not disturb. Keep this phone on Sound: a Samsung stays silent on Mute and Vibrate.";
 
 /*
  * What the Settings screen says when the responder turned Critical On-Call
@@ -141,34 +169,31 @@ const GRANTED_REASON: string =
  * that opens the page it is on. On an iPhone that button opens this app's
  * page in iOS Settings, where Notifications holds both switches.
  */
-export const IOS_CRITICAL_ALERTS_OFF_IN_SETTINGS: CriticalAlertsOffInPhoneSettings =
-  {
-    title: "Off in iOS Settings.",
-    message:
-      "On-call pages will not ring through silent mode or Do Not Disturb. Turn on Critical Alerts under Notifications.",
-    place: CriticalAlertSettingsPlace.IosAppSettings,
-    tone: "warning",
-  };
+export const IOS_CRITICAL_ALERTS_OFF_IN_SETTINGS: CriticalAlertsPhoneNotice = {
+  title: "Off in iOS Settings.",
+  message:
+    "On-call pages will not ring through silent mode or Do Not Disturb. Turn on Critical Alerts under Notifications.",
+  place: CriticalAlertSettingsPlace.IosAppSettings,
+  tone: "warning",
+};
 
-export const IOS_NOTIFICATIONS_OFF_IN_SETTINGS: CriticalAlertsOffInPhoneSettings =
-  {
-    title: "Notifications are off in iOS Settings.",
-    message:
-      "On-call pages do not reach this phone at all. Turn on Allow Notifications.",
-    place: CriticalAlertSettingsPlace.IosAppSettings,
-    tone: "danger",
-  };
+export const IOS_NOTIFICATIONS_OFF_IN_SETTINGS: CriticalAlertsPhoneNotice = {
+  title: "Notifications are off in iOS Settings.",
+  message:
+    "On-call pages do not reach this phone at all. Turn on Allow Notifications.",
+  place: CriticalAlertSettingsPlace.IosAppSettings,
+  tone: "danger",
+};
 
-export const IOS_CRITICAL_ALERTS_NOT_OFFERED: CriticalAlertsOffInPhoneSettings =
-  {
-    title: "This version of the app cannot receive critical alerts.",
-    message:
-      "On-call pages will not ring through silent mode or Do Not Disturb. Update OneUptime On-Call from the App Store.",
-    place: CriticalAlertSettingsPlace.AppStore,
-    tone: "warning",
-  };
+export const IOS_CRITICAL_ALERTS_NOT_OFFERED: CriticalAlertsPhoneNotice = {
+  title: "This version of the app cannot receive critical alerts.",
+  message:
+    "On-call pages will not ring through silent mode or Do Not Disturb. Update OneUptime On-Call from the App Store.",
+  place: CriticalAlertSettingsPlace.AppStore,
+  tone: "warning",
+};
 
-export const ANDROID_CRITICAL_ALERTS_OFF_IN_SETTINGS: CriticalAlertsOffInPhoneSettings =
+export const ANDROID_CRITICAL_ALERTS_OFF_IN_SETTINGS: CriticalAlertsPhoneNotice =
   {
     title: "Off in Android settings.",
     message:
@@ -178,100 +203,90 @@ export const ANDROID_CRITICAL_ALERTS_OFF_IN_SETTINGS: CriticalAlertsOffInPhoneSe
   };
 
 /*
- * Write the critical channels again, then report whether Android really lets
- * the chosen sound's channel bypass Do Not Disturb.
- *
- * Android settles a channel's bypass when the app WRITES the channel, not when
- * the user grants access. The app writes its channels when it starts, which on
- * a fresh install is before anybody has granted Do Not Disturb access, so the
- * critical channels are stored with bypassDnd false. Granting the access later
- * changes nothing on a stored channel: Android raises bypassDnd on an existing
- * channel only when an app that holds the access writes it again, and only
- * while the user has not changed any of that channel's settings themselves.
- * Reading the channel without writing it first therefore went on reporting
- * the old false after the responder had granted the access - the settings
- * screen told them to grant it again, and the switch would not stay on until
- * the app was restarted.
- *
- * So the channels are written here, every time the status is read: on
- * returning from the Do Not Disturb access screen, that write is what turns
- * the bypass on. Every critical channel is written, not only the chosen
- * sound's, so a responder who picks another alarm later finds it already
- * bypassing. It is harmless otherwise - on an existing channel Android keeps
- * every setting the user changed, and never lets the app undo a bypass the
- * user switched off. setNotificationChannelAsync returns the channel as
- * Android stored it, so the returned bypassDnd is Android's answer, not an
- * echo of the request.
- *
- * A channel the user changed before granting the access stays without the
- * bypass whatever the app writes; that phone is reported as denied, which is
- * true, and the responder can let the channel override Do Not Disturb in the
- * phone's own settings.
+ * The app has the access, and the chosen alarm's own notification channel
+ * may still not interrupt: the person changed that channel in the phone's
+ * settings, and Android lets nobody else change it again.
  */
-export async function isCriticalChannelBypassingDnd(
-  sound?: CriticalAlertSoundIdValue,
-): Promise<boolean> {
-  return Boolean(await readCriticalChannelBypass(sound));
-}
+export const ANDROID_ALARM_MAY_NOT_OVERRIDE: CriticalAlertsPhoneNotice = {
+  title: "This alarm may not override Do Not Disturb.",
+  message:
+    "On-call pages will not ring through it. Let this alarm override Do Not Disturb in its notification settings.",
+  place: CriticalAlertSettingsPlace.AndroidAlarmChannel,
+  tone: "warning",
+};
 
 /*
- * isCriticalChannelBypassingDnd's answer, or null when Android could not be
- * asked at all: writing the channels failed and reading the chosen one
- * failed too. A channel that is not there is an answer (false); a read that
- * threw is not one.
+ * What it says when critical alerts are on and a page would still not ring
+ * with the phone as it is now (pageAlarm.ts). The first line is what the
+ * phone is set to, the second what a page does and the one thing to change.
  */
-async function readCriticalChannelBypass(
-  sound?: CriticalAlertSoundIdValue,
-): Promise<boolean | null> {
-  if (Platform.OS !== "android") {
-    return false;
-  }
-
-  const chosenChannelId: string = getCriticalAlertSoundOption(sound).channelId;
-
-  let chosenChannel: Notifications.NotificationChannel | null = null;
-  let isChosenChannelWritten: boolean = false;
-
-  for (const { id, channel } of CRITICAL_CHANNELS) {
-    try {
-      const stored: Notifications.NotificationChannel | null =
-        await Notifications.setNotificationChannelAsync(id, channel);
-
-      if (id === chosenChannelId) {
-        chosenChannel = stored;
-        isChosenChannelWritten = true;
-      }
-    } catch (error: unknown) {
-      logger.warn(
-        `[CriticalAlerts] Could not write the critical notification channel ${id}:`,
-        error,
-      );
-    }
-  }
-
-  if (isChosenChannelWritten) {
-    return Boolean(chosenChannel?.bypassDnd);
-  }
-
-  /*
-   * The write failed, but the channel may still be there from when the app
-   * started: what Android stored is still the truest answer available, and a
-   * channel that already bypasses Do Not Disturb should not be reported as
-   * one that does not.
-   */
-  try {
-    const channel: Notifications.NotificationChannel | null =
-      await Notifications.getNotificationChannelAsync(chosenChannelId);
-
-    return Boolean(channel?.bypassDnd);
-  } catch (error: unknown) {
-    logger.warn(
-      `[CriticalAlerts] Could not read the critical notification channel ${chosenChannelId}:`,
-      error,
-    );
-    return null;
-  }
-}
+export const ANDROID_HELD_BACK_NOTICES: Readonly<
+  Record<PageHeldBackBy, CriticalAlertsPhoneNotice>
+> = {
+  [PageHeldBackBy.NotificationsOff]: {
+    title: "Notifications are off in Android settings.",
+    message:
+      "On-call pages do not reach this phone at all. Turn on notifications for OneUptime On-Call.",
+    place: CriticalAlertSettingsPlace.AndroidNotifications,
+    tone: "danger",
+  },
+  [PageHeldBackBy.ChannelOff]: {
+    title: "Critical On-Call Alerts are off in Android settings.",
+    message:
+      "On-call pages do not show on this phone at all. Turn these notifications on.",
+    place: CriticalAlertSettingsPlace.AndroidAlarmChannel,
+    tone: "danger",
+  },
+  [PageHeldBackBy.ChannelSilent]: {
+    title: "Critical On-Call Alerts are silent in Android settings.",
+    message:
+      "On-call pages only show on the screen. Give these notifications a sound.",
+    place: CriticalAlertSettingsPlace.AndroidAlarmChannel,
+    tone: "warning",
+  },
+  [PageHeldBackBy.NoSystemSound]: {
+    title: "Your phone's notification sound is set to none.",
+    message:
+      "On-call pages play it, so they are silent. Pick another alarm sound in this app, or a notification sound on your phone.",
+    place: CriticalAlertSettingsPlace.AndroidSound,
+    tone: "warning",
+  },
+  [PageHeldBackBy.TotalSilence]: {
+    title: "Do Not Disturb is set to total silence.",
+    message:
+      "Nothing makes a sound until it ends, on-call pages included. Let alarms through instead.",
+    place: CriticalAlertSettingsPlace.AndroidDoNotDisturb,
+    tone: "warning",
+  },
+  [PageHeldBackBy.SamsungMute]: {
+    title: "This phone is on Mute.",
+    message:
+      "On Mute, a Samsung phone keeps on-call pages silent. For quiet, use Sound with Do not disturb: pages still ring.",
+    place: CriticalAlertSettingsPlace.AndroidSound,
+    tone: "warning",
+  },
+  [PageHeldBackBy.SamsungVibrate]: {
+    title: "This phone is on Vibrate.",
+    message:
+      "On Vibrate, a Samsung phone only vibrates for a page. For quiet, use Sound with Do not disturb: pages still ring.",
+    place: CriticalAlertSettingsPlace.AndroidSound,
+    tone: "warning",
+  },
+  [PageHeldBackBy.AlarmsSilenced]: {
+    title: "Do Not Disturb silences alarms on this phone.",
+    message:
+      "On-call pages ring as alarms, so one may stay silent. Allow alarms in Do Not Disturb, or in the Mode that is on.",
+    place: CriticalAlertSettingsPlace.AndroidDoNotDisturb,
+    tone: "warning",
+  },
+  [PageHeldBackBy.AlarmVolume]: {
+    title: "Your alarm volume is at zero.",
+    message:
+      "On-call pages ring at that volume, so one may stay silent. Turn it up.",
+    place: CriticalAlertSettingsPlace.AndroidSound,
+    tone: "warning",
+  },
+};
 
 /*
  * allowsCriticalAlerts has three answers, and the two that are not `true` need
@@ -303,7 +318,7 @@ async function getIosCriticalAlertStatus(): Promise<CriticalAlertStatus> {
   if (allowsCriticalAlerts) {
     return {
       availability: CriticalAlertAvailability.Granted,
-      reason: GRANTED_REASON,
+      reason: IOS_GRANTED_REASON,
     };
   }
 
@@ -311,7 +326,7 @@ async function getIosCriticalAlertStatus(): Promise<CriticalAlertStatus> {
     return {
       availability: CriticalAlertAvailability.Denied,
       reason: IOS_NOTIFICATIONS_OFF_REASON,
-      offInPhoneSettings: IOS_NOTIFICATIONS_OFF_IN_SETTINGS,
+      phoneNotice: IOS_NOTIFICATIONS_OFF_IN_SETTINGS,
     };
   }
 
@@ -319,34 +334,79 @@ async function getIosCriticalAlertStatus(): Promise<CriticalAlertStatus> {
     return {
       availability: CriticalAlertAvailability.Denied,
       reason: IOS_DENIED_REASON,
-      offInPhoneSettings: IOS_CRITICAL_ALERTS_OFF_IN_SETTINGS,
+      phoneNotice: IOS_CRITICAL_ALERTS_OFF_IN_SETTINGS,
     };
   }
 
   return {
     availability: CriticalAlertAvailability.Denied,
     reason: IOS_NOT_OFFERED_REASON,
-    offInPhoneSettings: IOS_CRITICAL_ALERTS_NOT_OFFERED,
+    phoneNotice: IOS_CRITICAL_ALERTS_NOT_OFFERED,
   };
 }
 
+/*
+ * Reading the page's sound also writes its channel, and that is what turns
+ * the Do Not Disturb bypass on after the responder granted the access:
+ * Android settles it when an app that holds the access writes the channel,
+ * not when the access is granted.
+ *
+ * A responder who took the bypass away from the channel in system settings
+ * is reported as denied, which is true, and sent there to give it back.
+ */
 async function getAndroidCriticalAlertStatus(
   sound: CriticalAlertSoundIdValue | undefined,
 ): Promise<CriticalAlertStatus> {
-  const bypassesDnd: boolean | null = await readCriticalChannelBypass(sound);
+  const page: PageSound | null = await readPageSound(
+    getCriticalAlertSoundOption(sound).channelId,
+  );
 
-  if (bypassesDnd) {
+  if (!page) {
     return {
-      availability: CriticalAlertAvailability.Granted,
-      reason: GRANTED_REASON,
+      availability: CriticalAlertAvailability.Unsupported,
+      reason: ANDROID_UNSUPPORTED_REASON,
+    };
+  }
+
+  const heldBack: CriticalAlertsPhoneNotice | undefined = page.heldBackBy
+    ? {
+        ...ANDROID_HELD_BACK_NOTICES[page.heldBackBy],
+        channelId: page.channelId,
+      }
+    : undefined;
+
+  if (!page.bypassesDoNotDisturb) {
+    // With notifications off nothing arrives at all: the first thing to say.
+    if (page.heldBackBy === PageHeldBackBy.NotificationsOff) {
+      return {
+        availability: CriticalAlertAvailability.Denied,
+        reason: ANDROID_NOTIFICATIONS_OFF_REASON,
+        phoneNotice: heldBack,
+      };
+    }
+
+    if (page.hasDoNotDisturbAccess) {
+      return {
+        availability: CriticalAlertAvailability.Denied,
+        reason: ANDROID_ALARM_DENIED_REASON,
+        phoneNotice: {
+          ...ANDROID_ALARM_MAY_NOT_OVERRIDE,
+          channelId: page.channelId,
+        },
+      };
+    }
+
+    return {
+      availability: CriticalAlertAvailability.Denied,
+      reason: ANDROID_DENIED_REASON,
+      phoneNotice: ANDROID_CRITICAL_ALERTS_OFF_IN_SETTINGS,
     };
   }
 
   return {
-    availability: CriticalAlertAvailability.Denied,
-    reason: ANDROID_DENIED_REASON,
-    offInPhoneSettings: ANDROID_CRITICAL_ALERTS_OFF_IN_SETTINGS,
-    ...(bypassesDnd === null ? { isUncertain: true } : {}),
+    availability: CriticalAlertAvailability.Granted,
+    reason: page.isSamsung ? SAMSUNG_GRANTED_REASON : ANDROID_GRANTED_REASON,
+    phoneNotice: heldBack,
   };
 }
 
@@ -404,10 +464,11 @@ export async function getCriticalAlertStatus(
  * all: iOS drops the option from the request without an error, and the status
  * read back afterwards says the app version is what is missing.
  *
- * Android cannot be asked in-app at all. Do Not Disturb access is granted only
- * from a system settings screen, so the best available move is to open that
- * screen; the return value here is the state BEFORE the user acts on it, and
- * the caller re-checks when the app comes back to the foreground.
+ * Android cannot be asked in-app at all. What is missing - Do Not Disturb
+ * access, as a rule - is given only on a system settings screen, so the best
+ * available move is to open that screen; the return value here is the state
+ * BEFORE the user acts on it, and the caller re-checks when the app comes
+ * back to the foreground.
  */
 export async function requestCriticalAlertPermission(
   options: CriticalAlertStatusOptions = {},
@@ -442,88 +503,106 @@ export async function requestCriticalAlertPermission(
     return getCriticalAlertStatus(options);
   }
 
-  await openAndroidDoNotDisturbAccessSettings();
+  const status: CriticalAlertStatus = await getCriticalAlertStatus(options);
 
-  return getCriticalAlertStatus(options);
+  if (status.availability === CriticalAlertAvailability.Denied) {
+    const missing: CriticalAlertsPhoneNotice =
+      status.phoneNotice ?? ANDROID_CRITICAL_ALERTS_OFF_IN_SETTINGS;
+
+    await openCriticalAlertSettings(missing.place, missing.channelId);
+  }
+
+  return status;
 }
 
 /*
  * The words of the button that opens a place in the phone's settings, or
  * none for the App Store, which the app does not open: Settings' footnote
- * under Critical On-Call Alerts and the first steps (GetReadyScreen) say
- * the same.
+ * under Critical On-Call Alerts, the Alarm Sound screen and the first steps
+ * (GetReadyScreen) say the same.
  */
 export function getPhoneSettingsActionLabel(
   place: CriticalAlertSettingsPlace,
 ): string | undefined {
-  if (place === CriticalAlertSettingsPlace.IosAppSettings) {
-    return "Open iOS Settings";
+  switch (place) {
+    case CriticalAlertSettingsPlace.IosAppSettings:
+      return "Open iOS Settings";
+    case CriticalAlertSettingsPlace.AndroidDoNotDisturbAccess:
+      return "Open Do Not Disturb access";
+    case CriticalAlertSettingsPlace.AndroidDoNotDisturb:
+      return "Open Do Not Disturb";
+    case CriticalAlertSettingsPlace.AndroidNotifications:
+    case CriticalAlertSettingsPlace.AndroidAlarmChannel:
+      return "Open Notification Settings";
+    case CriticalAlertSettingsPlace.AndroidSound:
+      return "Open Sound Settings";
+    case CriticalAlertSettingsPlace.AppStore:
+      return undefined;
   }
-
-  if (place === CriticalAlertSettingsPlace.AndroidDoNotDisturbAccess) {
-    return "Open Do Not Disturb access";
-  }
-
-  return undefined;
 }
 
 /*
- * Open the place in the phone's settings that turns critical alerts back on
- * (CriticalAlertsOffInPhoneSettings.place): this app's page in iOS Settings,
- * where its Notifications and Critical Alerts switches are, or Android's Do
- * Not Disturb access list. The App Store is not opened for the responder.
- * Never throws: a phone that cannot open it leaves the words to say where.
+ * Android's own names for those places (android.provider.Settings). They are
+ * opened by intent because the app's page in the phone's settings, which is
+ * all Linking.openSettings() opens, holds none of these switches itself.
+ */
+const ANDROID_SETTINGS_PAGES: Partial<
+  Record<CriticalAlertSettingsPlace, string>
+> = {
+  [CriticalAlertSettingsPlace.AndroidDoNotDisturbAccess]:
+    "android.settings.NOTIFICATION_POLICY_ACCESS_SETTINGS",
+  [CriticalAlertSettingsPlace.AndroidDoNotDisturb]:
+    "android.settings.ZEN_MODE_PRIORITY_SETTINGS",
+  [CriticalAlertSettingsPlace.AndroidNotifications]:
+    "android.settings.APP_NOTIFICATION_SETTINGS",
+  [CriticalAlertSettingsPlace.AndroidAlarmChannel]:
+    "android.settings.CHANNEL_NOTIFICATION_SETTINGS",
+  [CriticalAlertSettingsPlace.AndroidSound]: "android.settings.SOUND_SETTINGS",
+};
+
+/*
+ * Open the place in the phone's settings that a phoneNotice names: this app's
+ * page in iOS Settings, where its Notifications and Critical Alerts switches
+ * are, or the page of Android's settings. The App Store is not opened for the
+ * responder.
+ *
+ * Never throws. A phone that has no such page - some makers leave one out -
+ * opens the app's own page instead, at least one tap from the right place,
+ * and leaves the words to say where.
  */
 export async function openCriticalAlertSettings(
   place: CriticalAlertSettingsPlace,
+  channelId?: string,
 ): Promise<void> {
-  if (place === CriticalAlertSettingsPlace.AndroidDoNotDisturbAccess) {
-    await openAndroidDoNotDisturbAccessSettings();
+  if (place === CriticalAlertSettingsPlace.AppStore) {
     return;
   }
 
-  if (place !== CriticalAlertSettingsPlace.IosAppSettings) {
-    return;
+  const page: string | undefined = ANDROID_SETTINGS_PAGES[place];
+
+  if (page) {
+    if (Platform.OS !== "android") {
+      return;
+    }
+
+    try {
+      await Linking.sendIntent(page, [
+        // What the pages of an app and of a channel ask for; the others ignore it.
+        {
+          key: "android.provider.extra.APP_PACKAGE",
+          value: Constants.expoConfig?.android?.package ?? "",
+        },
+        { key: "android.provider.extra.CHANNEL_ID", value: channelId ?? "" },
+      ]);
+      return;
+    } catch (error: unknown) {
+      logger.warn(`[CriticalAlerts] Could not open ${page}:`, error);
+    }
   }
 
   try {
     await Linking.openSettings();
   } catch (error: unknown) {
     logger.warn("[CriticalAlerts] Could not open the app's settings:", error);
-  }
-}
-
-/*
- * Open the system screen where Do Not Disturb access is granted.
- *
- * sendIntent is used rather than Linking.openSettings() because the app's own
- * settings page does not contain this toggle - Do Not Disturb access is a
- * separate, global list. If the intent is unavailable on some OEM build, fall
- * back to the app settings page, which is at least one tap from the right
- * place rather than nowhere.
- */
-export async function openAndroidDoNotDisturbAccessSettings(): Promise<void> {
-  if (Platform.OS !== "android") {
-    return;
-  }
-
-  try {
-    await Linking.sendIntent(
-      "android.settings.NOTIFICATION_POLICY_ACCESS_SETTINGS",
-    );
-  } catch (error: unknown) {
-    logger.warn(
-      "[CriticalAlerts] Could not open Do Not Disturb access settings:",
-      error,
-    );
-
-    try {
-      await Linking.openSettings();
-    } catch (fallbackError: unknown) {
-      logger.warn(
-        "[CriticalAlerts] Could not open app settings either:",
-        fallbackError,
-      );
-    }
   }
 }

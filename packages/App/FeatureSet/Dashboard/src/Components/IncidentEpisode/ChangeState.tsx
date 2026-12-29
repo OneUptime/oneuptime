@@ -1,4 +1,7 @@
 import BadDataException from "Common/Types/Exception/BadDataException";
+import StateLabelsUtil, {
+  ONLY_FOR_LABELS_SELECT,
+} from "Common/Utils/StateLabels";
 import { StateListType } from "Common/Utils/StateOrder";
 import ResolvedStateUtil from "Common/Utils/ResolvedState";
 import AcknowledgedStateUtil from "Common/Utils/AcknowledgedState";
@@ -207,6 +210,10 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
             resolvedAt: true,
             lastIncidentAddedAt: true,
             currentIncidentStateId: true,
+            // A state may be only for others (Common/Utils/StateLabels).
+            labels: {
+              _id: true,
+            },
             incidentSeverity: {
               _id: true,
               name: true,
@@ -236,6 +243,7 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
                 color: true,
                 order: true,
                 isArchived: true,
+                ...ONLY_FOR_LABELS_SELECT,
               },
               sort: {
                 order: SortOrder.Ascending,
@@ -501,6 +509,7 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
     kind: EventStateKind.IncidentEpisode,
     states: incidentStates,
     currentStateId: currentStateId,
+    labels: episode?.labels,
     translator: translator,
   });
 
@@ -606,7 +615,11 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
   return (
     <>
       <EventStatusPanel
-        states={incidentStates.map((state: IncidentState): EventStateItem => {
+        states={StateLabelsUtil.getStatesOfferedOn<IncidentState>({
+          states: incidentStates,
+          labels: episode?.labels,
+          currentStateId: currentStateId,
+        }).map((state: IncidentState): EventStateItem => {
           return {
             id: state.id?.toString() || "",
             name: state.name || "",

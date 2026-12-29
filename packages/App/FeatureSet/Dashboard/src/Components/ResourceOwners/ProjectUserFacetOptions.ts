@@ -62,6 +62,16 @@ const toUserOptions: (
         // As the person's avatar draws them everywhere else (PeopleAvatar).
         initials: getNameInitials(label),
         icon: IconProp.User,
+        /*
+         * Their own picture, or their colour: beside a list that shows the
+         * same people - who acknowledged each alert, under its Acknowledged
+         * By chip - one person is one picture on the whole page.
+         */
+        person: {
+          kind: "user",
+          userId: userId,
+          hasProfilePicture: Boolean(teamMember.user?.profilePictureId),
+        },
         group: "People",
       });
     }
@@ -115,6 +125,7 @@ export const loadProjectUserOptions: (
             _id: true,
             name: true,
             email: true,
+            profilePictureId: true,
           },
         },
         sort: {},
@@ -178,6 +189,7 @@ export const resolveProjectUserOptions: (
                   _id: true,
                   name: true,
                   email: true,
+                  profilePictureId: true,
                 },
               },
               sort: {},

@@ -1,4 +1,6 @@
 import { describe, expect, test } from "@jest/globals";
+import fs from "fs";
+import path from "path";
 import DashboardComponentType, {
   DataSourceComponentTypes,
   isDashboardComponentType,
@@ -250,6 +252,106 @@ describe("every widget type's settings are decided: served or withheld", () => {
     expect(isSortable(DashboardComponentType.TraceTable)).toBe(true);
     expect(isSortable(DashboardComponentType.SecurityEventsList)).toBe(true);
   });
+});
+
+/*
+ * The settings are served in Rust (widget_settings_decision). A setting
+ * decided there and not here, or the other way round, is one a public page
+ * draws its widget without - or one it is served that nobody decided on.
+ */
+describe("the server serves what is decided here", () => {
+  const source: string = fs.readFileSync(
+    path.join(
+      __dirname,
+      "../../../../../rust/crates/ou-domain-platform/src/public_dashboard.rs",
+    ),
+    "utf8",
+  );
+  const from: number = source.indexOf("fn infra_list_widget_served_fields(");
+  const decisions: string = source.slice(
+    from,
+    source.indexOf(
+      "\n}\n",
+      source.indexOf("fn widget_settings_decision(", from),
+    ),
+  );
+
+  // `"Slo" => ...`, `"IncidentList" | "AlertList" => ...`: each with its types.
+  const ARM: RegExp = /((?:"\w+"\s*\|\s*)*"\w+")\s*=>/g;
+  const QUOTED: RegExp = /"(\w+)"/g;
+
+  const quoted: (text: string) => Array<string> = (
+    text: string,
+  ): Array<string> => {
+    return Array.from(text.matchAll(QUOTED)).map(
+      (match: RegExpMatchArray): string => {
+        return match[1]!;
+      },
+    );
+  };
+
+  // The list after `name`, or the arm's only one.
+  const listOf: (arm: string, name: string) => Array<string> = (
+    arm: string,
+    name: string,
+  ): Array<string> => {
+    const start: number = arm.indexOf(name);
+    const open: number = start < 0 ? -1 : arm.indexOf("&[", start);
+
+    return open < 0 ? [] : quoted(arm.slice(open, arm.indexOf("]", open)));
+  };
+
+  const arms: Array<RegExpMatchArray> = Array.from(decisions.matchAll(ARM));
+  const servedByTheServer: Map<string, Array<string>> = new Map();
+
+  arms.forEach((match: RegExpMatchArray, index: number) => {
+    const arm: string = decisions.slice(
+      match.index! + match[0].length,
+      arms[index + 1]?.index,
+    );
+    const isWhole: boolean = arm.includes("Some(WidgetSettingsDecision {");
+
+    for (const componentType of quoted(match[1]!)) {
+      servedByTheServer.set(
+        componentType,
+        (arm.includes("UNDRAWN_DECISION")
+          ? ["title"]
+          : [
+              ...listOf(arm, isWhole ? "served:" : "&["),
+              ...(isWhole
+                ? [
+                    // The setting, and the one it waits on.
+                    ...listOf(arm, "served_while_on:"),
+                    ...listOf(arm, "served_without_query_text:"),
+                  ]
+                : []),
+            ]
+        ).sort(),
+      );
+    }
+  });
+
+  test("its decisions are read: every type has one", () => {
+    expect(Array.from(servedByTheServer.keys()).sort()).toEqual(
+      [...SERVED_TYPES].sort(),
+    );
+  });
+
+  test.each(SERVED_TYPES)(
+    "%s",
+    (componentType: PublicDashboardServedWidgetType) => {
+      const decision: PublicDashboardWidgetSettings =
+        PUBLIC_DASHBOARD_WIDGET_SETTINGS[componentType];
+
+      expect(servedByTheServer.get(componentType)).toEqual(
+        [
+          ...decision.served,
+          ...Object.entries(decision.servedWhileOn || {}).flat(),
+          ...(decision.servedWithoutQueryText || []),
+        ].sort(),
+      );
+    },
+  );
 });
 
 describe("the widgets a public dashboard cannot draw", () => {

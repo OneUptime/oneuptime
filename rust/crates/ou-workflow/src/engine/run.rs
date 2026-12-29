@@ -11,8 +11,8 @@ use crate::components::{
 use crate::engine::run_job::RunDue;
 use crate::engine::run_log::{test_run_line, RunLog};
 use crate::engine::{
-    count_workflow_component, kept_trigger_values, QueuedWorkflowJob, RunJob, WorkflowEngine,
-    DRY_RUN_STARTED_LINE, NO_STEPS_TO_RUN_MESSAGE, RESUME_STATE_NOT_FOUND_MESSAGE,
+    count_workflow_component, kept_trigger_values, QueuedWorkflowJob, RunJob, RunSeen,
+    WorkflowEngine, DRY_RUN_STARTED_LINE, NO_STEPS_TO_RUN_MESSAGE, RESUME_STATE_NOT_FOUND_MESSAGE,
     RESUME_STATE_NOT_READ_MESSAGE, WORKFLOW_ARCHIVED_BEFORE_RUN_MESSAGE,
     WORKFLOW_ARCHIVED_WHILE_WAITING_MESSAGE, WORKFLOW_DISABLED_WHILE_WAITING_MESSAGE,
     WORKFLOW_PROJECT_BLOCKED_BEFORE_RUN_MESSAGE, WORKFLOW_TURNED_OFF_MESSAGE,
@@ -145,7 +145,7 @@ impl WorkflowEngine {
         &self,
         req: ExecuteWorkflowRequest,
         job: RunJob,
-        cancelled: &mut bool,
+        seen: &mut RunSeen,
     ) -> Result<WorkflowLogRecord, WorkflowError> {
         let now = Utc::now();
         let started_instant = Instant::now();
@@ -154,6 +154,7 @@ impl WorkflowEngine {
             .get_workflow(&req.workflow_id)
             .await?
             .ok_or_else(|| WorkflowError::NotFound("Workflow not found".to_string()))?;
+        seen.workflow_name.clone_from(&workflow.name);
 
         // The cycle, depth and Run As rules, met again by a queued child.
         assert_run_may_start(&req, &workflow)?;
@@ -165,7 +166,13 @@ impl WorkflowEngine {
         let existing_log = self.store.get_log(&log_id).await?;
 
         let (resume, existing_log) = match self
-            .check_preflight((&req, job), &workflow, existing_log, now, cancelled)
+            .check_preflight(
+                (&req, job),
+                &workflow,
+                existing_log,
+                now,
+                &mut seen.is_cancelled,
+            )
             .await?
         {
             PreflightOutcome::ReturnLog(log) => return Ok(*log),

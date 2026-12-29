@@ -22,8 +22,8 @@ futures.workspace = true
 hex.workspace = true
 http.workspace = true
 ou-admin.workspace = true
-ou-ai = { version = "18.8.0", path = "../ou-ai" }
-ou-analytics-api = { version = "18.8.0", path = "../ou-analytics-api" }
+ou-ai = { version = "19.0.0", path = "../ou-ai" }
+ou-analytics-api = { version = "19.0.0", path = "../ou-analytics-api" }
 ou-auth.workspace = true
 ou-base-api.workspace = true
 ou-billing.workspace = true
@@ -45,16 +45,16 @@ ou-openstack.workspace = true
 ou-resource-policy.workspace = true
 ou-markdown.workspace = true
 ou-runtime.workspace = true
-ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
+ou-model-hooks = { version = "19.0.0", path = "../ou-model-hooks" }
 ou-network-events.workspace = true
-ou-notifications = { version = "18.8.0", path = "../ou-notifications" }
+ou-notifications = { version = "19.0.0", path = "../ou-notifications" }
 ou-schema-ir.workspace = true
 ou-security.workspace = true
 ou-security-connectors.workspace = true
 ou-telemetry.workspace = true
 ou-tz.workspace = true
 ou-wire.workspace = true
-ou-workers = { version = "18.8.0", path = "../ou-workers" }
+ou-workers = { version = "19.0.0", path = "../ou-workers" }
 parking_lot.workspace = true
 percent-encoding.workspace = true
 rand.workspace = true
@@ -76,22 +76,22 @@ fred.workspace = true
 # What a test seeds and reads to see that a resource it makes took its project's rules.
 ou-auth = { workspace = true, features = ["testing"] }
 ou-code-host = { workspace = true, features = ["testing"] }
-ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks", features = ["testing"] }
+ou-model-hooks = { version = "19.0.0", path = "../ou-model-hooks", features = ["testing"] }
 http-body-util.workspace = true
 ou-base-api = { workspace = true, features = ["testkit"] }
 ou-cache = { workspace = true, features = ["testing"] }
 ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-domain-core = { path = ".", features = ["testkit"] }
-ou-domain-incidents = { version = "18.8.0", path = "../ou-domain-incidents" }
+ou-domain-incidents = { version = "19.0.0", path = "../ou-domain-incidents" }
 # An outbound proxy, and tests run again in a child process behind it.
 ou-http-kit = { workspace = true, features = ["testing"] }
 # What saves the server's SMS and call settings for a test.
-ou-notifications = { version = "18.8.0", path = "../ou-notifications", features = ["testkit"] }
+ou-notifications = { version = "19.0.0", path = "../ou-notifications", features = ["testkit"] }
 # Runs the notices that are owed to people.
 ou-security = { workspace = true, features = ["testkit"] }
 ou-telemetry = { workspace = true, features = ["testkit"] }
-ou-workers = { version = "18.8.0", path = "../ou-workers", features = ["testkit"] }
+ou-workers = { version = "19.0.0", path = "../ou-workers", features = ["testkit"] }
 # What a request is answered with, and what the log says of it.
 ou-runtime = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true

@@ -110,6 +110,8 @@ En kanal som en regel oppretter, får navn etter posten sin: hendelse INC-42 få
 
 En kanal som en regel oppretter for en hendelse, et varsel, en episode eller en vedlikeholdshendelse, sier i kanaloverskriften sin hvor posten står, slik en Slack-kanal sier det i emnet sitt: se [Kanalemner](/docs/workspace-connections/slack#kanalemner). Mattermost noterer hver endring av kanaloverskriften i kanalen. For å overlate kanaloverskriften til folk slår du av **Hold kanaloverskriften oppdatert** under **Flere felt** i regelens **Mål**-steg.
 
+Meldingen som kunngjør en post, har med hele beskrivelsen av den. For å holde lange beskrivelser unna en kanal velger du **De første linjene** eller **Ingen beskrivelse** under **Beskrivelse i meldinger** i regelen: se [Beskrivelser i meldinger](/docs/workspace-connections/slack#beskrivelser-i-meldinger).
+
 For å publisere i en eksisterende kanal skriver du inn navnet slik det står i adressen til kanalen, for eksempel `incidents` for `chat.example.com/team/channels/incidents`, eller visningsnavnet. OneUptime blir selv med i en offentlig kanal første gang den publiserer der. Legg til boten i en privat kanal i Mattermost før en regel publiserer i den. Når boten er i mer enn ett team, velger en regel også teamet kanalene dens ligger i: se [Mer enn ett team](#mer-enn-ett-team).
 
 Folk blir med i kanalen til en regel gjennom Mattermost-kontoen de har koblet til, eller ellers gjennom Mattermost-kontoen med e-postadressen deres, når serveren din viser e-postadresser til boten (**System Console** > **Site Configuration** > **Users and Teams** > **Show Email Address**). OneUptime nevner dem den ikke kunne legge til, i én melding i kanalen, med en lenke for å koble til kontoen.

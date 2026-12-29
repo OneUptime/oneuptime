@@ -187,22 +187,30 @@ Bei einem Build ohne das Entitlement zeigt iOS weder eine Abfrage noch einen Sch
 @tab Android
 Android kennt keinen Genehmigungsschritt beim Hersteller, aber die Umgehung von „Nicht stören“ gewährt der Benutzer auf einem Systembildschirm statt über eine Abfrage in der App. Wenn eine Person die Einstellung einschaltet, öffnet die App für sie **Settings > Notifications > Do Not Disturb access** und prüft erneut, wenn sie zurückkehrt.
 
-Zwei Mechanismen wirken hier, und sie decken unterschiedliche Fälle ab:
+In Versionen nach 1.8.0 spielt die App einen kritischen Alarm wie einen **Wecker** ab, in der Weckerlautstärke des Telefons. Ob man ihn hört, hängt davon ab, wie das Telefon stummgeschaltet wurde:
 
-- Jeder kritische Benachrichtigungskanal – `oncall_critical` und einer für jeden Alarmton – fordert `bypassDnd` an, was „Nicht stören“ abdeckt und den oben beschriebenen Zugriff braucht.
-- Dieselben Kanäle nutzen den Audiostream **Wecker**, der auf einem Telefon hörbar ist, dessen Klingelton nur stummgeschaltet ist. Diese Hälfte braucht gar keine Berechtigung.
+| Das Telefon steht auf | Die meisten Android-Telefone | Samsung-Telefone |
+| --- | --- | --- |
+| „Nicht stören“ oder einem Modus, der es einschaltet | Klingelt | Klingelt, wenn das Telefon auf „Ton“ steht |
+| „Vibrieren“ oder „Lautlos“ | Klingelt | Bleibt still |
+| „Nicht stören“, das auch Wecker stummschaltet | Bleibt womöglich still | Bleibt womöglich still |
 
-Android friert die Einstellungen eines Kanals ein, wenn der Kanal zum ersten Mal angelegt wird; sie lassen sich also nicht durch ein App-Update ändern – nur durch eine neue Kanal-ID.
+- **Samsung**: Auf „Vibrieren“ und auf „Lautlos“ spielt das Telefon überhaupt keinen Benachrichtigungston ab, also klingelt kein Alarm. Lassen Sie es für eine ruhige Nacht auf „Ton“ und schalten Sie „Nicht stören“ oder einen Modus wie „Schlafen“ ein.
+- **„Nicht stören“** lässt Wecker durch, sofern sie dort niemand ausgeschaltet hat. Wo sie ausgeschaltet sind, klingelt ein Alarm mit dem oben beschriebenen Zugriff trotzdem, solange das Telefon auf „Ton“ steht und der Modus keine eigene Liste erlaubter Apps führt.
+
+Der Einstellungsbildschirm der App sagt, wenn etwas auf dem Telefon einen Alarm still halten würde, und was dagegen zu tun ist. Bis einschließlich Version 1.8.0 klingelt ein kritischer Alarm nur durch „Nicht stören“ hindurch und bleibt auf „Vibrieren“ und auf „Lautlos“ auf jedem Telefon still.
+
+Der Server muss dafür nicht aktualisiert werden. Er nennt wie bisher den Benachrichtigungskanal `oncall_critical` oder den des gewählten Alarmtons, und die App spielt den Alarm auf dem Weckerkanal ab, den sie dafür führt. Android friert den Ton eines Kanals ein, wenn der Kanal zum ersten Mal angelegt wird; deshalb bringt das Update neue Kanäle mit und behält die Wichtigkeit, die Vibration und den Ton, die jemand für die alten gewählt hatte.
 :::
 
-Um zu prüfen, ob es funktioniert, senden Sie unter **Benutzereinstellungen > Benachrichtigungsmethoden > Push-Benachrichtigungen** eine Testbenachrichtigung an das Gerät. Hat das Gerät kritische Warnungen aktiviert, wird auch der Test als kritische Warnung gesendet – schalten Sie das Telefon also zuerst stumm, dann hören Sie, ob eine echte Warnung Sie erreichen würde. Dieselbe Liste zeigt für jedes Gerät, ob kritische Warnungen eingeschaltet sind, und für ein Telefon, bei dem sie aus sind, wie man sie einschaltet.
+Um zu prüfen, ob es funktioniert, senden Sie unter **Benutzereinstellungen > Benachrichtigungsmethoden > Push-Benachrichtigungen** eine Testbenachrichtigung an das Gerät. Hat das Gerät kritische Warnungen aktiviert, wird auch der Test als kritische Warnung gesendet – schalten Sie das Telefon also zuerst so stumm, wie es nachts ist, dann hören Sie, ob eine echte Warnung Sie erreichen würde. Dieselbe Liste zeigt für jedes Gerät, ob kritische Warnungen eingeschaltet sind, und für ein Telefon, bei dem sie aus sind, wie man sie einschaltet.
 
 ### Den Alarmton wählen
 
 Ein kritischer Alarm spielt den eigenen Ton des Telefons für kritische Warnungen, es sei denn, die Person wählt einen anderen. In der App bietet **Settings > Notifications > Alarm Sound**, sichtbar, sobald Critical On-Call Alerts eingeschaltet ist, fünf lautere Alarmtöne, die zum Wecken gemacht sind: Klaxon, Siren, Digital alarm, Smoke alarm und Rising alarm, der leise beginnt und immer lauter wird. Jeder lässt sich vor der Auswahl anhören. Die Wahl gehört zum Gerät und wird in `UserPush.criticalAlertSound` gespeichert, und auch die Testbenachrichtigung spielt sie ab.
 
 - **iOS**: Der Alarm nennt den Ton, und iOS spielt ihn aus der App trotz Stummmodus ab, in der Lautstärke, die auf demselben Bildschirm gewählt ist: 25 %, 50 %, 75 % oder 100 %, die Voreinstellung. Die Lautstärke wird in `UserPush.criticalAlertVolume` gespeichert.
-- **Android**: Jeder Alarmton hat einen eigenen Benachrichtigungskanal (`oncall_critical_klaxon`, `oncall_critical_siren` und so weiter), weil Android den Ton eines Kanals festlegt, wenn der Kanal angelegt wird. Der Server sendet den Alarm auf dem Kanal des gewählten Alarmtons, und er erklingt in der Weckerlautstärke des Telefons.
+- **Android**: Jeder Alarmton hat einen eigenen Benachrichtigungskanal, weil Android den Ton eines Kanals festlegt, wenn der Kanal angelegt wird. Der Server nennt den Kanal des gewählten Alarmtons (`oncall_critical_klaxon`, `oncall_critical_siren` und so weiter), und der Alarm erklingt in der Weckerlautstärke des Telefons.
 
 Ein Gerät behält den Systemton, bis darauf eine Version der App läuft, die die Auswahl anbietet; so bekommt eine ältere App nie einen Alarmton geschickt, den sie nicht hat.
 
@@ -231,7 +239,9 @@ Eine Push-Regel kann ihre Warnung erneut senden, bis jemand ihn bestätigt. Unte
 - Prüfen Sie, ob der Schalter für **dieses** Gerät an ist – die Einstellung gilt pro Gerät, und eine Neuinstallation oder ein neues, von Grund auf eingerichtetes Telefon erzeugt eine neue Geräteregistrierung (ein Telefon, das aus einem Backup des alten eingerichtet wurde, übernimmt die Registrierung des alten Telefons, sobald dieses keine Benachrichtigungen mehr empfängt, mit der Einstellung, die die App hatte)
 - Prüfen Sie die Bereitschaftsregel für diesen Schweregrad unter **Benutzereinstellungen > Wie ich erreichbar bin**: Eine Push-Regel auf „Normal“ folgt den Toneinstellungen des Telefons, egal was der Schalter des Geräts sagt
 - **iOS**: Bestätigen Sie, dass der Build Apples Entitlement für kritische Warnungen trägt (siehe oben) und dass Critical Alerts unter iOS Settings > Notifications > OneUptime On-Call erlaubt ist
-- **Android**: Bestätigen Sie, dass die App unter Settings > Notifications > Do Not Disturb access Zugriff auf „Nicht stören“ hat
+- **Android**: Aktualisieren Sie OneUptime On-Call. Bis einschließlich Version 1.8.0 bleibt ein kritischer Alarm auf einem Telefon still, das auf Vibrieren oder Lautlos steht, egal was in der App eingestellt ist
+- **Samsung**: Lassen Sie das Telefon auf „Ton“. Auf „Vibrieren“ und auf „Lautlos“ spielt es überhaupt keinen Benachrichtigungston ab, egal was in der App eingestellt ist; „Nicht stören“ oder ein Modus wie „Schlafen“ hält die Nacht ruhig und lässt Alarme klingeln
+- **Android**: Bestätigen Sie, dass die App unter Settings > Notifications > Do Not Disturb access Zugriff auf „Nicht stören“ hat und dass Wecker in „Nicht stören“ und in jedem Modus, der es einschaltet, erlaubt sind
 - **Android**: Wenn Sie einen Alarmton gewählt haben, muss auch dessen eigener Benachrichtigungskanal „Nicht stören“ übersteuern dürfen; der Bildschirm Alarm Sound der App sagt, wenn das nicht so ist
 - Der Einstellungsbildschirm sagt, was davon fehlt; er liest den aktuellen Zustand vom Betriebssystem zurück, statt dem zu vertrauen, was die App zuletzt angefordert hat, und teilt dem Server mit, was er vorfindet
 

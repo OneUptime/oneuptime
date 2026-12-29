@@ -8,7 +8,7 @@ use std::iter::Peekable;
 use std::ops::Range;
 
 /// What the parser read in `markdown`, and where, with each such address as a link.
-pub(super) fn as_links<'a, I>(markdown: &'a str, read: I) -> AsLinks<'a, I>
+pub(crate) fn as_links<'a, I>(markdown: &'a str, read: I) -> AsLinks<'a, I>
 where
     I: Iterator<Item = (Event<'a>, Range<usize>)>,
 {
@@ -20,7 +20,7 @@ where
     }
 }
 
-pub(super) struct AsLinks<'a, I: Iterator<Item = (Event<'a>, Range<usize>)>> {
+pub(crate) struct AsLinks<'a, I: Iterator<Item = (Event<'a>, Range<usize>)>> {
     markdown: &'a str,
     read: Peekable<I>,
     /// What comes before the next that was read.
@@ -148,7 +148,8 @@ fn address_after(text: &str, from: usize) -> Option<Address> {
     None
 }
 
-fn starts_with(text: &str, beginning: &str) -> bool {
+/// Whether `text` starts with `beginning`, in capitals or not.
+pub(crate) fn starts_with(text: &str, beginning: &str) -> bool {
     let start = text.as_bytes().get(..beginning.len());
     start.is_some_and(|start| start.eq_ignore_ascii_case(beginning.as_bytes()))
 }

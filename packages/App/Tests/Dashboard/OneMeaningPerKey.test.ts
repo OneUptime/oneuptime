@@ -29,10 +29,11 @@ import { LABELS_DRAWN_BY_OWN_KEY } from "../FeatureSet/Docs/DocsDashboardLabels"
  *     still open read "Öffnen" in German, an Arabic legend "open it". The
  *     states have keys of their own ("{{count}} still open", "{{tab}}
  *     (still open)", "Open connections").
- *   - "{{count}} open" counts the Home page's open incidents ("2
+ *   - "{{count}} open" counted the Home page's open incidents ("2
  *     unresolved" in Japanese and Chinese, masculine "abiertos" in
- *     Spanish), and counted a session's (feminine) browser tabs too. The
- *     tabs count with REPLAY_TAB_COUNT.
+ *     Spanish), and a session's (feminine) browser tabs too. The tabs count
+ *     with REPLAY_TAB_COUNT, and the Home page says it no more (#16257): a
+ *     bare "open" says of nothing what is open, so nothing looks it up.
  *
  * What is pinned here is where each of those keys is looked up, read from
  * the source as npm run i18n:extract reads it: a new place that looks one
@@ -234,10 +235,8 @@ describe("one meaning per key", () => {
     }
   });
 
-  test("a session's tabs are counted with keys of their own, never the Home page's", () => {
-    expect(filesLookingUp("{{count}} open")).toEqual([
-      "Components/Home/NeedsAttention.tsx",
-    ]);
+  test("a session's tabs are counted with keys of their own, never a bare count of what is open", () => {
+    expect(filesLookingUp("{{count}} open")).toEqual([]);
 
     for (const template of Object.values(REPLAY_TAB_COUNT)) {
       expect(["{{count}} open", "Open"]).not.toContain(template.other);
@@ -1244,12 +1243,6 @@ describe("the locales word each meaning as its own", () => {
           `{{tab}} · ${verb}`,
         ].includes(locale["{{tab}} (still open)"] as string),
       }).toEqual({ language, stateIsTheVerb: false });
-
-      // The open tabs are not counted as the Home page counts open incidents.
-      expect({
-        language,
-        same: locale["{{count}} still open"] === locale["{{count}} open"],
-      }).toEqual({ language, same: false });
     }
 
     // Arabic's Open buttons read "فتح" (open it), as Persian's "باز کردن".

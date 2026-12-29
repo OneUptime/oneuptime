@@ -96,7 +96,7 @@ Den første policyen i et prosjekt kan gjøre dette allerede når den opprettes:
 
 **Policyer** og **Tidsplaner** er åpne; de andre seksjonene starter sammenslått, og en seksjon åpner seg selv når du er på en av sidene i den. **Arbeidsområde** viser chatverktøyene prosjektet har koblet til, eller **Koble til et arbeidsområde** når det ikke har noen.
 
-Når du har vakt for en policy, viser klokken øverst til høyre det. Klikk på den for å åpne **Mine vaktpolicyer**: alle policyer du har vakt for, i alle prosjektene dine, og om du er nevnt direkte, i et team eller i en vaktplan.
+Mens du har vakt for en policy, i et hvilket som helst av prosjektene dine, står det **På vakt** i topplinjen. På en liten skjerm er det et grønt telefonrør. Klikk på det for å åpne **Mine vaktpolicyer**: alle policyer du har vakt for, i alle prosjektene dine, og om du er nevnt direkte, i et team eller i en vaktplan.
 
 ## Feilsøking
 

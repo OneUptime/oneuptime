@@ -45,57 +45,36 @@ Du kan använda [OneUptime Cloud](https://oneuptime.com) eller köra OneUptime p
 - **[Arbetsflöden och runbooks](https://oneuptime.com/docs/sv/workflows/index)**: Automatisera rutinarbete, och koppla Jira, ServiceNow och de andra verktyg som ditt team redan använder.
 - **[OneUptime AI](https://oneuptime.com/docs/sv/ai/ai-sre)**: Utreder nya incidenter och varningar och publicerar en orsaksanalys med källor. När du slår på åtgärder kan den öppna en pull-förfrågan med en åtgärd som ditt team granskar.
 - **[API, CLI och Terraform](https://oneuptime.com/docs/sv/api-reference/api-reference)**: Automatisera OneUptime från dina skript och din CI, och hantera monitorer, statussidor och jour som kod.
-- **[MCP-server](https://oneuptime.com/docs/sv/ai/mcp-server)** (`https://oneuptime.com/mcp`): Anslut Claude, Cursor, VS Code med GitHub Copilot eller någon annan klient för Model Context Protocol (MCP), och be den titta på en incident, fråga efter loggar och spår, kvittera ett larm eller skapa en monitor.
+- **[MCP-server](https://oneuptime.com/docs/sv/ai/mcp-server)** (`https://oneuptime.com/mcp`): Anslut Claude, Cursor, VS Code eller någon annan MCP-klient för att utreda incidenter, fråga efter loggar och spår eller hantera monitorer.
 
-Steg-för-steg-guider tar dig igenom en uppgift från början till slut, på OneUptime Cloud eller din egen server: [Få veta när din webbplats eller ditt API går ner](https://oneuptime.com/docs/sv/guides/website-down), [Bli larmad via samtal, SMS eller push](https://oneuptime.com/docs/sv/guides/paging) och [Publicera en statussida](https://oneuptime.com/docs/sv/guides/status-page).
-
-Allt annat finns i [dokumentationen](https://oneuptime.com/docs/sv/introduction/getting-started).
+Guider: [Få veta när din webbplats eller ditt API går ner](https://oneuptime.com/docs/sv/guides/website-down), [Bli larmad via samtal, SMS eller push](https://oneuptime.com/docs/sv/guides/paging) och [Publicera en statussida](https://oneuptime.com/docs/sv/guides/status-page). Allt annat finns i [dokumentationen](https://oneuptime.com/docs/sv/introduction/getting-started).
 
 ## Kom igång
 
 ### OneUptime Cloud
 
-[Registrera dig](https://oneuptime.com/accounts/register) och skapa ett projekt. Ett projekt kräver inget kort. Med Free-planen kräver kontroll av en webbplats en betalningsmetod.
+[Registrera dig](https://oneuptime.com/accounts/register) och skapa ett projekt.
 
 ### Drifta själv med Docker Compose
 
-Du behöver en Linux-server med minst 8 GB minne. På en ny Ubuntu-, Debian- eller RHEL-baserad server installerar ett enda kommando Docker, Git och Node.js där de saknas, frågar efter adressen folk ska använda och startar OneUptime:
+Kör på en Linux-server med minst 8 GB minne:
 
 ```bash
 curl -fsSL https://oneuptime.com/install.sh | bash
 ```
 
-Eller gör det steg för steg, med Docker, Docker Compose, Git och Node.js installerade. I steg 3 skriver du det domännamn eller den IP-adress som folk ska använda för att nå OneUptime i stället för `<your-address>`, utan `http://`: det är `HOST` i `config.env`. Behåll `localhost` bara för att prova OneUptime på din egen dator.
-
-```bash
-# 1. Clone the release branch
-git clone --depth 1 --single-branch --branch release https://github.com/OneUptime/oneuptime.git
-cd oneuptime
-
-# 2. Create your config
-cp config.example.env config.env
-
-# 3. Set HOST to the address people will use
-sed -i.bak "s/^HOST=.*/HOST=<your-address>/" config.env && rm config.env.bak
-
-# 4. Start everything
-npm start
-```
-
-`npm start` kontrollerar servern, ger varje hemlighet i `config.env` ett eget slumpvärde och startar OneUptime. När `npm start` skriver ut **OneUptime is up!** öppnar du `http://localhost` eller serverns adress och registrerar dig. Det första kontot blir instansens administratör.
-
-Följ sedan [Guide för självhosting](https://oneuptime.com/docs/sv/installation/self-hosting-guide) genom HTTPS, e-post och sms, tills OneUptime kan larma dig. [Guiden för Docker Compose](https://oneuptime.com/docs/sv/installation/docker-compose) tar upp serverstorlekar, säkerhetskopior och uppdateringar.
+Installationsprogrammet installerar förutsättningar, frågar efter din serveradress och startar OneUptime. Se [Guide för självhosting](https://oneuptime.com/docs/sv/installation/self-hosting-guide) och [Guiden för Docker Compose](https://oneuptime.com/docs/sv/installation/docker-compose) för manuell installation, HTTPS, e-post, säkerhetskopior och uppdateringar.
 
 ### Kubernetes med Helm
 
-För produktion i stor skala, eller hög tillgänglighet, installerar du Helm-chartet. Sätt `host` till det domännamn eller den IP-adress som folk ska nå OneUptime på:
+För produktion eller hög tillgänglighet sätter du `host` till din domän eller IP-adress:
 
 ```bash
 helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install my-oneuptime oneuptime/oneuptime --set host=oneuptime.example.com
 ```
 
-[Chartets README](/HelmChart/Public/oneuptime/README.md) tar upp lagring, HTTPS, databaser och uppgraderingar.
+Se [chartets README](/HelmChart/Public/oneuptime/README.md) för lagring, HTTPS, databaser och uppgraderingar.
 
 ## Community och Enterprise
 

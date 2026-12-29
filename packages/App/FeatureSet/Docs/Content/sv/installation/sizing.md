@@ -114,7 +114,7 @@ Du behöver inte ställa in sticky sessions för appens repliker. En sida öppna
 
 ## Kör många monitorer
 
-Varje worker i varje sond ber app-poddarna om de monitorer som ska kontrolleras, en omgång i taget, och varje monitor som ska kontrolleras går till exakt en av dem. Alla monitorer som kontrolleras varje minut ska kontrolleras samtidigt i början av varje minut, så det som räknas är hur snabbt en hel minuts monitorer delas ut. Siffrorna nedan mättes med 39 700 monitorer (28 200 kontrollerade varje minut och 11 500 var femte minut) på en sond med 20 repliker, där varje databasfråga var 50 eller 100 ms långsammare än på en obelastad maskin, som på en upptagen databas.
+Varje worker i varje sond ber app-poddarna om de monitorer som ska kontrolleras, en omgång i taget, och varje monitor som ska kontrolleras går till exakt en av dem. Alla monitorer som kontrolleras varje minut ska kontrolleras samtidigt i början av varje minut, så det som räknas är hur snabbt en hel minuts monitorer delas ut. De som kontrolleras mer sällan har var sin egen minut i sitt intervall, så en minut innehåller bara en del av dem: se [När sonder kontrollerar](/docs/monitor/criteria-and-statuses#när-sonder-kontrollerar). Siffrorna nedan mättes före det, med 39 700 monitorer (28 200 kontrollerade varje minut och 11 500 var femte minut, alla i samma) på en sond med 20 repliker, där varje databasfråga var 50 eller 100 ms långsammare än på en obelastad maskin, som på en upptagen databas.
 
 ### Dela ut monitorer i större omgångar
 

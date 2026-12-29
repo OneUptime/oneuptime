@@ -5,11 +5,12 @@
 //! monitors and on-call policies), with links to the resources it affects
 //! (`LinkedAffectedResources`).
 
+use crate::entry_text::{first_lines_with_link, EntryText};
 use crate::feed::{GREEN_500, RED_500};
-use crate::record_entries::{feed_of, RecordEntry, RecordFeeds};
+use crate::record_entries::{feed_of, page_of, RecordEntry, RecordFeeds};
 use crate::DashboardUrl;
 use chrono::{DateTime, Utc};
-use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
+use ou_db_pg::workspace_messaging::{LessDescription, WorkspaceEventType, WorkspaceRecord};
 use ou_db_pg::{find_table, DbError, InteractionProps, PgRow, PgService};
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_schema_ir::PgTableDescriptor;
@@ -169,6 +170,9 @@ pub struct CreatedEntry {
     pub event_type: &'static str,
     /// What it says.
     pub markdown: String,
+    /// What it says in a channel whose rules ask for less of the record's description; none where
+    /// it says nothing of one.
+    pub less_description: Option<LessDescription>,
     /// Its color in the feed.
     pub display_color: &'static str,
     /// Who created the record.
@@ -292,8 +296,14 @@ pub(crate) fn affected_lines(
     lines
 }
 
+/// Whether the messages about a kind of record say its description.
+pub(crate) fn says_description(record: WorkspaceEventType) -> bool {
+    kind_of(record).is_some()
+}
+
 fn entry_of(
     record: WorkspaceEventType,
+    record_id: &str,
     kind: &Kind,
     dashboard: &DashboardUrl,
     row: &PgRow,
@@ -317,24 +327,29 @@ fn entry_of(
         ("", _) => "No title provided.",
         (title, _) => title,
     };
-    let description = text(row, "description");
-    let mut said = vec![
-        FeedMarkdown::template(
-            &[kind.heading.0, kind.heading.1],
-            &[MarkdownArg::Text(&number)],
-        )
-        .into_string(),
-        FeedMarkdown::template(
-            &["**", if is_episode { "**" } else { "**:" }],
-            &[MarkdownArg::Text(title)],
-        )
-        .into_string(),
-    ];
-    if !description.is_empty() {
-        said.push(description.to_string());
-    } else if !is_episode {
-        said.push("No description provided.".to_string());
+    let heading = FeedMarkdown::template(
+        &[kind.heading.0, kind.heading.1],
+        &[MarkdownArg::Text(&number)],
+    );
+    let title = FeedMarkdown::template(&["**", "**"], &[MarkdownArg::Text(title)]);
+    let mut entry = EntryText::default();
+    entry.push_str(&format!("{heading}\n\n{title}"));
+    let description = match text(row, "description") {
+        "" if is_episode => None,
+        "" => Some("No description provided."),
+        description => Some(description),
+    };
+    if let Some(description) = description {
+        let record = WorkspaceRecord::new(project_id, record, record_id);
+        let first_lines = first_lines_with_link(description, &page_of(dashboard, &record));
+        let after_title = if is_episode { "\n\n" } else { ":\n\n" };
+        let less = LessDescription {
+            first_lines: format!("{after_title}{first_lines}"),
+            none: String::new(),
+        };
+        entry.push_description(&format!("{after_title}{description}"), &less);
     }
+    let mut said: Vec<String> = Vec::new();
     if is_episode && row.get("isManuallyCreated") == Some(&json!(true)) {
         said.push("This episode was manually created.".to_string());
     }
@@ -414,9 +429,13 @@ fn entry_of(
             said.push(format!("{heading}\n\n{written}"));
         }
     }
+    for paragraph in said {
+        entry.push_str(&format!("\n\n{paragraph}"));
+    }
     CreatedEntry {
         event_type: kind.event_type,
-        markdown: said.join("\n\n"),
+        markdown: entry.markdown,
+        less_description: entry.less_description,
         display_color: kind.color,
         user_id: Some(text(row, "createdByUserId"))
             .filter(|user_id| !user_id.is_empty())
@@ -512,7 +531,7 @@ pub async fn created_entry(
     Ok(found
         .rows
         .first()
-        .map(|row| entry_of(record, &kind, dashboard, row)))
+        .map(|row| entry_of(record, record_id, &kind, dashboard, row)))
 }
 
 impl RecordFeeds {
@@ -623,7 +642,8 @@ mod tests {
         let Some(kind) = kind_of(record) else {
             unreachable!("every record with a feed has its kind");
         };
-        entry_of(record, &kind, &DashboardUrl::new(true, "ou.test"), &row)
+        let dashboard = DashboardUrl::new(true, "ou.test");
+        entry_of(record, "r1", &kind, &dashboard, &row)
     }
 
     #[test]
@@ -673,6 +693,68 @@ mod tests {
             scoped.markdown
         );
         assert!(scoped.markdown.contains("- None: the status pages"));
+    }
+
+    #[test]
+    fn a_record_is_told_with_as_much_of_its_description_as_a_rule_asks_for() {
+        let told = |record: WorkspaceEventType, description: &str| {
+            let row = json!({
+                "title": "Checkout is down", "name": "Checkout is down",
+                "incidentNumberWithPrefix": "INC-42", "episodeNumber": 3,
+                "description": description,
+                "currentIncidentState": { "name": "Identified" },
+                "rootCause": "A bad deploy",
+            });
+            let said = entry(record, row);
+            let less = said.less_description.unwrap_or_default();
+            [said.markdown, less.first_lines, less.none]
+        };
+        let incident = WorkspaceEventType::Incident;
+        let heading = "#### 🚨 Incident INC-42 Created:\n\n**Checkout is down**";
+        let rest = "🔴 **Incident State**: Identified\n\n📄 **Root Cause**:\n\nA bad deploy";
+        let page = format!("https://ou.test/dashboard/{PROJECT}/incidents/r1");
+        assert_eq!(
+            told(incident, "1\n2\n3\n4\n5\n6"),
+            [
+                format!("{heading}:\n\n1\n2\n3\n4\n5\n6\n\n{rest}"),
+                format!(
+                    "{heading}:\n\n1\n2\n3\n4\n5\n\n[Read the full description]({page})\n\n{rest}"
+                ),
+                format!("{heading}\n\n{rest}"),
+            ]
+        );
+        // A short one is all there, and only a rule that asks for it hears that there is none.
+        let short = format!("{heading}:\n\n500s\n\n{rest}");
+        let without = format!("{heading}\n\n{rest}");
+        assert_eq!(
+            told(incident, "500s"),
+            [short.clone(), short, without.clone()]
+        );
+        let empty = format!("{heading}:\n\nNo description provided.\n\n{rest}");
+        assert_eq!(told(incident, " "), [empty.clone(), empty, without]);
+        // An episode without one never says so.
+        let episode = entry(
+            WorkspaceEventType::IncidentEpisode,
+            json!({ "title": "Down" }),
+        );
+        assert_eq!(episode.less_description, None);
+
+        for kind in WorkspaceEventType::ALL
+            .into_iter()
+            .filter(|kind| says_description(*kind))
+        {
+            let [all, first_lines, none] = told(kind, "1\n2\n3\n4\n5\n6 is the last");
+            assert!(all.contains("6 is the last"), "{all}");
+            assert!(
+                first_lines.contains("5\n\n[Read the full description](https://ou.test/")
+                    && !first_lines.contains("6 is the last"),
+                "{first_lines}"
+            );
+            assert!(
+                !none.contains("5\n") && none.contains("**Checkout is down**"),
+                "{none}"
+            );
+        }
     }
 
     #[test]

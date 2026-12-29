@@ -1623,6 +1623,83 @@ async fn a_template_is_synced_to_its_linked_monitors() -> TestResult {
     assert_needs_a_writing_project_principal(&fx, Verb::Post, &uri).await
 }
 
+/// A template's page is told which linked monitors do otherwise than it says now, and a monitor's
+/// pages whether it does (#16490). What a monitor watches is its own, and a sync that leaves it
+/// that brings the rest.
+#[tokio::test]
+async fn a_template_is_compared_with_its_linked_monitors() -> TestResult {
+    let step = |address: &str, timeout: u32| {
+        stored_steps(json!({
+            "id": "step", "monitorDestination": { "_type": "URL", "value": address },
+            "requestTimeoutInMs": timeout,
+        }))
+    };
+    let fx = Fixture::new()?;
+    seed_templates(&fx);
+    fx.store.insert_monitor_template(MonitorTemplateRecord {
+        monitor_type: "API".to_string(),
+        monitor_steps: step("https://example.com", 5_000),
+        ..template(TEMPLATE, PROJECT, "HTTP", &[MONITOR])
+    });
+    fx.store.insert_monitor(MonitorRecord {
+        monitor_steps: step("https://api.example.com", 1_000),
+        minimum_probe_agreement: Some(2),
+        ..stored_monitor(&fx, MONITOR).await?
+    });
+    let of_all = format!("/api/monitor-template/{TEMPLATE}/differences");
+    let of_one = format!("{of_all}/{MONITOR}");
+    let named = json!({ "count": 1, "monitors": [{ "id": MONITOR, "name": "API" }] });
+    let nothing = json!({ "count": 0, "monitors": [] });
+    let sync = format!("/api/monitor-template/{TEMPLATE}/sync-to-monitor/{MONITOR}");
+    let reads = |uri: &str| fx.get(uri).with_viewer_api_key().send();
+    for (synced, criteria, interval) in [
+        (None, true, true),
+        (Some("minimumProbeAgreement"), true, false),
+        (Some("monitorSteps"), false, false),
+    ] {
+        if let Some(field) = synced {
+            let asked = json!({ "fields": [field], "keepOwnTargets": true });
+            let reply = fx.post(&sync).by_member().json(asked).send().await?;
+            reply.assert_ok();
+        }
+        let told = |differs: bool| if differs { &named } else { &nothing };
+        assert_eq!(
+            reads(&of_all).await?.json,
+            json!({
+                "linkedMonitors": 1, "criteria": told(criteria), "interval": told(interval),
+            })
+        );
+        assert_eq!(
+            reads(&of_one).await?.json,
+            json!({ "criteria": criteria, "interval": interval })
+        );
+    }
+    assert_eq!(
+        stored_monitor(&fx, MONITOR).await?.monitor_steps,
+        step("https://api.example.com", 5_000)
+    );
+
+    for (uri, message) in [
+        (
+            format!("/api/monitor-template/{MISSING}/differences"),
+            MONITOR_TEMPLATE_UNREACHABLE_MESSAGE,
+        ),
+        (
+            format!("{of_all}/{FOREIGN_MONITOR}"),
+            MONITOR_TEMPLATE_MONITOR_UNREACHABLE_MESSAGE,
+        ),
+        (
+            format!("{of_all}/{SECOND_MONITOR}"),
+            "This monitor is not linked to this template.",
+        ),
+    ] {
+        let reply = fx.get(&uri).by_owner().send().await?;
+        reply.assert_error(StatusCode::BAD_REQUEST, message);
+    }
+    assert_needs_a_project_principal(&fx, Verb::Get, &of_all).await?;
+    assert_needs_a_project_principal(&fx, Verb::Get, &of_one).await
+}
+
 /// Syncing one monitor verifies it is linked to the template and returns `{}` (`#14075`).
 #[tokio::test]
 async fn a_template_is_synced_to_one_monitor() -> TestResult {

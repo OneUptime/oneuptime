@@ -22,6 +22,7 @@ import RangeStartAndEndDateTime, {
   RangeStartAndEndDateTimeUtil,
 } from "Common/Types/Time/RangeStartAndEndDateTime";
 import TimeRange from "Common/Types/Time/TimeRange";
+import PaginationUtil from "Common/UI/Components/Pagination/PaginationUtil";
 import TelemetryViewer from "Common/UI/Components/TelemetryViewer/TelemetryViewer";
 import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import TelemetryLoadErrorUtil, {
@@ -629,6 +630,8 @@ const SecurityEventsViewer: FunctionComponent<ComponentProps> = (
       skipLoadingState?: boolean | undefined;
     }): Promise<void> => {
       const requestId: number = ++listRequestId.current;
+      // The list is read again at another page: its loader stays up for it.
+      let isReadElsewhere: boolean = false;
 
       if (!options?.skipLoadingState) {
         setIsLoading(true);
@@ -649,6 +652,21 @@ const SecurityEventsViewer: FunctionComponent<ComponentProps> = (
           return;
         }
 
+        // A page past the end is empty: the last one with rows is read instead.
+        const pageToReadInstead: number | undefined =
+          PaginationUtil.getPageBeforeEmptyPage({
+            currentPageNumber: page,
+            itemsOnPage: pageSize,
+            itemsOnCurrentPage: result.data.length,
+            totalItemsCount: result.count,
+          });
+
+        if (pageToReadInstead !== undefined) {
+          isReadElsewhere = true;
+          setPage(pageToReadInstead);
+          return;
+        }
+
         setEvents(result.data);
         setTotalCount(result.count);
         setHasMore(result.hasMore);
@@ -663,7 +681,7 @@ const SecurityEventsViewer: FunctionComponent<ComponentProps> = (
         setTotalCount(0);
         setHasMore(false);
       } finally {
-        if (requestId === listRequestId.current) {
+        if (requestId === listRequestId.current && !isReadElsewhere) {
           setIsLoading(false);
         }
       }

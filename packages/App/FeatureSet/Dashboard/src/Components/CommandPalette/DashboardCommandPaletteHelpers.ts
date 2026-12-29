@@ -9,6 +9,7 @@ import {
   PageSearchSetting,
 } from "./PageSearchTypes";
 import MultiSearch from "Common/Types/BaseDatabase/MultiSearch";
+import { getCloudEndpointsHolding } from "Common/Types/Cloud/CloudEndpointMatch";
 import { CloudResourceKind } from "Common/Types/Cloud/CloudResourceKind";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -1200,6 +1201,17 @@ export interface PaletteEntitySearchSpec {
    * CloudResource rows (RecordPageSearchModels).
    */
   filter?: JSONObject | undefined;
+  /**
+   * One of searchFields that a result does not show, and what of it a row
+   * was found by: the result says it under its name. An IP address finds
+   * the cloud resource that answers on it.
+   */
+  foundBy?:
+    | {
+        field: string;
+        getMatches: (value: unknown, searchText: string) => Array<string>;
+      }
+    | undefined;
 }
 
 // A numbered entity is found by its number too: "INC-18".
@@ -1517,11 +1529,15 @@ export function getEntitySearchSpecs(): Array<PaletteEntitySearchSpec> {
     {
       id: "cloud-resources",
       titleField: "name",
-      searchFields: ["name", "description"],
+      searchFields: ["name", "description", "cloudEndpoints"],
       viewPageMap: PageMap.CLOUD_RESOURCE_VIEW,
       icon: IconProp.Cloud,
       iconColor: "blue",
       filter: { cloudResourceKind: CloudResourceKind.Resource },
+      foundBy: {
+        field: "cloudEndpoints",
+        getMatches: getCloudEndpointsHolding,
+      },
     },
     {
       id: "app-platform-environments",
@@ -1780,8 +1796,9 @@ export function buildEntitySearchQuery(
 }
 
 /**
- * Only the id and the display column — the palette needs nothing else — and
- * a numbered entity's number, which its result leads with.
+ * Only the id and the display column — the palette needs nothing else — a
+ * numbered entity's number, which its result leads with, and the column a
+ * result says it was found by.
  */
 export function buildEntitySearchSelect(
   spec: PaletteEntitySearchSpec,
@@ -1794,6 +1811,10 @@ export function buildEntitySearchSelect(
   if (spec.numberFields) {
     select[spec.numberFields.numberColumn] = true;
     select[spec.numberFields.numberWithPrefixColumn] = true;
+  }
+
+  if (spec.foundBy) {
+    select[spec.foundBy.field] = true;
   }
 
   return select;
@@ -1822,6 +1843,27 @@ export function getEntitySearchResultTitle(
     number: getRecordNumber(item, spec.numberFields),
     name: name,
   });
+}
+
+/**
+ * What a result says under its name: what it was found by, when its name
+ * does not hold the words typed.
+ */
+export function getEntitySearchResultDescription(
+  spec: PaletteEntitySearchSpec,
+  item: unknown,
+  searchText: string,
+): string | undefined {
+  if (!spec.foundBy || !item || typeof item !== "object") {
+    return undefined;
+  }
+
+  const row: JSONObject = item as JSONObject;
+  const text: string = searchText.trim().toLowerCase();
+
+  return String(row[spec.titleField]).toLowerCase().includes(text)
+    ? undefined
+    : spec.foundBy.getMatches(row[spec.foundBy.field], text)[0];
 }
 
 export function buildEntitySearchSort(

@@ -446,7 +446,12 @@ impl Run<'_> {
         result: &mut RunResult,
     ) -> Result<(), RunError> {
         let definition = self.definition;
-        let connector = self.runs.connector(definition.provider);
+        let connector = self.runs.connector_of(
+            definition.provider,
+            self.connection.project_id,
+            Some(self.connection.id),
+            self.options.run_type == RunType::Test,
+        );
         let settings = self.connection.settings()?;
         connector.validate_settings(&settings)?;
         result.checks.push(phase.check(

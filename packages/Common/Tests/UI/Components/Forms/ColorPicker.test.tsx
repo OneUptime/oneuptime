@@ -544,6 +544,46 @@ describe("ColorPicker, compact (one control in a row)", () => {
     expect(getTrigger(none.field)).toHaveTextContent("No color");
   });
 
+  /*
+   * On an Arabic or a Persian page the "#" of a code moved to its end
+   * ("eab308#"), and a code of digits alone has no letter to say which way
+   * it reads. A color's name is the page's own words, in its direction.
+   */
+  test("a code reads left to right on every page, the # first; a name reads as the page does", () => {
+    const custom: Harness = renderControlled({
+      layout: "compact",
+      start: "#123456",
+      dataTestId: "custom",
+    });
+
+    expect(
+      within(getTrigger(custom.field)).getByText("#123456"),
+    ).toHaveAttribute("dir", "ltr");
+
+    const popover: HTMLElement = openPopover(custom.field);
+
+    // The code stands in its own box while that is open, in the row after.
+    fireEvent.click(getCustomButton(popover));
+    expect(
+      within(popover).getByTestId("color-picker-custom-code"),
+    ).toHaveAttribute("dir", "ltr");
+    expect(
+      within(popover).getByTestId("color-picker-custom-code"),
+    ).toHaveTextContent(/^#123456$/);
+
+    cleanup();
+
+    const named: Harness = renderControlled({
+      layout: "compact",
+      start: hexOf("Red"),
+      dataTestId: "named",
+    });
+
+    expect(
+      within(getTrigger(named.field)).getByText("Red").closest("[dir]"),
+    ).toBeNull();
+  });
+
   test("a click opens the swatches in a popover; a pick closes it and returns focus", () => {
     const { field, onChange } = renderControlled({
       layout: "compact",

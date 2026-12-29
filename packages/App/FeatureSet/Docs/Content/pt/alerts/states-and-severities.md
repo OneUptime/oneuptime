@@ -83,6 +83,29 @@ Você leva um alerta para um estado seu pelo cabeçalho do alerta. Depois que o 
 > [!NOTE]
 > No OneUptime Cloud, adicionar ou alterar estados e gravidades de alertas requer o plano **Growth** ou superior. Qualquer plano pode lê-los, usá-los e excluir um estado que você adicionou.
 
+## Limitar um estado a alguns alertas
+
+Algumas etapas pertencem a um só tipo de alerta: "Renovação solicitada" significa algo em um certificado que está para expirar e nada em um disco cheio. Dê um rótulo a um estado assim, e ele só será oferecido nos alertas que têm esse rótulo.
+
+:::steps
+### Rotular os alertas
+
+Vá para **Alertas → Regras → Regras de Rótulos** e crie uma regra. Na etapa **Corresponder**, escolha **Somente os alertas que atendem às condições** e defina a condição como **Tipo de monitor**, **Igual a**, **Certificado SSL**. Na etapa **Rótulos**, escolha o rótulo a adicionar. Uma regra também pode corresponder a um único monitor ou aos rótulos de um monitor: veja [Regras de rótulos e proprietários](/docs/configuration/label-and-owner-rules).
+
+### Dar o rótulo ao estado
+
+Vá para **Alertas → Configurações → Estados e gravidades → Estado do alerta** e edite o estado. Em **Mais campos**, escolha o rótulo em **Somente para alertas com estes rótulos**; se houver vários rótulos, basta um deles no alerta. A lista agora mostra a coluna **Oferecido em** com os rótulos de cada estado, ou **Todos os alertas** para um estado sem nenhum.
+:::
+
+A um alerta sem o rótulo o estado deixa de ser oferecido: nem nos botões e na barra de progresso da sua página, nem em **Alterar estado** na lista, nem na sua linha do tempo, nem no Slack, no Microsoft Teams, no Mattermost ou no aplicativo móvel. Uma mudança em massa deixa esse alerta como está e diz por quê. Quando você cria um alerta, **Estado Inicial** oferece o estado assim que você escolhe o rótulo.
+
+- **Os estados integrados valem para todos os alertas.** Confirmar e resolver, à mão ou automaticamente, funciona a partir de qualquer estado.
+- **Um alerta fica no estado em que está**, mesmo depois de perder o rótulo, e segue a partir dali.
+- **Os filtros continuam listando todos os estados**, para que você encontre os alertas de qualquer um deles.
+- **Um episódio segue os próprios rótulos**, que uma regra da aba **Regras de episódios** pode adicionar. Os alertas dele mudam junto, quaisquer que sejam os seus rótulos.
+- **Se você excluir o rótulo**, ele também sai do estado. Um estado que ficou sem rótulos volta a ser oferecido em todos os alertas.
+- **Os rótulos decidem o que é oferecido, não o que é permitido.** A API, o Terraform e os workflows podem levar um alerta a qualquer estado posterior. Na API, os rótulos são o campo `onlyForLabels` do estado.
+
 ## A ordem é imposta
 
 Cada mudança de estado de um alerta é verificada contra a lista, seja quem for que a faça: o painel, o Slack, o Microsoft Teams, a API, o Terraform, um workflow ou o próprio OneUptime.
@@ -144,6 +167,7 @@ Um alerta está confirmado a partir do momento em que passa para o seu estado co
 - **O plantão deixa de acionar por ele.** Suas políticas de plantão não acionam o próximo nível.
 - **Confirmar deixa de ser oferecido**, nem no cabeçalho nem no Slack e no Microsoft Teams, onde um botão usado tarde demais diz quem foi mais rápido e quando, como "Alert ALT-7 was already acknowledged by Simon Lee at 6:07 PM." Quem responder ao seu acionamento depois disso tem o acionamento confirmado, e o alerta fica onde está.
 - **O tempo até a confirmação é fixado**, a partir da primeira mudança desse tipo: o primeiro bloco da **Visão geral** e uma medição que termina quando **O alerta é confirmado**.
+- **A lista de alertas diz quem o confirmou**, na coluna **Confirmado por** ou, onde a lista não tem espaço para ela, abaixo do estado do alerta: quem fez essa primeira mudança, pelo painel, pelo aplicativo móvel, por um acionamento, pelo Slack ou pelo Microsoft Teams. Uma chave de API, um workflow ou o próprio OneUptime aparecem como tais. Um alerta resolvido antes que alguém o confirmasse mostra a pessoa que o resolveu, ou ninguém quando não foi uma pessoa, e um que está aberto de novo não mostra ninguém. O filtro **Confirmado por**, acima da lista, encontra os alertas que uma pessoa confirmou.
 
 ## O que resolver faz
 

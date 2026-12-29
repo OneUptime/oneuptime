@@ -181,6 +181,26 @@ Brugbare loginoplysninger er et v1- eller v2c-sæt med en community string, elle
 
 Pakketab genbruger [Ping-monitorens](/docs/monitor/ping-monitor) serie, så det læses ens i hele produktet. Svartiden har sin egen serie, `oneuptime.monitor.ping.round.trip.time`, fordi den almindelige svartid på en netværksenhed er SNMP-walkets. Enhedens side **Metrikker** viser interfaceudnyttelse og tilstands-OID'er i grafer; svartiden for den seneste time tegnes i enhedens skuffe på kortet.
 
+### Enheder i grafer efter lokation
+
+Hver metrik for en enhed, også for dens porte, dens OID'er og dens SNMP-tabeller, har disse attributter:
+
+| Attribut | Hvad den angiver |
+| --- | --- |
+| `networkDeviceId`, `deviceName` | Enheden |
+| `probeId` | Sonden, der pollede den |
+| `siteId`, `siteName` | Den [lokation](/docs/monitor/network-sites), enheden står i |
+| `siteCode` | Lokationens kode, når den har en |
+
+Så kan én graf sammenligne dine lokationer, og en lokation, du tilføjer senere, kommer selv med. Vælg `siteName` under **Gruppér efter** i [Metrikudforsker](/docs/telemetry/metrics-explorer) eller i en graf på et dashboard, eller skriv det i [PromQL](/docs/telemetry/promql):
+
+```text title="PromQL"
+# Average round-trip time of each site's devices
+avg by (siteName) (oneuptime_monitor_ping_round_trip_time)
+```
+
+En enhed, du flytter, tæller på sin nye lokation fra sin næste polling, og en lokation, du omdøber, fortsætter som en ny linje under sit nye navn. `siteId` forbliver den samme, så filtrér efter den, hvor et navn kan ændre sig. En enhed uden lokation har ingen af de tre.
+
 ### "SNMP failing" er ikke "Down"
 
 En enhed, der svarer på ping, men hvis walk fejler, er **Oppe**, markeret med **SNMP failing**, og begge halvdele betyder noget:

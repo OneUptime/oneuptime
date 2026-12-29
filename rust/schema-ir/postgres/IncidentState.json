@@ -1156,6 +1156,41 @@
       }
     },
     {
+      "propertyName": "onlyForLabels",
+      "relationType": "many-to-many",
+      "targetTable": "Label",
+      "joinColumn": null,
+      "joinTable": "IncidentStateOnlyForLabel",
+      "nullable": true,
+      "onDelete": null,
+      "description": "Offer this state only on incidents and incident episodes that have at least one of these labels. Leave it empty to offer it on all of them. It limits what people are offered, in the dashboard, in the mobile app and in chat: the API and workflows can still move any incident into it. The created, acknowledged and resolved states are offered on every incident, so they can't have labels here.",
+      "title": "Only for Labels",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "IncidentAdmin",
+          "CreateIncidentState"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadIncidentState"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "IncidentAdmin",
+          "EditIncidentState"
+        ]
+      }
+    },
+    {
       "propertyName": "project",
       "relationType": "many-to-one",
       "targetTable": "Project",
@@ -1259,6 +1294,7 @@
     "isAcknowledgedState",
     "isResolvedState",
     "order",
+    "onlyForLabels",
     "isArchived",
     "archivedAt",
     "archivedByUser",

@@ -136,29 +136,40 @@ export interface AlertItem
   projectId?: string;
 }
 
+/*
+ * What says which records a state is offered on (utils/offeredStates). A
+ * server older than the columns answers without them.
+ */
+interface OfferedStateFields {
+  isArchived?: boolean | null;
+  onlyForLabels?: Array<{ _id: string }> | null;
+}
+
 export interface IncidentState
   extends RequiredModelFields<
-    IncidentStateModel,
-    | "_id"
-    | "name"
-    | "isResolvedState"
-    | "isAcknowledgedState"
-    | "isCreatedState"
-    | "order"
-  > {
+      IncidentStateModel,
+      | "_id"
+      | "name"
+      | "isResolvedState"
+      | "isAcknowledgedState"
+      | "isCreatedState"
+      | "order"
+    >,
+    OfferedStateFields {
   color: ColorField;
 }
 
 export interface AlertState
   extends RequiredModelFields<
-    AlertStateModel,
-    | "_id"
-    | "name"
-    | "isResolvedState"
-    | "isAcknowledgedState"
-    | "isCreatedState"
-    | "order"
-  > {
+      AlertStateModel,
+      | "_id"
+      | "name"
+      | "isResolvedState"
+      | "isAcknowledgedState"
+      | "isCreatedState"
+      | "order"
+    >,
+    OfferedStateFields {
   color: ColorField;
 }
 

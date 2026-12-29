@@ -73,6 +73,10 @@ import API from "Common/UI/Utils/API/API";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import FetchLabels from "../../Components/Label/FetchLabels";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
+import {
+  IsStateOffered,
+  useStatesForFormLabels,
+} from "../../Components/EventView/useOfferedStates";
 import FetchMonitorStatuses from "../../Components/MonitorStatus/FetchMonitorStatuses";
 import FetchOnCallDutyPolicies from "../../Components/OnCallPolicy/FetchOnCallPolicies";
 import FetchIncidentSeverities from "../../Components/IncidentSeverity/FetchIncidentSeverity";
@@ -561,6 +565,10 @@ const IncidentCreate: FunctionComponent<
     useMonitorLinkedResourcesPrefillState();
 
   const translator: Translator = useTranslator();
+
+  // Initial State offers what the labels picked beside it allow (#13775).
+  const isStateOffered: IsStateOffered<Incident> =
+    useStatesForFormLabels<Incident>(StateListType.IncidentState);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   // Declaring from a template whose status pages have all been deleted.
   const [
@@ -2078,6 +2086,7 @@ const IncidentCreate: FunctionComponent<
                     sort: {
                       order: SortOrder.Ascending,
                     },
+                    isOptionOffered: isStateOffered,
                   },
                   required: false,
                   placeholder: "Select Initial State",

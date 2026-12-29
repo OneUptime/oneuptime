@@ -20,6 +20,7 @@ use http_body_util::BodyExt;
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_domain_core::infra_jobs::connection_tests::{self, expire_stale_tests};
 use ou_domain_core::probe_valkey::PROBE_DEVICE_POLLS_CLAIMED_PREFIX;
 use ou_ingest::monitor_ingest::{self, MonitorIngestState, ServerMonitorRecord};
 use ou_ingest::probe_ingest::{self, ProbeIngestState};
@@ -35,6 +36,7 @@ use ou_probe::openstack::types::OpenStackCollectionJob;
 use ou_telemetry::auth::TelemetryIngestionSwitch;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
+use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -1227,6 +1229,145 @@ async fn all_agentless_and_data_work_endpoints_claim_and_decrypt_from_postgres()
     );
     assert_eq!(sec_work["stores"][0]["watchedPaths"], "public/orders");
 
+    Ok(())
+}
+
+/// On 18.7 a probe was refused each time that there was nothing to collect: its server took the
+/// answer to its own claim for hosts without an ID, and asked PostgreSQL for them (#15640,
+/// #22027). Whatever kind of work a probe asks for, none is an answer.
+#[tokio::test]
+async fn a_probe_with_nothing_to_do_is_told_so_for_every_kind_of_work() -> TestResult {
+    let Some((_db, pool, _state, _jobs, router)) = setup_pg().await? else {
+        return Ok(());
+    };
+    let project = insert_project(&pool).await?;
+    let own = insert_probe(&pool, Some(project), "key-of-the-projects", false).await?;
+    let shared = insert_probe(&pool, None, "key-of-the-instances", true).await?;
+    let lists_of_work: BTreeMap<&str, &[&str]> = BTreeMap::from([
+        ("/monitor/list", &["data"][..]),
+        ("/monitor-test/list", &["data"]),
+        ("/probe/network-device/list", &["devices"]),
+        ("/probe/network-device-diagnostic/list", &["diagnostics"]),
+        ("/probe/discovery-scan/list", &["scans"]),
+        (
+            "/probe/packet-capture/list",
+            &["packetCaptures", "stopPacketCaptureIds"],
+        ),
+        ("/probe/host/work", &["collections", "tests"]),
+        ("/probe/vmware/work", &["collections", "tests"]),
+        ("/probe/xcp-ng/work", &["collections", "tests"]),
+        ("/probe/storage-array/work", &["collections", "tests"]),
+        ("/probe/openstack/work", &["collections", "tests"]),
+        (
+            "/probe/openstack/checks/work",
+            &["apiChecks", "lifecycleChecks"],
+        ),
+        ("/probe/data-security/work", &["stores"]),
+        ("/probe/data-observability/work", &["stores"]),
+    ]);
+    let routes = include_str!("../../src/probe_ingest/mod.rs").split('"');
+    let of_work: BTreeSet<&str> = routes
+        .filter(|route| route.starts_with('/'))
+        .filter(|route| route.ends_with("/work") || route.ends_with("/list"))
+        .collect();
+    assert_eq!(
+        lists_of_work.keys().copied().collect::<BTreeSet<_>>(),
+        of_work
+    );
+
+    for (route, lists) in lists_of_work {
+        for (probe, key) in [
+            (own, "key-of-the-projects"),
+            (shared, "key-of-the-instances"),
+        ] {
+            let asks = json!({
+                "probeId": probe,
+                "probeKey": key,
+                "limit": 2,
+                "probeCapabilities": ["snmpWalk", "dataSecurityScan", "dataSecuritySearchScan"],
+            });
+            let (status, work) = post_json(&router, route, asks).await?;
+            assert_eq!(status, StatusCode::OK, "{route}: {work}");
+            for list in lists {
+                assert_eq!(work[*list], json!([]), "{route}: {work}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What 18.7 claimed and handed to no probe comes right by itself with the update: a host is
+/// collected at the next poll, whatever its claim says, and a connection test that was left running
+/// ends with a reason.
+#[tokio::test]
+async fn a_host_that_18_7_never_handed_out_is_collected_after_the_update() -> TestResult {
+    let Some((_db, pool, _state, _jobs, router)) = setup_pg().await? else {
+        return Ok(());
+    };
+    let project = insert_project(&pool).await?;
+    let probe = insert_probe(&pool, Some(project), "key-of-the-probe", false).await?;
+    let (profile, host) = (Uuid::new_v4(), Uuid::new_v4());
+    let password = ou_crypto::encrypt("typed-password", &test_secret());
+    sqlx::query(
+        r#"INSERT INTO "HostCredentialProfile"
+             ("_id", "version", "projectId", "name", "protocol", "authMethod", "username", "password")
+           VALUES ($1, 1, $2, 'Linux', 'SSH', 'SshPassword', 'ops', $3)"#,
+    )
+    .bind(profile)
+    .bind(project)
+    .bind(&password)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Host"
+             ("_id", "version", "projectId", "name", "slug", "hostIdentifier", "collectionMethod",
+              "collectionProbeId", "collectionProtocol", "collectionAddress", "collectionPort",
+              "hostCredentialProfileId", "collectionStatus", "nextCollectionAt",
+              "collectionClaimedAt", "collectionClaimedByProbeId")
+           VALUES ($1, 1, $2, 'web-1', $1::text, $1::text, 'Probe', $3, 'SSH', '192.0.2.5', 22, $4,
+                   'Pending', now() - interval '3 days', now() - interval '1 minute', $3)"#,
+    )
+    .bind(host)
+    .bind(project)
+    .bind(probe)
+    .bind(profile)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "HostConnectionTest"
+             ("_id", "version", "projectId", "probeId", "status", "startedAt", "protocol", "address",
+              "authMethod", "username", "password")
+           VALUES ($1, 1, $2, $3, 'Running', now() - interval '3 minutes', 'SSH', '192.0.2.5',
+                   'SshPassword', 'ops', $4)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .bind(probe)
+    .bind(&password)
+    .execute(&pool)
+    .await?;
+
+    let asks = json!({ "probeId": probe, "probeKey": "key-of-the-probe" });
+    let (status, work) = post_json(&router, "/probe/host/work", asks.clone()).await?;
+    assert_eq!(status, StatusCode::OK, "{work}");
+    assert_eq!(work["collections"][0]["hostId"], host.to_string());
+    assert_eq!(work["collections"][0]["password"], "typed-password");
+    assert_eq!(work["tests"], json!([]));
+    // The next is due an interval from now.
+    let (_, work) = post_json(&router, "/probe/host/work", asks).await?;
+    assert_eq!(work["collections"], json!([]));
+
+    let message = connection_tests::HOST.not_picked_up_message;
+    expire_stale_tests(&pool, &connection_tests::HOST, message, Utc::now()).await?;
+    let (status, why): (String, Option<String>) =
+        sqlx::query_as(r#"SELECT "status", "errorMessage" FROM "HostConnectionTest""#)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(status, "Failed");
+    assert_eq!(
+        why.as_deref(),
+        Some(connection_tests::HOST.not_reported_message)
+    );
     Ok(())
 }
 

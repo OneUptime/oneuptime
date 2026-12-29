@@ -5,7 +5,13 @@ use async_trait::async_trait;
 use ou_db_pg::{CreateBy, DbError, HookContext, ModelHooks, OnCreate};
 
 /// Node's `RecommendationType`, in its order.
-pub const RECOMMENDATION_TYPES: [&str; 4] = ["Monitor", "DataCheck", "DataSource", "SetupHealth"];
+pub const RECOMMENDATION_TYPES: [&str; 5] = [
+    "Monitor",
+    "DataCheck",
+    "DataSource",
+    "SetupHealth",
+    "DataIssue",
+];
 
 /// The hooks of `RecommendationDismissal`: `recommendationType` is a string column rather
 /// than an enum, so nothing below the hook would refuse a typo, and a dismissal written under

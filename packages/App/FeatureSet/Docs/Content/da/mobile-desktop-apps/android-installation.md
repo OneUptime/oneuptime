@@ -112,7 +112,12 @@ Android åbner sin liste **Adgang til Forstyr ikke**. Slå adgangen til for OneU
 Tryk på **Alarm Sound** under kontakten. Ud over telefonens egen lyd tilbyder appen Klaxon, Siren, Digital alarm, Smoke alarm og Rising alarm, som starter blødt og bliver højere. Tryk på afspil ud for en lyd for at høre den. En kritisk alarm spiller med telefonens alarmlydstyrke, så hold den skruet op.
 :::
 
-Kun vagtalarmer ringer igennem, og kun fra vagtregler sat til **Kritisk advarsel**, standarden. En regel sat til **Normal** følger telefonens indstillinger, uanset hvad kontakten siger, så du kan blive vækket af en kritisk hændelse og tilkaldt stille for en mindre. Send en **Testnotifikation** med telefonen på lydløs for at høre, hvad en advarsel vil gøre.
+Kun vagtalarmer ringer igennem, og kun fra vagtregler sat til **Kritisk advarsel**, standarden. En regel sat til **Normal** følger telefonens indstillinger, uanset hvad kontakten siger, så du kan blive vækket af en kritisk hændelse og tilkaldt stille for en mindre. Send en **Testnotifikation** med telefonen gjort lydløs på samme måde som om natten for at høre, hvad en advarsel vil gøre.
+
+I versioner nyere end 1.8.0 ringer en kritisk advarsel som en alarm, så du også hører den på en telefon sat til vibration eller lydløs. Til og med 1.8.0 ringer den kun igennem Forstyr ikke: opdater appen.
+
+> [!IMPORTANT]
+> En Samsung-telefon afspiller slet ingen notifikationslyde på **Lydløs** eller **Vibration**, så dér ringer ingen advarsel. Vil du have en stille nat, så lad den stå på **Lyd**, og slå **Forstyr ikke** eller en tilstand som Søvn til, med alarmer tilladt i den. Appens **Settings** siger det, mens telefonen står på Lydløs eller Vibration.
 
 ## Undgå, at alarmer kommer for sent
 
@@ -146,8 +151,11 @@ Appen kunne ikke nå `https://<your-oneuptime>/api/status`. Tjek adressen, inklu
 - På et selv-hostet OneUptime skal du tjekke, at din server kan nå sit push-relæ: se [Push-notifikationer](/docs/self-hosted/push-notifications#netværksadgang).
 :::
 
-:::details Kritiske advarsler er tavse i Forstyr ikke
-Åbn **Settings** i appen: linjen under **Critical On-Call Alerts** siger, hvad der mangler. Oftest blev adgang til Forstyr ikke ikke tilladt: tillad den under **Indstillinger → Notifikationer → Adgang til Forstyr ikke**, og gå tilbage til appen. Har du valgt en alarmlyd, skal den lyds notifikationskanal også have lov til at tilsidesætte Forstyr ikke.
+:::details Kritiske advarsler er tavse på en lydløs telefon
+- Opdater appen: til og med version 1.8.0 forbliver en kritisk advarsel tavs på en telefon sat til vibration eller lydløs.
+- Åbn **Settings** i appen: linjerne under **Critical On-Call Alerts** siger, hvad der holder advarsler tavse, og åbner den rigtige indstilling. Ofte blev adgang til Forstyr ikke ikke tilladt: tillad den under **Indstillinger → Notifikationer → Adgang til Forstyr ikke**, og gå tilbage til appen. Har du valgt en alarmlyd, skal den lyds notifikationskanal også have lov til at tilsidesætte Forstyr ikke.
+- Tillad alarmer i Forstyr ikke og i alle tilstande, der slår det til.
+- Lad en Samsung-telefon stå på **Lyd**, ikke på **Lydløs** eller **Vibration**.
 :::
 
 :::details »Appen blev ikke installeret«, når du installerer APK'en

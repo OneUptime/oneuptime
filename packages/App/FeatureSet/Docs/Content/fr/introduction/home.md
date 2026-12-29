@@ -14,7 +14,7 @@ L'accueil est la première page que vous voyez dans un projet. Il vous dit d'un 
 Ouvrez **Accueil** dans la barre du haut, ou appuyez sur `g` puis `h` depuis n'importe où. L'accueil est la vue d'ensemble de votre projet, une seule page sans menu latéral. De haut en bas, il affiche :
 
 1. Un champ de recherche, avec **Déclarer un incident** et **Créer** à côté.
-2. Une ligne qui dit si quelque chose ne va pas, au-dessus de cinq nombres qui comptent ce qui demande de l'attention.
+2. Un bandeau qui dit si quelque chose ne va pas, avec cinq nombres qui comptent ce qui demande de l'attention.
 3. **Bienvenue sur OneUptime 👋**, une liste de vérification pour un nouveau projet, jusqu'à ce qu'elle soit terminée, puis **À configurer ensuite** tant qu'il reste quelque chose.
 4. **Attention requise**, chaque problème ouvert en ce moment, par son nom.
 5. **Votre projet**, ce qui compose le projet, et **Maintenance à venir** quand une maintenance est planifiée.
@@ -28,13 +28,13 @@ Le champ de recherche ouvre la recherche, comme `Mod` + `K` : tapez le nom de n'
 
 ### Le titre
 
-La ligne du haut nomme ce qui est ouvert de plus urgent, dans une couleur assortie :
+Le bandeau du haut dit en mots où en est le projet. Ce qui est ouvert de plus urgent décide, et donne au bandeau sa couleur :
 
 | Quand | L'accueil affiche |
 | --- | --- |
-| Un incident est ouvert | Combien d'incidents sont actifs, en rouge |
-| Aucun incident n'est ouvert, mais il y a des alertes ouvertes, des moniteurs non opérationnels ou des SLO à risque | Combien de problèmes demandent de l'attention, en orange |
-| Aucun problème, et une maintenance est en cours | Combien d'événements de maintenance sont en cours |
+| Un incident est ouvert | **Vos utilisateurs sont touchés**, en rouge |
+| Aucun incident n'est ouvert, mais il y a des alertes ouvertes, des moniteurs non opérationnels ou des SLO à risque | **Quelque chose nécessite votre attention**, en orange |
+| Aucun problème, et une maintenance est en cours | **Une maintenance est en cours** |
 | Des moniteurs fonctionnent et rien n'est ouvert | **Tous les systèmes sont opérationnels** |
 | Le projet n'a pas encore de moniteur | **Rien n'est encore surveillé** |
 
@@ -44,17 +44,17 @@ Tant que rien n'est encore surveillé, la ligne se termine par le bouton **Crée
 
 ### Les cinq nombres
 
-Chaque nombre compte quelque chose, dit si cela demande votre attention, et ouvre la liste qui se cache derrière lui, dans le produit auquel elle appartient.
+À côté du titre, chaque nombre compte quelque chose et ouvre la liste qui se cache derrière lui, dans le produit auquel elle appartient. Un nombre supérieur à zéro est en couleur, un zéro est gris.
 
-| Nombre | Ce qu'il compte | Quand le nombre est zéro | Ouvre |
-| --- | --- | --- | --- |
-| **Incidents actifs** | Les incidents qui ne sont pas résolus | **Tout va bien** | **Incidents → Incidents actifs** |
-| **Alertes actives** | Les alertes qui ne sont pas résolues | **Tout va bien** | **Alertes → Alertes actives** |
-| **Moniteurs non opérationnels** | Les moniteurs dont l'état n'est pas un état opérationnel. Les moniteurs archivés, et ceux dont la surveillance est désactivée, ne comptent pas. | **Tous opérationnels** | **Moniteurs → Non opérationnel** |
-| **Maintenance en cours** | Les événements de maintenance en cours | **Aucune en cours** | **Maintenance planifiée → Événements de maintenance en cours** |
-| **SLO à risque** | Les SLO activés qui sont à risque ou ont épuisé leur budget d'erreur | **Budgets sains** | **SLO** |
+| Nombre | Ce qu'il compte | Ouvre |
+| --- | --- | --- |
+| **Incidents actifs** | Les incidents qui ne sont pas résolus | **Incidents → Incidents actifs** |
+| **Alertes actives** | Les alertes qui ne sont pas résolues | **Alertes → Alertes actives** |
+| **Moniteurs non opérationnels** | Les moniteurs dont l'état n'est pas un état opérationnel. Les moniteurs archivés, et ceux dont la surveillance est désactivée, ne comptent pas. | **Moniteurs → Non opérationnel** |
+| **Maintenance en cours** | Les événements de maintenance en cours | **Maintenance planifiée → Événements de maintenance en cours** |
+| **SLO à risque** | Les SLO activés qui sont à risque ou ont épuisé leur budget d'erreur | **SLO** |
 
-Un nombre supérieur à zéro affiche **Attention requise**, ou **En cours** et **Budget qui s'épuise** pour la maintenance et les SLO. Tant qu'un SLO est à risque, **SLO à risque** ouvre la liste **SLO** filtrée sur ces SLO. Un projet sans moniteur voit **Aucun moniteur pour l'instant**, et un projet sans SLO voit **Aucun SLO pour l'instant** : un projet vide n'est pas un projet en bonne santé. Ces deux-là ouvrent alors les listes **Moniteurs** et **SLO**, où vous en créez un.
+Tant qu'un SLO est à risque, **SLO à risque** ouvre la liste **SLO** filtrée sur ces SLO. Un projet sans moniteur voit **Aucun moniteur pour l'instant**, et un projet sans SLO voit **Aucun SLO pour l'instant** : un projet vide n'est pas un projet en bonne santé. Ces deux-là ouvrent alors les listes **Moniteurs** et **SLO**, où vous en créez un.
 
 ### Filtrer l'accueil par propriétaire
 
@@ -62,7 +62,7 @@ Quand plusieurs équipes partagent un projet, la puce **Propriétaire** au-dessu
 
 Tant que l'accueil est filtré, le titre, les cinq nombres, **Attention requise** et **Maintenance à venir** ne comptent que ce qui correspond, et la ligne sous le titre le dit. Ils se mettent toujours à jour quand quelque chose change, y compris quand quelqu'un ajoute un propriétaire à un incident ou à une alerte, ou en retire un. Chaque nombre et **Tout afficher** ouvrent leur liste avec la même puce **Propriétaire**, de sorte que la liste montre ce que l'accueil a compté. Quand rien d'ouvert ne correspond, le titre affiche **Rien d'ouvert ne correspond au filtre de propriétaire**. **Votre projet** et **Explorer OneUptime** montrent toujours tout le projet, tout comme le nombre de moniteurs et de SLO qui distingue un projet vide d'un projet en bonne santé. Les dossiers de sécurité, les exécutions de playbook, les problèmes de données, les exceptions et les analyses IA n'ont pas de propriétaires : **Attention requise** les laisse donc de côté tant que l'accueil est filtré, ainsi que **Configuration**. Le filtre ne vous montre jamais plus que ce que vous pouviez voir avant : un incident privé reste visible uniquement par les personnes autorisées à le voir.
 
-Le filtre est gardé dans l'adresse de la page : ajoutez un accueil filtré à vos favoris, partagez-le, ou ouvrez une liste depuis l'accueil puis revenez en arrière, et l'accueil est toujours filtré. **Tout effacer** affiche de nouveau tout le projet, et sinon l'accueil s'ouvre toujours sur tout le projet. La puce est proposée aux personnes autorisées à voir à qui appartiennent les incidents, les alertes, les moniteurs, les maintenances planifiées et les SLO. Pour les autres, l'accueil n'a pas de puce, et un lien vers un accueil filtré affiche tout le projet.
+Le filtre est gardé dans l'adresse de la page : ajoutez un accueil filtré à vos favoris, partagez-le, ou ouvrez une liste depuis l'accueil puis revenez en arrière, et l'accueil est toujours filtré. L'accueil s'en souvient aussi pour vous : il est encore en place la prochaine fois que vous l'ouvrez. **Tout effacer** affiche de nouveau tout le projet. La puce est proposée aux personnes autorisées à voir à qui appartiennent les incidents, les alertes, les moniteurs, les maintenances planifiées et les SLO. Pour les autres, l'accueil n'a pas de puce, et un lien vers un accueil filtré affiche tout le projet.
 
 ### La liste de bienvenue
 
@@ -115,6 +115,8 @@ Une fois la liste terminée, **À configurer ensuite** prend sa place sous le ti
 
 **Attention requise** liste par leur nom ce que les nombres comptent : les incidents ouverts, les alertes ouvertes, les moniteurs non opérationnels, les SLO à risque et les maintenances en cours, les plus urgents d'abord. Pour les produits qu'utilise votre projet, la section liste aussi les dossiers de sécurité ouverts, les exécutions de playbook en attente d'approbation, les problèmes ouverts de sécurité et d'observabilité des données, les exceptions non résolues et les nouvelles analyses IA. Chaque ligne affiche sa gravité ou son état, indique quand un incident ou une alerte a commencé et quand une maintenance se termine, et ouvre l'élément. Chaque type en montre jusqu'à cinq, avec **Tout afficher** pour le reste, qui ouvre la même liste que son nombre. Quand rien n'est ouvert, la section affiche **Rien ne nécessite votre attention**.
 
+Parmi les incidents et les alertes, ce que personne n'a encore pris en compte vient en premier, en gras, comme un e-mail non lu. Dès que quelqu'un s'en charge, la ligne devient discrète. Les lignes des incidents, des alertes, des moniteurs, des SLO et des maintenances disent aussi à qui ils appartiennent, ou **Aucun propriétaire**. **À vous** signale ce qui vous revient : vous ou l'une de vos équipes en êtes propriétaire, vous y avez un rôle, ou vous êtes d'astreinte pour une politique d'astreinte qu'il déclenche.
+
 ### Santé de la configuration
 
 Quand quelque chose dans la configuration du projet empêcherait de prévenir les bonnes personnes, **Attention requise** se termine par **Configuration** : le nombre de points à examiner. Cette ligne ouvre **Santé de la configuration**, qui commence par une ligne dans la couleur du constat le plus grave : combien de problèmes empêcheraient de prévenir les bonnes personnes, combien de points sont à corriger, ou **Rien à corriger**. En dessous, la page liste ce qui est mal configuré, le plus grave d'abord, sous **Les alertes n'arriveront pas**, **À corriger** et **Suggestions** : un moniteur qui n'alerte personne, une politique d'astreinte que rien ne déclenche, une personne qu'on ne peut pas alerter, les SMS désactivés, un planning d'astreinte où personne n'est de garde, une page de statut qui n'affiche aucun moniteur, un domaine personnalisé dont le certificat SSL n'a pas pu être émis, une clé d'ingestion avec laquelle aucune donnée n'est arrivée. Chaque constat dit en une phrase ce qui ne va pas, avec les noms de vos moniteurs, politiques et personnes en gras, les moniteurs ou politiques qu'il touche après **Concerne**, et juste en dessous le bouton qui ouvre sa correction. Deux se corrigent sur place, une fois qu'une boîte de dialogue a dit exactement ce qui va changer : **Activer les SMS** (ou les appels téléphoniques, WhatsApp ou Telegram), pour qui peut les activer, et **Créer une règle d'astreinte**, qui déclenche la politique d'astreinte que vous choisissez pour un moniteur qui n'alertait personne. Les constats d'un moniteur sont les ruptures que nomme sa carte **Quand il tombe en panne**, et une politique d'astreinte que rien ne déclenche, ou un domaine personnalisé qui n'ouvre pas sa page de statut, le dit aussi en haut de la page de la politique ou de la page de statut. Chaque propriétaire que, selon la carte, l'e-mail de création n'atteint jamais est aussi un constat à corriger, avec la même page pour y remédier. La propre configuration Twilio ou le propre serveur de messagerie d'un projet dont les messages échouent est un constat indiquant que les alertes n'arriveront pas, avec depuis quand il échoue et, pour les Propriétaires du projet et les Administrateurs du projet, ce qu'a dit Twilio ou le serveur de messagerie sous **Détails** : **Ouvrir la configuration Twilio** ou **Ouvrir les configurations SMTP personnalisées** ouvre son tableau. Une connexion Slack ou Microsoft Teams qui refuse les publications de OneUptime, comme une application désinstallée de Slack, est un constat indiquant que les alertes n'arriveront pas, et une règle de notification dont le canal refuse les publications, comme un canal archivé, est à corriger : chacun indique depuis quand et, pour qui peut lire la connexion ou la règle, ce qu'a dit Slack ou Microsoft Teams sous **Détails**. **Reconnecter** ouvre la page de l'espace de travail, et **Ouvrir les règles de notification** les règles de notification du projet. Un hôte, un cluster Kubernetes ou un hôte Docker qui envoie des données à OneUptime sans qu'aucun moniteur n'alerte dessus est une suggestion à part : **Ajouter des moniteurs** ouvre ses **Recommandations**, où ses moniteurs recommandés sont créés pour lui, ou pour tous ceux de son type à la fois. Un constat que votre équipe laisse tel quel exprès peut être masqué avec une raison, pour tout le monde, puis restauré depuis **Ignoré**. La recherche trouve la page sous le nom **Santé de la configuration**, et Demander à l'IA répond à « Ma configuration est-elle correcte ? » à partir d'elle.
@@ -148,7 +150,7 @@ Deux barres traversent le haut de chaque page.
 | Où | Ce qu'il y a |
 | --- | --- |
 | En haut à gauche | Le sélecteur de projet : passer à un autre de vos projets, ou en créer un nouveau. |
-| En haut à droite | **Rechercher** et **Demander à l'IA**, la cloche de notifications avec [ce qui vous attend](#ce-que-compte-la-cloche), **Aide**, et votre photo, qui ouvre le menu de votre [compte](/docs/introduction/your-account). |
+| En haut à droite | **Rechercher** et **Demander à l'IA**, **D'astreinte** tant que vous êtes d'astreinte, la cloche de notifications avec [ce qui vous attend](#ce-que-compte-la-cloche), **Aide**, et votre photo, qui ouvre le menu de votre [compte](/docs/introduction/your-account). |
 | En dessous | **Accueil** et **Produits** à gauche, **Paramètres utilisateur** à droite : comment OneUptime vous joint dans ce projet. |
 
 **Aide** commence par ce qui aide à apprendre : **Démarrage rapide**, **Comment fonctionne OneUptime**, **Glossaire** et cette documentation (**Documentation**). En dessous viennent la liste **Raccourcis clavier** et le support par e-mail et sur Slack. Sur une tablette ou dans une fenêtre étroite, **Demander à l'IA** disparaît pour gagner de la place : vous le trouvez parmi les actions de **Rechercher**. Sur un téléphone, **Rechercher** et **Aide** passent tout en haut de la liste du bouton de menu, **Aide** juste sous **Rechercher** ; la cloche et votre photo restent.
@@ -167,7 +169,7 @@ La cloche compte les incidents, les alertes et les épisodes que personne n'a en
 
 Cliquez sur la cloche pour voir ce qu'il y a derrière le nombre : **En attente de votre part**, puis **En attente d'autres personnes**. Chaque ligne ouvre la liste de ce qu'elle a compté, exactement, dans tous vos projets : **Incidents actifs**, **Alertes actives** ou la liste de leurs épisodes. Là, **Tous**, **Non pris en compte**, **En attente de votre part** et **En attente d'autres personnes** sont à un clic l'un de l'autre. Ce que quelqu'un prend en compte quitte la cloche en quelques secondes, et reste sur sa liste jusqu'à sa résolution.
 
-La cloche contient aussi les politiques d'astreinte dont vous êtes de garde, vos invitations en attente et, sous **Dans ce projet**, ce qui reste ouvert dans les produits que vous utilisez, comme les exceptions non résolues. Rien de cela n'est dans le nombre rouge.
+La cloche contient aussi vos invitations en attente et, sous **Dans ce projet**, ce qui reste ouvert dans les produits que vous utilisez, comme les exceptions non résolues. Rien de cela n'est dans le nombre rouge.
 
 ### Pages et listes
 
@@ -175,6 +177,7 @@ Au-dessus du titre de chaque page, un fil comme *Projet › Docker › Paramètr
 
 - **Les listes se tiennent à jour d'elles-mêmes.** Quand un incident, une alerte, un moniteur ou un événement de maintenance est créé, modifié ou supprimé n'importe où, les listes d'incidents, d'alertes, d'épisodes, de moniteurs et d'événements de maintenance l'affichent en quelques secondes, sans actualiser, tout comme les nombres à côté d'elles dans les menus latéraux. Les nombres de la cloche, et les listes **Incidents actifs**, **Alertes actives**, **Épisodes d'incident actifs** et **Épisodes d'alerte actifs**, suivent tous les projets dont vous faites partie, pas seulement celui qui est ouvert. Tant que vous êtes au milieu de quelque chose sur une liste, par exemple des lignes cochées ou une boîte de dialogue ouverte, elle attend et se met à jour quand vous avez terminé.
 - **Sur un téléphone, les puces de filtre se replient** derrière **Filtre**, pour que la liste commence plus haut. Les puces que vous avez définies restent visibles, avec **Tout effacer**. Appuyez sur **Filtre** pour voir toutes les puces, et à nouveau pour les replier.
+- **Les listes se souviennent de vos filtres.** L'accueil et les listes d'incidents, d'alertes, de leurs épisodes, de moniteurs, de politiques d'astreinte, de plannings d'astreinte et de politiques d'appels entrants s'ouvrent avec les derniers filtres que vous y avez définis, propres à chaque projet. Les puces montrent ce qui est défini, et **Tout effacer** l'efface aussi pour la prochaine fois. Un lien qui définit ses propres filtres affiche ceux-là et laisse les vôtres tels quels. Ils sont gardés dans ce navigateur jusqu'à ce que vous vous déconnectiez. Une recherche n'est pas gardée.
 - **Moi** et **Mes équipes** viennent en tête du filtre **Propriétaire** de toute liste avec des propriétaires, comme les incidents, les alertes, les moniteurs et les stratégies d'astreinte : **Moi** trouve ce dont vous êtes propriétaire, et **Mes équipes** ce dont les équipes dont vous êtes membre sont propriétaires. Un lien ou une vue enregistrée les garde tels quels, si bien que chaque personne qui l'ouvre voit les siens, et **Mes équipes** vous suit quand vous rejoignez des équipes et les quittez. Tant que vous n'êtes dans aucune équipe, **Mes équipes** n'est pas proposé.
 - L'option **Colonnes** du menu **⋯** d'une liste choisit les colonnes que la liste affiche et leur ordre, et les garde pour vous dans ce navigateur. Un Propriétaire du projet ou un Administrateur du projet peut aussi y cocher **Afficher ces colonnes pour tout le monde dans ce projet** : quiconque n'a pas choisi ses propres colonnes pour cette liste les voit, et **Réinitialiser aux valeurs par défaut du projet** remet les vôtres sur celles-ci.
 - L'option **Lignes compactes**, dans le même menu, affiche les lignes de chaque liste moins hautes, si bien qu'une longue liste en montre environ un cinquième de plus. Ce choix est gardé dans ce navigateur.

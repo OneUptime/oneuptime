@@ -19,6 +19,8 @@ const MAX_LIMIT: u32 = 50;
 /// How many characters of the typed text are looked for
 /// (`AFFECTED_RESOURCE_SEARCH_MAX_TEXT_LENGTH`).
 const MAX_TEXT_LENGTH: usize = 200;
+/// How many of its words are looked for. Each is one more look at every column searched.
+const MAX_WORDS: usize = 10;
 /// How many kinds one search reads at the same time, each with two statements.
 const KINDS_READ_AT_ONCE: usize = 6;
 
@@ -27,7 +29,7 @@ const KINDS_READ_AT_ONCE: usize = 6;
 struct ResourceKind {
     /// Its name in the request and in the answer, which is its table's too.
     name: &'static str,
-    /// The columns a typed text is looked for in.
+    /// The columns each word of a typed text is looked for in.
     search_fields: &'static [&'static str],
     /// The column told beside a resource's name when it says something else.
     detail_field: Option<&'static str>,
@@ -209,10 +211,10 @@ impl ResourceSearch<'_> {
             query.insert("isArchived".to_string(), json!(false));
         }
         let mut matching = query.clone();
-        if !self.text.is_empty() {
-            let fields: Vec<&String> = fields.keys().collect();
-            let search = json!({ "_type": "MultiSearch", "fields": fields, "value": self.text });
-            matching.insert("_multiFieldSearch".to_string(), search);
+        let searched: Vec<&String> = fields.keys().collect();
+        for (at, word) in search_words(self.text).into_iter().enumerate() {
+            let search = json!({ "_type": "MultiSearch", "fields": searched, "value": word });
+            matching.insert(format!("_multiFieldSearch{at}"), search);
         }
         let count = self
             .service
@@ -279,6 +281,21 @@ impl ResourceSearch<'_> {
             .await?;
         Ok(found.rows)
     }
+}
+
+/// The words a typed text is looked for by, in any order, as every other picker does (`SearchWords`
+/// of the Dashboard): "alpha primary" finds "Alpha Service - Team X - Primary" (#14304). A dash or
+/// a slash that stands alone joins the parts of a name and is none of them, so it is looked for
+/// only when nothing else is typed.
+fn search_words(text: &str) -> Vec<&str> {
+    let joins_words = |word: &str| word.chars().all(|sign| "-–—_/\\|:;,.·•()[]".contains(sign));
+    let (joins, mut words): (Vec<&str>, Vec<&str>) =
+        text.split_whitespace().partition(|word| joins_words(word));
+    if words.is_empty() {
+        words = joins;
+    }
+    words.truncate(MAX_WORDS);
+    words
 }
 
 /// One page of two: the rows of `first`, then those of `rest`, each once, `limit` of them at most

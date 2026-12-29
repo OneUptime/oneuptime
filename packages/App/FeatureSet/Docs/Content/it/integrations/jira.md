@@ -1,9 +1,9 @@
 # Jira
 
-Tieni i ticket [Jira](https://www.atlassian.com/software/jira) allineati con i tuoi incidenti e avvisi di OneUptime, in entrambe le direzioni. Modelli dei flussi di lavoro pronti all'uso aprono un ticket per ogni incidente o avviso, lo fanno avanzare insieme al record e vi copiano le note come commenti. Altri dichiarano incidenti dai nuovi ticket e riportano indietro cambi di stato, commenti e modifiche. Non c'è alcun plugin: i flussi di lavoro chiamano l'API REST di Jira, e Jira chiama i loro URL webhook.
+Tieni i ticket [Jira](https://www.atlassian.com/software/jira) allineati con i tuoi incidenti e avvisi di OneUptime, in entrambe le direzioni. Modelli dei flussi di lavoro pronti all'uso aprono un ticket per ogni incidente o avviso, lo fanno avanzare insieme al record e vi copiano le note come commenti. Altri dichiarano incidenti dai nuovi ticket e riportano indietro cambi di stato, commenti e modifiche. Altri due aprono un ticket per ogni azione da intraprendere dei tuoi post-mortem e chiudono l'azione quando il suo ticket è completato. Non c'è alcun plugin: i flussi di lavoro chiamano l'API REST di Jira, e Jira chiama i loro URL webhook.
 
 :::cards
-- [Partire da un modello](#partire-da-un-modello): I 17 modelli, cosa chiedono e come configurarli.
+- [Partire da un modello](#partire-da-un-modello): I 19 modelli, cosa chiedono e come configurarli.
 - [Come funzionano i modelli](#come-funzionano-i-modelli): Come ticket e record restano collegati, senza cicli.
 - [Costruirlo da soli](#costruirlo-da-soli): Ogni direzione a mano, per quando un modello non va bene.
 - [Risoluzione dei problemi](#risoluzione-dei-problemi): Cosa significano le risposte di Jira.
@@ -36,7 +36,7 @@ Tutto in questa pagina è scritto per **Jira Cloud**. [Jira Data Center](#jira-d
 
 ## Partire da un modello
 
-La finestra **Crea un flusso di lavoro** ha 17 modelli Jira, sotto **Jira** nel suo elenco di categorie: nove per gli incidenti, poi otto per gli avvisi, ogni gruppo sotto la propria intestazione. Condividono una convenzione, le etichette sul ticket Jira, quindi qualsiasi loro combinazione funziona insieme.
+La finestra **Crea un flusso di lavoro** ha 19 modelli Jira, sotto **Jira** nel suo elenco di categorie: nove per gli incidenti, otto per gli avvisi e due per le azioni da intraprendere, ogni gruppo sotto la propria intestazione. Condividono una convenzione, le etichette sul ticket Jira, quindi qualsiasi loro combinazione funziona insieme.
 
 ### Modelli per gli incidenti
 
@@ -71,7 +71,20 @@ I modelli per gli avvisi fanno gli stessi lavori per gli avvisi. Ce n'è uno in 
 | Add Jira comments to the alert as private notes | Copia ogni commento di un ticket collegato sull'avviso, come nota privata. | Site URL, API URL, API token e un webhook Jira per **Comment created** |
 | Add Jira issue changes to the alert as private notes | Annota ogni modifica di un ticket collegato, come la priorità, l'assegnatario o il riepilogo, sull'avviso come nota privata. I cambi di stato sono lasciati al modello qui sopra. | Site URL e un webhook Jira per **Issue updated** |
 
-Nessuno dei modelli OneUptime → Jira invia a Jira un incidente segnato come [**Incidente privato**](/docs/incidents/declaring-incidents#passaggio-1-dettagli-dellincidente), né un avviso segnato come **Avviso privato**: né il record, né il suo stato, né le sue note, né le sue modifiche. Vedi [Limitazioni](#limitazioni).
+### Modelli per le azioni da intraprendere
+
+Questi due sono per le [azioni da intraprendere di un post-mortem](/docs/incidents/postmortems#seguire-le-azioni-da-intraprendere). Si ritrovano a vicenda grazie al **Collegamento** dell'azione, che contiene l'indirizzo del ticket, quindi dai a entrambi la stessa **Jira Site URL**.
+
+| Modello | Cosa fa | Cosa chiede |
+| --- | --- | --- |
+| **OneUptime → Jira** | | |
+| Create a Jira issue when a postmortem action item is added | Apre un ticket per ogni nuova azione, con proprietario, priorità e data di scadenza nella descrizione, e mette l'indirizzo del ticket nel **Collegamento** dell'azione. Un'azione che ha già un collegamento viene saltata. | Site URL, API URL, API token, project key, issue type, OneUptime URL |
+| **Jira → OneUptime** | | |
+| Close the postmortem action item when its Jira issue is done | Quando il ticket passa a uno stato Done, le azioni aperte che rimandano a esso vengono segnate come fatte. Se il ticket è stato rifiutato o annullato, vengono segnate come **Non verrà fatta**. | Site URL e un webhook Jira per **Issue updated** |
+
+È Jira a dire quando il lavoro è finito: chiudere l'azione in OneUptime lascia il suo ticket com'è.
+
+Nessuno dei modelli OneUptime → Jira invia a Jira un incidente segnato come [**Incidente privato**](/docs/incidents/declaring-incidents#passaggio-1-dettagli-dellincidente), né un avviso segnato come **Avviso privato**: né il record, né il suo stato, né le sue note, né le sue modifiche, né le sue azioni da intraprendere. Vedi [Limitazioni](#limitazioni).
 
 ### Cosa cambia per gli avvisi
 
@@ -94,14 +107,14 @@ Un avviso che prende il lato **No** termina lì l'esecuzione, e per esso non vie
 
 ### Cosa chiedono i modelli
 
-Il passaggio **Configura** della procedura guidata di creazione chiede fino a cinque valori. Le tabelle qui sopra mostrano quali servono a ogni modello.
+Il passaggio **Configura** della procedura guidata di creazione chiede fino a sei valori. Le tabelle qui sopra mostrano quali servono a ogni modello.
 
 - **Jira Site URL** — l'indirizzo da cui apri Jira, come `https://your-domain.atlassian.net`. Su Jira Data Center, il suo URL di base, come `https://jira.example.com:8443` o `https://example.com/jira`. I modelli che portano Jira in OneUptime collegano il ticket nella descrizione o nella nota che scrivono, e quel link va sempre a questo sito, qualunque cosa dica l'evento. Per questo il campo accetta l'indirizzo di un sito e nient'altro: uno schema, un host, una porta se c'è e, su Data Center, il percorso sotto cui gira Jira. Rifiuta l'indirizzo di una pagina del sito, una query o un nome utente, e dice cosa scrivere al loro posto. Una barra finale va bene. Se in seguito la variabile viene svuotata, il ticket viene nominato senza link.
 - **Jira API URL** — dove il flusso di lavoro invia le sue richieste a Jira: il tuo sito, come `https://your-domain.atlassian.net`, senza barra finale. Con un token API con ambiti, il che include ogni token di account di servizio, usa invece `https://api.atlassian.com/ex/jira/<cloudId>`. Il tuo `cloudId` è nel JSON di `https://your-domain.atlassian.net/_edge/tenant_info`. Con un token classico, è lo stesso indirizzo della **Jira Site URL**, quindi nei modelli che chiedono entrambi la procedura guidata lo compila dalla **Jira Site URL** finché non ci scrivi tu.
 - **Jira API Token (base64 of email:token)** — non il token da solo, ma l'email dell'account e il token codificati insieme, che è il modo in cui Jira Cloud accetta l'autenticazione Basic. [Creare il token API](#creare-il-token-api) mostra come. I token scadono, per impostazione predefinita un anno dopo la creazione, quindi annota la data da qualche parte.
 - **Jira Project Key** — il progetto (spazio) in cui vengono aperti i nuovi ticket: l'`OPS` di `OPS-123`.
 - **Jira Issue Type** — il tipo di ticket da creare, scritto esattamente come in quel progetto, come `Task`, `Bug` o `Incident`.
-- **OneUptime URL** — l'indirizzo da cui apri OneUptime: `https://oneuptime.com`, o il tuo host. La descrizione del ticket rimanda con esso all'incidente o all'avviso.
+- **OneUptime URL** — l'indirizzo da cui apri OneUptime: `https://oneuptime.com`, o il tuo host. La descrizione del ticket rimanda con esso all'incidente, all'avviso o al post-mortem.
 
 ### Creare il token API
 
@@ -135,7 +148,7 @@ Ogni flusso di lavoro conserva la propria copia di questi valori. Quando sostitu
 
 ### Collegare i modelli con webhook
 
-I modelli Jira → OneUptime, quattro per gli incidenti e quattro per gli avvisi, partono da un [trigger Webhook](/docs/workflows/triggers#webhook), quindi bisogna dire a Jira dove inviare i suoi eventi. Procedi in quest'ordine:
+I modelli Jira → OneUptime, quattro per gli incidenti, quattro per gli avvisi e uno per le azioni da intraprendere, partono da un [trigger Webhook](/docs/workflows/triggers#webhook), quindi bisogna dire a Jira dove inviare i suoi eventi. Procedi in quest'ordine:
 
 1. Crea il flusso di lavoro e **attivalo per primo**. Un flusso di lavoro disattivato risponde a Jira con `400`, e Jira non ritenta una consegna rifiutata con un `4xx`. Gli eventi inviati prima dell'attivazione vanno persi, non vengono messi in coda.
 2. Apri il **Costruttore** del flusso di lavoro, fai clic sul blocco trigger **Webhook** (`webhook-1`) e fai clic su **Copia URL** in cima alle sue impostazioni. L'URL è fatto così:
@@ -158,6 +171,8 @@ I modelli Jira → OneUptime, quattro per gli incidenti e quattro per gli avvisi
 | Acknowledge or resolve the alert when its Jira issue moves | **Issue updated** | `project = OPS` |
 | Add Jira comments to the alert as private notes | **Comment created** | `project = OPS` |
 | Add Jira issue changes to the alert as private notes | **Issue updated** | `project = OPS` |
+| **Azioni da intraprendere** | | |
+| Close the postmortem action item when its Jira issue is done | **Issue updated** | `project = OPS` |
 
 Sostituisci `OPS` con la chiave del tuo progetto. Il filtro dei due modelli che creano un record impedisce che i ticket aperti da OneUptime li raggiungano: li salterebbero comunque, ma un evento che non arriva mai non costa nessuna esecuzione. `labels != oneuptime` da solo escluderebbe anche ogni ticket senza etichette, per questo c'è `labels is EMPTY`. Gli altri modelli agiscono solo sui ticket collegati, quindi per loro `project = OPS AND labels = oneuptime` è un filtro più stretto.
 
@@ -199,6 +214,8 @@ I salti sono normali: la maggior parte degli eventi Jira non sono di quelli su c
 - `oneuptime-incident-<incident id>` per un incidente, o `oneuptime-alert-<alert id>` per un avviso, che nomina il record. L'ID è l'ultima parte dell'indirizzo del record nella dashboard: `/dashboard/<project id>/incidents/<incident id>`.
 
 I due modelli che creano un ticket aggiungono entrambe le etichette quando lo aprono, e i due modelli che creano un record da un ticket Jira le aggiungono appena il record esiste. Tutti gli altri modelli passano da un lato all'altro tramite loro: quelli OneUptime → Jira cercano in Jira l'etichetta del record, e quelli Jira → OneUptime leggono l'ID del record dalle etichette del ticket. Quindi non rinominarle e non rimuoverle. Per collegare un ticket aperto a mano, aggiungi tu le due etichette, ma solo quando il record non ha ancora un ticket.
+
+Un'azione da intraprendere conserva da sé il proprio legame: il suo **Collegamento** è l'indirizzo del ticket, come `https://your-domain.atlassian.net/browse/OPS-17`, e il ticket porta solo `oneuptime`. Per collegare un ticket aperto a mano, incolla lì il suo indirizzo.
 
 **Un ticket è collegato a un incidente o a un avviso, mai a entrambi.** I modelli che creano un record saltano ogni ticket che porta `oneuptime`, o un'etichetta che inizia con `oneuptime-incident-` o `oneuptime-alert-`, e i modelli di un tipo ignorano i ticket collegati all'altro. Quando colleghi un ticket a mano, dagli una sola etichetta di record, non una per tipo.
 
