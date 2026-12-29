@@ -825,11 +825,11 @@ tests:
 
   # ---------------------------------------------------------- without anything
   #
-  # platform.preset: none leaves the pods as they were before release 19, when
+  # platform.preset: none leaves the pods as they were in earlier releases, when
   # the chart set no context without a preset. What it sets by default since is
   # in container-hardening_test.yaml.
 
-  - it: renders no context of the chart's own with the preset none, as before release 19
+  - it: renders no context of the chart's own with the preset none, as in earlier releases
     template: templates/app.yaml
     documentSelector:
       path: kind

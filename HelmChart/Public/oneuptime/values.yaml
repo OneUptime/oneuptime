@@ -3724,8 +3724,8 @@ browserOpenTelemetryExporter:
 #   openshift      The same, leaving each pod's user, group and fsGroup to
 #                  OpenShift's restricted-v2 SCC.
 #   gke-autopilot  The same as restricted, for GKE Autopilot.
-#   none           No security settings of the chart's own, as before release
-#                  19: only what you set.
+#   none           No security settings of the chart's own, as in earlier
+#                  releases: only what you set.
 # A context you set (podSecurityContext, containerSecurityContext or a
 # service's own) is laid over the chart's, key by key, and wins.
 # docs/configuration.md ("Pod Security") says what each preset needs of vLLM

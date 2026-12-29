@@ -1227,7 +1227,7 @@ the chart's own settings, key by key, and win. A service's own
 
 | Parameter                  | Description                | Default |
 |----------------------------|----------------------------|---------|
-| `platform.preset`          | `restricted`, `openshift` or `gke-autopilot`: runs every pod under Pod Security `restricted`, OpenShift's `restricted-v2` SCC or GKE Autopilot. `none` leaves the chart's own security settings out, as before release 19. | `""` |
+| `platform.preset`          | `restricted`, `openshift` or `gke-autopilot`: runs every pod under Pod Security `restricted`, OpenShift's `restricted-v2` SCC or GKE Autopilot. `none` leaves the chart's own security settings out, as in earlier releases. | `""` |
 | `podSecurityContext`       | Pod security context.      | `{}`    |
 | `containerSecurityContext` | Container security context.| `{}`    |
 | `automountServiceAccountToken` | Whether the pods that ask the Kubernetes API nothing get their service account's token: OneUptime's services, nginx, PgBouncer and the datastores. Empty: they do not, except for the services that run as a service account you name (`serviceAccount`), whose token stays as that account has it. Set it to `true` where something you add to the pods reads the token, such as a service mesh's sidecar. | `null` |
@@ -1295,7 +1295,7 @@ what a GPU's libraries ask of the kernel differs by vendor.
 - **On OpenShift** the chart sets none of this without `platform.preset: openshift`:
   the cluster's SCCs give each pod its user, its capabilities and its seccomp
   profile.
-- **`platform.preset: none`** turns all of it off, as before release 19.
+- **`platform.preset: none`** turns all of it off, as in earlier releases.
 
 There is no CPU limit on purpose. A limit does not protect a neighbour, which the
 CPU requests do already: Kubernetes stops a container that reached it for the rest

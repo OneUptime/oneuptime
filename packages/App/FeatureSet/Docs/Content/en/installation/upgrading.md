@@ -647,7 +647,7 @@ server, or run the Kubernetes or infrastructure agent.
   the directory that `TELEMETRY_WAL_DIR` names. Without one, the app keeps up
   to 24 MiB of it in memory, says so in its log, and loses what ClickHouse has
   not stored when the container stops.
-- **From 19.0.0, the Helm chart takes away what its containers do not need.**
+- **From 19.1.0, the Helm chart takes away what its containers do not need.**
   They run as a user of their own and not as root, gain no rights, keep only
   the capabilities they use, run under the `RuntimeDefault` seccomp profile on
   a read-only root file system, and hold no token for the Kubernetes API.

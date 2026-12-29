@@ -11,7 +11,7 @@
 #      refuses: nothing under platform.preset, and without a preset the
 #      databases, the global Runner and the probe, and nothing else, as
 #      docs/configuration.md and the install's notes say.
-#   2. An install from before release 19, whose databases ran with every right a
+#   2. An install from an earlier release, whose databases ran with every right a
 #      container runtime gives, is upgraded without a value changed: PostgreSQL
 #      and ClickHouse start on the volumes and the data they had, Valkey starts
 #      as its own user, and none of them can gain a right any more.
@@ -126,7 +126,7 @@ done
 
 # ---------------------------------------------------------------------------
 echo
-echo "=== 2. an install from before release 19, upgraded ==="
+echo "=== 2. an install from an earlier release, upgraded ==="
 # ---------------------------------------------------------------------------
 
 harness_namespace "$NAMESPACE"
@@ -182,7 +182,7 @@ rights_of() {
 }
 
 helm install "$RELEASE" "$HELM_CHART_DIR" "${HELM_ARGS[@]}" --set platform.preset=none >/dev/null
-datastores_ready "as before release 19"
+datastores_ready "as in an earlier release"
 
 assert_present "PostgreSQL can still gain rights then" "$(rights_of postgresql "$POSTGRES")" "no new privileges 0"
 assert_present "ClickHouse can still gain rights then" "$(rights_of clickhouse "$CLICKHOUSE")" "no new privileges 0"

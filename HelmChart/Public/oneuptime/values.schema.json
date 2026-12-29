@@ -6449,7 +6449,7 @@
                         "gke-autopilot",
                         "none"
                     ],
-                    "description": "Empty: each container has what it needs and no more. restricted: Kubernetes Pod Security restricted, the datastores and the probe included. openshift: the same, with each pod's user, group and fsGroup left to OpenShift's restricted-v2 SCC. gke-autopilot: the same as restricted, for GKE Autopilot. none: no security settings of the chart's own, as before release 19."
+                    "description": "Empty: each container has what it needs and no more. restricted: Kubernetes Pod Security restricted, the datastores and the probe included. openshift: the same, with each pod's user, group and fsGroup left to OpenShift's restricted-v2 SCC. gke-autopilot: the same as restricted, for GKE Autopilot. none: no security settings of the chart's own, as in earlier releases."
                 }
             },
             "additionalProperties": false

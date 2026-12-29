@@ -85,7 +85,7 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
 
 ## Upgrade notes
 
-- **Unreleased (after 18.7.0)** — **The chart's containers run with the least
+- **Unreleased (after 19.0.0)** — **The chart's containers run with the least
   rights, with nothing to set.** OneUptime's services, nginx, PgBouncer and
   Valkey run as a user of their own, never as root, with no capabilities, no
   privilege escalation, the `RuntimeDefault` seccomp profile and no token for
