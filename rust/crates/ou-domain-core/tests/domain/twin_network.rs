@@ -5,7 +5,7 @@
 use super::{key, sql, Seed, TwinStore};
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::{InteractionProps, PgService};
-use ou_domain_core::cloud_parity::{
+use ou_domain_core::cloud_connections::{
     CloudAddedMetric, CloudResourceMetricsContext, StreamKeyRotationOutcome,
 };
 use ou_domain_core::cloud_reads::added_metric_readers::CloudAddedMetricReaders;

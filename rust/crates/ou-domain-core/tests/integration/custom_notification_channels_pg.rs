@@ -9,7 +9,7 @@ use ou_db_pg::{
     DbError, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
     SqlxPgExecutor, UpdateBy,
 };
-use ou_domain_core::cloud_parity::ADD_CUSTOM_CHANNEL_TO_EVERYONES_RULES_JOB;
+use ou_domain_core::custom_channels::ADD_CUSTOM_CHANNEL_TO_EVERYONES_RULES_JOB;
 use ou_domain_core::hooks::{register_model_hooks_with_deps, CoreHookDeps};
 use ou_jobs::PgJobQueue;
 use ou_model_hooks::ModelHookDeps;

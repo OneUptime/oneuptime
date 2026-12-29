@@ -43,7 +43,6 @@ use ou_domain_core::cloud_cost_reports::content::{costs_url, StoredReport};
 use ou_domain_core::cloud_cost_reports::sender::{
     access_key as cost_report_access_key, may_read_costs, ReportSender,
 };
-use ou_domain_core::cloud_parity::settle_project_call_sms_defaults;
 use ou_domain_core::cloud_reads::health::{Reading, Readings, Severity};
 use ou_domain_core::cloud_reads::readings::{
     collect as collect_readings, from_streamed, merge_collected_readings, write_from_payloads,
@@ -70,6 +69,7 @@ use ou_domain_core::live_clients::{
     enqueue_device_management_read_now, parse_rsa_private_key_pem, sign_gcp_service_account_jwt,
     test_device_management_connection, LiveCloudConnectionClient, LiveControllerProber,
 };
+use ou_domain_core::notification_settings::settle_project_call_sms_defaults;
 use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::probe_capacity_health::HealthDevicePollCapacity;
 use ou_domain_core::probe_valkey::{

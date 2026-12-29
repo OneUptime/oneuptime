@@ -1,8 +1,7 @@
-//! Exact Node parity helpers for Cloud Connection streaming (`#14158`),
-//! Cloud Resource added metrics (`#14159`), and caller-scoped cloud RBAC (`#13942`).
+//! Cloud connection streaming (`#14158`), Cloud Resource added metrics (`#14159`),
+//! connection/credential hooks, and caller-scoped cloud RBAC (`#13942`).
 
-pub(super) use crate::live_clients::{normalize_device_management_provider, WORKER_QUEUE_NAME};
-pub(super) use crate::openstack_notices::NoticeAddress;
+pub(super) use crate::live_clients::normalize_device_management_provider;
 pub(super) use crate::DomainError;
 pub(super) use async_trait::async_trait;
 pub(super) use chrono::{DateTime, SecondsFormat, Utc};
@@ -13,8 +12,6 @@ pub(super) use ou_db_pg::{
 pub(super) use ou_http_kit::ssrf::{
     classify_ip, is_forbidden_hostname, is_private_hostname, AddressTier,
 };
-pub(super) use ou_jobs::{EnqueueJob, PgJobQueue};
-pub(super) use ou_notifications::model_hooks::release_twilio_numbers_for_call_sms_config;
 pub(super) use rand::RngCore;
 pub(super) use serde::{Deserialize, Serialize};
 pub(super) use serde_json::{json, Map, Value};
@@ -26,19 +23,35 @@ pub(super) use url::Url;
 pub(super) use uuid::Uuid;
 
 mod added_metrics;
-mod call_sms_providers;
 pub(crate) mod cloud_settings;
 mod connection_hooks;
 pub(crate) mod connection_settings;
-pub mod custom_channels;
-mod notification_hooks;
 #[cfg(test)]
 mod tests;
 
 pub use added_metrics::*;
 pub use connection_hooks::*;
-pub use custom_channels::*;
-pub use notification_hooks::*;
+
+/// Registers the connection, secret-merging, credential, notification-settings, and custom
+/// notification channel model hooks (`#14467` Findings 3, 4, 6, 7) into `registry`.
+pub fn register_connection_and_credential_hooks(
+    registry: &mut PgHookRegistry,
+) -> Result<(), HookRegistryError> {
+    registry.register_additional("CloudConnection", Arc::new(CloudConnectionHooks))?;
+    registry.register_additional(
+        "NetworkControllerConnection",
+        Arc::new(NetworkControllerConnectionHooks),
+    )?;
+    registry.register_additional(
+        "DeviceManagementConnection",
+        Arc::new(DeviceManagementConnectionHooks),
+    )?;
+    registry.register_additional("AuditLogExport", Arc::new(AuditLogExportHooks))?;
+    registry.register_additional("VideoCallConnection", Arc::new(VideoCallConnectionHooks))?;
+    crate::notification_settings::register_notification_setting_hooks(registry)?;
+    crate::custom_channels::register_custom_channel_hooks(registry)?;
+    Ok(())
+}
 
 /// How long a replaced stream key keeps working (24 hours, Node's `CLOUD_STREAM_PREVIOUS_KEY_GRACE_MS`).
 pub const CLOUD_STREAM_PREVIOUS_KEY_GRACE_MS: i64 = 24 * 60 * 60 * 1000;
@@ -167,7 +180,7 @@ pub fn sha256_hex(input: &str) -> String {
     ou_crypto::sha256_hex(input.as_bytes())
 }
 
-fn is_lower_sha256_hex(value: &str) -> bool {
+pub(crate) fn is_lower_sha256_hex(value: &str) -> bool {
     value.len() == 64
         && value
             .bytes()

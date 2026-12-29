@@ -1348,7 +1348,7 @@ pub trait NetworkInventoryStore: Send + Sync {
         let added = names
             .into_iter()
             .map(|name| CloudAddedMetric {
-                key: crate::cloud_parity::get_cloud_added_metric_key(
+                key: crate::cloud_connections::get_cloud_added_metric_key(
                     "resource",
                     "AWS::EC2::Instance",
                     Some(resource_id),
@@ -1362,7 +1362,7 @@ pub trait NetworkInventoryStore: Send + Sync {
                 azure_resource_id: None,
                 account_id: Some("123456789012".to_string()),
                 region: Some("us-east-1".to_string()),
-                dimensions: Some(vec![crate::cloud_parity::CloudAddedMetricDimension {
+                dimensions: Some(vec![crate::cloud_connections::CloudAddedMetricDimension {
                     name: "InstanceId".to_string(),
                     value: resource_id.to_ascii_lowercase(),
                 }]),

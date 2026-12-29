@@ -23,7 +23,7 @@ use super::aws_catalog::{
 use super::aws_cloudwatch::{
     Dimension, ListedMetric, MetricQuery, MetricResult, AWS_CLOUDWATCH_UNITS,
 };
-use crate::cloud_parity::{CloudAddedMetric, CLOUD_ADDED_METRIC_MAX_SPLIT_VALUES};
+use crate::cloud_connections::{CloudAddedMetric, CLOUD_ADDED_METRIC_MAX_SPLIT_VALUES};
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashSet};
@@ -502,7 +502,7 @@ pub fn read_unit_probe(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cloud_parity::CloudAddedMetricDimension;
+    use crate::cloud_connections::CloudAddedMetricDimension;
 
     fn at(text: &str) -> DateTime<Utc> {
         DateTime::parse_from_rfc3339(text)

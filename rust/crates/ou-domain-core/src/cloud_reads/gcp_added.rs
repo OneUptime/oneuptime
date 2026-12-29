@@ -16,7 +16,7 @@
 use super::gcp_catalog::{self, GcpReadMetric};
 use super::gcp_read::TimeSeries;
 use super::gcp_split::{split_read, SplitRead};
-use crate::cloud_parity::CloudAddedMetric;
+use crate::cloud_connections::CloudAddedMetric;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 /// Values one `one_of()` takes at most (`GCP_MAX_ONE_OF_VALUES`).

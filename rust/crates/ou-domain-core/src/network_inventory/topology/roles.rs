@@ -2,8 +2,8 @@
 //! delegating core device-role classification to [`crate::network_device_role`].
 
 use crate::network_device_role::{classify_device_role, normalized, DeviceRoleSignals};
+use ou_model_hooks::defaults::NETWORK_DEVICE_ROLE_ICONS;
 use ou_model_hooks::js;
-use ou_model_hooks::wave4_defaults_and_checks::NETWORK_DEVICE_ROLE_ICONS;
 use regex_automata::meta::Regex;
 use serde::Serialize;
 use std::collections::HashMap;

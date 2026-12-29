@@ -33,7 +33,7 @@ use ou_db_pg::{
     CreateBy, DbError, HookContext, ModelHooks, OnCreate, PgHookRegistry, PgRow, PgService,
     PgServiceConfig, SqlxPgExecutor,
 };
-use ou_domain_core::network_parity::register_network_hooks;
+use ou_domain_core::network_sites::register_network_hooks;
 use ou_domain_core::{
     CoreDomainConfig, CoreDomainState, InMemoryCoreStore, MonitorRecord, MonitorStore,
 };

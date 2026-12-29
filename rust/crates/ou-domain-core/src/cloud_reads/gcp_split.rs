@@ -20,7 +20,7 @@
 
 use super::gcp_added::{plan_resource_batches, AddedAsk, LabelValues};
 use super::gcp_read::TimeSeries;
-use crate::cloud_parity::{CloudAddedMetric, CLOUD_ADDED_METRIC_MAX_SPLIT_VALUES};
+use crate::cloud_connections::{CloudAddedMetric, CLOUD_ADDED_METRIC_MAX_SPLIT_VALUES};
 use crate::cloud_savings::cloud::CloudError;
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{json, Map, Value};

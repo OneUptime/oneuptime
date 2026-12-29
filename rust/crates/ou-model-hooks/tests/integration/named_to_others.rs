@@ -72,7 +72,7 @@ const READ_WITHOUT_ASKING: [(&str, &str); 39] = [
         NOBODY,
     ),
     (
-        "ou-model-hooks/src/wave4_defaults_and_checks/custom_field_mapping.rs",
+        "ou-model-hooks/src/defaults/custom_field_mapping.rs",
         NOBODY,
     ),
     (

@@ -4,7 +4,7 @@
 
 use crate::api::{id_of, message_of, ok, Api, Res};
 use axum::http::StatusCode;
-use ou_domain_core::cloud_parity::register_connection_and_credential_hooks;
+use ou_domain_core::cloud_connections::register_connection_and_credential_hooks;
 use ou_testkit::or_skip;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};

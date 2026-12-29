@@ -1,7 +1,7 @@
 //! A renamed custom field takes along what is known by its name.
 
 use super::{id_in, name_of, saved_views, CustomFieldKind, MONITOR_FIELDS};
-use crate::wave4_defaults_and_checks::rename_copied_monitor_field;
+use crate::defaults::rename_copied_monitor_field;
 use async_trait::async_trait;
 use ou_db_pg::writes_with_record::WritesWithRecord;
 use ou_db_pg::{DbError, PgRow};

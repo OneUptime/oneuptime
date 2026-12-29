@@ -1,10 +1,10 @@
 //! Which site a project's site assignment rules put a device in (`CidrMatchUtil.pickRule`), and
 //! putting a device with none there (`NetworkDeviceService.applySiteAssignmentRulesToDevice`).
 
-use crate::network_parity::ip_matches_cidr;
 use crate::network_rule_matching::{
     criteria_matches, hostname_matches_wildcard, RuleCriteriaFilter, RuleCriteriaOperator,
 };
+use crate::network_sites::ip_matches_cidr;
 use ou_db_pg::{find_table, DbError, InteractionProps, PgRow, PgService};
 use ou_model_hooks::rule_evaluation::RuleEvaluation;
 use serde_json::{json, Value};

@@ -7,7 +7,7 @@ use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der};
 use aws_lc_rs::rsa::{KeySize, PrivateDecryptingKey};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
-use ou_domain_core::cloud_parity::register_connection_and_credential_hooks;
+use ou_domain_core::cloud_connections::register_connection_and_credential_hooks;
 use ou_testkit::or_skip;
 use serde_json::{json, Value};
 

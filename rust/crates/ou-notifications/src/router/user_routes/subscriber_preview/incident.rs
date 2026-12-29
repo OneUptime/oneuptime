@@ -6,7 +6,7 @@ use ou_db_pg::{
     find_table, CreateBy, DbError, HookContext, InteractionProps, PgHookRegistry, PgService,
 };
 use ou_markdown::description_for_visitors;
-use ou_model_hooks::wave4_defaults_and_checks::register_wave4_hooks;
+use ou_model_hooks::defaults::register_wave4_hooks;
 use ou_model_hooks::ModelHookDeps;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};

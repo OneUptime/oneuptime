@@ -12,8 +12,8 @@
 use super::dropdown_options::{self, DropdownOption};
 use super::saved_views::CHIP_PREFIX;
 use super::{id_in, name_of, CustomFieldKind, MONITOR_FIELDS};
+use crate::defaults::{fields_that_copy, quote_str};
 use crate::js;
-use crate::wave4_defaults_and_checks::{fields_that_copy, quote_str};
 use async_trait::async_trait;
 use ou_db_pg::writes_with_record::WritesWithRecord;
 use ou_db_pg::{DbError, HookContext, PgRow, UpdateBy};

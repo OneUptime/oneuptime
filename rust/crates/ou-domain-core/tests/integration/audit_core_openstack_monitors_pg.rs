@@ -59,12 +59,12 @@ use ou_domain_core::network_import::devices::devices_at;
 use ou_domain_core::network_import::runner::{
     sweep as sweep_network_imports, ImportRunner, RunnerTiming,
 };
-use ou_domain_core::network_parity::register_network_hooks;
 use ou_domain_core::network_site_rollup::{
     ancestor_ids, find_sites_due_for_rollup, health_groups_for_sites, mark_rollup_due_now,
     project_statuses, recompute_rollup_for_site, recompute_rollups,
     sites_under_ongoing_maintenance, subtree_site_ids, SiteRollupWriter,
 };
+use ou_domain_core::network_sites::register_network_hooks;
 use ou_domain_core::openstack_across_products::{
     get_reach_of_hypervisor, get_reach_of_part, ReachOfPartInput,
 };

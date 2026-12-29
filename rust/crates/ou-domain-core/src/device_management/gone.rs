@@ -32,7 +32,7 @@ use crate::monitor_lifecycle::{
     extract_auto_resolve_templates, steps_of, unwrap_step_container, OpenRecords,
 };
 use crate::network_controller::runner::is_telemetry_allowed;
-use crate::network_parity::clickhouse_client_from_env;
+use crate::network_sites::clickhouse_client_from_env;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_config::EnvSource;

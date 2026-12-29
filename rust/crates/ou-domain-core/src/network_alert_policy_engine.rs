@@ -24,7 +24,7 @@
 //! it covers.
 
 use crate::device_monitors::{load_device_templates, DeviceTemplate, NETWORK_DEVICE_MONITOR_TYPE};
-use crate::network_parity::NormalizedAlertPolicyScope;
+use crate::network_sites::NormalizedAlertPolicyScope;
 use async_trait::async_trait;
 use ou_billing::{
     active_monitor_limit_refusal_message, ActiveMonitorLimitKind, ActiveMonitorPlanLimit,

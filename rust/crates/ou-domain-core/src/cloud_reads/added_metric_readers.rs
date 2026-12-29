@@ -8,7 +8,7 @@
 //! caller may open them and counted otherwise. For a type-wide addition, also computes `keepFor`
 //! so the UI can offer keeping the metric for only the resources its readers actually read.
 
-use crate::cloud_parity::{
+use crate::cloud_connections::{
     get_cloud_added_metric_stored_name, get_cloud_added_metrics_of_resource,
     read_cloud_added_metrics, CLOUD_MAX_ADDED_METRICS_PER_CONNECTION,
 };

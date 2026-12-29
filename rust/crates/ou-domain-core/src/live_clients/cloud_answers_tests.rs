@@ -4,7 +4,7 @@
 
 use super::cloud::test_cloud_connection;
 use super::*;
-use crate::cloud_parity::cloud_settings::tests::fresh_private_key;
+use crate::cloud_connections::cloud_settings::tests::fresh_private_key;
 use crate::cloud_savings::aws::{external_id_for_project, AwsKeys};
 use axum::extract::State;
 use axum::http::{StatusCode, Uri};

@@ -19,7 +19,7 @@ use ou_domain_core::infra_jobs::alert_policies::{RECONCILE_POLICIES, SYNC_SAVED_
 use ou_domain_core::network_alert_policy_engine::{
     policies_to_sync, MonitorPlanCheck, PolicyEngine, PolicyRunContext, UNPAID_SUBSCRIPTION_MESSAGE,
 };
-use ou_domain_core::network_parity::register_network_hooks;
+use ou_domain_core::network_sites::register_network_hooks;
 use ou_model_hooks::ModelHookDeps;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry, JobKind};
 use ou_workers::cron::WorkerJobContext;

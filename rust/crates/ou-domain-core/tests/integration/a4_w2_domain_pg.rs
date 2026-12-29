@@ -15,14 +15,14 @@ use ou_db_pg::{
     PgService, PgServiceConfig, PlanType, RbacEngine, SqlxPgExecutor, UpdateBy,
     UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
-use ou_domain_core::cloud_parity::register_connection_and_credential_hooks;
+use ou_domain_core::cloud_connections::register_connection_and_credential_hooks;
 use ou_domain_core::cloud_savings::aws::{self as savings_aws, AwsKeys};
 use ou_domain_core::cloud_savings::cloud::ConnectionSettings;
 use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_domain_core::hooks::{register_model_hooks_with_billing_and_limits, ProjectBillingConfig};
 use ou_domain_core::live_clients::{derive_aws_external_id, LiveCloudConnectionClient};
 use ou_domain_core::monitor_lifecycle::MonitorLifecycleHooks;
-use ou_domain_core::network_parity::register_network_hooks;
+use ou_domain_core::network_sites::register_network_hooks;
 use ou_domain_core::state::{CloudConnectionClient, ConnectionTestContext};
 use ou_domain_core::{
     build_router, CoreDomainConfig, CoreDomainState, DomainError, GitHubClient,

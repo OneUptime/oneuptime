@@ -3,7 +3,7 @@
 //! (#17489). And what a connection of any kind is called that nobody gave a name.
 
 use crate::api::{id_of, message_of, ok, Api, Res};
-use ou_domain_core::cloud_parity::register_connection_and_credential_hooks;
+use ou_domain_core::cloud_connections::register_connection_and_credential_hooks;
 use ou_testkit::or_skip;
 use serde_json::{json, Value};
 use uuid::Uuid;

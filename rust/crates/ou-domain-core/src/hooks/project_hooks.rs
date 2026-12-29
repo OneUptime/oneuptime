@@ -786,7 +786,9 @@ impl ModelHooks for ProjectHooks {
             }
             if incoming_secret_policy_changed {
                 if let Some(cache) = self.cache.as_ref() {
-                    let key = ou_model_hooks::wave4_defaults_and_checks::incoming_request_secret_policy_cache_key(&project_id);
+                    let key = ou_model_hooks::defaults::incoming_request_secret_policy_cache_key(
+                        &project_id,
+                    );
                     if let Err(err) = cache.delete(&key).await {
                         warn!(
                             project_id = %project_id,

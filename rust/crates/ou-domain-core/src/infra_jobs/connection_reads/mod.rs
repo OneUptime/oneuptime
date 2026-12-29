@@ -7,6 +7,9 @@
 //! writes truthful `lastPulledAt` / `lastSuccessfulPullAt` / `lastError` / `lastPullResult`
 //! outcomes — never falsely showing a connection as "Working".
 
+pub(super) use crate::cloud_connections::{
+    normalize_cloud_provider, read_cloud_added_metrics, CloudAddedMetric,
+};
 pub(super) use crate::cloud_costs::accounts::{
     keep_accounts_listed, load_account_rows, refresh_account_summary, Finder,
 };
@@ -16,9 +19,6 @@ pub(super) use crate::cloud_costs::records::{
 };
 pub(super) use crate::cloud_costs::savings::{
     run_savings, CLOUD_SAVINGS_MAX_DURATION, CLOUD_SAVINGS_MAX_REQUESTS,
-};
-pub(super) use crate::cloud_parity::{
-    normalize_cloud_provider, read_cloud_added_metrics, CloudAddedMetric,
 };
 pub(super) use crate::cloud_reads::account_reads;
 pub(super) use crate::cloud_reads::aws_read::{

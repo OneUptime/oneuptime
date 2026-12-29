@@ -4,7 +4,7 @@
 
 use super::meraki::{meraki_text, read_api_key, read_organization_id};
 use super::runner::DEFAULT_READ_INTERVAL;
-use crate::cloud_parity::connection_settings::{
+use crate::cloud_connections::connection_settings::{
     connected_already, is_set, read_interval, refuse_unknown,
 };
 use crate::live_clients::meraki_region_spec;

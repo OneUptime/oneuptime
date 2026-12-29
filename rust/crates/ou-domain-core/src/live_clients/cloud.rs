@@ -1,5 +1,5 @@
 use super::*;
-use crate::cloud_parity::cloud_settings::{changed_connection, new_connection, CloudSettings};
+use crate::cloud_connections::cloud_settings::{changed_connection, new_connection, CloudSettings};
 use crate::cloud_reads::first_look::first_look;
 use ou_db_pg::DbError;
 
@@ -596,7 +596,7 @@ impl CloudConnectionClient for LiveCloudConnectionClient {
 #[cfg(test)]
 mod coverage_push_tests {
     use super::*;
-    use crate::cloud_parity::cloud_settings::tests::fresh_private_key;
+    use crate::cloud_connections::cloud_settings::tests::fresh_private_key;
     use sqlx::postgres::PgPoolOptions;
 
     #[test]

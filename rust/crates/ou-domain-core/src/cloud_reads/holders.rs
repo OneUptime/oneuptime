@@ -6,7 +6,7 @@
 //! not read it any more would keep all of that as it was. The metrics that people added for a
 //! resource of the account go along; those added for every resource of a type are the connection's.
 
-use crate::cloud_parity::{
+use crate::cloud_connections::{
     add_cloud_added_metric, normalize_cloud_provider, read_cloud_added_metrics,
     to_stored_cloud_added_metrics, CloudAddedMetric, ADDED_METRIC_ALREADY_READ,
 };
@@ -213,7 +213,7 @@ fn handed_on(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cloud_parity::CLOUD_MAX_ADDED_METRICS_PER_CONNECTION;
+    use crate::cloud_connections::CLOUD_MAX_ADDED_METRICS_PER_CONNECTION;
     use serde_json::json;
 
     /// A metric of virtual machines, added for the resource `of` or for each of them.

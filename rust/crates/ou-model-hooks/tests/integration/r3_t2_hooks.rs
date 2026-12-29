@@ -14,11 +14,11 @@ use ou_db_pg::{
     DbError, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, PlanType,
     SqlxPgExecutor, UpdateBy, UserPermission, UserTenantAccessPermission,
 };
+use ou_model_hooks::defaults::incoming_request_secret_policy_cache_key;
 use ou_model_hooks::resource_defaults::{
     probe_auth_cache_key, probe_key_reset_cache_key, PROBE_AUTH_KEY_REVOKED_SENTINEL,
     SNMP_TRAP_RECEIVER_USERS_GENERATION_NAMESPACE,
 };
-use ou_model_hooks::wave4_defaults_and_checks::incoming_request_secret_policy_cache_key;
 use ou_model_hooks::{register_model_hooks, ModelHookDeps};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};

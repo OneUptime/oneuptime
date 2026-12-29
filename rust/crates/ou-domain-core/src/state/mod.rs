@@ -19,8 +19,8 @@ pub use traits::*;
 
 use crate::billing_projects::BalanceRechargesRelay;
 #[cfg(any(test, feature = "testkit"))]
-use crate::cloud_parity::to_stored_cloud_added_metrics;
-use crate::cloud_parity::{
+use crate::cloud_connections::to_stored_cloud_added_metrics;
+use crate::cloud_connections::{
     build_azure_stream_state, iso_millis, normalize_cloud_provider, rotate_cloud_stream_key_hashes,
     CloudAddedMetric, CloudResourceMetricsContext, CloudResourceSibling, StreamKeyRotationOutcome,
     AZURE_ONLY_STREAMING_MESSAGE,
@@ -684,7 +684,7 @@ impl CoreDomainState {
         let probe_notifier: Arc<dyn ProbeNotifier> = Arc::new(
             crate::monitor_lifecycle::StoreMonitorRefresher::new(Arc::clone(&store)),
         );
-        let clickhouse = crate::network_parity::clickhouse_client_from_env(env).map(Arc::new);
+        let clickhouse = crate::network_sites::clickhouse_client_from_env(env).map(Arc::new);
         let identities = identities_of(store.as_ref(), &config, env);
         let shared_cache = Arc::clone(&cache) as Arc<dyn CacheBackend>;
         let clouds = match crate::cloud_savings::clouds::Clouds::new(

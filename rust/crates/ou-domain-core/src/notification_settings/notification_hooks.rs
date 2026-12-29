@@ -870,34 +870,12 @@ impl ModelHooks for OpenStackProjectNoticeHooks {
     }
 }
 
-/// Registers the connection, secret-merging, credential, and notice model hooks
-/// (`#14467` Findings 3, 4, 6, 7) into `registry`. An XCP-ng connection's and a host credential
-/// profile's are with the other connections a probe collects (`crate::infra_hooks`); a security
-/// event connection's and destination's are with the security tables' own
-/// (`ou_domain_platform::security_data_hooks`), which reach the products' catalogs and rules.
-///
-/// Wire into `ou-domain-core/src/hooks.rs::register_model_hooks_with_billing`:
-/// `crate::cloud_parity::register_connection_and_credential_hooks(registry)?;`
-pub fn register_connection_and_credential_hooks(
+/// Registers the SMS/call provider, SMTP/email, and OpenStack notice model hooks into `registry`.
+pub fn register_notification_setting_hooks(
     registry: &mut PgHookRegistry,
 ) -> Result<(), HookRegistryError> {
-    registry.register_additional("CloudConnection", Arc::new(CloudConnectionHooks))?;
-    registry.register_additional(
-        "NetworkControllerConnection",
-        Arc::new(NetworkControllerConnectionHooks),
-    )?;
-    registry.register_additional(
-        "DeviceManagementConnection",
-        Arc::new(DeviceManagementConnectionHooks),
-    )?;
-    registry.register_additional("AuditLogExport", Arc::new(AuditLogExportHooks))?;
-    registry.register_additional("VideoCallConnection", Arc::new(VideoCallConnectionHooks))?;
     registry.register_additional("ProjectCallSMSConfig", Arc::new(ProjectCallSMSConfigHooks))?;
     registry.register_additional("ProjectSMTPConfig", Arc::new(ProjectSMTPConfigHooks))?;
-    registry.register_additional(
-        "CustomNotificationChannel",
-        Arc::new(CustomNotificationChannelHooks),
-    )?;
     registry.register_additional(
         "OpenStackProjectNotice",
         Arc::new(OpenStackProjectNoticeHooks),
@@ -908,6 +886,10 @@ pub fn register_connection_and_credential_hooks(
 #[cfg(test)]
 mod coverage_push_tests {
     use super::*;
+    use crate::cloud_connections::{
+        generate_cloud_stream_key, get_cloud_stream_suffix, is_gcp_project_id, is_lower_sha256_hex,
+        iso_millis, normalize_cloud_provider,
+    };
 
     #[test]
     fn a_config_names_a_server_that_can_be_one() {
@@ -1027,7 +1009,13 @@ mod coverage_push_tests {
         ]);
         let mut sec = Map::from_iter([("secretAccessKey".into(), json!("sec"))]);
         settle_settings("Amazon SNS", "SMS only", &mut cfg, &mut sec)?;
-        assert!(sec.is_empty());
+        assert!(!sec.contains_key("secretAccessKey"));
+        assert_eq!(
+            sec.get("webhookVerifyToken")
+                .and_then(Value::as_str)
+                .map(str::len),
+            Some(64)
+        );
         assert!(!cfg.contains_key("accessKeyId"));
 
         let mut gw_cfg = Map::from_iter([("url".into(), json!("https://sms.example.com/send"))]);

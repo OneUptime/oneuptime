@@ -8,12 +8,12 @@
 
 use super::discovery_and_rules::read_boolean_flag;
 use super::rbac::pg_service_for;
-use crate::network_parity::request_network_site_rollups;
 use crate::network_rule_matching::{
     criteria_matches, matches_text_operator, rule_pattern_matches, RuleCriteriaFilter,
     RuleCriteriaOperator,
 };
 use crate::network_site_assignment::{SiteRule, SiteTarget};
+use crate::network_sites::request_network_site_rollups;
 use crate::state::CoreDomainState;
 use crate::DomainError;
 use axum::Json;

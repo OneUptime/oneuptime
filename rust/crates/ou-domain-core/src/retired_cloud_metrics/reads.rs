@@ -19,7 +19,7 @@
 //! connection. Pure: the queries are found by the caller ([`super::project_reads`]).
 
 use super::moves::{RetiredCloudMetric, RetiredCloudMetricQuery, PUBSUB_PUBLISH_OPERATIONS_METRIC};
-use crate::cloud_parity::{get_cloud_added_metric_key, CloudAddedMetric};
+use crate::cloud_connections::{get_cloud_added_metric_key, CloudAddedMetric};
 use ou_model_hooks::js;
 use ou_telemetry::discovery::cloud_monitored::MonitoredResource;
 use serde_json::Value;

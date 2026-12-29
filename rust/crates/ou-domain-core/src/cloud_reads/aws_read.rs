@@ -57,6 +57,7 @@ use super::payload::{
 };
 use super::resource_sync::HeldRow;
 use super::windows::{metric_window, metric_window_policy, AWS_METRIC_DELAY_MS};
+use crate::cloud_connections::CloudAddedMetric;
 use crate::cloud_costs::aws::{
     array_of, is_organization, organization_accounts, organization_listing_due,
     refresh_organization_accounts, send_json, sts_region, text_of, JsonCall,
@@ -64,7 +65,6 @@ use crate::cloud_costs::aws::{
 use crate::cloud_costs::records::{
     order_least_recently_read, organization_limit_warning, ReadBudget, ReadError,
 };
-use crate::cloud_parity::CloudAddedMetric;
 use crate::cloud_savings::aws::{caller_identity, role_for_account, sign_in, AwsKeys};
 use crate::cloud_savings::cloud::{split_list, CloudError, ConnectionSettings, FailureKind};
 use crate::cloud_savings::clouds::Clouds;
@@ -2058,7 +2058,7 @@ mod tests {
             azure_resource_id: None,
             account_id: Some("123456789012".to_string()),
             region: Some("us-east-1".to_string()),
-            dimensions: Some(vec![crate::cloud_parity::CloudAddedMetricDimension {
+            dimensions: Some(vec![crate::cloud_connections::CloudAddedMetricDimension {
                 name: "InstanceId".to_string(),
                 value: "i-0abc123".to_string(),
             }]),
@@ -2330,7 +2330,7 @@ mod tests {
                 azure_resource_id: None,
                 account_id: Some("111111111111".into()),
                 region: Some("us-east-1".into()),
-                dimensions: Some(vec![crate::cloud_parity::CloudAddedMetricDimension {
+                dimensions: Some(vec![crate::cloud_connections::CloudAddedMetricDimension {
                     name: "InstanceId".into(),
                     value: "i-0000000000000001".into(),
                 }]),
@@ -2354,7 +2354,7 @@ mod tests {
                 azure_resource_id: None,
                 account_id: Some("111111111111".into()),
                 region: Some("us-east-1".into()),
-                dimensions: Some(vec![crate::cloud_parity::CloudAddedMetricDimension {
+                dimensions: Some(vec![crate::cloud_connections::CloudAddedMetricDimension {
                     name: "InstanceId".into(),
                     value: "i-0000000000000001".into(),
                 }]),
@@ -2490,7 +2490,7 @@ mod tests {
             azure_resource_id: None,
             account_id: Some("111111111111".into()),
             region: Some("us-east-1".into()),
-            dimensions: Some(vec![crate::cloud_parity::CloudAddedMetricDimension {
+            dimensions: Some(vec![crate::cloud_connections::CloudAddedMetricDimension {
                 name: "InstanceId".into(),
                 value: "i-0000000000000001".into(),
             }]),

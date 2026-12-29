@@ -2990,7 +2990,7 @@ async fn stream_keys_are_issued_and_rotated_for_aws_and_gcp_only() -> TestResult
     assert!(stored1.is_streaming);
     assert_eq!(
         stored1.stream_key_hash.as_deref(),
-        Some(ou_domain_core::cloud_parity::sha256_hex(key1).as_str())
+        Some(ou_domain_core::cloud_connections::sha256_hex(key1).as_str())
     );
 
     // AWS rotation: second key sets 24h previousKeyWorksUntil.

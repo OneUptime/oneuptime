@@ -43,13 +43,13 @@ use super::payload::{
     CloudMetric, CloudMetricDatapointSet, CloudMetricGroup, CloudMetricPoint, OtlpAttribute,
 };
 use super::windows::{metric_window, metric_window_policy, MetricWindow, GCP_METRIC_DELAY_MS};
+use crate::cloud_connections::CloudAddedMetric;
+use crate::cloud_connections::CLOUD_ADDED_METRIC_MAX_SPLIT_VALUES;
 use crate::cloud_costs::gcp::{
     classify, encode, google_reason, is_organization, named_projects, read_key, request,
     resolve_projects, sign_in,
 };
 use crate::cloud_costs::records::{organization_limit_warning, ReadBudget, ReadError};
-use crate::cloud_parity::CloudAddedMetric;
-use crate::cloud_parity::CLOUD_ADDED_METRIC_MAX_SPLIT_VALUES;
 use crate::cloud_savings::cloud::{
     answer_to, json_answer, scrub, Answer, CloudError, ConnectionSettings, FailureKind,
 };
@@ -1385,7 +1385,7 @@ pub async fn read_projects(ask: GcpReadAsk<'_>) -> Result<CloudReadResult, Cloud
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cloud_parity::CloudAddedMetric;
+    use crate::cloud_connections::CloudAddedMetric;
     use crate::cloud_savings::aws::AwsKeys;
     use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der};
     use aws_lc_rs::rsa::{KeySize, PrivateDecryptingKey};

@@ -445,9 +445,9 @@ pub fn register_model_hooks_with_deps(
         "CloudCostView",
         Arc::new(crate::cloud_cost_groups::hooks::CloudCostViewMakesGroups),
     )?;
-    // Wire connection & credential hooks (`cloud_parity.rs`), then compose
+    // Wire connection, credential, notification-setting, and custom-channel hooks, then compose
     // delete-guard, cascade, and icon-publishing hooks on top via `register_additional`.
-    crate::cloud_parity::register_connection_and_credential_hooks(registry)?;
+    crate::cloud_connections::register_connection_and_credential_hooks(registry)?;
     register_delete_and_media_hooks_with_cache(registry, cache)?;
     register_product_analytics_hooks(registry, analytics_pool, saas_analytics)?;
     Ok(())
@@ -485,7 +485,7 @@ fn register_delete_and_media_hooks_with_cache(
     )?;
     registry.register_additional(
         "NetworkDeviceDiscoveryScan",
-        Arc::new(crate::network_parity::NetworkDiscoveryScanWakeProbeHooks::new(cache)),
+        Arc::new(crate::network_sites::NetworkDiscoveryScanWakeProbeHooks::new(cache)),
     )?;
     registry.register_additional("NetworkSiteType", Arc::new(NetworkSiteTypeDeleteHooks))?;
     registry.register_additional("NetworkSite", Arc::new(NetworkSiteDeleteHooks))?;

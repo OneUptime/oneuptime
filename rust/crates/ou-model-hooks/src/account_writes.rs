@@ -21,6 +21,7 @@
 //! What OneUptime writes itself (root: a reset link, single sign-on, SCIM, the Admin
 //! Dashboard's own routes) is not asked to confirm, and ends the same sessions.
 
+use crate::defaults::{PENDING_EMAIL, PENDING_EMAIL_EXPIRES};
 use crate::deps::{HookCache, ServerEmailStatus, UserSeatLimitChecker};
 use crate::js;
 use crate::resource_defaults::validate_new_password_for;
@@ -28,7 +29,6 @@ use crate::user_totp_auth::{
     assert_reauthenticated, count_verified_two_factor_methods, is_master_admin_two_factor_required,
     ReauthenticationPurpose,
 };
-use crate::wave4_defaults_and_checks::{PENDING_EMAIL, PENDING_EMAIL_EXPIRES};
 use async_trait::async_trait;
 use ou_db_pg::{
     find_table, AccessChange, AccessChangeAnnouncer, AccessChangeRelay, CarryForward, CreateBy,

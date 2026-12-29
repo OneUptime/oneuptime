@@ -41,9 +41,9 @@ use super::azure_metrics::{
     AZURE_MAX_RESOURCES_WITH_METRICS,
 };
 use super::payload::{build_metrics_payloads, count_points, CloudMetricGroup};
+use crate::cloud_connections::CloudAddedMetric;
 use crate::cloud_costs::azure_pacing::read_rate_limit;
 use crate::cloud_costs::records::ReadBudget;
-use crate::cloud_parity::CloudAddedMetric;
 use crate::cloud_savings::azure::{
     explain_expired_secret, is_guid, is_resource_id, sign_in, sign_in_for,
 };

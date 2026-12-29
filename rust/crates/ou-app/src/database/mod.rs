@@ -70,7 +70,7 @@ use ou_domain_core::hooks::{
 };
 use ou_domain_core::monitor_lifecycle::MonitorLifecycleHooks;
 use ou_domain_core::network_alert_policy_engine::MonitorPlanCheck;
-use ou_domain_core::network_parity::register_network_hooks_with_plans;
+use ou_domain_core::network_sites::register_network_hooks_with_plans;
 use ou_domain_core::saas_analytics::SaasAnalytics;
 use ou_domain_core::LiveDomainVerifier;
 use ou_domain_incidents::call_transcripts::{CallTranscripts, CallTranscriptsRelay};

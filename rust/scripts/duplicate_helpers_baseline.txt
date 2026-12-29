@@ -209,7 +209,7 @@ sha256_hex	ee/Rust/ou-ee/src/license/provider.rs	1
 sha256_hex	rust/crates/ou-agent/src/cloud_ai/aws.rs	1
 sha256_hex	rust/crates/ou-ai/src/external_mcp/mod.rs	1
 sha256_hex	rust/crates/ou-codegen/src/openapi.rs	1
-sha256_hex	rust/crates/ou-domain-core/src/cloud_parity/mod.rs	1
+sha256_hex	rust/crates/ou-domain-core/src/cloud_connections/mod.rs	1
 sha256_hex	rust/crates/ou-domain-core/src/github/oauth_state.rs	1
 sha256_hex	rust/crates/ou-domain-platform/src/data_security/ai/facts.rs	1
 sha256_hex	rust/crates/ou-domain-platform/src/oauth_state.rs	1
