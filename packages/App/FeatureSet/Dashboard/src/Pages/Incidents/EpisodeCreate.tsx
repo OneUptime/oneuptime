@@ -23,6 +23,11 @@ import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import FetchLabels from "../../Components/Label/FetchLabels";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
+import {
+  IsStateOffered,
+  useStatesForFormLabels,
+} from "../../Components/EventView/useOfferedStates";
+import { StateListType } from "Common/Utils/StateListType";
 import FetchOnCallDutyPolicies from "../../Components/OnCallPolicy/FetchOnCallPolicies";
 import FetchIncidentState from "../../Components/IncidentState/FetchIncidentState";
 import FetchIncidentSeverities from "../../Components/IncidentSeverity/FetchIncidentSeverity";
@@ -62,6 +67,10 @@ const EpisodeCreate: FunctionComponent<
   PageComponentProps
 > = (): ReactElement => {
   const translator: Translator = useTranslator();
+
+  // Initial State offers what the labels picked beside it allow (#13775).
+  const isStateOffered: IsStateOffered<IncidentEpisode> =
+    useStatesForFormLabels<IncidentEpisode>(StateListType.IncidentState);
   const roleAssignmentsRef: React.MutableRefObject<Array<RoleAssignment>> =
     useRef<Array<RoleAssignment>>([]);
 
@@ -163,6 +172,7 @@ const EpisodeCreate: FunctionComponent<
                   sort: {
                     order: SortOrder.Ascending,
                   },
+                  isOptionOffered: isStateOffered,
                 },
                 required: false,
                 placeholder: "Select Initial State",

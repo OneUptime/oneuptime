@@ -44,7 +44,8 @@ const SCHEMA_CHANGE_EVENTS: [&str; 5] = [
 ];
 /// How many issues a page holds when it does not say, and at most.
 const DEFAULT_ISSUES_PAGE: usize = 25;
-const MAX_ISSUES_PAGE: usize = 100;
+/// As many as "Select all" reads at once.
+const MAX_ISSUES_PAGE: usize = 1_000;
 /// The owner filter's value for what nobody owns.
 const NO_OWNER: &str = "none";
 /// The most owner rows read for one page.
@@ -55,13 +56,13 @@ const MAX_QUALITY_ALERTS_READ: i64 = 5_000;
 const MAX_REPORTS_READ: i64 = 1_000;
 
 /// What needs someone, with what it was worked out from (`readAttentionState`).
-struct State {
+pub(super) struct State {
     stores: Vec<StoreSummary>,
     late_tables: Vec<LateTable>,
-    attention: Attention,
+    pub(super) attention: Attention,
 }
 
-async fn read_state(
+pub(super) async fn read_state(
     service: &PgService,
     pool: &PgPool,
     scope: &ReadScope<'_>,
@@ -236,6 +237,7 @@ pub async fn overview(
             .map(AttentionItem::to_json)
             .collect::<Vec<_>>(),
         "attentionCount": attention.items.len(),
+        "dismissedAttentionCount": attention.dismissed.len(),
         "failingCheckCount": attention.failing_check_count,
         "setup": {
             "storeCount": watched.len(),
@@ -275,6 +277,7 @@ pub struct IssuesRequest {
     data_store_id: Option<Uuid>,
     owner: Option<String>,
     has_alert: Option<bool>,
+    is_dismissed: bool,
     skip: usize,
     limit: usize,
 }
@@ -323,12 +326,20 @@ impl IssuesRequest {
             Some(Some("none")) => Some(false),
             Some(_) => return refuse("Say whether an alert is open: \"open\" or \"none\"."),
         };
+        let is_dismissed = match given("isDismissed").map(Value::as_bool) {
+            None => false,
+            Some(Some(is_dismissed)) => is_dismissed,
+            Some(None) => {
+                return refuse("Say whether to list the dismissed issues: true or false.")
+            }
+        };
         let (skip, limit) = page_asked_for(body, DEFAULT_ISSUES_PAGE, MAX_ISSUES_PAGE);
         Ok(Self {
             kinds,
             data_store_id,
             owner,
             has_alert,
+            is_dismissed,
             skip,
             limit,
         })
@@ -442,14 +453,13 @@ type OwnersByKey = BTreeMap<OwnedBy, Vec<Owner>>;
 /// (`readOwners`). A kind whose owners the caller may not read leaves the whole answer unknown:
 /// no owner choices, and an owner filter that finds nothing, rather than every item called
 /// ownerless.
-async fn read_owners(
+async fn read_owners<'a>(
     service: &PgService,
-    items: &[AttentionItem],
+    items: impl Iterator<Item = &'a AttentionItem>,
     reader: &InteractionProps,
 ) -> Option<OwnersByKey> {
     // Every owned item is known to have none until a row says otherwise.
     let mut owners: OwnersByKey = items
-        .iter()
         .filter_map(owner_key)
         .map(|key| (key, Vec::new()))
         .collect();
@@ -581,7 +591,8 @@ async fn owner_rows(
     Ok(found.rows)
 }
 
-/// A page of what needs someone, worst first, filtered (`getIssues`).
+/// A page of what needs someone, or of what somebody dismissed, worst first, filtered
+/// (`getIssues`).
 pub async fn issues(
     service: &PgService,
     pool: &PgPool,
@@ -590,13 +601,19 @@ pub async fn issues(
     now: DateTime<Utc>,
 ) -> Result<Value, DbError> {
     let state = read_state(service, pool, scope, now).await?;
-    let items = &state.attention.items;
-    let owners = read_owners(service, items, scope.reader()).await;
+    let (open, dismissed) = (&state.attention.items, &state.attention.dismissed);
+    let items = if request.is_dismissed {
+        dismissed
+    } else {
+        open
+    };
+    // Of both lists: whoever is picked stays a choice once all of theirs are dismissed.
+    let owners = read_owners(service, open.iter().chain(dismissed), scope.reader()).await;
     let matching: Vec<&AttentionItem> = items
         .iter()
         .filter(|item| request.takes(item, &state.attention.store_by_check, owners.as_ref()))
         .collect();
-    // Everyone who owns one of the items, each once, by name.
+    // Everyone who owns something, each once, by name.
     let mut seen = HashSet::new();
     let mut choices: Vec<&Owner> = owners
         .iter()
@@ -614,6 +631,7 @@ pub async fn issues(
             .collect::<Vec<_>>(),
         "count": matching.len(),
         "totalCount": items.len(),
+        "dismissedCount": dismissed.len(),
         "skip": request.skip,
         "limit": request.limit,
         "stores": state.stores.iter().map(|store| &store.json).collect::<Vec<_>>(),
@@ -774,7 +792,7 @@ mod tests {
         );
         let asked = read(json!({
             "kinds": ["Table Late", "Something New"], "alert": "none", "owner": "none",
-            "dataStoreId": Uuid::nil().to_string(), "skip": 50, "limit": 500,
+            "dataStoreId": Uuid::nil().to_string(), "isDismissed": true, "skip": 50, "limit": 5_000,
         }));
         assert_eq!(
             asked.ok(),
@@ -783,8 +801,9 @@ mod tests {
                 data_store_id: Some(Uuid::nil()),
                 owner: Some("none".to_string()),
                 has_alert: Some(false),
+                is_dismissed: true,
                 skip: 50,
-                limit: 100,
+                limit: 1_000,
             })
         );
         // Only a kind this server does not know: nothing matches, rather than everything.
@@ -810,6 +829,10 @@ mod tests {
             (
                 json!({ "alert": true }),
                 "Say whether an alert is open: \"open\" or \"none\".",
+            ),
+            (
+                json!({ "isDismissed": "yes" }),
+                "Say whether to list the dismissed issues: true or false.",
             ),
         ] {
             assert_eq!(
@@ -874,6 +897,7 @@ mod tests {
                 data_product_id: None,
                 data_reconciliation_id: None,
                 alert: None,
+                dismissal: None,
             };
             item.data_asset_id = Some(id);
             item

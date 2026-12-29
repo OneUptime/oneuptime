@@ -28,6 +28,7 @@ import {
   useAlertNoteTemplates,
   useOptionalCurrentUserId,
 } from "../hooks/useIncidentCommanderExtras";
+import { useOfferedStates } from "../hooks/useOfferedStates";
 import {
   changeAlertEpisodeState,
   createAlertEpisodeNote,
@@ -333,6 +334,14 @@ export default function AlertEpisodeDetailScreen({
   const resolveState: AlertState | undefined = getResolvedState(states);
 
   const currentStateId: string | undefined = episode?.currentAlertState?._id;
+  // The project's states Change State lists for this episode.
+  const offeredStates: Array<AlertState> = useOfferedStates<AlertState>({
+    list: "alertEpisodes",
+    projectId,
+    recordId: episodeId,
+    states,
+    currentStateId,
+  });
   /*
    * Resolved: in the project's resolved state or in a state placed after
    * it ("Closed"), so there is nothing left to acknowledge or resolve
@@ -787,7 +796,7 @@ export default function AlertEpisodeDetailScreen({
       <CommanderActionGrid
         testID="alert-episode-commander-actions"
         items={[
-          ...(states && states.length > 1
+          ...(offeredStates.length > 1
             ? [
                 {
                   testID: "alert-episode-change-state-button",
@@ -1011,11 +1020,11 @@ export default function AlertEpisodeDetailScreen({
           setEditingMarkdownField(null);
         }}
       />
-      {states && states.length > 0 ? (
+      {offeredStates.length > 0 ? (
         <StatePickerSheet
           visible={stateSheetVisible}
           recordLabel="alert episode"
-          states={states}
+          states={offeredStates}
           currentStateId={currentStateId}
           isSubmitting={changingState}
           onSelectState={(stateId: string, stateName: string) => {

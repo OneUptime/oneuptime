@@ -32,6 +32,7 @@ import {
   useAlertNoteTemplates,
   useOptionalCurrentUserId,
 } from "../hooks/useIncidentCommanderExtras";
+import { useOfferedStates } from "../hooks/useOfferedStates";
 import { useAlertNotes } from "../hooks/useAlertNotes";
 import {
   changeAlertState,
@@ -324,6 +325,14 @@ export default function AlertDetailScreen({
   const resolveState: AlertState | undefined = getResolvedState(states);
 
   const currentStateId: string | undefined = alert?.currentAlertState?._id;
+  // The project's states Change State lists for this alert.
+  const offeredStates: Array<AlertState> = useOfferedStates<AlertState>({
+    list: "alerts",
+    projectId,
+    recordId: alertId,
+    states,
+    currentStateId,
+  });
   /*
    * Resolved: in the project's resolved state or in a state placed after
    * it ("Closed"), so there is nothing left to acknowledge or resolve
@@ -835,7 +844,7 @@ export default function AlertDetailScreen({
       <CommanderActionGrid
         testID="alert-commander-actions"
         items={[
-          ...(states && states.length > 1
+          ...(offeredStates.length > 1
             ? [
                 {
                   testID: "alert-change-state-button",
@@ -1139,11 +1148,11 @@ export default function AlertDetailScreen({
           setLabelsSheetVisible(false);
         }}
       />
-      {states && states.length > 0 ? (
+      {offeredStates.length > 0 ? (
         <StatePickerSheet
           visible={stateSheetVisible}
           recordLabel="alert"
-          states={states}
+          states={offeredStates}
           currentStateId={currentStateId}
           isSubmitting={changingState}
           onSelectState={(stateId: string, stateName: string) => {

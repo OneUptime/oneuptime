@@ -1,4 +1,5 @@
-//! Change State: into any later state of the project's own, which the card's buttons do not name.
+//! Change State: into any later state that is offered on the record, which the card's buttons do
+//! not name.
 
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_model_hooks::state_changes::state_tables;
@@ -114,9 +115,15 @@ impl FormAbout<'_> {
             .states(self.forms.service)
             .await
             .map_err(|error| unreadable(&error))?;
+        // A state for some labels alone is no choice for a record without them.
+        let not_offered = record
+            .states_not_offered(self.forms.service)
+            .await
+            .map_err(|error| unreadable(&error))?;
         let later: Vec<FormChoice> = states
             .into_iter()
             .filter(|state| project_states.may_move(record.state_id.as_deref(), &state.value))
+            .filter(|state| !not_offered.contains(&state.value.to_lowercase()))
             .collect();
         if later.is_empty() {
             return Err(ChatRefusal::Said(format!(

@@ -661,10 +661,14 @@ const language = LANGUAGES.includes(params.get("lang"))
 const stateMode = ["ongoing", "created"].includes(params.get("state"))
   ? params.get("state")
   : "resolved";
-// ?states=: states of the project's own among the built-in ones (#16340).
-const ownStatesMode = ["one", "many"].includes(params.get("states"))
+// ?states=: states of the project's own among the built-in ones (#16340, #13775).
+const ownStatesMode = ["one", "many", "certificates"].includes(
+  params.get("states"),
+)
   ? params.get("states")
   : "default";
+// ?labels=certificate: the records under test have the label those states are for.
+const isCertificateRecord = params.get("labels") === "certificate";
 const aiMode = params.get("ai") || "report";
 /*
  * ?ai=waiting / waiting-viewer: an investigation rule makes OneUptime AI wait
@@ -1413,6 +1417,7 @@ function label(number, name, color) {
     _id: ID.label(number),
     name,
     color: new Color(color),
+    isArchived: false,
   });
 }
 
@@ -1421,7 +1426,18 @@ const labels = {
   production: label(2, "env:production", "#059669"),
   payments: label(3, "team:payments", "#0891b2"),
   platform: label(4, "team:platform", "#7c3aed"),
+  // The label the steps of a certificate's renewal are for (?states=certificates).
+  ...(ownStatesMode === "certificates"
+    ? { certificate: label(5, "certificate", "#0d9488") }
+    : {}),
 };
+
+// The labels of a record under test: its own, and the certificate's (?labels=).
+function labelsUnderTest(...own) {
+  return isCertificateRecord && labels.certificate
+    ? [labels.certificate, ...own]
+    : own;
+}
 
 const monitorStatus = {
   operational: insert(MonitorStatus, {
@@ -1602,7 +1618,8 @@ const statusPages = {
  * A project's own states (?states=), each after the built-in state it is
  * placed under in the project's list. Their ids start after the built-in
  * ones', and every state's order is its place in the list, as the server
- * keeps it.
+ * keeps it. The steps of a certificate's renewal (certificates) are for the
+ * records with the label "certificate" alone; every other state is for all.
  */
 const OWN_EVENT_STATES = {
   default: [],
@@ -1617,6 +1634,26 @@ const OWN_EVENT_STATES = {
     },
     { after: "resolved", name: "Closed", color: "#4b5563" },
   ],
+  certificates: [
+    {
+      after: "acknowledged",
+      name: "CSR sent to customer",
+      color: "#8b5cf6",
+      onlyForLabels: [labels.certificate],
+    },
+    {
+      after: "acknowledged",
+      name: "Certificate received",
+      color: "#3b82f6",
+      onlyForLabels: [labels.certificate],
+    },
+    {
+      after: "acknowledged",
+      name: "Certificate deployed",
+      color: "#14b8a6",
+      onlyForLabels: [labels.certificate],
+    },
+  ],
 }[ownStatesMode];
 
 const OWN_MAINTENANCE_STATES = {
@@ -1626,6 +1663,8 @@ const OWN_MAINTENANCE_STATES = {
     { after: "scheduled", name: "Preparing", color: "#f97316" },
     { after: "ongoing", name: "Verifying", color: "#14b8a6" },
   ],
+  // An event's states are for every event.
+  certificates: [],
 }[ownStatesMode];
 
 function insertStates(modelType, prefixId, builtInStates, ownStates) {
@@ -2419,6 +2458,7 @@ const mainIncident = defineIncident({
     : "Checkout API p95 latency above 2s",
   description: MAIN_INCIDENT_DESCRIPTION,
   changeMonitorStatusTo: monitorStatus.degraded,
+  labels: labelsUnderTest(labels.checkout, labels.production),
   severity: incidentSeverities.sev2,
   createdAt: at("18:01"),
   impactStartedAt: at("17:58"),
@@ -2746,6 +2786,7 @@ const mainAlert = defineAlert({
   title: ALERT_TITLE,
   description:
     "payments-webhooks returned 5xx for 7.8% of payment provider callbacks over the last 5 minutes.",
+  labels: labelsUnderTest(labels.payments, labels.production),
   severity: alertSeverities.high,
   createdAt: at("18:06"),
   firstPagedAt: pagedMode === "paged" ? at("18:07") : undefined,
@@ -3611,7 +3652,7 @@ table(IncidentEpisode).push({
   incidentGroupingRuleId: incidentGroupingRule.id,
   isManuallyCreated: false,
   onCallDutyPolicies: [policies.checkout],
-  labels: [labels.checkout, labels.production],
+  labels: labelsUnderTest(labels.checkout, labels.production),
   assignedToUser: people.maya,
   assignedToUserId: people.maya.id,
   isVisibleOnStatusPage: !isPrivateMode,
@@ -3800,7 +3841,7 @@ table(AlertEpisode).push({
   alertGroupingRuleId: alertGroupingRule.id,
   isManuallyCreated: false,
   onCallDutyPolicies: [policies.payments],
-  labels: [labels.payments, labels.production],
+  labels: labelsUnderTest(labels.payments, labels.production),
   assignedToUser: people.alex,
   assignedToUserId: people.alex.id,
   isPrivate: false,
@@ -8171,6 +8212,26 @@ function startRunFromFeed(run) {
   }
 }
 
+/*
+ * What a form picked of another table - a severity, labels - is saved by its
+ * id alone, and the next read of the record names it in full, as the
+ * server's join does.
+ */
+function joinPicked(value) {
+  if (Array.isArray(value)) {
+    return value.map(joinPicked);
+  }
+  if (!(value instanceof BaseModel)) {
+    return value;
+  }
+  const picked = (tables.get(tableName(value.constructor))?.records || []).find(
+    (item) => {
+      return String(item._id) === String(value._id);
+    },
+  );
+  return picked || value;
+}
+
 ModelAPI.createOrUpdate = async (options) => {
   const modelName = tableName(options.modelType);
   const data = BaseModel.toJSON(options.model, options.modelType);
@@ -8210,7 +8271,7 @@ ModelAPI.createOrUpdate = async (options) => {
     if (edited) {
       for (const key of Object.keys(data)) {
         if (key !== "_id" && options.model[key] !== undefined) {
-          edited[key] = options.model[key];
+          edited[key] = joinPicked(options.model[key]);
         }
       }
       return new HTTPResponse(200, {}, {});

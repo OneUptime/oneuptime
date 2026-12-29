@@ -140,7 +140,12 @@ describe("fetchIncidentPostmortemActionItems", () => {
             _id: "item-2",
             title: "Alert on pool saturation",
             status: "Open",
+            priority: "High",
             dueDate: "2026-09-25T00:00:00Z",
+            link: {
+              _type: "URL",
+              value: "https://acme.atlassian.net/browse/OPS-12",
+            },
           },
           { _id: "item-3", title: "Something new", status: "InReview" },
         ],
@@ -160,12 +165,18 @@ describe("fetchIncidentPostmortemActionItems", () => {
       ["item-3", "Open"],
       ["item-1", "Done"],
     ]);
+    expect(items![0]).toMatchObject({
+      priority: "High",
+      link: "https://acme.atlassian.net/browse/OPS-12",
+    });
     expect(items![2]).toEqual({
       _id: "item-1",
       title: "Raise the pool limit",
       status: "Done",
+      priority: null,
       ownerUser: { _id: "user-1", name: "Alex Morgan" },
       dueDate: null,
+      link: null,
       closedAt: "2026-09-11T10:00:00Z",
     });
 
@@ -174,7 +185,37 @@ describe("fetchIncidentPostmortemActionItems", () => {
       "/api/incident-postmortem-action-item/get-list?skip=0&limit=50",
     );
     expect(bodyOf(0)["query"]).toEqual({ incidentId: "incident-1" });
+    expect(bodyOf(0)["select"]).toMatchObject({ priority: true, link: true });
     expect(call[2]).toEqual({ headers: { tenantid: "project-1" } });
+  });
+
+  test("asks a server older than priorities and links again without them, and still lists its items", async () => {
+    postMock()
+      .mockRejectedValueOnce(httpError(400))
+      .mockResolvedValueOnce({
+        data: {
+          data: [{ _id: "item-1", title: "Write the runbook", status: "Open" }],
+        },
+      });
+
+    await expect(
+      fetchIncidentPostmortemActionItems("project-1", "incident-1"),
+    ).resolves.toEqual([
+      {
+        _id: "item-1",
+        title: "Write the runbook",
+        status: "Open",
+        priority: null,
+        ownerUser: null,
+        dueDate: null,
+        link: null,
+        closedAt: null,
+      },
+    ]);
+    expect(postMock()).toHaveBeenCalledTimes(2);
+    expect(bodyOf(1)["query"]).toEqual({ incidentId: "incident-1" });
+    expect(bodyOf(1)["select"]).not.toHaveProperty("priority");
+    expect(bodyOf(1)["select"]).not.toHaveProperty("link");
   });
 
   test.each([403, 404])(
@@ -188,11 +229,12 @@ describe("fetchIncidentPostmortemActionItems", () => {
     },
   );
 
-  test("lets a server failure through", async () => {
+  test("lets a server failure through, and does not ask twice", async () => {
     postMock().mockRejectedValueOnce(httpError(502));
 
     await expect(
       fetchIncidentPostmortemActionItems("project-1", "incident-1"),
     ).rejects.toThrow("502");
+    expect(postMock()).toHaveBeenCalledTimes(1);
   });
 });

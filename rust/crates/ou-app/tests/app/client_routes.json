@@ -712,8 +712,7 @@
       "method": "POST",
       "path": "/api/alert-state/get-list",
       "callers": [
-        "packages/MobileApp/src/api/alertEpisodes.ts",
-        "packages/MobileApp/src/api/alerts.ts"
+        "packages/MobileApp/src/api/eventStates.ts"
       ]
     },
     {
@@ -1439,6 +1438,20 @@
     {
       "method": "POST",
       "path": "/api/data-observability/issues",
+      "callers": [
+        "packages/App/FeatureSet/Dashboard/src/Components/DataObservability/DataObservabilityApi.ts"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/data-observability/issues/dismiss",
+      "callers": [
+        "packages/App/FeatureSet/Dashboard/src/Components/DataObservability/DataObservabilityApi.ts"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/data-observability/issues/restore",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/DataObservability/DataObservabilityApi.ts"
       ]
@@ -2776,8 +2789,7 @@
       "method": "POST",
       "path": "/api/incident-state/get-list",
       "callers": [
-        "packages/MobileApp/src/api/incidentEpisodes.ts",
-        "packages/MobileApp/src/api/incidents.ts"
+        "packages/MobileApp/src/api/eventStates.ts"
       ]
     },
     {

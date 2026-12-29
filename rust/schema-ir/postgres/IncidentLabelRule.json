@@ -1040,6 +1040,54 @@
       "title": "Monitor Name Pattern"
     },
     {
+      "name": "monitorType",
+      "sqlType": "varchar",
+      "columnType": "Monitor Type",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateIncidentLabelRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadIncidentLabelRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditIncidentLabelRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Only trigger for incidents that affect a monitor of this type (for example, SSL Certificate or Ping). Leave empty to trigger for incidents with monitors of any type, or with none. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
+      "title": "Monitor Type"
+    },
+    {
       "name": "name",
       "sqlType": "varchar",
       "columnType": "Text",
@@ -1487,6 +1535,7 @@
     "incidentDescriptionPattern",
     "monitorNamePattern",
     "monitorDescriptionPattern",
+    "monitorType",
     "labelsToAdd",
     "inheritLabelsFromMonitors",
     "inheritLabelsFromHosts",

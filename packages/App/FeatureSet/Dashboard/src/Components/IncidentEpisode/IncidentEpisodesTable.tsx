@@ -358,6 +358,10 @@ const IncidentEpisodesTable: FunctionComponent<ComponentProps> = (
         ]}
         selectMoreFields={{
           episodeNumberWithPrefix: true,
+          // Change State offers a row the states for its labels.
+          labels: {
+            _id: true,
+          },
         }}
         columns={[
           {

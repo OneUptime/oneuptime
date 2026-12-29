@@ -302,6 +302,22 @@ async fn issues_are_filtered_and_paged() -> TestResult {
             refused("Name the kinds as a list.")
         )
     );
+
+    // Whoever owns something is a choice still once all of it is dismissed.
+    let ids: Vec<&Value> = all["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|item| &item["id"])
+        .collect();
+    platform
+        .ask(&ada, "/issues/dismiss", json!({ "issueIds": ids }))
+        .await?;
+    let none = platform.ask(&ada, "/issues", json!({})).await?;
+    assert_eq!(
+        (&none["count"], &none["dismissedCount"], &none["owners"]),
+        (&json!(0), &json!(6), &all["owners"])
+    );
     Ok(())
 }
 

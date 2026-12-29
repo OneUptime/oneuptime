@@ -27,7 +27,6 @@ import TelemetryViewer, {
   TELEMETRY_VIEWER_SELECT_PAGE_TEST_ID,
   TELEMETRY_VIEWER_SELECT_PAGE_WORDS_TEST_ID,
   TELEMETRY_VIEWER_SELECT_ROW_TEST_ID,
-  TelemetryViewerBulk,
 } from "../../../UI/Components/TelemetryViewer/TelemetryViewer";
 import { ButtonStyleType } from "../../../UI/Components/Button/Button";
 import {
@@ -35,6 +34,7 @@ import {
   BULK_ROW_SELECT_ALL_TEST_ID,
 } from "../../../UI/Components/BulkUpdate/BulkUpdateForm";
 import { EveryMatch } from "../../../UI/Components/BulkUpdate/BulkSelectAll";
+import { ListBulkActions } from "../../../UI/Components/BulkUpdate/useListSelection";
 import { withoutIsolateMarks } from "../../Helpers/IsolateMarks";
 import IconProp from "../../../Types/Icon/IconProp";
 import TimeRange from "../../../Types/Time/TimeRange";
@@ -92,7 +92,7 @@ const tableBulkActions: BulkActionProps<Row> = {
   ],
 };
 
-const listBulk: TelemetryViewerBulk<Row> = {
+const listBulk: ListBulkActions<Row> = {
   buttons: [],
   singularLabel: "Exception",
   pluralLabel: "Exceptions",
@@ -332,7 +332,7 @@ describe("every exception that matches, in the reader's words", () => {
 
   const resolved: Array<string> = [];
 
-  const matchingBulk: TelemetryViewerBulk<Row> = {
+  const matchingBulk: ListBulkActions<Row> = {
     ...listBulk,
     buttons: [
       {
@@ -503,7 +503,7 @@ describe("every exception that matches, in the reader's words", () => {
 describe("every exception that matches, while it reads and past the ceiling, in the reader's words", () => {
   const MATCHING: number = 12345;
 
-  function renderWith(bulk: TelemetryViewerBulk<Row>, total: number): void {
+  function renderWith(bulk: ListBulkActions<Row>, total: number): void {
     render(
       <TelemetryViewer<Row>
         items={ROWS}

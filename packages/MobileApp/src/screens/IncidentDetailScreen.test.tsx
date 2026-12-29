@@ -1203,8 +1203,10 @@ describe("The postmortem", () => {
           _id: "item-1",
           title: "Alert on pool saturation",
           status: "Open",
+          priority: "High",
           ownerUser: null,
           dueDate: null,
+          link: "https://acme.atlassian.net/browse/OPS-1234",
           closedAt: null,
         },
       ],
@@ -1222,6 +1224,9 @@ describe("The postmortem", () => {
     );
     expect(screen.getByText("The connection pool was exhausted.")).toBeTruthy();
     expect(screen.getByText("Alert on pool saturation")).toBeTruthy();
+    expect(
+      screen.getByRole("link", { name: "acme.atlassian.net/browse/OPS-1234" }),
+    ).toBeTruthy();
 
     await fireEvent.press(
       screen.getByRole("button", { name: "Open in Browser" }),

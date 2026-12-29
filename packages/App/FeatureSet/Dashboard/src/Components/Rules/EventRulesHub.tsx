@@ -240,6 +240,7 @@ const EventRulesHub: FunctionComponent<ComponentProps> = (
       monitorId: sampleMonitorId,
       monitorName: selectedMonitor?.name ?? sampleMonitorOption?.label,
       monitorDescription: selectedMonitor?.description,
+      monitorType: selectedMonitor?.monitorType,
       monitorLabelIds: selectedMonitor?.labelIds || [],
       labelIds: sampleLabelIds,
     };

@@ -71,7 +71,7 @@ const rowOf: RowOfFunction = (templateName: string): Array<string> => {
 
 describe("the Jira guide's settings", () => {
   test("the tables give each template's settings in the order the wizard asks for them", () => {
-    expect(JIRA_TEMPLATES).toHaveLength(17);
+    expect(JIRA_TEMPLATES).toHaveLength(19);
 
     for (const template of JIRA_TEMPLATES) {
       const asks: string = rowOf(template.name)[2] as string;
