@@ -63,7 +63,11 @@ import useTableScrollState, {
   isTableOverflowing,
 } from "./useTableScrollState";
 import { revealFromStickyEnd } from "./TableStickyEndFocus";
-import { DrawnTableColumns, getDrawnTableColumns } from "./FoldedColumns";
+import {
+  DrawnTableColumns,
+  getColumnsFoldingFirst,
+  getDrawnTableColumns,
+} from "./FoldedColumns";
 import {
   TABLE_NARROW_BELOW_WIDTH_IN_PX,
   TableFitStep,
@@ -611,9 +615,13 @@ const Table: TableFunction = <T extends GenericObject>(
   /*
    * How the table fits its box (TableFit): as rows; folded, its foldable
    * columns' values in other cells (in a box narrower than 48rem, and in
-   * any box the rows do not fit); or as cards - on a phone, and in a box
-   * narrower than 48rem that the rows do not fit even folded.
+   * any box the rows do not fit - there those that fold first go first);
+   * or as cards - on a phone, and in a box narrower than 48rem that the
+   * rows do not fit even folded.
    */
+  const columnsFoldingFirst: Columns<T> = getColumnsFoldingFirst<T>(
+    props.columns,
+  );
   const fit: UseTableFitResult = useTableFit({
     isPhone: isPhone,
     boxWidth: boxWidth,
@@ -621,13 +629,13 @@ const Table: TableFunction = <T extends GenericObject>(
     hasFoldableColumns: props.columns.some((column: Column<T>): boolean => {
       return Boolean(column.hideBelowLargeScreen);
     }),
+    hasColumnsFoldingFirst: columnsFoldingFirst.length > 0,
     columnsKey: columnsKey,
     rememberKey: props.columnWidthsKey || props.id,
   });
 
   // Each row a card of its column names over their values.
   const isMobile: boolean = fit.step === TableFitStep.Cards;
-  const isFolded: boolean = fit.step !== TableFitStep.Rows;
 
   /*
    * What is drawn: cards where the rows are cards, and - while the first
@@ -708,18 +716,15 @@ const Table: TableFunction = <T extends GenericObject>(
 
   /*
    * The columns drawn here: folded (TableFit), every one but those marked
-   * hideBelowLargeScreen, whose values the page's cells show in their own
-   * place then (useAreTableColumnsFolded). The CSV export keeps them all.
+   * hideBelowLargeScreen - or, a step before, but those that fold first -
+   * whose values other cells show in their own place then (foldInto,
+   * useAreTableColumnsFolded). The CSV export keeps them all.
    */
   const {
     columns: drawnColumns,
     areColumnsFolded,
     foldedColumns,
-  }: DrawnTableColumns<T> = getDrawnTableColumns<T>(
-    props.columns,
-    isFolded,
-    isMobile,
-  );
+  }: DrawnTableColumns<T> = getDrawnTableColumns<T>(props.columns, fit.step);
 
   /*
    * What a cell may ask of its table: which columns are drawn as columns
@@ -890,24 +895,33 @@ const Table: TableFunction = <T extends GenericObject>(
    * its columns in a card 48rem or wider, its rows scrolling as they always
    * did - Affected Resources made wider folded Severity, Duration, Labels
    * and Owners away under other cells, and the keyboard's focus went with
-   * the edge it was on. In a narrower card the table folds, and is drawn as
-   * cards, as any other. The widths kept are read as the table is
-   * measured, from their store: a width kept draws no row again
-   * (ColumnWidthsStore). The measuring calls the latest drawing's own.
+   * the edge it was on. Only a column that folds first folds even so, unless
+   * they sized that one: a list given one more column does not scroll for
+   * it. In a narrower card the table folds, and is drawn as cards, as any
+   * other. The widths kept are read as the table is measured, from their
+   * store: a width kept draws no row again (ColumnWidthsStore). The
+   * measuring calls the latest drawing's own.
    */
   const onCannotFit: (cannotFit: TableCannotFit) => void = (
     cannotFit: TableCannotFit,
   ): void => {
+    const widths: ColumnWidths = columnWidths.store.getWidths();
     const isSizedByPerson: boolean = Boolean(
-      isColumnResizeOn &&
-        hasDrawnColumnWidths(
-          columnWidths.store.getWidths(),
-          resizableDrawnColumnIds,
-        ),
+      isColumnResizeOn && hasDrawnColumnWidths(widths, resizableDrawnColumnIds),
     );
+    const isNextFoldingFirst: boolean =
+      fit.step === TableFitStep.Rows &&
+      columnsFoldingFirst.length > 0 &&
+      !hasDrawnColumnWidths(
+        widths,
+        columnsFoldingFirst.map((column: Column<T>): string => {
+          return columnIdByColumn.get(column) || "";
+        }),
+      );
 
     if (
       isSizedByPerson &&
+      !isNextFoldingFirst &&
       cannotFit.boxWidth >= TABLE_NARROW_BELOW_WIDTH_IN_PX
     ) {
       return;

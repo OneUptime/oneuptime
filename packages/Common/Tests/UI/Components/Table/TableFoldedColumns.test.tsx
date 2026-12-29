@@ -11,6 +11,7 @@ import {
   TABLE_FOLDED_COLUMNS_BELOW_WIDTH_IN_PX,
   getDrawnTableColumns,
 } from "../../../../UI/Components/Table/FoldedColumns";
+import { TableFitStep } from "../../../../UI/Components/Table/TableFit";
 import {
   useAreTableColumnsFolded,
   useIsTableCard,
@@ -166,13 +167,15 @@ describe("which columns a table draws", () => {
   test("from lg up, every column, as given", () => {
     const columns: Columns<Rule> = [column("Rule"), column("Severity", true)];
 
-    expect(getDrawnTableColumns<Rule>(columns, false)).toEqual({
+    expect(getDrawnTableColumns<Rule>(columns, TableFitStep.Rows)).toEqual({
       columns: columns,
       areColumnsFolded: false,
       foldedColumns: [],
     });
     // The same array: nothing new to lay out.
-    expect(getDrawnTableColumns<Rule>(columns, false).columns).toBe(columns);
+    expect(getDrawnTableColumns<Rule>(columns, TableFitStep.Rows).columns).toBe(
+      columns,
+    );
   });
 
   test("below lg, all but those marked, in their order - and it says one was left out", () => {
@@ -181,7 +184,10 @@ describe("which columns a table draws", () => {
     const count: Column<Rule> = column("Count", true);
     const seen: Column<Rule> = column("Last seen", true);
     const drawn: { columns: Columns<Rule>; areColumnsFolded: boolean } =
-      getDrawnTableColumns<Rule>([rule, count, data, seen], true);
+      getDrawnTableColumns<Rule>(
+        [rule, count, data, seen],
+        TableFitStep.Folded,
+      );
 
     expect(drawn.columns).toEqual([rule, data]);
     expect(drawn.areColumnsFolded).toBe(true);
@@ -190,7 +196,7 @@ describe("which columns a table draws", () => {
   test("below lg, a table with no such column draws them all and folds nothing", () => {
     const columns: Columns<Rule> = [column("Rule"), column("Data", false)];
     const drawn: { columns: Columns<Rule>; areColumnsFolded: boolean } =
-      getDrawnTableColumns<Rule>(columns, true);
+      getDrawnTableColumns<Rule>(columns, TableFitStep.Folded);
 
     expect(drawn.columns).toBe(columns);
     expect(drawn.areColumnsFolded).toBe(false);
