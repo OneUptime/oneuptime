@@ -7,7 +7,8 @@
  * Someone else can be writing it too (collaborator=bob): Bob Jones joins,
  * his cursor shows on the page in his colour with his name, and he types a
  * sentence into the postmortem as the page watches - his edits merged into
- * the page's as the real server merges them.
+ * the page's as the real server merges them. pasteAtTop is someone else's
+ * paste: paragraphs over what the reader has got to, all at once.
  */
 import * as Y from "yjs";
 import * as awarenessProtocol from "y-protocols/awareness";
@@ -262,9 +263,30 @@ export function createLiveDocument(options) {
     }, 400);
   };
 
+  const pasteAtTop = (paragraphs) => {
+    const before = Y.encodeStateVector(document);
+
+    document.transact(() => {
+      getDocumentFragment(document).insert(
+        0,
+        paragraphs.map((words) => {
+          const paragraph = new Y.XmlElement("paragraph");
+          paragraph.insert(0, [new Y.XmlText(words)]);
+          return paragraph;
+        }),
+      );
+    }, OTHERS);
+    broadcast(
+      PostmortemDocumentEventKind.Update,
+      bytesToBase64(Y.encodeStateAsUpdate(document, before)),
+      null,
+    );
+  };
+
   return {
     open: open,
     startCollaborator: startCollaborator,
+    pasteAtTop: pasteAtTop,
     getMarkdown: () => {
       return yDocToMarkdown(document);
     },

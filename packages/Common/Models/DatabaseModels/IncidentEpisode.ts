@@ -257,6 +257,7 @@ export default class IncidentEpisode extends BaseModel {
     title: "Episode Number",
     description: "Auto-incrementing episode number per project",
     serverOwned: ServerOwned.Always,
+    canReadOnRelationQuery: true,
   })
   public episodeNumber?: number = undefined;
 
@@ -281,6 +282,7 @@ export default class IncidentEpisode extends BaseModel {
     title: "Episode Number With Prefix",
     description: "Episode number with prefix (e.g., 'IE-42' or '#42')",
     computed: true,
+    canReadOnRelationQuery: true,
   })
   public episodeNumberWithPrefix?: string = undefined;
 

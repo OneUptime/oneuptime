@@ -1,11 +1,11 @@
-import ExecutionLogTimelineTable from "../../../Components/OnCallPolicy/ExecutionLogs/ExecutionLogsTimelineTable";
+import RunView from "../../../Components/OnCallPolicy/ExecutionLogs/RunView";
 import PageMap from "../../../Utils/PageMap";
 import RouteMap from "../../../Utils/RouteMap";
 import RouteParams from "../../../Utils/RouteParams";
 import PageComponentProps from "../../PageComponentProps";
 import ObjectID from "Common/Types/ObjectID";
 import Navigation from "Common/UI/Utils/Navigation";
-import React, { Fragment, FunctionComponent, ReactElement } from "react";
+import React, { FunctionComponent, ReactElement } from "react";
 
 const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
   const onCallDutyPolicyIdString: string | null = Navigation.getParamByName(
@@ -19,11 +19,7 @@ const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
 
   const modelId: ObjectID = Navigation.getLastParamAsObjectID();
 
-  return (
-    <Fragment>
-      <ExecutionLogTimelineTable onCallPolicyExecutionLogId={modelId} />
-    </Fragment>
-  );
+  return <RunView executionLogId={modelId} />;
 };
 
 export default Settings;

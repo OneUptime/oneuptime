@@ -45,21 +45,21 @@ import {
   viewBoxOfViewport,
   zoomOfViewport,
 } from "../../NetworkSite/Geo/GeoViewport";
+import { SITE_HEALTH_COLORS } from "../../NetworkSite/SiteHealth";
+import SiteHealthLegend from "../../NetworkSite/SiteHealthLegend";
 import {
   NETWORK_MAP_LABEL_FONT_SIZE,
-  NETWORK_MAP_LEGEND,
-  NetworkMapLegendEntry,
   NetworkMapMarker,
   NetworkMapSite,
   NetworkMapSiteInput,
   NetworkMapSitesResult,
-  NetworkMapStatusSummary,
   buildNetworkMapMarkers,
   countNetworkMapSitesInViewport,
+  describeNetworkMap,
   describeNetworkMapCoverage,
+  describeNetworkMapHealth,
   fitNetworkMapViewport,
   networkMapClusterCellSize,
-  networkMapStatusSummary,
   resolveNetworkMapMaxSites,
   toNetworkMapSites,
 } from "./NetworkMapWidgetData";
@@ -70,14 +70,16 @@ import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 
 /*
  * The Network Map widget: this project's network sites drawn on the world,
- * each marker colored by the monitor status rolled up onto its site.
+ * each marker colored by the monitor status rolled up onto its site, by the
+ * same rule and under the same legend as the full map's (SiteHealth).
  *
  * Deliberately a PICTURE rather than a place. The full Network Map page
  * (Pages/NetworkSite/NetworkMap) is a drill-down tool with its own zoom, pan
  * and hierarchy; a dashboard tile is glanced at from across a room, so this
  * one has no controls at all — it simply frames itself to the sites it drew
- * and says, in words above the map, how many of them are down. Clicking a
- * marker that stands for exactly one site opens that site.
+ * and says, in words above the map, how many of them are offline or
+ * degraded. Clicking a marker that stands for exactly one site opens that
+ * site.
  *
  * All of the geometry, clustering and color decisions live in the react-free
  * NetworkMapWidgetData module so they stay unit-testable; this file is the
@@ -201,8 +203,9 @@ const DashboardNetworkMapComponentElement: FunctionComponent<ComponentProps> = (
 
       /*
        * Filtering on the joined status rather than on a status id keeps the
-       * widget honest across projects: "down" means whatever that project
-       * marked as a non-operational state, not one hardcoded row.
+       * widget honest across projects: it goes by what that project marked as
+       * operational, not by one hardcoded row. "down" is what boards have
+       * saved for "Not operational only".
        */
       if (statusFilter === "down") {
         (query as Record<string, unknown>)["currentMonitorStatus"] = {
@@ -258,6 +261,7 @@ const DashboardNetworkMapComponentElement: FunctionComponent<ComponentProps> = (
               color: true,
               priority: true,
               isOperationalState: true,
+              isOfflineState: true,
             },
           },
           sort: {
@@ -334,10 +338,8 @@ const DashboardNetworkMapComponentElement: FunctionComponent<ComponentProps> = (
           statusName: row.currentMonitorStatus?.name as string,
           statusColor: color ? color.toString() : null,
           statusPriority: row.currentMonitorStatus?.priority as number,
-          isOperational:
-            typeof row.currentMonitorStatus?.isOperationalState === "boolean"
-              ? row.currentMonitorStatus.isOperationalState
-              : null,
+          isOperational: row.currentMonitorStatus?.isOperationalState,
+          isOffline: row.currentMonitorStatus?.isOfflineState,
         };
       }),
       // A site's missing name and status, and a default status, in the reader's words.
@@ -361,10 +363,6 @@ const DashboardNetworkMapComponentElement: FunctionComponent<ComponentProps> = (
     });
   }, [sites, viewport, showLabels, translator.language]);
 
-  const summary: NetworkMapStatusSummary = useMemo(() => {
-    return networkMapStatusSummary(sites);
-  }, [sites]);
-
   const coverage: string = useMemo(() => {
     return describeNetworkMapCoverage(
       {
@@ -387,12 +385,7 @@ const DashboardNetworkMapComponentElement: FunctionComponent<ComponentProps> = (
     return sites.map((site: NetworkMapSite): ReactElement => {
       const route: Route | undefined = getSiteRoute(site.id);
       const dotColor: string =
-        site.statusColor ||
-        (site.isOperational === false
-          ? "#ef4444"
-          : site.isOperational === true
-            ? "#10b981"
-            : "#9ca3af");
+        site.statusColor || SITE_HEALTH_COLORS[site.health];
 
       return (
         <tr
@@ -512,19 +505,7 @@ const DashboardNetworkMapComponentElement: FunctionComponent<ComponentProps> = (
           className="text-xs text-gray-500 tabular-nums flex-shrink-0"
           data-testid="network-map-widget-summary"
         >
-          {summary.down > 0
-            ? translator.translatePlural(
-                {
-                  one: "{{down}} down · {{count}} site",
-                  other: "{{down}} down · {{count}} sites",
-                },
-                summary.total,
-                { down: translator.formatNumber(summary.down) },
-              )
-            : translator.translatePlural(
-                { one: "{{count}} site", other: "{{count}} sites" },
-                summary.total,
-              )}
+          {describeNetworkMapHealth(sites, translator)}
         </span>
       </div>
 
@@ -545,15 +526,7 @@ const DashboardNetworkMapComponentElement: FunctionComponent<ComponentProps> = (
              * technology along with the rest of the subtree.
              */
             role="group"
-            aria-label={translator.translatePlural(
-              {
-                one: "World map of {{count}} network site, {{down}} of them down.",
-                other:
-                  "World map of {{count}} network sites, {{down}} of them down.",
-              },
-              summary.total,
-              { down: translator.formatNumber(summary.down) },
-            )}
+            aria-label={describeNetworkMap(sites, translator)}
             viewBox={viewBoxOfViewport(viewport)}
             preserveAspectRatio="xMidYMid meet"
             className="block w-full h-full"
@@ -616,7 +589,7 @@ const DashboardNetworkMapComponentElement: FunctionComponent<ComponentProps> = (
                       cx={marker.x}
                       cy={marker.y}
                       r={radius}
-                      fill={marker.color}
+                      fill={SITE_HEALTH_COLORS[marker.health]}
                       fillOpacity={0.85}
                       stroke="var(--ou-surface-primary, #ffffff)"
                       strokeWidth={1.25 / zoom}
@@ -644,7 +617,7 @@ const DashboardNetworkMapComponentElement: FunctionComponent<ComponentProps> = (
                         fontWeight={600}
                         style={{ pointerEvents: "none" }}
                       >
-                        {marker.count}
+                        {translator.formatNumber(marker.count)}
                       </text>
                     ) : (
                       <></>
@@ -732,33 +705,17 @@ const DashboardNetworkMapComponentElement: FunctionComponent<ComponentProps> = (
         </div>
       )}
 
-      <div className="flex items-center justify-between gap-2 mt-2 px-1">
-        <div className="flex items-center gap-2 flex-wrap min-w-0">
-          {NETWORK_MAP_LEGEND.map(
-            (entry: NetworkMapLegendEntry): ReactElement => {
-              return (
-                <span
-                  key={entry.key}
-                  className="inline-flex items-center gap-1 text-gray-500"
-                  style={{ fontSize: "10px" }}
-                >
-                  <span
-                    className="inline-block w-2 h-2 rounded-full"
-                    style={{ backgroundColor: entry.color }}
-                  ></span>
-                  {translator.translateText(entry.label)}
-                </span>
-              );
-            },
-          )}
-        </div>
+      <div className="mt-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-1">
+        <SiteHealthLegend
+          markers="sites"
+          className="min-w-0 text-xs text-gray-500"
+        />
         {/*
-         * In the gray a widget's summary line is read in: gray-300 at 10px
-         * was 1.5:1 on a light card, too faint to read (#7520).
+         * In the gray a widget's summary line is read in: gray-300 was
+         * 1.5:1 on a light card, too faint to read (#7520).
          */}
         <span
-          className="text-gray-500 tabular-nums flex-shrink-0"
-          style={{ fontSize: "10px" }}
+          className="min-w-0 text-xs text-gray-500 tabular-nums"
           data-testid="network-map-widget-coverage"
         >
           {coverage}

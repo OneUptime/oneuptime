@@ -835,6 +835,74 @@ describe("StatusPageLivePreview", () => {
     });
   });
 
+  /*
+   * As on the page itself: every bar as wide as the next, and every row's
+   * name and the dates under the list as wide as the bars (#14992).
+   */
+  test("lines every row and the dates up with day bars that are all as wide", async () => {
+    const statusPage: StatusPage = new StatusPage();
+    statusPage._id = STATUS_PAGE_ID.toString();
+    statusPage.name = "Acme Status";
+    statusPage.theme = StatusPageTheme.Light;
+
+    getItemMock.mockResolvedValue(statusPage);
+    getListMock.mockResolvedValue({ data: [], count: 0 });
+
+    render(
+      <StatusPageLivePreview statusPageId={STATUS_PAGE_ID} refreshToken={0} />,
+    );
+
+    const canvas: HTMLElement = await screen.findByTestId(
+      STATUS_PAGE_LIVE_PREVIEW_CANVAS_TEST_ID,
+    );
+    const strips: Array<HTMLElement> = Array.from(
+      canvas.querySelectorAll<HTMLElement>(".day-bars"),
+    );
+    const columns: Array<HTMLElement> = Array.from(
+      canvas.querySelectorAll<HTMLElement>(".day-bars-column"),
+    );
+
+    expect(strips.length).toBeGreaterThan(0);
+
+    for (const strip of strips) {
+      const bars: Array<HTMLElement> = Array.from(
+        strip.children,
+      ) as Array<HTMLElement>;
+
+      expect(
+        bars.map((bar: HTMLElement): string => {
+          return bar.style.getPropertyValue("--day-bar-index");
+        }),
+      ).toEqual(
+        bars.map((_bar: HTMLElement, index: number): string => {
+          return index.toString();
+        }),
+      );
+      expect(strip.style.getPropertyValue("--day-bars-count")).toBe(
+        bars.length.toString(),
+      );
+      expect(strip.closest(".day-bars-column")).not.toBeNull();
+    }
+
+    // One for each row and one for the dates, all measured alike.
+    const dates: HTMLElement = canvas.querySelector(
+      ".status-page-uptime-axis",
+    ) as HTMLElement;
+
+    expect(columns).toContain(dates);
+    expect(columns.length).toBeGreaterThan(strips.length);
+
+    for (const name of ["--day-bars-count", "--day-bars-gap-asked"]) {
+      expect(
+        new Set(
+          [...strips, ...columns].map((box: HTMLElement): string => {
+            return box.style.getPropertyValue(name);
+          }),
+        ).size,
+      ).toBe(1);
+    }
+  });
+
   test("renders straight uptime bars with whole-pixel gaps matching the public status page (#13513)", async () => {
     const statusPage: StatusPage = new StatusPage();
     statusPage._id = STATUS_PAGE_ID.toString();

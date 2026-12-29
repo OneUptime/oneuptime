@@ -138,8 +138,11 @@ pub(super) async fn splunk_hec_events(
     }
 
     let decoded = read_body_http(&headers, &body, LARGE_BODY_LIMIT, false).await?;
-    let events = read_events(&String::from_utf8_lossy(&decoded))?;
-    let (logs, metrics) = events_to_otlp(&events, &query, Utc::now()).map_err(splunk_too_large)?;
+    let read = || {
+        let events = read_events(&String::from_utf8_lossy(&decoded))?;
+        events_to_otlp(&events, &query, Utc::now()).map_err(splunk_too_large)
+    };
+    let (logs, metrics) = out_of_the_way(decoded.len(), read).await?;
 
     let payload_bytes = decoded.len() as u64;
     if !logs.resource_logs.is_empty() {
@@ -147,7 +150,7 @@ pub(super) async fn splunk_hec_events(
             &state,
             &policy,
             &headers,
-            &logs,
+            logs,
             payload_bytes,
             OverBudget::Dropped,
         )
@@ -159,7 +162,7 @@ pub(super) async fn splunk_hec_events(
             &state,
             &policy,
             &headers,
-            &metrics,
+            metrics,
             payload_bytes,
             OverBudget::Dropped,
         )
@@ -188,7 +191,9 @@ pub(super) async fn splunk_hec_raw(
     }
 
     let decoded = read_body_http(&headers, &body, LARGE_BODY_LIMIT, false).await?;
-    let logs = lines_to_otlp(&String::from_utf8_lossy(&decoded), &query, Utc::now())
+    let read = || lines_to_otlp(&String::from_utf8_lossy(&decoded), &query, Utc::now());
+    let logs = out_of_the_way(decoded.len(), read)
+        .await
         .map_err(splunk_too_large)?;
     if logs.resource_logs.is_empty() {
         return Ok(no_data());
@@ -197,7 +202,7 @@ pub(super) async fn splunk_hec_raw(
         &state,
         &policy,
         &headers,
-        &logs,
+        logs,
         decoded.len() as u64,
         OverBudget::Dropped,
     )

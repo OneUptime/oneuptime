@@ -1,7 +1,7 @@
 {
   "baseline": {
-    "keys": 70193,
-    "untranslated": 7317
+    "keys": 70544,
+    "untranslated": 7244
   },
   "sameAsEnglish": [
     "\"GET\"",
@@ -670,6 +670,7 @@
     "{{count}} mon",
     "{{count}} monitor",
     "{{count}} ms",
+    "{{count}} offline",
     "{{count}} pipeline",
     "{{count}} placement group",
     "{{count}} pod",

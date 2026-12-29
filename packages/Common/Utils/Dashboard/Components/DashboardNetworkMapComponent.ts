@@ -126,7 +126,8 @@ export default class DashboardNetworkMapComponentUtil extends DashboardBaseCompo
       section: FiltersSection,
       dropdownOptions: [
         { label: "All", value: "" },
-        { label: "Down only", value: "down" },
+        // Offline and degraded both. The value is what boards have saved.
+        { label: "Not operational only", value: "down" },
         { label: "Operational only", value: "operational" },
       ],
     });

@@ -264,11 +264,15 @@ describe("scheduled maintenance overview: header", () => {
     expect(changeState).toContain("onActionCompleteRef.current();");
   });
 
-  test("keeps the pinned action ids", () => {
-    const rawChangeState: string = readRawSource(...CHANGE_STATE_PATH);
-
-    expect(count(rawChangeState, 'id: "sm-mark-ongoing-btn"')).toBe(1);
-    expect(count(rawChangeState, 'id: "sm-mark-complete-btn"')).toBe(2);
+  /*
+   * Which states get a button is the rule every event's header shares, and
+   * so are the buttons' ids ("sm-mark-ongoing-btn", "sm-mark-complete-btn",
+   * EventHeaderStateActions).
+   */
+  test("takes its state buttons from the shared rule", () => {
+    expect(changeState).toContain(
+      "getEventHeaderStateActions({ kind: EventStateKind.ScheduledMaintenance,",
+    );
   });
 });
 

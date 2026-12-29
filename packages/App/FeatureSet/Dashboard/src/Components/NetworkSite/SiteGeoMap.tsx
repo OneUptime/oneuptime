@@ -32,7 +32,6 @@ import {
 import {
   BuildPinsResult,
   CONTAINER_SIDE_FACTOR,
-  ClusterColorKey,
   DEFAULT_MAP_LINK_COLOR,
   DrawableMapLink,
   MapMarker,
@@ -42,7 +41,7 @@ import {
   buildMapLinks,
   buildMapMarkers,
   buildPins,
-  GENERIC_SITE_TYPE_LABEL,
+  isGenericSiteTypeLabel,
   clusterCellSize,
   describeMapCoverage,
   layoutMapMarkers,
@@ -57,6 +56,13 @@ import {
   MapUnplacedSiteView,
   SiteMapMode,
 } from "./SiteHierarchyTypes";
+import {
+  SITE_HEALTH_COLORS,
+  SiteHealth,
+  compareSiteHealth,
+  siteHealthOf,
+} from "./SiteHealth";
+import SiteHealthLegend from "./SiteHealthLegend";
 import {
   GeometryFeature,
   getCachedGeometryFeatures,
@@ -135,26 +141,6 @@ import { JSONObject } from "Common/Types/JSON";
  * Map dashboard widget share one cache rather than fetching a copy each.
  */
 
-const CLUSTER_COLORS: Record<ClusterColorKey, string> = {
-  none: "#9ca3af", // gray-400
-  ok: "#10b981", // emerald-500
-  down: "#ef4444", // red-500
-  mixed: "#f59e0b", // amber-500
-};
-
-/*
- * Legend entries, in the order a reader scans for trouble: healthy first,
- * then the two degrees of "look at me", then the absence of data. The
- * labels describe what a marker of that color means for the sites under
- * it, which is also what decideClusterColorKey decides.
- */
-const LEGEND: Array<{ key: ClusterColorKey; label: string }> = [
-  { key: "ok", label: "Operational" },
-  { key: "mixed", label: "Degraded" },
-  { key: "down", label: "Offline" },
-  { key: "none", label: "No status" },
-];
-
 /*
  * What a line is drawn in once it has been quietened. A hairline is too
  * thin to read a colour off, and a red hairline beside a red marker reads
@@ -221,17 +207,10 @@ const storeMapLayers: (layers: MapLayerSettings) => void = (
   }
 };
 
-const dotColorForSite: (site: MapSiteView) => string = (
-  site: MapSiteView,
-): string => {
-  if (site.isOperational === false) {
-    return CLUSTER_COLORS["down"];
-  }
-  if (site.isOperational === true) {
-    return CLUSTER_COLORS["ok"];
-  }
-  return CLUSTER_COLORS["none"];
-};
+// A row of the picker.
+interface ClusterSite extends MapSiteView {
+  health: SiteHealth;
+}
 
 interface OpenCluster {
   // Cluster centre in viewBox coordinates — anchors the popover.
@@ -416,8 +395,7 @@ const MapModeSwitch: FunctionComponent<{
    * behaviour instead.
    */
   const translator: Translator = useTranslator();
-  const isGenericLabel: boolean =
-    props.childTypeLabel.toLowerCase() === GENERIC_SITE_TYPE_LABEL;
+  const isGenericLabel: boolean = isGenericSiteTypeLabel(props.childTypeLabel);
 
   const options: Array<{ value: SiteMapMode; label: string; hint: string }> = [
     {
@@ -431,10 +409,12 @@ const MapModeSwitch: FunctionComponent<{
       label: isGenericLabel
         ? translator.translateTemplate("Grouped")
         : pluralizeSiteType(props.childTypeLabel),
-      hint: translator.translateTemplate(
-        "One marker per {{siteType}} at this level",
-        { siteType: props.childTypeLabel.toLowerCase() },
-      ),
+      hint: isGenericLabel
+        ? translator.translateTemplate("One marker per site at this level")
+        : translator.translateTemplate(
+            "One marker per {{siteType}} at this level",
+            { siteType: props.childTypeLabel.toLowerCase() },
+          ),
     },
     {
       value: "all",
@@ -839,13 +819,18 @@ const SiteGeoMap: FunctionComponent<ComponentProps> = (
       ? subdivisionFeatures
       : [];
 
-  const siteById: Map<string, MapSiteView> = useMemo(() => {
-    const map: Map<string, MapSiteView> = new Map<string, MapSiteView>();
-    for (const site of props.sites) {
-      map.set(site.id, site);
-    }
-    return map;
-  }, [props.sites]);
+  // The sites of the open picker, the ones that need a look first.
+  const clusterSites: Array<ClusterSite> = useMemo(() => {
+    const ids: Set<string> = new Set<string>(openCluster?.ids);
+    return props.sites
+      .filter((site: MapSiteView): boolean => {
+        return ids.has(site.id);
+      })
+      .map((site: MapSiteView): ClusterSite => {
+        return { ...site, health: siteHealthOf(site) };
+      })
+      .sort(compareSiteHealth);
+  }, [props.sites, openCluster]);
 
   /*
    * Pan by dragging, zoom by wheel — the same interaction model, and the
@@ -1070,7 +1055,7 @@ const SiteGeoMap: FunctionComponent<ComponentProps> = (
                       { searchText: searchText },
                     )
                   : translator.translateText(
-                      "Every site at this level is operational, and so is every unit beneath them. Switch back to All to see the map.",
+                      "Nothing at this level is offline or degraded, and no unit beneath it is either. Switch back to All to see every site.",
                     )}
               </span>
             }
@@ -1191,14 +1176,18 @@ const SiteGeoMap: FunctionComponent<ComponentProps> = (
          */}
         <div className="mb-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
           <p className="text-xs text-gray-500" data-testid="site-geo-map-hint">
-            {props.mode === "grouped"
-              ? translator.translateTemplate(
-                  "Each marker is one {{siteType}} — click to open it.",
-                  { siteType: props.childTypeLabel.toLowerCase() },
-                )
-              : translator.translateText(
+            {props.mode === "all"
+              ? translator.translateText(
                   "Each marker is one site. Nearby sites share a marker; zoom in to separate them.",
-                )}
+                )
+              : isGenericSiteTypeLabel(props.childTypeLabel)
+                ? translator.translateText(
+                    "Each marker is one site — click to open it.",
+                  )
+                : translator.translateTemplate(
+                    "Each marker is one {{siteType}} — click to open it.",
+                    { siteType: props.childTypeLabel.toLowerCase() },
+                  )}
             {emphasisHint ? ` ${emphasisHint}` : ""}
           </p>
           <MapModeSwitch
@@ -1471,7 +1460,7 @@ const SiteGeoMap: FunctionComponent<ComponentProps> = (
                      * the reader points at the marker it explains.
                      */
                     const color: string = ink.isColored
-                      ? CLUSTER_COLORS[marker.colorKey]
+                      ? SITE_HEALTH_COLORS[marker.health]
                       : QUIET_LINE_COLOR;
                     const dot: { radius: number; haloRadius: number } =
                       positionAnchorDot(ink);
@@ -1540,7 +1529,7 @@ const SiteGeoMap: FunctionComponent<ComponentProps> = (
              */}
             <g>
               {placedMarkers.map((marker: PlacedMapMarker): ReactElement => {
-                const color: string = CLUSTER_COLORS[marker.colorKey];
+                const color: string = SITE_HEALTH_COLORS[marker.health];
                 /*
                  * Sized on screen, then converted for this zoom: the marker
                  * is UI, not geography, so it must not grow with the map.
@@ -1738,7 +1727,7 @@ const SiteGeoMap: FunctionComponent<ComponentProps> = (
                         fill="#ffffff"
                         style={{ pointerEvents: "none" }}
                       >
-                        {marker.count}
+                        {translator.formatNumber(marker.count)}
                       </text>
                     ) : (
                       <></>
@@ -2081,13 +2070,9 @@ const SiteGeoMap: FunctionComponent<ComponentProps> = (
                 </button>
               </div>
               <ul role="list" className="max-h-48 overflow-y-auto py-1">
-                {openCluster.ids.map((siteId: string): ReactElement | null => {
-                  const site: MapSiteView | undefined = siteById.get(siteId);
-                  if (!site) {
-                    return null;
-                  }
+                {clusterSites.map((site: ClusterSite): ReactElement => {
                   return (
-                    <li key={siteId}>
+                    <li key={site.id}>
                       <button
                         type="button"
                         className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm text-gray-700 hover:bg-gray-50 focus:bg-gray-50 focus:outline-none"
@@ -2098,12 +2083,14 @@ const SiteGeoMap: FunctionComponent<ComponentProps> = (
                         }
                         onClick={() => {
                           setOpenCluster(null);
-                          props.onSiteClick(siteId);
+                          props.onSiteClick(site.id);
                         }}
                       >
                         <span
                           className="h-2 w-2 flex-shrink-0 rounded-full"
-                          style={{ backgroundColor: dotColorForSite(site) }}
+                          style={{
+                            backgroundColor: SITE_HEALTH_COLORS[site.health],
+                          }}
                         />
                         <span className="truncate">{site.name}</span>
                       </button>
@@ -2123,29 +2110,10 @@ const SiteGeoMap: FunctionComponent<ComponentProps> = (
        * dot means, or how much of the network the map is actually showing.
        */}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-gray-100 px-3 py-2.5 sm:px-4">
-        <ul
-          role="list"
-          className="flex flex-wrap items-center gap-x-3 gap-y-1"
-          aria-label={translator.translateText("Marker color key")}
-        >
-          {LEGEND.map(
-            (entry: { key: ClusterColorKey; label: string }): ReactElement => {
-              return (
-                <li
-                  key={entry.key}
-                  className="flex items-center gap-1.5 text-xs text-gray-600"
-                >
-                  <span
-                    aria-hidden="true"
-                    className="h-2.5 w-2.5 flex-shrink-0 rounded-full ring-2 ring-white"
-                    style={{ backgroundColor: CLUSTER_COLORS[entry.key] }}
-                  />
-                  {translator.translateText(entry.label)}
-                </li>
-              );
-            },
-          )}
-        </ul>
+        <SiteHealthLegend
+          markers={props.mode === "grouped" ? "units" : "sites"}
+          className="text-xs text-gray-600"
+        />
 
         {/*
          * The shape key. Color says how it is doing; SHAPE says what it is —
@@ -2169,7 +2137,7 @@ const SiteGeoMap: FunctionComponent<ComponentProps> = (
               <span
                 aria-hidden="true"
                 className="h-2.5 w-2.5 flex-shrink-0 rounded-[3px] ring-2 ring-white"
-                style={{ backgroundColor: CLUSTER_COLORS["none"] }}
+                style={{ backgroundColor: SITE_HEALTH_COLORS.none }}
               />
               {translator.translateText("Group — opens")}
             </li>
@@ -2177,7 +2145,7 @@ const SiteGeoMap: FunctionComponent<ComponentProps> = (
               <span
                 aria-hidden="true"
                 className="h-2.5 w-2.5 flex-shrink-0 rounded-full ring-2 ring-white"
-                style={{ backgroundColor: CLUSTER_COLORS["none"] }}
+                style={{ backgroundColor: SITE_HEALTH_COLORS.none }}
               />
               {translator.translateText("Single site")}
             </li>
@@ -2249,12 +2217,12 @@ const SiteGeoMap: FunctionComponent<ComponentProps> = (
                 y1="9"
                 x2="16"
                 y2="4"
-                stroke={CLUSTER_COLORS["none"]}
+                stroke={SITE_HEALTH_COLORS.none}
                 strokeWidth="1.4"
                 strokeLinecap="round"
               />
-              <circle cx="3" cy="9" r="1.8" fill={CLUSTER_COLORS["none"]} />
-              <circle cx="18" cy="4" r="4" fill={CLUSTER_COLORS["none"]} />
+              <circle cx="3" cy="9" r="1.8" fill={SITE_HEALTH_COLORS.none} />
+              <circle cx="18" cy="4" r="4" fill={SITE_HEALTH_COLORS.none} />
             </svg>
             {translator.translateText(
               "Nudged apart — the line ends at the real spot",
@@ -2308,7 +2276,7 @@ const SiteGeoMap: FunctionComponent<ComponentProps> = (
               viewBox="0 0 24 12"
               className="h-3 w-6 flex-shrink-0"
             >
-              <circle cx="4" cy="6" r="3" fill={CLUSTER_COLORS["none"]} />
+              <circle cx="4" cy="6" r="3" fill={SITE_HEALTH_COLORS.none} />
               <line
                 x1="7"
                 y1="6"
