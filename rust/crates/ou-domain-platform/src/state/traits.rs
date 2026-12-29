@@ -534,7 +534,8 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
         expected_status: PlaybookRunStatus,
         updated: SecurityPlaybookRunRecord,
     ) -> StoreResult<bool>;
-    /// Inserts or overwrites a playbook run.
+    /// Inserts or overwrites a playbook run (test seeding only).
+    #[cfg(any(test, feature = "testkit"))]
     async fn upsert_playbook_run(&self, record: SecurityPlaybookRunRecord) -> StoreResult<()>;
     /// Looks up a blocklist feed by ID (unauthenticated firewall lookup). What it serves is read
     /// by [`Self::hold_blocklist_feed_to_protections`].

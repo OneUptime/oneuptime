@@ -558,8 +558,9 @@ pub struct IncidentsDomainState {
     pub oncall_store: Arc<dyn OnCallStore>,
     /// AI generation provider.
     pub ai_provider: Arc<dyn AiDraftProvider>,
-    /// Video call external transcript provider.
-    pub transcript_provider: Arc<dyn TranscriptProvider>,
+    /// Video call external transcript provider stub, for tests without a live [`CallTranscripts`].
+    #[cfg(any(test, feature = "testing"))]
+    pub transcript_provider: Option<Arc<dyn TranscriptProvider>>,
     /// Outbound notification & holiday refresh dispatcher.
     pub notification_dispatcher: Arc<dyn NotificationDispatcher>,
     /// `ENCRYPTION_SECRET`, which keys private title HMAC grouping keys - and signs page links
@@ -632,7 +633,7 @@ impl fmt::Debug for IncidentsDomainState {
 }
 
 /// What a server shares with the incidents and on-call routes: the cache every replica
-/// sees, and the audit log. [`IncidentsDomainState::new`] takes them, so a server's state
+/// sees, and the audit log. [`IncidentsDomainState::for_server`] takes them, so a server's state
 /// cannot be built without them.
 #[derive(Clone)]
 pub struct IncidentsSharedParts {
@@ -683,15 +684,16 @@ pub type InMemoryIncidentsBundle = (
 );
 
 impl IncidentsDomainState {
-    /// Builds a complete domain state from explicit trait implementations, with what the
-    /// server shares with it (`shared`: its cache and its audit log).
     #[allow(clippy::too_many_arguments)]
-    pub fn new(
+    fn build_state(
         auth_resolver: Arc<dyn AuthResolver>,
         incidents_store: Arc<dyn IncidentsStore>,
         oncall_store: Arc<dyn OnCallStore>,
         ai_provider: Arc<dyn AiDraftProvider>,
-        transcript_provider: Arc<dyn TranscriptProvider>,
+        call_transcripts: Option<CallTranscripts>,
+        #[cfg(any(test, feature = "testing"))] transcript_provider: Option<
+            Arc<dyn TranscriptProvider>,
+        >,
         notification_dispatcher: Arc<dyn NotificationDispatcher>,
         encryption_secret: impl Into<String>,
         clock: Arc<dyn DomainClock>,
@@ -710,6 +712,7 @@ impl IncidentsDomainState {
             incidents_store,
             oncall_store,
             ai_provider,
+            #[cfg(any(test, feature = "testing"))]
             transcript_provider,
             notification_dispatcher,
             encryption_secret: encryption_secret.into(),
@@ -730,10 +733,67 @@ impl IncidentsDomainState {
             extra_metadata: RwLock::new(BTreeMap::new()),
             setup_health: crate::setup_health::SetupHealthHub::default(),
             record_service: RwLock::new(None),
-            call_transcripts: RwLock::new(None),
+            call_transcripts: RwLock::new(call_transcripts),
             schedule_change_teller: RwLock::new(None),
             test_page_events: RwLock::new(None),
         })
+    }
+
+    /// Builds a production domain state wired with live [`CallTranscripts`] and what the server
+    /// shares with it (`shared`: its cache and its audit log).
+    #[allow(clippy::too_many_arguments)]
+    pub fn for_server(
+        auth_resolver: Arc<dyn AuthResolver>,
+        incidents_store: Arc<dyn IncidentsStore>,
+        oncall_store: Arc<dyn OnCallStore>,
+        ai_provider: Arc<dyn AiDraftProvider>,
+        call_transcripts: CallTranscripts,
+        notification_dispatcher: Arc<dyn NotificationDispatcher>,
+        encryption_secret: impl Into<String>,
+        clock: Arc<dyn DomainClock>,
+        shared: IncidentsSharedParts,
+    ) -> Arc<Self> {
+        Self::build_state(
+            auth_resolver,
+            incidents_store,
+            oncall_store,
+            ai_provider,
+            Some(call_transcripts),
+            #[cfg(any(test, feature = "testing"))]
+            None,
+            notification_dispatcher,
+            encryption_secret,
+            clock,
+            shared,
+        )
+    }
+
+    /// Builds a complete domain state from explicit trait implementations, for tests.
+    #[cfg(any(test, feature = "testing"))]
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        auth_resolver: Arc<dyn AuthResolver>,
+        incidents_store: Arc<dyn IncidentsStore>,
+        oncall_store: Arc<dyn OnCallStore>,
+        ai_provider: Arc<dyn AiDraftProvider>,
+        transcript_provider: Arc<dyn TranscriptProvider>,
+        notification_dispatcher: Arc<dyn NotificationDispatcher>,
+        encryption_secret: impl Into<String>,
+        clock: Arc<dyn DomainClock>,
+        shared: IncidentsSharedParts,
+    ) -> Arc<Self> {
+        Self::build_state(
+            auth_resolver,
+            incidents_store,
+            oncall_store,
+            ai_provider,
+            None,
+            Some(transcript_provider),
+            notification_dispatcher,
+            encryption_secret,
+            clock,
+            shared,
+        )
     }
 
     /// Convenience constructor wiring all in-memory reference stores & providers, for a

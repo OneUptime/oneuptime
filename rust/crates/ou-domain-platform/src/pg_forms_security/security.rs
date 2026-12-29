@@ -940,6 +940,7 @@ impl PgPlatformStore {
         Ok(result.rows_affected() == 1)
     }
 
+    #[cfg(any(test, feature = "testkit"))]
     pub(crate) async fn pg_upsert_playbook_run(
         &self,
         record: SecurityPlaybookRunRecord,
