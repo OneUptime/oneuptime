@@ -1907,6 +1907,14 @@ html.dark [data-ou-status-text] {
 }
 
 /*
+ * A tile washed in a colour someone picked (a Value widget that says DOWN in
+ * red): on the dark card the same colour's own wash there, as a Pill's is.
+ */
+html.dark [data-ou-status-wash] {
+  background-color: var(--ou-status-wash-dark) !important;
+}
+
+/*
  * An uptime bar keeps its colour exactly as picked: the recommended colours
  * are told apart by lightness, for people with red-green colour blindness,
  * and a lighter red would look like the orange beside it. A bar too dark to

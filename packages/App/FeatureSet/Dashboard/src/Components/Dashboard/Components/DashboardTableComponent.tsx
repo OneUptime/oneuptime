@@ -117,6 +117,8 @@ interface ValueColumn {
   factor: number;
   // The column's thresholds (issue #5231); null when it has none in force.
   thresholds: TableColumnThresholds | null;
+  // The words and colors its values show as (issue #22006); null for none.
+  valueMappings: DashboardValueMappings | null;
   /*
    * When false, the column is fetched but not rendered (lets formulas
    * reference the underlying metric variable without showing a column).
@@ -1194,6 +1196,9 @@ function resolveQueries(
           : getTableColumnDisplay({ columnUnit: column.unit });
       const thresholds: TableColumnThresholds | null =
         readTableColumnThresholds(column.thresholds);
+      const valueMappings: DashboardValueMappings | null = readValueMappings(
+        column.valueMappings,
+      );
       if (column.kind === TableColumnKind.Metric) {
         queryConfigs.push({
           metricAliasData: {
@@ -1233,6 +1238,7 @@ function resolveQueries(
           unit: display.unit,
           factor: display.factor,
           thresholds,
+          valueMappings,
           visible,
         });
       } else {
@@ -1255,6 +1261,7 @@ function resolveQueries(
           unit: display.unit,
           factor: display.factor,
           thresholds,
+          valueMappings,
           visible,
         });
       }
@@ -1297,6 +1304,7 @@ function resolveQueries(
       unit: legacyDisplay.unit,
       factor: legacyDisplay.factor,
       thresholds: null,
+      valueMappings: null,
       visible: true,
     });
   }
@@ -1331,6 +1339,7 @@ function resolveQueries(
         unit: legacyDisplay.unit,
         factor: legacyDisplay.factor,
         thresholds: null,
+        valueMappings: null,
         visible: true,
       });
     }
@@ -1348,6 +1357,7 @@ function resolveQueries(
         unit: undefined,
         factor: 1,
         thresholds: null,
+        valueMappings: null,
         visible: true,
       });
     }
