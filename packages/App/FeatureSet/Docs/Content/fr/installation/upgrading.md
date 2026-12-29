@@ -278,7 +278,7 @@ Revenir à la version que vous exécutiez avant une mise à niveau ramène le co
 
 Une version qui ne connaît pas encore ce qui suit le traite autrement. Occupez-vous-en avant de revenir en arrière :
 
-- **Les remplacements sur un seul planning d'astreinte** y valent pour toutes les politiques et tous les plannings : la personne qui remplace reçoit toutes les alertes de la personne absente, et une personne sautée sans remplaçant n'est plus alertée du tout jusqu'à la fin du remplacement. Supprimez ceux qui ne sont pas terminés sous **Remplacements** dans chaque planning, et ajoutez plutôt sur une politique ceux dont vous avez encore besoin.
+- **Les remplacements sur un seul planning d'astreinte** valent, dans une version antérieure à la 19.1.0, pour toutes les politiques et tous les plannings : la personne qui remplace reçoit toutes les alertes de la personne absente, et une personne sautée sans remplaçant n'est plus alertée du tout jusqu'à la fin du remplacement. Supprimez ceux qui ne sont pas terminés sous **Remplacements** dans chaque planning, et ajoutez plutôt sur une politique ceux dont vous avez encore besoin.
 
 #### Revenir en arrière sur Docker Compose
 

@@ -278,7 +278,7 @@ Das Zurückgehen auf das Release, das Sie vor einem Upgrade betrieben haben, set
 
 Ein Release, das Folgendes noch nicht kennt, behandelt es anders. Kümmern Sie sich darum, bevor Sie zurückgehen:
 
-- **Überschreibungen in einem einzelnen Bereitschaftsplan** gelten dort für jede Richtlinie und jeden Plan: Wer vertritt, bekommt alle Alarme der abwesenden Person, und wer ohne Vertretung übersprungen wird, wird bis zum Ende der Überschreibung gar nicht alarmiert. Löschen Sie unter **Überschreibungen** jedes Plans die, die noch nicht beendet sind, und fügen Sie die, die Sie weiter brauchen, stattdessen in einer Richtlinie hinzu.
+- **Überschreibungen in einem einzelnen Bereitschaftsplan** gelten in einem Release vor 19.1.0 für jede Richtlinie und jeden Plan: Wer vertritt, bekommt alle Alarme der abwesenden Person, und wer ohne Vertretung übersprungen wird, wird bis zum Ende der Überschreibung gar nicht alarmiert. Löschen Sie unter **Überschreibungen** jedes Plans die, die noch nicht beendet sind, und fügen Sie die, die Sie weiter brauchen, stattdessen in einer Richtlinie hinzu.
 
 #### Zurückgehen mit Docker Compose
 

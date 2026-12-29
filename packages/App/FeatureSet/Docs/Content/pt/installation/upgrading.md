@@ -278,7 +278,7 @@ Voltar para a versão que você executava antes de uma atualização faz o códi
 
 Uma versão que ainda não conhece o que segue trata isso de outra forma. Cuide disso antes de voltar:
 
-- **As substituições em um só agendamento de plantão** valem ali para todas as políticas e todos os agendamentos: quem cobre recebe todos os acionamentos da pessoa ausente, e uma pessoa pulada sem ninguém para cobrir não é acionada de forma alguma até a substituição terminar. Exclua as que ainda não terminaram em **Substituições** de cada agendamento, e adicione em uma política as de que você ainda precisa.
+- **As substituições em um só agendamento de plantão** valem em uma versão anterior à 19.1.0 para todas as políticas e todos os agendamentos: quem cobre recebe todos os acionamentos da pessoa ausente, e uma pessoa pulada sem ninguém para cobrir não é acionada de forma alguma até a substituição terminar. Exclua as que ainda não terminaram em **Substituições** de cada agendamento, e adicione em uma política as de que você ainda precisa.
 
 #### Voltar no Docker Compose
 

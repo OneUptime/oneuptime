@@ -278,7 +278,7 @@ På den stabile kanalen tilbyr [oppdateringssjekken](/docs/self-hosted/update-ch
 
 En utgivelse som ennå ikke kjenner det følgende, behandler det annerledes. Ta hånd om det før du går tilbake:
 
-- **Overstyringer på én vaktplan** gjelder der for alle policyer og alle vaktplaner: den som dekker, får alle tilkallingene til personen som er borte, og en person som hoppes over uten noen til å dekke, tilkalles ikke i det hele tatt før overstyringen slutter. Slett dem som ikke er slutt ennå, under **Overstyringer** på hver vaktplan, og legg i stedet til dem du fortsatt trenger, på en policy.
+- **Overstyringer på én vaktplan** gjelder i en utgivelse før 19.1.0 for alle policyer og alle vaktplaner: den som dekker, får alle tilkallingene til personen som er borte, og en person som hoppes over uten noen til å dekke, tilkalles ikke i det hele tatt før overstyringen slutter. Slett dem som ikke er slutt ennå, under **Overstyringer** på hver vaktplan, og legg i stedet til dem du fortsatt trenger, på en policy.
 
 #### Gå tilbake på Docker Compose
 

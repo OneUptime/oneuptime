@@ -278,7 +278,7 @@ Volver a la versión que ejecutaba antes de una actualización devuelve el códi
 
 Una versión que todavía no conoce lo siguiente lo trata de otra manera. Ocúpese de ello antes de volver atrás:
 
-- **Las sustituciones en una sola programación de guardia** valen allí para todas las políticas y programaciones: quien cubre recibe todos los avisos de la persona ausente, y una persona omitida sin nadie que la cubra no recibe ningún aviso hasta que termina la sustitución. Elimine las que no hayan terminado en **Sustituciones** de cada programación, y añada en una política las que aún necesite.
+- **Las sustituciones en una sola programación de guardia** valen en una versión anterior a la 19.1.0 para todas las políticas y programaciones: quien cubre recibe todos los avisos de la persona ausente, y una persona omitida sin nadie que la cubra no recibe ningún aviso hasta que termina la sustitución. Elimine las que no hayan terminado en **Sustituciones** de cada programación, y añada en una política las que aún necesite.
 
 #### Volver atrás en Docker Compose
 
