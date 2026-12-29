@@ -41,7 +41,7 @@ import {
  * (Components/Header/Header) and nav bar (Components/NavBar/NavBar), stacked
  * in Common's TopSection as the Dashboard's MasterPage stacks them - in a
  * project named "Acme Commerce Production" with 2 incidents and 3 alerts
- * nobody has acknowledged. The page's reading language is ?lang= (en, de, ar or fa:
+ * nobody has acknowledged. The page's reading language is ?lang= (en, de, fr, ar or fa:
  * the Arabic and Persian pages read right to left) and ?theme=dark draws it
  * dark, with the
  * Dashboard's own fonts, tailwind.config and Theme.css (server.js).
@@ -86,8 +86,8 @@ const query = new URLSearchParams(window.location.search);
 
 export const isHeaderMode = query.get("header") === "true";
 
-// The languages the header is drawn in here: one long, two right to left.
-const HEADER_LANGUAGES = ["en", "de", "ar", "fa"];
+// The languages the header is drawn in here: two long, two right to left.
+const HEADER_LANGUAGES = ["en", "de", "fr", "ar", "fa"];
 
 export const headerLanguage =
   isHeaderMode && HEADER_LANGUAGES.includes(query.get("lang"))
