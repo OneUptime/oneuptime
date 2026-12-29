@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1.7
 # Multi-arch image for `oneuptime/resource-ai-agent` running the unified Rust
-# `oneuptime-agent` binary with `--collector=resource-ai` on health port 3877.
+# `oneuptime-agent` binary with `--collector=resource-ai` on health port 3877:
+# the static program of rust/Dockerfile.oneuptime-agent and the Linux packages.
 #
 # Ships the exact CLIs its resource executors spawn (docker, govc, ceph,
 # nsenter) plus wget (for Compose health checks) and tini, and runs as numeric
@@ -8,11 +9,12 @@
 # have people give that user the files the agent reads, such as Ceph's keyring
 # (Compose files that mount a Docker/Podman socket or enter host namespaces
 # override `user: root`, matching the legacy image).
-ARG RUST_IMAGE=mirror.gcr.io/library/rust:1.100-bookworm
+ARG RUST_IMAGE=mirror.gcr.io/library/rust:1.100-alpine
 ARG DEBIAN_IMAGE=mirror.gcr.io/library/debian:bookworm-slim
 ARG GOLANG_IMAGE=mirror.gcr.io/library/golang:1.27.5-bookworm
 
 FROM ${RUST_IMAGE} AS builder
+RUN apk add --no-cache musl-dev gcc g++ cmake make perl linux-headers
 WORKDIR /src
 COPY rust/ ./rust/
 WORKDIR /src/rust
@@ -47,6 +49,7 @@ RUN set -eu \
 # Pinned static Docker CLI (version + per-arch sha256) matching the legacy
 # ResourceAIAgent Dockerfile.
 FROM ${RUST_IMAGE} AS docker-cli
+RUN apk add --no-cache curl
 ARG TARGETARCH
 ARG DOCKER_VERSION=29.10.2
 ARG DOCKER_SHA256_AMD64=6813af07af22b513006ef8c5a06ce9de8e19342274fdd300999ebd11ef5501d9
