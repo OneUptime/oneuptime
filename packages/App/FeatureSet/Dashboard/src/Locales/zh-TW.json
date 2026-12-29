@@ -70597,5 +70597,11 @@
   "Deleted incident": "已刪除的事件",
   "Deleted incident episode": "已刪除的事件片段",
   "Deleted on-call policy": "已刪除的待命策略",
-  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "此探測器不會向網際網路上的任何網站詢問自己是否在線（PROBE_INTERNET_ACCESS_CHECK_ENABLED=false），因此它會如實回報每個失敗的檢查。"
+  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "此探測器不會向網際網路上的任何網站詢問自己是否在線（PROBE_INTERNET_ACCESS_CHECK_ENABLED=false），因此它會如實回報每個失敗的檢查。",
+  "{{count}} thread above": "上方 {{count}} 個討論串",
+  "{{count}} thread below": "下方 {{count}} 個討論串",
+  "{{count}} threads above": "上方 {{count}} 個討論串",
+  "{{count}} threads above_one": "上方 {{count}} 個討論串",
+  "{{count}} threads below": "下方 {{count}} 個討論串",
+  "{{count}} threads below_one": "下方 {{count}} 個討論串"
 }

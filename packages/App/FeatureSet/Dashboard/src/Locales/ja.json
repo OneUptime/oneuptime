@@ -70597,5 +70597,11 @@
   "Deleted incident": "削除されたインシデント",
   "Deleted incident episode": "削除されたインシデントエピソード",
   "Deleted on-call policy": "削除されたオンコールポリシー",
-  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "このプローブは、自分がオンラインかどうかをインターネット上のどのサイトにも問い合わせないため（PROBE_INTERNET_ACCESS_CHECK_ENABLED=false）、失敗したチェックをすべてそのまま報告します。"
+  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "このプローブは、自分がオンラインかどうかをインターネット上のどのサイトにも問い合わせないため（PROBE_INTERNET_ACCESS_CHECK_ENABLED=false）、失敗したチェックをすべてそのまま報告します。",
+  "{{count}} thread above": "上のスレッド {{count}} 件",
+  "{{count}} thread below": "下のスレッド {{count}} 件",
+  "{{count}} threads above": "上のスレッド {{count}} 件",
+  "{{count}} threads above_one": "上のスレッド {{count}} 件",
+  "{{count}} threads below": "下のスレッド {{count}} 件",
+  "{{count}} threads below_one": "下のスレッド {{count}} 件"
 }

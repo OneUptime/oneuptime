@@ -70597,5 +70597,11 @@
   "Deleted incident": "हटाई गई घटना",
   "Deleted incident episode": "हटाया गया घटना एपिसोड",
   "Deleted on-call policy": "हटाई गई ऑन-कॉल नीति",
-  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "यह प्रोब इंटरनेट की किसी भी साइट से नहीं पूछता कि वह ऑनलाइन है या नहीं (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), इसलिए यह हर विफल जाँच को जैसी है वैसी ही रिपोर्ट करता है।"
+  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "यह प्रोब इंटरनेट की किसी भी साइट से नहीं पूछता कि वह ऑनलाइन है या नहीं (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), इसलिए यह हर विफल जाँच को जैसी है वैसी ही रिपोर्ट करता है।",
+  "{{count}} thread above": "ऊपर {{count}} थ्रेड",
+  "{{count}} thread below": "नीचे {{count}} थ्रेड",
+  "{{count}} threads above": "ऊपर {{count}} थ्रेड",
+  "{{count}} threads above_one": "ऊपर {{count}} थ्रेड",
+  "{{count}} threads below": "नीचे {{count}} थ्रेड",
+  "{{count}} threads below_one": "नीचे {{count}} थ्रेड"
 }

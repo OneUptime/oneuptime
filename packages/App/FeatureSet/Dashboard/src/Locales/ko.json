@@ -70597,5 +70597,11 @@
   "Deleted incident": "삭제된 인시던트",
   "Deleted incident episode": "삭제된 인시던트 에피소드",
   "Deleted on-call policy": "삭제된 온콜 정책",
-  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "이 프로브는 자신이 온라인인지 인터넷의 어떤 사이트에도 묻지 않으므로(PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), 실패한 검사를 모두 그대로 보고합니다."
+  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "이 프로브는 자신이 온라인인지 인터넷의 어떤 사이트에도 묻지 않으므로(PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), 실패한 검사를 모두 그대로 보고합니다.",
+  "{{count}} thread above": "위에 스레드 {{count}}개",
+  "{{count}} thread below": "아래에 스레드 {{count}}개",
+  "{{count}} threads above": "위에 스레드 {{count}}개",
+  "{{count}} threads above_one": "위에 스레드 {{count}}개",
+  "{{count}} threads below": "아래에 스레드 {{count}}개",
+  "{{count}} threads below_one": "아래에 스레드 {{count}}개"
 }
