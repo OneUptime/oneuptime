@@ -70572,6 +70572,8 @@
   "Delivery Report Secret": "Zustellbericht-Geheimnis",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "Geben Sie diesen HTTPS-Endpunkt in Ihrem AWS-SNS-Themenabonnement für SMS-Zustellstatusereignisse ein.",
   "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Geben Sie diesen Webhook-Endpunkt in Ihrem Azure-Event-Grid-Abonnement für SMS-Zustellberichte ein.",
+  "(lasts {{duration}})": "(dauert {{duration}})",
+  "Check Turned Off": "Prüfung ausgeschaltet",
   "Is Subscribed to Reports": "Hat Berichte abonniert",
   "New email subscribers get reports only if they choose to. Current subscribers keep what they have.": "Neue E-Mail-Abonnenten erhalten Berichte nur, wenn sie sich dafür entscheiden. Für bestehende Abonnenten ändert sich nichts.",
   "New email subscribers get reports unless they choose not to. Current subscribers keep what they have.": "Neue E-Mail-Abonnenten erhalten Berichte, sofern sie sich nicht dagegen entscheiden. Für bestehende Abonnenten ändert sich nichts.",
@@ -70579,5 +70581,6 @@
   "Send reports to new subscribers": "Berichte an neue Abonnenten senden",
   "Subscribe to the Uptime Report": "Verfügbarkeitsbericht abonnieren",
   "Subscribed to the Uptime Report?": "Verfügbarkeitsbericht abonniert?",
-  "The report this status page emails on a schedule.": "Der Bericht, den diese Statusseite nach Zeitplan per E-Mail sendet."
+  "The report this status page emails on a schedule.": "Der Bericht, den diese Statusseite nach Zeitplan per E-Mail sendet.",
+  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "Diese Sonde fragt keine Website im Internet, ob sie online ist (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), daher meldet sie jede fehlgeschlagene Prüfung so, wie sie ist."
 }

@@ -70572,6 +70572,8 @@
   "Delivery Report Secret": "Секрет отчётов о доставке",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "Укажите эту HTTPS-конечную точку в подписке на тему AWS SNS для событий статуса доставки SMS.",
   "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Укажите эту вебхук-конечную точку в подписке Azure Event Grid для отчётов о доставке SMS.",
+  "(lasts {{duration}})": "(продлится {{duration}})",
+  "Check Turned Off": "Проверка выключена",
   "Is Subscribed to Reports": "Подписан на отчёты",
   "New email subscribers get reports only if they choose to. Current subscribers keep what they have.": "Новые подписчики email получают отчёты, только если сами это выберут. Для текущих подписчиков ничего не меняется.",
   "New email subscribers get reports unless they choose not to. Current subscribers keep what they have.": "Новые подписчики email получают отчёты, если не откажутся от них. Для текущих подписчиков ничего не меняется.",
@@ -70579,5 +70581,6 @@
   "Send reports to new subscribers": "Отправлять отчёты новым подписчикам",
   "Subscribe to the Uptime Report": "Подписаться на отчёт о доступности",
   "Subscribed to the Uptime Report?": "Подписан на отчёт о доступности?",
-  "The report this status page emails on a schedule.": "Отчёт, который эта страница статуса отправляет по email по расписанию."
+  "The report this status page emails on a schedule.": "Отчёт, который эта страница статуса отправляет по email по расписанию.",
+  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "Этот зонд не спрашивает ни у одного сайта в интернете, есть ли у него связь (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), поэтому он сообщает о каждой неудачной проверке как есть."
 }

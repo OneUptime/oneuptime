@@ -70572,6 +70572,8 @@
   "Delivery Report Secret": "Hemmelighet for leveringsrapporter",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "Skriv inn dette HTTPS-endepunktet i AWS SNS-emneabonnementet ditt for hendelser om SMS-leveringsstatus.",
   "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Skriv inn dette webhook-endepunktet i Azure Event Grid-abonnementet ditt for SMS-leveringsrapporter.",
+  "(lasts {{duration}})": "(varer {{duration}})",
+  "Check Turned Off": "Sjekken er slått av",
   "Is Subscribed to Reports": "Abonnerer på rapporter",
   "New email subscribers get reports only if they choose to. Current subscribers keep what they have.": "Nye e-postabonnenter får bare rapporter hvis de velger det. Ingenting endres for nåværende abonnenter.",
   "New email subscribers get reports unless they choose not to. Current subscribers keep what they have.": "Nye e-postabonnenter får rapporter med mindre de velger dem bort. Ingenting endres for nåværende abonnenter.",
@@ -70579,5 +70581,6 @@
   "Send reports to new subscribers": "Send rapporter til nye abonnenter",
   "Subscribe to the Uptime Report": "Abonner på oppetidsrapporten",
   "Subscribed to the Uptime Report?": "Abonnerer på oppetidsrapporten?",
-  "The report this status page emails on a schedule.": "Rapporten som denne statussiden sender på e-post etter en tidsplan."
+  "The report this status page emails on a schedule.": "Rapporten som denne statussiden sender på e-post etter en tidsplan.",
+  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "Denne sonden spør ingen nettsteder på internett om den er tilkoblet (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), så den rapporterer hver mislykket sjekk som den er."
 }

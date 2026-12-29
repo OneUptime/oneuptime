@@ -173,12 +173,13 @@ Valkey 宕机时，该页面无法列出进程，OneUptime 健康状况会把它
 
 ## 从你的网络向外的连接
 
-除非你更改设置，否则会建立以下四个连接：
+除非你更改设置，否则会建立以下五个连接：
 
 - 应用每天一次向 GitHub 的 API（`api.github.com`）询问是否有更新的版本。它还会读取 OneUptime 发布的安全公告，以便在某条公告影响你运行的版本时通知你的主管理员（[更新与安全检查](/docs/self-hosted/update-checks)）。要关闭它，请在 Helm Chart 中设置 `updateCheck.disabled: true`，或在 Docker Compose 的 `config.env` 中设置 `DISABLE_UPDATE_CHECK=true`。
 - 应用每天一次把你的安装地址和它运行的版本告诉 `oneuptime.com`，以便 OneUptime 知道哪些安装仍在运行存在安全问题的版本。不会发送任何关于你的用户、项目或监控数据的内容。要关闭它，请在 Helm Chart 中设置 `instanceCheckIn.disabled: true`，或在 Docker Compose 的 `config.env` 中设置 `DISABLE_INSTANCE_CHECK_IN=true`。
 - 勾选“通知我有关安全补丁和新版本”注册时（该选项默认已勾选），会把此人的姓名和邮箱、其填写的公司和电话号码，以及你的安装地址和版本发送到 `oneuptime.com`。在无法访问互联网的网络中，请取消勾选。关闭上面的每日调用后，表单不再提供此选项，也不会发送任何内容。
 - 在 Kubernetes 上，探测器在你集群自身的 DNS 之后会回退到公共解析器 `8.8.8.8` 和 `1.1.1.1`。将 `dnsConfig.nameservers` 设为 `[]`，即可让所有查询都留在你自己的 DNS 上。
+- 每个探测器会向 google.com、facebook.com、microsoft.com、youtube.com 和 apple.com 询问自己是否仍能访问互联网：启动时、每十分钟，以及对公网地址的检查失败之后（[探测器失去互联网访问时](/docs/probe/custom-probe#探测器失去互联网访问时)）。要关闭它，请在 Helm Chart 中设置 `probes.<name>.internetAccessCheckEnabled: false`，或在 Docker Compose 的 `config.env` 中设置 `GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false`。
 
 其他一切只有在你开启时才会向外连接，并且每一项都有一个页面列出需要放行的确切地址：
 

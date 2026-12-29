@@ -70572,6 +70572,8 @@
   "Delivery Report Secret": "送達報告密鑰",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "請在用於接收簡訊送達狀態事件的 AWS SNS 主題訂閱中輸入此 HTTPS 端點。",
   "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "請在用於接收簡訊送達報告的 Azure Event Grid 訂閱中輸入此 Webhook 端點。",
+  "(lasts {{duration}})": "（持續 {{duration}}）",
+  "Check Turned Off": "檢查已關閉",
   "Is Subscribed to Reports": "已訂閱報告",
   "New email subscribers get reports only if they choose to. Current subscribers keep what they have.": "新的電子郵件訂閱者只有自己選擇時才會收到報告。現有訂閱者不受影響。",
   "New email subscribers get reports unless they choose not to. Current subscribers keep what they have.": "新的電子郵件訂閱者會收到報告，除非他們選擇不接收。現有訂閱者不受影響。",
@@ -70579,5 +70581,6 @@
   "Send reports to new subscribers": "傳送報告給新訂閱者",
   "Subscribe to the Uptime Report": "訂閱可用率報告",
   "Subscribed to the Uptime Report?": "是否訂閱可用率報告？",
-  "The report this status page emails on a schedule.": "此狀態頁面依排程透過電子郵件寄送的報告。"
+  "The report this status page emails on a schedule.": "此狀態頁面依排程透過電子郵件寄送的報告。",
+  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "此探測器不會向網際網路上的任何網站詢問自己是否在線（PROBE_INTERNET_ACCESS_CHECK_ENABLED=false），因此它會如實回報每個失敗的檢查。"
 }

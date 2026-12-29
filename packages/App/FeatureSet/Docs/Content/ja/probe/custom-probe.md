@@ -587,6 +587,7 @@ Docker Engine 27 以降は、ネットワーク用の IPv6 サブネットを選
 | `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` | `25` | プローブが同時にポーリングするネットワークデバイスの数。多くのデバイスをポーリングするプローブでは値を上げてください。 |
 | `PROBE_MAX_CONCURRENT_TRACEROUTES` | `8` | ネットワークモニターのチェック失敗後にプローブが同時に実行するトレースルートの最大数、1 から 64 まで。 |
 | `PROBE_HOLD_RESULTS_WHEN_OFFLINE` | `true` | `false` にすると、プローブがそれまでのインターネット接続を失っている間も、公開アドレスのチェックの失敗をプローブの復帰まで保留せず、すべて報告します。 [プローブがインターネットに接続できなくなったとき](#プローブがインターネットに接続できなくなったとき) を参照してください。 |
+| `PROBE_INTERNET_ACCESS_CHECK_ENABLED` | `true` | インターネットに接続できないネットワークでは `false` にします。プローブは、自分がオンラインかどうかをインターネット上のどのサイトにも問い合わせなくなり、失敗したチェックをすべてそのまま報告します。 [プローブがインターネットに接続できなくなったとき](#プローブがインターネットに接続できなくなったとき) を参照してください。 |
 
 合成モニターが動作する上限 (同時に動く数、メモリ、ディスク) は [合成モニター](/docs/monitor/synthetic-monitor) のページにあります。
 
@@ -725,7 +726,9 @@ OneUptime がプローブに作業を渡していないために、プローブ�
 
 `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false` を設定すると、失敗したチェックをすべてそのまま報告します。エアギャップのネットワークにあるプローブのように、起動してからこれらのサイトに一度も接続できていないプローブは、結果を保留しません。これまでどおりすべてのチェックを報告します。
 
-セルフホストの OneUptime が動かすプローブでは、Docker Compose なら `config.env` に `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false`（`GLOBAL_PROBE_2_NAME` で名前を付けたプローブでは `GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE`）を設定して `npm start` を実行し、Helm チャートなら値に `probes.<name>.holdResultsWhenOffline: false` を設定して `helm upgrade` を実行します。
+インターネットから切り離したネットワークでは、`PROBE_INTERNET_ACCESS_CHECK_ENABLED=false` を設定してください。ファイアウォールに、これらのサイトに接続しようとする通信が現れなくなります。プローブは、起動時にも、十分ごとにも、チェックが失敗した後にも、どのサイトにも問い合わせません。ping を送れないプローブは、インターネット上のメールサーバーがポート 25 で応答しないと Google、Microsoft、Apple のメールサーバーも試しますが、それも行いません。失敗したチェックはすべてそのまま報告し、カスタムプローブのページの **インターネット接続** には **確認はオフ** と表示されます。
+
+セルフホストの OneUptime が動かすプローブでは、Docker Compose なら `config.env` に `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false`（`GLOBAL_PROBE_2_NAME` で名前を付けたプローブでは `GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE`）を設定して `npm start` を実行し、Helm チャートなら値に `probes.<name>.holdResultsWhenOffline: false` を設定して `helm upgrade` を実行します。`GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false` と `probes.<name>.internetAccessCheckEnabled: false` で、この確認を同じようにオフにできます。
 
 複数のプローブが同じモニターをチェックしている場合、OneUptime は、ほかのプローブが成功するチェックに失敗するプローブも示します。過去 10 分間にほかのプローブが稼働中と確認したモニターのうち 10 個以上について、そのチェックの 80% を超えて失敗している場合です。OneUptime のヘルスと、カスタムプローブのページの **ほかのプローブ** にそう表示されます。
 

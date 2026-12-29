@@ -70572,6 +70572,8 @@
   "Delivery Report Secret": "전송 보고서 비밀 키",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "SMS 전송 상태 이벤트를 받으려면 AWS SNS 주제 구독에 이 HTTPS 엔드포인트를 입력하세요.",
   "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "SMS 전송 보고서를 받으려면 Azure Event Grid 구독에 이 웹훅 엔드포인트를 입력하세요.",
+  "(lasts {{duration}})": "({{duration}} 동안)",
+  "Check Turned Off": "확인 꺼짐",
   "Is Subscribed to Reports": "보고서 구독",
   "New email subscribers get reports only if they choose to. Current subscribers keep what they have.": "새 이메일 구독자는 직접 선택한 경우에만 보고서를 받습니다. 현재 구독자에게는 변화가 없습니다.",
   "New email subscribers get reports unless they choose not to. Current subscribers keep what they have.": "새 이메일 구독자는 받지 않기로 선택하지 않는 한 보고서를 받습니다. 현재 구독자에게는 변화가 없습니다.",
@@ -70579,5 +70581,6 @@
   "Send reports to new subscribers": "새 구독자에게 보고서 보내기",
   "Subscribe to the Uptime Report": "가동률 보고서 구독",
   "Subscribed to the Uptime Report?": "가동률 보고서를 구독하나요?",
-  "The report this status page emails on a schedule.": "이 상태 페이지가 일정에 따라 이메일로 보내는 보고서입니다."
+  "The report this status page emails on a schedule.": "이 상태 페이지가 일정에 따라 이메일로 보내는 보고서입니다.",
+  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "이 프로브는 자신이 온라인인지 인터넷의 어떤 사이트에도 묻지 않으므로(PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), 실패한 검사를 모두 그대로 보고합니다."
 }
