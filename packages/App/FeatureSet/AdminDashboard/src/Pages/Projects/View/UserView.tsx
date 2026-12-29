@@ -34,6 +34,10 @@ import InvitationLinkModal, {
   getInvitationLinkRowAction,
 } from "Common/UI/Components/InvitationLink/InvitationLinkModal";
 import {
+  getAddToTeamDescription,
+  useJoinsWithoutInvitation,
+} from "Common/UI/Components/InvitationLink/JoinWithoutInvitation";
+import {
   MembersNotSignedUp,
   useMembersNotSignedUp,
 } from "Common/UI/Components/InvitationLink/MembersNotSignedUp";
@@ -62,6 +66,8 @@ const ProjectUserView: FunctionComponent = (): ReactElement => {
    * email goes out and hands the link over (#8192).
    */
   const cannotSendEmail: boolean = useServerCanSendEmail() === false;
+  // Whether people join at once here, with no invitation to accept (#14611).
+  const joinsWithoutInvitation: boolean = useJoinsWithoutInvitation();
 
   /*
    * A member whose invitation was accepted for them before they had an
@@ -308,9 +314,15 @@ const ProjectUserView: FunctionComponent = (): ReactElement => {
                    * A server that cannot send email says so, as every other
                    * invite form does (#8192).
                    */
-                  description: cannotSendEmail
-                    ? INVITATION_LINK_COPY.inviteDescriptionForAdmin
-                    : "Select the team you would like to add this user to.",
+                  description: getAddToTeamDescription({
+                    joinsWithoutInvitation: joinsWithoutInvitation,
+                    cannotSendEmail: cannotSendEmail,
+                    isMasterAdmin: true,
+                    inviteDescription:
+                      "Select the team you would like to add this user to.",
+                    joinDescription:
+                      "Select the team you would like to add this user to.",
+                  }),
                   fieldType: FormFieldSchemaType.Dropdown,
                   required: true,
                   fetchDropdownOptions: async (): Promise<
@@ -339,17 +351,22 @@ const ProjectUserView: FunctionComponent = (): ReactElement => {
                   },
                   placeholder: "Select Team",
                 },
-                {
-                  field: {
-                    hasAcceptedInvitation: true,
-                  },
-                  title: "Accept the invitation automatically",
-                  description:
-                    "Add this user as a member now, without waiting for them to accept.",
-                  fieldType: FormFieldSchemaType.Checkbox,
-                  required: false,
-                  defaultValue: false,
-                },
+                // Nothing to accept where people join at once.
+                ...(joinsWithoutInvitation
+                  ? []
+                  : [
+                      {
+                        field: {
+                          hasAcceptedInvitation: true,
+                        },
+                        title: "Accept the invitation automatically",
+                        description:
+                          "Add this user as a member now, without waiting for them to accept.",
+                        fieldType: FormFieldSchemaType.Checkbox,
+                        required: false,
+                        defaultValue: false,
+                      },
+                    ]),
               ]}
               showRefreshButton={true}
               deleteButtonText="Remove"

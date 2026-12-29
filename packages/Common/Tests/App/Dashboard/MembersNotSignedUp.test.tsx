@@ -129,6 +129,8 @@ type CapturedField = {
 };
 
 type CapturedTableProps = {
+  createVerb?: string | undefined;
+  createdVerb?: string | undefined;
   actionButtons?: Array<CapturedAction> | undefined;
   columns?: Array<CapturedColumn> | undefined;
   formFields?: Array<CapturedField> | undefined;
@@ -185,6 +187,8 @@ import Route from "../../../Types/API/Route";
 import URL from "../../../Types/API/URL";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
+import { JOIN_WITHOUT_INVITATION_COPY } from "../../../UI/Components/InvitationLink/JoinWithoutInvitation";
+import { standInForGlobalConfig } from "../../Helpers/GlobalConfigStandIn";
 import { getJestSpyOn } from "../../Spy";
 
 jest.setTimeout(30000);
@@ -242,6 +246,7 @@ beforeEach(() => {
   mockIsMasterAdmin = true;
   mockCanSendEmail = false;
   capturedTableProps = null;
+  standInForGlobalConfig();
 
   notSignedUpAnswer = async (): Promise<unknown> => {
     return new HTTPResponse<JSONObject>(
@@ -808,6 +813,90 @@ describe.each(PAGES)(
 );
 
 /*
+ * A server whose master admin has people added without an invitation
+ * (#14611). Both forms keep their button, Invite, and say that whoever they
+ * add joins: under the field they are picked with, and in the toast.
+ */
+describe.each([
+  {
+    form: "a person's Teams > Invite",
+    Page: UserViewTeams,
+    field: "Team",
+    invites: "Select the team you would like to add this user to.",
+    joins: "Select the team you would like to add this user to.",
+  },
+  {
+    form: "a team's Members > Invite",
+    Page: TeamViewMembers,
+    field: "Email",
+    invites: "We email them an invitation to this team.",
+    joins: JOIN_WITHOUT_INVITATION_COPY.joinDescription,
+  },
+])(
+  "$form where people join without an invitation",
+  ({
+    Page,
+    field,
+    invites,
+    joins,
+  }: {
+    form: string;
+    Page: FunctionComponent<PageComponentProps>;
+    field: string;
+    invites: string;
+    joins: string;
+  }) => {
+    test.each([
+      // [joins at once, server can send email, master admin, what the field says]
+      [false, true, false, invites],
+      [true, true, false, joins],
+      [true, true, true, joins],
+      // While it is not known whether email goes out, nothing is claimed.
+      [true, null, false, joins],
+      [
+        true,
+        false,
+        false,
+        JOIN_WITHOUT_INVITATION_COPY.joinWithoutEmailDescription,
+      ],
+      [
+        true,
+        false,
+        true,
+        JOIN_WITHOUT_INVITATION_COPY.joinWithoutEmailDescriptionForAdmin,
+      ],
+      [false, false, true, INVITATION_LINK_COPY.inviteDescriptionForAdmin],
+    ])(
+      "joins at once %p, can send %p, master admin %p: %p",
+      async (
+        joinsAtOnce: boolean,
+        canSendEmail: boolean | null,
+        isMasterAdmin: boolean,
+        words: string,
+      ) => {
+        mockCanSendEmail = canSendEmail;
+        mockIsMasterAdmin = isMasterAdmin;
+        standInForGlobalConfig({
+          addTeamMembersWithoutInvitation: joinsAtOnce,
+        });
+
+        await renderPage(Page);
+        await waitFor(() => {
+          expect(table().createdVerb).toBe(joinsAtOnce ? "Add" : undefined);
+        });
+
+        expect(
+          table().formFields?.find((candidate: CapturedField): boolean => {
+            return candidate.title === field;
+          })?.description,
+        ).toBe(words);
+        expect(table().createVerb).toBe("Invite");
+      },
+    );
+  },
+);
+
+/*
  * A person's Teams > Invite (#8192): it made a pending membership and said
  * nothing of the server not sending email.
  */
@@ -826,8 +915,8 @@ describe("a person's Teams > Invite", () => {
 
   test.each([
     // [server can send email, master admin, what the Team field says]
-    [false, true, SERVER_EMAIL_COPY.inviteEmailDescriptionForAdmin],
-    [false, false, SERVER_EMAIL_COPY.inviteEmailDescription],
+    [false, true, INVITATION_LINK_COPY.inviteDescriptionForAdmin],
+    [false, false, INVITATION_LINK_COPY.inviteDescription],
     [true, true, "Select the team you would like to add this user to."],
     [true, false, "Select the team you would like to add this user to."],
     [null, true, "Select the team you would like to add this user to."],

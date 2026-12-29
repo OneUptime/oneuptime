@@ -51,6 +51,10 @@ import { canReadInvitationEmailsNotSent } from "../../../Utils/InvitationEmailsN
 import InvitationLinkModal, {
   getInvitationLinkRowAction,
 } from "Common/UI/Components/InvitationLink/InvitationLinkModal";
+import {
+  getAddToTeamDescription,
+  useJoinsWithoutInvitation,
+} from "Common/UI/Components/InvitationLink/JoinWithoutInvitation";
 import { getResendInvitationRowAction } from "Common/UI/Components/InvitationLink/ResendInvitation";
 import {
   MembersNotSignedUp,
@@ -90,6 +94,8 @@ const TeamViewMembers: FunctionComponent<PageComponentProps> = (
    * the dialog says so, and a master admin is handed the link to send.
    */
   const serverEmail: ServerEmail = useServerEmail();
+  // Whether people join at once here, with no invitation to accept (#14611).
+  const joinsWithoutInvitation: boolean = useJoinsWithoutInvitation();
   const [invitationLinkFor, setInvitationLinkFor] = React.useState<{
     teamMemberId: ObjectID;
     // Their latest invitation email was not sent, on a server that sends email.
@@ -173,6 +179,7 @@ const TeamViewMembers: FunctionComponent<PageComponentProps> = (
         }
         name="Settings > Team > Member"
         createVerb={"Invite"}
+        createdVerb={joinsWithoutInvitation ? "Add" : undefined}
         isCreateable={!isPushGroupsManaged}
         isViewable={false}
         query={{
@@ -246,11 +253,12 @@ const TeamViewMembers: FunctionComponent<PageComponentProps> = (
               user: true,
             },
             title: "Email",
-            description: cannotSendEmail(serverEmail)
-              ? serverEmail.isMasterAdmin
-                ? SERVER_EMAIL_COPY.inviteEmailDescriptionForAdmin
-                : SERVER_EMAIL_COPY.inviteEmailDescription
-              : "We email them an invitation to this team.",
+            description: getAddToTeamDescription({
+              joinsWithoutInvitation: joinsWithoutInvitation,
+              cannotSendEmail: cannotSendEmail(serverEmail),
+              isMasterAdmin: serverEmail.isMasterAdmin,
+              inviteDescription: "We email them an invitation to this team.",
+            }),
             /*
              * The form's text box, which suggests the project's people as
              * it is typed in, each with where they stand for this team
