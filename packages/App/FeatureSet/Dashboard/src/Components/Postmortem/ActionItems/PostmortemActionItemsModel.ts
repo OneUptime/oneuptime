@@ -117,6 +117,33 @@ export function getActionItemLinkText(link: URL): string {
   return link.toString().replace(WEB_ADDRESS_SCHEME, "").replace(/\/$/, "");
 }
 
+// The longest end of an address that is read as a ticket's own number.
+const LONGEST_TICKET_NUMBER: number = 24;
+
+export interface ActionItemLinkTextParts {
+  start: string;
+  // The ticket's own number with the slash before it, or "".
+  end: string;
+}
+
+/*
+ * That address in two parts, for a line without the room for all of it: the
+ * line gives up the middle and keeps the ticket's own number at the end,
+ * "acme.atlassian.net/bro…/OPS-1234". An end too long to be a number
+ * ("problem_task.do?sys_id=9d385017c611…") stays with the rest, cut where
+ * the line ends.
+ */
+export function getActionItemLinkTextParts(
+  text: string,
+): ActionItemLinkTextParts {
+  const lastSlash: number = text.lastIndexOf("/");
+  const end: string = lastSlash > 0 ? text.slice(lastSlash) : "";
+
+  return end.length > 1 && end.length <= LONGEST_TICKET_NUMBER
+    ? { start: text.slice(0, lastSlash), end: end }
+    : { start: text, end: "" };
+}
+
 export interface ActionItemProgress {
   done: number;
   total: number;

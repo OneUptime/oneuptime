@@ -3,6 +3,7 @@ import {
   ActionItemDueState,
   getActionItemDueState,
   getActionItemLinkText,
+  getActionItemLinkTextParts,
   getActionItemMonitorName,
   getActionItemProgress,
   getUntrackedNoteItems,
@@ -133,6 +134,31 @@ describe("where an item's work is tracked", () => {
       "tracker.lan",
     );
   });
+
+  test.each([
+    [
+      "acme.atlassian.net/browse/OPS-1234",
+      "acme.atlassian.net/browse",
+      "/OPS-1234",
+    ],
+    [
+      "github.com/acme/payments/issues/482",
+      "github.com/acme/payments/issues",
+      "/482",
+    ],
+    // Too long an end to be a ticket's number: cut where the line ends.
+    [
+      "acme.service-now.com/problem_task.do?sys_id=9d385017c611228701d22104cc95c371",
+      "acme.service-now.com/problem_task.do?sys_id=9d385017c611228701d22104cc95c371",
+      "",
+    ],
+    ["tracker.lan", "tracker.lan", ""],
+  ])(
+    "gives up its middle where the line is short, not the ticket's number: %s",
+    (text: string, start: string, end: string) => {
+      expect(getActionItemLinkTextParts(text)).toEqual({ start, end });
+    },
+  );
 });
 
 describe("the note's items not tracked yet", () => {

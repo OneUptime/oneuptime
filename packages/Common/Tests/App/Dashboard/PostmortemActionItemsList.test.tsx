@@ -84,6 +84,7 @@ import PostmortemActionItemPriority from "../../../Types/Incident/PostmortemActi
 import PostmortemActionItemStatus from "../../../Types/Incident/PostmortemActionItemStatus";
 import ObjectID from "../../../Types/ObjectID";
 import { DropdownOption } from "../../../UI/Components/Dropdown/Dropdown";
+import { TABLE_EMPTY_VALUE_TEST_ID } from "../../../UI/Components/Table/TableEmptyValue";
 import ProjectUtil from "../../../UI/Utils/Project";
 
 const INCIDENT_ID: string = "22222222-2222-4222-8222-222222222222";
@@ -94,6 +95,8 @@ interface DrawnColumn {
   field: Record<string, unknown>;
   firstSortOrder?: SortOrder;
   hideOnMobile?: boolean;
+  hideBelowLargeScreen?: boolean;
+  foldInto?: string;
 }
 
 function item(
@@ -164,6 +167,20 @@ describe("the project's action items", () => {
     expect(priority.hideOnMobile).toBeUndefined();
   });
 
+  test("have the incident under the item where they do not fit their card, and keep the column they sort by", () => {
+    const { props } = draw();
+
+    expect(
+      (props["columns"] as Array<DrawnColumn>)
+        .filter((column: DrawnColumn): boolean => {
+          return Boolean(column.hideBelowLargeScreen);
+        })
+        .map((column: DrawnColumn): Array<string | undefined> => {
+          return [column.title, column.foldInto];
+        }),
+    ).toEqual([["Incident", "title"]]);
+  });
+
   test("are filtered by priority, among the other filters", () => {
     const { props } = draw();
     const filters: Array<{
@@ -189,7 +206,7 @@ describe("the project's action items", () => {
     ).toEqual(["High", "Medium", "Low"]);
   });
 
-  test("say how much each matters under its column, and nothing where nobody said", () => {
+  test("say how much each matters under its column, and leave the quiet dash where nobody said", () => {
     const { rows } = draw(
       item({ priority: PostmortemActionItemPriority.High }),
       item({}),
@@ -198,7 +215,13 @@ describe("the project's action items", () => {
     expect(within(rows[0]!).getByTestId("Priority")).toHaveTextContent(
       /^High$/,
     );
-    expect(within(rows[1]!).getByTestId("Priority")).toBeEmptyDOMElement();
+    for (const column of ["Priority", "Due Date"]) {
+      expect(
+        within(within(rows[1]!).getByTestId(column)).getByTestId(
+          TABLE_EMPTY_VALUE_TEST_ID,
+        ),
+      ).toBeInTheDocument();
+    }
   });
 
   test("open their ticket in a tab of its own, under their title", () => {

@@ -4111,9 +4111,12 @@ test.describe("action items", () => {
     );
     expect(linkBox!.height).toBeLessThan(24);
     expect(
-      await link.locator("bdi").evaluate((words: Element): boolean => {
-        return words.scrollWidth > words.clientWidth;
-      }),
+      await link
+        .locator("bdi > span")
+        .first()
+        .evaluate((words: Element): boolean => {
+          return words.scrollWidth > words.clientWidth;
+        }),
     ).toBe(isCutShort);
   }
 
@@ -4210,7 +4213,19 @@ test.describe("action items", () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await openItems(page);
 
-    await expectLinkOnItsLine(page, ARCHIVING, false);
+    // Cut in its middle: the ticket's number is what people look for.
+    await expectLinkOnItsLine(page, ARCHIVING, true);
+    const ticket: Locator = item(page, ARCHIVING).getByTestId(
+      "postmortem-action-item-link",
+    );
+    const linkBox: { x: number; width: number } | null =
+      await ticket.boundingBox();
+    const numberBox: { x: number; width: number } | null = await ticket
+      .getByText("/OPS-1234", { exact: true })
+      .boundingBox();
+    expect(numberBox!.x + numberBox!.width).toBeLessThanOrEqual(
+      linkBox!.x + linkBox!.width + 1,
+    );
     await expectLinkOnItsLine(page, PAGING, true);
     await expectNoSidewaysScroll(page);
     await cardScreenshot(page, "action-items-phone");
@@ -4256,12 +4271,30 @@ test.describe("action items", () => {
     ).toBeVisible();
   }
 
+  /*
+   * The list fits its card: every column's name is in sight, none of them
+   * under the row's View.
+   */
+  async function expectListToFitItsCard(page: Page): Promise<void> {
+    await expect
+      .poll(async (): Promise<number> => {
+        return page.getByTestId("table-scroll").evaluate((box: Element) => {
+          return box.scrollWidth - box.clientWidth;
+        });
+      })
+      .toBeLessThanOrEqual(1);
+  }
+
   test("Incidents -> Action Items: by due date, and by priority the most pressing first", async ({
     page,
   }: {
     page: Page;
   }) => {
     await openProjectItems(page);
+    await expectListToFitItsCard(page);
+    await expect(
+      page.getByRole("columnheader", { name: "Due Date" }),
+    ).toBeVisible();
 
     const rows: Locator = page.locator("tbody tr");
     await expect(rows).toHaveCount(5);
@@ -4274,6 +4307,11 @@ test.describe("action items", () => {
     );
     await expect(ticket).toHaveAttribute("href", TICKET);
     await expect(ticket).toHaveAttribute("target", "_blank");
+
+    // The incident sits under the item.
+    await expect(row(page, ARCHIVING).locator("td").nth(1)).toContainText(
+      "INC-",
+    );
 
     await expectNoSidewaysScroll(page);
     await screenshot(page, "action-items-list");
@@ -4289,6 +4327,15 @@ test.describe("action items", () => {
     await expect(rows.nth(4)).toContainText(GROWING);
     await screenshot(page, "action-items-list-by-priority");
 
+    // A wide screen has the room for a column of its own.
+    await page.setViewportSize({ width: 1920, height: 1000 });
+    await openProjectItems(page);
+    await expect(
+      page.getByRole("columnheader", { name: "Incident" }),
+    ).toBeVisible();
+    await expectListToFitItsCard(page);
+    await screenshot(page, "action-items-list-wide");
+
     // The list opens an item's postmortem, and its ticket only from its link.
     await expect(
       row(page, WEBHOOKS).getByRole("link", { name: WEBHOOKS }),
@@ -4303,9 +4350,11 @@ test.describe("action items", () => {
     await openProjectItems(page, "&theme=dark");
     await screenshot(page, "action-items-list-dark");
     await openProjectItems(page, "&lang=de");
+    await expectListToFitItsCard(page);
     await expectNoSidewaysScroll(page);
     await screenshot(page, "action-items-list-german");
     await openProjectItems(page, "&lang=fa");
+    await expectListToFitItsCard(page);
     await expectNoSidewaysScroll(page);
     await screenshot(page, "action-items-list-persian");
 

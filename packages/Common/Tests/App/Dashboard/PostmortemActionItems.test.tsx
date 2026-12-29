@@ -593,7 +593,12 @@ describe("how much one matters, and where its work is tracked", () => {
     expect(link).toHaveTextContent("tracker.example.com/browse/OPS-1234");
     // Cut short on one line rather than widening the row.
     expect(link).toHaveClass("max-w-full", "min-w-0");
-    expect(within(link).getByTitle(/OPS-1234$/)).toHaveClass("truncate");
+    const [start, end] = within(link).getByTitle(/OPS-1234$/).children;
+    expect(start).toHaveTextContent(/^tracker\.example\.com\/browse$/);
+    expect(start).toHaveClass("truncate");
+    // Never the ticket's number.
+    expect(end).toHaveTextContent(/^\/OPS-1234$/);
+    expect(end).toHaveClass("flex-shrink-0");
 
     expect(
       within(rowOf("Increase the connection pool")).getByTestId(

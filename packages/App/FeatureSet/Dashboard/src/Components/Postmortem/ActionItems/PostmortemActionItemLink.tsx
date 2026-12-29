@@ -3,13 +3,14 @@ import {
   POSTMORTEM_ACTION_ITEMS_TEST_IDS,
 } from "./PostmortemActionItemsCopy";
 import {
+  ActionItemLinkTextParts,
   getActionItemLinkText,
+  getActionItemLinkTextParts,
   readActionItemLink,
 } from "./PostmortemActionItemsModel";
 import URL from "Common/Types/API/URL";
 import IconProp from "Common/Types/Icon/IconProp";
 import Icon from "Common/UI/Components/Icon/Icon";
-import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
 import Link from "Common/UI/Components/Link/Link";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -23,7 +24,9 @@ export interface ComponentProps {
 /*
  * The way to where an action item's work is tracked - its issue in Jira, in
  * ServiceNow, wherever a team keeps them - in a tab of its own (#16786). One
- * line, cut short where there is no room for all of the address.
+ * line, cut short in the middle where there is no room for all of the
+ * address: the ticket's number at its end is what people look for. An
+ * address reads from left to right in every language.
  */
 const PostmortemActionItemLink: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
@@ -36,6 +39,7 @@ const PostmortemActionItemLink: FunctionComponent<ComponentProps> = (
   }
 
   const text: string = getActionItemLinkText(link);
+  const parts: ActionItemLinkTextParts = getActionItemLinkTextParts(text);
 
   return (
     <Link
@@ -52,7 +56,10 @@ const PostmortemActionItemLink: FunctionComponent<ComponentProps> = (
         <span className="sr-only">
           {translator.translateText(POSTMORTEM_ACTION_ITEMS_COPY.linkField)}
         </span>
-        <IsolatedText text={text} title={text} className="min-w-0 truncate" />
+        <bdi dir="ltr" title={text} className="flex min-w-0">
+          <span className="min-w-0 truncate">{parts.start}</span>
+          <span className="flex-shrink-0">{parts.end}</span>
+        </bdi>
       </>
     </Link>
   );
