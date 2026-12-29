@@ -2,20 +2,34 @@ import {
   ACTION_ITEM_MONITOR_QUERY_PARAM,
   ActionItemDueState,
   getActionItemDueState,
+  getActionItemLinkText,
   getActionItemMonitorName,
   getActionItemProgress,
   getUntrackedNoteItems,
   POSTMORTEM_ACTION_ITEM_SELECT,
   POSTMORTEM_ACTION_ITEM_TITLE_LIMIT,
+  readActionItemLink,
   readNewActionItemTitle,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Postmortem/ActionItems/PostmortemActionItemsModel";
+import {
+  POSTMORTEM_ACTION_ITEM_PRIORITY_COLORS,
+  POSTMORTEM_ACTION_ITEM_PRIORITY_OPTIONS,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/Postmortem/ActionItems/PostmortemActionItemPriorityPill";
 import {
   POSTMORTEM_ACTION_ITEM_STATUS_COLORS,
   POSTMORTEM_ACTION_ITEM_STATUS_OPTIONS,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Postmortem/ActionItems/PostmortemActionItemsTable";
 import IncidentPostmortemActionItem from "../../../Models/DatabaseModels/IncidentPostmortemActionItem";
-import { Gray500, Green, Yellow } from "../../../Types/BrandColors";
+import URL from "../../../Types/API/URL";
+import {
+  Gray500,
+  Green,
+  Orange500,
+  Yellow,
+  Yellow500,
+} from "../../../Types/BrandColors";
 import ColumnLength from "../../../Types/Database/ColumnLength";
+import PostmortemActionItemPriority from "../../../Types/Incident/PostmortemActionItemPriority";
 import PostmortemActionItemStatus from "../../../Types/Incident/PostmortemActionItemStatus";
 import { describe, expect, test } from "@jest/globals";
 
@@ -23,8 +37,8 @@ import { describe, expect, test } from "@jest/globals";
  * A postmortem's action items as the Postmortem page and Incidents > Action
  * Items read them (#6801): how many are done, what a new one's title is,
  * which of the note's items are not tracked yet, when one is overdue, what a
- * monitor made for one is called, and how the list names and colours the
- * statuses.
+ * monitor made for one is called, where one is tracked, and how the
+ * statuses and the priorities are named and coloured.
  */
 
 function item(
@@ -73,6 +87,51 @@ describe("a new action item's title", () => {
       ),
     ).toBeNull();
     expect(POSTMORTEM_ACTION_ITEM_TITLE_LIMIT).toBe(ColumnLength.LongText);
+  });
+});
+
+describe("where an item's work is tracked", () => {
+  const TICKET: string = "https://tracker.example.com/browse/OPS-1234";
+
+  // The same cases as the server's reader has (typed_values/address.rs).
+  test.each([
+    [TICKET, TICKET],
+    [` ${TICKET} `, TICKET],
+    [URL.fromString(TICKET), TICKET],
+    ["HTTP://tracker/browse/OPS-1", "http://tracker/browse/OPS-1"],
+    ["tracker.example.com/browse/OPS-1234", TICKET],
+  ])(
+    "is the http or https address of it: %s",
+    (value: unknown, address: string) => {
+      expect(readActionItemLink(value)?.toString()).toBe(address);
+    },
+  );
+
+  test.each([
+    undefined,
+    null,
+    "",
+    "  ",
+    "OPS-1234",
+    "tracker",
+    "not an address",
+    "https://",
+    "javascript:alert(1)",
+    "ftp://tracker.example.com/OPS-1234",
+    "mailto:ops@example.com",
+    "tel:+15555550123",
+    URL.fromStringLenient("https://-tracker.example.com/OPS-1"),
+  ])("is nothing for what no page is at: %s", (value: unknown) => {
+    expect(readActionItemLink(value)).toBeNull();
+  });
+
+  test("is shown by its address, without the scheme every link has", () => {
+    expect(getActionItemLinkText(URL.fromString(TICKET))).toBe(
+      "tracker.example.com/browse/OPS-1234",
+    );
+    expect(getActionItemLinkText(URL.fromString("http://tracker.lan"))).toBe(
+      "tracker.lan",
+    );
   });
 });
 
@@ -152,7 +211,9 @@ describe("what the page reads of each item", () => {
     expect(POSTMORTEM_ACTION_ITEM_SELECT).toMatchObject({
       title: true,
       status: true,
+      priority: true,
       dueDate: true,
+      link: true,
       closedAt: true,
       codeTaskId: true,
       ownerUser: { name: true, email: true, profilePictureId: true },
@@ -177,5 +238,30 @@ describe("the list's statuses", () => {
       [PostmortemActionItemStatus.Done]: Green,
       [PostmortemActionItemStatus.WontDo]: Gray500,
     });
+  });
+});
+
+describe("the priorities", () => {
+  test("are offered the most pressing first, by the names people read, each with its dot", () => {
+    expect(POSTMORTEM_ACTION_ITEM_PRIORITY_OPTIONS).toEqual([
+      {
+        label: "High",
+        value: PostmortemActionItemPriority.High,
+        color: Orange500,
+      },
+      {
+        label: "Medium",
+        value: PostmortemActionItemPriority.Medium,
+        color: Yellow500,
+      },
+      {
+        label: "Low",
+        value: PostmortemActionItemPriority.Low,
+        color: Gray500,
+      },
+    ]);
+    expect(Object.keys(POSTMORTEM_ACTION_ITEM_PRIORITY_COLORS)).toEqual(
+      Object.values(PostmortemActionItemPriority),
+    );
   });
 });

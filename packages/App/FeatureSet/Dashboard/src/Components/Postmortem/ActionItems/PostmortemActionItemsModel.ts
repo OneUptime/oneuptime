@@ -1,4 +1,6 @@
 import IncidentPostmortemActionItem from "Common/Models/DatabaseModels/IncidentPostmortemActionItem";
+import Protocol from "Common/Types/API/Protocol";
+import URL from "Common/Types/API/URL";
 import Select from "Common/Types/BaseDatabase/Select";
 import ColumnLength from "Common/Types/Database/ColumnLength";
 import PostmortemActionItemStatus, {
@@ -29,7 +31,9 @@ export const POSTMORTEM_ACTION_ITEM_SELECT: Select<IncidentPostmortemActionItem>
     title: true,
     description: true,
     status: true,
+    priority: true,
     dueDate: true,
+    link: true,
     closedAt: true,
     createdAt: true,
     codeTaskId: true,
@@ -69,6 +73,48 @@ export function readNewActionItemTitle(value: string): string | null {
   }
 
   return title;
+}
+
+// The most an action item's link holds, as the server keeps it.
+export const POSTMORTEM_ACTION_ITEM_LINK_LIMIT: number = 2048;
+
+const WEB_ADDRESS_SCHEME: RegExp = /^https?:\/\//i;
+
+/*
+ * Where an item's work is tracked: the http or https address of its issue,
+ * as the server keeps it, or nothing. Without a scheme it is an address only
+ * when its host has a dot: "OPS-1234" is an issue's number, and
+ * https://OPS-1234/ opens nothing.
+ */
+export function readActionItemLink(value: unknown): URL | null {
+  const text: string = value ? String(value).trim() : "";
+
+  if (!text) {
+    return null;
+  }
+
+  let link: URL;
+
+  try {
+    link = URL.fromString(text);
+  } catch {
+    return null;
+  }
+
+  if (link.protocol !== Protocol.HTTPS && link.protocol !== Protocol.HTTP) {
+    return null;
+  }
+
+  const host: string = link.hostname?.toString() || "";
+
+  return host && (WEB_ADDRESS_SCHEME.test(text) || host.includes("."))
+    ? link
+    : null;
+}
+
+// A link as its line shows it: its address without the scheme every link has.
+export function getActionItemLinkText(link: URL): string {
+  return link.toString().replace(WEB_ADDRESS_SCHEME, "").replace(/\/$/, "");
 }
 
 export interface ActionItemProgress {

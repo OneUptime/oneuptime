@@ -1403,7 +1403,7 @@ Text between the items.
             "/runbooks/pool",
             "mailto:ana@example.com",
             "javascript:alert",
-            "https://tracker.example.com:99999/OPS-12",
+            "https://-tracker.example.com/OPS-12",
             long.as_str(),
         ] {
             let note = format!("## Action Items\n- [ ] Raise the [pool limit]({link})");

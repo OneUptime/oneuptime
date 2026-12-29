@@ -36,6 +36,8 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  *     one step before it, connecting a repository;
  *   - what it became: its code task's stage, linked to the task, and its
  *     pull request;
+ *   - how much it matters and where its work is tracked, when somebody said
+ *     so, both set in its Edit dialog (#16786);
  *   - for someone who may only read: the list, locked, with no line to add;
  *   - a colleague's change reads the list again.
  */
@@ -158,9 +160,11 @@ import IncidentPostmortemActionItem from "../../../Models/DatabaseModels/Inciden
 import Monitor from "../../../Models/DatabaseModels/Monitor";
 import User from "../../../Models/DatabaseModels/User";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
+import URL from "../../../Types/API/URL";
 import { CodeTaskState, CodeTaskSummaryJSON } from "../../../Types/AI/CodeTask";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import OneUptimeDate from "../../../Types/Date";
+import PostmortemActionItemPriority from "../../../Types/Incident/PostmortemActionItemPriority";
 import PostmortemActionItemStatus from "../../../Types/Incident/PostmortemActionItemStatus";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
@@ -183,6 +187,7 @@ const ITEM_C: string = "33333333-3333-4333-8333-000000000003";
 const TASK_ID: string = "44444444-4444-4444-8444-000000000001";
 const REPOSITORY_ID: string = "55555555-5555-4555-8555-000000000001";
 const MONITOR_ID: string = "66666666-6666-4666-8666-000000000001";
+const TICKET: string = "https://tracker.example.com/browse/OPS-1234";
 
 let permissions: Array<Permission>;
 let items: Array<IncidentPostmortemActionItem>;
@@ -557,6 +562,170 @@ describe("an incident's action items", () => {
     await waitFor(() => {
       expect(getListMock.mock.calls.length).toBeGreaterThan(reads);
     });
+  });
+});
+
+describe("how much one matters, and where its work is tracked", () => {
+  test("are on its line, a closed one's too, and nothing is there when nobody said so", async () => {
+    items[0]!.priority = PostmortemActionItemPriority.Medium;
+    items[1]!.priority = PostmortemActionItemPriority.High;
+    items[1]!.link = URL.fromString(TICKET);
+    await drawn();
+    await waitFor(() => {
+      expect(rows()).toHaveLength(3);
+    });
+
+    const open: HTMLElement = rowOf("Alert on pool usage");
+    expect(
+      within(open).getByTestId(POSTMORTEM_ACTION_ITEMS_TEST_IDS.priority),
+    ).toHaveTextContent(/^High priority$/);
+
+    // The ticket, in a tab of its own, by its address without the scheme.
+    const link: HTMLElement = within(open).getByTestId(
+      POSTMORTEM_ACTION_ITEMS_TEST_IDS.link,
+    );
+    expect(link).toHaveAttribute("href", TICKET);
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(link).toHaveAttribute(
+      "rel",
+      expect.stringContaining("noopener") as never,
+    );
+    expect(link).toHaveTextContent("tracker.example.com/browse/OPS-1234");
+    // Cut short on one line rather than widening the row.
+    expect(link).toHaveClass("max-w-full", "min-w-0");
+    expect(within(link).getByTitle(/OPS-1234$/)).toHaveClass("truncate");
+
+    expect(
+      within(rowOf("Increase the connection pool")).getByTestId(
+        POSTMORTEM_ACTION_ITEMS_TEST_IDS.priority,
+      ),
+    ).toHaveTextContent("Medium priority");
+
+    const bare: HTMLElement = rowOf("Rewrite the auth service");
+    expect(
+      within(bare).queryByTestId(POSTMORTEM_ACTION_ITEMS_TEST_IDS.priority),
+    ).toBeNull();
+    expect(
+      within(bare).queryByTestId(POSTMORTEM_ACTION_ITEMS_TEST_IDS.link),
+    ).toBeNull();
+  });
+
+  async function openEdit(title: string): Promise<HTMLElement> {
+    const menu: HTMLElement = await openMore(title);
+
+    await act(async () => {
+      fireEvent.click(within(menu).getByText("Edit Action Item"));
+    });
+
+    return screen.findByRole("dialog");
+  }
+
+  async function save(dialog: HTMLElement): Promise<void> {
+    await act(async () => {
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: "Save Changes" }),
+      );
+    });
+  }
+
+  async function sentChange(): Promise<JSONObject> {
+    await waitFor(() => {
+      expect(updateByIdMock).toHaveBeenCalledTimes(1);
+    });
+
+    const [sent] = updateByIdMock.mock.calls[0] as unknown as [
+      { id: ObjectID; data: JSONObject },
+    ];
+
+    expect(sent.id.toString()).toBe(ITEM_B);
+    return sent.data;
+  }
+
+  test("are picked and written in Edit Action Item", async () => {
+    await drawn();
+    await waitFor(() => {
+      expect(rows()).toHaveLength(3);
+    });
+
+    const dialog: HTMLElement = await openEdit("Alert on pool usage");
+    const priority: HTMLElement = within(dialog).getByRole("combobox", {
+      name: /^Priority/,
+    });
+    expect(within(dialog).getByText("Not set")).toBeInTheDocument();
+
+    fireEvent.focus(priority);
+    fireEvent.keyDown(priority, { key: "ArrowDown" });
+    expect(
+      screen.getAllByRole("option").map((option: HTMLElement) => {
+        return option.textContent;
+      }),
+    ).toEqual(["High", "Medium", "Low"]);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("option", { name: "High" }));
+    });
+
+    fireEvent.change(within(dialog).getByRole("textbox", { name: /^Link/ }), {
+      target: { value: ` ${TICKET} ` },
+    });
+    await save(dialog);
+
+    const change: JSONObject = await sentChange();
+    expect(change["title"]).toBe("Alert on pool usage");
+    expect(change["priority"]).toBe("High");
+    expect(String(change["link"])).toBe(TICKET);
+    expect(change["description"]).toBeNull();
+  });
+
+  test("start from what the item has, and are taken off by emptying them", async () => {
+    items[1]!.priority = PostmortemActionItemPriority.Low;
+    items[1]!.link = URL.fromString(TICKET);
+    await drawn();
+    await waitFor(() => {
+      expect(rows()).toHaveLength(3);
+    });
+
+    const dialog: HTMLElement = await openEdit("Alert on pool usage");
+    const link: HTMLElement = within(dialog).getByRole("textbox", {
+      name: /^Link/,
+    });
+    expect(link).toHaveValue(TICKET);
+    expect(within(dialog).getByText("Low")).toBeInTheDocument();
+
+    const priority: HTMLElement = within(dialog).getByRole("combobox", {
+      name: /^Priority/,
+    });
+    await act(async () => {
+      fireEvent.keyDown(priority, { key: "Backspace" });
+    });
+    fireEvent.change(link, { target: { value: "" } });
+    await save(dialog);
+
+    const change: JSONObject = await sentChange();
+    expect(change["priority"]).toBeNull();
+    expect(change["link"]).toBeNull();
+  });
+
+  test("a ticket's number is no address: the dialog says what one is, and saves nothing", async () => {
+    await drawn();
+    await waitFor(() => {
+      expect(rows()).toHaveLength(3);
+    });
+
+    const dialog: HTMLElement = await openEdit("Alert on pool usage");
+    const link: HTMLElement = within(dialog).getByRole("textbox", {
+      name: /^Link/,
+    });
+
+    fireEvent.change(link, { target: { value: "OPS-1234" } });
+    fireEvent.blur(link);
+    await save(dialog);
+
+    expect(
+      await within(dialog).findByText(
+        "A link must be a full web address, starting with https:// or http://.",
+      ),
+    ).toBeInTheDocument();
+    expect(updateByIdMock).not.toHaveBeenCalled();
   });
 });
 

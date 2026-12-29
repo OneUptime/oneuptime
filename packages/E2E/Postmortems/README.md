@@ -8,7 +8,8 @@ npm run test-postmortems-ui
 ```
 
 `Postmortems/Fixture/server.js` bundles the real **Incidents → Postmortems**
-list, an incident's **Postmortem** page and **Incidents → Settings →
+list, an incident's **Postmortem** page, **Incidents → Action Items** and
+**Incidents → Settings →
 Postmortem Statuses** with the Dashboard's esbuild config, Tailwind, theme and
 font, over in-memory records, each page beside its real side menu. Only
 ModelAPI data access and the user's permission snapshot are replaced, and
@@ -58,6 +59,12 @@ hands the focus back to **Full Screen**; the page behind is covered and
 inert; the comments stay beside the postmortem as it scrolls; the words
 being read stay where they were on the screen, going in and coming out; a
 viewer reads it full screen too; and it fits a phone and dark mode.
+The action items under it (#16786, `items=1`): each item's priority as a quiet
+pill and the way to its ticket in a new tab, a long address cut to its line on a
+phone too; **Edit Action Item** picking a priority and taking the ticket's
+address, a ticket's number alone refused with what an address is; and
+**Incidents → Action Items** (`page=items`), by due date and, on the first click
+of **Priority**, the high ones first.
 On the settings page: the statuses in order
 with what each counts as, the built-in ones marked on their name's line, a
 status of the project's own and an archived one.
@@ -73,7 +80,9 @@ repository root: `list.png`, `list-not-started.png`, `row-status-menu.png`,
 `tab-full-screen-phone.png`, `tab-full-screen-dark.png`,
 `tab-empty.png`, `tab-phone.png`, `tab-dark.png`, `tab-german.png`,
 `tab-owners-add-list.png`,
-`tab-owners-added.png`, `tab-owners-add-list-phone.png`, `settings.png` and
+`tab-owners-added.png`, `tab-owners-add-list-phone.png`, `action-items.png`,
+`action-item-edit.png`, `action-items-list.png` and their other views (`-phone`,
+`-dark`, `-german`, `-persian`), `settings.png` and
 `settings-custom.png`. The records in them
 are made up. These screenshots verify the production UI; they do not
 demonstrate database persistence or the moves the server makes on its own,

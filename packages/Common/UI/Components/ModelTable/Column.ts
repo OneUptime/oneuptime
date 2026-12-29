@@ -1,5 +1,6 @@
 import AlignItem from "../../Types/AlignItem";
 import SelectEntityField from "../../Types/SelectEntityField";
+import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import FieldType from "../Types/FieldType";
 import AnalyticsBaseModel from "../../../Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
@@ -62,6 +63,13 @@ export default interface Columns<
   wrapMaxWidthClassName?: string | undefined;
   colSpan?: number | undefined;
   disableSort?: boolean;
+  /*
+   * The way the list runs on this column's first click (see the Table
+   * Column of the same name): descending for a priority, the most pressing
+   * first. A severity, a state or a status, a related record of its own,
+   * goes worst first without it (ColumnSort's RelationColumnSort).
+   */
+  firstSortOrder?: SortOrder | undefined;
   description?: string | undefined;
   /*
    * What the column's values mean, in an (i) beside the header (see the

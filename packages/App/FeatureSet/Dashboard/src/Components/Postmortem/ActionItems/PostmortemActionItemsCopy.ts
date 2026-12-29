@@ -1,3 +1,4 @@
+import PostmortemActionItemPriority from "Common/Types/Incident/PostmortemActionItemPriority";
 import {
   PluralTemplate,
   translationKey,
@@ -50,7 +51,12 @@ export const POSTMORTEM_ACTION_ITEMS_COPY: {
   assignSubmit: string;
   editTitle: string;
   titleField: string;
+  priorityField: string;
+  noPriority: string;
   dueDateField: string;
+  linkField: string;
+  linkHelp: string;
+  linkRefused: string;
   descriptionField: string;
   descriptionHelp: string;
   saveChanges: string;
@@ -122,7 +128,16 @@ export const POSTMORTEM_ACTION_ITEMS_COPY: {
   assignSubmit: translationKey("Assign"),
   editTitle: translationKey("Edit Action Item"),
   titleField: translationKey("Action Item"),
+  priorityField: translationKey("Priority"),
+  noPriority: translationKey("Not set"),
   dueDateField: translationKey("Due Date"),
+  linkField: translationKey("Link"),
+  linkHelp: translationKey(
+    "Where the work is tracked, such as its issue in Jira or ServiceNow.",
+  ),
+  linkRefused: translationKey(
+    "A link must be a full web address, starting with https:// or http://.",
+  ),
   descriptionField: translationKey("Description"),
   descriptionHelp: translationKey(
     "Why it matters, and how anyone will know it is done.",
@@ -200,17 +215,37 @@ export const POSTMORTEM_ACTION_ITEM_STATUS_WORDS: Array<string> = [
   translationKey("Won't Do"),
 ];
 
+// How much an item matters, where a column, a filter or a field says what it is.
+export const POSTMORTEM_ACTION_ITEM_PRIORITY_NAMES: Readonly<
+  Record<PostmortemActionItemPriority, string>
+> = {
+  [PostmortemActionItemPriority.High]: translationKey("High"),
+  [PostmortemActionItemPriority.Medium]: translationKey("Medium"),
+  [PostmortemActionItemPriority.Low]: translationKey("Low"),
+};
+
+// And on an item's own line, among other facts.
+export const POSTMORTEM_ACTION_ITEM_PRIORITY_LABELS: Readonly<
+  Record<PostmortemActionItemPriority, string>
+> = {
+  [PostmortemActionItemPriority.High]: translationKey("High priority"),
+  [PostmortemActionItemPriority.Medium]: translationKey("Medium priority"),
+  [PostmortemActionItemPriority.Low]: translationKey("Low priority"),
+};
+
 export const POSTMORTEM_ACTION_ITEMS_TEST_IDS: {
   card: string;
   list: string;
   row: string;
   checkbox: string;
   title: string;
+  priority: string;
   owner: string;
   due: string;
   closedLine: string;
   codeTask: string;
   monitor: string;
+  link: string;
   more: string;
   empty: string;
   error: string;
@@ -227,11 +262,13 @@ export const POSTMORTEM_ACTION_ITEMS_TEST_IDS: {
   row: "postmortem-action-item",
   checkbox: "postmortem-action-item-done",
   title: "postmortem-action-item-title",
+  priority: "postmortem-action-item-priority",
   owner: "postmortem-action-item-owner",
   due: "postmortem-action-item-due",
   closedLine: "postmortem-action-item-closed",
   codeTask: "postmortem-action-item-code-task",
   monitor: "postmortem-action-item-monitor",
+  link: "postmortem-action-item-link",
   more: "postmortem-action-item-more",
   empty: "postmortem-action-items-empty",
   error: "postmortem-action-items-error",

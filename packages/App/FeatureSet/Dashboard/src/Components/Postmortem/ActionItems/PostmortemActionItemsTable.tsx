@@ -1,3 +1,7 @@
+import PostmortemActionItemLink from "./PostmortemActionItemLink";
+import PostmortemActionItemPriorityPill, {
+  POSTMORTEM_ACTION_ITEM_PRIORITY_OPTIONS,
+} from "./PostmortemActionItemPriorityPill";
 import { POSTMORTEM_ACTION_ITEMS_COPY } from "./PostmortemActionItemsCopy";
 import {
   ActionItemDueState,
@@ -59,8 +63,8 @@ export const POSTMORTEM_ACTION_ITEM_STATUS_OPTIONS: Array<DropdownOption> = [
  * INCIDENTS > ACTION ITEMS (#6801): every postmortem's action items across
  * the project, soonest due first - the open ones first among those due the
  * same day - so a team sees what it said it would do, who owns each, and
- * what is overdue. Filter by status, owner and due date; a row opens its
- * incident's Postmortem page, where it is worked on.
+ * what is overdue. Filter by status, owner, priority and due date; a row
+ * opens its incident's Postmortem page, where it is worked on.
  *
  * Read with the person's own permissions: a private incident's items only
  * for its team (the server's privacy filter).
@@ -134,6 +138,12 @@ const PostmortemActionItemsTable: FunctionComponent = (): ReactElement => {
           },
         },
         {
+          field: { priority: true },
+          title: POSTMORTEM_ACTION_ITEMS_COPY.priorityField,
+          type: FieldType.Dropdown,
+          filterDropdownOptions: POSTMORTEM_ACTION_ITEM_PRIORITY_OPTIONS,
+        },
+        {
           field: { dueDate: true },
           title: POSTMORTEM_ACTION_ITEMS_COPY.dueDateField,
           type: FieldType.Date,
@@ -148,6 +158,7 @@ const PostmortemActionItemsTable: FunctionComponent = (): ReactElement => {
         incidentId: true,
         status: true,
         ownerUserId: true,
+        link: true,
       }}
       columns={[
         {
@@ -171,16 +182,21 @@ const PostmortemActionItemsTable: FunctionComponent = (): ReactElement => {
             }
 
             return (
-              <AppLink
-                className={`font-medium hover:underline ${
-                  isClosed ? "text-gray-500 line-through" : "text-gray-900"
-                }`}
-                to={getIncidentPostmortemRoute(
-                  new ObjectID(item.incidentId.toString()),
-                )}
-              >
-                <IsolatedText text={item.title || ""} />
-              </AppLink>
+              <>
+                <AppLink
+                  className={`font-medium hover:underline ${
+                    isClosed ? "text-gray-500 line-through" : "text-gray-900"
+                  }`}
+                  to={getIncidentPostmortemRoute(
+                    new ObjectID(item.incidentId.toString()),
+                  )}
+                >
+                  <IsolatedText text={item.title || ""} />
+                </AppLink>
+                <div className="flex min-w-0">
+                  <PostmortemActionItemLink link={item.link} />
+                </div>
+              </>
             );
           },
         },
@@ -242,6 +258,23 @@ const PostmortemActionItemsTable: FunctionComponent = (): ReactElement => {
             }
 
             return <UserElement user={item.ownerUser as User} />;
+          },
+        },
+        {
+          field: { priority: true },
+          title: POSTMORTEM_ACTION_ITEMS_COPY.priorityField,
+          type: FieldType.Element,
+          // High first, as its place among the three has it on the server.
+          firstSortOrder: SortOrder.Descending,
+          getElement: (item: IncidentPostmortemActionItem): ReactElement => {
+            return item.priority ? (
+              <PostmortemActionItemPriorityPill
+                priority={item.priority}
+                isInPriorityColumn={true}
+              />
+            ) : (
+              <></>
+            );
           },
         },
         {

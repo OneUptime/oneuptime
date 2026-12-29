@@ -3,6 +3,10 @@ import ActionItemDescription from "./ActionItemDescription";
 import TableSkeleton from "Common/UI/Components/Skeleton/TableSkeleton";
 import Pill from "Common/UI/Components/Pill/Pill";
 import { PillTone } from "Common/UI/Components/Pill/PillTone";
+import PostmortemActionItemLink from "./PostmortemActionItemLink";
+import PostmortemActionItemPriorityPill, {
+  POSTMORTEM_ACTION_ITEM_PRIORITY_OPTIONS,
+} from "./PostmortemActionItemPriorityPill";
 import PostmortemActionItemsApi from "./PostmortemActionItemsApi";
 import {
   MORE_UNTRACKED_ACTION_ITEMS,
@@ -17,11 +21,13 @@ import {
   ActionItemProgress,
   MAX_UNTRACKED_TITLES_SHOWN,
   POSTMORTEM_ACTION_ITEMS_LIMIT,
+  POSTMORTEM_ACTION_ITEM_LINK_LIMIT,
   POSTMORTEM_ACTION_ITEM_SELECT,
   POSTMORTEM_ACTION_ITEM_TITLE_LIMIT,
   getActionItemDueState,
   getActionItemProgress,
   getUntrackedNoteItems,
+  readActionItemLink,
   readNewActionItemTitle,
 } from "./PostmortemActionItemsModel";
 import CodeApi, {
@@ -971,11 +977,17 @@ const PostmortemActionItems: FunctionComponent<ComponentProps> = (
             ) : (
               <></>
             )}
+            {item.priority ? (
+              <PostmortemActionItemPriorityPill priority={item.priority} />
+            ) : (
+              <></>
+            )}
             <span data-testid={POSTMORTEM_ACTION_ITEMS_TEST_IDS.owner}>
               {getOwner(item)}
             </span>
             {getDue(item)}
             {getBecame(item)}
+            <PostmortemActionItemLink link={item.link} />
           </div>
           {getClosedLine(item)}
         </div>
@@ -1252,7 +1264,9 @@ const PostmortemActionItems: FunctionComponent<ComponentProps> = (
             name: "postmortem-action-item-edit",
             initialValues: {
               title: dialog.item.title || "",
+              priority: dialog.item.priority || undefined,
               dueDate: dialog.item.dueDate || undefined,
+              link: readActionItemLink(dialog.item.link)?.toString() || "",
               description: dialog.item.description || "",
             },
             fields: [
@@ -1266,10 +1280,40 @@ const PostmortemActionItems: FunctionComponent<ComponentProps> = (
                 },
               },
               {
+                field: { priority: true },
+                title: POSTMORTEM_ACTION_ITEMS_COPY.priorityField,
+                fieldType: FormFieldSchemaType.Dropdown,
+                dropdownOptions: POSTMORTEM_ACTION_ITEM_PRIORITY_OPTIONS,
+                placeholder: POSTMORTEM_ACTION_ITEMS_COPY.noPriority,
+                required: false,
+              },
+              {
                 field: { dueDate: true },
                 title: POSTMORTEM_ACTION_ITEMS_COPY.dueDateField,
                 fieldType: FormFieldSchemaType.Date,
                 required: false,
+              },
+              {
+                field: { link: true },
+                title: POSTMORTEM_ACTION_ITEMS_COPY.linkField,
+                description: POSTMORTEM_ACTION_ITEMS_COPY.linkHelp,
+                fieldType: FormFieldSchemaType.URL,
+                placeholder: "https://tracker.example.com/browse/OPS-1234",
+                required: false,
+                validation: {
+                  maxLength: POSTMORTEM_ACTION_ITEM_LINK_LIMIT,
+                },
+                customValidation: (
+                  values: FormValues<JSONObject>,
+                ): string | null => {
+                  const link: unknown = (values as JSONObject)["link"];
+
+                  return !link || readActionItemLink(link)
+                    ? null
+                    : translator.translateText(
+                        POSTMORTEM_ACTION_ITEMS_COPY.linkRefused,
+                      );
+                },
               },
               {
                 field: { description: true },
@@ -1302,7 +1346,9 @@ const PostmortemActionItems: FunctionComponent<ComponentProps> = (
                 id: new ObjectID(dialog.item._id!.toString()),
                 data: {
                   title,
+                  priority: record["priority"] || null,
                   dueDate: record["dueDate"] || null,
+                  link: readActionItemLink(record["link"]),
                   description: description || null,
                 },
               });

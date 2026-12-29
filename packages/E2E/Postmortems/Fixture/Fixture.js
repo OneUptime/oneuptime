@@ -1,7 +1,8 @@
 /*
  * Offline fixture for the postmortems of every incident: Incidents ->
  * Postmortems (Pages/Incidents/Postmortems), an incident's Postmortem page
- * (Pages/Incidents/View/Postmortem) and Incidents -> Settings -> Postmortem
+ * (Pages/Incidents/View/Postmortem), Incidents -> Action Items
+ * (Pages/Incidents/ActionItems) and Incidents -> Settings -> Postmortem
  * Statuses (Pages/Incidents/Settings/IncidentPostmortemStatuses), each in the
  * Dashboard's own frame beside its real side menu. The pages, their tiles,
  * chips, pills, menus and dialogs are the production ones from this branch;
@@ -13,7 +14,12 @@
  *   - page=tab         an incident's Postmortem page, with incident=1 (a
  *                      written draft, the default), 2 (nothing written yet)
  *                      or 3 (published on the status page)
+ *   - page=items       Incidents -> Action Items
  *   - page=settings    Incidents -> Settings -> Postmortem Statuses
+ *   - items=1          the first two incidents track action items: with and
+ *                      without a priority, an owner, a due date and a link
+ *                      to their ticket, one with a very long address
+ *                      (always so with page=items)
  *   - custom=1         the project added In Review and archived a status of
  *                      its own (Legacy Done), with incidents in each
  *   - empty=1          the project has no incidents yet
@@ -71,6 +77,7 @@ import { setPageLanguage } from "Common/UI/Utils/PageLanguage";
 import { initReactI18next } from "react-i18next";
 import PostmortemsPage from "../../../App/FeatureSet/Dashboard/src/Pages/Incidents/Postmortems";
 import IncidentPostmortemPage from "../../../App/FeatureSet/Dashboard/src/Pages/Incidents/View/Postmortem";
+import ActionItemsPage from "../../../App/FeatureSet/Dashboard/src/Pages/Incidents/ActionItems";
 import PostmortemStatusesPage from "../../../App/FeatureSet/Dashboard/src/Pages/Incidents/Settings/IncidentPostmortemStatuses";
 import IncidentsSideMenu from "../../../App/FeatureSet/Dashboard/src/Pages/Incidents/SideMenu";
 import IncidentViewSideMenu from "../../../App/FeatureSet/Dashboard/src/Pages/Incidents/View/SideMenu";
@@ -80,6 +87,7 @@ import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBa
 import Incident from "Common/Models/DatabaseModels/Incident";
 import IncidentOwnerTeam from "Common/Models/DatabaseModels/IncidentOwnerTeam";
 import IncidentOwnerUser from "Common/Models/DatabaseModels/IncidentOwnerUser";
+import IncidentPostmortemActionItem from "Common/Models/DatabaseModels/IncidentPostmortemActionItem";
 import IncidentPostmortemStatus from "Common/Models/DatabaseModels/IncidentPostmortemStatus";
 import IncidentPostmortemTemplate from "Common/Models/DatabaseModels/IncidentPostmortemTemplate";
 import IncidentSeverity from "Common/Models/DatabaseModels/IncidentSeverity";
@@ -91,6 +99,7 @@ import TeamMember from "Common/Models/DatabaseModels/TeamMember";
 import User from "Common/Models/DatabaseModels/User";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
+import URL from "Common/Types/API/URL";
 import Includes from "Common/Types/BaseDatabase/Includes";
 import IncludesNone from "Common/Types/BaseDatabase/IncludesNone";
 import Search from "Common/Types/BaseDatabase/Search";
@@ -122,12 +131,15 @@ const PROJECT_ID = "10000000-0000-4000-8000-0000000000a1";
 const USER_ID = "30000000-0000-4000-8000-0000000000c1";
 
 const params = new URLSearchParams(window.location.search);
-const pageName = ["list", "tab", "settings"].includes(params.get("page"))
+const pageName = ["list", "tab", "items", "settings"].includes(
+  params.get("page"),
+)
   ? params.get("page")
   : "list";
 const role = params.get("role") === "viewer" ? "viewer" : "owner";
 const isEmpty = params.get("empty") === "1";
 const withCustom = params.get("custom") === "1";
+const withActionItems = params.get("items") === "1" || pageName === "items";
 const templateCount = Math.min(
   2,
   Math.max(0, Number(params.get("templates") ?? 2)),
@@ -692,6 +704,83 @@ const VERSIONS = INCIDENTS.length
     ]
   : [];
 
+/*
+ * What two of the postmortems said would be done (items=1). The days are
+ * counted from today, so one is always overdue and the others are not.
+ */
+const dayFromToday = (days) => {
+  const day = new Date();
+  day.setHours(0, 0, 0, 0);
+  day.setDate(day.getDate() + days);
+  return day;
+};
+
+function actionItem(number, fields) {
+  const { incident: about, owner, closedBy, link, ...rest } = fields;
+
+  return record(IncidentPostmortemActionItem, {
+    _id: `f1000000-0000-4000-8000-00000000000${number}`,
+    projectId: new ObjectID(PROJECT_ID),
+    incidentId: new ObjectID(about._id),
+    incident: about,
+    status: "Open",
+    createdAt: new Date(Date.UTC(2026, 9, 21, 10, number)),
+    ...(owner
+      ? { ownerUserId: new ObjectID(owner._id), ownerUser: owner }
+      : {}),
+    ...(closedBy
+      ? {
+          closedAt: dayFromToday(-1),
+          closedByUserId: new ObjectID(closedBy._id),
+          closedByUser: closedBy,
+        }
+      : {}),
+    ...(link ? { link: URL.fromString(link) } : {}),
+    ...rest,
+  });
+}
+
+const ACTION_ITEMS =
+  withActionItems && INCIDENTS.length
+    ? [
+        actionItem(1, {
+          incident: INCIDENTS[0],
+          title: "Alert at 80% disk usage instead of 95%",
+          status: "Done",
+          closedBy: USERS[0],
+          owner: USERS[0],
+          priority: "Medium",
+        }),
+        actionItem(2, {
+          incident: INCIDENTS[0],
+          title: "Automate WAL archiving to object storage",
+          owner: USERS[1],
+          priority: "High",
+          dueDate: dayFromToday(12),
+          link: "https://acme.atlassian.net/browse/OPS-1234",
+        }),
+        actionItem(3, {
+          incident: INCIDENTS[0],
+          title:
+            "Page the on-call engineer of the team that owns the database, and not a channel nobody watches at night, when a primary's disk fills up",
+          priority: "Low",
+          dueDate: dayFromToday(-3),
+          link: "https://acme.service-now.com/now/nav/ui/classic/params/target/problem_task.do%3Fsys_id%3D9d385017c611228701d22104cc95c371%26sysparm_view%3Dincident_follow_up",
+        }),
+        actionItem(4, {
+          incident: INCIDENTS[0],
+          title: "Write down how to grow a primary's disk",
+        }),
+        actionItem(5, {
+          incident: INCIDENTS[1],
+          title: "Retry webhooks from a queue of their own",
+          owner: USERS[0],
+          priority: "High",
+          link: "https://github.com/acme/payments/issues/482",
+        }),
+      ]
+    : [];
+
 const TEMPLATES = [
   record(IncidentPostmortemTemplate, {
     _id: "80000000-0000-4000-8000-000000000b01",
@@ -730,6 +819,7 @@ const TABLES = {
   Incident: INCIDENTS,
   IncidentOwnerUser: OWNER_USERS,
   IncidentOwnerTeam: OWNER_TEAMS,
+  IncidentPostmortemActionItem: ACTION_ITEMS,
   IncidentPostmortemTemplate: TEMPLATES,
   IncidentStateTimeline: STATE_TIMELINES,
   IncidentInternalNote: INTERNAL_NOTES,
@@ -780,6 +870,17 @@ function sorted(items, sort) {
   return [...items].sort((first, second) => {
     const a = first[column];
     const b = second[column];
+
+    // A priority by how much it matters, not by its letters.
+    if (column === "priority") {
+      const words = [undefined, "Low", "Medium", "High"];
+      return (words.indexOf(a) - words.indexOf(b)) * sign;
+    }
+
+    // A date nobody set: last, going up.
+    if (column === "dueDate" && Boolean(a) !== Boolean(b)) {
+      return (a ? -1 : 1) * sign;
+    }
 
     if (typeof a === "number" && typeof b === "number") {
       return (a - b) * sign;
@@ -921,6 +1022,13 @@ ModelAPI.updateById = async (options) => {
     if (options.data.note !== undefined) {
       item.note = options.data.note;
       item.editedAt = new Date();
+    }
+  }
+
+  // An action item changed: kept, an emptied field as none.
+  if (item && name === "IncidentPostmortemActionItem") {
+    for (const [key, value] of Object.entries(options.data)) {
+      item[key] = value ?? undefined;
     }
   }
 
@@ -1122,6 +1230,11 @@ function Shell(props) {
   Navigation.setParams(useParams());
   const { id } = useParams();
   const route = Navigation.getCurrentRoute();
+  const ListedPage = {
+    list: PostmortemsPage,
+    items: ActionItemsPage,
+    settings: PostmortemStatusesPage,
+  }[props.kind];
 
   if (props.kind === "tab") {
     return (
@@ -1145,19 +1258,11 @@ function Shell(props) {
       sideMenu={<IncidentsSideMenu project={project} />}
       breadcrumbLinks={[]}
     >
-      {props.kind === "settings" ? (
-        <PostmortemStatusesPage
-          pageRoute={route}
-          currentProject={project}
-          hasPaymentMethod={true}
-        />
-      ) : (
-        <PostmortemsPage
-          pageRoute={route}
-          currentProject={project}
-          hasPaymentMethod={true}
-        />
-      )}
+      <ListedPage
+        pageRoute={route}
+        currentProject={project}
+        hasPaymentMethod={true}
+      />
     </Page>
   );
 }
@@ -1171,6 +1276,7 @@ const tabIncident =
 
 const target = {
   list: `/dashboard/${PROJECT_ID}/incidents/postmortems`,
+  items: `/dashboard/${PROJECT_ID}/incidents/action-items`,
   settings: `/dashboard/${PROJECT_ID}/incidents/settings/postmortem-statuses`,
   tab: `/dashboard/${PROJECT_ID}/incidents/${
     tabIncident ? tabIncident._id : "b0000000-0000-4000-8000-000000000101"
@@ -1186,6 +1292,10 @@ const routes = (
     <PageRoute
       path="/dashboard/:projectId/incidents/postmortems"
       element={<Shell kind="list" />}
+    />
+    <PageRoute
+      path="/dashboard/:projectId/incidents/action-items"
+      element={<Shell kind="items" />}
     />
     <PageRoute
       path="/dashboard/:projectId/incidents/settings/postmortem-statuses"
