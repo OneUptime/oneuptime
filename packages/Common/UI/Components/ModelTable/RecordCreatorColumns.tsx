@@ -63,12 +63,16 @@ export const CREATED_COLUMN_TITLE: string = translationKey("Created");
 export const CREATED_AT_TEMPLATE: string = translationKey("Created {{time}}");
 export const CREATOR_NOT_RECORDED: string = translationKey("Not recorded");
 
+// A person is told by these, in the filter as in the column.
+const PERSON_NAME_COLUMN: string = "name";
+const PERSON_EMAIL_COLUMN: string = "email";
+
 // What the Created By column reads of a record, to draw it.
 const CREATOR_FIELD: Dictionary<boolean | JSONObject> = {
   [CREATED_BY_USER_COLUMN]: {
     _id: true,
-    name: true,
-    email: true,
+    [PERSON_NAME_COLUMN]: true,
+    [PERSON_EMAIL_COLUMN]: true,
     profilePictureId: true,
   },
   [CREATED_BY_ACTOR_TYPE_COLUMN]: true,
@@ -303,7 +307,11 @@ export const getCreatedByFilter: <
       [CREATED_BY_FILTER_KEY]: true,
     } as unknown as Filter<TBaseModel>["field"],
     filterEntityType: User,
-    filterDropdownField: { label: "name", value: "_id", description: "email" },
+    filterDropdownField: {
+      label: PERSON_NAME_COLUMN,
+      value: "_id",
+      description: PERSON_EMAIL_COLUMN,
+    },
     filterDropdownOptions: [...CREATED_BY_KIND_OPTIONS],
     filterModelAPI: data.peopleAPI,
     isMultiSelect: true,
