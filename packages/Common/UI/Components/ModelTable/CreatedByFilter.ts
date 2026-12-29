@@ -181,21 +181,28 @@ const withFilterGroups: (
 /*
  * Whether a query, or the fields of a column or a filter, name who created
  * a record: a page's list of what one person added, a list with a column of
- * its own for it.
+ * its own for it. A query names it in its groups too.
  */
 export const namesCreator: (fields: unknown) => boolean = (
   fields: unknown,
 ): boolean => {
+  if (!fields || typeof fields !== "object") {
+    return false;
+  }
+
+  const groups: unknown = (fields as Record<string, unknown>)[
+    FILTER_GROUPS_QUERY_KEY
+  ];
+
   return (
-    Boolean(fields) &&
-    typeof fields === "object" &&
     [
       CREATED_BY_USER_ID_COLUMN,
       CREATED_BY_USER_COLUMN,
       CREATED_BY_ACTOR_TYPE_COLUMN,
     ].some((column: string): boolean => {
-      return column in (fields as object);
-    })
+      return column in fields;
+    }) ||
+    (groups instanceof FilterGroups && groups.groups.some(namesCreator))
   );
 };
 
