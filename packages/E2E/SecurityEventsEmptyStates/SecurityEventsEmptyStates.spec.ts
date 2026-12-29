@@ -4399,7 +4399,10 @@ test.describe("connections: how AWS Security Hub signs in", () => {
       ).toContainText("arn:aws:iam::210987654321:root");
       await expectNothingWiderThan(dialog);
       expect(
-        await lowContrastText(dialog.getByTestId("modal-content")),
+        await lowContrastText(
+          dialog.getByTestId("modal-content"),
+          MIN_CONTRAST,
+        ),
       ).toEqual([]);
       await signInChoice(dialog).scrollIntoViewIfNeeded();
       await screenshot(page, `connections-aws-server-${look.name}`, {
