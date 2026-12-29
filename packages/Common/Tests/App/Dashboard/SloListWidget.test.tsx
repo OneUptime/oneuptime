@@ -123,6 +123,7 @@ import DashboardSloListComponentElement, {
   SLO_LIST_WIDGET_SELECT,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardSloListComponent";
 import { DashboardBaseComponentProps } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardBaseComponent";
+import { DashboardWidgetRoomProvider } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardWidgetRoom";
 import {
   PublicDashboardContext,
   setPublicDashboardContext,
@@ -233,14 +234,20 @@ const FLEET: Array<ServiceLevelObjective> = [
 type RenderListFunction = (data?: {
   args?: DashboardSloListComponent["arguments"] | undefined;
   variables?: Array<DashboardVariable> | undefined;
+  widthInPx?: number | undefined;
+  heightInPx?: number | undefined;
 }) => RenderResult;
 
 const renderList: RenderListFunction = (
   data: {
     args?: DashboardSloListComponent["arguments"] | undefined;
     variables?: Array<DashboardVariable> | undefined;
+    widthInPx?: number | undefined;
+    heightInPx?: number | undefined;
   } = {},
 ): RenderResult => {
+  const widthInPx: number = data.widthInPx ?? 1200;
+  const heightInPx: number = data.heightInPx ?? 450;
   const component: DashboardSloListComponent = {
     _type: ObjectType.DashboardComponent,
     componentId: COMPONENT_ID,
@@ -270,8 +277,8 @@ const renderList: RenderListFunction = (
     dashboardCanvasLeftInPx: 0,
     dashboardCanvasWidthInPx: 1200,
     dashboardCanvasHeightInPx: 800,
-    dashboardComponentHeightInPx: 450,
-    dashboardComponentWidthInPx: 1200,
+    dashboardComponentHeightInPx: heightInPx,
+    dashboardComponentWidthInPx: widthInPx,
     dashboardViewConfig: DASHBOARD_VIEW_CONFIG,
     dashboardStartAndEndDate: DASHBOARD_RANGE,
     metricTypes: [],
@@ -279,8 +286,11 @@ const renderList: RenderListFunction = (
     variables: data.variables,
   };
 
+  // The frame every widget is drawn in says how much room it has.
   return render(
-    <DashboardSloListComponentElement {...props} component={component} />,
+    <DashboardWidgetRoomProvider widthInPx={widthInPx} heightInPx={heightInPx}>
+      <DashboardSloListComponentElement {...props} component={component} />
+    </DashboardWidgetRoomProvider>,
   );
 };
 
@@ -716,6 +726,52 @@ describe("SLO List widget — what a reader sees", () => {
     renderList();
 
     expect(await screen.findByText("Permission denied")).toBeInTheDocument();
+  });
+});
+
+/*
+ * Two rows of a laptop's board: 150 pixels (issue #22008). The strip that
+ * sums the statuses up and the second line of every row left room for one
+ * SLO of a list that is there to show the worst few.
+ */
+describe("SLO List widget — two rows high", () => {
+  const TWO_ROWS_AT_1280_IN_PX: number = 150;
+
+  test("keeps every SLO to one line, with what its figures are measured against under the pointer", async () => {
+    renderList({ heightInPx: TWO_ROWS_AT_1280_IN_PX });
+
+    const row: HTMLElement = (await screen.findByText("Payments API")).closest(
+      "tr",
+    ) as HTMLElement;
+
+    // The figures stay: the SLI, the budget left and the burn rate.
+    expect(row).toHaveTextContent("99.1%");
+    expect(row).toHaveTextContent("-12.5%");
+
+    expect(within(row).queryByText("target 99.9%")).toBeNull();
+    expect(within(row).getByTitle("target 99.9%")).toHaveTextContent("99.1%");
+    expect(within(row).queryByText("−10 min over budget")).toBeNull();
+    expect(row.querySelectorAll("td[title]")).toHaveLength(2);
+  });
+
+  test("leaves out the strip of statuses: each row has its own", async () => {
+    renderList({ heightInPx: TWO_ROWS_AT_1280_IN_PX });
+
+    await screen.findByText("Payments API");
+    expect(screen.queryByTestId("slo-list-summary")).toBeNull();
+    expect(screen.getAllByText(SloStatus.BudgetExhausted)).toHaveLength(1);
+  });
+
+  test("a taller one reads as it did", async () => {
+    renderList();
+
+    const row: HTMLElement = (await screen.findByText("Payments API")).closest(
+      "tr",
+    ) as HTMLElement;
+
+    expect(screen.getByTestId("slo-list-summary")).toBeInTheDocument();
+    expect(within(row).getByText("target 99.9%")).toBeInTheDocument();
+    expect(row.querySelectorAll("td[title]")).toHaveLength(0);
   });
 });
 

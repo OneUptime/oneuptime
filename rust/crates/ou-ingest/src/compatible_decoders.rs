@@ -5,6 +5,7 @@
 use crate::otlp_bridge::kv_str;
 use crate::otlp_fields;
 use crate::wire::{ProtoReader, WireCodecError};
+use ou_runtime::turns::out_of_the_way;
 use ou_telemetry::otlp_codec::{
     ExponentialBuckets, ExponentialHistogramDataPoint, HistogramDataPoint, InstrumentationScope,
     KeyValue, NumberDataPoint, NumberValue, OtlpExemplar, OtlpMetric, OtlpMetricData,
@@ -186,6 +187,8 @@ pub(crate) fn is_prometheus_v2(content_type: &str) -> Option<bool> {
 #[derive(Debug)]
 pub(crate) struct PrometheusRequest {
     is_v2: bool,
+    /// How long its protobuf was.
+    bytes: usize,
     series: Vec<RawPromSeries>,
     /// What 1.0 says of families of metrics; 2.0 says it with each series.
     families: Vec<(String, PromMetadata)>,
@@ -204,6 +207,7 @@ impl PrometheusRequest {
         };
         Ok(Self {
             is_v2,
+            bytes: proto_bytes.len(),
             series,
             families,
             unpacked,
@@ -222,7 +226,8 @@ impl PrometheusRequest {
         } else {
             types.known_with(project_id, &self.families).await
         };
-        Ok(translate_prometheus_series(self, &known)?)
+        let bytes = self.bytes;
+        Ok(out_of_the_way(bytes, || translate_prometheus_series(self, &known)).await?)
     }
 }
 

@@ -148,12 +148,26 @@ Due barre attraversano la parte alta di ogni pagina.
 | Dove | Cosa c'è |
 | --- | --- |
 | In alto a sinistra | Il selettore di progetti: passare a un altro dei tuoi progetti, o crearne uno nuovo. |
-| In alto a destra | **Cerca** e **Chiedi all'IA**, la campanella delle notifiche con ciò che ti aspetta ora (incidenti e avvisi attivi, le policy di reperibilità in cui sei di turno, gli inviti in sospeso, e ciò che è aperto nei prodotti che usi), **Aiuto**, e la tua foto, che apre il menu del tuo [account](/docs/introduction/your-account). |
+| In alto a destra | **Cerca** e **Chiedi all'IA**, la campanella delle notifiche con [ciò che ti aspetta](#che-cosa-conta-la-campanella), **Aiuto**, e la tua foto, che apre il menu del tuo [account](/docs/introduction/your-account). |
 | Sotto | **Home** e **Prodotti** a sinistra, **Impostazioni utente** a destra: come OneUptime ti raggiunge in questo progetto. |
 
 **Aiuto** inizia da ciò che aiuta a imparare: **Guida rapida**, **Come funziona OneUptime**, **Glossario** e questa documentazione (**Documentazione**). Sotto ci sono l'elenco **Scorciatoie da tastiera** e il supporto via e-mail e su Slack. Su un tablet o in una finestra stretta, **Chiedi all'IA** viene tolto per fare spazio: si trova tra le azioni di **Cerca**. Su un telefono, **Cerca** e **Aiuto** passano in cima all'elenco del pulsante del menu, **Aiuto** subito sotto **Cerca**; la campanella e la tua foto restano.
 
 Una parola con una linea tratteggiata sotto, come **Sonde** nel modulo di un nuovo monitor, dice cosa significa quando la indichi, la raggiungi con Tab o la tocchi. Il suo **Leggi di più** apre la parola nel [Glossario](/docs/introduction/glossary).
+
+### Che cosa conta la campanella
+
+La campanella conta gli incidenti, gli avvisi e gli episodi che nessuno ha ancora riconosciuto, in tutti i progetti di cui fai parte, e separa i tuoi da quelli degli altri.
+
+| Sulla campanella | Che cosa significa |
+| --- | --- |
+| Un numero rosso | Tanti aspettano te: tu o uno dei tuoi team siete proprietari di loro o dell'episodio di cui fanno parte, hai un [ruolo incidente](/docs/incidents/settings#ruoli-incidente) su di essi, oppure sei di turno in una policy di reperibilità che allertano. Uno che non è di nessuno e non allerta nessuno aspetta tutti, quindi è anche nel tuo numero. |
+| Un punto | Niente aspetta te, ma altri hanno qualcosa da riconoscere, oppure è rimasto qualcosa di aperto in un prodotto che usi. |
+| Niente | Non resta nulla da riconoscere. |
+
+Premi la campanella per vedere che cosa c'è dietro il numero: **In attesa di te**, poi **In attesa di altri**. Ogni riga apre l'elenco di ciò che ha contato, esattamente, in tutti i tuoi progetti: **Incidenti attivi**, **Avvisi attivi** o l'elenco dei loro episodi. Lì, **Tutti**, **Non riconosciuto**, **In attesa di te** e **In attesa di altri** sono a un clic l'uno dall'altro. Ciò che qualcuno riconosce lascia la campanella in pochi secondi, e resta nel suo elenco finché non è risolto.
+
+La campanella contiene anche le policy di reperibilità in cui sei di turno, i tuoi inviti in sospeso e, sotto **In questo progetto**, ciò che è aperto nei prodotti che usi, come le eccezioni non risolte. Niente di tutto questo è nel numero rosso.
 
 ### Pagine ed elenchi
 

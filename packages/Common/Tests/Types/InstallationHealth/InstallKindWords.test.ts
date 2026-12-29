@@ -22,6 +22,10 @@ import InstallationHealthUtil, {
 import { INSTALLATION_HEALTH_VALKEY_NO_MEMORY_LIMIT } from "../../../Types/InstallationHealth/ValkeyFindings";
 import { DATASTORE_VERSION_WORDS } from "../../../Types/InstallationHealth/DatastoreVersionHealth";
 import {
+  INSTALLATION_HEALTH_SELF_HEARTBEAT_SECRET_FIX,
+  INSTALLATION_HEALTH_SELF_HEARTBEAT_SECRET_FIX_ON,
+} from "../../../Types/InstallationHealth/SelfHeartbeatHealth";
+import {
   ENCRYPTION_SECRET_ADOPTION_WORDS,
   getEncryptionSecretAdoptionWords,
 } from "../../../Types/InstallationHealth/EncryptionSecretAdoption";
@@ -1126,6 +1130,13 @@ describe("OneUptime Health on the standalone quickstart (#13059)", () => {
         both: INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX,
       },
       {
+        name: "whoever watches the heartbeat requires a secret",
+        quickstart: quickstartOf(
+          INSTALLATION_HEALTH_SELF_HEARTBEAT_SECRET_FIX_ON,
+        ),
+        both: INSTALLATION_HEALTH_SELF_HEARTBEAT_SECRET_FIX,
+      },
+      {
         name: "the Admin Dashboard opened at another address",
         quickstart:
           INSTALLATION_HEALTH_ADDRESS_MISMATCH_FIX.dockerComposeQuickstart,
@@ -1225,7 +1236,7 @@ describe("OneUptime Health on the standalone quickstart (#13059)", () => {
       });
     }
 
-    expect(sentences).toHaveLength(11 + 4 + 10);
+    expect(sentences).toHaveLength(12 + 4 + 10);
 
     for (const sentence of sentences) {
       expectQuickstartWords(sentence);

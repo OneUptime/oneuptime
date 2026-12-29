@@ -7,6 +7,7 @@ import DashboardValueComponent, {
   DashboardValueTrendDirection,
 } from "../../../Types/Dashboard/DashboardComponents/DashboardValueComponent";
 import DashboardComponentType from "../../../Types/Dashboard/DashboardComponentType";
+import { getWidgetMinimumSize } from "../../../Types/Dashboard/DashboardWidgetMinimumSize";
 import { ObjectType } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import DashboardBaseComponentUtil from "./DashboardBaseComponent";
@@ -41,8 +42,7 @@ export default class DashboardValueComponentUtil extends DashboardBaseComponentU
       topInDashboardUnits: 0,
       leftInDashboardUnits: 0,
       componentId: ObjectID.generate(),
-      minHeightInDashboardUnits: 1,
-      minWidthInDashboardUnits: 1,
+      ...getWidgetMinimumSize(DashboardComponentType.Value),
       arguments: {
         title: "",
         metricQueryConfig: {

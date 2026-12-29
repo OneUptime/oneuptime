@@ -9,8 +9,9 @@
  * Zoom, Google Meet, the sign-in apps, Cloud Connect, the cloud marketplaces,
  * Twilio, email, billing), the headers of OneUptime's own telemetry and the
  * secrets of web push, Let's Encrypt, CAPTCHA, Google Analytics, the marketing
- * and inbound email webhooks, Expo, the queue dashboard and the e2e cron in
- * the Secret <release>-integrations, which the pods read with secretKeyRef
+ * and inbound email webhooks, Expo, the heartbeat, the queue dashboard and the
+ * e2e cron in the Secret <release>-integrations, which the pods read with
+ * secretKeyRef
  * (templates/_integrations.tpl). The LLM's API key and Hugging Face token
  * were already in <release>-vllm, and are held to the same here.
  *
@@ -182,6 +183,7 @@ const INTEGRATION_CREDENTIALS = [
   inIntegrations("marketing.webhook.secret", "MARKETING_WEBHOOK_SECRET"),
   inIntegrations("inboundEmail.webhookSecret", "INBOUND_EMAIL_WEBHOOK_SECRET"),
   inIntegrations("expo.accessToken", "EXPO_ACCESS_TOKEN"),
+  inIntegrations("selfMonitoring.heartbeatSecret", "SELF_HEARTBEAT_SECRET"),
   inIntegrations("queueDashboard.secret", "QUEUE_DASHBOARD_SECRET"),
   inIntegrations(
     "cronJobs.e2e.registeredUserPassword",
