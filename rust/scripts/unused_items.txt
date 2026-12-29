@@ -47,13 +47,6 @@ rust/crates/ou-domain-incidents/src/readiness/removal.rs
 rust/crates/ou-domain-incidents/src/state_timeline.rs
   assert_side_effect_permissions - leftover
 
-rust/crates/ou-domain-platform/src/data_observability/engines/clickhouse.rs
-  read_clickhouse_name - leftover
-
-rust/crates/ou-domain-platform/src/data_observability/engines/mod.rs
-  extract_sql_tables - leftover
-  read_f64_json - leftover
-
 rust/crates/ou-domain-platform/src/public_dashboard_promql.rs
   resolve_public_slo_history_variables - leftover
 
