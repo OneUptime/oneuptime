@@ -70534,6 +70534,8 @@
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "أدخل نقطة نهاية HTTPS هذه في اشتراك موضوع AWS SNS الخاص بك لأحداث حالة تسليم الرسائل النصية.",
   "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "أدخل نقطة نهاية Webhook هذه في اشتراك Azure Event Grid الخاص بك لتقارير تسليم الرسائل النصية.",
   "A site with no status yet does not change the color of a marker.": "الموقع الذي لا توجد له حالة بعد لا يغيّر لون العلامة.",
+  "Acknowledged By Actor Type": "نوع المُقِرّ",
+  "Acknowledged {{time}}": "تم الإقرار: {{time}}",
   "Alert episodes that are not resolved yet, from every project you belong to. Open one to see the alerts grouped in it.": "حلقات التنبيهات التي لم تُحل بعد، من كل مشروع تنتمي إليه. افتح واحدة لترى التنبيهات المجمّعة فيها.",
   "Alerts that are not resolved yet, from every project you belong to. Open one to see what set it off and who is on it.": "التنبيهات التي لم تُحل بعد، من كل مشروع تنتمي إليه. افتح واحدًا لترى ما أطلقه ومن يتولاه.",
   "At least half of the units that have a status are offline.": "نصف الوحدات التي لها حالة على الأقل غير متصل.",

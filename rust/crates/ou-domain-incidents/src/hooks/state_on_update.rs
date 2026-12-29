@@ -15,6 +15,7 @@
 //!   state already records nothing, nor does a write made in no project (OneUptime's own, which
 //!   the timeline's hooks make when they move the record).
 
+use super::moved_by::MovedBy;
 use super::records::{place_in_turn, project_states_for_table, written_by_api_key};
 use super::{columns, id_of, moment_of, object, read, refuse, table};
 use crate::state::{StateDefinition, StateTimelineRecordKind};
@@ -236,10 +237,10 @@ impl StateWrittenByUpdate {
     }
 
     /// The state the update wrote, once it is saved, recorded on the state timeline of each
-    /// record it wrote, as OneUptime (`changeIncidentState` and its kin): a row in the state,
-    /// its owners to be told, saying why. A record whose latest row holds the state already
-    /// records nothing, nor does an update made in no project. The latest row is the one that
-    /// starts last: one that was added later can be of an earlier time.
+    /// record it wrote, by OneUptime (`changeIncidentState` and its kin): a row in the state that
+    /// names whoever made the update, its owners to be told, saying why. A record whose latest row
+    /// holds the state already records nothing, nor does an update made in no project. The latest
+    /// row is the one that starts last: one that was added later can be of an earlier time.
     ///
     /// Returns the IDs of records for which a new state timeline row was created.
     pub(super) async fn record_move(
@@ -258,6 +259,7 @@ impl StateWrittenByUpdate {
         if self.names_api_key {
             written_by_api_key(&mut props, &update_by.props);
         }
+        let by = MovedBy::from_props(&update_by.props);
         for &record_id in updated_ids {
             let record = record_id.to_string();
             let query = object([
@@ -273,7 +275,8 @@ impl StateWrittenByUpdate {
             if is_in_state {
                 continue;
             }
-            let row = self.line_of_update(project, &record, &state);
+            let mut row = self.line_of_update(project, &record, &state);
+            by.name_on(&mut row);
             ctx.service
                 .create(timelines, row, &props, Vec::new())
                 .await?;

@@ -215,6 +215,7 @@ import ProxmoxCluster from "../../../Models/DatabaseModels/ProxmoxCluster";
 import Service from "../../../Models/DatabaseModels/Service";
 import ServiceLevelObjective from "../../../Models/DatabaseModels/ServiceLevelObjective";
 import StorageArray from "../../../Models/DatabaseModels/StorageArray";
+import User from "../../../Models/DatabaseModels/User";
 import VMwareVCenter from "../../../Models/DatabaseModels/VMwareVCenter";
 import Route from "../../../Types/API/Route";
 import Includes from "../../../Types/BaseDatabase/Includes";
@@ -227,6 +228,7 @@ import Color from "../../../Types/Color";
 import Dictionary from "../../../Types/Dictionary";
 import IconProp from "../../../Types/Icon/IconProp";
 import { JSONObject } from "../../../Types/JSON";
+import Name from "../../../Types/Name";
 import ObjectID from "../../../Types/ObjectID";
 import { createTranslator, Translator } from "../../../Types/Translator";
 import {
@@ -272,13 +274,15 @@ const SCREENSHOT_CLUSTER: string = "oneuptime-test";
 
 /*
  * The columns the list draws, in order: Episode, the episode an alert is in
- * (#13515), came after the Monitor column went.
+ * (#13515), and Acknowledged By, who acknowledged it (#21627), came after the
+ * Monitor column went.
  */
 const ALERT_COLUMN_TITLES: Array<string> = [
   "Alert Number",
   "Title",
   "State",
   "Severity",
+  "Acknowledged By",
   "Affected Resources",
   "Created",
   "Duration",
@@ -297,6 +301,7 @@ const ALERT_COLUMN_TITLES_OFFERED: Array<string> = [
   "Title",
   "State",
   "Severity",
+  "Acknowledged By",
   "Affected Resources",
   "Created",
   "Resolved",
@@ -562,7 +567,7 @@ afterEach(() => {
 });
 
 describe("the alerts list's columns", () => {
-  test("has no Monitor column: Alert Number, Title, State, Severity, Affected Resources, Created, Resolved, Duration, Episode, Labels and Owners", async () => {
+  test("has no Monitor column: Alert Number, Title, State, Severity, Acknowledged By, Affected Resources, Created, Resolved, Duration, Episode, Labels and Owners", async () => {
     await renderTable();
 
     expect(titlesOf(modelTableColumns())).toEqual(ALERT_COLUMN_TITLES_OFFERED);
@@ -606,16 +611,19 @@ describe("the alerts list's columns", () => {
 
   /*
    * The columns before and after Affected Resources moved together when the
-   * Monitor column went: it sits where the Monitor column did, right after
-   * Severity.
+   * Monitor column went: it sits where the Monitor column did, after
+   * Severity, with who acknowledged the alert between the two.
    */
-  test("puts Affected Resources right after Severity, where the Monitor column was", async () => {
+  test("puts Affected Resources where the Monitor column was: after Severity and who acknowledged it", async () => {
     await renderTable();
 
     const titles: Array<string> = titlesOf(modelTableColumns());
 
-    expect(titles.indexOf("Affected Resources")).toBe(
+    expect(titles.indexOf("Acknowledged By")).toBe(
       titles.indexOf("Severity") + 1,
+    );
+    expect(titles.indexOf("Affected Resources")).toBe(
+      titles.indexOf("Acknowledged By") + 1,
     );
   });
 });
@@ -860,8 +868,8 @@ describe("a viewer's saved column layout", () => {
    * The ids above are what a viewer stored, so they have to be the ids the
    * old column set had: today's columns with the Monitor column back after
    * Severity, and Affected Resources under its derived id. The Episode
-   * (#13515) and Resolved (#13650) columns came later, so no such layout
-   * holds them.
+   * (#13515), Resolved (#13650) and Acknowledged By (#21627) columns came
+   * later, so no such layout holds them.
    */
   test("the ids a layout stored before the change are those of the list with its Monitor column", async () => {
     await renderTable();
@@ -869,7 +877,9 @@ describe("a viewer's saved column layout", () => {
     const columnsBefore: ModelTableColumns<Alert> = [];
 
     for (const current of modelTableColumns()) {
-      if (current.title === "Episode" || current.title === "Resolved") {
+      if (
+        ["Episode", "Resolved", "Acknowledged By"].includes(current.title || "")
+      ) {
         continue;
       }
 
@@ -972,10 +982,12 @@ describe("a viewer's saved column layout", () => {
       "Alert Number",
       "State",
       "Severity",
+      // In no stored order, as it came later (#21627): drawn after Severity.
+      "Acknowledged By",
       "Affected Resources",
       "Created",
       "Duration",
-      // In no stored order, as it came later (#13515): drawn after Duration.
+      // As late a column (#13515): drawn after Duration.
       "Episode",
       "Owners",
     ]);
@@ -1012,6 +1024,11 @@ describe("the alerts list's CSV export", () => {
 
     const alert: Alert = screenshotAlert();
     alert.title = "Node memory above 90%";
+    alert.acknowledgedAt = new Date("2026-12-29T09:41:00.000Z");
+    const acknowledger: User = new User();
+    acknowledger._id = ObjectID.generate().toString();
+    acknowledger.name = new Name("Priya Shah");
+    alert.acknowledgedByUser = acknowledger;
 
     const csv: string = TableColumnsToCsv.convertToCsv<Alert>({
       items: [alert],
@@ -1029,6 +1046,7 @@ describe("the alerts list's CSV export", () => {
       "Title",
       "State",
       "Severity",
+      "Acknowledged By",
       "Affected Resources",
       "Created",
       "Episode",
@@ -1036,6 +1054,9 @@ describe("the alerts list's CSV export", () => {
     ]);
     expect((row || "").split(",")[header.indexOf("Affected Resources")]).toBe(
       SCREENSHOT_CLUSTER,
+    );
+    expect((row || "").split(",")[header.indexOf("Acknowledged By")]).toBe(
+      "Priya Shah",
     );
   });
 

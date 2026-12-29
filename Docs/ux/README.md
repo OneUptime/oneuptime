@@ -689,7 +689,9 @@ work out, starts from a default for everything else, and folds what most people 
   is listed in `LEFT_OUT` with its reason. Enforced by
   [TableColumnResizeCoverage](../../packages/Common/Tests/UI/Components/Table/ColumnResize/TableColumnResizeCoverage.test.ts).
 - **On a narrow screen, columns fold under another column** the page names (`foldInto`): an
-  incident's severity under its state. Enforced by
+  incident's severity under its state. A column added to a list that fills its card folds before the
+  others (`foldsFirst`), so the list keeps every column it had: who acknowledged an alert goes under
+  its state while its severity, duration, labels and owners stay side by side (#21627). Enforced by
   [TableFoldIntoGuard](../../packages/App/Tests/Dashboard/TableFoldIntoGuard.test.ts).
 - **A phone's card keeps what the list is read for.** A phone draws each row as a card and leaves
   out the columns marked `hideOnMobile`: labels, owners, a second date. Never the fact people open

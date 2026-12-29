@@ -70534,6 +70534,8 @@
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "SMS 配信ステータスイベントを受け取る AWS SNS トピックサブスクリプションにこの HTTPS エンドポイントを入力してください。",
   "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "SMS 配信レポートを受け取る Azure Event Grid サブスクリプションにこの Webhook エンドポイントを入力してください。",
   "A site with no status yet does not change the color of a marker.": "ステータスがまだないサイトは、マーカーの色を変えません。",
+  "Acknowledged By Actor Type": "確認者の種類",
+  "Acknowledged {{time}}": "{{time}} に確認",
   "Alert episodes that are not resolved yet, from every project you belong to. Open one to see the alerts grouped in it.": "まだ解決していないアラートエピソードです（参加しているすべてのプロジェクトから）。開くと、グループ化されたアラートを確認できます。",
   "Alerts that are not resolved yet, from every project you belong to. Open one to see what set it off and who is on it.": "まだ解決していないアラートです（参加しているすべてのプロジェクトから）。開くと、発生の原因と、誰が対応しているかを確認できます。",
   "At least half of the units that have a status are offline.": "ステータスのあるユニットの半数以上がオフラインです。",

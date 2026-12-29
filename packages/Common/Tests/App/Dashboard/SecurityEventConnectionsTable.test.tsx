@@ -83,6 +83,7 @@ import {
   getColumnsFoldedInto,
   getDrawnTableColumns,
 } from "../../../UI/Components/Table/FoldedColumns";
+import { TableFitStep } from "../../../UI/Components/Table/TableFit";
 import {
   TABLE_SHRINKABLE_ATTRIBUTE,
   TABLE_VALUE_ATTRIBUTE,
@@ -736,17 +737,14 @@ describe("SecurityEventConnectionsTable", () => {
     expect(lastPolled.showTitleWhenFolded).toBe(true);
 
     // Where the rows fit, every column is drawn as it is.
-    expect(titles(getDrawnTableColumns(columns, false).columns)).toEqual([
-      "Name",
-      "Health",
-      "Last Polled",
-      "Last Event Imported",
-    ]);
+    expect(
+      titles(getDrawnTableColumns(columns, TableFitStep.Rows).columns),
+    ).toEqual(["Name", "Health", "Last Polled", "Last Event Imported"]);
 
     // Where they do not, Last Polled is under Last Event Imported.
     const folded: DrawnTableColumns<BaseModel> = getDrawnTableColumns(
       columns,
-      true,
+      TableFitStep.Folded,
     );
     expect(folded.areColumnsFolded).toBe(true);
     expect(titles(folded.columns)).toEqual([
@@ -767,12 +765,9 @@ describe("SecurityEventConnectionsTable", () => {
     ).toEqual([[], [], ["Last Polled"]]);
 
     // A phone's card has the room: Last Polled is a field of it again.
-    expect(titles(getDrawnTableColumns(columns, true, true).columns)).toEqual([
-      "Name",
-      "Health",
-      "Last Polled",
-      "Last Event Imported",
-    ]);
+    expect(
+      titles(getDrawnTableColumns(columns, TableFitStep.Cards).columns),
+    ).toEqual(["Name", "Health", "Last Polled", "Last Event Imported"]);
   });
 
   /*
