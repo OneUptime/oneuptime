@@ -593,8 +593,8 @@ interface ColumnListGeometry {
   rows: number;
   clientHeight: number;
   scrollHeight: number;
-  // From the top of the list's inside: where its last row ends.
-  lastRowBottom: number;
+  // From the top of the list's inside: where the page's own last column ends.
+  ownRowsBottom: number;
   firstRowTop: number;
   // A row with the rule under it.
   rowPitch: number;
@@ -620,13 +620,14 @@ async function columnListGeometry(
       });
       const first: DOMRect = rows[0] as DOMRect;
       const second: DOMRect = rows[1] as DOMRect;
-      const last: DOMRect = rows[rows.length - 1] as DOMRect;
+      // Before the two every list of records is offered last.
+      const ownLast: DOMRect = rows[rows.length - 3] as DOMRect;
 
       return {
         rows: rows.length,
         clientHeight: list.clientHeight,
         scrollHeight: list.scrollHeight,
-        lastRowBottom: last.bottom - insideTop,
+        ownRowsBottom: ownLast.bottom - insideTop,
         firstRowTop: first.top - insideTop,
         rowPitch: second.top - first.top,
         innerMaxHeight: parseFloat(style.maxHeight) - borderTop - borderBottom,
@@ -636,18 +637,19 @@ async function columnListGeometry(
 
 /*
  * The list used to stop at exactly six rows, so Owners - the seventh - sat
- * below its edge with nothing to say it was there. Now all seven show, and
- * the height the list stops at falls in the middle of a row: a longer list
- * shows half of its next row, which says it scrolls.
+ * below its edge with nothing to say it was there. Now the page's own seven
+ * all show, and the height the list stops at falls in the middle of a row:
+ * half of the next one - Created By, which with Created is offered last in
+ * every list of records - says that it scrolls.
  */
-async function expectEveryColumnInView(picker: Locator): Promise<void> {
+async function expectEveryOwnColumnInView(picker: Locator): Promise<void> {
   const geometry: ColumnListGeometry = await columnListGeometry(picker);
 
-  expect(geometry.rows).toBe(7);
-  expect(geometry.scrollHeight).toBeLessThanOrEqual(geometry.clientHeight);
-  expect(geometry.lastRowBottom).toBeLessThanOrEqual(
+  expect(geometry.rows).toBe(9);
+  expect(geometry.ownRowsBottom).toBeLessThanOrEqual(
     geometry.clientHeight + 0.5,
   );
+  expect(geometry.scrollHeight).toBeGreaterThan(geometry.clientHeight);
 
   const rowsInView: number =
     (geometry.innerMaxHeight - geometry.firstRowTop) / geometry.rowPitch;
@@ -702,9 +704,9 @@ test("All vCenters opens on Name, Status, Last Seen, Labels and Owners; Collecte
   await expect(picker.getByTestId("column-toggle-name")).toBeChecked();
   await expect(picker.getByTestId("column-toggle-lastSeenAt")).toBeChecked();
   await expect(picker.getByTestId("column-customization-count")).toHaveText(
-    "5 of 7 columns shown",
+    "5 of 9 columns shown",
   );
-  await expectEveryColumnInView(picker);
+  await expectEveryOwnColumnInView(picker);
   await screenshot(page, "vcenters-column-picker");
   await page.getByTestId("modal-footer-close-button").click();
   await expect(picker).toHaveCount(0);
@@ -766,7 +768,7 @@ test("on a phone, a vCenter's card shows neither until Customize Columns switche
 
   // The phone's sheet lists all seven columns too.
   const picker: Locator = await openColumnPicker(page);
-  await expectEveryColumnInView(picker);
+  await expectEveryOwnColumnInView(picker);
   await screenshot(page, "vcenters-column-picker-phone");
   await page.getByTestId("modal-footer-close-button").click();
   await expect(picker).toHaveCount(0);
@@ -836,7 +838,7 @@ test("in German, Customize Columns reads German and its search finds the columns
   });
   await expect(page.getByRole("dialog")).toContainText("Spalten anpassen");
   await expect(picker.getByTestId("column-customization-count")).toHaveText(
-    "5 von 7 Spalten angezeigt",
+    "5 von 9 Spalten angezeigt",
   );
   await expect(
     picker.getByTestId("column-toggle-collectionMethod"),

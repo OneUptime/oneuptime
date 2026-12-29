@@ -72,6 +72,11 @@
  *                     Website", ... "10.Owner=..."), each monitor's handed
  *                     over in a scrambled order, one label longer than a
  *                     column may grow, five labels on one monitor
+ *   - data=creators   the Monitors list of OneUptime issue #22020: a
+ *                     monitor for each way a record is created - by a
+ *                     person, someone who has left the project since, an
+ *                     API key, a workflow, an MCP client for a person,
+ *                     OneUptime itself, and one from before that was kept
  *   - states=certificates  the project of OneUptime issue #13775: the steps
  *                     of a certificate's renewal are alert states between
  *                     Acknowledged and Resolved, for the alerts labelled
@@ -168,6 +173,8 @@ import Team from "Common/Models/DatabaseModels/Team";
 import TeamMember from "Common/Models/DatabaseModels/TeamMember";
 import Label from "Common/Models/DatabaseModels/Label";
 import UserModel from "Common/Models/DatabaseModels/User";
+import ApiKey from "Common/Models/DatabaseModels/ApiKey";
+import Workflow from "Common/Models/DatabaseModels/Workflow";
 import KubernetesCluster from "Common/Models/DatabaseModels/KubernetesCluster";
 import DatabaseServer from "Common/Models/DatabaseModels/DatabaseServer";
 import Service from "Common/Models/DatabaseModels/Service";
@@ -203,11 +210,16 @@ import RecordActorType from "Common/Types/Database/RecordActor";
 import Email from "Common/Types/Email";
 import Name from "Common/Types/Name";
 import ObjectID from "Common/Types/ObjectID";
+import RecordActorType from "Common/Types/Database/RecordActor";
 import Permission from "Common/Types/Permission";
 import MonitorType from "Common/Types/Monitor/MonitorType";
 import { MONITOR_LIST_TELEMETRY_PATH } from "Common/Types/Monitor/MonitorListTelemetry";
+import FilterGroups, {
+  FilterGroupsMatch,
+} from "Common/Types/BaseDatabase/FilterGroups";
 import Includes from "Common/Types/BaseDatabase/Includes";
 import IncludesNone from "Common/Types/BaseDatabase/IncludesNone";
+import IncludesNoneOrNull from "Common/Types/BaseDatabase/IncludesNoneOrNull";
 import MultiSearch from "Common/Types/BaseDatabase/MultiSearch";
 import Search from "Common/Types/BaseDatabase/Search";
 import NotEqual from "Common/Types/BaseDatabase/NotEqual";
@@ -237,6 +249,7 @@ const isRich = dataKind === "rich" || dataKind === "long";
 const isLong = dataKind === "long";
 const isEmpty = dataKind === "empty";
 const isNumberedLabels = dataKind === "labels";
+const isCreators = dataKind === "creators";
 /*
  * ?services=1: the first alert is linked to a service as well as the cluster
  * (exercising AffectedResourcesCell's +N popover), and the second to that
@@ -366,6 +379,29 @@ const PEOPLE = [
       ]
     : []),
 ];
+
+// Created a monitor, and has left the project since (data=creators).
+const FORMER_MEMBER = user(
+  9,
+  "Katherine Johnson",
+  "katherine@acme-commerce.example",
+);
+
+/*
+ * The project's memberships, which every people picker finds its people by:
+ * one for each team a person is in.
+ */
+const TEAM_MEMBERS = PEOPLE.flatMap((person, index) => {
+  return (index === 0 ? [1, 3] : [3]).map((teamIndex) => {
+    const record = withProject(new TeamMember());
+    record._id = uuid("51000000", index * 10 + teamIndex);
+    record.teamId = new ObjectID(uuid("50000000", teamIndex));
+    record.userId = new ObjectID(person._id);
+    record.user = person;
+    record.hasAcceptedInvitation = true;
+    return record;
+  });
+});
 
 function team(index, name, description, isTeamDeleteable) {
   const record = withProject(new Team());
@@ -569,39 +605,158 @@ const NUMBERED_LABEL_MONITORS = [
   ),
 ];
 
+/*
+ * data=creators: who created a monitor, as the server keeps it - the person,
+ * and what created it, with the key's or the workflow's id.
+ */
+const TERRAFORM = withProject(new ApiKey());
+TERRAFORM._id = uuid("52000000", 1);
+TERRAFORM.name = "Terraform";
+
+const ONBOARDING = withProject(new Workflow());
+ONBOARDING._id = uuid("53000000", 1);
+ONBOARDING.name = "Customer onboarding";
+
+function createdBy(record, createdAt, type, creator) {
+  record.createdAt = new Date(createdAt);
+  record.createdByActorType = type;
+  if (creator instanceof UserModel) {
+    record.createdByUser = creator;
+    record.createdByUserId = new ObjectID(creator._id);
+  } else if (creator) {
+    record.createdByActorId = new ObjectID(creator._id);
+  }
+  return record;
+}
+
+const CREATOR_MONITORS = [
+  createdBy(
+    monitor(1, "Checkout API", "The payment path", MonitorType.API, DEGRADED),
+    "2026-10-14T09:12:00.000Z",
+    RecordActorType.User,
+    PEOPLE[0],
+  ),
+  createdBy(
+    monitor(
+      2,
+      "Marketing Website",
+      "www, from three regions",
+      MonitorType.Website,
+      OPERATIONAL,
+    ),
+    "2026-10-12T15:40:00.000Z",
+    RecordActorType.User,
+    PEOPLE[1],
+  ),
+  createdBy(
+    monitor(
+      3,
+      "Primary Database Ping",
+      "The writer's address",
+      MonitorType.Ping,
+      OPERATIONAL,
+    ),
+    "2026-10-09T07:05:00.000Z",
+    RecordActorType.ApiKey,
+    TERRAFORM,
+  ),
+  createdBy(
+    monitor(
+      4,
+      "Acme Retail status API",
+      "Added for a new customer",
+      MonitorType.API,
+      OPERATIONAL,
+    ),
+    "2026-10-08T11:30:00.000Z",
+    RecordActorType.Workflow,
+    ONBOARDING,
+  ),
+  createdBy(
+    monitor(
+      5,
+      "Orders queue depth",
+      "Messages waiting",
+      MonitorType.API,
+      OPERATIONAL,
+    ),
+    "2026-10-06T16:22:00.000Z",
+    RecordActorType.McpClient,
+    PEOPLE[0],
+  ),
+  createdBy(
+    monitor(
+      6,
+      "prod-web-01 is reporting",
+      "Added when the host was found",
+      MonitorType.Server,
+      OPERATIONAL,
+    ),
+    "2026-10-02T03:14:00.000Z",
+    RecordActorType.System,
+  ),
+  createdBy(
+    monitor(
+      7,
+      "Payments webhook",
+      "Callbacks from the provider",
+      MonitorType.API,
+      OFFLINE,
+    ),
+    "2026-09-21T13:48:00.000Z",
+    RecordActorType.User,
+    FORMER_MEMBER,
+  ),
+  createdBy(
+    monitor(
+      8,
+      "Legacy status page",
+      "From before creators were kept",
+      MonitorType.Website,
+      OPERATIONAL,
+    ),
+    "2025-03-04T10:00:00.000Z",
+    null,
+  ),
+];
+
 const MONITORS = isEmpty
   ? []
-  : isNumberedLabels
-    ? NUMBERED_LABEL_MONITORS
-    : [
-        SATURATION_MONITOR,
-        monitor(
-          2,
-          "Checkout API",
-          "The payment path customers use",
-          MonitorType.API,
-          OPERATIONAL,
-          { labels: isRich ? [LABELS[0], LABELS[1]] : [] },
-        ),
-        monitor(
-          3,
-          "Marketing Website",
-          "www, from three regions",
-          MonitorType.Website,
-          OPERATIONAL,
-          { labels: isRich ? [LABELS[3]] : [] },
-        ),
-        monitor(
-          4,
-          "Primary Database Ping",
-          "The writer's address",
-          MonitorType.Ping,
-          isRich ? OFFLINE : OPERATIONAL,
-          {
-            labels: isRich ? [LABELS[0], LABELS[2], LABELS[3], LABELS[4]] : [],
-          },
-        ),
-      ];
+  : isCreators
+    ? CREATOR_MONITORS
+    : isNumberedLabels
+      ? NUMBERED_LABEL_MONITORS
+      : [
+          SATURATION_MONITOR,
+          monitor(
+            2,
+            "Checkout API",
+            "The payment path customers use",
+            MonitorType.API,
+            OPERATIONAL,
+            { labels: isRich ? [LABELS[0], LABELS[1]] : [] },
+          ),
+          monitor(
+            3,
+            "Marketing Website",
+            "www, from three regions",
+            MonitorType.Website,
+            OPERATIONAL,
+            { labels: isRich ? [LABELS[3]] : [] },
+          ),
+          monitor(
+            4,
+            "Primary Database Ping",
+            "The writer's address",
+            MonitorType.Ping,
+            isRich ? OFFLINE : OPERATIONAL,
+            {
+              labels: isRich
+                ? [LABELS[0], LABELS[2], LABELS[3], LABELS[4]]
+                : [],
+            },
+          ),
+        ];
 
 function kubernetesCluster(index, name) {
   const record = withProject(new KubernetesCluster());
@@ -1445,6 +1600,13 @@ const RECORDS = {
   TeamOwnerTeam: [],
   Label: LABELS,
   User: PEOPLE,
+  ...(isCreators
+    ? {
+        TeamMember: TEAM_MEMBERS,
+        ApiKey: [TERRAFORM],
+        Workflow: [ONBOARDING],
+      }
+    : {}),
   NetworkDeviceRole: DEVICE_ROLES,
   Runbook: RUNBOOKS,
   RunbookOwnerUser: [],
@@ -1501,7 +1663,19 @@ function matchesCondition(record, key, condition) {
     }
     return wanted.includes(idOf(value));
   }
-  if (condition instanceof IncludesNone) {
+  if (condition instanceof FilterGroups) {
+    const isOneMatched = condition.groups.some((group) => {
+      return matchesQuery(record, group);
+    });
+    return condition.match === FilterGroupsMatch.NoneOf
+      ? !isOneMatched
+      : isOneMatched;
+  }
+  // An empty column holds none of them, as an empty text matches none here.
+  if (
+    condition instanceof IncludesNone ||
+    condition instanceof IncludesNoneOrNull
+  ) {
     const unwanted = condition.values.map(idOf);
     if (Array.isArray(value)) {
       return !value.some((item) => unwanted.includes(idOf(item)));
@@ -1519,6 +1693,10 @@ function matchesCondition(record, key, condition) {
   }
   if (typeof condition === "number") {
     return Number(value) === condition;
+  }
+  // A condition on a related record's own columns ({ user: { name } }).
+  if (Object.getPrototypeOf(condition) === Object.prototype) {
+    return Boolean(value) && matchesQuery(value, condition);
   }
   return true;
 }
@@ -1548,10 +1726,39 @@ function sortValue(value) {
   return value;
 }
 
+/*
+ * By who created them: the people by name, first or last to first, and what
+ * is no person after them all, a kind at a time.
+ */
+function sortByCreator(rows, sort) {
+  const byName = sort.createdByUser.name;
+  const direction =
+    (byName.direction || byName) === SortOrder.Descending ? -1 : 1;
+  const nameOf = (record) => {
+    return record.createdByUser ? sortValue(record.createdByUser) : null;
+  };
+  return [...rows].sort((first, second) => {
+    const [a, b] = [nameOf(first), nameOf(second)];
+    if (a === null || b === null) {
+      return a === b
+        ? String(first.createdByActorType || "~").localeCompare(
+            String(second.createdByActorType || "~"),
+          )
+        : a === null
+          ? 1
+          : -1;
+    }
+    return a.localeCompare(b) * direction;
+  });
+}
+
 function sortRows(rows, sort) {
   const [field, order] = Object.entries(sort || {})[0] || [];
   if (!field) {
     return rows;
+  }
+  if (field === "createdByUser") {
+    return sortByCreator(rows, sort);
   }
   const direction = order === SortOrder.Descending ? -1 : 1;
   return [...rows].sort((first, second) => {
@@ -1700,6 +1907,7 @@ ModelAPI.getList = async (options) => {
   window.__fixture.listRequests.push({
     tableName,
     query: serialize(options.query),
+    select: serialize(options.select),
     sort: serialize(options.sort),
     skip,
     limit,
