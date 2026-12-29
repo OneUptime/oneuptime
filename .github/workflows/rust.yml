@@ -276,8 +276,11 @@ jobs:
           done
 
           # Verify the server archive includes the oneuptime binary needed by
-          # the generate/migrate/backup steps in check-and-test.
-          tar --zstd -tf "$RUNNER_TEMP/rust-tests-server.tar.zst" | grep -qx 'target/debug/oneuptime'
+          # the generate/migrate/backup steps in check-and-test. Capture the
+          # listing first so grep -q does not close the pipe early and trigger
+          # SIGPIPE (exit 2) under set -o pipefail.
+          archive_list="$(tar --zstd -tf "$RUNNER_TEMP/rust-tests-server.tar.zst")"
+          grep -qx 'target/debug/oneuptime' <<< "$archive_list"
 
           # The agent and CLI TLS tests run without OpenSSL features.
           cargo llvm-cov nextest-archive --no-clean \
@@ -474,7 +477,7 @@ jobs:
         run: |
           printf '#!/bin/sh\nexit 101\n' | sudo tee /usr/sbin/policy-rc.d > /dev/null
           sudo chmod +x /usr/sbin/policy-rc.d
-          sudo apt-get install -y -qq --no-install-recommends asterisk
+          sudo apt-get install -y -qq --no-install-recommends asterisk zstd
           sudo rm -f /usr/sbin/policy-rc.d
           /usr/sbin/asterisk -V
           echo "OU_TEST_ASTERISK=/usr/sbin/asterisk" >> "$GITHUB_ENV"
