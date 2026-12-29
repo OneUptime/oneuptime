@@ -1,0 +1,142 @@
+import RecordActorType from "../../../Types/Database/RecordActor";
+import IconProp from "../../../Types/Icon/IconProp";
+import { Translator } from "../../Utils/TranslateTemplate";
+import useTranslator from "../../Utils/UseTranslator";
+import { RecordActivityActor } from "../Detail/DetailRecordActivity";
+import { getRecordActorText } from "../Detail/DetailRecordLine";
+import IsolatedLine from "../IsolatedText/IsolatedLine";
+import PeopleAvatar, {
+  AvatarIcon,
+  PeopleAvatarSize,
+} from "../PeoplePicker/PeopleAvatar";
+import { PeoplePickerKind } from "../PeoplePicker/PeoplePickerTypes";
+import { TABLE_SHRINKABLE_ATTRIBUTE } from "../Table/TableLayout";
+import Tooltip from "../Tooltip/Tooltip";
+import React, { FunctionComponent, ReactElement } from "react";
+
+/*
+ * WHO DID SOMETHING TO A RECORD, IN A LIST'S CELL (#22020): their picture
+ * and their name, and under the pointer all that is known of them, and when.
+ *
+ *   - A person is their picture, or their initials, on the row's 24px line,
+ *     as the Owners column draws one, with the name beside it.
+ *   - What is no person is an icon beside the words the record's own line
+ *     has for it ("Terraform (API key)", "Workflow", "OneUptime"), and never
+ *     looks like one.
+ *
+ * One that nobody recorded is the list's to say.
+ */
+
+// What stands where a person's picture would for what is not one.
+const ACTOR_ICONS: Record<RecordActorType, IconProp> = {
+  [RecordActorType.User]: IconProp.User,
+  [RecordActorType.MasterAdmin]: IconProp.User,
+  [RecordActorType.McpClient]: IconProp.Terminal,
+  [RecordActorType.ApiKey]: IconProp.Key,
+  [RecordActorType.Workflow]: IconProp.Workflow,
+  [RecordActorType.System]: IconProp.Automation,
+};
+
+export interface ComponentProps {
+  actor: RecordActivityActor;
+  // The person's, for their picture.
+  userId?: string | undefined;
+  hasProfilePicture?: boolean | undefined;
+  // When, in the reader's words: "Created Sep 30 2026, 14:25 BST".
+  time?: string | undefined;
+  dataTestId: string;
+}
+
+// Decoration: the name beside it says who it is.
+const Picture: FunctionComponent<
+  Pick<ComponentProps, "actor" | "userId" | "hasProfilePicture"> & {
+    size: PeopleAvatarSize;
+  }
+> = (
+  props: Pick<ComponentProps, "actor" | "userId" | "hasProfilePicture"> & {
+    size: PeopleAvatarSize;
+  },
+): ReactElement => {
+  return (
+    <span aria-hidden="true" className="inline-flex flex-shrink-0">
+      {props.actor.personName ? (
+        <PeopleAvatar
+          item={{
+            kind: PeoplePickerKind.User,
+            name: props.actor.personName,
+            userId: props.userId,
+            hasProfilePicture: props.hasProfilePicture,
+          }}
+          size={props.size}
+        />
+      ) : (
+        <AvatarIcon icon={ACTOR_ICONS[props.actor.type]} size={props.size} />
+      )}
+    </span>
+  );
+};
+
+const RecordActorValue: FunctionComponent<ComponentProps> = (
+  props: ComponentProps,
+): ReactElement => {
+  const translator: Translator = useTranslator();
+  // "Ada Lovelace via an MCP client" is said whole under the pointer.
+  const whole: string = getRecordActorText(props.actor, translator);
+  const name: string = props.actor.personName || whole;
+
+  const details: ReactElement = (
+    <div className="flex min-w-[180px] items-center gap-3 p-1.5">
+      <Picture
+        actor={props.actor}
+        userId={props.userId}
+        hasProfilePicture={props.hasProfilePicture}
+        size="md"
+      />
+      <div className="flex min-w-0 flex-col">
+        <IsolatedLine
+          text={whole}
+          className="break-words text-sm font-semibold text-gray-900"
+        />
+        {props.time ? (
+          <div className="text-xs text-gray-500">{props.time}</div>
+        ) : (
+          <></>
+        )}
+      </div>
+    </div>
+  );
+
+  /*
+   * On a touch screen the first tap on it shows them, as an owner's does,
+   * and the next opens the record. A name cut short needs no title of the
+   * cell's (FullValueTitle) beside them: the empty one keeps it away. In a
+   * table the name keeps to its line and ends in "..."; on a phone's card
+   * it wraps onto a second line first, its picture beside the first.
+   */
+  return (
+    <Tooltip richContent={details} isShownOnFirstTap={true}>
+      <span
+        title=""
+        data-testid={props.dataTestId}
+        data-actor-type={props.actor.type}
+        className="flex w-fit min-w-0 max-w-full cursor-default items-start gap-2"
+        {...{ [TABLE_SHRINKABLE_ATTRIBUTE]: "true" }}
+      >
+        <Picture
+          actor={props.actor}
+          userId={props.userId}
+          hasProfilePicture={props.hasProfilePicture}
+          size="chip"
+        />
+        <IsolatedLine
+          as="span"
+          text={name}
+          className="line-clamp-2 min-w-0 text-ellipsis break-words"
+          dataTestId={`${props.dataTestId}-name`}
+        />
+      </span>
+    </Tooltip>
+  );
+};
+
+export default RecordActorValue;

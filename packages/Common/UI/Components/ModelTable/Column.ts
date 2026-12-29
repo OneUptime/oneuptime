@@ -38,6 +38,15 @@ export default interface Columns<
   // Start hidden. The viewer can still switch it on from the picker.
   isHiddenByDefault?: boolean | undefined;
   /*
+   * Read this column's fields only while it is shown (#22020). Every other
+   * column is read whether it is shown or not, as a cell may draw another
+   * column's field. Set it on a column the shared table adds to every list,
+   * so a list that does not show it asks the server for nothing more: its
+   * fields are its own, and switching it on reads the rows again
+   * (ColumnsReadOnDemand).
+   */
+  isReadOnDemand?: boolean | undefined;
+  /*
    * This column exists only because the viewer added it, so the picker offers
    * to take it away again rather than only switching it off. Set it on columns
    * generated from viewer-chosen keys (see AttributeColumns) - a table that
