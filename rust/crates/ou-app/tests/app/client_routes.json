@@ -8009,6 +8009,13 @@
     },
     {
       "method": "POST",
+      "path": "/notification/call-sms-config/delivery-callback-url",
+      "callers": [
+        "packages/App/FeatureSet/Dashboard/src/Components/CallSMS/ProjectProviderConfigModal.tsx"
+      ]
+    },
+    {
+      "method": "POST",
       "path": "/notification/call/test",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/CallSMS/CallSMSConfigTable.tsx"
@@ -8054,6 +8061,13 @@
       "path": "/notification/server-aws-identity",
       "callers": [
         "packages/App/FeatureSet/AdminDashboard/src/Pages/Settings/Email/ServerAwsIdentityLine.tsx"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/notification/server-provider/delivery-callback-url",
+      "callers": [
+        "packages/App/FeatureSet/AdminDashboard/src/Pages/Settings/CallSMS/ChannelProvidersCard.tsx"
       ]
     },
     {

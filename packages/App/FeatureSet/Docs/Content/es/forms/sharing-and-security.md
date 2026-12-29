@@ -162,7 +162,7 @@ Cada línea es una de estas:
 | --- | --- | --- |
 | Una dirección IPv4 | `203.0.113.7` | |
 | Una dirección IPv6 | `2001:db8::7` | Coincide se escriba como se escriba, en mayúsculas o con sus ceros escritos. |
-| Un rango IPv4, en notación CIDR | `10.0.0.0/8` | Los rangos IPv6 no se admiten — lista cada dirección IPv6 en una línea propia. |
+| Un rango IPv4 o IPv6, en notación CIDR | `10.0.0.0/8`, `2001:db8::/32` | Los rangos `/0` se rechazan — deja la lista vacía para permitir todas las redes. |
 
 Una dirección IPv4 debe escribirse como tal: escrita al modo IPv6, como `::ffff:203.0.113.7`, se rechaza. La lista se comprueba cada vez que se guarda — desde el panel, la API, Terraform o un flujo de trabajo —, y una línea que nunca podría coincidir se rechaza con un mensaje que la nombra. Deja la lista vacía para permitir todas las redes. En cuanto tiene una entrada, se rechaza una solicitud cuya dirección no puede determinarse.
 

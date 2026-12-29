@@ -33561,7 +33561,7 @@
   "One Container App with one replica always on: about ${{usd}} a month.": "Une Container App avec un réplica toujours actif : environ {{usd}} $ par mois.",
   "One Email for Each Resource": "Un e-mail par ressource",
   "One Helm command": "Une seule commande Helm",
-  "One IP address or IPv4 CIDR range per line, such as 203.0.113.7, 2001:db8::1 or 10.0.0.0/8. IPv6 ranges are not supported. Leave it empty to allow every network.": "Une adresse IP ou une plage CIDR IPv4 par ligne, par exemple 203.0.113.7, 2001:db8::1 ou 10.0.0.0/8. Les plages IPv6 ne sont pas prises en charge. Laissez vide pour autoriser tous les réseaux.",
+  "One IP address or CIDR range per line, such as 203.0.113.7, 2001:db8::1, 10.0.0.0/8 or 2001:db8::/32. Leave it empty to allow every network.": "Une adresse IP ou une plage CIDR par ligne, par exemple 203.0.113.7, 2001:db8::1, 10.0.0.0/8 ou 2001:db8::/32. Laissez vide pour autoriser tous les réseaux.",
   "One IP address or range a line, such as 203.0.113.0/24, or 10.0.0.0/24 for an HTTP proxy inside your network.": "Une adresse IP ou une plage par ligne, comme 203.0.113.0/24, ou 10.0.0.0/24 pour un proxy HTTP au sein de votre réseau.",
   "One IP address, or a subnet to name every address in it. IPv4 or IPv6.": "Une adresse IP, ou un sous-réseau pour nommer chacune de ses adresses. IPv4 ou IPv6.",
   "One Pull Request": "Une seule pull request",
@@ -70566,5 +70566,10 @@
   "Who owns this event. They receive updates they turned on in Notification Settings.": "Qui est propriétaire de cet événement. Ils reçoivent les mises à jour activées dans Paramètres de notification.",
   "You own this monitor, and this turns on Monitor status changed email for you so you are emailed when its status changes.": "Vous êtes propriétaire de ce moniteur, et cela active l'e-mail Statut du moniteur modifié afin que vous receviez un e-mail lorsque son statut change.",
   "You own this monitor, but Monitor status changed is off in your notification settings, so you are not emailed when it goes down. Paging a team needs an on-call policy: ask a Project Owner or Project Admin to set one up.": "Vous êtes propriétaire de ce moniteur, mais Statut du moniteur modifié est désactivé dans vos paramètres de notification, vous ne recevez donc pas d'e-mail lorsqu'il tombe en panne. Alerter une équipe nécessite une politique d'astreinte : demandez à un propriétaire ou administrateur du projet d'en configurer une.",
-  "You own this monitor, but Monitor status changed is off in your notification settings, so you are not emailed when its status changes.": "Vous êtes propriétaire de ce moniteur, mais Statut du moniteur modifié est désactivé dans vos paramètres de notification, vous ne recevez donc pas d'e-mail lorsque son statut change."
+  "You own this monitor, but Monitor status changed is off in your notification settings, so you are not emailed when its status changes.": "Vous êtes propriétaire de ce moniteur, mais Statut du moniteur modifié est désactivé dans vos paramètres de notification, vous ne recevez donc pas d'e-mail lorsque son statut change.",
+  "A delivery report secret is generated automatically when you save. Reopen settings after saving to copy the finished callback URL, or enter a custom Delivery Report Secret under Advanced.": "Un secret de rapport de remise est généré automatiquement lors de l'enregistrement. Rouvrez les paramètres après l'enregistrement pour copier l'URL de rappel finale, ou saisissez un secret de rapport de remise personnalisé sous Avancé.",
+  "Delivery Report Callback URL": "URL de rappel de rapport de remise",
+  "Delivery Report Secret": "Secret de rapport de remise",
+  "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "Saisissez ce point de terminaison HTTPS dans votre abonnement à la rubrique AWS SNS pour les événements d'état de remise des SMS.",
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Saisissez ce point de terminaison webhook dans votre abonnement Azure Event Grid pour les rapports de remise des SMS."
 }

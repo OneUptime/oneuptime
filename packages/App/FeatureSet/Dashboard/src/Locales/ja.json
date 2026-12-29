@@ -33561,7 +33561,7 @@
   "One Container App with one replica always on: about ${{usd}} a month.": "レプリカ 1 つを常時稼働させる Container App 1 つ: 月額約 ${{usd}}。",
   "One Email for Each Resource": "リソースごとに 1 通のメール",
   "One Helm command": "Helm コマンド 1 つで導入",
-  "One IP address or IPv4 CIDR range per line, such as 203.0.113.7, 2001:db8::1 or 10.0.0.0/8. IPv6 ranges are not supported. Leave it empty to allow every network.": "1 行に 1 つの IP アドレスまたは IPv4 の CIDR 範囲を入力します（例: 203.0.113.7、2001:db8::1、10.0.0.0/8）。IPv6 の範囲には対応していません。空欄にするとすべてのネットワークを許可します。",
+  "One IP address or CIDR range per line, such as 203.0.113.7, 2001:db8::1, 10.0.0.0/8 or 2001:db8::/32. Leave it empty to allow every network.": "1 行に 1 つの IP アドレスまたは CIDR 範囲を入力します（例: 203.0.113.7、2001:db8::1、10.0.0.0/8、2001:db8::/32）。空欄にするとすべてのネットワークを許可します。",
   "One IP address or range a line, such as 203.0.113.0/24, or 10.0.0.0/24 for an HTTP proxy inside your network.": "1 行に 1 つの IP アドレスまたは範囲（例: 203.0.113.0/24、ネットワーク内の HTTP プロキシなら 10.0.0.0/24）。",
   "One IP address, or a subnet to name every address in it. IPv4 or IPv6.": "IP アドレス 1 つ、またはその中のすべてのアドレスに名前を付けるサブネット。IPv4 または IPv6。",
   "One Pull Request": "1 つのプルリクエスト",
@@ -70566,5 +70566,10 @@
   "Who owns this event. They receive updates they turned on in Notification Settings.": "このイベントの所有者。通知設定でオンにした更新を受け取ります。",
   "You own this monitor, and this turns on Monitor status changed email for you so you are emailed when its status changes.": "あなたはこのモニターの所有者であり、これにより「モニターのステータスが変更されました」のメールがオンになり、ステータス変更時にメールが送信されます。",
   "You own this monitor, but Monitor status changed is off in your notification settings, so you are not emailed when it goes down. Paging a team needs an on-call policy: ask a Project Owner or Project Admin to set one up.": "あなたはこのモニターの所有者ですが、通知設定で「モニターのステータスが変更されました」がオフになっているため、ダウンしてもメールは送信されません。チームを呼び出すにはオンコールポリシーが必要です。プロジェクトオーナーまたはプロジェクト管理者に設定を依頼してください。",
-  "You own this monitor, but Monitor status changed is off in your notification settings, so you are not emailed when its status changes.": "あなたはこのモニターの所有者ですが、通知設定で「モニターのステータスが変更されました」がオフになっているため、ステータスが変わってもメールは送信されません。"
+  "You own this monitor, but Monitor status changed is off in your notification settings, so you are not emailed when its status changes.": "あなたはこのモニターの所有者ですが、通知設定で「モニターのステータスが変更されました」がオフになっているため、ステータスが変わってもメールは送信されません。",
+  "A delivery report secret is generated automatically when you save. Reopen settings after saving to copy the finished callback URL, or enter a custom Delivery Report Secret under Advanced.": "配信レポートシークレットは保存時に自動生成されます。保存後に設定を再度開いて完成したコールバック URL をコピーするか、「詳細設定」でカスタムの配信レポートシークレットを入力してください。",
+  "Delivery Report Callback URL": "配信レポートコールバック URL",
+  "Delivery Report Secret": "配信レポートシークレット",
+  "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "SMS 配信ステータスイベントを受け取る AWS SNS トピックサブスクリプションにこの HTTPS エンドポイントを入力してください。",
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "SMS 配信レポートを受け取る Azure Event Grid サブスクリプションにこの Webhook エンドポイントを入力してください。"
 }

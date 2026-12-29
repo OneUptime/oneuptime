@@ -162,7 +162,7 @@ Elke regel is een van deze:
 | --- | --- | --- |
 | Een IPv4-adres | `203.0.113.7` | |
 | Een IPv6-adres | `2001:db8::7` | Past hoe het ook is geschreven, in hoofdletters of met de nullen uitgeschreven. |
-| Een IPv4-bereik, in CIDR-notatie | `10.0.0.0/8` | IPv6-bereiken worden niet ondersteund — zet elk IPv6-adres op een eigen regel. |
+| Een IPv4- of IPv6-bereik, in CIDR-notatie | `10.0.0.0/8`, `2001:db8::/32` | `/0`-bereiken worden geweigerd — laat de lijst leeg om elk netwerk toe te staan. |
 
 Een IPv4-adres moet als IPv4-adres worden geschreven: op de IPv6-manier geschreven, zoals `::ffff:203.0.113.7`, wordt het geweigerd. De lijst wordt gecontroleerd telkens als hij wordt opgeslagen — vanuit het dashboard, de API, Terraform of een workflow —, en een regel die nooit kan passen, wordt geweigerd met een bericht dat hem noemt. Laat de lijst leeg om elk netwerk toe te staan. Zodra hij een invoer heeft, wordt een verzoek waarvan het adres niet kan worden vastgesteld, geweigerd.
 

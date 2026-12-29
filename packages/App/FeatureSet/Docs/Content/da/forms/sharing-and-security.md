@@ -162,7 +162,7 @@ Hver linje er en af disse:
 | --- | --- | --- |
 | En IPv4-adresse | `203.0.113.7` | |
 | En IPv6-adresse | `2001:db8::7` | Matcher, uanset hvordan den er skrevet, med versaler eller med sine nuller skrevet ud. |
-| Et IPv4-interval, i CIDR-notation | `10.0.0.0/8` | IPv6-intervaller understøttes ikke — angiv hver IPv6-adresse på sin egen linje. |
+| Et IPv4- eller IPv6-interval, i CIDR-notation | `10.0.0.0/8`, `2001:db8::/32` | `/0`-intervaller afvises — lad listen stå tom for at tillade alle netværk. |
 
 En IPv4-adresse skal skrives som en sådan: skrevet på IPv6-måden, som `::ffff:203.0.113.7`, afvises den. Listen tjekkes, hver gang den gemmes — fra dashboardet, API'en, Terraform eller en arbejdsgang —, og en linje, der aldrig kan matche, afvises med en besked, der nævner den. Lad listen være tom for at tillade alle netværk. Så snart den har en post, afvises en anmodning, hvis adresse ikke kan fastslås.
 

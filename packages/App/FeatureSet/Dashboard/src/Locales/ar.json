@@ -33561,7 +33561,7 @@
   "One Container App with one replica always on: about ${{usd}} a month.": "تطبيق Container App واحد بنسخة متماثلة واحدة تعمل دائمًا: نحو ${{usd}} شهريًا.",
   "One Email for Each Resource": "بريد واحد لكل مورد",
   "One Helm command": "أمر Helm واحد",
-  "One IP address or IPv4 CIDR range per line, such as 203.0.113.7, 2001:db8::1 or 10.0.0.0/8. IPv6 ranges are not supported. Leave it empty to allow every network.": "عنوان IP واحد أو نطاق IPv4 CIDR واحد في كل سطر، مثل IPv4 203.0.113.7 أو IPv6 2001:db8::1 أو CIDR 10.0.0.0/8. نطاقات IPv6 غير مدعومة. اتركه فارغًا للسماح بكل الشبكات.",
+  "One IP address or CIDR range per line, such as 203.0.113.7, 2001:db8::1, 10.0.0.0/8 or 2001:db8::/32. Leave it empty to allow every network.": "عنوان IP واحد أو نطاق CIDR واحد في كل سطر، مثل 203.0.113.7 أو 2001:db8::1 أو 10.0.0.0/8 أو 2001:db8::/32. اتركه فارغًا للسماح بكل الشبكات.",
   "One IP address or range a line, such as 203.0.113.0/24, or 10.0.0.0/24 for an HTTP proxy inside your network.": "عنوان IP واحد أو نطاق واحد في كل سطر، مثل 203.0.113.0/24، أو 10.0.0.0/24 لوكيل HTTP داخل شبكتك.",
   "One IP address, or a subnet to name every address in it. IPv4 or IPv6.": "عنوان IP واحد، أو شبكة فرعية لتسمية كل عنوان فيها. IPv4 أو IPv6.",
   "One Pull Request": "طلب سحب واحد",
@@ -70566,5 +70566,10 @@
   "Who owns this event. They receive updates they turned on in Notification Settings.": "من يملك هذا الحدث. يتلقون التحديثات التي فعّلوها في إعدادات الإشعارات.",
   "You own this monitor, and this turns on Monitor status changed email for you so you are emailed when its status changes.": "أنت تملك هذا المراقب، وهذا يفعّل بريد تغيّرت حالة المراقبة لك بحيث يصلك بريد إلكتروني عند تغير حالته.",
   "You own this monitor, but Monitor status changed is off in your notification settings, so you are not emailed when it goes down. Paging a team needs an on-call policy: ask a Project Owner or Project Admin to set one up.": "أنت تملك هذا المراقب، لكن تغيّرت حالة المراقبة متوقف في إعدادات الإشعارات لديك، لذا لن يصلك بريد إلكتروني عند توقفه. يتطلب استدعاء فريق سياسة مناوبة: اطلب من مالك المشروع أو مشرف المشروع إعداد واحدة.",
-  "You own this monitor, but Monitor status changed is off in your notification settings, so you are not emailed when its status changes.": "أنت تملك هذا المراقب، لكن تغيّرت حالة المراقبة متوقف في إعدادات الإشعارات لديك، لذا لن يصلك بريد إلكتروني عند تغير حالته."
+  "You own this monitor, but Monitor status changed is off in your notification settings, so you are not emailed when its status changes.": "أنت تملك هذا المراقب، لكن تغيّرت حالة المراقبة متوقف في إعدادات الإشعارات لديك، لذا لن يصلك بريد إلكتروني عند تغير حالته.",
+  "A delivery report secret is generated automatically when you save. Reopen settings after saving to copy the finished callback URL, or enter a custom Delivery Report Secret under Advanced.": "يُنشأ سر تقارير التسليم تلقائيًا عند الحفظ. أعد فتح الإعدادات بعد الحفظ لنسخ عنوان URL للاستدعاء النهائي، أو أدخل سر تقارير تسليم مخصصًا ضمن متقدم.",
+  "Delivery Report Callback URL": "عنوان URL لاستدعاء تقارير التسليم",
+  "Delivery Report Secret": "سر تقارير التسليم",
+  "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "أدخل نقطة نهاية HTTPS هذه في اشتراك موضوع AWS SNS الخاص بك لأحداث حالة تسليم الرسائل النصية.",
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "أدخل نقطة نهاية Webhook هذه في اشتراك Azure Event Grid الخاص بك لتقارير تسليم الرسائل النصية."
 }

@@ -33561,7 +33561,7 @@
   "One Container App with one replica always on: about ${{usd}} a month.": "Én Container App med én replika, der altid kører: omkring {{usd}} US$ om måneden.",
   "One Email for Each Resource": "Én e-mail pr. ressource",
   "One Helm command": "Én Helm-kommando",
-  "One IP address or IPv4 CIDR range per line, such as 203.0.113.7, 2001:db8::1 or 10.0.0.0/8. IPv6 ranges are not supported. Leave it empty to allow every network.": "Én IP-adresse eller ét IPv4-CIDR-interval pr. linje, fx 203.0.113.7, 2001:db8::1 eller 10.0.0.0/8. IPv6-intervaller understøttes ikke. Lad den være tom for at tillade alle netværk.",
+  "One IP address or CIDR range per line, such as 203.0.113.7, 2001:db8::1, 10.0.0.0/8 or 2001:db8::/32. Leave it empty to allow every network.": "Én IP-adresse eller ét CIDR-interval pr. linje, fx 203.0.113.7, 2001:db8::1, 10.0.0.0/8 eller 2001:db8::/32. Lad den være tom for at tillade alle netværk.",
   "One IP address or range a line, such as 203.0.113.0/24, or 10.0.0.0/24 for an HTTP proxy inside your network.": "Én IP-adresse eller ét interval på hver linje, som 203.0.113.0/24, eller 10.0.0.0/24 for en HTTP-proxy i dit netværk.",
   "One IP address, or a subnet to name every address in it. IPv4 or IPv6.": "Én IP-adresse eller et undernet for at navngive hver adresse i det. IPv4 eller IPv6.",
   "One Pull Request": "Én pull request",
@@ -70566,5 +70566,10 @@
   "Who owns this event. They receive updates they turned on in Notification Settings.": "Hvem der ejer denne begivenhed. De modtager de opdateringer, de har slået til i Notifikationsindstillinger.",
   "You own this monitor, and this turns on Monitor status changed email for you so you are emailed when its status changes.": "Du ejer denne monitor, og dette slår e-mail for Monitorstatus ændret til for dig, så du får e-mail, når dens status ændres.",
   "You own this monitor, but Monitor status changed is off in your notification settings, so you are not emailed when it goes down. Paging a team needs an on-call policy: ask a Project Owner or Project Admin to set one up.": "Du ejer denne monitor, men Monitorstatus ændret er slået fra i dine notifikationsindstillinger, så du får ikke e-mail, når den går ned. At tilkalde et team kræver en vagtpolitik: bed en projektejer eller projektadministrator om at oprette en.",
-  "You own this monitor, but Monitor status changed is off in your notification settings, so you are not emailed when its status changes.": "Du ejer denne monitor, men Monitorstatus ændret er slået fra i dine notifikationsindstillinger, så du får ikke e-mail, når dens status ændres."
+  "You own this monitor, but Monitor status changed is off in your notification settings, so you are not emailed when its status changes.": "Du ejer denne monitor, men Monitorstatus ændret er slået fra i dine notifikationsindstillinger, så du får ikke e-mail, når dens status ændres.",
+  "A delivery report secret is generated automatically when you save. Reopen settings after saving to copy the finished callback URL, or enter a custom Delivery Report Secret under Advanced.": "En hemmelighed til leveringsrapporter oprettes automatisk, når du gemmer. Åbn indstillingerne igen efter at have gemt for at kopiere den færdige callback-URL, eller angiv en brugerdefineret hemmelighed til leveringsrapporter under Avanceret.",
+  "Delivery Report Callback URL": "Callback-URL til leveringsrapporter",
+  "Delivery Report Secret": "Hemmelighed til leveringsrapporter",
+  "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "Angiv dette HTTPS-slutpunkt i dit AWS SNS-emneabonnement for SMS-leveringsstatushændelser.",
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Angiv dette webhook-slutpunkt i dit Azure Event Grid-abonnement for SMS-leveringsrapporter."
 }

@@ -33561,7 +33561,7 @@
   "One Container App with one replica always on: about ${{usd}} a month.": "복제본 1개가 항상 실행되는 Container App 1개: 월 약 ${{usd}}.",
   "One Email for Each Resource": "리소스마다 이메일 1통",
   "One Helm command": "Helm 명령 하나",
-  "One IP address or IPv4 CIDR range per line, such as 203.0.113.7, 2001:db8::1 or 10.0.0.0/8. IPv6 ranges are not supported. Leave it empty to allow every network.": "한 줄에 하나의 IP 주소 또는 IPv4 CIDR 범위를 입력합니다(예: 203.0.113.7, 2001:db8::1 또는 10.0.0.0/8). IPv6 범위는 지원하지 않습니다. 비워 두면 모든 네트워크를 허용합니다.",
+  "One IP address or CIDR range per line, such as 203.0.113.7, 2001:db8::1, 10.0.0.0/8 or 2001:db8::/32. Leave it empty to allow every network.": "한 줄에 하나의 IP 주소 또는 CIDR 범위를 입력합니다(예: 203.0.113.7, 2001:db8::1, 10.0.0.0/8 또는 2001:db8::/32). 비워 두면 모든 네트워크를 허용합니다.",
   "One IP address or range a line, such as 203.0.113.0/24, or 10.0.0.0/24 for an HTTP proxy inside your network.": "한 줄에 IP 주소나 범위 하나씩 입력합니다(예: 203.0.113.0/24, 네트워크 안의 HTTP 프록시는 10.0.0.0/24).",
   "One IP address, or a subnet to name every address in it. IPv4 or IPv6.": "IP 주소 하나, 또는 그 안의 모든 주소에 이름을 붙일 서브넷. IPv4 또는 IPv6.",
   "One Pull Request": "하나의 풀 리퀘스트",
@@ -70566,5 +70566,10 @@
   "Who owns this event. They receive updates they turned on in Notification Settings.": "이 이벤트의 소유자입니다. 알림 설정에서 켠 업데이트를 받습니다.",
   "You own this monitor, and this turns on Monitor status changed email for you so you are emailed when its status changes.": "이 모니터의 소유자이며, 이로 인해 모니터 상태 변경됨 이메일이 켜져 상태가 바뀔 때 이메일을 받습니다.",
   "You own this monitor, but Monitor status changed is off in your notification settings, so you are not emailed when it goes down. Paging a team needs an on-call policy: ask a Project Owner or Project Admin to set one up.": "이 모니터의 소유자이지만 알림 설정에서 모니터 상태 변경됨이 꺼져 있어 다운되어도 이메일을 받지 않습니다. 팀을 호출하려면 온콜 정책이 필요합니다. 프로젝트 소유자나 프로젝트 관리자에게 설정을 요청하세요.",
-  "You own this monitor, but Monitor status changed is off in your notification settings, so you are not emailed when its status changes.": "이 모니터의 소유자이지만 알림 설정에서 모니터 상태 변경됨이 꺼져 있어 상태가 바뀌어도 이메일을 받지 않습니다."
+  "You own this monitor, but Monitor status changed is off in your notification settings, so you are not emailed when its status changes.": "이 모니터의 소유자이지만 알림 설정에서 모니터 상태 변경됨이 꺼져 있어 상태가 바뀌어도 이메일을 받지 않습니다.",
+  "A delivery report secret is generated automatically when you save. Reopen settings after saving to copy the finished callback URL, or enter a custom Delivery Report Secret under Advanced.": "저장 시 전송 보고서 비밀 키가 자동으로 생성됩니다. 저장 후 설정을 다시 열어 완성된 콜백 URL을 복사하거나 고급 아래에 사용자 지정 전송 보고서 비밀 키를 입력하세요.",
+  "Delivery Report Callback URL": "전송 보고서 콜백 URL",
+  "Delivery Report Secret": "전송 보고서 비밀 키",
+  "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "SMS 전송 상태 이벤트를 받으려면 AWS SNS 주제 구독에 이 HTTPS 엔드포인트를 입력하세요.",
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "SMS 전송 보고서를 받으려면 Azure Event Grid 구독에 이 웹훅 엔드포인트를 입력하세요."
 }

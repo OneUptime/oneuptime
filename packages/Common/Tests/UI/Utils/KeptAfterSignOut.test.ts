@@ -38,6 +38,14 @@ const read: (...parts: Array<string>) => string = (
   return fs.readFileSync(path.join(PACKAGES, ...parts), "utf8");
 };
 
+const REPO_ROOT: string = path.resolve(PACKAGES, "..");
+
+const readRepo: (...parts: Array<string>) => string = (
+  ...parts: Array<string>
+): string => {
+  return fs.readFileSync(path.join(REPO_ROOT, ...parts), "utf8");
+};
+
 const featureSet: (...parts: Array<string>) => string = (
   ...parts: Array<string>
 ): string => {
@@ -113,9 +121,25 @@ describe("every key on the list is the key its page reads", () => {
     expect(
       read("Common", "Views", "Partials", "AnalyticsConsent.ejs"),
     ).toContain(`var STORAGE_KEY = '${COOKIE_CONSENT_STORAGE_KEY}';`);
-    expect(read("Home", "Views", "cookie-banner.ejs")).toContain(
-      `localStorage.setItem('${COOKIE_CONSENT_STORAGE_KEY}'`,
-    );
+    expect(
+      readRepo(
+        "rust",
+        "crates",
+        "ou-home",
+        "templates",
+        "_common",
+        "AnalyticsConsent.html.j2",
+      ),
+    ).toContain(`var STORAGE_KEY = '${COOKIE_CONSENT_STORAGE_KEY}';`);
+    expect(
+      readRepo(
+        "rust",
+        "crates",
+        "ou-home",
+        "templates",
+        "cookie-banner.html.j2",
+      ),
+    ).toContain(`localStorage.setItem('${COOKIE_CONSENT_STORAGE_KEY}'`);
   });
 
   test("the sign-in page's More ways to sign in: the fold reads and writes the key on the list", () => {

@@ -33561,7 +33561,7 @@
   "One Container App with one replica always on: about ${{usd}} a month.": "Eén Container App met één replica die altijd draait: ongeveer US$ {{usd}} per maand.",
   "One Email for Each Resource": "Eén e-mail per resource",
   "One Helm command": "Eén Helm-opdracht",
-  "One IP address or IPv4 CIDR range per line, such as 203.0.113.7, 2001:db8::1 or 10.0.0.0/8. IPv6 ranges are not supported. Leave it empty to allow every network.": "Eén IP-adres of IPv4-CIDR-bereik per regel, zoals 203.0.113.7, 2001:db8::1 of 10.0.0.0/8. IPv6-bereiken worden niet ondersteund. Laat leeg om alle netwerken toe te staan.",
+  "One IP address or CIDR range per line, such as 203.0.113.7, 2001:db8::1, 10.0.0.0/8 or 2001:db8::/32. Leave it empty to allow every network.": "Eén IP-adres of CIDR-bereik per regel, zoals 203.0.113.7, 2001:db8::1, 10.0.0.0/8 of 2001:db8::/32. Laat leeg om alle netwerken toe te staan.",
   "One IP address or range a line, such as 203.0.113.0/24, or 10.0.0.0/24 for an HTTP proxy inside your network.": "Eén IP-adres of bereik per regel, zoals 203.0.113.0/24, of 10.0.0.0/24 voor een HTTP-proxy binnen uw netwerk.",
   "One IP address, or a subnet to name every address in it. IPv4 or IPv6.": "Eén IP-adres, of een subnet om elk adres erin een naam te geven. IPv4 of IPv6.",
   "One Pull Request": "Eén pull request",
@@ -70566,5 +70566,10 @@
   "Who owns this event. They receive updates they turned on in Notification Settings.": "Wie eigenaar is van deze gebeurtenis. Zij ontvangen updates die zij hebben aangezet in Meldingsinstellingen.",
   "You own this monitor, and this turns on Monitor status changed email for you so you are emailed when its status changes.": "Je bent eigenaar van deze monitor en dit zet de e-mail Monitorstatus gewijzigd voor je aan, zodat je een e-mail ontvangt wanneer de status verandert.",
   "You own this monitor, but Monitor status changed is off in your notification settings, so you are not emailed when it goes down. Paging a team needs an on-call policy: ask a Project Owner or Project Admin to set one up.": "Je bent eigenaar van deze monitor, maar Monitorstatus gewijzigd staat uit in je meldingsinstellingen, dus je ontvangt geen e-mail wanneer deze offline gaat. Een team oproepen vereist een oproepbeleid: vraag een projecteigenaar of projectbeheerder er een in te stellen.",
-  "You own this monitor, but Monitor status changed is off in your notification settings, so you are not emailed when its status changes.": "Je bent eigenaar van deze monitor, maar Monitorstatus gewijzigd staat uit in je meldingsinstellingen, dus je ontvangt geen e-mail wanneer de status verandert."
+  "You own this monitor, but Monitor status changed is off in your notification settings, so you are not emailed when its status changes.": "Je bent eigenaar van deze monitor, maar Monitorstatus gewijzigd staat uit in je meldingsinstellingen, dus je ontvangt geen e-mail wanneer de status verandert.",
+  "A delivery report secret is generated automatically when you save. Reopen settings after saving to copy the finished callback URL, or enter a custom Delivery Report Secret under Advanced.": "Een geheim voor bezorgrapporten wordt automatisch aangemaakt wanneer u opslaat. Open de instellingen na het opslaan opnieuw om de volledige callback-URL te kopiëren, of vul onder Geavanceerd een eigen geheim voor bezorgrapporten in.",
+  "Delivery Report Callback URL": "Callback-URL voor bezorgrapporten",
+  "Delivery Report Secret": "Geheim voor bezorgrapporten",
+  "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "Vul dit HTTPS-eindpunt in bij uw AWS SNS-onderwerpabonnement voor SMS-bezorgstatusgebeurtenissen.",
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Vul dit webhook-eindpunt in bij uw Azure Event Grid-abonnement voor SMS-bezorgrapporten."
 }

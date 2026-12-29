@@ -162,7 +162,7 @@ Cada linha é uma destas:
 | --- | --- | --- |
 | Um endereço IPv4 | `203.0.113.7` | |
 | Um endereço IPv6 | `2001:db8::7` | Corresponde não importa como esteja escrito, em maiúsculas ou com os zeros por extenso. |
-| Um intervalo IPv4, em notação CIDR | `10.0.0.0/8` | Intervalos IPv6 não são suportados — liste cada endereço IPv6 em uma linha própria. |
+| Um intervalo IPv4 ou IPv6, em notação CIDR | `10.0.0.0/8`, `2001:db8::/32` | Intervalos `/0` são recusados — deixe a lista vazia para permitir todas as redes. |
 
 Um endereço IPv4 precisa ser escrito como tal: escrito do jeito IPv6, como `::ffff:203.0.113.7`, ele é recusado. A lista é verificada sempre que é salva — pelo painel, pela API, pelo Terraform ou por um fluxo de trabalho —, e uma linha que nunca poderia corresponder é recusada com uma mensagem que a indica. Deixe a lista vazia para permitir todas as redes. Assim que ela tiver uma entrada, uma solicitação cujo endereço não possa ser determinado é recusada.
 
