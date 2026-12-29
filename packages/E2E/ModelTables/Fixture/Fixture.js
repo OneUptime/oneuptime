@@ -170,9 +170,9 @@ import MonitorOwnerUser from "Common/Models/DatabaseModels/MonitorOwnerUser";
 import StatusPage from "Common/Models/DatabaseModels/StatusPage";
 import StatusPageOwnerUser from "Common/Models/DatabaseModels/StatusPageOwnerUser";
 import Team from "Common/Models/DatabaseModels/Team";
-import TeamMember from "Common/Models/DatabaseModels/TeamMember";
 import Label from "Common/Models/DatabaseModels/Label";
 import UserModel from "Common/Models/DatabaseModels/User";
+import TeamMember from "Common/Models/DatabaseModels/TeamMember";
 import ApiKey from "Common/Models/DatabaseModels/ApiKey";
 import Workflow from "Common/Models/DatabaseModels/Workflow";
 import KubernetesCluster from "Common/Models/DatabaseModels/KubernetesCluster";
@@ -206,7 +206,6 @@ import {
 import { getNameKey } from "Common/Types/Database/UniqueName";
 import { getListOrderMoveChanges } from "Common/Utils/ListOrder";
 import Color from "Common/Types/Color";
-import RecordActorType from "Common/Types/Database/RecordActor";
 import Email from "Common/Types/Email";
 import Name from "Common/Types/Name";
 import ObjectID from "Common/Types/ObjectID";
@@ -388,8 +387,9 @@ const FORMER_MEMBER = user(
 );
 
 /*
- * The project's memberships, which every people picker finds its people by:
- * one for each team a person is in.
+ * The project's memberships, which every people picker, and a chip that
+ * picks a person (ProjectUserFacetOptions), finds its people by: one for
+ * each team a person is in.
  */
 const TEAM_MEMBERS = PEOPLE.flatMap((person, index) => {
   return (index === 0 ? [1, 3] : [3]).map((teamIndex) => {
@@ -412,19 +412,6 @@ function team(index, name, description, isTeamDeleteable) {
   record.isPermissionsEditable = isTeamDeleteable;
   return record;
 }
-
-/*
- * The people are the project's members: whom a chip that picks a person
- * offers (ProjectUserFacetOptions).
- */
-const MEMBERS = PEOPLE.map((person, index) => {
-  const record = withProject(new TeamMember());
-  record._id = uuid("52000000", index + 1);
-  record.userId = new ObjectID(person._id);
-  record.user = person;
-  record.hasAcceptedInvitation = true;
-  return record;
-});
 
 /*
  * Who acknowledged a record, and since when, as the server keeps it on the
@@ -1595,14 +1582,13 @@ const RECORDS = {
   StatusPageOwnerUser: STATUS_PAGE_OWNERS,
   StatusPageOwnerTeam: [],
   Team: TEAMS,
-  TeamMember: MEMBERS,
+  TeamMember: TEAM_MEMBERS,
   TeamOwnerUser: [],
   TeamOwnerTeam: [],
   Label: LABELS,
   User: PEOPLE,
   ...(isCreators
     ? {
-        TeamMember: TEAM_MEMBERS,
         ApiKey: [TERRAFORM],
         Workflow: [ONBOARDING],
       }
