@@ -84,6 +84,12 @@ learned one can find their way around the next.
   incidents 6 · Needs attention" pushed what needs attention off the screen to say it twice (#16257).
   A number above zero has the color of what it counts, and a zero is gray and says nothing more.
   Enforced by [HomeStatusStrip](../../packages/Common/Tests/App/Dashboard/HomeStatusStrip.test.tsx).
+- **What needs attention says whose it is, and whether somebody is on it.** Every row looked alike, so
+  a responder opened each to find their own (#16255). A row names its first owner and says how many more
+  there are, or No owner, and one mark, Yours, is on what its reader answers for, by the rule the bell
+  counts by. What nobody has picked up is bold and comes first, however old it is; once somebody is on
+  it, its row steps back. Nothing else is added: a row is read in one glance. Enforced by
+  [HomeNeedsAttention](../../packages/Common/Tests/App/Dashboard/HomeNeedsAttention.test.tsx).
 - **A project teams share can show one team its own Home.** Teams that share a project each saw every
   team's open work on Home (#12701). Home has the Owner chip every list has, right over its status strip.
   Set, it narrows the strip's words and numbers, Needs attention and Upcoming maintenance to what the chip

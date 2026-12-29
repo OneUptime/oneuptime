@@ -269,6 +269,7 @@ import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/Database
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import {
   DASHBOARD_HOME_OVERVIEW_ROUTE,
+  DashboardHomeOverviewWhoseJSON,
   HOME_ATTENTION_LIST_LIMIT,
 } from "../../../Types/Dashboard/DashboardHomeOverview";
 import { JSONObject } from "../../../Types/JSON";
@@ -302,6 +303,8 @@ import { getEmptyProjectProductsAnswer } from "../../../Types/Product/ProjectPro
 
 const PROJECT_ID: string = "65f00000000000000000cccc";
 const OTHER_PROJECT_ID: string = "65f00000000000000000dddd";
+const MAYA_ID: string = "65f00000000000000000a001";
+const PLATFORM_TEAM_ID: string = "65f00000000000000000a002";
 let currentProjectId: ObjectID | null = new ObjectID(PROJECT_ID);
 
 const OWNER: Array<string> = [
@@ -383,6 +386,8 @@ interface ProjectData {
   slosAtRisk: Array<ServiceLevelObjective>;
   totalSlos: number;
   counts: Map<unknown, number>;
+  // Whose its open records are, by their ids (#16255).
+  whose?: Record<string, DashboardHomeOverviewWhoseJSON> | undefined;
 }
 
 function named<TModel extends BaseModel>(
@@ -649,6 +654,7 @@ function answerHomeOverview(): void {
           PART_MODEL_TYPES[part]!,
         ),
         count: rows.length,
+        whose: (project.whose || {}) as unknown as JSONObject,
       };
     }
 
@@ -884,6 +890,48 @@ describe("the page", () => {
     expect(recordedOf("list", ScheduledMaintenance)).toBe(2);
     // The batch's total; the Welcome checklist counts nothing (#6803).
     expect(recordedOf("count", Monitor)).toBe(1);
+  });
+
+  test("whose an open record is comes with it, in that same request (#16255)", async () => {
+    const project: ProjectData = busyProject();
+    const incidentId: string = project.incidents[0]!._id!;
+    const alertId: string = project.alerts[0]!._id!;
+
+    projects.set(PROJECT_ID, {
+      ...project,
+      whose: {
+        [incidentId]: {
+          owners: [
+            { kind: "user", user: { _id: MAYA_ID, name: "Maya Chen" } },
+            { kind: "team", team: { _id: PLATFORM_TEAM_ID, name: "Platform" } },
+          ],
+          isYours: true,
+        },
+        [alertId]: { owners: [] },
+      },
+    });
+
+    await renderHome();
+
+    const incident: HTMLElement = screen.getByTestId(
+      "home-attention-row-incidents",
+    );
+    const alert: HTMLElement = screen.getByTestId("home-attention-row-alerts");
+
+    expect(
+      within(incident).getByText("Owned by Maya Chen, Platform"),
+    ).toBeInTheDocument();
+    expect(
+      within(incident).getByTestId("home-attention-row-yours"),
+    ).toBeInTheDocument();
+    expect(
+      within(alert).getByTestId("home-attention-row-owner"),
+    ).toHaveTextContent("No owner");
+    expect(
+      within(alert).queryByTestId("home-attention-row-yours"),
+    ).not.toBeInTheDocument();
+
+    expect(recordedOf("list", Incident)).toBe(1);
   });
 
   test("the resources card counts what it needs, once; the Welcome checklist counts nothing", async () => {

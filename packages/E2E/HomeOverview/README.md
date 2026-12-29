@@ -104,6 +104,11 @@ command palette.
   of a laptop and a phone; as tall while it loads (`?hold=overview`) as once it has loaded; filtered
   by owner (`?home-facets=`), whose numbers these are; a number and its name as one link, with the
   keyboard's ring.
+- **Whose each row is** (#16255): the rows of Needs attention from 1440px down to 320px, in English,
+  the dark theme, German and Persian, with a long team's name: how tall a row may be, how much of it
+  its name keeps, nothing cut off and no axe rule broken; the first owner's name and "+1", No owner,
+  and Yours on what the reader owns or is paged for, with why under the pointer; what nobody has
+  picked up first and bold, however old.
 - **The row under the status strip**: at 1440px and 1280px, in every scenario (quiet, healthy,
   maintenance, attention, busy, many, many with nothing coming up, new, the batch failing, German
   and dark), Needs attention and the side column's last card end on one line, with Explore 20px

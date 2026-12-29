@@ -462,35 +462,39 @@ function matchesCondition(actual, condition) {
 }
 
 /*
- * Whose the open records are, for Home's Owner chip (#12701): Maya's, who is
- * signed in, or the Platform team's. A record not named here is nobody's.
+ * Whose the open records are, for the rows of Needs attention (#16255) and
+ * for Home's Owner chip (#12701): Maya's, who is signed in, or a team's. A
+ * record not named here is nobody's.
  */
-const MAYA = ID.user(1);
-const PLATFORM_TEAM = uuid("81000000", 1);
-const OWNERS = {
-  [ID.incident(1042)]: { userIds: [MAYA], teamIds: [] },
-  [ID.incident(1041)]: { userIds: [], teamIds: [PLATFORM_TEAM] },
-  [ID.alert(311)]: { userIds: [], teamIds: [PLATFORM_TEAM] },
-  [ID.alert(310)]: { userIds: [MAYA], teamIds: [PLATFORM_TEAM] },
-  [ID.monitor(1)]: { userIds: [MAYA], teamIds: [] },
+const MAYA = { kind: "user", _id: ID.user(1), name: "Maya Chen" };
+const PLATFORM = { kind: "team", _id: uuid("81000000", 1), name: "Platform" };
+const RELIABILITY = {
+  kind: "team",
+  _id: uuid("81000000", 2),
+  name: "Site Reliability Engineering, Europe and Middle East",
 };
+const OWNERS = {
+  [ID.incident(1042)]: [MAYA],
+  [ID.incident(1041)]: [PLATFORM],
+  [ID.incident(1030)]: [RELIABILITY],
+  [ID.incident(1031)]: [RELIABILITY, PLATFORM],
+  [ID.alert(311)]: [PLATFORM],
+  [ID.alert(310)]: [MAYA, PLATFORM],
+  [ID.monitor(1)]: [MAYA],
+};
+// Nobody's, but it pages an on-call policy Maya is on duty for.
+const PAGING_MAYA = ID.alert(309);
 
 // The Owner chip's filter, answered as the server answers it (OwnedBy).
-function matchesOwners(record, owners) {
-  const filter = owners instanceof OwnedBy ? owners : OwnedBy.fromJSON(owners);
-  const { userIds, teamIds } = OWNERS[record._id] || {
-    userIds: [],
-    teamIds: [],
-  };
-  const hasOwners = userIds.length + teamIds.length > 0;
-  const isOwnedByOneNamed =
-    (filter.me && userIds.includes(MAYA)) ||
-    userIds.some((id) => {
-      return filter.userIds.includes(id);
-    }) ||
-    teamIds.some((id) => {
-      return filter.teamIds.includes(id);
-    });
+function matchesOwners(record, ownedBy) {
+  const filter =
+    ownedBy instanceof OwnedBy ? ownedBy : OwnedBy.fromJSON(ownedBy);
+  const owners = OWNERS[record._id] || [];
+  const isOwnedByOneNamed = owners.some((owner) => {
+    return owner.kind === "team"
+      ? filter.teamIds.includes(owner._id)
+      : filter.userIds.includes(owner._id) || (filter.me && owner === MAYA);
+  });
 
   switch (filter.match) {
     case OwnedByMatch.AnyOf:
@@ -498,10 +502,28 @@ function matchesOwners(record, owners) {
     case OwnedByMatch.NoneOf:
       return !isOwnedByOneNamed;
     case OwnedByMatch.AnyOwner:
-      return hasOwners;
+      return owners.length > 0;
     default:
-      return !hasOwners;
+      return owners.length === 0;
   }
+}
+
+// Whose each row is, as it comes with a part (DashboardHomeOverviewWhoseJSON).
+function whoseRowsAre(rows) {
+  const whose = {};
+
+  for (const { _id } of rows) {
+    const owners = OWNERS[_id] || [];
+
+    whose[_id] = {
+      owners: owners.map(({ kind, ...owner }) => {
+        return { kind, [kind]: owner };
+      }),
+      isYours: owners.includes(MAYA) || _id === PAGING_MAYA,
+    };
+  }
+
+  return whose;
 }
 
 function matches(record, query) {
@@ -622,6 +644,7 @@ const incidentStates = {
     name: "Identified",
     color: "#f59e0b",
     order: 2,
+    isCreatedState: false,
     isAcknowledgedState: true,
     isResolvedState: false,
   }),
@@ -629,6 +652,7 @@ const incidentStates = {
     name: "Resolved",
     color: "#10b981",
     order: 3,
+    isCreatedState: false,
     isResolvedState: true,
   }),
 };
@@ -663,6 +687,7 @@ const alertStates = {
     name: "Acknowledged",
     color: "#f59e0b",
     order: 2,
+    isCreatedState: false,
     isAcknowledgedState: true,
     isResolvedState: false,
   }),
@@ -670,6 +695,7 @@ const alertStates = {
     name: "Resolved",
     color: "#10b981",
     order: 3,
+    isCreatedState: false,
     isResolvedState: true,
   }),
 };
@@ -1750,7 +1776,12 @@ const HOME_OVERVIEW_PART_READS = {
         isPrivate: true,
         declaredAt: true,
         createdAt: true,
-        currentIncidentState: { _id: true, name: true, color: true },
+        currentIncidentState: {
+          _id: true,
+          name: true,
+          color: true,
+          isCreatedState: true,
+        },
         incidentSeverity: { _id: true, name: true, color: true },
       },
       sort: { createdAt: SortOrder.Descending },
@@ -1779,7 +1810,12 @@ const HOME_OVERVIEW_PART_READS = {
         alertNumber: true,
         alertNumberWithPrefix: true,
         createdAt: true,
-        currentAlertState: { _id: true, name: true, color: true },
+        currentAlertState: {
+          _id: true,
+          name: true,
+          color: true,
+          isCreatedState: true,
+        },
         alertSeverity: { _id: true, name: true, color: true },
       },
       sort: { createdAt: SortOrder.Descending },
@@ -1891,22 +1927,35 @@ function readHomeOverviewPart(part, owners) {
     }
   }
 
-  const rows = sortRecords(
+  const matching = sortRecords(
     rowsMatching(
       read.modelType,
       owners ? { ...read.query, owners } : read.query,
     ),
     read.sort,
   );
+  // What nobody has picked up yet comes first, however old (#16255).
+  const isWaiting = (record) => {
+    return Boolean(
+      (record.currentIncidentState || record.currentAlertState)?.isCreatedState,
+    );
+  };
+  const rows = [
+    ...matching.filter(isWaiting),
+    ...matching.filter((record) => {
+      return !isWaiting(record);
+    }),
+  ].slice(0, HOME_ATTENTION_LIST_LIMIT);
 
   return {
     items: BaseModel.toJSONArray(
-      rows.slice(0, HOME_ATTENTION_LIST_LIMIT).map((record) => {
+      rows.map((record) => {
         return projectRecord(read.modelType, record, read.select);
       }),
       read.modelType,
     ),
-    count: rows.length,
+    count: matching.length,
+    whose: whoseRowsAre(rows),
   };
 }
 

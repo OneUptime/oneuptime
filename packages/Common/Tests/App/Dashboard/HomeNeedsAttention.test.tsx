@@ -1,3 +1,4 @@
+// UX rule: Docs/ux/README.md#a-products-first-page
 import {
   afterEach,
   beforeEach,
@@ -17,7 +18,8 @@ import { MemoryRouter } from "react-router-dom";
  * Home's "Needs attention" card (Components/Home/NeedsAttention.tsx): what is
  * open in the project, by name - the incidents, alerts, monitors that are
  * not operational, SLOs whose budget is burning and maintenance in progress
- * - each row opening its record, each kind with "View all" into its list.
+ * - each row opening its record, each kind with "View all" into its list,
+ * and whose each row is.
  *
  * The card draws what Home's batch read (HomeOverviewData); here it is handed
  * that data directly, as real model instances. react-i18next answers from the
@@ -80,6 +82,7 @@ jest.mock("../../../UI/Utils/Project", () => {
 import {
   HomeList,
   HomeOverviewData,
+  HomeRowWhose,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Home/HomeOverviewData";
 import { HOME_ROW_CARD_BODY_CLASS_NAME } from "../../../../App/FeatureSet/Dashboard/src/Components/Home/HomeRowCard";
 import NeedsAttention, {
@@ -113,6 +116,7 @@ import {
   TABLET_WIDTH_IN_PX,
   WIDE_DESKTOP_WIDTH_IN_PX,
 } from "../../ResponsiveVisibility";
+import { ResourceOwnerEntry } from "../../../../App/FeatureSet/Dashboard/src/Components/ResourceOwners/OwnerEntry";
 import PageMap from "../../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
 import RouteMap from "../../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
 import AIInsight from "../../../Models/DatabaseModels/AIInsight";
@@ -132,7 +136,9 @@ import SecurityCasePriority from "../../../Models/DatabaseModels/SecurityCasePri
 import SecurityCaseStatus from "../../../Models/DatabaseModels/SecurityCaseStatus";
 import SecurityPlaybookRun from "../../../Models/DatabaseModels/SecurityPlaybookRun";
 import ServiceLevelObjective from "../../../Models/DatabaseModels/ServiceLevelObjective";
+import Team from "../../../Models/DatabaseModels/Team";
 import TelemetryException from "../../../Models/DatabaseModels/TelemetryException";
+import User from "../../../Models/DatabaseModels/User";
 import AIInsightSeverity from "../../../Types/AI/AIInsightSeverity";
 import AIInsightStatus from "../../../Types/AI/AIInsightStatus";
 import Color from "../../../Types/Color";
@@ -620,6 +626,252 @@ describe("the rows", () => {
     expect(within(pillWrapper).getByTestId("pill")).toHaveTextContent(
       "Investigating",
     );
+  });
+});
+
+describe("whose each row is, and whether somebody is on it (#16255)", () => {
+  const MAYA: ResourceOwnerEntry = {
+    kind: "user",
+    user: Object.assign(new User(), {
+      _id: id(9001),
+      name: "Maya Chen",
+      email: "maya@acme-commerce.example",
+    }),
+  };
+  const PLATFORM: ResourceOwnerEntry = {
+    kind: "team",
+    team: Object.assign(new Team(), { _id: id(9002), name: "Platform" }),
+  };
+
+  // One open incident, whose it is as given.
+  function renderIncident(
+    whose: HomeRowWhose | undefined,
+    isCreatedState?: boolean | undefined,
+  ): HTMLElement {
+    const open: Incident = incident({
+      number: 1042,
+      title: "Checkout API returning 503 errors",
+      state: isCreatedState ? "Created" : "Acknowledged",
+    });
+    open.currentIncidentState!.isCreatedState = isCreatedState as boolean;
+
+    renderCard(
+      overview({
+        activeIncidents: {
+          items: [open],
+          count: 1,
+          whose: whose ? { [id(1042)]: whose } : undefined,
+        },
+      }),
+    );
+
+    return rowsOf(AttentionGroupKey.Incidents)[0]!;
+  }
+
+  function titleOf(row: HTMLElement): HTMLElement {
+    return within(row).getByText("Checkout API returning 503 errors");
+  }
+
+  // The bar at the row's edge, in its severity's colour.
+  function barOf(row: HTMLElement): Element {
+    return row.querySelector("[data-ou-pill-dot]")!;
+  }
+
+  test("its owner by name, and how many more there are, each named under the pointer", () => {
+    const row: HTMLElement = renderIncident({
+      owners: [MAYA, PLATFORM],
+      isYours: false,
+    });
+    const owner: HTMLElement = within(row).getByTestId(
+      "home-attention-row-owner",
+    );
+
+    expect(within(owner).getByText("Maya Chen")).toBeInTheDocument();
+    expect(within(owner).getByText("+1")).toBeInTheDocument();
+    expect(owner).toHaveAttribute("title", "Maya Chen, Platform");
+    // Read aloud as a sentence, once.
+    expect(within(owner).getByText("Owned by Maya Chen, Platform")).toHaveClass(
+      "sr-only",
+    );
+    expect(
+      within(owner).getByText("Maya Chen").closest("[aria-hidden]"),
+    ).not.toBeNull();
+  });
+
+  test("a team by its name, and nothing after a single owner", () => {
+    const row: HTMLElement = renderIncident({
+      owners: [PLATFORM],
+      isYours: false,
+    });
+    const owner: HTMLElement = within(row).getByTestId(
+      "home-attention-row-owner",
+    );
+
+    expect(within(owner).getByText("Platform")).toBeInTheDocument();
+    expect(owner.textContent).not.toContain("+");
+  });
+
+  test("a row nobody owns says so", () => {
+    const row: HTMLElement = renderIncident({ owners: [], isYours: false });
+
+    expect(
+      within(row).getByTestId("home-attention-row-owner"),
+    ).toHaveTextContent("No owner");
+  });
+
+  test("owners the reader may not see are not told as none", () => {
+    for (const whose of [undefined, { isYours: false }]) {
+      const row: HTMLElement = renderIncident(whose);
+
+      expect(
+        within(row).queryByTestId("home-attention-row-owner"),
+      ).not.toBeInTheDocument();
+      expect(row).not.toHaveTextContent("No owner");
+      cleanup();
+    }
+  });
+
+  test("Yours marks what its reader answers for, and nothing else", () => {
+    const theirs: HTMLElement = renderIncident({
+      owners: [MAYA],
+      isYours: true,
+    });
+
+    expect(
+      within(theirs).getByTestId("home-attention-row-yours"),
+    ).toHaveTextContent("Yours");
+
+    cleanup();
+
+    const others: HTMLElement = renderIncident({
+      owners: [PLATFORM],
+      isYours: false,
+    });
+
+    expect(
+      within(others).queryByTestId("home-attention-row-yours"),
+    ).not.toBeInTheDocument();
+  });
+
+  test("what nobody is on stands out, and what somebody is on steps back", () => {
+    const waiting: HTMLElement = renderIncident(undefined, true);
+
+    expect(titleOf(waiting)).toHaveClass("font-semibold", "text-gray-900");
+    expect(barOf(waiting)).not.toHaveClass("opacity-40");
+    // In words too, never by its look alone.
+    expect(
+      within(waiting).getByTestId("home-attention-row-pill"),
+    ).toHaveTextContent("Created");
+
+    cleanup();
+
+    const pickedUp: HTMLElement = renderIncident(undefined, false);
+
+    expect(titleOf(pickedUp)).toHaveClass("text-gray-600");
+    expect(titleOf(pickedUp)).not.toHaveClass("font-semibold");
+    expect(barOf(pickedUp)).toHaveClass("opacity-40");
+    expect(
+      within(pickedUp).getByTestId("home-attention-row-pill"),
+    ).toHaveTextContent("Acknowledged");
+  });
+
+  test("a state that does not say is not drawn as picked up", () => {
+    const row: HTMLElement = renderIncident(undefined, undefined);
+
+    expect(titleOf(row)).toHaveClass("font-medium", "text-gray-900");
+    expect(barOf(row)).not.toHaveClass("opacity-40");
+  });
+
+  test("what nobody acknowledges - a monitor, an SLO, maintenance - has its owner and no such look", () => {
+    const checkout: Monitor = monitor(1, "Checkout API", "Offline");
+    const availability: ServiceLevelObjective = slo(
+      1,
+      "Checkout availability",
+      SloStatus.AtRisk,
+      18,
+    );
+    const drill: ScheduledMaintenance = maintenance(
+      1,
+      "Database failover drill",
+      undefined,
+    );
+
+    renderCard(
+      overview({
+        notOperationalMonitors: {
+          items: [checkout],
+          count: 1,
+          whose: { [checkout._id!]: { owners: [MAYA], isYours: true } },
+        },
+        slosNeedingAttention: {
+          items: [availability],
+          count: 1,
+          whose: { [availability._id!]: { owners: [], isYours: false } },
+        },
+        ongoingMaintenance: {
+          items: [drill],
+          count: 1,
+          whose: { [drill._id!]: { owners: [PLATFORM], isYours: false } },
+        },
+      }),
+    );
+
+    for (const [key, title, owner, isYours] of [
+      [AttentionGroupKey.Monitors, "Checkout API", "Maya Chen", true],
+      [AttentionGroupKey.Slos, "Checkout availability", "No owner", false],
+      [
+        AttentionGroupKey.Maintenance,
+        "Database failover drill",
+        "Platform",
+        false,
+      ],
+    ] as Array<[AttentionGroupKey, string, string, boolean]>) {
+      const row: HTMLElement = rowsOf(key)[0]!;
+
+      expect(within(row).getByText(title)).toHaveClass("font-medium");
+      expect(
+        within(row).getByTestId("home-attention-row-owner"),
+      ).toHaveTextContent(owner);
+      expect(
+        Boolean(within(row).queryByTestId("home-attention-row-yours")),
+      ).toBe(isYours);
+    }
+  });
+
+  test("the row stays one link: nothing in it is pressed on its own", () => {
+    const row: HTMLElement = renderIncident(
+      { owners: [MAYA, PLATFORM], isYours: true },
+      true,
+    );
+
+    expect(linkOf(row)).toBe(routeOf(PageMap.INCIDENT_VIEW, id(1042)));
+    expect(
+      row.closest("a")!.querySelectorAll("a, button, [tabindex], [role]"),
+    ).toHaveLength(0);
+  });
+
+  test("in the reader's own words", () => {
+    activeLocale = DE;
+
+    const row: HTMLElement = renderIncident({
+      owners: [MAYA, PLATFORM],
+      isYours: true,
+    });
+
+    expect(
+      within(row).getByTestId("home-attention-row-yours"),
+    ).toHaveTextContent("Für Sie");
+    expect(
+      within(row).getByText("Eigentümer: Maya Chen, Platform"),
+    ).toBeInTheDocument();
+
+    cleanup();
+
+    expect(renderIncident({ owners: [], isYours: false })).toHaveTextContent(
+      "Kein Eigentümer",
+    );
+
+    activeLocale = EN;
   });
 });
 
