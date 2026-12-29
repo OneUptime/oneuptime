@@ -7,12 +7,24 @@ import React, {
   useRef,
   useState,
 } from "react";
-import DashboardDataSourceTableComponentType from "Common/Types/Dashboard/DashboardComponents/DashboardDataSourceTableComponent";
+import DashboardDataSourceTableComponentType, {
+  DataSourceTableColumnSetting,
+} from "Common/Types/Dashboard/DashboardComponents/DashboardDataSourceTableComponent";
+import { TableThresholdStyle } from "Common/Types/Dashboard/DashboardComponents/DashboardTableComponent";
+import { DashboardValueMapping } from "Common/Types/Dashboard/DashboardValueMapping";
+import {
+  ArrangedDataSourceTableColumn,
+  arrangeDataSourceTableColumns,
+  isDateColumn,
+  isNumberColumn,
+  readDataSourceTableColumns,
+} from "Common/Utils/Dashboard/DataSourceTableColumns";
+import { readTableThresholdStyle } from "Common/Utils/Dashboard/TableThresholds";
+import { findValueMapping } from "Common/Utils/Dashboard/ValueMappings";
 import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import { DashboardBaseComponentProps } from "./DashboardBaseComponent";
 import DataSourceTableResult, {
   DataSourceTableColumn,
-  DataSourceTableColumnType,
 } from "Common/Types/DataSource/DataSourceTableResult";
 import DataSourceQueryConfig from "Common/Types/DataSource/DataSourceQueryConfig";
 import DataSourceQueryUtil from "../../../Utils/DataSourceQuery";
@@ -25,8 +37,13 @@ import {
   sortDataSourceTableRows,
 } from "../Utils/DataSourceWidget";
 import DataSourceWidgetPlaceholder from "./DataSourceWidgetPlaceholder";
+import DashboardTableTextRoom, {
+  TableTextRoom,
+} from "./DashboardTableTextRoom";
 import DashboardWidgetLine from "./DashboardWidgetLine";
+import DashboardMappedValue from "./DashboardMappedValue";
 import DashboardTableHeader from "./DashboardTableHeader";
+import DashboardTableValueCell from "./DashboardTableValueCell";
 import {
   DashboardRowTimeLabeller,
   getDashboardRowTimeLabeller,
@@ -65,6 +82,7 @@ import DashboardSortableColumnHeader from "./DashboardSortableColumnHeader";
 import useDashboardWidgetColumns, {
   DashboardWidgetColumn,
   DashboardWidgetColumns,
+  WIDGET_TABLE_NAME_LINE_CLASS_NAME,
   WIDGET_TABLE_TEXT_CELL_CLASS_NAME,
 } from "./DashboardWidgetColumns";
 import { ColumnWidthKind } from "Common/UI/Components/Table/ColumnResize/ColumnWidths";
@@ -90,22 +108,31 @@ export interface ComponentProps extends DashboardBaseComponentProps {
 function getColumnSortKind(
   column: DataSourceTableColumn,
 ): DashboardWidgetSortKind {
-  if (column.type === DataSourceTableColumnType.Number) {
+  if (isNumberColumn(column)) {
     return DashboardWidgetSortKind.Number;
   }
 
-  if (column.type === DataSourceTableColumnType.Date) {
-    return DashboardWidgetSortKind.Date;
-  }
-
-  return DashboardWidgetSortKind.Text;
+  return isDateColumn(column)
+    ? DashboardWidgetSortKind.Date
+    : DashboardWidgetSortKind.Text;
 }
+
+// The boxes of this table's cells: a number's, and any other value's.
+const NUMBER_CELL_CLASS_NAME: string =
+  "px-3 py-1.5 text-xs text-right tabular-nums";
+const CELL_CLASS_NAME: string = "px-3 py-1.5 text-xs text-gray-600";
 
 /*
  * Table renderer for widgets bound to an EXTERNAL Data Source: runs the
  * stored query through /data-source/query (Table result kind) and renders
  * the returned rows. Styling mirrors the metric table widget so the two
  * modes are indistinguishable at a glance.
+ *
+ * Its columns are the query's; the widget says how each is shown (issue
+ * #22006): whether, where, under which name, and how its values read
+ * (Utils/Dashboard/DataSourceTableColumns). A hidden one still sorts the
+ * rows. A widget saved before columns had settings draws them all, as the
+ * query returns them.
  *
  * The rows come in the query's own order. A header click sorts the rows
  * the query returned (issue #5082): its column first one way, then the
@@ -126,9 +153,9 @@ const DashboardDataSourceTableComponent: FunctionComponent<ComponentProps> = (
   const translator: Translator = useTranslator();
   const { isShort, isNarrow }: DashboardWidgetRoom = useDashboardWidgetRoom();
   /*
-   * One line a row where there is little room, and a longer value whole
-   * under the pointer: over the lines it takes, "/api/checkout" broke in
-   * three, and left room for two rows.
+   * One line a row where there is little room, a value past 16rem cut there
+   * and whole under the pointer: over the lines it takes, "/api/checkout"
+   * broke in three, and left room for two rows.
    */
   const areRowsOneLine: boolean = isShort || isNarrow;
   const tableRoom: DashboardTableRoom = useDashboardTableRoom();
@@ -136,18 +163,46 @@ const DashboardDataSourceTableComponent: FunctionComponent<ComponentProps> = (
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
+  const storedColumnSettings: unknown = props.component.arguments.columns;
+  const columnSettings: Array<DataSourceTableColumnSetting> | null =
+    useMemo(() => {
+      return readDataSourceTableColumns(storedColumnSettings);
+    }, [storedColumnSettings]);
+
+  // Every column the query returned, in the table's order, hidden or not.
+  const arrangedColumns: Array<ArrangedDataSourceTableColumn> = useMemo(() => {
+    return arrangeDataSourceTableColumns({
+      returned: result?.columns || [],
+      settings: columnSettings,
+    });
+  }, [result, columnSettings]);
+
+  const columns: Array<ArrangedDataSourceTableColumn> = useMemo(() => {
+    return arrangedColumns.filter(
+      (arranged: ArrangedDataSourceTableColumn): boolean => {
+        return arranged.isShown;
+      },
+    );
+  }, [arrangedColumns]);
+
+  const thresholdStyle: TableThresholdStyle = readTableThresholdStyle(
+    props.component.arguments.thresholdStyle,
+  );
+
   const sortColumns: Array<DashboardWidgetSortColumnInfo> = useMemo(() => {
-    return (result?.columns || []).map(
-      (column: DataSourceTableColumn): DashboardWidgetSortColumnInfo => {
+    return arrangedColumns.map(
+      (
+        arranged: ArrangedDataSourceTableColumn,
+      ): DashboardWidgetSortColumnInfo => {
         return {
-          key: column.key,
-          title: column.title,
-          kind: getColumnSortKind(column),
+          key: arranged.column.key,
+          title: arranged.title,
+          kind: getColumnSortKind(arranged.column),
           isTitleUserText: true,
         };
       },
     );
-  }, [result]);
+  }, [arrangedColumns]);
 
   // The query's order until a viewer or the widget's own sort says otherwise.
   const widgetSort: DashboardWidgetSortState = useDashboardWidgetSort({
@@ -167,6 +222,15 @@ const DashboardDataSourceTableComponent: FunctionComponent<ComponentProps> = (
     columns: sortColumns,
     builtInSort: null,
   });
+
+  // What the query returned, for the widget settings' column list.
+  const { onWidgetTableResultChange } = props;
+
+  useEffect(() => {
+    if (result) {
+      onWidgetTableResultChange?.(result);
+    }
+  }, [result, onWidgetTableResultChange]);
 
   const sortKey: string | null = widgetSort.sort?.column || null;
   const sortDirection: DashboardWidgetSortDirection =
@@ -195,16 +259,18 @@ const DashboardDataSourceTableComponent: FunctionComponent<ComponentProps> = (
    * On a public dashboard the server sends only the rows the table draws
    * (issue #10226): the ones its sort puts first, as many as its Max Rows.
    * So there a new sort of a table that keeps only some rows is a new
-   * read; every other table sorts the rows it has, here.
+   * read; every other table sorts the rows it has, here. A table with
+   * column settings asks again too: its own sort may be by a column it
+   * hides, which only the server can go back to (issue #22006).
    */
   const maxRows: number | undefined = props.component.arguments.maxRows;
-  const publicSortKey: string =
+  const isSortedByServer: boolean =
     isPublicDashboard() &&
-    maxRows !== undefined &&
-    maxRows !== null &&
-    maxRows > 0
-      ? `${sortKey || ""}:${sortKey ? sortDirection : ""}`
-      : "";
+    (columnSettings !== null ||
+      (maxRows !== undefined && maxRows !== null && maxRows > 0));
+  const publicSortKey: string = isSortedByServer
+    ? `${sortKey || ""}:${sortKey ? sortDirection : ""}`
+    : "";
 
   const startAndEndDate: ReturnType<
     typeof RangeStartAndEndDateTimeUtil.getStartAndEndDate
@@ -334,6 +400,7 @@ const DashboardDataSourceTableComponent: FunctionComponent<ComponentProps> = (
     );
   }, [sortedRows, props.component.arguments.maxRows]);
 
+  // A cell's words. A number is written by its own cell (DashboardTableValueCell).
   const formatCell: (
     value: JSONValue,
     column: DataSourceTableColumn,
@@ -342,17 +409,7 @@ const DashboardDataSourceTableComponent: FunctionComponent<ComponentProps> = (
       if (value === null || value === undefined) {
         return EMPTY_VALUE_MARK;
       }
-      if (
-        column.type === DataSourceTableColumnType.Number &&
-        typeof value === "number"
-      ) {
-        return Number.isInteger(value)
-          ? value.toLocaleString(getReaderNumberLocale())
-          : value.toLocaleString(getReaderNumberLocale(), {
-              maximumFractionDigits: 4,
-            });
-      }
-      if (column.type === DataSourceTableColumnType.Date) {
+      if (isDateColumn(column)) {
         const parsed: Date = new Date(String(value));
         return isNaN(parsed.getTime())
           ? String(value)
@@ -371,8 +428,8 @@ const DashboardDataSourceTableComponent: FunctionComponent<ComponentProps> = (
     useMemo(() => {
       const labellers: Map<string, DashboardRowTimeLabeller> = new Map();
 
-      for (const column of isNarrow ? result?.columns || [] : []) {
-        if (column.type === DataSourceTableColumnType.Date) {
+      for (const { column } of isNarrow ? columns : []) {
+        if (isDateColumn(column)) {
           labellers.set(
             column.key,
             getDashboardRowTimeLabeller(
@@ -385,7 +442,7 @@ const DashboardDataSourceTableComponent: FunctionComponent<ComponentProps> = (
       }
 
       return labellers;
-    }, [isNarrow, result, visibleRows]);
+    }, [isNarrow, columns, visibleRows]);
 
   const title: string | undefined = props.component.arguments.tableTitle;
   const description: string | undefined =
@@ -396,16 +453,18 @@ const DashboardDataSourceTableComponent: FunctionComponent<ComponentProps> = (
    * any other value gives way to 8rem (the first, the row's name, to 10rem).
    */
   const widgetColumns: DashboardWidgetColumns = useDashboardWidgetColumns(
-    (result?.columns || []).map(
-      (column: DataSourceTableColumn, index: number): DashboardWidgetColumn => {
+    columns.map(
+      (
+        { column }: ArrangedDataSourceTableColumn,
+        index: number,
+      ): DashboardWidgetColumn => {
         return {
           id: column.key,
-          kind:
-            column.type === DataSourceTableColumnType.Number
-              ? ColumnWidthKind.Whole
-              : index === 0
-                ? ColumnWidthKind.Name
-                : ColumnWidthKind.Text,
+          kind: isNumberColumn(column)
+            ? ColumnWidthKind.Whole
+            : index === 0
+              ? ColumnWidthKind.Name
+              : ColumnWidthKind.Text,
         };
       },
     ),
@@ -459,13 +518,117 @@ const DashboardDataSourceTableComponent: FunctionComponent<ComponentProps> = (
     return <DashboardWidgetError icon={IconProp.TableCells} error={error} />;
   }
 
-  const columns: Array<DataSourceTableColumn> = result?.columns || [];
   const isTruncated: boolean =
     Boolean(result?.truncated) || visibleRows.length < sortedRows.length;
   const rowCountText: string = `${translator.translatePlural(
     { one: "{{count}} row", other: "{{count}} rows" },
     visibleRows.length,
   )}${isTruncated ? ` ${translator.translateText("(truncated)")}` : ""}`;
+
+  /*
+   * One cell. A number is drawn as a metric table's (DashboardTableValueCell):
+   * its unit, its decimals, its thresholds and its mappings. A date is
+   * written for its reader, on one line. Any other value is the query's own
+   * words, read the way they are written: over the lines it takes, or on one
+   * line (above). Its column keeps room for them (DashboardTableTextRoom),
+   * and a word longer than that breaks before it pushes the numbers out
+   * (#7524).
+   */
+  const renderCell: (
+    value: JSONValue,
+    arranged: ArrangedDataSourceTableColumn,
+  ) => ReactElement = (
+    value: JSONValue,
+    arranged: ArrangedDataSourceTableColumn,
+  ): ReactElement => {
+    const { column, setting }: ArrangedDataSourceTableColumn = arranged;
+    const isEmpty: boolean = value === null || value === undefined;
+
+    if (isNumberColumn(column) && (isEmpty || typeof value === "number")) {
+      return (
+        <DashboardTableValueCell
+          key={column.key}
+          value={typeof value === "number" ? value : undefined}
+          column={{
+            decimals: setting.decimals,
+            unit: setting.unit,
+            factor: 1,
+            thresholds: setting.thresholds || null,
+            valueMappings: setting.valueMappings || null,
+          }}
+          defaultDecimals={undefined}
+          thresholdStyle={thresholdStyle}
+          cellClassName={NUMBER_CELL_CLASS_NAME}
+          valueClassName="text-gray-600"
+        />
+      );
+    }
+
+    const text: string = formatCell(value ?? null, column);
+
+    if (isDateColumn(column) && !isEmpty) {
+      const shortText: string | null =
+        rowTimeLabellers.get(column.key)?.(String(value)) || null;
+
+      return (
+        <td
+          key={column.key}
+          title={shortText ? text : undefined}
+          className={`${CELL_CLASS_NAME} whitespace-nowrap`}
+        >
+          {shortText || text}
+        </td>
+      );
+    }
+
+    const mapping: DashboardValueMapping | null = findValueMapping({
+      value: isEmpty ? null : String(value),
+      mappings: setting.valueMappings,
+    });
+
+    if (mapping) {
+      return (
+        <td
+          key={column.key}
+          className={CELL_CLASS_NAME}
+          title={isEmpty ? undefined : text}
+        >
+          <DashboardMappedValue
+            mapping={mapping}
+            valueText={isEmpty ? undefined : text}
+            isValueShown={setting.valueMappings?.isValueShown === true}
+          />
+        </td>
+      );
+    }
+
+    /*
+     * The words are a box of their own in the cell: a cell cannot be as wide
+     * as its words, which is what keeps an English name on an Arabic board
+     * under its column's name (IsolatedLine).
+     */
+    return (
+      <td
+        key={column.key}
+        className={CELL_CLASS_NAME}
+        title={areRowsOneLine && text ? text : undefined}
+      >
+        <DashboardTableTextRoom
+          text={text}
+          room={areRowsOneLine ? TableTextRoom.Line : TableTextRoom.Lines}
+        >
+          <DashboardWidgetLine
+            text={text}
+            className={
+              areRowsOneLine
+                ? WIDGET_TABLE_NAME_LINE_CLASS_NAME
+                : WIDGET_TABLE_TEXT_CELL_CLASS_NAME
+            }
+          />
+        </DashboardTableTextRoom>
+      </td>
+    );
+  };
 
   return (
     <div
@@ -486,7 +649,11 @@ const DashboardDataSourceTableComponent: FunctionComponent<ComponentProps> = (
         <div className="min-h-0 flex-1">
           <DashboardWidgetEmpty
             icon={IconProp.TableCells}
-            message="No rows returned."
+            message={
+              columns.length === 0 && arrangedColumns.length > 0
+                ? "Every column of this table is hidden."
+                : "No rows returned."
+            }
           />
         </div>
       ) : (
@@ -497,38 +664,37 @@ const DashboardDataSourceTableComponent: FunctionComponent<ComponentProps> = (
         >
           {widgetColumns.resizable.styles}
           <table
-            className={`${widgetColumns.tableWidthClassName} text-sm text-left ${tableRoom.tableClassName}${
-              areRowsOneLine
-                ? " [&_td.truncate]:min-w-[6rem] [&_td.truncate]:max-w-0"
-                : ""
-            }`}
+            className={`${widgetColumns.tableWidthClassName} text-sm text-left ${tableRoom.tableClassName}`}
             {...widgetColumns.resizable.tableAttributes}
           >
             <thead className="text-xs text-gray-400 uppercase bg-gray-50/80 sticky top-0 border-b border-gray-100">
               <tr>
-                {columns.map((column: DataSourceTableColumn): ReactElement => {
-                  return (
-                    <DashboardSortableColumnHeader
-                      key={column.key}
-                      label={column.title}
-                      // The query's own column names, shown as written.
-                      isLabelUserText={true}
-                      alignRight={
-                        column.type === DataSourceTableColumnType.Number
-                      }
-                      paddingClassName={
-                        tableRoom.headerPaddingClassName || "px-3 py-2"
-                      }
-                      sortColumn={findDashboardWidgetSortColumn(
-                        sortColumns,
-                        column.key,
-                      )}
-                      sort={widgetSort.sort}
-                      onSortClick={widgetSort.onColumnClick}
-                      resize={widgetColumns.getResize(column.key)}
-                    />
-                  );
-                })}
+                {columns.map(
+                  ({
+                    column,
+                    title: label,
+                  }: ArrangedDataSourceTableColumn): ReactElement => {
+                    return (
+                      <DashboardSortableColumnHeader
+                        key={column.key}
+                        label={label}
+                        // The query's names, or an editor's: as written.
+                        isLabelUserText={true}
+                        alignRight={isNumberColumn(column)}
+                        paddingClassName={
+                          tableRoom.headerPaddingClassName || "px-3 py-2"
+                        }
+                        sortColumn={findDashboardWidgetSortColumn(
+                          sortColumns,
+                          column.key,
+                        )}
+                        sort={widgetSort.sort}
+                        onSortClick={widgetSort.onColumnClick}
+                        resize={widgetColumns.getResize(column.key)}
+                      />
+                    );
+                  },
+                )}
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-50">
@@ -540,56 +706,12 @@ const DashboardDataSourceTableComponent: FunctionComponent<ComponentProps> = (
                   return (
                     <tr key={rowIndex} className="hover:bg-gray-50/60">
                       {columns.map(
-                        (column: DataSourceTableColumn): ReactElement => {
-                          const text: string = formatCell(
-                            row[column.key] ?? null,
-                            column,
-                          );
-                          const shortText: string | null =
-                            rowTimeLabellers.get(column.key)?.(
-                              String(row[column.key] ?? ""),
-                            ) || null;
-
-                          /*
-                           * A figure and a date are written for their reader.
-                           * Any other value is the query's own words, read
-                           * the way they are written: over the lines it
-                           * takes, a long word broken before it pushes the
-                           * numbers out (#7524), or on one line (above).
-                           */
-                          if (
-                            column.type !== DataSourceTableColumnType.Number &&
-                            column.type !== DataSourceTableColumnType.Date
-                          ) {
-                            return (
-                              <DashboardWidgetLine
-                                key={column.key}
-                                as="td"
-                                text={text}
-                                className={`px-3 py-1.5 text-xs text-gray-600 ${
-                                  areRowsOneLine
-                                    ? "truncate"
-                                    : WIDGET_TABLE_TEXT_CELL_CLASS_NAME
-                                }`}
-                                title={areRowsOneLine ? text : undefined}
-                              />
-                            );
-                          }
-
-                          return (
-                            <td
-                              key={column.key}
-                              title={shortText ? text : undefined}
-                              className={`px-3 py-1.5 text-xs text-gray-600 ${
-                                column.type === DataSourceTableColumnType.Number
-                                  ? "text-right tabular-nums"
-                                  : shortText
-                                    ? "whitespace-nowrap"
-                                    : WIDGET_TABLE_TEXT_CELL_CLASS_NAME
-                              }`}
-                            >
-                              {shortText || text}
-                            </td>
+                        (
+                          arranged: ArrangedDataSourceTableColumn,
+                        ): ReactElement => {
+                          return renderCell(
+                            row[arranged.column.key] ?? null,
+                            arranged,
                           );
                         },
                       )}

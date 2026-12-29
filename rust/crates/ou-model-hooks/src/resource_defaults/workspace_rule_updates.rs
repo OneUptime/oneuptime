@@ -2,10 +2,11 @@
 //! `NotificationRuleUpdates`, and `WorkspaceNotificationRuleService` where it writes them): the
 //! ones its kind of rule may choose, the ones a new on-call policy rule starts with, and the
 //! ones an edit that leaves them out keeps. An update that writes several rules is held to
-//! every one of them.
+//! every one of them. How much of a record's description they say is checked with them.
 
 use super::*;
-use ou_db_pg::workspace_messaging::WorkspaceType;
+use crate::created_entries::says_description;
+use ou_db_pg::workspace_messaging::{DescriptionToPost, WorkspaceType};
 
 /// The kind of rule that starts on chosen updates, not on every update.
 const ON_CALL_RULE: &str = "On-Call Duty Policy";
@@ -18,6 +19,7 @@ const UPDATES_TO_POST: &str = "updatesToPost";
 const MENTIONS: &str = "shouldMentionWhoIsOnCall";
 const THREADS: &str = "shouldPostUpdatesInThread";
 const BROADCASTS: &str = "shouldBroadcastKeyUpdatesInChannel";
+const DESCRIPTION: &str = "descriptionToPost";
 
 const RULES_DISAGREE: &str = "This edit writes one notificationRule to on-call policy rules that post different updates, and leaves updatesToPost out. Send updatesToPost with it (null for every update), or edit the rules one at a time.";
 
@@ -154,6 +156,24 @@ fn switch_problem(
     }
 }
 
+/// What is wrong with how much of a record's description a kind of rule is saved to post.
+fn description_problem(chosen: &Value, event_type: WorkspaceEventType) -> Option<String> {
+    if !says_description(event_type) {
+        let kind = event_type.as_str();
+        return Some(format!(
+            "{kind} rules post no description: leave {DESCRIPTION} out."
+        ));
+    }
+    let choice = chosen.as_str().and_then(DescriptionToPost::from_value);
+    let choices = DescriptionToPost::ALL.map(DescriptionToPost::as_str);
+    choice.is_none().then(|| {
+        format!(
+            "{DESCRIPTION} is how much of a description the rule posts, one of: {}. Leave it out to post all of it.",
+            choices.join(", ")
+        )
+    })
+}
+
 /// Refuses a rule's JSON that posts updates its kind of rule has none of, or posts them in a
 /// way it cannot (`WorkspaceNotificationRuleService.assertUpdatesToPostAreValid`).
 pub(super) fn check_updates_to_post(
@@ -189,7 +209,8 @@ pub(super) fn check_updates_to_post(
             };
             let says = "whether key updates and on-call alarms posted in a thread are also shown in the channel.";
             switch_problem(rule, BROADCASTS, says, refused)
-        });
+        })
+        .or_else(|| description_problem(said(rule, DESCRIPTION)?, event_type));
     problem.map_or(Ok(()), |problem| Err(DbError::BadData(problem)))
 }
 
@@ -281,6 +302,16 @@ mod tests {
         "../../../../../packages/Common/Types/Workspace/NotificationRules/NotificationRuleUpdates.ts"
     );
 
+    /// How much of a description it offers to post, and for which kinds of rule.
+    const DESCRIPTIONS: &str = include_str!(
+        "../../../../../packages/Common/Types/Workspace/NotificationRules/NotificationRuleDescription.ts"
+    );
+
+    /// What its form says of each.
+    const DESCRIPTIONS_COPY: &str = include_str!(
+        "../../../../../packages/App/FeatureSet/Dashboard/src/Components/Workspace/NotificationRuleForm/NotificationRuleDescriptionCopy.ts"
+    );
+
     #[test]
     fn a_rule_may_choose_every_update_that_its_form_offers() -> Result<(), String> {
         let lists = FORM
@@ -303,5 +334,45 @@ mod tests {
             assert!(offered.iter().all(is_posted), "{offered:?}");
         }
         Ok(())
+    }
+
+    #[test]
+    fn a_rule_may_post_as_much_of_a_description_as_its_form_offers() -> Result<(), String> {
+        let part = |start: &str, end: &str| {
+            let (_, after) = DESCRIPTIONS.split_once(start)?;
+            after.split_once(end).map(|(part, _)| part)
+        };
+        let choices = part("export enum NotificationRuleDescription {", "}");
+        let choices = choices.ok_or("the form's choices are elsewhere")?;
+        let choices: Vec<&str> = choices.split('"').skip(1).step_by(2).collect();
+        assert_eq!(
+            choices,
+            DescriptionToPost::ALL.map(DescriptionToPost::as_str)
+        );
+        let without = part("\nconst EVENT_TYPES_WITHOUT_DESCRIPTION", "];");
+        let without = without.ok_or("the kinds without a description are elsewhere")?;
+        for event_type in WorkspaceEventType::ALL {
+            let is_offered =
+                !without.contains(&format!("NotificationRuleEventType.{event_type:?},"));
+            for choice in &choices {
+                let problem = description_problem(&json!(choice), event_type);
+                assert_eq!(problem.is_none(), is_offered, "{event_type:?}: {problem:?}");
+            }
+            assert!(description_problem(&json!("full"), event_type).is_some());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_first_lines_are_as_long_as_the_form_and_the_api_say() {
+        let lines = ou_markdown::FIRST_LINES_MAX_COUNT;
+        let characters = ou_markdown::FIRST_LINES_MAX_LENGTH;
+        let said =
+            format!("first {lines} lines, up to {characters} characters, with a link to the rest");
+        assert!(DESCRIPTIONS_COPY.contains(&said), "{said}");
+        let api = find_table("WorkspaceNotificationRule")
+            .and_then(|table| table.find_column("notificationRule"))
+            .and_then(|column| column.description);
+        assert!(api.is_some_and(|api| api.contains(&said)), "{api:?}");
     }
 }

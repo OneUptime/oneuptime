@@ -2691,21 +2691,16 @@ test.describe("keyboard only", () => {
           ),
         ).toHaveText("Nothing can reach you yet.");
 
-        // Under On-Call, after the duty it is about.
+        // Under On-Call.
         const onCallHeading: Locator = page.getByText("On-Call", {
           exact: true,
         });
-        const onCallItem: Locator = page.getByRole("button", {
-          name: "You are on call",
-        });
-        const [headingBox, onCallItemBox, setupBox] = (await boxesInOneFrame([
+        const [headingBox, setupBox] = (await boxesInOneFrame([
           onCallHeading,
-          onCallItem,
           box,
-        ])) as [FrameBox, FrameBox, FrameBox];
+        ])) as [FrameBox, FrameBox];
 
-        expect(onCallItemBox.y).toBeGreaterThan(headingBox.y);
-        expect(setupBox.y).toBeGreaterThan(onCallItemBox.y);
+        expect(setupBox.y).toBeGreaterThan(headingBox.y);
 
         // Hide is a button of its own, a finger's size under a finger, inside the panel.
         const hide: Locator = page.getByTestId(

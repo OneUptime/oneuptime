@@ -80,7 +80,7 @@ import {
 export const VMWARE_HEALTH_RULE_OVERRIDE_MODAL_TEST_ID: string =
   "vmware-health-rule-override-modal";
 
-const TITLE_ADD: string = translationKey("Add Override");
+const TITLE_ADD: string = translationKey("Add Override (health rule)");
 const TITLE_EDIT: string = translationKey("Edit Override");
 const LABEL_VCENTER: string = translationKey("vCenter");
 const LABEL_APPLIES_TO: string = translationKey("Applies To");

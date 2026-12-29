@@ -112,7 +112,12 @@ Android åpner listen **Tilgang til Ikke forstyrr**. Slå på tilgangen for OneU
 Trykk på **Alarm Sound** under bryteren. I tillegg til telefonens egen lyd tilbyr appen Klaxon, Siren, Digital alarm, Smoke alarm og Rising alarm, som starter lavt og blir sterkere. Trykk på spill av ved siden av en lyd for å høre den. Et kritisk varsel spilles med telefonens alarmvolum, så hold det skrudd opp.
 :::
 
-Bare vaktvarsler ringer gjennom, og bare fra vaktregler satt til **Kritisk varsel**, standarden. En regel satt til **Normal** følger telefonens innstillinger uansett hva bryteren sier, så du kan bli vekket av en kritisk hendelse og varslet stille om en mindre. Send en **Testvarsling** med telefonen på lydløs for å høre hva et varsel vil gjøre.
+Bare vaktvarsler ringer gjennom, og bare fra vaktregler satt til **Kritisk varsel**, standarden. En regel satt til **Normal** følger telefonens innstillinger uansett hva bryteren sier, så du kan bli vekket av en kritisk hendelse og varslet stille om en mindre. Send en **Testvarsling** med telefonen gjort stille på samme måte som om natten, for å høre hva et varsel vil gjøre.
+
+I versjoner nyere enn 1.8.0 ringer et kritisk varsel som en alarm, så du hører det også på en telefon satt til vibrering eller lydløs. Til og med 1.8.0 ringer det bare gjennom Ikke forstyrr: oppdater appen.
+
+> [!IMPORTANT]
+> En Samsung-telefon spiller ingen varslingslyder i det hele tatt på **Lydløs** eller **Vibrer**, så da ringer ingen varsler. Vil du ha en rolig natt, lar du den stå på **Lyd** og slår på **Ikke forstyrr**, eller en modus som Søvn, med alarmer tillatt i den. Appens **Settings** sier det så lenge telefonen står på Lydløs eller Vibrer.
 
 ## Unngå at varsler kommer for sent
 
@@ -146,8 +151,11 @@ Appen nådde ikke `https://<your-oneuptime>/api/status`. Sjekk adressen, inklude
 - På et selvdriftet OneUptime sjekker du at serveren din når push-reléet sitt: se [Push-varslinger](/docs/self-hosted/push-notifications#nettverkstilgang).
 :::
 
-:::details Kritiske varsler er stille i Ikke forstyrr
-Åpne **Settings** i appen: linjen under **Critical On-Call Alerts** sier hva som mangler. Som oftest ble ikke tilgang til Ikke forstyrr tillatt: tillat den under **Innstillinger → Varslinger → Tilgang til Ikke forstyrr**, og gå tilbake til appen. Har du valgt en alarmlyd, må også den lydens varselkanal få overstyre Ikke forstyrr.
+:::details Kritiske varsler er stille på en lydløs telefon
+- Oppdater appen: til og med versjon 1.8.0 forblir et kritisk varsel stille på en telefon satt til vibrering eller lydløs.
+- Åpne **Settings** i appen: linjene under **Critical On-Call Alerts** sier hva som holder varsler stille, og åpner den riktige innstillingen. Ofte ble ikke tilgang til Ikke forstyrr tillatt: tillat den under **Innstillinger → Varslinger → Tilgang til Ikke forstyrr**, og gå tilbake til appen. Har du valgt en alarmlyd, må også den lydens varselkanal få overstyre Ikke forstyrr.
+- Tillat alarmer i Ikke forstyrr, og i hver modus som slår det på.
+- La en Samsung-telefon stå på **Lyd**, ikke på **Lydløs** eller **Vibrer**.
 :::
 
 :::details «Appen ble ikke installert» når du installerer APK-en

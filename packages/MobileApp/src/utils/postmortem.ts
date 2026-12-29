@@ -3,12 +3,17 @@
  * preview of its note, and what is still owed on its action items.
  *
  * The action item rules mirror Common/Types/Incident/PostmortemActionItemStatus
- * (the app reads Common's models as types only, so it cannot import that
- * file's code): the same three statuses, the same names the Dashboard shows,
- * and the same rule for when an item is overdue.
+ * and PostmortemActionItemPriority (the app reads Common's models as types
+ * only, so it cannot import those files' code): the same three statuses and
+ * priorities, the same names the Dashboard shows, and the same rule for when
+ * an item is overdue.
  */
 
+import { toPlainText } from "./text";
+
 export type PostmortemActionItemStatus = "Open" | "Done" | "WontDo";
+
+export type PostmortemActionItemPriority = "High" | "Medium" | "Low";
 
 /*
  * Each status as people read it. Open reads "To Do": in many languages
@@ -22,7 +27,28 @@ export const ACTION_ITEM_STATUS_NAMES: Readonly<
   WontDo: "Won't Do",
 };
 
+// How much an item matters, as its line says it.
+export const ACTION_ITEM_PRIORITY_NAMES: Readonly<
+  Record<PostmortemActionItemPriority, string>
+> = {
+  High: "High priority",
+  Medium: "Medium priority",
+  Low: "Low priority",
+};
+
+// The place of each among items due the same day; one without comes last.
+const PRIORITY_PLACE: Readonly<Record<PostmortemActionItemPriority, number>> = {
+  High: 0,
+  Medium: 1,
+  Low: 2,
+};
+const NO_PRIORITY_PLACE: number = 3;
+
 const ONE_DAY_MS: number = 24 * 60 * 60 * 1000;
+// What a web address starts with.
+const WEB_ADDRESS_SCHEME: RegExp = /^https?:\/\//i;
+// The slash an address of a site alone ends with.
+const LAST_SLASH: RegExp = /\/$/;
 // A fenced code block's opening or closing line.
 const CODE_FENCE: RegExp = /^\s*(```|~~~)/;
 // A Markdown heading.
@@ -33,6 +59,30 @@ export function parseActionItemStatus(
   value: unknown,
 ): PostmortemActionItemStatus {
   return value === "Done" || value === "WontDo" ? value : "Open";
+}
+
+// Reads a priority off the wire: none for an item nobody gave one.
+export function parseActionItemPriority(
+  value: unknown,
+): PostmortemActionItemPriority | null {
+  return value === "High" || value === "Medium" || value === "Low"
+    ? value
+    : null;
+}
+
+/*
+ * Where an item's work is tracked, such as a ticket: its http or https
+ * address, or nothing. The server keeps no other kind, and the phone opens
+ * no other kind either.
+ */
+export function readActionItemLink(value: unknown): string | null {
+  const link: string = toPlainText(value).trim();
+  return WEB_ADDRESS_SCHEME.test(link) ? link : null;
+}
+
+// A link as its line shows it: the address without the scheme every link has.
+export function actionItemLinkText(link: string): string {
+  return link.replace(WEB_ADDRESS_SCHEME, "").replace(LAST_SLASH, "");
 }
 
 // Done or Won't Do: no longer owed.
@@ -68,25 +118,32 @@ export function isActionItemOverdue(data: {
 
 export interface ActionItemForOrdering {
   status: PostmortemActionItemStatus;
+  priority?: PostmortemActionItemPriority | null | undefined;
   dueDate?: string | null | undefined;
   closedAt?: string | null | undefined;
 }
 
 /*
  * What is still owed comes first, soonest due at the top and undated ones
- * after; then what is closed, most recently closed first. Equal items keep
- * the order they came in.
+ * after, and of those due the same day the one that matters most; then what
+ * is closed, most recently closed first. Equal items keep the order they
+ * came in.
  */
 export function orderActionItems<T extends ActionItemForOrdering>(
   items: ReadonlyArray<T>,
 ): Array<T> {
-  const rank: (item: T) => [number, number] = (item: T): [number, number] => {
+  const rank: (item: T) => [number, number, number] = (
+    item: T,
+  ): [number, number, number] => {
     if (!isActionItemClosed(item.status)) {
       const due: number | null = timeOf(item.dueDate);
-      return due === null ? [1, 0] : [0, due];
+      const place: number = item.priority
+        ? PRIORITY_PLACE[item.priority]
+        : NO_PRIORITY_PLACE;
+      return due === null ? [1, 0, place] : [0, due, place];
     }
     const closed: number | null = timeOf(item.closedAt);
-    return [2, closed === null ? 0 : -closed];
+    return [2, closed === null ? 0 : -closed, 0];
   };
 
   return items
@@ -95,10 +152,15 @@ export function orderActionItems<T extends ActionItemForOrdering>(
     })
     .sort(
       (
-        a: { index: number; key: [number, number] },
-        b: { index: number; key: [number, number] },
+        a: { index: number; key: [number, number, number] },
+        b: { index: number; key: [number, number, number] },
       ): number => {
-        return a.key[0] - b.key[0] || a.key[1] - b.key[1] || a.index - b.index;
+        return (
+          a.key[0] - b.key[0] ||
+          a.key[1] - b.key[1] ||
+          a.key[2] - b.key[2] ||
+          a.index - b.index
+        );
       },
     )
     .map((entry: { item: T }): T => {

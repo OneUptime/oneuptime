@@ -594,6 +594,28 @@ describe("a refusal", () => {
     expect(mockGoBack).not.toHaveBeenCalled();
   });
 
+  test("for an overlap on one schedule asks for that schedule's overrides", async () => {
+    mockOverride.current = override({
+      onCallDutyPolicyScheduleId: "schedule-1",
+      onCallDutyPolicySchedule: { _id: "schedule-1", name: "Secondary" },
+    });
+    mockUpdate.mockRejectedValueOnce(serverRefusal(REFUSAL) as never);
+
+    await render(<EditOnCallOverrideScreen />);
+
+    await fireEvent.press(screen.getByTestId("edit-override-end-12"));
+    await save();
+
+    expect(
+      mockFindConflict.mock.calls[mockFindConflict.mock.calls.length - 1]![0],
+    ).toMatchObject({
+      candidate: {
+        onCallDutyPolicyId: null,
+        onCallDutyPolicyScheduleId: "schedule-1",
+      },
+    });
+  });
+
   test("that is no overlap is said whole, with nothing else to open", async () => {
     mockUpdate.mockRejectedValueOnce(
       serverRefusal(
@@ -860,6 +882,30 @@ describe("for someone who manages their own team's overrides", () => {
     await fireEvent.press(screen.getByTestId("edit-override-cover"));
 
     expect(screen.getByTestId(`user-option-${OUTSIDER}`)).toBeTruthy();
+  });
+
+  // #16273: reached by the same grants as a policy's.
+  test("so is one for a schedule, which the sheet names", async () => {
+    holding([
+      ...TEAM_SCOPED,
+      row("OnCallMember", {
+        scope: "Labels",
+        labelIds: [{ _type: "ObjectID", value: "label-team-a" }],
+      }),
+    ]);
+    mockOverride.current = override({
+      routeAlertsToUser: { _id: PAT, name: "Pat Kim" },
+      onCallDutyPolicyScheduleId: "schedule-1",
+      onCallDutyPolicySchedule: { _id: "schedule-1", name: "Secondary" },
+    });
+
+    await render(<EditOnCallOverrideScreen />);
+
+    expect(lastTeamPeopleAsked().teamIds).toBeNull();
+    expect(screen.queryByTestId("edit-override-team-locked")).toBeNull();
+    expect(screen.getByTestId("edit-override-scope")).toHaveTextContent(
+      "Only on the schedule Secondary",
+    );
   });
 
   test("the same override held globally keeps to the team, as a narrower role cannot reach it", async () => {

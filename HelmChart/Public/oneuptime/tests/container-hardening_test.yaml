@@ -1,0 +1,835 @@
+# What each container may do without platform.preset (#17125). The chart set
+# none of it: nginx, the databases and Valkey ran with every capability a
+# container runtime gives, every container could gain more, and each pod held a
+# token for the Kubernetes API that it had no use for. A security scan of an
+# install listed 60 findings.
+#
+# These hold what each kind of container gets, that what the values set wins,
+# and where the chart keeps out of it (OpenShift, platform.preset: none).
+# Tests/Ops/HelmPodSecurityPresets.test.js checks every container of whole
+# renders, and HelmChart/Tests/suites/hardened-install.sh installs the chart
+# with them, over a release from before them.
+suite: each container has what it needs and no more, by default
+release:
+  name: ou
+  namespace: oneuptime
+templates:
+  - templates/app.yaml
+  - templates/worker.yaml
+  - templates/home.yaml
+  - templates/global-runner.yaml
+  - templates/nginx.yaml
+  - templates/probe.yaml
+  - templates/pgbouncer.yaml
+  - templates/postgresql-statefulset.yaml
+  - templates/postgresql-primary-configmap.yaml
+  - templates/postgresql-primary-hba-configmap.yaml
+  - templates/clickhouse-statefulset.yaml
+  - templates/clickhouse-configmap.yaml
+  - templates/valkey-statefulset.yaml
+  - templates/migrate-job.yaml
+  - templates/cleanup-cron-job.yaml
+  - templates/doctor-cron-job.yaml
+  - templates/vllm.yaml
+tests:
+  # ------------------------------------------------- as its image's user
+
+  - it: runs OneUptime as its image's user, with no capability, on a read-only root file system with a /tmp of its own
+    template: templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      # Nothing for the pod, so a sidecar somebody adds to it keeps its rights.
+      - notExists:
+          path: spec.template.spec.securityContext
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: true
+            runAsGroup: 1000
+            runAsNonRoot: true
+            runAsUser: 1000
+            seccompProfile:
+              type: RuntimeDefault
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: oneuptime-tmp
+            emptyDir: {}
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: oneuptime-tmp
+            mountPath: /tmp
+
+  - it: gives the migrate Job's containers the same, those that wait for the databases too
+    template: templates/migrate-job.yaml
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[0].securityContext
+          value: &oneuptime
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: true
+            runAsGroup: 1000
+            runAsNonRoot: true
+            runAsUser: 1000
+            seccompProfile:
+              type: RuntimeDefault
+      - equal:
+          path: spec.template.spec.initContainers[1].securityContext
+          value: *oneuptime
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value: *oneuptime
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: oneuptime-tmp
+            mountPath: /tmp
+
+  - it: runs nginx as its image's nginx user, whose group reads the certificate's key
+    template: templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            fsGroup: 101
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: true
+            runAsGroup: 101
+            runAsNonRoot: true
+            runAsUser: 101
+            seccompProfile:
+              type: RuntimeDefault
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: oneuptime-tmp
+            mountPath: /tmp
+
+  - it: runs PgBouncer as its image's user
+    template: templates/pgbouncer.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      pgbouncer.enabled: true
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: true
+            runAsGroup: 70
+            runAsNonRoot: true
+            runAsUser: 70
+            seccompProfile:
+              type: RuntimeDefault
+
+  - it: runs Home as its image's user, on a file system it can pull the blog into
+    template: templates/home.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      home.enabled: true
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            runAsGroup: 1000
+            runAsNonRoot: true
+            runAsUser: 1000
+            seccompProfile:
+              type: RuntimeDefault
+
+  - it: runs the kubectl Jobs as the Runner image's user
+    template: templates/cleanup-cron-job.yaml
+    documentSelector:
+      path: metadata.name
+      value: cleanup-completed-pods
+    set:
+      cronJobs.cleanup.enabled: true
+    asserts:
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            runAsGroup: 1000
+            runAsNonRoot: true
+            runAsUser: 1000
+            seccompProfile:
+              type: RuntimeDefault
+
+  # kubectl keeps its cache in its user's home, and another image has another
+  # user.
+  - it: leaves the user to a kubectl image of your own
+    template: templates/cleanup-cron-job.yaml
+    documentSelector:
+      path: metadata.name
+      value: cleanup-completed-pods
+    set:
+      cronJobs.cleanup.enabled: true
+      image.overrides.kubectl: registry.example.com/kubectl:1.36
+    asserts:
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+
+  # The launcher that gives each step a user of its own is setuid root.
+  - it: leaves the global Runner what its sandbox launcher needs, and nothing else
+    template: templates/global-runner.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            capabilities:
+              drop:
+                - AUDIT_WRITE
+                - CHOWN
+                - DAC_OVERRIDE
+                - FOWNER
+                - FSETID
+                - MKNOD
+                - NET_BIND_SERVICE
+                - NET_RAW
+                - SETFCAP
+                - SETPCAP
+                - SYS_CHROOT
+            runAsGroup: 1000
+            runAsNonRoot: true
+            runAsUser: 1000
+            seccompProfile:
+              type: RuntimeDefault
+      - equal:
+          path: spec.template.spec.automountServiceAccountToken
+          value: false
+
+  # ------------------------------------------------------- the datastores
+
+  # Naming a user would leave a volume another image's user owns unreadable,
+  # so an upgrade keeps the start their images have.
+  - it: lets PostgreSQL's image start as root, with what its start takes
+    template: templates/postgresql-statefulset.yaml
+    documentSelector:
+      path: kind
+      value: StatefulSet
+    asserts:
+      - notExists:
+          path: spec.template.spec.securityContext
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value: &datastore
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - AUDIT_WRITE
+                - MKNOD
+                - NET_BIND_SERVICE
+                - NET_RAW
+                - SETFCAP
+                - SETPCAP
+                - SYS_CHROOT
+            seccompProfile:
+              type: RuntimeDefault
+      - equal:
+          path: spec.template.spec.initContainers[0].securityContext
+          value: *datastore
+
+  - it: lets ClickHouse's image start as root, with what its start takes
+    template: templates/clickhouse-statefulset.yaml
+    documentSelector:
+      path: kind
+      value: StatefulSet
+    asserts:
+      - notExists:
+          path: spec.template.spec.securityContext
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value: &clickhouse
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - AUDIT_WRITE
+                - MKNOD
+                - NET_BIND_SERVICE
+                - NET_RAW
+                - SETFCAP
+                - SETPCAP
+                - SYS_CHROOT
+            seccompProfile:
+              type: RuntimeDefault
+      - equal:
+          path: spec.template.spec.initContainers[0].securityContext
+          value: *clickhouse
+
+  # The chart starts the server itself, past the image's entrypoint, so Valkey
+  # was root for as long as it ran.
+  - it: runs a Valkey that keeps nothing on disk as its own user
+    template: templates/valkey-statefulset.yaml
+    documentSelector:
+      path: kind
+      value: StatefulSet
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            runAsGroup: 1000
+            runAsNonRoot: true
+            runAsUser: 999
+            seccompProfile:
+              type: RuntimeDefault
+
+  - it: leaves a Valkey with a volume, whose files root owns, as root
+    template: templates/valkey-statefulset.yaml
+    documentSelector:
+      path: kind
+      value: StatefulSet
+    set:
+      valkey.master.persistence.enabled: true
+    asserts:
+      - notExists:
+          path: spec.template.spec.containers[0].securityContext.runAsUser
+      - notExists:
+          path: spec.template.spec.containers[0].securityContext.runAsNonRoot
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.allowPrivilegeEscalation
+          value: false
+      - contains:
+          path: spec.template.spec.containers[0].securityContext.capabilities.drop
+          content: NET_RAW
+      - notContains:
+          path: spec.template.spec.containers[0].securityContext.capabilities.drop
+          content: ALL
+
+  - it: gives vLLM no privilege escalation, and nothing its GPU's libraries could miss
+    template: templates/vllm.yaml
+    documentSelector:
+      path: kind
+      value: StatefulSet
+    set:
+      vllm.enabled: true
+      vllm.model: Qwen/Qwen3-8B
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+
+  # ------------------------------------------------------ what is set wins
+
+  - it: lays a service's own contexts over the defaults, key by key
+    template: templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      app.podSecurityContext:
+        fsGroup: 3000
+      app.containerSecurityContext:
+        readOnlyRootFilesystem: false
+        seccompProfile:
+          type: Localhost
+          localhostProfile: profiles/app.json
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            fsGroup: 3000
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: false
+            runAsGroup: 1000
+            runAsNonRoot: true
+            runAsUser: 1000
+            seccompProfile:
+              type: Localhost
+              localhostProfile: profiles/app.json
+
+  # A container's user wins over its pod's in Kubernetes, so the chart names
+  # none where the pod has one. Its group is then what it was.
+  - it: runs a container as the user its pod is given, with nothing of the image's
+    template: templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      app.podSecurityContext:
+        runAsNonRoot: true
+        runAsUser: 2000
+        seccompProfile:
+          type: Localhost
+          localhostProfile: profiles/app.json
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: true
+
+  - it: takes the chart-wide contexts where a service has none, for its pod's user too
+    template: templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      podSecurityContext:
+        runAsUser: 2000
+        fsGroup: 2000
+      containerSecurityContext:
+        procMount: Default
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            fsGroup: 2000
+            runAsUser: 2000
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            procMount: Default
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+
+  - it: keeps the image's user where only a group is set
+    template: templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      app.containerSecurityContext:
+        runAsGroup: 3000
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.runAsUser
+          value: 1000
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.runAsGroup
+          value: 3000
+
+  - it: leaves the user to the image where it is set to null
+    template: templates/home.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      home.enabled: true
+      home.containerSecurityContext:
+        runAsUser: null
+    asserts:
+      - notExists:
+          path: spec.template.spec.containers[0].securityContext.runAsGroup
+      - notExists:
+          path: spec.template.spec.containers[0].securityContext.runAsNonRoot
+      # Kubernetes reads a null as a key that is not there.
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.runAsUser
+          value: null
+
+  - it: keeps the capabilities and the file system of a container told to run as root
+    template: templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      nginx.podSecurityContext:
+        runAsUser: 0
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            seccompProfile:
+              type: RuntimeDefault
+
+  - it: keeps them where a container may be root
+    template: templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      nginx.containerSecurityContext:
+        runAsNonRoot: false
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: false
+            seccompProfile:
+              type: RuntimeDefault
+
+  - it: takes the capabilities a container is given in place of its own
+    template: templates/global-runner.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      globalRunner.containerSecurityContext:
+        capabilities:
+          drop: ["ALL"]
+          add: ["SETUID", "SETGID"]
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.capabilities
+          value:
+            add: ["SETUID", "SETGID"]
+            drop: ["ALL"]
+
+  # Kubernetes refuses a privileged container that may not escalate, and one
+  # with SYS_ADMIN.
+  - it: lets a privileged container escalate
+    template: templates/clickhouse-statefulset.yaml
+    documentSelector:
+      path: kind
+      value: StatefulSet
+    set:
+      clickhouse.containerSecurityContext:
+        privileged: true
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            privileged: true
+            seccompProfile:
+              type: RuntimeDefault
+
+  - it: lets a container given SYS_ADMIN escalate
+    template: templates/clickhouse-statefulset.yaml
+    documentSelector:
+      path: kind
+      value: StatefulSet
+    set:
+      clickhouse.containerSecurityContext:
+        capabilities:
+          add: ["CAP_SYS_ADMIN"]
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            capabilities:
+              add: ["CAP_SYS_ADMIN"]
+            seccompProfile:
+              type: RuntimeDefault
+
+  - it: leaves a /tmp the values mount alone
+    template: templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      extraVolumes:
+        - name: fast-disk
+          emptyDir:
+            medium: Memory
+      extraVolumeMounts:
+        - name: fast-disk
+          mountPath: /tmp/
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: fast-disk
+            mountPath: /tmp/
+      - notContains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: oneuptime-tmp
+          any: true
+
+  # ---------------------------------------------------------- the browsers
+
+  - it: runs the probe's browsers under the RuntimeDefault profile, as the probe's user
+    template: templates/probe.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[1].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            runAsGroup: 65532
+            runAsNonRoot: true
+            runAsUser: 65532
+            seccompProfile:
+              type: RuntimeDefault
+
+  # RuntimeDefault keeps Chromium's own sandbox from working, so whoever turns
+  # that on gives the probe a profile of their own.
+  - it: runs the browsers under the profile the probe is given
+    template: templates/probe.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      probes.one.syntheticMonitorChromiumSandboxEnabled: true
+      probes.one.containerSecurityContext:
+        seccompProfile:
+          type: Localhost
+          localhostProfile: profiles/oneuptime-playwright.json
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.seccompProfile
+          value: &profile
+            type: Localhost
+            localhostProfile: profiles/oneuptime-playwright.json
+      - equal:
+          path: spec.template.spec.containers[1].securityContext.seccompProfile
+          value: *profile
+
+  - it: runs the browsers under a profile of their own
+    template: templates/probe.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      probes.one.containerSecurityContext:
+        seccompProfile:
+          type: Localhost
+          localhostProfile: profiles/probe.json
+      probes.one.browserRunner.containerSecurityContext:
+        seccompProfile:
+          type: Unconfined
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[1].securityContext.seccompProfile
+          value:
+            type: Unconfined
+
+  # ------------------------------------------------------- older releases
+
+  # The Node.js probe's image starts as root, and a registry can publish
+  # OneUptime's images releases behind its chart.
+  - it: leaves a probe image from before release 19 the user and the file system it needs
+    template: templates/probe.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      image.overrides.probe: registry.example.com/oneuptime/probe:18.7.6
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            capabilities:
+              add: ["CHOWN", "DAC_OVERRIDE", "KILL", "NET_BIND_SERVICE", "NET_RAW", "SETGID", "SETUID"]
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+
+  - it: gives such a probe the capabilities the values name, where they name others
+    template: templates/probe.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      image.overrides.probe: registry.example.com/oneuptime/probe:18.7.6
+      probes.one.containerSecurityContext:
+        capabilities:
+          add: ["NET_RAW"]
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.capabilities
+          value:
+            add: ["NET_RAW"]
+            drop: ["ALL"]
+
+  - it: leaves an nginx image from before release 19 its file system
+    template: templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      image.overrides.nginx: registry.example.com/oneuptime/nginx:18.7.6
+    asserts:
+      - notExists:
+          path: spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.runAsUser
+          value: 101
+
+  # ------------------------------------------------------- where it stays out
+
+  - it: leaves the pods to OpenShift's SCCs
+    templates:
+      - templates/app.yaml
+      - templates/nginx.yaml
+      - templates/postgresql-statefulset.yaml
+      - templates/valkey-statefulset.yaml
+    documentSelector:
+      path: spec.template.spec.containers
+      matchMany: true
+    capabilities:
+      apiVersions:
+        - security.openshift.io/v1
+    asserts:
+      - notExists:
+          path: spec.template.spec.securityContext
+      - notExists:
+          path: spec.template.spec.containers[0].securityContext
+
+  - it: sets nothing of its own with the preset none
+    templates:
+      - templates/app.yaml
+      - templates/nginx.yaml
+      - templates/postgresql-statefulset.yaml
+      - templates/valkey-statefulset.yaml
+    documentSelector:
+      path: spec.template.spec.containers
+      matchMany: true
+    set:
+      platform.preset: none
+    asserts:
+      - notExists:
+          path: spec.template.spec.securityContext
+      - notExists:
+          path: spec.template.spec.containers[0].securityContext
+      - notExists:
+          path: spec.template.spec.automountServiceAccountToken
+
+  - it: refuses a preset it does not know
+    template: templates/app.yaml
+    set:
+      platform.preset: baseline
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/platform/preset': value must be one of '', 'restricted', 'openshift', 'gke-autopilot', 'none'
+
+  # --------------------------------------------- the service account's token
+
+  - it: gives no token to the pods that ask the Kubernetes API nothing
+    templates:
+      - templates/app.yaml
+      - templates/nginx.yaml
+      - templates/postgresql-statefulset.yaml
+      - templates/clickhouse-statefulset.yaml
+      - templates/valkey-statefulset.yaml
+      - templates/migrate-job.yaml
+    documentSelector:
+      path: spec.template.spec.containers
+      matchMany: true
+    asserts:
+      - equal:
+          path: spec.template.spec.automountServiceAccountToken
+          value: false
+
+  - it: keeps the token of the doctor, which reads the cluster with it
+    template: templates/doctor-cron-job.yaml
+    documentSelector:
+      path: kind
+      value: CronJob
+    asserts:
+      - notExists:
+          path: spec.jobTemplate.spec.template.spec.automountServiceAccountToken
+
+  - it: leaves the token of a service account you name to that account
+    template: templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      serviceAccount.name: oneuptime-billing
+    asserts:
+      - equal:
+          path: spec.template.spec.serviceAccountName
+          value: oneuptime-billing
+      - notExists:
+          path: spec.template.spec.automountServiceAccountToken
+
+  - it: gives the pods their token back when it is asked to
+    templates:
+      - templates/app.yaml
+      - templates/nginx.yaml
+      - templates/postgresql-statefulset.yaml
+      - templates/valkey-statefulset.yaml
+    documentSelector:
+      path: spec.template.spec.containers
+      matchMany: true
+    set:
+      automountServiceAccountToken: true
+    asserts:
+      - equal:
+          path: spec.template.spec.automountServiceAccountToken
+          value: true
+
+  - it: never gives the global Runner one
+    template: templates/global-runner.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      automountServiceAccountToken: true
+    asserts:
+      - equal:
+          path: spec.template.spec.automountServiceAccountToken
+          value: false
+
+  - it: takes the token away from a service account you name too when it is told to
+    template: templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      worker.enabled: true
+      serviceAccount.create: true
+      automountServiceAccountToken: false
+    asserts:
+      - equal:
+          path: spec.template.spec.serviceAccountName
+          value: ou-oneuptime
+      - equal:
+          path: spec.template.spec.automountServiceAccountToken
+          value: false

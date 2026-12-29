@@ -6,20 +6,21 @@ import AndroidNotificationChannel from "./AndroidNotificationChannel";
  *
  * The sounds are files the app bundles - iOS plays only sounds inside the app,
  * and Android plays a channel's sound - so this list is a contract with the
- * app, like AndroidNotificationChannel: the app's own copy is
- * MobileApp/src/notifications/criticalAlertSounds.ts, and the two must name
- * the same sounds, files and channels.
+ * app, like AndroidNotificationChannel: the app's own copies are
+ * MobileApp/src/notifications/criticalAlertSounds.ts and, for the page itself
+ * on Android, AlarmRules.kt in MobileApp/modules/page-alarm. They must all
+ * name the same sounds, files and channels.
  *
  *   iOS     - the push names the file (sound.name). A file the installed app
  *             does not have plays the default critical sound instead.
- *   Android - the push names the sound's channel. A channel the installed app
- *             never created delivers the page with default settings, which
- *             for an on-call page means silently. So a device is only paged
- *             on a sound's channel after its app chose that sound - and only
- *             an app that creates the channels offers the choice.
+ *   Android - the push names the sound's channel. In an app that does not
+ *             know it, up to 1.8.0, the page arrives with default settings,
+ *             which for an on-call page means silently. So a device is only
+ *             paged on a sound's channel after its app chose that sound - and
+ *             only an app that has the sound offers the choice.
  *
  * Default is the system's own critical sound and the original oncall_critical
- * channel, which every version of the app has.
+ * channel, which every version of the app knows.
  */
 enum CriticalAlertSound {
   Default = "default",

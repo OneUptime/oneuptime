@@ -181,6 +181,26 @@ Ping 모니터 상자를 체크하면 모니터 자체의 프로브인 **Ping fr
 
 패킷 손실은 [Ping 모니터](/docs/monitor/ping-monitor)의 시계열을 재사용하므로 제품 전체에서 같게 읽힙니다. 왕복 시간에는 별도의 시계열 `oneuptime.monitor.ping.round.trip.time`이 있습니다. 네트워크 디바이스에서 일반 응답 시간은 SNMP 워크의 시간이기 때문입니다. 디바이스의 **메트릭** 페이지는 인터페이스 사용률과 상태 OID를 차트로 보여 주며, 최근 한 시간의 왕복 시간은 맵의 디바이스 패널에 그려집니다.
 
+### 사이트별로 디바이스를 차트로 보기
+
+디바이스의 모든 메트릭에는 포트, OID, SNMP 테이블의 메트릭까지 포함해 다음 속성이 붙습니다.
+
+| 속성 | 가리키는 것 |
+| --- | --- |
+| `networkDeviceId`, `deviceName` | 디바이스 |
+| `probeId` | 디바이스를 폴링한 프로브 |
+| `siteId`, `siteName` | 디바이스가 있는 [사이트](/docs/monitor/network-sites) |
+| `siteCode` | 그 사이트의 코드(있는 경우) |
+
+그래서 차트 하나로 사이트들을 비교할 수 있고, 나중에 추가한 사이트도 저절로 나타납니다. [메트릭 탐색기](/docs/telemetry/metrics-explorer)나 대시보드 차트의 **그룹화 기준**에서 `siteName`을 고르거나 [PromQL](/docs/telemetry/promql)로 작성하세요.
+
+```text title="PromQL"
+# Average round-trip time of each site's devices
+avg by (siteName) (oneuptime_monitor_ping_round_trip_time)
+```
+
+디바이스를 옮기면 다음 폴링부터 새 사이트에 속한 것으로 집계되고, 사이트 이름을 바꾸면 새 이름의 새 선으로 이어집니다. `siteId`는 그대로이므로 이름이 바뀔 수 있는 곳에서는 이것으로 필터링하세요. 어느 사이트에도 없는 디바이스에는 셋 중 아무것도 없습니다.
+
 ### "SNMP failing"은 "Down"이 아닙니다
 
 핑에는 응답하지만 워크가 실패하는 디바이스는 **SNMP failing** 태그가 붙은 **업**이며, 두 부분 모두 중요합니다.

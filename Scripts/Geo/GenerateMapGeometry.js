@@ -4,7 +4,7 @@
  * Decodes world-atlas TopoJSON, projects it with the exact same Robinson math
  * as the runtime pin projector
  * (App/FeatureSet/Dashboard/src/Components/NetworkSite/Geo/GeoProjection.ts)
- * and emits three checked-in SVG path geometry files, all in the SAME
+ * and emits five checked-in SVG path geometry files, all in the SAME
  * 960x500 viewBox so the map can swap or stack them without moving a single
  * pin:
  *
@@ -20,6 +20,10 @@
  *                                      OVER the detail outlines once the
  *                                      viewport passes
  *                                      SUBDIVISION_GEOMETRY_MIN_ZOOM.
+ *   WorldLakesGeometry.json            the lakes that go over the overview
+ *                                      outlines (ne_110m_lakes).
+ *   WorldLakesDetailGeometry.json      the lakes that go over the detail
+ *                                      outlines (ne_50m_lakes).
  *
  * The projection constants here MUST stay byte-for-byte in sync with
  * GeoProjection.ts — the whole point of generating our own geometry (instead
@@ -30,7 +34,9 @@
  *   curl -L -o /tmp/countries-110m.json https://unpkg.com/world-atlas@2/countries-110m.json
  *   curl -L -o /tmp/countries-50m.json https://unpkg.com/world-atlas@2/countries-50m.json
  *   curl -L -o /tmp/admin-1-50m.geojson https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_50m_admin_1_states_provinces.geojson
- *   node ./Scripts/Geo/GenerateMapGeometry.js /tmp/countries-110m.json /tmp/countries-50m.json /tmp/admin-1-50m.geojson
+ *   curl -L -o /tmp/lakes-110m.geojson https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_110m_lakes.geojson
+ *   curl -L -o /tmp/lakes-50m.geojson https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_50m_lakes.geojson
+ *   node ./Scripts/Geo/GenerateMapGeometry.js /tmp/countries-110m.json /tmp/countries-50m.json /tmp/admin-1-50m.geojson /tmp/lakes-110m.geojson /tmp/lakes-50m.geojson
  *
  * See ./README.md for data sources, licensing and output details.
  */
@@ -135,6 +141,30 @@ const SUBDIVISION_TIER = {
   fileName: "WorldSubdivisionsGeometry.json",
   decimals: 2,
   simplifyTolerance: 0.04,
+};
+
+/*
+ * Lakes, in the two resolutions of the outlines they are drawn over, from the
+ * same scales of the same source: a Great Lake whose shore was drawn finer or
+ * coarser than the border it interrupts would read as an error in one of them.
+ */
+const OVERVIEW_LAKES_TIER = {
+  fileName: "WorldLakesGeometry.json",
+  decimals: OVERVIEW_TIER.decimals,
+  simplifyTolerance: OVERVIEW_TIER.simplifyTolerance,
+  minRingAreaPx2: OVERVIEW_TIER.minRingAreaPx2,
+};
+
+const DETAIL_LAKES_TIER = {
+  fileName: "WorldLakesDetailGeometry.json",
+  decimals: DETAIL_TIER.decimals,
+  simplifyTolerance: DETAIL_TIER.simplifyTolerance,
+  /*
+   * Higher than the outlines' own: an island is a place somebody may have a
+   * site on, a pond is not. This keeps every lake a reader finds their way
+   * by - Lake Geneva is 0.3 px² - and leaves out the speckle around it.
+   */
+  minRingAreaPx2: 0.2,
 };
 
 function projectRobinson(longitude, latitude) {
@@ -849,6 +879,64 @@ function buildWorldSubdivisions(geojson, tier) {
 
 /*
  * ------------------------------------------------------------------
+ * Lakes.
+ * ------------------------------------------------------------------
+ *
+ * WHY THIS TIER EXISTS
+ *
+ * The country and admin-1 sources are political: a border between two states
+ * or two countries runs on across the water, and Lake Michigan is a part of
+ * Michigan. Drawn on their own they fill the Great Lakes in as solid land -
+ * the one shape everybody who lives there looks for first. The lakes are
+ * drawn over the outlines and the state lines, in what the sea is drawn in,
+ * so a border ends at the shore.
+ *
+ * ONE FEATURE, ALL LAKES
+ *
+ * Nothing on the map asks which lake it is over, and a path of its own for
+ * each of them is hundreds more elements to lay out at every zoom. So the
+ * file holds one feature whose path is every lake. An island in a lake is a
+ * hole in it, which the even-odd fill leaves as the land underneath.
+ */
+function buildWorldLakes(geojson, tier) {
+  const paths = [];
+
+  for (const feature of geojson.features) {
+    const polygons =
+      feature.geometry.type === "Polygon"
+        ? [feature.geometry.coordinates]
+        : feature.geometry.coordinates;
+
+    for (const polygon of polygons) {
+      const projectedRings = polygon.map(function projectRing(ring) {
+        return ring.map(function projectPoint(point) {
+          return projectRobinson(point[0], point[1]);
+        });
+      });
+
+      /*
+       * Decided by the lake's own shore. ringsToPath always keeps a feature's
+       * largest ring, so that no country disappears - a pond may.
+       */
+      if (ringAreaPx2(projectedRings[0]) < tier.minRingAreaPx2) {
+        continue;
+      }
+
+      const path = ringsToPath(projectedRings, tier);
+      if (path) {
+        paths.push(path);
+      }
+    }
+  }
+
+  return {
+    viewBox: "0 0 " + ROBINSON_VIEW_BOX_WIDTH + " " + ROBINSON_VIEW_BOX_HEIGHT,
+    features: [{ id: "lakes", name: "Lakes", path: paths.join("") }],
+  };
+}
+
+/*
+ * ------------------------------------------------------------------
  * Main.
  * ------------------------------------------------------------------
  */
@@ -876,10 +964,18 @@ function main() {
   const overviewPath = process.argv[2];
   const detailPath = process.argv[3];
   const subdivisionPath = process.argv[4];
+  const overviewLakesPath = process.argv[5];
+  const detailLakesPath = process.argv[6];
 
-  if (!overviewPath || !detailPath || !subdivisionPath) {
+  if (
+    !overviewPath ||
+    !detailPath ||
+    !subdivisionPath ||
+    !overviewLakesPath ||
+    !detailLakesPath
+  ) {
     console.error(
-      "Usage: node Scripts/Geo/GenerateMapGeometry.js <countries-110m.json> <countries-50m.json> <ne_50m_admin_1_states_provinces.geojson>",
+      "Usage: node Scripts/Geo/GenerateMapGeometry.js <countries-110m.json> <countries-50m.json> <ne_50m_admin_1_states_provinces.geojson> <ne_110m_lakes.geojson> <ne_50m_lakes.geojson>",
     );
     process.exit(1);
   }
@@ -899,6 +995,14 @@ function main() {
     buildWorldSubdivisions(admin1, SUBDIVISION_TIER),
     SUBDIVISION_TIER,
   );
+
+  for (const [sourcePath, tier] of [
+    [overviewLakesPath, OVERVIEW_LAKES_TIER],
+    [detailLakesPath, DETAIL_LAKES_TIER],
+  ]) {
+    const lakes = JSON.parse(fs.readFileSync(sourcePath, "utf8"));
+    writeGeometry(buildWorldLakes(lakes, tier), tier);
+  }
 }
 
 main();

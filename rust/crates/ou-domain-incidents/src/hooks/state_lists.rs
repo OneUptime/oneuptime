@@ -8,6 +8,8 @@
 //!
 //! - a state or a postmortem status keeps its list's built-in rows in order, and a project
 //!   always has one of each;
+//! - a state of a project's own may be for some labels alone, and a built-in one may not
+//!   (`state_labels`);
 //! - a severity has no built-in rows, so the archivable rules alone hold a write of one, and a
 //!   delete of one pauses the team compliance rules it leaves with no severity
 //!   (`TeamComplianceSettingService.getRulesScopedToAnyOf` and
@@ -23,6 +25,7 @@ use ou_db_pg::{
 use ou_model_hooks::archivable_value_guard;
 use ou_model_hooks::archivable_values::{self, ArchivableValueDefinition};
 use ou_model_hooks::js;
+use ou_model_hooks::state_labels;
 use ou_model_hooks::state_order::{self, StateListDefinition};
 use ou_model_hooks::state_order_guard::{self, Placement};
 use serde_json::{json, Map, Value};
@@ -165,7 +168,7 @@ struct ListHooks {
 impl ModelHooks for ListHooks {
     /// A row created without a place goes where its list wants a new one, and a signed-in
     /// create that would be the second row of a built-in kind, put the built-in rows out of
-    /// order, or archive a value OneUptime relies on, is refused.
+    /// order, archive a value OneUptime relies on, or keep one to some labels, is refused.
     async fn on_before_create(
         &self,
         ctx: HookContext<'_>,
@@ -174,6 +177,7 @@ impl ModelHooks for ListHooks {
         let placement =
             state_order_guard::before_create(ctx, self.service.list, &mut create_by).await?;
         archivable_value_guard::before_create(ctx, self.service.values, &create_by).await?;
+        state_labels::before_create(self.service.table_name, &create_by)?;
         Ok(match placement {
             Some(placement) => {
                 OnCreate::with_carry_forward(create_by, CarryForward::new(placement))
@@ -205,7 +209,7 @@ impl ModelHooks for ListHooks {
     }
 
     /// The states and the postmortem statuses keep one row of each built-in kind, in order;
-    /// every value keeps the archivable rules.
+    /// every value keeps the archivable rules, and a built-in state stays for every label.
     async fn on_before_update(
         &self,
         ctx: HookContext<'_>,
@@ -213,6 +217,7 @@ impl ModelHooks for ListHooks {
     ) -> Result<OnUpdate, DbError> {
         state_order_guard::before_update(ctx, self.service.list, &mut update_by).await?;
         archivable_value_guard::before_update(ctx, self.service.values, &mut update_by).await?;
+        state_labels::before_update(ctx, &mut update_by).await?;
         Ok(OnUpdate::new(update_by))
     }
 

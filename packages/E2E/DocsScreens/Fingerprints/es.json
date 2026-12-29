@@ -281,7 +281,7 @@
       "Cuando se cae",
       "Si no responde, o responde con un error, OneUptime abre un incidente (Incidente crítico). Un cambio de estado necesita que coincidan las dos sondas conectadas.",
       "A quién se avisa",
-      "La política de guardia «Política de guardia predeterminada» avisa a Ada Lovelace por cada incidente nuevo y cada alerta nueva. Eres propietario de este monitor, así que recibes un correo cuando cambia su estado.",
+      "La política de guardia «Política de guardia predeterminada» avisa a Ada Lovelace por cada incidente nuevo y cada alerta nueva. Eres propietario de este monitor, pero Estado del monitor cambiado está desactivado en tus ajustes de notificaciones, por lo que no recibes un correo cuando cambia su estado.",
       "Probado",
       "Ada Lovelace lo reconoció por correo tras 14 segundos.",
       "Siguientes pasos",
@@ -302,7 +302,7 @@
       "link: Volver a la configuración"
     ],
     "width": 784,
-    "height": 674
+    "height": 694
   },
   "paging-reach-you": {
     "text": [

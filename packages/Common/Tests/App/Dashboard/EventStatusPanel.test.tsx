@@ -722,6 +722,7 @@ describe("EventStatusPanel other states, on the main button", () => {
           }),
           currentStateId: stateId,
           translator: createTranslator(undefined, "en"),
+          labels: null,
         }),
       });
 

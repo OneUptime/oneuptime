@@ -41,10 +41,13 @@ export interface OverrideDraft {
   window?: OverrideWindow | null;
 
   /*
-   * Scope the override to one escalation policy. Only ever set for a
-   * policy-variant shift or when the user explicitly narrows policy scope; a
-   * plain "cover for me" stays project-wide by default.
+   * What the override applies to: one schedule, one escalation policy, or -
+   * neither - every policy in the project. Cover for a shift is for its
+   * schedule (its policy, for a policy-variant shift), and somebody can
+   * narrow the scope themselves; a plain "cover for me" stays project-wide
+   * by default.
    */
+  onCallDutyPolicyScheduleId?: string | null;
   onCallDutyPolicyId?: string | null;
 }
 
@@ -298,7 +301,10 @@ export function buildOverrideRequest(
     endsAt: window.endsAt,
   };
 
-  if (draft.onCallDutyPolicyId) {
+  // One or the other: the server refuses an override that names both.
+  if (draft.onCallDutyPolicyScheduleId) {
+    input.onCallDutyPolicyScheduleId = draft.onCallDutyPolicyScheduleId;
+  } else if (draft.onCallDutyPolicyId) {
     input.onCallDutyPolicyId = draft.onCallDutyPolicyId;
   }
 

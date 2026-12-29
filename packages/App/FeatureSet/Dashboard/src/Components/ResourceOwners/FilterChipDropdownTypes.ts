@@ -1,4 +1,5 @@
 import IconProp from "Common/Types/Icon/IconProp";
+import ObjectID from "Common/Types/ObjectID";
 import type { SharedNameFacts } from "Common/UI/Utils/SharedNameOptions";
 import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 
@@ -73,7 +74,8 @@ export interface FilterChipDropdownOption {
    * A pick a link or a saved view holds whose record is no longer there -
    * deleted, or out of the reader's reach: drawn "No longer available" in
    * the reader's words (getFilterChipOptionLabel), never as its id, to keep
-   * or take out. The list still filters by it, as it was saved.
+   * or take out. The list still filters by it, as it was saved; one the list
+   * remembered is taken out (useResourceOwners).
    */
   isNotFound?: boolean | undefined;
   // An archived record: drawn "{{name}} (archived)" in the reader's words.
@@ -89,6 +91,53 @@ export interface FilterChipDropdownOption {
 export const FILTER_CHIP_NOT_FOUND_LABEL: string = translationKey(
   "No longer available",
 );
+
+/*
+ * What a read of picks by their values found, with each record it left out
+ * marked as gone. A pick that is no record's id - a hypervisor's name - says
+ * what it is by itself, and is left to.
+ */
+export const markPicksNotFound: (
+  picks: ReadonlyArray<string>,
+  found: ReadonlyArray<FilterChipDropdownOption>,
+) => Array<FilterChipDropdownOption> = (
+  picks: ReadonlyArray<string>,
+  found: ReadonlyArray<FilterChipDropdownOption>,
+): Array<FilterChipDropdownOption> => {
+  const foundValues: Set<string> = new Set<string>(
+    found.map((option: FilterChipDropdownOption): string => {
+      return option.value.toLowerCase();
+    }),
+  );
+
+  return [
+    ...found,
+    ...picks
+      .filter((pick: string): boolean => {
+        return (
+          ObjectID.isValidUUID(pick) && !foundValues.has(pick.toLowerCase())
+        );
+      })
+      .map((pick: string): FilterChipDropdownOption => {
+        return { value: pick, label: pick, isNotFound: true };
+      }),
+  ];
+};
+
+// The picks among the options of a chip whose records are gone.
+export const getPicksNotFound: (
+  options: ReadonlyArray<FilterChipDropdownOption>,
+) => Array<string> = (
+  options: ReadonlyArray<FilterChipDropdownOption>,
+): Array<string> => {
+  return options
+    .filter((option: FilterChipDropdownOption): boolean => {
+      return Boolean(option.isNotFound);
+    })
+    .map((option: FilterChipDropdownOption): string => {
+      return option.value;
+    });
+};
 
 export const FILTER_CHIP_ARCHIVED_LABEL: string = translationKey(
   "{{name}} (archived)",

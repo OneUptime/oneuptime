@@ -449,7 +449,7 @@ describe("customer regression: the dashboard nav bar stays on screen under a for
     restorePreFixMarkup();
 
     const oldRow: string =
-      'hidden at 1917px with a foreign .hidden rule on the page by <div class="bg-white flex text-center items-center lg:py-2 hidden md:flex">';
+      'hidden at 1917px with a foreign .hidden rule on the page by <div class="bg-white flex text-center items-center lg:py-2 hidden md:flex min-w-0 flex-1">';
 
     expect(
       describeVisibility(

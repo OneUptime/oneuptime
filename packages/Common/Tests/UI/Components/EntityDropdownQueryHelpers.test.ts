@@ -3,6 +3,7 @@ import {
   ENTITY_DROPDOWN_SEARCH_KEY,
   withLabels,
   withSearch,
+  withSearchIn,
 } from "../../../UI/Components/EntityDropdown/EntityDropdownQuery";
 import Search from "../../../Types/BaseDatabase/Search";
 import MultiSearch from "../../../Types/BaseDatabase/MultiSearch";
@@ -69,6 +70,82 @@ describe("withSearch", () => {
 
     expect(query[ENTITY_DROPDOWN_SEARCH_KEY]).toBe("the caller's");
     expect(query[`_${ENTITY_DROPDOWN_SEARCH_KEY}`]).toBeInstanceOf(MultiSearch);
+  });
+});
+
+/*
+ * "alpha primary" found nothing in a list with "Alpha Service - Team X -
+ * Primary": what was typed was one "contains" (#14304). Each word is one now,
+ * all of them ANDed by the server.
+ */
+describe("several words", () => {
+  test("each is looked for by itself: the first in the column's own condition, the others beside it", () => {
+    const query: Record<string, unknown> = withSearch(
+      { isVerified: true },
+      "name",
+      " alpha  service primary ",
+    );
+
+    expect(query).toEqual({
+      isVerified: true,
+      name: new Search("alpha"),
+      [ENTITY_DROPDOWN_SEARCH_KEY]: new MultiSearch({
+        fields: ["name"],
+        value: "service",
+      }),
+      [`_${ENTITY_DROPDOWN_SEARCH_KEY}`]: new MultiSearch({
+        fields: ["name"],
+        value: "primary",
+      }),
+    });
+  });
+
+  test("beside a condition of the caller's on the same column, every word is", () => {
+    const callers: EndsWith<string> = new EndsWith(".com");
+
+    expect(withSearch({ domain: callers }, "domain", "acme shop")).toEqual({
+      domain: callers,
+      [ENTITY_DROPDOWN_SEARCH_KEY]: new MultiSearch({
+        fields: ["domain"],
+        value: "acme",
+      }),
+      [`_${ENTITY_DROPDOWN_SEARCH_KEY}`]: new MultiSearch({
+        fields: ["domain"],
+        value: "shop",
+      }),
+    });
+  });
+
+  test("in several columns, each word may be in another one", () => {
+    expect(
+      withSearchIn({ projectId: "p" }, ["displayName", "entityKey"], "web eu"),
+    ).toEqual({
+      projectId: "p",
+      [ENTITY_DROPDOWN_SEARCH_KEY]: new MultiSearch({
+        fields: ["displayName", "entityKey"],
+        value: "web",
+      }),
+      [`_${ENTITY_DROPDOWN_SEARCH_KEY}`]: new MultiSearch({
+        fields: ["displayName", "entityKey"],
+        value: "eu",
+      }),
+    });
+  });
+
+  test("the dash between a name's parts is not looked for, nor is a word twice", () => {
+    expect(withSearch({}, "name", "Alpha - alpha - primary")).toEqual({
+      name: new Search("Alpha"),
+      [ENTITY_DROPDOWN_SEARCH_KEY]: new MultiSearch({
+        fields: ["name"],
+        value: "primary",
+      }),
+    });
+  });
+
+  test("with no column named, the name is searched", () => {
+    expect(withSearchIn({}, [], "alpha")).toEqual({
+      name: new Search("alpha"),
+    });
   });
 });
 

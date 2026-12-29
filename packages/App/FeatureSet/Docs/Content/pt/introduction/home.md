@@ -14,7 +14,7 @@ O Início é a primeira página que você vê em um projeto. Ele mostra num rela
 Abra **Início** na barra do topo, ou pressione `g` e depois `h` de qualquer lugar. O Início é a visão geral do seu projeto, uma única página sem menu lateral. De cima para baixo, ele mostra:
 
 1. Uma caixa de pesquisa, com **Declarar incidente** e **Criar** ao lado.
-2. Uma linha que diz se algo está errado, acima de cinco números que contam o que precisa de atenção.
+2. Uma faixa que diz se algo está errado, com cinco números que contam o que precisa de atenção.
 3. **Boas-vindas ao OneUptime 👋**, uma lista para um projeto novo, até que esteja concluída, e depois **Mais para configurar** enquanto restar algo.
 4. **Requer atenção**, cada problema aberto neste momento, pelo nome.
 5. **Seu projeto**, do que o projeto é feito, e **Próximas manutenções** quando houver alguma programada.
@@ -28,13 +28,13 @@ A caixa de pesquisa abre a pesquisa, assim como `Mod` + `K`: digite o nome de qu
 
 ### A manchete
 
-A linha do topo nomeia o que há de mais urgente em aberto, numa cor correspondente:
+A faixa do topo diz em palavras como estão as coisas. O que há de mais urgente em aberto decide, e dá à faixa a sua cor:
 
 | Quando | O Início diz |
 | --- | --- |
-| Um incidente está aberto | Quantos incidentes estão ativos, em vermelho |
-| Nenhum incidente está aberto, mas há alertas abertos, monitores que não estão operacionais ou SLOs em risco | Quantos problemas precisam de atenção, em âmbar |
-| Nada está errado e há manutenção em andamento | Quantos eventos de manutenção estão em andamento |
+| Um incidente está aberto | **Seus usuários estão sendo afetados**, em vermelho |
+| Nenhum incidente está aberto, mas há alertas abertos, monitores que não estão operacionais ou SLOs em risco | **Algo precisa de atenção**, em âmbar |
+| Nada está errado e há manutenção em andamento | **Manutenção em andamento** |
 | Há monitores em execução e nada está aberto | **Todos os sistemas estão operacionais** |
 | O projeto ainda não tem monitores | **Nada está sendo monitorado ainda** |
 
@@ -44,17 +44,17 @@ Enquanto nada está sendo monitorado, a linha termina com o botão **Crie seu pr
 
 ### Os cinco números
 
-Cada número conta algo, diz se isso precisa de você e abre a lista por trás dele, no produto a que ela pertence.
+Ao lado da manchete, cada número conta algo e abre a lista por trás dele, no produto a que ela pertence. Um número acima de zero aparece em cores, e um zero, em cinza.
 
-| Número | O que conta | Quando o número é zero | Abre |
-| --- | --- | --- | --- |
-| **Incidentes ativos** | Incidentes não resolvidos | **Tudo certo** | **Incidentes → Incidentes ativos** |
-| **Alertas ativos** | Alertas não resolvidos | **Tudo certo** | **Alertas → Alertas ativos** |
-| **Monitores não operacionais** | Monitores cujo status não é operacional. Monitores arquivados, e monitores com o monitoramento desligado, não entram. | **Todos operacionais** | **Monitores → Não operacional** |
-| **Manutenção em andamento** | Eventos de manutenção em andamento | **Nenhuma em andamento** | **Manutenção programada → Eventos de manutenção em andamento** |
-| **SLOs em risco** | SLOs ativados que estão em risco ou esgotaram o orçamento de erro | **Orçamentos saudáveis** | **SLOs** |
+| Número | O que conta | Abre |
+| --- | --- | --- |
+| **Incidentes ativos** | Incidentes não resolvidos | **Incidentes → Incidentes ativos** |
+| **Alertas ativos** | Alertas não resolvidos | **Alertas → Alertas ativos** |
+| **Monitores não operacionais** | Monitores cujo status não é operacional. Monitores arquivados, e monitores com o monitoramento desligado, não entram. | **Monitores → Não operacional** |
+| **Manutenção em andamento** | Eventos de manutenção em andamento | **Manutenção programada → Eventos de manutenção em andamento** |
+| **SLOs em risco** | SLOs ativados que estão em risco ou esgotaram o orçamento de erro | **SLOs** |
 
-Um número acima de zero mostra **Requer atenção**, ou **Em andamento** e **Orçamento se esgotando** para manutenção e SLOs. Enquanto algum SLO estiver em risco, **SLOs em risco** abre a lista **SLOs** filtrada para esses SLOs. Um projeto sem monitores vê **Nenhum monitor ainda**, e um sem SLOs vê **Nenhum SLO ainda**: um projeto vazio não é o mesmo que um projeto saudável. Esses dois abrem então as listas **Monitores** e **SLOs**, onde você cria um.
+Enquanto algum SLO estiver em risco, **SLOs em risco** abre a lista **SLOs** filtrada para esses SLOs. Um projeto sem monitores vê **Nenhum monitor ainda**, e um sem SLOs vê **Nenhum SLO ainda**: um projeto vazio não é o mesmo que um projeto saudável. Esses dois abrem então as listas **Monitores** e **SLOs**, onde você cria um.
 
 ### Filtrar o Início por proprietário
 
@@ -62,7 +62,7 @@ Quando várias equipes compartilham um projeto, o chip **Proprietário** acima d
 
 Enquanto o Início está filtrado, a manchete, os cinco números, **Requer atenção** e **Próximas manutenções** contam apenas o que corresponde, e a linha abaixo da manchete diz isso. Eles continuam sendo atualizados quando algo muda, inclusive quando alguém adiciona um proprietário a um incidente ou alerta, ou remove um. Cada número e **Mostrar todos** abrem a sua lista com o mesmo chip **Proprietário**, então a lista mostra o que o Início contou. Quando nada em aberto corresponde, a manchete diz **Nada em aberto corresponde ao filtro de proprietário**. **Seu projeto** e **Explore o OneUptime** continuam mostrando o projeto inteiro, assim como a quantidade de monitores e SLOs que distingue um projeto vazio de um saudável. Casos de segurança, execuções de playbook, problemas de dados, exceções e insights de IA não têm proprietários, então **Requer atenção** os deixa de fora enquanto o Início está filtrado, e **Configuração** também. O filtro nunca mostra mais do que você podia ver antes: um incidente privado continua aparecendo apenas para as pessoas que podem vê-lo.
 
-O filtro fica no endereço da página: salve nos favoritos ou compartilhe um Início filtrado, ou abra uma lista a partir dele e volte, e o Início continua filtrado. **Limpar tudo** mostra o projeto inteiro de novo, e fora isso o Início sempre abre com o projeto inteiro. O chip é oferecido a quem pode ver quem é proprietário de incidentes, alertas, monitores, manutenções programadas e SLOs. Para os demais, o Início não tem o chip, e um link para um Início filtrado mostra o projeto inteiro.
+O filtro fica no endereço da página: salve nos favoritos ou compartilhe um Início filtrado, ou abra uma lista a partir dele e volte, e o Início continua filtrado. O Início também se lembra dele para você: ele continua definido na próxima vez que você abrir o Início. **Limpar tudo** mostra o projeto inteiro de novo. O chip é oferecido a quem pode ver quem é proprietário de incidentes, alertas, monitores, manutenções programadas e SLOs. Para os demais, o Início não tem o chip, e um link para um Início filtrado mostra o projeto inteiro.
 
 ### A lista de boas-vindas
 
@@ -115,6 +115,8 @@ Quando a lista é concluída, **Mais para configurar** ocupa o lugar dela abaixo
 
 **Requer atenção** lista, pelo nome, o que os números contam: os incidentes abertos, os alertas abertos, os monitores que não estão operacionais, os SLOs em risco e as manutenções em andamento, os mais urgentes primeiro. Para os produtos que o seu projeto usa, também lista os casos de segurança abertos, as execuções de playbook aguardando aprovação, os problemas abertos de segurança e de observabilidade de dados, as exceções não resolvidas e os novos insights de IA. Cada linha mostra a severidade ou o status, diz quando um incidente ou alerta começou e quando a manutenção termina, e abre o registro. Cada tipo mostra até cinco, com **Mostrar todos** para o resto, que abre a mesma lista que o seu número. Quando nada está aberto, diz **Nada precisa da sua atenção**.
 
+Entre os incidentes e os alertas, o que ninguém confirmou ainda vem primeiro, em negrito, como um e-mail não lido. Assim que alguém assume, a linha fica discreta. As linhas de incidentes, alertas, monitores, SLOs e manutenções também dizem de quem são, ou **Sem proprietário**. **Com você** marca o que cabe a você olhar: você ou uma das suas equipes é proprietária, você tem uma função nisso ou está de plantão em uma política de plantão que é acionada.
+
 ### Saúde da configuração
 
 Quando algo na configuração do projeto impediria que as pessoas fossem avisadas, **Requer atenção** termina com **Configuração**: quantas coisas precisam de uma olhada. Ela abre **Saúde da configuração**, que começa com uma linha na cor da descoberta mais grave: quantos problemas impediriam que as pessoas fossem avisadas, quantos itens vale corrigir, ou **Nada para corrigir**. Abaixo dela, a página lista o que está mal configurado, o mais grave primeiro, em **Os acionamentos não chegarão**, **Vale corrigir** e **Sugestões**: um monitor que não aciona ninguém, uma política de plantão que nada executa, uma pessoa que não pode ser acionada, SMS desativado, um agendamento de plantão sem ninguém de plantão, uma página de status que não mostra nenhum monitor, um domínio personalizado cujo certificado SSL não pôde ser emitido, uma chave de ingestão com a qual nenhum dado chegou. Cada descoberta diz em uma frase o que está errado, com os nomes dos seus monitores, políticas e pessoas em negrito, os monitores ou políticas que ela afeta depois de **Afeta**, e logo abaixo o botão que abre a correção. Duas podem ser corrigidas ali mesmo, depois que uma caixa de diálogo diz exatamente o que vai mudar: **Ativar SMS** (ou as chamadas telefônicas, o WhatsApp ou o Telegram), para quem pode ativá-lo, e **Criar regra de plantão**, que aciona a política de plantão que você escolher para um monitor que não acionava ninguém. As descobertas de um monitor são as falhas que o cartão **Quando cair** dele aponta, e uma política de plantão que nada executa, ou um domínio personalizado que não abre sua página de status, também avisa no topo da página da política ou da página de status. Cada proprietário que, segundo o cartão, o e-mail de criação nunca alcança também é uma descoberta que vale corrigir, com a mesma página para resolver. A configuração do Twilio ou o servidor de e-mail do próprio projeto cujas mensagens falham é uma descoberta de que os acionamentos não chegarão, com desde quando falha e, para Proprietários do projeto e Administradores do projeto, o que o Twilio ou o servidor de e-mail disse em **Detalhes**: **Abrir a configuração do Twilio** ou **Abrir Configurações SMTP Personalizadas** abre a tabela dela. Uma conexão do Slack ou do Microsoft Teams que recusa as publicações do OneUptime, como um app desinstalado do Slack, é uma descoberta de que os acionamentos não chegarão, e uma regra de notificação cujo canal recusa as publicações dela, como um canal arquivado, vale corrigir: cada uma diz desde quando e, para quem pode ler a conexão ou a regra, o que o Slack ou o Microsoft Teams disse em **Detalhes**. **Conectar de novo** abre a página do espaço de trabalho, e **Abrir Regras de notificação**, as regras de notificação do projeto. Um host, cluster Kubernetes ou host Docker que envia dados ao OneUptime sem que nenhum monitor alerte sobre ele é uma sugestão à parte: **Adicionar monitores** abre suas **Recomendações**, onde os monitores recomendados são criados para ele, ou para todos do seu tipo de uma vez. Uma descoberta que sua equipe deixa assim de propósito pode ser dispensada com um motivo, para todos, e restaurada em **Dispensado**. A pesquisa encontra a página como **Saúde da configuração**, e Pergunte à IA responde "minha configuração está OK?" a partir dela.
@@ -148,7 +150,7 @@ Duas barras atravessam o topo de cada página.
 | Onde | O que há |
 | --- | --- |
 | Canto superior esquerdo | O seletor de projetos: trocar para outro dos seus projetos, ou criar um novo. |
-| Canto superior direito | **Pesquisar** e **Pergunte à IA**, o sino de notificações com [o que aguarda você](#o-que-o-sino-conta), **Ajuda**, e sua foto, que abre o menu da sua [conta](/docs/introduction/your-account). |
+| Canto superior direito | **Pesquisar** e **Pergunte à IA**, **De plantão** enquanto você está de plantão, o sino de notificações com [o que aguarda você](#o-que-o-sino-conta), **Ajuda**, e sua foto, que abre o menu da sua [conta](/docs/introduction/your-account). |
 | Abaixo delas | **Início** e **Produtos** à esquerda, **Configurações do usuário** à direita: como o OneUptime contata você neste projeto. |
 
 **Ajuda** começa pelo que ajuda a aprender: **Início rápido**, **Como o OneUptime funciona**, **Glossário** e esta documentação (**Documentação**). Abaixo ficam a lista **Atalhos de teclado** e o suporte por e-mail e no Slack. Em um tablet ou em uma janela estreita, **Pergunte à IA** sai para ganhar espaço: ela está entre as ações de **Pesquisar**. Em um celular, **Pesquisar** e **Ajuda** passam para o topo da lista do botão de menu, **Ajuda** logo abaixo de **Pesquisar**; o sino e sua foto ficam.
@@ -167,7 +169,7 @@ O sino conta os incidentes, alertas e episódios que ninguém confirmou ainda, e
 
 Clique no sino para ver o que há por trás do número: **Aguardando você**, depois **Aguardando outras pessoas**. Cada linha abre a lista de exatamente o que ela contou, em todos os seus projetos: **Incidentes ativos**, **Alertas ativos** ou a lista dos episódios deles. Lá, **Todos**, **Não confirmado**, **Aguardando você** e **Aguardando outras pessoas** estão a um clique um do outro. O que alguém confirma sai do sino em segundos, e continua na lista até ser resolvido.
 
-O sino também traz as políticas de plantão em que você está de turno, seus convites pendentes e, em **Neste projeto**, o que está em aberto nos produtos que você usa, como exceções não resolvidas. Nada disso entra no número vermelho.
+O sino também traz seus convites pendentes e, em **Neste projeto**, o que está em aberto nos produtos que você usa, como exceções não resolvidas. Nada disso entra no número vermelho.
 
 ### Páginas e listas
 
@@ -175,6 +177,7 @@ Acima do título de cada página, uma trilha como *Projeto › Docker › Config
 
 - **As listas se mantêm atualizadas sozinhas.** Quando um incidente, alerta, monitor ou evento de manutenção é criado, alterado ou excluído em qualquer lugar, as listas de incidentes, alertas, episódios, monitores e eventos de manutenção o mostram em segundos, sem recarregar, e o mesmo fazem as contagens ao lado delas nos menus laterais. As contagens do sino, e as listas **Incidentes ativos**, **Alertas ativos**, **Episódios de incidente ativos** e **Episódios de alerta ativos**, acompanham todos os projetos de que você faz parte, não só o que está aberto. Enquanto você está no meio de algo em uma lista, como linhas marcadas ou uma caixa de diálogo aberta, ela espera e se atualiza quando você termina.
 - **No celular, os chips de filtro se recolhem** atrás de **Filtro**, para que a lista comece mais acima. Os chips que você definiu continuam à vista, com **Limpar tudo**. Toque em **Filtro** para ver todos os chips, e de novo para recolhê-los.
+- **As listas se lembram dos seus filtros.** O Início e as listas de incidentes, alertas, seus episódios, monitores, políticas de plantão, agendamentos de plantão e políticas de chamadas recebidas abrem com os últimos filtros que você definiu nelas, próprios de cada projeto. Os chips mostram o que está definido, e **Limpar tudo** limpa também para a próxima vez. Um link que define filtros próprios mostra esses e deixa os seus como estavam. Eles ficam neste navegador até você encerrar a sessão. Uma busca não é lembrada.
 - **Eu** e **Minhas equipes** vêm primeiro no filtro **Proprietário** de toda lista com proprietários, como incidentes, alertas, monitores e políticas de plantão: **Eu** encontra o que é seu, e **Minhas equipes** o que é das equipes das quais você é membro. Um link ou uma visualização salva os mantém como estão, então quem o abre vê o que é seu, e **Minhas equipes** acompanha você conforme entra em equipes e sai delas. Enquanto você não estiver em nenhuma equipe, **Minhas equipes** não é oferecido.
 - A opção **Colunas** no menu **⋯** de uma lista escolhe quais colunas a lista mostra e em que ordem, e as guarda para você neste navegador. Um Proprietário do projeto ou um Administrador do projeto também pode marcar ali **Mostrar estas colunas a todos neste projeto**: quem não escolheu as próprias colunas para essa lista vê essas, e **Redefinir para o padrão do projeto** volta as suas para elas.
 - A opção **Linhas compactas**, no mesmo menu, deixa mais baixas as linhas de todas as listas, então uma lista longa mostra cerca de um quinto a mais delas. A escolha fica guardada neste navegador.

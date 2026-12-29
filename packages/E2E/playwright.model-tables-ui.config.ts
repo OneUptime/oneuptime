@@ -20,10 +20,12 @@ import path from "path";
  * phone's Bulk Actions in the band over a table's cards, in
  * DataObservabilityLists.spec.ts, Data Observability's Checks and
  * Reconciliations lists at 1280px and 1100px beside the side menu, in
- * English and German, nothing under their sticky Run Now column, and in
+ * English and German, nothing under their sticky Run Now column, in
  * HelpDialog.spec.ts, the help a list opens from More options: In short
  * over its topics, the keyboard, a phone, both themes' contrast and a
- * right-to-left page.
+ * right-to-left page, and in StatesForLabels.spec.ts, alert states that are
+ * for one label alone: the settings page that says so, and Change State on
+ * the alerts list.
  */
 const port: string = process.env["MODEL_TABLES_FIXTURE_PORT"] || "4319";
 
@@ -57,6 +59,7 @@ export default defineConfig({
     "CardsBulkLine.spec.ts",
     "DataObservabilityLists.spec.ts",
     "HelpDialog.spec.ts",
+    "StatesForLabels.spec.ts",
   ],
   // By test when halved, as Event Overview is: its tests are independent.
   fullyParallel: shard !== null,

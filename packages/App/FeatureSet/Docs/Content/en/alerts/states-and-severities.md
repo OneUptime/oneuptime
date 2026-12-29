@@ -83,6 +83,29 @@ You move an alert into a state of your own from the alert's header. Once the ale
 > [!NOTE]
 > On OneUptime Cloud, adding or changing alert states and severities takes the **Growth** plan or above. Every plan can read them, use them and delete a state you added.
 
+## Limiting a state to some alerts
+
+Some steps belong to one kind of alert: "Renewal requested" means something on an expiring certificate, and nothing on a full disk. Give such a state a label, and it is offered only on alerts that have that label.
+
+:::steps
+### Label the alerts
+
+Go to **Alerts → Rules → Label Rules** and create a rule. On the **Match** step, pick **Only alerts that match conditions** and set the condition to **Monitor Type**, **Equals**, **SSL Certificate**. On the **Labels** step, pick the label to add. A rule can match a single monitor or a monitor's labels just as well: see [Label and Owner Rules](/docs/configuration/label-and-owner-rules).
+
+### Give the state the label
+
+Go to **Alerts → Settings → States & Severities → Alert State** and edit the state. Under **More fields**, pick the label in **Only for alerts with these labels**; of several labels, an alert needs only one. The list now shows an **Offered on** column with each state's labels, or **Every alert** for a state without any.
+:::
+
+An alert without the label is no longer offered the state: not by the buttons and the progress bar on its page, not by **Change State** in the list, not on its state timeline, and not in Slack, Microsoft Teams, Mattermost or the mobile app. A bulk change leaves such an alert as it is and says why. When you create an alert, **Initial State** offers the state once you pick the label.
+
+- **The built-in states are for every alert.** Acknowledging and resolving, by hand or automatically, work from any state.
+- **An alert stays in the state it is in**, even after it loses the label, and moves on from there.
+- **Filters still list every state**, so you can find the alerts in any of them.
+- **An episode goes by its own labels**, which a rule on the **Episode Rules** tab can add. Its alerts move with it, whatever labels they have.
+- **If you delete the label**, it leaves the state too. A state left without labels is offered on every alert again.
+- **Labels decide what is offered, not what is allowed.** The API, Terraform and workflows can move an alert to any later state. In the API, the labels are the state's `onlyForLabels`.
+
 ## Order is enforced
 
 Every state change of an alert is checked against the list, whoever makes it: the dashboard, Slack, Microsoft Teams, the API, Terraform, a workflow or OneUptime itself.
@@ -144,6 +167,7 @@ An alert is acknowledged from the moment it moves into your acknowledged state, 
 - **On-call stops paging for it.** Its on-call policies do not page the next level.
 - **Acknowledge is no longer offered**, in the header or in Slack and Microsoft Teams, where a button pressed too late says who was quicker, and when, such as "Alert ALT-7 was already acknowledged by Simon Lee at 6:07 PM." Someone who answers their page after that has the page acknowledged, and the alert stays where it is.
 - **The time to acknowledge is set**, from the first such move: the **Overview**'s first tile, and a measurement that ends when **The alert is acknowledged**.
+- **The alerts list says who acknowledged it**, in its **Acknowledged By** column or, where the list has no room for it, under the alert's state: whoever made that first move, from the dashboard, the mobile app, a page, Slack or Microsoft Teams. An API key, a workflow or OneUptime itself is named as that. An alert resolved before anybody acknowledged it names the person who resolved it, or nobody when no person did, and one that is open again names nobody. The **Acknowledged By** filter above the list finds the alerts one person acknowledged.
 
 ## What resolving does
 

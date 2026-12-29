@@ -18,6 +18,7 @@ import CloudAccountsPage from "../../App/FeatureSet/Dashboard/src/Pages/Cloud/Ac
 import CloudAccountViewLayout from "../../App/FeatureSet/Dashboard/src/Pages/Cloud/Accounts/View/Layout";
 import CloudAccountOverviewPage from "../../App/FeatureSet/Dashboard/src/Pages/Cloud/Accounts/View/Overview";
 import CloudAccountResourcesPage from "../../App/FeatureSet/Dashboard/src/Pages/Cloud/Accounts/View/Resources";
+import CloudAllResourcesPage from "../../App/FeatureSet/Dashboard/src/Pages/Cloud/MonitoredResources";
 import CloudAccountTopologyPage from "../../App/FeatureSet/Dashboard/src/Pages/Cloud/Accounts/View/Topology";
 import CloudAccountChangesPage from "../../App/FeatureSet/Dashboard/src/Pages/Cloud/Accounts/View/Changes";
 import CloudAccountSettingsPage from "../../App/FeatureSet/Dashboard/src/Pages/Cloud/Accounts/View/Settings";
@@ -1027,6 +1028,7 @@ const OTHER_CLOUD_RESOURCES = [
     providerResourceId: `${AZURE_GROUP_PATH}/Microsoft.Web/sites/checkout-web`,
     cloudRegion: "westeurope",
     lastSeenAt: new Date(NOW - 3 * MINUTE),
+    cloudEndpoints: ["checkout-web.azurewebsites.net", "shop.example.com"],
   }),
   cloudResource(AZURE_VM_ID, {
     name: "build-agent-1",
@@ -1049,6 +1051,7 @@ const OTHER_CLOUD_RESOURCES = [
     providerResourceId: "4410912387654321098",
     cloudRegion: "europe-west1",
     lastSeenAt: new Date(NOW - 3 * MINUTE),
+    cloudEndpoints: ["10.132.0.7", "203.0.113.10"],
   }),
   cloudResource(GCE_GROUP_ID, {
     name: "orders-workers",
@@ -2041,6 +2044,21 @@ function copy(item) {
   return Object.assign(new CloudConnection(), item);
 }
 
+/*
+ * A list's search, as the server answers it: the words, whole, in any of
+ * the columns searched, each read as text (compile_multi_search).
+ */
+function isFoundBy(item, search) {
+  return (
+    !search ||
+    search.fields.some((field) => {
+      const value = item[field] ?? "";
+      const text = typeof value === "string" ? value : JSON.stringify(value);
+      return text.toLowerCase().includes(String(search.value).toLowerCase());
+    })
+  );
+}
+
 ModelAPI.getList = async (args) => {
   if (args.modelType === CloudConnection) {
     const data = connections.map(copy);
@@ -2057,23 +2075,31 @@ ModelAPI.getList = async (args) => {
 
   if (args.modelType === CloudResource) {
     const query = args.query || {};
+    // Cloud > All Resources names no account: every cloud's resources.
+    const isEveryAccount = query.cloudProvider === undefined;
     const provider = String(query.cloudProvider || "");
     const accountIds = plainValues(query.cloudAccountId);
+    const search = query._multiFieldSearch?.toJSON();
     state.listRequests.push({
       model: "CloudResource",
       cloudProvider: provider,
       cloudAccountIds: accountIds,
       isArchived: query.isArchived,
       limit: args.limit,
+      ...(search ? { searchedFields: search.fields } : {}),
     });
-    const data = AWS_RESOURCES.filter((item) => {
-      return (
-        item.cloudProvider === provider &&
-        accountIds.includes(item.cloudAccountId)
-      );
-    }).map((item) => {
-      return Object.assign(new CloudResource(), item);
-    });
+    const data = [...AWS_RESOURCES, ...OTHER_CLOUD_RESOURCES]
+      .filter((item) => {
+        return (
+          (isEveryAccount ||
+            (item.cloudProvider === provider &&
+              accountIds.includes(item.cloudAccountId))) &&
+          isFoundBy(item, search)
+        );
+      })
+      .map((item) => {
+        return Object.assign(new CloudResource(), item);
+      });
     return { data: data, count: data.length, skip: 0, limit: args.limit };
   }
 
@@ -2234,6 +2260,9 @@ ModelAPI.count = async (args) => {
   }
   if (args.modelType === CloudAccount) {
     return accounts.length;
+  }
+  if (args.modelType === CloudResource) {
+    return AWS_RESOURCES.length + OTHER_CLOUD_RESOURCES.length;
   }
   // A resource's open incidents and alerts, as its menu and cards count them.
   if (args.modelType === Incident) {
@@ -2690,6 +2719,7 @@ function FixtureConnect() {
 const ACCOUNTS_ROUTE = RouteMap[PageMap.CLOUD_ACCOUNTS];
 const ACCOUNT_ROUTE = RouteMap[PageMap.CLOUD_ACCOUNT_VIEW];
 const ACCOUNT_RESOURCES_ROUTE = RouteMap[PageMap.CLOUD_ACCOUNT_VIEW_RESOURCES];
+const ALL_RESOURCES_ROUTE = RouteMap[PageMap.CLOUD_MONITORED_RESOURCES];
 
 // A Dashboard page, given what App.tsx gives every page.
 function withNavigation(Component, pageRoute) {
@@ -2708,6 +2738,14 @@ function withNavigation(Component, pageRoute) {
 
 const FixtureAccountsLayout = withNavigation(CloudLayout, ACCOUNTS_ROUTE);
 const FixtureAccounts = withNavigation(CloudAccountsPage, ACCOUNTS_ROUTE);
+const FixtureAllResourcesLayout = withNavigation(
+  CloudLayout,
+  ALL_RESOURCES_ROUTE,
+);
+const FixtureAllResources = withNavigation(
+  CloudAllResourcesPage,
+  ALL_RESOURCES_ROUTE,
+);
 const FixtureAccountLayout = withNavigation(
   CloudAccountViewLayout,
   ACCOUNT_ROUTE,
@@ -2824,6 +2862,12 @@ function FixtureApp() {
           <Route
             path={ACCOUNTS_ROUTE.toString()}
             element={<FixtureAccounts />}
+          />
+        </Route>
+        <Route element={<FixtureAllResourcesLayout />}>
+          <Route
+            path={ALL_RESOURCES_ROUTE.toString()}
+            element={<FixtureAllResources />}
           />
         </Route>
         <Route element={<FixtureAccountLayout />}>

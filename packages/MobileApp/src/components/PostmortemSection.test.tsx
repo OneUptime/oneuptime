@@ -1,5 +1,5 @@
 import React from "react";
-import { StyleSheet } from "react-native";
+import { Alert, Linking, StyleSheet } from "react-native";
 import {
   fireEvent,
   render,
@@ -47,8 +47,10 @@ function item(overrides: Partial<PostmortemActionItem>): PostmortemActionItem {
     _id: "item",
     title: "An action item",
     status: "Open",
+    priority: null,
     ownerUser: null,
     dueDate: null,
+    link: null,
     closedAt: null,
     ...overrides,
   };
@@ -242,6 +244,105 @@ describe("PostmortemSection", () => {
       screen.getByTestId("postmortem-action-item-nobody").props
         .accessibilityLabel,
     ).toBe("Write the runbook. To Do. No owner");
+  });
+
+  test("says how much an item matters in words, and nothing where nobody said", async () => {
+    await render(
+      <PostmortemSection
+        postmortem={postmortem()}
+        actionItems={[
+          { ...ITEMS[1]!, priority: "High" },
+          item({ _id: "nobody", title: "Write the runbook" }),
+        ]}
+        now={NOW}
+      />,
+    );
+
+    const day: string = writeDay(new Date("2026-09-28T00:00:00Z"));
+    const pressing: ReturnType<typeof screen.getByTestId> = screen.getByTestId(
+      "postmortem-action-item-mine",
+    );
+    expect(pressing).toHaveTextContent(
+      `High priority · Alex Morgan · Due ${day}`,
+      { exact: false },
+    );
+    expect(pressing.props.accessibilityLabel).toBe(
+      `Load test checkout. To Do. High priority. Owner: Alex Morgan. Due ${day}`,
+    );
+    expect(
+      screen.getByTestId("postmortem-action-item-nobody"),
+    ).not.toHaveTextContent("priority", { exact: false });
+  });
+
+  test("opens an item's ticket from a link of its own, beside the item and not inside it", async () => {
+    const openURL: jest.SpiedFunction<typeof Linking.openURL> = jest
+      .spyOn(Linking, "openURL")
+      .mockResolvedValue(true);
+
+    await render(
+      <PostmortemSection
+        postmortem={postmortem()}
+        actionItems={[
+          item({
+            _id: "tracked",
+            title: "Alert on pool saturation",
+            link: "https://acme.atlassian.net/browse/OPS-1234",
+          }),
+          item({ _id: "untracked", title: "Write the runbook" }),
+        ]}
+        now={NOW}
+      />,
+    );
+
+    const link: ReturnType<typeof screen.getByRole> = screen.getByRole("link", {
+      name: "acme.atlassian.net/browse/OPS-1234",
+    });
+    // A screen reader reads the item as one, and could not reach a link in it.
+    expect(
+      within(screen.getByTestId("postmortem-action-item-tracked")).queryByText(
+        "acme.atlassian.net/browse/OPS-1234",
+      ),
+    ).toBeNull();
+    // A long address stays on its line, and keeps the ticket's number.
+    expect(
+      within(link).getByText("acme.atlassian.net/browse/OPS-1234").props,
+    ).toMatchObject({ numberOfLines: 1, ellipsizeMode: "middle" });
+    expect(
+      screen.queryByTestId("postmortem-action-item-link-untracked"),
+    ).toBeNull();
+
+    await fireEvent.press(link);
+    expect(openURL).toHaveBeenCalledWith(
+      "https://acme.atlassian.net/browse/OPS-1234",
+    );
+    openURL.mockRestore();
+  });
+
+  test("says so when nothing on the phone opens the ticket", async () => {
+    const openURL: jest.SpiedFunction<typeof Linking.openURL> = jest
+      .spyOn(Linking, "openURL")
+      .mockRejectedValue(new Error("No app"));
+    const alert: jest.SpiedFunction<typeof Alert.alert> = jest
+      .spyOn(Alert, "alert")
+      .mockImplementation((): void => {});
+
+    await render(
+      <PostmortemSection
+        postmortem={postmortem()}
+        actionItems={[item({ _id: "tracked", link: "https://acme.test/7" })]}
+        now={NOW}
+      />,
+    );
+    await fireEvent.press(
+      screen.getByTestId("postmortem-action-item-link-tracked"),
+    );
+
+    expect(alert).toHaveBeenCalledWith(
+      "Could not open link",
+      "Nothing on this device could open that link.",
+    );
+    openURL.mockRestore();
+    alert.mockRestore();
   });
 
   test("shows the first five items, and all of them on request", async () => {

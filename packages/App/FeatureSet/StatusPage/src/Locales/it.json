@@ -287,6 +287,9 @@
       "select": "Seleziona i tipi di eventi a cui iscriverti",
       "selectDescription": "Seleziona i tipi di eventi a cui desideri iscriverti."
     },
+    "report": {
+      "title": "Iscriviti al rapporto di disponibilità"
+    },
     "update": {
       "title": "Aggiorna iscrizione",
       "description": "Puoi aggiornare le tue preferenze di iscrizione o annullarla qui.",
@@ -560,6 +563,23 @@
   "Completed in the Last {{count}} Days_one": "Completata nell'ultimo giorno",
   "None is planned, and none took place in the last {{count}} days.": "Nessuna è prevista e nessuna si è svolta negli ultimi {{count}} giorni.",
   "None is planned, and none took place in the last {{count}} days._one": "Nessuna è prevista e nessuna si è svolta nell'ultimo giorno.",
+  "A summary of uptime and incidents, every hour.": "Un riepilogo della disponibilità e degli incidenti, ogni ora.",
+  "A summary of uptime and incidents, every {{count}} hours.": "Un riepilogo della disponibilità e degli incidenti, ogni {{count}} ore.",
+  "A summary of uptime and incidents, every {{count}} hours._one": "Un riepilogo della disponibilità e degli incidenti, ogni {{count}} ore.",
+  "A summary of uptime and incidents, every day.": "Un riepilogo della disponibilità e degli incidenti, ogni giorno.",
+  "A summary of uptime and incidents, every {{count}} days.": "Un riepilogo della disponibilità e degli incidenti, ogni {{count}} giorni.",
+  "A summary of uptime and incidents, every {{count}} days._one": "Un riepilogo della disponibilità e degli incidenti, ogni {{count}} giorni.",
+  "A summary of uptime and incidents, every week.": "Un riepilogo della disponibilità e degli incidenti, ogni settimana.",
+  "A summary of uptime and incidents, every {{count}} weeks.": "Un riepilogo della disponibilità e degli incidenti, ogni {{count}} settimane.",
+  "A summary of uptime and incidents, every {{count}} weeks._one": "Un riepilogo della disponibilità e degli incidenti, ogni {{count}} settimane.",
+  "A summary of uptime and incidents, every month.": "Un riepilogo della disponibilità e degli incidenti, ogni mese.",
+  "A summary of uptime and incidents, every {{count}} months.": "Un riepilogo della disponibilità e degli incidenti, ogni {{count}} mesi.",
+  "A summary of uptime and incidents, every {{count}} months._one": "Un riepilogo della disponibilità e degli incidenti, ogni {{count}} mesi.",
+  "A summary of uptime and incidents, every year.": "Un riepilogo della disponibilità e degli incidenti, ogni anno.",
+  "A summary of uptime and incidents, every {{count}} years.": "Un riepilogo della disponibilità e degli incidenti, ogni {{count}} anni.",
+  "A summary of uptime and incidents, every {{count}} years._one": "Un riepilogo della disponibilità e degli incidenti, ogni {{count}} anni.",
+  "The next one is sent on {{date}} and covers {{startDate}} to {{endDate}}.": "Il prossimo viene inviato il {{date}} e copre il periodo dal {{startDate}} al {{endDate}}.",
+  "The next one is sent on {{date}} and covers {{coveredDate}}.": "Il prossimo viene inviato il {{date}} e copre il {{coveredDate}}.",
   "serverMessages": {
     "signInToView": "Non hai accesso a questa pagina di stato. Accedi per visualizzarla.",
     "sessionExpired": "Sessione scaduta. Accedi di nuovo.",

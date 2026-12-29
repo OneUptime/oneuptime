@@ -8,11 +8,14 @@ import CardModelDetail from "Common/UI/Components/ModelDetail/CardModelDetail";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import Navigation from "Common/UI/Utils/Navigation";
 import getLabelsFormField from "../../../Utils/Form/LabelsFormField";
+import PageMap from "../../../Utils/PageMap";
+import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
+import Route from "Common/Types/API/Route";
 import Workflow from "Common/Models/DatabaseModels/Workflow";
 import React, { Fragment, FunctionComponent, ReactElement } from "react";
-import { PillTone } from "Common/UI/Components/Pill/PillTone";
-import Pill from "Common/UI/Components/Pill/Pill";
-import { Green500 } from "Common/Types/BrandColors";
+import WorkflowStatePills, {
+  isWorkflowFailing,
+} from "../../../Components/Workflow/WorkflowStatePills";
 
 /*
  * The Workflow Details card's Edit asks for the name and the description,
@@ -99,18 +102,22 @@ const Delete: FunctionComponent<PageComponentProps> = (): ReactElement => {
               title: "Enabled",
               fieldType: FieldType.Element,
               getElement: (item: Workflow): ReactElement => {
-                if (item.isEnabled) {
-                  return (
-                    <Pill text="Enabled" color={Green500} isMinimal={true} />
-                  );
-                }
-                return (
-                  <Pill
-                    text="Disabled"
-                    tone={PillTone.Paused}
-                    isMinimal={true}
-                  />
-                );
+                return <WorkflowStatePills workflow={item} />;
+              },
+            },
+            {
+              field: {
+                failingSince: true,
+              },
+              title: "Failing Since",
+              fieldType: FieldType.DateTime,
+              showIf: isWorkflowFailing,
+              sideLink: {
+                text: "View Runs",
+                url: RouteUtil.populateRouteParams(
+                  RouteMap[PageMap.WORKFLOW_LOGS] as Route,
+                  { modelId },
+                ),
               },
             },
             {

@@ -225,11 +225,7 @@ async fn count_whose(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ou_db_pg::{UserGlobalAccessPermission, UserPermission};
-    use sqlx::PgPool;
-    use std::collections::HashMap;
-
-    type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+    use crate::dashboards_integrations::test_project::{InTeam, TestProject, TestResult};
 
     fn written(counts: &BellCounts) -> Value {
         let mut answer = Map::new();
@@ -265,183 +261,27 @@ mod tests {
         );
     }
 
-    /// Whoever is asked about answers for one team, or for nothing the server can tell.
-    struct InTeam(Option<Uuid>);
-
-    #[async_trait::async_trait]
-    impl Responders for InTeam {
-        async fn responder(
-            &self,
-            person: Uuid,
-            projects: &[Uuid],
-        ) -> Result<Responder, DomainError> {
-            let team = self
-                .0
-                .filter(|_| !projects.is_empty())
-                .ok_or_else(|| DomainError::Internal("no connection".to_string()))?;
-            Ok(Responder {
-                user_id: person,
-                team_ids: vec![team],
-                on_duty_policy_ids: Vec::new(),
-            })
-        }
-    }
-
-    async fn insert(pool: &PgPool, table: &str, values: &[(&str, String)]) -> TestResult<Uuid> {
-        let id = Uuid::new_v4();
-        let columns: Vec<String> = values
-            .iter()
-            .map(|(name, _)| format!("\"{name}\""))
-            .collect();
-        let given: Vec<String> = values
-            .iter()
-            .map(|(_, value)| format!("'{value}'"))
-            .collect();
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"INSERT INTO "{table}" ("_id", "version", {}) VALUES ($1, 1, {})"#,
-            columns.join(", "),
-            given.join(", "),
-        )))
-        .bind(id)
-        .execute(pool)
-        .await?;
-        Ok(id)
-    }
-
-    /// A project, the reader in one of its teams and somebody in another.
-    struct Seeded {
-        project: Uuid,
-        person: Uuid,
-        team: Uuid,
-        another_team: Uuid,
-        severity: Uuid,
-        created: Uuid,
-        acknowledged: Uuid,
-        pool: PgPool,
-    }
-
-    impl Seeded {
-        async fn new(pool: &PgPool) -> TestResult<Self> {
-            let slug = || ("slug", Uuid::new_v4().to_string());
-            let named = |name: &str| ("name", name.to_string());
-            let project = insert(pool, "Project", &[named("Acme"), slug()]).await?;
-            let of_project = ("projectId", project.to_string());
-            let email = ("email", "ana@example.test".to_string());
-            let color = ("color", "#ef4444".to_string());
-            let order = |place: u8| ("order", place.to_string());
-            let team = |name| [of_project.clone(), named(name), slug()];
-            let state = |name, place, flag| {
-                [
-                    of_project.clone(),
-                    named(name),
-                    color.clone(),
-                    order(place),
-                    (flag, true.to_string()),
-                ]
-            };
-            let severity = [
-                of_project.clone(),
-                named("High"),
-                slug(),
-                color.clone(),
-                order(1),
-            ];
-            let seeded = Self {
-                project,
-                person: insert(pool, "User", &[email, slug()]).await?,
-                team: insert(pool, "Team", &team("Checkout")).await?,
-                another_team: insert(pool, "Team", &team("Search")).await?,
-                severity: insert(pool, "AlertSeverity", &severity).await?,
-                created: insert(pool, "AlertState", &state("Created", 1, "isCreatedState")).await?,
-                acknowledged: insert(
-                    pool,
-                    "AlertState",
-                    &state("Acknowledged", 2, "isAcknowledgedState"),
-                )
-                .await?,
-                pool: pool.clone(),
-            };
-            let mut incident_state = state("Created", 1, "isCreatedState").to_vec();
-            incident_state.push(slug());
-            insert(pool, "IncidentState", &incident_state).await?;
-            Ok(seeded)
-        }
-
-        /// An alert in `state`, or a grouping of alerts, that `team` owns if anybody does.
-        async fn alert(&self, table: &str, state: Uuid, team: Option<Uuid>) -> TestResult {
-            let of_project = ("projectId", self.project.to_string());
-            let mut values = vec![
-                of_project.clone(),
-                ("title", "Checkout is slow".to_string()),
-                ("currentAlertStateId", state.to_string()),
-            ];
-            if table == "Alert" {
-                values.push(("alertSeverityId", self.severity.to_string()));
-            }
-            let alert = insert(&self.pool, table, &values).await?;
-            let Some(team) = team else {
-                return Ok(());
-            };
-            let key = if table == "Alert" {
-                "alertId"
-            } else {
-                "alertEpisodeId"
-            };
-            let owned = [
-                of_project,
-                (key, alert.to_string()),
-                ("teamId", team.to_string()),
-            ];
-            insert(&self.pool, &format!("{table}OwnerTeam"), &owned).await?;
-            Ok(())
-        }
-
-        /// The reader, across their projects, holding `permission` in this one.
-        fn reader(&self, permission: &str) -> InteractionProps {
-            InteractionProps {
-                user_type: UserType::User,
-                user_id: Some(self.person.to_string()),
-                is_multi_tenant_request: true,
-                user_global_access_permission: Some(UserGlobalAccessPermission {
-                    project_ids: vec![self.project.to_string()],
-                    global_permissions: Vec::new(),
-                }),
-                user_tenant_access_permission: HashMap::from([(
-                    self.project.to_string(),
-                    UserTenantAccessPermission {
-                        permissions: vec![UserPermission::allow(permission)],
-                        is_sso_sign_in_awaited: false,
-                    },
-                )]),
-                ..InteractionProps::default()
-            }
-        }
-    }
-
     /// The bell's counts of one project: what is not acknowledged, how much of it waits for others
     /// alone and how much is nobody's - and all of it as the reader's where that cannot be told.
     #[tokio::test]
     async fn the_bell_counts_whose_the_unacknowledged_work_is_live() -> TestResult {
         let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-        let seeded = Seeded::new(&pool).await?;
-        let (team, another_team) = (Some(seeded.team), Some(seeded.another_team));
+        let project = TestProject::new(&pool).await?;
+        let (team, another_team) = (Some(project.team), Some(project.another_team));
         for (table, state, owner) in [
-            ("Alert", seeded.created, team),
-            ("Alert", seeded.created, team),
-            ("Alert", seeded.created, another_team),
-            ("Alert", seeded.created, None),
-            ("Alert", seeded.acknowledged, team),
-            ("Alert", seeded.acknowledged, None),
-            ("AlertEpisode", seeded.created, another_team),
+            ("Alert", project.created, team),
+            ("Alert", project.created, team),
+            ("Alert", project.created, another_team),
+            ("Alert", project.created, None),
+            ("Alert", project.acknowledged, team),
+            ("Alert", project.acknowledged, None),
+            ("AlertEpisode", project.created, another_team),
         ] {
-            seeded.alert(table, state, owner).await?;
+            project.alert(table, state, owner).await?;
         }
-        let service = PgService::new(
-            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-            PgServiceConfig::without_key(),
-        );
+        let service = project.service();
         let theirs = InTeam(team);
-        let member = seeded.reader("ProjectMember");
+        let member = project.reader("ProjectMember");
         let read = async |responders: Option<&dyn Responders>,
                           props: &InteractionProps,
                           asked: Option<Vec<Value>>| {
@@ -490,11 +330,11 @@ mod tests {
 
         // A reader of alerts alone is told of alerts alone, and nothing is refused.
         assert_eq!(
-            read(Some(&theirs), &seeded.reader("AlertViewer"), None).await?["alertsCount"],
+            read(Some(&theirs), &project.reader("AlertViewer"), None).await?["alertsCount"],
             4
         );
         assert_eq!(
-            read(Some(&theirs), &seeded.reader("IncidentViewer"), None).await?,
+            read(Some(&theirs), &project.reader("IncidentViewer"), None).await?,
             written(&BellCounts::none())
         );
         Ok(())

@@ -12,6 +12,8 @@ import NotificationRuleEventType from "Common/Types/Workspace/NotificationRules/
 import NotificationRuleInvites, {
   NotificationRuleInvitee,
 } from "Common/Types/Workspace/NotificationRules/NotificationRuleInvites";
+import { canChooseDescription } from "Common/Types/Workspace/NotificationRules/NotificationRuleDescription";
+import NotificationRuleUpdates from "Common/Types/Workspace/NotificationRules/NotificationRuleUpdates";
 import WorkspaceType from "Common/Types/Workspace/WorkspaceType";
 import BasicForm from "Common/UI/Components/Forms/BasicForm";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
@@ -114,6 +116,7 @@ import {
   WHO_JOINS_SECTION_DESCRIPTIONS,
   WHO_JOINS_SECTION_TITLE,
 } from "./NotificationRuleCopy";
+import NotificationRuleDescriptionForm from "./NotificationRuleDescriptionForm";
 import NotificationRuleSummary from "./NotificationRuleSummary";
 import { RuleInvitees, useRuleInvitees } from "../WorkspaceRuleHeldRecords";
 import {
@@ -980,6 +983,15 @@ const NotificationRuleForm: FunctionComponent<ComponentProps> = (
     onCallSchedules: props.onCallSchedules,
   });
 
+  /*
+   * How much of a description the messages show is the Updates step's last
+   * question; a rule without that step - a monitor's - is asked here.
+   */
+  const asksForDescription: boolean =
+    isDestination &&
+    canChooseDescription(props.eventType) &&
+    !NotificationRuleUpdates.canChooseUpdates(props.eventType);
+
   // The Destination half shows a rule as it acts (getDestinationValues).
   const formValue: IncidentNotificationRule | undefined = isDestination
     ? getDestinationValues({ rule: props.value, eventType: props.eventType })
@@ -1006,6 +1018,18 @@ const NotificationRuleForm: FunctionComponent<ComponentProps> = (
         fields={isDestination ? destinationFields : conditionFields}
         hideSubmitButton={true}
       />
+      {asksForDescription ? (
+        <div className="mt-6">
+          <NotificationRuleDescriptionForm
+            value={props.value}
+            onChange={(value: IncidentNotificationRule) => {
+              props.onChange?.(value);
+            }}
+          />
+        </div>
+      ) : (
+        <></>
+      )}
       {isDestination ? (
         <div
           data-testid="notification-rule-summary-section"

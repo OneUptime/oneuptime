@@ -44,6 +44,9 @@ import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
  *     chips to filter nothing.
  *   - "Owner is empty" can be saved as a view.
  *   - A member who may not read the schedules' owners gets no Owner chip.
+ *   - Opened again by its bare address, as the menu opens it, the list is as
+ *     it was left, and says so; a link shows what it says; a team deleted
+ *     since goes from the filter (#16266).
  */
 
 const PROJECT_ID: string = "10000000-0000-4000-8000-0000000000f1";
@@ -52,6 +55,7 @@ const PORT: string = process.env["OWNER_FILTERS_FIXTURE_PORT"] || "4481";
 const TABLE_ID: string = "on-call-schedules-table";
 
 const SRE_TEAM_ID: string = "40000000-0000-4000-8000-000000000001";
+const PAYMENTS_TEAM_ID: string = "40000000-0000-4000-8000-000000000002";
 const ADA_ID: string = "30000000-0000-4000-8000-000000000001";
 
 /*
@@ -630,6 +634,103 @@ test.describe("On-Call Schedules, filtered by its owners", () => {
     await bar(page).getByRole("button", { name: "Clear Owner filter" }).click();
     await expectListed(page, SCHEDULES);
     expect(await latestOwnersFilter(page)).toBeUndefined();
+  });
+
+  // The address of the list with these teams picked, as a link says it.
+  function linkTo(teamIds: Array<string>): string {
+    return `?${new URLSearchParams({
+      [`${TABLE_ID}-facets`]: JSON.stringify({
+        selectedOwnerKeys: teamIds.map((id: string): string => {
+          return `team:${id}`;
+        }),
+      }),
+    })}`;
+  }
+
+  test("opened again from the menu, the list is as it was left, and says so; a link shows what it says; one click clears it (#16266)", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openPage(page);
+    await pick(page, "Owner", "Payments");
+    await closePopover(page);
+    await expectListed(page, ["Payments Primary"]);
+
+    await openPage(page);
+    await expectListed(page, ["Payments Primary"]);
+    await expect(chip(page, "Owner")).toHaveAccessibleName(/^Owner · Payments/);
+    await expect(
+      page.getByTestId("facet-filter-bar-clear-all"),
+    ).toBeInViewport();
+    await screenshot(page, "remembered-1280");
+
+    // The whole list never showed on the way: every read asked for Payments'.
+    const reads: Array<ListRequest> = (await fixture(page)).listRequests.filter(
+      (request: ListRequest): boolean => {
+        return request.model === "OnCallDutyPolicySchedule";
+      },
+    );
+    expect(reads.length).toBeGreaterThan(0);
+    for (const read of reads) {
+      expect(read.query["owners"]).toBeDefined();
+    }
+
+    // On a phone the chip that is set stays in sight, folded or not.
+    await page.setViewportSize({ width: 390, height: 900 });
+    await expect(chip(page, "Owner")).toBeInViewport();
+    await expect(
+      page.getByTestId("facet-filter-bar-clear-all"),
+    ).toBeInViewport();
+    await finishFirstPaintTransitions(page);
+    await expectNoSidewaysScroll(page);
+    await screenshot(page, "remembered-390");
+
+    await openPage(page, { query: linkTo([SRE_TEAM_ID]) });
+    await expectListed(page, ["SRE Weekdays", "SRE Weekends"]);
+
+    await openPage(page, { query: "?filters=none" });
+    await expectListed(page, SCHEDULES);
+
+    // Neither link changed what is remembered.
+    await openPage(page);
+    await expectListed(page, ["Payments Primary"]);
+
+    await page.getByTestId("facet-filter-bar-clear-all").click();
+    await expectListed(page, SCHEDULES);
+    await openPage(page);
+    await expectListed(page, SCHEDULES);
+  });
+
+  test("a team deleted since goes from what is remembered, and hides nothing; a link's stays to be seen (#16266)", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openPage(page);
+    await pick(page, "Owner", "Payments");
+    await pick(page, "Owner", "SRE");
+    await closePopover(page);
+    await expectListed(page, [
+      "Payments Primary",
+      "SRE Weekdays",
+      "SRE Weekends",
+    ]);
+
+    await openPage(page, { query: "?gone=payments" });
+    await expect(chip(page, "Owner")).toHaveAccessibleName(/^Owner · SRE/);
+    await expectListed(page, ["SRE Weekdays", "SRE Weekends"]);
+    await expect
+      .poll(async (): Promise<unknown> => {
+        return (await latestOwnersFilter(page))?.["teamIds"];
+      })
+      .toEqual([SRE_TEAM_ID]);
+
+    await openPage(page, {
+      query: `${linkTo([PAYMENTS_TEAM_ID, SRE_TEAM_ID])}&gone=payments`,
+    });
+    await expect(chip(page, "Owner")).toHaveAccessibleName(/Deleted team/);
+    await screenshot(page, "link-to-a-team-gone-1280");
   });
 
   test("a filter that matches nothing says so, and offers to clear it", async ({

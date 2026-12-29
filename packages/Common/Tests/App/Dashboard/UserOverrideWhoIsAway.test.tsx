@@ -618,15 +618,10 @@ describe.each(["global", "policy"] as Array<Page>)(
 
       const description: string =
         page === "policy"
-          ? "While someone is away, their pages from this policy go to whoever covers for them, or to the next person in the rotation. For every policy at once, use On-Call > Schedules > User Overrides."
-          : "While someone is away, their pages from every on-call policy go to whoever covers for them, or to the next person in the rotation. For one policy only, use that policy's User Overrides page, under Advanced.";
+          ? "While someone is away, this policy pages whoever covers for them, or the next person in the rotation. For one schedule only, use its Overrides page. For everything, use On-Call > Schedules > User Overrides."
+          : "While someone is away, all of their pages go to whoever covers for them, or to the next person in the rotation. For one schedule or policy only, add the override on that schedule or policy.";
 
       expect(await screen.findByText(description)).toBeInTheDocument();
-      /*
-       * The other User Overrides page is named with the folded Advanced
-       * section it sits in: On-Call Duty's menu, or the policy's own.
-       */
-      expect(document.body).not.toHaveTextContent("On-Call > User Overrides");
       // The old one-sentence version ran a dash and a colon together.
       expect(document.body).not.toHaveTextContent("skips them, so the next");
     });
@@ -677,8 +672,11 @@ describe.each(["global", "policy"] as Array<Page>)(
         expect(modal.textContent).not.toContain(retired);
       }
 
+      // On one policy, it says that the others page them all the same.
       expect(modal).toHaveTextContent(
-        "They are not paged while they are away.",
+        page === "policy"
+          ? "This policy does not page them while they are away. Others still do."
+          : "They are not paged while they are away.",
       );
       expect(modal).toHaveTextContent(
         "Each of their turns goes to the next person in the rotation who is not away. Or pick someone to take all of their pages instead.",

@@ -1,6 +1,13 @@
 import "@testing-library/jest-dom";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import * as React from "react";
 import Permission, { UserPermission } from "../../../Types/Permission";
 import FormFieldSchemaType from "../../../UI/Components/Forms/Types/FormFieldSchemaType";
@@ -86,7 +93,7 @@ jest.mock("../../../UI/Utils/User", () => {
   };
 });
 
-import { FormType } from "../../../UI/Components/Forms/ModelForm";
+import { FormType, ModelField } from "../../../UI/Components/Forms/ModelForm";
 import ModelFormModal from "../../../UI/Components/ModelFormModal/ModelFormModal";
 import Probe from "../../../Models/DatabaseModels/Probe";
 
@@ -113,6 +120,52 @@ function renderModal(beforeFormElement?: React.ReactElement): void {
         ],
       }}
     />,
+  );
+}
+
+// The same fields on every render, as a page that makes them once has them.
+const NAME_FIELDS: Array<ModelField<Probe>> = [
+  {
+    field: { name: true },
+    title: "Name",
+    fieldType: FormFieldSchemaType.Text,
+    required: true,
+  },
+];
+
+// A dialog that holds part of what it saves itself, picked above the fields.
+function DialogWithItsOwnChoice(props: {
+  onSaved: (where: string) => void;
+}): React.ReactElement {
+  const [where, setWhere] = React.useState<string>("This schedule");
+
+  return (
+    <ModelFormModal<Probe>
+      modelType={Probe}
+      title="Add Override"
+      submitButtonText="Add"
+      onClose={getJestMockFunction()}
+      beforeFormElement={
+        <button
+          type="button"
+          onClick={() => {
+            setWhere("All policies");
+          }}
+        >
+          Pick all policies
+        </button>
+      }
+      onBeforeCreate={async (item: Probe): Promise<Probe> => {
+        props.onSaved(where);
+        return item;
+      }}
+      formProps={{
+        modelType: Probe,
+        id: "own-choice-form",
+        formType: FormType.Create,
+        fields: NAME_FIELDS,
+      }}
+    />
   );
 }
 
@@ -151,6 +204,32 @@ describe("ModelFormModal beforeFormElement", () => {
     expect(screen.getByTestId("modal-description")).toHaveTextContent(
       "Save the search on screen with a name.",
     );
+  });
+
+  test("what is picked there last, after the fields are filled in, is what is saved", async () => {
+    const saved: Array<string> = [];
+
+    render(
+      <DialogWithItsOwnChoice
+        onSaved={(where: string) => {
+          saved.push(where);
+        }}
+      />,
+    );
+
+    fireEvent.change(await screen.findByRole("textbox", { name: "Name" }), {
+      target: { value: "Holiday" },
+    });
+    await act(async (): Promise<void> => {});
+
+    // Nothing but the dialog's own choice changes between here and Add.
+    fireEvent.click(screen.getByText("Pick all policies"));
+
+    await act(async (): Promise<void> => {
+      fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    });
+
+    expect(saved).toEqual(["All policies"]);
   });
 
   test("without one, the fields start the body as they always did", async () => {

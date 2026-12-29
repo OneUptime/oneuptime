@@ -1,11 +1,8 @@
+import StatusPage from "Common/Models/DatabaseModels/StatusPage";
 import OneUptimeDate from "Common/Types/Date";
 import EventInterval from "Common/Types/Events/EventInterval";
-import Recurring from "Common/Types/Events/Recurring";
 import StatusPageReportPeriodType from "Common/Types/StatusPage/StatusPageReportPeriodType";
-import Timezone from "Common/Types/Timezone";
-import StatusPageReportPeriodUtil, {
-  StatusPageReportPeriod,
-} from "Common/Utils/StatusPage/ReportPeriod";
+import { StatusPageReportPeriod } from "Common/Utils/StatusPage/ReportPeriod";
 import StatusPageReportScheduleUtil, {
   StatusPageReportScheduleColumns,
   StatusPageReportScheduleWrite,
@@ -47,6 +44,12 @@ export type ReportSwitchColumn = "isReportEnabled";
 
 export const REPORT_SWITCH_COLUMN: ReportSwitchColumn = "isReportEnabled";
 
+// The column of the second switch: whether a new subscriber gets reports.
+export type NewSubscribersSwitchColumn = "sendReportsToNewSubscribers";
+
+export const NEW_SUBSCRIBERS_SWITCH_COLUMN: NewSubscribersSwitchColumn =
+  "sendReportsToNewSubscribers";
+
 // The schedule's columns: what the schedule dialog writes.
 export const REPORT_SCHEDULE_COLUMNS: ReadonlyArray<string> = [
   "reportRecurringInterval",
@@ -57,11 +60,13 @@ export const REPORT_SCHEDULE_COLUMNS: ReadonlyArray<string> = [
 ];
 
 /*
- * The columns the card reads: the switch, the schedule, and when the server
- * has the next report going out (sendNextReportBy, which only it writes).
+ * The columns the card reads: the two switches, the schedule, and when the
+ * server has the next report going out (sendNextReportBy, which only it
+ * writes).
  */
 export const REPORT_CARD_COLUMNS: ReadonlyArray<string> = [
   REPORT_SWITCH_COLUMN,
+  NEW_SUBSCRIBERS_SWITCH_COLUMN,
   ...REPORT_SCHEDULE_COLUMNS,
   "sendNextReportBy",
 ];
@@ -75,6 +80,24 @@ export const getReportCardSelect: () => Record<string, true> = (): Record<
     REPORT_CARD_COLUMNS.map((column: string): [string, true] => {
       return [column, true];
     }),
+  );
+};
+
+/*
+ * What the email subscribers' list reads of a page to offer the choice to
+ * get its reports, and whether it does: only on a page that sends them.
+ */
+export const REPORTS_CHOICE_SELECT: Record<string, true> = {
+  [REPORT_SWITCH_COLUMN]: true,
+  [NEW_SUBSCRIBERS_SWITCH_COLUMN]: true,
+  sendSubscriberNotifications: true,
+};
+
+export const doesPageSendReports: (page: StatusPage | null) => boolean = (
+  page: StatusPage | null,
+): boolean => {
+  return Boolean(
+    page?.isReportEnabled && page.sendSubscriberNotifications !== false,
   );
 };
 
@@ -108,6 +131,10 @@ export const StatusPageReportsCopy: {
   switchOffDescription: string;
   // Under it while they are not, for a page that keeps one from before.
   switchOffWithScheduleDescription: string;
+  // The switch under the schedule: who is sent them from now on.
+  newSubscribersTitle: string;
+  newSubscribersOnDescription: string;
+  newSubscribersOffDescription: string;
   editScheduleButton: string;
   editScheduleTitle: string;
   editScheduleDescription: string;
@@ -142,6 +169,13 @@ export const StatusPageReportsCopy: {
   ),
   switchOffWithScheduleDescription: translationKey(
     "Turn this on to email subscribers a report again, on the same schedule as before.",
+  ),
+  newSubscribersTitle: translationKey("Send reports to new subscribers"),
+  newSubscribersOnDescription: translationKey(
+    "New email subscribers get reports unless they choose not to. Current subscribers keep what they have.",
+  ),
+  newSubscribersOffDescription: translationKey(
+    "New email subscribers get reports only if they choose to. Current subscribers keep what they have.",
   ),
   editScheduleButton: translationKey("Edit Schedule"),
   editScheduleTitle: translationKey("Report Schedule"),
@@ -218,6 +252,8 @@ export const STATUS_PAGE_REPORTS_SWITCH_TEST_ID: string =
   "status-page-reports-switch";
 export const STATUS_PAGE_REPORT_SCHEDULE_TEST_ID: string =
   "status-page-report-schedule";
+export const STATUS_PAGE_NEW_SUBSCRIBERS_SWITCH_TEST_ID: string =
+  "status-page-reports-new-subscribers-switch";
 export const STATUS_PAGE_UNDELIVERED_REPORT_TEST_ID: string =
   "status-page-undelivered-report";
 export const STATUS_PAGE_REPORT_SCHEDULE_DETAILS_ID: string =
@@ -228,97 +264,9 @@ export const REPORT_SCHEDULE_FORM_ID: string = "status-page-report-schedule";
 export const REPORT_SCHEDULE_FORM_NAME: string =
   "Status Page > Report Schedule";
 
-/*
- * Everything the card and the dialog's preview say about a schedule, from
- * a saved page or the dialog's half-filled values.
- */
-export interface ReportScheduleFacts {
-  // When the next report goes out; undefined while there is no schedule.
-  nextSendAt: Date | undefined;
-  // The timezone that time and the period are read in.
-  timezone: Timezone;
-  // How often one goes out; undefined while it is not set.
-  recurring: Recurring | undefined;
-  periodType: StatusPageReportPeriodType;
-  // The days a rolling report covers.
-  rollingDays: number;
-  // What the next report covers; undefined while there is no next report.
-  period: StatusPageReportPeriod | undefined;
-}
-
 // The report columns a page, or a form, holds.
 export type ReportScheduleColumns = StatusPageReportScheduleColumns & {
-  reportDataInDays?: number | string | null | undefined;
-};
-
-const toPeriodType: (value: unknown) => StatusPageReportPeriodType = (
-  value: unknown,
-): StatusPageReportPeriodType => {
-  return value === StatusPageReportPeriodType.PreviousCalendarPeriod
-    ? StatusPageReportPeriodType.PreviousCalendarPeriod
-    : StatusPageReportPeriodType.Rolling;
-};
-
-const toRollingDays: (value: unknown) => number = (value: unknown): number => {
-  const days: number = Number(value);
-
-  return Number.isFinite(days) && days >= 1
-    ? Math.floor(days)
-    : StatusPageReportPeriodUtil.DEFAULT_REPORT_DATA_IN_DAYS;
-};
-
-/*
- * When the next report goes out and what it covers. With `isDraft`, from a
- * form being filled in: there is no send time the server worked out yet,
- * so it is worked out from the schedule the way the server will on save.
- */
-export const getReportScheduleFacts: (data: {
-  columns: ReportScheduleColumns;
-  isDraft?: boolean | undefined;
-  now?: Date | undefined;
-}) => ReportScheduleFacts = (data: {
-  columns: ReportScheduleColumns;
-  isDraft?: boolean | undefined;
-  now?: Date | undefined;
-}): ReportScheduleFacts => {
-  const columns: ReportScheduleColumns = data.columns;
-  const now: Date = data.now || OneUptimeDate.getCurrentDate();
-  const timezone: Timezone = StatusPageReportScheduleUtil.getTimezone(
-    columns.reportTimezone,
-  );
-  const recurring: Recurring | undefined =
-    StatusPageReportScheduleUtil.toRecurring(columns.reportRecurringInterval);
-  const periodType: StatusPageReportPeriodType = toPeriodType(
-    columns.reportPeriodType,
-  );
-  const rollingDays: number = toRollingDays(columns.reportDataInDays);
-
-  const nextSendAt: Date | undefined = data.isDraft
-    ? StatusPageReportScheduleUtil.getNextReportDate({
-        reportStartDateTime: columns.reportStartDateTime,
-        reportRecurringInterval: columns.reportRecurringInterval,
-        reportTimezone: columns.reportTimezone,
-        after: now,
-      })
-    : StatusPageReportScheduleUtil.getNextSend(columns, now).sendAt;
-
-  return {
-    nextSendAt: nextSendAt,
-    timezone: timezone,
-    recurring: recurring,
-    periodType: periodType,
-    rollingDays: rollingDays,
-    period: nextSendAt
-      ? StatusPageReportPeriodUtil.getReportPeriod({
-          periodType: periodType,
-          reportRecurringInterval: recurring,
-          reportDataInDays: rollingDays,
-          timezone: timezone,
-          // A calendar report's window depends on when it is sent.
-          sentAt: nextSendAt,
-        })
-      : undefined,
-  };
+  sendReportsToNewSubscribers?: boolean | null | undefined;
 };
 
 /*

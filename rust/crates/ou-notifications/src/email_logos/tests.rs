@@ -11,6 +11,7 @@ use image::{ExtendedColorType, RgbaImage};
 use moxcms::ColorProfile;
 use ou_db_pg::DbError;
 use ou_markdown::{to_carried_logo, MAX_CARRIED_LOGO_BYTES};
+use ou_runtime::helper_process::HANDS_MEMORY_BACK_AT_ONCE;
 use std::io::Cursor;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -358,6 +359,18 @@ async fn the_emails_of_a_minute_share_one_read_and_one_drawing() -> TestResult {
     assert_eq!(std::fs::read(folder.path().join("file"))?, file);
     let sides = std::fs::read_to_string(folder.path().join("sides"))?;
     assert_eq!(sides, "600 144\n600 96\n");
+    Ok(())
+}
+
+/// The limit on its memory counts what its allocator keeps, so it is to keep nothing.
+#[tokio::test]
+async fn the_process_keeps_no_memory_and_sees_none_of_the_servers_settings() -> TestResult {
+    assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
+    let sees = shell("cat > /dev/null; env").draw(b"", [600, 144]).await?;
+    let sees = String::from_utf8(sees.ok_or("it sees nothing")?)?;
+    let (name, value) = HANDS_MEMORY_BACK_AT_ONCE;
+    assert!(sees.contains(&format!("{name}={value}\n")), "{sees}");
+    assert!(!sees.contains("CARGO"), "{sees}");
     Ok(())
 }
 

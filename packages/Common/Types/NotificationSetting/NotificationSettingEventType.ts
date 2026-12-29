@@ -119,6 +119,12 @@ enum NotificationSettingEventType {
    * that it is back, as a probe's owners are.
    */
   SEND_RUNNER_STATUS_CHANGED_OWNER_NOTIFICATION = "Send runner status changed notification when I am the owner of the runner",
+  /*
+   * A workflow the person owns - or one of the project's, when it has no
+   * owners - starts failing, and works again (#14848): told once of the first
+   * run that fails, and once when no run has failed for an hour.
+   */
+  SEND_WORKFLOW_FAILING_OWNER_NOTIFICATION = "Send notification when a workflow I own starts failing or works again",
   // On-call policies and schedules (#9700).
   SEND_ON_CALL_POLICY_OWNER_ADDED_NOTIFICATION = "Send notification when I am added as an owner of an on-call policy",
   SEND_ON_CALL_SCHEDULE_OWNER_ADDED_NOTIFICATION = "Send notification when I am added as an owner of an on-call schedule",

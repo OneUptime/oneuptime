@@ -5,7 +5,7 @@ Sichern Sie ein selbst gehostetes OneUptime für ein reguliertes oder abgeschott
 Für OneUptime gibt es keinen DISA STIG. Dieser Leitfaden folgt dem, was STIG- und SRG-Prüfungen üblicherweise von einer Anwendung auf Kubernetes verlangen, und sagt, wo nicht OneUptime, sondern Ihre Plattform eine Anforderung erfüllt. Was Ihre Autorisierung braucht, entscheidet Ihr Prüfer.
 
 :::cards
-- [Geringste Rechte](#die-container-mit-geringsten-rechten-ausführen): Sicherheitskontexte, und welche Container als root laufen und warum.
+- [Geringste Rechte](#die-container-mit-geringsten-rechten-ausführen): Was jeder Container darf, und welche mehr dürfen und warum.
 - [Netzwerk](#den-datenverkehr-innerhalb-ihrer-systemgrenze-halten): Keine Verbindung nach außen von sich aus, und Netzwerkrichtlinien.
 - [Identität](#steuern-wer-sich-anmeldet): Single Sign-On für alle, zwei Faktoren, Sitzungslimits.
 - [FIPS 140](#kryptografie-und-fips-140): Was die Images von OneUptime verwenden und wohin ein validiertes Modul gehört.
@@ -13,29 +13,26 @@ Für OneUptime gibt es keinen DISA STIG. Dieser Leitfaden folgt dem, was STIG- u
 
 ## Die Container mit geringsten Rechten ausführen
 
-Die App, der Worker und der Telemetrie-Writer laufen als UID 1000, die Sonde als UID 65532. Teilen Sie das Kubernetes mit, und nehmen Sie ihnen, was sie nie verwenden:
+Das Helm-Chart gibt jedem Container, was er braucht, und nicht mehr, ohne dass Sie etwas einstellen. Die Dienste von OneUptime laufen als UID 1000, das Ingress-Gateway als nginx' eigener Benutzer und die Sonde als UID 65532. Keiner davon läuft als root, erhält im Betrieb weitere Rechte oder hat ein Token für die Kubernetes-API. Sie laufen unter dem seccomp-Profil `RuntimeDefault`, auf einem Root-Dateisystem, in das sie nicht schreiben können.
+
+Einige Container behalten absichtlich mehr:
+
+| Container | Was er behält | Warum |
+| --- | --- | --- |
+| PostgreSQL und ClickHouse | Sie starten als root und wechseln dann zu ihrem eigenen Benutzer. | Um diesem Benutzer die Daten zu geben, die eine Installation schon hat. |
+| Sonde | Die Capabilities `NET_RAW` und `NET_BIND_SERVICE` | Um zu pingen und auf Ports unter 1024 zu empfangen. |
+| Globaler Runner | Das Recht, den Benutzer zu wechseln | Um jeden Schritt als eigenen Benutzer auszuführen. |
+
+Um auch das wegzunehmen, wie es ein Namespace verlangt, der Pod Security `restricted` durchsetzt, setzen Sie einen Wert. Jeder Schritt läuft dann als der Benutzer des Runners:
 
 ```yaml title="values.yaml"
-app:
-  podSecurityContext:
-    runAsNonRoot: true
-    runAsUser: 1000
-    seccompProfile:
-      type: RuntimeDefault
-  containerSecurityContext:
-    allowPrivilegeEscalation: false
-    capabilities:
-      drop:
-        - ALL
+platform:
+  preset: restricted
 ```
 
-Setzen Sie dasselbe unter `worker` und `telemetryWriter`, wenn Sie diese betreiben. Jeder Dienst nimmt seinen eigenen `podSecurityContext` und `containerSecurityContext`; die auf oberster Ebene gelten für jeden Dienst, der keine eigenen setzt. Probieren Sie die Einstellungen zuerst auf einem Staging-Cluster aus, mit Ihren eigenen Admission Policies.
+Auf OpenShift setzen Sie `openshift`, auf GKE Autopilot `gke-autopilot`. [Was jeder Container darf](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#what-each-container-may-do) listet jeden Container und seinen Benutzer auf. Was Sie im `podSecurityContext` oder `containerSecurityContext` eines Dienstes setzen, hat Vorrang vor den Werten des Charts.
 
-Ein Container startet absichtlich als root:
-
-| Container | Warum | Was ihn begrenzt |
-| --- | --- | --- |
-| Ingress-Gateway (nginx) | Es ist der einzige Einstiegspunkt, über den die Installation erreichbar ist. | Ihre Netzwerkrichtlinien und die Pod-Security-Stufe von Kubernetes, die Sie für seinen Namespace durchsetzen. |
+Das Chart setzt absichtlich keine CPU-Limits. Ein Container, der sein Limit erreicht, wird für den Rest jeder Zehntelsekunde angehalten, auch auf einem Knoten ohne Last, und jede Anfrage, die er gerade beantwortet, wartet. Setzen Sie `<service>.resources.limits.cpu`, wenn eine Ihrer Richtlinien Limits verlangt.
 
 ## Den Datenverkehr innerhalb Ihrer Systemgrenze halten
 
@@ -320,7 +317,7 @@ Dies schützt die TLS-1.3-Schlüsselvereinbarung vor Harvest-now-decrypt-later-A
 
 | Anforderung | Wo sie erfüllt wird |
 | --- | --- |
-| Container laufen ohne root, ohne Rechteausweitung, mit entzogenen Capabilities | Sicherheitskontexte von `app`, `worker` und `telemetryWriter`, wie oben; die Standardwerte der Sonde |
+| Container laufen ohne root, ohne Rechteausweitung, mit entzogenen Capabilities | Die Standardwerte des Helm-Charts, und `platform.preset: restricted` für die Datenbanken, die Sonde und den globalen Runner |
 | Keine ausgehenden Verbindungen, die nicht nötig sind | Die Air-Gapped-Werte und Ihre Netzwerkrichtlinien |
 | Verschlüsselte Übertragung | TLS an Ihrem Load Balancer oder Ingress |
 | Zentrale Anmeldung, Multi-Faktor-Authentifizierung | SSO mit **SSO für die Anmeldung erfordern**, die Faktoren Ihres Identitätsanbieters |

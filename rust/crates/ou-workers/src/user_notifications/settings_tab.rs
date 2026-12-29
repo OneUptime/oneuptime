@@ -49,6 +49,7 @@ const EVENTS_OF_TABS: &[(&str, &[&str])] = &[
             "Send notification when I am added as an owner of a runbook",
             "Send notification when I am added as an owner of a runner",
             "Send runner status changed notification when I am the owner of the runner",
+            "Send notification when a workflow I own starts failing or works again",
         ],
     ),
     (

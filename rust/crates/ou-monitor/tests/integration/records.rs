@@ -1609,7 +1609,7 @@ async fn what_node_cannot_open_is_skipped_and_said_as_node_says_it() -> TestResu
             {
                 "id": "t-ids",
                 "title": "Ids",
-                "incidentSeverityId": { "_type": "ObjectID", "value": node.id("sevHigh")?.to_string() },
+                "incidentSeverityId": { "_type": "ObjectID", "value": node.id("sevLow")?.to_string() },
                 "onCallPolicyIds": ["", policy.to_string(), policy.to_string().to_uppercase(), "nope"],
                 "ownerUserIds": [user.to_string(), user.to_string(), null],
                 "incidentMemberRoles": [
@@ -1645,21 +1645,27 @@ async fn what_node_cannot_open_is_skipped_and_said_as_node_says_it() -> TestResu
     };
     let none = DependencySuppression::default();
 
-    // Not a template, a blank title, an empty {{#each}} loop over a missing list,
-    // and an id PostgreSQL cannot read are skipped; the ids Node keeps are kept.
+    // Not a template, a blank title and an empty {{#each}} loop over a missing list are skipped;
+    // the ids Node keeps are kept. A severity that is no ID opens its incident all the same, with
+    // the project's first severity, as one that the project does not have.
     let opened = records
         .open_for_criteria(RecordKind::Incident, unnamed, &[], &none)
         .await;
-    assert_eq!(opened.len(), 1);
+    assert_eq!(opened.len(), 2);
     let handed = stand_ins.handed("Incident");
-    assert_eq!(handed[0].data["title"], "Ids");
+    for (incident, title, severity) in [
+        (&handed[0], "Bad", "sevHigh"),
+        (&handed[1], "Ids", "sevLow"),
+    ] {
+        assert_eq!(incident.data["title"], title);
+        assert_eq!(
+            incident.data["incidentSeverityId"],
+            json!(node.id(severity)?)
+        );
+    }
+    assert_eq!(handed[1].data["onCallDutyPolicies"], json!([policy]));
     assert_eq!(
-        handed[0].data["incidentSeverityId"],
-        json!(node.id("sevHigh")?)
-    );
-    assert_eq!(handed[0].data["onCallDutyPolicies"], json!([policy]));
-    assert_eq!(
-        Value::Object(handed[0].misc.clone()),
+        Value::Object(handed[1].misc.clone()),
         json!({
             "ownerUsers": [{ "_type": "ObjectID", "value": user.to_string() }],
             "ownerTeams": [],

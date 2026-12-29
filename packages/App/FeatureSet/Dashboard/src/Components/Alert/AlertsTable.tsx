@@ -62,6 +62,7 @@ import {
 import Includes from "Common/Types/BaseDatabase/Includes";
 import IsNull from "Common/Types/BaseDatabase/IsNull";
 import NotNull from "Common/Types/BaseDatabase/NotNull";
+import useRememberedFilters from "Common/UI/Hooks/useRememberedFilters";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -85,6 +86,14 @@ import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import API from "Common/UI/Utils/API/API";
 import ObjectID from "Common/Types/ObjectID";
 import AlertStateTimeline from "Common/Models/DatabaseModels/AlertStateTimeline";
+import {
+  getAcknowledgedByElement,
+  getAcknowledgedByExportValue,
+} from "../EventView/AcknowledgedBy";
+import {
+  getAcknowledgedByFacet,
+  isStateSayingAcknowledged,
+} from "../EventView/Acknowledger";
 import LiveDuration from "../EventView/LiveDuration";
 import useEventTimelineEndDates from "../EventView/useEventTimelineEndDates";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -112,6 +121,12 @@ export interface ComponentProps {
   title?: string | undefined;
   description?: string | undefined;
   saveFilterProps?: SaveFilterProps | undefined;
+  /*
+   * The page is where this list lives: it opens with the filters its reader
+   * last set on it (useRememberedFilters). Not a record's own tab, whose
+   * list is about that record.
+   */
+  remembersFilters?: boolean | undefined;
   disableCreate?: boolean | undefined;
   /*
    * The record whose Alerts tab this is - a monitor, a host, a cluster:
@@ -597,6 +612,7 @@ const AlertsTable: FunctionComponent<ComponentProps> = (
         return undefined;
       },
     },
+    getAcknowledgedByFacet(),
   ];
 
   /*
@@ -607,6 +623,11 @@ const AlertsTable: FunctionComponent<ComponentProps> = (
    */
   const tableUrlStateKey: string =
     props.saveFilterProps?.tableId || ALERTS_LIST_URL_STATE_KEY;
+
+  // Before anything below reads the list's filters from its address.
+  useRememberedFilters(
+    props.remembersFilters ? { listKey: tableUrlStateKey } : null,
+  );
 
   /*
    * One chip per custom field this project has defined, appended after the
@@ -827,6 +848,10 @@ const AlertsTable: FunctionComponent<ComponentProps> = (
             title: true,
             isFlapping: true,
           },
+          // Change State offers a row the states for its labels.
+          labels: {
+            _id: true,
+          },
           /*
            * The Affected Resources column lists several M2M relations under one
            * `field` block, but BaseModelTable only auto-selects the FIRST key
@@ -987,6 +1012,7 @@ const AlertsTable: FunctionComponent<ComponentProps> = (
                 _id: true,
                 name: true,
                 color: true,
+                isAcknowledgedState: true,
               },
             },
             title: "State",
@@ -1048,6 +1074,41 @@ const AlertsTable: FunctionComponent<ComponentProps> = (
               }
 
               return <></>;
+            },
+          },
+          {
+            /*
+             * Who has it in hand (#21627), and since when under the pointer:
+             * read from the alert itself (Acknowledger). Where the list has
+             * no room for one more column it is the first to go under
+             * another, so the list keeps every column it had there; its name
+             * goes with it, as a person under "Resolved" reads as the one
+             * who resolved it.
+             */
+            field: {
+              acknowledgedByUser: {
+                _id: true,
+                name: true,
+                email: true,
+                profilePictureId: true,
+              },
+              acknowledgedByUserId: true,
+              acknowledgedByActorType: true,
+              acknowledgedAt: true,
+            },
+            title: "Acknowledged By",
+            type: FieldType.Entity,
+            hideBelowLargeScreen: true,
+            foldInto: "currentAlertState",
+            foldsFirst: true,
+            showTitleWhenFolded: (item: Alert): boolean => {
+              return !isStateSayingAcknowledged(item);
+            },
+            getElement: (item: Alert): ReactElement => {
+              return getAcknowledgedByElement(item);
+            },
+            getExportValue: (item: Alert): string => {
+              return getAcknowledgedByExportValue(item, translator);
             },
           },
           {

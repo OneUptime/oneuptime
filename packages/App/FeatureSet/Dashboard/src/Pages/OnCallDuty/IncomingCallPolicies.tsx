@@ -22,6 +22,7 @@ import IncomingCallPolicy from "Common/Models/DatabaseModels/IncomingCallPolicy"
 import IncomingCallPolicyPhoneNumber from "Common/Models/DatabaseModels/IncomingCallPolicyPhoneNumber";
 import IncomingCallPolicyOwnerTeam from "Common/Models/DatabaseModels/IncomingCallPolicyOwnerTeam";
 import IncomingCallPolicyOwnerUser from "Common/Models/DatabaseModels/IncomingCallPolicyOwnerUser";
+import useRememberedFilters from "Common/UI/Hooks/useRememberedFilters";
 import React, {
   Fragment,
   FunctionComponent,
@@ -126,6 +127,9 @@ const IncomingCallPoliciesPage: FunctionComponent<
       },
     },
   ];
+
+  // The list opens with the filters its reader last set on it (#16266).
+  useRememberedFilters({ listKey: "incoming-call-policies-table" });
 
   const {
     getOwnersForResource,

@@ -93,6 +93,7 @@ import {
   AffectedResourceKind,
   AffectedResourceSearchResult,
 } from "../../../Types/AffectedResources/AffectedResourceSearch";
+import { holdsSearchWords } from "../../../UI/Utils/SearchWords";
 
 interface SearchQuery {
   search: string;
@@ -146,12 +147,7 @@ function matchesOf(
   search: string,
 ): Array<FakeResource> {
   return (project[kind] || []).filter((resource: FakeResource): boolean => {
-    const needle: string = search.toLowerCase();
-    return (
-      !needle ||
-      resource.name.toLowerCase().includes(needle) ||
-      (resource.detail || "").toLowerCase().includes(needle)
-    );
+    return holdsSearchWords([resource.name, resource.detail], search);
   });
 }
 
@@ -269,7 +265,7 @@ function rowNames(kind: AffectedResourceType): Array<string> {
   return within(group(kind))
     .getAllByRole("option")
     .map((row: HTMLElement): string => {
-      return row.querySelector("span.truncate")?.textContent || "";
+      return row.querySelector("span.whitespace-normal")?.textContent || "";
     });
 }
 
@@ -900,6 +896,122 @@ describe("while the next search runs", () => {
       "aria-busy",
       "true",
     );
+  });
+});
+
+/*
+ * The focus stays in the search box while the keys and the pointer move
+ * through the results (#14304). Whichever row the pointer was on, the last
+ * one of the list was lit, and Enter picked that one; and a row the keys went
+ * to could be out of sight.
+ */
+describe("the row that is about to be picked", () => {
+  const rows: () => Array<HTMLElement> = (): Array<HTMLElement> => {
+    return within(
+      screen.getByTestId("affected-resources-results"),
+    ).getAllByRole("option");
+  };
+
+  const activeRow: () => HTMLElement | null = (): HTMLElement | null => {
+    const activeId: string | null = input().getAttribute(
+      "aria-activedescendant",
+    );
+
+    return activeId ? document.getElementById(activeId) : null;
+  };
+
+  test("is the one the pointer is on, and Enter picks it", async () => {
+    renderPicker();
+    await open();
+
+    const [first, , third]: Array<HTMLElement> = rows();
+
+    expect(rows()).toHaveLength(4);
+
+    fireEvent.mouseEnter(third!);
+    expect(activeRow()).toBe(third);
+    expect(third).toHaveAttribute("aria-selected", "true");
+    expect(rows()[3]).toHaveAttribute("aria-selected", "false");
+
+    fireEvent.mouseEnter(first!);
+    expect(activeRow()).toBe(first);
+
+    fireEvent.keyDown(input(), { key: "Enter" });
+
+    expect(
+      changes[changes.length - 1]?.hosts?.map((host: unknown): string => {
+        return String((host as { _id?: string })._id || host);
+      }),
+    ).toEqual([HOST_ID]);
+  });
+
+  test("is named to a screen reader as the keys move, and is none until they do", async () => {
+    renderPicker();
+    await open();
+
+    const list: HTMLElement = screen.getByTestId("affected-resources-dropdown");
+
+    expect(input()).toHaveAttribute("aria-controls", list.id);
+    expect(input()).not.toHaveAttribute("aria-activedescendant");
+
+    fireEvent.keyDown(input(), { key: "ArrowDown" });
+    expect(activeRow()).toBe(rows()[0]);
+
+    fireEvent.keyDown(input(), { key: "ArrowDown" });
+    expect(activeRow()).toBe(rows()[1]);
+  });
+
+  test("comes into sight when a key moved to it, below its kind's heading, and not under the pointer", async () => {
+    const scrolled: Array<Element> = [];
+
+    (
+      Element.prototype as unknown as { scrollIntoView: () => void }
+    ).scrollIntoView = function (this: Element): void {
+      scrolled.push(this);
+    };
+
+    try {
+      renderPicker();
+      await open();
+
+      fireEvent.mouseEnter(rows()[2]!);
+      expect(scrolled).toEqual([]);
+
+      fireEvent.keyDown(input(), { key: "ArrowDown" });
+      expect(scrolled).toEqual([rows()[3]]);
+      expect(
+        group("NetworkDevice").querySelector("[data-list-heading]"),
+      ).toHaveTextContent("Network Devices");
+    } finally {
+      delete (Element.prototype as unknown as { scrollIntoView?: unknown })
+        .scrollIntoView;
+    }
+  });
+});
+
+describe("a long name", () => {
+  test("is whole, its address still beside it, and its words find it in any order", async () => {
+    const name: string = "Frankfurt - Building 3 - Core switch - Primary";
+    project = {
+      [AffectedResourceKind.NetworkDevice]: [
+        { _id: ROUTER_ID, name, detail: "10.0.0.1" },
+        {
+          _id: SWITCH_ID,
+          name: "Frankfurt - Building 3 - Core switch - Secondary",
+          detail: "10.0.0.2",
+        },
+      ],
+    };
+    renderPicker();
+    await open();
+    await type("primary frankfurt");
+
+    expect(rowNames("NetworkDevice")).toEqual([name]);
+
+    const row: HTMLElement = within(group("NetworkDevice")).getByRole("option");
+
+    expect(within(row).getByText(name)).not.toHaveClass("truncate");
+    expect(within(row).getByText("10.0.0.1")).toBeInTheDocument();
   });
 });
 

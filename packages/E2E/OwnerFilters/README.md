@@ -43,6 +43,11 @@ finds them: none, each schedule's name is its own.
   with the rows that stay and the one filter each read sends - never ids the
   page worked out;
 - the chips kept in the address across a reload, and clearing them;
+- the list opened again by its bare address, as the menu opens it (#16266): as it was
+  left, with the chip and Clear all in sight, at 1280 and 390 pixels; a link that shows
+  what it says and `?filters=none` that shows the whole list, neither changing what is
+  remembered; and a team deleted since (`?gone=payments`) taken out of what is
+  remembered, while a link's reads "Deleted team";
 - a filter that matches nothing;
 - a 390px phone (no sideways scrolling, the popover and the chip inside the
   screen - every chip's popover, Labels right of Owner too, 16px from the

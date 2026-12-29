@@ -272,6 +272,8 @@ const CASES: Array<PlanCase> = [
       OnCallDutyPolicyScheduleOwnerUser: OWNERS,
       OnCallDutyPolicyScheduleCalendarFeed:
         "a link somebody gave their calendar, to the original's shifts",
+      OnCallDutyPolicyUserOverride:
+        "for some days: somebody stands in for a colleague on the original",
       OnCallDutyPolicyEscalationRuleSchedule: NAMES_IT,
       IncomingCallPolicyEscalationRule: NAMES_IT,
     },

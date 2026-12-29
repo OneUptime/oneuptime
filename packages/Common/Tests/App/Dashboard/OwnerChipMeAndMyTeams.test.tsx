@@ -406,6 +406,8 @@ const addressWithPicks: () => Promise<string> = async (): Promise<string> => {
 };
 
 beforeEach(() => {
+  // The page opens with the filters last set on it: here, those of the test before.
+  localStorage.clear();
   capturedTableProps = null;
   capturedQueries = [];
   viewerTeams = [SRE, PAYMENTS];

@@ -5,6 +5,7 @@ Hver gang en arbejdsgang kører, gemmer OneUptime en registrering af, hvad der s
 :::cards
 - [Status for en kørsel](#status-for-en-kørsel): Hvad Planlagt, Venter, Udført og de andre statusser betyder.
 - [Læs en kørsel](#læs-en-kørsel): Følg den vej, en kørsel tog, blok for blok.
+- [Få besked, når en arbejdsgang fejler](#få-besked-når-en-arbejdsgang-fejler): Dens ejere får besked én gang, og én gang til, når den virker igen.
 - [Fejlfinding](#fejlfinding): En arbejdsgang, der ikke kørte, en blok, der aldrig kørte, en værdi, der kom tom frem.
 :::
 
@@ -110,6 +111,16 @@ De samme to downloads findes i menuen **⋯** for hver kørsel i begge lister ov
 Filerne navngives efter arbejdsgangen, kørslen og hvornår den startede, i UTC, så en mappe med dem sorteres efter arbejdsgang og derefter tid: `nightly-sync-run-<run id>-2026-09-30T10-00-01.txt`.
 
 En download indeholder intet, du ikke allerede kunne læse i kørslen. Hemmeligheder og felter, som en blok markerer som følsomme, skjules, når kørslen registreres, så de er også skjult i filen, og alle, der kan åbne en kørsel, kan downloade den.
+
+## Få besked, når en arbejdsgang fejler
+
+Når en arbejdsgang begynder at fejle, får dens ejere en e-mail med årsagen og et link til dens kørsler. De får besked én gang, ikke for hver kørsel, der fejler, og én gang til, når den virker igen: en kørsel er gået godt, og ingen er fejlet i en time. En arbejdsgang uden ejere giver Projektejerne besked. Vil du have besked på en anden kanal eller slet ikke, så ændr **Arbejdsgang fejler** i dine [notifikationsindstillinger](/docs/notifications/notification-settings).
+
+Så længe den fejler, viser arbejdsgangen **Fejler** ved siden af **Aktiveret** i **Arbejdsgange**, og dens egen side siger siden hvornår.
+
+En kørsel, som nogen har startet i hånden, også en testkørsel, giver ingen besked om, at den fejlede: den, der startede den, ser det.
+
+På din egen installation kan OneUptimes egne metrikker sige, hvilken arbejdsgang der fejlede, til en advarsel uden for OneUptime: se [Indstillingerne](/docs/self-hosted/monitor-oneuptime#indstillingerne).
 
 ## Fejlfinding
 

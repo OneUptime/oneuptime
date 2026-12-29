@@ -128,7 +128,7 @@ pub fn links_as_labels(text: &str) -> String {
 }
 
 /// A block of HTML's text: each `<...>` tag left out, what lies between kept.
-fn without_tags(html: &str) -> String {
+pub(crate) fn without_tags(html: &str) -> String {
     let mut text = String::with_capacity(html.len());
     let mut in_tag = false;
     for ch in html.chars() {

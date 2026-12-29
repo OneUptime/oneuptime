@@ -13,6 +13,8 @@ export enum ComponentInputType {
   MetricsFormulaConfigs = "MetricsFormulaConfigs",
   TableColumns = "TableColumns",
   TableGroupBy = "TableGroupBy",
+  // The words and the colors a value shows as (DashboardValueMapping).
+  ValueMappings = "ValueMappings",
   LongText = "Long Text",
   Dropdown = "Dropdown",
   MultiSelectDropdown = "MultiSelectDropdown",

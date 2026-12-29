@@ -446,6 +446,7 @@ describe("template sync summaries", () => {
     const summary: string = getMonitorTemplateSyncFieldSummary({
       monitorType: MonitorType.API,
       monitorSteps: monitorSteps(configuredStep()),
+      keepsTargets: false,
     });
     expect(summary).toContain("No fields are protected.");
     expect(summary).toContain("destinations and request options");
@@ -458,16 +459,60 @@ describe("template sync summaries", () => {
         configuredStep(["monitorDestination"]),
         configuredStep(["requestHeaders"]),
       ),
+      keepsTargets: false,
     });
     expect(summary).toContain(
       "Step 1: Monitor destination; Step 2: Request headers",
     );
   });
 
+  test("a sync that keeps what each monitor watches names it with what the template protects, once (#16490)", () => {
+    const fieldsKept: (step: MonitorStep, type?: MonitorType) => string = (
+      step: MonitorStep,
+      type: MonitorType = MonitorType.API,
+    ): string => {
+      return getMonitorTemplateSyncFieldSummary({
+        monitorType: type,
+        monitorSteps: monitorSteps(step),
+        keepsTargets: true,
+      });
+    };
+
+    expect(fieldsKept(configuredStep())).toBe(
+      "These fields keep each monitor's current values during sync: Monitor destination. All other step settings are copied from the template.",
+    );
+    expect(fieldsKept(configuredStep(["requestHeaders"]))).toContain(
+      "during sync: Monitor destination, Request headers.",
+    );
+    expect(
+      fieldsKept(configuredStep(["monitorDestination", "requestHeaders"])),
+    ).toContain("during sync: Monitor destination, Request headers.");
+
+    // A script says what it watches in its code, which a sync does copy.
+    expect(
+      fieldsKept(configuredStep(), MonitorType.CustomJavaScriptCode),
+    ).toContain("No fields are protected.");
+  });
+
+  test("the template's own page says each monitor keeps what it watches, as its sync does until told otherwise", () => {
+    render(
+      <MonitorTemplateSyncFieldsSummary
+        monitorType={MonitorType.API}
+        monitorSteps={monitorSteps(configuredStep())}
+      />,
+    );
+
+    expect(
+      screen.getByText(/during sync: Monitor destination\./),
+    ).toBeVisible();
+    expect(screen.queryByText(/No fields are protected/)).toBeNull();
+  });
+
   test("network device bindings are described as always preserved", () => {
     const summary: string = getMonitorTemplateSyncFieldSummary({
       monitorType: MonitorType.NetworkDevice,
       monitorSteps: monitorSteps(configuredStep()),
+      keepsTargets: true,
     });
     expect(summary).toContain("Network device bindings are always preserved.");
     expect(summary).not.toContain("No fields are protected.");

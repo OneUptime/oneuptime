@@ -6,7 +6,7 @@ import {
   render,
   waitFor,
 } from "@testing-library/react";
-import React from "react";
+import React, { FunctionComponent, ReactElement } from "react";
 import {
   afterEach,
   beforeEach,
@@ -75,6 +75,7 @@ import BaseModelTable, {
 } from "../../../../UI/Components/ModelTable/BaseModelTable";
 import TableFilterUrlState from "../../../../UI/Utils/TableFilterUrlState";
 import Filter from "../../../../UI/Components/ModelFilter/Filter";
+import { useTableSearchedText } from "../../../../UI/Components/Table/TableCellContext";
 import FieldType from "../../../../UI/Components/Types/FieldType";
 import Monitor from "../../../../Models/DatabaseModels/Monitor";
 import Label from "../../../../Models/DatabaseModels/Label";
@@ -415,6 +416,57 @@ describe("BaseModelTable in-search label chips", () => {
         (rowCalls()[0]?.query as unknown as JSONObject)["labels"],
       ).toBeUndefined();
     });
+  });
+
+  /*
+   * A row found by something it does not show can say what that was
+   * (TableCellContext): its cells read the words the list is searched for.
+   */
+  test("a cell reads what its list is searched for, less an @label still being typed", async () => {
+    const SearchedText: FunctionComponent = (): ReactElement => {
+      return <span data-testid="searched-text">{useTableSearchedText()}</span>;
+    };
+    TableFilterUrlState.write("monitors-table", "view", {
+      search: "10.0. @prod",
+    });
+
+    const monitor: Monitor = new Monitor();
+    monitor._id = "0192f2ce-1b1a-7000-8000-0000000000bb";
+    monitor.name = "Checkout";
+    const props: BaseModelTableProps<Monitor> = makeProps(WITH_LABEL_FILTERS);
+    const { findByTestId } = render(
+      <BaseModelTable<Monitor>
+        {...props}
+        columns={[
+          {
+            field: { name: true },
+            title: "Name",
+            type: FieldType.Element,
+            getElement: (): ReactElement => {
+              return <SearchedText />;
+            },
+          },
+        ]}
+        callbacks={{
+          ...props.callbacks,
+          getList: async (data: {
+            modelType: unknown;
+            limit: number;
+          }): Promise<ListResult<Monitor>> => {
+            const rows: Array<Monitor> =
+              data.modelType === Monitor ? [monitor] : [];
+            return {
+              data: rows,
+              count: rows.length,
+              skip: 0,
+              limit: data.limit,
+            };
+          },
+        }}
+      />,
+    );
+
+    expect(await findByTestId("searched-text")).toHaveTextContent(/^10\.0\.$/);
   });
 
   /*

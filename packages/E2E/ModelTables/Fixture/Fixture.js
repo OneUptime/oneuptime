@@ -15,6 +15,9 @@
  *                                                the alerts list, each
  *                                                monitor named once, in
  *                                                Affected Resources
+ *   /dashboard/<project>/alerts/settings/state  Alerts > Settings > Alert
+ *                                                State, a list put in order
+ *                                                by dragging its rows
  *   /dashboard/<project>/monitors               Monitors
  *   /dashboard/<project>/status-pages           Status Pages
  *   /dashboard/<project>/settings/teams         Settings > Teams
@@ -69,6 +72,10 @@
  *                     Website", ... "10.Owner=..."), each monitor's handed
  *                     over in a scrambled order, one label longer than a
  *                     column may grow, five labels on one monitor
+ *   - states=certificates  the project of OneUptime issue #13775: the steps
+ *                     of a certificate's renewal are alert states between
+ *                     Acknowledged and Resolved, for the alerts labelled
+ *                     "certificate" alone, which two more alerts are
  *   - rows=<n>        n more rows on every list (pagination, a long page)
  *   - role=viewer     a member who may read but not create, edit or delete
  *   - role=none       a member whose teams grant nothing beyond what every
@@ -121,6 +128,7 @@ import { followLanguageForDates } from "Common/UI/Utils/DateDisplayLanguage";
 import { initReactI18next } from "react-i18next";
 import IncidentsPage from "../../../App/FeatureSet/Dashboard/src/Pages/Incidents/Incidents";
 import AlertsPage from "../../../App/FeatureSet/Dashboard/src/Pages/Alerts/Alerts";
+import AlertStatesPage from "../../../App/FeatureSet/Dashboard/src/Pages/Alerts/Settings/AlertState";
 import MonitorsPage from "../../../App/FeatureSet/Dashboard/src/Pages/Monitor/Monitors";
 import StatusPagesPage from "../../../App/FeatureSet/Dashboard/src/Pages/StatusPages/StatusPages";
 import TeamsPage from "../../../App/FeatureSet/Dashboard/src/Pages/Teams/Index";
@@ -157,6 +165,7 @@ import MonitorOwnerUser from "Common/Models/DatabaseModels/MonitorOwnerUser";
 import StatusPage from "Common/Models/DatabaseModels/StatusPage";
 import StatusPageOwnerUser from "Common/Models/DatabaseModels/StatusPageOwnerUser";
 import Team from "Common/Models/DatabaseModels/Team";
+import TeamMember from "Common/Models/DatabaseModels/TeamMember";
 import Label from "Common/Models/DatabaseModels/Label";
 import UserModel from "Common/Models/DatabaseModels/User";
 import KubernetesCluster from "Common/Models/DatabaseModels/KubernetesCluster";
@@ -190,6 +199,7 @@ import {
 import { getNameKey } from "Common/Types/Database/UniqueName";
 import { getListOrderMoveChanges } from "Common/Utils/ListOrder";
 import Color from "Common/Types/Color";
+import RecordActorType from "Common/Types/Database/RecordActor";
 import Email from "Common/Types/Email";
 import Name from "Common/Types/Name";
 import ObjectID from "Common/Types/ObjectID";
@@ -203,6 +213,7 @@ import Search from "Common/Types/BaseDatabase/Search";
 import NotEqual from "Common/Types/BaseDatabase/NotEqual";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { sortLabels } from "Common/Utils/LabelOrder";
+import { FormType } from "Common/UI/Components/Forms/ModelForm";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import API from "Common/UI/Utils/API/API";
 import Navigation from "Common/UI/Utils/Navigation";
@@ -233,7 +244,15 @@ const isNumberedLabels = dataKind === "labels";
  * beside the others' icons, #6740 / #13644).
  */
 const isWithService = params.get("services") === "1";
+// ?states=certificates: alert states for one label alone (#13775).
+const isWithCertificates = params.get("states") === "certificates";
 const extraRows = Math.max(0, Number(params.get("rows") || 0));
+/*
+ * A list drawn across the window, as the Dashboard draws it: with room for
+ * every value whole on a window wide enough, where the gallery's column
+ * (1500px) has it give way.
+ */
+const isAsWideAsTheWindow = params.get("wide") === "1";
 const role = params.get("role") || "owner";
 const delay = Number(params.get("delay") || 40);
 const ownersDelay = Number(params.get("ownersDelay") || 0);
@@ -310,12 +329,15 @@ const NUMBERED_LABELS = {
   ),
 };
 
+const CERTIFICATE_LABEL = label(6, "certificate", "#0d9488");
+
 const LABELS = [
   label(1, "Production", "#ef4444"),
   label(2, "Payments", "#6366f1"),
   label(3, "EU West", "#10b981"),
   label(4, "Customer facing", "#f59e0b"),
   label(5, "Database", "#0ea5e9"),
+  ...(isWithCertificates ? [CERTIFICATE_LABEL] : []),
   ...(isNumberedLabels ? Object.values(NUMBERED_LABELS) : []),
 ];
 
@@ -353,6 +375,35 @@ function team(index, name, description, isTeamDeleteable) {
   record.isTeamDeleteable = isTeamDeleteable;
   record.isPermissionsEditable = isTeamDeleteable;
   return record;
+}
+
+/*
+ * The people are the project's members: whom a chip that picks a person
+ * offers (ProjectUserFacetOptions).
+ */
+const MEMBERS = PEOPLE.map((person, index) => {
+  const record = withProject(new TeamMember());
+  record._id = uuid("52000000", index + 1);
+  record.userId = new ObjectID(person._id);
+  record.user = person;
+  record.hasAcceptedInvitation = true;
+  return record;
+});
+
+/*
+ * Who acknowledged a record, and since when, as the server keeps it on the
+ * record (#21627): a person, or what acknowledged it that is none.
+ */
+function acknowledge(record, by) {
+  if (!by) {
+    return;
+  }
+  record.acknowledgedAt = new Date(by.at);
+  record.acknowledgedByActorType = by.type || RecordActorType.User;
+  if (by.person) {
+    record.acknowledgedByUser = by.person;
+    record.acknowledgedByUserId = new ObjectID(by.person._id);
+  }
 }
 
 const TEAMS = isEmpty
@@ -612,6 +663,7 @@ function incident(index, data) {
   record.declaredAt = new Date(data.declaredAt);
   record.createdAt = new Date(data.declaredAt);
   record.isPrivate = Boolean(data.isPrivate);
+  acknowledge(record, data.acknowledgedBy);
   return record;
 }
 
@@ -650,6 +702,7 @@ if (isRich) {
       monitors: [MONITORS[1]],
       declaredAt: "2026-10-16T09:12:00.000Z",
       labels: [LABELS[1], LABELS[3]],
+      acknowledgedBy: { person: PEOPLE[1], at: "2026-10-16T09:15:00.000Z" },
     }),
     incident(4, {
       title: "Primary database unreachable from the EU West workers",
@@ -660,6 +713,7 @@ if (isRich) {
       declaredAt: "2026-10-12T22:40:00.000Z",
       labels: [LABELS[0], LABELS[2], LABELS[3], LABELS[4]],
       isPrivate: true,
+      acknowledgedBy: { person: PEOPLE[0], at: "2026-10-12T22:43:00.000Z" },
     }),
     incident(3, {
       title: "Marketing site serves an old build",
@@ -709,25 +763,73 @@ const INCIDENT_TIMELINE = INCIDENTS.filter((record) => {
 
 // ---------------------------------------------------------------- alerts
 
-function alertState(index, name, color, flags) {
+// Described as a new project's states are (ou-domain-core's project_defaults).
+function alertState(index, name, description, color, flags) {
   const record = withProject(new AlertState());
   record._id = uuid("45000000", index);
   record.name = name;
+  record.description = description;
   record.color = new Color(color);
   record.order = index;
   record.isCreatedState = Boolean(flags && flags.created);
   record.isAcknowledgedState = Boolean(flags && flags.acknowledged);
   record.isResolvedState = Boolean(flags && flags.resolved);
+  record.onlyForLabels = [];
   return record;
 }
 
-const ALERT_CREATED = alertState(1, "Created", "#ef4444", { created: true });
-const ALERT_ACKNOWLEDGED = alertState(2, "Acknowledged", "#f59e0b", {
-  acknowledged: true,
-});
-const ALERT_RESOLVED = alertState(3, "Resolved", "#10b981", {
-  resolved: true,
-});
+const ALERT_CREATED = alertState(
+  1,
+  "Created",
+  "When an alert is created, it belongs to this state",
+  "#ef4444",
+  { created: true },
+);
+const ALERT_ACKNOWLEDGED = alertState(
+  2,
+  "Acknowledged",
+  "When an alert is acknowledged, it belongs to this state.",
+  "#f59e0b",
+  { acknowledged: true },
+);
+const ALERT_RESOLVED = alertState(
+  3,
+  "Resolved",
+  "When an alert is resolved, it belongs to this state.",
+  "#10b981",
+  { resolved: true },
+);
+
+/*
+ * The steps of a certificate's renewal (?states=certificates), each offered
+ * on the alerts labelled "certificate" alone; the states above are for every
+ * alert, as the built-in ones always are. Resolved stays the last.
+ */
+const CERTIFICATE_STATES = isWithCertificates
+  ? [
+      [
+        "CSR sent to customer",
+        "The customer has our signing request and orders the certificate.",
+        "#8b5cf6",
+      ],
+      [
+        "Certificate received",
+        "The new certificate is here and waits for its change window.",
+        "#3b82f6",
+      ],
+      [
+        "Certificate deployed",
+        "It is on the load balancers; the monitor checks it next.",
+        "#14b8a6",
+      ],
+    ].map(([name, description, color], index) => {
+      const record = alertState(4 + index, name, description, color);
+      record.order = 3 + index;
+      record.onlyForLabels = [CERTIFICATE_LABEL];
+      return record;
+    })
+  : [];
+ALERT_RESOLVED.order = 3 + CERTIFICATE_STATES.length;
 
 function alertSeverity(index, name, color) {
   const record = withProject(new AlertSeverity());
@@ -814,6 +916,7 @@ function alertRecord(index, data) {
   record.labels = data.labels || [];
   record.createdAt = new Date(data.createdAt);
   record.isPrivate = false;
+  acknowledge(record, data.acknowledgedBy);
   return record;
 }
 
@@ -829,6 +932,25 @@ function alertRecord(index, data) {
 const ALERTS = isEmpty
   ? []
   : [
+      ...(isWithCertificates
+        ? [
+            alertRecord(12, {
+              title: "Certificate of pay.acme-commerce.example ends in 21 days",
+              state: ALERT_ACKNOWLEDGED,
+              severity: LOW_ALERT,
+              labels: [CERTIFICATE_LABEL],
+              createdAt: "2026-10-16T05:32:00.000Z",
+            }),
+            alertRecord(11, {
+              title:
+                "Certificate of shop.acme-commerce.example ends in 14 days",
+              state: CERTIFICATE_STATES[0],
+              severity: LOW_ALERT,
+              labels: [CERTIFICATE_LABEL, LABELS[0]],
+              createdAt: "2026-10-16T05:31:00.000Z",
+            }),
+          ]
+        : []),
       alertRecord(10, {
         title: "High Node Memory Utilization",
         state: ALERT_CREATED,
@@ -854,6 +976,10 @@ const ALERTS = isEmpty
         monitor: ALERT_MONITORS[2],
         kubernetesClusters: [TEST_CLUSTER],
         createdAt: "2026-10-16T03:10:00.000Z",
+        acknowledgedBy: {
+          person: PEOPLE[isLong ? 3 : 1],
+          at: "2026-10-16T03:14:00.000Z",
+        },
       }),
       alertRecord(7, {
         title: "HPA Saturated at Max Replicas",
@@ -862,6 +988,7 @@ const ALERTS = isEmpty
         monitor: ALERT_MONITORS[3],
         kubernetesClusters: [TEST_CLUSTER],
         createdAt: "2026-10-15T22:40:00.000Z",
+        acknowledgedBy: { person: PEOPLE[0], at: "2026-10-15T22:52:00.000Z" },
       }),
       alertRecord(6, {
         title: "ClickHouse disk filling up",
@@ -875,6 +1002,11 @@ const ALERTS = isEmpty
         state: ALERT_ACKNOWLEDGED,
         severity: LOW_ALERT,
         createdAt: "2026-10-15T09:30:00.000Z",
+        // By a script, with one of the project's API keys.
+        acknowledgedBy: {
+          type: RecordActorType.ApiKey,
+          at: "2026-10-15T09:31:00.000Z",
+        },
       }),
       alertRecord(4, {
         title: "Checkout API latency above 1500ms",
@@ -1288,7 +1420,12 @@ const RECORDS = {
   IncidentOwnerUser: INCIDENT_OWNERS,
   IncidentOwnerTeam: [],
   Alert: ALERTS,
-  AlertState: [ALERT_CREATED, ALERT_ACKNOWLEDGED, ALERT_RESOLVED],
+  AlertState: [
+    ALERT_CREATED,
+    ALERT_ACKNOWLEDGED,
+    ...CERTIFICATE_STATES,
+    ALERT_RESOLVED,
+  ],
   AlertSeverity: [HIGH_ALERT, LOW_ALERT],
   AlertStateTimeline: ALERT_TIMELINE,
   AlertOwnerUser: [],
@@ -1303,6 +1440,7 @@ const RECORDS = {
   StatusPageOwnerUser: STATUS_PAGE_OWNERS,
   StatusPageOwnerTeam: [],
   Team: TEAMS,
+  TeamMember: MEMBERS,
   TeamOwnerUser: [],
   TeamOwnerTeam: [],
   Label: LABELS,
@@ -1331,7 +1469,6 @@ const EMPTY_TABLES = [
   "MonitorCustomField",
   "MonitorProbe",
   "StatusPageCustomField",
-  "TeamMember",
   "TeamPermission",
   "ProjectUser",
   "MonitorTemplate",
@@ -1711,6 +1848,12 @@ ModelAPI.updateById = async (options) => {
           }) || record[link];
       }
     }
+    // So are the labels a state is for, which its form writes by their ids.
+    if (options.data && options.data.onlyForLabels) {
+      record.onlyForLabels = options.data.onlyForLabels.map((written) => {
+        return LABELS.find((known) => idOf(known) === idOf(written));
+      });
+    }
   }
 };
 
@@ -1869,6 +2012,27 @@ ModelAPI.create = async (options) => {
 
   RECORDS[tableName].push(model);
   return { data: model };
+};
+
+/*
+ * What a form saves with: a new record is created, and an edited one is
+ * written under its id, with the columns its form sent.
+ */
+ModelAPI.createOrUpdate = async (options) => {
+  if (options.formType === FormType.Create) {
+    return await ModelAPI.create(options);
+  }
+
+  await ModelAPI.updateById({
+    modelType: options.modelType,
+    id: options.model._id,
+    data: Object.fromEntries(
+      Object.entries(options.model).filter(([column, value]) => {
+        return column !== "_id" && value !== undefined;
+      }),
+    ),
+  });
+  return { data: options.model };
 };
 
 /*
@@ -2594,7 +2758,9 @@ function Shell(props) {
   Navigation.setParams(useParams());
   const Page = props.page;
   return (
-    <main className="mx-auto max-w-[1500px] px-4 py-8 sm:px-8">
+    <main
+      className={`mx-auto px-4 py-8 sm:px-8 ${isAsWideAsTheWindow ? "max-w-full" : "max-w-[1500px]"}`}
+    >
       <div className="mb-7 text-sm text-gray-500" data-testid="fixture-trail">
         {props.trail}
       </div>
@@ -2668,6 +2834,15 @@ createRoot(document.getElementById("root")).render(
       <PageRoute
         path={`${BASE}/alerts`}
         element={<Shell page={AlertsPage} trail="Alerts" />}
+      />
+      <PageRoute
+        path={`${BASE}/alerts/settings/state`}
+        element={
+          <Shell
+            page={AlertStatesPage}
+            trail="Alerts / Settings / Alert State"
+          />
+        }
       />
       <PageRoute
         path={`${BASE}/alerts/:modelId`}

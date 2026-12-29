@@ -5,32 +5,29 @@ import {
   CriticalAlertAvailability,
   CriticalAlertStatus,
   getCriticalAlertStatus,
-  isCriticalChannelBypassingDnd,
   requestCriticalAlertPermission,
 } from "./criticalAlerts";
-import { CRITICAL_CHANNEL, NotificationChannelId } from "./channels";
 import { setupNotificationChannels } from "./setup";
-import { FakeAndroidNotificationChannels } from "../__tests__/fakeAndroidNotificationChannels";
+import { FakePageAlarm } from "../__tests__/fakePageAlarm";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 
 /*
- * The critical channel's whole life on Android, against a fake of Android's
- * own channel rules (see fakeAndroidNotificationChannels): the app creates
- * its channels when it starts, the responder grants Do Not Disturb access on
- * a system screen, and comes back - with the app still running.
+ * The alarm channel's whole life on Android, against a phone that keeps its
+ * channels by Android's own rules (fakePageAlarm): the app has its channels
+ * made when it starts, the responder grants Do Not Disturb access on a system
+ * screen, and comes back - with the app still running.
  *
  * The bug these pin: Android settles a channel's bypass when the app WRITES
  * the channel, not when access is granted. The status check used to only
  * READ the channel, so after the responder granted access it went on reading
- * the bypassDnd false stored at start-up, told them to grant the access they
- * had just granted, and the switch would not stay on until the app was
- * restarted. The status check now writes the channel and reads back what
- * Android stored.
+ * the answer stored at start-up, told them to grant the access they had just
+ * granted, and the switch would not stay on until the app was restarted.
+ * Asking about a channel now writes it as well.
  */
 
-const CRITICAL: string = NotificationChannelId.CRITICAL;
+const ALARM: string = "oncall_alarm";
 
-let android: FakeAndroidNotificationChannels;
+let android: FakePageAlarm;
 
 function setPlatform(os: "ios" | "android" | "web"): void {
   (Platform as unknown as { OS: string }).OS = os;
@@ -48,7 +45,7 @@ async function appStarts(): Promise<void> {
 beforeEach(() => {
   setPlatform("android");
   setIsDevice(true);
-  android = new FakeAndroidNotificationChannels();
+  android = new FakePageAlarm();
   android.install();
 });
 
@@ -57,16 +54,11 @@ afterEach(() => {
 });
 
 describe("a fresh install, before Do Not Disturb access", () => {
-  test("the app's start creates the critical channel without the bypass", async () => {
+  test("the app's start creates the alarm channel, which Android stores without the bypass", async () => {
     await appStarts();
 
-    expect(android.stored(CRITICAL)).toBeDefined();
-    expect(android.stored(CRITICAL)?.bypassDnd).toBe(false);
-    // It asked for the bypass; Android stored it false without an error.
-    expect(android.writes).toContainEqual({
-      id: CRITICAL,
-      requestedBypassDnd: true,
-    });
+    expect(android.stored(ALARM)).toBeDefined();
+    expect(android.stored(ALARM)?.bypassDnd).toBe(false);
   });
 
   test("critical alerts are reported as denied, naming Do Not Disturb access", async () => {
@@ -83,7 +75,7 @@ describe("a fresh install, before Do Not Disturb access", () => {
     const status: CriticalAlertStatus = await getCriticalAlertStatus();
 
     expect(status.availability).toBe(CriticalAlertAvailability.Denied);
-    expect(android.stored(CRITICAL)?.bypassDnd).toBe(false);
+    expect(android.stored(ALARM)?.bypassDnd).toBe(false);
   });
 });
 
@@ -101,18 +93,16 @@ describe("granting Do Not Disturb access while the app keeps running", () => {
     expect(status.availability).toBe(CriticalAlertAvailability.Granted);
   });
 
-  test("granting alone changes nothing Android has stored - the check's write is what turns the bypass on", async () => {
+  test("granting alone changes nothing Android has stored - the check is what turns the bypass on", async () => {
     await appStarts();
     android.grantDoNotDisturbAccess();
 
-    // Exactly what the old, read-only check saw: still false.
-    const readOnly: Notifications.NotificationChannel | null =
-      await Notifications.getNotificationChannelAsync(CRITICAL);
+    // Exactly what a check that only read the channel would see: still false.
+    expect(android.stored(ALARM)?.bypassDnd).toBe(false);
 
-    expect(readOnly?.bypassDnd).toBe(false);
+    await getCriticalAlertStatus();
 
-    expect(await isCriticalChannelBypassingDnd()).toBe(true);
-    expect(android.stored(CRITICAL)?.bypassDnd).toBe(true);
+    expect(android.stored(ALARM)?.bypassDnd).toBe(true);
   });
 
   test("the round trip through the settings screen ends granted", async () => {
@@ -127,6 +117,7 @@ describe("granting Do Not Disturb access while the app keeps running", () => {
     expect(whileAway.availability).toBe(CriticalAlertAvailability.Denied);
     expect(Linking.sendIntent).toHaveBeenCalledWith(
       "android.settings.NOTIFICATION_POLICY_ACCESS_SETTINGS",
+      expect.anything(),
     );
 
     // ...the responder allows it there, and comes back to the app.
@@ -153,7 +144,7 @@ describe("granting Do Not Disturb access while the app keeps running", () => {
     android.grantDoNotDisturbAccess();
     await appStarts();
 
-    expect(android.stored(CRITICAL)?.bypassDnd).toBe(true);
+    expect(android.stored(ALARM)?.bypassDnd).toBe(true);
     expect((await getCriticalAlertStatus()).availability).toBe(
       CriticalAlertAvailability.Granted,
     );
@@ -167,13 +158,13 @@ describe("a channel the responder changed in Android's settings", () => {
      * answer: pages to this phone will not get through Do Not Disturb.
      */
     await appStarts();
-    android.userChangesChannel(CRITICAL, { sound: "content://siren" });
+    android.userChangesChannel(ALARM);
     android.grantDoNotDisturbAccess();
 
     const status: CriticalAlertStatus = await getCriticalAlertStatus();
 
     expect(status.availability).toBe(CriticalAlertAvailability.Denied);
-    expect(android.stored(CRITICAL)?.bypassDnd).toBe(false);
+    expect(android.stored(ALARM)?.bypassDnd).toBe(false);
   });
 
   test("switched the bypass off after it was granted: the check never switches it back on", async () => {
@@ -183,31 +174,30 @@ describe("a channel the responder changed in Android's settings", () => {
       CriticalAlertAvailability.Granted,
     );
 
-    android.userChangesChannel(CRITICAL, { bypassDnd: false });
+    android.userChangesChannel(ALARM, { bypassDnd: false });
 
     const status: CriticalAlertStatus = await getCriticalAlertStatus();
 
     expect(status.availability).toBe(CriticalAlertAvailability.Denied);
-    expect(android.stored(CRITICAL)?.bypassDnd).toBe(false);
+    expect(android.stored(ALARM)?.bypassDnd).toBe(false);
   });
 
-  test("changed the sound after it was granted: the bypass and the chosen sound both survive the check", async () => {
+  test("changed the sound after it was granted: the bypass survives the check", async () => {
     await appStarts();
     android.grantDoNotDisturbAccess();
     await getCriticalAlertStatus();
 
-    android.userChangesChannel(CRITICAL, { sound: "content://klaxon" });
+    android.userChangesChannel(ALARM);
 
     const status: CriticalAlertStatus = await getCriticalAlertStatus();
 
     expect(status.availability).toBe(CriticalAlertAvailability.Granted);
-    expect(android.stored(CRITICAL)?.sound).toBe("content://klaxon");
-    expect(android.stored(CRITICAL)?.bypassDnd).toBe(true);
+    expect(android.stored(ALARM)?.bypassDnd).toBe(true);
   });
 
   test("let the channel override Do Not Disturb themselves: reported as granted", async () => {
     await appStarts();
-    android.userChangesChannel(CRITICAL, { bypassDnd: true });
+    android.userChangesChannel(ALARM, { bypassDnd: true });
 
     expect((await getCriticalAlertStatus()).availability).toBe(
       CriticalAlertAvailability.Granted,
@@ -216,18 +206,18 @@ describe("a channel the responder changed in Android's settings", () => {
 });
 
 describe("checking again and again", () => {
-  test("repeated checks give the same answer and leave every other setting as Android stored it", async () => {
+  test("repeated checks give the same answer and leave the channel as Android stored it", async () => {
     await appStarts();
     android.grantDoNotDisturbAccess();
 
     const first: CriticalAlertStatus = await getCriticalAlertStatus();
-    const storedAfterFirst: unknown = android.stored(CRITICAL);
+    const storedAfterFirst: unknown = android.stored(ALARM);
 
     for (let check: number = 0; check < 5; check++) {
       expect(await getCriticalAlertStatus()).toEqual(first);
     }
 
-    expect(android.stored(CRITICAL)).toEqual(storedAfterFirst);
+    expect(android.stored(ALARM)).toEqual(storedAfterFirst);
   });
 
   test("access withdrawn later does not let the check switch a stored bypass off or on", async () => {
@@ -239,49 +229,12 @@ describe("checking again and again", () => {
     await getCriticalAlertStatus();
 
     // Without the access the app's write cannot touch the bypass either way.
-    expect(android.stored(CRITICAL)?.bypassDnd).toBe(true);
+    expect(android.stored(ALARM)?.bypassDnd).toBe(true);
   });
 });
 
-describe("the channel the check writes", () => {
-  test("is the one the server pages, with the critical channel's full definition", async () => {
-    await getCriticalAlertStatus();
-
-    expect(Notifications.setNotificationChannelAsync).toHaveBeenCalledWith(
-      CRITICAL,
-      CRITICAL_CHANNEL,
-    );
-  });
-
-  test("is every critical channel, each alarm sound's included - the other channels are left to the app's start", async () => {
-    /*
-     * Each alarm sound pages on a channel of its own, and every one of them
-     * has to be written again for Android to raise its bypass once the access
-     * is granted - not only the chosen one, so a responder who picks another
-     * alarm later finds it already ringing through.
-     */
-    await getCriticalAlertStatus();
-
-    expect(
-      android.writes.map((write: { id: string }) => {
-        return write.id;
-      }),
-    ).toEqual([
-      CRITICAL,
-      "oncall_critical_klaxon",
-      "oncall_critical_siren",
-      "oncall_critical_digital",
-      "oncall_critical_smoke_alarm",
-      "oncall_critical_rising",
-    ]);
-    expect(
-      android.writes.every((write: { requestedBypassDnd: boolean }) => {
-        return write.requestedBypassDnd;
-      }),
-    ).toBe(true);
-  });
-
-  test("is not written at all on iOS, which has no channels", async () => {
+describe("where there is no alarm channel to ask about", () => {
+  test("iOS has none", async () => {
     setPlatform("ios");
     jest
       .spyOn(Notifications, "getPermissionsAsync")
@@ -289,15 +242,15 @@ describe("the channel the check writes", () => {
 
     await getCriticalAlertStatus();
 
-    expect(android.writes).toEqual([]);
+    expect(android.reads).toEqual([]);
   });
 
-  test("is not written on a simulator, where the feature is not offered", async () => {
+  test("a simulator is not offered the feature", async () => {
     setIsDevice(false);
 
     const status: CriticalAlertStatus = await getCriticalAlertStatus();
 
     expect(status.availability).toBe(CriticalAlertAvailability.Unsupported);
-    expect(android.writes).toEqual([]);
+    expect(android.reads).toEqual([]);
   });
 });

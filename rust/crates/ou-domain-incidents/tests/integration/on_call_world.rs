@@ -1035,17 +1035,42 @@ impl OnCallWorld {
         cover: Option<Uuid>,
         until: DateTime<Utc>,
     ) -> TestResult {
+        self.add_override(UserOverrideRecord {
+            override_user_id: person.to_string(),
+            route_alerts_to_user_id: cover.map(|cover| cover.to_string()),
+            on_call_duty_policy_id: policy.map(|policy| policy.to_string()),
+            on_call_duty_policy_schedule_id: None,
+            starts_at: Utc::now() - Duration::hours(1),
+            ends_at: until,
+        })
+        .await
+    }
+
+    /// The same for their shifts in `schedule` only, whichever policy pages it.
+    pub(crate) async fn away_in(
+        &self,
+        schedule: Uuid,
+        person: Uuid,
+        cover: Option<Uuid>,
+        until: DateTime<Utc>,
+    ) -> TestResult {
+        self.add_override(UserOverrideRecord {
+            override_user_id: person.to_string(),
+            route_alerts_to_user_id: cover.map(|cover| cover.to_string()),
+            on_call_duty_policy_id: None,
+            on_call_duty_policy_schedule_id: Some(schedule.to_string()),
+            starts_at: Utc::now() - Duration::hours(1),
+            ends_at: until,
+        })
+        .await
+    }
+
+    async fn add_override(&self, record: UserOverrideRecord) -> TestResult {
         self.store
             .upsert_override(StoredUserOverride {
                 id: Uuid::new_v4().to_string(),
                 project_id: PROJECT.to_string(),
-                record: UserOverrideRecord {
-                    override_user_id: person.to_string(),
-                    route_alerts_to_user_id: cover.map(|cover| cover.to_string()),
-                    on_call_duty_policy_id: policy.map(|policy| policy.to_string()),
-                    starts_at: Utc::now() - Duration::hours(1),
-                    ends_at: until,
-                },
+                record,
             })
             .await?;
         Ok(())

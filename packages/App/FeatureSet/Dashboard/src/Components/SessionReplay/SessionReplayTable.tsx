@@ -2983,6 +2983,8 @@ const SessionReplayTable: FunctionComponent<SessionReplayTableProps> = (
                 itemsOnPage={itemsOnPage}
                 itemsOnPageOptions={SESSION_REPLAY_ITEMS_ON_PAGE_OPTIONS}
                 hasMore={hasMore}
+                // A page is found by the cursor that the one before it ends on.
+                isSequential={true}
                 paginationDataTestId="session-pagination"
                 onNavigateToPage={(page: number, onPage: number): void => {
                   /*

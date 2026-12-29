@@ -9,6 +9,7 @@
 //! - What the process does when its own code panics ([`faults`])
 //! - How many files and connections it may have open at once ([`open_files`])
 //! - Opening the port a program answers on, over IPv4 and IPv6 ([`listen`])
+//! - The limits of a process that the server starts for one task ([`helper_process`])
 //! - How much of one kind of work it does at a time, shared fairly among probes or projects
 //!   ([`keyed_limiter`])
 //! - Long work that lets others have their turn on its thread ([`turns`])
@@ -20,6 +21,7 @@ pub mod answer_memory;
 pub mod app_metrics;
 pub mod faults;
 pub mod fleet_logs;
+pub mod helper_process;
 pub mod hidden_values;
 pub mod ingest_metrics;
 pub mod job_failures;

@@ -276,6 +276,10 @@ OneUptime 发布频繁，次要版本也可能带有破坏性变更。请选择�
 | 使用 Helm 的 Kubernetes | `helm rollback my-oneuptime` | 数据库（保持较新版本的迁移 Job 留下的状态），以及每个持久卷。 | 当某个主要版本的说明要求这样做时：恢复你在升级前做的卷快照或 PostgreSQL 备份。 |
 | 使用 Helm 和 CloudNativePG 的 Kubernetes | `helm rollback my-oneuptime` | CloudNativePG 集群及其数据：chart 从不删除它的 `Cluster`。 | 当某个主要版本的说明要求这样做时：CloudNativePG 会把卷快照恢复为一个从该快照启动的新集群（`bootstrap.recovery`）。 |
 
+还不认识以下内容的版本会以不同的方式处理它们。请在回滚之前先处理好：
+
+- **只针对一个值班计划的覆盖**，在 19.1.0 之前的版本中会适用于所有策略和所有值班计划：代班的人会收到不在岗者的全部呼叫，而被跳过且无人代班的人在覆盖结束前完全不会被呼叫。请在每个值班计划的 **覆盖** 中删除尚未结束的覆盖，仍然需要的请改为添加到策略上。
+
 #### 在 Docker Compose 上回滚
 
 ```bash
@@ -421,11 +425,12 @@ OneUptime 19 runs the server, probe, Runner, CLI and agents on Rust instead of N
 
 ### 19 中的其他变更
 
-These change how OneUptime behaves after the upgrade. Read them if you update from a Node.js release with queued jobs, run the app on a read-only root file system, send RFC 3164 syslog or MySQL or SQL Server connections, script the CLI or MCP server, or run the Kubernetes or infrastructure agent.
+这些变更会改变升级后 OneUptime 的行为。如果你从队列中仍有任务的 Node.js 版本更新、使用 Helm chart 安装、发送 RFC 3164 syslog 或使用 MySQL 或 SQL Server 连接、在脚本中使用 CLI 或 MCP 服务器，或者运行 Kubernetes 代理或基础设施代理，请阅读它们。
 
 :::details 阅读 19 中的其他变更
 - **从运行在 Node.js 上的版本（18.7 及之前）更新时，请先让它完成排队的任务。** 那些版本把后台任务保存在 Valkey（BullMQ）中；OneUptime 现在把它们保存在 PostgreSQL 中。在 Docker Compose 上，`npm run update` 和 `npm run upgrade` 最多等待两分钟让旧版本清空队列，说明还剩下什么，并且在终端中会先询问再继续。对于前一天的事件、警报、片段和维护，尚未完成的工作（例如呼叫值班人员）由新版本自行完成。它还会继续处理仍在旧 Valkey 中排队的遥测数据和工作流运行：即 `VALKEY_HOST` 所指明的那个，或者在 Docker Compose 上由旧版本保持运行的那个。留在其他任何队列中的任务不会运行。当那个 Valkey 中没有剩余内容时，`npm start` 会删除其容器。对于独立快速开始，需要你自己删除它：请参阅[更新快速开始](/docs/installation/docker-compose#更新快速开始)。在 Kubernetes 上，[该 chart 的升级说明](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/upgrade-notes.md#upgrade-notes)中有显示队列是否为空的命令。队列清空后，运行 `helm upgrade`。在逐个替换 Pod 的过程中，新服务器会把计划任务留给旧服务器，直到旧服务器停止，因此不会有任务运行两次。只有当队列在 chart 之外有自己的 Valkey（`externalValkey.queue.host`）时，才需要为该次升级添加 `deployment.updateStrategy.type: Recreate`：在那种情况下，新服务器看不到旧服务器。
-- **From 19.0.0, the app keeps the telemetry it accepts on disk until ClickHouse has stored it.** Docker Compose gives it a volume for that, and on Helm `telemetryWal.volume` decides where each pod keeps it: `disk` by default (an `emptyDir` on the node's disk that survives a container restart), `memory`, `claim`, or `""` (inside the container, where a restart begins an empty log and loses what ClickHouse has not stored yet). In a container whose file system is read-only, as with `app.containerSecurityContext.readOnlyRootFilesystem: true` on Helm, keep a volume (`disk`, `memory` or `claim`) or mount one of your own at the directory that `TELEMETRY_WAL_DIR` names. Without one, the app keeps up to 24 MiB of it in memory, says so in its log, and loses what ClickHouse has not stored when the container stops.
+- **从 19.0.0 起，应用会把接收到的遥测数据保留在磁盘上，直到 ClickHouse 将其存储。** Docker Compose 为此提供一个卷；在 Helm 上，`telemetryWal.volume` 决定每个 Pod 把数据保留在哪里：默认为 `disk`（节点磁盘上的 `emptyDir`，容器重启后仍会保留），也可以是 `memory`、`claim` 或 `""`（Pod 的 `/tmp`）。如果你自行在只读根文件系统上运行应用容器，请在 `TELEMETRY_WAL_DIR` 指定的目录挂载一个卷。没有卷时，应用最多在内存中保留 24 MiB，并在日志中说明这一点；容器停止时，ClickHouse 尚未存储的数据会丢失。
+- **从 19.1.0 起，Helm chart 会拿走其容器不需要的权限。** 容器以自己的用户而不是 root 运行，不会获得更多权限，只保留所使用的能力，在 `RuntimeDefault` seccomp 配置文件下、在只读根文件系统上运行，并且不持有 Kubernetes API 的令牌。PostgreSQL 和 ClickHouse 仍以 root 启动，以便把你现有的数据交给它们自己的用户：升级会将数据库重启一次，不会移动任何数据。你自己设置的内容保持不变。只有在你向这些 Pod 添加过内容时才需要操作：为使用 Kubernetes API 的容器设置 `automountServiceAccountToken: true`，为写入 OneUptime 镜像的内容设置 `<service>.containerSecurityContext.readOnlyRootFilesystem: false`。设置 `platform.preset: none` 可恢复到之前版本的 Pod。[每个容器能做什么](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#what-each-container-may-do)列出了所有容器。
 - **从 19.0.0 起，如果 syslog 消息的时间没有指明时区，并且与到达时间相差超过 5 分钟，则以到达时间存储。** 这指的是发送到 `/syslog/v1/logs` 的 RFC 3164 消息（`Feb  5 17:32:18`）。在 18.7 及之前，其时间按 UTC 读取，因此设置为本地时间的设备，其日志存储的时间会偏差数小时。设备的时间保留在 `syslog.deviceTime` 中。如果你自己的中继在消息写出 5 分钟之后才发送，请让它发送 RFC 5424，其时间会指明时区并被保留。
 - **如果你运行过 2026 年 12 月的 `enterprise-test` 镜像并开启了审计日志导出，请更换工作流中的密钥和令牌。** 从 2026 年 12 月 14 日起，该镜像会把工作流的步骤按输入的原样写入审计日志，包括标头、正文、地址和脚本，还会写入 Runbook 步骤输出的内容。导出会把这些全部发送出去。没有任何正式版本这样做过。审计日志现在只说明哪些步骤发生了变化，绝不说明其中输入了什么，该镜像写入的条目在发送时也不包含这些内容。请更换输入到步骤中的每个密钥、令牌和密码，把新的保存在机密的[工作流变量](/docs/workflows/variables)中，并删除你的目标端中那段时间的数据。
 - **2026 年 12 月的 `enterprise-test` 镜像为审计日志导出写入的文件使用其他名称。** 该镜像将它们命名为 `audit-<first entry id>-<16 characters>.ndjson`，不进行压缩，并按天存放，没有按小时的文件夹。没有任何正式版本这样做过。文件按照[审计日志导出](/docs/configuration/audit-log-export)所述命名和压缩，导出会从它发送的最后一个条目之后继续。如果某个作业按名称加载文件，请让它按那段时间文件自己的名称再加载一次。
@@ -438,6 +443,7 @@ These change how OneUptime behaves after the upgrade. Read them if you update fr
 - **从 18.7.0 之后的版本起，基础设施代理不再面向 Arch Linux、Termux 发布，也不再以预构建的 OpenBSD 软件包发布。** 它面向 Linux（`.tar.gz`、`.deb`、`.rpm` 和 Alpine `.apk`）、FreeBSD（x86-64 `.tar.gz`）、macOS 和 Windows 发布，安装方式见[服务器 / 虚拟机监控](/docs/monitor/server-monitor)页面，并会自动选择 systemd、OpenRC（Alpine/Gentoo/Artix）、SysV init、FreeBSD `rc.d` 或 OpenBSD `rc.d`/`rcctl`（从源代码构建时）。在 Arch Linux 上，运行代理的 `stop` 和 `uninstall`，用 `sudo pacman -R oneuptime-infrastructure-agent` 删除其软件包，然后用安装脚本安装它，并再次运行 `configure` 和 `start`。在 Termux 上，请保留 18.7.0 的代理，它会继续上报，但不会再得到修复。
 - **从 18.7.6 之后的版本起，账号的电子邮件地址不能再保存为空或错误的地址。请为此前丢失地址的账号重新填写地址。** 在 18.7.1 至 18.7.6 中，通过 API 保存空的电子邮件地址会让账号失去地址，此后再也没有人能登录该账号。要找到这样的账号，请将 **管理员仪表板 → 用户** 下的列表按 **电子邮件** 排序：它们排在最前面，没有地址。逐个打开，选择 **编辑用户**，然后重新输入其地址。
 - **从 19.0.0 起，MCP 服务器的 `get_` 和 `list_` 工具会省略机密字段。** 在 18.7 及之前，它们会在回答中包含这些字段：工作流的 `webhookSecretKey`、监视器的 `incomingRequestSecretKey`、状态页的 `embeddedOverallStatusToken`。需要此类字段的代理在 `select` 中指明其名称。
+- **从 19.1.0 起，每个监视器都在其间隔内自己的分钟检查。** 以前，所有每 15 分钟检查一次的监视器都在 :00、:15、:30 和 :45 到期，因此探测器每小时要四次同时检查它们全部。现在检查会分散在整个间隔内：检查之间的间隔完全不变，运行时间比以前晚不到一小时。必须在精确时间检查的监视器，可以用写明这些时间的 cron 表达式保留它们：请参阅 [探测器何时检查](/docs/monitor/criteria-and-statuses#探测器何时检查)。
 :::
 
 ## 从 OneUptime 17 → 18 升级
