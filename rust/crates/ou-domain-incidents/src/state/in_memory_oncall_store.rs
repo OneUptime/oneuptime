@@ -265,7 +265,23 @@ impl OnCallStore for InMemoryOnCallStore {
         let target = rule_id.to_lowercase();
         let before = list.len();
         list.retain(|r| r.id != target);
-        Ok(list.len() < before)
+        let removed = list.len() < before;
+        drop(guard);
+        if removed {
+            // Mirror Postgres's `ON DELETE SET NULL` foreign key on
+            // `OnCallDutyPolicyExecutionLog.lastExecutedEscalationRuleId`.
+            let mut logs = self.execution_logs.write();
+            for log in logs.values_mut() {
+                if log
+                    .last_executed_escalation_rule_id
+                    .as_deref()
+                    .is_some_and(|id| id.eq_ignore_ascii_case(&target))
+                {
+                    log.last_executed_escalation_rule_id = None;
+                }
+            }
+        }
+        Ok(removed)
     }
 
     async fn get_schedule(

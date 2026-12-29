@@ -100,3 +100,79 @@ async fn an_episode_opens(kind: [&'static str; 3]) -> TestResult {
     }
     Ok(())
 }
+
+/// An alert grouping rule with both minimum alert count and flapping detection enabled marks
+/// the newly opened episode as flapping as soon as the buffered batch meets the flapping
+/// threshold (#21649).
+#[test]
+fn an_alert_episode_opened_from_waiting_alerts_is_marked_flapping_pg() -> TestResult {
+    on_a_deep_stack(|| async {
+        let (_database, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        seed(&pool).await?;
+        let service = service(&pool, &Arc::default(), &Arc::default())?;
+        let rows = a_project(&pool).await?;
+        let project = rows["Project"];
+
+        create(
+            &service,
+            "AlertGroupingRule",
+            json!({
+                "projectId": project,
+                "name": "Flapping burst",
+                "priority": 1,
+                "isEnabled": true,
+                "enableMinimumAlertCount": true,
+                "minimumAlertCount": 3,
+                "enableFlappingDetection": true,
+                "flappingAlertCountThreshold": 3,
+                "flappingWindowMinutes": 15,
+                "flappingCooldownMinutes": 20,
+            }),
+        )
+        .await?;
+
+        let alert = json!({
+            "projectId": project,
+            "title": "Checkout 502",
+            "alertSeverityId": rows["AlertSeverity"],
+        });
+        for _ in 0..3 {
+            create(&service, "Alert", alert.clone()).await?;
+        }
+
+        let episode: (uuid::Uuid, bool, Option<chrono::DateTime<chrono::Utc>>, i32) =
+            sqlx::query_as(
+                r#"SELECT "_id", COALESCE("isFlapping", FALSE), "flappingDetectedAt", "alertCount"
+                   FROM "AlertEpisode"
+                   WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(project)
+            .fetch_one(&pool)
+            .await?;
+        assert!(
+            episode.1,
+            "opened alert episode must be marked isFlapping=true"
+        );
+        assert!(
+            episode.2.is_some(),
+            "opened alert episode must stamp flappingDetectedAt"
+        );
+        assert_eq!(episode.3, 3);
+
+        let feed_texts: Vec<String> = sqlx::query_scalar(
+            r#"SELECT "feedInfoInMarkdown"
+               FROM "AlertEpisodeFeed"
+               WHERE "alertEpisodeId" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(episode.0)
+        .fetch_all(&pool)
+        .await?;
+        assert!(
+            feed_texts
+                .iter()
+                .any(|text| text.contains("Flapping detected") && text.contains("3 alerts")),
+            "expected flapping feed entry, got {feed_texts:?}"
+        );
+        Ok(())
+    })
+}

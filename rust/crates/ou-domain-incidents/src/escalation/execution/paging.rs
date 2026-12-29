@@ -80,7 +80,7 @@ impl LevelsAhead {
         }
         Self {
             levels,
-            pass_reached: on_rule_id.is_some()
+            pass_reached: log.level_order().is_some()
                 && (!options.from_empty_level || is_past_first_level),
         }
     }
@@ -551,7 +551,7 @@ impl EscalationEngine {
             candidates = rules.to_vec();
         }
 
-        let has_no_levels = rules.is_empty() && cur_log.last_executed_escalation_rule_id.is_none();
+        let has_no_levels = rules.is_empty() && cur_log.level_order().is_none();
         let (status, message) = if has_no_levels {
             (
                 OnCallDutyPolicyStatus::Error,

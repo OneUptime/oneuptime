@@ -52,8 +52,8 @@ impl LayerUtil {
                 effective_start,
             );
             let mut turn_idx = elapsed.rem_euclid(user_count as i64) as usize;
-            let (mut period_start, mut period_end) =
-                turn_period_at(&layer.config, tz, effective_start);
+            let (mut period_start, mut period_end, mut cursor) =
+                turn_cursor_at(&layer.config, tz, effective_start);
             let mut events = Vec::new();
             let mut iterations = 0_usize;
 
@@ -81,14 +81,17 @@ impl LayerUtil {
 
                 turn_idx = (turn_idx + 1) % user_count;
                 period_start = period_end;
-                period_end = step_rotation(period_start, layer.config.rotation, tz, 1);
+                period_end = cursor.step_by(1);
+                if period_end <= period_start {
+                    break;
+                }
             }
             return (events, false, checkpoints);
         }
 
         // Restricted path (Daily / Weekly): simulate from `start_date_time_of_layer`.
-        let (mut period_start, mut period_end) =
-            turn_period_at(&layer.config, tz, layer.config.start_date_time_of_layer);
+        let (mut period_start, mut period_end, mut cursor) =
+            turn_cursor_at(&layer.config, tz, layer.config.start_date_time_of_layer);
         let mut turn_idx: usize = 0;
         let mut pre_iterations: usize = 0;
         let mut in_iterations: usize = 0;
@@ -157,7 +160,10 @@ impl LayerUtil {
             }
 
             period_start = period_end;
-            period_end = step_rotation(period_start, layer.config.rotation, tz, 1);
+            period_end = cursor.step_by(1);
+            if period_end <= period_start {
+                break;
+            }
         }
 
         (events, false, checkpoints)

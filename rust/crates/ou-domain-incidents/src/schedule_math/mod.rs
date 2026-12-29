@@ -840,6 +840,174 @@ pub fn step_rotation(
     stepped.unwrap_or(beyond)
 }
 
+/// Walks a layer's hand-off grid anchored on the wall-clock time of `hand_off_time` in `tz`,
+/// so a spring-forward skipped hand-off moves on that day only and returns to its written wall
+/// clock on the next period instead of staying an hour late forever.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct RotationCursor {
+    hand_off_time: DateTime<Utc>,
+    anchor_local: Option<NaiveDateTime>,
+    interval: RotationInterval,
+    tz: Tz,
+    step: i64,
+    /// For `Month`/`Year`, the stepped calendar date (preserving end-of-month clamping such as
+    /// Jan 31 -> Feb 28 -> Mar 28) while keeping `anchor_local.time()` fixed.
+    current_date: Option<NaiveDate>,
+}
+
+impl RotationCursor {
+    fn new(hand_off_time: DateTime<Utc>, interval: RotationInterval, tz: Tz) -> Self {
+        let anchor_local = local_time_in(tz, hand_off_time);
+        Self {
+            hand_off_time,
+            anchor_local,
+            interval,
+            tz,
+            step: 0,
+            current_date: anchor_local.map(|local| local.date()),
+        }
+    }
+
+    fn at_step(&self, k: i64) -> Option<DateTime<Utc>> {
+        let count = i64::from(self.interval.count.max(1));
+        match self.interval.unit {
+            RotationUnit::Hour => k
+                .checked_mul(count)
+                .and_then(Duration::try_hours)
+                .and_then(|step| self.hand_off_time.checked_add_signed(step)),
+            RotationUnit::Day | RotationUnit::Week => {
+                let days = if self.interval.unit == RotationUnit::Week {
+                    7
+                } else {
+                    1
+                };
+                let local = self.anchor_local?;
+                let total_days = k.checked_mul(count)?.checked_mul(days)?;
+                let step = Duration::try_days(total_days)?;
+                let date = local.date().checked_add_signed(step)?;
+                try_resolve_local_in_tz(self.tz, NaiveDateTime::new(date, local.time()))
+            }
+            RotationUnit::Month | RotationUnit::Year => None,
+        }
+    }
+
+    fn current(&self) -> DateTime<Utc> {
+        let beyond = if self.step >= 0 {
+            DateTime::<Utc>::MAX_UTC
+        } else {
+            DateTime::<Utc>::MIN_UTC
+        };
+        match self.interval.unit {
+            RotationUnit::Hour | RotationUnit::Day | RotationUnit::Week => {
+                self.at_step(self.step).unwrap_or(beyond)
+            }
+            RotationUnit::Month | RotationUnit::Year => self
+                .current_date
+                .zip(self.anchor_local)
+                .and_then(|(date, local)| {
+                    try_resolve_local_in_tz(self.tz, NaiveDateTime::new(date, local.time()))
+                })
+                .unwrap_or(beyond),
+        }
+    }
+
+    pub(super) fn step_by(&mut self, sign: i32) -> DateTime<Utc> {
+        let s = i64::from(sign.signum());
+        if s == 0 {
+            return self.current();
+        }
+        let beyond = if s > 0 {
+            DateTime::<Utc>::MAX_UTC
+        } else {
+            DateTime::<Utc>::MIN_UTC
+        };
+        match self.interval.unit {
+            RotationUnit::Hour | RotationUnit::Day | RotationUnit::Week => {
+                let Some(next) = self.step.checked_add(s) else {
+                    return beyond;
+                };
+                self.step = next;
+                self.at_step(next).unwrap_or(beyond)
+            }
+            RotationUnit::Month | RotationUnit::Year => {
+                let count = i64::from(self.interval.count.max(1));
+                let months_per_unit = if self.interval.unit == RotationUnit::Year {
+                    12
+                } else {
+                    1
+                };
+                let delta = s
+                    .checked_mul(count)
+                    .and_then(|v| v.checked_mul(months_per_unit));
+                self.current_date = self
+                    .current_date
+                    .zip(delta)
+                    .and_then(|(date, months)| add_calendar_months(date, months));
+                self.step = self.step.saturating_add(s);
+                self.current_date
+                    .zip(self.anchor_local)
+                    .and_then(|(date, local)| {
+                        try_resolve_local_in_tz(self.tz, NaiveDateTime::new(date, local.time()))
+                    })
+                    .unwrap_or(beyond)
+            }
+        }
+    }
+}
+
+/// Aligns `current_start` onto the hand-off grid anchored at `hand_off_time`, returning
+/// `(period_start, period_end, k, cursor)` where `cursor` sits at `period_end` (`k + 1`).
+fn align_cursor(
+    hand_off_time: DateTime<Utc>,
+    interval: RotationInterval,
+    tz: Tz,
+    current_start: DateTime<Utc>,
+) -> (DateTime<Utc>, DateTime<Utc>, i64, RotationCursor) {
+    let mut cursor = RotationCursor::new(hand_off_time, interval, tz);
+    let count = i64::from(interval.count.max(1));
+    let elapsed = current_start - hand_off_time;
+    // Fast jump estimate for Hour/Day/Week to avoid millions of iterations on distant dates;
+    // none where a date cannot hold it.
+    let jump_k = match interval.unit {
+        RotationUnit::Hour => Some(elapsed.num_seconds().div_euclid(count * 3600)),
+        RotationUnit::Day | RotationUnit::Week => {
+            let days = if interval.unit == RotationUnit::Week {
+                count * 7
+            } else {
+                count
+            };
+            Some(elapsed.num_days().div_euclid(days))
+        }
+        RotationUnit::Month | RotationUnit::Year => None,
+    };
+    if let Some(k) = jump_k {
+        if cursor.at_step(k).is_some() {
+            cursor.step = k;
+        }
+    }
+
+    let mut period_start = cursor.current();
+    // Walk backward if estimate overshot.
+    while period_start > current_start {
+        let prev = cursor.step_by(-1);
+        if prev == period_start {
+            break;
+        }
+        period_start = prev;
+    }
+
+    // Walk forward so `period_start <= current_start < period_end`.
+    loop {
+        let k = cursor.step;
+        let period_end = cursor.step_by(1);
+        // A turn that ends at the last moment a date can hold is the last there is.
+        if period_end > current_start || period_end == period_start {
+            return (period_start, period_end, k, cursor);
+        }
+        period_start = period_end;
+    }
+}
+
 /// Finds the smallest rotation grid boundary `hand_off_time + k * interval` that is
 /// strictly greater than `current_start`, AND returns `(period_start, period_end, k)`
 /// where `period_start <= current_start < period_end`.
@@ -849,52 +1017,8 @@ pub fn align_to_rotation_grid(
     tz: Tz,
     current_start: DateTime<Utc>,
 ) -> (DateTime<Utc>, DateTime<Utc>, i64) {
-    let count = i64::from(interval.count.max(1));
-    let elapsed = current_start - hand_off_time;
-    // Fast jump estimate for Hour/Day/Week to avoid millions of iterations on distant dates;
-    // none where a date cannot hold it.
-    let jump = match interval.unit {
-        RotationUnit::Hour => {
-            let k = elapsed.num_seconds().div_euclid(count * 3600);
-            Duration::try_hours(k * count)
-                .and_then(|step| hand_off_time.checked_add_signed(step))
-                .map(|at| (at, k))
-        }
-        RotationUnit::Day | RotationUnit::Week => {
-            let days = if interval.unit == RotationUnit::Week {
-                count * 7
-            } else {
-                count
-            };
-            let k = elapsed.num_days().div_euclid(days);
-            local_time_in(tz, hand_off_time)
-                .zip(Duration::try_days(k * days))
-                .and_then(|(local, step)| {
-                    let date = local.date().checked_add_signed(step)?;
-                    try_resolve_local_in_tz(tz, NaiveDateTime::new(date, local.time()))
-                })
-                .map(|at| (at, k))
-        }
-        RotationUnit::Month | RotationUnit::Year => None,
-    };
-    let (mut period_start, mut k) = jump.unwrap_or((hand_off_time, 0));
-
-    // Walk backward if estimate overshot.
-    while period_start > current_start {
-        period_start = step_rotation(period_start, interval, tz, -1);
-        k -= 1;
-    }
-
-    // Walk forward so `period_start <= current_start < period_end`.
-    loop {
-        let period_end = step_rotation(period_start, interval, tz, 1);
-        // A turn that ends at the last moment a date can hold is the last there is.
-        if period_end > current_start || period_end == period_start {
-            return (period_start, period_end, k);
-        }
-        period_start = period_end;
-        k += 1;
-    }
+    let (period_start, period_end, k, _) = align_cursor(hand_off_time, interval, tz, current_start);
+    (period_start, period_end, k)
 }
 
 /// Counts the hand-offs of a layer that starts at `layer_start` on or before `target`: the
@@ -912,38 +1036,45 @@ pub fn count_elapsed_rotation_periods(
     layer_start: DateTime<Utc>,
     target: DateTime<Utc>,
 ) -> i64 {
-    let first = next_hand_off(hand_off_time, interval, tz, layer_start);
+    if hand_off_time > layer_start {
+        if hand_off_time > target {
+            return 0;
+        }
+        let (_, _, passed) = align_to_rotation_grid(hand_off_time, interval, tz, target);
+        return passed + 1;
+    }
+    let (_, first, layer_step) = align_to_rotation_grid(hand_off_time, interval, tz, layer_start);
     if first > target {
         return 0;
     }
-    let (_, _, passed) = align_to_rotation_grid(first, interval, tz, target);
-    passed + 1
-}
-
-/// The first hand-off strictly after `at`: `hand_off_time` when it is later, else the
-/// smallest `hand_off_time + k * interval` after `at` (Node's
-/// `moveHandsOffTimeAfterCurrentEventStartTime`, which never steps back).
-fn next_hand_off(
-    hand_off_time: DateTime<Utc>,
-    interval: RotationInterval,
-    tz: Tz,
-    at: DateTime<Utc>,
-) -> DateTime<Utc> {
-    if hand_off_time > at {
-        return hand_off_time;
-    }
-    align_to_rotation_grid(hand_off_time, interval, tz, at).1
+    let (_, _, target_step) = align_to_rotation_grid(hand_off_time, interval, tz, target);
+    target_step - layer_step
 }
 
 /// The turn of a layer `at` falls in, `[start, end)`: before the layer's hand-off, the
 /// first turn, from the layer's start to the hand-off; after it, the turn of the hand-off
 /// grid that holds `at`.
 fn turn_period_at(config: &LayerConfig, tz: Tz, at: DateTime<Utc>) -> UtcInterval {
-    if config.hand_off_time > at {
-        return (config.start_date_time_of_layer, config.hand_off_time);
-    }
-    let (start, end, _) = align_to_rotation_grid(config.hand_off_time, config.rotation, tz, at);
+    let (start, end, _) = turn_cursor_at(config, tz, at);
     (start, end)
+}
+
+/// [`turn_period_at`] together with a [`RotationCursor`] positioned at `end` so later turns
+/// step from `config.hand_off_time`'s wall clock instead of drifting on a skipped DST hour.
+fn turn_cursor_at(
+    config: &LayerConfig,
+    tz: Tz,
+    at: DateTime<Utc>,
+) -> (DateTime<Utc>, DateTime<Utc>, RotationCursor) {
+    if config.hand_off_time > at {
+        return (
+            config.start_date_time_of_layer,
+            config.hand_off_time,
+            RotationCursor::new(config.hand_off_time, config.rotation, tz),
+        );
+    }
+    let (start, end, _, cursor) = align_cursor(config.hand_off_time, config.rotation, tz, at);
+    (start, end, cursor)
 }
 
 /// Merges overlapping or abutting `[start, end)` UTC intervals.
@@ -1102,12 +1233,6 @@ pub fn apply_restrictions(
     }
 }
 
-/// The last moment of a day, as moment's `endOf("day")` gives it.
-const END_OF_DAY: NaiveTime = match NaiveTime::from_hms_milli_opt(23, 59, 59, 999) {
-    Some(time) => time,
-    None => NaiveTime::MIN,
-};
-
 /// A layer's turn `[start, end)` cut to its restriction times, as Node's
 /// `LayerUtil.trimStartAndEndTimesBasedOnRestrictionTimes` (Layer.ts) cuts it, where
 /// working hours read the same restriction otherwise (`apply_restrictions`):
@@ -1115,8 +1240,9 @@ const END_OF_DAY: NaiveTime = match NaiveTime::from_hms_milli_opt(23, 59, 59, 99
 /// - a Daily restriction with no window of the day leaves nothing: the layer is on call
 ///   at no time, and the layers below it take its time;
 /// - an overnight Daily window (it ends before it starts, 23:00 to 11:00) is two shifts
-///   a night: from its start to the end of the day (23:59:59.999), and from the start of
-///   the next day to its end (`getEventsByDailyRestriction`).
+///   a night: from its start to 1 ms before the next day starts (23:59:59.999 on a normal
+///   day, and the end of the repeated hour when clocks fall back at midnight), and from
+///   the start of the next day to its end (`getEventsByDailyRestriction`).
 fn trim_turn(
     start: DateTime<Utc>,
     end: DateTime<Utc>,
@@ -1148,12 +1274,16 @@ fn overnight_turn(
     let last_day = end.with_timezone(&tz).date_naive();
     while day <= last_day {
         let next_day = day + Duration::days(1);
+        let morning_start = resolve_local_in_tz(tz, next_day.and_time(NaiveTime::MIN));
+        let night_end = morning_start
+            .checked_sub_signed(Duration::milliseconds(1))
+            .unwrap_or(morning_start);
         let night = (
             resolve_local_in_tz(tz, day.and_time(window.start_time.to_naive_time())),
-            resolve_local_in_tz(tz, day.and_time(END_OF_DAY)),
+            night_end,
         );
         let morning = (
-            resolve_local_in_tz(tz, next_day.and_time(NaiveTime::MIN)),
+            morning_start,
             resolve_local_in_tz(tz, next_day.and_time(window.end_time.to_naive_time())),
         );
         for (piece_start, piece_end) in [night, morning] {
