@@ -326,8 +326,8 @@ export interface ComponentProps<T extends GenericObject> {
   currentPageNumber: number;
   totalItemsCount: number;
   /*
-   * Optional. Forwarded to Pagination. When set, count is a lower
-   * bound and pagination switches to a prev/next-only UI.
+   * Optional. Forwarded to Pagination: whether more rows follow this page,
+   * for a list that never counts them. totalItemsCount is then a lower bound.
    */
   hasMore?: boolean | undefined;
   /*
@@ -335,6 +335,11 @@ export interface ComponentProps<T extends GenericObject> {
    * totalItemsCount is that cap ("of 10,000+").
    */
   isCountCapped?: boolean | undefined;
+  /*
+   * Optional. Forwarded to Pagination: the list is read one page after
+   * another, so no page is asked for by typing its number.
+   */
+  isSequential?: boolean | undefined;
   /** Page sizes offered by the shared ModelTable-style footer. */
   itemsOnPageOptions?: Array<number> | undefined;
   /** Optional stable id for consumers that need to target this footer. */
@@ -2097,6 +2102,7 @@ const Table: TableFunction = <T extends GenericObject>(
             totalItemsCount={props.totalItemsCount}
             hasMore={props.hasMore}
             isCountCapped={props.isCountCapped}
+            isSequential={props.isSequential}
             itemsOnCurrentPage={props.data.length}
             itemsOnPage={props.itemsOnPage}
             itemsOnPageOptions={props.itemsOnPageOptions}
