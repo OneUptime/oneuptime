@@ -96,17 +96,176 @@ pub struct SipRegistrarConfig {
     pub degraded_failure_threshold: Option<f64>,
 }
 
-/// The expiry a 2xx grants (`extractGrantedExpires`): the first positive
-/// `;expires=` of a Contact, else a positive Expires, else `fallback`.
-pub fn extract_granted_expires(msg: &SipMessage, fallback: u64) -> u64 {
-    for contact in msg.header_values("contact") {
-        if let Some(value) = contact_expires(contact).and_then(positive_int) {
-            return value;
+/// The expiry a 2xx grants (`extractGrantedExpires`, RFC 3261 §10.2.4): the positive
+/// `;expires=` of the `Contact` whose address matches `own_contact_uri` (when provided),
+/// else a positive `Expires` header, else `requested_expires`, capped at `requested_expires`
+/// so another device's longer binding never delays our own refresh (#21652).
+pub fn extract_granted_expires(
+    msg: &SipMessage,
+    own_contact_uri: Option<&str>,
+    requested_expires: u64,
+) -> u64 {
+    let own_key = own_contact_uri.and_then(parse_contact_key);
+    for header_val in msg.header_values("contact") {
+        for entry in split_contacts(header_val) {
+            if let Some(expected) = own_key.as_ref() {
+                let Some(entry_key) = contact_uri_of(entry).and_then(parse_contact_key) else {
+                    continue;
+                };
+                if &entry_key != expected {
+                    continue;
+                }
+                if let Some(value) = contact_header_params(entry)
+                    .and_then(contact_expires)
+                    .and_then(positive_int)
+                {
+                    return value.min(requested_expires);
+                }
+                break;
+            } else if let Some(value) = contact_expires(entry).and_then(positive_int) {
+                return value.min(requested_expires);
+            }
         }
     }
     msg.header("expires")
         .and_then(positive_int)
-        .unwrap_or(fallback)
+        .unwrap_or(requested_expires)
+        .min(requested_expires)
+}
+
+/// Splits a comma-separated SIP `Contact` header value into individual contact entries,
+/// ignoring commas inside angle brackets `<...>` or quoted strings `"..."`.
+fn split_contacts(header: &str) -> Vec<&str> {
+    let mut entries = Vec::new();
+    let mut start = 0usize;
+    let mut in_quotes = false;
+    let mut escaped = false;
+    let mut angle_depth = 0usize;
+    for (idx, ch) in header.char_indices() {
+        if in_quotes {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_quotes = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_quotes = true,
+            '<' => angle_depth += 1,
+            '>' => angle_depth = angle_depth.saturating_sub(1),
+            ',' if angle_depth == 0 => {
+                let piece = header[start..idx].trim();
+                if !piece.is_empty() {
+                    entries.push(piece);
+                }
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    let tail = header[start..].trim();
+    if !tail.is_empty() {
+        entries.push(tail);
+    }
+    entries
+}
+
+/// Extracts the SIP URI from one Contact header entry (`"Name" <sip:...>;expires=60` or bare
+/// `sip:...;expires=60`).
+fn contact_uri_of(entry: &str) -> Option<&str> {
+    if let (Some(open), Some(close)) = (entry.find('<'), entry.find('>')) {
+        if open < close {
+            let uri = entry[open + 1..close].trim();
+            return (!uri.is_empty()).then_some(uri);
+        }
+    }
+    let bare = entry.trim();
+    if bare.is_empty() || bare == "*" {
+        return None;
+    }
+    // Without angle brackets, URI params and header params share `;`: take up to the first `;`
+    // or whitespace only for the host part, keeping `;transport=...` if present in the whole entry.
+    Some(bare)
+}
+
+/// Returns the parameter portion of one Contact entry where `;expires=` lives.
+fn contact_header_params(entry: &str) -> Option<&str> {
+    if let Some(close) = entry.find('>') {
+        return Some(&entry[close + 1..]);
+    }
+    Some(entry)
+}
+
+/// Normalized comparison key for matching our registered Contact URI against a 2xx Contact
+/// entry per RFC 3261 §19.1.4 `(scheme, user, host, port, transport)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ContactKey {
+    scheme: String,
+    user: String,
+    host: String,
+    port: u16,
+    transport: String,
+}
+
+fn parse_contact_key(uri: &str) -> Option<ContactKey> {
+    let trimmed = uri.trim();
+    let (scheme_raw, rest) = trimmed.split_once(':')?;
+    let scheme = scheme_raw.to_ascii_lowercase();
+    if scheme != "sip" && scheme != "sips" {
+        return None;
+    }
+    let without_headers = rest.split('?').next().unwrap_or(rest);
+    let mut parts = without_headers.split(';');
+    let authority = parts.next()?.trim();
+    let (user, hostport) = match authority.rsplit_once('@') {
+        Some((user, hp)) => (user.to_string(), hp.trim()),
+        None => (String::new(), authority),
+    };
+    if hostport.is_empty() {
+        return None;
+    }
+    let default_port = if scheme == "sips" { 5061 } else { 5060 };
+    let (host, port) = if let Some(after_bracket) = hostport.strip_prefix('[') {
+        let end = after_bracket.find(']')?;
+        let host = format!("[{}]", after_bracket[..end].to_ascii_lowercase());
+        let tail = &after_bracket[end + 1..];
+        let port = match tail.strip_prefix(':') {
+            Some(p) => p.parse::<u16>().ok()?,
+            None if tail.is_empty() => default_port,
+            None => return None,
+        };
+        (host, port)
+    } else if let Some((h, p)) = hostport.rsplit_once(':') {
+        let port = p.parse::<u16>().ok()?;
+        (h.to_ascii_lowercase(), port)
+    } else {
+        (hostport.to_ascii_lowercase(), default_port)
+    };
+    let mut transport = if scheme == "sips" {
+        "tls".to_string()
+    } else {
+        "udp".to_string()
+    };
+    for param in parts {
+        if let Some((k, v)) = param.split_once('=') {
+            if k.trim().eq_ignore_ascii_case("transport") {
+                let val = v.trim().to_ascii_lowercase();
+                if !val.is_empty() {
+                    transport = val;
+                }
+            }
+        }
+    }
+    Some(ContactKey {
+        scheme,
+        user,
+        host,
+        port,
+        transport,
+    })
 }
 
 /// The digits of the first `;expires=` (any case, spaces allowed) in a
@@ -565,7 +724,11 @@ impl SipRegistrar {
                 if current_expires == 0 {
                     return Ok(0);
                 }
-                return Ok(extract_granted_expires(&response, current_expires));
+                return Ok(extract_granted_expires(
+                    &response,
+                    Some(&contact_uri),
+                    current_expires,
+                ));
             }
 
             if code == 423 && current_expires > 0 && !interval_retried {
@@ -689,7 +852,7 @@ mod tests {
     use crate::transport::SipTransportKind;
 
     #[test]
-    fn granted_expiries() {
+    fn granted_expiries() -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(contact_expires("<sip:a@b>;expires=120"), Some("120"));
         assert_eq!(contact_expires("<sip:a@b>; EXPIRES = 60;q=1"), Some("60"));
         assert_eq!(contact_expires("<sip:a@b>;expires="), None);
@@ -697,6 +860,56 @@ mod tests {
         assert_eq!(positive_int("0"), None);
         assert_eq!(positive_int("-5"), None);
         assert_eq!(positive_int(""), None);
+
+        // Another device's longer binding listed first must not override our own Contact (#21652).
+        let own = "sip:1001@127.0.0.1:5060;transport=udp";
+        let two_headers = crate::sip_message::parse_sip_message(
+            b"SIP/2.0 200 OK\r\n\
+              Contact: <sip:1001@10.9.9.9:5060>;expires=3600\r\n\
+              Contact: <sip:1001@127.0.0.1:5060;transport=udp>;expires=180\r\n\
+              Content-Length: 0\r\n\r\n",
+        )?;
+        assert_eq!(extract_granted_expires(&two_headers, Some(own), 300), 180);
+
+        // Comma-separated contacts in a single Contact header with display name and extra URI param.
+        let comma_list = crate::sip_message::parse_sip_message(
+            b"SIP/2.0 200 OK\r\n\
+              Contact: \"Desk, Phone\" <sip:1001@10.9.9.9:5060>;expires=3600, <sip:1001@127.0.0.1;rinstance=abc>;expires=90\r\n\
+              Content-Length: 0\r\n\r\n",
+        )?;
+        assert_eq!(extract_granted_expires(&comma_list, Some(own), 300), 90);
+
+        // Matching contact without `;expires=` falls back to Expires header, capped at requested.
+        let header_fallback = crate::sip_message::parse_sip_message(
+            b"SIP/2.0 200 OK\r\n\
+              Contact: <sip:1001@10.9.9.9:5060>;expires=3600\r\n\
+              Contact: <sip:1001@127.0.0.1:5060;transport=udp>\r\n\
+              Expires: 240\r\n\
+              Content-Length: 0\r\n\r\n",
+        )?;
+        assert_eq!(
+            extract_granted_expires(&header_fallback, Some(own), 300),
+            240
+        );
+
+        // If the PBX only echoes another device or returns a larger value than requested, cap at requested.
+        let other_only = crate::sip_message::parse_sip_message(
+            b"SIP/2.0 200 OK\r\n\
+              Contact: <sip:1001@10.9.9.9:5060>;expires=3600\r\n\
+              Content-Length: 0\r\n\r\n",
+        )?;
+        assert_eq!(extract_granted_expires(&other_only, Some(own), 300), 300);
+
+        let longer_than_asked = crate::sip_message::parse_sip_message(
+            b"SIP/2.0 200 OK\r\n\
+              Contact: <sip:1001@127.0.0.1:5060;transport=udp>;expires=3600\r\n\
+              Content-Length: 0\r\n\r\n",
+        )?;
+        assert_eq!(
+            extract_granted_expires(&longer_than_asked, Some(own), 300),
+            300
+        );
+        Ok(())
     }
 
     #[test]
@@ -767,8 +980,9 @@ mod tests {
                     );
                     let _ = pbx.send_to(challenge.as_bytes(), peer).await;
                 } else {
+                    let contact = req.header("contact").unwrap_or("<sip:u@127.0.0.1>");
                     let ok = format!(
-                        "SIP/2.0 200 OK\r\nVia: {via}\r\nFrom: {from}\r\nTo: {to};tag=t1\r\nCall-ID: {call_id}\r\nCSeq: {cseq}\r\nContact: <sip:u@127.0.0.1>;expires=120\r\nContent-Length: 0\r\n\r\n"
+                        "SIP/2.0 200 OK\r\nVia: {via}\r\nFrom: {from}\r\nTo: {to};tag=t1\r\nCall-ID: {call_id}\r\nCSeq: {cseq}\r\nContact: {contact};expires=45\r\nContent-Length: 0\r\n\r\n"
                     );
                     let _ = pbx.send_to(ok.as_bytes(), peer).await;
                 }
@@ -792,7 +1006,7 @@ mod tests {
         reg.start().await;
         let status = reg.status();
         assert_eq!(status.state, SipRegistrationState::Registered, "{status:?}");
-        assert_eq!(status.expires_seconds, Some(120));
+        assert_eq!(status.expires_seconds, Some(45));
         reg.stop().await;
         let _ = tokio::time::timeout(Duration::from_secs(2), srv).await;
         assert!(saw_unregister.load(std::sync::atomic::Ordering::SeqCst));
