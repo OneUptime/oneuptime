@@ -2,6 +2,7 @@
 
 import type { DatabaseModelDescriptor, PermissionList } from "../../runtime/Descriptor";
 import type { OnCallDutyPolicy } from "./OnCallDutyPolicy";
+import type { OnCallDutyPolicySchedule } from "./OnCallDutyPolicySchedule";
 import type { Project } from "./Project";
 import type { User } from "./User";
 
@@ -25,6 +26,7 @@ export interface OnCallDutyPolicyUserOverride {
   lastModifiedByActorType?: string | null;
   lastModifiedByUserId?: string | null;
   onCallDutyPolicyId?: string | null;
+  onCallDutyPolicyScheduleId?: string | null;
   overrideUserId?: string;
   projectId?: string;
   routeAlertsToUserId?: string | null;
@@ -34,6 +36,7 @@ export interface OnCallDutyPolicyUserOverride {
   createdByUser?: User | null;
   lastModifiedByUser?: User | null;
   onCallDutyPolicy?: OnCallDutyPolicy | null;
+  onCallDutyPolicySchedule?: OnCallDutyPolicySchedule | null;
   overrideUser?: User | null;
   project?: Project | null;
   routeAlertsToUser?: User | null;
@@ -53,6 +56,7 @@ export type OnCallDutyPolicyUserOverrideColumn =
   | "lastModifiedByActorType"
   | "lastModifiedByUserId"
   | "onCallDutyPolicyId"
+  | "onCallDutyPolicyScheduleId"
   | "overrideUserId"
   | "projectId"
   | "routeAlertsToUserId"
@@ -65,6 +69,7 @@ export type OnCallDutyPolicyUserOverrideRelation =
   | "createdByUser"
   | "lastModifiedByUser"
   | "onCallDutyPolicy"
+  | "onCallDutyPolicySchedule"
   | "overrideUser"
   | "project"
   | "routeAlertsToUser";
@@ -114,6 +119,7 @@ export const OnCallDutyPolicyUserOverrideDescriptor: DatabaseModelDescriptor<
     lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
     lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     onCallDutyPolicyId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },
+    onCallDutyPolicyScheduleId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },
     overrideUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },
     routeAlertsToUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
@@ -125,6 +131,7 @@ export const OnCallDutyPolicyUserOverrideDescriptor: DatabaseModelDescriptor<
     createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true, access: { read: TABLE_READ } },
     lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true, access: { read: TABLE_READ } },
     onCallDutyPolicy: { type: "many-to-one", target: "OnCallDutyPolicy", joinColumn: "onCallDutyPolicyId", nullable: true, onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
+    onCallDutyPolicySchedule: { type: "many-to-one", target: "OnCallDutyPolicySchedule", joinColumn: "onCallDutyPolicyScheduleId", nullable: true, onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
     overrideUser: { type: "many-to-one", target: "User", joinColumn: "overrideUserId", nullable: true, onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
     project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
     routeAlertsToUser: { type: "many-to-one", target: "User", joinColumn: "routeAlertsToUserId", nullable: true, onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
