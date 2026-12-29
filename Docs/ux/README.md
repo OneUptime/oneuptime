@@ -194,6 +194,14 @@ The top bar is on every page, so it says only what a person has to know wherever
   Waiting for you, with the same three rows. The person's own come first, others' under them in plain
   colours. Enforced by
   [BellWaitingForYou](../../packages/Common/Tests/App/Dashboard/BellWaitingForYou.test.tsx).
+- **A record's name stays in sight.** Scrolled down on an on-call schedule, nothing on the screen said
+  which one it was, and two of them can differ by their last word (#16337). Once a page's own title has
+  scrolled away, the bar with Home and the product says whose page it is, in room it has to spare, and
+  stops when the title is back. `Page` tells it, so a page does nothing for it but name its record: with
+  `ModelPage`, or in its trail (`nameRecordInTrail`). No page draws a bar of its own for the name. That
+  covers what the person scrolled to, moves everything that sticks under the top bar, and is one more
+  place to look. Enforced by
+  [RecordNameStaysInSight](../../packages/Common/Tests/App/Dashboard/RecordNameStaysInSight.test.tsx).
 
 ### Finding a page
 
