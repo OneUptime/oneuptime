@@ -443,6 +443,12 @@ export interface OnCallOverrideItem {
    * policy's name could be read: an edit and a conflict are of one scope.
    */
   onCallDutyPolicyId?: string | null;
+  /*
+   * The one schedule it is for (#16273), by name and by id as its policy is.
+   * An override has a policy, a schedule, or - a global one - neither.
+   */
+  onCallDutyPolicySchedule?: { _id?: string; name?: string } | null;
+  onCallDutyPolicyScheduleId?: string | null;
   startsAt: string | null;
   endsAt: string | null;
   createdAt: string;

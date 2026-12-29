@@ -25,6 +25,7 @@ import {
 import {
   GLOBAL_OVERRIDE_LIMITED_REASON,
   GLOBAL_OVERRIDE_NOT_ALLOWED_REASON,
+  SCHEDULE_OVERRIDE_LIMITED_REASON,
 } from "../oncall/globalOverrideAccess";
 import * as keychain from "../storage/keychain";
 import { ThemeProvider } from "../theme";
@@ -250,6 +251,7 @@ const mockCoverPoliciesAsked: Array<{
   projectId: string | null;
   enabled: boolean;
   shiftPolicies?: CoverPolicy[] | undefined;
+  shiftScheduleId?: string | null | undefined;
 }> = [];
 
 jest.mock("../hooks/useCoverPolicies", () => {
@@ -258,6 +260,7 @@ jest.mock("../hooks/useCoverPolicies", () => {
       projectId: string | null;
       enabled: boolean;
       shiftPolicies?: CoverPolicy[] | undefined;
+      shiftScheduleId?: string | null | undefined;
     }): CoverPoliciesState => {
       mockCoverPoliciesAsked.push(data);
       return data.enabled ? mockCoverPolicies.current : { status: "not-asked" };
@@ -1372,6 +1375,14 @@ const CHECKOUT: CoverPolicy = {
   policyName: "Checkout",
 };
 
+// The server's answer: the policies, and whether the shift's own schedule.
+function offered(
+  policies: CoverPolicy[],
+  isOnSchedule: boolean = false,
+): CoverPoliciesState {
+  return { status: "offered", policies, isOnSchedule };
+}
+
 describe("CreateOnCallOverrideScreen offering the policies someone may cover", () => {
   beforeEach(() => {
     mockCoverPolicies.current = { status: "unavailable" };
@@ -1401,7 +1412,7 @@ describe("CreateOnCallOverrideScreen offering the policies someone may cover", (
   }
 
   test("asks only for someone limited to some policies, about the project's policies", async (): Promise<void> => {
-    mockCoverPolicies.current = { status: "offered", policies: [PAYMENTS] };
+    mockCoverPolicies.current = offered([PAYMENTS]);
 
     await render(<CreateOnCallOverrideScreen />);
 
@@ -1414,7 +1425,7 @@ describe("CreateOnCallOverrideScreen offering the policies someone may cover", (
   });
 
   test("one policy: named in place of a choice, and the cover is arranged on it alone", async (): Promise<void> => {
-    mockCoverPolicies.current = { status: "offered", policies: [PAYMENTS] };
+    mockCoverPolicies.current = offered([PAYMENTS]);
 
     await render(<CreateOnCallOverrideScreen />);
 
@@ -1443,10 +1454,7 @@ describe("CreateOnCallOverrideScreen offering the policies someone may cover", (
   });
 
   test("several: each is ticked, and the cover is arranged on every one, an override each", async (): Promise<void> => {
-    mockCoverPolicies.current = {
-      status: "offered",
-      policies: [PAYMENTS, CHECKOUT],
-    };
+    mockCoverPolicies.current = offered([PAYMENTS, CHECKOUT]);
 
     await render(<CreateOnCallOverrideScreen />);
 
@@ -1484,10 +1492,7 @@ describe("CreateOnCallOverrideScreen offering the policies someone may cover", (
   });
 
   test("a policy unticked is left alone", async (): Promise<void> => {
-    mockCoverPolicies.current = {
-      status: "offered",
-      policies: [PAYMENTS, CHECKOUT],
-    };
+    mockCoverPolicies.current = offered([PAYMENTS, CHECKOUT]);
 
     await render(<CreateOnCallOverrideScreen />);
 
@@ -1512,10 +1517,7 @@ describe("CreateOnCallOverrideScreen offering the policies someone may cover", (
   });
 
   test("with every policy unticked, nothing is sent and the sheet says what is missing", async (): Promise<void> => {
-    mockCoverPolicies.current = {
-      status: "offered",
-      policies: [PAYMENTS, CHECKOUT],
-    };
+    mockCoverPolicies.current = offered([PAYMENTS, CHECKOUT]);
 
     await render(<CreateOnCallOverrideScreen />);
 
@@ -1538,10 +1540,7 @@ describe("CreateOnCallOverrideScreen offering the policies someone may cover", (
   });
 
   test("an overlap refused on one of several policies names that policy, as the server's words do not", async (): Promise<void> => {
-    mockCoverPolicies.current = {
-      status: "offered",
-      policies: [PAYMENTS, CHECKOUT],
-    };
+    mockCoverPolicies.current = offered([PAYMENTS, CHECKOUT]);
     mockCreateOverride
       .mockResolvedValueOnce(undefined)
       .mockRejectedValueOnce(
@@ -1562,10 +1561,7 @@ describe("CreateOnCallOverrideScreen offering the policies someone may cover", (
   });
 
   test("with one policy ticked, its overlap refusal reads as the server words it", async (): Promise<void> => {
-    mockCoverPolicies.current = {
-      status: "offered",
-      policies: [PAYMENTS, CHECKOUT],
-    };
+    mockCoverPolicies.current = offered([PAYMENTS, CHECKOUT]);
     mockCreateOverride.mockRejectedValueOnce(
       serverRefusal(ONE_POLICY_OVERLAP_REFUSAL) as never,
     );
@@ -1587,10 +1583,7 @@ describe("CreateOnCallOverrideScreen offering the policies someone may cover", (
   });
 
   test("a refusal part way is shown, and Confirm again arranges only the rest", async (): Promise<void> => {
-    mockCoverPolicies.current = {
-      status: "offered",
-      policies: [PAYMENTS, CHECKOUT],
-    };
+    mockCoverPolicies.current = offered([PAYMENTS, CHECKOUT]);
     mockCreateOverride
       .mockResolvedValueOnce(undefined)
       .mockRejectedValueOnce(new Error("The server is busy."));
@@ -1625,7 +1618,7 @@ describe("CreateOnCallOverrideScreen offering the policies someone may cover", (
   });
 
   test("none of the policies allowed: locked, with the reason, as before", async (): Promise<void> => {
-    mockCoverPolicies.current = { status: "offered", policies: [] };
+    mockCoverPolicies.current = offered([]);
 
     await render(<CreateOnCallOverrideScreen />);
 
@@ -1654,7 +1647,7 @@ describe("CreateOnCallOverrideScreen offering the policies someone may cover", (
     mockProjects.current = [PROJECTS[1]!];
     holding("project-2", [LIMITED_TO_TEAM_LABEL]);
     mockRouteParams.current = prefill({ policies: [PAYMENTS, CHECKOUT] });
-    mockCoverPolicies.current = { status: "offered", policies: [CHECKOUT] };
+    mockCoverPolicies.current = offered([CHECKOUT]);
 
     await render(<CreateOnCallOverrideScreen />);
 
@@ -1679,19 +1672,24 @@ describe("CreateOnCallOverrideScreen offering the policies someone may cover", (
     mockProjects.current = [PROJECTS[1]!];
     holding("project-2", [LIMITED_TO_TEAM_LABEL]);
     mockRouteParams.current = prefill();
-    mockCoverPolicies.current = { status: "offered", policies: [] };
+    mockCoverPolicies.current = offered([]);
 
     await render(<CreateOnCallOverrideScreen />);
 
     expect(
       mockCoverPoliciesAsked[mockCoverPoliciesAsked.length - 1]!.shiftPolicies,
     ).toEqual([]);
-    expect(screen.getByTestId("override-locked")).toBeTruthy();
+    // Neither the shift's schedule nor a policy: that is the reason.
+    expect(
+      within(screen.getByTestId("override-locked")).getByText(
+        SCHEDULE_OVERRIDE_LIMITED_REASON,
+      ),
+    ).toBeTruthy();
   });
 
   test("someone over the whole project is not asked, and arranges a global override as before", async (): Promise<void> => {
     holding("project-1", [OVER_THE_WHOLE_PROJECT]);
-    mockCoverPolicies.current = { status: "offered", policies: [PAYMENTS] };
+    mockCoverPolicies.current = offered([PAYMENTS]);
 
     await render(<CreateOnCallOverrideScreen />);
 
@@ -1712,7 +1710,7 @@ describe("CreateOnCallOverrideScreen offering the policies someone may cover", (
 
   test("someone who may add no override at all is not asked: locked as before", async (): Promise<void> => {
     holding("project-1", [ONLY_READS]);
-    mockCoverPolicies.current = { status: "offered", policies: [PAYMENTS] };
+    mockCoverPolicies.current = offered([PAYMENTS]);
 
     await render(<CreateOnCallOverrideScreen />);
 
@@ -1749,6 +1747,348 @@ describe("CreateOnCallOverrideScreen offering the policies someone may cover", (
     await fireEvent.press(screen.getByTestId("submit-override"));
 
     expect(createdPolicyIds()).toEqual(["policy-variant"]);
+  });
+});
+
+/*
+ * ---------------------------------------------------------------------------
+ * #16273: opened from a schedule, the cover is for that schedule alone.
+ *
+ * Covering one shift on Secondary used to be a global override, so it also
+ * changed who Primary pages - and nobody finds out before Primary pages the
+ * wrong person. The two failures to pin down: a shift's cover that reaches
+ * another schedule without the person having picked that, and a schedule's
+ * cover sent to a server that would save it for every schedule.
+ * ---------------------------------------------------------------------------
+ */
+
+describe("CreateOnCallOverrideScreen for one schedule", () => {
+  beforeEach(() => {
+    mockCoverPolicies.current = offered([], true);
+    mockCoverPoliciesAsked.length = 0;
+    mockCreateOverride.mockReset();
+    mockCreateOverride.mockResolvedValue(undefined);
+    mockFindOverlapConflict.mockClear();
+    mockGoBack.mockClear();
+    mockUsersError.current = false;
+    mockProjects.current = [PROJECTS[1]!];
+    mockUsers.current = USERS;
+    mockUserId.current = ME;
+    mockRouteParams.current = prefill({
+      scheduleId: "schedule-secondary",
+      scheduleName: "Payments Secondary",
+      policies: [PAYMENTS],
+    });
+    clearAllProjectPermissions();
+    holding("project-2", [OVER_THE_WHOLE_PROJECT]);
+  });
+
+  afterEach(() => {
+    clearAllProjectPermissions();
+    mockCoverPolicies.current = { status: "unavailable" };
+  });
+
+  function lastAsked(): (typeof mockCoverPoliciesAsked)[number] {
+    return mockCoverPoliciesAsked[mockCoverPoliciesAsked.length - 1]!;
+  }
+
+  function segments(): Array<string> {
+    return within(screen.getByTestId("cover-scope"))
+      .getAllByRole("tab")
+      .map((segment: HostElement): string => {
+        return segment.props["accessibilityLabel"] as string;
+      });
+  }
+
+  function chosenSegment(): string {
+    return within(screen.getByTestId("cover-scope"))
+      .getAllByRole("tab")
+      .filter((segment: HostElement): boolean => {
+        return Boolean(segment.props["accessibilityState"]?.selected);
+      })
+      .map((segment: HostElement): string => {
+        return segment.props["accessibilityLabel"] as string;
+      })
+      .join(", ");
+  }
+
+  test("Get cover starts on the shift's schedule, says so, and sends that schedule alone", async (): Promise<void> => {
+    await render(<CreateOnCallOverrideScreen />);
+
+    expect(lastAsked()).toMatchObject({
+      projectId: "project-2",
+      enabled: true,
+      shiftPolicies: [PAYMENTS],
+      shiftScheduleId: "schedule-secondary",
+    });
+    expect(segments()).toEqual([
+      "This schedule",
+      "All policies",
+      "Specific policy",
+    ]);
+    expect(chosenSegment()).toBe("This schedule");
+    expect(screen.getByTestId("cover-scope-reach")).toHaveTextContent(
+      "Only Payments Secondary. Other schedules stay as they are.",
+    );
+    expect(
+      within(screen.getByTestId("override-preview")).getByText(
+        "Only on the schedule Payments Secondary.",
+      ),
+    ).toBeTruthy();
+
+    await pickTeammate();
+    await fireEvent.press(screen.getByTestId("submit-override"));
+
+    expect(mockCreateOverride).toHaveBeenCalledTimes(1);
+    expect(lastCreateInput().onCallDutyPolicyScheduleId).toBe(
+      "schedule-secondary",
+    );
+    expect("onCallDutyPolicyId" in lastCreateInput()).toBe(false);
+    expect(lastCreateInput().overrideUserId).toBe(ME);
+    expect(lastCreateInput().routeAlertsToUserId).toBe(TEAMMATE);
+  });
+
+  test("every policy is one tap away, and says it reaches the other schedules", async (): Promise<void> => {
+    await render(<CreateOnCallOverrideScreen />);
+
+    await fireEvent.press(screen.getByText("All policies"));
+
+    expect(chosenSegment()).toBe("All policies");
+    expect(
+      screen.getByText(
+        "Every schedule and every on-call policy, not only this schedule.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByTestId("override-preview-scope")).toBeNull();
+
+    await pickTeammate();
+    await fireEvent.press(screen.getByTestId("submit-override"));
+
+    expect("onCallDutyPolicyScheduleId" in lastCreateInput()).toBe(false);
+    expect("onCallDutyPolicyId" in lastCreateInput()).toBe(false);
+  });
+
+  test("so is the rotation: skipping turns on this schedule names it", async (): Promise<void> => {
+    await render(<CreateOnCallOverrideScreen />);
+
+    await fireEvent.press(screen.getByText("The rotation"));
+    await fireEvent.press(screen.getByTestId("submit-override"));
+
+    expect(lastCreateInput().routeAlertsToUserId).toBeNull();
+    expect(lastCreateInput().onCallDutyPolicyScheduleId).toBe(
+      "schedule-secondary",
+    );
+  });
+
+  test("Who's on call: taking over starts on that schedule, with the teammate's pages coming to me", async (): Promise<void> => {
+    mockRouteParams.current = {
+      projectId: "project-2",
+      scheduleId: "schedule-secondary",
+      scheduleName: "Payments Secondary",
+      initialDirection: "take-over",
+      initialCounterpart: { userId: TEAMMATE, name: "Priya Rao" },
+    };
+
+    await render(<CreateOnCallOverrideScreen />);
+
+    expect(screen.queryByTestId("prefilled-shift")).toBeNull();
+    expect(chosenSegment()).toBe("This schedule");
+
+    await fireEvent.press(screen.getByTestId("submit-override"));
+
+    expect(lastCreateInput().overrideUserId).toBe(TEAMMATE);
+    expect(lastCreateInput().routeAlertsToUserId).toBe(ME);
+    expect(lastCreateInput().onCallDutyPolicyScheduleId).toBe(
+      "schedule-secondary",
+    );
+  });
+
+  test("Cover for me names no schedule: nothing is asked, and every policy is covered as before", async (): Promise<void> => {
+    mockRouteParams.current = undefined;
+
+    await render(<CreateOnCallOverrideScreen />);
+
+    expect(lastAsked().enabled).toBe(false);
+    expect(segments()).toEqual(["All policies", "Specific policy"]);
+    expect(chosenSegment()).toBe("All policies");
+    expect(screen.queryByTestId("cover-scope-reach")).toBeNull();
+
+    await pickTeammate();
+    await fireEvent.press(screen.getByTestId("submit-override"));
+
+    expect("onCallDutyPolicyScheduleId" in lastCreateInput()).toBe(false);
+    expect("onCallDutyPolicyId" in lastCreateInput()).toBe(false);
+  });
+
+  // It would save the cover as a global override, so it is never sent one.
+  test("a server that does not name the schedule is sent no schedule, and the sheet says the cover reaches further", async (): Promise<void> => {
+    for (const answer of [
+      offered([PAYMENTS], false),
+      { status: "unavailable" } as CoverPoliciesState,
+    ]) {
+      mockCoverPolicies.current = answer;
+      mockCreateOverride.mockClear();
+
+      const { unmount } = await render(<CreateOnCallOverrideScreen />);
+
+      expect(segments()).toEqual(["All policies", "Specific policy"]);
+      expect(chosenSegment()).toBe("All policies");
+      expect(
+        screen.getByText(
+          "Every schedule and every on-call policy, not only this schedule.",
+        ),
+      ).toBeTruthy();
+
+      await pickTeammate();
+      await fireEvent.press(screen.getByTestId("submit-override"));
+
+      expect(mockCreateOverride).toHaveBeenCalledTimes(1);
+      expect("onCallDutyPolicyScheduleId" in lastCreateInput()).toBe(false);
+
+      await unmount();
+    }
+  });
+
+  test("while the server is asked, the teammate can be picked but nothing is confirmed", async (): Promise<void> => {
+    mockCoverPolicies.current = { status: "checking" };
+
+    const { rerender } = await render(<CreateOnCallOverrideScreen />);
+
+    expect(screen.getByTestId("cover-scope-checking")).toBeTruthy();
+    expect(screen.queryByTestId("cover-scope")).toBeNull();
+    expect(screen.queryByTestId("override-checking-policies")).toBeNull();
+
+    await pickTeammate();
+    await fireEvent.press(screen.getByTestId("submit-override"));
+
+    expect(mockCreateOverride).not.toHaveBeenCalled();
+
+    mockCoverPolicies.current = offered([], true);
+    await rerender(<CreateOnCallOverrideScreen />);
+    await fireEvent.press(screen.getByTestId("submit-override"));
+
+    expect(lastCreateInput().routeAlertsToUserId).toBe(TEAMMATE);
+    expect(lastCreateInput().onCallDutyPolicyScheduleId).toBe(
+      "schedule-secondary",
+    );
+  });
+
+  test("an overlap refusal is looked up on the schedule it is about", async (): Promise<void> => {
+    mockCreateOverride.mockRejectedValueOnce(
+      serverRefusal(EVERY_POLICY_OVERLAP_REFUSAL) as never,
+    );
+
+    await render(<CreateOnCallOverrideScreen />);
+
+    await pickTeammate();
+    await act(async (): Promise<void> => {
+      await fireEvent.press(screen.getByTestId("submit-override"));
+    });
+
+    expect(mockFindOverlapConflict).toHaveBeenCalledTimes(1);
+    expect(mockFindOverlapConflict.mock.calls[0]![0]).toMatchObject({
+      candidate: {
+        onCallDutyPolicyId: null,
+        onCallDutyPolicyScheduleId: "schedule-secondary",
+      },
+    });
+  });
+
+  test("a shift that exists only inside one policy is that policy's: no schedule, nothing to pick", async (): Promise<void> => {
+    mockRouteParams.current = prefill({
+      scheduleId: "schedule-secondary",
+      policyId: "policy-variant",
+    });
+
+    await render(<CreateOnCallOverrideScreen />);
+
+    expect(lastAsked().enabled).toBe(false);
+    expect(screen.queryByTestId("cover-scope")).toBeNull();
+
+    await pickTeammate();
+    await fireEvent.press(screen.getByTestId("submit-override"));
+
+    expect(lastCreateInput().onCallDutyPolicyId).toBe("policy-variant");
+    expect("onCallDutyPolicyScheduleId" in lastCreateInput()).toBe(false);
+  });
+
+  test("someone who may add no override at all is not asked about the schedule", async (): Promise<void> => {
+    clearAllProjectPermissions();
+    holding("project-2", [ONLY_READS]);
+
+    await render(<CreateOnCallOverrideScreen />);
+
+    expect(
+      mockCoverPoliciesAsked.some(
+        (asked: (typeof mockCoverPoliciesAsked)[number]): boolean => {
+          return asked.enabled;
+        },
+      ),
+    ).toBe(false);
+    expect(
+      within(screen.getByTestId("override-locked")).getByText(
+        GLOBAL_OVERRIDE_NOT_ALLOWED_REASON,
+      ),
+    ).toBeTruthy();
+  });
+
+  describe("for someone whose permission covers only some of it", () => {
+    beforeEach(() => {
+      clearAllProjectPermissions();
+      holding("project-2", [LIMITED_TO_TEAM_LABEL]);
+    });
+
+    test("the schedule alone: said in place of a choice, and covered", async (): Promise<void> => {
+      await render(<CreateOnCallOverrideScreen />);
+
+      expect(screen.queryByTestId("override-locked")).toBeNull();
+      expect(
+        within(screen.getByTestId("cover-scope-only")).getByText(
+          "This schedule",
+        ),
+      ).toBeTruthy();
+      expect(
+        within(screen.getByTestId("cover-scope")).queryAllByRole("tab"),
+      ).toEqual([]);
+      expect(screen.queryByTestId("cover-policies")).toBeNull();
+
+      await pickTeammate();
+      await fireEvent.press(screen.getByTestId("submit-override"));
+
+      expect(lastCreateInput().onCallDutyPolicyScheduleId).toBe(
+        "schedule-secondary",
+      );
+    });
+
+    test("the schedule and some policies: the schedule first, the policies ticked one override each, never every policy", async (): Promise<void> => {
+      mockCoverPolicies.current = offered([PAYMENTS, CHECKOUT], true);
+
+      await render(<CreateOnCallOverrideScreen />);
+
+      expect(segments()).toEqual(["This schedule", "Specific policy"]);
+      expect(chosenSegment()).toBe("This schedule");
+      expect(screen.queryByTestId("cover-policies")).toBeNull();
+
+      await fireEvent.press(screen.getByText("Specific policy"));
+
+      expect(screen.getByTestId("cover-policies")).toBeTruthy();
+
+      await pickTeammate();
+      await fireEvent.press(screen.getByTestId("submit-override"));
+
+      expect(
+        mockCreateOverride.mock.calls.map(
+          (call: Array<unknown>): Array<string | undefined> => {
+            const input: CreateOverrideInput = call[0] as CreateOverrideInput;
+
+            return [input.onCallDutyPolicyId, input.onCallDutyPolicyScheduleId];
+          },
+        ),
+      ).toEqual([
+        [PAYMENTS.policyId, undefined],
+        [CHECKOUT.policyId, undefined],
+      ]);
+    });
   });
 });
 
@@ -2082,7 +2422,7 @@ describe("CreateOnCallOverrideScreen for someone who manages their own team's ov
         labelIds: [{ _type: "ObjectID", value: "label-team-a" }],
       }),
     ]);
-    mockCoverPolicies.current = { status: "offered", policies: [PAYMENTS] };
+    mockCoverPolicies.current = offered([PAYMENTS]);
 
     await render(<CreateOnCallOverrideScreen />);
 

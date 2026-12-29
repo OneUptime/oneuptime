@@ -32,6 +32,7 @@ import {
 } from "../hooks/useCoverPolicies";
 import {
   GLOBAL_OVERRIDE_LIMITED_REASON,
+  SCHEDULE_OVERRIDE_LIMITED_REASON,
   getGlobalOverrideLockReason,
   type GlobalOverrideAccess,
 } from "../oncall/globalOverrideAccess";
@@ -72,6 +73,7 @@ import {
   type OverrideWindow,
   type ScheduledWindowPreset,
 } from "../oncall/overrideDraft";
+import { describeScheduleScope } from "../oncall/overrideScope";
 import type {
   CreateOnCallOverrideParams,
   OnCallStackParamList,
@@ -87,6 +89,18 @@ type CreateOverrideRouteProp = RouteProp<
   OnCallStackParamList,
   "CreateOnCallOverride"
 >;
+
+/*
+ * What the cover applies to: the schedule the sheet was opened from, every
+ * policy in the project, or policies picked one by one.
+ */
+type CoverScope = "schedule" | "all" | "specific";
+
+const COVER_SCOPE_LABELS: Readonly<Record<CoverScope, string>> = {
+  schedule: "This schedule",
+  all: "All policies",
+  specific: "Specific policy",
+};
 
 /**
  * The shift window a "Get cover" tap carried in, or null when the sheet was
@@ -132,13 +146,16 @@ export function readPrefilledWindow(
  * that shift's window already known, and then the sheet covers exactly that
  * shift (from now, if it has already started) and asks only who takes it.
  *
- * The cover it arranges applies to every on-call policy in the project,
- * which takes a permission to add overrides over the whole project. For
- * someone whose permission covers only some policies, the sheet offers the
- * policies the server says they may cover instead, and arranges the cover
- * on each one ticked. For someone who may cover none of them, or may add no
- * override at all, it says why in place of the form, before anything is
- * chosen.
+ * Opened from a schedule - a shift's "Get cover", or Who's on call - the
+ * cover is for that schedule alone unless they pick otherwise (#16273):
+ * covering one shift on Secondary must not change who Primary pages.
+ * Opened from "Cover for me", it applies to every on-call policy in the
+ * project, which takes a permission to add overrides over the whole
+ * project. For someone whose permission covers only some policies, the
+ * sheet offers what the server says they may cover instead, and arranges
+ * the cover on each policy ticked. For someone who may cover none of it, or
+ * may add no override at all, it says why in place of the form, before
+ * anything is chosen.
  *
  * For someone who manages the user overrides of their own teams' people
  * only, the teammate is picked from those teams' people, and the picker
@@ -193,9 +210,8 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
   const [scheduledWindow, setScheduledWindow] = useState<OverrideWindow>(() => {
     return createDefaultScheduledWindow(Date.now());
   });
-  const [policyScopeMode, setPolicyScopeMode] = useState<"all" | "specific">(
-    "all",
-  );
+  // What they picked, or null: the narrowest of what is offered.
+  const [pickedScope, setPickedScope] = useState<CoverScope | null>(null);
   const [selectedPolicyId, setSelectedPolicyId] = useState<string | null>(null);
   const [selectablePolicies, setSelectablePolicies] = useState<CoverPolicy[]>(
     [],
@@ -215,42 +231,87 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
   const [conflict, setConflict] = useState<OnCallOverrideItem | null>(null);
 
   /*
-   * Cover for a policy-variant shift names its policy. Every other cover
-   * arranged here is global - it applies to every on-call policy in the
-   * project - and takes a permission to add overrides over the whole
-   * project (oncall/globalOverrideAccess). For someone whose permission
-   * covers only some policies, the sheet asks the server which they may
-   * cover - of the shift's policies from Get cover, else of the project's -
-   * and offers those, one override on each (useCoverPolicies). Where it
-   * allows none, or cannot say (a server older than the question), and for
-   * someone who may add no override at all, the server would refuse the
-   * cover on Confirm, so the sheet says why in place of the form.
+   * Cover for a policy-variant shift names its policy. A global one applies
+   * to every on-call policy in the project, and takes a permission to add
+   * overrides over the whole project (oncall/globalOverrideAccess). For
+   * someone whose permission covers only some policies, the sheet asks the
+   * server which they may cover - of the shift's policies from Get cover,
+   * else of the project's - and offers those, one override on each
+   * (useCoverPolicies). Where it allows none, or cannot say (a server older
+   * than the question), and for someone who may add no override at all, the
+   * server would refuse the cover on Confirm, so the sheet says why in place
+   * of the form.
    */
   const globalOverrideAccess: GlobalOverrideAccess =
     useGlobalOverrideAccess(projectId);
   const isOnSomePolicies: boolean =
     !prefill?.policyId && globalOverrideAccess === "limited";
+
+  /*
+   * The schedule the sheet was opened from, which the cover starts on.
+   * Everyone who may add an override asks the server about it: one older
+   * than overrides for one schedule would save the cover as a global
+   * override, so it is offered only where the server names it.
+   */
+  const scheduleId: string | null =
+    !prefill?.policyId && globalOverrideAccess !== "not-allowed"
+      ? prefill?.scheduleId ?? null
+      : null;
   const coverPolicies: CoverPoliciesState = useCoverPolicies({
     projectId,
     // A shift of another project is refused on Confirm, whatever it offers.
-    enabled: isOnSomePolicies && (!prefill || prefill.projectId === projectId),
+    enabled:
+      (isOnSomePolicies || Boolean(scheduleId)) &&
+      (!prefill || prefill.projectId === projectId),
     shiftPolicies: prefill ? prefill.policies ?? [] : undefined,
+    shiftScheduleId: scheduleId,
   });
   const offeredPolicies: CoverPolicy[] =
-    coverPolicies.status === "offered" ? coverPolicies.policies : [];
-  const isCheckingPolicies: boolean =
-    isOnSomePolicies && coverPolicies.status === "checking";
+    isOnSomePolicies && coverPolicies.status === "offered"
+      ? coverPolicies.policies
+      : [];
+  const isOnSchedule: boolean =
+    coverPolicies.status === "offered" && coverPolicies.isOnSchedule;
+  const isCheckingScopes: boolean = coverPolicies.status === "checking";
 
   let lockReason: string | null = null;
 
   if (isOnSomePolicies) {
-    lockReason =
-      offeredPolicies.length > 0 || isCheckingPolicies
-        ? null
-        : GLOBAL_OVERRIDE_LIMITED_REASON;
+    if (!isOnSchedule && offeredPolicies.length === 0 && !isCheckingScopes) {
+      lockReason =
+        scheduleId && coverPolicies.status === "offered"
+          ? SCHEDULE_OVERRIDE_LIMITED_REASON
+          : GLOBAL_OVERRIDE_LIMITED_REASON;
+    }
   } else if (!prefill?.policyId) {
     lockReason = getGlobalOverrideLockReason(globalOverrideAccess);
   }
+
+  /*
+   * What the cover may apply to, the narrowest first: the schedule it was
+   * opened from, then every policy, or the policies one by one. A
+   * policy-variant shift is its policy's, with nothing to pick.
+   */
+  const offeredScopes: CoverScope[] = [];
+
+  if (isOnSchedule) {
+    offeredScopes.push("schedule");
+  }
+
+  if (!prefill?.policyId && !isOnSomePolicies) {
+    offeredScopes.push("all", "specific");
+  } else if (offeredPolicies.length > 0) {
+    offeredScopes.push("specific");
+  }
+
+  const scope: CoverScope | null =
+    pickedScope && offeredScopes.includes(pickedScope)
+      ? pickedScope
+      : offeredScopes[0] ?? null;
+
+  // The policies are ticked for someone limited to them, and picked from by anyone else.
+  const isTickingPolicies: boolean = isOnSomePolicies && scope === "specific";
+  const isPickingPolicy: boolean = !isOnSomePolicies && scope === "specific";
 
   // The offered policies unticked: every one is ticked to start with.
   const [untickedPolicyIds, setUntickedPolicyIds] = useState<string[]>([]);
@@ -274,12 +335,12 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
    * the server refuses cover from or for anybody else, so the picker offers
    * only the accepted members of the teams that give them the permission,
    * and says which teams above the list (oncall/overrideTeamAccess). Asked
-   * as the cover is added: global, or on a policy. Everyone else picks from
-   * the whole project, as before.
+   * as the cover is added: global, or on a policy or a schedule. Everyone
+   * else picks from the whole project, as before.
    */
   const teamLimit: OverrideTeamLimit | null = useOverrideTeamLimits(projectId)(
     "create",
-    !prefill?.policyId && !isOnSomePolicies && policyScopeMode !== "specific",
+    scope === "all",
   );
   const teamPeople: OverrideTeamPeopleState = useOverrideTeamPeople({
     projectId,
@@ -316,7 +377,7 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
       setIsPickerOpen(false);
       setError(null);
       setUntickedPolicyIds([]);
-      setPolicyScopeMode("all");
+      setPickedScope(null);
       setSelectedPolicyId(null);
       setSelectablePolicies([]);
     }
@@ -339,24 +400,17 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
     scheduleMode,
     scheduledStartMs,
     scheduledEndMs,
-    policyScopeMode,
+    scope,
     selectedPolicyId,
     prefill,
   ]);
 
   /*
    * Optional policy targeting for responders with global override access:
-   * policies are loaded lazily only if they switch from "All policies" to
-   * "Specific policy".
+   * policies are loaded lazily only if they switch to "Specific policy".
    */
-  const canSelectOptionalPolicy: boolean =
-    !prefill?.policyId && !isOnSomePolicies && !lockReason;
   useEffect((): (() => void) | void => {
-    if (
-      !canSelectOptionalPolicy ||
-      policyScopeMode !== "specific" ||
-      !projectId
-    ) {
+    if (!isPickingPolicy || !projectId) {
       return;
     }
 
@@ -396,7 +450,7 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
     return () => {
       cancelled = true;
     };
-  }, [canSelectOptionalPolicy, policyScopeMode, projectId, policyFetchNonce]);
+  }, [isPickingPolicy, projectId, policyFetchNonce]);
 
   const useRotation: boolean =
     direction === "cover-me" && coverChoice === "rotation";
@@ -405,12 +459,28 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
     ? counterpart.name || counterpart.email
     : "a teammate";
 
-  const selectedOptionalPolicy: CoverPolicy | undefined =
-    policyScopeMode === "specific" && selectedPolicyId
-      ? selectablePolicies.find((policy: CoverPolicy) => {
-          return policy.policyId === selectedPolicyId;
-        })
-      : undefined;
+  // The line under the preview when the cover is not for every policy.
+  let scopeSentence: string | null = null;
+
+  if (scope === "schedule") {
+    scopeSentence = prefill?.scheduleName
+      ? `${describeScheduleScope(prefill.scheduleName)}.`
+      : "Only on this schedule.";
+  } else if (isTickingPolicies && pickedPolicies.length > 0) {
+    scopeSentence = describePolicyScope(
+      pickedPolicies.map((policy: CoverPolicy): string => {
+        return policy.policyName;
+      }),
+    );
+  } else if (isPickingPolicy) {
+    const picked: CoverPolicy | undefined = selectablePolicies.find(
+      (policy: CoverPolicy): boolean => {
+        return policy.policyId === selectedPolicyId;
+      },
+    );
+
+    scopeSentence = picked ? describePolicyScope([picked.policyName]) : null;
+  }
 
   const activeWindow: OverrideWindow | null =
     prefilledWindow ?? (scheduleMode === "later" ? scheduledWindow : null);
@@ -528,21 +598,11 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
       return;
     }
 
-    if (
-      canSelectOptionalPolicy &&
-      policyScopeMode === "specific" &&
-      !selectedPolicyId
-    ) {
+    if (isPickingPolicy && !selectedPolicyId) {
       setError("Choose an on-call policy, or switch back to All policies.");
       errorFeedback();
       return;
     }
-
-    const effectivePolicyId: string | null =
-      prefill?.policyId ??
-      (canSelectOptionalPolicy && policyScopeMode === "specific"
-        ? selectedPolicyId
-        : null);
 
     const result: BuildOverrideResult = buildOverrideRequest(
       {
@@ -552,7 +612,9 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
         useRotation,
         durationHours,
         window: activeWindow,
-        onCallDutyPolicyId: effectivePolicyId,
+        onCallDutyPolicyScheduleId: scope === "schedule" ? scheduleId : null,
+        onCallDutyPolicyId:
+          prefill?.policyId ?? (isPickingPolicy ? selectedPolicyId : null),
       },
       currentUserId,
       Date.now(),
@@ -586,7 +648,7 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
       return;
     }
 
-    if (isOnSomePolicies && pickedPolicies.length === 0) {
+    if (isTickingPolicies && pickedPolicies.length === 0) {
       setError("Tick at least one on-call policy.");
       errorFeedback();
       return;
@@ -596,7 +658,7 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
     let failedPolicyId: string | null = result.input.onCallDutyPolicyId || null;
 
     try {
-      if (isOnSomePolicies) {
+      if (isTickingPolicies) {
         // One override on each policy ticked, one after another.
         for (const policy of pickedPolicies) {
           if (savedPolicyIds.current.has(policy.policyId)) {
@@ -647,6 +709,8 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
               overrideUserId: result.input.overrideUserId,
               routeAlertsToUserId: result.input.routeAlertsToUserId,
               onCallDutyPolicyId: failedPolicyId,
+              onCallDutyPolicyScheduleId:
+                result.input.onCallDutyPolicyScheduleId,
               startsAt: result.input.startsAt,
               endsAt: result.input.endsAt,
             },
@@ -695,10 +759,11 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
   ) : null;
 
   /*
-   * Asking the server which policies they may cover: the shift being
-   * covered, if there is one, and a line saying so - nothing to choose yet.
+   * Asking the server what someone limited to some policies may cover: the
+   * shift being covered, if there is one, and a line saying so - nothing to
+   * choose yet. Anybody else can already say who covers while it answers.
    */
-  if (isCheckingPolicies) {
+  if (isOnSomePolicies && isCheckingScopes) {
     return (
       <ScrollView
         testID="create-override-scroll"
@@ -717,7 +782,7 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
         <Banner
           testID="override-checking-policies"
           tone="info"
-          message="Checking which on-call policies you can arrange cover on…"
+          message="Checking where you can arrange cover…"
           style={prefilledShiftCard ? { marginTop: spacing.xxl } : undefined}
         />
       </ScrollView>
@@ -980,26 +1045,51 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
           )}
         </View>
 
-        {canSelectOptionalPolicy ? (
-          <View
-            testID="optional-policy-scope"
-            style={{ marginTop: spacing.xxl }}
-          >
+        {scheduleId && isCheckingScopes ? (
+          <View testID="cover-scope-checking" style={{ marginTop: spacing.xxl }}>
             <SectionHeader title="Applies to" />
-            <SegmentedControl<"all" | "specific">
-              style={{ marginHorizontal: 0, marginTop: 0, marginBottom: 0 }}
-              segments={[
-                { key: "all", label: "All policies" },
-                { key: "specific", label: "Specific policy" },
-              ]}
-              selected={policyScopeMode}
-              onSelect={(mode: "all" | "specific") => {
-                selectionFeedback();
-                setPolicyScopeMode(mode);
-                setError(null);
-              }}
-            />
-            {policyScopeMode === "specific" ? (
+            <AppText variant="footnote" tone="secondary">
+              Checking where you can arrange cover…
+            </AppText>
+          </View>
+        ) : offeredScopes.length > 1 || scope === "schedule" ? (
+          <View testID="cover-scope" style={{ marginTop: spacing.xxl }}>
+            <SectionHeader title="Applies to" />
+            {offeredScopes.length > 1 ? (
+              <SegmentedControl<CoverScope>
+                style={{ marginHorizontal: 0, marginTop: 0, marginBottom: 0 }}
+                segments={offeredScopes.map(
+                  (key: CoverScope): { key: CoverScope; label: string } => {
+                    return { key: key, label: COVER_SCOPE_LABELS[key] };
+                  },
+                )}
+                selected={scope as CoverScope}
+                onSelect={(key: CoverScope) => {
+                  selectionFeedback();
+                  setPickedScope(key);
+                  setError(null);
+                }}
+              />
+            ) : (
+              <Card testID="cover-scope-only" padding={spacing.md + 2}>
+                <AppText variant="headline">
+                  {COVER_SCOPE_LABELS.schedule}
+                </AppText>
+              </Card>
+            )}
+            {scheduleId && scope !== "specific" ? (
+              <AppText
+                testID="cover-scope-reach"
+                variant="footnote"
+                tone="secondary"
+                style={{ marginTop: spacing.sm, marginHorizontal: spacing.xs }}
+              >
+                {scope === "schedule"
+                  ? `Only ${prefill?.scheduleName || "this schedule"}. Other schedules stay as they are.`
+                  : "Every schedule and every on-call policy, not only this schedule."}
+              </AppText>
+            ) : null}
+            {isPickingPolicy ? (
               <View style={{ marginTop: spacing.md, gap: spacing.sm }}>
                 {isLoadingSelectablePolicies ? (
                   <AppText variant="footnote" tone="secondary">
@@ -1089,7 +1179,7 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
           </View>
         ) : null}
 
-        {isOnSomePolicies && offeredPolicies.length > 0 ? (
+        {isTickingPolicies ? (
           <View testID="cover-policies" style={{ marginTop: spacing.xxl }}>
             <SectionHeader
               title={
@@ -1476,27 +1566,14 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
           <AppText variant="title3" style={{ marginTop: spacing.sm }}>
             {previewSentence}
           </AppText>
-          {isOnSomePolicies && pickedPolicies.length > 0 ? (
+          {scopeSentence ? (
             <AppText
-              testID="override-preview-policies"
+              testID="override-preview-scope"
               variant="subhead"
               tone="secondary"
               style={{ marginTop: spacing.xs }}
             >
-              {describePolicyScope(
-                pickedPolicies.map((policy: CoverPolicy): string => {
-                  return policy.policyName;
-                }),
-              )}
-            </AppText>
-          ) : selectedOptionalPolicy ? (
-            <AppText
-              testID="override-preview-policies"
-              variant="subhead"
-              tone="secondary"
-              style={{ marginTop: spacing.xs }}
-            >
-              {describePolicyScope([selectedOptionalPolicy.policyName])}
+              {scopeSentence}
             </AppText>
           ) : null}
           {endsAtLabel ? (
@@ -1546,7 +1623,7 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
           testID="submit-override"
           label="Confirm coverage"
           icon="checkmark-circle-outline"
-          loading={overrides.isCreating}
+          loading={overrides.isCreating || isCheckingScopes}
           onPress={onSubmit}
           style={{ marginTop: spacing.xl }}
         />
