@@ -223,8 +223,6 @@ const NOTICES: Record<string, NoticeEntry> = {
   },
   "packages/App/FeatureSet/Dashboard/src/Pages/Monitor/Settings/MonitorProbes.tsx":
     { count: 1, why: WHY.copy },
-  "packages/App/FeatureSet/Dashboard/src/Pages/Monitor/Settings/MonitorTemplatesView.tsx":
-    { count: 1, why: WHY.report },
   "packages/App/FeatureSet/Dashboard/src/Pages/Runbook/View/ExecutionView.tsx":
     { count: 1, why: WHY.error },
   "packages/App/FeatureSet/Dashboard/src/Pages/Runbook/View/Index.tsx": {

@@ -12,7 +12,7 @@ Eine Monitorvorlage ist eine gespeicherte Monitorkonfiguration (ein Typ, Kriteri
 
 ## So funktionieren Vorlagen
 
-Eine Vorlage überwacht selbst nichts. Monitore werden aus ihr erstellt oder mit ihr verknüpft, und die Seite der Vorlage listet sie als **Verknüpfte Monitore** auf. Wenn Sie die Vorlage ändern, ändert sich an diesen Monitoren nichts, bis Sie synchronisieren: Jede Synchronisierungsschaltfläche kopiert einen Teil der Vorlage auf jeden verknüpften Monitor, und geschützte Felder behalten den eigenen Wert jedes Monitors.
+Eine Vorlage überwacht selbst nichts. Monitore werden aus ihr erstellt oder mit ihr verknüpft, und die Seite der Vorlage listet sie als **Verknüpfte Monitore** auf. Wenn Sie die Vorlage ändern, ändert sich an diesen Monitoren nichts, bis Sie synchronisieren: Jede Synchronisierungsschaltfläche kopiert einen Teil der Vorlage auf jeden verknüpften Monitor. Was ein Monitor überwacht, etwa seine Adresse, bleibt sein eigenes, ebenso die Felder, die Sie schützen.
 
 ```mermaid title="Eine Vorlage und ihre verknüpften Monitore"
 flowchart TB
@@ -56,7 +56,7 @@ Die Vorlage wird der Liste hinzugefügt. Öffnen Sie sie, um ihre Seite mit eine
 ## Monitore aus einer Vorlage erstellen
 
 - **Neuer Monitor.** Klicken Sie in der Liste in der Zeile der Vorlage auf **Monitor erstellen** oder auf ihrer Seite auf **Überwachung aus Vorlage erstellen**. **Monitor erstellen** öffnet sich mit dem Typ und den Einstellungen der Vorlage; ändern Sie, was nötig ist, und erstellen Sie ihn dann. Der neue Monitor ist mit der Vorlage verknüpft.
-- **Monitore, die Sie schon haben.** Klicken Sie unter **Verknüpfte Monitore** auf **Bestehende Monitore verknüpfen** und wählen Sie sie aus. Ist **Kriterien und Intervall der Vorlage verwenden** eingeschaltet, übernehmen sie beim Verknüpfen die Kriterien, das Intervall und die Sondenübereinstimmung der Vorlage; ausgeschaltet behalten sie ihre Einstellungen, bis Sie synchronisieren. Ein Monitor, der mit einer anderen Vorlage verknüpft ist, wechselt zu dieser.
+- **Monitore, die Sie schon haben.** Klicken Sie unter **Verknüpfte Monitore** auf **Bestehende Monitore verknüpfen** und wählen Sie sie aus. Ist **Kriterien und Intervall der Vorlage verwenden** eingeschaltet, übernehmen sie beim Verknüpfen die Kriterien, das Intervall und die Sondenübereinstimmung der Vorlage; ausgeschaltet behalten sie ihre Einstellungen, bis Sie synchronisieren. In beiden Fällen behält jeder, was er überwacht, etwa seine Adresse. Ein Monitor, der mit einer anderen Vorlage verknüpft ist, wechselt zu dieser.
 
 Werte, die unter **Standardwerte für benutzerdefinierte Felder** gesetzt sind, werden in jeden aus der Vorlage erstellten Monitor geschrieben, auch in Monitore, die Regeln für den automatischen Import und Warnungsrichtlinien aus ihr erstellen.
 
@@ -66,16 +66,27 @@ Eine Vorlage zu bearbeiten ändert nur die Vorlage. Um eine Änderung auf die ve
 
 | Schaltfläche | Kopiert auf jeden verknüpften Monitor | Lässt unverändert |
 | --- | --- | --- |
-| **Kriterien mit verknüpften Monitoren synchronisieren** | Die Kriterien und die Schritteinstellungen, etwa Ziele und Anfrageoptionen, außer geschützten Feldern | Das Überwachungsintervall, die minimale Sondenübereinstimmung, den Namen, die Beschreibung, die Beschriftungen und die Werte benutzerdefinierter Felder |
+| **Kriterien mit verknüpften Monitoren synchronisieren** | Die Kriterien und die Schritteinstellungen, etwa Anfrage-Header und Zeitlimits, außer geschützten Feldern | Was jeder Monitor überwacht, das Überwachungsintervall, die minimale Sondenübereinstimmung, den Namen, die Beschreibung, die Beschriftungen und die Werte benutzerdefinierter Felder |
 | **Intervall mit verknüpften Monitoren synchronisieren** | Das Überwachungsintervall und die minimale Sondenübereinstimmung | Die Kriterien, den Namen, die Beschreibung, die Beschriftungen und die Werte benutzerdefinierter Felder |
 | **Beschriftungen mit verknüpften Monitoren synchronisieren** | Die Beschriftungen, und sonst nichts | Alles andere |
 | **Benutzerdefinierte Felder mit verknüpften Monitoren synchronisieren** | Die benutzerdefinierten Felder, für die die Vorlage einen Standardwert hat, anstelle dessen, was jeder Monitor hatte | Benutzerdefinierte Felder, die die Vorlage leer lässt, und alles andere |
 
-Um einen einzelnen Monitor zu synchronisieren, klicken Sie in seiner Zeile unter **Verknüpfte Monitore** auf **Aus Vorlage synchronisieren**. Das kopiert die Kriterien und Schritteinstellungen (außer geschützten Feldern), das Überwachungsintervall, die minimale Sondenübereinstimmung und die Beschriftungen und lässt den Namen, die Beschreibung und die Werte benutzerdefinierter Felder des Monitors unverändert. Um einen Monitor zu trennen, siehe [Verknüpfung von Monitoren mit einer Vorlage aufheben](#verknüpfung-von-monitoren-mit-einer-vorlage-aufheben).
+Um einen einzelnen Monitor zu synchronisieren, klicken Sie in seiner Zeile unter **Verknüpfte Monitore** auf **Aus Vorlage synchronisieren**. Das kopiert die Kriterien und Schritteinstellungen (außer geschützten Feldern), das Überwachungsintervall, die minimale Sondenübereinstimmung und die Beschriftungen und lässt das, was der Monitor überwacht, seinen Namen, seine Beschreibung und die Werte seiner benutzerdefinierten Felder unverändert. Um einen Monitor zu trennen, siehe [Verknüpfung von Monitoren mit einer Vorlage aufheben](#verknüpfung-von-monitoren-mit-einer-vorlage-aufheben).
 
-Nach einer Synchronisierung nennt eine Zusammenfassung, wie viele Monitore aktualisiert wurden. **Teilweise synchronisiert** bedeutet, dass einige verknüpfte Monitore noch die vorherige Konfiguration haben, meist weil Ihre Berechtigungen sie nicht abdecken.
+Was ein Monitor überwacht, ist seine Adresse mit ihrem Port oder die Domain, die Datenbank, der Host oder der Cluster, um den es geht. In der Bestätigung einer Synchronisierung ist **Behalten, was jeder Monitor überwacht** eingeschaltet; schalten Sie es aus, um auch das Ziel der Vorlage auf die Monitore zu kopieren, zum Beispiel wenn alle eine neue Adresse prüfen sollen.
+
+Eine Synchronisierung aller verknüpften Monitore läuft auf dem Server und zeigt ihren Fortschritt: wie viele Monitore aktualisiert wurden, wie viele bereits aktuell waren, was ausgelassen wurde und warum, und die offenen Vorfälle und Warnungen, die sie behoben hat. Das Schließen des Dialogs hält sie nicht an: Die Seite der Vorlage zeigt eine Synchronisierung, die noch läuft.
 
 Nimmt eine Synchronisierung die Kriterien weg, die einen offenen Vorfall oder eine offene Warnung eröffnet haben, wird dieser oder diese behoben, sofern sie sich automatisch beheben sollten: Ohne diese Kriterien könnte nichts sie mehr beheben. Ihre Zeitleiste nennt den Grund, und die Zusammenfassung sagt, wie viele behoben wurden. Dasselbe tut eine Synchronisierung, die die Kriterien behält, den Vorfall oder die Warnung aber aus ihnen herausnimmt. Ein Vorfall oder eine Warnung bleibt offen, solange die Kriterien der Vorlage ihn oder sie noch enthalten, und einer, der von Hand behoben werden soll, bleibt Ihnen überlassen. Bearbeiten Sie die Kriterien eines Monitors selbst, im Dashboard, über die API oder mit Terraform, geschieht dasselbe.
+
+### Sehen, welche Monitore abweichen
+
+Nach einer Änderung an der Vorlage oder an den eigenen Kriterien oder dem Intervall eines Monitors weichen beide voneinander ab. OneUptime sagt es, bis sie wieder gleich sind:
+
+- **Auf der Seite der Vorlage**, über der Karte mit den Kriterien oder dem Intervall: wie viele verknüpfte Monitore abweichen, ihre Namen, wenn es fünf oder weniger sind, und die Synchronisierungsschaltfläche.
+- **Auf der Seite des Monitors**, über seinen Kriterien unter **Kriterien** und über seinem Intervall unter **Sonden & Intervall**: der Name der Vorlage und **Aus Vorlage synchronisieren**, das nur diesen Teil auf diesen Monitor kopiert.
+
+Ein Monitor kann absichtlich abweichen, deshalb ändert sich nichts, bis Sie synchronisieren. Sein Name, seine Beschreibung, seine Beschriftungen, die Werte seiner benutzerdefinierten Felder und was er überwacht, zählen nicht als Unterschied.
 
 ## Monitore zu einer anderen Vorlage verschieben
 
@@ -97,7 +108,7 @@ Lassen Sie **Kriterien und Intervall der Vorlage verwenden** eingeschaltet, dami
 
 Was das Verschieben bewirkt:
 
-- Kriterien, Intervall und Sondenübereinstimmung der Monitore werden durch die der Vorlage ersetzt. Ein offener Vorfall oder eine offene Warnung, die ihre alten Kriterien automatisch beheben sollten, wird behoben, und die neuen Kriterien eröffnen einen neuen Vorfall oder eine neue Warnung, wenn das Problem noch besteht. Jeder Netzwerkgerät-Monitor überwacht weiter sein eigenes Gerät, und jeder Monitor, der eine Adresse oder URL prüft, prüft weiter die Adresse seines eigenen Geräts.
+- Kriterien, Intervall und Sondenübereinstimmung der Monitore werden durch die der Vorlage ersetzt. Ein offener Vorfall oder eine offene Warnung, die ihre alten Kriterien automatisch beheben sollten, wird behoben, und die neuen Kriterien eröffnen einen neuen Vorfall oder eine neue Warnung, wenn das Problem noch besteht. Jeder Monitor behält, was er überwacht, etwa seine Adresse, seine Datenbank oder sein Netzwerkgerät.
 - Namen, Beschreibungen, Statusverlauf, Beschriftungen, Eigentümer, Werte benutzerdefinierter Felder und Verknüpfungen zu Vorfällen bleiben unverändert.
 - Ein Monitor, den ein Import, eine Regel für den automatischen Import oder eine Netzwerk-Warnungsrichtlinie erstellt hat, behält die Vorlage, aus der er erstellt wurde. Diese Regel erstellt ihn nie wieder, und eine Warnungsrichtlinie gibt ihn frei: Sie löscht oder ersetzt ihn nicht mehr und gibt seinem Gerät keinen anderen Monitor, auch nicht, wenn die Richtlinie auf eine andere Vorlage umgestellt wird oder während sie ihre Monitore dorthin verschiebt.
 - Ein Gerät hat aus jeder Vorlage einen Monitor. Hat ein Gerät bereits einen aus der neuen Vorlage für es erstellten Monitor, wird sein anderer Monitor ausgelassen, und die Änderung nennt den, der im Weg ist: Löschen Sie einen der beiden und verschieben Sie dann erneut.
@@ -130,7 +141,7 @@ Um die Monitore stattdessen zu einer anderen Vorlage zu verschieben, verwenden S
 
 ## Werte pro Monitor behalten
 
-Eine Kriteriensynchronisierung kopiert auch Schritteinstellungen wie Ziele, Anfrage-Header und Zeitlimits, sofern Sie diese Felder nicht schützen. Schützen Sie ein Feld, damit jeder verknüpfte Monitor seinen eigenen Wert dafür behält.
+Eine Kriteriensynchronisierung kopiert auch Schritteinstellungen wie Anfrage-Header und Zeitlimits, sofern Sie diese Felder nicht schützen. Schützen Sie ein Feld, damit jeder verknüpfte Monitor seinen eigenen Wert dafür behält. Schützen Sie auch, was die Monitore überwachen, etwa **Monitor-Ziel**, wenn keine Synchronisierung es je ersetzen darf.
 
 :::steps
 ### Die Vorlage öffnen
@@ -167,7 +178,7 @@ Welche Optionen es gibt, hängt vom Monitortyp ab. Dazu gehören Ziele und Ports
 - Kriterien werden immer synchronisiert. Eine reine Kriteriensynchronisierung lässt das Überwachungsintervall, die Beschriftungen und andere Einstellungen auf Monitorebene unverändert.
 - Bestehende Vorlagen haben keine Feldausnahmen, bis Sie welche einrichten. Netzwerkgerät-Monitore behalten ihre eigene Gerätebindung weiterhin automatisch, und die Ping-, IP-, Port- und NTP-Monitore, die ein Import aus der Netzwerkerkennung für Geräte angelegt hat, prüfen weiter die eigene Adresse jedes Geräts. Die Website-, API- und SSL-Zertifikat-Monitore eines solchen Imports behalten die Adresse jedes Geräts als Host ihrer URL und übernehmen Schema, Port und Pfad der Vorlage.
 
-Bei Vorlagen mit mehreren Schritten werden geschützte Werte über die Schritt-IDs zugeordnet. Unabhängig erstellte einstufige Monitore können auch eine einstufige Vorlage erhalten. Lässt sich ein geschützter Schritt nicht zuordnen, wird die Synchronisierung abgelehnt, bevor ein Monitor aktualisiert wird, sodass ein neuer oder umsortierter Schritt nicht versehentlich das Ziel oder die Anmeldedaten eines anderen Schritts kopieren kann.
+Bei Vorlagen mit mehreren Schritten wird das, was jeder Monitor behält, über die Schritt-IDs zugeordnet. Unabhängig erstellte einstufige Monitore können auch eine einstufige Vorlage erhalten. Ein Monitor, dessen Schritte sich nicht zuordnen lassen, bleibt, wie er ist, und die Synchronisierung nennt ihn, sodass ein neuer oder umsortierter Schritt nicht versehentlich das Ziel oder die Anmeldedaten eines anderen Schritts kopieren kann.
 
 > [!IMPORTANT]
 > Bevor Sie den Monitortyp einer gespeicherten Vorlage ändern (mit **Monitor-Standardwerte bearbeiten**), entfernen Sie unter **Kriterien bearbeiten** die Ausnahmen, die für den neuen Typ nicht gelten. Alle Ausnahmen einer Vorlage müssen für ihren Monitortyp existieren.
@@ -195,6 +206,8 @@ Jeder Schritt einer Vorlage akzeptiert ein Array `doNotSyncFields` in seinem Obj
 
 Lassen Sie das Array weg oder setzen Sie es auf `[]`, um jede unterstützte Schritteinstellung zu synchronisieren. Nicht unterstützte Feldnamen und Felder, die für den Monitortyp der Vorlage nicht gelten, werden abgelehnt. Das Array der Vorlage steuert die Synchronisierung; solche Metadaten an einem verknüpften Monitor überschreiben es nicht.
 
+Eine Synchronisierung über die API (`POST /api/monitor-template/<template id>/sync-to-linked-monitors`, oder `/sync-to-monitor/<monitor id>` für einen Monitor) ersetzt auch, was die Monitore überwachen, sofern ihr Body nicht `"keepOwnTargets": true` enthält. Sie wird abgelehnt, bevor ein Monitor aktualisiert wird, wenn sich die Schritte eines Monitors nicht zuordnen lassen.
+
 :::details Feldnamen für doNotSyncFields, nach Monitortyp
 | Monitortyp | Feldnamen |
 | --- | --- |
@@ -218,12 +231,16 @@ Infrastruktur-Monitore (Kubernetes, Docker-Container, Host, Podman-Container, Pr
 
 ## Fehlerbehebung
 
-:::details Eine Synchronisierung meldet „Teilweise synchronisiert“
-Einige verknüpfte Monitore wurden nicht aktualisiert, meist weil Ihre Berechtigungen sie nicht abdecken. Bitten Sie jemanden, der jeden verknüpften Monitor aktualisieren darf, die Synchronisierung erneut auszuführen.
+:::details Ein verknüpfter Monitor tut nicht, was seine Vorlage sagt, etwa einen Vorfall eröffnen
+Der Monitor hat noch die Kriterien von vor der Änderung der Vorlage. Seine Seite **Kriterien** sagt es: Klicken Sie dort auf **Aus Vorlage synchronisieren**, oder synchronisieren Sie alle verknüpften Monitore auf der Seite der Vorlage.
 :::
 
-:::details Eine Synchronisierung schlägt fehl mit „a template step cannot be matched to an existing monitor step“
-Ein geschütztes Feld konnte keinem Schritt eines der Monitore zugeordnet werden, deshalb wurde die Synchronisierung angehalten, bevor einer von ihnen geändert wurde. Geben Sie den Schritten der Vorlage dieselben IDs wie den Schritten der Monitore, oder verwenden Sie eine einstufige Vorlage mit einstufigen Monitoren.
+:::details Eine Synchronisierung hat Monitore ausgelassen
+Der Dialog nennt jeden von ihnen und den Grund, meist weil Ihre Berechtigungen ihn nicht abdecken. Bitten Sie jemanden, der jeden verknüpften Monitor aktualisieren darf, die Synchronisierung erneut auszuführen: Was bereits aktuell ist, bleibt, wie es ist.
+:::
+
+:::details Eine Synchronisierung lässt einen Monitor aus mit „a template step cannot be matched to an existing monitor step“
+Der Monitor behält etwas Eigenes, und zu welchem seiner Schritte es gehört, ließ sich nicht feststellen, deshalb blieb er, wie er ist. Geben Sie den Schritten der Vorlage dieselben IDs wie den Schritten des Monitors, oder verwenden Sie eine einstufige Vorlage mit einstufigen Monitoren.
 :::
 
 :::details Die Synchronisierungsschaltflächen sind ausgegraut

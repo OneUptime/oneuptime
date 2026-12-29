@@ -12,7 +12,7 @@ Um modelo de monitor é uma configuração de monitor salva (um tipo, critérios
 
 ## Como os modelos funcionam
 
-Um modelo não vigia nada sozinho. Monitores são criados a partir dele, ou vinculados a ele, e a página do modelo os lista como **Monitores Vinculados**. Quando você altera o modelo, nada muda nesses monitores até você sincronizar: cada botão de sincronização copia uma parte do modelo para cada monitor vinculado, e os campos que você protege mantêm o valor próprio de cada monitor.
+Um modelo não vigia nada sozinho. Monitores são criados a partir dele, ou vinculados a ele, e a página do modelo os lista como **Monitores Vinculados**. Quando você altera o modelo, nada muda nesses monitores até você sincronizar: cada botão de sincronização copia uma parte do modelo para cada monitor vinculado. O que um monitor observa, como o endereço dele, continua sendo dele, assim como os campos que você protege.
 
 ```mermaid title="Um modelo e seus monitores vinculados"
 flowchart TB
@@ -56,7 +56,7 @@ O modelo é adicionado à lista. Abra-o para ver a página dele, com um cartão 
 ## Criar monitores a partir de um modelo
 
 - **Monitor novo.** Clique em **Criar monitor** na linha do modelo na lista, ou em **Criar Monitor a partir de Modelo** na página dele. **Criar monitor** abre com o tipo e as configurações do modelo preenchidos; altere o que precisar e crie. O monitor novo fica vinculado ao modelo.
-- **Monitores que você já tem.** Em **Monitores Vinculados**, clique em **Vincular Monitores Existentes** e escolha-os. Com **Usar os critérios e o intervalo do modelo** ligado, eles recebem os critérios, o intervalo e a concordância de sondas do modelo ao serem vinculados; desligado, eles mantêm as configurações até você sincronizar. Um monitor vinculado a outro modelo passa para este.
+- **Monitores que você já tem.** Em **Monitores Vinculados**, clique em **Vincular Monitores Existentes** e escolha-os. Com **Usar os critérios e o intervalo do modelo** ligado, eles recebem os critérios, o intervalo e a concordância de sondas do modelo ao serem vinculados; desligado, eles mantêm as configurações até você sincronizar. Nos dois casos, cada um mantém o que observa, como o próprio endereço. Um monitor vinculado a outro modelo passa para este.
 
 Os valores definidos em **Valores padrão de campos personalizados** são gravados em cada monitor criado a partir do modelo, inclusive nos monitores que as regras de importação automática e as políticas de alerta criam a partir dele.
 
@@ -66,16 +66,27 @@ Editar um modelo altera apenas o modelo. Para copiar uma alteração para os mon
 
 | Botão | Copia para cada monitor vinculado | Deixa como está |
 | --- | --- | --- |
-| **Sincronizar Critérios com Monitores Vinculados** | Os critérios e as configurações da etapa, como destinos e opções de requisição, exceto os campos protegidos | O intervalo de monitoramento, a concordância mínima de sondas, o nome, a descrição, os rótulos e os valores dos campos personalizados |
+| **Sincronizar Critérios com Monitores Vinculados** | Os critérios e as configurações da etapa, como cabeçalhos de requisição e tempos limite, exceto os campos protegidos | O que cada monitor observa, o intervalo de monitoramento, a concordância mínima de sondas, o nome, a descrição, os rótulos e os valores dos campos personalizados |
 | **Sincronizar Intervalo com Monitores Vinculados** | O intervalo de monitoramento e a concordância mínima de sondas | Os critérios, o nome, a descrição, os rótulos e os valores dos campos personalizados |
 | **Sincronizar Rótulos com Monitores Vinculados** | Os rótulos, e nada mais | Todo o resto |
 | **Sincronizar campos personalizados com os monitores vinculados** | Os campos personalizados para os quais o modelo tem um padrão, substituindo o que cada monitor tinha | Os campos personalizados que o modelo deixa em branco, e todo o resto |
 
-Para sincronizar um único monitor, clique em **Sincronizar a partir do Modelo** na linha dele em **Monitores Vinculados**. Isso copia os critérios e as configurações da etapa (exceto os campos protegidos), o intervalo de monitoramento, a concordância mínima de sondas e os rótulos, e deixa como estão o nome, a descrição e os valores dos campos personalizados do monitor. Para desconectar um monitor, veja [Desvincular monitores de um modelo](#desvincular-monitores-de-um-modelo).
+Para sincronizar um único monitor, clique em **Sincronizar a partir do Modelo** na linha dele em **Monitores Vinculados**. Isso copia os critérios e as configurações da etapa (exceto os campos protegidos), o intervalo de monitoramento, a concordância mínima de sondas e os rótulos, e deixa como estão o que o monitor observa, o nome, a descrição e os valores dos campos personalizados dele. Para desconectar um monitor, veja [Desvincular monitores de um modelo](#desvincular-monitores-de-um-modelo).
 
-Depois de uma sincronização, um resumo informa quantos monitores foram atualizados. **Sincronizado parcialmente** significa que alguns monitores vinculados ainda têm a configuração anterior, geralmente porque as suas permissões não os cobrem.
+O que um monitor observa é o endereço e a porta dele, ou o domínio, o banco de dados, o host ou o cluster de que ele trata. Na confirmação de uma sincronização, **Manter o alvo de cada monitor** está ligado; desligue para copiar também o alvo do modelo para os monitores, por exemplo quando todos devem verificar um novo endereço.
+
+Uma sincronização de todos os monitores vinculados é executada no servidor e mostra o progresso: quantos monitores foram atualizados, quantos já estavam atualizados, o que foi deixado de fora e por quê, e os incidentes e alertas abertos que ela resolveu. Fechar a caixa de diálogo não a interrompe: a página do modelo mostra uma sincronização que ainda está em andamento.
 
 Uma sincronização que retira os critérios que abriram um incidente ou alerta aberto o resolve quando ele estava configurado para se resolver sozinho, já que nada poderia resolvê-lo depois que esses critérios sumissem: a linha do tempo dele diz por quê, e o resumo diz quantos foram resolvidos. Uma sincronização que mantém os critérios, mas tira deles o incidente ou o alerta, faz o mesmo. Um incidente ou alerta continua aberto enquanto os critérios do modelo ainda o têm, e um configurado para ser resolvido manualmente fica a seu cargo. Editar você mesmo os critérios de um monitor, no painel, pela API ou com o Terraform, faz o mesmo.
+
+### Ver quais monitores são diferentes
+
+Depois de uma edição do modelo, ou dos critérios ou do intervalo do próprio monitor, os dois ficam diferentes. O OneUptime avisa até que voltem a ser iguais:
+
+- **Na página do modelo**, acima do cartão dos critérios ou do intervalo: quantos monitores vinculados são diferentes, os nomes deles quando são cinco ou menos, e o botão de sincronização.
+- **Na página do monitor**, acima dos critérios em **Critérios** e acima do intervalo em **Sondas e intervalo**: o nome do modelo e **Sincronizar a partir do Modelo**, que copia só essa parte para este monitor.
+
+Um monitor pode ser diferente de propósito, então nada muda até você sincronizar. O nome, a descrição, os rótulos, os valores dos campos personalizados e o que ele observa não contam como diferença.
 
 ## Mover monitores para outro modelo
 
@@ -97,7 +108,7 @@ Deixe **Usar os critérios e o intervalo do modelo** ligado, para que cada monit
 
 O que a movimentação faz:
 
-- Os critérios, o intervalo e a concordância de sondas dos monitores são substituídos pelos do modelo. Um incidente ou alerta aberto que os critérios antigos deles configuraram para se resolver sozinho é resolvido, e os novos critérios abrem um novo se o problema persistir. Cada monitor de dispositivo de rede continua observando o próprio dispositivo, e cada monitor de endereço ou URL continua verificando o endereço do próprio dispositivo.
+- Os critérios, o intervalo e a concordância de sondas dos monitores são substituídos pelos do modelo. Um incidente ou alerta aberto que os critérios antigos deles configuraram para se resolver sozinho é resolvido, e os novos critérios abrem um novo se o problema persistir. Cada monitor mantém o que observa, como o próprio endereço, banco de dados ou dispositivo de rede.
 - Nomes, descrições, histórico de status, rótulos, proprietários, valores dos campos personalizados e vínculos com incidentes continuam como estão.
 - Um monitor que uma importação, uma regra de importação automática ou uma política de alertas de rede criou mantém o modelo a partir do qual foi criado. Essa regra nunca volta a criá-lo, e uma política de alertas o libera: ela não o exclui nem o substitui mais, e não dá ao dispositivo dele nenhum outro monitor, nem quando a política passa a apontar para outro modelo nem enquanto move seus monitores para ele.
 - Um dispositivo tem um monitor de cada modelo. Quando um dispositivo já tem um monitor criado para ele a partir do novo modelo, o outro monitor dele fica de fora, e a alteração indica o que está atrapalhando: exclua um dos dois e mova de novo.
@@ -130,7 +141,7 @@ Para mover os monitores para outro modelo em vez disso, use **Mover para Outro M
 
 ## Manter valores próprios de cada monitor
 
-Uma sincronização de critérios também copia configurações da etapa, como destinos, cabeçalhos de requisição e tempos limite, a menos que você proteja esses campos. Proteja um campo para que cada monitor vinculado mantenha o próprio valor.
+Uma sincronização de critérios também copia configurações da etapa, como cabeçalhos de requisição e tempos limite, a menos que você proteja esses campos. Proteja um campo para que cada monitor vinculado mantenha o próprio valor. Proteja também o que os monitores observam, como **Alvo do monitor**, quando nenhuma sincronização puder substituí-lo.
 
 :::steps
 ### Abrir o modelo
@@ -167,7 +178,7 @@ As opções disponíveis dependem do tipo de monitor. Elas incluem destinos e po
 - Os critérios sempre são sincronizados. Uma sincronização só de critérios deixa como estão o intervalo de monitoramento, os rótulos e outras configurações no nível do monitor.
 - Modelos existentes não têm exclusões de campo até você configurá-las. Monitores de dispositivo de rede continuam mantendo automaticamente a própria vinculação ao dispositivo, e os monitores Ping, IP, Porta e NTP que uma importação da descoberta de rede criou para dispositivos continuam verificando o endereço de cada dispositivo. Os monitores de Site, API e Certificado SSL que ela criou mantêm o endereço de cada dispositivo como host da URL e usam o esquema, a porta e o caminho do modelo.
 
-Em modelos com várias etapas, os valores protegidos são associados pelos IDs das etapas. Monitores de etapa única criados de forma independente também podem receber um modelo de etapa única. Se uma etapa protegida não puder ser associada, a sincronização é rejeitada antes de qualquer monitor ser atualizado, para que uma etapa nova ou reordenada não copie por engano o destino ou as credenciais de outra etapa.
+Em modelos com várias etapas, o que cada monitor mantém é associado pelos IDs das etapas. Monitores de etapa única criados de forma independente também podem receber um modelo de etapa única. Um monitor cujas etapas não podem ser associadas fica como está, e a sincronização informa isso, para que uma etapa nova ou reordenada não copie por engano o destino ou as credenciais de outra etapa.
 
 > [!IMPORTANT]
 > Antes de alterar o tipo de monitor de um modelo salvo (com **Editar padrões do monitor**), remova em **Editar critérios** as exclusões que não se aplicam ao novo tipo. Todas as exclusões de um modelo precisam existir para o tipo de monitor dele.
@@ -195,6 +206,8 @@ Cada etapa de modelo aceita um array `doNotSyncFields` no seu objeto `MonitorSte
 
 Omita o array ou defina-o como `[]` para sincronizar todas as configurações de etapa compatíveis. Nomes de campo incompatíveis e campos que não se aplicam ao tipo de monitor do modelo são rejeitados. O array do modelo controla a sincronização; metadados desse tipo em um monitor vinculado não o substituem.
 
+Uma sincronização pela API (`POST /api/monitor-template/<template id>/sync-to-linked-monitors`, ou `/sync-to-monitor/<monitor id>` para um único monitor) também substitui o que os monitores observam, a menos que o corpo tenha `"keepOwnTargets": true`. Ela é rejeitada antes de qualquer monitor ser atualizado quando as etapas de um monitor não podem ser associadas.
+
 :::details Nomes de campo para doNotSyncFields, por tipo de monitor
 | Tipo de monitor | Nomes de campo |
 | --- | --- |
@@ -218,12 +231,16 @@ Os monitores de infraestrutura (Kubernetes, Contêiner Docker, Host, Contêiner 
 
 ## Solução de problemas
 
-:::details Uma sincronização diz "Sincronizado parcialmente"
-Alguns monitores vinculados não foram atualizados, geralmente porque as suas permissões não os cobrem. Peça a alguém que possa atualizar todos os monitores vinculados que execute a sincronização de novo.
+:::details Um monitor vinculado não faz o que o modelo dele diz, como abrir um incidente
+O monitor ainda tem os critérios de antes da edição do modelo. A página **Critérios** dele informa isso: clique em **Sincronizar a partir do Modelo** ali, ou sincronize todos os monitores vinculados na página do modelo.
 :::
 
-:::details Uma sincronização falha com "a template step cannot be matched to an existing monitor step"
-Um campo protegido não pôde ser associado a uma etapa de um dos monitores, então a sincronização parou antes de alterar qualquer um deles. Dê às etapas do modelo os mesmos IDs das etapas dos monitores, ou use um modelo de etapa única com monitores de etapa única.
+:::details Uma sincronização deixou monitores de fora
+A caixa de diálogo cita cada um e diz o motivo, geralmente porque as suas permissões não o cobrem. Peça a alguém que possa atualizar todos os monitores vinculados que execute a sincronização de novo: o que já está atualizado fica como está.
+:::
+
+:::details Uma sincronização deixa um monitor de fora com "a template step cannot be matched to an existing monitor step"
+O monitor mantém algo próprio, e não foi possível saber a qual das etapas dele isso pertence, então ele ficou como estava. Dê às etapas do modelo os mesmos IDs das etapas do monitor, ou use um modelo de etapa única com monitores de etapa única.
 :::
 
 :::details Os botões de sincronização estão esmaecidos
