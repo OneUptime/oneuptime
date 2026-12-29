@@ -428,6 +428,10 @@ x-common-runtime-variables: &common-runtime-variables
   CLOUD_CONNECT_AWS_ACCESS_KEY_ID: ${CLOUD_CONNECT_AWS_ACCESS_KEY_ID:-}
   CLOUD_CONNECT_AWS_SECRET_ACCESS_KEY: ${CLOUD_CONNECT_AWS_SECRET_ACCESS_KEY:-}
 
+  # Security Events > Connections: whether AWS Security Hub connections may sign
+  # in as this server's own AWS identity (see config.example.env).
+  SECURITY_EVENT_CONNECTIONS_ALLOW_SERVER_AWS_IDENTITY: ${SECURITY_EVENT_CONNECTIONS_ALLOW_SERVER_AWS_IDENTITY:-false}
+
   # GitHub App Configuration
   GITHUB_APP_ID: ${GITHUB_APP_ID}
   GITHUB_APP_NAME: ${GITHUB_APP_NAME}

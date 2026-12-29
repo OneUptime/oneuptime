@@ -234,7 +234,8 @@ pub(crate) fn job_uuid(ctx: &WorkerJobContext, key: &str) -> Option<Uuid> {
 pub struct SecurityDetectionAndOpsExecutor {
     deps: ExecutorDeps,
     project_llm: Option<Arc<dyn ProjectLlm>>,
-    connector_transport: Option<Arc<dyn ConnectorTransport>>,
+    /// One for all of its jobs: a poll goes on with the AWS session of the one before it.
+    connections: SecurityConnections,
 }
 
 impl std::fmt::Debug for SecurityDetectionAndOpsExecutor {
@@ -250,9 +251,9 @@ impl SecurityDetectionAndOpsExecutor {
     /// Creates a new SIEM detection and security-case ops executor.
     pub fn new(deps: ExecutorDeps) -> Self {
         Self {
+            connections: SecurityConnections::new(deps.clone()),
             deps,
             project_llm: None,
-            connector_transport: None,
         }
     }
 
@@ -267,16 +268,16 @@ impl SecurityDetectionAndOpsExecutor {
     #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn with_connector_transport(mut self, transport: Arc<dyn ConnectorTransport>) -> Self {
-        self.connector_transport = Some(transport);
+        self.connections = self.connections.with_transport(transport);
         self
     }
 
-    fn connections(&self) -> SecurityConnections {
-        let connections = SecurityConnections::new(self.deps.clone());
-        match &self.connector_transport {
-            Some(transport) => connections.with_transport(Arc::clone(transport)),
-            None => connections,
-        }
+    /// Signs in to AWS through `clouds`: a test's fake one.
+    #[cfg(any(test, feature = "testkit"))]
+    #[must_use]
+    pub fn with_clouds(mut self, clouds: ou_domain_core::cloud_savings::clouds::Clouds) -> Self {
+        self.connections = self.connections.with_clouds(clouds);
+        self
     }
 }
 
@@ -344,7 +345,7 @@ impl SecurityDetectionAndOpsExecutor {
             }
             "SecurityEvents:PollSecurityEventConnections" => {
                 let tick = self
-                    .connections()
+                    .connections
                     .enqueue_due_connections()
                     .await
                     .map_err(HandlerError::Failed)?;
@@ -362,7 +363,7 @@ impl SecurityDetectionAndOpsExecutor {
                         "A valid security event connection operation ID is required.".to_string(),
                     )
                 })?;
-                let connections = self.connections();
+                let connections = &self.connections;
                 if let Err(error) = connections.execute_run(run_id).await {
                     // What a run meets is written on it; this is what kept it from being read or
                     // locked. With no try left, its row says so, or it would look queued until it
@@ -658,7 +659,7 @@ impl SecurityDetectionAndOpsExecutor {
             "SecurityCases:CloseSourceAlerts" => {
                 // A closed case's alerts, closed where they came from (`SecurityCaseSourceAlerts`).
                 let summary = self
-                    .connections()
+                    .connections
                     .close_source_alerts(job_data(ctx), ctx.is_last_attempt())
                     .await
                     .map_err(HandlerError::Failed)?;

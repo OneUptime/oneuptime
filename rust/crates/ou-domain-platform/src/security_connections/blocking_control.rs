@@ -192,6 +192,7 @@ fn settings_with(
     provided.insert("apiToken".to_owned(), Value::String(api_token));
     let merged = merge_secrets(
         Provider::Cloudflare.definition(),
+        &stored.config,
         &stored.secrets,
         &provided,
     )

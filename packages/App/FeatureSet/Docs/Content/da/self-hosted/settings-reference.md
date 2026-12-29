@@ -916,6 +916,7 @@ På Kubernetes vises en indstilling, der er sat forskelligt for forskellige dele
 | `MICROSOFT_TEAMS_MEETINGS_APP_TENANT_ID` |  | text |  | `microsoftTeamsMeetingsApp.tenantId` | npm start / helm upgrade |
 | `CLOUD_CONNECT_AWS_ACCESS_KEY_ID` | Cloud &gt; Connect. | a secret |  | `cloudConnect.aws.accessKeyId` | npm start / helm upgrade |
 | `CLOUD_CONNECT_AWS_SECRET_ACCESS_KEY` |  | a secret |  | `cloudConnect.aws.secretAccessKey` | npm start / helm upgrade |
+| `SECURITY_EVENT_CONNECTIONS_ALLOW_SERVER_AWS_IDENTITY` | Whether AWS Security Hub connections (Security Events &gt; Connections) may sign in as this server's own AWS identity, so that no access key is stored. | true or false | `false` | `securityEventConnections.allowServerAwsIdentity` | npm start / helm upgrade |
 | `GITHUB_APP_ID` | GitHub App Configuration Create a GitHub App at https://github.com/settings/apps Required for connecting GitHub repositories to OneUptime The GitHub App must... | text |  | `gitHubApp.id` | npm start / helm upgrade |
 | `GITHUB_APP_NAME` |  | text |  | `gitHubApp.name` | npm start / helm upgrade |
 | `GITHUB_APP_CLIENT_ID` |  | text |  | `gitHubApp.clientId` | npm start / helm upgrade |

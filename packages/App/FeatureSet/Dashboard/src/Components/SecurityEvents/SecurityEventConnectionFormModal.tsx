@@ -10,14 +10,20 @@ import HTTPResponse from "Common/Types/API/HTTPResponse";
 import { JSONArray, JSONObject, JSONValue } from "Common/Types/JSON";
 import { SecurityConnectorTestReport } from "Common/Types/SecurityEvent/Connectors/ConnectorDiagnostics";
 import {
+  AWS_SIGN_IN_METHOD_KEY,
   ConnectorAlertingOnlyControl,
   ConnectorField,
+  ConnectorFieldOption,
+  ConnectorSettingChoice,
   SecurityEventConnectorCatalog,
   SecurityEventConnectorCategories,
   SecurityEventConnectorCategory,
   SecurityEventConnectorDefinition,
+  SecurityEventConnectorField,
   areSecurityEventConnectorAlertsPushed,
+  getAskedConnectorSecrets,
   getSecurityEventConnectorDefinition,
+  isConnectorFieldAsked,
 } from "Common/Types/SecurityEvent/Connectors/SecurityEventConnectorCatalog";
 import SecurityEventConnectorProvider, {
   isSecurityEventConnectorProvider,
@@ -36,9 +42,17 @@ import { credentialOnEdit } from "Common/UI/Components/Forms/Utils/SavedCredenti
 import { FormStep } from "Common/UI/Components/Forms/Types/FormStep";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import { ModalWidth } from "Common/UI/Components/Modal/Modal";
+import { RadioButton } from "Common/UI/Components/RadioButtons/GroupRadioButtons";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import ProjectUtil from "Common/UI/Utils/Project";
+import {
+  AwsRoleSetupAnswer,
+  getAwsSecurityHubFieldError,
+  getAwsSecurityHubFieldFooter,
+  isAwsSignInAsked,
+  useAwsSecurityHubRoleSetup,
+} from "./AwsSecurityHubSignIn";
 import {
   InlineConnectionTest,
   connectionTestSettingsKey,
@@ -141,18 +155,63 @@ const credentialsAdvancedSection: FormFieldCollapsibleSection<JSONObject> =
   getAdvancedFormSection<JSONObject>();
 
 /*
+ * A setting as the Connection step asks it. One that is folded with some
+ * choices of another setting only (isAdvancedWhen) is asked at two places,
+ * each with its own choices: under More fields with those, and where it
+ * stands with the others.
+ */
+function getPlacesOfField(
+  definition: SecurityEventConnectorDefinition,
+  field: SecurityEventConnectorField,
+): Array<SecurityEventConnectorField> {
+  const folded: ConnectorSettingChoice | undefined = field.isAdvancedWhen;
+
+  if (!folded) {
+    return [field];
+  }
+
+  const choices: Array<ConnectorFieldOption> =
+    definition.configFields.find((candidate: ConnectorField): boolean => {
+      return candidate.key === folded.key;
+    })?.options || [];
+
+  return [
+    {
+      ...field,
+      showWhen: {
+        key: folded.key,
+        values: choices
+          .map((choice: ConnectorFieldOption): string => {
+            return choice.value;
+          })
+          .filter((value: string): boolean => {
+            return !folded.values.includes(value);
+          }),
+      },
+    },
+    { ...field, isAdvanced: true, showWhen: folded },
+  ];
+}
+
+/*
  * A provider's settings in the order the Connection step asks them: its own
  * options (isOption) go to the last step, and what is folded under More
  * fields (isAdvanced) comes after everything else.
  */
 export function getConnectionStepFields(
   definition: SecurityEventConnectorDefinition,
-): Array<ConnectorField> {
-  const settings: Array<ConnectorField> = definition.configFields.filter(
-    (field: ConnectorField): boolean => {
+): Array<SecurityEventConnectorField> {
+  const settings: Array<SecurityEventConnectorField> = definition.configFields
+    .filter((field: ConnectorField): boolean => {
       return !field.isOption && !field.choicesFromProvider;
-    },
-  );
+    })
+    .flatMap(
+      (
+        field: SecurityEventConnectorField,
+      ): Array<SecurityEventConnectorField> => {
+        return getPlacesOfField(definition, field);
+      },
+    );
 
   return [
     ...settings.filter((field: ConnectorField): boolean => {
@@ -346,14 +405,78 @@ function readConfigValue(
 }
 
 /*
+ * A choice whose options say what each means is drawn as cards, so they are
+ * compared before one is picked: how an AWS connection signs in.
+ */
+function isDrawnAsCards(field: ConnectorField): boolean {
+  return (
+    field.type === "dropdown" &&
+    (field.options || []).some((option: ConnectorFieldOption): boolean => {
+      return Boolean(option.description);
+    })
+  );
+}
+
+/*
+ * A provider's settings as the form holds them, by the keys they are stored
+ * with - those the form does not ask for now included.
+ */
+function heldConfig(
+  definition: SecurityEventConnectorDefinition,
+  values: JSONObject,
+): JSONObject {
+  const config: JSONObject = {};
+
+  for (const field of definition.configFields) {
+    const value: JSONValue | undefined = readConfigValue(
+      field,
+      values[configFieldName(definition.provider, field.key)] as
+        | JSONValue
+        | undefined,
+    );
+
+    if (value !== undefined) {
+      config[field.key] = value;
+    }
+  }
+
+  return config;
+}
+
+/*
+ * Whether the form has anything to ask on its Credentials step: not of a
+ * connection that signs in to AWS as the server OneUptime runs on, which has
+ * no credentials. Its test is on the Connection step instead.
+ */
+export function hasCredentialsStep(
+  definition: SecurityEventConnectorDefinition | undefined,
+  values: JSONObject,
+): boolean {
+  return (
+    !definition ||
+    getProviderChoiceFields(definition).length > 0 ||
+    getAskedConnectorSecrets({
+      definition,
+      config: heldConfig(definition, values),
+    }).length > 0
+  );
+}
+
+/*
  * Turn the namespaced form values into what the API stores. Unknown keys
  * are never forwarded: the server rejects config keys the catalog does
  * not list, and a stale value from a previously selected provider would
- * otherwise fail the save with a confusing message.
+ * otherwise fail the save with a confusing message. Nor is what was typed
+ * before another choice put its field away (showWhen).
+ *
+ * A choice of cards left at its default is not written down either, unless
+ * the saved connection (savedConfig) says it: a connection made before there
+ * was the choice does not say it, and opening its form changes nothing of it.
  */
 export function readSecurityEventConnectionForm(
   values: JSONObject,
   providerOverride?: string | undefined,
+  savedConfig?: JSONObject | undefined,
 ): SecurityEventConnectionFormSubmission {
   const provider: string = providerOverride || readString(values["provider"]);
   const definition: SecurityEventConnectorDefinition | undefined =
@@ -363,22 +486,27 @@ export function readSecurityEventConnectionForm(
     throw new Error("Choose a provider before saving.");
   }
 
+  const held: JSONObject = heldConfig(definition, values);
   const config: JSONObject = {};
 
   for (const field of definition.configFields) {
-    const value: JSONValue | undefined = readConfigValue(
-      field,
-      values[configFieldName(provider, field.key)] as JSONValue | undefined,
-    );
+    const isUnsaidDefault: boolean =
+      isDrawnAsCards(field) &&
+      held[field.key] === field.defaultValue &&
+      savedConfig?.[field.key] === undefined;
 
-    if (value !== undefined) {
-      config[field.key] = value;
+    if (
+      held[field.key] !== undefined &&
+      !isUnsaidDefault &&
+      isConnectorFieldAsked({ definition, field, config: held })
+    ) {
+      config[field.key] = held[field.key];
     }
   }
 
   const secrets: JSONObject = {};
 
-  for (const field of definition.secretFields) {
+  for (const field of getAskedConnectorSecrets({ definition, config })) {
     /*
      * Removal wins over anything typed in the input: the toggle is the
      * explicit instruction. A required secret can never be removed, so a
@@ -462,6 +590,7 @@ export function isConnectionMoved(data: {
     changed: readSecurityEventConnectionForm(
       data.values,
       data.connection.provider,
+      data.connection.config,
     ).config,
   });
 }
@@ -483,7 +612,11 @@ export function securityEventConnectionTestBody(data: {
 }): JSONObject {
   const provider: string | undefined = data.connection?.provider;
   const submission: SecurityEventConnectionFormSubmission =
-    readSecurityEventConnectionForm(data.values, provider);
+    readSecurityEventConnectionForm(
+      data.values,
+      provider,
+      data.connection?.config,
+    );
 
   if (data.connection?.id) {
     const body: JSONObject = {
@@ -623,9 +756,29 @@ export function connectionTestNeedsSecretsMessage(
 }
 
 /*
+ * Whether a saved connection keeps a credential, so that a blank input keeps
+ * it. One that signed in to AWS as the server keeps none, and is asked for
+ * its access key as a new one is.
+ */
+export function isSecretStored(data: {
+  definition: SecurityEventConnectorDefinition;
+  field: SecurityEventConnectorField;
+  connection?: SecurityEventConnection | undefined;
+}): boolean {
+  return (
+    Boolean(data.connection?.id) &&
+    isConnectorFieldAsked({
+      definition: data.definition,
+      field: data.field,
+      config: data.connection?.config,
+    })
+  );
+}
+
+/*
  * Why "Test these settings" cannot run yet, or undefined when it can. A saved
  * connection is tested with its stored secrets, so a blank input there is
- * missing only at another address.
+ * missing only at another address, or where nothing is stored.
  */
 export function connectionTestDisabledReason(data: {
   values: JSONObject;
@@ -646,26 +799,44 @@ export function connectionTestDisabledReason(data: {
       : CONNECTION_TEST_CHOOSE_PROVIDER_MESSAGE;
   }
 
-  if (
-    data.connection?.id &&
-    (data.credentialsOnly || !isConnectionMoved(data))
-  ) {
-    return undefined;
-  }
+  const isStoredUsed: boolean =
+    Boolean(data.credentialsOnly) || !isConnectionMoved(data);
+  const held: JSONObject = heldConfig(definition, data.values);
 
-  const missing: Array<ConnectorField> = definition.secretFields.filter(
-    (field: ConnectorField): boolean => {
-      return (
-        field.required &&
-        readFieldText(
-          field,
-          data.values[secretFieldName(definition.provider, field.key)] as
-            | JSONValue
-            | undefined,
-        ) === ""
-      );
-    },
-  );
+  const missing: Array<ConnectorField> = [
+    /*
+     * Beside the settings themselves, where a connection has no credentials:
+     * the step before has checked them for every other test.
+     */
+    ...(hasCredentialsStep(definition, data.values)
+      ? []
+      : getConnectionStepFields(definition).filter(
+          (field: SecurityEventConnectorField): boolean => {
+            return (
+              field.required &&
+              held[field.key] === undefined &&
+              isConnectorFieldAsked({ definition, field, config: held })
+            );
+          },
+        )),
+    ...getAskedConnectorSecrets({ definition, config: held }).filter(
+      (field: SecurityEventConnectorField): boolean => {
+        return (
+          field.required &&
+          !(
+            isStoredUsed &&
+            isSecretStored({ definition, field, connection: data.connection })
+          ) &&
+          readFieldText(
+            field,
+            data.values[secretFieldName(definition.provider, field.key)] as
+              | JSONValue
+              | undefined,
+          ) === ""
+        );
+      },
+    ),
+  ];
 
   return missing.length > 0
     ? connectionTestNeedsSecretsMessage(missing, data.translator)
@@ -931,6 +1102,15 @@ const SecurityEventConnectionFormModal: FunctionComponent<ComponentProps> = (
   const lockedDefinition: SecurityEventConnectorDefinition | undefined =
     getSecurityEventConnectorDefinition(lockedProvider);
 
+  // The provider picked, for what the form asks the server about it.
+  const [pickedProvider, setPickedProvider] = useState<string>(
+    lockedProvider || props.initialProvider || "",
+  );
+  const awsRoleSetup: AwsRoleSetupAnswer = useAwsSecurityHubRoleSetup(
+    pickedProvider === SecurityEventConnectorProvider.AwsSecurityHub &&
+      !credentialsOnly,
+  );
+
   const isSelected: (
     definition: SecurityEventConnectorDefinition,
   ) => (values: FormValues<JSONObject>) => boolean = (
@@ -940,6 +1120,39 @@ const SecurityEventConnectionFormModal: FunctionComponent<ComponentProps> = (
       return (
         (lockedProvider || readString(values["provider"] as JSONValue)) ===
         definition.provider
+      );
+    };
+  };
+
+  /*
+   * Whether the form asks for a setting or a credential now: of the provider
+   * picked, and with the choices made (showWhen). How an AWS connection signs
+   * in is asked only where the server leaves a choice.
+   */
+  const isAsked: (
+    definition: SecurityEventConnectorDefinition,
+    field: SecurityEventConnectorField,
+  ) => (values: FormValues<JSONObject>) => boolean = (
+    definition: SecurityEventConnectorDefinition,
+    field: SecurityEventConnectorField,
+  ) => {
+    const isOffered: boolean =
+      definition.provider !== SecurityEventConnectorProvider.AwsSecurityHub ||
+      field.key !== AWS_SIGN_IN_METHOD_KEY ||
+      isAwsSignInAsked({
+        answer: awsRoleSetup,
+        savedConfig: props.connection?.config,
+      });
+
+    return (values: FormValues<JSONObject>): boolean => {
+      return (
+        isOffered &&
+        isSelected(definition)(values) &&
+        isConnectorFieldAsked({
+          definition,
+          field,
+          config: heldConfig(definition, values as JSONObject),
+        })
       );
     };
   };
@@ -968,7 +1181,23 @@ const SecurityEventConnectionFormModal: FunctionComponent<ComponentProps> = (
     });
   }
 
-  steps.push({ id: CREDENTIALS_STEP_ID, title: "Credentials" });
+  // Whether the connection, as the form holds it, has credentials to ask for.
+  const hasCredentials: (values: FormValues<JSONObject>) => boolean = (
+    values: FormValues<JSONObject>,
+  ): boolean => {
+    return hasCredentialsStep(
+      getSecurityEventConnectorDefinition(
+        lockedProvider || readString(values["provider"] as JSONValue),
+      ),
+      values as JSONObject,
+    );
+  };
+
+  steps.push({
+    id: CREDENTIALS_STEP_ID,
+    title: "Credentials",
+    showIf: hasCredentials,
+  });
 
   /*
    * Whether the product picked sends its alerts, and so which last step
@@ -1028,17 +1257,43 @@ const SecurityEventConnectionFormModal: FunctionComponent<ComponentProps> = (
        * options.
        */
       getConnectionStepFields(definition).forEach(
-        (field: ConnectorField, index: number): void => {
+        (field: SecurityEventConnectorField, index: number): void => {
+          const isCards: boolean = isDrawnAsCards(field);
+
           fields.push({
             field: { [configFieldName(definition.provider, field.key)]: true },
             title: field.title,
             description: field.description,
             stepId: CONNECTION_STEP_ID,
-            fieldType: fieldTypeFor(field),
+            fieldType: isCards
+              ? FormFieldSchemaType.RadioButton
+              : fieldTypeFor(field),
             required: field.required,
             ...(field.placeholder ? { placeholder: field.placeholder } : {}),
             disableSpellCheck: true,
-            showIf: isSelected(definition),
+            showIf: isAsked(definition, field),
+            ...(definition.provider ===
+            SecurityEventConnectorProvider.AwsSecurityHub
+              ? {
+                  customValidation: (
+                    values: FormValues<JSONObject>,
+                  ): string | null => {
+                    return getAwsSecurityHubFieldError({
+                      fieldKey: field.key,
+                      config: heldConfig(definition, values as JSONObject),
+                    });
+                  },
+                  getFooterElement: (
+                    values: FormValues<JSONObject>,
+                  ): ReactElement | undefined => {
+                    return getAwsSecurityHubFieldFooter({
+                      fieldKey: field.key,
+                      config: heldConfig(definition, values as JSONObject),
+                      answer: awsRoleSetup,
+                    });
+                  },
+                }
+              : {}),
             ...(field.isAdvanced
               ? {
                   collapsibleSection: connectionAdvancedSection,
@@ -1074,13 +1329,25 @@ const SecurityEventConnectionFormModal: FunctionComponent<ComponentProps> = (
                   },
                 }
               : {}),
-            ...(field.type === "dropdown"
+            ...(isCards
+              ? {
+                  // One is always picked: the catalog's default to start with.
+                  hideOptionalLabel: true,
+                  radioButtonOptions: (field.options || []).map(
+                    (option: ConnectorFieldOption): RadioButton => {
+                      return {
+                        title: option.label,
+                        description: option.description,
+                        value: option.value,
+                      };
+                    },
+                  ),
+                }
+              : {}),
+            ...(field.type === "dropdown" && !isCards
               ? {
                   dropdownOptions: (field.options || []).map(
-                    (option: {
-                      label: string;
-                      value: string;
-                    }): DropdownOption => {
+                    (option: ConnectorFieldOption): DropdownOption => {
                       return { label: option.label, value: option.value };
                     },
                   ),
@@ -1092,7 +1359,7 @@ const SecurityEventConnectionFormModal: FunctionComponent<ComponentProps> = (
     }
 
     definition.secretFields.forEach(
-      (field: ConnectorField, index: number): void => {
+      (field: SecurityEventConnectorField, index: number): void => {
         const asked: Field<JSONObject> = {
           field: { [secretFieldName(definition.provider, field.key)]: true },
           title: field.title,
@@ -1105,7 +1372,7 @@ const SecurityEventConnectionFormModal: FunctionComponent<ComponentProps> = (
           ...(field.type === "pem" ? { disableSpellCheck: true } : {}),
           required: field.required,
           ...(field.placeholder ? { placeholder: field.placeholder } : {}),
-          showIf: isSelected(definition),
+          showIf: isAsked(definition, field),
           ...(index === 0
             ? {
                 sectionTitle: translator.translateTemplate(
@@ -1138,7 +1405,13 @@ const SecurityEventConnectionFormModal: FunctionComponent<ComponentProps> = (
           placeholder: translationKey("Unchanged"),
         };
 
-        if (!isEditing) {
+        const isStored: boolean = isSecretStored({
+          definition,
+          field,
+          connection: props.connection,
+        });
+
+        if (!isStored) {
           fields.push(asked);
         } else if (credentialsOnly) {
           fields.push(kept);
@@ -1170,7 +1443,7 @@ const SecurityEventConnectionFormModal: FunctionComponent<ComponentProps> = (
          * above stays visible (hiding it would also hide the section heading
          * it carries) and is ignored while the toggle is on.
          */
-        if (isEditing && !field.required) {
+        if (isStored && !field.required) {
           fields.push({
             field: {
               [removeSecretFieldName(definition.provider, field.key)]: true,
@@ -1185,7 +1458,7 @@ const SecurityEventConnectionFormModal: FunctionComponent<ComponentProps> = (
             stepId: CREDENTIALS_STEP_ID,
             fieldType: FormFieldSchemaType.Toggle,
             required: false,
-            showIf: isSelected(definition),
+            showIf: isAsked(definition, field),
             ...(field.isAdvanced
               ? { collapsibleSection: credentialsAdvancedSection }
               : {}),
@@ -1243,28 +1516,36 @@ const SecurityEventConnectionFormModal: FunctionComponent<ComponentProps> = (
     }
   }
 
-  fields.push({
-    field: { [TEST_SETTINGS_FIELD_NAME]: true },
-    title: "Test before saving",
-    stepId: CREDENTIALS_STEP_ID,
-    fieldType: FormFieldSchemaType.CustomComponent,
-    required: false,
-    hideOptionalLabel: true,
-    showIf: (values: FormValues<JSONObject>): boolean => {
-      return Boolean(
-        lockedProvider || readString(values["provider"] as JSONValue),
-      );
-    },
-    getCustomElement: (values: FormValues<JSONObject>): ReactElement => {
-      return (
-        <InlineSettingsTest
-          values={values as JSONObject}
-          connection={props.connection}
-          credentialsOnly={credentialsOnly}
-        />
-      );
-    },
-  });
+  /*
+   * The test closes the step that asks last for what it tests with: the
+   * credentials, or the settings of a connection that has none.
+   */
+  for (const stepId of [CREDENTIALS_STEP_ID, CONNECTION_STEP_ID]) {
+    fields.push({
+      field: { [TEST_SETTINGS_FIELD_NAME]: true },
+      title: "Test before saving",
+      stepId,
+      fieldType: FormFieldSchemaType.CustomComponent,
+      required: false,
+      hideOptionalLabel: true,
+      showIf: (values: FormValues<JSONObject>): boolean => {
+        return (
+          Boolean(
+            lockedProvider || readString(values["provider"] as JSONValue),
+          ) && hasCredentials(values) === (stepId === CREDENTIALS_STEP_ID)
+        );
+      },
+      getCustomElement: (values: FormValues<JSONObject>): ReactElement => {
+        return (
+          <InlineSettingsTest
+            values={values as JSONObject}
+            connection={props.connection}
+            credentialsOnly={credentialsOnly}
+          />
+        );
+      },
+    });
+  }
 
   if (!credentialsOnly) {
     for (const lastStep of lastSteps) {
@@ -1498,6 +1779,10 @@ const SecurityEventConnectionFormModal: FunctionComponent<ComponentProps> = (
       if (config[field.key] !== undefined && config[field.key] !== null) {
         initialValues[configFieldName(lockedDefinition!.provider, field.key)] =
           config[field.key] as JSONValue;
+      } else if (isDrawnAsCards(field) && field.defaultValue !== undefined) {
+        // One saved before there was a choice made the default one.
+        initialValues[configFieldName(lockedDefinition!.provider, field.key)] =
+          field.defaultValue;
       }
     }
   } else {
@@ -1592,7 +1877,11 @@ const SecurityEventConnectionFormModal: FunctionComponent<ComponentProps> = (
 
         try {
           const submission: SecurityEventConnectionFormSubmission =
-            readSecurityEventConnectionForm(values, lockedProvider);
+            readSecurityEventConnectionForm(
+              values,
+              lockedProvider,
+              props.connection?.config,
+            );
 
           if (isEditing && props.connection?.id) {
             if (
@@ -1671,6 +1960,11 @@ const SecurityEventConnectionFormModal: FunctionComponent<ComponentProps> = (
         initialValues,
         steps,
         fields,
+        onChange: (values: FormValues<JSONObject>): void => {
+          setPickedProvider(
+            lockedProvider || readString(values["provider"] as JSONValue),
+          );
+        },
       }}
     />
   );
