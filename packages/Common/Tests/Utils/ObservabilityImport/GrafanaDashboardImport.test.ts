@@ -342,6 +342,60 @@ describe("Grafana's Node Exporter Full", () => {
       heading?.topInDashboardUnits ?? 0,
     );
   });
+
+  /*
+   * A chart was at least half the board wide, so the four or three charts
+   * Grafana sets side by side were imported two to a line (issue #22008).
+   */
+  test("charts Grafana sets side by side stay side by side, as wide as they were", () => {
+    const chart: (column: number, width: number) => ImportObject = (
+      column: number,
+      width: number,
+    ): ImportObject => {
+      return {
+        type: "timeseries",
+        title: `Panel at ${column}`,
+        gridPos: { h: 6, w: width, x: column, y: 0 },
+        targets: [{ refId: "A", expr: "up" }],
+      };
+    };
+
+    for (const width of [6, 8]) {
+      const panels: Array<ImportObject> = [];
+
+      for (let column: number = 0; column < 24; column += width) {
+        panels.push(chart(column, width));
+      }
+
+      const placed: Array<DashboardBaseComponent> = components(
+        planDashboardImport(
+          readImportSource({
+            text: JSON.stringify({
+              title: "Side by side",
+              schemaVersion: 39,
+              panels,
+            }),
+            accepts: DASHBOARD_SOURCE_KINDS,
+          }),
+        ),
+      );
+
+      expect(
+        placed.map((component: DashboardBaseComponent): Array<number> => {
+          return [
+            component.leftInDashboardUnits,
+            component.topInDashboardUnits,
+            component.widthInDashboardUnits,
+            component.heightInDashboardUnits,
+          ];
+        }),
+      ).toEqual(
+        panels.map((_panel: ImportObject, index: number): Array<number> => {
+          return [(index * width) / 2, 0, width / 2, 2];
+        }),
+      );
+    }
+  });
 });
 
 describe("its old version: graph and singlestat panels, in rows", () => {

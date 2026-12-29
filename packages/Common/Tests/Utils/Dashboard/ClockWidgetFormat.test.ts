@@ -11,6 +11,7 @@ import {
   ClockHandAngles,
   ClockWidgetDisplay,
   CLOCK_SECONDARY_FONT_SCALE,
+  fitClockDisplay,
   getCityFromTimezone,
   getClockAnalogDialSizeInPx,
   getClockCaptionLineCount,
@@ -41,7 +42,11 @@ const INSTANT: Date = new Date("2026-08-03T18:07:09.500Z");
 /** The minimum/maximum the digital font sizer is allowed to return. */
 const MIN_FONT_SIZE_IN_PX: number = 14;
 const MAX_FONT_SIZE_IN_PX: number = 64;
-const MIN_DIAL_SIZE_IN_PX: number = 48;
+/*
+ * It was 48, larger than the room a tile one row high leaves under its drag
+ * bar while the board is edited, so the dial was cut there (issue #22008).
+ */
+const MIN_DIAL_SIZE_IN_PX: number = 24;
 
 /** Mirrors the sizer's own reserved space, so the tests can predict it. */
 const SECONDARY_LINE_HEIGHT_IN_PX: number = 16;
@@ -1658,6 +1663,174 @@ describe("ClockWidgetFormat", () => {
         widthInPx: 0,
         heightInPx: 0,
       });
+    });
+  });
+
+  /*
+   * A clock can be two columns by one row: 129 by 70px beside the side menu
+   * on a laptop. The time and three lines are 84px, so the tile cut the
+   * place's name at its top and the zone at its bottom (issue #22008).
+   */
+  describe("fitClockDisplay", () => {
+    const ROW_HEIGHTS_IN_PX: Array<number> = [70, 150, 230, 310];
+
+    const fit: (data: {
+      heightInPx: number;
+      clockFace?: ClockWidgetFace | undefined;
+      isEditMode?: boolean | undefined;
+      display?: ClockWidgetDisplay | undefined;
+    }) => ClockWidgetDisplay = (data: {
+      heightInPx: number;
+      clockFace?: ClockWidgetFace | undefined;
+      isEditMode?: boolean | undefined;
+      display?: ClockWidgetDisplay | undefined;
+    }): ClockWidgetDisplay => {
+      return fitClockDisplay({
+        display: data.display ?? makeDisplay(),
+        clockFace: data.clockFace ?? ClockWidgetFace.Digital,
+        widthInPx: 129,
+        heightInPx: data.heightInPx,
+        isEditMode: data.isEditMode,
+      });
+    };
+
+    it("leaves a tile with room for every line as it is", () => {
+      expect(fit({ heightInPx: 150 })).toEqual(makeDisplay());
+      expect(fit({ heightInPx: 230, isEditMode: true })).toEqual(makeDisplay());
+    });
+
+    it("keeps the time and the place in a tile one row high", () => {
+      expect(fit({ heightInPx: 70 })).toEqual(
+        makeDisplay({ zoneAbbreviation: null, dateText: null }),
+      );
+    });
+
+    it("keeps the time alone there while the board is edited, under the drag bar, which says the place", () => {
+      expect(fit({ heightInPx: 70, isEditMode: true })).toEqual(
+        makeDisplay({ zoneAbbreviation: null, dateText: null, label: "" }),
+      );
+    });
+
+    it("leaves out the zone's letters first, then the date, then the place", () => {
+      const shown: (heightInPx: number) => [boolean, boolean, boolean] = (
+        heightInPx: number,
+      ): [boolean, boolean, boolean] => {
+        const fitted: ClockWidgetDisplay = fit({ heightInPx });
+
+        return [
+          Boolean(fitted.label),
+          Boolean(fitted.dateText),
+          Boolean(fitted.zoneAbbreviation),
+        ];
+      };
+
+      const inOrder: Array<string> = [
+        [false, false, false],
+        [true, false, false],
+        [true, true, false],
+        [true, true, true],
+      ].map((lines: Array<boolean>): string => {
+        return String(lines);
+      });
+
+      const seen: Array<string> = [];
+
+      for (let heightInPx: number = 30; heightInPx <= 200; heightInPx++) {
+        const lines: string = String(shown(heightInPx));
+
+        if (seen[seen.length - 1] !== lines) {
+          seen.push(lines);
+        }
+      }
+
+      expect(seen).toEqual(inOrder);
+    });
+
+    it("says a zone nobody knows for as long as there is room for a line", () => {
+      const unknown: ClockWidgetDisplay = makeDisplay({
+        isFallbackTimezone: true,
+        dateText: null,
+        zoneAbbreviation: null,
+      });
+
+      // One line beside the time: the warning, not the place it is not of.
+      expect(fit({ heightInPx: 70, display: unknown })).toEqual({
+        ...unknown,
+        label: "",
+      });
+      expect(fit({ heightInPx: 150, display: unknown })).toEqual(unknown);
+      expect(
+        fit({ heightInPx: 70, isEditMode: true, display: unknown })
+          .isFallbackTimezone,
+      ).toBe(false);
+    });
+
+    it("never draws more than the tile holds, on either face, viewed or edited", () => {
+      for (const heightInPx of ROW_HEIGHTS_IN_PX) {
+        for (const isEditMode of [false, true]) {
+          const digital: ClockWidgetDisplay = fit({ heightInPx, isEditMode });
+          const box: ClockContentBox = getClockContentBox({
+            widthInPx: 129,
+            heightInPx,
+            isEditMode,
+          });
+
+          expect(
+            renderedStackHeightInPx(
+              digital,
+              getClockDigitalFontSizeInPx({
+                display: digital,
+                widthInPx: 129,
+                heightInPx,
+                isEditMode,
+              }),
+            ),
+          ).toBeLessThanOrEqual(box.heightInPx);
+
+          const analog: ClockWidgetDisplay = fit({
+            heightInPx,
+            isEditMode,
+            clockFace: ClockWidgetFace.Analog,
+          });
+
+          expect(
+            getClockAnalogDialSizeInPx({
+              display: analog,
+              widthInPx: 129,
+              heightInPx,
+              isEditMode,
+            }) +
+              getClockCaptionLineCount(analog) *
+                (SECONDARY_LINE_HEIGHT_IN_PX + ROW_GAP_IN_PX),
+          ).toBeLessThanOrEqual(box.heightInPx);
+        }
+      }
+    });
+
+    it("gives a dial its room before the lines: one row high it has none under it", () => {
+      expect(
+        fit({ heightInPx: 70, clockFace: ClockWidgetFace.Analog }),
+      ).toEqual(
+        makeDisplay({ zoneAbbreviation: null, dateText: null, label: "" }),
+      );
+    });
+
+    it("hands back a display of its own and leaves the one it was given", () => {
+      const display: ClockWidgetDisplay = makeDisplay();
+
+      fit({ heightInPx: 70, display });
+
+      expect(display).toEqual(makeDisplay());
+    });
+
+    it("counts no line for a place left out", () => {
+      expect(getClockCaptionLineCount(makeDisplay())).toBe(3);
+      expect(getClockCaptionLineCount(makeDisplay({ label: "" }))).toBe(2);
+      expect(
+        getClockCaptionLineCount(
+          makeDisplay({ label: "", dateText: null, zoneAbbreviation: null }),
+        ),
+      ).toBe(0);
     });
   });
 

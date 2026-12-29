@@ -12,6 +12,8 @@
  *   weekly   Past 1 Week, auto-refresh off
  *   empty    a new dashboard with no widget yet: its editor's only step is
  *            to add one, so its editing toolbar has no defaults row
+ *   tall     the wall screen's, its charts five rows tall: a narrow one too
+ *            then has room for its series' legend
  *
  * Every metric read is answered with a smooth, repeatable curve across the
  * window it asks for, and recorded with that window, so a test can say
@@ -22,6 +24,7 @@ import {
   DashboardTemplateType,
   getTemplateConfig,
 } from "Common/Types/Dashboard/DashboardTemplates";
+import DashboardComponentType from "Common/Types/Dashboard/DashboardComponentType";
 import ObjectID from "Common/Types/ObjectID";
 
 export const PROJECT_ID = "10000000-0000-4000-8000-0000000000d1";
@@ -51,6 +54,13 @@ export const DASHBOARDS = {
     id: dashboardId(4),
     name: "New dashboard",
     isEmpty: true,
+  },
+  tall: {
+    id: dashboardId(5),
+    name: "Production wall screen, tall",
+    timeRange: "Past 1 Day",
+    refreshInterval: "1m",
+    chartRows: 5,
   },
 };
 
@@ -88,6 +98,37 @@ export const buildConfig = (scenario) => {
 
   if (scenario.isEmpty) {
     config.components = [];
+  }
+
+  if (scenario.chartRows) {
+    const isChart = (component) => {
+      return component.componentType === DashboardComponentType.Chart;
+    };
+    const chart = config.components.find(isChart);
+    const chartTops = [
+      ...new Set(
+        config.components.filter(isChart).map((component) => {
+          return component.topInDashboardUnits;
+        }),
+      ),
+    ];
+
+    config.components = config.components.map((component) => {
+      const rowsOfChartsAbove = chartTops.filter((top) => {
+        return top < component.topInDashboardUnits;
+      }).length;
+
+      return {
+        ...component,
+        topInDashboardUnits:
+          component.topInDashboardUnits +
+          rowsOfChartsAbove *
+            (scenario.chartRows - chart.heightInDashboardUnits),
+        ...(isChart(component)
+          ? { heightInDashboardUnits: scenario.chartRows }
+          : {}),
+      };
+    });
   }
 
   if (scenario.timeRange) {

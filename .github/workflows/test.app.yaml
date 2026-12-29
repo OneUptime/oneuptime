@@ -477,6 +477,7 @@ jobs:
             suites: >-
               test-event-overview-ui
               test-navigation-search-ui
+              test-dashboard-widget-sizes-ui
               test-security-events-empty-states-ui
               test-website-down-guided-setup-ui
               test-llm-connect-ui
@@ -692,6 +693,8 @@ jobs:
             output/playwright/dashboard-value-widget-ui/test-results
             output/playwright/dashboard-table-thresholds-ui/*.png
             output/playwright/dashboard-table-thresholds-ui/test-results
+            output/playwright/dashboard-widget-sizes-ui/*.png
+            output/playwright/dashboard-widget-sizes-ui/test-results
             output/playwright/dashboard-playlists-ui/*.png
             output/playwright/dashboard-playlists-ui/test-results
             output/playwright/dashboard-full-screen-ui/*.png

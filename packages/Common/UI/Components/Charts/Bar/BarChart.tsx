@@ -27,6 +27,11 @@ import { getTimeAxisTickInterval } from "../Utils/TimeAxisTicks";
 import { LegendGrowth, useLegendGrowth } from "../Utils/UseLegendGrowth";
 import NoDataMessage from "../ChartGroup/NoDataMessage";
 import { ChartValueAxes, getChartValueAxes } from "../Utils/ValueAxes";
+import {
+  ChartAxesRoom,
+  getChartAxesRoom,
+  useChartRoom,
+} from "../ChartGroup/ChartRoom";
 import { ChartOwnScale } from "../ChartLibrary/Utils/SecondYAxis";
 import Dictionary from "../../../../Types/Dictionary";
 import {
@@ -202,16 +207,26 @@ const BarChartElement: FunctionComponent<BarInternalProps> = (
    * The value axis is as wide as the widest tick it draws, and never under
    * the 64 pixels it always had: a tick too wide for it broke over two
    * lines and was cut at the card's edge (YAxisWidth, #8049). A second axis
-   * is measured over its own series, and the first over the rest.
+   * is measured over its own series, and the first over the rest. A narrow
+   * chart has no 64 pixels to keep for short ticks (ChartRoom).
    */
+  const { minValueAxisWidthInPx }: ChartAxesRoom =
+    getChartAxesRoom(useChartRoom());
   const valueAxes: ChartValueAxes = useMemo(() => {
     return getChartValueAxes({
       data: props.data,
       yAxis: props.yAxis,
       secondYAxis: props.secondYAxis,
       ownScaleYAxes: props.ownScaleYAxes,
+      minWidthInPx: minValueAxisWidthInPx,
     });
-  }, [props.data, props.yAxis, props.secondYAxis, props.ownScaleYAxes]);
+  }, [
+    props.data,
+    props.yAxis,
+    props.secondYAxis,
+    props.ownScaleYAxes,
+    minValueAxisWidthInPx,
+  ]);
   const yAxisWidthInPx: number = valueAxes.firstYAxisWidthInPx;
 
   const hasNoData: boolean =

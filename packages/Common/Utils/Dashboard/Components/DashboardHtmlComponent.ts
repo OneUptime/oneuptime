@@ -5,6 +5,7 @@ import {
 } from "../../../Types/Dashboard/DashboardComponents/ComponentArgument";
 import DashboardHtmlComponent from "../../../Types/Dashboard/DashboardComponents/DashboardHtmlComponent";
 import DashboardComponentType from "../../../Types/Dashboard/DashboardComponentType";
+import { getWidgetMinimumSize } from "../../../Types/Dashboard/DashboardWidgetMinimumSize";
 import { ObjectType } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import DashboardBaseComponentUtil from "./DashboardBaseComponent";
@@ -83,8 +84,7 @@ export default class DashboardHtmlComponentUtil extends DashboardBaseComponentUt
         allowPopups: true,
       },
       componentId: ObjectID.generate(),
-      minHeightInDashboardUnits: 1,
-      minWidthInDashboardUnits: 2,
+      ...getWidgetMinimumSize(DashboardComponentType.Html),
     };
   }
 

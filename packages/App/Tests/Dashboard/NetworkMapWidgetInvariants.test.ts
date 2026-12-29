@@ -307,9 +307,11 @@ describe("Network Map widget rendering", () => {
   test("prints how many sites are offline or degraded above the map, not just colors them", () => {
     const widget: string = readApp(...WIDGET);
 
+    // The line above the map, drawn by the header every widget shares.
     expect(widget).toContain(
-      'data-testid="network-map-widget-summary" > {describeNetworkMapHealth(sites, translator)}',
+      "summary={describeNetworkMapHealth(sites, translator)}",
     );
+    expect(widget).toContain('summaryTestId="network-map-widget-summary"');
   });
 
   test("prints a coverage line that admits what the map is not showing", () => {

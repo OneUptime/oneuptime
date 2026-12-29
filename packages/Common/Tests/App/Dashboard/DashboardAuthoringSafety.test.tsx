@@ -25,6 +25,7 @@ import DashboardViewConfig, {
 import DashboardVariable, {
   DashboardVariableType,
 } from "../../../Types/Dashboard/DashboardVariable";
+import { DashboardRowHeight } from "../../../Types/Dashboard/DashboardRowHeight";
 import DefaultDashboardSize from "../../../Types/Dashboard/DashboardSize";
 import TimeRange from "../../../Types/Time/TimeRange";
 import RangeStartAndEndDateTime from "../../../Types/Time/RangeStartAndEndDateTime";
@@ -41,6 +42,7 @@ import {
   canUndoDashboardEditHistory,
   createDashboardEditHistory,
   describeDashboardConfigChanges,
+  formatDashboardConfigChange,
   pushDashboardEditHistory,
   redoDashboardEditHistory,
   restoreDashboardVersionSnapshot,
@@ -390,6 +392,29 @@ describe("DashboardEditHistory pure utilities", () => {
         },
       ),
     ).toEqual(expect.arrayContaining(["added", "removed", "timeRange"]));
+  });
+
+  test("describes a new row height, and none where the board is drawn as it was (issue #22008)", () => {
+    const base: DashboardViewConfig = makeBoardConfig({
+      widgets: [makeTextWidget("Summary")],
+    });
+    const compact: DashboardViewConfig = {
+      ...base,
+      rowHeight: DashboardRowHeight.Compact,
+    };
+    const changes: ReturnType<typeof describeDashboardConfigChanges> =
+      describeDashboardConfigChanges(base, compact);
+
+    expect(changes).toEqual([{ kind: "rowHeight" }]);
+    expect(formatDashboardConfigChange(changes[0]!)).toBe("Updated row height");
+
+    // Standard by name is what a dashboard that names none is drawn with.
+    expect(
+      describeDashboardConfigChanges(base, {
+        ...base,
+        rowHeight: DashboardRowHeight.Standard,
+      }),
+    ).toEqual([]);
   });
 
   test("keyboard shortcut helper maps Cmd/Ctrl+Z and Shift+Z / Ctrl+Y and ignores text inputs", () => {

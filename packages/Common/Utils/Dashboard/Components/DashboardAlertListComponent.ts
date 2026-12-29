@@ -10,6 +10,7 @@ import {
 } from "../../../Types/Dashboard/DashboardComponents/ComponentArgument";
 import { translationKey } from "../../../Types/Translator";
 import DashboardComponentType from "../../../Types/Dashboard/DashboardComponentType";
+import { getWidgetMinimumSize } from "../../../Types/Dashboard/DashboardWidgetMinimumSize";
 import { getViewModeArgument } from "./DashboardListSharedArgs";
 
 /*
@@ -40,8 +41,7 @@ export default class DashboardAlertListComponentUtil extends DashboardBaseCompon
       topInDashboardUnits: 0,
       leftInDashboardUnits: 0,
       componentId: ObjectID.generate(),
-      minHeightInDashboardUnits: 3,
-      minWidthInDashboardUnits: 6,
+      ...getWidgetMinimumSize(DashboardComponentType.AlertList),
       arguments: {
         maxRows: 25,
       },
