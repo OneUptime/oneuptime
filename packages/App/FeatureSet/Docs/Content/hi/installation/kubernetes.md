@@ -213,6 +213,16 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 हर अनुरोध OneUptime के वर्शन का एक POST है, और कुछ नहीं। Admin Dashboard में **OneUptime स्वास्थ्य** के ऊपर दिखता है कि आख़िरी अनुरोध कब भेजा गया और URL ने क्या जवाब दिया।
 
+अगर मॉनिटर का प्रोजेक्ट [हर अनुरोध पर सीक्रेट माँगता है](/docs/monitor/incoming-request-monitor#हर-अनुरोध-पर-सीक्रेट-अनिवार्य-करें), या कोई दूसरी सेवा bearer टोकन माँगती है, तो वह सीक्रेट भी सेट करें। फिर हर अनुरोध उसे `Authorization: Bearer` के रूप में साथ ले जाता है, और किसी दूसरे पते को वह नहीं भेजा जाता:
+
+```yaml title="values.yaml"
+selfMonitoring:
+  heartbeatUrl: https://oneuptime.com/heartbeat/YOUR_SECRET_KEY
+  heartbeatSecret: YOUR_SECRET
+```
+
+या उसे अपने किसी Secret में `heartbeatSecret` कुंजी के नीचे रखें, और उस Secret का नाम `selfMonitoring.existingSecret.name` में दें। सीक्रेट के बिना, या ग़लत सीक्रेट के साथ, ऐसा प्रोजेक्ट `401` जवाब देता है, और **OneUptime स्वास्थ्य** यह बताता है।
+
 साथ ही एक HTTP मॉनिटर को `https://<host>/status/health` पर लगाएँ। यह `200` देता है जब तक **OneUptime स्वास्थ्य** पर कुछ ठीक करने को न हो, और `503` जब कुछ ठीक करना हो, या जब OneUptime बता न सके। इसे साइन-इन की ज़रूरत नहीं, इसलिए यह `ok`, `degraded` या `unknown` से ज़्यादा कुछ नहीं बताता। `/status/database`, `/status/global-cache` और `/status/analytics-database` तब तक `200` देते हैं जब तक PostgreSQL, Valkey और ClickHouse जवाब देते हैं।
 
 ## समस्या निवारण
