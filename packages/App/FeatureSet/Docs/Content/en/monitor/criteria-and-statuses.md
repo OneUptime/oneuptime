@@ -251,6 +251,25 @@ When an evaluation takes too long for its monitor, its summary warns you. Too lo
 
 A tenth leaves a monitor room to grow tenfold before its checks run into each other and fall behind, so you hear of it early. Under 5 seconds, a check is fine however large it is: judging 16,000 series takes about 2.5 seconds. Over a minute, it holds a worker and the databases it reads that long, whatever its interval. To speed it up, narrow its queries' filters, group by fewer attributes, or check it less often.
 
+## When probes check
+
+A probe does not check all its monitors at the same moment. Each monitor has its own minute of its interval, worked out from the monitor's ID: one checked every 5 minutes may be checked at :01, :06 and :11, another at :03, :08 and :13. So a probe has about as many monitors to check in one minute as in the next, instead of all those checked every 15 minutes at once, four times an hour. The minute stays the same when OneUptime restarts and after an upgrade, and all the probes of a monitor check it in the same one, so that they can agree on its status.
+
+Each monitor keeps its interval: its checks are exactly as far apart as before. What moves is when in its interval they run, by less than an hour: a monitor checked every day is checked in the first hour after midnight UTC. A monitor checked every minute has no other minute to move to, and nothing changes for it. The monitor's **Overview** shows when its next check is due.
+
+To have a monitor checked at exact times, set its interval through the [API](/docs/api-reference/api-reference) or [Terraform](/docs/terraform/quick-start) to a cron expression that names them, in UTC. OneUptime keeps to it exactly as it is written:
+
+| Cron expression | When the monitor is checked |
+| --- | --- |
+| `0,15,30,45 * * * *` | Every hour at :00, :15, :30 and :45 |
+| `0 0-23 * * *` | Every hour, on the hour |
+| `0 0 * * 0-6` | Every day at 00:00 |
+| `0 9 * * 1-5` | Monday to Friday at 09:00 |
+
+One that only says how often is spread out, as it is what the list of intervals in the dashboard sets: `*/15 * * * *`, `0 * * * *`, `0 */6 * * *` or `0 0 * * *`.
+
+Right after you upgrade to a version of OneUptime that spreads these checks out, each monitor is checked once more at the time the old schedule had it due, and from then on at its own minute.
+
 ## When telemetry monitors check
 
 Monitors that read telemetry, such as logs, metrics, traces, Kubernetes, host and Docker monitors, are not all checked at the same moment. Each one has its own moment in its interval, worked out from the monitor's ID: a monitor checked every minute runs at the same second of every minute, one checked every 5 minutes at the same moment of every 5 minutes, and one checked every hour or less often within the first 5 minutes of the hour or day its interval names. The moment stays the same when OneUptime restarts and on every server, so the telemetry store is read a little at a time through the minute instead of by every monitor at once.

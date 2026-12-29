@@ -251,6 +251,25 @@ Wenn eine Auswertung für ihren Monitor zu lange dauert, warnt Sie ihre Zusammen
 
 Ein Zehntel lässt einem Monitor Raum, um das Zehnfache zu wachsen, bevor seine Prüfungen einander in die Quere kommen und in Rückstand geraten, sodass Sie es früh erfahren. Unter 5 Sekunden ist eine Prüfung in Ordnung, wie groß sie auch ist: 16.000 Reihen zu beurteilen dauert etwa 2,5 Sekunden. Über eine Minute belegt sie so lange einen Worker und die Datenbanken, die sie liest, unabhängig von ihrem Intervall. Um sie zu beschleunigen, grenzen Sie die Filter ihrer Abfragen ein, gruppieren Sie nach weniger Attributen oder prüfen Sie seltener.
 
+## Wann Sonden prüfen
+
+Eine Sonde prüft nicht alle ihre Monitore im selben Moment. Jeder Monitor hat seine eigene Minute in seinem Intervall, berechnet aus der ID des Monitors: Einer, der alle 5 Minuten geprüft wird, ist zum Beispiel um :01, :06 und :11 an der Reihe, ein anderer um :03, :08 und :13. So hat eine Sonde in jeder Minute etwa gleich viele Monitore zu prüfen, statt viermal pro Stunde alle auf einmal, die alle 15 Minuten geprüft werden. Die Minute bleibt dieselbe, wenn OneUptime neu startet und nach einem Upgrade, und alle Sonden eines Monitors prüfen ihn in derselben Minute, damit sie sich über seinen Status einig werden können.
+
+Jeder Monitor behält sein Intervall: Seine Prüfungen liegen genau so weit auseinander wie zuvor. Was sich verschiebt, ist, wann in seinem Intervall sie laufen, und zwar um weniger als eine Stunde: Ein Monitor, der jeden Tag geprüft wird, wird in der ersten Stunde nach Mitternacht UTC geprüft. Ein Monitor, der jede Minute geprüft wird, hat keine andere Minute, in die er rücken könnte, für ihn ändert sich nichts. Die **Übersicht** des Monitors zeigt, wann seine nächste Prüfung fällig ist.
+
+Soll ein Monitor zu genauen Zeiten geprüft werden, setzen Sie sein Intervall über die [API](/docs/api-reference/api-reference) oder [Terraform](/docs/terraform/quick-start) auf einen Cron-Ausdruck, der sie nennt, in UTC. OneUptime hält ihn genau so ein, wie er geschrieben ist:
+
+| Cron-Ausdruck | Wann der Monitor geprüft wird |
+| --- | --- |
+| `0,15,30,45 * * * *` | Jede Stunde um :00, :15, :30 und :45 |
+| `0 0-23 * * *` | Jede Stunde, zur vollen Stunde |
+| `0 0 * * 0-6` | Jeden Tag um 00:00 |
+| `0 9 * * 1-5` | Montag bis Freitag um 09:00 |
+
+Einer, der nur sagt, wie oft, wird verteilt, denn ihn setzt die Intervallliste im Dashboard: `*/15 * * * *`, `0 * * * *`, `0 */6 * * *` oder `0 0 * * *`.
+
+Direkt nach dem Upgrade auf eine Version von OneUptime, die diese Prüfungen verteilt, wird jeder Monitor noch einmal zu der Zeit geprüft, zu der ihn der alte Zeitplan fällig hatte, und von da an in seiner eigenen Minute.
+
 ## Wann Telemetrie-Monitore prüfen
 
 Monitore, die Telemetrie lesen, etwa Logs-, Metriken-, Traces-, Kubernetes-, Host- und Docker-Monitore, werden nicht alle im selben Moment geprüft. Jeder hat seinen eigenen Moment in seinem Intervall, berechnet aus der ID des Monitors: Ein Monitor, der jede Minute geprüft wird, läuft in derselben Sekunde jeder Minute, einer, der alle 5 Minuten geprüft wird, im selben Moment jedes 5-Minuten-Abschnitts, und einer, der stündlich oder seltener geprüft wird, in den ersten 5 Minuten der Stunde oder des Tages, die sein Intervall nennt. Der Moment bleibt derselbe, wenn OneUptime neu startet, und auf jedem Server, sodass der Telemetriespeicher über die Minute verteilt nach und nach gelesen wird statt von allen Monitoren gleichzeitig.

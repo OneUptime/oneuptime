@@ -5,7 +5,7 @@ Lock a self-hosted OneUptime down for a regulated or air-gapped network: run its
 There is no DISA STIG for OneUptime. This guide follows what STIG and SRG reviews commonly ask of an application on Kubernetes, and says where a requirement is met by your platform rather than by OneUptime. Your assessor decides what your authorization needs.
 
 :::cards
-- [Least privilege](#run-the-containers-with-least-privilege): Security contexts, and which containers run as root and why.
+- [Least privilege](#run-the-containers-with-least-privilege): What each container may do, and which ones may do more and why.
 - [Network](#keep-traffic-inside-your-boundary): No connection out on its own, and network policies.
 - [Identity](#control-who-signs-in): Single sign-on for everyone, two factors, session limits.
 - [FIPS 140](#cryptography-and-fips-140): What OneUptime's images use, and where a validated module goes.
@@ -13,29 +13,26 @@ There is no DISA STIG for OneUptime. This guide follows what STIG and SRG review
 
 ## Run the containers with least privilege
 
-The App, the worker and the telemetry writer run as UID 1000, and the probe as UID 65532. Tell Kubernetes so, and take away what they never use:
+The Helm chart gives each container what it needs and no more, with nothing to set. OneUptime's services run as UID 1000, the ingress gateway as nginx's own user, and the probe as UID 65532. None of them runs as root, gains rights while it runs, or holds a token for the Kubernetes API. They run under the `RuntimeDefault` seccomp profile, on a root file system they cannot write to.
+
+Some containers keep more, on purpose:
+
+| Container | What it keeps | Why |
+| --- | --- | --- |
+| PostgreSQL and ClickHouse | They start as root, then become a user of their own. | To give that user the data an install already has. |
+| Probe | The `NET_RAW` and `NET_BIND_SERVICE` capabilities | To ping and to receive on ports below 1024. |
+| Global Runner | The right to switch users | To run each step as a user of its own. |
+
+To take these away too, as a namespace that enforces Pod Security `restricted` requires, set one value. Each step then runs as the Runner's own user:
 
 ```yaml title="values.yaml"
-app:
-  podSecurityContext:
-    runAsNonRoot: true
-    runAsUser: 1000
-    seccompProfile:
-      type: RuntimeDefault
-  containerSecurityContext:
-    allowPrivilegeEscalation: false
-    capabilities:
-      drop:
-        - ALL
+platform:
+  preset: restricted
 ```
 
-Set the same under `worker` and `telemetryWriter` when you run them. Each service takes its own `podSecurityContext` and `containerSecurityContext`; the top-level ones apply to every service that sets none. Try the settings on a staging cluster first, with your own admission policies.
+On OpenShift, set `openshift`, and on GKE Autopilot `gke-autopilot`. [What each container may do](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#what-each-container-may-do) lists every container and its user. What you set in a service's own `podSecurityContext` or `containerSecurityContext` wins over the chart's.
 
-One container starts as root, on purpose:
-
-| Container | Why | What limits it |
-| --- | --- | --- |
-| Ingress gateway (nginx) | It is the one entry point that serves the install. | Your network policies and the Kubernetes Pod Security level you enforce on its namespace. |
+The chart sets no CPU limits, on purpose. A container that reaches one is stopped for the rest of each tenth of a second, even on an idle node, and every request it is answering waits. Set `<service>.resources.limits.cpu` if a policy of yours asks for them.
 
 ## Keep traffic inside your boundary
 
@@ -320,7 +317,7 @@ This protects TLS 1.3 key agreement against harvest-now, decrypt-later collectio
 
 | Requirement | Where it is met |
 | --- | --- |
-| Containers run without root, without privilege escalation, with capabilities dropped | `app`, `worker` and `telemetryWriter` security contexts, as above; the Probe's defaults |
+| Containers run without root, without privilege escalation, with capabilities dropped | The Helm chart's defaults, and `platform.preset: restricted` for the databases, the Probe and the global Runner |
 | No outbound connections that are not needed | The air-gapped values, and your network policies |
 | Encrypted transport | TLS at your load balancer or ingress |
 | Central sign-in, multi-factor authentication | SSO with **Require SSO to Sign In**, your identity provider's factors |

@@ -114,7 +114,7 @@ Vous n'avez pas à mettre en place de sessions persistantes (sticky sessions) po
 
 ## Faire tourner de nombreux moniteurs
 
-Chaque worker de chaque sonde demande aux pods de l'application, par lots, les moniteurs à vérifier, et chaque moniteur à vérifier va à exactement l'un d'eux. Tous les moniteurs vérifiés chaque minute arrivent à échéance ensemble au début de chaque minute : ce qui compte, c'est la vitesse à laquelle les moniteurs d'une minute entière sont distribués. Les chiffres ci-dessous ont été mesurés avec 39 700 moniteurs (28 200 vérifiés chaque minute et 11 500 toutes les cinq minutes), sur une sonde de 20 réplicas, chaque requête à la base de données étant rendue 50 ou 100 ms plus lente que sur une machine au repos, comme sur une base chargée.
+Chaque worker de chaque sonde demande aux pods de l'application, par lots, les moniteurs à vérifier, et chaque moniteur à vérifier va à exactement l'un d'eux. Tous les moniteurs vérifiés chaque minute arrivent à échéance ensemble au début de chaque minute : ce qui compte, c'est la vitesse à laquelle les moniteurs d'une minute entière sont distribués. Ceux vérifiés moins souvent ont chacun leur propre minute dans leur intervalle, si bien qu'une minute n'en apporte qu'une partie : voir [Quand les sondes vérifient](/docs/monitor/criteria-and-statuses#quand-les-sondes-vérifient). Les chiffres ci-dessous ont été mesurés avant cela, avec 39 700 moniteurs (28 200 vérifiés chaque minute et 11 500 toutes les cinq minutes, tous dans la même), sur une sonde de 20 réplicas, chaque requête à la base de données étant rendue 50 ou 100 ms plus lente que sur une machine au repos, comme sur une base chargée.
 
 ### Distribuer les moniteurs par lots plus grands
 

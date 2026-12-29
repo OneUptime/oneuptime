@@ -1,8 +1,9 @@
 "use strict";
 
 /**
- * platform.preset (#12859): every pod the chart renders passes Pod Security
- * "restricted".
+ * What the chart lets each container do: nothing it does not need by default
+ * (#17125), and under platform.preset (#12859) every pod the chart renders
+ * passes Pod Security "restricted".
  *
  * A namespace that enforces restricted refused every pod the chart ran, and
  * even baseline refused the probe, which adds NET_RAW for ping: the probe
@@ -27,8 +28,14 @@
  * critical workers and the CloudNativePG backup report, which no render
  * turned on, ran without the preset's contexts and nothing said so.
  *
- * tests/platform-preset_test.yaml in the chart holds each pod's contexts, the
- * Jobs that render only against a cluster, the guards and NOTES.
+ * Without a preset, the same rules find what is left on purpose, which the
+ * tests below list pod by pod: a template that leaves a container more than
+ * that, or gives a pod a token it has no use for, fails here.
+ *
+ * tests/platform-preset_test.yaml and tests/container-hardening_test.yaml in the
+ * chart hold each pod's contexts, the Jobs that render only against a cluster,
+ * the guards and NOTES. HelmChart/Tests/suites/container-hardening.sh asks
+ * Kubernetes itself, and runs the databases.
  */
 
 const fs = require("fs");
@@ -547,8 +554,8 @@ const PRESETS = ["restricted", "gke-autopilot", "openshift"];
 // --- Tests -------------------------------------------------------------------
 
 describeWithHelm("platform.preset passes Pod Security restricted", () => {
-  test("the check finds what restricted refuses without a preset, so it checks something", () => {
-    const problems = problemsByPod(podSpecsOf(everything("")));
+  test("the check finds what restricted refuses with the preset none, so it checks something", () => {
+    const problems = problemsByPod(podSpecsOf(everything("none")));
 
     expect(problems["Deployment/oneuptime-probe-one"]).toEqual(
       expect.arrayContaining([
@@ -682,5 +689,301 @@ describeWithHelm("platform.preset passes Pod Security restricted", () => {
 
       expect(fixedIdentities(podSpecsOf(values))).toEqual([]);
     }
+  });
+});
+
+// --- Without a preset --------------------------------------------------------
+
+/*
+ * What Pod Security restricted would still refuse of the chart's own pods
+ * without a preset, and why each has it. docs/configuration.md says so under
+ * "What each container may do".
+ */
+
+// Their images start as root, give their volume to a user of their own, and
+// become that user: an install's volumes keep the owner their files have.
+function startsAsRoot(...containers) {
+  return containers.flatMap((container) => {
+    return [
+      `container ${container} does not run with runAsNonRoot: true`,
+      `container ${container} does not drop ALL capabilities`,
+    ];
+  });
+}
+
+const LEFT_BY_DEFAULT = {
+  // The launcher that gives each step a user of its own is setuid root.
+  "Deployment/oneuptime-global-runner": [
+    "container oneuptime-global-runner does not set allowPrivilegeEscalation: false",
+    "container oneuptime-global-runner does not drop ALL capabilities",
+  ],
+  // Pings, traceroutes and packet captures (probeContainerSecurityContext).
+  "Deployment/oneuptime-probe-one": [
+    "container oneuptime-probe-one adds the NET_RAW capability",
+  ],
+  "Deployment/oneuptime-clamav": startsAsRoot("clamav"),
+  "StatefulSet/oneuptime-clickhouse-keeper": startsAsRoot("clickhouse-keeper"),
+  "StatefulSet/oneuptime-clickhouse-shard0": startsAsRoot(
+    "clickhouse-config-init",
+    "clickhouse",
+  ),
+  "ClickHouseInstallation/oneuptime-clickhouse-altinity pod template clickhouse-pod-template":
+    startsAsRoot("clickhouse"),
+  "StatefulSet/oneuptime-postgresql": startsAsRoot(
+    "check-data-version",
+    "postgresql",
+  ),
+  // Its image runs as root, and what a GPU's libraries ask of the kernel
+  // differs by vendor.
+  "StatefulSet/oneuptime-vllm": [
+    "container vllm does not run with runAsNonRoot: true",
+    "container vllm has no RuntimeDefault or Localhost seccomp profile",
+    "container vllm does not drop ALL capabilities",
+  ],
+};
+
+// The capabilities a container runtime gives every container, which those
+// that start as root keep the first of these lists of.
+const START_NEEDS = [
+  "CHOWN",
+  "DAC_OVERRIDE",
+  "FOWNER",
+  "FSETID",
+  "KILL",
+  "SETGID",
+  "SETUID",
+];
+const NEVER_NEEDED = [
+  "AUDIT_WRITE",
+  "MKNOD",
+  "NET_BIND_SERVICE",
+  "NET_RAW",
+  "SETFCAP",
+  "SETPCAP",
+  "SYS_CHROOT",
+];
+
+// The containers whose root file system stays writable, and why.
+const WRITES_TO_ITS_ROOT = {
+  "Deployment/oneuptime-home oneuptime-home":
+    "pulls the blog into a folder of its image",
+  "Deployment/oneuptime-global-runner oneuptime-global-runner":
+    "its steps install what they need",
+  "Deployment/oneuptime-probe-one browser-runner": "Chromium's profile",
+  "Deployment/oneuptime-sip-voice-gateway sip-voice-gateway":
+    "the speech it renders",
+  "Deployment/oneuptime-test-server oneuptime-test-server":
+    "a development tool",
+  "Deployment/oneuptime-clamav clamav": "its image's entrypoint",
+  "StatefulSet/oneuptime-clickhouse-shard0 clickhouse-config-init":
+    "ClickHouse's image",
+  "StatefulSet/oneuptime-clickhouse-shard0 clickhouse": "ClickHouse's image",
+  "ClickHouseInstallation/oneuptime-clickhouse-altinity pod template clickhouse-pod-template clickhouse":
+    "ClickHouse's image",
+  "StatefulSet/oneuptime-clickhouse-keeper clickhouse-keeper":
+    "ClickHouse's image",
+  "StatefulSet/oneuptime-postgresql check-data-version": "PostgreSQL's image",
+  "StatefulSet/oneuptime-postgresql postgresql": "PostgreSQL's image",
+  "StatefulSet/oneuptime-valkey valkey":
+    "a snapshot, which valkey.commonConfiguration can turn on",
+  "StatefulSet/oneuptime-vllm vllm": "vLLM's image",
+  "CronJob/cleanup-crashloopbackoff-pods cleanup": "kubectl's cache",
+  "CronJob/cleanup-completed-pods cleanup": "kubectl's cache",
+  "Job/oneuptime-clickhouse-move move": "kubectl's cache",
+  "Job/oneuptime-postgresql-move move": "kubectl's cache",
+  "Job/oneuptime-secrets-generate generate": "kubectl's cache",
+  "Job/oneuptime-storage-sync sync": "kubectl's cache",
+};
+
+// The pods that ask the Kubernetes API something, each with a service account
+// of its own whose Role says what.
+const ASKS_KUBERNETES = [
+  "CronJob/cleanup-completed-pods",
+  "CronJob/cleanup-crashloopbackoff-pods",
+  "CronJob/oneuptime-doctor",
+  "CronJob/oneuptime-postgresql-cnpg-backup-report",
+  "Job/oneuptime-clickhouse-move",
+  "Job/oneuptime-postgresql-move",
+  "Job/oneuptime-secrets-generate",
+  "Job/oneuptime-storage-sync",
+];
+
+describeWithHelm("without a preset, a container has what it needs", () => {
+  const everyPod = () => {
+    return allRenders("").flatMap((values) => {
+      return chartsOwn(podSpecsOf(values));
+    });
+  };
+
+  const only = (table, found) => {
+    return Object.fromEntries(
+      Object.entries(table).filter(([key]) => {
+        return found.has(key);
+      }),
+    );
+  };
+
+  test("restricted would refuse the pods listed above, for the reasons listed, and no other", () => {
+    const seen = new Set();
+
+    for (const values of allRenders("")) {
+      const specs = chartsOwn(podSpecsOf(values));
+
+      names(specs).forEach((name) => {
+        seen.add(name);
+      });
+      expect(problemsByPod(specs)).toEqual(
+        only(LEFT_BY_DEFAULT, new Set(names(specs))),
+      );
+    }
+
+    // Each entry is of a pod the chart still renders.
+    expect(
+      Object.keys(LEFT_BY_DEFAULT).filter((name) => {
+        return !seen.has(name);
+      }),
+    ).toEqual([]);
+  });
+
+  test("a container that keeps some capabilities drops NET_RAW and every other one it has no use for", () => {
+    const keeps = [];
+
+    for (const { where, spec } of everyPod()) {
+      for (const container of containersOf(spec)) {
+        const { drop = [] } =
+          (container.securityContext || {}).capabilities || {};
+
+        if (drop.includes("ALL") || container.name === "vllm") {
+          continue;
+        }
+
+        keeps.push(`${where} ${container.name}`);
+        expect({
+          container: `${where} ${container.name}`,
+          missing: NEVER_NEEDED.filter((capability) => {
+            return !drop.includes(capability);
+          }),
+        }).toEqual({ container: `${where} ${container.name}`, missing: [] });
+
+        // The Runner's launcher becomes another user and ends its processes;
+        // the databases also give their volume to theirs.
+        expect(
+          START_NEEDS.filter((capability) => {
+            return !drop.includes(capability);
+          }),
+        ).toEqual(
+          container.name === "oneuptime-global-runner"
+            ? ["KILL", "SETGID", "SETUID"]
+            : START_NEEDS,
+        );
+      }
+    }
+
+    expect(keeps.length).toBeGreaterThan(0);
+  });
+
+  test("the containers that write to their root file system are the ones listed above, and the others have a /tmp", () => {
+    const writable = new Set();
+
+    for (const { where, spec } of everyPod()) {
+      for (const container of containersOf(spec)) {
+        const name = `${where} ${container.name}`;
+
+        if (!(container.securityContext || {}).readOnlyRootFilesystem) {
+          writable.add(name);
+          continue;
+        }
+
+        const mounts = (container.volumeMounts || []).map(({ mountPath }) => {
+          return mountPath;
+        });
+        // The waits for a database, the backup report and the test pod write
+        // nothing.
+        const writesNothing = /^(wait-for-|report$|oneuptime-test$)/.test(
+          container.name,
+        );
+
+        expect({ name, tmp: writesNothing || mounts.includes("/tmp") }).toEqual(
+          { name, tmp: true },
+        );
+      }
+    }
+
+    expect([...writable].sort()).toEqual(
+      Object.keys(WRITES_TO_ITS_ROOT).sort(),
+    );
+  });
+
+  test("only the pods that ask the Kubernetes API something get a token for it", () => {
+    const withToken = new Set();
+
+    for (const { where, spec } of everyPod()) {
+      if (spec.automountServiceAccountToken !== false) {
+        withToken.add(where);
+        // Never the namespace's default account, whose rights are not the
+        // chart's to say.
+        expect({
+          where,
+          account: Boolean(spec.serviceAccountName),
+        }).toEqual({ where, account: true });
+      }
+    }
+
+    // An Altinity installation's pods are the operator's: no such field.
+    withToken.delete(
+      "ClickHouseInstallation/oneuptime-clickhouse-altinity pod template clickhouse-pod-template",
+    );
+    expect([...withToken].sort()).toEqual(ASKS_KUBERNETES);
+  });
+
+  test("every container that runs with runAsNonRoot runs as a user number", () => {
+    for (const values of allRenders("")) {
+      expect(unnumberedUsers(podSpecsOf(values))).toEqual([]);
+    }
+  });
+
+  test("the documentation lists the users the containers run as", () => {
+    const text = fs.readFileSync(CONFIGURATION_DOC, "utf8");
+    const section = text
+      .split("\n### What each container may do\n")[1]
+      .split("\n### ")[0];
+    const rows = Object.fromEntries(
+      [...section.matchAll(/^\| ([^|]+) \| `(\d+)` \|/gm)].map((match) => {
+        return [match[1], Number(match[2])];
+      }),
+    );
+    const userOf = (where, container) => {
+      const pod = everyPod().find((spec) => {
+        return spec.where === where;
+      });
+
+      return containersOf(pod.spec).find(({ name }) => {
+        return name === container;
+      }).securityContext.runAsUser;
+    };
+
+    expect(rows).toEqual({
+      "OneUptime's services, the migrate Job, the doctor CronJob, the `helm test` pod":
+        userOf("Deployment/oneuptime-app", "oneuptime-app"),
+      nginx: userOf("Deployment/oneuptime-nginx", "oneuptime-nginx"),
+      PgBouncer: userOf("Deployment/oneuptime-pgbouncer", "pgbouncer"),
+      "The probe": userOf(
+        "Deployment/oneuptime-probe-one",
+        "oneuptime-probe-one",
+      ),
+      "The probe's browser runner": userOf(
+        "Deployment/oneuptime-probe-one",
+        "browser-runner",
+      ),
+      "The chart's kubectl Jobs, Home, the SIP voice gateway": userOf(
+        "Deployment/oneuptime-home",
+        "oneuptime-home",
+      ),
+      Valkey: userOf("StatefulSet/oneuptime-valkey", "valkey"),
+      "The global Runner": userOf(
+        "Deployment/oneuptime-global-runner",
+        "oneuptime-global-runner",
+      ),
+    });
   });
 });
