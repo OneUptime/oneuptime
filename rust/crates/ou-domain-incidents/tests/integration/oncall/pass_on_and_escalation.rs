@@ -574,6 +574,7 @@ async fn an_api_key_reads_no_person_s_on_call_and_is_asked_who_it_may_cover() ->
         json!({
             "global": true,
             "onCallDutyPolicyIds": [],
+            "onCallDutyPolicyScheduleIds": [],
             "canAddForSelf": false,
             "canAddForOthers": true,
             "userId": null,
@@ -592,6 +593,7 @@ async fn an_api_key_reads_no_person_s_on_call_and_is_asked_who_it_may_cover() ->
         json!({
             "global": false,
             "onCallDutyPolicyIds": [],
+            "onCallDutyPolicyScheduleIds": [],
             "canAddForSelf": true,
             "canAddForOthers": false,
             "userId": MEMBER,
