@@ -240,7 +240,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo llvm-cov clean --workspace
-          cargo llvm-cov nextest --workspace --all-features --no-run
+          cargo llvm-cov nextest --no-report --workspace --all-features -E 'none()' --no-tests=pass
 
           archive_part() {
             local PART="$1"
@@ -625,7 +625,7 @@ jobs:
               if [ "$free_kb" -lt 3145728 ]; then
                 echo "::error title=Out of disk::Only $((free_kb / 1024)) MB left on /, so the tests were stopped."
                 df -h /
-                sudo du -sh target/llvm-cov-target target/llvm-cov-extract /var/lib/docker /tmp 2>/dev/null || true
+                sudo du -sh target/llvm-cov-target /var/lib/docker /tmp 2>/dev/null || true
                 pkill -f cargo-nextest || true
                 break
               fi
@@ -633,11 +633,18 @@ jobs:
           ) &
           watcher=$!
           cargo llvm-cov clean --workspace
+          # Extract top-level binaries (target/debug/<bin>) into
+          # target/llvm-cov-target/debug so compile-time env!("CARGO_BIN_EXE_*")
+          # paths baked in by build-tests resolve on the shard runner.
+          mkdir -p target/llvm-cov-target/debug
+          mapfile -t top_bins < <(tar --zstd -tf "$RUNNER_TEMP/rust-tests-${PART}.tar.zst" | grep -E '^target/debug/[^/]+$' || true)
+          if [ "${#top_bins[@]}" -gt 0 ]; then
+            tar --zstd -xf "$RUNNER_TEMP/rust-tests-${PART}.tar.zst" --strip-components=1 -C target/llvm-cov-target "${top_bins[@]}"
+          fi
           status=0
           cargo llvm-cov nextest \
             --archive-file "$RUNNER_TEMP/rust-tests-${PART}.tar.zst" \
             --workspace-remap . \
-            --extract-to "$PWD/target/llvm-cov-extract" \
             --extract-overwrite \
             --no-fail-fast --no-report || status=$?
           kill "$watcher" 2>/dev/null || true
@@ -657,7 +664,6 @@ jobs:
           cargo llvm-cov nextest \
             --archive-file "$RUNNER_TEMP/rust-tests-rustls.tar.zst" \
             --workspace-remap . \
-            --extract-to "$PWD/target/llvm-cov-extract-rustls" \
             --extract-overwrite \
             --no-fail-fast --no-report
 
@@ -667,7 +673,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           df -h /
-          du -sh rust/target/llvm-cov-target rust/target/llvm-cov-extract 2>/dev/null || true
+          du -sh rust/target/llvm-cov-target 2>/dev/null || true
           find rust/target/llvm-cov-target -maxdepth 1 -name '*.profraw' -printf '%s\n' \
             | awk '{ bytes += $1 } END { printf "%d coverage profiles: %.1f GB\n", NR, bytes / 1024 ^ 3 }'
 
@@ -719,7 +725,7 @@ jobs:
         working-directory: rust
         env:
           LLVM_PROFILE_FILE: ${{ runner.temp }}/generate-%p.profraw
-        run: target/llvm-cov-extract/target/debug/oneuptime generate all --check
+        run: target/llvm-cov-target/debug/oneuptime generate all --check
 
       # What `oneuptime migrate` makes of an empty database is what the Node
       # release's migrate job makes of one (rust/crates/ou-db-pg/baseline), so
@@ -747,7 +753,7 @@ jobs:
           CLICKHOUSE_DATABASE: migrate_check
           LLVM_PROFILE_FILE: ${{ runner.temp }}/migrate-%p.profraw
         run: |
-          oneuptime=target/llvm-cov-extract/target/debug/oneuptime
+          oneuptime=target/llvm-cov-target/debug/oneuptime
           docker exec ou-test-postgres psql -U postgres -c "CREATE DATABASE migrate_check"
           "$oneuptime" migrate > "$RUNNER_TEMP/migrate.json"
           node -e 'const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); if ("notYetPorted" in r || r.encryptionKeyCheck.verdict !== "matches" || !r.records.migrationRun || !r.records.schemaMigrationsRan || !r.records.clickhouseSchemaSync || r.startupMigrations.migrations.length !== 4 || r.startupMigrations.migrations.some((m) => m.error)) { console.error(r); process.exit(1); }' "$RUNNER_TEMP/migrate.json"
@@ -792,7 +798,7 @@ jobs:
           CLICKHOUSE_DATABASE: backup_check
           LLVM_PROFILE_FILE: ${{ runner.temp }}/backup-%p.profraw
         run: |
-          oneuptime="$GITHUB_WORKSPACE/rust/target/llvm-cov-extract/target/debug/oneuptime"
+          oneuptime="$GITHUB_WORKSPACE/rust/target/llvm-cov-target/debug/oneuptime"
           sql() { docker exec ou-test-postgres psql -U postgres -d backup_check -v ON_ERROR_STOP=1 -At -c "$1"; }
           expect() { said="$(sql 'SELECT string_agg(id::text, '"','"' ORDER BY id) FROM "BackupCheck"')"; [ "$said" = "$1" ] || { echo "BackupCheck holds $said, not $1"; exit 1; }; }
           docker exec ou-test-postgres psql -U postgres -c "CREATE DATABASE backup_check"
@@ -833,7 +839,7 @@ jobs:
           DATABASE_NAME: backup_check
           LLVM_PROFILE_FILE: ${{ runner.temp }}/backup-offsite-%p.profraw
         run: |
-          oneuptime="$GITHUB_WORKSPACE/rust/target/llvm-cov-extract/target/debug/oneuptime"
+          oneuptime="$GITHUB_WORKSPACE/rust/target/llvm-cov-target/debug/oneuptime"
           sql() { docker exec ou-test-postgres psql -U postgres -d backup_check -v ON_ERROR_STOP=1 -At -c "$1"; }
           expect() { said="$(sql 'SELECT string_agg(id::text, '"','"' ORDER BY id) FROM "BackupCheck"')"; [ "$said" = "$1" ] || { echo "BackupCheck holds $said, not $1"; exit 1; }; }
           trap 'docker rm -f ou-test-minio >/dev/null 2>&1 || true' EXIT
