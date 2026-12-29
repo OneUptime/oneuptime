@@ -106,8 +106,13 @@ clean:
      * list has unexpected SHA-256 hash". So every file is stamped with the
      * commit's time instead: mod_timestamp for the binary, and mtime for the
      * two files beside it, which `files` lists for that (and nothing else
-     * goes in a zip). -trimpath keeps the checkout's path out of the binary.
-     * Tests/GoReleaserConfig.test.ts builds a provider twice with it.
+     * goes in a zip). -trimpath keeps the checkout's path out of the binary,
+     * and -buildvcs=false the commit it is built in: a release builds its zips
+     * before the tagged commit exists, each shard in a repository made for it
+     * (build-release-shard.sh). From 18.1.0 on, until that flag, Go stamped
+     * that repository's commit into the binary, and whoever built the tag got
+     * other zips than the published ones. Tests/GoReleaserConfig.test.ts
+     * builds a provider twice with it, and as a shard and from the tag.
      */
     const goReleaserContent: string = `
 # GoReleaser config for Terraform Provider
@@ -152,6 +157,9 @@ builds:
         goarch: arm
     flags:
       - -trimpath
+      # No commit in the binary: a release builds it before the tagged commit
+      # exists, and the tag has to build the same zip.
+      - -buildvcs=false
     ldflags:
       - -s -w -X main.version={{ .Version }}
 

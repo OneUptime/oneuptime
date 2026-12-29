@@ -1,33 +1,42 @@
-import { toStateIdKey } from "./resolvedState";
+import {
+  findState,
+  getStateOrder,
+  toStateIdKey,
+  type ResolvedRuleState,
+} from "./resolvedState";
 
 /*
- * THE STATES A RECORD IS OFFERED - the one rule the server and the dashboard
- * read (Common/Utils/StateLabels), kept here because the app is built without
- * Common's runtime code.
+ * THE STATES A RECORD IS OFFERED: the ones its Change State may move it into.
+ * They are the rules the server and the dashboard read
+ * (Common/Utils/StateMove and Common/Utils/StateLabels), kept here because
+ * the app is built without Common's runtime code.
+ *
+ * A record walks down its project's list of states and never back up. The
+ * server refuses the state it is in and every state above it, so neither is
+ * offered: a resolved alert was once offered Reopen here, and every tap on it
+ * ended in an error (#22076). A record in the last state of its list has
+ * nowhere to go, and its page has no Change State. Where a place in the list
+ * is not known, of the record's state or of another, two states are compared
+ * by their ids alone, as on the server.
  *
  * A state of the project's own can be for some labels alone: the steps of a
  * certificate's renewal are offered on the alerts of certificates, and not on
  * a full disk's. A record is offered such a state when it has one of its
  * labels. A state without labels is offered on every record, and so are the
  * created, acknowledged and resolved states, which OneUptime moves records
- * into by itself.
+ * into by itself. A record whose labels are not read - they are asked for
+ * beside its detail - is offered the states of every label.
  *
  * An archived state is offered on none: nobody can pick it again, and the
  * server refuses it (Common/Utils/ArchivableValues).
  *
- * The state a record is in stays in its list whatever the rule says of it,
- * and a record whose labels are not read - they are asked for beside its
- * detail - is offered the states of every label.
- *
- * Common's test suite runs this file next to Common/Utils/StateLabels over
+ * Common's test suite runs this file next to the dashboard's own answer over
  * the same cases (StateLabelsMobileParity).
  */
 
-export interface OfferedRuleState {
-  _id: string;
+export interface OfferedRuleState extends ResolvedRuleState {
   isCreatedState?: boolean | null | undefined;
   isAcknowledgedState?: boolean | null | undefined;
-  isResolvedState?: boolean | null | undefined;
   isArchived?: boolean | null | undefined;
   onlyForLabels?: ReadonlyArray<{ _id: string }> | null | undefined;
 }
@@ -74,8 +83,8 @@ export function isForLabels(
 }
 
 /**
- * The states a record's Change State sheet lists, in the order given: the
- * ones it is offered, and the one it is in.
+ * The states a record in `currentStateId` is offered, in the order given.
+ * Empty for a record in the last state it can have.
  */
 export function getOfferedStates<T extends OfferedRuleState>(data: {
   states: ReadonlyArray<T>;
@@ -83,12 +92,24 @@ export function getOfferedStates<T extends OfferedRuleState>(data: {
   currentStateId: string | null | undefined;
 }): Array<T> {
   const currentStateId: string = toStateIdKey(data.currentStateId);
+  const currentState: T | undefined = findState(data.states, currentStateId);
+  const currentOrder: number | null = currentState
+    ? getStateOrder(currentState)
+    : null;
 
   return data.states.filter((state: T): boolean => {
-    if (currentStateId && toStateIdKey(state._id) === currentStateId) {
-      return true;
+    if (toStateIdKey(state._id) === currentStateId) {
+      return false;
     }
 
-    return state.isArchived !== true && isForLabels(state, data.labelIds);
+    const order: number | null = getStateOrder(state);
+    const isAfterCurrent: boolean =
+      order === null || currentOrder === null || order > currentOrder;
+
+    return (
+      isAfterCurrent &&
+      state.isArchived !== true &&
+      isForLabels(state, data.labelIds)
+    );
   });
 }
