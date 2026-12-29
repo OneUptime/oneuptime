@@ -80,6 +80,24 @@ Tröskelvärden läser talet som tabellen visar, så ett användningsmätvärde 
 
 Använd den för en uppdelning i stället för en trend: de mest bullriga värdarna, felen per tjänst, förfrågningarna per slutpunkt.
 
+### Värdemappningar
+
+Ett tal kan säga vad det betyder. Ange under **Värdemappningar**, i inställningarna för ett värde eller för en tabells kolumn, hur några av värdena visas: `DOWN` i rött vid 101, grönt från 0 till 80 eller `UNKNOWN` i grått när inget kommer in. Varje mappning gäller ett av tre:
+
+- **Värde**: ett tal eller en text, till exempel 101 eller `failed`.
+- **Intervall**: alla tal från det ena till det andra, båda inräknade. Lämna en ände tom om det inte finns någon gräns på den sidan.
+- **Inga data**: det finns inget värde alls.
+
+Ge den en text, en färg eller båda. Med enbart en färg står talet kvar, i den färgen. En text tar talets plats, om du inte slår på **Visa värdet bredvid texten**. Precis som tröskelvärden läser mappningar det tal som widgeten visar, och en mappnings färg går före ett tröskelvärdes.
+
+Om två passar samma värde gäller den första i listan; dra dem till den ordning du vill ha. Med intervall från 0 till 80 och från 80 till 95 ligger ett mätvärde på 80 i det första.
+
+### Följ en monitor
+
+Ett tal kan se bra ut medan det som mäts ligger nere. Välj en monitor under **Monitorstatus**, i inställningarna för ett värde eller ett diagram, så säger widgeten till så länge monitorn inte är i drift. Ett värde visar monitorns status, till exempel ”Offline”, i statusens färg, med talet bredvid. Ett diagram visar statusen bredvid sin titel och behåller sina linjer. När monitorn har återhämtat sig går widgeten tillbaka av sig själv vid nästa uppdatering.
+
+Den som inte får se monitorn ser widgeten utan statusen.
+
 ## Text, klocka och HTML
 
 De här widgetarna behöver ingen datakälla.
@@ -234,7 +252,7 @@ Siffrorna är i den valuta som Kostnader visar dem i: den som de flesta av dina 
 
 ## Externa datakällor
 
-Gruppen Externa datakällor ritar ett **Diagram**, ett **Värde**, en **Mätare** eller en **Tabell** från ett system som OneUptime inte äger: Prometheus, PostgreSQL, MySQL, SQL Server, ClickHouse, Loki, Elasticsearch eller valfritt REST-API. Du ansluter systemet en gång och skriver sedan varje widgets fråga i systemets eget språk. [Externa datakällor](/docs/dashboards/data-sources) visar hur.
+Gruppen Externa datakällor ritar ett **Diagram**, ett **Värde**, en **Mätare** eller en **Tabell** från ett system som OneUptime inte äger: Prometheus, PostgreSQL, MySQL, SQL Server, ClickHouse, Loki, Elasticsearch eller valfritt REST-API. Du ansluter systemet en gång och skriver sedan varje widgets fråga i systemets eget språk. [Externa datakällor](/docs/dashboards/data-sources) visar hur. Ett värde och en tabell kan också ha [värdemappningar](#värdemappningar), och ett värde och ett diagram kan [följa en monitor](#följ-en-monitor).
 
 ## Sortera listor och tabeller
 
@@ -269,6 +287,8 @@ En [offentlig instrumentpanel](/docs/dashboards/sharing) ritar de flesta widgeta
 
 - **Loggdiagram**, **Spårdiagram**, **Spårtabell**, **Säkerhetshändelser**, **Flöde av säkerhetshändelser**, **Tratt**, **Kvarhållning av användare** och **Molnkostnad** säger på sin plats att de inte är tillgängliga på offentliga instrumentpaneler.
 - Widgetarna i Externa datakällor visar sina data när de läser **Det här projektets mätvärden (PromQL)**, aldrig sina frågor. En widget med en extern datakälla utelämnas helt från en offentlig instrumentpanel.
+- En widget som [följer en monitor](#följ-en-monitor) visar besökare statusens namn och färg så länge monitorn inte är i drift, och inget annat om monitorn.
+- En kolumn som är dold i en tabell i gruppen Externa datakällor skickas aldrig till besökare, inte ens när tabellen är sorterad efter den.
 
 ## När en widget inte kan visas
 

@@ -80,6 +80,24 @@ Thresholds read the number the table shows, so a usage metric sent as a fraction
 
 Use it for a breakdown instead of a trend: the noisiest hosts, the errors per service, the requests per endpoint.
 
+### Value mappings
+
+A number can say what it means. Under **Value Mappings**, in the settings of a value or of a table's column, add how some of its values show: `DOWN` in red for 101, green from 0 to 80, or `UNKNOWN` in gray when nothing comes in. Each mapping is for one of three:
+
+- **Value**: one number or one text, such as 101 or `failed`.
+- **Range**: every number from one to another, both included. Leave one end empty for no limit on that side.
+- **No data**: there is no value at all.
+
+Give it a text, a color or both. With a color alone, the number stays, in that color. A text takes the number's place, unless you turn on **Show the value beside its text**. Like thresholds, mappings read the number the widget shows, and a mapping's color wins over a threshold's.
+
+When two fit the same value, the first in the list wins; drag them into the order you want. With ranges from 0 to 80 and from 80 to 95, a reading of 80 is in the first.
+
+### Follow a monitor
+
+A number can look fine while the thing it measures is down. Pick a monitor under **Monitor Status**, in the settings of a value or a chart, and the widget says so while that monitor isn't operational. A value shows the monitor's status, such as "Offline", in the status's color, with the number beside it. A chart shows the status beside its title, and keeps its lines. Once the monitor recovers, the widget goes back by itself at its next refresh.
+
+A viewer who can't see the monitor sees the widget without the status.
+
 ## Text, clock and HTML
 
 These widgets need no data source.
@@ -234,7 +252,7 @@ The figures are in the currency Costs shows them in: the one most of your accoun
 
 ## External data sources
 
-The External Data Sources group draws a **Chart**, a **Value**, a **Gauge** or a **Table** from a system that OneUptime does not own: Prometheus, PostgreSQL, MySQL, SQL Server, ClickHouse, Loki, Elasticsearch or any REST API. You connect the system once, then write each widget's query in that system's own language. [External Data Sources](/docs/dashboards/data-sources) shows how.
+The External Data Sources group draws a **Chart**, a **Value**, a **Gauge** or a **Table** from a system that OneUptime does not own: Prometheus, PostgreSQL, MySQL, SQL Server, ClickHouse, Loki, Elasticsearch or any REST API. You connect the system once, then write each widget's query in that system's own language. [External Data Sources](/docs/dashboards/data-sources) shows how. A value and a table take [value mappings](#value-mappings) too, and a value and a chart can [follow a monitor](#follow-a-monitor).
 
 ## Sorting lists and tables
 
@@ -269,6 +287,8 @@ A [public dashboard](/docs/dashboards/sharing) draws most widgets for its visito
 
 - **Log Chart**, **Trace Chart**, **Trace Table**, **Security Events**, **Security Events Flow**, **Funnel**, **User Retention** and **Cloud Cost** say in their place that they are not available on public dashboards.
 - The External Data Sources widgets show their data when they read **This project's metrics (PromQL)**, never their queries. A widget on an external data source is left out of a public dashboard altogether.
+- A widget that [follows a monitor](#follow-a-monitor) shows visitors the status's name and color while the monitor isn't operational, and nothing else about the monitor.
+- A column hidden in a table of the External Data Sources group is never sent to visitors, even when the table is sorted by it.
 
 ## When a widget can't be shown
 
