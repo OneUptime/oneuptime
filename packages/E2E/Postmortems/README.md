@@ -65,6 +65,23 @@ phone too; **Edit Action Item** picking a priority and taking the ticket's
 address, a ticket's number alone refused with what an address is; and
 **Incidents → Action Items** (`page=items`), by due date and, on the first click
 of **Priority**, the high ones first.
+
+`note=long` is a postmortem of some 22 pages with 200 threads on its words
+(`threads=<n>` for another number), for what shows only on a long one
+(#16271). Beside it the comments scroll along: read all the way down and
+back up, in the page and full screen, the threads of the text on screen are
+in view and marked, no thread is drawn anew for it, and **N threads above**
+and **N threads below** count the others and go through every one of them, by
+mouse and by keyboard. A wheel over the comments, a reply half written and a
+thread pressed leave them where they are until the postmortem is scrolled
+again; words commented deep in the text open their thread beside them; and
+Bob Jones answering, resolving and pasting further up
+(`window.__fixture.bob`) moves nothing that is being read. Someone who asked
+for less motion sees the comments change once, when the postmortem has come
+to rest; a wheel over a short discussion scrolls the postmortem; and with no
+room beside it, on a laptop's half window or a phone, the comments are under
+it, neither marked nor counted.
+
 On the settings page: the statuses in order
 with what each counts as, the built-in ones marked on their name's line, a
 status of the project's own and an archived one.
@@ -78,6 +95,8 @@ repository root: `list.png`, `list-not-started.png`, `row-status-menu.png`,
 `tab-slash-menu.png`, `tab-history.png`, `tab-full-screen.png`,
 `tab-full-screen-slash-menu.png`, `tab-full-screen-scrolled.png`,
 `tab-full-screen-phone.png`, `tab-full-screen-dark.png`,
+`tab-long.png`, `tab-long-full-screen.png`, `tab-long-phone.png`,
+`tab-long-dark.png`, `tab-long-full-screen-dark.png`,
 `tab-empty.png`, `tab-phone.png`, `tab-dark.png`, `tab-german.png`,
 `tab-owners-add-list.png`,
 `tab-owners-added.png`, `tab-owners-add-list-phone.png`, `action-items.png`,

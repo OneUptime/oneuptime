@@ -33,6 +33,10 @@ import DashboardViewConfig, {
   DashboardVersionSnapshot,
   getAutoRefreshIntervalInMs,
 } from "Common/Types/Dashboard/DashboardViewConfig";
+import {
+  DashboardRowHeight,
+  getDashboardRowHeight,
+} from "Common/Types/Dashboard/DashboardRowHeight";
 import TimeRange from "Common/Types/Time/TimeRange";
 import { ObjectType, JSONValue } from "Common/Types/JSON";
 import { getTemplateConfig } from "Common/Types/Dashboard/DashboardTemplates";
@@ -1959,6 +1963,7 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
         onDashboardDefaultsChange={(defaults: {
           timeRange?: TimeRange | undefined;
           refreshInterval?: AutoRefreshInterval | undefined;
+          rowHeight?: DashboardRowHeight | undefined;
         }) => {
           /*
            * Set on purpose, in the config being edited: saved with Save
@@ -1973,6 +1978,22 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
 
             if (defaults.refreshInterval) {
               next.refreshInterval = defaults.refreshInterval;
+            }
+
+            if (
+              defaults.rowHeight &&
+              defaults.rowHeight !== getDashboardRowHeight(previous.rowHeight)
+            ) {
+              next.rowHeight = defaults.rowHeight;
+
+              /*
+               * Standard is what a dashboard that names no row height is
+               * drawn with: named none again, one that was tried on Compact
+               * and put back has nothing to save.
+               */
+              if (defaults.rowHeight === DashboardRowHeight.Standard) {
+                delete next.rowHeight;
+              }
             }
 
             return next;

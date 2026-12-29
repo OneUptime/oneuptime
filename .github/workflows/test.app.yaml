@@ -421,6 +421,7 @@ jobs:
               test-code-ui
               test-metrics-ai-ui
               test-exceptions-ai-ui
+              test-network-map-ui
               test-status-page-search-ui
               test-external-mcp-servers-ui
               test-packet-capture-ui
@@ -477,6 +478,7 @@ jobs:
             suites: >-
               test-event-overview-ui
               test-navigation-search-ui
+              test-dashboard-widget-sizes-ui
               test-security-events-empty-states-ui
               test-website-down-guided-setup-ui
               test-llm-connect-ui
@@ -633,6 +635,8 @@ jobs:
             output/playwright/network-first-run-ui/test-results
             output/playwright/meraki-traffic-ui/*.png
             output/playwright/meraki-traffic-ui/test-results
+            output/playwright/network-map-ui/*.png
+            output/playwright/network-map-ui/test-results
             output/playwright/network-traffic-names-ui/*.png
             output/playwright/network-traffic-names-ui/test-results
             output/playwright/code-ui/*.png
@@ -692,6 +696,8 @@ jobs:
             output/playwright/dashboard-value-widget-ui/test-results
             output/playwright/dashboard-table-thresholds-ui/*.png
             output/playwright/dashboard-table-thresholds-ui/test-results
+            output/playwright/dashboard-widget-sizes-ui/*.png
+            output/playwright/dashboard-widget-sizes-ui/test-results
             output/playwright/dashboard-playlists-ui/*.png
             output/playwright/dashboard-playlists-ui/test-results
             output/playwright/dashboard-full-screen-ui/*.png

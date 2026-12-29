@@ -68,6 +68,16 @@ const UpdateChecksSettings: SettingGroupDefinition = {
       },
     },
     {
+      name: "SELF_HEARTBEAT_SECRET",
+      type: SettingType.Secret,
+      description:
+        "The secret sent with each heartbeat, as Authorization: Bearer, for a monitor that requires one.",
+      helm: "selfMonitoring.heartbeatSecret",
+      template: {
+        value: "",
+      },
+    },
+    {
       name: "DISABLE_TELEMETRY_FOR_APP",
       type: SettingType.Boolean,
       description:

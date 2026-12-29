@@ -551,7 +551,7 @@ const SiteSearchBox: FunctionComponent<ComponentProps> = (
                            */
                           <span
                             className="h-1.5 w-1.5 flex-shrink-0 rounded-full border border-gray-400"
-                            title={translator.translateText("Not reporting")}
+                            title={translator.translateText("No status yet")}
                           />
                         )}
                         <span className="truncate text-sm font-medium text-gray-900">

@@ -63,12 +63,22 @@ describe.each([
     );
     expect(widget).toContain("{isChartShown && (");
 
-    // Titled and untitled: wherever the hint sits, it is told.
-    const hints: number = countOf(widget, "<DashboardWidgetZoomHint");
-    expect(hints).toBe(2);
-    expect(countOf(widget, "isChartShown={isChartShown}")).toBe(hints);
+    /*
+     * Titled and untitled: wherever the hint sits, it is told. A title draws
+     * its own (DashboardChartTitle), and hands on what it is told.
+     */
+    expect(countOf(widget, "<DashboardChartTitle")).toBe(1);
+    expect(countOf(widget, "<DashboardWidgetZoomHint")).toBe(1);
+    expect(countOf(widget, "isChartShown={isChartShown}")).toBe(2);
+    expect(countOf(widget, "zoom={timeRangeZoom}")).toBe(2);
+    expect(widget).toContain(
+      "{props.component.arguments.title && ( <DashboardChartTitle",
+    );
     expect(widget).toContain(
       "{!props.component.arguments.title && ( <DashboardWidgetZoomHint",
+    );
+    expect(readSquashed(`${WIDGETS}/DashboardChartTitle.tsx`)).toContain(
+      "<DashboardWidgetZoomHint zoom={props.zoom} isChartShown={Boolean(props.isChartShown)}",
     );
   });
 

@@ -54,9 +54,8 @@ jest.mock("../../../UI/Components/Pill/Pill", () => {
   };
 });
 
-import ExecutionLogsTable, {
-  ON_CALL_LOGS_WAITING_MESSAGE_CLASS_NAME,
-} from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/ExecutionLogs/ExecutionLogsTable";
+import ExecutionLogsTable from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/ExecutionLogs/ExecutionLogsTable";
+import { ON_CALL_LOGS_WAITING_MESSAGE_CLASS_NAME } from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/ExecutionLogs/RunStatus";
 import OnCallDutyPolicyExecutionLog from "../../../Models/DatabaseModels/OnCallDutyPolicyExecutionLog";
 import OnCallDutyPolicyStatus from "../../../Types/OnCallDutyPolicy/OnCallDutyPolicyStatus";
 

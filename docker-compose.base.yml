@@ -335,8 +335,10 @@ x-common-runtime-variables: &common-runtime-variables
   # channel's; anything else, a pinned version too, the release channel's.
   UPDATE_CHANNEL: ${APP_TAG:-release}
   DISABLE_INSTANCE_CHECK_IN: ${DISABLE_INSTANCE_CHECK_IN:-false}
-  # The heartbeat someone outside watches: empty, no call is made.
+  # The heartbeat someone outside watches, and the secret it asks for, if it
+  # asks for one: with the URL empty, no call is made.
   SELF_HEARTBEAT_URL: ${SELF_HEARTBEAT_URL:-}
+  SELF_HEARTBEAT_SECRET: ${SELF_HEARTBEAT_SECRET:-}
 
   # A self-hosted multi-tenant install keeps Forgejo, Gitea and Git
   # repositories, and the GitLab ones GitLab makes no short-lived token for,
@@ -1434,6 +1436,7 @@ services:
       PROBE_ALLOW_PRIVATE_NETWORK_MONITORS: ${PROBE_ALLOW_PRIVATE_NETWORK_MONITORS:-false}
       # Empty keeps the probe's own default (true): see config.example.env.
       PROBE_HOLD_RESULTS_WHEN_OFFLINE: ${GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE:-}
+      PROBE_INTERNET_ACCESS_CHECK_ENABLED: ${GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED:-}
       PROBE_SEND_RECENT_LOGS: ${GLOBAL_PROBE_1_SEND_RECENT_LOGS:-}
       # Lets the probe apply the one exception to the setting above: a global
       # probe of a billing-enabled (hosted, open-signup) instance stays
@@ -1595,6 +1598,7 @@ services:
       PROBE_ALLOW_PRIVATE_NETWORK_MONITORS: ${PROBE_ALLOW_PRIVATE_NETWORK_MONITORS:-false}
       # Empty keeps the probe's own default (true): see config.example.env.
       PROBE_HOLD_RESULTS_WHEN_OFFLINE: ${GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE:-}
+      PROBE_INTERNET_ACCESS_CHECK_ENABLED: ${GLOBAL_PROBE_2_INTERNET_ACCESS_CHECK_ENABLED:-}
       PROBE_SEND_RECENT_LOGS: ${GLOBAL_PROBE_2_SEND_RECENT_LOGS:-}
       # Lets the probe apply the one exception to the setting above: a global
       # probe of a billing-enabled (hosted, open-signup) instance stays

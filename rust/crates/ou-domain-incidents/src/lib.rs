@@ -50,6 +50,7 @@ pub mod readiness;
 pub mod record_access;
 pub mod record_locks;
 pub mod record_on_call;
+pub mod responders;
 mod rule_entries;
 pub mod rule_run;
 pub mod rules;

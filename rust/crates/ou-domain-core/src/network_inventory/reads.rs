@@ -212,6 +212,27 @@ pub(super) struct MonitorStatus {
     pub is_offline_state: bool,
 }
 
+/// How whatever has a status is, from the best to the worst.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum StatusHealth {
+    Operational,
+    /// Not operational, but not offline either.
+    Degraded,
+    Offline,
+}
+
+impl MonitorStatus {
+    pub(super) fn health(&self) -> StatusHealth {
+        if self.is_operational_state {
+            StatusHealth::Operational
+        } else if self.is_offline_state {
+            StatusHealth::Offline
+        } else {
+            StatusHealth::Degraded
+        }
+    }
+}
+
 /// The project's statuses by their ids.
 pub(super) type Statuses = HashMap<String, MonitorStatus>;
 

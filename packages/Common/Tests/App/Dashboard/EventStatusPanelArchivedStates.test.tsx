@@ -19,16 +19,20 @@ jest.mock("react-i18next", () => {
 import EventStatusPanel, {
   EventStateItem,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/EventView/EventStatusPanel";
+import { getEventHeaderStateActions } from "../../../../App/FeatureSet/Dashboard/src/Components/EventView/EventHeaderStateActions";
+import { EventStateKind } from "../../../../App/FeatureSet/Dashboard/src/Components/EventView/EventStateKinds";
+import { EventStateLike } from "../../../../App/FeatureSet/Dashboard/src/Components/EventView/EventStateMoves";
 import Color from "../../../Types/Color";
+import { createTranslator } from "../../../Types/Translator";
 import { StateListType } from "../../../Utils/StateOrder";
 
 /*
  * The header of an incident, an alert, an episode or a maintenance event
  * draws the project's states as a rail and offers the ones after the
- * current one in its ⋯ menu. An archived state (Common/Utils/ArchivableValues)
- * is shown only while the record is in it - the header still says where it
- * is - and is never offered as a state to move to: the server would refuse
- * it.
+ * current one: the next as its main button, the rest in that button's menu.
+ * An archived state (Common/Utils/ArchivableValues) is shown only while the
+ * record is in it - the header still says where it is - and is never offered
+ * as a state to move to: the server would refuse it.
  */
 
 const STATES: Array<EventStateItem> = [
@@ -63,25 +67,52 @@ const renderPanel: (currentStateId: string) => void = (
       states={STATES}
       identifier="INC-42"
       currentStateId={currentStateId}
-      actions={[]}
+      actions={getEventHeaderStateActions({
+        kind: EventStateKind.Incident,
+        states: STATES.map((state: EventStateItem): EventStateLike => {
+          return {
+            _id: state.id,
+            name: state.name,
+            order: state.order,
+            isArchived: state.isArchived,
+          };
+        }),
+        currentStateId: currentStateId,
+        translator: createTranslator(undefined, "en"),
+      })}
       onActionClick={(): void => {}}
       onStateSelect={(): void => {}}
     />,
   );
 };
 
-const menuChoices: () => Array<string> = (): Array<string> => {
-  fireEvent.click(screen.getByRole("button", { name: "More actions" }));
-
-  return Array.from(
-    screen.getByRole("menu").querySelectorAll<HTMLElement>('[role="menuitem"]'),
-  )
-    .filter((element: HTMLElement): boolean => {
-      return !element.querySelector('[role="menuitem"]');
+// Every state the header offers: its main button's, then its menu's.
+const offeredStates: () => Array<string> = (): Array<string> => {
+  const buttons: Array<string> = screen
+    .getAllByRole("button")
+    .map((button: HTMLElement): string => {
+      return button.textContent?.trim() || "";
     })
-    .map((element: HTMLElement): string => {
-      return element.textContent?.trim() || "";
+    .filter((label: string): boolean => {
+      return label !== "";
     });
+
+  fireEvent.click(screen.getByRole("button", { name: "Change State" }));
+
+  return [
+    ...buttons,
+    ...Array.from(
+      screen
+        .getByRole("menu")
+        .querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    )
+      .filter((element: HTMLElement): boolean => {
+        return !element.querySelector('[role="menuitem"]');
+      })
+      .map((element: HTMLElement): string => {
+        return element.textContent?.trim() || "";
+      }),
+  ];
 };
 
 afterEach(() => {
@@ -99,22 +130,13 @@ describe("an archived state in a record's header", () => {
   test("is never offered as a state to move to", () => {
     renderPanel("identified");
 
-    const choices: Array<string> = menuChoices();
-
-    expect(choices).toContain("Mitigated");
-    expect(choices).toContain("Resolved");
-    expect(choices).not.toContain("Monitoring fix");
+    expect(offeredStates()).toEqual(["Mark as Mitigated", "Resolved"]);
   });
 
-  test("is drawn while the record is in it, and the menu moves on from it", () => {
+  test("is drawn while the record is in it, and the header moves on from it", () => {
     renderPanel("monitoring");
 
     expect(screen.getAllByText("Monitoring fix").length).toBeGreaterThan(0);
-
-    const choices: Array<string> = menuChoices();
-
-    expect(choices).not.toContain("Monitoring fix");
-    expect(choices).toContain("Mitigated");
-    expect(choices).toContain("Resolved");
+    expect(offeredStates()).toEqual(["Mark as Mitigated", "Resolved"]);
   });
 });

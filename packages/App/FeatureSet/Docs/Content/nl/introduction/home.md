@@ -148,12 +148,26 @@ Twee balken lopen bovenaan over elke pagina.
 | Waar | Wat er staat |
 | --- | --- |
 | Linksboven | De projectkiezer: naar een ander van uw projecten wisselen, of een nieuw aanmaken. |
-| Rechtsboven | **Zoeken** en **AI vragen**, de meldingenbel met wat u nu nodig heeft (actieve incidenten en waarschuwingen, het bereikbaarheidsbeleid waarin u dienst hebt, openstaande uitnodigingen, en wat openstaat in de producten die u gebruikt), **Hulp**, en uw foto, die het menu van uw [account](/docs/introduction/your-account) opent. |
+| Rechtsboven | **Zoeken** en **AI vragen**, de meldingenbel met [wat op u wacht](#wat-de-bel-telt), **Hulp**, en uw foto, die het menu van uw [account](/docs/introduction/your-account) opent. |
 | Daaronder | **Start** en **Producten** links, **Gebruikersinstellingen** rechts: hoe OneUptime u in dit project bereikt. |
 
 **Hulp** begint met wat u helpt leren: **Snelstart**, **Hoe OneUptime werkt**, **Woordenlijst** en deze documentatie (**Documentatie**). Daaronder staan de lijst **Sneltoetsen** en ondersteuning per e-mail en op Slack. Op een tablet of in een smal venster verdwijnt **AI vragen** om ruimte te besparen: u vindt het tussen de acties in **Zoeken**. Op een telefoon staan **Zoeken** en **Hulp** helemaal bovenaan in de lijst van de menuknop, **Hulp** direct onder **Zoeken**; de bel en uw foto blijven.
 
 Een woord met een stippellijn eronder, zoals **Sondes** in het formulier van een nieuwe monitor, zegt wat het betekent als u ernaar wijst, er met Tab naartoe gaat of erop tikt. Met **Lees meer** opent u het woord in de [Woordenlijst](/docs/introduction/glossary).
+
+### Wat de bel telt
+
+De bel telt de incidenten, waarschuwingen en episodes die nog niemand heeft bevestigd, in elk project waar u lid van bent, en houdt die van u apart van die van alle anderen.
+
+| Op de bel | Wat het betekent |
+| --- | --- |
+| Een rood getal | Zoveel wachten er op u: u of een van uw teams is eigenaar ervan of van de episode waar ze in zitten, u hebt er een [incidentrol](/docs/incidents/settings#incidentrollen) in, of u hebt dienst in een bereikbaarheidsbeleid dat ze oproepen. Een die van niemand is en niemand oproept, wacht op iedereen en zit dus ook in uw getal. |
+| Een stip | Er wacht niets op u, maar anderen hebben iets te bevestigen, of er staat iets open in een product dat u gebruikt. |
+| Niets | Er is niets meer te bevestigen. |
+
+Klik op de bel om te zien wat er achter het getal zit: **Wacht op u**, en daaronder **Wacht op anderen**. Elke regel opent de lijst met precies wat die telde, over al uw projecten: **Actieve incidenten**, **Actieve waarschuwingen** of de lijst van hun episodes. Daar liggen **Alle**, **Niet bevestigd**, **Wacht op u** en **Wacht op anderen** één klik uit elkaar. Wat iemand bevestigt, verdwijnt binnen enkele seconden uit de bel en blijft op zijn lijst staan tot het is opgelost.
+
+In de bel staan ook het bereikbaarheidsbeleid waarin u dienst hebt, uw openstaande uitnodigingen en, onder **In dit project**, wat openstaat in de producten die u gebruikt, zoals onopgeloste uitzonderingen. Niets daarvan zit in het rode getal.
 
 ### Pagina's en lijsten
 
@@ -219,6 +233,17 @@ Druk op `g` en dan op een letter om direct naar een product te gaan. Druk de let
 | `g` dan `p` | Projectinstellingen |
 
 De sneltoetsen zitten u niet in de weg. `?`, `/` en `g` doen niets terwijl u in een veld typt, en zolang een dialoogvenster open is, navigeert niets weg, dus een verdwaalde toets kan u geen half ingevuld formulier kosten. Elk ander product is met `Mod` + `K` één zoekopdracht verwijderd.
+
+### Op een incident, een waarschuwing of een episode
+
+Deze toetsen werken op de pagina van een incident, een waarschuwing of een van hun episodes. Ze doen hetzelfde als de knoppen in de kop en vragen om bevestiging voordat ze iets wijzigen.
+
+| Toetsen | Wat ze doen |
+| --- | --- |
+| `a` | Bevestigen. |
+| `n` | Naar de volgende status zetten. |
+| `r` | Oplossen. |
+| `u` | Een update plaatsen. |
 
 ## Volgende stappen
 

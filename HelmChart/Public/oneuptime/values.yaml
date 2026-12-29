@@ -3056,6 +3056,15 @@ instanceCheckIn:
 # See https://oneuptime.com/docs/installation/kubernetes#watch-oneuptime-from-outside
 selfMonitoring:
   heartbeatUrl:
+  # The secret that monitor asks for, if it asks for one, as a OneUptime
+  # project that requires a secret on every request does. Each call carries
+  # it, as "Authorization: Bearer", and no other address is ever sent it.
+  heartbeatSecret:
+  # A Secret of yours that holds it instead, under heartbeatSecretKey (empty:
+  # heartbeatSecret). Takes the place of heartbeatSecret when name is set.
+  existingSecret:
+    name:
+    heartbeatSecretKey:
 
 # How many reverse proxies that YOU run sit in front of OneUptime and append to
 # the X-Forwarded-For header. This decides which address OneUptime treats as the
@@ -3279,6 +3288,13 @@ probes:
     # Unset uses the probe's own default (true). Set to false to report every
     # failed check as it is.
     holdResultsWhenOffline:
+    # Whether this probe checks that it reaches the internet: as it starts,
+    # every ten minutes and after a failed check of a public address, it asks
+    # google.com and four other well-known sites. Unset uses the probe's own
+    # default (true). Set to false on a network that is kept off the internet:
+    # the probe then asks none of them, and reports every failed check as it
+    # is, whatever holdResultsWhenOffline says.
+    internetAccessCheckEnabled:
     # Whether this probe sends its recent warnings, errors, connection failures
     # and startup settings with its check-ins, for OneUptime Health > Global
     # Probes to show. Unset uses the probe's own default (true). Set to false
@@ -3459,6 +3475,7 @@ probes:
 #   automountServiceAccountToken: false
 #   allowPrivateNetworkMonitors: false
 #   holdResultsWhenOffline:
+#   internetAccessCheckEnabled:
 #   sendRecentLogs:
 #   ports:
 #     http: 3874

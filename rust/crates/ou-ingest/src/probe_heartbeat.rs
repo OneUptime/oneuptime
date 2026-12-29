@@ -416,6 +416,15 @@ pub fn parse_probe_replica_diagnostics(raw: &Value, now: DateTime<Utc>) -> Optio
     if let Some(egress) = sanitize_egress(obj.get("egress")) {
         out.insert("egress".to_string(), egress);
     }
+    // A probe from before the check could be turned off says nothing of it: it checks.
+    out.insert(
+        "internetAccessCheckEnabled".to_string(),
+        Value::Bool(
+            obj.get("internetAccessCheckEnabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
+        ),
+    );
     Some(Value::Object(out))
 }
 
@@ -864,6 +873,27 @@ mod tests {
             let skew = p["clockSkewMs"].as_i64().unwrap_or(0);
             assert!((4900..=5100).contains(&skew), "unexpected skew: {skew}");
         }
+    }
+
+    #[test]
+    fn diagnostics_parser_keeps_that_the_internet_check_is_turned_off() {
+        let now = Utc::now();
+        let kept = |said: Value| {
+            let mut raw = json!({ "instanceId": "replica-a" });
+            raw["internetAccessCheckEnabled"] = said;
+            parse_probe_replica_diagnostics(&raw, now)
+                .map(|parsed| parsed["internetAccessCheckEnabled"].clone())
+        };
+        assert_eq!(kept(json!(false)), Some(json!(false)));
+        assert_eq!(kept(json!(true)), Some(json!(true)));
+        // Anything but a switch is no word of it.
+        assert_eq!(kept(json!("false")), Some(json!(true)));
+        // Nor does a probe from before it could be turned off say anything.
+        let older = parse_probe_replica_diagnostics(&json!({ "instanceId": "replica-a" }), now);
+        assert_eq!(
+            older.map(|parsed| parsed["internetAccessCheckEnabled"].clone()),
+            Some(json!(true))
+        );
     }
 
     #[test]

@@ -10,23 +10,31 @@ use flate2::Compression;
 use http::{Method, Request, StatusCode};
 use http_body_util::BodyExt as _;
 use ou_db_ch::IngestBuffer as _;
-use ou_telemetry::auth::HEADER_ONEUPTIME_TOKEN;
+use ou_runtime::testing::OtherWork;
+use ou_telemetry::auth::{
+    BudgetCharge, BudgetRefusal, BudgetSignal, IngestionBudgetGate, HEADER_ONEUPTIME_TOKEN,
+};
 use ou_telemetry::otlp_codec::ProtoWriter;
 use ou_telemetry::otlp_grpc::{
     encode_grpc_frame, spawn_otlp_grpc_server, GRPC_PATH_LOGS, GRPC_PATH_METRICS,
     GRPC_PATH_PROFILES, GRPC_PATH_TRACES, GRPC_STATUS_INVALID_ARGUMENT, GRPC_STATUS_OK,
 };
-use ou_telemetry::otlp_http::build_otlp_http_router;
+use ou_telemetry::otlp_http::{
+    build_otlp_http_router, PipelineConfigProvider, ProjectPipelineConfig, SettingsUnreadableError,
+};
 use ou_telemetry::service_resolution::{
     ServiceResolution, ServiceResolutionError, TelemetryServiceStore,
 };
 use parking_lot::Mutex;
+use std::future::Future;
 use std::io::Write as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tower::ServiceExt as _;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
+/// What goes wrong in a task.
+type TaskError = Box<dyn std::error::Error + Send + Sync>;
 
 const TOKEN: (&str, &str) = (HEADER_ONEUPTIME_TOKEN, "srv-token");
 
@@ -139,6 +147,114 @@ async fn a_request_of_many_small_records_is_held_to_a_limit() -> TestResult {
     }
     server.shutdown().await;
     Ok(())
+}
+
+/// Notes how many turns others have had before a request is decoded, when the budget counts it, and
+/// after it, when the project's settings are read, which cannot be: the request ends there.
+struct AroundDecoding {
+    others: OtherWork,
+    seen: Mutex<Vec<usize>>,
+}
+
+#[async_trait]
+impl IngestionBudgetGate for AroundDecoding {
+    async fn admit(
+        &self,
+        _project_id: &str,
+        _ingestion_key_id: &str,
+        _signal: BudgetSignal,
+        _bytes: u64,
+    ) -> Result<Option<BudgetCharge>, BudgetRefusal> {
+        self.seen.lock().push(self.others.turns());
+        Ok(None)
+    }
+}
+
+#[async_trait]
+impl PipelineConfigProvider for AroundDecoding {
+    async fn get_project_config(
+        &self,
+        project_id: &str,
+        _signal: BudgetSignal,
+    ) -> Result<ProjectPipelineConfig, SettingsUnreadableError> {
+        self.seen.lock().push(self.others.turns());
+        Err(SettingsUnreadableError {
+            project_id: project_id.to_string(),
+            what: "settings",
+        })
+    }
+}
+
+impl AroundDecoding {
+    /// Whether others go on while a request is decoded that `send` sends, a few times at most: the
+    /// thread that goes on with them may be late.
+    async fn others_go_on<S>(&self, send: impl Fn() -> S) -> Result<bool, TaskError>
+    where
+        S: Future<Output = Result<(), TaskError>>,
+    {
+        for _ in 0..20 {
+            send().await?;
+            let seen = std::mem::take(&mut *self.seen.lock());
+            let [before, after] = seen[..] else {
+                return Err(format!("the request was not decoded: {seen:?}").into());
+            };
+            if after > before {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
+/// A large request is decoded out of the way of the thread's other work, and a small one, which is
+/// over sooner than another thread would begin, in place.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn others_go_on_while_a_large_request_is_decoded() -> Result<(), TaskError> {
+    let decodes = async {
+        let around = Arc::new(AroundDecoding {
+            others: OtherWork::begin(),
+            seen: Mutex::default(),
+        });
+        let mut harness = TestHarness::new().map_err(|error| error.to_string())?;
+        let service = Arc::get_mut(&mut harness.service).ok_or("the service is shared")?;
+        service.budget_gate = around.clone();
+        service.pipeline_config = around.clone();
+        let http = build_otlp_http_router(Arc::clone(&harness.service));
+        let server =
+            spawn_otlp_grpc_server("127.0.0.1:0".parse()?, Arc::clone(&harness.service)).await?;
+        for (records, goes_on) in [(100, false), (100_000, true)] {
+            for (signal, grpc_path, protobuf, json) in requests(records) {
+                for (content_type, body) in [
+                    ("application/x-protobuf", &protobuf),
+                    ("application/json", &json.into_bytes()),
+                ] {
+                    let went_on = around.others_go_on(|| async {
+                        let request = Request::builder()
+                            .method(Method::POST)
+                            .uri(format!("/otlp/v1/{signal}"))
+                            .header(TOKEN.0, TOKEN.1)
+                            .header("content-type", content_type)
+                            .body(Body::from(body.clone()))?;
+                        let answer = http.clone().oneshot(request).await?;
+                        assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+                        Ok(())
+                    });
+                    let went_on = went_on.await?;
+                    assert_eq!(went_on, goes_on, "{records} {signal} in {content_type}");
+                }
+                let frame = encode_grpc_frame(&protobuf, false);
+                let went_on = around.others_go_on(|| async {
+                    let frame = frame.clone();
+                    let sent = send_h2_grpc(server.local_addr, grpc_path, &[TOKEN], frame).await;
+                    sent.map(drop).map_err(|error| error.to_string().into())
+                });
+                assert_eq!(went_on.await?, goes_on, "{records} {signal} over gRPC");
+            }
+        }
+        server.shutdown().await;
+        Ok(())
+    };
+    tokio::spawn(decodes).await?
 }
 
 /// Notes at each service that a request looks for how many turns others have had by then.

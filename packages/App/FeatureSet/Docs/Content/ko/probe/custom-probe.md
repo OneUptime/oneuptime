@@ -587,6 +587,7 @@ Docker Engine 27 이상은 네트워크에 쓸 IPv6 서브넷을 고르고, 프�
 | `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` | `25` | 프로브가 한 번에 폴링하는 네트워크 장치의 수. 많은 장치를 폴링하는 프로브라면 값을 높이세요. |
 | `PROBE_MAX_CONCURRENT_TRACEROUTES` | `8` | 실패한 네트워크 모니터 확인 후 프로브가 동시에 실행하는 트레이스루트의 최대 수, 1에서 64까지. |
 | `PROBE_HOLD_RESULTS_WHEN_OFFLINE` | `true` | `false`로 설정하면 프로브가 갖고 있던 인터넷 연결을 잃은 동안에도 공개 주소에 대한 실패한 검사를 모두 보고하며, 프로브가 다시 연결될 때까지 결과를 보류하지 않습니다. [프로브가 인터넷 연결을 잃으면](#프로브가-인터넷-연결을-잃으면)을 참조하세요. |
+| `PROBE_INTERNET_ACCESS_CHECK_ENABLED` | `true` | 인터넷에 연결되지 않는 네트워크에서는 `false`로 설정하세요. 그러면 프로브는 자신이 온라인인지 인터넷의 어떤 사이트에도 묻지 않으며, 실패한 검사를 모두 그대로 보고합니다. [프로브가 인터넷 연결을 잃으면](#프로브가-인터넷-연결을-잃으면)을 참조하세요. |
 
 합성 모니터가 실행되는 한도(동시에 실행되는 수, 메모리, 디스크)는 [합성 모니터](/docs/monitor/synthetic-monitor) 페이지에 있습니다.
 
@@ -725,7 +726,9 @@ OneUptime이 프로브에 작업을 넘기지 않아 프로브가 지연될 수�
 
 모든 실패한 검사를 그대로 보고하려면 `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false`를 설정하세요. 에어갭 네트워크의 프로브처럼 시작한 뒤로 이 사이트 중 어디에도 연결된 적이 없는 프로브는 결과를 보류하지 않으며, 늘 그랬듯이 모든 검사를 보고합니다.
 
-자체 호스팅 OneUptime이 실행하는 프로브라면 Docker Compose에서는 `config.env`에 `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false`를 설정하고(`GLOBAL_PROBE_2_NAME`으로 이름을 정한 프로브는 `GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE`) `npm start`를 실행하거나, Helm 차트의 값에 `probes.<name>.holdResultsWhenOffline: false`를 설정하고 `helm upgrade`를 실행하세요.
+인터넷과 분리된 네트워크에서는 `PROBE_INTERNET_ACCESS_CHECK_ENABLED=false`를 설정하세요. 그러면 방화벽에 이 사이트들에 연결하려는 시도가 나타나지 않습니다. 프로브는 시작할 때도, 10분마다도, 검사가 실패한 뒤에도 이 중 어떤 사이트에도 요청하지 않습니다. ping을 보낼 수 없는 프로브는 인터넷의 메일 서버가 25번 포트에서 응답하지 않으면 Google, Microsoft, Apple의 메일 서버에도 연결해 보는데, 이것도 하지 않습니다. 실패한 검사는 모두 그대로 보고하며, 사용자 지정 프로브의 페이지는 **인터넷 연결** 아래에 **확인 꺼짐**이라고 표시합니다.
+
+자체 호스팅 OneUptime이 실행하는 프로브라면 Docker Compose에서는 `config.env`에 `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false`를 설정하고(`GLOBAL_PROBE_2_NAME`으로 이름을 정한 프로브는 `GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE`) `npm start`를 실행하거나, Helm 차트의 값에 `probes.<name>.holdResultsWhenOffline: false`를 설정하고 `helm upgrade`를 실행하세요. `GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false`와 `probes.<name>.internetAccessCheckEnabled: false`는 같은 방법으로 이 확인을 끕니다.
 
 여러 프로브가 같은 모니터를 검사하면, OneUptime은 다른 프로브가 통과시키는 검사에서 실패하는 프로브도 지목합니다. 지난 10분 동안 다른 프로브가 정상으로 본 모니터 10개 이상에 대한 검사 중 80% 넘게 실패하는 경우입니다. OneUptime 상태가 이를 알려 주며, 사용자 지정 프로브의 페이지는 **다른 프로브** 아래에 알려 줍니다.
 

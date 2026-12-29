@@ -930,7 +930,7 @@ kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 
 グローバルプローブがインターネットに到達した後、到達できなくなりました。プローブは起動時と、その後十分ごとに、自身のプロキシ設定を通して HTTPS でよく知られたサイトに問い合わせますが、検出結果が示す時刻以降、どれにも到達していません。再び到達するまで、公開アドレスへのチェックで失敗した結果を保留するため、そのモニターはそれぞれインシデントを開く代わりに状態を保ちます。プライベートアドレスへのチェックは引き続き報告します。**モニターをテスト** の実行が保留されることはありません。プローブからインターネットへの経路を復旧してください: ファイアウォールのルール、プロキシ (`HTTP_PROXY`、`HTTPS_PROXY`)、DNS リゾルバー、NAT ゲートウェイです。起動以降一度もそれらのサイトに到達していないプローブはエアギャップ環境にあるとみなされ、失敗したチェックをこれまでどおり報告します。自分で動かすプローブは、`PROBE_HOLD_RESULTS_WHEN_OFFLINE=false` でそれらをすべて報告します。
 
-To report every failed check of a public address instead of holding it while a global probe is offline, set `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` for `probe-2`) and run `npm start` on Docker Compose, or set `probes.<name>.holdResultsWhenOffline: false` in your Helm values and run `helm upgrade` on Kubernetes.
+グローバルプローブがオフラインの間も、公開アドレスへのチェックの失敗を保留せずすべて報告させるには、Docker Compose では `config.env` に `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false`（`probe-2` では `GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE`）を設定して `npm start` を実行し、Kubernetes では Helm の値に `probes.<name>.holdResultsWhenOffline: false` を設定して `helm upgrade` を実行します。意図的にインターネットから切り離したネットワークでは、同じ場所で `GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false` または `probes.<name>.internetAccessCheckEnabled: false` を設定し、この確認そのものをオフにします。プローブはこれらのサイトのどれにも問い合わせなくなり、この検出結果はそのプローブには表示されません。
 
 プローブのログには、いつ、なぜ接続を失ったか、そしていつ再びインターネットに到達したかが示されます:
 

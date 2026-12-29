@@ -427,8 +427,8 @@ describe("every widget draws its no-data line in the shared look", () => {
       ),
     );
 
-    expect(source).toContain(
-      "<DashboardWidgetEmpty\n              icon={props.emptyIcon}\n              message={props.emptyMessage}",
+    expect(source).toMatch(
+      /<DashboardWidgetEmpty\s+icon=\{props\.emptyIcon\}\s+message=\{props\.emptyMessage\}/,
     );
     expect(source).toContain(
       "className={DASHBOARD_WIDGET_EMPTY_ROW_CLASS_NAME}",

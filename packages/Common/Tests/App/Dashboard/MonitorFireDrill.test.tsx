@@ -112,7 +112,8 @@ import {
   FireDrillTrigger,
   ON_CALL_LOGS_FIRE_DRILL,
   ON_CALL_LOGS_FIRE_DRILL_MONITOR_DELETED,
-} from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/ExecutionLogs/ExecutionLogsTable";
+  RUN_FIRE_DRILL_SELECT,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/ExecutionLogs/RunTrigger";
 import {
   COST_SENTENCES,
   FIRE_DRILL_CANT_TEST,
@@ -1786,17 +1787,26 @@ describe("a fire drill's test in the execution logs (#9386)", () => {
     );
   });
 
-  test("the logs read what it needs with every row", () => {
-    const source: string = fs.readFileSync(
-      path.resolve(
-        __dirname,
-        "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/ExecutionLogs/ExecutionLogsTable.tsx",
-      ),
-      "utf8",
-    );
+  test("the logs, and a run's own page, read what it needs with every run", () => {
+    expect(RUN_FIRE_DRILL_SELECT).toEqual({
+      testPageFireDrillId: true,
+      testPageFireDrillMonitorId: true,
+      testPageFireDrillMonitor: { name: true },
+    });
 
-    expect(source).toMatch(
-      /selectMoreFields=\{\{[\s\S]*?testPageFireDrillId: true,[\s\S]*?testPageFireDrillMonitorId: true,[\s\S]*?testPageFireDrillMonitor: \{\s*name: true,\s*\}/,
-    );
+    for (const file of ["ExecutionLogsTable.tsx", "RunSummary.tsx"]) {
+      const source: string = fs.readFileSync(
+        path.resolve(
+          __dirname,
+          "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/ExecutionLogs",
+          file,
+        ),
+        "utf8",
+      );
+
+      expect(source).toMatch(
+        /selectMoreFields[=:][\s\S]*?\.\.\.RUN_FIRE_DRILL_SELECT/,
+      );
+    }
   });
 });

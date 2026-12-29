@@ -235,8 +235,9 @@ async fn the_composed_server_holds_the_real_part_of_every_feature() -> TestResul
     }
     // The connect flows keep their states where every replica reads them, a
     // subscriber's writes are told to the audit log, the workflows and open pages,
-    // a form that is submitted starts its workflow, and a status page is read once
-    // for all who open it within some seconds.
+    // a form that is submitted starts its workflow, a status page is read once
+    // for all who open it within some seconds, and the bell tells a person's open work
+    // from everybody else's.
     for part in [
         "oauth_states_in_valkey",
         "has_audit_emitter",
@@ -244,6 +245,7 @@ async fn the_composed_server_holds_the_real_part_of_every_feature() -> TestResul
         "has_realtime_emitter",
         "starts_form_workflows",
         "shares_status_page_reads",
+        "tells_whose_open_work_is_whose",
     ] {
         assert_eq!(
             has("ou_domain_platform::build_api_router", part),

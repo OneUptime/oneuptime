@@ -43,6 +43,9 @@ import {
   EVENT_HEADER_MENU_WRAPPER_CLASS_NAME,
   EVENT_HEADER_NOTICE_CLASS_NAMES,
   EVENT_HEADER_NUMBER_CLASS_NAME,
+  EVENT_HEADER_SPLIT_BUTTON_CLASS_NAME,
+  EVENT_HEADER_SPLIT_CLASS_NAME,
+  EVENT_HEADER_STATE_LABEL_CLASS_NAME,
   EVENT_HEADER_TEST_IDS,
   EVENT_HEADER_TITLE_WORDS_CLASS_NAME,
   EVENT_HEADER_TOP_SECTION_CLASS_NAME,
@@ -52,7 +55,7 @@ import {
   getEventHeaderActionsBesideWidth,
   getEventHeaderButtonClassName,
   getEventHeaderFactsClassName,
-  getEventHeaderMoreTriggerClassName,
+  getEventHeaderSplitChevronClassName,
   getEventHeaderTopRowClassNames,
 } from "./EventHeaderLayout";
 
@@ -178,17 +181,20 @@ export interface ComponentProps {
   durationPrefix?: string | undefined;
   durationStartsAt?: Date | undefined;
   durationEndsAt?: Date | undefined;
+  /*
+   * The state buttons, the main one first (getEventHeaderStateActions). A
+   * chevron joined to it opens every other state the record may move into
+   * next, told by onStateSelect.
+   */
   actions: Array<EventStateAction>;
   onActionClick: (stateId: string) => void;
   /*
-   * Non-state actions, shown after the state actions and before the "More
-   * actions" menu. They never change what that menu offers, and they are
-   * shown whatever the current state is - even when there is no state
-   * action left.
+   * Non-state actions, shown after the state buttons. They never change what
+   * the main button's menu offers, and they are shown whatever the current
+   * state is - even when there is no state button left.
    */
   secondaryActions?: Array<EventPanelAction> | undefined;
   onStateSelect?: ((stateId: string) => void) | undefined;
-  moreMenuTitle?: string | undefined;
   isDisabled?: boolean | undefined;
   /*
    * Whether the reader may change the record's state (PermissionGate.check
@@ -337,17 +343,13 @@ const EventStatusPanel: FunctionComponent<ComponentProps> = (
     : props.actions;
 
   /*
-   * The overflow menu is for alternative transitions. Primary actions already
-   * have a prominent button, so repeating them under "More actions" adds noise
-   * and makes the menu look useful when it contains no additional choice.
-   */
-  /*
-   * Every state timeline refuses a move back up the list, for an episode as
-   * for an incident, an alert or a maintenance event (Common/Utils/StateMove):
-   * the menu offers only the states the record may move into next, so it
-   * never offers a change the server would refuse. A record in a state that
-   * is not in the list keeps every other state on offer, rather than losing
-   * the menu it would recover with.
+   * The states the main button's menu offers: the ones no button of their
+   * own offers already. Every state timeline refuses a move back up the
+   * list, for an episode as for an incident, an alert or a maintenance event
+   * (Common/Utils/StateMove), so the menu holds only the states the record
+   * may move into next and never offers a change the server would refuse. A
+   * record in a state that is not in the list keeps every other state on
+   * offer, rather than losing the menu it would recover with.
    */
   const statesForMenu: Array<EventStateItem> = getEventStateMenuStates({
     list: props.stateList,
@@ -359,7 +361,7 @@ const EventStatusPanel: FunctionComponent<ComponentProps> = (
   });
 
   // A reader who may not change the state gets no menu of states to change it to.
-  const hasMore: boolean = Boolean(
+  const hasStateMenu: boolean = Boolean(
     props.onStateSelect &&
       statesForMenu.length > 0 &&
       stateChangeGate.isAllowed,
@@ -372,10 +374,69 @@ const EventStatusPanel: FunctionComponent<ComponentProps> = (
     return translateString(label) || label;
   };
 
-  const getActionButton: (action: EventStateAction) => ReactElement = (
+  /*
+   * The chevron joined to the main state button: every other state the
+   * record may move into next. The menu is drawn over the page: the header
+   * is a size container, and a menu inside it would sit under the cards
+   * after it.
+   */
+  const getStateMenu: (isPrimary: boolean) => ReactElement = (
+    isPrimary: boolean,
+  ): ReactElement => {
+    const menuName: string = translateLabel("Change State");
+
+    return (
+      <MoreMenu
+        elementToBeShownInsteadOfButton={
+          <button
+            type="button"
+            title={menuName}
+            aria-label={menuName}
+            className={getEventHeaderSplitChevronClassName({
+              isPrimary: isPrimary,
+              isLocked: Boolean(props.isDisabled),
+            })}
+          >
+            <Icon icon={IconProp.ChevronDown} className="h-4 w-4" />
+          </button>
+        }
+        isDisabled={props.isDisabled}
+        isMenuPortaled={true}
+      >
+        {[
+          <MoreMenuSection key="states" title="Change state to">
+            {statesForMenu.map((state: EventStateItem) => {
+              return (
+                <MoreMenuItem
+                  key={state.id}
+                  text={state.name}
+                  // As the state's badge reads it.
+                  isUserContent={isRecordNameAsWritten(
+                    props.stateList,
+                    state.name,
+                  )}
+                  color={state.color}
+                  onClick={() => {
+                    props.onStateSelect!(state.id);
+                  }}
+                />
+              );
+            })}
+          </MoreMenuSection>,
+        ]}
+      </MoreMenu>
+    );
+  };
+
+  const getActionButton: (
     action: EventStateAction,
+    index: number,
+  ) => ReactElement = (
+    action: EventStateAction,
+    index: number,
   ): ReactElement => {
     const isPrimary: boolean = action.buttonStyle === ButtonStyleType.PRIMARY;
+    const isSplit: boolean = hasStateMenu && index === 0;
     const translatedActionLabel: string = translateLabel(action.label);
     const isDisabled: boolean = Boolean(
       props.isDisabled || stateChangeLockReason,
@@ -403,14 +464,31 @@ const EventStatusPanel: FunctionComponent<ComponentProps> = (
         className={`${getEventHeaderButtonClassName({
           isPrimary: isPrimary,
           isLocked: isDisabled,
-        })}${lockReason ? " pointer-events-none w-full" : ""}`}
+        })}${isSplit ? ` ${EVENT_HEADER_SPLIT_BUTTON_CLASS_NAME}` : ""}${
+          lockReason ? " pointer-events-none w-full" : ""
+        }`}
       >
         {action.icon && (
           <Icon icon={action.icon} className="h-4 w-4 shrink-0" />
         )}
-        <span className="truncate">{translatedActionLabel}</span>
+        <span className={EVENT_HEADER_STATE_LABEL_CLASS_NAME}>
+          {translatedActionLabel}
+        </span>
       </button>
     );
+
+    if (isSplit) {
+      return (
+        <div
+          key={action.stateId}
+          className={EVENT_HEADER_SPLIT_CLASS_NAME}
+          data-testid={EVENT_HEADER_TEST_IDS.splitButton}
+        >
+          {button}
+          {getStateMenu(isPrimary)}
+        </div>
+      );
+    }
 
     if (!lockReason) {
       return button;
@@ -576,49 +654,6 @@ const EventStatusPanel: FunctionComponent<ComponentProps> = (
     );
   };
 
-  const moreMenu: ReactElement | null = hasMore ? (
-    <MoreMenu
-      text="More actions"
-      elementToBeShownInsteadOfButton={
-        <Icon icon={IconProp.EllipsisHorizontal} className="h-4 w-4" />
-      }
-      triggerClassName={getEventHeaderMoreTriggerClassName(
-        Boolean(props.isDisabled),
-      )}
-      isDisabled={props.isDisabled}
-      /*
-       * Drawn over the page, not inside the header: the header is a size
-       * container, and a menu inside it would sit under the cards after it.
-       */
-      isMenuPortaled={true}
-    >
-      {[
-        <MoreMenuSection
-          key="states"
-          title={props.moreMenuTitle || "Change state to"}
-        >
-          {statesForMenu.map((state: EventStateItem) => {
-            return (
-              <MoreMenuItem
-                key={state.id}
-                text={state.name}
-                // As the state's badge reads it.
-                isUserContent={isRecordNameAsWritten(
-                  props.stateList,
-                  state.name,
-                )}
-                color={state.color}
-                onClick={() => {
-                  props.onStateSelect!(state.id);
-                }}
-              />
-            );
-          })}
-        </MoreMenuSection>,
-      ]}
-    </MoreMenu>
-  ) : null;
-
   /*
    * Where the actions go is worked out from the pills and the buttons as the
    * reader's language spells them: beside the pills from the width that
@@ -648,10 +683,14 @@ const EventStatusPanel: FunctionComponent<ComponentProps> = (
 
   const actionWidths: Array<EventHeaderActionWidthInput> = [
     ...stateActions.map(
-      (action: EventStateAction): EventHeaderActionWidthInput => {
+      (
+        action: EventStateAction,
+        index: number,
+      ): EventHeaderActionWidthInput => {
         return {
           label: translateLabel(action.label),
           hasIcon: Boolean(action.icon),
+          isSplit: hasStateMenu && index === 0,
         };
       },
     ),
@@ -671,16 +710,16 @@ const EventStatusPanel: FunctionComponent<ComponentProps> = (
     pills: pillTexts,
     hasPillIcon: Boolean(props.isPrivate),
     actions: actionWidths,
-    hasMore: hasMore,
+    hasMore: false,
   });
 
   const topRow: EventHeaderTopRowClassNames = getEventHeaderTopRowClassNames({
     besideWidthRem: besideWidthRem,
-    hasMore: hasMore,
+    hasMore: false,
   });
 
   const hasActions: boolean =
-    stateActions.length > 0 || secondaryActions.length > 0 || hasMore;
+    stateActions.length > 0 || secondaryActions.length > 0;
 
   /*
    * How long comes first among the facts, labelled the way the record reads
@@ -818,31 +857,15 @@ const EventStatusPanel: FunctionComponent<ComponentProps> = (
                 aria-label={translateLabel("Event actions")}
                 data-testid={EVENT_HEADER_TEST_IDS.actions}
               >
-                {stateActions.length > 0 || secondaryActions.length > 0 ? (
-                  <div
-                    className={EVENT_HEADER_BUTTONS_CLASS_NAME}
-                    data-testid={EVENT_HEADER_TEST_IDS.buttons}
-                  >
-                    {stateActions.map((action: EventStateAction) => {
-                      return getActionButton(action);
-                    })}
-                    {secondaryActions.map((action: EventPanelAction) => {
-                      return getSecondaryActionButton(action);
-                    })}
-                  </div>
-                ) : (
-                  <></>
-                )}
-                {moreMenu ? (
-                  <div
-                    className={topRow.morePlace}
-                    data-testid={EVENT_HEADER_TEST_IDS.morePlace}
-                  >
-                    {moreMenu}
-                  </div>
-                ) : (
-                  <></>
-                )}
+                <div
+                  className={EVENT_HEADER_BUTTONS_CLASS_NAME}
+                  data-testid={EVENT_HEADER_TEST_IDS.buttons}
+                >
+                  {stateActions.map(getActionButton)}
+                  {secondaryActions.map((action: EventPanelAction) => {
+                    return getSecondaryActionButton(action);
+                  })}
+                </div>
               </div>
             )}
           </div>
