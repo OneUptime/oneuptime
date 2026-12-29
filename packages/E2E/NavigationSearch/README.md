@@ -155,13 +155,13 @@ whole inside the window, and on the mobile project each line is at least
 `OnDutyPill.spec.ts` (#16254) covers the pill that says the reader is on
 call. `?header=true&duty=on` puts them on duty for two on-call policies
 (`ON_DUTY` in `HeaderFixture.js`). At 1280, 1024, 768, 390 and 320px, in
-English light and dark, German, Persian dark and Arabic, the pill stands
-between the project's name and the bell, on the header's one row, with
+English light and dark, German, French, Persian dark and Arabic, the pill
+stands between the project's name and the bell, on the header's one row, with
 nothing over anything else and no sideways scroll; it says "On duty" from
-768px up and is its icon alone on a phone, with the same name for a screen
-reader; its text is at least 4.5:1 and the project's name keeps its first
-word. Its tooltip counts the policies, each once, it opens My On-Call
-Policies by mouse, key and touch, and the bell has no line for it.
+1024px up and is its icon alone on a phone and a tablet, with the same name
+for a screen reader; its text is at least 4.5:1 and the project's name keeps
+its first word. Its tooltip counts the policies, each once, it opens My
+On-Call Policies by mouse, key and touch, and the bell has no line for it.
 Screenshots are saved as `header-on-duty-*.png`.
 
 `PaletteOnPhonesAndDesktops.spec.ts` (#7038) drives the phone menu and

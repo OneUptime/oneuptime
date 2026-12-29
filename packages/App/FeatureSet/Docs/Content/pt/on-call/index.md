@@ -96,7 +96,7 @@ Abra **Plantão** pelo menu **Produtos** na barra superior. Ele abre em **Polít
 
 **Políticas** e **Agendamentos** ficam abertas; as outras seções começam recolhidas, e uma seção se abre sozinha quando você está em uma de suas páginas. **Espaço de trabalho** lista as ferramentas de chat que o projeto conectou, ou **Conectar um espaço de trabalho** quando não há nenhuma.
 
-Enquanto você está de plantão em uma política, em qualquer um dos seus projetos, a barra superior mostra **De plantão**. No celular, é um telefone verde. Clique ali para abrir **Minhas Políticas de Plantão**: cada política em que você está de plantão, em todos os seus projetos, e se você é nomeado diretamente, em uma equipe ou em um agendamento.
+Enquanto você está de plantão em uma política, em qualquer um dos seus projetos, a barra superior mostra **De plantão**. Em uma tela pequena, é um telefone verde. Clique ali para abrir **Minhas Políticas de Plantão**: cada política em que você está de plantão, em todos os seus projetos, e se você é nomeado diretamente, em uma equipe ou em um agendamento.
 
 ## Solução de problemas
 

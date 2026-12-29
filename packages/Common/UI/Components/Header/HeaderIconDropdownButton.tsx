@@ -47,6 +47,8 @@ export interface ComponentProps {
   /**
    * Shortcut that triggers this button, shown as keycaps beside the label in
    * the notation of the user's platform (⌘ I on a Mac, Ctrl I elsewhere).
+   * From xl (1280px): in a narrower bar they are the first to give way, to
+   * the words beside them and the project's name.
    */
   shortcut?: Array<KeyboardShortcutKey> | undefined;
 }
@@ -365,7 +367,7 @@ const HeaderIconDropdownButton: FunctionComponent<ComponentProps> = (
               keys={props.shortcut!}
               size={KeyboardShortcutSize.ExtraSmall}
               variant={KeyboardShortcutVariant.Ghost}
-              className="ms-0.5 max-sm:hidden sm:inline-flex"
+              className="ms-0.5 max-xl:hidden xl:inline-flex"
             />
           )}
         </button>
