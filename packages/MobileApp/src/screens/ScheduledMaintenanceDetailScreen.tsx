@@ -9,6 +9,7 @@ import { getReadableIndicatorColor, rgbToHex, withAlpha } from "../utils/color";
 import { formatDateTime } from "../utils/date";
 import { formatDuration, toTimestamp } from "../utils/duration";
 import { getFriendlyErrorMessage } from "../utils/error";
+import { getOfferedStates } from "../utils/offeredStates";
 import { openRecordInWeb, shareRecord } from "../utils/webRecordLink";
 import {
   changeScheduledMaintenanceState,
@@ -22,7 +23,6 @@ import {
   getCompletedMaintenanceState,
   getOngoingMaintenanceState,
   getScheduledMaintenancePhase,
-  isScheduledMaintenanceCompletedState,
   updateScheduledMaintenanceInternalNote,
   updateScheduledMaintenancePublicNote,
   type ScheduledMaintenancePhase,
@@ -62,9 +62,7 @@ import {
   ResponseSection,
   type ResponseAction,
 } from "../components/ResponseDetailLayout";
-import StatePickerSheet, {
-  type StatePickerItem,
-} from "../components/StatePickerSheet";
+import StatePickerSheet from "../components/StatePickerSheet";
 import type { StatusTone } from "../components/StatusPill";
 
 type Props = NativeStackScreenProps<
@@ -175,21 +173,16 @@ export default function ScheduledMaintenanceDetailScreen({
     maintenance?.currentScheduledMaintenanceState?._id ??
     maintenance?.currentScheduledMaintenanceStateId;
 
-  const pickerStates: StatePickerItem[] = useMemo((): StatePickerItem[] => {
-    const allStates: ScheduledMaintenanceStateItem[] = states ?? [];
-    return allStates
-      .filter((s: ScheduledMaintenanceStateItem): boolean => {
-        return !s.isArchived || s._id === currentStateId;
-      })
-      .map((s: ScheduledMaintenanceStateItem): StatePickerItem => {
-        return {
-          _id: s._id,
-          name: s.name,
-          color: s.color,
-          order: s.order,
-          isResolvedState: isScheduledMaintenanceCompletedState(s, allStates),
-        };
-      });
+  /*
+   * The states Change State may move this event into: none in its last one.
+   * Maintenance states are for every event, so no labels are asked for.
+   */
+  const offeredStates: ScheduledMaintenanceStateItem[] = useMemo(() => {
+    return getOfferedStates({
+      states: states ?? [],
+      labelIds: null,
+      currentStateId,
+    });
   }, [states, currentStateId]);
 
   const ongoingState: ScheduledMaintenanceStateItem | undefined =
@@ -534,9 +527,11 @@ export default function ScheduledMaintenanceDetailScreen({
             tone: "success",
             icon: "checkmark-circle-outline",
             title: "Maintenance completed",
-            message: timingLabel
-              ? `${timingLabel}. You can still add follow-up notes or change state if needed.`
-              : "This maintenance window is complete.",
+            message: !timingLabel
+              ? "This maintenance window is complete."
+              : offeredStates.length > 0
+                ? `${timingLabel}. You can still add follow-up notes or change state if needed.`
+                : `${timingLabel}. You can still add follow-up notes.`,
           }
         : {
             tone: "info",
@@ -682,7 +677,7 @@ export default function ScheduledMaintenanceDetailScreen({
         <CommanderActionGrid
           testID="maintenance-quick-bar"
           items={[
-            ...(pickerStates.length > 0
+            ...(offeredStates.length > 0
               ? [
                   {
                     testID: "maintenance-change-state",
@@ -978,22 +973,20 @@ export default function ScheduledMaintenanceDetailScreen({
         editingNote={editingNote}
       />
 
-      {pickerStates.length > 0 ? (
-        <StatePickerSheet
-          visible={stateSheetVisible}
-          recordLabel="scheduled maintenance"
-          states={pickerStates}
-          currentStateId={currentStateId}
-          isSubmitting={changingState}
-          onSelectState={(stateId: string, stateNameSelected: string) => {
-            setStateSheetVisible(false);
-            void handleStateChange(stateId, stateNameSelected, "state-picker");
-          }}
-          onClose={() => {
-            setStateSheetVisible(false);
-          }}
-        />
-      ) : null}
+      <StatePickerSheet
+        visible={stateSheetVisible}
+        recordLabel="scheduled maintenance"
+        states={offeredStates}
+        currentState={maintenance.currentScheduledMaintenanceState}
+        isSubmitting={changingState}
+        onSelectState={(stateId: string, stateNameSelected: string) => {
+          setStateSheetVisible(false);
+          void handleStateChange(stateId, stateNameSelected, "state-picker");
+        }}
+        onClose={() => {
+          setStateSheetVisible(false);
+        }}
+      />
     </>
   );
 }
