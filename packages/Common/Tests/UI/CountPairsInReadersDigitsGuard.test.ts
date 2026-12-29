@@ -114,7 +114,6 @@ const LEFT_TO_WRITE: ReadonlyArray<string> = [
   "packages/App/FeatureSet/Dashboard/src/Components/NetworkDevice/DiscoveryScanOutcome.ts {{scanned}}",
   "packages/App/FeatureSet/Dashboard/src/Components/NetworkSite/SiteMapViewModel.ts {{inView}}",
   "packages/App/FeatureSet/Dashboard/src/Components/NetworkSite/SiteMapViewModel.ts {{count}}",
-  "packages/App/FeatureSet/Dashboard/src/Components/NetworkSite/SiteMapViewModel.ts {{down}}",
   "packages/App/FeatureSet/Dashboard/src/Components/NetworkSite/SiteSearchBox.tsx {{matchCount}}",
   "packages/App/FeatureSet/Dashboard/src/Components/NetworkSite/SiteSearchBox.tsx {{totalCount}}",
   "packages/App/FeatureSet/Dashboard/src/Components/OnCallPolicy/EscalationRule/EscalationRuleReadiness.tsx {{count}}",

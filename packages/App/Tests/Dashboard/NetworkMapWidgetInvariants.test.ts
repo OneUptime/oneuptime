@@ -2,6 +2,7 @@ import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
 import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
+import { SITE_HEALTH_COLORS } from "../../FeatureSet/Dashboard/src/Components/NetworkSite/SiteHealth";
 
 /*
  * The Network Map widget's renderer is a React component, and the App suite
@@ -273,7 +274,29 @@ describe("Network Map widget rendering", () => {
     // No projection, clustering or palette arithmetic in the component.
     expect(widget).not.toContain("projectRobinson");
     expect(widget).not.toContain("clusterPoints");
-    expect(widget).not.toContain("decideClusterColorKey");
+    expect(widget).not.toContain("healthOfSites");
+  });
+
+  /*
+   * The widget and the full Network Map show the same sites. Each had a
+   * palette, a legend and names of its own for them, and a fix to one left
+   * the other telling a different story (#22003). Both take the color of a
+   * marker from its health, and draw the one legend that says what it means.
+   */
+  test("the widget and the Network Map page share one palette and one legend", () => {
+    const maps: Array<Array<string>> = [
+      WIDGET,
+      ["Components", "NetworkSite", "SiteGeoMap.tsx"],
+    ];
+
+    for (const map of maps) {
+      const code: string = readAppCode(...map);
+      expect(code).toContain("SITE_HEALTH_COLORS[marker.health]");
+      expect(code).toContain("<SiteHealthLegend");
+      for (const color of Object.values(SITE_HEALTH_COLORS)) {
+        expect(code).not.toContain(color);
+      }
+    }
   });
 
   /*
@@ -281,12 +304,12 @@ describe("Network Map widget rendering", () => {
    * information anybody reads. The count above the map is what makes an
    * outage legible at dashboard distance.
    */
-  test("prints the number of sites down above the map, not just colors them", () => {
+  test("prints how many sites are offline or degraded above the map, not just colors them", () => {
     const widget: string = readApp(...WIDGET);
 
-    expect(widget).toContain("networkMapStatusSummary");
-    expect(widget).toContain("summary.down > 0");
-    expect(widget).toContain('data-testid="network-map-widget-summary"');
+    expect(widget).toContain(
+      'data-testid="network-map-widget-summary" > {describeNetworkMapHealth(sites, translator)}',
+    );
   });
 
   test("prints a coverage line that admits what the map is not showing", () => {

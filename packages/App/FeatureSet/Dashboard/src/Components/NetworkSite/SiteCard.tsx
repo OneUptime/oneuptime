@@ -1,17 +1,25 @@
 import React, { FunctionComponent, ReactElement } from "react";
 import { getValueOrQuietDash } from "Common/UI/Components/Table/TableEmptyValue";
-import { SiteChildView, SiteStatusInfo } from "./SiteHierarchyTypes";
 import {
-  HealthTone,
-  formatUptimePercent,
-  unitRollupTone,
-} from "./SiteMapViewModel";
+  SiteChildView,
+  SiteStatusInfo,
+  SiteUnitStats,
+} from "./SiteHierarchyTypes";
+import {
+  SiteHealth,
+  SiteHealthCounts,
+  describeUnitsHealth,
+  healthOfSites,
+  healthOfUnits,
+  unitHealthCounts,
+} from "./SiteHealth";
+import { formatUptimePercent } from "./SiteMapViewModel";
 import {
   DeviceHealthCounts,
   deviceAttentionCount,
   emptyDeviceHealthCounts,
 } from "Common/Utils/NetworkDevice/DeviceHealthStateUtil";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { formatInline, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { translateRecordName } from "Common/Utils/DefaultRecordNames";
 import { StateListType } from "Common/Utils/StateOrder";
@@ -36,35 +44,96 @@ import Color from "Common/Types/Color";
  * figure, uptime is a right-aligned tabular column (percentages line up
  * across the grid), and the site/device counts stay quiet at the bottom.
  * Health is encoded in FORM as well as color — the lead figure switches
- * from "N units operational" to "N of M units down", and the proportional
+ * from "N units operational" to "N of M units offline", and the proportional
  * meter shows the split — so the card never depends on the dot's hue
- * alone.
+ * alone. Units with no status yet are said beside it, never counted as down.
  */
 
 const NO_STATUS_COLOR: string = "#9ca3af"; // gray-400
 
 /*
  * Derived from the unit rollup, NOT from the status row's color: the
- * status color is arbitrary project-configured hex, while the tone drives
+ * status color is arbitrary project-configured hex, while the health drives
  * Tailwind semantic classes that must stay legible in both themes.
  *
- * The rule itself lives in SiteMapViewModel because the MAP now colors its
- * hierarchy markers by exactly the same rollup. A region whose card reads
- * "63 of 63 units down" and whose marker is a calm dot is the disagreement
- * between the two halves of this page that the shared function prevents.
+ * The rule itself lives in SiteHealth because the MAP colors its hierarchy
+ * markers by exactly the same rollup. A region whose card reads "63 of 63
+ * units offline" and whose marker is a calm dot is the disagreement between
+ * the two halves of this page that the shared function prevents.
  */
-const TONE_TEXT_CLASS: Record<HealthTone, string> = {
-  ok: "text-emerald-600",
-  warn: "text-amber-600",
-  down: "text-red-600",
-  none: "text-gray-400",
+const HEALTH_TEXT_CLASS: Record<SiteHealth, string> = {
+  operational: "text-emerald-600",
+  degraded: "text-amber-600",
+  offline: "text-red-600",
+  none: "text-gray-500",
 };
 
-const TONE_BAR_CLASS: Record<HealthTone, string> = {
-  ok: "bg-emerald-500",
-  warn: "bg-amber-500",
-  down: "bg-red-500",
-  none: "bg-gray-300",
+// The meter's parts, from the left. What they leave has no status yet.
+const METER_PARTS: Array<{ health: SiteHealth; className: string }> = [
+  { health: "operational", className: "bg-emerald-500" },
+  { health: "degraded", className: "bg-amber-500" },
+  { health: "offline", className: "bg-red-500" },
+];
+
+/*
+ * What the lead figure counts: "3" over "of 12 units offline". Healthy sites
+ * count what is up, unhealthy ones what is not, so the shape of the sentence
+ * changes with the state and a degraded card is told from a clean one
+ * without relying on the color of either the figure or the status dot.
+ */
+const leadFigure: (
+  counts: SiteHealthCounts,
+  translator: Translator,
+) => { value: number; caption: string } = (
+  counts: SiteHealthCounts,
+  translator: Translator,
+): { value: number; caption: string } => {
+  const total: number =
+    counts.offline + counts.degraded + counts.operational + counts.none;
+
+  switch (healthOfSites(counts)) {
+    case "offline":
+      return {
+        value: counts.offline,
+        caption: translator.translatePlural(
+          {
+            one: "of {{count}} unit offline",
+            other: "of {{count}} units offline",
+          },
+          total,
+        ),
+      };
+    case "degraded":
+      return {
+        value: counts.degraded,
+        caption: translator.translatePlural(
+          {
+            one: "of {{count}} unit degraded",
+            other: "of {{count}} units degraded",
+          },
+          total,
+        ),
+      };
+    case "operational":
+      return {
+        value: counts.operational,
+        caption: translator.translatePlural(
+          { one: "unit operational", other: "units operational" },
+          counts.operational,
+        ),
+      };
+    default:
+      return {
+        value: counts.none,
+        caption: translator.translatePlural(
+          {
+            one: "unit with no status yet",
+            other: "units with no status yet",
+          },
+          counts.none,
+        ),
+      };
+  }
 };
 
 /*
@@ -133,41 +202,19 @@ export const SiteCardBody: FunctionComponent<SiteCardBodyProps> = (
     status?.name,
   );
 
-  const totalUnits: number = Math.max(site.unitStats.totalUnits, 0);
-  const operationalUnits: number = Math.min(
-    Math.max(site.unitStats.operationalUnits, 0),
-    totalUnits,
+  const { totalUnits, operationalUnits }: SiteUnitStats = site.unitStats;
+  // A unit's own status has said it: "1 of 1 unit offline" would again.
+  const hasRollup: boolean = totalUnits > 0 && !site.isUnitLevel;
+  const units: SiteHealthCounts = unitHealthCounts(site.unitStats);
+  const lead: { value: number; caption: string } = leadFigure(
+    units,
+    translator,
   );
-  const downUnits: number = totalUnits - operationalUnits;
-  const tone: HealthTone = unitRollupTone(site.unitStats);
-  const hasRollup: boolean = totalUnits > 0;
-  const operationalPercent: number = hasRollup
-    ? (operationalUnits / totalUnits) * 100
-    : 0;
-
-  /*
-   * The lead figure. Healthy sites count what is up, unhealthy sites count
-   * what is down — the shape of the sentence changes with the state, so a
-   * degraded card is distinguishable from a clean one without relying on
-   * the color of either the figure or the status dot.
-   */
-  let leadValue: string = "";
-  let leadCaption: string = "";
-  if (hasRollup) {
-    if (tone === "ok") {
-      leadValue = `${operationalUnits}`;
-      leadCaption = translator.translatePlural(
-        { one: "unit operational", other: "units operational" },
-        operationalUnits,
-      );
-    } else {
-      leadValue = `${downUnits}`;
-      leadCaption = translator.translatePlural(
-        { one: "of {{count}} unit down", other: "of {{count}} units down" },
-        totalUnits,
-      );
-    }
-  }
+  // What the lead figure leaves out: "1 degraded · 2 with no status yet".
+  const otherUnits: string = formatInline(
+    describeUnitsHealth(units, translator).slice(1),
+    translator,
+  );
 
   const deviceStats: DeviceHealthCounts =
     site.deviceStats || emptyDeviceHealthCounts();
@@ -208,7 +255,7 @@ export const SiteCardBody: FunctionComponent<SiteCardBodyProps> = (
              * shape, not merely a grayer color.
              */
             <Pill
-              text="Not reporting"
+              text="No status yet"
               tone={PillTone.Paused}
               tooltip="Nothing reporting yet"
               className="min-w-0"
@@ -252,12 +299,12 @@ export const SiteCardBody: FunctionComponent<SiteCardBodyProps> = (
               {hasRollup ? (
                 <React.Fragment>
                   <div
-                    className={`text-lg font-semibold leading-6 tabular-nums ${TONE_TEXT_CLASS[tone]}`}
+                    className={`text-lg font-semibold leading-6 tabular-nums ${HEALTH_TEXT_CLASS[healthOfUnits(units)]}`}
                   >
-                    {leadValue}
+                    {translator.formatNumber(lead.value)}
                   </div>
-                  <div className="truncate text-xs leading-4 text-gray-500">
-                    {leadCaption}
+                  <div className="text-xs leading-4 text-gray-500">
+                    {lead.caption}
                   </div>
                 </React.Fragment>
               ) : (
@@ -299,12 +346,24 @@ export const SiteCardBody: FunctionComponent<SiteCardBodyProps> = (
             </div>
           </div>
 
+          {hasRollup && otherUnits ? (
+            <div
+              className="truncate text-xs leading-4 text-gray-500"
+              title={otherUnits}
+              data-testid={`site-card-other-units-${site.id}`}
+            >
+              {otherUnits}
+            </div>
+          ) : (
+            <></>
+          )}
+
           {/*
-           * The meter appears only when units are actually down: a healthy
-           * grid stays calm, and the bar itself becomes a state signal
-           * rather than decoration on every card.
+           * The meter appears only when units are actually offline or
+           * degraded: a healthy grid stays calm, and the bar itself becomes a
+           * state signal rather than decoration on every card.
            */}
-          {hasRollup && downUnits > 0 ? (
+          {hasRollup && units.offline + units.degraded > 0 ? (
             <div
               className="flex h-1 w-full overflow-hidden rounded-full bg-gray-100"
               role="img"
@@ -317,14 +376,22 @@ export const SiteCardBody: FunctionComponent<SiteCardBodyProps> = (
                 { operational: translator.formatNumber(operationalUnits) },
               )}
             >
-              <div
-                className="bg-emerald-500"
-                style={{ width: `${operationalPercent}%` }}
-              />
-              <div
-                className={TONE_BAR_CLASS[tone]}
-                style={{ width: `${100 - operationalPercent}%` }}
-              />
+              {METER_PARTS.map(
+                (part: {
+                  health: SiteHealth;
+                  className: string;
+                }): ReactElement => {
+                  return (
+                    <div
+                      key={part.health}
+                      className={part.className}
+                      style={{
+                        width: `${(units[part.health] / totalUnits) * 100}%`,
+                      }}
+                    />
+                  );
+                },
+              )}
             </div>
           ) : (
             <></>
@@ -353,7 +420,9 @@ export const SiteCardBody: FunctionComponent<SiteCardBodyProps> = (
               {devicesNeedingAttention > 0 ? (
                 <span
                   data-testid={`site-card-device-health-${site.id}`}
-                  className="font-medium text-red-600"
+                  className={`font-medium ${
+                    deviceStats.down > 0 ? "text-red-600" : "text-amber-700"
+                  }`}
                 >
                   {describeDeviceAttention(deviceStats, translator)}
                 </span>
