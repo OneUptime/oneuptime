@@ -70717,7 +70717,7 @@
   "This site's overall status, rolled up from the devices and monitors here and at every site beneath it: the worst status by default, or a share-down rule set in Settings. Maintenance on this site does not hide its own outage.": "このサイトと配下のすべてのサイトのデバイスとモニターから集約した、このサイト全体のステータスです。デフォルトでは最も悪いステータスで、設定でダウンの割合に基づくルールを指定することもできます。このサイトのメンテナンスによって、このサイト自体の停止が隠れることはありません。",
   "To end it early, choose End Now on this schedule's Overrides page.": "早めに終えるには、このスケジュールの「オーバーライド」ページで「今すぐ終了」を選択してください。",
   "Try another kind, database or owner, or clear the filters to see everything that was dismissed.": "別の種類、データベース、所有者を選ぶか、フィルターをクリアして、却下したものすべてを表示してください。",
-  "Units are unit-level sites such as stores; one with no status yet does not count as offline. Uptime covers 30 days and 'today' the last 24 hours, maintenance left out. Devices and monitors span every site below.": "ユニットは店舗などユニット単位のサイトで、ステータスがまだないものはオフラインとして数えません。稼働率は 30 日間、'今日' は直近 24 時間が対象で、メンテナンスは除外します。デバイスとモニターには配下のすべてのサイトが含まれます。",
+  "Units are sites such as stores; one with no status yet does not count as offline. Uptime covers 30 days and 'today' the last 24 hours, maintenance left out. Devices and monitors span every site below.": "ユニットは店舗などのサイトで、ステータスがまだないものはオフラインとして数えません。稼働率は 30 日間、'今日' は直近 24 時間が対象で、メンテナンスは除外します。デバイスとモニターには配下のすべてのサイトが含まれます。",
   "What is not operational under this site now: its devices, its monitors, then its child sites.": "このサイトの配下で現在稼働していないものです。デバイス、モニター、子サイトの順に並びます。",
   "When two fit the same value, the first in the list wins.": "同じ値に2つ以上当てはまる場合は、リストで上にあるものが使われます。",
   "Where this monitor is. Its status counts toward the site's health, beside the devices there.": "このモニターがある場所です。ステータスは、そこにあるデバイスとともにサイトのヘルスに数えられます。",

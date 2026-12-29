@@ -70717,7 +70717,7 @@
   "This site's overall status, rolled up from the devices and monitors here and at every site beneath it: the worst status by default, or a share-down rule set in Settings. Maintenance on this site does not hide its own outage.": "此站點的整體狀態，由此處及其下每個站點的裝置和監測器彙總而來：預設取最差狀態，或依「設定」中設定的停擺比例規則。此站點本身的維護不會掩蓋它自己的中斷。",
   "To end it early, choose End Now on this schedule's Overrides page.": "如需提前結束，請在此排程的「覆寫」頁面選擇「立即結束」。",
   "Try another kind, database or owner, or clear the filters to see everything that was dismissed.": "請嘗試其他種類、資料庫或擁有者，或清除篩選條件以查看所有已忽略的事項。",
-  "Units are unit-level sites such as stores; one with no status yet does not count as offline. Uptime covers 30 days and 'today' the last 24 hours, maintenance left out. Devices and monitors span every site below.": "單元是單元層級站點，例如門市；尚無狀態的單元不算作離線。運行時間涵蓋 30 天，「今天」為最近 24 小時，不含維護。裝置和監測器包括其下的每個站點。",
+  "Units are sites such as stores; one with no status yet does not count as offline. Uptime covers 30 days and 'today' the last 24 hours, maintenance left out. Devices and monitors span every site below.": "單元是門市等站點；尚無狀態的單元不算作離線。運行時間涵蓋 30 天，「今天」為最近 24 小時，不含維護。裝置和監測器包括其下的每個站點。",
   "What is not operational under this site now: its devices, its monitors, then its child sites.": "此站點下目前未正常運作的項目：先是裝置，接著是監測器，最後是子站點。",
   "When two fit the same value, the first in the list wins.": "如果同一個值符合兩個對應，以清單中較前的一個為準。",
   "Where this monitor is. Its status counts toward the site's health, beside the devices there.": "此監測器所在的位置。其狀態與該處的裝置一起計入站點的健康狀況。",
