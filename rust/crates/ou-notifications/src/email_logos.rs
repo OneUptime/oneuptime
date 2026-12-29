@@ -96,16 +96,7 @@ fn read_and_draw() -> Result<(), Box<dyn Error>> {
 /// Keeps a file that needs more memory than there is from taking the server's.
 #[cfg(unix)]
 fn limit_this_process() {
-    use rustix::process::{setrlimit, Resource, Rlimit};
-
-    for (resource, most) in [(Resource::Data, MAX_MEMORY_BYTES), (Resource::Core, 0)] {
-        let limit = Rlimit {
-            current: Some(most),
-            maximum: Some(most),
-        };
-        // It is refused only where a lower limit holds already.
-        let _ = setrlimit(resource, limit);
-    }
+    ou_runtime::helper_process::limit_memory(MAX_MEMORY_BYTES);
     // Where memory runs out all the same, Linux ends this process and not the server.
     let _ = std::fs::write("/proc/self/oom_score_adj", "1000");
 }

@@ -156,28 +156,12 @@ fn not_started(error: &io::Error) -> String {
 /// What the process started with [`READ_ORACLE_FLAG`] does, on its standard input and output.
 pub fn read_oracle() -> ExitCode {
     #[cfg(unix)]
-    limit_this_process();
+    ou_runtime::helper_process::limit_memory(MAX_MEMORY_BYTES);
     let answers = BufWriter::new(io::stdout().lock());
     match serve(io::stdin().lock(), answers, session::connect) {
         Ok(()) => ExitCode::SUCCESS,
         // The server is gone, and nobody is left to be told.
         Err(_) => ExitCode::FAILURE,
-    }
-}
-
-/// Keeps a process that an answer brings to its end from taking the server's memory with it, and
-/// from leaving its own, with a password in it, on the disk.
-#[cfg(unix)]
-fn limit_this_process() {
-    use rustix::process::{setrlimit, Resource, Rlimit};
-
-    for (resource, most) in [(Resource::Data, MAX_MEMORY_BYTES), (Resource::Core, 0)] {
-        let limit = Rlimit {
-            current: Some(most),
-            maximum: Some(most),
-        };
-        // It is refused only where a lower limit holds already.
-        let _ = setrlimit(resource, limit);
     }
 }
 
