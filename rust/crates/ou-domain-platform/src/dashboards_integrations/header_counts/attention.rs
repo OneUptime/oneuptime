@@ -92,6 +92,7 @@ async fn fetch_data_observability_attention_rows(
     let checks_table = db_table("DataCheck")?;
     let products_table = db_table("DataProduct")?;
     let reconciliations_table = db_table("DataReconciliation")?;
+    let dismissed = dismissed_data_issues(service, project_id).await;
 
     let stores_select = json_object([
         ("_id", json!(true)),
@@ -182,6 +183,7 @@ async fn fetch_data_observability_attention_rows(
                     "kind",
                     includes_value(DATA_OBSERVABILITY_COUNTED_STORE_KINDS)
                 ),
+                dismissed.left_out(AttentionKind::CollectionFailed),
             ]),
             Some(&stores_select),
             None,
@@ -199,6 +201,7 @@ async fn fetch_data_observability_attention_rows(
                     "lateAt",
                     json!({ "_type": "LessThanOrEqual", "value": late_before })
                 ),
+                dismissed.left_out(AttentionKind::TableLate),
             ]),
             Some(&assets_select),
             Some(&assets_sort),
@@ -220,6 +223,7 @@ async fn fetch_data_observability_attention_rows(
                     json!({ "_type": "GreaterThanOrNull", "value": retired_before_gt_or_null }),
                 ),
                 ("circuitBreakerStoppedAt", json!({ "_type": "IsNull" })),
+                dismissed.left_out(AttentionKind::PipelineFailed),
             ]),
             Some(&failed_pipes_select),
             None,
@@ -248,6 +252,7 @@ async fn fetch_data_observability_attention_rows(
                     }),
                 ),
                 ("circuitBreakerStoppedAt", json!({ "_type": "IsNull" })),
+                dismissed.left_out(AttentionKind::PipelineLate),
             ]),
             Some(&late_pipes_select),
             None,
@@ -264,6 +269,7 @@ async fn fetch_data_observability_attention_rows(
                     "circuitBreakerStoppedAt",
                     json!({ "_type": "GreaterThanOrEqual", "value": retired_before }),
                 ),
+                dismissed.left_out(AttentionKind::PipelineStopped),
             ]),
             Some(&stopped_pipes_select),
             None,
@@ -281,6 +287,7 @@ async fn fetch_data_observability_attention_rows(
                     "health",
                     includes_value(DATA_OBSERVABILITY_ATTENTION_CHECK_HEALTHS)
                 ),
+                dismissed.left_out(AttentionKind::CheckFailing),
             ]),
             Some(&checks_select),
             None,
@@ -291,7 +298,11 @@ async fn fetch_data_observability_attention_rows(
         ),
         service.find_by(
             products_table,
-            json_object([("projectId", json!(project_id)), ("status", json!("Late"))]),
+            json_object([
+                ("projectId", json!(project_id)),
+                ("status", json!("Late")),
+                dismissed.left_out(AttentionKind::DataProductLate),
+            ]),
             Some(&products_select),
             None,
             0,
@@ -304,6 +315,7 @@ async fn fetch_data_observability_attention_rows(
             json_object([
                 ("projectId", json!(project_id)),
                 ("status", includes_value(&["Drifted", "Failed"])),
+                dismissed.left_out(AttentionKind::ReconciliationDrifted),
             ]),
             Some(&reconciliations_select),
             None,

@@ -5,6 +5,8 @@ pub(super) use attention::*;
 use unacknowledged::BellCounts;
 
 use super::*;
+use crate::data_observability::attention::AttentionKind;
+use crate::data_observability::issue_dismissals::Dismissals;
 use crate::state::{CallerPrincipal, PlatformDomainState};
 use crate::{PlatformError, RequestHeaders};
 use axum::body::Bytes;
@@ -459,6 +461,16 @@ where
     }
 }
 
+/// The dismissals that hold of the project's data issues; none without a database.
+async fn dismissed_data_issues(service: &PgService, project_id: &str) -> Dismissals {
+    match (service.primary_pool(), uuid::Uuid::parse_str(project_id)) {
+        (Some(pool), Ok(project_id)) => Dismissals::as_far_as_known(pool, project_id).await,
+        _ => Dismissals::default(),
+    }
+}
+
+/// How many things need someone in Data Observability, of what the caller may read and nobody
+/// dismissed.
 pub(crate) async fn count_data_observability_attention(
     service: &PgService,
     project_id: &str,
@@ -500,6 +512,7 @@ pub(crate) async fn count_data_observability_attention(
     } else {
         props
     };
+    let dismissed = dismissed_data_issues(service, project_id).await;
 
     let failed_stores_fut = async {
         let select = json_object([
@@ -523,6 +536,7 @@ pub(crate) async fn count_data_observability_attention(
                         "kind",
                         includes_value(DATA_OBSERVABILITY_COUNTED_STORE_KINDS),
                     ),
+                    dismissed.left_out(AttentionKind::CollectionFailed),
                 ]),
                 Some(&select),
                 None,
@@ -573,6 +587,7 @@ pub(crate) async fn count_data_observability_attention(
                 "lateAt",
                 json!({ "_type": "LessThanOrEqual", "value": late_before }),
             ),
+            dismissed.left_out(AttentionKind::TableLate),
         ]),
         None,
         asset_props,
@@ -592,6 +607,7 @@ pub(crate) async fn count_data_observability_attention(
                 json!({ "_type": "GreaterThanOrNull", "value": retired_before_gt_or_null }),
             ),
             ("circuitBreakerStoppedAt", json!({ "_type": "IsNull" })),
+            dismissed.left_out(AttentionKind::PipelineFailed),
         ]),
         None,
         pipeline_props,
@@ -618,6 +634,7 @@ pub(crate) async fn count_data_observability_attention(
                 }),
             ),
             ("circuitBreakerStoppedAt", json!({ "_type": "IsNull" })),
+            dismissed.left_out(AttentionKind::PipelineLate),
         ]),
         None,
         pipeline_props,
@@ -632,6 +649,7 @@ pub(crate) async fn count_data_observability_attention(
                 "circuitBreakerStoppedAt",
                 json!({ "_type": "GreaterThanOrEqual", "value": retired_before }),
             ),
+            dismissed.left_out(AttentionKind::PipelineStopped),
         ]),
         None,
         pipeline_props,
@@ -647,6 +665,7 @@ pub(crate) async fn count_data_observability_attention(
                 "health",
                 includes_value(DATA_OBSERVABILITY_ATTENTION_CHECK_HEALTHS),
             ),
+            dismissed.left_out(AttentionKind::CheckFailing),
         ]),
         None,
         check_props,
@@ -655,7 +674,11 @@ pub(crate) async fn count_data_observability_attention(
 
     let late_products_fut = service.count_by(
         products_table,
-        json_object([("projectId", json!(project_id)), ("status", json!("Late"))]),
+        json_object([
+            ("projectId", json!(project_id)),
+            ("status", json!("Late")),
+            dismissed.left_out(AttentionKind::DataProductLate),
+        ]),
         None,
         &root,
         false,
@@ -666,6 +689,7 @@ pub(crate) async fn count_data_observability_attention(
         json_object([
             ("projectId", json!(project_id)),
             ("status", includes_value(&["Drifted", "Failed"])),
+            dismissed.left_out(AttentionKind::ReconciliationDrifted),
         ]),
         None,
         &root,
