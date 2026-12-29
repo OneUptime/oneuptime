@@ -3846,9 +3846,8 @@ test.describe("an incident's Postmortem page", () => {
       const after: CommentsNow = await atRest(page);
       expect(after.open).toBe(reading.open + 1);
       expect(after.postmortem).toBe(reading.postmortem);
-      expect(after.threadsWhole).toEqual(
-        expect.arrayContaining(after.marked.slice(0, 1)),
-      );
+      // In its place among the threads of the text on screen, which need not all fit beside it.
+      expectInStep(after, "a new thread");
       await expect(written).toHaveAttribute("data-on-screen", "true");
     });
 
