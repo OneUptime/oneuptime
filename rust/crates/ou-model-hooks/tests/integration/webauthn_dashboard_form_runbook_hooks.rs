@@ -12,8 +12,8 @@ use ou_db_pg::{
 use ou_model_hooks::dashboard::{
     assert_dashboard_write_values, count_dashboard_components, dashboard_component_entries,
     dashboard_component_id, dashboard_component_ids, unwrap_dashboard_view_config,
-    with_dashboard_arguments_read, DASHBOARD_AUTO_REFRESH_PROBLEM, DASHBOARD_THEME_PROBLEM,
-    DASHBOARD_TIME_RANGE_PROBLEM, FREE_PLAN_DASHBOARD_LIMIT_MESSAGE,
+    with_dashboard_arguments_read, DASHBOARD_AUTO_REFRESH_PROBLEM, DASHBOARD_ROW_HEIGHT_PROBLEM,
+    DASHBOARD_THEME_PROBLEM, DASHBOARD_TIME_RANGE_PROBLEM, FREE_PLAN_DASHBOARD_LIMIT_MESSAGE,
 };
 use ou_model_hooks::form::{
     get_default_form_fields, validate_form_fields, validate_form_ip_allowlist,
@@ -701,7 +701,7 @@ async fn dashboard_defaults_envelope_preservation_validation_and_free_plan_limit
         .ok_or("missing reloaded dashboard")?;
     assert_eq!(reloaded.get("dashboardViewConfig"), Some(&envelope));
 
-    // 5. Invalid theme, timeRange, and refreshInterval are refused on create and update.
+    // 5. Invalid theme, timeRange, refreshInterval and rowHeight are refused on create and update.
     let bad_theme = h
         .service
         .create(
@@ -754,13 +754,55 @@ async fn dashboard_defaults_envelope_preservation_validation_and_free_plan_limit
                         "refreshInterval": "2m",
                     }
                 })),
-                growth_props,
+                growth_props.clone(),
             ),
         )
         .await;
     assert_eq!(
         bad_refresh.err(),
         Some(DbError::BadData(DASHBOARD_AUTO_REFRESH_PROBLEM.to_string()))
+    );
+
+    let with_row_height = |row_height: &str| {
+        row(json!({
+            "dashboardViewConfig": {
+                "_type": "DashboardViewConfig",
+                "components": [],
+                "heightInDashboardUnits": 60,
+                "rowHeight": row_height,
+            }
+        }))
+    };
+    let bad_row_height = h
+        .service
+        .update_by(
+            tbl,
+            UpdateBy::by_id(blank_id, with_row_height("Tall"), growth_props.clone()),
+        )
+        .await;
+    assert_eq!(
+        bad_row_height.err(),
+        Some(DbError::BadData(DASHBOARD_ROW_HEIGHT_PROBLEM.to_string()))
+    );
+    h.service
+        .update_by(
+            tbl,
+            UpdateBy::by_id(blank_id, with_row_height("Compact"), growth_props.clone()),
+        )
+        .await?;
+    let compact = h
+        .service
+        .find_one_by_id(
+            tbl,
+            blank_id,
+            Some(&row(json!({ "_id": true, "dashboardViewConfig": true }))),
+            &growth_props,
+        )
+        .await?
+        .ok_or("missing compact dashboard")?;
+    assert_eq!(
+        compact.get("dashboardViewConfig"),
+        with_row_height("Compact").get("dashboardViewConfig")
     );
 
     // 6. Free plan allows at most 1 dashboard when billing is enabled.

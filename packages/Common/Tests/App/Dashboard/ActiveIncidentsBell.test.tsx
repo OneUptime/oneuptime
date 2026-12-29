@@ -29,11 +29,13 @@ import DashboardHeader from "../../../../App/FeatureSet/Dashboard/src/Components
 /*
  * THE BELL OPENS ACTIVE INCIDENTS ON WHAT IT COUNTS (#12604).
  *
- * Active Incidents now lists every incident not resolved yet, from every
- * project the person belongs to, with Not acknowledged as a view of it. The
- * bell still counts the incidents nobody has acknowledged yet, so its entry
- * opens the page on that view: the number beside the entry and the list it
- * opens agree, as they did when the page held only those.
+ * Active Incidents lists every incident not resolved yet, from every project
+ * the person belongs to, with Not acknowledged as a view of it. Here the
+ * server has no batched counts (a rolling upgrade): the bell counts the
+ * incidents nobody has acknowledged by themselves, cannot tell whose they
+ * are, and opens the page on that view, so the number beside the entry and
+ * the list it opens agree. What waits for the reader and what waits for
+ * others: BellWaitingForYou.test.tsx.
  *
  * The real header and bell are drawn; only the header's own reads are
  * answered here.
@@ -252,7 +254,7 @@ describe("the bell's incidents", () => {
     );
 
     // Its words say which incidents it opens.
-    expect(item).toHaveAttribute("title", "header.incidentsTooltip");
+    expect(item).toHaveTextContent("2 Unacknowledged Incidents");
 
     fireEvent.click(item);
 

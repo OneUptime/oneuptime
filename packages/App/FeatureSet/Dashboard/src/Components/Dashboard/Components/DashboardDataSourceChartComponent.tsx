@@ -20,6 +20,7 @@ import API from "Common/UI/Utils/API/API";
 import Icon from "Common/UI/Components/Icon/Icon";
 import IconProp from "Common/Types/Icon/IconProp";
 import DashboardWidgetError from "./DashboardWidgetError";
+import DashboardMetricChartHeading from "./DashboardMetricChartHeading";
 import { RangeStartAndEndDateTimeUtil } from "Common/Types/Time/RangeStartAndEndDateTime";
 import DashboardChartType from "Common/Types/Dashboard/Chart/ChartType";
 import DataSourceQueryConfig from "Common/Types/DataSource/DataSourceQueryConfig";
@@ -386,29 +387,10 @@ const DashboardDataSourceChartComponent: FunctionComponent<ComponentProps> = (
         transition: "opacity 0.2s ease-in-out",
       }}
     >
-      {(props.component.arguments.chartTitle ||
-        props.component.arguments.chartDescription) && (
-        <div className="px-1 pt-0 pb-1 mb-0.5 border-b border-gray-100 flex-shrink-0">
-          <div className="min-w-0">
-            {props.component.arguments.chartTitle && (
-              <h3
-                className="truncate text-sm font-semibold text-gray-800 tracking-tight"
-                title={props.component.arguments.chartTitle}
-              >
-                {props.component.arguments.chartTitle}
-              </h3>
-            )}
-            {props.component.arguments.chartDescription && (
-              <p
-                className="mt-0.5 truncate text-xs text-gray-500"
-                title={props.component.arguments.chartDescription}
-              >
-                {props.component.arguments.chartDescription}
-              </p>
-            )}
-          </div>
-        </div>
-      )}
+      <DashboardMetricChartHeading
+        title={props.component.arguments.chartTitle}
+        description={props.component.arguments.chartDescription}
+      />
       <div className="flex flex-col flex-1 min-h-0 overflow-hidden">
         <MetricCharts
           metricResults={results}
@@ -416,6 +398,9 @@ const DashboardDataSourceChartComponent: FunctionComponent<ComponentProps> = (
           metricViewData={chartMetricViewData}
           hideCard={true}
           isCompact={true}
+          widgetHeightInPx={props.dashboardComponentHeightInPx}
+          widgetWidthInPx={props.dashboardComponentWidthInPx}
+          isTitledByWidget={Boolean(props.component.arguments.chartTitle)}
           topNOverrideScope={props.componentId.toString()}
           /*
            * These series come from an EXTERNAL data source through a

@@ -35,14 +35,22 @@ import DashboardWidgetEmpty from "./DashboardWidgetEmpty";
 import IconProp from "Common/Types/Icon/IconProp";
 import WidgetPlaceholder from "./WidgetPlaceholder";
 import {
+  SECURITY_EVENTS_FLOW_LABEL_GAP_IN_PX,
+  SECURITY_EVENTS_FLOW_LAYER_COUNT,
+  SECURITY_EVENTS_FLOW_MARGIN_IN_PX,
+  SECURITY_EVENTS_FLOW_NODE_WIDTH_IN_PX,
   SecurityEventFlowRecord,
   SecurityEventsFlowData,
+  SecurityEventsFlowLabelRoom,
   SecurityEventsFlowNode,
   buildSecurityEventsFlow,
   getSecurityEventSeverityColor,
   getSecurityEventsFlowInLanguage,
+  getSecurityEventsFlowLabelRoom,
   resolveSecurityEventsFlowMaxEvents,
 } from "./SecurityEventsWidgetData";
+import DashboardChartTitle from "./DashboardChartTitle";
+import { truncateLabelToWidth } from "Common/UI/Components/Charts/ChartLibrary/Annotations/AnnotationLayout";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/Types/Translator";
 
@@ -51,59 +59,78 @@ export interface ComponentProps extends DashboardBaseComponentProps {
 }
 
 // Depth of the severity layer in the 3-layer source → class → severity flow.
-const SEVERITY_LAYER_DEPTH: number = 2;
+const SEVERITY_LAYER_DEPTH: number = SECURITY_EVENTS_FLOW_LAYER_COUNT - 1;
 
 const NEUTRAL_NODE_COLOR: string = "#94a3b8";
+
+const LABEL_FONT_SIZE_IN_PX: number = 10;
 
 type RenderSankeyNodeFunction = (nodeProps: SankeyNodeProps) => ReactElement;
 
 /*
  * Custom node renderer: severity-layer nodes take their severity color,
- * every other layer stays neutral slate. Labels sit beside the node —
- * right of it for the first layers, left of it for the last so they do
- * not clip on the container edge.
+ * every other layer stays neutral slate. A label sits right of its node, in
+ * the room before the next layer - or, for a severity, in the margin past
+ * it - cut at its end where the widget is narrower than its words, and whole
+ * under the pointer. Written left of their nodes, the severities ran over
+ * the classes before them in a narrow widget.
  */
-const renderSankeyNode: RenderSankeyNodeFunction = (
-  nodeProps: SankeyNodeProps,
-): ReactElement => {
-  const { x, y, width, height, payload } = nodeProps;
+const getSankeyNodeRenderer: (
+  labelRoom: SecurityEventsFlowLabelRoom,
+) => RenderSankeyNodeFunction = (
+  labelRoom: SecurityEventsFlowLabelRoom,
+): RenderSankeyNodeFunction => {
+  const renderSankeyNode: RenderSankeyNodeFunction = (
+    nodeProps: SankeyNodeProps,
+  ): ReactElement => {
+    const { x, y, width, height, payload } = nodeProps;
 
-  const isSeverityLayer: boolean = payload.depth === SEVERITY_LAYER_DEPTH;
-  /*
-   * A severity's colour comes from OCSF's stored word; its label is the
-   * reader's word for it (getSecurityEventsFlowInLanguage).
-   */
-  const fill: string = isSeverityLayer
-    ? getSecurityEventSeverityColor(
-        (payload as SecurityEventsFlowNode).severityName || payload.name,
-      )
-    : NEUTRAL_NODE_COLOR;
+    const isSeverityLayer: boolean = payload.depth === SEVERITY_LAYER_DEPTH;
+    /*
+     * A severity's colour comes from OCSF's stored word; its label is the
+     * reader's word for it (getSecurityEventsFlowInLanguage).
+     */
+    const fill: string = isSeverityLayer
+      ? getSecurityEventSeverityColor(
+          (payload as SecurityEventsFlowNode).severityName || payload.name,
+        )
+      : NEUTRAL_NODE_COLOR;
 
-  const labelOnLeft: boolean = isSeverityLayer;
+    const name: string = String(payload.name || "");
 
-  return (
-    <g>
-      <rect
-        x={x}
-        y={y}
-        width={width}
-        height={height}
-        fill={fill}
-        fillOpacity={0.9}
-        rx={1.5}
-      />
-      <text
-        x={labelOnLeft ? x - 4 : x + width + 4}
-        y={y + height / 2}
-        textAnchor={labelOnLeft ? "end" : "start"}
-        dominantBaseline="middle"
-        fontSize={10}
-        fill="var(--ou-chart-tick, #64748b)"
-      >
-        {payload.name}
-      </text>
-    </g>
-  );
+    return (
+      <g>
+        <title>{name}</title>
+        <rect
+          x={x}
+          y={y}
+          width={width}
+          height={height}
+          fill={fill}
+          fillOpacity={0.9}
+          rx={1.5}
+        />
+        <text
+          x={x + width + SECURITY_EVENTS_FLOW_LABEL_GAP_IN_PX}
+          y={y + height / 2}
+          textAnchor="start"
+          dominantBaseline="middle"
+          fontSize={LABEL_FONT_SIZE_IN_PX}
+          fill="var(--ou-chart-tick, #64748b)"
+        >
+          {truncateLabelToWidth({
+            label: name,
+            maxWidthPx: isSeverityLayer
+              ? labelRoom.pastSeveritiesInPx
+              : labelRoom.betweenLayersInPx,
+            fontSizePx: LABEL_FONT_SIZE_IN_PX,
+          })}
+        </text>
+      </g>
+    );
+  };
+
+  return renderSankeyNode;
 };
 
 const DashboardSecurityEventsFlowComponentElement: FunctionComponent<
@@ -251,12 +278,17 @@ const DashboardSecurityEventsFlowComponentElement: FunctionComponent<
     );
   }, [flowRecords, translator.language]);
 
+  const labelRoom: SecurityEventsFlowLabelRoom = useMemo(() => {
+    return getSecurityEventsFlowLabelRoom(props.dashboardComponentWidthInPx);
+  }, [props.dashboardComponentWidthInPx]);
+  const renderSankeyNode: RenderSankeyNodeFunction = useMemo(() => {
+    return getSankeyNodeRenderer(labelRoom);
+  }, [labelRoom]);
+
   return (
     <div className="flex h-full w-full flex-col">
       {props.component.arguments.title && (
-        <div className="mb-1 px-1 text-sm font-medium text-gray-700">
-          {props.component.arguments.title}
-        </div>
+        <DashboardChartTitle title={props.component.arguments.title} />
       )}
 
       <div className="min-h-0 flex-1">
@@ -303,8 +335,15 @@ const DashboardSecurityEventsFlowComponentElement: FunctionComponent<
               node={renderSankeyNode}
               link={{ stroke: "#cbd5e1" }}
               nodePadding={16}
-              nodeWidth={8}
-              margin={{ top: 8, right: 96, bottom: 8, left: 8 }}
+              nodeWidth={SECURITY_EVENTS_FLOW_NODE_WIDTH_IN_PX}
+              margin={{
+                top: SECURITY_EVENTS_FLOW_MARGIN_IN_PX,
+                right:
+                  labelRoom.pastSeveritiesInPx +
+                  SECURITY_EVENTS_FLOW_LABEL_GAP_IN_PX,
+                bottom: SECURITY_EVENTS_FLOW_MARGIN_IN_PX,
+                left: SECURITY_EVENTS_FLOW_MARGIN_IN_PX,
+              }}
             >
               <Tooltip />
             </Sankey>

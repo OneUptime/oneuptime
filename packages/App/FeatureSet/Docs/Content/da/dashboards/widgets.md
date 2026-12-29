@@ -207,11 +207,13 @@ Brug dem til én side, der blander tilstanden af din infrastruktur med telemetri
 
 ### Network Map
 
-Dine netværkssites tegnet på verdenskortet, hvert fastgjort på sin egen breddegrad og længdegrad og farvet efter den monitorstatus, der er samlet på det. Sites tæt på hinanden deler en markør med antallet skrevet indeni; en markør, der står for præcis ét site, åbner det site, når du klikker på den.
+Dine netværkssites tegnet på verdenskortet, hvert fastgjort på sin egen breddegrad og længdegrad og farvet efter, hvordan det står til med det. Sites tæt på hinanden deler en markør med antallet skrevet indeni; en markør, der står for præcis ét site, åbner det site, når du klikker på den.
+
+En markør er rød, når et site i den er offline, ravgul, når intet er offline, men et er forringet, grøn, når alle sites i den, der har en status, er i drift, og grå, når intet af dem har en status endnu. Et site uden status ændrer aldrig en markørs farve: peg på markøren for at læse, hvor mange af dens sites der endnu ikke har en. Signaturforklaringen under kortet nævner farverne, og (i) i slutningen af den siger, hvornår en markør får hver af dem.
 
 Kortet indrammer sig selv om de sites, det har tegnet: et netværk inden for ét land fylder rammen med det land, og ét spredt over flere kontinenter åbner på hele verden. Der er ingen knapper til at zoome eller panorere: en dashboardflise er et billede, og siden Network Map under Network er der, hvor du går hierarkiet igennem.
 
-Over kortet står, hvor mange sites der er nede, for en rød prik på to pixels blandt to hundrede grønne er ikke noget, nogen læser på dashboardafstand. Under det fortæller en dækningslinje, hvad kortet ikke viser: sites uden koordinater, og om rækkegrænsen blev nået.
+Over kortet står, hvor mange sites der er offline, og hvor mange der er forringede, for en rød prik på to pixels blandt to hundrede grønne er ikke noget, nogen læser på dashboardafstand. Under det fortæller en dækningslinje, hvad kortet ikke viser: sites uden koordinater, og om rækkegrænsen blev nået.
 
 **Indstillinger**: titel, kort- eller listevisning, højeste antal tegnede sites, om sitenavne skal skrives, og filtre efter sitetype og efter status. Sitenavne forsvinder automatisk, når kortet bliver for fyldt til, at de kan læses; værktøjstippet navngiver stadig hver markør.
 

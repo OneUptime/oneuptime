@@ -200,7 +200,12 @@ import {
   INSTALLATION_HEALTH_VALKEY_NO_MEMORY_LIMIT,
   INSTALLATION_HEALTH_VALKEY_RESTARTED,
 } from "../../../Types/InstallationHealth/ValkeyFindings";
-import { INSTALLATION_HEALTH_SELF_HEARTBEAT_REFUSED_WORDS } from "../../../Types/InstallationHealth/SelfHeartbeatHealth";
+import {
+  INSTALLATION_HEALTH_SELF_HEARTBEAT_REFUSED_WORDS,
+  INSTALLATION_HEALTH_SELF_HEARTBEAT_SECRET_FIX,
+  INSTALLATION_HEALTH_SELF_HEARTBEAT_SECRET_FIX_ON,
+  INSTALLATION_HEALTH_SELF_HEARTBEAT_SECRET_WORDS,
+} from "../../../Types/InstallationHealth/SelfHeartbeatHealth";
 import {
   INSTALLATION_HEALTH_TRUSTED_CA_EXPIRING_WORDS,
   INSTALLATION_HEALTH_TRUSTED_CA_NO_CERTIFICATES_WORDS,
@@ -855,6 +860,9 @@ const catalogue: () => Record<string, unknown> = (): Record<
     sentences: sortedObject(
       Object.entries({
         selfHeartbeatRefused: INSTALLATION_HEALTH_SELF_HEARTBEAT_REFUSED_WORDS,
+        // The same with 401 or 403: whoever watches requires a secret (#16330).
+        selfHeartbeatSecretRefused:
+          INSTALLATION_HEALTH_SELF_HEARTBEAT_SECRET_WORDS,
         // What finishes a step of the server setup checklist (server_setup.rs).
         setupFix: INSTALLATION_HEALTH_SETUP_FIX,
         // A process of an older release, with a heap of its own.
@@ -918,6 +926,14 @@ const catalogue: () => Record<string, unknown> = (): Record<
     ),
     // Fixes each install has its own words for (getInstallKindWords).
     installWords: sortedObject<Record<string, string>>([
+      // The secret whoever watches the heartbeat requires (check_self_heartbeat).
+      [
+        "selfHeartbeatSecretFix",
+        installWords({
+          both: INSTALLATION_HEALTH_SELF_HEARTBEAT_SECRET_FIX,
+          byInstallKind: INSTALLATION_HEALTH_SELF_HEARTBEAT_SECRET_FIX_ON,
+        }),
+      ],
       [
         "bundledGlobalRunner",
         installWords({

@@ -599,7 +599,7 @@ describe("the site card reports device health", () => {
     expect(CARD).toContain("describeDeviceAttention(deviceStats, translator)");
     // In the arm the gate picks, ahead of the plain device count.
     expect(CARD).toMatch(
-      /\{devicesNeedingAttention > 0 \? \( <span[^>]*> \{describeDeviceAttention\(deviceStats, translator\)\} <\/span> \) : \(/,
+      /\{devicesNeedingAttention > 0 \? \( <span (?:(?!<\/?span).)*> \{describeDeviceAttention\(deviceStats, translator\)\} <\/span> \) : \(/,
     );
 
     /*
@@ -636,8 +636,11 @@ describe("the site card reports device health", () => {
     expect(CARD.split("counts.total, values,").length - 1).toBe(3);
   });
 
-  test("the attention line is colored, and only rendered when it applies", () => {
-    expect(CARD).toContain(squash('className="font-medium text-red-600"'));
+  // Red only for what is down: devices that are only degraded read amber.
+  test("the attention line has the color of what is wrong", () => {
+    expect(CARD).toContain(
+      squash('deviceStats.down > 0 ? "text-red-600" : "text-amber-700"'),
+    );
   });
 
   /*

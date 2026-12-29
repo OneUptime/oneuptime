@@ -312,8 +312,10 @@ describe("the header's menus", () => {
   test("are drawn over the page: the header is a size container, which a menu inside it could not leave", () => {
     const panel: string = readCode("Components/EventView/EventStatusPanel.tsx");
 
-    // Open channel's menu, and the ⋯ of the other states.
-    expect(countOf(panel, "<MoreMenutext=")).toBe(2);
+    // Open channel's menu, and the other states' on the main button.
+    expect(countOf(panel, "<MoreMenu")).toBe(
+      2 + countOf(panel, "<MoreMenuItem") + countOf(panel, "<MoreMenuSection"),
+    );
     expect(countOf(panel, "isMenuPortaled={true}")).toBe(2);
   });
 });

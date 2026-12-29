@@ -73,8 +73,8 @@ describe("DashboardSloListComponentUtil", () => {
 
       expect(component.widthInDashboardUnits).toBe(8);
       expect(component.heightInDashboardUnits).toBe(5);
-      expect(component.minWidthInDashboardUnits).toBe(6);
-      expect(component.minHeightInDashboardUnits).toBe(3);
+      expect(component.minWidthInDashboardUnits).toBe(3);
+      expect(component.minHeightInDashboardUnits).toBe(2);
       expect(component.widthInDashboardUnits).toBeGreaterThanOrEqual(
         component.minWidthInDashboardUnits,
       );

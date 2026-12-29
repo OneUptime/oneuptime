@@ -72,27 +72,36 @@ impl PgIncidentsStore {
         Ok(())
     }
 
-    pub(super) async fn list_states_impl(
+    pub(super) async fn list_states_of_projects_impl<Id: AsRef<str> + Sync>(
         &self,
-        project_id: &str,
+        project_ids: &[Id],
         record_kind: StateTimelineRecordKind,
     ) -> Result<Vec<StateDefinition>, DomainError> {
-        let Some(id) = uuid_of(project_id) else {
+        let ids: Vec<Uuid> = project_ids
+            .iter()
+            .filter_map(|id| uuid_of(id.as_ref()))
+            .collect();
+        if ids.is_empty() {
             return Ok(Vec::new());
-        };
+        }
         let t = state_table(record_kind);
         let sql = format!(
             r#"SELECT jsonb_build_object('id', s."_id", 'projectId', s."projectId", 'name', s."name",
                    'order', s."order", 'isCreatedState', s."{created}",
                    'isAcknowledgedState', s."{acknowledged}", 'isResolvedState', s."isResolvedState")
-               FROM "{table}" s WHERE s."projectId" = $1 AND s."deletedAt" IS NULL
-               ORDER BY {}"#,
+               FROM "{table}" s WHERE s."projectId" = ANY($1) AND s."deletedAt" IS NULL
+               ORDER BY s."projectId", {}"#,
             in_list_order(t.table),
             created = t.created,
             acknowledged = t.acknowledged,
             table = t.table,
         );
-        decode_all(self.all(&sql, id).await?)
+        let states = sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(sql))
+            .bind(ids)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(failed)?;
+        decode_all(states)
     }
 
     pub(super) async fn upsert_state_impl(

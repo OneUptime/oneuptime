@@ -154,10 +154,16 @@ export function computeGaugeArcGeometry(
  * widget - a gauge as wide as a phone's screen, where a dashboard shows its
  * widgets one under another - and cut its status off.
  */
-export const GAUGE_MIN_SIZE_IN_PX: number = 96;
+export const GAUGE_MIN_SIZE_IN_PX: number = 80;
 
 // What the widget's card takes of its height: its border and its padding.
 export const GAUGE_CARD_CHROME_HEIGHT_IN_PX: number = 26;
+
+/*
+ * And while the board is edited, when the drag bar lies over the card's top:
+ * a gauge sized for the whole card had its title under that bar.
+ */
+export const GAUGE_EDITED_CARD_CHROME_HEIGHT_IN_PX: number = 42;
 
 // The gauge view's own padding, above and below (py-2).
 export const GAUGE_VIEW_PADDING_HEIGHT_IN_PX: number = 16;
@@ -219,18 +225,107 @@ export function computeGaugeContentHeightInPx(data: {
   );
 }
 
+// The height the gauge view has for its title, arc and labels.
+function getGaugeViewHeightInPx(data: {
+  // The widget's tile, in px.
+  heightInPx: number;
+  isEditMode: boolean;
+}): number {
+  return (
+    data.heightInPx -
+    (data.isEditMode
+      ? GAUGE_EDITED_CARD_CHROME_HEIGHT_IN_PX
+      : GAUGE_CARD_CHROME_HEIGHT_IN_PX) -
+    GAUGE_VIEW_PADDING_HEIGHT_IN_PX
+  );
+}
+
+// The gauge view's own padding at its sides (px-3), inside the card's.
+const GAUGE_VIEW_PADDING_WIDTH_IN_PX: number = 24;
+
+/*
+ * A line of text's width, near enough to tell whether two of them touch:
+ * the bounds' figures are 12px, the status 10px capitals set apart, after a
+ * dot. (GaugeWidgetView estimates its value's width the same way.)
+ */
+const GAUGE_BOUND_CHARACTER_WIDTH_IN_PX: number = 7;
+const GAUGE_STATUS_CHARACTER_WIDTH_IN_PX: number = 7.5;
+const GAUGE_STATUS_DOT_WIDTH_IN_PX: number = 10;
+const GAUGE_BOUNDS_GAP_IN_PX: number = 4;
+
+/*
+ * Whether the min and max labels stand clear of the status under the value,
+ * and of each other (issue #22008). In a tile with height to spare they are
+ * a line of their own below it. In a small one the two share a line, and the
+ * status, in the middle, needs room between them: in a tile two columns wide
+ * "0.00%", "HEALTHY" and "100.00%" were written over each other. The labels
+ * are left out there - the arc still shows how full it is - and the status
+ * stays.
+ */
+export function areGaugeBoundsClearOfStatus(data: {
+  gaugeSize: number;
+  widthInPx: number;
+  heightInPx: number;
+  hasTitle: boolean;
+  isEditMode: boolean;
+  // The labels as the reader sees them.
+  minLabel: string;
+  maxLabel: string;
+  statusLabel: string;
+}): boolean {
+  const arcBoxHeight: number =
+    data.gaugeSize / 2 + computeGaugeStrokeWidth(data.gaugeSize) + 12;
+  const spareHeight: number =
+    getGaugeViewHeightInPx(data) -
+    (data.hasTitle ? GAUGE_TITLE_LINE_HEIGHT_IN_PX : 0) -
+    arcBoxHeight -
+    GAUGE_FOOTER_LINE_HEIGHT_IN_PX;
+  // The view spreads its parts apart: half of it above the arc, with a title.
+  const labelsTop: number =
+    arcBoxHeight + (data.hasTitle ? spareHeight / 2 : spareHeight);
+  const statusBottom: number =
+    data.gaugeSize / 2 +
+    0.45 * computeGaugeValueFontPx(data.gaugeSize) +
+    GAUGE_STATUS_HEIGHT_IN_PX;
+
+  const lineWidth: number = Math.min(
+    data.gaugeSize,
+    data.widthInPx -
+      GAUGE_CARD_CHROME_HEIGHT_IN_PX -
+      GAUGE_VIEW_PADDING_WIDTH_IN_PX,
+  );
+
+  if (labelsTop >= statusBottom) {
+    return (
+      lineWidth >=
+      (data.minLabel.length + data.maxLabel.length) *
+        GAUGE_BOUND_CHARACTER_WIDTH_IN_PX +
+        GAUGE_BOUNDS_GAP_IN_PX
+    );
+  }
+
+  const widestLabel: number =
+    Math.max(data.minLabel.length, data.maxLabel.length) *
+    GAUGE_BOUND_CHARACTER_WIDTH_IN_PX;
+  const statusWidth: number =
+    data.statusLabel.length * GAUGE_STATUS_CHARACTER_WIDTH_IN_PX +
+    GAUGE_STATUS_DOT_WIDTH_IN_PX;
+
+  return (
+    lineWidth / 2 - widestLabel >= statusWidth / 2 + GAUGE_BOUNDS_GAP_IN_PX
+  );
+}
+
 export function computeGaugeSize(data: {
   // The widget's tile, in px.
   widthInPx: number;
   heightInPx: number;
   hasTitle: boolean;
+  isEditMode: boolean;
 }): number {
   const widest: number = Math.floor(data.widthInPx - 24);
 
-  const contentHeight: number =
-    data.heightInPx -
-    GAUGE_CARD_CHROME_HEIGHT_IN_PX -
-    GAUGE_VIEW_PADDING_HEIGHT_IN_PX;
+  const contentHeight: number = getGaugeViewHeightInPx(data);
 
   const fits: (gaugeSize: number) => boolean = (gaugeSize: number): boolean => {
     return (

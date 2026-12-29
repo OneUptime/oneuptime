@@ -1280,7 +1280,7 @@ test.describe("the month", () => {
 
     await expect(event).toHaveAttribute(
       "aria-label",
-      "Database upgrade, Scheduled, Oct 20, 2026, 10:00 PM UTC to Oct 20, 2026, 11:00 PM UTC",
+      "Database upgrade, Scheduled, Oct 20, 2026, 22:00 UTC to Oct 21, 2026, 01:00 UTC",
     );
     await expect(event).toHaveAttribute("aria-haspopup", "dialog");
     await expect(event).toHaveAttribute("aria-expanded", "false");

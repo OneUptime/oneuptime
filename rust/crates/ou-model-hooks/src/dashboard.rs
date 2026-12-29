@@ -1,8 +1,8 @@
 //! Hooks for `Dashboard` (Node's `DashboardService`).
 //!
 //! - On create & update (before project reference checks): validates `theme` (`Light`, `Dark`,
-//!   `System`) and unwrapped `dashboardViewConfig` settings (`timeRange`, `refreshInterval` and
-//!   the order of each widget).
+//!   `System`) and unwrapped `dashboardViewConfig` settings (`timeRange`, `refreshInterval`,
+//!   `rowHeight` and the order of each widget).
 //! - On create:
 //!   - enforces the Free-plan 1-dashboard limit when billing is enabled and `props.current_plan`
 //!     is `Free`;
@@ -80,6 +80,13 @@ pub const DASHBOARD_AUTO_REFRESH_INTERVALS: &[&str] =
 
 /// Refusal for an invalid `dashboardViewConfig.refreshInterval`.
 pub const DASHBOARD_AUTO_REFRESH_PROBLEM: &str = "dashboardViewConfig.refreshInterval must be one of off, 5s, 10s, 30s, 1m, 5m or 15m, or left out for off.";
+
+/// Allowed values of `dashboardViewConfig.rowHeight` (`DASHBOARD_ROW_HEIGHTS`).
+pub const DASHBOARD_ROW_HEIGHTS: &[&str] = &["Standard", "Compact"];
+
+/// Refusal for an invalid `dashboardViewConfig.rowHeight`.
+pub const DASHBOARD_ROW_HEIGHT_PROBLEM: &str =
+    "dashboardViewConfig.rowHeight must be Standard or Compact, or left out for Standard.";
 
 /// Maximum number of JSON-string / envelope unwrap layers (`StoredDashboardViewConfig`).
 const MAX_UNWRAP_STEPS: usize = 4;
@@ -379,8 +386,24 @@ pub fn count_dashboard_components(value: &Value) -> usize {
         .count()
 }
 
-/// Validates `theme` and `dashboardViewConfig` (`timeRange`, `refreshInterval`, the order of each
-/// widget) on a create or update payload (`assertDashboardWriteValues`).
+/// Refuses a setting of a `dashboardViewConfig` that is given and is none of the words it can be.
+fn assert_setting(
+    stored: &Map<String, Value>,
+    setting: &str,
+    allowed: &[&str],
+    problem: &str,
+) -> Result<(), DbError> {
+    let Some(value) = stored.get(setting).filter(|value| !value.is_null()) else {
+        return Ok(());
+    };
+    if value.as_str().is_some_and(|word| allowed.contains(&word)) {
+        return Ok(());
+    }
+    Err(DbError::BadData(problem.to_string()))
+}
+
+/// Validates `theme` and `dashboardViewConfig` (`timeRange`, `refreshInterval`, `rowHeight`, the
+/// order of each widget) on a create or update payload (`assertDashboardWriteValues`).
 pub fn assert_dashboard_write_values(data: &PgRow) -> Result<(), DbError> {
     if let Some(theme) = data.get("theme") {
         if !theme.is_null() {
@@ -397,27 +420,24 @@ pub fn assert_dashboard_write_values(data: &PgRow) -> Result<(), DbError> {
         if !view_config.is_null() {
             let stored = unwrap_dashboard_view_config(view_config);
 
-            if let Some(time_range) = stored.get("timeRange") {
-                if !time_range.is_null() {
-                    let valid = time_range
-                        .as_str()
-                        .is_some_and(|s| DASHBOARD_TIME_RANGES.contains(&s));
-                    if !valid {
-                        return Err(DbError::BadData(DASHBOARD_TIME_RANGE_PROBLEM.to_string()));
-                    }
-                }
-            }
-
-            if let Some(refresh_interval) = stored.get("refreshInterval") {
-                if !refresh_interval.is_null() {
-                    let valid = refresh_interval
-                        .as_str()
-                        .is_some_and(|s| DASHBOARD_AUTO_REFRESH_INTERVALS.contains(&s));
-                    if !valid {
-                        return Err(DbError::BadData(DASHBOARD_AUTO_REFRESH_PROBLEM.to_string()));
-                    }
-                }
-            }
+            assert_setting(
+                &stored,
+                "timeRange",
+                DASHBOARD_TIME_RANGES,
+                DASHBOARD_TIME_RANGE_PROBLEM,
+            )?;
+            assert_setting(
+                &stored,
+                "refreshInterval",
+                DASHBOARD_AUTO_REFRESH_INTERVALS,
+                DASHBOARD_AUTO_REFRESH_PROBLEM,
+            )?;
+            assert_setting(
+                &stored,
+                "rowHeight",
+                DASHBOARD_ROW_HEIGHTS,
+                DASHBOARD_ROW_HEIGHT_PROBLEM,
+            )?;
 
             if let Some(problem) = widget_sorts_problem(&stored) {
                 return Err(DbError::BadData(problem));
@@ -518,6 +538,10 @@ mod tests {
     use super::*;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn row(value: Value) -> PgRow {
+        value.as_object().cloned().unwrap_or_default()
+    }
 
     #[test]
     fn widgets_are_read_from_their_entries_and_drawn_under_their_ids() {
@@ -627,8 +651,6 @@ mod tests {
 
     #[test]
     fn validate_theme_time_range_and_refresh_interval() -> TestResult {
-        let row = |v: Value| v.as_object().cloned().unwrap_or_default();
-
         // Valid values pass (including unwrapped envelope)
         assert_dashboard_write_values(&row(json!({
             "theme": "Dark",
@@ -667,6 +689,35 @@ mod tests {
         );
 
         Ok(())
+    }
+
+    /// #22008: the row height a dashboard is saved with is one a board can be drawn with.
+    #[test]
+    fn a_dashboard_is_saved_with_a_row_height_that_a_board_can_be_drawn_with() {
+        let write = |row_height: Value| {
+            assert_dashboard_write_values(&row(json!({
+                "dashboardViewConfig": {
+                    "_type": "DashboardViewConfig",
+                    "components": [],
+                    "rowHeight": row_height,
+                }
+            })))
+        };
+
+        for saved in [json!("Standard"), json!("Compact"), Value::Null] {
+            assert_eq!(write(saved.clone()), Ok(()), "{saved}");
+        }
+        for refused in [json!("compact"), json!("Comfortable"), json!(70), json!("")] {
+            assert_eq!(
+                write(refused.clone()),
+                Err(DbError::BadData(DASHBOARD_ROW_HEIGHT_PROBLEM.to_string())),
+                "{refused}"
+            );
+        }
+        // Each word that it can be is in what the refusal says.
+        for word in DASHBOARD_ROW_HEIGHTS {
+            assert!(DASHBOARD_ROW_HEIGHT_PROBLEM.contains(word), "{word}");
+        }
     }
 
     /// The first change to a dashboard saves again all that its template gave it.

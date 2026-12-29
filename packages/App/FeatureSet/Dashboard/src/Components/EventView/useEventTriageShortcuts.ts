@@ -11,13 +11,30 @@ import {
   shouldIgnoreGlobalKeyPress,
 } from "Common/UI/Utils/GlobalKeyboardShortcut";
 import { MutableRefObject, useEffect, useRef } from "react";
+import type { EventStateAction } from "./EventStatusPanel";
 
 export enum EventTriageKeyAction {
   None = "None",
   Acknowledge = "Acknowledge",
+  // Whatever the header's main button does: the record's next state.
+  NextState = "NextState",
   Resolve = "Resolve",
   PostUpdate = "PostUpdate",
 }
+
+// Everything a triage key does.
+export type EventTriageShortcut = Exclude<
+  EventTriageKeyAction,
+  EventTriageKeyAction.None
+>;
+
+// Each shortcut's key, as its button and the shortcuts dialog show it.
+export const EVENT_TRIAGE_KEYS: Record<EventTriageShortcut, string> = {
+  [EventTriageKeyAction.Acknowledge]: "A",
+  [EventTriageKeyAction.NextState]: "N",
+  [EventTriageKeyAction.Resolve]: "R",
+  [EventTriageKeyAction.PostUpdate]: "U",
+};
 
 export interface EventTriageKeyEventLike extends KeyboardEventLike {
   repeat?: boolean | undefined;
@@ -30,8 +47,13 @@ export interface EventTriageKeyResolution {
 
 export interface UseEventTriageShortcutsOptions {
   isEnabled?: boolean | undefined;
-  onAcknowledge?: (() => void) | undefined;
-  onResolve?: (() => void) | undefined;
+  /*
+   * The header's state buttons, as it draws them, the main one first. A key
+   * presses the button that shows it, N the main one whatever it says, and
+   * neither does anything while there is none.
+   */
+  stateActions?: Array<EventStateAction> | undefined;
+  onStateAction?: ((stateId: string) => void) | undefined;
   onPostUpdate?: (() => void) | undefined;
 }
 
@@ -84,8 +106,9 @@ export function hasOpenOverlayControl(
 
 /*
  * Pure decision function for 3 AM single-key triage shortcuts on Incident,
- * Alert, and Episode detail views:
+ * Alert, and Episode detail views (EVENT_TRIAGE_KEYS):
  *   - A: Acknowledge
+ *   - N: the next state, the header's main button ("Mark as Stable")
  *   - R: Resolve
  *   - U: Post Update / Add Note
  *
@@ -143,31 +166,15 @@ export function resolveEventTriageKeyPress(input: {
     };
   }
 
-  const key: string = input.event.key.toLowerCase();
-
-  if (key === "a") {
-    return {
-      action: EventTriageKeyAction.Acknowledge,
-      sequenceState: sequence.state,
-    };
-  }
-
-  if (key === "r") {
-    return {
-      action: EventTriageKeyAction.Resolve,
-      sequenceState: sequence.state,
-    };
-  }
-
-  if (key === "u") {
-    return {
-      action: EventTriageKeyAction.PostUpdate,
-      sequenceState: sequence.state,
-    };
-  }
+  const key: string = input.event.key.toUpperCase();
+  const shortcut: EventTriageShortcut | undefined = (
+    Object.keys(EVENT_TRIAGE_KEYS) as Array<EventTriageShortcut>
+  ).find((candidate: EventTriageShortcut): boolean => {
+    return EVENT_TRIAGE_KEYS[candidate] === key;
+  });
 
   return {
-    action: EventTriageKeyAction.None,
+    action: shortcut || EventTriageKeyAction.None,
     sequenceState: sequence.state,
   };
 }
@@ -184,7 +191,7 @@ export default function useEventTriageShortcuts(
 
   const isEnabled: boolean =
     options.isEnabled !== false &&
-    Boolean(options.onAcknowledge || options.onResolve || options.onPostUpdate);
+    Boolean(options.stateActions?.length || options.onPostUpdate);
 
   useEffect(() => {
     if (!isEnabled || typeof document === "undefined") {
@@ -206,30 +213,30 @@ export default function useEventTriageShortcuts(
 
       const latest: UseEventTriageShortcutsOptions = optionsRef.current;
 
-      if (
-        resolution.action === EventTriageKeyAction.Acknowledge &&
-        latest.onAcknowledge
-      ) {
-        event.preventDefault();
-        latest.onAcknowledge();
+      if (resolution.action === EventTriageKeyAction.None) {
         return;
       }
 
-      if (
-        resolution.action === EventTriageKeyAction.Resolve &&
-        latest.onResolve
-      ) {
-        event.preventDefault();
-        latest.onResolve();
+      if (resolution.action === EventTriageKeyAction.PostUpdate) {
+        if (latest.onPostUpdate) {
+          event.preventDefault();
+          latest.onPostUpdate();
+        }
+
         return;
       }
 
-      if (
-        resolution.action === EventTriageKeyAction.PostUpdate &&
-        latest.onPostUpdate
-      ) {
+      const key: string = EVENT_TRIAGE_KEYS[resolution.action];
+      const stateAction: EventStateAction | undefined =
+        resolution.action === EventTriageKeyAction.NextState
+          ? latest.stateActions?.[0]
+          : latest.stateActions?.find((action: EventStateAction): boolean => {
+              return action.shortcutKey === key;
+            });
+
+      if (stateAction && latest.onStateAction) {
         event.preventDefault();
-        latest.onPostUpdate();
+        latest.onStateAction(stateAction.stateId);
       }
     };
 

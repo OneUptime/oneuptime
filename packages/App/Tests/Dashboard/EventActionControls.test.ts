@@ -1,7 +1,7 @@
+// UX rule: Docs/ux/README.md#a-records-overview
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
-import { escapeRegExp } from "Common/Utils/RegExpEscape";
 
 const DASHBOARD_SRC: string = path.join(
   __dirname,
@@ -24,88 +24,53 @@ function readChangeStateSource(component: string): string {
     .replace(/\s+/g, " ");
 }
 
-function actionBlocksForId(source: string, id: string): Array<string> {
-  return Array.from(
-    source.matchAll(
-      new RegExp(`\\{[^{}]*id: "${escapeRegExp(id)}"[^{}]*\\}`, "g"),
-    ),
-  ).map((match: RegExpMatchArray) => {
-    return match[0];
-  });
-}
-
-function expectAction(
-  actionBlock: string,
-  expected: {
-    icon: string;
-    style: string;
-  },
-): void {
-  expect(actionBlock).toContain(`icon: IconProp.${expected.icon}`);
-  expect(actionBlock).toContain(
-    `buttonStyle: ButtonStyleType.${expected.style}`,
-  );
-  expect(actionBlock).not.toContain("color:");
-}
-
+/*
+ * The state buttons of the five headers - which states get one, in which
+ * order, in which look - are one rule (EventStateMoves.getStateButtons) in
+ * one wording (getEventHeaderStateActions). Each header kept a copy of both,
+ * and every copy went from Acknowledge straight to Resolve, past the states
+ * the project had put in between (#16340). The rule and the words have tests
+ * of their own (EventStateMoves here, EventHeaderStateActions in Common);
+ * this holds every header to them.
+ */
 describe("event detail action configuration", () => {
   test.each([
+    { component: "Incident", states: "incidentStates" },
+    { component: "Alert", states: "alertStates" },
+    { component: "IncidentEpisode", states: "incidentStates" },
+    { component: "AlertEpisode", states: "alertStates" },
     {
-      component: "Incident",
-      acknowledgeId: "incident-acknowledge-btn",
-      resolveId: "incident-resolve-btn",
-    },
-    {
-      component: "Alert",
-      acknowledgeId: "alert-acknowledge-btn",
-      resolveId: "alert-resolve-btn",
-    },
-    {
-      component: "IncidentEpisode",
-      acknowledgeId: "episode-acknowledge-btn",
-      resolveId: "episode-resolve-btn",
-    },
-    {
-      component: "AlertEpisode",
-      acknowledgeId: "episode-acknowledge-btn",
-      resolveId: "episode-resolve-btn",
+      component: "ScheduledMaintenance",
+      states: "scheduledMaintenanceStates",
     },
   ])(
-    "$component keeps acknowledge primary and promotes resolve only after acknowledgement",
-    ({
-      component,
-      acknowledgeId,
-      resolveId,
-    }: {
-      component: string;
-      acknowledgeId: string;
-      resolveId: string;
-    }) => {
+    "$component takes its state buttons from the one rule, and draws none of its own",
+    ({ component, states }: { component: string; states: string }) => {
       const source: string = readChangeStateSource(component);
-      const acknowledgeActions: Array<string> = actionBlocksForId(
-        source,
-        acknowledgeId,
-      );
-      const resolveActions: Array<string> = actionBlocksForId(
-        source,
-        resolveId,
-      );
 
-      expect(acknowledgeActions).toHaveLength(1);
-      expectAction(acknowledgeActions[0]!, {
-        icon: "Check",
-        style: "PRIMARY",
-      });
+      expect(source).toContain(
+        `const actions: Array<EventStateAction> = getEventHeaderStateActions({ kind: EventStateKind.${component}, states: ${states}, currentStateId: `,
+      );
+      expect(source).toContain("actions={actions}");
+      expect(source).toContain("onActionClick={openModalForState}");
+      expect(source).toContain("onStateSelect={openModalForState}");
+      // No button pushed onto the rule's, and no look or id picked here.
+      expect(source).not.toContain("actions.push(");
+      expect(source).not.toContain("buttonStyle:");
+      expect(source).not.toMatch(
+        /"(incident|alert|episode|sm)-(acknowledge|resolve|mark-ongoing|mark-complete|next-state)-btn"/,
+      );
+    },
+  );
 
-      expect(resolveActions).toHaveLength(2);
-      expectAction(resolveActions[0]!, {
-        icon: "CheckCircle",
-        style: "OUTLINE",
-      });
-      expectAction(resolveActions[1]!, {
-        icon: "CheckCircle",
-        style: "PRIMARY",
-      });
+  test.each(["Incident", "Alert", "IncidentEpisode", "AlertEpisode"])(
+    "%s's keys press the buttons its header shows, while the reader may change the state",
+    (component: string) => {
+      const source: string = readChangeStateSource(component);
+
+      expect(source).toContain(
+        "stateActions: canChangeState ? actions : [], onStateAction: openModalForState,",
+      );
     },
   );
 
@@ -141,32 +106,4 @@ describe("event detail action configuration", () => {
       expect(source).not.toContain('submitButtonText="Save"');
     },
   );
-
-  test("scheduled maintenance keeps ongoing primary and promotes complete once ongoing", () => {
-    const source: string = readChangeStateSource("ScheduledMaintenance");
-    const ongoingActions: Array<string> = actionBlocksForId(
-      source,
-      "sm-mark-ongoing-btn",
-    );
-    const completeActions: Array<string> = actionBlocksForId(
-      source,
-      "sm-mark-complete-btn",
-    );
-
-    expect(ongoingActions).toHaveLength(1);
-    expectAction(ongoingActions[0]!, {
-      icon: "Clock",
-      style: "PRIMARY",
-    });
-
-    expect(completeActions).toHaveLength(2);
-    expectAction(completeActions[0]!, {
-      icon: "CheckCircle",
-      style: "OUTLINE",
-    });
-    expectAction(completeActions[1]!, {
-      icon: "CheckCircle",
-      style: "PRIMARY",
-    });
-  });
 });
