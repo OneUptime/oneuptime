@@ -10,6 +10,7 @@ import {
   canSearchRecordsOf,
   computeCreateActionGates,
   CORE_ENTITY_SEARCH_KIND_IDS,
+  getEntitySearchResultDescription,
   getEntitySearchResultTitle,
   getEntitySearchSpecs,
   getVisibleActionIds,
@@ -864,10 +865,17 @@ describe("entity search specs and query construction", () => {
         // The column exists on the model...
         expect(model.hasColumn(field)).toBe(true);
 
-        // ...and is a free-text one.
+        /*
+         * ...and is a free-text one, or the list of plain texts a result
+         * says it was found by.
+         */
         const metadata: TableColumnMetadata =
           model.getTableColumnMetadata(field);
-        expect(searchableColumnTypes).toContain(metadata.type);
+        expect(
+          field === spec.foundBy?.field
+            ? [TableColumnType.JSON]
+            : searchableColumnTypes,
+        ).toContain(metadata.type);
       }
     }
   });
@@ -1484,5 +1492,49 @@ describe("isQuestion", () => {
     "dashboard?x",
   ])("%p is not", (text: string) => {
     expect(isQuestion(text)).toBe(false);
+  });
+});
+
+/*
+ * A cloud resource is found by the host names and IP addresses it answers
+ * on, and its result says which: its name seldom holds one (#16313).
+ */
+describe("a cloud resource found by its address", () => {
+  const spec: PaletteEntitySearchSpec = getEntitySearchSpecs().find(
+    (candidate: PaletteEntitySearchSpec): boolean => {
+      return candidate.id === "cloud-resources";
+    },
+  )!;
+  const resource: CloudResource = new CloudResource();
+  resource.name = "web-ip";
+  resource.cloudEndpoints = ["203.0.113.10", "web.westeurope.example.com"];
+
+  test("its addresses are searched, and read with the result", () => {
+    expect(spec.searchFields).toContain("cloudEndpoints");
+    expect(buildEntitySearchSelect(spec)).toEqual({
+      _id: true,
+      name: true,
+      cloudEndpoints: true,
+    });
+  });
+
+  test.each([
+    ["the whole address", "203.0.113.10", "203.0.113.10"],
+    ["a part of it, with a space after it", "0.113. ", "203.0.113.10"],
+    ["a host name in capitals", "WestEurope", "web.westeurope.example.com"],
+    ["words its name holds", "WEB", undefined],
+    ["words found in its description", "storefront", undefined],
+  ])("%s", (_case: string, text: string, said: string | undefined) => {
+    expect(getEntitySearchResultDescription(spec, resource, text)).toBe(said);
+  });
+
+  test("a kind that names no such column says nothing", () => {
+    expect(
+      getEntitySearchResultDescription(
+        getEntitySearchSpecs()[0]!,
+        { name: "Checkout", cloudEndpoints: ["203.0.113.10"] },
+        "203.0.113.10",
+      ),
+    ).toBeUndefined();
   });
 });
