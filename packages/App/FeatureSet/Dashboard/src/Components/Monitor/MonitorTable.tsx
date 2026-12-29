@@ -1072,7 +1072,7 @@ const MonitorsTable: FunctionComponent<ComponentProps> = (
             },
           },
           {
-            title: "Created At",
+            title: "Created",
             type: FieldType.Date,
             field: {
               createdAt: true,

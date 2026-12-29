@@ -715,7 +715,7 @@ const ScheduledMaintenancesTable: FunctionComponent<ComponentProps> = (
               field: {
                 createdAt: true,
               },
-              title: "Created At",
+              title: "Created",
               type: FieldType.Date,
             },
             {
