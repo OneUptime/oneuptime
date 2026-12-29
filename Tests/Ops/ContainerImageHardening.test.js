@@ -1203,6 +1203,21 @@ function configsRunOnlyInPlaywrightImage(scripts) {
   );
 }
 
+describe("Probe", () => {
+  test.each(["rust/Dockerfile.probe", "IronBank/Probe/Dockerfile"])(
+    "%s explicitly installs the current zlib1g package in the runtime image",
+    (dockerfile) => {
+      const stages = parseStages(read(dockerfile));
+      const runtime = stages[stages.length - 1];
+      expect(
+        instructions(runtime.body).some((line) => {
+          return /\bapt-get install\b[^&|;]*\bzlib1g\b/.test(line);
+        }),
+      ).toBe(true);
+    },
+  );
+});
+
 describe("App (rust/Dockerfile.app)", () => {
   const stages = parseStages(read("rust/Dockerfile.app")).map((stage) => {
     return { ...stage, instructions: instructions(stage.body) };

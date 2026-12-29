@@ -63,6 +63,7 @@ RUN apt-get update -qq \
         libgssapi-krb5-2 \
         tcpdump \
         traceroute \
+        zlib1g \
     && update-ca-certificates \
     && setcap cap_net_raw+p /usr/bin/ping \
     && find / -xdev -type f -perm /6000 -exec chmod a-s {} + \

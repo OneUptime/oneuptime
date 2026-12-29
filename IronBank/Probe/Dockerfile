@@ -44,7 +44,7 @@ COPY --from=release /usr/src/DataSecurityModel /usr/src/DataSecurityModel
 # dashboard.
 RUN apt-get update \
     && apt-get upgrade -y \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates dnsutils fping iputils-ping krb5-user libcap2-bin libgssapi-krb5-2 tcpdump traceroute \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates dnsutils fping iputils-ping krb5-user libcap2-bin libgssapi-krb5-2 tcpdump traceroute zlib1g \
     && update-ca-certificates \
     && setcap cap_net_raw+p /usr/bin/ping \
     && find / -xdev -type f -perm /6000 -exec chmod a-s {} + \
