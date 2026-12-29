@@ -173,12 +173,13 @@ To bring every part to one release and the same settings:
 
 ## Connections out of your network
 
-Four connections are made unless you change a setting:
+Five connections are made unless you change a setting:
 
 - Once a day, the app asks GitHub's API (`api.github.com`) whether a newer release is out. It also reads the security advisories OneUptime published, so your master admins are told when one affects the version you run ([Update and Security Checks](/docs/self-hosted/update-checks)). To turn this off, set `updateCheck.disabled: true` in the Helm chart, or `DISABLE_UPDATE_CHECK=true` in `config.env` on Docker Compose.
 - Once a day, the app tells `oneuptime.com` your install's address and the version it runs, so OneUptime knows which installs still run a release with a security issue. Nothing about your users, projects or monitoring data is sent. To turn this off, set `instanceCheckIn.disabled: true` in the Helm chart, or `DISABLE_INSTANCE_CHECK_IN=true` in `config.env` on Docker Compose.
 - Signing up with “Notify me about security patches and new releases” ticked, as it is at first, sends the person's name and email, any company and phone number they gave, and your install's address and version to `oneuptime.com`. Untick it on a network without internet access. With the daily call above turned off, the form no longer offers it, and nothing is sent.
 - On Kubernetes, probes fall back to the public resolvers `8.8.8.8` and `1.1.1.1` after your cluster's own DNS. Set `dnsConfig.nameservers` to `[]` to keep every lookup on your own DNS.
+- Each probe asks google.com, facebook.com, microsoft.com, youtube.com and apple.com whether it still reaches the internet: when it starts, every ten minutes, and after a failed check of a public address ([When a probe loses its internet access](/docs/probe/custom-probe#when-a-probe-loses-its-internet-access)). To turn this off, set `probes.<name>.internetAccessCheckEnabled: false` in the Helm chart, or `GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false` in `config.env` on Docker Compose.
 
 Everything else reaches out only when you turn it on, and each has a page that names the exact addresses to allow:
 

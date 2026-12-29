@@ -173,12 +173,13 @@ So bringen Sie jeden Teil auf ein Release und dieselben Einstellungen:
 
 ## Verbindungen aus Ihrem Netzwerk heraus
 
-Vier Verbindungen werden aufgebaut, solange Sie keine Einstellung ändern:
+Fünf Verbindungen werden aufgebaut, solange Sie keine Einstellung ändern:
 
 - Einmal am Tag fragt die App die API von GitHub (`api.github.com`), ob eine neuere Version erschienen ist. Außerdem liest sie die von OneUptime veröffentlichten Sicherheitshinweise, damit Ihre Master-Admins erfahren, wenn einer davon die Version betrifft, die Sie betreiben ([Update- und Sicherheitsprüfungen](/docs/self-hosted/update-checks)). Abschalten lässt sich das mit `updateCheck.disabled: true` im Helm-Chart oder mit `DISABLE_UPDATE_CHECK=true` in `config.env` bei Docker Compose.
 - Einmal am Tag meldet die App die Adresse Ihrer Installation und die laufende Version an `oneuptime.com`, damit OneUptime weiß, welche Installationen noch eine Version mit einer Sicherheitslücke ausführen. Über Ihre Benutzer, Projekte oder Monitoring-Daten wird nichts gesendet. Abschalten lässt sich das mit `instanceCheckIn.disabled: true` im Helm-Chart oder mit `DISABLE_INSTANCE_CHECK_IN=true` in `config.env` bei Docker Compose.
 - Registriert sich jemand mit aktiviertem „Benachrichtigen Sie mich über Sicherheitsupdates und neue Versionen“ (so ist es voreingestellt), gehen Name und E-Mail-Adresse der Person, eine angegebene Firma und Telefonnummer sowie Adresse und Version Ihrer Installation an `oneuptime.com`. Deaktivieren Sie das Kästchen in einem Netzwerk ohne Internetzugang. Ist der tägliche Aufruf oben ausgeschaltet, bietet das Formular das Kästchen nicht mehr an, und es wird nichts gesendet.
 - Unter Kubernetes greifen Sonden nach dem DNS Ihres Clusters auf die öffentlichen Resolver `8.8.8.8` und `1.1.1.1` zurück. Setzen Sie `dnsConfig.nameservers` auf `[]`, damit jede Abfrage bei Ihrem eigenen DNS bleibt.
+- Jede Sonde fragt google.com, facebook.com, microsoft.com, youtube.com und apple.com, ob sie das Internet noch erreicht: beim Start, alle zehn Minuten und nach einer fehlgeschlagenen Prüfung einer öffentlichen Adresse ([Wenn eine Sonde ihren Internetzugang verliert](/docs/probe/custom-probe#wenn-eine-sonde-ihren-internetzugang-verliert)). Abschalten lässt sich das mit `probes.<name>.internetAccessCheckEnabled: false` im Helm-Chart oder mit `GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false` in `config.env` bei Docker Compose.
 
 Alles andere baut nur dann Verbindungen nach außen auf, wenn Sie es einschalten, und zu jedem gibt es eine Seite, die die genauen freizugebenden Adressen nennt:
 

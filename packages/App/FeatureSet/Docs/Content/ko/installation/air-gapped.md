@@ -82,6 +82,7 @@ dnsConfig:
 probes:
   one:
     allowPrivateNetworkMonitors: true
+    internetAccessCheckEnabled: false
 webhooks:
   allowPrivateNetwork: true
 ```
@@ -94,6 +95,7 @@ webhooks:
 | `updateCheck.disabled` | GitHub API로 새 릴리스와 보안 권고를 확인하는 일일 확인을 멈춥니다. [업데이트 및 보안 확인](/docs/self-hosted/update-checks)을 참조하세요. |
 | `instanceCheckIn.disabled` | `oneuptime.com`과의 일일 체크인을 멈추고, 가입 양식에서 그곳의 릴리스 이메일을 받겠는지 묻는 항목도 없앱니다. |
 | `dnsConfig.nameservers` | 프로브가 자체 DNS 다음에 사용하는 공용 리졸버를 빼서, 모든 조회가 자체 DNS에 머물게 합니다. |
+| `probes.one.internetAccessCheckEnabled` | 프로브가 아직 인터넷에 연결되는지 `google.com` 같은 잘 알려진 사이트에 묻지 않게 합니다. 실패한 검사는 모두 그대로 보고합니다. 에어갭 안의 [사용자 지정 프로브](/docs/probe/custom-probe)에는 `PROBE_INTERNET_ACCESS_CHECK_ENABLED=false`를 설정하세요. |
 | `probes.one.allowPrivateNetworkMonitors`, `webhooks.allowPrivateNetwork` | 모니터와 웹훅이 사설 주소에 접근할 수 있게 합니다. 에어갭 안의 주소는 모두 사설 주소입니다. [프라이빗 네트워크 접근](/docs/self-hosted/private-network-access)을 참조하세요. |
 
 Enterprise Edition이면 `image` 아래에 `type: enterprise-edition`을 추가하세요. 그런 다음 번들 안의 차트로 설치합니다:
@@ -149,6 +151,7 @@ bash air-gap.sh load --bundle oneuptime-air-gap-14.0.102 --install oneuptime
 ```bash title="config.env"
 DISABLE_UPDATE_CHECK=true
 DISABLE_INSTANCE_CHECK_IN=true
+GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false
 PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true
 ALLOW_PRIVATE_NETWORK_WEBHOOKS=true
 ```

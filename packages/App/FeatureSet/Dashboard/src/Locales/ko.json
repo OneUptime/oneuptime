@@ -70572,5 +70572,7 @@
   "Delivery Report Secret": "전송 보고서 비밀 키",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "SMS 전송 상태 이벤트를 받으려면 AWS SNS 주제 구독에 이 HTTPS 엔드포인트를 입력하세요.",
   "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "SMS 전송 보고서를 받으려면 Azure Event Grid 구독에 이 웹훅 엔드포인트를 입력하세요.",
-  "(lasts {{duration}})": "({{duration}} 동안)"
+  "(lasts {{duration}})": "({{duration}} 동안)",
+  "Check Turned Off": "확인 꺼짐",
+  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "이 프로브는 자신이 온라인인지 인터넷의 어떤 사이트에도 묻지 않으므로(PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), 실패한 검사를 모두 그대로 보고합니다."
 }

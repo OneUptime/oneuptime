@@ -82,6 +82,7 @@ dnsConfig:
 probes:
   one:
     allowPrivateNetworkMonitors: true
+    internetAccessCheckEnabled: false
 webhooks:
   allowPrivateNetwork: true
 ```
@@ -94,6 +95,7 @@ webhooks:
 | `updateCheck.disabled` | Arrête la vérification quotidienne des nouvelles versions et des avis de sécurité auprès de l'API de GitHub. Voir [Vérifications de mise à jour et de sécurité](/docs/self-hosted/update-checks). |
 | `instanceCheckIn.disabled` | Arrête le signalement quotidien à `oneuptime.com`, ainsi que la proposition, sur le formulaire d'inscription, d'en recevoir des e-mails sur les nouvelles versions. |
 | `dnsConfig.nameservers` | Écarte les résolveurs publics sur lesquels les sondes se rabattent, pour que chaque résolution reste sur votre propre DNS. |
+| `probes.one.internetAccessCheckEnabled` | Empêche la sonde de demander à des sites bien connus, comme `google.com`, si elle joint toujours Internet : elle signale chaque vérification en échec telle quelle. Sur une [sonde personnalisée](/docs/probe/custom-probe) dans le réseau isolé, définissez `PROBE_INTERNET_ACCESS_CHECK_ENABLED=false`. |
 | `probes.one.allowPrivateNetworkMonitors`, `webhooks.allowPrivateNetwork` | Permet aux moniteurs et aux webhooks d'atteindre des adresses privées, ce que sont toutes les adresses du réseau isolé. Voir [Accès au réseau privé](/docs/self-hosted/private-network-access). |
 
 Pour l'édition Enterprise, ajoutez `type: enterprise-edition` sous `image`. Installez ensuite depuis le chart du bundle :
@@ -149,6 +151,7 @@ Ces paramètres de `config.env` désactivent chaque connexion que OneUptime éta
 ```bash title="config.env"
 DISABLE_UPDATE_CHECK=true
 DISABLE_INSTANCE_CHECK_IN=true
+GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false
 PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true
 ALLOW_PRIVATE_NETWORK_WEBHOOKS=true
 ```
