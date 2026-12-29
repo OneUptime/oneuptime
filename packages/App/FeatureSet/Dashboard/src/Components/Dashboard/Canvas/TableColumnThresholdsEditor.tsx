@@ -1,10 +1,4 @@
-import React, {
-  FunctionComponent,
-  ReactElement,
-  useEffect,
-  useId,
-  useState,
-} from "react";
+import React, { FunctionComponent, ReactElement, useId } from "react";
 import {
   TableColumnThresholds,
   TableThresholdDirection,
@@ -18,13 +12,11 @@ import {
   isTableThresholdPreset,
   readTableColumnThresholds,
   readTableThresholdDirection,
-  readTableThresholdNumber,
 } from "Common/Utils/Dashboard/TableThresholds";
 import Dropdown, {
   DropdownOption,
   DropdownValue,
 } from "Common/UI/Components/Dropdown/Dropdown";
-import Input, { InputType } from "Common/UI/Components/Input/Input";
 import Icon, { ThickProp } from "Common/UI/Components/Icon/Icon";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
@@ -33,6 +25,7 @@ import {
   TABLE_THRESHOLD_ICONS,
   getTableThresholdRules,
 } from "../Components/DashboardTableThresholdCopy";
+import SettingNumberInput from "./SettingNumberInput";
 
 export interface ComponentProps {
   // An id of the column, for the test ids of its fields.
@@ -52,13 +45,7 @@ const DIRECTION_OPTIONS: Array<DropdownOption> = [
   { value: TableThresholdDirection.LowerIsWorse, label: "Lower is worse" },
 ];
 
-/*
- * A threshold's field. What is typed is kept as typed while it is not yet a
- * number - "99." on the way to "99.9" - and only a number is stored: the
- * stored value read back would otherwise drop the point under the caret.
- * A change made elsewhere (the preset when the thresholds are turned on)
- * is shown as soon as it differs from what is typed.
- */
+// A threshold's field: its label, the number, and the unit after it.
 const ThresholdNumberField: FunctionComponent<{
   label: string;
   unit: string | undefined;
@@ -76,15 +63,6 @@ const ThresholdNumberField: FunctionComponent<{
   const id: string = useId();
   // The unit after the field describes it: "Warning at, 80, %".
   const unitId: string = useId();
-  const [text, setText] = useState<string>(
-    props.value === undefined ? "" : String(props.value),
-  );
-
-  useEffect(() => {
-    if (readTableThresholdNumber(text) !== props.value) {
-      setText(props.value === undefined ? "" : String(props.value));
-    }
-  }, [props.value]);
 
   return (
     <div>
@@ -102,17 +80,13 @@ const ThresholdNumberField: FunctionComponent<{
        */}
       <div className="flex items-center gap-2">
         <div className="min-w-0 flex-1">
-          <Input
+          <SettingNumberInput
             id={id}
-            type={InputType.NUMBER}
-            value={text}
+            value={props.value}
             dataTestId={props.dataTestId}
             outerDivClassName="relative mt-1 mb-1 rounded-md shadow-sm w-full"
             ariaDescribedby={props.unit ? unitId : undefined}
-            onChange={(value: string): void => {
-              setText(value);
-              props.onChange(readTableThresholdNumber(value));
-            }}
+            onChange={props.onChange}
           />
         </div>
         {props.unit ? (
