@@ -60,6 +60,29 @@ test("Incident Commander detail shows roles, war-room call, commander actions, a
   await capture(page, "incident-page-oncall-sheet", testInfo);
 });
 
+test("Change State offers the states after the one a record is in, and nothing in the last one", async ({ page }, testInfo) => {
+  await installFixtures(page);
+  await page.goto("/");
+  await tab(page, "Incidents");
+  await page.getByTestId("response-list").getByText("Background jobs processing slowly", { exact: true }).click();
+  await page.getByRole("button", { name: "Change incident state", exact: true }).click();
+
+  // An acknowledged incident goes on to Resolved. It never goes back to Investigating.
+  const choices = page.getByRole("radio");
+  await expect(choices).toHaveCount(2);
+  await expect(page.getByRole("radio", { name: "Acknowledged, Current" })).toBeChecked();
+  await expect(page.getByRole("radio", { name: "Resolved" })).toBeVisible();
+  await capture(page, "change-state-sheet", testInfo);
+
+  // A resolved one is in its last state: it has its other actions, and no way back.
+  await page.goto("/");
+  await tab(page, "Incidents");
+  await page.getByTestId("response-list").getByText("Dashboard availability recovered", { exact: true }).click();
+  await expect(page.getByRole("button", { name: "Change incident severity", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: /change incident state|reopen/i })).toHaveCount(0);
+  await capture(page, "resolved-incident-actions", testInfo);
+});
+
 test("A resolved incident shows its postmortem: where it stands, what it says and what is still owed", async ({ page }, testInfo) => {
   await installFixtures(page);
   await page.goto("/");
@@ -154,6 +177,14 @@ test("Scheduled maintenance list and detail flow from Home", async ({ page }, te
   await expect(page.getByTestId("scheduled-maintenance-detail-scroll")).toBeVisible();
   await expect(page.getByTestId("maintenance-quick-bar")).toBeVisible();
   await capture(page, "scheduled-maintenance-detail", testInfo);
+
+  // Under way, it goes on to Completed, and then there is no state left to change it to.
+  await page.getByRole("button", { name: "Change State", exact: true }).click();
+  await expect(page.getByRole("radio")).toHaveCount(2);
+  await page.getByRole("radio", { name: "Completed" }).click();
+  await page.getByRole("button", { name: "Update State", exact: true }).click();
+  await expect(page.getByText("Maintenance completed", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Change State", exact: true })).toHaveCount(0);
 });
 
 test("On-Call roster details, rotation skip override, and future presets", async ({ page }, testInfo) => {

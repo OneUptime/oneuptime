@@ -755,6 +755,12 @@ export function CommanderActionGrid({
     return null;
   }
 
+  /*
+   * Three to a row, and four as two rows of two: a fourth tile alone would
+   * stretch across the whole row under them.
+   */
+  const tileBasis: ViewStyle["flexBasis"] = items.length === 4 ? "40%" : "30%";
+
   return (
     <View
       testID={testID}
@@ -777,7 +783,7 @@ export function CommanderActionGrid({
             onPress={item.onPress}
             style={({ pressed }: { pressed: boolean }): ViewStyle => {
               return {
-                flexBasis: "30%",
+                flexBasis: tileBasis,
                 flexGrow: 1,
                 minWidth: 96,
                 minHeight: 68,

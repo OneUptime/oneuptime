@@ -113,7 +113,6 @@ import {
   getResponseStage,
   getResponseStageAppearance,
   responseActionIcons,
-  type CommanderActionItem,
   type ResponseAction,
   type ResponseStage,
 } from "../components/ResponseDetailLayout";
@@ -380,7 +379,7 @@ export default function IncidentDetailScreen({
 
   const currentStateId: string | undefined =
     incident?.currentIncidentState?._id;
-  // The project's states Change State lists for this incident.
+  // The states Change State may move this incident into: none in its last one.
   const offeredStates: Array<IncidentState> = useOfferedStates<IncidentState>({
     list: "incidents",
     projectId,
@@ -1068,17 +1067,13 @@ export default function IncidentDetailScreen({
       <CommanderActionGrid
         testID="incident-commander-actions"
         items={[
-          ...(offeredStates.length > 1
+          ...(offeredStates.length > 0
             ? [
                 {
                   testID: "incident-change-state-button",
-                  label: isResolved ? "Reopen" : "State",
-                  accessibilityLabel: isResolved
-                    ? "Reopen incident"
-                    : "Change incident state",
-                  icon: (isResolved
-                    ? "refresh-outline"
-                    : "swap-horizontal-outline") as CommanderActionItem["icon"],
+                  label: "State",
+                  accessibilityLabel: "Change incident state",
+                  icon: "swap-horizontal-outline" as const,
                   disabled: changingState,
                   onPress: () => {
                     setStateSheetVisible(true);
@@ -1504,22 +1499,20 @@ export default function IncidentDetailScreen({
           setLabelsSheetVisible(false);
         }}
       />
-      {offeredStates.length > 0 ? (
-        <StatePickerSheet
-          visible={stateSheetVisible}
-          recordLabel="incident"
-          states={offeredStates}
-          currentStateId={currentStateId}
-          isSubmitting={changingState}
-          onSelectState={(stateId: string, stateName: string) => {
-            setStateSheetVisible(false);
-            void handleStateChange(stateId, stateName);
-          }}
-          onClose={() => {
-            setStateSheetVisible(false);
-          }}
-        />
-      ) : null}
+      <StatePickerSheet
+        visible={stateSheetVisible}
+        recordLabel="incident"
+        states={offeredStates}
+        currentState={incident.currentIncidentState}
+        isSubmitting={changingState}
+        onSelectState={(stateId: string, stateName: string) => {
+          setStateSheetVisible(false);
+          void handleStateChange(stateId, stateName);
+        }}
+        onClose={() => {
+          setStateSheetVisible(false);
+        }}
+      />
       <SeverityPickerSheet
         visible={severitySheetVisible}
         kind="incident"

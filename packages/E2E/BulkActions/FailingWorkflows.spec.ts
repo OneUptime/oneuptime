@@ -1,6 +1,7 @@
 import { expect, Locator, Page, test } from "@playwright/test";
 import fs from "fs";
 import path from "path";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 
 /*
@@ -56,12 +57,12 @@ test("the list says it of the two that are on and fail, not of the one that was 
   await expect(row.getByTestId("workflow-failing")).toHaveText("Failing");
 
   // One beside the other.
-  const [first, second] = await Promise.all([
-    enabled.boundingBox(),
-    row.getByTestId("workflow-failing").boundingBox(),
-  ]);
-  expect(second!.x).toBeGreaterThan(first!.x + first!.width);
-  expect(Math.abs(second!.y - first!.y)).toBeLessThan(6);
+  const [first, second] = (await boxesInOneFrame([
+    enabled,
+    row.getByTestId("workflow-failing"),
+  ])) as [FrameBox, FrameBox];
+  expect(second.x).toBeGreaterThan(first.x + first.width);
+  expect(Math.abs(second.y - first.y)).toBeLessThan(6);
 
   await screenshot(page, "workflows-failing-light");
 });

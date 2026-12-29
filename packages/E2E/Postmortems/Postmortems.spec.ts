@@ -3,7 +3,7 @@ import { escapeRegExp } from "Common/Utils/RegExpEscape";
 import fs from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
-import { boxesInOneFrame } from "../SuiteHelpers/Frames";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
 
 /*
@@ -3737,14 +3737,20 @@ test.describe("an incident's Postmortem page", () => {
           reading.threadsWhole[0]!,
         ).padStart(12, "0")}"]`,
       );
-      const wordsTop: number = await topOf(words);
-      const besideTop: number = await topOf(beside);
+      const [wordsBefore, besideBefore] = (await boxesInOneFrame([
+        words,
+        beside,
+      ])) as [FrameBox, FrameBox];
 
       const expectNothingMoved: () => Promise<void> =
         async (): Promise<void> => {
           await atRest(page);
-          expect(Math.abs((await topOf(words)) - wordsTop)).toBeLessThan(2);
-          expect(Math.abs((await topOf(beside)) - besideTop)).toBeLessThan(2);
+          const [wordsNow, besideNow] = (await boxesInOneFrame([
+            words,
+            beside,
+          ])) as [FrameBox, FrameBox];
+          expect(Math.abs(wordsNow.y - wordsBefore.y)).toBeLessThan(2);
+          expect(Math.abs(besideNow.y - besideBefore.y)).toBeLessThan(2);
         };
 
       // A long answer to a thread far above.
@@ -3787,7 +3793,7 @@ test.describe("an incident's Postmortem page", () => {
       await expect(editor(page)).toContainText("Addendum 12.");
       const after: CommentsNow = await atRest(page);
       expect(after.postmortem).toBeGreaterThan(reading.postmortem + 300);
-      expect(Math.abs((await topOf(words)) - wordsTop)).toBeLessThan(2);
+      expect(Math.abs((await topOf(words)) - wordsBefore.y)).toBeLessThan(2);
       expectInStep(after, "twelve paragraphs put in above");
     });
 
@@ -4109,14 +4115,15 @@ test.describe("action items", () => {
   ): Promise<void> {
     const row: Locator = item(page, title);
     const link: Locator = row.getByTestId("postmortem-action-item-link");
-    const rowBox: { x: number; width: number } | null = await row.boundingBox();
-    const linkBox: { x: number; width: number; height: number } | null =
-      await link.boundingBox();
+    const [rowBox, linkBox] = (await boxesInOneFrame([row, link])) as [
+      FrameBox,
+      FrameBox,
+    ];
 
-    expect(linkBox!.x + linkBox!.width).toBeLessThanOrEqual(
-      rowBox!.x + rowBox!.width + 1,
+    expect(linkBox.x + linkBox.width).toBeLessThanOrEqual(
+      rowBox.x + rowBox.width + 1,
     );
-    expect(linkBox!.height).toBeLessThan(24);
+    expect(linkBox.height).toBeLessThan(24);
     expect(
       await link
         .locator("bdi > span")
@@ -4225,13 +4232,12 @@ test.describe("action items", () => {
     const ticket: Locator = item(page, ARCHIVING).getByTestId(
       "postmortem-action-item-link",
     );
-    const linkBox: { x: number; width: number } | null =
-      await ticket.boundingBox();
-    const numberBox: { x: number; width: number } | null = await ticket
-      .getByText("/OPS-1234", { exact: true })
-      .boundingBox();
-    expect(numberBox!.x + numberBox!.width).toBeLessThanOrEqual(
-      linkBox!.x + linkBox!.width + 1,
+    const [linkBox, numberBox] = (await boxesInOneFrame([
+      ticket,
+      ticket.getByText("/OPS-1234", { exact: true }),
+    ])) as [FrameBox, FrameBox];
+    expect(numberBox.x + numberBox.width).toBeLessThanOrEqual(
+      linkBox.x + linkBox.width + 1,
     );
     await expectLinkOnItsLine(page, PAGING, true);
     await expectNoSidewaysScroll(page);

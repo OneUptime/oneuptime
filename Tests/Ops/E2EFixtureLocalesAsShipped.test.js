@@ -370,7 +370,13 @@ describe("the offline fixtures' Dashboard locales", () => {
       localesLoadedBy(navigationSearch.entryPoint).map((locale) => {
         return `${locale.kind} ${locale.language}`;
       }),
-    ).toEqual(["static en", "dynamic de", "dynamic ar", "dynamic fa"]);
+    ).toEqual([
+      "static en",
+      "dynamic de",
+      "dynamic ar",
+      "dynamic fa",
+      "dynamic fr",
+    ]);
   });
 
   test("no fixture imports a language but English whole", () => {
