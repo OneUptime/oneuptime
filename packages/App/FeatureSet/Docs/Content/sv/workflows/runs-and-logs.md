@@ -5,6 +5,7 @@ Varje gång ett arbetsflöde körs sparar OneUptime en redogörelse för vad som
 :::cards
 - [Status för en körning](#status-för-en-körning): Vad Schemalagd, Väntar, Utförd och de andra statusarna betyder.
 - [Läs en körning](#läs-en-körning): Följ vägen en körning tog, block för block.
+- [Få veta när ett arbetsflöde misslyckas](#få-veta-när-ett-arbetsflöde-misslyckas): Dess ägare får veta det en gång, och en gång till när det fungerar igen.
 - [Felsökning](#felsökning): Ett arbetsflöde som inte kördes, ett block som aldrig kördes, ett värde som kom fram tomt.
 :::
 
@@ -110,6 +111,16 @@ Samma två nedladdningar finns i menyn **⋯** för varje körning i båda listo
 Filerna namnges efter arbetsflödet, körningen och när den startade, i UTC, så att en mapp med dem sorteras efter arbetsflöde och sedan efter tid: `nightly-sync-run-<run id>-2026-09-30T10-00-01.txt`.
 
 En nedladdning innehåller inget som du inte redan kunde läsa i körningen. Hemligheter och fält som ett block markerar som känsliga döljs när körningen registreras, så de är dolda i filen också, och alla som kan öppna en körning kan ladda ner den.
+
+## Få veta när ett arbetsflöde misslyckas
+
+När ett arbetsflöde börjar misslyckas får dess ägare ett e-postmeddelande med orsaken och en länk till dess körningar. De får veta det en gång, inte för varje körning som misslyckas, och en gång till när det fungerar igen: en körning har gått bra, och ingen har misslyckats på en timme. Ett arbetsflöde utan ägare talar om det för Projektägarna. Vill du få veta det på en annan kanal, eller inte alls, ändrar du **Arbetsflöde misslyckas** i dina [aviseringsinställningar](/docs/notifications/notification-settings).
+
+Så länge det misslyckas visar arbetsflödet **Misslyckas** bredvid **Aktiverad** i **Arbetsflöden**, och dess egen sida säger sedan när.
+
+En körning som någon har startat för hand, även en testkörning, talar inte om för någon att den misslyckades: den som startade den ser det.
+
+På en egen installation kan OneUptimes egna mätvärden säga vilket arbetsflöde som misslyckades, för ett larm utanför OneUptime: se [Inställningarna](/docs/self-hosted/monitor-oneuptime#inställningarna).
 
 ## Felsökning
 

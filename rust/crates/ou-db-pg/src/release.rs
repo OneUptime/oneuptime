@@ -379,6 +379,7 @@ fn newest_migrations() -> Vec<SqlMigration> {
             non_transactional: true,
         },
         migration!(timestamp: 1_809_359_060_000, name: "LetSubscribersChooseReports"),
+        migration!(timestamp: 1_809_359_160_000, name: "KeepSinceWhenWorkflowsFail"),
     ]
 }
 

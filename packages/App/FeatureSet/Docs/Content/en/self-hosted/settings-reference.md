@@ -887,6 +887,7 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `GLOBAL_PROBE_1_PROMETHEUS_PORT` |  | text |  |  | npm start / helm upgrade |
 | `GLOBAL_PROBE_2_PROMETHEUS_PORT` |  | text |  |  | npm start / helm upgrade |
 | `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` | Record what OneUptime AI's own calls said - the system prompt, the messages, the tool calls and their results, and the answer - in the telemetry sent above,... | true or false |  | `openTelemetryExporter.captureAiMessageContent` | npm start / helm upgrade |
+| `OPENTELEMETRY_WORKFLOW_ATTRIBUTES` | Names the workflow in OneUptime's own metrics of workflow runs, so an alert outside OneUptime can tell which one failed. | true or false |  | `openTelemetryExporter.workflowAttributes` | npm start / helm upgrade |
 | `PUBLIC_OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT` | Optional browser RUM exporter configuration. | text |  | `browserOpenTelemetryExporter.endpoint` | npm start / helm upgrade |
 | `PUBLIC_OPENTELEMETRY_EXPORTER_OTLP_BROWSER_INGESTION_KEY` |  | text |  | `browserOpenTelemetryExporter.browserIngestionKey` | npm start / helm upgrade |
 | `ENABLE_QUEUE_DASHBOARD` | Queue Dashboard When enabled, exposes the queue inspector UI at `/worker/inspect/queue/<QUEUE_DASHBOARD_SECRET>`. | true or false | `false` | `queueDashboard.enabled` | npm start / helm upgrade |

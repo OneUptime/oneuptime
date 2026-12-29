@@ -5,6 +5,7 @@ Toda vez que um workflow roda, o OneUptime guarda um registro do que aconteceu �
 :::cards
 - [Status de uma execução](#status-de-uma-execução): O que significam Agendado, Aguardando, Executado e os outros status.
 - [Ler uma execução](#ler-uma-execução): Siga o caminho que uma execução percorreu, bloco a bloco.
+- [Saber quando um workflow falha](#saber-quando-um-workflow-falha): Os proprietários dele são avisados uma vez, e outra quando ele volta a funcionar.
 - [Solução de problemas](#solução-de-problemas): Um workflow que não rodou, um bloco que nunca rodou, um valor que chegou vazio.
 :::
 
@@ -110,6 +111,16 @@ Os mesmos dois downloads ficam no menu **⋯** de cada execução nas duas lista
 Os arquivos recebem o nome do workflow, da execução e de quando ela começou, em UTC, então uma pasta com eles fica ordenada por workflow e depois por horário: `nightly-sync-run-<run id>-2026-09-30T10-00-01.txt`.
 
 Um download não contém nada que você já não pudesse ler na execução. Segredos e campos que um bloco marca como sensíveis são ocultados quando a execução é registrada, então também ficam ocultos no arquivo, e qualquer pessoa que pode abrir uma execução pode baixá-la.
+
+## Saber quando um workflow falha
+
+Quando um workflow começa a falhar, os proprietários dele recebem um e-mail com o motivo e um link para as execuções. Eles são avisados uma vez, não a cada execução que falha, e mais uma vez quando ele volta a funcionar: uma execução deu certo e nenhuma falhou durante uma hora. Um workflow sem proprietários avisa os Proprietários do projeto. Para ser avisado por outro canal, ou não ser avisado, mude **Fluxo de trabalho falhando** nas suas [configurações de notificação](/docs/notifications/notification-settings).
+
+Enquanto falha, o workflow mostra **Com falha** ao lado de **Habilitado** em **Fluxos de trabalho**, e a página dele diz desde quando.
+
+Uma execução que alguém iniciou à mão, inclusive uma de teste, não avisa ninguém de que falhou: quem a iniciou vê isso.
+
+Em uma instalação própria, as métricas do próprio OneUptime podem dizer qual workflow falhou, para um alerta fora do OneUptime: veja [As configurações](/docs/self-hosted/monitor-oneuptime#as-configurações).
 
 ## Solução de problemas
 

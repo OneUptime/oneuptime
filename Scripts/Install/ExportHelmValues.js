@@ -1202,6 +1202,10 @@ const SETTINGS = {
     path: "openTelemetryExporter.captureAiMessageContent",
     as: asBoolean,
   },
+  OPENTELEMETRY_WORKFLOW_ATTRIBUTES: {
+    path: "openTelemetryExporter.workflowAttributes",
+    as: asBoolean,
+  },
   PUBLIC_OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT: {
     path: "browserOpenTelemetryExporter.endpoint",
   },

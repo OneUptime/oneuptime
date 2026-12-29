@@ -3628,6 +3628,13 @@ openTelemetryExporter:
   # who asked), so turn it on only when everyone who can read that project may
   # read them.
   captureAiMessageContent: false
+  # Name the workflow in OneUptime's own metrics of workflow runs
+  # (oneuptime.workflow.run.count and oneuptime.workflow.run.duration), as
+  # workflow.id and workflow.name, so an alert outside OneUptime can tell which
+  # workflow failed (sets OPENTELEMETRY_WORKFLOW_ATTRIBUTES). The metrics then
+  # hold the names of the workflows of every project on this server, and a
+  # series for each.
+  workflowAttributes: false
   # While this exporter sends OneUptime's logs (endpoint set, and a header in
   # headers or, with extraEnv, in OTEL_EXPORTER_OTLP_HEADERS or
   # OTEL_EXPORTER_OTLP_LOGS_HEADERS), the pods that run OneUptime's code - app,
