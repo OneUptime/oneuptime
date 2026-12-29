@@ -332,7 +332,7 @@ const LEFT_OUT: [(&str, &str, &str); 29] = [
     ),
     (
         "crates/ou-mcp/src/pg_store/oauth_and_audit.rs",
-        "create_grant_with_code",
+        "write",
         OF_AN_ASSISTANT,
     ),
     (
