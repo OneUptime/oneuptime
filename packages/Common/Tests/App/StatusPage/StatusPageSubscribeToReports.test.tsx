@@ -531,9 +531,7 @@ describe("subscribing by email", () => {
       ),
     ).toBeVisible();
     // Said to a screen reader too, as the checkbox's description.
-    expect(checkbox).toHaveAccessibleDescription(
-      expect.stringContaining("every month."),
-    );
+    expect(checkbox).toHaveAccessibleDescription(/every month\./);
     // Not the API's words for the column.
     expect(document.body.textContent).not.toContain("API");
     // Right under the address it goes to.
@@ -715,14 +713,14 @@ describe("changing a subscription", () => {
     ).toBe(true);
   });
 
-  test("a subscription by SMS has no report to choose, and sends no answer about one", async () => {
-    subscriptionIs({ phone: "+15555550123" });
-    await open({ reports: reportsOf() });
+  test("a subscription by SMS has no report to choose, and saving it changes nothing about one", async () => {
+    subscriptionIs({ phone: "+15555550123", isSubscribedToReports: false });
+    await open({ reports: reportsOf({ sendReportsToNewSubscribers: true }) });
 
     expect(reportCheckbox()).toBeNull();
 
     await submit(SAVE);
-    expect(sentSubscriber()["isSubscribedToReports"]).toBeUndefined();
+    expect(sentSubscriber()["isSubscribedToReports"]).toBe(false);
   });
 
   test("a page that sends no reports has none to choose either", async () => {

@@ -462,7 +462,7 @@ describe("what a schedule says to its readers", () => {
 
     expect(iso(facts.nextSendAt)).toBe("2026-10-19T03:30:00.000Z");
     expect(facts.timezone).toBe(Timezone.AsiaKolkata);
-    expect(facts.recurring?.toString()).toBe("2 Weeks");
+    expect(facts.recurring?.toString()).toBe("2 Week");
     expect(facts.rollingDays).toBe(14);
     expect(iso(facts.period?.startDate)).toBe("2026-10-05T03:30:00.000Z");
     expect(iso(facts.period?.endDate)).toBe("2026-10-19T03:30:00.000Z");

@@ -427,7 +427,12 @@ describe("the uptime report in the lists", () => {
   function reportField(): Record<string, unknown> | undefined {
     return (lastTable()["formFields"] as Array<Record<string, unknown>>).find(
       (field: Record<string, unknown>): boolean => {
-        return "isSubscribedToReports" in (field["field"] as object);
+        // A field that is no column of its own names none.
+        const columns: unknown = field["field"] || {};
+
+        return Object.keys(columns as Record<string, unknown>).includes(
+          "isSubscribedToReports",
+        );
       },
     );
   }

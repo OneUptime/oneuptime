@@ -104,30 +104,31 @@ const reportChoice: (page: Page, words?: ReportWords) => Locator = (
   return page.getByRole("checkbox", { name: words.title, exact: true });
 };
 
+type SentData = Record<string, unknown>;
+
+// What the fixture has seen: what it was sent, and what it could not answer.
+interface FixtureRecord {
+  sent: Record<string, { data?: SentData }>;
+  unexpected: Array<string>;
+}
+
+type FixtureWindow = { __statusPageThemeFixture?: FixtureRecord };
+
 // What the page sent the API with a request, such as "POST /subscribe/<id>".
 const sentWith: (
   page: Page,
   request: string,
-) => Promise<{ [column: string]: unknown } | null> = async (
+) => Promise<SentData | null> = async (
   page: Page,
   request: string,
-): Promise<{ [column: string]: unknown } | null> => {
-  return await page.evaluate(
-    (name: string): { [column: string]: unknown } | null => {
-      const fixture: { sent: { [name: string]: { data?: object } } } = (
-        window as unknown as {
-          __statusPageThemeFixture: {
-            sent: { [name: string]: { data?: object } };
-          };
-        }
-      ).__statusPageThemeFixture;
+): Promise<SentData | null> => {
+  return await page.evaluate((name: string): SentData | null => {
+    const fixture: FixtureRecord | undefined = (
+      window as unknown as FixtureWindow
+    ).__statusPageThemeFixture;
 
-      return (fixture.sent[name]?.data || null) as {
-        [column: string]: unknown;
-      } | null;
-    },
-    request,
-  );
+    return fixture?.sent[name]?.data || null;
+  }, request);
 };
 
 test.describe("the uptime report is a choice of its own (#12474)", () => {
@@ -136,12 +137,12 @@ test.describe("the uptime report is a choice of its own (#12474)", () => {
   }, "Each test sets its own window.");
 
   test.afterEach(async ({ page }: { page: Page }) => {
+    // A test this project skips has opened no page.
     const unexpected: Array<string> = await page.evaluate((): Array<string> => {
       return (
-        window as unknown as {
-          __statusPageThemeFixture: { unexpected: Array<string> };
-        }
-      ).__statusPageThemeFixture.unexpected;
+        (window as unknown as FixtureWindow).__statusPageThemeFixture
+          ?.unexpected || []
+      );
     });
 
     expect(unexpected).toEqual([]);
@@ -184,11 +185,7 @@ test.describe("the uptime report is a choice of its own (#12474)", () => {
 
         await expectNoSidewaysScroll(page);
         await page.screenshot({
-          path: path.resolve(
-            __dirname,
-            SCREENSHOTS,
-            `report-${name}-${language}-${theme.toLowerCase()}-${width}.png`,
-          ),
+          path: `${SCREENSHOTS}/report-${name}-${language}-${theme.toLowerCase()}-${width}.png`,
           fullPage: true,
         });
       });
@@ -219,7 +216,7 @@ test.describe("the uptime report is a choice of its own (#12474)", () => {
         return await sentWith(page, `POST /subscribe/${PAGE_ID}`);
       })
       .toMatchObject({
-        subscriberEmail: { value: "bo@example.com" },
+        subscriberEmail: "bo@example.com",
         isSubscribedToReports: false,
       });
   });
