@@ -643,10 +643,7 @@ const CardModelDetail: <TBaseModel extends BaseModel>(
          * the header as they do in a card without one. A card with no header
          * has no rule: nothing is above its fields.
          */}
-        <div
-          className={bodyClassName}
-          data-testid="card-model-detail-body"
-        >
+        <div className={bodyClassName} data-testid="card-model-detail-body">
           <ModelDetail
             {...props.modelDetailProps}
             // After the spread: a page's refresher adds to it, never replaces it.

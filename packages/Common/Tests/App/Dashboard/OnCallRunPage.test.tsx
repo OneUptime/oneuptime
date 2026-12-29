@@ -333,64 +333,67 @@ afterEach(() => {
   OneUptimeDate.setUserTimezone(null);
 });
 
-describe.each(EACH_PAGE)("a run's page under %s", (_name, shown: ShownPage) => {
-  test("says what triggered it, which policy ran, how it stands, since when and who acknowledged it", async () => {
-    await openAndRead(shown);
+describe.each(EACH_PAGE)(
+  "a run's page under %s",
+  (_name: string, shown: ShownPage) => {
+    test("says what triggered it, which policy ran, how it stands, since when and who acknowledged it", async () => {
+      await openAndRead(shown);
 
-    expect(fields().map(label)).toEqual(LABELS);
-    expect(read(value("Triggered By"))).toBe(
-      "IncidentINC-42 Checkout is failing",
-    );
-    expect(read(value("On-Call Policy"))).toBe("Payments primary");
-    expect(read(value("Status"))).toBe("Executing");
-    expect(read(value("Triggered at"))).toContain("9:14 AM");
-    expect(read(value("Acknowledged By"))).toBe(QUIET_DASH_TEXT);
-  });
+      expect(fields().map(label)).toEqual(LABELS);
+      expect(read(value("Triggered By"))).toBe(
+        "IncidentINC-42 Checkout is failing",
+      );
+      expect(read(value("On-Call Policy"))).toBe("Payments primary");
+      expect(read(value("Status"))).toBe("Executing");
+      expect(read(value("Triggered at"))).toContain("9:14 AM");
+      expect(read(value("Acknowledged By"))).toBe(QUIET_DASH_TEXT);
+    });
 
-  test("links to the incident and to the policy", async () => {
-    await openAndRead(shown);
+    test("links to the incident and to the policy", async () => {
+      await openAndRead(shown);
 
-    expect(
-      within(value("Triggered By")).getByRole("link", {
-        name: "INC-42 Checkout is failing",
-      }),
-    ).toHaveAttribute(
-      "href",
-      `/dashboard/${PROJECT_ID}/incidents/${INCIDENT_ID}`,
-    );
-    expect(
-      within(value("On-Call Policy")).getByRole("link", {
-        name: "Payments primary",
-      }),
-    ).toHaveAttribute(
-      "href",
-      `/dashboard/${PROJECT_ID}/on-call-duty/policies/${POLICY_ID}`,
-    );
-  });
+      expect(
+        within(value("Triggered By")).getByRole("link", {
+          name: "INC-42 Checkout is failing",
+        }),
+      ).toHaveAttribute(
+        "href",
+        `/dashboard/${PROJECT_ID}/incidents/${INCIDENT_ID}`,
+      );
+      expect(
+        within(value("On-Call Policy")).getByRole("link", {
+          name: "Payments primary",
+        }),
+      ).toHaveAttribute(
+        "href",
+        `/dashboard/${PROJECT_ID}/on-call-duty/policies/${POLICY_ID}`,
+      );
+    });
 
-  test("reads the run of its address, once, with its timeline under it", async () => {
-    await openAndRead(shown);
-    await timelineIsRead();
+    test("reads the run of its address, once, with its timeline under it", async () => {
+      await openAndRead(shown);
+      await timelineIsRead();
 
-    expect(getItemMock).toHaveBeenCalledTimes(1);
+      expect(getItemMock).toHaveBeenCalledTimes(1);
 
-    const asked: JSONObject = getItemMock.mock.calls[0]![0] as JSONObject;
+      const asked: JSONObject = getItemMock.mock.calls[0]![0] as JSONObject;
 
-    expect(asked["modelType"]).toBe(OnCallDutyPolicyExecutionLog);
-    expect(String(asked["id"])).toBe(RUN_ID);
+      expect(asked["modelType"]).toBe(OnCallDutyPolicyExecutionLog);
+      expect(String(asked["id"])).toBe(RUN_ID);
 
-    expect(timeline().modelType).toBe(OnCallDutyPolicyExecutionLogTimeline);
-    expect(timeline().query["onCallDutyPolicyExecutionLogId"]).toBe(RUN_ID);
+      expect(timeline().modelType).toBe(OnCallDutyPolicyExecutionLogTimeline);
+      expect(timeline().query["onCallDutyPolicyExecutionLogId"]).toBe(RUN_ID);
 
-    // The card comes first.
-    expect(
-      screen
-        .getByTestId("card-model-detail-body")
-        .compareDocumentPosition(screen.getByTestId("run-timeline")) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-  });
-});
+      // The card comes first.
+      expect(
+        screen
+          .getByTestId("card-model-detail-body")
+          .compareDocumentPosition(screen.getByTestId("run-timeline")) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    });
+  },
+);
 
 /*
  * Beside the side menu on a laptop, whether anybody acknowledged stood past

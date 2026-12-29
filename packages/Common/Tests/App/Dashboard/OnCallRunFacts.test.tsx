@@ -696,11 +696,14 @@ describe("how a run stands", () => {
     OnCallDutyPolicyStatus.Scheduled,
     OnCallDutyPolicyStatus.Started,
     OnCallDutyPolicyStatus.Executing,
-  ])("one still going (%s) says nothing of an end", (status) => {
-    onItsPage({ status: status, statusMessage: "2 people were paged." });
+  ])(
+    "one still going (%s) says nothing of an end",
+    (status: OnCallDutyPolicyStatus) => {
+      onItsPage({ status: status, statusMessage: "2 people were paged." });
 
-    expect(screen.queryByTestId("on-call-run-how-it-ended")).toBeNull();
-  });
+      expect(screen.queryByTestId("on-call-run-how-it-ended")).toBeNull();
+    },
+  );
 
   test("a waiting run says what it waits for, in its row and on its page", () => {
     for (const isRunPage of [false, true]) {
@@ -739,12 +742,17 @@ describe("how a run stands", () => {
       OnCallPolicyAiHoldOutcome.HandledByPerson,
       "Handled by a person while OneUptime AI held the page.",
     ],
-  ])("a hold that ended the run (%s) says how, once", (outcome, words) => {
-    expect(onItsPage({ ...HANDLED, aiHoldOutcome: outcome })).toBe(
-      `Execution Completed${words}`,
-    );
-    expect(saysHowItEnded({ ...HANDLED, aiHoldOutcome: outcome })).toBe(false);
-  });
+  ])(
+    "a hold that ended the run (%s) says how, once",
+    (outcome: OnCallPolicyAiHoldOutcome, words: string) => {
+      expect(onItsPage({ ...HANDLED, aiHoldOutcome: outcome })).toBe(
+        `Execution Completed${words}`,
+      );
+      expect(saysHowItEnded({ ...HANDLED, aiHoldOutcome: outcome })).toBe(
+        false,
+      );
+    },
+  );
 
   test.each([
     OnCallPolicyAiHoldOutcome.HandedOff,
@@ -752,7 +760,7 @@ describe("how a run stands", () => {
     OnCallPolicyAiHoldOutcome.PageNowPressed,
   ])(
     "a hold the run paged after (%s) leaves it to say how it ended",
-    (outcome) => {
+    (outcome: OnCallPolicyAiHoldOutcome) => {
       onItsPage({ ...HANDLED, aiHoldOutcome: outcome });
 
       expect(
