@@ -230,7 +230,17 @@ impl IncidentsStore for PgIncidentsStore {
         project_id: &str,
         record_kind: StateTimelineRecordKind,
     ) -> Result<Vec<StateDefinition>, DomainError> {
-        self.list_states_impl(project_id, record_kind).await
+        self.list_states_of_projects_impl(std::slice::from_ref(&project_id), record_kind)
+            .await
+    }
+
+    async fn list_states_of_projects(
+        &self,
+        project_ids: &[String],
+        record_kind: StateTimelineRecordKind,
+    ) -> Result<Vec<StateDefinition>, DomainError> {
+        self.list_states_of_projects_impl(project_ids, record_kind)
+            .await
     }
 
     async fn upsert_state(

@@ -148,12 +148,26 @@ Zwei Leisten ziehen sich oben über jede Seite.
 | Wo | Was dort ist |
 | --- | --- |
 | Oben links | Die Projektauswahl: zu einem anderen Ihrer Projekte wechseln oder ein neues anlegen. |
-| Oben rechts | **Suchen** und **KI fragen**, die Benachrichtigungsglocke mit dem, was Sie jetzt braucht (aktive Vorfälle und Warnungen, die Bereitschaftsrichtlinien, in denen Sie Dienst haben, offene Einladungen und was in den Produkten, die Sie nutzen, offen ist), **Hilfe**, und Ihr Bild, das Ihr [Konto](/docs/introduction/your-account)-Menü öffnet. |
+| Oben rechts | **Suchen** und **KI fragen**, die Benachrichtigungsglocke mit dem, [was auf Sie wartet](#was-die-glocke-zählt), **Hilfe**, und Ihr Bild, das Ihr [Konto](/docs/introduction/your-account)-Menü öffnet. |
 | Darunter | **Startseite** und **Produkte** links, **Benutzereinstellungen** rechts: wie OneUptime Sie in diesem Projekt erreicht. |
 
 **Hilfe** beginnt mit dem, was beim Lernen hilft: **Schnellstart**, **So funktioniert OneUptime**, **Glossar** und diese Dokumentation (**Dokumentation**). Darunter folgen die Liste **Tastenkürzel** und Support per E-Mail und auf Slack. Auf einem Tablet oder in einem schmalen Fenster fällt **KI fragen** weg, um Platz zu sparen: Sie finden es unter den Aktionen in **Suchen**. Auf einem Telefon wandern **Suchen** und **Hilfe** ganz nach oben in die Liste der Menüschaltfläche, **Hilfe** direkt unter **Suchen**; die Glocke und Ihr Bild bleiben.
 
 Ein Wort mit gepunkteter Linie darunter, etwa **Sonden** im Formular eines neuen Monitors, sagt, was es bedeutet, wenn Sie darauf zeigen, mit der Tabulatortaste dorthin wechseln oder darauf tippen. Sein **Mehr lesen** öffnet das Wort im [Glossar](/docs/introduction/glossary).
+
+### Was die Glocke zählt
+
+Die Glocke zählt die Vorfälle, Warnungen und Episoden, die noch niemand bestätigt hat, in allen Projekten, zu denen Sie gehören, und trennt Ihre von denen aller anderen.
+
+| An der Glocke | Was es bedeutet |
+| --- | --- |
+| Eine rote Zahl | So viele warten auf Sie: Sie oder eines Ihrer Teams sind Eigentümer davon oder von der Episode, zu der sie gehören, Sie haben eine [Vorfallsrolle](/docs/incidents/settings#vorfallsrollen) darin, oder Sie haben Dienst in einer Bereitschaftsrichtlinie, die sie alarmieren. Was niemandem gehört und niemanden alarmiert, wartet auf alle und steckt deshalb auch in Ihrer Zahl. |
+| Ein Punkt | Nichts wartet auf Sie, aber andere haben etwas zu bestätigen, oder in einem Produkt, das Sie nutzen, ist etwas offen. |
+| Nichts | Es gibt nichts mehr zu bestätigen. |
+
+Klicken Sie auf die Glocke, um zu sehen, was hinter der Zahl steckt: **Wartet auf Sie**, dann **Wartet auf andere**. Jede Zeile öffnet die Liste mit genau dem, was sie gezählt hat, über Ihre Projekte hinweg: **Aktive Vorfälle**, **Aktive Warnungen** oder die Liste ihrer Episoden. Dort liegen **Alle**, **Nicht bestätigt**, **Wartet auf Sie** und **Wartet auf andere** einen Klick auseinander. Was jemand bestätigt, verschwindet innerhalb von Sekunden aus der Glocke und bleibt auf seiner Liste, bis es behoben ist.
+
+Die Glocke enthält auch die Bereitschaftsrichtlinien, in denen Sie Dienst haben, Ihre offenen Einladungen und unter **In diesem Projekt** das, was in den Produkten, die Sie nutzen, offen ist, etwa ungelöste Ausnahmen. Nichts davon steckt in der roten Zahl.
 
 ### Seiten und Listen
 

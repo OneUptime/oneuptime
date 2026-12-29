@@ -909,7 +909,7 @@ pub(super) async fn generate_scheduled_maintenance_note_from_ai(
     select.insert("_id".to_string(), json!(true));
     select.insert("projectId".to_string(), json!(true));
     select.insert("title".to_string(), json!(true));
-    let found = active_incidents_pg_service(pool, &state)
+    let found = caller_pg_service(pool, &state)
         .find_by(table, query, Some(&select), None, 0, 1, &props, false)
         .await
         .map_err(DomainError::from)?;
