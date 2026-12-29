@@ -1004,6 +1004,7 @@ impl ColumnWithholdingPlan {
     }
 
     /// Strips withheld columns from `row` given the row's label IDs and owner user/team IDs.
+    #[cfg(any(test, feature = "testing"))]
     pub fn apply_to_row(
         &self,
         row: &mut Map<String, Value>,

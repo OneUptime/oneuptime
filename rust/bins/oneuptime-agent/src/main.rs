@@ -1,10 +1,10 @@
 //! Unified OneUptime native Rust agent (`oneuptime-agent`).
 //!
-//! Supports modular `--collector=<list>` execution for all 10 collectors
-//! (`host`, `docker`, `podman`, `docker-swarm`, `proxmox`, `host-ai`,
-//! `k8s-logs`, `k8s-cost`, `k8s-ai`, `resource-ai`) as well as backward-
-//! compatible `InfrastructureAgent` service subcommands (`configure`, `run`,
-//! `start`, `stop`, `restart`, `uninstall`, `status`, `logs`).
+//! Supports modular `--collector=<list>` execution for all 6 collectors
+//! (`host`, `host-ai`, `k8s-logs`, `k8s-cost`, `k8s-ai`, `resource-ai`) as
+//! well as backward-compatible `InfrastructureAgent` service subcommands
+//! (`configure`, `run`, `start`, `stop`, `restart`, `uninstall`, `status`,
+//! `logs`).
 
 mod service_controllers;
 #[cfg(test)]

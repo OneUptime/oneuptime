@@ -52,19 +52,6 @@ pub enum OnCallRuleKind {
     AlertEpisode,
 }
 
-impl OnCallRuleKind {
-    /// Maps a triggered record kind to its on-call rule kind (`None` for test pages).
-    pub const fn from_record_kind(kind: crate::escalation::TriggeredRecordKind) -> Option<Self> {
-        match kind {
-            crate::escalation::TriggeredRecordKind::Incident => Some(Self::Incident),
-            crate::escalation::TriggeredRecordKind::Alert => Some(Self::Alert),
-            crate::escalation::TriggeredRecordKind::IncidentEpisode => Some(Self::IncidentEpisode),
-            crate::escalation::TriggeredRecordKind::AlertEpisode => Some(Self::AlertEpisode),
-            crate::escalation::TriggeredRecordKind::TestPage => None,
-        }
-    }
-}
-
 /// When an on-call rule pages (`OnCallRuleWhenToPage` on `OnCallRuleBaseModel`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OnCallRuleWhenToPage {

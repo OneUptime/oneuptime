@@ -234,7 +234,8 @@ impl ActiveMonitorPlanLimit {
     /// Resolves the lower of `project_limit` (`Project.activeMonitorsLimit`, ignoring `<= 0`)
     /// and the default Free plan cap (`10`, when `is_free_plan` is true), matching Node's
     /// `ActiveMonitorLimit.getLimitOfPlan`.
-    pub fn resolve(project_limit: Option<i64>, is_free_plan: bool) -> Option<Self> {
+    #[cfg(test)]
+    fn resolve(project_limit: Option<i64>, is_free_plan: bool) -> Option<Self> {
         Self::resolve_with_free_limit(
             project_limit,
             is_free_plan,
