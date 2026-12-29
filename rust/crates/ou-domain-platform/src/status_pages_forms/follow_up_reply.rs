@@ -3,6 +3,7 @@
 //! its files, and emailed to everybody else following.
 
 use super::*;
+use crate::dashboards_integrations::dashboard_pg_service;
 use crate::pg_store::id_of;
 use crate::public_form::{
     build_form_follow_up_note, delete_stored_form_files, pg_create_target_internal_note,
@@ -225,24 +226,24 @@ async fn note_message_on_record(
     ) else {
         return;
     };
-    let (table_name, fk_column, join_table, join_fk_column) = spec;
+    let (table_name, fk_column, _, _) = spec;
     let note_body =
         build_form_follow_up_note(&form.title, author.name.as_deref(), &author.email, message);
     let attachment_file_ids: Vec<Uuid> = files.iter().map(|file| file.id).collect();
     let input = TargetInternalNoteInput {
         table_name,
         fk_column,
-        join_table,
-        join_fk_column,
         project_uuid,
         target_uuid,
         note_body: &note_body,
         attachment_file_ids: &attachment_file_ids,
         props: InteractionProps::root(),
     };
-    if let Err(error) =
-        pg_create_target_internal_note(pool, state.hooked_service.as_deref(), input).await
-    {
+    let note_service = state
+        .hooked_service
+        .clone()
+        .unwrap_or_else(|| Arc::new(dashboard_pg_service(pool, state)));
+    if let Err(error) = pg_create_target_internal_note(note_service.as_ref(), input).await {
         tracing::error!(
             submission_id = %detail.submission_id,
             %error,

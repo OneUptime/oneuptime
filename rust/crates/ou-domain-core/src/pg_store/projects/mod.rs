@@ -138,8 +138,6 @@ impl ProjectStore for PgCoreStore {
                1, now(), now())
                ON CONFLICT ("_id") DO UPDATE SET "name" = EXCLUDED."name",
                "planName" = EXCLUDED."planName", "trialEndsAt" = EXCLUDED."trialEndsAt",
-               "smsOrCallCurrentBalanceInUSDCents" = EXCLUDED."smsOrCallCurrentBalanceInUSDCents",
-               "aiCurrentBalanceInUSDCents" = EXCLUDED."aiCurrentBalanceInUSDCents",
                "requireSsoForLogin" = EXCLUDED."requireSsoForLogin",
                "manageSignInWithSso" = EXCLUDED."manageSignInWithSso",
                "incidentCounter" = EXCLUDED."incidentCounter",

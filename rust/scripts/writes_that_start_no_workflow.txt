@@ -406,14 +406,6 @@ rust/crates/ou-domain-platform/src/pg_subscribers.rs
   pg_confirm_subscriber: UPDATE StatusPageSubscriber - its caller tells of it with emit_subscriber_hooks
   pg_give_up_confirmation_code: UPDATE StatusPageSubscriber - Node: StatusPageSubscriberService.retireShortConfirmationCode, without hooks
 
-rust/crates/ou-domain-platform/src/public_form/targets.rs
-  pg_create_target_internal_note: INSERT {table_name}, {join_table} - only without the server's service, which the server always sets
-  pg_attach_incident_relations: INSERT IncidentOwnerUser, IncidentOwnerTeam - only without the server's service, which the server always sets
-  pg_insert_incident_note: INSERT IncidentInternalNote - only without the server's service, which the server always sets
-  pg_create_incident: INSERT Incident, IncidentStateTimeline - only without the server's service, which the server always sets
-  pg_create_scheduled_maintenance: INSERT ScheduledMaintenance, ScheduledMaintenanceStateTimeline, ScheduledMaintenanceOwnerUser, ScheduledMaintenanceOwnerTeam, ScheduledMaintenanceInternalNote - only without the server's service, which the server always sets
-  pg_create_alert: INSERT Alert, AlertStateTimeline, AlertOwnerUser, AlertOwnerTeam, AlertInternalNote - only without the server's service, which the server always sets
-
 rust/crates/ou-domain-platform/src/security_automatic_response/recorder.rs
   record_if_held: UPDATE SecurityCase - Node: SecurityAutomaticResponseRecorder.recordIfHeld, without hooks
 

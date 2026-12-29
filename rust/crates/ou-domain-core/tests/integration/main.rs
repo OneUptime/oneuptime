@@ -10,6 +10,7 @@ mod appliance_link_pg_ch;
 mod audit_core_defaults_billing_pg;
 mod audit_core_devices_cloud_pg;
 mod audit_core_openstack_monitors_pg;
+mod balance_writes_guard;
 mod billing_change_plan_pg;
 mod cloud_budget_hooks_pg_ch;
 mod cloud_budget_routes_pg_ch;

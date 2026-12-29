@@ -339,13 +339,6 @@ pub(super) fn resolve_submission_title(
     chosen.chars().take(max_len).collect()
 }
 
-pub(super) fn format_number_with_prefix(prefix: Option<&str>, number: i32) -> String {
-    match prefix.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(p) => format!("{p}{number}"),
-        None => format!("#{number}"),
-    }
-}
-
 pub(super) fn slug_of(name: &str, fallback: &str) -> String {
     Slug::get_slug(
         if name.trim().is_empty() {
@@ -750,9 +743,9 @@ async fn pg_record_submission(
     Ok(submission_uuid)
 }
 
-/// Same as [`create_form_target_and_submission`], routing target record and initial
-/// internal note creation through `service` (`PgService::create_with`) when present so
-/// all `Incident`, `Alert`, and `ScheduledMaintenance` model hooks execute (`#16561`).
+/// Creates the target record (`Incident`, `ScheduledMaintenance`, or `Alert`), its initial
+/// internal note, and the `FormSubmission` row through the hooked `service` (`PgService::create_with`)
+/// so all model hooks execute (`#16561`, `#21830`).
 ///
 /// An error means there is no record, so that the files the submission stored can go. Once the
 /// record exists nothing fails the submission: its note and its `FormSubmission` row are written
@@ -803,6 +796,19 @@ pub async fn create_form_target_and_submission_with_service(
             reference: Some("#1".to_string()),
             title,
         });
+    };
+
+    let server_fallback;
+    let service = match service {
+        Some(svc) => svc,
+        None => {
+            server_fallback = ou_db_pg::server_service();
+            server_fallback.as_deref().ok_or_else(|| {
+                PlatformError::Internal(
+                    "Hooked database service is required to submit a public form.".to_string(),
+                )
+            })?
+        }
     };
 
     let (record_uuid, reference, title) = if let Some(window) = maintenance_window {
@@ -883,10 +889,6 @@ mod tests {
             resolve_submission_title(None, None, &form, 50),
             "Form Submission"
         );
-
-        assert_eq!(format_number_with_prefix(Some("INC-"), 42), "INC-42");
-        assert_eq!(format_number_with_prefix(None, 7), "#7");
-        assert_eq!(format_number_with_prefix(Some("  "), 8), "#8");
 
         assert!(!slug_of("DB Failover", "fallback").is_empty());
         assert!(!slug_of("   ", "fallback").is_empty());

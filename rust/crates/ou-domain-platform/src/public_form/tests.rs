@@ -21,15 +21,41 @@ use crate::state::{
 use crate::PlatformError;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
+use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_domain_incidents::hooks::{
+    register_model_hooks as register_incident_hooks, IncidentsHookDeps,
+};
+use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
 
+fn hooked_form_service(pool: &PgPool) -> Result<PgService, PlatformError> {
+    let mut hooks = PgHookRegistry::new();
+    register_base_model_hooks(
+        &mut hooks,
+        &ModelHookDeps::default().with_postgres(pool.clone()),
+    )
+    .map_err(|e| PlatformError::Internal(e.to_string()))?;
+    register_incident_hooks(
+        &mut hooks,
+        &IncidentsHookDeps::new(false).with_postgres(pool.clone()),
+    )
+    .map_err(|e| PlatformError::Internal(e.to_string()))?;
+    Ok(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    ))
+}
+
 /// Validates target-specific rules and creates the target record (`Incident`,
 /// `ScheduledMaintenance`, or `Alert`), its internal note, and the `FormSubmission`
-/// row in PostgreSQL (or prepares an in-memory record ID when `pool` is `None`).
+/// row through the hooked `PgService` (or prepares an in-memory record ID when `pool` is `None`).
 ///
 /// The answers to file questions name files that are stored already
 /// (`store_submission_files`).
@@ -42,9 +68,13 @@ async fn create_form_target_and_submission(
     template_name: Option<&str>,
     status_page_id: Option<&str>,
 ) -> Result<CreatedFormSubmission, PlatformError> {
+    let service = match pool {
+        Some(pg_pool) => Some(hooked_form_service(pg_pool)?),
+        None => None,
+    };
     create_form_target_and_submission_with_service(
         pool,
-        None,
+        service.as_ref(),
         FormTargetSubmissionInput {
             form,
             built,
