@@ -1,26 +1,30 @@
 import { TemplateValues, translationKey } from "../Translator";
-import UserOverrideUtil, { UserOverrideRecord } from "./UserOverrideUtil";
+import UserOverrideUtil, {
+  UserOverrideRecord,
+  UserOverrideScope,
+} from "./UserOverrideUtil";
 
 /*
  * TWO OVERRIDES OF ONE PERSON MAY NOT OVERLAP IN ONE SCOPE (issue #7630).
  *
  * An override says who takes someone's pages while they are away. Two of
- * the same person's overrides in the same scope - both on one policy, or
- * both global - at the same time cannot both be followed: only one decides
- * who is paged (compareUse), and the other quietly does nothing while they
- * overlap. Jane covered by Bob from 1 PM to 5 PM and by Carol from 3 PM to
- * 7 PM paged Bob at 3:30, whoever expected Carol. So the server refuses an
- * override - added or changed - that overlaps another of the same person in
- * the same scope (OnCallDutyPolicyUserOverrideService), naming the one it
- * overlaps; the dashboard says so as soon as the times are picked, with a
- * way to edit that one instead.
+ * the same person's overrides in the same scope - both on one schedule, both
+ * on one policy, or both global - at the same time cannot both be followed:
+ * only one decides who is paged (compareUse), and the other quietly does
+ * nothing while they overlap. Jane covered by Bob from 1 PM to 5 PM and by
+ * Carol from 3 PM to 7 PM paged Bob at 3:30, whoever expected Carol. So the
+ * server refuses an override - added or changed - that overlaps another of
+ * the same person in the same scope (OnCallDutyPolicyUserOverrideService),
+ * naming the one it overlaps; the dashboard says so as soon as the times
+ * are picked, with a way to edit that one instead.
  *
  * Back to back is fine: one that ends at 5 PM and one that starts at 5 PM
- * do not overlap. So is a policy's own override over a global one: on its
- * policy, the policy's own decides (UserOverrideUtil.getPrecedence), which
- * is what it is for - "Jane is away this week" for every policy, with Bob
- * named for the one policy that matters most. The dashboard says which one
- * is used there (the notes below).
+ * do not overlap. So is a narrower override over a wider one: on its
+ * schedule a schedule's own decides, and on its policy a policy's own
+ * (UserOverrideUtil.getPrecedence), which is what it is for - "Jane is away
+ * this week" for every policy, with Bob named for the one policy, or the one
+ * schedule, that matters most. The dashboard says which one is used there
+ * (the notes below).
  *
  * Overlaps saved before the rule stay as they were saved. Where two
  * overlap, the one used is the one that names who covers over a skip, then
@@ -74,6 +78,16 @@ export interface UserOverrideSentence {
  * The server's refusal, and the dashboard's as soon as the times are
  * picked: what the override overlaps.
  */
+export const USER_OVERRIDE_CONFLICT_COVERED_ON_SCHEDULE: string =
+  translationKey(
+    "{{away}} is already covered by {{cover}} on this schedule from {{from}} to {{until}}.",
+  );
+
+export const USER_OVERRIDE_CONFLICT_SKIPPED_ON_SCHEDULE: string =
+  translationKey(
+    "{{away}} is already away on this schedule from {{from}} to {{until}}, with the next person in the rotation covering.",
+  );
+
 export const USER_OVERRIDE_CONFLICT_COVERED_ON_POLICY: string = translationKey(
   "{{away}} is already covered by {{cover}} on this policy from {{from}} to {{until}}.",
 );
@@ -90,15 +104,49 @@ export const USER_OVERRIDE_CONFLICT_SKIPPED_GLOBALLY: string = translationKey(
   "{{away}} is already away on every policy from {{from}} to {{until}}, with the next person in the rotation covering.",
 );
 
+// Each scope's two sentences: covered by somebody, or left to the rotation.
+const CONFLICTS: Record<
+  UserOverrideScope,
+  { covered: string; skipped: string }
+> = {
+  [UserOverrideScope.Schedule]: {
+    covered: USER_OVERRIDE_CONFLICT_COVERED_ON_SCHEDULE,
+    skipped: USER_OVERRIDE_CONFLICT_SKIPPED_ON_SCHEDULE,
+  },
+  [UserOverrideScope.Policy]: {
+    covered: USER_OVERRIDE_CONFLICT_COVERED_ON_POLICY,
+    skipped: USER_OVERRIDE_CONFLICT_SKIPPED_ON_POLICY,
+  },
+  [UserOverrideScope.Global]: {
+    covered: USER_OVERRIDE_CONFLICT_COVERED_GLOBALLY,
+    skipped: USER_OVERRIDE_CONFLICT_SKIPPED_GLOBALLY,
+  },
+};
+
 // What to do about it: the server says it after the sentence above.
 export const USER_OVERRIDE_CONFLICT_WHAT_TO_DO: string = translationKey(
   "Change the times, or edit that override.",
 );
 
 /*
- * The dashboard's notes on an overlap the rule allows: a policy's own
- * override and a global one of the same person.
+ * The dashboard's notes on an overlap the rule allows: two overrides of the
+ * same person in different scopes. The narrower one is used where both
+ * apply: this one, over the other below it ("under"), or the other, over
+ * this one ("over").
  */
+export const USER_OVERRIDE_NOTE_GLOBAL_UNDER_SCHEDULE: string = translationKey(
+  "{{away}} also has a global override from {{from}} to {{until}}. On this schedule, this override is used while both apply.",
+);
+
+export const USER_OVERRIDE_NOTE_POLICY_UNDER_SCHEDULE: string = translationKey(
+  "{{away}} also has an override on {{policy}} from {{from}} to {{until}}. On this schedule, this override is used while both apply.",
+);
+
+export const USER_OVERRIDE_NOTE_UNNAMED_POLICY_UNDER_SCHEDULE: string =
+  translationKey(
+    "{{away}} also has an override on one policy from {{from}} to {{until}}. On this schedule, this override is used while both apply.",
+  );
+
 export const USER_OVERRIDE_NOTE_GLOBAL_UNDER_POLICY: string = translationKey(
   "{{away}} also has a global override from {{from}} to {{until}}. On this policy, this override is used while both apply.",
 );
@@ -111,6 +159,14 @@ export const USER_OVERRIDE_NOTE_UNNAMED_POLICY_OVER_GLOBAL: string =
   translationKey(
     "{{away}} also has an override on one policy from {{from}} to {{until}}. On that policy, that override is used while both apply.",
   );
+
+export const USER_OVERRIDE_NOTE_OVER_SCHEDULE: string = translationKey(
+  "{{away}} also has an override on the schedule {{schedule}} from {{from}} to {{until}}. On that schedule, that override is used while both apply.",
+);
+
+export const USER_OVERRIDE_NOTE_OVER_UNNAMED_SCHEDULE: string = translationKey(
+  "{{away}} also has an override on one schedule from {{from}} to {{until}}. On that schedule, that override is used while both apply.",
+);
 
 /*
  * The lists' mark on an overlap saved before the rule, and its tooltip: what
@@ -170,16 +226,28 @@ export default class UserOverrideOverlap {
     return isSameId(a.overrideUserId, b.overrideUserId);
   }
 
-  // Both on the same policy, or both global.
+  // Both on the same schedule, both on the same policy, or both global.
   public static isSameScope(
     a: UserOverrideTimes,
     b: UserOverrideTimes,
   ): boolean {
-    if (!a.onCallDutyPolicyId || !b.onCallDutyPolicyId) {
-      return !a.onCallDutyPolicyId && !b.onCallDutyPolicyId;
+    const scope: UserOverrideScope = UserOverrideUtil.getScope(a);
+
+    if (scope !== UserOverrideUtil.getScope(b)) {
+      return false;
     }
 
-    return isSameId(a.onCallDutyPolicyId, b.onCallDutyPolicyId);
+    if (scope === UserOverrideScope.Schedule) {
+      return isSameId(
+        a.onCallDutyPolicyScheduleId,
+        b.onCallDutyPolicyScheduleId,
+      );
+    }
+
+    return (
+      scope === UserOverrideScope.Global ||
+      isSameId(a.onCallDutyPolicyId, b.onCallDutyPolicyId)
+    );
   }
 
   // Their times share a moment. One that ends as the other starts does not.
@@ -289,9 +357,10 @@ export default class UserOverrideOverlap {
   }
 
   /*
-   * The same person's overrides of the other scope that overlap
-   * `override`, which the rule allows: on a policy, a global one; globally,
-   * a policy's own. Earliest first.
+   * The same person's overrides of another scope that overlap `override`,
+   * which the rule allows: on a schedule, a policy's or a global one; on a
+   * policy, a schedule's or a global one; globally, a schedule's or a
+   * policy's. The narrowest first, then the earliest.
    */
   public static getOtherScopeOverlaps<T extends UserOverrideTimes>(
     override: UserOverrideTimes,
@@ -302,9 +371,9 @@ export default class UserOverrideOverlap {
         return (
           !UserOverrideOverlap.isSameOverride(override, other) &&
           UserOverrideOverlap.isSamePerson(override, other) &&
-          !UserOverrideOverlap.isSameScope(override, other) &&
-          // A policy's own override never meets another policy's.
-          (!override.onCallDutyPolicyId || !other.onCallDutyPolicyId) &&
+          // A schedule's own never meets another schedule's, nor a policy's another policy's.
+          UserOverrideUtil.getScope(override) !==
+            UserOverrideUtil.getScope(other) &&
           UserOverrideOverlap.doTimesOverlap(override, other)
         );
       })
@@ -313,11 +382,11 @@ export default class UserOverrideOverlap {
 
   /*
    * Which of two overrides of the same person decides while both apply:
-   * negative when `a` does. The one of higher precedence (a policy's own
-   * over a global one, one that names who covers over a skip:
-   * UserOverrideUtil.getPrecedence), then the one that starts first, then
-   * the one added first. The ids settle two added at once, so every reader
-   * picks the same one.
+   * negative when `a` does. The one of higher precedence (a schedule's own
+   * over a policy's, a policy's own over a global one, one that names who
+   * covers over a skip: UserOverrideUtil.getPrecedence), then the one that
+   * starts first, then the one added first. The ids settle two added at
+   * once, so every reader picks the same one.
    */
   public static compareUse(a: UserOverrideTimes, b: UserOverrideTimes): number {
     return (
@@ -414,21 +483,12 @@ export default class UserOverrideOverlap {
     from: string;
     until: string;
   }): UserOverrideSentence {
-    const isGlobal: boolean = !data.conflict.onCallDutyPolicyId;
     const isSkip: boolean = UserOverrideUtil.isSkip(data.conflict);
-
-    let template: string = USER_OVERRIDE_CONFLICT_COVERED_ON_POLICY;
-
-    if (isGlobal) {
-      template = isSkip
-        ? USER_OVERRIDE_CONFLICT_SKIPPED_GLOBALLY
-        : USER_OVERRIDE_CONFLICT_COVERED_GLOBALLY;
-    } else if (isSkip) {
-      template = USER_OVERRIDE_CONFLICT_SKIPPED_ON_POLICY;
-    }
+    const sentences: { covered: string; skipped: string } =
+      CONFLICTS[UserOverrideUtil.getScope(data.conflict)];
 
     return {
-      template: template,
+      template: isSkip ? sentences.skipped : sentences.covered,
       values: {
         away: data.awayName,
         ...(isSkip ? {} : { cover: data.coverName }),
@@ -439,39 +499,65 @@ export default class UserOverrideOverlap {
   }
 
   /*
-   * The note on an overlap the rule allows (getOtherScopeOverlaps): which
-   * of the two is used there.
+   * The note on `override` about `other`, an overlap the rule allows
+   * (getOtherScopeOverlaps): which of the two is used there. The policy or
+   * the schedule `other` is on comes by name, or empty when the reader is
+   * not told it.
    */
   public static getOtherScopeNote(data: {
+    override: UserOverrideTimes;
     other: UserOverrideTimes;
     awayName: string;
     policyName: string;
+    scheduleName: string;
     from: string;
     until: string;
   }): UserOverrideSentence {
-    if (!data.other.onCallDutyPolicyId) {
-      return {
-        template: USER_OVERRIDE_NOTE_GLOBAL_UNDER_POLICY,
-        values: { away: data.awayName, from: data.from, until: data.until },
-      };
-    }
-
-    if (!data.policyName) {
-      return {
-        template: USER_OVERRIDE_NOTE_UNNAMED_POLICY_OVER_GLOBAL,
-        values: { away: data.awayName, from: data.from, until: data.until },
-      };
-    }
-
-    return {
-      template: USER_OVERRIDE_NOTE_POLICY_OVER_GLOBAL,
-      values: {
-        away: data.awayName,
-        policy: data.policyName,
-        from: data.from,
-        until: data.until,
-      },
+    const when: TemplateValues = {
+      away: data.awayName,
+      from: data.from,
+      until: data.until,
     };
+    const isOnSchedule: boolean =
+      UserOverrideUtil.getScope(data.override) === UserOverrideScope.Schedule;
+
+    switch (UserOverrideUtil.getScope(data.other)) {
+      case UserOverrideScope.Schedule:
+        return data.scheduleName
+          ? {
+              template: USER_OVERRIDE_NOTE_OVER_SCHEDULE,
+              values: { ...when, schedule: data.scheduleName },
+            }
+          : {
+              template: USER_OVERRIDE_NOTE_OVER_UNNAMED_SCHEDULE,
+              values: when,
+            };
+
+      case UserOverrideScope.Policy:
+        if (!data.policyName) {
+          return {
+            template: isOnSchedule
+              ? USER_OVERRIDE_NOTE_UNNAMED_POLICY_UNDER_SCHEDULE
+              : USER_OVERRIDE_NOTE_UNNAMED_POLICY_OVER_GLOBAL,
+            values: when,
+          };
+        }
+
+        return {
+          template: isOnSchedule
+            ? USER_OVERRIDE_NOTE_POLICY_UNDER_SCHEDULE
+            : USER_OVERRIDE_NOTE_POLICY_OVER_GLOBAL,
+          values: { ...when, policy: data.policyName },
+        };
+
+      default:
+        return {
+          template: isOnSchedule
+            ? USER_OVERRIDE_NOTE_GLOBAL_UNDER_SCHEDULE
+            : USER_OVERRIDE_NOTE_GLOBAL_UNDER_POLICY,
+          values: when,
+        };
+    }
   }
 
   // The "Overlaps" mark's tooltip, in its two sentences.

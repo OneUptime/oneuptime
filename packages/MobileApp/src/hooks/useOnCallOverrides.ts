@@ -24,6 +24,7 @@ import {
   type OverrideSavedTimes,
   type OverrideScopeTimes,
 } from "../oncall/overrideEdit";
+import { getOverrideScopeIds } from "../oncall/overrideScope";
 import type { OnCallOverrideItem, ProjectItem } from "../api/types";
 
 export interface CreateOverrideInput {
@@ -34,11 +35,12 @@ export interface CreateOverrideInput {
   endsAt: Date;
 
   /*
-   * Scope to one escalation policy. Left out for the project-wide override
-   * "Cover for me" creates; set only when covering a policy-variant shift,
-   * which exists inside that one policy.
+   * Scope to one escalation policy, or to one schedule: the shift's, for
+   * "Get cover" (#16273). Both are left out for the project-wide override
+   * "Cover for me" creates.
    */
   onCallDutyPolicyId?: string;
+  onCallDutyPolicyScheduleId?: string;
 }
 
 export interface UseOnCallOverridesResult {
@@ -341,8 +343,7 @@ export async function findOverlapConflict(data: {
         id: override._id,
         overrideUserId: override.overrideUser._id,
         routeAlertsToUserId: override.routeAlertsToUser?._id || null,
-        onCallDutyPolicyId:
-          override.onCallDutyPolicyId || override.onCallDutyPolicy?._id || null,
+        ...getOverrideScopeIds(override),
         startsAt: times.startsAt,
         endsAt: times.endsAt,
         createdAt: override.createdAt ? new Date(override.createdAt) : null,

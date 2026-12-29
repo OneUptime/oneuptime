@@ -123,6 +123,7 @@ async fn direct_page_covers_validation_teams_schedules_overrides_merges_and_unde
             project_id: project_id.clone(),
             record: UserOverrideRecord {
                 on_call_duty_policy_id: None,
+                on_call_duty_policy_schedule_id: None,
                 override_user_id: u_away_skip.clone(),
                 route_alerts_to_user_id: None,
                 starts_at: now - Duration::hours(1),
@@ -136,6 +137,7 @@ async fn direct_page_covers_validation_teams_schedules_overrides_merges_and_unde
             project_id: project_id.clone(),
             record: UserOverrideRecord {
                 on_call_duty_policy_id: None,
+                on_call_duty_policy_schedule_id: None,
                 override_user_id: u_covered.clone(),
                 route_alerts_to_user_id: Some(u_cover_left.clone()),
                 starts_at: now - Duration::hours(1),
@@ -309,6 +311,7 @@ async fn can_page_again_checks_record_state_overrides_and_recent_errors() {
         project_id: project_id.clone(),
         record: UserOverrideRecord {
             on_call_duty_policy_id: None,
+            on_call_duty_policy_schedule_id: None,
             override_user_id: owner.clone(),
             route_alerts_to_user_id: None,
             starts_at: now - Duration::minutes(10),

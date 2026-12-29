@@ -19,12 +19,9 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
 import { allowStateChanges } from "./StateChangePermission";
 import Toast from "../../../UI/Utils/Toast";
 import ProjectUtil from "../../../UI/Utils/Project";
-import PermissionUtil from "../../../UI/Utils/Permission";
 import PermissionGate from "../../../UI/Utils/PermissionGate";
-import UserUtil from "../../../UI/Utils/User";
 import ObjectID from "../../../Types/ObjectID";
 import Color from "../../../Types/Color";
-import Permission from "../../../Types/Permission";
 import MonitorType from "../../../Types/Monitor/MonitorType";
 import Project from "../../../Models/DatabaseModels/Project";
 import Incident from "../../../Models/DatabaseModels/Incident";
@@ -37,15 +34,6 @@ import AlertStateTimeline from "../../../Models/DatabaseModels/AlertStateTimelin
 import AlertNoteTemplate from "../../../Models/DatabaseModels/AlertNoteTemplate";
 import ChangeIncidentState from "../../../../App/FeatureSet/Dashboard/src/Components/Incident/ChangeState";
 import ChangeAlertState from "../../../../App/FeatureSet/Dashboard/src/Components/Alert/ChangeState";
-import useHeroPostUpdate, {
-  HeroPostUpdateControls,
-} from "../../../../App/FeatureSet/Dashboard/src/Components/EventNotes/useHeroPostUpdate";
-import {
-  getIncidentPrivateNoteKind,
-  getIncidentPublicNoteKind,
-} from "../../../../App/FeatureSet/Dashboard/src/Components/EventNotes/NoteKinds/IncidentNoteKinds";
-import { getAlertPrivateNoteKind } from "../../../../App/FeatureSet/Dashboard/src/Components/EventNotes/NoteKinds/AlertNoteKinds";
-import { EventPanelAction } from "../../../../App/FeatureSet/Dashboard/src/Components/EventView/EventStatusPanel";
 import IncidentAffectedResources from "../../../../App/FeatureSet/Dashboard/src/Pages/Incidents/View/AffectedResources";
 import AlertAffectedResources from "../../../../App/FeatureSet/Dashboard/src/Pages/Alerts/View/AffectedResources";
 
@@ -96,37 +84,6 @@ jest.mock("../../../UI/Components/ModelFormModal/ModelFormModal", () => {
     },
   };
 });
-
-jest.mock(
-  "../../../../App/FeatureSet/Dashboard/src/Components/EventNotes/EventNoteComposerDialog",
-  () => {
-    return {
-      __esModule: true,
-      default: (props: {
-        kind: { visibility: string; recordType: string };
-        title?: string;
-        headerElement?: ReactElement;
-        onClose: () => void;
-      }): ReactElement => {
-        return (
-          <div data-testid="hero-note-composer-dialog">
-            <div data-testid="hero-note-composer-title">
-              {props.title ||
-                `${props.kind.visibility}-${props.kind.recordType}`}
-            </div>
-            <div data-testid="hero-note-composer-visibility">
-              {props.kind.visibility}
-            </div>
-            {props.headerElement}
-            <button type="button" onClick={props.onClose}>
-              Close
-            </button>
-          </div>
-        );
-      },
-    };
-  },
-);
 
 const PROJECT_ID: string = "22222222-2222-4222-8222-222222222222";
 const RECORD_ID: string = "11111111-1111-4111-8111-111111111111";
@@ -183,61 +140,6 @@ function buildAlertStates(): Array<AlertState> {
     return state;
   });
 }
-
-interface HeroHarnessProps {
-  recordType: "incident" | "alert";
-  isPrivate?: boolean | undefined;
-  actionLabel?: string | undefined;
-}
-
-const HeroPostUpdateHarness: React.FunctionComponent<HeroHarnessProps> = (
-  props: HeroHarnessProps,
-): ReactElement => {
-  const recordId: ObjectID = new ObjectID(RECORD_ID);
-  const result: HeroPostUpdateControls = useHeroPostUpdate(
-    props.recordType === "incident"
-      ? {
-          actionId: "incident-post-update-btn",
-          actionLabel: props.actionLabel || "Post Update",
-          dialogTitle: "Post Update",
-          publicNoteKind: getIncidentPublicNoteKind({
-            incidentId: recordId,
-            isNotifyingByDefault: true,
-            isPrivate: props.isPrivate,
-          }),
-          privateNoteKind: getIncidentPrivateNoteKind({
-            incidentId: recordId,
-          }),
-          onPosted: () => {},
-        }
-      : {
-          actionId: "alert-post-update-btn",
-          actionLabel: props.actionLabel || "Add Note",
-          privateNoteKind: getAlertPrivateNoteKind({
-            alertId: recordId,
-          }),
-          onPosted: () => {},
-        },
-  );
-
-  return (
-    <div>
-      {result.actions.map((action: EventPanelAction): ReactElement => {
-        return (
-          <button
-            key={action.id}
-            id={action.id}
-            type="button"
-            onClick={action.onClick}
-          >
-            {action.label}
-          </button>
-        );
-      })}
-      {result.dialog}
-    </div>
-  );
-};
 
 beforeEach(() => {
   PermissionGate.clearPermissionPropsCache();
@@ -394,77 +296,6 @@ describe("1-click Acknowledge on Incidents and Alerts (#11674)", () => {
     });
     expect(onActionComplete).not.toHaveBeenCalled();
     expect(screen.queryByTestId("state-change-modal")).toBeNull();
-  });
-});
-
-describe("Hero Post Update / Add Note action (#11674)", () => {
-  beforeEach(() => {
-    jest
-      .spyOn(PermissionUtil, "getAllPermissions")
-      .mockReturnValue([
-        Permission.ProjectOwner,
-        Permission.User,
-        Permission.Public,
-      ]);
-    jest.spyOn(UserUtil, "isMasterAdmin").mockReturnValue(false);
-  });
-
-  test("public incident offers Post Update with Public Status Update / Private Note switcher", () => {
-    render(<HeroPostUpdateHarness recordType="incident" isPrivate={false} />);
-
-    const btn: HTMLElement = document.getElementById(
-      "incident-post-update-btn",
-    )!;
-    expect(btn).toBeInTheDocument();
-    expect(btn).toHaveTextContent("Post Update");
-
-    fireEvent.click(btn);
-
-    expect(screen.getByTestId("hero-note-composer-dialog")).toBeInTheDocument();
-    expect(
-      screen.getByTestId("hero-post-update-visibility-switcher"),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByTestId("hero-note-composer-visibility"),
-    ).toHaveTextContent("public");
-
-    fireEvent.click(screen.getByTestId("hero-post-update-private-toggle"));
-    expect(
-      screen.getByTestId("hero-note-composer-visibility"),
-    ).toHaveTextContent("private");
-
-    fireEvent.click(screen.getByTestId("hero-post-update-public-toggle"));
-    expect(
-      screen.getByTestId("hero-note-composer-visibility"),
-    ).toHaveTextContent("public");
-  });
-
-  test("private incident hides public switcher and opens private composer directly", () => {
-    render(<HeroPostUpdateHarness recordType="incident" isPrivate={true} />);
-
-    fireEvent.click(document.getElementById("incident-post-update-btn")!);
-
-    expect(
-      screen.queryByTestId("hero-post-update-visibility-switcher"),
-    ).toBeNull();
-    expect(
-      screen.getByTestId("hero-note-composer-visibility"),
-    ).toHaveTextContent("private");
-  });
-
-  test("alert offers Add Note and opens private composer directly", () => {
-    render(<HeroPostUpdateHarness recordType="alert" actionLabel="Add Note" />);
-
-    const btn: HTMLElement = document.getElementById("alert-post-update-btn")!;
-    expect(btn).toHaveTextContent("Add Note");
-
-    fireEvent.click(btn);
-    expect(
-      screen.queryByTestId("hero-post-update-visibility-switcher"),
-    ).toBeNull();
-    expect(
-      screen.getByTestId("hero-note-composer-visibility"),
-    ).toHaveTextContent("private");
   });
 });
 

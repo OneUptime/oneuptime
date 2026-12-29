@@ -11,6 +11,7 @@ import useAnchoredFieldPopup, {
 } from "Common/UI/Types/UseAnchoredFieldPopup";
 import API from "Common/UI/Utils/API/API";
 import useTranslateValue from "Common/UI/Utils/Translation";
+import { getMarkdownFirstWords } from "Common/Utils/Markdown/MarkdownFirstWords";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -55,29 +56,6 @@ export const TEMPLATE_MENU_MAX_HEIGHT_PX: number = 420;
  */
 const BODY_SCROLL_CLASS_NAME: string = "min-h-0 overflow-y-auto";
 
-type TemplatePreviewFunction = (note: string) => string;
-
-// The first line of the template with its markdown markers stripped.
-export const getTemplatePreview: TemplatePreviewFunction = (
-  note: string,
-): string => {
-  const firstLine: string =
-    note
-      .split("\n")
-      .map((line: string) => {
-        return line.trim();
-      })
-      .find((line: string) => {
-        return line.length > 0;
-      }) || "";
-
-  return firstLine
-    .replace(/^#{1,6}\s+/, "")
-    .replace(/^[-*+]\s+/, "")
-    .replace(/[*_`~]/g, "")
-    .trim();
-};
-
 /*
  * "Templates" in the composer. Picking one drops its text straight into the
  * note being written - no second dialog, and nothing already typed is lost.
@@ -85,10 +63,8 @@ export const getTemplatePreview: TemplatePreviewFunction = (
  * never asks for them.
  *
  * The menu is portalled and placed against its trigger (useAnchoredFieldPopup)
- * rather than hung off it: the composer also sits in the scrolling body of
- * the overview's "Add ... Note" dialog, which would cut off a menu hanging
- * out of it, and on the Notes page a composer near the top of the screen has
- * no room above it.
+ * rather than hung off it, so no card it is in cuts it off, and a composer
+ * near the top of the screen, which has no room above it, opens it below.
  */
 const NoteTemplateMenu: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
@@ -314,7 +290,7 @@ const NoteTemplateMenu: FunctionComponent<ComponentProps> = (
          */}
         <ul className="max-h-72 min-h-0 flex-1 overflow-y-auto py-1">
           {visibleTemplates.map((template: NoteTemplateOption) => {
-            const preview: string = getTemplatePreview(template.note);
+            const preview: string = getMarkdownFirstWords(template.note);
 
             return (
               <li key={template.id}>

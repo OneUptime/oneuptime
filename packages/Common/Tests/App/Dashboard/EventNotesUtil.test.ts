@@ -36,7 +36,6 @@ import {
   toDateTimeInputValue,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/EventNotes/EventNotesUtil";
 import Route from "../../../Types/API/Route";
-import { getTemplatePreview } from "../../../../App/FeatureSet/Dashboard/src/Components/EventNotes/NoteTemplateMenu";
 import { getInitialsColor } from "../../../../App/FeatureSet/Dashboard/src/Components/EventNotes/NoteAvatar";
 import { getAttachmentDownloadUrl } from "../../../../App/FeatureSet/Dashboard/src/Components/EventNotes/NoteAttachments";
 import IncidentInternalNote from "../../../Models/DatabaseModels/IncidentInternalNote";
@@ -1172,21 +1171,6 @@ describe("getNoteSourceLabel", () => {
       "via Slack",
     );
     expect(getNoteSourceLabel({})).toBeNull();
-  });
-});
-
-describe("getTemplatePreview", () => {
-  test.each([
-    ["## Investigating\nWe are looking.", "Investigating"],
-    [
-      "\n\n  **Identified.** The cause is known.",
-      "Identified. The cause is known.",
-    ],
-    ["- first bullet\n- second", "first bullet"],
-    ["`code` and _emphasis_", "code and emphasis"],
-    ["", ""],
-  ])("%p -> %p", (note: string, preview: string) => {
-    expect(getTemplatePreview(note)).toBe(preview);
   });
 });
 

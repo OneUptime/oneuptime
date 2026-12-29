@@ -103,7 +103,7 @@ const AUDIENCE_SUMMARIES: Array<AudienceSummaryUse> = [
   },
   /*
    * The incident's public note kind, read by its Public Notes page and by
-   * the Incident Feed's "Add Public Note" dialog.
+   * the composer at the top of the Incident Feed.
    */
   {
     page: "Components/EventNotes/NoteKinds/IncidentNoteKinds.tsx",

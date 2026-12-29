@@ -84,9 +84,9 @@ import {
 import IncidentAffectedResources from "./AffectedResources";
 import Tabs from "Common/UI/Components/Tabs/Tabs";
 import { Tab, TabsVariant } from "Common/UI/Components/Tabs/Tab";
-import useHeroPostUpdate, {
-  HeroPostUpdateControls,
-} from "../../../Components/EventNotes/useHeroPostUpdate";
+import useFeedNoteComposer, {
+  FeedNoteComposerControls,
+} from "../../../Components/EventNotes/useFeedNoteComposer";
 import {
   getIncidentPrivateNoteKind,
   getIncidentPublicNoteKind,
@@ -642,25 +642,6 @@ const IncidentView: FunctionComponent<
     },
   });
 
-  /*
-   * Hero "Post Update" action (#11674): opens the shared note composer from
-   * the top header in 1 click without scrolling down to the timeline feed.
-   */
-  const heroPostUpdate: HeroPostUpdateControls = useHeroPostUpdate({
-    actionId: "incident-post-update-btn",
-    actionLabel: "Post Update",
-    dialogTitle: "Post Update",
-    publicNoteKind: getIncidentPublicNoteKind({
-      incidentId: modelId,
-      isNotifyingByDefault: notifyStatusPageSubscribersByDefault,
-      isPrivate: isPrivate,
-    }),
-    privateNoteKind: getIncidentPrivateNoteKind({
-      incidentId: modelId,
-    }),
-    onPosted: refreshFeed,
-  });
-
   // Programmatic overview tab jumps (e.g. from AI header notice, Video Call card, or Remediation links).
   const [requestedOverviewTab, setRequestedOverviewTab] = useState<
     string | undefined
@@ -683,6 +664,27 @@ const IncidentView: FunctionComponent<
       pendingTabActionRef.current = { tabName, run };
       setRequestedOverviewTab(tabName);
     }, []);
+
+  /*
+   * Where a note about the incident is written, at the top of its feed, and
+   * the header's "Post Update" that opens it there (#11674, #21625).
+   */
+  const noteComposer: FeedNoteComposerControls = useFeedNoteComposer({
+    actionId: "incident-post-update-btn",
+    actionLabel: "Post Update",
+    publicNoteKind: getIncidentPublicNoteKind({
+      incidentId: modelId,
+      isNotifyingByDefault: notifyStatusPageSubscribersByDefault,
+      isPrivate: isPrivate,
+    }),
+    privateNoteKind: getIncidentPrivateNoteKind({
+      incidentId: modelId,
+    }),
+    showFeed: (run: () => void): void => {
+      switchOverviewTabAndRun("Overview & Timeline", run);
+    },
+    onPosted: refreshFeed,
+  });
 
   const handleViewAIInvestigation: () => void = useCallback((): void => {
     switchOverviewTabAndRun("Telemetry & AI", () => {
@@ -1446,7 +1448,7 @@ const IncidentView: FunctionComponent<
           facts={headerFacts}
           secondaryActions={[
             ...passOn.actions,
-            ...heroPostUpdate.actions,
+            ...noteComposer.actions,
             ...getJoinVideoCallActions(videoCalls),
             ...getOpenInChatActions(channelLinks),
           ]}
@@ -1455,9 +1457,7 @@ const IncidentView: FunctionComponent<
           aiInvestigationVerdict={currentAIInvestigationVerdict}
           refreshToken={headerRefreshToken}
           onPostUpdate={
-            heroPostUpdate.canPostUpdate
-              ? heroPostUpdate.openComposer
-              : undefined
+            noteComposer.canPostUpdate ? noteComposer.openComposer : undefined
           }
           onViewAIInvestigation={handleViewAIInvestigation}
           // What this page read, so the header reads neither again (#12443).
@@ -1478,7 +1478,6 @@ const IncidentView: FunctionComponent<
           }}
         />
         {passOn.dialog}
-        {heroPostUpdate.dialog}
       </div>
 
       <EventStatBar
@@ -1641,10 +1640,7 @@ const IncidentView: FunctionComponent<
                   <IncidentFeedElement
                     incidentId={modelId}
                     refreshToken={feedRefreshToken}
-                    notifyStatusPageSubscribersByDefault={
-                      notifyStatusPageSubscribersByDefault
-                    }
-                    isPrivate={isPrivate}
+                    noteComposer={noteComposer.composer}
                     // Execute On-Call Policy follows where the incident stands.
                     standing={standing}
                   />

@@ -94,10 +94,12 @@ export type SettingsStackParamList = {
  * What "Get cover" on a shift card hands to the override sheet: the project
  * and schedule the shift is on, its window as ISO strings (navigation params
  * are serialized, so no Dates), and - for a shift that only exists inside one
- * escalation policy - that policy, so the cover is scoped the same way.
- * `policies` are the policies that page through the shift: for someone
- * whose permission covers only some policies, the sheet offers those of
- * them they may cover, one override on each.
+ * escalation policy - that policy, so the cover is scoped the same way. Any
+ * other cover opened from a schedule, a shift's or one on Who's on call,
+ * starts on that schedule alone (#16273). `policies` are the policies that
+ * page through the shift: for someone whose permission covers only some
+ * policies, the sheet offers those of them they may cover, one override on
+ * each.
  */
 export interface CreateOnCallOverrideParams {
   projectId: string;

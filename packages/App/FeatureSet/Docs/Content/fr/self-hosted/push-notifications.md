@@ -214,6 +214,8 @@ Une alerte critique joue le son d'alerte critique propre au téléphone, sauf si
 
 Un appareil garde le son du système jusqu'à ce qu'il exécute une version de l'application qui propose ce choix : une ancienne application ne reçoit donc jamais une alarme qu'elle n'a pas.
 
+Sur Android, dans les versions ultérieures à la 1.8.0, **Ring Until Answered**, sous Alarm Sound, fait sonner une alerte critique jusqu'à ce que la personne l'ouvre ou la balaie, pendant 10 minutes au plus. L'option reste désactivée tant que la personne ne l'active pas, et le choix reste sur le téléphone : le serveur envoie l'alerte comme avant. iOS joue le son d'une alerte une seule fois.
+
 ### Répéter une alerte jusqu'à sa prise en compte
 
 Une règle push peut renvoyer son alerte jusqu'à ce que quelqu'un la prenne en compte. Sous **Paramètres utilisateur > Comment me joindre**, réglez **Répéter jusqu'à la prise en compte** en ajoutant une règle push, ou modifiez-le plus tard sur la ligne de la règle : chaque minute, ou toutes les 2, 3, 5, 10, 15 ou 30 minutes. L'alerte est renvoyée à cet intervalle, 10 fois de plus au maximum, et s'arrête dès que l'incident, l'alerte ou l'épisode est pris en compte. Une alerte qui continue après une prise en compte, comme une nouvelle alerte, se répète jusqu'à ce qu'une personne qu'elle a alertée réponde ou que l'incident, l'alerte ou l'épisode soit résolu : [Quand plusieurs politiques alertent](/docs/on-call/policies#quand-plusieurs-politiques-alertent) les liste. Enregistré par règle dans `UserNotificationRule.repeatEveryMinutes`, où 0, la valeur par défaut, envoie l'alerte une seule fois.

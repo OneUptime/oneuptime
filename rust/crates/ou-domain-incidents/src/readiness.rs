@@ -825,7 +825,8 @@ impl Reached {
 /// Everybody `policies` can page, by id (`resolveResponders`): those their escalation rules
 /// name, the accepted members of the teams and everybody on a layer of the schedules they
 /// name - next week's rotation misses a page as surely as this week's - and those an override
-/// that has not ended sends pages to. Somebody who left and is still named is among them.
+/// that has not ended sends pages to: a global one, one of these policies, or one on a schedule
+/// they name. Somebody who left and is still named is among them.
 async fn whom_they_reach(
     store: &dyn OnCallStore,
     project_id: &str,
@@ -878,10 +879,14 @@ async fn whom_they_reach(
     let policies: HashSet<String> = policies.iter().map(|id| id.to_lowercase()).collect();
     for over in store.list_overrides(project_id).await? {
         let over = over.record;
+        let is_paged = |schedule: &str| {
+            let read = schedules.get(&schedule.to_lowercase());
+            read.is_some_and(Option::is_some)
+        };
         let is_theirs = over
-            .on_call_duty_policy_id
-            .as_ref()
-            .is_none_or(|policy| policies.contains(&policy.to_lowercase()));
+            .policy_id()
+            .is_none_or(|policy| policies.contains(&policy.to_lowercase()))
+            && over.schedule_id().is_none_or(is_paged);
         if let (true, true, Some(user_id)) =
             (over.ends_at > now, is_theirs, &over.route_alerts_to_user_id)
         {

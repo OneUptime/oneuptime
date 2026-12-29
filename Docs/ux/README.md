@@ -214,6 +214,14 @@ The top bar is on every page, so it says only what a person has to know wherever
   the project's name needs the room, the pill is its icon alone, its words still read out. When the
   duty cannot be read, the bell says so with Try again, and the bar never says off duty. Enforced by
   [OnDutyInTheTopBar](../../packages/Common/Tests/App/Dashboard/OnDutyInTheTopBar.test.tsx).
+- **A record's name stays in sight.** Scrolled down on an on-call schedule, nothing on the screen said
+  which one it was, and two of them can differ by their last word (#16337). Once a page's own title has
+  scrolled away, the bar with Home and the product says whose page it is, in room it has to spare, and
+  stops when the title is back. `Page` tells it, so a page does nothing for it but name its record: with
+  `ModelPage`, or in its trail (`nameRecordInTrail`). No page draws a bar of its own for the name. That
+  covers what the person scrolled to, moves everything that sticks under the top bar, and is one more
+  place to look. Enforced by
+  [RecordNameStaysInSight](../../packages/Common/Tests/App/Dashboard/RecordNameStaysInSight.test.tsx).
 
 ### Finding a page
 
@@ -316,8 +324,14 @@ next, and how to change it last.
 - **What is created from a record keeps the record.** A monitor's Declare Incident starts with that
   monitor filled in. Enforced by
   [CreateFromRecordGuard](../../packages/App/Tests/Dashboard/CreateFromRecordGuard.test.ts).
-- **One composer for notes.** Adding a note from an event's overview uses the same composer as its
-  Notes page. Enforced by
+- **One composer for notes, in the page.** Adding a note from an event's overview uses the same
+  composer as its Notes page. It opens where it is, from one line at the top of the feed, never in a
+  dialog over the record the note is about, and every button that adds a note opens it there: the
+  header's, the feed's own, the message that says it is acknowledged (#21625). What is written is
+  kept as it is typed, in this browser, for this person, this record and this kind of note: Close
+  asks nothing and loses nothing, and only Discard draft throws a note away, after asking (#21626).
+  Every way in says which kind of note it opens, and words change from a private note to a public one
+  only by the switch in front of the person who wrote them. Enforced by
   [FeedNotesUseNotesComposerGuard](../../packages/App/Tests/Dashboard/FeedNotesUseNotesComposerGuard.test.ts).
 - **An outdated agent says so where its version is shown,** with how to upgrade it one click away.
   So does a custom probe older than the OneUptime it reports to: Custom Probes says "Update

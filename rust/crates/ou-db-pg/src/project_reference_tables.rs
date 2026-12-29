@@ -7925,6 +7925,13 @@ pub(crate) static PROJECT_REFERENCE_TABLES: &[ProjectReferenceTable] = &[
                 target: "OnCallDutyPolicy",
             },
             ReferenceColumn {
+                column: "onCallDutyPolicySchedule",
+                id_column: Some("onCallDutyPolicyScheduleId"),
+                is_list: false,
+                model_name: "On-Call Schedule",
+                target: "OnCallDutyPolicySchedule",
+            },
+            ReferenceColumn {
                 column: "overrideUser",
                 id_column: Some("overrideUserId"),
                 is_list: false,

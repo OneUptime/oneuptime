@@ -255,21 +255,22 @@ impl LayerUtil {
 pub struct UserOverrideUtil;
 
 impl UserOverrideUtil {
-    /// The overrides that apply for `policy_id` - with somebody away, for a stretch of
+    /// The overrides that count in `context` - with somebody away, for a stretch of
     /// time - in the order Node weighs them: by `UserOverrideRecord::precedence`, then in
-    /// the order given (`getApplicableOverrides`, which puts a policy's own first, and
-    /// `buildAwayIndex`, which takes skips by precedence). The first to claim a stretch of
-    /// a person's turn keeps it, as `applyOverridesToEvents` applies them one by one.
+    /// the order given (`getApplicableOverrides`, which puts a schedule's own first and a
+    /// policy's own next, and `buildAwayIndex`, which takes skips by precedence). The first
+    /// to claim a stretch of a person's turn keeps it, as `applyOverridesToEvents` applies
+    /// them one by one.
     pub(super) fn applicable_overrides(
         overrides: &[UserOverrideRecord],
-        policy_id: Option<&str>,
+        context: OverrideContext<'_>,
     ) -> Vec<UserOverrideRecord> {
         let mut applicable: Vec<UserOverrideRecord> = overrides
             .iter()
             .filter(|ov| {
                 !ov.override_user_id.is_empty()
                     && ov.ends_at > ov.starts_at
-                    && ov.applies_to_policy(policy_id)
+                    && ov.applies_in(context)
             })
             .cloned()
             .collect();
@@ -404,10 +405,8 @@ impl UserOverrideUtil {
                     precedence: skip.precedence(),
                     override_starts_at: Some(skip.starts_at),
                     override_ends_at: Some(skip.ends_at),
-                    on_call_duty_policy_id: skip
-                        .on_call_duty_policy_id
-                        .clone()
-                        .filter(|s| !s.is_empty()),
+                    on_call_duty_policy_id: skip.policy_id().map(str::to_string),
+                    on_call_duty_policy_schedule_id: skip.schedule_id().map(str::to_string),
                 });
             }
             let same_as_last = pieces.last_mut().filter(|(last, last_skip)| {
@@ -435,9 +434,9 @@ impl UserOverrideUtil {
         events: Vec<ScheduleEvent>,
         layer_users: &[String],
         overrides: &[UserOverrideRecord],
-        policy_id: Option<&str>,
+        context: OverrideContext<'_>,
     ) -> Vec<ScheduleEvent> {
-        let applicable = Self::applicable_overrides(overrides, policy_id);
+        let applicable = Self::applicable_overrides(overrides, context);
         let skips = Self::effective_skips(&applicable);
         events
             .into_iter()
@@ -454,9 +453,9 @@ impl UserOverrideUtil {
     pub fn apply_overrides_to_events(
         events: Vec<ScheduleEvent>,
         overrides: &[UserOverrideRecord],
-        policy_id: Option<&str>,
+        context: OverrideContext<'_>,
     ) -> Vec<ScheduleEvent> {
-        let applicable = Self::applicable_overrides(overrides, policy_id);
+        let applicable = Self::applicable_overrides(overrides, context);
         // A skip names nobody to hand a turn to (`isSkip`): it was applied before the merge.
         let covers = applicable.iter().filter_map(|ov| {
             ov.route_alerts_to_user_id
@@ -521,7 +520,8 @@ impl UserOverrideUtil {
                 precedence: ov.precedence(),
                 override_starts_at: Some(ov.starts_at),
                 override_ends_at: Some(ov.ends_at),
-                on_call_duty_policy_id: ov.on_call_duty_policy_id.clone().filter(|s| !s.is_empty()),
+                on_call_duty_policy_id: ov.policy_id().map(str::to_string),
+                on_call_duty_policy_schedule_id: ov.schedule_id().map(str::to_string),
             }),
             ..event.clone()
         });
@@ -536,15 +536,22 @@ impl UserOverrideUtil {
 }
 
 /// What makes two stretches handed on the same skip, as Node's `getSkipIdentity` tells
-/// them apart: whose skip, from when to when, for which policy.
+/// them apart: whose skip, from when to when, for which schedule or policy.
 pub(super) fn skip_identity(
     skip: &UserOverrideRecord,
-) -> (&str, DateTime<Utc>, DateTime<Utc>, &str) {
+) -> (
+    &str,
+    DateTime<Utc>,
+    DateTime<Utc>,
+    Option<&str>,
+    Option<&str>,
+) {
     (
         skip.override_user_id.as_str(),
         skip.starts_at,
         skip.ends_at,
-        skip.on_call_duty_policy_id.as_deref().unwrap_or_default(),
+        skip.schedule_id(),
+        skip.policy_id(),
     )
 }
 
@@ -829,11 +836,11 @@ impl ScheduleResolution {
     pub fn roster_snapshot(
         layers: &[LayerInput],
         overrides: &[UserOverrideRecord],
-        policy_id: Option<&str>,
+        context: OverrideContext<'_>,
         covers_only_active_hours: bool,
         now: DateTime<Utc>,
     ) -> ScheduleRosterSnapshot {
-        let roster = Self::roster(layers, overrides, policy_id, now);
+        let roster = Self::roster(layers, overrides, context, now);
         let current_shift = roster.current.as_ref();
         let next_shift = roster.next.as_ref();
         let roster_off_hours_until = if current_shift.is_none() {
@@ -863,7 +870,7 @@ impl ScheduleResolution {
     fn roster(
         layers: &[LayerInput],
         overrides: &[UserOverrideRecord],
-        policy_id: Option<&str>,
+        context: OverrideContext<'_>,
         now: DateTime<Utc>,
     ) -> RosterState {
         let mut window = (
@@ -875,7 +882,7 @@ impl ScheduleResolution {
             let resolved = Self::resolve(
                 layers,
                 overrides,
-                policy_id,
+                context,
                 window.0,
                 window.1,
                 SimulationCaps::calendar_feed(),
@@ -902,7 +909,7 @@ impl ScheduleResolution {
     pub fn resolve(
         layers: &[LayerInput],
         overrides: &[UserOverrideRecord],
-        policy_id: Option<&str>,
+        context: OverrideContext<'_>,
         window_start: DateTime<Utc>,
         window_end: DateTime<Utc>,
         caps: SimulationCaps,
@@ -921,7 +928,7 @@ impl ScheduleResolution {
                 expanded,
                 &layer.users,
                 overrides,
-                policy_id,
+                context,
             );
             per_layer_events.push(after_skips);
         }
@@ -930,8 +937,7 @@ impl ScheduleResolution {
         let merged = LayerUtil::merge_layer_events(per_layer_events);
 
         // Step 4: Named cover overrides after merge.
-        let final_events =
-            UserOverrideUtil::apply_overrides_to_events(merged, overrides, policy_id);
+        let final_events = UserOverrideUtil::apply_overrides_to_events(merged, overrides, context);
 
         ScheduleResolutionResult {
             events: final_events,
@@ -943,10 +949,10 @@ impl ScheduleResolution {
     pub fn current_on_call_user(
         layers: &[LayerInput],
         overrides: &[UserOverrideRecord],
-        policy_id: Option<&str>,
+        context: OverrideContext<'_>,
         at: DateTime<Utc>,
     ) -> Option<String> {
-        Self::current_on_call(layers, overrides, policy_id, at).map(|ev| ev.user_id)
+        Self::current_on_call(layers, overrides, context, at).map(|ev| ev.user_id)
     }
 
     /// The slice on call at exact timestamp `at` (if any): who is on call, and - where an
@@ -954,13 +960,13 @@ impl ScheduleResolution {
     pub fn current_on_call(
         layers: &[LayerInput],
         overrides: &[UserOverrideRecord],
-        policy_id: Option<&str>,
+        context: OverrideContext<'_>,
         at: DateTime<Utc>,
     ) -> Option<ScheduleEvent> {
         let res = Self::resolve(
             layers,
             overrides,
-            policy_id,
+            context,
             at,
             at + Duration::seconds(1),
             SimulationCaps::default(),
@@ -974,10 +980,10 @@ impl ScheduleResolution {
     pub fn next_in_rotation_user(
         layers: &[LayerInput],
         overrides: &[UserOverrideRecord],
-        policy_id: Option<&str>,
+        context: OverrideContext<'_>,
         at: DateTime<Utc>,
     ) -> Option<String> {
-        match Self::next_in_rotation(layers, overrides, policy_id, at) {
+        match Self::next_in_rotation(layers, overrides, context, at) {
             NextInRotation::Person(user_id) => Some(user_id),
             NextInRotation::NobodyOnCall | NextInRotation::Nobody => None,
         }
@@ -992,10 +998,10 @@ impl ScheduleResolution {
     pub fn next_in_rotation(
         layers: &[LayerInput],
         overrides: &[UserOverrideRecord],
-        policy_id: Option<&str>,
+        context: OverrideContext<'_>,
         at: DateTime<Utc>,
     ) -> NextInRotation {
-        let Some(on_call) = Self::current_on_call(layers, overrides, policy_id, at) else {
+        let Some(on_call) = Self::current_on_call(layers, overrides, context, at) else {
             return NextInRotation::NobodyOnCall;
         };
         // Of a turn that begins in a moment, whoever comes next as it begins.
@@ -1013,7 +1019,7 @@ impl ScheduleResolution {
                     SimulationCaps::default(),
                 );
                 let turn = turn_at(turns, at)?;
-                let applicable = UserOverrideUtil::applicable_overrides(overrides, policy_id);
+                let applicable = UserOverrideUtil::applicable_overrides(overrides, context);
                 UserOverrideUtil::next_available(
                     &layer.users,
                     turn.rotation_turn_index,
@@ -1030,14 +1036,14 @@ impl ScheduleResolution {
     pub fn distinct_users_in_window(
         layers: &[LayerInput],
         overrides: &[UserOverrideRecord],
-        policy_id: Option<&str>,
+        context: OverrideContext<'_>,
         window_start: DateTime<Utc>,
         window_end: DateTime<Utc>,
     ) -> HashSet<String> {
         Self::resolve(
             layers,
             overrides,
-            policy_id,
+            context,
             window_start,
             window_end,
             SimulationCaps::default(),

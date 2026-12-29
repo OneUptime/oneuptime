@@ -214,6 +214,8 @@ Ett kritiskt larm spelar telefonens eget ljud för kritiska larm, om inte person
 
 En enhet behåller systemljudet tills den kör en version av appen som erbjuder valet, så en äldre app får aldrig ett larm som den inte har.
 
+På Android låter **Ring Until Answered** under Alarm Sound, i versioner nyare än 1.8.0, ett kritiskt larm ringa tills personen öppnar eller avfärdar det, i upp till 10 minuter. Det är av tills personen slår på det, och valet stannar på telefonen: servern skickar larmet som förut. iOS spelar ett larms ljud en gång.
+
 ### Upprepa ett larm tills det bekräftas
 
 En push-regel kan skicka sitt larm igen tills någon bekräftar det. Under **Användarinställningar > Så når man mig** anger du **Upprepa tills bekräftad** när du lägger till en push-regel, eller ändrar det senare på regelns rad: varje minut, eller med 2, 3, 5, 10, 15 eller 30 minuters mellanrum. Larmet skickas igen med det intervallet, högst 10 gånger till, och slutar så snart incidenten, larmet eller episoden har bekräftats. Ett larm som fortsätter efter en bekräftelse, som ett nytt larm, upprepas tills någon det har larmat svarar eller incidenten, larmet eller episoden är löst: [När flera policyer larmar](/docs/on-call/policies#när-flera-policyer-larmar) räknar upp dem. Lagras per regel i `UserNotificationRule.repeatEveryMinutes`, där 0, som är standard, skickar larmet en gång.

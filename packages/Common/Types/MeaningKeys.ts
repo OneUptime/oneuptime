@@ -264,9 +264,14 @@ export const MEANING_KEYS: ReadonlyArray<string> = [
    * cluster, ESXi host or VM, the Overrides card's row on VMware > Settings >
    * Health Rules (#11469) - what its delete dialog and toasts name. The bare
    * "Override" is an on-call schedule's: someone covering a shift (German
-   * "Vertretung", Spanish "Sustitución"), which no health rule is.
+   * "Vertretung", Spanish "Sustitución"), which no health rule is. So are
+   * the bare "Overrides" and "Add Override", the title of a schedule's
+   * Overrides page and its button (#16273): worded for the health rules, a
+   * Japanese on-call schedule had a page of overwritten rules (ルールの上書き).
    */
   "Override (health rule)",
+  "Overrides (health rules)",
+  "Add Override (health rule)",
   /*
    * A tag a cloud resource carries, as the Cloud pages name it: the AI
    * agent setup's Tag row, beside its "Only change resources tagged ..."
@@ -283,6 +288,12 @@ export const MEANING_KEYS: ReadonlyArray<string> = [
    */
   "Standard (row height)",
   "Compact (row height)",
+  /*
+   * From one number to another: what a value mapping is about, beside Value
+   * and No data (#22006). The bare "Range" is a time range ("Zeitraum",
+   * "时间范围").
+   */
+  "Range (of values)",
 ];
 
 // "<word> (<what it means>)": the word, and its meaning in brackets.

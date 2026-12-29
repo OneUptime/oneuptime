@@ -1310,7 +1310,7 @@ const PostmortemActionItems: FunctionComponent<ComponentProps> = (
 
                   return !link || readActionItemLink(link)
                     ? null
-                    : translator.translateText(
+                    : translator.translateTemplate(
                         POSTMORTEM_ACTION_ITEMS_COPY.linkRefused,
                       );
                 },

@@ -80,6 +80,24 @@ Los umbrales leen el número que muestra la tabla, así que una métrica de uso 
 
 Úsala para un desglose en lugar de una tendencia: los hosts más ruidosos, los errores por servicio, las peticiones por endpoint.
 
+### Asignaciones de valores
+
+Un número puede decir lo que significa. En **Asignaciones de valores**, en los ajustes de un valor o de la columna de una tabla, indica cómo se muestran algunos de sus valores: `DOWN` en rojo para 101, verde de 0 a 80, o `UNKNOWN` en gris cuando no llega nada. Cada asignación es para uno de estos tres casos:
+
+- **Valor**: un número o un texto, como 101 o `failed`.
+- **Rango**: todos los números de uno a otro, ambos incluidos. Deja un extremo vacío si no hay límite por ese lado.
+- **Sin datos**: no hay ningún valor.
+
+Dale un texto, un color o ambos. Con solo un color, el número se queda, en ese color. Un texto ocupa el lugar del número, salvo que actives **Mostrar el valor junto a su texto**. Igual que los umbrales, las asignaciones leen el número que muestra el widget, y el color de una asignación se impone al de un umbral.
+
+Si dos coinciden con un mismo valor, se aplica la primera de la lista; arrástralas al orden que quieras. Con rangos de 0 a 80 y de 80 a 95, una lectura de 80 está en el primero.
+
+### Seguir un monitor
+
+Un número puede parecer normal mientras lo que mide está caído. Elige un monitor en **Estado del monitor**, en los ajustes de un valor o de un gráfico, y el widget lo dice mientras ese monitor no esté operativo. Un valor muestra el estado del monitor, como «Sin conexión», en el color del estado, con el número al lado. Un gráfico muestra el estado junto a su título y conserva sus líneas. Cuando el monitor se recupera, el widget vuelve por sí solo a la normalidad en su siguiente actualización.
+
+Quien no puede ver el monitor ve el widget sin el estado.
+
 ## Texto, reloj y HTML
 
 Estos widgets no necesitan ninguna fuente de datos.
@@ -234,7 +252,7 @@ Las cifras están en la moneda en que las muestra Costos: la moneda en la que se
 
 ## Fuentes de datos externas
 
-El grupo Fuentes de datos externas dibuja un **Gráfico**, un **Valor**, un **Indicador** o una **Tabla** a partir de un sistema que no es de OneUptime: Prometheus, PostgreSQL, MySQL, SQL Server, ClickHouse, Loki, Elasticsearch o cualquier API REST. Conectas el sistema una vez, y luego escribes la consulta de cada widget en el propio lenguaje de ese sistema. [Fuentes de datos externas](/docs/dashboards/data-sources) explica cómo.
+El grupo Fuentes de datos externas dibuja un **Gráfico**, un **Valor**, un **Indicador** o una **Tabla** a partir de un sistema que no es de OneUptime: Prometheus, PostgreSQL, MySQL, SQL Server, ClickHouse, Loki, Elasticsearch o cualquier API REST. Conectas el sistema una vez, y luego escribes la consulta de cada widget en el propio lenguaje de ese sistema. [Fuentes de datos externas](/docs/dashboards/data-sources) explica cómo. Un valor y una tabla también admiten [asignaciones de valores](#asignaciones-de-valores), y un valor y un gráfico pueden [seguir un monitor](#seguir-un-monitor).
 
 ## Ordenar listas y tablas
 
@@ -269,6 +287,8 @@ Un [panel público](/docs/dashboards/sharing) dibuja la mayoría de los widgets 
 
 - **Gráfico de registros**, **Gráfico de trazas**, **Tabla de trazas**, **Eventos de seguridad**, **Flujo de eventos de seguridad**, **Embudo**, **Retención de usuarios** y **Costo de nube** indican en su lugar que no están disponibles en los paneles públicos.
 - Los widgets de Fuentes de datos externas muestran sus datos cuando leen **Métricas de este proyecto (PromQL)**, nunca sus consultas. Un widget de fuente de datos externa se queda totalmente fuera de un panel público.
+- Un widget que [sigue un monitor](#seguir-un-monitor) muestra a los visitantes el nombre y el color del estado mientras el monitor no esté operativo, y nada más sobre el monitor.
+- Una columna oculta en una tabla del grupo Fuentes de datos externas nunca se envía a los visitantes, ni siquiera cuando la tabla está ordenada por ella.
 
 ## Cuando un widget no se puede mostrar
 

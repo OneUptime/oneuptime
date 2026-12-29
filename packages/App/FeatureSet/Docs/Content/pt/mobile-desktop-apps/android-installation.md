@@ -110,11 +110,16 @@ O Android abre a lista **Acesso ao Não perturbe**. Ative o acesso para o OneUpt
 
 ### Escolher um som de alarme
 Toque em **Alarm Sound** abaixo da chave. Além do som do próprio celular, ele oferece Klaxon, Siren, Digital alarm, Smoke alarm e Rising alarm, que começa baixo e vai aumentando. Toque em reproduzir ao lado de um som para ouvi-lo. Um acionamento crítico toca no volume de alarme do celular, então mantenha-o alto.
+
+### Tocar até você responder
+Um acionamento toca o som uma vez. Ative **Ring Until Answered** abaixo do som de alarme e ele continua tocando até você abri-lo ou dispensá-lo, por até 10 minutos.
 :::
 
 Só os acionamentos de plantão tocam mesmo assim, e só os de regras de plantão em **Alerta crítico**, o padrão. Uma regra em **Normal** segue as configurações do celular, diga o que disser a chave, assim você pode ser acordado por um incidente crítico e acionado em silêncio por um menor. Envie uma **Notificação de teste** com o celular silenciado do jeito que você o silencia à noite, para ouvir o que um acionamento fará.
 
 Nas versões posteriores à 1.8.0, um acionamento crítico toca como um alarme, então você também o ouve num celular em vibração ou no silencioso. Até a 1.8.0 ele só toca através do Não Perturbe: atualize o aplicativo.
+
+**Ring Until Answered** também exige uma versão posterior à 1.8.0. O acionamento também para de tocar quando você abre ou usa o aplicativo ou puxa a aba de notificações, e quando a notificação de outro aplicativo emite um som. Depois de 10 minutos, ele fica na aba de notificações sem tocar.
 
 > [!IMPORTANT]
 > Um celular Samsung não toca nenhum som de notificação em **Mudo** ou em **Vibrar**, então nenhum acionamento toca nessa hora. Para uma noite tranquila, deixe-o em **Som** e ative o **Não Perturbe**, ou um modo como o de dormir, com os alarmes permitidos nele. A tela **Settings** do aplicativo avisa enquanto o celular está em Mudo ou em Vibrar.

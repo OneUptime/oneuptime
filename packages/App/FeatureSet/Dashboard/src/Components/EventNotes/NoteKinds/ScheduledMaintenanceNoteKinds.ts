@@ -14,9 +14,8 @@ import { EventNoteKind, EventNotesTemplatesConfig } from "../EventNoteKind";
 import { getNoteGenerator } from "../GenerateNoteWithAI";
 
 /*
- * A maintenance event's public and private notes, as its Public
- * Notes and Private Notes pages and the Scheduled Maintenance Feed's
- * "Add Public Note" / "Add Private Note" all write them.
+ * A maintenance event's public and private notes, as its Public Notes and
+ * Private Notes pages and its feed all write them.
  */
 
 function getScheduledMaintenanceNoteTemplates(): EventNotesTemplatesConfig {

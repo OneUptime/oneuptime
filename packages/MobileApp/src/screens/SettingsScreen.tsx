@@ -29,6 +29,10 @@ import {
   type CriticalAlertsState,
 } from "../hooks/useCriticalAlerts";
 import { useCriticalAlertSoundChoice } from "../hooks/useCriticalAlertSoundChoice";
+import {
+  useRingUntilAnswered,
+  type RingUntilAnswered,
+} from "../hooks/useRingUntilAnswered";
 import { useHaptics } from "../hooks/useHaptics";
 import {
   useNotificationPermission,
@@ -387,6 +391,7 @@ export default function SettingsScreen(): React.JSX.Element {
   const criticalAlerts: CriticalAlertsState = useCriticalAlerts();
   const alarmSoundChoice: CriticalAlertSoundChoice | null =
     useCriticalAlertSoundChoice();
+  const ringUntilAnswered: RingUntilAnswered = useRingUntilAnswered();
   const calendarFeed: ReturnType<typeof useOnCallCalendarFeedAvailability> =
     useOnCallCalendarFeedAvailability();
   const notificationPermission: NotificationPermission =
@@ -448,6 +453,15 @@ export default function SettingsScreen(): React.JSX.Element {
     value: boolean,
   ): Promise<void> => {
     await criticalAlerts.setEnabled(value);
+    if (value) {
+      selectionFeedback();
+    }
+  };
+
+  const handleRingUntilAnsweredToggle: (
+    value: boolean,
+  ) => Promise<void> = async (value: boolean): Promise<void> => {
+    await ringUntilAnswered.setIsOn(value);
     if (value) {
       selectionFeedback();
     }
@@ -730,6 +744,30 @@ export default function SettingsScreen(): React.JSX.Element {
             onPress={() => {
               navigation.navigate("CriticalAlertSound");
             }}
+          />
+        ) : null}
+        {criticalAlerts.isSupported &&
+        criticalAlerts.isEnabled &&
+        ringUntilAnswered.isOn !== null ? (
+          <ListItem
+            testID="settings-row-ring-until-answered"
+            title="Ring Until Answered"
+            subtitle="A page keeps ringing until you open or dismiss it, for up to 10 minutes."
+            icon="repeat-outline"
+            accessibleContainer={false}
+            showChevron={false}
+            onPress={() => {
+              void handleRingUntilAnsweredToggle(!ringUntilAnswered.isOn);
+            }}
+            trailing={
+              <Switch
+                accessibilityLabel="Ring Until Answered"
+                accessibilityHint="Keep an urgent on-call page ringing until you open or dismiss it."
+                value={ringUntilAnswered.isOn}
+                onValueChange={handleRingUntilAnsweredToggle}
+                {...getSwitchColors(theme, ringUntilAnswered.isOn)}
+              />
+            }
           />
         ) : null}
         {canSendTestPage ? (

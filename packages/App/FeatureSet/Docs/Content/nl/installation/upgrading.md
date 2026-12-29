@@ -276,6 +276,10 @@ Teruggaan naar de release die u vóór een upgrade draaide, zet de code van OneU
 | Kubernetes met Helm | `helm rollback my-oneuptime` | De database, zoals de migratie-Job van de nieuwere release die achterliet, en elk persistent volume. | Wanneer de notities van een hoofdversie dat zeggen: zet de volumesnapshot of de PostgreSQL-back-up terug die u vóór de upgrade maakte. |
 | Kubernetes met Helm en CloudNativePG | `helm rollback my-oneuptime` | Het CloudNativePG-cluster en de gegevens ervan: de chart verwijdert zijn `Cluster` nooit. | Wanneer de notities van een hoofdversie dat zeggen: CloudNativePG zet een volumesnapshot terug als een nieuw cluster dat ervan start (`bootstrap.recovery`). |
 
+Een release die het volgende nog niet kent, behandelt het anders. Regel dit voordat u teruggaat:
+
+- **Overschrijvingen op één bereikbaarheidsschema** gelden in een release vóór 19.1.0 voor elk beleid en elk schema: wie vervangt, krijgt alle oproepen van de afwezige persoon, en iemand die zonder vervanger wordt overgeslagen, wordt helemaal niet opgeroepen tot de overschrijving eindigt. Verwijder onder **Overschrijvingen** van elk schema de overschrijvingen die nog niet zijn geëindigd, en voeg de overschrijvingen die u nog nodig hebt in plaats daarvan toe op een beleid.
+
 #### Teruggaan bij Docker Compose
 
 ```bash

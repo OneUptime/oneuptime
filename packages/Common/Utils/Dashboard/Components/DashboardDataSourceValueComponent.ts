@@ -14,6 +14,10 @@ import {
 import DashboardComponentType from "../../../Types/Dashboard/DashboardComponentType";
 import { getWidgetMinimumSize } from "../../../Types/Dashboard/DashboardWidgetMinimumSize";
 import { DATA_SOURCE_REDUCE_DROPDOWN_OPTIONS } from "./DashboardDataSourceShared";
+import {
+  getStatusMonitorArgument,
+  getValueMappingsArgument,
+} from "./DashboardWidgetStateArguments";
 
 const DisplaySection: ComponentArgumentSection = {
   name: "Display Options",
@@ -127,6 +131,8 @@ export default class DashboardDataSourceValueComponentUtil extends DashboardBase
         isAdvanced: true,
         section: ThresholdsSection,
       },
+      getValueMappingsArgument({ sectionOrder: 3 }),
+      getStatusMonitorArgument({ sectionOrder: 4 }),
     ];
   }
 }

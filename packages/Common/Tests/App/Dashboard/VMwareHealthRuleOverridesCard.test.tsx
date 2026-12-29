@@ -38,6 +38,7 @@ interface CapturedTableProps {
   id: string;
   name: string;
   singularName: string;
+  pluralName: string;
   isDeleteable: boolean;
   isEditable: boolean;
   isCreateable: boolean;
@@ -162,7 +163,7 @@ describe("the Overrides card", () => {
 
     expect(props.id).toBe(VMWARE_HEALTH_RULE_OVERRIDES_TABLE_ID);
     expect(props.cardProps).toEqual({
-      title: "Overrides",
+      title: "Overrides (health rules)",
       description:
         "Rules of their own for a vCenter, cluster, ESXi host or VM, such as a lab vCenter or a cluster meant to run hot. The most specific one wins.",
     });
@@ -173,12 +174,19 @@ describe("the Overrides card", () => {
     expect(props.isCreateable).toBe(true);
     expect(props.createVerb).toBe("Add");
     /*
-     * Named by a key of its own: the bare "Override" is an on-call cover
-     * ("Vertretung" in German), which its delete dialog would say.
+     * Named by keys of their own: the bare "Override" and "Overrides" are
+     * on-call covers ("Vertretung" in German), which its delete dialog and
+     * its title would say.
      */
     expect(props.singularName).toBe("Override (health rule)");
-    expect(MEANING_KEYS).toContain(props.singularName);
-    expect(getWordOfMeaningKey(props.singularName)).toBe("Override");
+    expect(props.pluralName).toBe("Overrides (health rules)");
+    for (const [key, word] of [
+      [props.singularName, "Override"],
+      [props.pluralName, "Overrides"],
+    ] as Array<[string, string]>) {
+      expect(MEANING_KEYS).toContain(key);
+      expect(getWordOfMeaningKey(key)).toBe(word);
+    }
     expect(props.isDeleteable).toBe(true);
     // An override is changed in its own dialog, never in the table's form.
     expect(props.isEditable).toBe(false);

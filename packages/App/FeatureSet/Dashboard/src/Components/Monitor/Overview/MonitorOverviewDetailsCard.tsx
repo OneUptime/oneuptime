@@ -4,6 +4,8 @@ import {
   canReadMonitorDevice,
   getMonitorNetworkDeviceFormField,
 } from "../MonitorNetworkDeviceField";
+import MonitorTemplateElement from "../MonitorTemplateElement";
+import { canReadTemplateOfMonitor } from "../TemplateChange/DiffersFromTemplateNotice";
 import {
   MONITOR_SITE_FIELD_TITLE,
   canReadMonitorSite,
@@ -11,8 +13,6 @@ import {
 } from "../MonitorSiteField";
 import useIsMonitorSiteOffered from "../useIsMonitorSiteOffered";
 import NetworkSiteElement from "../../NetworkSite/NetworkSiteElement";
-import MonitorTemplateElement from "../MonitorTemplateElement";
-import { canReadTemplateOfMonitor } from "../TemplateChange/DiffersFromTemplateNotice";
 import AppLink from "../../AppLink/AppLink";
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";

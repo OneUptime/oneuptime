@@ -11,13 +11,13 @@ import UserOverrideUtil, {
  * PROVENANCE: the two facts a screen needs before it can honestly describe a
  * substitution, and which the engine used to drop on the floor.
  *
- * 1. WHICH override produced a segment - global, or scoped to one policy.
- *    Without it a renderer can say "Bob is covering Alice" but not whether that
- *    holds for the policy the reader actually cares about. A scoped override
- *    re-routes exactly one policy's alerts; every OTHER policy escalating to
- *    the same schedule still pages Alice. Presenting the two identically is the
- *    difference between "you are covered" and "you are covered for one of your
- *    four policies".
+ * 1. WHICH override produced a segment - global, or scoped to one policy, or
+ *    to this one schedule. Without it a renderer can say "Bob is covering
+ *    Alice" but not whether that holds for the policy the reader actually cares
+ *    about. An override on a policy re-routes exactly one policy's alerts;
+ *    every OTHER policy escalating to the same schedule still pages Alice.
+ *    Presenting the two identically is the difference between "you are
+ *    covered" and "you are covered for one of your four policies".
  *
  * 2. That an override window stays its OWN shift. The default grouping folds
  *    consecutive segments of the same user together, and a shift inherits
@@ -27,6 +27,7 @@ import UserOverrideUtil, {
  */
 
 const POLICY_ID: string = "policy-database-oncall";
+const SCHEDULE_ID: string = "schedule-secondary";
 
 function at(hours: number, minutes: number = 0): Date {
   return new Date(2026, 0, 1, hours, minutes, 0, 0);
@@ -52,6 +53,7 @@ function record(data: {
   startHour: number;
   endHour: number;
   policyId?: string | null | undefined;
+  scheduleId?: string | undefined;
 }): UserOverrideRecord {
   return {
     overrideUserId: data.from,
@@ -60,6 +62,7 @@ function record(data: {
     endsAt: at(data.endHour),
     onCallDutyPolicyId:
       data.policyId === undefined ? null : (data.policyId as string | null),
+    onCallDutyPolicyScheduleId: data.scheduleId,
   };
 }
 
@@ -96,6 +99,35 @@ describe("OverrideEventMeta carries the override's policy scope", () => {
      * === null` checks that silently fail for the undefined case and render the
      * scoped wording for a global override.
      */
+    expect(meta!.onCallDutyPolicyId).toBeNull();
+    expect(meta!.onCallDutyPolicyScheduleId).toBeNull();
+  });
+
+  // #16273: "This schedule" on the screens, never "All policies".
+  test("a SCHEDULE-SCOPED override stamps that schedule's id, and no policy", () => {
+    const events: Array<CalendarEvent> =
+      UserOverrideUtil.applyOverridesToEvents({
+        events: [event("A", 8, 14)],
+        overrides: [
+          record({ from: "A", to: "GLOBAL", startHour: 9, endHour: 13 }),
+          record({
+            from: "A",
+            to: "SCOPED",
+            startHour: 9,
+            endHour: 13,
+            scheduleId: SCHEDULE_ID,
+          }),
+        ],
+        currentOnCallDutyPolicyId: POLICY_ID,
+        currentOnCallDutyPolicyScheduleId: SCHEDULE_ID,
+      });
+
+    const segment: CalendarEvent = overriddenSegment(events);
+    const meta: OverrideEventMeta | null =
+      UserOverrideUtil.getOverrideMeta(segment);
+
+    expect(segment.title).toBe("SCOPED");
+    expect(meta!.onCallDutyPolicyScheduleId).toBe(SCHEDULE_ID);
     expect(meta!.onCallDutyPolicyId).toBeNull();
   });
 

@@ -14,6 +14,7 @@ futures.workspace = true
 oracledb.workspace = true
 ou-database-agent.workspace = true
 ou-http-kit.workspace = true
+ou-runtime.workspace = true
 ou-tls.workspace = true
 parking_lot.workspace = true
 percent-encoding.workspace = true
@@ -21,9 +22,6 @@ serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 url.workspace = true
-
-[target.'cfg(unix)'.dependencies]
-rustix.workspace = true
 
 [dev-dependencies]
 async-trait.workspace = true

@@ -3,6 +3,8 @@
 mod beside;
 mod boot_warnings;
 mod datastores;
+#[cfg(target_os = "linux")]
+mod memory;
 mod migrate;
 mod migrations_at_start;
 mod ops;

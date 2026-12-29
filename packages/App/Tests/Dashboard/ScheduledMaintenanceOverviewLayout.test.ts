@@ -582,10 +582,8 @@ describe("scheduled maintenance overview: affected resources", () => {
 
 describe("scheduled maintenance feed", () => {
   test("writes its notes in the event's Notes page composer, not a form of its own", () => {
-    expect(feed).toContain(
-      'const noteActions: FeedNoteActions = useFeedNoteActions({ keyPrefix: "scheduled-maintenance",',
-    );
-    expect(feed).toContain("{noteActions.dialog}");
+    expect(feed).toContain("composer={props.noteComposer}");
+    expect(page).toContain("noteComposer={noteComposer.composer}");
     // The old modal forms, their misspelt ids and borrowed copy are gone.
     expect(feed).not.toContain("<ModelFormModal");
     expect(feed).not.toContain("scheduledMaintenancet");

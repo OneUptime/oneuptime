@@ -27,7 +27,8 @@ use ou_domain_incidents::readiness::digest::{
     run_weekly_readiness_digest, WEEKLY_READINESS_DIGEST,
 };
 use ou_domain_incidents::readiness::{
-    assess, of_member, summary, DomainPagingMethods, PersonReadiness, ReadinessFacts, Status,
+    assess, of_member, summary, DomainPagingMethods, PersonReadiness, ReachedVia, ReadinessFacts,
+    Status,
 };
 use ou_domain_incidents::state::{
     IncidentsDomainState, IncidentsSharedParts, ProjectReadinessSettings, ReferenceAiDraftProvider,
@@ -572,6 +573,85 @@ async fn owners_are_told_who_on_call_cannot_be_paged_and_why() -> TestResult {
     registry.resolve(spec).execute(spec, &context).await?;
     assert!(run_owed_notices(&registry, &pool).await?.is_empty());
     assert!(mailbox.0.lock().is_empty());
+    Ok(())
+}
+
+/// Whoever covers for somebody is checked for each policy whose pages come to them: one who covers
+/// on a schedule for every policy that pages it, whichever they are, one who covers on a policy for
+/// that one, and one who covers everywhere for all. Not once the cover is over (#16273).
+#[tokio::test]
+async fn whoever_covers_is_checked_for_the_policies_whose_pages_they_take() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = project(&pool).await?;
+    let named = |name: &str| json!({ "name": name, "slug": name.to_lowercase() });
+    let schedule = "OnCallDutyPolicySchedule";
+    let nights = project.row(schedule, named("Nights")).await?;
+    let weekends = project.row(schedule, named("Weekends")).await?;
+    let search = project.row("OnCallDutyPolicy", named("Search")).await?;
+    let pages = async |policy: Uuid, rule: Uuid, schedule: Uuid| -> TestResult {
+        let attached = json!({
+            "onCallDutyPolicyId": policy,
+            "onCallDutyPolicyEscalationRuleId": rule,
+            "onCallDutyPolicyScheduleId": schedule,
+        });
+        let table = "OnCallDutyPolicyEscalationRuleSchedule";
+        project.row(table, attached).await?;
+        Ok(())
+    };
+    pages(project.policy, project.rule, nights).await?;
+    let level = json!({ "onCallDutyPolicyId": search, "name": "Level 1", "order": 1 });
+    let of_search = project.row("OnCallDutyPolicyEscalationRule", level).await?;
+
+    let away = project.person("Away", true).await?;
+    let now = Utc::now();
+    for (name, scope, until) in [
+        ("Everywhere", None, 1),
+        ("Nights", Some(("onCallDutyPolicyScheduleId", nights)), 1),
+        ("Over", Some(("onCallDutyPolicyScheduleId", nights)), -1),
+        ("Search", Some(("onCallDutyPolicyId", search)), 1),
+        (
+            "Weekends",
+            Some(("onCallDutyPolicyScheduleId", weekends)),
+            1,
+        ),
+    ] {
+        let cover = project.person(name, true).await?;
+        let mut data = json!({
+            "overrideUserId": away,
+            "routeAlertsToUserId": cover,
+            "startsAt": now - ChronoDuration::days(2),
+            "endsAt": now + ChronoDuration::days(until),
+        });
+        if let Some((column, id)) = scope {
+            data[column] = json!(id);
+        }
+        project.row("OnCallDutyPolicyUserOverride", data).await?;
+    }
+
+    let store = PgOnCallStore::new(pool.clone(), String::new(), None);
+    let project_id = project.id.to_string();
+    let checked = async |policy: Option<Uuid>| -> TestResult<Vec<String>> {
+        let policy = policy.map(|policy| policy.to_string());
+        let checked = summary(&store, &project_id, policy.as_deref(), now).await?;
+        let people = checked.people.into_iter().map(|person| {
+            assert_eq!(person.reached_via, [ReachedVia::Override]);
+            person.user_name
+        });
+        Ok(people.collect())
+    };
+    assert_eq!(
+        checked(Some(project.policy)).await?,
+        ["Everywhere", "Nights"]
+    );
+    assert_eq!(checked(Some(search)).await?, ["Everywhere", "Search"]);
+    // Nights is on Search too from now on, and the cover on it with it.
+    pages(search, of_search, nights).await?;
+    assert_eq!(
+        checked(Some(search)).await?,
+        ["Everywhere", "Nights", "Search"]
+    );
+    // No policy pages Weekends: nobody is paged for covering there.
+    assert_eq!(checked(None).await?, ["Everywhere", "Nights", "Search"]);
     Ok(())
 }
 

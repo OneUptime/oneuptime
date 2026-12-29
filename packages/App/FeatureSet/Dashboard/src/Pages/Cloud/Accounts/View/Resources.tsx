@@ -233,7 +233,7 @@ const CloudAccountResources: FunctionComponent<
                   </AppLink>
                   {where ? (
                     <div
-                      className="max-w-[18rem] text-xs text-gray-500 truncate"
+                      className="max-w-[18rem] text-xs text-gray-500 truncate [td_&]:rtl:[margin-left:auto]"
                       title={where}
                       data-testid="cloud-account-resource-where"
                     >

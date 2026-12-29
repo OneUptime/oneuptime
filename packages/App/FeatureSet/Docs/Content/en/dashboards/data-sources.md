@@ -79,7 +79,7 @@ Edit a dashboard, click **Add Widget** and pick a widget of the External Data So
 - Pick the **Data Source** and write the **Query**. The editor names the query language and shows an example for the type.
 - On a chart, **Add Query** overlays more queries on the same axes, and **Legend (optional)** names each series from its labels: `{{instance}} — errors` writes the series' `instance` label in front.
 - On a value or a gauge, **Reduce** turns the points into one number: the last value (the default), the first, the average, the sum, the minimum or the maximum. **Unit** adds a suffix, and scales the known ones: `Bytes` reads as 1.5 MB, `ms` as 2.4 s.
-- On a table, any read-only query works, and its rows show as they come back.
+- On a table, any read-only query works, and its rows show as they come back. Under **Columns**, untick a column to hide it, drag the columns into the order you want, and open one to name it, to set the decimals and the unit of its numbers, or to color them by thresholds or [value mappings](/docs/dashboards/widgets#value-mappings). A hidden column still sorts the rows. A new table hides the `timestamp` column of a PromQL query, which is the same on every row.
 
 ## Write a query
 

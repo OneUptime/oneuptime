@@ -29,6 +29,13 @@ const SCHEDULE_ID: &str = "onCallDutyPolicyScheduleId";
 /// What a list is asked: its query, its select and its limit.
 type Asked = (Map<String, Value>, Map<String, Value>, u32);
 
+/// The policies and the schedules that some overrides are for, by their ids in lower case.
+#[derive(Default)]
+pub(super) struct OverrideScopes {
+    pub(super) policies: BTreeSet<String>,
+    pub(super) schedules: BTreeSet<String>,
+}
+
 /// What one caller reaches in one project.
 pub(super) struct CallerReach {
     service: Arc<PgService>,
@@ -152,23 +159,37 @@ impl CallerReach {
             .await
     }
 
-    /// The policies whose own overrides, of `overrides`, the list of overrides finds for the
-    /// caller, by their ids in lower case: none for one who may read no policy at all. An
-    /// override on a policy is read as the policy is, so one of them answers for all.
-    pub(super) async fn policies_of_overrides_read(
+    /// The policies and the schedules whose own overrides, of `overrides`, the list of overrides
+    /// finds for the caller: none for one who may read no policy at all. An override on a policy
+    /// is read as the policy is, and one on a schedule as the schedule is, so one of them answers
+    /// for all.
+    pub(super) async fn scopes_of_overrides_read(
         &self,
         overrides: &[StoredUserOverride],
-    ) -> Result<BTreeSet<String>, DomainError> {
-        let mut one_of = BTreeMap::new();
+    ) -> Result<OverrideScopes, DomainError> {
+        let mut of_policies = BTreeMap::new();
+        let mut of_schedules = BTreeMap::new();
         for item in overrides {
-            if let Some(policy) = &item.record.on_call_duty_policy_id {
-                one_of.insert(policy.to_lowercase(), item.id.to_lowercase());
+            let id = item.id.to_lowercase();
+            if let Some(schedule) = item.record.schedule_id() {
+                of_schedules.insert(schedule.to_lowercase(), id);
+            } else if let Some(policy) = item.record.policy_id() {
+                of_policies.insert(policy.to_lowercase(), id);
             }
         }
-        let asked = one_of.values().cloned().collect();
-        let read = none_if_refused(self.read(&ONCALL_USER_OVERRIDE_MODEL, asked).await)?;
-        one_of.retain(|_, id| read.contains(id));
-        Ok(one_of.into_keys().collect())
+        let asked = of_policies.values().chain(of_schedules.values()).cloned();
+        let read = self
+            .read(&ONCALL_USER_OVERRIDE_MODEL, asked.collect())
+            .await;
+        let read = none_if_refused(read)?;
+        let of_those_read = |mut one_of: BTreeMap<String, String>| {
+            one_of.retain(|_, id| read.contains(id));
+            one_of.into_keys().collect()
+        };
+        Ok(OverrideScopes {
+            policies: of_those_read(of_policies),
+            schedules: of_those_read(of_schedules),
+        })
     }
 
     /// Refuses a save whose caller may not make the change `access` is about to every one of

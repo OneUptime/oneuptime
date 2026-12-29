@@ -8,7 +8,8 @@
 //! - a Chart's queries (`metricQueryConfig`, `metricQueryConfigs`), the threshold lines drawn
 //!   on each and its formulas; a Value's and a Gauge's query, its warning and critical
 //!   thresholds and a gauge's range; a Table's metric columns, their thresholds and unit, its
-//!   formula columns, the widget's filter and group-by, and its older queries;
+//!   formula columns, the widget's filter and group-by, and its older queries; the numbers a
+//!   Value's and a column's value mappings are about;
 //! - an SLO's metric (`metricQueryConfig`): its name, and a histogram's good value 60 times
 //!   what it was. Its filters are text: one that names a response code keeps it where it is,
 //!   and a Cosmos DB account's latency is chosen by what the account its filter names
@@ -76,6 +77,18 @@ fn thresholds_on(root: &Value, holder: &Path, keys: &[&str]) -> Vec<ThresholdSlo
 /// A query's own threshold lines, as a chart draws them (`queryThresholds`).
 fn query_thresholds(root: &Value, query: &Path) -> Vec<ThresholdSlot> {
     thresholds_on(root, query, &["warningThreshold", "criticalThreshold"])
+}
+
+/// The numbers the value mappings of a widget, or of a table's column, are about (#22006):
+/// compared with the metric's values as thresholds are (`valueMappingThresholds`). A mapping's
+/// word is no number, and stays.
+fn value_mapping_thresholds(root: &Value, holder: &Path) -> Vec<ThresholdSlot> {
+    holder
+        .key("valueMappings")
+        .records_of(root, "mappings")
+        .iter()
+        .flat_map(|mapping| thresholds_on(root, mapping, &["value", "from", "to"]))
+        .collect()
 }
 
 /// The query configs of a widget's `keys`, in order, each a query of its own (`queriesOf`).
@@ -175,6 +188,9 @@ fn read_table_columns(root: &Value, args: &Path) -> Vec<RetiredCloudMetricRead> 
         if kind_of(column) != TABLE_METRIC_COLUMN {
             continue;
         }
+        let mut thresholds =
+            thresholds_on(root, &column.key("thresholds"), &["warning", "critical"]);
+        thresholds.extend(value_mapping_thresholds(root, column));
         reads.push(RetiredCloudMetricRead {
             metric,
             metric_variable: variable_of(column),
@@ -184,7 +200,7 @@ fn read_table_columns(root: &Value, args: &Path) -> Vec<RetiredCloudMetricRead> 
             split_by: split_by.clone(),
             aggregation: column.field(root, "aggregation").cloned(),
             legend_unit: Some(Slot::new(column.clone(), "unit")),
-            thresholds: thresholds_on(root, &column.key("thresholds"), &["warning", "critical"]),
+            thresholds,
             formulas: formulas.clone(),
             filter_words: Vec::new(),
         });
@@ -209,7 +225,11 @@ fn read_component(root: &Value, component: &Path) -> Vec<RetiredCloudMetricRead>
             root,
             &args,
             &["metricQueryConfig"],
-            |query| with_args(query, &["warningThreshold", "criticalThreshold"]),
+            |query| {
+                let mut thresholds = with_args(query, &["warningThreshold", "criticalThreshold"]);
+                thresholds.extend(value_mapping_thresholds(root, &args));
+                thresholds
+            },
             &[],
         ),
         GAUGE => read_queries(
@@ -732,6 +752,40 @@ mod tests {
         assert_eq!(args.get("criticalThreshold"), None);
     }
 
+    #[test]
+    fn the_numbers_a_value_s_mappings_are_about_move_with_its_thresholds_and_its_words_stay() {
+        let mut value = board(vec![component(
+            "Value",
+            json!({
+                "metricQueryConfig": query(PUBSUB_PUBLISH_OPERATIONS_METRIC),
+                "valueMappings": {
+                    "mappings": [
+                        { "match": "Value", "value": "2", "text": "Two" },
+                        { "match": "Range", "from": 0, "to": 1.5, "color": "#16a34a" },
+                        { "match": "Range", "from": 4, "text": "Busy" },
+                        { "match": "Value", "value": "failed", "text": "Failed" },
+                        { "match": "NoData", "text": "Quiet" },
+                    ],
+                    "isValueShown": true,
+                },
+            }),
+        )]);
+        move_board(&mut value, None);
+        assert_eq!(
+            args_of(&value, 0)["valueMappings"],
+            json!({
+                "mappings": [
+                    { "match": "Value", "value": "120", "text": "Two" },
+                    { "match": "Range", "from": 0, "to": 90, "color": "#16a34a" },
+                    { "match": "Range", "from": 240, "text": "Busy" },
+                    { "match": "Value", "value": "failed", "text": "Failed" },
+                    { "match": "NoData", "text": "Quiet" },
+                ],
+                "isValueShown": true,
+            })
+        );
+    }
+
     fn table(extra: Value) -> Value {
         let mut args = json!({
             "tableTitle": "Topics",
@@ -746,6 +800,7 @@ mod tests {
                     "aggregation": "Avg",
                     "unit": "1/s",
                     "thresholds": { "warning": 2, "critical": 4, "direction": "HigherIsWorse" },
+                    "valueMappings": { "mappings": [{ "match": "Range", "from": 5, "to": 6 }] },
                 },
                 { "id": "c2", "variable": "b", "header": "Share", "kind": "Formula", "formula": "a / 2" },
             ],
@@ -772,6 +827,7 @@ mod tests {
                 "metricName": PUBSUB_MESSAGES_PUBLISHED_METRIC,
                 "aggregation": "Avg",
                 "thresholds": { "warning": 120, "critical": 240, "direction": "HigherIsWorse" },
+                "valueMappings": { "mappings": [{ "match": "Range", "from": 300, "to": 360 }] },
             })
         );
         assert_eq!(columns[1]["formula"], "(a / 60) / 2");

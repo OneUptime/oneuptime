@@ -109,11 +109,11 @@ user that cannot read its volume.
 {{- /*
 The user and group each image's processes run as, from the image itself:
 
-  node        OneUptime's Rust App (rust/Dockerfile.app) and SIP Voice Gateway
-              (rust/Dockerfile.sip-voice-gateway), which keep the uid and gid
-              their Node.js images ran as, 1000, the Home, test and
-              test-server images (USER node), and the E2E image, which starts
-              as root and has the same node user.
+  node        OneUptime's Rust App (rust/Dockerfile.app), SIP Voice Gateway
+              (rust/Dockerfile.sip-voice-gateway), test and test-server
+              images, which keep the uid and gid their Node.js images ran as,
+              1000, the Home image (USER node), and the E2E image, which
+              starts as root and has the same node user.
   runner      the global Runner (rust/Dockerfile.runner), as 1000 too.
   probe       the Rust Probe (rust/Dockerfile.probe), as 65532.
   kubectl     the image the chart's kubectl Jobs run (_kubectl.tpl): the

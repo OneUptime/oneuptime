@@ -188,9 +188,15 @@ jest.mock(
   () => {
     return {
       __esModule: true,
-      default: (props: unknown): React.ReactElement => {
+      default: (props: {
+        noteComposer?: React.ReactElement | null;
+      }): React.ReactElement => {
         feedRenderMock(props);
-        return React.createElement("div", { "data-testid": "feed" });
+        return React.createElement(
+          "div",
+          { "data-testid": "feed" },
+          props.noteComposer,
+        );
       },
     };
   },
@@ -3204,7 +3210,7 @@ describe("Scheduled maintenance overview page", () => {
   });
 
   describe("hero Post Update and ongoing progress bar (issue #11994)", () => {
-    test("wires 1-click Post Update into the Maintenance hero secondaryActions and opens the shared composer with Public/Private switcher", async () => {
+    test("Post Update in the header opens the composer at the top of the feed, on a public note, with a private one a press away", async () => {
       jest
         .spyOn(PermissionUtil, "getAllPermissions")
         .mockReturnValue([Permission.ProjectOwner]);
@@ -3250,15 +3256,20 @@ describe("Scheduled maintenance overview page", () => {
         postUpdateAction?.onClick();
       });
 
+      const composer: HTMLElement = within(
+        screen.getByTestId("feed"),
+      ).getByTestId("note-composer");
+
+      expect(screen.queryByRole("dialog")).toBeNull();
       expect(
-        await screen.findByTestId("hero-post-update-visibility-switcher"),
+        within(composer).getByRole("button", { name: "Public", pressed: true }),
       ).toBeInTheDocument();
       expect(
-        screen.getByTestId("hero-post-update-public-toggle"),
-      ).toHaveTextContent("Public Status Update");
-      expect(
-        screen.getByTestId("hero-post-update-private-toggle"),
-      ).toHaveTextContent("Private Note");
+        within(composer).getByRole("button", {
+          name: "Private",
+          pressed: false,
+        }),
+      ).toBeEnabled();
     });
 
     test("renders the live elapsed-vs-planned progress bar while the maintenance event is Ongoing", async () => {

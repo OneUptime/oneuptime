@@ -45,6 +45,16 @@ describe("the address a cloud resource was found by", () => {
     expect(line).toHaveAttribute("title", ENDPOINTS.join("\n"));
   });
 
+  test("breaks after its dots, so that what was typed stays in one piece", () => {
+    const { getByTestId } = draw("ec2");
+    const line: HTMLElement = getByTestId("cloud-resource-found-address");
+
+    expect(line.querySelector("wbr")?.nextSibling).toBe(
+      line.querySelector("mark"),
+    );
+    expect(line).toHaveTextContent(/^ip-10-0-1-23\.ec2\.internal$/);
+  });
+
   test("reads left to right on a page that reads right to left", () => {
     const { getByText } = draw("EC2.internal");
 

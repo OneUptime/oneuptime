@@ -61,13 +61,9 @@ const STATE_SENTENCE_KEY: string =
   "You do not have permission to change this incident's state.";
 const OWNING_TEAM: string = "Checkout SRE";
 
-// A private incident's locked Add Public Note, for a reader who may write a private note.
+// Why Public is locked in the composer of a private incident's feed.
 const PUBLIC_NOTE_REFUSAL: string =
   "This incident is private, so public notes cannot be added to it. Use a private note.";
-// The same, for one who may not: why, and no private note to go to.
-const PUBLIC_NOTE_REFUSAL_ALONE: string =
-  "This incident is private, so public notes cannot be added to it.";
-
 // The dark theme's class on the page's root element.
 const DARK_THEME_CLASS: RegExp = /(^|\s)dark(\s|$)/;
 
@@ -332,33 +328,27 @@ test.describe("a private incident a view-only team of the reader's owns (?privat
     );
   });
 
-  test("no note goes on it: a private note takes a team that owns it, a public note no private incident", async ({
+  test("no note goes on it: its feed has no composer, and Post Update is locked, saying why", async ({
     page,
   }: {
     page: Page;
   }) => {
     await openIncident(page, MAINTAINERS_CASE);
 
-    await card(page, "Incident Feed")
-      .getByTestId("feed-actions-button")
-      .click();
-    for (const action of ["Add Public Note", "Add Private Note"]) {
-      await expect(
-        page.getByRole("menuitem", { name: action, exact: true }),
-      ).toHaveAttribute("aria-disabled", "true");
-    }
+    await expect(card(page, "Incident Feed")).toBeVisible();
+    await expect(page.getByTestId("note-composer-prompt")).toHaveCount(0);
 
     /*
-     * Add Public Note says why, and - since no private note goes on it
-     * either - does not send the reader to one: "Use a private note." over
-     * a locked Add Private Note was a dead end.
+     * A private note takes a team that owns the incident, and a public one
+     * no private incident: the lock says the first, never "Use a private
+     * note." to someone who may not write one.
      */
-    await expect(
-      page.getByRole("menuitem", { name: "Add Public Note", exact: true }),
-    ).toHaveAccessibleDescription(PUBLIC_NOTE_REFUSAL_ALONE);
-    await expect(
-      page.getByRole("menuitem", { name: "Add Private Note", exact: true }),
-    ).toHaveAccessibleDescription(
+    expect(
+      await tooltipOf(
+        page,
+        hero(page).getByTestId("incident-post-update-btn-disabled-wrapper"),
+      ),
+    ).toBe(
       `You do not have permission to create this Incident Internal Note. ${why("en")}`,
     );
   });
@@ -425,15 +415,19 @@ test.describe("a private incident a view-only team of the reader's owns (?privat
     }
     await expect(whatHappenedEdit(page)).toBeEnabled();
 
-    // A private note goes on it, and a locked Add Public Note says to use one.
-    await card(page, "Incident Feed")
-      .getByTestId("feed-actions-button")
+    // A private note goes on it, and Public is locked beside it, saying so.
+    await expect(page.getByTestId("feed-add-public-note")).toHaveCount(0);
+    await page
+      .getByTestId("note-composer-prompt")
+      .getByRole("button")
+      .first()
       .click();
+    await expect(page.getByTestId("note-audience-private")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
     await expect(
-      page.getByRole("menuitem", { name: "Add Private Note", exact: true }),
-    ).not.toHaveAttribute("aria-disabled", "true");
-    await expect(
-      page.getByRole("menuitem", { name: "Add Public Note", exact: true }),
+      page.getByTestId("note-audience-public"),
     ).toHaveAccessibleDescription(PUBLIC_NOTE_REFUSAL);
 
     // OneUptime AI may be asked to acknowledge it, and to try fixing it again.

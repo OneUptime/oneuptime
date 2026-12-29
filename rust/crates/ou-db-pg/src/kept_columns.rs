@@ -527,7 +527,7 @@ pub(crate) fn query_narrowing(
         .as_deref()
         .and_then(|id| Uuid::parse_str(id.trim()).ok());
     let owned_by = |teams: BTreeSet<Uuid>| {
-        owned_records_condition(table, props, user, teams.into_iter().collect())
+        owned_records_condition(table, props, op, user, teams.into_iter().collect())
     };
     let mut predicates = Vec::new();
     for (readers, _) in compared

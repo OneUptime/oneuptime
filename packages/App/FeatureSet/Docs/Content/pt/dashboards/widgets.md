@@ -80,6 +80,24 @@ Os limites leem o número que a tabela mostra, então uma métrica de uso enviad
 
 Use-a para um detalhamento em vez de uma tendência: os hosts mais barulhentos, os erros por serviço, as requisições por endpoint.
 
+### Mapeamentos de valores
+
+Um número pode dizer o que significa. Em **Mapeamentos de valores**, nas configurações de um valor ou da coluna de uma tabela, indique como alguns dos seus valores aparecem: `DOWN` em vermelho para 101, verde de 0 a 80, ou `UNKNOWN` em cinza quando nada chega. Cada mapeamento vale para um destes três casos:
+
+- **Valor**: um número ou um texto, como 101 ou `failed`.
+- **Intervalo**: todos os números de um a outro, ambos incluídos. Deixe uma ponta vazia se não houver limite desse lado.
+- **Sem dados**: não há valor nenhum.
+
+Dê a ele um texto, uma cor ou os dois. Só com uma cor, o número fica, nessa cor. Um texto toma o lugar do número, a menos que você ative **Mostrar o valor ao lado do texto**. Assim como os limites, os mapeamentos leem o número que o widget mostra, e a cor de um mapeamento prevalece sobre a de um limite.
+
+Se dois corresponderem ao mesmo valor, vale o primeiro da lista; arraste-os para a ordem que quiser. Com intervalos de 0 a 80 e de 80 a 95, uma leitura de 80 está no primeiro.
+
+### Seguir um monitor
+
+Um número pode parecer normal enquanto aquilo que ele mede está fora do ar. Escolha um monitor em **Status do monitor**, nas configurações de um valor ou de um gráfico, e o widget avisa enquanto esse monitor não estiver operacional. Um valor mostra o status do monitor, como “Offline”, na cor do status, com o número ao lado. Um gráfico mostra o status ao lado do título e mantém suas linhas. Quando o monitor se recupera, o widget volta sozinho ao normal na sua próxima atualização.
+
+Quem não pode ver o monitor vê o widget sem o status.
+
 ## Texto, relógio e HTML
 
 Estes widgets não precisam de fonte de dados.
@@ -234,7 +252,7 @@ Os números estão na moeda em que Custos os mostra: aquela em que a maioria das
 
 ## Fontes de dados externas
 
-O grupo Fontes de dados externas desenha um **Gráfico**, um **Valor**, um **Medidor** ou uma **Tabela** a partir de um sistema que não pertence ao OneUptime: Prometheus, PostgreSQL, MySQL, SQL Server, ClickHouse, Loki, Elasticsearch ou qualquer API REST. Você conecta o sistema uma vez, depois escreve a consulta de cada widget na própria linguagem desse sistema. [Fontes de dados externas](/docs/dashboards/data-sources) mostra como.
+O grupo Fontes de dados externas desenha um **Gráfico**, um **Valor**, um **Medidor** ou uma **Tabela** a partir de um sistema que não pertence ao OneUptime: Prometheus, PostgreSQL, MySQL, SQL Server, ClickHouse, Loki, Elasticsearch ou qualquer API REST. Você conecta o sistema uma vez, depois escreve a consulta de cada widget na própria linguagem desse sistema. [Fontes de dados externas](/docs/dashboards/data-sources) mostra como. Um valor e uma tabela também aceitam [mapeamentos de valores](#mapeamentos-de-valores), e um valor e um gráfico podem [seguir um monitor](#seguir-um-monitor).
 
 ## Ordenar listas e tabelas
 
@@ -269,6 +287,8 @@ Um [painel público](/docs/dashboards/sharing) desenha a maioria dos widgets par
 
 - **Gráfico de registros**, **Gráfico de traços**, **Tabela de traços**, **Eventos de segurança**, **Fluxo de eventos de segurança**, **Funil**, **Retenção de usuários** e **Custo de nuvem** dizem, no lugar deles, que não estão disponíveis em painéis públicos.
 - Os widgets de Fontes de dados externas mostram os dados quando leem **Métricas deste projeto (PromQL)**, nunca as consultas. Um widget de fonte de dados externa fica totalmente fora de um painel público.
+- Um widget que [segue um monitor](#seguir-um-monitor) mostra aos visitantes o nome e a cor do status enquanto o monitor não estiver operacional, e nada mais sobre o monitor.
+- Uma coluna oculta em uma tabela do grupo Fontes de dados externas nunca é enviada aos visitantes, nem mesmo quando a tabela está ordenada por ela.
 
 ## Quando um widget não pode ser mostrado
 

@@ -9,28 +9,28 @@ import ObjectID from "Common/Types/ObjectID";
 import { MaterializedShiftJson } from "Common/Types/OnCallDutyPolicy/MaterializedShift";
 import UserOverrideAddAccessUtil, {
   UserOverrideAddAccess,
+  UserOverrideAddAccessRequest,
 } from "Common/Types/OnCallDutyPolicy/UserOverrideAddAccess";
 import { APP_API_URL } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 
 /*
- * THE POLICIES A SHORTCUT OFFERS WHERE A GLOBAL OVERRIDE IS REFUSED.
+ * THE POLICIES AN OVERRIDE ADDED FROM A SCHEDULE MAY GO ON.
  *
- * "Skip until..." on a person in a schedule layer and "Get cover" on an
- * upcoming shift add a global override - one on every on-call policy. For a
- * reader whose permission to add overrides covers only some policies
- * (GlobalUserOverrideLock), they offer instead the policies the server says
- * the reader may cover (Types/OnCallDutyPolicy/UserOverrideAddAccess), of
- * the ones the shortcut would reach: the policies that page through the
- * schedule, or through the shift. One override is added on each.
+ * A schedule's Overrides page, "Skip until..." on a person in one of its
+ * layers and "Get cover" on an upcoming shift offer the schedule itself
+ * first (ScheduleOverrideScopes), and the policies that page through it. A
+ * reader whose permission to add overrides covers only some policies and
+ * schedules (GlobalUserOverrideLock) is offered those the server says they
+ * may cover (Types/OnCallDutyPolicy/UserOverrideAddAccess).
  *
- * Only the server weighs which policies a permission limited to labels or
- * to owned policies reaches, so nothing here guesses: a policy is offered
- * when the server's answer names it, and on no other.
+ * Only the server weighs what a permission limited to labels or to owned
+ * records reaches, so nothing here guesses: a policy is offered when the
+ * server's answer names it, and on no other.
  */
 
-// An on-call policy a shortcut may offer, as the reader sees it named.
+// An on-call policy an override may go on, as the reader sees it named.
 export interface UserOverridePolicy {
   id: string;
   name: string;
@@ -44,26 +44,24 @@ const sameId: (a: string, b: string) => boolean = (
 };
 
 /*
- * Where the reader may add a user override in `projectId`: on which of
- * `onCallDutyPolicyIds`, and whether a global one
+ * Where the reader may add a user override in `projectId`: on which of the
+ * schedules and policies asked about, and whether a global one
  * (POST /on-call-duty-policy-user-override/add-access). Asked in the
- * project the policies belong to, which for Get cover is the shift's own -
- * the Upcoming shifts card lists every project's shifts. Throws what the
+ * project they belong to, which for Get cover is the shift's own - the
+ * Upcoming shifts card lists every project's shifts. Throws what the
  * server answered when it refused.
  */
-export const fetchUserOverrideAddAccess: (data: {
-  projectId: string;
-  onCallDutyPolicyIds: Array<string>;
-}) => Promise<UserOverrideAddAccess> = async (data: {
-  projectId: string;
-  onCallDutyPolicyIds: Array<string>;
-}): Promise<UserOverrideAddAccess> => {
+export const fetchUserOverrideAddAccess: (
+  data: UserOverrideAddAccessRequest & { projectId: string },
+) => Promise<UserOverrideAddAccess> = async (
+  data: UserOverrideAddAccessRequest & { projectId: string },
+): Promise<UserOverrideAddAccess> => {
   const response: HTTPResponse<JSONObject> | HTTPErrorResponse = await API.post(
     {
       url: URL.fromString(APP_API_URL.toString()).addRoute(
         "/on-call-duty-policy-user-override/add-access",
       ),
-      data: UserOverrideAddAccessUtil.requestToJSON(data.onCallDutyPolicyIds),
+      data: UserOverrideAddAccessUtil.requestToJSON(data),
       headers: { ...ModelAPI.getCommonHeaders(), tenantid: data.projectId },
     },
   );
@@ -171,7 +169,7 @@ export const getPoliciesToOffer: (data: {
 }): Array<UserOverridePolicy> => {
   return getDistinctPolicies(data.policies).filter(
     (policy: UserOverridePolicy): boolean => {
-      return UserOverrideAddAccessUtil.mayAddOn(data.access, policy.id);
+      return UserOverrideAddAccessUtil.mayAddOnPolicy(data.access, policy.id);
     },
   );
 };

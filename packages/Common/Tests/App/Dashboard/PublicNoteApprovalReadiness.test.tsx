@@ -583,13 +583,8 @@ describe("EventNoteComposer readiness notice", () => {
       <EventNoteComposer
         kind={incidentPublicKind}
         projectId={PROJECT_ID}
-        presentation={{
-          type: "inline",
-          isOpen: true,
-          onOpenChange: (): void => {
-            return undefined;
-          },
-        }}
+        isOpen={true}
+        onOpenChange={noop}
         onPosted={noop}
       />,
     );
@@ -623,13 +618,8 @@ describe("EventNoteComposer readiness notice", () => {
       <EventNoteComposer
         kind={incidentPublicKind}
         projectId={PROJECT_ID}
-        presentation={{
-          type: "inline",
-          isOpen: true,
-          onOpenChange: (): void => {
-            return undefined;
-          },
-        }}
+        isOpen={true}
+        onOpenChange={noop}
         onPosted={noop}
       />,
     );
