@@ -666,7 +666,9 @@ describe("a saved view of a filtered list", () => {
     view.query = query as never;
     view.sort = { name: SortOrder.Ascending } as never;
     view.itemsOnPage = 10;
-    view.columns = columns;
+    if (columns) {
+      view.columns = columns;
+    }
     views = [view];
   };
 
