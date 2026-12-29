@@ -94,9 +94,9 @@ import useRecordChannelLinks, {
 import usePassOnPage, {
   PassOnPageControls,
 } from "../../../Components/OnCallPolicy/PassOn/usePassOnPage";
-import useHeroPostUpdate, {
-  HeroPostUpdateControls,
-} from "../../../Components/EventNotes/useHeroPostUpdate";
+import useFeedNoteComposer, {
+  FeedNoteComposerControls,
+} from "../../../Components/EventNotes/useFeedNoteComposer";
 import { getDeclareIncidentFromAlertEpisodeAction } from "../../../Components/AlertEpisode/DeclareIncidentFromAlertEpisode";
 import { getAlertEpisodePrivateNoteKind } from "../../../Components/EventNotes/NoteKinds/AlertEpisodeNoteKinds";
 import { OnCallPageRecordType } from "Common/Types/OnCallDutyPolicy/OnCallPagePassOn";
@@ -385,8 +385,11 @@ const AlertEpisodeView: FunctionComponent<
     },
   });
 
-  // Hero "Add Note" action: parity with single Alert overview header.
-  const heroPostUpdate: HeroPostUpdateControls = useHeroPostUpdate({
+  /*
+   * Where a note about the episode is written, at the top of its feed, and
+   * the header's "Add Note" that opens it there, as on an alert.
+   */
+  const noteComposer: FeedNoteComposerControls = useFeedNoteComposer({
     actionId: "episode-post-update-btn",
     actionLabel: translationKey("Add Note"),
     privateNoteKind: getAlertEpisodePrivateNoteKind({
@@ -506,7 +509,7 @@ const AlertEpisodeView: FunctionComponent<
         secondaryActions={[
           ...(declareIncidentAction ? [declareIncidentAction] : []),
           ...passOn.actions,
-          ...heroPostUpdate.actions,
+          ...noteComposer.actions,
           ...getOpenInChatActions(channelLinks),
         ]}
         refreshToken={headerRefreshToken}
@@ -514,7 +517,7 @@ const AlertEpisodeView: FunctionComponent<
         states={alertStates}
         stateTimeline={episodeStateTimeline}
         onPostUpdate={
-          heroPostUpdate.canPostUpdate ? heroPostUpdate.openComposer : undefined
+          noteComposer.canPostUpdate ? noteComposer.openComposer : undefined
         }
         onActionComplete={async () => {
           // The change also moved the member alerts; reload what shows them.
@@ -531,7 +534,6 @@ const AlertEpisodeView: FunctionComponent<
         }}
       />
       {passOn.dialog}
-      {heroPostUpdate.dialog}
 
       {refreshError && (
         <div
@@ -700,6 +702,7 @@ const AlertEpisodeView: FunctionComponent<
           <AlertEpisodeFeedElement
             alertEpisodeId={modelId}
             refreshToken={contentRefreshToken}
+            noteComposer={noteComposer.composer}
             // Execute On-Call Policy follows where the episode stands.
             standing={timing.standing}
           />

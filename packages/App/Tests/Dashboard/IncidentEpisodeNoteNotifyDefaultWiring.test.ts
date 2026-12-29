@@ -134,7 +134,7 @@ describe("incident episode view page", () => {
 
   /*
    * Read from the current loaded episode rather than kept in its own state, so
-   * neither the hero composer nor the feed ever gets the previous episode's
+   * the note at the top of the feed never gets the previous episode's
    * setting: currentLoadedEpisode is null until loadedModelId matches the URL,
    * and the skeleton / error guards still sit before the feed.
    */
@@ -147,9 +147,9 @@ describe("incident episode view page", () => {
       source,
       "const notifyStatusPageSubscribersByDefault: boolean =",
     );
-    const heroPostUpdateAt: number = indexOfOrFail(
+    const noteComposerAt: number = indexOfOrFail(
       source,
-      "const heroPostUpdate: HeroPostUpdateControls = useHeroPostUpdate({",
+      "const noteComposer: FeedNoteComposerControls = useFeedNoteComposer({",
     );
     const loadingGuardAt: number = indexOfOrFail(
       source,
@@ -159,14 +159,18 @@ describe("incident episode view page", () => {
     const feedAt: number = indexOfOrFail(source, "<IncidentEpisodeFeedElement");
 
     expect(currentEpisodeAt).toBeLessThan(derived);
-    expect(derived).toBeLessThan(heroPostUpdateAt);
-    expect(heroPostUpdateAt).toBeLessThan(loadingGuardAt);
+    expect(derived).toBeLessThan(noteComposerAt);
+    expect(noteComposerAt).toBeLessThan(loadingGuardAt);
     expect(loadingGuardAt).toBeLessThan(errorGuardAt);
     expect(errorGuardAt).toBeLessThan(feedAt);
     expect(source).not.toContain("setNotifyStatusPageSubscribersByDefault");
   });
 
-  test("passes the default to the episode feed", () => {
+  test("builds the note its feed writes from that default", () => {
+    expect(source).toContain(
+      "publicNoteKind: getIncidentEpisodePublicNoteKind({ incidentEpisodeId: modelId, isNotifyingByDefault: notifyStatusPageSubscribersByDefault, isPrivate: !PrivateRecordPublicNotes.takesPublicNotes(currentLoadedEpisode), }),",
+    );
+
     const feed: string = extract(
       source,
       /<IncidentEpisodeFeedElement [\s\S]*?\/>/,
@@ -175,9 +179,7 @@ describe("incident episode view page", () => {
     expect(feed).not.toBe("");
     expect(feed).toContain("incidentEpisodeId={modelId}");
     expect(feed).toContain("refreshToken={contentRefreshToken}");
-    expect(feed).toMatch(
-      /notifyStatusPageSubscribersByDefault=\{ ?notifyStatusPageSubscribersByDefault ?\}/,
-    );
+    expect(feed).toContain("noteComposer={noteComposer.composer}");
   });
 
   test("does not hand the default to the state change header, which posts no public note", () => {
@@ -196,19 +198,9 @@ describe("incident episode feed public note", () => {
   const source: string = readSource(...FEED_FILE);
   const kinds: string = readSource(...KIND_FILE);
 
-  test("accepts the default as an optional prop that falls back to notifying", () => {
-    expect(source).toContain(
-      "notifyStatusPageSubscribersByDefault?: boolean | undefined;",
-    );
-    expect(source).toContain(
-      "const notifySubscribersByDefault: boolean = props.notifyStatusPageSubscribersByDefault ?? true;",
-    );
-  });
-
-  test("builds the dialog's public note from the episode's kind, with that default", () => {
-    expect(source).toContain(
-      'const noteActions: FeedNoteActions = useFeedNoteActions({ keyPrefix: "incident-episode", publicNoteKind: getIncidentEpisodePublicNoteKind({ incidentEpisodeId: props.incidentEpisodeId, isNotifyingByDefault: notifySubscribersByDefault, isPrivate: props.isPrivate, }), privateNoteKind: getIncidentEpisodePrivateNoteKind({ incidentEpisodeId: props.incidentEpisodeId, }),',
-    );
+  test("draws the page's composer, and asks nothing of the default itself", () => {
+    expect(source).toContain("composer={props.noteComposer}");
+    expect(source).not.toContain("notifyStatusPageSubscribersByDefault");
   });
 
   test("explains an unticked default with the shared episode description, never the incident's", () => {
@@ -318,7 +310,7 @@ describe("every dashboard form for an episode public note is covered", () => {
     );
   });
 
-  test("every page that shows the episode feed passes the default", () => {
+  test("one page shows the episode feed, the one that builds its composer", () => {
     const feedPages: Array<string> = sourceFiles.filter(
       (file: string): boolean => {
         return (
@@ -329,15 +321,6 @@ describe("every dashboard form for an episode public note is covered", () => {
     );
 
     expect(feedPages).toEqual(["Pages/Incidents/EpisodeView/Index.tsx"]);
-
-    for (const file of feedPages) {
-      const feed: string = extract(
-        readSource(file),
-        /<IncidentEpisodeFeedElement [\s\S]*?\/>/,
-      );
-
-      expect(feed).toContain("notifyStatusPageSubscribersByDefault=");
-    }
   });
 });
 
@@ -352,7 +335,7 @@ describe("the episode notify checkbox descriptions are translated", () => {
     PublicNoteSubscriberNotificationDefault.quietIncidentEpisodeDescription;
 
   const FORM_STRINGS: Array<string> = [
-    // The composer's, on the Public Notes tab and in the feed's dialog.
+    // The composer's, on the Public Notes tab and at the top of the feed.
     "Notify status page subscribers",
     "Subscribers will be notified about this update as soon as you post it.",
     "The update will appear on your status page without notifying subscribers.",

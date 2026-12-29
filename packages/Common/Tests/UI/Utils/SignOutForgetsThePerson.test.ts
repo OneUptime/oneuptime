@@ -102,6 +102,7 @@ const WIDGET_ID: string = "22222222-2222-4222-8222-222222222222";
 const PROJECT_ID: string = "33333333-3333-4333-8333-333333333333";
 const USER_ID: string = "44444444-4444-4444-8444-444444444444";
 const STATUS_PAGE_ID: string = "55555555-5555-4555-8555-555555555555";
+const INCIDENT_ID: string = "88888888-8888-4888-8888-888888888888";
 
 const THE_PERSONS_OWN: Record<string, string> = {
   // Who they are.
@@ -133,6 +134,10 @@ const THE_PERSONS_OWN: Record<string, string> = {
   cardRegistered: "true",
   "session-refreshed-at:dashboard": "1798761600000",
   ["backup-code-offer-skipped-at:" + USER_ID]: "1798761600000",
+  // A private note they started on an incident and have not posted (#21626).
+  ["oneuptime:event-note-draft:" +
+  [USER_ID, PROJECT_ID, "incidentId", INCIDENT_ID, "private"].join(":")]:
+    '{"note":"Rolling back 14.2","savedAt":1798761600000}',
   // How they read tables: theirs, and the next person finds them as drawn.
   ["TableColumnWidths." + USER_ID + ".monitors"]: '{"name":320}',
   ["TableDensity." + USER_ID]: '{"density":"compact"}',

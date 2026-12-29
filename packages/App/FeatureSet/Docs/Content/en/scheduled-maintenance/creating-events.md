@@ -127,7 +127,7 @@ Everything on the form can be changed on the event's own pages, except the three
 - **Public Notes** are updates for your customers: they are shown on the event's status pages, and each one can notify their subscribers with **Notify status page subscribers**.
 - **Private Notes** can be read only by the people who can see the event.
 
-Write one on the event's **Public Notes** or **Private Notes** page, or from the **Actions** menu of the **Scheduled Maintenance Feed** with **Add Public Note** or **Add Private Note**. The same menu runs a runbook with **Execute Runbook**. A note template fills in text your team writes often: see [Maintenance Rules & Settings](/docs/scheduled-maintenance/settings#note-templates).
+Write one on the event's **Public Notes** or **Private Notes** page, or at the top of the **Scheduled Maintenance Feed**; a note you start is kept until you post it. **Execute Runbook** on the same card runs a runbook. A note template fills in text your team writes often: see [Maintenance Rules & Settings](/docs/scheduled-maintenance/settings#note-templates).
 
 ## Create events from code
 

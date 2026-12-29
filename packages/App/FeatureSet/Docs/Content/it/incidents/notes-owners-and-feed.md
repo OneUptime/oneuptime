@@ -75,7 +75,7 @@ Lasciate **Avvisa gli iscritti della pagina di stato** spuntata per avvisare gli
 Fate clic su **Pubblica aggiornamento**, oppure premete Ctrl+Invio (⌘+Invio su un Mac). La nota compare in cima all'elenco, con un badge che segue la sua notifica.
 :::
 
-Lo stesso editor si apre in una finestra da **Aggiungi nota pubblica** nel menu **Azioni** del feed dell'incidente (vedete [Il feed dell'incidente](#il-feed-dellincidente)), quindi una nota si scrive allo stesso modo da entrambi i punti.
+Lo stesso editor si apre in cima al feed dell'incidente, nella pagina **Panoramica** dell'incidente (vedete [Il feed dell'incidente](#il-feed-dellincidente)), quindi una nota si scrive allo stesso modo da entrambi i punti.
 
 | Controllo                          | Scopo                                                                                                                                         |
 | ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -85,6 +85,8 @@ Lo stesso editor si apre in una finestra da **Aggiungi nota pubblica** nel menu 
 | **Allega**                         | File condivisi con gli iscritti sulla pagina di stato. Facoltativo.                                                                           |
 | **Pubblicata ora**                     | Quando la nota dice di essere stata pubblicata: il momento in cui la pubblicate, a meno che non scegliate qui un'ora precedente, nel vostro fuso orario attuale. |
 | **Avvisa gli iscritti della pagina di stato** | Casella di controllo. Attiva per impostazione predefinita, a meno che l'incidente non sia stato dichiarato senza avvisare gli iscritti — allora parte disattivata. Disattivatela per pubblicare in silenzio. |
+
+**Una nota iniziata resta conservata finché non la pubblicate.** Mentre scrivete, l'editor dice **Bozza salvata**: il vostro browser conserva il testo della nota, la sua ora di pubblicazione e la vostra scelta sugli iscritti, separatamente per ogni incidente e ogni tipo di nota. **Chiudi** richiude l'editor senza chiedere nulla, e potete lasciare la pagina o chiudere la scheda e riprendere da dove eravate, dal feed o dalla pagina delle note. La bozza scompare quando la pubblicate, quando scegliete **Elimina bozza**, quando vi disconnettete e, da sola, sette giorni dopo la vostra ultima modifica. I file aggiunti con **Allega** non vengono conservati: dopo aver ricaricato la pagina, aggiungeteli di nuovo.
 
 **Gli incidenti silenziosi restano silenziosi.** Se un incidente è stato dichiarato con **Notifica gli iscritti alla pagina di stato** disattivata (o come incidente privato), i suoi iscritti non ne sono mai stati informati, quindi una nota pubblica non dovrebbe essere la prima cosa che sentono. Su un incidente del genere la casella parte disattivata, con una riga sotto che spiega perché. Potete comunque spuntarla per avvisare gli iscritti di quella nota. Le note pubblicate senza una scelta esplicita seguono la stessa regola: le note da Slack e Microsoft Teams, i flussi di lavoro e le richieste API che omettono `shouldStatusPageSubscribersBeNotifiedOnNoteCreated`. Un `true` o un `false` espliciti vengono sempre mantenuti. Le note pubbliche sugli [eventi di manutenzione](/docs/status-pages/subscribers#eventi-di-manutenzione) e sugli [episodi di incidenti](/docs/status-pages/subscribers#episodi-degli-incidenti) seguono una regola simile, in base al fatto che l'evento o l'episodio stesso abbia avvisato gli iscritti alla sua creazione. Un incidente o un episodio privato non accetta alcuna nota pubblica.
 
@@ -99,7 +101,7 @@ Ogni nota mostra chi l'ha scritta, la sua ora di pubblicazione, il Markdown visu
 
 ## Pubblicare una nota privata
 
-**Note → Note private** è volutamente più semplice. È lo stesso editor, che dice **Privato · Solo chi può vedere questo incidente può leggerlo**, con la nota, **Modelli**, **Bozza con IA** e **Allega** per i file, che può aprire solo chi può leggere la nota. **Aggiungi nota privata** nel menu **Azioni** del feed dell'incidente lo apre in una finestra. Tramite l'API, le note private sono `/api/incident-internal-note`.
+**Note → Note private** è volutamente più semplice. È lo stesso editor, che dice **Privato · Solo chi può vedere questo incidente può leggerlo**, con la nota, **Modelli**, **Bozza con IA** e **Allega** per i file, che può aprire solo chi può leggere la nota. La riga **Scrivi una nota privata…** in cima al feed dell'incidente lo apre sul posto. Tramite l'API, le note private sono `/api/incident-internal-note`.
 
 Niente ora di pubblicazione, niente casella per gli iscritti — la nota viene marcata con l'ora in cui viene creata.
 
@@ -109,7 +111,7 @@ Entrambi i tipi di nota si scrivono nell'editor Markdown, che annida gli element
 
 Un incidente privato non è su nessuna pagina di stato e non avvisa nessun iscritto (vedi [Tenere un incidente fuori dalla pagina di stato](/docs/incidents/states-and-severities#tenere-un-incidente-fuori-dalla-pagina-di-stato)), quindi una nota pubblica su di esso non raggiungerebbe nessuno di coloro per cui è stata scritta. OneUptime non la offre:
 
-- **La sua pagina delle note pubbliche** dice «Questo incidente è privato, quindi non è possibile aggiungervi note pubbliche. Usa una nota privata.» al posto dell'editor, con un pulsante **Aggiungi nota privata** che apre le sue note private. **Aggiungi nota pubblica** nel menu **Azioni** del feed è bloccato e dice lo stesso.
+- **La sua pagina delle note pubbliche** dice «Questo incidente è privato, quindi non è possibile aggiungervi note pubbliche. Usa una nota privata.» al posto dell'editor, con un pulsante **Aggiungi nota privata** che apre le sue note private. Nell'editor in cima al suo feed, **Pubblico** è bloccato e dice lo stesso.
 - **Quando se ne cambia lo stato**, la finestra di dialogo raccoglie una nota privata sotto **Aggiungi una nota privata** al posto di quella pubblica e non chiede nulla sugli iscritti. L'azione di massa **Cambia stato** aggiunge la sua nota come nota privata a ogni incidente privato che sposta e non avvisa nessuno al riguardo.
 - **In Slack e Microsoft Teams**, un 📣 o 📢 su un messaggio del suo canale salva il messaggio come nota privata, e la conferma dice perché.
 - **Tramite l'API, i flussi di lavoro e OneUptime AI**, una nota pubblica su di esso viene rifiutata con la stessa frase, e un cambio di stato inviato con una nota pubblica viene rifiutato per intero, quindi lo stato non cambia. I promemoria delle note pubbliche di una regola SLA aspettano che torni pubblico; i suoi promemoria privati vengono pubblicati come sempre.
@@ -140,7 +142,7 @@ Leggere una nota tramite l'API, Terraform o un flusso di lavoro elenca solo gli 
 
 ## Generare una nota con l'IA
 
-L'editor ha un pulsante **Bozza con IA**, su entrambe le pagine delle note e nelle finestre **Aggiungi nota pubblica** e **Aggiungi nota privata** del feed. Invia l'incidente al [provider LLM](/docs/ai/llm-provider) del vostro progetto e mette il Markdown generato nella nota, dove lo modificate prima di pubblicarlo — nulla viene pubblicato automaticamente.
+L'editor ha un pulsante **Bozza con IA**, su entrambe le pagine delle note e in cima al feed. Invia l'incidente al [provider LLM](/docs/ai/llm-provider) del vostro progetto e mette il Markdown generato nella nota, dove lo modificate prima di pubblicarlo — nulla viene pubblicato automaticamente.
 
 | Finestra                               | Che cosa scrive                                                      | Modelli                                                           |
 | -------------------------------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------- |
@@ -153,7 +155,7 @@ Ciò che viene inviato è il testo dell'incidente. Un'immagine o un file incorpo
 
 ## Modelli di note
 
-Se il vostro team scrive gli stessi tre aggiornamenti a ogni disservizio, salvateli una volta. Il menu **Modelli** dell'editor li elenca, su entrambe le pagine delle note e nelle finestre delle note del feed, e sceglierne uno lo inserisce nella nota.
+Se il vostro team scrive gli stessi tre aggiornamenti a ogni disservizio, salvateli una volta. Il menu **Modelli** dell'editor li elenca, su entrambe le pagine delle note e in cima al feed, e sceglierne uno lo inserisce nella nota.
 
 I modelli sono condivisi tra note pubbliche e private: un unico elenco di modelli serve entrambe, e lo stesso modello può essere inserito in entrambi i tipi di nota.
 
@@ -276,14 +278,17 @@ La scheda **Feed dell'incidente** si trova in fondo alla colonna sinistra della 
 
 Alcune voci portano dettagli in più — una notifica ai proprietari elenca tutti coloro a cui è stata inviata, ad esempio, e una notifica agli iscritti elenca ogni pagina di stato a cui è andata, con il numero di messaggi inviati e non riusciti su ogni canale e l'oggetto con cui è partita la sua e-mail, seguito, quando ne ha inviati, dai valori dei campi personalizzati che ha messo in un messaggio, sotto **Custom fields sent**. Questi dettagli si aprono sotto la voce: **Mostra chi è stato avvisato** su una notifica ai proprietari, **Mostra il rapporto completo** sulla causa principale pubblicata da un'indagine IA e **Mostra dettagli** sulle altre. **Nascondi dettagli** li richiude.
 
+Una nota si scrive in cima alla scheda, nell'editor delle pagine delle note, così l'incidente e la sua cronologia restano in vista mentre scrivete:
+
+- **Scrivi una nota privata…** — l'editor della pagina **Note private**, che si apre dalla riga con questo testo: scrivete la nota, poi **Aggiungi nota**.
+- **Aggiungi nota pubblica** — l'editor della pagina **Note pubbliche**, che si apre accanto a quella riga o con **Pubblica aggiornamento** in cima alla pagina: scrivete la nota, poi **Pubblica aggiornamento**. I modelli, **Bozza con IA**, gli allegati, **Avvisa gli iscritti della pagina di stato** con chi raggiungerà, e **Anteprima** sono tutti lì. La nota viene pubblicata adesso; per retrodatarla, scegliete **Pubblicata ora**.
+
+L'editor aperto dice sempre quale delle due state scrivendo. **Privato** e **Pubblico** trasformano ciò che avete scritto nell'altro tipo, a meno che non abbiate già iniziato una nota di quel tipo: in tal caso portano a quella bozza, e il vostro testo resta dov'era. A chi può scrivere un solo tipo viene offerto quello. Per chi non può scriverne nessuno, **Pubblica aggiornamento** è bloccato, con il nome del permesso mancante. Dopo la pubblicazione di una nota l'editor si richiude e il feed la mostra.
+
 L'intestazione della scheda ha anche un menu **Azioni** per agire senza lasciare la cronologia:
 
 - **Esegui runbook** — avvia un [runbook](/docs/runbooks/index) su questo incidente.
 - **Esegui policy di reperibilità** — avvisa una o più policy su richiesta. Ogni policy che scegli avvisa le sue persone finché una di loro non risponde o l'incidente non viene risolto, anche se qualcuno ha già riconosciuto l'incidente. Su un incidente risolto è disattivata, e le policy archiviate, che non avvisano nessuno, non vengono proposte. Attiva **Chiamali come osservatori** per tenere invece informate le persone delle policy: la loro risposta dice solo che hanno visto la chiamata, e l'incidente non viene riconosciuto.
-- **Aggiungi nota pubblica** — l'editor della pagina **Note pubbliche**, in una finestra: scrivete la nota, poi **Pubblica aggiornamento**. I modelli, **Bozza con IA**, gli allegati, **Avvisa gli iscritti della pagina di stato** con chi raggiungerà, e **Anteprima** sono tutti lì. La nota viene pubblicata adesso; per retrodatarla, scegliete **Pubblicata ora**.
-- **Aggiungi nota privata** — l'editor della pagina **Note private**, in una finestra: scrivete la nota, poi **Aggiungi nota**.
-
-Entrambe le azioni sulle note sono bloccate, con il nome del permesso mancante, per chi non può scrivere note. Dopo la pubblicazione di una nota la finestra si chiude e il feed la mostra.
 
 Tutto il resto si trova dietro il pulsante **⋯** accanto, lo stesso pulsante **Altre opzioni** che ha l'intestazione della scheda di una tabella, così l'intestazione mostra il minor numero possibile di pulsanti:
 

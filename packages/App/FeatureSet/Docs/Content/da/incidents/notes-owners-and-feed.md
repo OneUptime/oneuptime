@@ -75,7 +75,7 @@ Lad **Giv abonnenter på statussiden besked** være markeret for at give abonnen
 Klik på **Slå opdatering op**, eller tryk på Ctrl+Enter (⌘+Enter på en Mac). Noten vises øverst i listen med et mærke, der følger dens notifikation.
 :::
 
-Den samme editor åbner i en dialog fra **Tilføj offentlig note** i menuen **Handlinger** i hændelsens feed (se [Hændelsens feed](#hændelsens-feed)), så en note skrives på samme måde fra begge steder.
+Den samme editor åbner øverst i hændelsens feed, på hændelsens side **Oversigt** (se [Hændelsens feed](#hændelsens-feed)), så en note skrives på samme måde fra begge steder.
 
 | Element                            | Formål                                                                                                                                        |
 | ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -85,6 +85,8 @@ Den samme editor åbner i en dialog fra **Tilføj offentlig note** i menuen **Ha
 | **Vedhæft**                         | Filer, der deles med abonnenterne på statussiden. Valgfrit.                                                                                   |
 | **Slået op nu**                     | Hvornår noten siger, den blev slået op: det øjeblik, du slår den op, medmindre du vælger et tidligere tidspunkt her, i din aktuelle tidszone. |
 | **Giv abonnenter på statussiden besked** | Afkrydsningsfelt. Slået til som standard, medmindre hændelsen blev erklæret uden at give abonnenterne besked — så starter det slået fra. Slå det fra for at offentliggøre i stilhed. |
+
+**En note, du er begyndt på, gemmes, til du slår den op.** Mens du skriver, siger editoren **Kladde gemt**: din browser gemmer notens tekst, dens tidspunkt og dit valg om abonnenter, hver for sig for hver hændelse og hver slags note. **Luk** folder editoren sammen uden at spørge, og du kan forlade siden eller lukke fanen og fortsætte, hvor du slap, fra feedet eller fra notesiden. Kladden forsvinder, når du slår den op, når du vælger **Kassér kladde**, når du logger ud, og af sig selv syv dage efter din sidste ændring. Filer tilføjet med **Vedhæft** gemmes ikke: tilføj dem igen, når siden er genindlæst.
 
 **Stille hændelser forbliver stille.** Blev en hændelse erklæret med **Underret statussideabonnenter** slået fra (eller som en privat hændelse), har dens abonnenter aldrig fået besked om den, så en offentlig note bør ikke være det første, de hører. På sådan en hændelse starter afkrydsningsfeltet slået fra, med en linje under, der forklarer hvorfor. Du kan stadig markere det for at give abonnenterne besked om den note. Noter, der slås op uden et udtrykkeligt valg, følger samme regel: noter fra Slack og Microsoft Teams, arbejdsgange og API-anmodninger, der udelader `shouldStatusPageSubscribersBeNotifiedOnNoteCreated`. Et udtrykkeligt `true` eller `false` bevares altid. Offentlige noter på [vedligeholdelseshændelser](/docs/status-pages/subscribers#vedligeholdelseshændelser) og [hændelsesepisoder](/docs/status-pages/subscribers#hændelsesepisoder) følger en lignende regel, baseret på om begivenheden eller episoden selv gav abonnenterne besked, da den blev oprettet. En privat hændelse eller episode tager slet ingen offentlige noter.
 
@@ -99,7 +101,7 @@ Hver note viser, hvem der skrev den, tidspunktet for opslaget, den viste Markdow
 
 ## Slå en privat note op
 
-**Noter → Private noter** er bevidst enklere. Det er den samme editor, der siger **Privat · Kun dem, der kan se denne hændelse, kan læse dette**, med noten, **Skabeloner**, **Udkast med AI** og **Vedhæft** til filer, som kun dem, der kan læse noten, kan åbne. **Tilføj privat note** i menuen **Handlinger** i hændelsens feed åbner den i en dialog. Via API'et er private noter `/api/incident-internal-note`.
+**Noter → Private noter** er bevidst enklere. Det er den samme editor, der siger **Privat · Kun dem, der kan se denne hændelse, kan læse dette**, med noten, **Skabeloner**, **Udkast med AI** og **Vedhæft** til filer, som kun dem, der kan læse noten, kan åbne. Linjen **Skriv en privat note…** øverst i hændelsens feed åbner den dér. Via API'et er private noter `/api/incident-internal-note`.
 
 Intet tidspunkt for opslag, intet afkrydsningsfelt for abonnenter — noten stemples, når den oprettes.
 
@@ -109,7 +111,7 @@ Begge slags noter skrives i Markdown-editoren, som indlejrer listepunkter med **
 
 En privat hændelse er ikke på nogen statusside og giver ingen abonnenter besked (se [Hold en hændelse væk fra statussiden](/docs/incidents/states-and-severities#hold-en-hændelse-væk-fra-statussiden)), så en offentlig note på den ville ikke nå nogen af dem, den var skrevet til. OneUptime tilbyder derfor ingen:
 
-- **Dens side med offentlige noter** siger "Denne hændelse er privat, så der kan ikke tilføjes offentlige noter til den. Brug en privat note.", hvor editoren var, med knappen **Tilføj privat note**, der åbner dens private noter. **Tilføj offentlig note** i feedets menu **Handlinger** er låst og siger det samme.
+- **Dens side med offentlige noter** siger "Denne hændelse er privat, så der kan ikke tilføjes offentlige noter til den. Brug en privat note.", hvor editoren var, med knappen **Tilføj privat note**, der åbner dens private noter. I editoren øverst i dens feed er **Offentlig** låst og siger det samme.
 - **Når dens tilstand ændres**, folder dialogen en privat note ind under **Tilføj en privat note** i stedet for den offentlige og spørger ikke om abonnenter. Massehandlingen **Skift tilstand** tilføjer sin note som en privat note på hver privat hændelse, den flytter, og giver ingen besked om dem.
 - **I Slack og Microsoft Teams** gemmer en 📣 eller 📢 på en besked i dens kanal beskeden som en privat note, og bekræftelsen siger hvorfor.
 - **Gennem API'et, arbejdsgangs og OneUptime AI** afvises en offentlig note på den med samme sætning, og en tilstandsændring sendt med en sådan afvises i sin helhed, så tilstanden ikke ændres. En SLA-regels påmindelser om offentlige noter venter, til den er offentlig igen; dens private påmindelser slås op som sædvanligt.
@@ -140,7 +142,7 @@ At læse en note via API'et, Terraform eller en arbejdsgang viser kun de vedhæf
 
 ## Generér en note med AI
 
-Editoren har en knap **Udkast med AI** på begge notesider og i feedets dialoger **Tilføj offentlig note** og **Tilføj privat note**. Den sender hændelsen til dit projekts [LLM-udbyder](/docs/ai/llm-provider) og sætter den genererede Markdown ind i noten, hvor du redigerer den, før du slår den op — intet offentliggøres automatisk.
+Editoren har en knap **Udkast med AI** på begge notesider og øverst i feedet. Den sender hændelsen til dit projekts [LLM-udbyder](/docs/ai/llm-provider) og sætter den genererede Markdown ind i noten, hvor du redigerer den, før du slår den op — intet offentliggøres automatisk.
 
 | Dialog                             | Hvad den skriver                                                     | Skabeloner                                                        |
 | ---------------------------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------- |
@@ -153,7 +155,7 @@ Det, der sendes, er hændelsens tekst. Et billede eller en fil, der er indlejret
 
 ## Noteskabeloner
 
-Skriver dit team de samme tre opdateringer ved hvert udfald, så gem dem én gang. Editorens menu **Skabeloner** viser dem, på begge notesider og i feedets notedialoger, og vælger du en, sættes den ind i noten.
+Skriver dit team de samme tre opdateringer ved hvert udfald, så gem dem én gang. Editorens menu **Skabeloner** viser dem, på begge notesider og øverst i feedet, og vælger du en, sættes den ind i noten.
 
 Skabeloner deles mellem offentlige og private noter: én liste over skabeloner tjener begge, og den samme skabelon kan indsættes i begge slags noter.
 
@@ -276,14 +278,17 @@ Kortet **Hændelsesfeed** står nederst i venstre kolonne på hændelsens side *
 
 Nogle poster har ekstra detaljer — en notifikation til ejerne viser for eksempel alle, der fik en mail, og en notifikation til abonnenterne viser hver statusside, den gik til, med antallet af sendte og fejlede beskeder på hver kanal og det emne, dens e-mail gik ud med, efterfulgt, når den sendte nogen, af de værdier i brugerdefinerede felter, den satte ind i en besked, under **Custom fields sent**. De detaljer foldes ud under posten: **Vis, hvem der fik besked** på en notifikation til ejerne, **Vis hele rapporten** på den grundårsag, en AI-undersøgelse slog op, og **Vis detaljer** på de øvrige. **Skjul detaljer** folder dem sammen igen.
 
+En note skrives øverst på kortet, i notesidernes editor, så hændelsen og dens tidslinje er i syne, mens du skriver:
+
+- **Skriv en privat note…** — editoren fra siden **Private noter**, åbnet fra linjen med den tekst: skriv noten, og derefter **Tilføj note**.
+- **Tilføj offentlig note** — editoren fra siden **Offentlige noter**, åbnet ved siden af den linje eller med **Udgiv opdatering** øverst på siden: skriv noten, og derefter **Slå opdatering op**. Skabeloner, **Udkast med AI**, vedhæftninger, **Giv abonnenter på statussiden besked** med hvem den når, og **Forhåndsvisning** er der alle. Noten slås op nu; for at tilbagedatere den vælger du **Slået op nu**.
+
+Den åbne editor siger altid, hvilken af de to du skriver. **Privat** og **Offentlig** i den gør det, du har skrevet, til den anden slags, medmindre du allerede er begyndt på en note af den slags: så går de til den kladde, og din tekst bliver, hvor den var. En, der kun må skrive den ene slags, får den tilbudt. For en, der ikke må skrive nogen af dem, er **Udgiv opdatering** låst, med navnet på den manglende tilladelse. Når en note er slået op, folder editoren sig sammen, og feedet viser den.
+
 Kortets hoved har også en menu **Handlinger**, så du kan handle uden at forlade tidslinjen:
 
 - **Kør runbook** — start et [runbook](/docs/runbooks/index) for denne hændelse.
 - **Udfør vagtpolitik** — tilkald én eller flere politikker efter behov. Hver politik, du vælger, tilkalder sine personer, indtil en af dem svarer, eller hændelsen er løst, også når nogen allerede har bekræftet hændelsen. Den er slået fra på en løst hændelse, og arkiverede politikker, som ikke tilkalder nogen, tilbydes ikke. Slå **Tilkald dem som observatører** til for i stedet at holde politikkernes personer orienteret: Deres svar siger kun, at de har set tilkaldet, og hændelsen bliver ikke bekræftet.
-- **Tilføj offentlig note** — siden **Offentlige noter**'s editor, i en dialog: skriv noten, og derefter **Slå opdatering op**. Skabeloner, **Udkast med AI**, vedhæftninger, **Giv abonnenter på statussiden besked** med hvem den når, og **Forhåndsvisning** er der alle. Noten slås op nu; for at tilbagedatere den vælger du **Slået op nu**.
-- **Tilføj privat note** — siden **Private noter**'s editor, i en dialog: skriv noten, og derefter **Tilføj note**.
-
-Begge notehandlinger er låst, med navnet på den manglende tilladelse, for en, der ikke må skrive noter. Når en note er slået op, lukker dialogen, og feedet viser den.
 
 Alt andet ligger bag knappen **⋯** ved siden af, den samme knap **Flere indstillinger**, som et tabelkorts hoved har, så hovedet viser så få knapper som muligt:
 

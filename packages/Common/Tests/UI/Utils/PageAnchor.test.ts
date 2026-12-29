@@ -337,6 +337,17 @@ describe("bringing a place into view", () => {
     ]);
   });
 
+  test("as little as it takes when asked - a composer opened in place, whose event stays in sight", () => {
+    const composer: HTMLElement = place();
+
+    bringPageAnchorIntoView(composer, { block: "nearest" });
+    drawFrames();
+
+    expect(scrolls).toEqual([
+      { element: composer, options: { block: "nearest" } },
+    ]);
+  });
+
   test("its top, unless told otherwise", () => {
     const runner: HTMLElement = place();
 

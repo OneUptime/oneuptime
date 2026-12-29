@@ -127,7 +127,7 @@ Tutto ciò che c'è nel modulo si può cambiare sulle pagine dell'evento, tranne
 - Le **Note pubbliche** sono aggiornamenti per i vostri clienti: vengono mostrate sulle pagine di stato dell'evento, e ognuna può avvisare i loro iscritti con **Avvisa gli iscritti della pagina di stato**.
 - Le **Note private** può leggerle solo chi può vedere l'evento.
 
-Scrivetene una sulla pagina **Note pubbliche** o **Note private** dell'evento, oppure dal menu **Azioni** del **Feed della manutenzione programmata** con **Aggiungi nota pubblica** o **Aggiungi nota privata**. Lo stesso menu esegue un runbook con **Esegui runbook**. Un modello di nota compila un testo che il vostro team scrive spesso: vedere [Regole e impostazioni della manutenzione](/docs/scheduled-maintenance/settings#modelli-di-note).
+Scrivetene una sulla pagina **Note pubbliche** o **Note private** dell'evento, oppure in cima al **Feed della manutenzione programmata**; una nota iniziata resta conservata finché non la pubblicate. **Esegui runbook**, sulla stessa scheda, esegue un runbook. Un modello di nota compila un testo che il vostro team scrive spesso: vedere [Regole e impostazioni della manutenzione](/docs/scheduled-maintenance/settings#modelli-di-note).
 
 ## Creare eventi dal codice
 

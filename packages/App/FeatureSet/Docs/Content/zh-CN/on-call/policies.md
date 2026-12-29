@@ -37,7 +37,7 @@
 | 记录本身 | 创建事件或警报时的 **值班策略** 字段、事件模板，或监视器条件中的 **值班** 折叠区 | [声明事件](/docs/incidents/declaring-incidents) |
 | 值班规则 | **事件 → 规则 → 值班规则** 和 **警报 → 规则 → 值班规则** 会添加每条匹配规则的策略 | [事件值班规则](/docs/incidents/settings#事件值班规则) |
 | 分组规则 | 分组规则在打开或重新打开片段时运行它自己的策略 | [警报片段与分组规则](/docs/alerts/episodes) |
-| 手动 | 信息流的 **操作** 菜单中，或 Slack、Microsoft Teams 消息上的 **执行值班策略** | [事件信息流](/docs/incidents/notes-owners-and-feed#事件信息流) |
+| 手动 | 信息流上，或 Slack、Microsoft Teams 消息上的 **执行值班策略** | [事件信息流](/docs/incidents/notes-owners-and-feed#事件信息流) |
 | 聊天和工作流 | Slack 或 Microsoft Teams 中的 `/oneuptime page` ，以及工作流的 **Page an On-Call Policy** 步骤 | [Paging](/docs/workflows/components#paging) |
 
 多条规则添加的同一个策略只运行一次。严重级别本身从不运行策略：运行策略的是匹配该严重级别的值班规则。创建时即已确认或已解决的事件或警报不会运行任何策略。设置为 **仅在工作时间内** 的值班规则会让它添加的策略等到工作时间开始。

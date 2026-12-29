@@ -75,7 +75,7 @@ La **Varsle abonnentene på statussiden** være avkrysset for å gi abonnentene 
 Klikk på **Publiser oppdatering**, eller trykk Ctrl+Enter (⌘+Enter på en Mac). Notatet vises øverst i listen, med et merke som følger varslingen.
 :::
 
-Det samme redigeringsverktøyet åpner i en dialog fra **Legg til offentlig notat** i menyen **Handlinger** i hendelsens feed (se [Hendelsens feed](#hendelsens-feed)), så et notat skrives på samme måte fra begge steder.
+Det samme redigeringsverktøyet åpner øverst i hendelsens feed, på hendelsens side **Oversikt** (se [Hendelsens feed](#hendelsens-feed)), så et notat skrives på samme måte fra begge steder.
 
 | Element                            | Formål                                                                                                                                        |
 | ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -85,6 +85,8 @@ Det samme redigeringsverktøyet åpner i en dialog fra **Legg til offentlig nota
 | **Legg ved**                         | Filer som deles med abonnentene på statussiden. Valgfritt.                                                                                    |
 | **Publisert nå**                     | Når notatet sier at det ble publisert: øyeblikket du publiserer det, med mindre du velger et tidligere tidspunkt her, i din gjeldende tidssone. |
 | **Varsle abonnentene på statussiden** | Avkrysningsboks. Slått på som standard, med mindre hendelsen ble erklært uten å gi abonnentene beskjed — da starter den slått av. Slå den av for å publisere stille. |
+
+**Et notat du har begynt på, tas vare på til du publiserer det.** Mens du skriver, sier redigeringsverktøyet **Utkast lagret**: nettleseren din tar vare på teksten i notatet, tidspunktet og valget ditt om abonnenter, hver for seg for hver hendelse og hver type notat. **Lukk** folder sammen redigeringsverktøyet uten å spørre, og du kan forlate siden eller lukke fanen og fortsette der du slapp, fra feeden eller fra notatsiden. Utkastet forsvinner når du publiserer det, når du velger **Forkast utkast**, når du logger ut, og av seg selv sju dager etter den siste endringen din. Filer som er lagt til med **Legg ved**, tas ikke vare på: legg dem til på nytt når siden er lastet inn igjen.
 
 **Stille hendelser forblir stille.** Ble en hendelse erklært med **Varsle statussideabonnenter** slått av (eller som en privat hendelse), har abonnentene aldri fått beskjed om den, så et offentlig notat bør ikke være det første de hører. På en slik hendelse starter avkrysningsboksen slått av, med en linje under som forklarer hvorfor. Du kan fortsatt krysse av for å gi abonnentene beskjed om det notatet. Notater som publiseres uten et uttrykkelig valg, følger samme regel: notater fra Slack og Microsoft Teams, arbeidsflyter og API-forespørsler som utelater `shouldStatusPageSubscribersBeNotifiedOnNoteCreated`. En uttrykkelig `true` eller `false` beholdes alltid. Offentlige notater på [vedlikeholdshendelser](/docs/status-pages/subscribers#vedlikeholdshendelser) og [hendelsesepisoder](/docs/status-pages/subscribers#hendelsesepisoder) følger en lignende regel, basert på om hendelsen eller episoden selv ga abonnentene beskjed da den ble opprettet. En privat hendelse eller episode tar ingen offentlige notater i det hele tatt.
 
@@ -99,7 +101,7 @@ Hvert notat viser hvem som skrev det, publiseringstidspunktet, den gjengitte Mar
 
 ## Publiser et privat notat
 
-**Notater → Private notater** er bevisst enklere. Det er det samme redigeringsverktøyet, som sier **Privat · Bare de som kan se denne hendelsen, kan lese det**, med notatet, **Maler**, **Utkast med KI** og **Legg ved** for filer, som bare de som kan lese notatet, kan åpne. **Legg til privat notat** i menyen **Handlinger** i hendelsens feed åpner det i en dialog. Via API-et er private notater `/api/incident-internal-note`.
+**Notater → Private notater** er bevisst enklere. Det er det samme redigeringsverktøyet, som sier **Privat · Bare de som kan se denne hendelsen, kan lese det**, med notatet, **Maler**, **Utkast med KI** og **Legg ved** for filer, som bare de som kan lese notatet, kan åpne. Linjen **Skriv et privat notat…** øverst i hendelsens feed åpner det der. Via API-et er private notater `/api/incident-internal-note`.
 
 Ikke noe publiseringstidspunkt, ingen avkrysningsboks for abonnenter — notatet stemples når det opprettes.
 
@@ -109,7 +111,7 @@ Begge typer notater skrives i Markdown-redigeringsverktøyet, som nester listepu
 
 En privat hendelse er ikke på noen statusside og gir ingen abonnenter beskjed (se [Hold en hendelse borte fra statussiden](/docs/incidents/states-and-severities#hold-en-hendelse-borte-fra-statussiden)), så et offentlig notat på den ville ikke nå noen av dem det ble skrevet for. OneUptime tilbyr derfor ikke noe:
 
-- **Siden med offentlige notater** sier "Denne hendelsen er privat, så det kan ikke legges til offentlige notater på den. Bruk et privat notat." der redigeringsfeltet var, med knappen **Legg til privat notat**, som åpner de private notatene. **Legg til offentlig notat** i feedens meny **Handlinger** er låst og sier det samme.
+- **Siden med offentlige notater** sier "Denne hendelsen er privat, så det kan ikke legges til offentlige notater på den. Bruk et privat notat." der redigeringsfeltet var, med knappen **Legg til privat notat**, som åpner de private notatene. I redigeringsverktøyet øverst i feeden er **Offentlig** låst og sier det samme.
 - **Når tilstanden endres**, bretter dialogen et privat notat inn under **Legg til et privat notat** i stedet for det offentlige, og spør ikke om abonnenter. Massehandlingen **Endre tilstand** legger notatet sitt til som et privat notat på hver private hendelse den flytter, og gir ingen beskjed om dem.
 - **I Slack og Microsoft Teams** lagrer en 📣 eller 📢 på en melding i kanalen meldingen som et privat notat, og bekreftelsen sier hvorfor.
 - **Gjennom API-et, arbeidsflyter og OneUptime AI** avvises et offentlig notat på den med den samme setningen, og en tilstandsendring sendt med et slikt notat avvises i sin helhet, så tilstanden ikke endres. En SLA-regels påminnelser om offentlige notater venter til den er offentlig igjen; de private påminnelsene publiseres som vanlig.
@@ -140,7 +142,7 @@ Et privat bilde følger det medlemmet har lov til å lese, uansett hvor det vise
 
 ## Generer et notat med KI
 
-Redigeringsverktøyet har en knapp **Utkast med KI**, på begge notatsidene og i feedens dialoger **Legg til offentlig notat** og **Legg til privat notat**. Den sender hendelsen til prosjektets [LLM-leverandør](/docs/ai/llm-provider) og setter den genererte Markdown-en inn i notatet, der du redigerer den før du publiserer — ingenting publiseres automatisk.
+Redigeringsverktøyet har en knapp **Utkast med KI**, på begge notatsidene og øverst i feeden. Den sender hendelsen til prosjektets [LLM-leverandør](/docs/ai/llm-provider) og setter den genererte Markdown-en inn i notatet, der du redigerer den før du publiserer — ingenting publiseres automatisk.
 
 | Dialog                             | Hva den skriver                                                      | Maler                                                             |
 | ---------------------------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------- |
@@ -153,7 +155,7 @@ Det som sendes, er hendelsens tekst. Et bilde eller en fil som er innebygd i den
 
 ## Notatmaler
 
-Skriver teamet ditt de samme tre oppdateringene ved hvert avbrudd, lagrer du dem én gang. Redigeringsverktøyets meny **Maler** viser dem, på begge notatsidene og i feedens notatdialoger, og velger du en, settes den inn i notatet.
+Skriver teamet ditt de samme tre oppdateringene ved hvert avbrudd, lagrer du dem én gang. Redigeringsverktøyets meny **Maler** viser dem, på begge notatsidene og øverst i feeden, og velger du en, settes den inn i notatet.
 
 Maler deles mellom offentlige og private notater: én liste over maler dekker begge, og den samme malen kan settes inn i begge typer notater.
 
@@ -276,14 +278,17 @@ Kortet **Hendelsesfeed** står nederst i venstre kolonne på hendelsens side **O
 
 Noen oppføringer har ekstra detaljer — en varsling til eierne viser for eksempel alle som fikk e-post, og en varsling til abonnentene viser hver statusside det gikk til, med antallet sendte og feilede meldinger på hver kanal og emnet e-posten gikk ut med, etterfulgt, når det sendte noen, av verdiene i egendefinerte felt det satte inn i en melding, under **Custom fields sent**. Disse detaljene brettes ut under oppføringen: **Vis hvem som ble varslet** på en varsling til eierne, **Vis hele rapporten** på rotårsaken en KI-undersøkelse la ut, og **Vis detaljer** på de andre. **Skjul detaljer** bretter dem sammen igjen.
 
+Et notat skrives øverst på kortet, i notatsidenes redigeringsverktøy, så hendelsen og tidslinjen er synlige mens du skriver:
+
+- **Skriv et privat notat…** — redigeringsverktøyet fra siden **Private notater**, åpnet fra linjen med den teksten: skriv notatet, og deretter **Legg til notat**.
+- **Legg til offentlig notat** — redigeringsverktøyet fra siden **Offentlige notater**, åpnet ved siden av den linjen eller med **Publiser oppdatering** øverst på siden: skriv notatet, og deretter **Publiser oppdatering**. Maler, **Utkast med KI**, vedlegg, **Varsle abonnentene på statussiden** med hvem det når, og **Forhåndsvisning** er der alle sammen. Notatet publiseres nå; for å tilbakedatere det velger du **Publisert nå**.
+
+Det åpne redigeringsverktøyet sier alltid hvilket av de to du skriver. **Privat** og **Offentlig** i det gjør det du har skrevet, til den andre typen, med mindre du allerede har begynt på et notat av den typen: da går de til det utkastet, og teksten din blir der den var. En som bare kan skrive den ene typen, får tilbud om den. For en som ikke kan skrive noen av dem, er **Publiser oppdatering** låst, med navnet på den manglende tillatelsen. Når et notat er publisert, foldes redigeringsverktøyet sammen, og feeden viser det.
+
 Kortets overskrift har også en meny **Handlinger**, så du kan handle uten å forlate tidslinjen:
 
 - **Kjør runbook** — start et [runbook](/docs/runbooks/index) for denne hendelsen.
 - **Kjør vaktpolicy** — tilkall én eller flere policyer ved behov. Hver policy du velger, tilkaller personene sine til en av dem svarer eller hendelsen er løst, også når noen allerede har bekreftet hendelsen. Den er slått av på en løst hendelse, og arkiverte policyer, som ikke tilkaller noen, tilbys ikke. Slå på **Tilkall dem som observatører** for i stedet å holde personene i policyene orientert: Svaret deres sier bare at de har sett tilkallingen, og hendelsen blir ikke bekreftet.
-- **Legg til offentlig notat** — redigeringsverktøyet fra siden **Offentlige notater**, i en dialog: skriv notatet, og deretter **Publiser oppdatering**. Maler, **Utkast med KI**, vedlegg, **Varsle abonnentene på statussiden** med hvem det når, og **Forhåndsvisning** er der alle sammen. Notatet publiseres nå; for å tilbakedatere det velger du **Publisert nå**.
-- **Legg til privat notat** — redigeringsverktøyet fra siden **Private notater**, i en dialog: skriv notatet, og deretter **Legg til notat**.
-
-Begge notathandlingene er låst, med navnet på den manglende tillatelsen, for noen som ikke kan skrive notater. Når et notat er publisert, lukkes dialogen, og feeden viser det.
 
 Alt annet ligger bak knappen **⋯** ved siden av, den samme knappen **Flere alternativer** som overskriften på et tabellkort har, slik at overskriften viser så få knapper som mulig:
 

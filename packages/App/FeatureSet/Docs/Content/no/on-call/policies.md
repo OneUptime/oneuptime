@@ -37,7 +37,7 @@ En policy tilkaller ingen før noe kjører den. Hver hendelse, hvert varsel og h
 | Selve posten | Feltet **Vaktpolicy** når en hendelse eller et varsel opprettes, en hendelsesmal, eller den sammenslåtte delen **Vakt** i kriteriene til en monitor | [Opprette en hendelse](/docs/incidents/declaring-incidents) |
 | Vaktregler | **Hendelser → Regler → Vaktregler** og **Varsler → Regler → Vaktregler** legger til policyene fra hver regel som passer | [Vaktregler for hendelser](/docs/incidents/settings#vaktregler-for-hendelser) |
 | Grupperingsregler | En grupperingsregel kjører policyene sine når den åpner eller gjenåpner en episode | [Varselepisoder og grupperingsregler](/docs/alerts/episodes) |
-| Manuelt | **Kjør vaktpolicy**, i menyen **Handlinger** i en feed, eller på en melding i Slack eller Microsoft Teams | [Hendelsens feed](/docs/incidents/notes-owners-and-feed#hendelsens-feed) |
+| Manuelt | **Kjør vaktpolicy**, i en feed, eller på en melding i Slack eller Microsoft Teams | [Hendelsens feed](/docs/incidents/notes-owners-and-feed#hendelsens-feed) |
 | Chat og arbeidsflyter | `/oneuptime page` i Slack eller Microsoft Teams, og steget **Page an On-Call Policy** i en arbeidsflyt | [Paging](/docs/workflows/components#paging) |
 
 En policy som flere regler legger til, kjører én gang. En alvorlighetsgrad kjører aldri en policy av seg selv: det gjør en vaktregel som passer alvorlighetsgraden. En hendelse eller et varsel som opprettes allerede bekreftet eller løst, kjører ingen av policyene sine. En vaktregel satt til **Bare i arbeidstiden** lar policyene den legger til, vente til arbeidstiden begynner.
