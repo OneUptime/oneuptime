@@ -112,16 +112,17 @@ async fn an_incident_starts_in_its_projects_created_state_with_the_next_number()
     let held = column(&pool, "Incident", "createdNotificationHeldAt", &incident);
     assert_eq!(held.await?, None);
 
-    // Its first state, from when it was declared, its owners and subscribers told with the
-    // incident itself.
+    // Its first state, from when it was declared: its subscriber notice belongs to the incident's
+    // created notification, so the first timeline row is Skipped with that reason (#21654).
+    let first_skipped = "Notification already sent when the incident was created. So, incident state change notification is skipped.";
     let timeline = incident_timeline(&pool, &incident).await?;
     assert_eq!(
         timeline,
         [(
             CREATED.to_string(),
             Some(true),
-            Some("Success".to_string()),
-            None,
+            Some("Skipped".to_string()),
+            Some(first_skipped.to_string()),
             declared_at,
             None
         )]
@@ -252,6 +253,7 @@ async fn a_timeline_row_moves_its_incident_on_never_back_or_to_where_it_is() -> 
     create(&service, timelines, resolved, &ada).await?;
     assert_eq!(state_of().await?.as_deref(), Some(RESOLVED));
 
+    let first_skipped = "Notification already sent when the incident was created. So, incident state change notification is skipped.";
     let skipped = "Notifications skipped as subscribers are not to be notified for this incident state change.";
     let was_over = "Notifications skipped as this state was over already when it was added to the timeline. Subscribers are told when the current state changes.";
     let pending = Some("Pending".to_string());
@@ -262,8 +264,8 @@ async fn a_timeline_row_moves_its_incident_on_never_back_or_to_where_it_is() -> 
             (
                 CREATED.to_string(),
                 Some(true),
-                Some("Success".to_string()),
-                None,
+                Some("Skipped".to_string()),
+                Some(first_skipped.to_string()),
                 at("2026-01-01T10:00:00Z")?,
                 Some(at("2026-01-01T11:00:00Z")?)
             ),

@@ -79,10 +79,12 @@ async fn a_maintenance_event_made_without_the_switch_says_its_subscribers_were_t
         .create(&owner, "/scheduled-maintenance-state", scheduled)
         .await?;
     let switch = "shouldStatusPageSubscribersBeNotifiedOnEventCreated";
-    for (sent, told, line) in [
-        (None, true, "Success"),
-        (Some(true), true, "Success"),
-        (Some(false), false, "Pending"),
+    let already_sent = "Notification already sent when the scheduled maintenance was created. So, maintenance event state change notification is skipped.";
+    let disabled = "Notifications skipped as subscribers are not to be notified for this scheduled maintenance state change.";
+    for (sent, told, line, message) in [
+        (None, true, "Skipped", already_sent),
+        (Some(true), true, "Skipped", already_sent),
+        (Some(false), false, "Skipped", disabled),
     ] {
         let mut event = json!({
             "title": "Planned upgrade",
@@ -95,15 +97,20 @@ async fn a_maintenance_event_made_without_the_switch_says_its_subscribers_were_t
         let id = server
             .create(&member, "/scheduled-maintenance", event)
             .await?;
-        let timeline: (bool, String) = sqlx::query_as(
-            r#"SELECT "shouldStatusPageSubscribersBeNotified", "subscriberNotificationStatus"
+        let timeline: (bool, String, Option<String>) = sqlx::query_as(
+            r#"SELECT "shouldStatusPageSubscribersBeNotified", "subscriberNotificationStatus",
+                      "subscriberNotificationStatusMessage"
                FROM "ScheduledMaintenanceStateTimeline"
                WHERE "scheduledMaintenanceId" = $1::uuid"#,
         )
         .bind(&id)
         .fetch_one(&server.pool)
         .await?;
-        assert_eq!(timeline, (told, line.to_string()), "{sent:?}");
+        assert_eq!(
+            timeline,
+            (told, line.to_string(), Some(message.to_string())),
+            "{sent:?}"
+        );
     }
     Ok(())
 }

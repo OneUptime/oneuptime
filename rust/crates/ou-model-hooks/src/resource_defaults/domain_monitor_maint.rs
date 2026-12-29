@@ -1550,11 +1550,17 @@ impl ModelHooks for ScheduledMaintenanceHooks {
         }
 
         // The switch as the created event holds it: its column's default when the create did not
-        // write it, as Node reads the row the database returns.
+        // write it, as Node reads the row the database returns. The first state row is always
+        // `Skipped` with the exact reason rather than claiming `"Success"` ("Notifications Sent")
+        // when nothing was sent for the timeline row itself (#21654).
         let notify = created
             .get("shouldStatusPageSubscribersBeNotifiedOnEventCreated")
             .is_none_or(|switch| !js::is_falsy(Some(switch)));
-        let status = if notify { "Success" } else { "Pending" };
+        let status_message = if notify {
+            "Notification already sent when the scheduled maintenance was created. So, maintenance event state change notification is skipped."
+        } else {
+            "Notifications skipped as subscribers are not to be notified for this scheduled maintenance state change."
+        };
 
         let mut timeline_data = PgRow::new();
         timeline_data.insert("projectId".to_string(), Value::String(project_id.clone()));
@@ -1573,7 +1579,11 @@ impl ModelHooks for ScheduledMaintenanceHooks {
         );
         timeline_data.insert(
             "subscriberNotificationStatus".to_string(),
-            Value::String(status.to_string()),
+            Value::String("Skipped".to_string()),
+        );
+        timeline_data.insert(
+            "subscriberNotificationStatusMessage".to_string(),
+            Value::String(status_message.to_string()),
         );
         timeline_data.insert(
             "startsAt".to_string(),
