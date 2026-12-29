@@ -919,7 +919,7 @@ timedatectl status
 En sondes pods bruger deres nodes ur. Sammenlign sondens med appens:
 
 ```bash
-kubectl exec deploy/my-oneuptime-probe-one -- date -u
+kubectl exec deploy/my-oneuptime-probe-one -- oneuptime in-container date
 kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 ```
 

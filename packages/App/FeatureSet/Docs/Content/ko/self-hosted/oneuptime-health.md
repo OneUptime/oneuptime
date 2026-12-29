@@ -919,7 +919,7 @@ timedatectl status
 프로브의 파드는 노드의 시계를 사용합니다. 프로브의 시계를 app의 시계와 비교하세요:
 
 ```bash
-kubectl exec deploy/my-oneuptime-probe-one -- date -u
+kubectl exec deploy/my-oneuptime-probe-one -- oneuptime in-container date
 kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 ```
 
