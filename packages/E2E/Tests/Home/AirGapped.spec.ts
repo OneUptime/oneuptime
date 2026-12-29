@@ -12,8 +12,8 @@ import URL from "Common/Types/API/URL";
 import { expectNoSidewaysScroll } from "../../SuiteHelpers/PageFit";
 
 /*
- * The air-gapped page (Home/Views/air-gapped.ejs, Home/Utils/AirGapped.ts)
- * as deployed behind the ingress.
+ * The air-gapped page (rust/crates/ou-home: templates/air-gapped.html.j2 and
+ * the catalogue's airGapped) as deployed behind the ingress.
  *
  * Unit tests pin what the page says and where each link goes; this suite is
  * the deployment contract: the page and the short addresses buyers type are
@@ -124,19 +124,19 @@ test.describe("Home: Air-gapped installs", () => {
       await expect(values).toContainText("disabled: true");
 
       /*
-       * Every connection out, each with what to use inside the gap: the four
+       * Every connection out, each with what to use inside the gap: the five
        * made unless a setting stops them (the update check, the instance
-       * check-in, release emails and the probes' DNS) in a table of their
-       * own, and the six made once someone sets them up, ClamAV's signature
-       * downloads among them (6f0ad4193f0). Home's Utils/AirGapped.ts lists
-       * them; Home's AirGappedPage test holds the page to that list.
+       * check-in, release emails, the probes' DNS and their internet check)
+       * in a table of their own, and the six made once someone sets them up,
+       * ClamAV's signature downloads among them (6f0ad4193f0). ou-home's
+       * catalogue lists them.
        */
-      await expect(page.getByTestId("air-gapped-connection")).toHaveCount(10);
+      await expect(page.getByTestId("air-gapped-connection")).toHaveCount(11);
       await expect(
         page
           .getByTestId("air-gapped-connections-on-by-default")
           .getByTestId("air-gapped-connection"),
-      ).toHaveCount(4);
+      ).toHaveCount(5);
       await expect(
         page
           .getByTestId("air-gapped-connections-once-set-up")

@@ -82,6 +82,7 @@ dnsConfig:
 probes:
   one:
     allowPrivateNetworkMonitors: true
+    internetAccessCheckEnabled: false
 webhooks:
   allowPrivateNetwork: true
 ```
@@ -94,6 +95,7 @@ webhooks:
 | `updateCheck.disabled` | Stopt de dagelijkse controle op nieuwe releases en beveiligingsadviezen via de API van GitHub. Zie [Update- en beveiligingscontroles](/docs/self-hosted/update-checks). |
 | `instanceCheckIn.disabled` | Stopt de dagelijkse check-in bij `oneuptime.com`, en het aanbod van het registratieformulier om daarvandaan release-e-mails te ontvangen. |
 | `dnsConfig.nameservers` | Laat de openbare resolvers weg waarop sondes terugvallen, zodat elke lookup op uw eigen DNS blijft. |
+| `probes.one.internetAccessCheckEnabled` | Zorgt dat de sonde bekende sites, zoals `google.com`, niet meer vraagt of ze het internet nog bereikt: ze meldt elke mislukte controle zoals die is. Stel op een [aangepaste sonde](/docs/probe/custom-probe) binnen de air gap `PROBE_INTERNET_ACCESS_CHECK_ENABLED=false` in. |
 | `probes.one.allowPrivateNetworkMonitors`, `webhooks.allowPrivateNetwork` | Laat monitors en webhooks privéadressen bereiken, en dat is elk adres binnen de air gap. Zie [Toegang tot privénetwerk](/docs/self-hosted/private-network-access). |
 
 Voeg voor de Enterprise Edition `type: enterprise-edition` toe onder `image`. Installeer daarna vanuit de chart in de bundel:
@@ -149,6 +151,7 @@ Deze instellingen in `config.env` zetten elke verbinding uit die OneUptime uit z
 ```bash title="config.env"
 DISABLE_UPDATE_CHECK=true
 DISABLE_INSTANCE_CHECK_IN=true
+GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false
 PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true
 ALLOW_PRIVATE_NETWORK_WEBHOOKS=true
 ```
