@@ -17,10 +17,14 @@ const PAGED_BY: &str = r#"SELECT "onCallDutyPolicyScheduleId"
 struct Moved {
     is_archived: bool,
     policies: Vec<Uuid>,
+    project_ids: Vec<String>,
 }
 
 /// The schedules that the policies of a delete page, read while their rules name them.
-struct PagedBefore(Vec<(Uuid, Uuid)>);
+struct PagedBefore {
+    schedules: Vec<(Uuid, Uuid)>,
+    project_ids: Vec<String>,
+}
 
 /// What follows such an update or delete, beside the policy's own hooks.
 pub(super) struct InServiceHooks {
@@ -52,20 +56,33 @@ impl ModelHooks for InServiceHooks {
         let Some(is_archived) = is_archived else {
             return Ok(OnUpdate::new(update_by));
         };
-        let select = columns(&["_id", "isArchived"]);
-        let policies = ctx
+        let select = columns(&["_id", "projectId", "isArchived"]);
+        let rows = ctx
             .service
             .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
-            .await?
-            .iter()
-            .filter(|policy| policy.get("isArchived") != Some(&Value::Bool(is_archived)))
-            .filter_map(|policy| Uuid::parse_str(&policy.get("_id").and_then(read_id)?).ok())
-            .collect();
+            .await?;
+        let mut policies = Vec::new();
+        let mut project_ids = Vec::new();
+        for policy in &rows {
+            if policy.get("isArchived") != Some(&Value::Bool(is_archived)) {
+                if let Some(id) = policy
+                    .get("_id")
+                    .and_then(read_id)
+                    .and_then(|id| Uuid::parse_str(&id).ok())
+                {
+                    policies.push(id);
+                }
+                if let Some(project) = project_of(policy, update_by.props.tenant_id.as_deref()) {
+                    project_ids.push(project);
+                }
+            }
+        }
         Ok(OnUpdate::with_carry_forward(
             update_by,
             CarryForward::new(Moved {
                 is_archived,
                 policies,
+                project_ids,
             }),
         ))
     }
@@ -103,6 +120,8 @@ impl ModelHooks for InServiceHooks {
                 error!(%error, "Could not start the on-call time of the people of policies put back in service");
             }
         }
+        invalidate_on_duty_policies_projects(self.schedules.cache.as_ref(), &moved.project_ids)
+            .await;
         Ok(())
     }
 
@@ -114,19 +133,31 @@ impl ModelHooks for InServiceHooks {
         let Some(pool) = &self.postgres else {
             return Ok(OnDelete::new(delete_by));
         };
-        let policies: Vec<Uuid> = ctx
+        let rows = ctx
             .service
-            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &columns(&["_id"]))
-            .await?
+            .find_rows_and_hold_delete_to_them(
+                ctx.table,
+                &mut delete_by,
+                &columns(&["_id", "projectId"]),
+            )
+            .await?;
+        let policies: Vec<Uuid> = rows
             .iter()
             .filter_map(|policy| Uuid::parse_str(&policy.get("_id").and_then(read_id)?).ok())
+            .collect();
+        let project_ids: Vec<String> = rows
+            .iter()
+            .filter_map(|policy| project_of(policy, delete_by.props.tenant_id.as_deref()))
             .collect();
         let schedules = schedules_of(pool, &policies)
             .await
             .map_err(|error| DbError::Database(error.to_string()))?;
         Ok(OnDelete::with_carry_forward(
             delete_by,
-            CarryForward::new(PagedBefore(schedules)),
+            CarryForward::new(PagedBefore {
+                schedules,
+                project_ids,
+            }),
         ))
     }
 
@@ -137,8 +168,15 @@ impl ModelHooks for InServiceHooks {
         _deleted_ids: &[Uuid],
     ) -> Result<(), DbError> {
         let paged = on_delete.carry_forward.take::<PagedBefore>();
-        if let (Some(pool), Some(PagedBefore(schedules))) = (&self.postgres, paged) {
-            self.refresh(pool, schedules).await;
+        if let Some(PagedBefore {
+            schedules,
+            project_ids,
+        }) = paged
+        {
+            if let Some(pool) = &self.postgres {
+                self.refresh(pool, schedules).await;
+            }
+            invalidate_on_duty_policies_projects(self.schedules.cache.as_ref(), &project_ids).await;
         }
         Ok(())
     }

@@ -70,7 +70,7 @@ use crate::fire_drill::{
     read_object_id, MonitorWhoIsToldContext, PolicyToTest, WhoIsToldResult,
     ON_CALL_FIRE_DRILL_EVENT_KEY_MISSING_MESSAGE, ON_CALL_FIRE_DRILL_NOT_ALLOWED_MESSAGE,
 };
-use crate::hooks::user_overrides;
+use crate::hooks::{user_overrides, ON_DUTY_POLICIES_CACHE_NAMESPACE};
 use crate::incidents_api::{
     find_readable_ids_via_pg, is_uuid_text, monitor_who_is_told, read_monitor_as_caller,
     TableAccess, MONITOR_READ,
@@ -91,11 +91,11 @@ use crate::state::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
     assert_credential_can_write, assert_credentials_present, assert_tenant_scoped,
     authenticate_http, get_openable_project_ids, holds_any_permission, json_no_cache, parse_uuid,
-    schedule_layers_state_of, DomainError, FireDrillRecord, IncidentsDomainState,
-    OnCallPolicyRecord, OnCallRuleKind, OnCallScheduleRecord, PagingLadderKeepCard,
-    PagingLadderRuleChange, PagingLadderSaveResult, PagingLadderSaveStep, PagingLadderStep,
-    ProjectReadinessSettings, StoredScheduleLayer, StoredScheduleLayerUser, TeamRecord,
-    SCHEDULE_LAYERS_CONFLICT_MESSAGE,
+    schedule_layers_state_of, CachedProjectOnDuty, DomainError, EscalationRuleRecord,
+    FireDrillRecord, HolidayCalendarRecord, IncidentsDomainState, OnCallPolicyRecord,
+    OnCallRuleKind, OnCallScheduleRecord, PagingLadderKeepCard, PagingLadderRuleChange,
+    PagingLadderSaveResult, PagingLadderSaveStep, PagingLadderStep, ProjectReadinessSettings,
+    StoredScheduleLayer, StoredScheduleLayerUser, TeamRecord, SCHEDULE_LAYERS_CONFLICT_MESSAGE,
 };
 use axum::body::Bytes;
 use axum::extract::{OriginalUri, Path, Query, RawQuery, State};
@@ -362,6 +362,248 @@ pub(super) async fn resolve_auth(
 // 1. OnCallDutyPolicyAPI
 // ============================================================================
 
+/// Maximum lifetime for cached per-(project, user) on-duty answers (matching Node's
+/// `OnDutyPoliciesCache.TTL_MS`).
+const ON_DUTY_CACHE_TTL_SECS: i64 = 60;
+
+/// Evaluates or returns the cached on-duty escalation rules for `(project_id, user_id)` at `now`,
+/// reading each project's policies, escalation rules, teams, schedules, holiday calendars, and
+/// overrides in O(1) queries independent of policy/rule count (#21650).
+async fn project_on_duty_for_user(
+    state: &IncidentsDomainState,
+    project_id: &str,
+    user_id: &str,
+    now: DateTime<Utc>,
+) -> Result<CachedProjectOnDuty, DomainError> {
+    let project_key = project_id.to_lowercase();
+    let cache_key = format!("{project_key}:{}", user_id.to_lowercase());
+    let generation = match state.cache_backend() {
+        Some(cache) => cache
+            .get(&format!("{ON_DUTY_POLICIES_CACHE_NAMESPACE}-{project_key}"))
+            .await
+            .ok()
+            .flatten(),
+        None => None,
+    };
+    let store_epoch = state.oncall_store.mutation_epoch();
+
+    {
+        let guard = state.on_duty_cache.read();
+        if let Some(entry) = guard.get(&cache_key) {
+            if entry.generation == generation
+                && entry.store_epoch == store_epoch
+                && now >= entry.cached_at
+                && now < entry.expires_at
+            {
+                return Ok(entry.clone());
+            }
+        }
+    }
+
+    // Nobody is on call for an archived policy: it pages nobody.
+    let policies = state
+        .oncall_store
+        .list_policies_in_service(project_id)
+        .await?;
+    let all_rules = state
+        .oncall_store
+        .list_project_escalation_rules(project_id)
+        .await?;
+    let mut rules_by_policy: HashMap<String, Vec<EscalationRuleRecord>> = HashMap::new();
+    let mut needs_teams = false;
+    let mut referenced_schedule_ids: HashSet<String> = HashSet::new();
+    for rule in all_rules {
+        if !rule.team_ids.is_empty() {
+            needs_teams = true;
+        }
+        for sched_id in &rule.schedule_ids {
+            referenced_schedule_ids.insert(sched_id.to_lowercase());
+        }
+        rules_by_policy
+            .entry(rule.on_call_duty_policy_id.to_lowercase())
+            .or_default()
+            .push(rule);
+    }
+
+    let teams: HashMap<String, TeamRecord> = if needs_teams {
+        state
+            .oncall_store
+            .list_teams(project_id)
+            .await?
+            .into_iter()
+            .map(|t| (t.id.to_lowercase(), t))
+            .collect()
+    } else {
+        HashMap::new()
+    };
+    let overrides: Vec<UserOverrideRecord> = state
+        .oncall_store
+        .list_overrides(project_id)
+        .await?
+        .into_iter()
+        .map(|o| o.record)
+        .collect();
+    let schedules: HashMap<String, OnCallScheduleRecord> = if referenced_schedule_ids.is_empty() {
+        HashMap::new()
+    } else {
+        state
+            .oncall_store
+            .list_schedules(project_id)
+            .await?
+            .into_iter()
+            .map(|s| (s.id.to_lowercase(), s))
+            .collect()
+    };
+    let mut calendar_ids: Vec<String> = Vec::new();
+    for sched_id in &referenced_schedule_ids {
+        if let Some(sched) = schedules.get(sched_id) {
+            for layer in &sched.layers {
+                if let Some(cal_id) = layer.holiday_calendar_id.as_deref() {
+                    calendar_ids.push(cal_id.to_lowercase());
+                }
+            }
+        }
+    }
+    calendar_ids.sort();
+    calendar_ids.dedup();
+    let calendars: HashMap<String, HolidayCalendarRecord> = if calendar_ids.is_empty() {
+        HashMap::new()
+    } else {
+        state
+            .oncall_store
+            .list_holiday_calendars_by_ids(&calendar_ids)
+            .await?
+            .into_iter()
+            .map(|c| (c.id.to_lowercase(), c))
+            .collect()
+    };
+
+    let matched = state
+        .escalation_engine
+        .project_on_duty_ways(
+            project_id,
+            &policies,
+            &rules_by_policy,
+            &teams,
+            &schedules,
+            &calendars,
+            &overrides,
+            user_id,
+            now,
+        )
+        .await?;
+
+    let mut by_user: Vec<Value> = Vec::new();
+    let mut by_team: Vec<Value> = Vec::new();
+    let mut by_schedule: Vec<Value> = Vec::new();
+    let mut matched_by_policy: HashMap<usize, Vec<String>> = HashMap::new();
+
+    for (pol_idx, rule_idx, ways) in matched {
+        let pol = &policies[pol_idx];
+        let Some(rule) = rules_by_policy
+            .get(&pol.id.to_lowercase())
+            .and_then(|rules| rules.get(rule_idx))
+        else {
+            continue;
+        };
+        matched_by_policy
+            .entry(pol_idx)
+            .or_default()
+            .push(rule.id.clone());
+
+        let policy_obj = json!({
+            "_id": pol.id,
+            "name": pol.name,
+            "projectId": project_id,
+        });
+        let rule_obj = json!({
+            "_id": rule.id,
+            "name": rule.name,
+            "order": rule.order,
+            "projectId": project_id,
+        });
+        for way in ways {
+            if let Some(team_id) = way.team_id {
+                let team = teams.get(&team_id);
+                by_team.push(json!({
+                    "_id": format!("{}:{team_id}:team", rule.id),
+                    "projectId": project_id,
+                    "teamId": team_id,
+                    "onCallDutyPolicyId": pol.id,
+                    "onCallDutyPolicyEscalationRuleId": rule.id,
+                    "team": { "_id": team_id, "name": team.map(|team| &team.name) },
+                    "onCallDutyPolicy": policy_obj,
+                    "onCallDutyPolicyEscalationRule": rule_obj,
+                }));
+            } else if let Some(schedule_id) = way.schedule_id {
+                let schedule = schedules.get(&schedule_id);
+                by_schedule.push(json!({
+                    "_id": format!("{}:{schedule_id}:schedule", rule.id),
+                    "projectId": project_id,
+                    "onCallDutyPolicyScheduleId": schedule_id,
+                    "onCallDutyPolicyId": pol.id,
+                    "onCallDutyPolicyEscalationRuleId": rule.id,
+                    "onCallDutyPolicySchedule": {
+                        "_id": schedule_id,
+                        "name": schedule.map(|schedule| &schedule.name),
+                    },
+                    "onCallDutyPolicy": policy_obj,
+                    "onCallDutyPolicyEscalationRule": rule_obj,
+                }));
+            } else {
+                by_user.push(json!({
+                    "_id": format!("{}:{}:user", rule.id, user_id),
+                    "projectId": project_id,
+                    "userId": user_id,
+                    "onCallDutyPolicyId": pol.id,
+                    "onCallDutyPolicyEscalationRuleId": rule.id,
+                    "onCallDutyPolicy": policy_obj,
+                    "onCallDutyPolicyEscalationRule": rule_obj,
+                }));
+            }
+        }
+    }
+
+    let mut on_duty_policies: Vec<Value> = Vec::new();
+    for (pol_idx, pol) in policies.iter().enumerate() {
+        if let Some(matched_rule_ids) = matched_by_policy.remove(&pol_idx) {
+            on_duty_policies.push(json!({
+                "projectId": project_id,
+                "policyId": pol.id,
+                "policyName": pol.name,
+                "escalationRuleIds": matched_rule_ids,
+            }));
+        }
+    }
+
+    let mut expires_at = now + Duration::seconds(ON_DUTY_CACHE_TTL_SECS);
+    for ov in &overrides {
+        for edge in [ov.starts_at, ov.ends_at] {
+            if edge > now && edge < expires_at {
+                expires_at = edge;
+            }
+        }
+    }
+
+    let entry = CachedProjectOnDuty {
+        cached_at: now,
+        expires_at,
+        generation,
+        store_epoch,
+        by_user,
+        by_team,
+        by_schedule,
+        policies: on_duty_policies,
+    };
+
+    let mut guard = state.on_duty_cache.write();
+    if guard.len() > 4096 {
+        guard.retain(|_, cached| now >= cached.cached_at && now < cached.expires_at);
+    }
+    guard.insert(cache_key, entry.clone());
+    Ok(entry)
+}
+
 /// The escalation rules the signed-in caller is currently on duty for (`OnCallDutyPolicyAPI.ts`),
 /// answering `escalationRulesByUser`, `escalationRulesByTeam`, and `escalationRulesBySchedule`
 /// (with nested `onCallDutyPolicy`, `onCallDutyPolicyEscalationRule`, `team`, and
@@ -421,100 +663,11 @@ pub(super) async fn current_on_duty_escalation_policies(
     let mut on_duty: Vec<Value> = Vec::new();
 
     for project_id in &project_ids {
-        // Nobody is on call for an archived policy: it pages nobody.
-        let policies = state
-            .oncall_store
-            .list_policies_in_service(project_id)
-            .await?;
-        let teams: HashMap<String, TeamRecord> = state
-            .oncall_store
-            .list_teams(project_id)
-            .await?
-            .into_iter()
-            .map(|t| (t.id.to_lowercase(), t))
-            .collect();
-        let overrides: Vec<UserOverrideRecord> = state
-            .oncall_store
-            .list_overrides(project_id)
-            .await?
-            .into_iter()
-            .map(|o| o.record)
-            .collect();
-
-        for pol in policies {
-            let rules = state.oncall_store.list_escalation_rules(&pol.id).await?;
-            let mut matched_rule_ids = Vec::new();
-            for rule in &rules {
-                let ways = state
-                    .escalation_engine
-                    .on_duty_through(&pol, rule, &user_id, &overrides, now)
-                    .await?;
-                if ways.is_empty() {
-                    continue;
-                }
-                matched_rule_ids.push(rule.id.clone());
-
-                let policy_obj = json!({
-                    "_id": pol.id,
-                    "name": pol.name,
-                    "projectId": project_id,
-                });
-                let rule_obj = json!({
-                    "_id": rule.id,
-                    "name": rule.name,
-                    "order": rule.order,
-                    "projectId": project_id,
-                });
-                for way in ways {
-                    if let Some(team_id) = way.team_id {
-                        let team = teams.get(&team_id);
-                        escalation_rules_by_team.push(json!({
-                            "_id": format!("{}:{team_id}:team", rule.id),
-                            "projectId": project_id,
-                            "teamId": team_id,
-                            "onCallDutyPolicyId": pol.id,
-                            "onCallDutyPolicyEscalationRuleId": rule.id,
-                            "team": { "_id": team_id, "name": team.map(|team| &team.name) },
-                            "onCallDutyPolicy": policy_obj,
-                            "onCallDutyPolicyEscalationRule": rule_obj,
-                        }));
-                    } else if let Some(schedule_id) = way.schedule_id {
-                        let schedule = state.oncall_store.get_schedule(&schedule_id).await?;
-                        escalation_rules_by_schedule.push(json!({
-                            "_id": format!("{}:{schedule_id}:schedule", rule.id),
-                            "projectId": project_id,
-                            "onCallDutyPolicyScheduleId": schedule_id,
-                            "onCallDutyPolicyId": pol.id,
-                            "onCallDutyPolicyEscalationRuleId": rule.id,
-                            "onCallDutyPolicySchedule": {
-                                "_id": schedule_id,
-                                "name": schedule.map(|schedule| schedule.name),
-                            },
-                            "onCallDutyPolicy": policy_obj,
-                            "onCallDutyPolicyEscalationRule": rule_obj,
-                        }));
-                    } else {
-                        escalation_rules_by_user.push(json!({
-                            "_id": format!("{}:{}:user", rule.id, user_id),
-                            "projectId": project_id,
-                            "userId": user_id,
-                            "onCallDutyPolicyId": pol.id,
-                            "onCallDutyPolicyEscalationRuleId": rule.id,
-                            "onCallDutyPolicy": policy_obj,
-                            "onCallDutyPolicyEscalationRule": rule_obj,
-                        }));
-                    }
-                }
-            }
-            if !matched_rule_ids.is_empty() {
-                on_duty.push(json!({
-                    "projectId": project_id,
-                    "policyId": pol.id,
-                    "policyName": pol.name,
-                    "escalationRuleIds": matched_rule_ids,
-                }));
-            }
-        }
+        let cached = project_on_duty_for_user(&state, project_id, &user_id, now).await?;
+        escalation_rules_by_user.extend(cached.by_user);
+        escalation_rules_by_team.extend(cached.by_team);
+        escalation_rules_by_schedule.extend(cached.by_schedule);
+        on_duty.extend(cached.policies);
     }
 
     Ok(json_no_cache(&json!({

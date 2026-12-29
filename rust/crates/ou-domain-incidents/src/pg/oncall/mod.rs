@@ -71,6 +71,7 @@ pub(super) use serde::Deserialize;
 pub(super) use serde_json::{json, Value};
 pub(super) use sqlx::{PgPool, Postgres, Row, Transaction};
 pub(super) use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+pub(super) use std::sync::atomic::{AtomicU64, Ordering};
 pub(super) use std::sync::Arc;
 pub(super) use uuid::Uuid;
 
@@ -315,6 +316,9 @@ pub struct PgOnCallStore {
     paging_feed: Option<PagingFeed>,
     enterprise_features: Arc<dyn EnterpriseFeatures>,
     milestones: Arc<ProjectMilestones>,
+    mutation_epoch: Arc<AtomicU64>,
+    #[cfg(any(test, feature = "testing"))]
+    read_query_count: Arc<AtomicU64>,
 }
 
 /// The secrets are not printed.
@@ -341,7 +345,31 @@ impl PgOnCallStore {
             paging_feed: None,
             enterprise_features: Arc::new(CommunityEditionFeatures),
             milestones,
+            mutation_epoch: Arc::new(AtomicU64::new(0)),
+            #[cfg(any(test, feature = "testing"))]
+            read_query_count: Arc::new(AtomicU64::new(0)),
         }
+    }
+
+    pub(super) fn bump_epoch(&self) {
+        self.mutation_epoch.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(super) fn count_read_query(&self) {
+        #[cfg(any(test, feature = "testing"))]
+        self.read_query_count.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Number of SQL read queries executed through this store handle (for N+1 regression tests).
+    #[cfg(any(test, feature = "testing"))]
+    pub fn read_query_count(&self) -> u64 {
+        self.read_query_count.load(Ordering::Relaxed)
+    }
+
+    /// Resets the SQL read query counter to zero.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn reset_read_query_count(&self) {
+        self.read_query_count.store(0, Ordering::Relaxed);
     }
 
     /// Test-only constructor with default analytics-free [`ProjectMilestones`]. Production code
@@ -402,6 +430,7 @@ impl PgOnCallStore {
     }
 
     pub(super) async fn all(&self, sql: &str, id: Uuid) -> Result<Vec<Value>, DomainError> {
+        self.count_read_query();
         sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(sql))
             .bind(id)
             .fetch_all(&self.pool)
@@ -410,6 +439,7 @@ impl PgOnCallStore {
     }
 
     pub(super) async fn one(&self, sql: &str, id: Uuid) -> Result<Option<Value>, DomainError> {
+        self.count_read_query();
         sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(sql))
             .bind(id)
             .fetch_optional(&self.pool)
@@ -625,6 +655,17 @@ impl OnCallStore for PgOnCallStore {
         policy_id: &str,
     ) -> Result<Vec<EscalationRuleRecord>, DomainError> {
         self.list_escalation_rules_impl(policy_id).await
+    }
+
+    async fn list_project_escalation_rules(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<EscalationRuleRecord>, DomainError> {
+        self.list_project_escalation_rules_impl(project_id).await
+    }
+
+    fn mutation_epoch(&self) -> u64 {
+        self.mutation_epoch.load(Ordering::Relaxed)
     }
 
     async fn upsert_escalation_rule(&self, rule: EscalationRuleRecord) -> Result<(), DomainError> {
@@ -874,6 +915,13 @@ impl OnCallStore for PgOnCallStore {
         calendar_id: &str,
     ) -> Result<Option<HolidayCalendarRecord>, DomainError> {
         self.get_holiday_calendar_impl(calendar_id).await
+    }
+
+    async fn list_holiday_calendars_by_ids(
+        &self,
+        calendar_ids: &[String],
+    ) -> Result<Vec<HolidayCalendarRecord>, DomainError> {
+        self.list_holiday_calendars_by_ids_impl(calendar_ids).await
     }
 
     async fn upsert_holiday_calendar(

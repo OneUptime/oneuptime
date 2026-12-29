@@ -129,6 +129,29 @@ impl PgOnCallStore {
         row.map(|row| self.calendar_of(row)).transpose()
     }
 
+    pub(super) async fn list_holiday_calendars_by_ids_impl(
+        &self,
+        calendar_ids: &[String],
+    ) -> Result<Vec<HolidayCalendarRecord>, DomainError> {
+        let mut ids: Vec<Uuid> = calendar_ids.iter().filter_map(|id| uuid_of(id)).collect();
+        ids.sort();
+        ids.dedup();
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let sql = format!(
+            r#"SELECT {CALENDAR_ROW} FROM "HolidayCalendar" c
+               WHERE c."_id" = ANY($1) AND c."deletedAt" IS NULL"#
+        );
+        self.count_read_query();
+        let rows: Vec<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(&ids)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(failed)?;
+        rows.into_iter().map(|row| self.calendar_of(row)).collect()
+    }
+
     /// Writes the calendar, its link encrypted, and its holidays as days: those it no
     /// longer has are deleted; each new one is the link's when the calendar has a link.
     pub(super) async fn upsert_holiday_calendar_impl(
@@ -213,7 +236,9 @@ impl PgOnCallStore {
         .execute(&mut *tx)
         .await
         .map_err(failed)?;
-        tx.commit().await.map_err(failed)
+        tx.commit().await.map_err(failed)?;
+        self.bump_epoch();
+        Ok(())
     }
 
     pub(super) async fn claim_holiday_calendar_impl(

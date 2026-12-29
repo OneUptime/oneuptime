@@ -45,6 +45,24 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
         &self,
         policy_id: &str,
     ) -> Result<Vec<EscalationRuleRecord>, DomainError>;
+    /// Lists all escalation rules of active (non-archived) policies in `project_id` in one read,
+    /// ordered by `(order, id)`. Default implementation falls back to per-policy reads for
+    /// in-memory and test stores.
+    async fn list_project_escalation_rules(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<EscalationRuleRecord>, DomainError> {
+        let mut all = Vec::new();
+        for policy in self.list_policies_in_service(project_id).await? {
+            all.extend(self.list_escalation_rules(&policy.id).await?);
+        }
+        Ok(all)
+    }
+    /// Monotonic counter incremented when this store handle writes on-call configuration directly,
+    /// so in-process caches drop stale entries even when mutations bypass `PgService` hooks.
+    fn mutation_epoch(&self) -> u64 {
+        0
+    }
     /// Of each of `schedule_ids` that policies of `project_id` page, those policies by name, by the
     /// schedule's id in lower case. A level that pages the next in the rotation does not count: it
     /// pages nobody because they are on call.
@@ -312,6 +330,23 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
         &self,
         calendar_id: &str,
     ) -> Result<Option<HolidayCalendarRecord>, DomainError>;
+    /// Gets all holiday calendars matching `calendar_ids` in one read.
+    async fn list_holiday_calendars_by_ids(
+        &self,
+        calendar_ids: &[String],
+    ) -> Result<Vec<HolidayCalendarRecord>, DomainError> {
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for id in calendar_ids {
+            let key = id.to_lowercase();
+            if seen.insert(key) {
+                if let Some(cal) = self.get_holiday_calendar(id).await? {
+                    out.push(cal);
+                }
+            }
+        }
+        Ok(out)
+    }
     /// Upserts a holiday calendar.
     async fn upsert_holiday_calendar(
         &self,

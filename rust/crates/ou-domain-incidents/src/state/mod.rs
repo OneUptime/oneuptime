@@ -548,6 +548,28 @@ pub trait OnCallTestPageEventsObserver: Send + Sync {
     );
 }
 
+/// Cached per-(project, user) result for `GET /on-call-duty-policy/current-on-duty-escalation-policies`
+/// (#21650, matching Node's `OnDutyPoliciesCache` 60-second TTL + project generation token).
+#[derive(Debug, Clone)]
+pub struct CachedProjectOnDuty {
+    /// Timestamp when this entry was evaluated.
+    pub cached_at: DateTime<Utc>,
+    /// Exclusive expiry timestamp (at most 60s from `cached_at`, capped by nearby override edges).
+    pub expires_at: DateTime<Utc>,
+    /// Project cache-generation token from `ON_DUTY_POLICIES_CACHE_NAMESPACE` when computed.
+    pub generation: Option<String>,
+    /// `OnCallStore::mutation_epoch()` when computed.
+    pub store_epoch: u64,
+    /// Cached `escalationRulesByUser` entries for this project.
+    pub by_user: Vec<Value>,
+    /// Cached `escalationRulesByTeam` entries for this project.
+    pub by_team: Vec<Value>,
+    /// Cached `escalationRulesBySchedule` entries for this project.
+    pub by_schedule: Vec<Value>,
+    /// Cached `onCallDutyPolicies` entries for this project.
+    pub policies: Vec<Value>,
+}
+
 /// Shared runtime state backing all Wave 3 and Wave 4 engines and HTTP routers.
 pub struct IncidentsDomainState {
     /// Auth & tenant resolver (`ou-base-api`).
@@ -592,6 +614,8 @@ pub struct IncidentsDomainState {
     cache_in_valkey: AtomicBool,
     /// Short-TTL on-call readiness cache keyed by `"{project_id}:{scope}"`.
     pub readiness_cache: RwLock<HashMap<String, (DateTime<Utc>, Value)>>,
+    /// Short-TTL per-(project, user) on-duty policies cache keyed by `"{project_id}:{user_id}"`.
+    pub on_duty_cache: RwLock<HashMap<String, CachedProjectOnDuty>>,
     /// In-process setup-reminder throttle fallback keyed by `"{project_id}:{user_id}"`.
     pub setup_reminder_throttle: RwLock<HashMap<String, (DateTime<Utc>, String)>>,
     /// The audit log ([`IncidentsSharedParts::audit_log`]): the Enterprise Edition's
@@ -727,6 +751,7 @@ impl IncidentsDomainState {
             cache_backend: RwLock::new(Some(shared.cache)),
             atomic_cache_backend: RwLock::new(Some(shared.atomic_cache)),
             readiness_cache: RwLock::new(HashMap::new()),
+            on_duty_cache: RwLock::new(HashMap::new()),
             setup_reminder_throttle: RwLock::new(HashMap::new()),
             audit_emitter: RwLock::new(shared.audit_log),
             is_billing_enabled: RwLock::new(false),

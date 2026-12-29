@@ -1057,6 +1057,7 @@ impl PgOnCallStore {
         if ids.is_empty() {
             return Ok(Some(HashSet::new()));
         }
+        self.count_read_query();
         let found: Vec<Uuid> = sqlx::query_scalar(
             r#"SELECT DISTINCT "userId" FROM "TeamMember"
                WHERE "projectId" = $1
