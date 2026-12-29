@@ -189,6 +189,7 @@ const DashboardDataSourceGaugeComponentElement: FunctionComponent<
     <GaugeWidgetView
       widthInPx={props.dashboardComponentWidthInPx}
       heightInPx={props.dashboardComponentHeightInPx}
+      isEditMode={props.isEditMode}
       componentId={props.componentId?.toString() || ""}
       isLoading={isLoading}
       hasEverLoaded={results.length > 0}

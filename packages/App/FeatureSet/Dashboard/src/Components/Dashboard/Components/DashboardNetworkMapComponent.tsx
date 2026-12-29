@@ -9,7 +9,11 @@ import React, {
 import DashboardNetworkMapComponent from "Common/Types/Dashboard/DashboardComponents/DashboardNetworkMapComponent";
 import { DEFAULT_MAX_SITES } from "Common/Utils/Dashboard/Components/DashboardNetworkMapComponent";
 import { DashboardBaseComponentProps } from "./DashboardBaseComponent";
-import DashboardWidgetLine from "./DashboardWidgetLine";
+import DashboardWidgetHeader from "./DashboardWidgetHeader";
+import {
+  DashboardWidgetRoom,
+  useDashboardWidgetRoom,
+} from "./DashboardWidgetRoom";
 import { useIsDashboardWidgetPreview } from "./DashboardWidgetPreview";
 import DashboardResourceListBase, {
   ResourceListColumn,
@@ -142,6 +146,7 @@ const DashboardNetworkMapComponentElement: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  const { isShort }: DashboardWidgetRoom = useDashboardWidgetRoom();
   const args: DashboardNetworkMapComponent["arguments"] =
     props.component.arguments;
 
@@ -500,19 +505,12 @@ const DashboardNetworkMapComponentElement: FunctionComponent<ComponentProps> = (
         transition: "opacity 0.2s ease-in-out",
       }}
     >
-      <div className="flex items-center justify-between mb-2 px-1">
-        <DashboardWidgetLine
-          as="span"
-          text={
-            args.title || (translator.translateText("Network Map") as string)
-          }
-          className="text-xs font-medium text-gray-400 uppercase tracking-wider truncate"
-        />
-        <span
-          className="text-xs text-gray-500 tabular-nums flex-shrink-0"
-          data-testid="network-map-widget-summary"
-        >
-          {summary.down > 0
+      <DashboardWidgetHeader
+        title={
+          args.title || (translator.translateText("Network Map") as string)
+        }
+        summary={
+          summary.down > 0
             ? translator.translatePlural(
                 {
                   one: "{{down}} down · {{count}} site",
@@ -524,9 +522,18 @@ const DashboardNetworkMapComponentElement: FunctionComponent<ComponentProps> = (
             : translator.translatePlural(
                 { one: "{{count}} site", other: "{{count}} sites" },
                 summary.total,
-              )}
-        </span>
-      </div>
+              )
+        }
+        narrowSummary={
+          summary.down > 0
+            ? translator.translatePlural(
+                { one: "{{count}} down", other: "{{count}} down" },
+                summary.down,
+              )
+            : undefined
+        }
+        summaryTestId="network-map-widget-summary"
+      />
 
       {/*
        * No site to pin: the map's icon over the shared no-data line
@@ -732,38 +739,46 @@ const DashboardNetworkMapComponentElement: FunctionComponent<ComponentProps> = (
         </div>
       )}
 
-      <div className="flex items-center justify-between gap-2 mt-2 px-1">
-        <div className="flex items-center gap-2 flex-wrap min-w-0">
-          {NETWORK_MAP_LEGEND.map(
-            (entry: NetworkMapLegendEntry): ReactElement => {
-              return (
-                <span
-                  key={entry.key}
-                  className="inline-flex items-center gap-1 text-gray-500"
-                  style={{ fontSize: "10px" }}
-                >
+      {/*
+       * What each color means and how many sites could be placed, under a
+       * map tall enough to be read above them. A short widget is all map:
+       * the line above it says how many sites are down, and each marker's
+       * tooltip says its site's status.
+       */}
+      {isShort ? null : (
+        <div className="flex items-center justify-between gap-2 mt-2 px-1">
+          <div className="flex items-center gap-2 flex-wrap min-w-0">
+            {NETWORK_MAP_LEGEND.map(
+              (entry: NetworkMapLegendEntry): ReactElement => {
+                return (
                   <span
-                    className="inline-block w-2 h-2 rounded-full"
-                    style={{ backgroundColor: entry.color }}
-                  ></span>
-                  {translator.translateText(entry.label)}
-                </span>
-              );
-            },
-          )}
+                    key={entry.key}
+                    className="inline-flex items-center gap-1 text-gray-500"
+                    style={{ fontSize: "10px" }}
+                  >
+                    <span
+                      className="inline-block w-2 h-2 rounded-full"
+                      style={{ backgroundColor: entry.color }}
+                    ></span>
+                    {translator.translateText(entry.label)}
+                  </span>
+                );
+              },
+            )}
+          </div>
+          {/*
+           * In the gray a widget's summary line is read in: gray-300 at 10px
+           * was 1.5:1 on a light card, too faint to read (#7520).
+           */}
+          <span
+            className="text-gray-500 tabular-nums flex-shrink-0"
+            style={{ fontSize: "10px" }}
+            data-testid="network-map-widget-coverage"
+          >
+            {coverage}
+          </span>
         </div>
-        {/*
-         * In the gray a widget's summary line is read in: gray-300 at 10px
-         * was 1.5:1 on a light card, too faint to read (#7520).
-         */}
-        <span
-          className="text-gray-500 tabular-nums flex-shrink-0"
-          style={{ fontSize: "10px" }}
-          data-testid="network-map-widget-coverage"
-        >
-          {coverage}
-        </span>
-      </div>
+      )}
     </div>
   );
 };

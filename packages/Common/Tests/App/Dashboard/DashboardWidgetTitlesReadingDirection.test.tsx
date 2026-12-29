@@ -685,6 +685,7 @@ describe("a Gauge's title, centred over the gauge", () => {
   const GAUGE_PROPS: GaugeWidgetViewProps = {
     widthInPx: 400,
     heightInPx: 260,
+    isEditMode: false,
     componentId: "gauge-a",
     isLoading: false,
     hasEverLoaded: true,

@@ -1,0 +1,70 @@
+import React, { FunctionComponent, ReactElement } from "react";
+import DashboardWidgetLine from "./DashboardWidgetLine";
+import {
+  DashboardWidgetRoom,
+  useDashboardWidgetRoom,
+} from "./DashboardWidgetRoom";
+
+/*
+ * The line above a list, a log stream or a map: the widget's title, and
+ * what it holds beside it - "12 pods", "2 down · 5 sites".
+ *
+ * A title wraps where the widget has the room for it. In a short one
+ * (DashboardWidgetRoom) it keeps to one line and in a narrow one to two, cut
+ * at its own end and whole under the pointer: every line more would take a
+ * row from the list. What the
+ * widget holds is never cut and stays on one line - squeezed by a long title
+ * in a narrow widget, "3 sites" broke in two - and in a narrow one it says
+ * less, so the title keeps its words: a list's number alone, a map's sites
+ * that are down.
+ */
+export const DASHBOARD_WIDGET_HEADER_TITLE_CLASS_NAME: string =
+  "text-xs font-medium text-gray-500 uppercase tracking-wider";
+
+export interface ComponentProps {
+  title: string;
+  summary?: string | undefined;
+  // What a narrow widget says of it: the number alone.
+  narrowSummary?: string | undefined;
+  summaryTestId?: string | undefined;
+}
+
+const DashboardWidgetHeader: FunctionComponent<ComponentProps> = (
+  props: ComponentProps,
+): ReactElement => {
+  const { isShort, isNarrow }: DashboardWidgetRoom = useDashboardWidgetRoom();
+  const isSummaryShortened: boolean =
+    isNarrow && props.narrowSummary !== undefined;
+
+  return (
+    <div
+      className={`flex items-center justify-between gap-2 px-1 ${
+        isShort ? "mb-1" : "mb-2"
+      }`}
+    >
+      {isShort || isNarrow ? (
+        <DashboardWidgetLine
+          as="span"
+          text={props.title}
+          title={props.title}
+          className={`min-w-0 ${isShort ? "truncate" : "line-clamp-2"} ${DASHBOARD_WIDGET_HEADER_TITLE_CLASS_NAME}`}
+        />
+      ) : (
+        <span className={DASHBOARD_WIDGET_HEADER_TITLE_CLASS_NAME}>
+          {props.title}
+        </span>
+      )}
+      {props.summary ? (
+        <span
+          className="shrink-0 whitespace-nowrap text-xs text-gray-500 tabular-nums"
+          data-testid={props.summaryTestId}
+          title={isSummaryShortened ? props.summary : undefined}
+        >
+          {isSummaryShortened ? props.narrowSummary : props.summary}
+        </span>
+      ) : null}
+    </div>
+  );
+};
+
+export default DashboardWidgetHeader;

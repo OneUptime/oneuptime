@@ -6,6 +6,7 @@ import JSONFunctions from "Common/Types/JSONFunctions";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import { useIsDashboardWidgetPreview } from "./DashboardWidgetPreview";
+import DashboardWidgetLine from "./DashboardWidgetLine";
 
 export interface ComponentProps extends DashboardBaseComponentProps {
   component: DashboardTextComponent;
@@ -42,7 +43,7 @@ const DashboardTextComponentElement: FunctionComponent<ComponentProps> = (
       ? 17
       : Math.min(Math.max(props.dashboardComponentHeightInPx * 0.24, 18), 34);
 
-  const textClassName: string = `flex h-full w-full truncate text-gray-900 tracking-tight leading-snug ${
+  const textClassName: string = `flex h-full w-full text-gray-900 tracking-tight leading-snug ${
     props.isEditMode
       ? "items-center justify-start"
       : "items-end justify-start pb-1.5 border-b border-gray-200"
@@ -62,7 +63,18 @@ const DashboardTextComponentElement: FunctionComponent<ComponentProps> = (
           fontSize: textHeightInPx > 0 ? `${textHeightInPx}px` : "",
         }}
       >
-        {props.component.arguments.text || (
+        {/*
+         * One line, whatever its size: cut at its own end, whole under the
+         * pointer. A box of flexible items draws no ellipsis itself.
+         */}
+        {props.component.arguments.text ? (
+          <DashboardWidgetLine
+            as="span"
+            text={props.component.arguments.text}
+            className="min-w-0 truncate"
+            title={props.component.arguments.text}
+          />
+        ) : (
           <span className="text-gray-500 text-sm font-normal">
             {translator.translateText("No text configured")}
           </span>

@@ -5,8 +5,14 @@ import React, {
   useState,
 } from "react";
 import DashboardBaseComponent from "Common/Types/Dashboard/DashboardComponents/DashboardBaseComponent";
+import DashboardClockComponentType from "Common/Types/Dashboard/DashboardComponents/DashboardClockComponent";
+import { getClockLabel } from "Common/Utils/Dashboard/ClockWidgetFormat";
 import { DashboardWidgetIdContext } from "./DashboardWidgetColumns";
 import { DashboardWidgetPreviewProvider } from "./DashboardWidgetPreview";
+import {
+  DashboardWidgetRoomProvider,
+  getDashboardWidgetRoom,
+} from "./DashboardWidgetRoom";
 import {
   lazyDashboardWidget,
   LazyDashboardWidgetComponent,
@@ -754,12 +760,32 @@ const WIDGET_DELETE_BUTTON_CLASS_NAME: string =
   "flex h-6 w-6 items-center justify-center rounded-md bg-white/90 text-gray-500 shadow-sm ring-1 ring-gray-200 transition-opacity hover:text-red-600 focus:outline-none focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-red-500";
 
 /*
+ * WHAT THE DRAG BAR OF A SMALL WIDGET HAS ROOM FOR (issue #22008).
+ *
+ * One column of a laptop's board is 59px wide. The three buttons are wider
+ * than that, and covered the place such a widget is dragged from with
+ * Delete: a widget too narrow for them keeps the one that opens its
+ * settings, which duplicate and delete it too. A name that would be cut to
+ * its first letter is left out.
+ */
+const QUICK_ACTIONS_MIN_WIDGET_WIDTH_IN_PX: number = 120;
+const DRAG_BAR_LABEL_MIN_WIDTH_IN_PX: number = 28;
+
+// The bar beside its label: the border, the drag handle and their gaps.
+const DRAG_BAR_CHROME_WIDTH_IN_PX: number = 26;
+
+// The room the bar keeps at its end for the buttons: one (pr-8), or three (pr-24).
+const DRAG_BAR_BUTTON_WIDTH_IN_PX: number = 32;
+const DRAG_BAR_BUTTONS_WIDTH_IN_PX: number = 96;
+
+/*
  * Label for a widget's edit-mode drag bar. Compact 1-row value tiles drop
  * their inner title when edit-mode padding compacts their body, so their drag
  * bar carries the tile's own title (e.g. "Request Rate") to keep them
  * identifiable. Taller widgets and text blocks already render their title
  * right beneath the bar, so their drag bar shows the translated widget type
- * (e.g. "Chart", "Text") without duplicating the heading.
+ * (e.g. "Chart", "Text") without duplicating the heading. A clock one row
+ * high has no room for its place under the bar either.
  */
 const getWidgetBarLabel: (
   component: DashboardBaseComponent,
@@ -770,12 +796,26 @@ const getWidgetBarLabel: (
   fallbackTypeName: string,
   componentHeightInPx: number,
 ): string => {
-  const isCompactValueTile: boolean =
-    (component.componentType === DashboardComponentType.Value ||
-      component.componentType === DashboardComponentType.DataSourceValue) &&
-    componentHeightInPx < 100;
+  if (componentHeightInPx >= 100) {
+    return fallbackTypeName;
+  }
 
-  if (!isCompactValueTile) {
+  if (component.componentType === DashboardComponentType.Clock) {
+    const clock: DashboardClockComponentType =
+      component as DashboardClockComponentType;
+
+    return (
+      getClockLabel({
+        label: clock.arguments.label,
+        timezone: clock.arguments.timezone || "",
+      }) || fallbackTypeName
+    );
+  }
+
+  if (
+    component.componentType !== DashboardComponentType.Value &&
+    component.componentType !== DashboardComponentType.DataSourceValue
+  ) {
     return fallbackTypeName;
   }
 
@@ -884,6 +924,15 @@ const DashboardBaseComponentElement: FunctionComponent<ComponentProps> = (
   const showHandles: boolean =
     props.isEditMode && (props.isSelected || isHovered || isActive);
 
+  // What the drag bar and the type's badge have room for (issue #22008).
+  const isShortWidget: boolean = getDashboardWidgetRoom({
+    widthInPx: props.dashboardComponentWidthInPx,
+    heightInPx: props.dashboardComponentHeightInPx,
+  }).isShort;
+  const hasQuickActions: boolean =
+    Boolean(props.onDuplicateWidgetClick || props.onDeleteWidgetClick) &&
+    props.dashboardComponentWidthInPx >= QUICK_ACTIONS_MIN_WIDGET_WIDTH_IN_PX;
+
   const isPlainTextWidget: boolean =
     component.componentType === DashboardComponentType.Text &&
     !(component.arguments as { isMarkdown?: boolean } | undefined)?.isMarkdown;
@@ -962,11 +1011,14 @@ const DashboardBaseComponentElement: FunctionComponent<ComponentProps> = (
       props.dashboardComponentHeightInPx,
     );
 
-    const hasQuickActions: boolean = Boolean(
-      props.onDuplicateWidgetClick || props.onDeleteWidgetClick,
-    );
     const showQuickActions: boolean =
       hasQuickActions && (showHandles || isQuickActionsFocused);
+    const labelWidthInPx: number =
+      props.dashboardComponentWidthInPx -
+      DRAG_BAR_CHROME_WIDTH_IN_PX -
+      (showQuickActions
+        ? DRAG_BAR_BUTTONS_WIDTH_IN_PX
+        : DRAG_BAR_BUTTON_WIDTH_IN_PX);
 
     return (
       <div
@@ -997,7 +1049,7 @@ const DashboardBaseComponentElement: FunctionComponent<ComponentProps> = (
             <circle cx="7" cy="9.5" r="1.1" fill="currentColor" />
           </svg>
         </div>
-        {barLabel ? (
+        {barLabel && labelWidthInPx >= DRAG_BAR_LABEL_MIN_WIDTH_IN_PX ? (
           <span
             className={`min-w-0 truncate text-xs font-medium ${
               showHandles ? "text-indigo-700" : "text-gray-600"
@@ -1044,7 +1096,7 @@ const DashboardBaseComponentElement: FunctionComponent<ComponentProps> = (
           }
         }}
       >
-        {props.onDuplicateWidgetClick && (
+        {hasQuickActions && props.onDuplicateWidgetClick && (
           <Tooltip text="Duplicate widget">
             <button
               type="button"
@@ -1065,7 +1117,7 @@ const DashboardBaseComponentElement: FunctionComponent<ComponentProps> = (
           </Tooltip>
         )}
 
-        {props.onDeleteWidgetClick && (
+        {hasQuickActions && props.onDeleteWidgetClick && (
           <Tooltip text="Delete widget">
             <button
               type="button"
@@ -1111,10 +1163,16 @@ const DashboardBaseComponentElement: FunctionComponent<ComponentProps> = (
   /*
    * Which kind of widget it is, while the board is edited: its name as the
    * catalog gives it, in the reader's language (issue #6720), as its
-   * settings' badge says it - cut at its end on a narrow widget.
+   * settings' badge says it - cut at its end on a narrow widget. On a short
+   * one it covered what the widget shows, and the bar over it says it.
    */
   const getTypeBadge: GetReactElementFunction = (): ReactElement => {
-    if (!props.isEditMode || isActive || (!props.isSelected && !isHovered)) {
+    if (
+      !props.isEditMode ||
+      isActive ||
+      (!props.isSelected && !isHovered) ||
+      isShortWidget
+    ) {
       return <></>;
     }
 
@@ -1323,17 +1381,23 @@ const DashboardBaseComponentElement: FunctionComponent<ComponentProps> = (
          * Which widget it is, for what it keeps per widget: a table's
          * column widths (DashboardWidgetColumns). Whether it is the
          * settings' live preview, for each of its links
-         * (DashboardWidgetPreview).
+         * (DashboardWidgetPreview). How much room it has, for what it can
+         * draw around its rows or its plot (DashboardWidgetRoom).
          */}
         <DashboardWidgetIdContext.Provider value={props.componentId.toString()}>
           <DashboardWidgetPreviewProvider isPreview={Boolean(props.isPreview)}>
-            <Widget
-              {...props}
-              refreshTick={widgetRefreshTick}
-              isEditMode={props.isEditMode}
-              isSelected={props.isSelected}
-              component={component}
-            />
+            <DashboardWidgetRoomProvider
+              widthInPx={props.dashboardComponentWidthInPx}
+              heightInPx={props.dashboardComponentHeightInPx}
+            >
+              <Widget
+                {...props}
+                refreshTick={widgetRefreshTick}
+                isEditMode={props.isEditMode}
+                isSelected={props.isSelected}
+                component={component}
+              />
+            </DashboardWidgetRoomProvider>
           </DashboardWidgetPreviewProvider>
         </DashboardWidgetIdContext.Provider>
       </ContainedErrorBoundary>

@@ -18,6 +18,15 @@ import useDashboardWidgetColumns, {
   DashboardWidgetColumns,
 } from "./DashboardWidgetColumns";
 import DashboardWidgetLine from "./DashboardWidgetLine";
+import DashboardWidgetHeader from "./DashboardWidgetHeader";
+import {
+  DashboardTableRoom,
+  useDashboardTableRoom,
+} from "./DashboardTableRoom";
+import {
+  DashboardWidgetRoom,
+  useDashboardWidgetRoom,
+} from "./DashboardWidgetRoom";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { PluralTemplate, Translator } from "Common/UI/Utils/TranslateTemplate";
 import { ColumnWidthKind } from "Common/UI/Components/Table/ColumnResize/ColumnWidths";
@@ -173,7 +182,8 @@ export interface DashboardResourceListBaseProps {
   /*
    * Optional strip between the header and the rows, in both view modes —
    * e.g. the SLO List's per-status counts. Never shown over the loading
-   * skeleton or the error state, which have nothing to summarise.
+   * skeleton or the error state, which have nothing to summarise, nor in a
+   * short widget, whose height is its rows'.
    */
   summary?: ReactNode | undefined;
   /*
@@ -188,6 +198,8 @@ const DashboardResourceListBase: FunctionComponent<
   DashboardResourceListBaseProps
 > = (props: DashboardResourceListBaseProps): ReactElement => {
   const translator: Translator = useTranslator();
+  const { isShort, isNarrow }: DashboardWidgetRoom = useDashboardWidgetRoom();
+  const tableRoom: DashboardTableRoom = useDashboardTableRoom();
   const viewMode: ResourceListViewMode = props.viewMode || "list";
 
   /*
@@ -260,13 +272,7 @@ const DashboardResourceListBase: FunctionComponent<
      */
     return (
       <div className="flex h-full flex-col overflow-hidden">
-        {props.title && (
-          <div className="mb-2 px-1">
-            <span className="text-xs font-medium text-gray-500 uppercase tracking-wider">
-              {props.title}
-            </span>
-          </div>
-        )}
+        {props.title && <DashboardWidgetHeader title={props.title} />}
         <div className="min-h-0 flex-1">
           <WidgetPlaceholder icon={props.emptyIcon} message={props.error} />
         </div>
@@ -283,50 +289,45 @@ const DashboardResourceListBase: FunctionComponent<
       }}
     >
       {props.title && (
-        <div className="flex items-center justify-between gap-2 mb-2 px-1">
-          <span className="text-xs font-medium text-gray-500 uppercase tracking-wider">
-            {props.title}
-          </span>
-          {/*
-           * The count stays one line beside a title that wraps: squeezed
-           * by a long title in a narrow widget, "3 sites" broke in two.
-           */}
-          <span
-            className="shrink-0 whitespace-nowrap text-xs text-gray-500 tabular-nums"
-            data-testid={RESOURCE_LIST_COUNT_TEST_ID}
-          >
-            {translator.translatePlural(props.countLabel, props.count)}
-          </span>
-        </div>
+        <DashboardWidgetHeader
+          title={props.title}
+          summary={translator.translatePlural(props.countLabel, props.count)}
+          narrowSummary={translator.formatNumber(props.count)}
+          summaryTestId={RESOURCE_LIST_COUNT_TEST_ID}
+        />
       )}
-      {props.summary && <div className="mb-2 px-1">{props.summary}</div>}
-      {viewMode === "honeycomb" ? (
+      {props.summary && !isShort && (
+        <div className="mb-2 px-1">{props.summary}</div>
+      )}
+      {props.isEmpty && (viewMode === "honeycomb" || isNarrow) ? (
+        /*
+         * No tiles: the list's icon over the shared no-data line (#8038), as
+         * a widget with nothing in its time range draws it. Nor any column
+         * names in a narrow widget: they are wider than it is, and the line
+         * in the middle of them was out of sight.
+         */
+        <div className="min-h-0 flex-1 overflow-hidden rounded-md border border-gray-100">
+          <DashboardWidgetEmpty
+            icon={props.emptyIcon}
+            message={props.emptyMessage}
+          />
+        </div>
+      ) : viewMode === "honeycomb" ? (
         <div className="flex-1 overflow-hidden rounded-md border border-gray-100">
-          {/*
-           * No tiles: the list's icon over the shared no-data line
-           * (#8038), as a widget with nothing in its time range draws it.
-           */}
-          {props.isEmpty ? (
-            <DashboardWidgetEmpty
-              icon={props.emptyIcon}
-              message={props.emptyMessage}
-            />
-          ) : (
-            <DashboardResourceHoneycomb
-              tiles={props.honeycombTiles || []}
-              legend={props.honeycombLegend}
-            />
-          )}
+          <DashboardResourceHoneycomb
+            tiles={props.honeycombTiles || []}
+            legend={props.honeycombLegend}
+          />
         </div>
       ) : (
         <div className="flex-1 overflow-auto rounded-md border border-gray-100">
           {widgetColumns.resizable.styles}
           <table
-            className={
+            className={`${
               widgetColumns.resizable.areAllColumnsSized
                 ? DASHBOARD_LIST_SIZED_TABLE_CLASS_NAME
                 : DASHBOARD_LIST_TABLE_CLASS_NAME
-            }
+            } ${tableRoom.tableClassName}`}
             {...widgetColumns.resizable.tableAttributes}
           >
             <thead className="text-xs text-gray-400 uppercase bg-gray-50/80 sticky top-0 border-b border-gray-100">
@@ -339,6 +340,7 @@ const DashboardResourceListBase: FunctionComponent<
                       alignRight={c.alignRight}
                       widthPct={c.fitContent ? FIT_CONTENT_WIDTH : c.widthPct}
                       className={c.fitContent ? "whitespace-nowrap" : undefined}
+                      paddingClassName={tableRoom.headerPaddingClassName}
                       resize={widgetColumns.getResize(
                         getResourceListColumnId(c, i),
                       )}
