@@ -471,7 +471,7 @@ describe("ChangeAlertState Declare Incident button", () => {
 
         expect(primaryIds).toEqual([primaryId]);
         expect(declare).toHaveClass(
-          "h-9",
+          "min-h-9",
           "border-gray-300",
           "bg-white",
           "text-gray-700",

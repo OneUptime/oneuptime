@@ -491,7 +491,7 @@ describe("the state buttons of a record's own header", () => {
 
       return {
         _id: `c0000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
-        name: name.replace("*", ""),
+        name: flag ? name.slice(1) : name,
         order: index + 1,
         ...(flag ? { [flag]: true } : {}),
       };
