@@ -50,6 +50,7 @@ import Email from "../../../../Types/Email";
 import IconProp from "../../../../Types/Icon/IconProp";
 import Name from "../../../../Types/Name";
 import PeopleAvatar, {
+  PeopleAvatarSize,
   getPeopleAvatarPalette,
   getPeopleInitials,
 } from "../../../../UI/Components/PeoplePicker/PeopleAvatar";
@@ -209,6 +210,37 @@ describe("PeopleAvatar", () => {
       PEOPLE_PICKER_KIND_DEFINITIONS[PeoplePickerKind.Team].avatar = original;
     }
   });
+
+  /*
+   * Icon draws its svg in a box of its own. Half of a box as wide as the
+   * circle put a schedule's icon at the circle's left edge (#14304), so the
+   * icon has a size of its own and its box is no wider.
+   */
+  test.each([
+    ["lg", "h-14", "h-7", "w-7"],
+    ["md", "h-11", "h-5", "w-5"],
+    ["sm", "h-8", "h-4", "w-4"],
+    ["xs", "h-7", "h-3.5", "w-3.5"],
+    ["chip", "h-6", "h-3", "w-3"],
+    ["mini", "h-4", "h-2", "w-2"],
+  ] as Array<[PeopleAvatarSize, string, string, string]>)(
+    "a schedule's icon at size %s stands in the middle of its circle",
+    (size: PeopleAvatarSize, circle: string, height: string, width: string) => {
+      const { container } = render(
+        <PeopleAvatar
+          item={{
+            kind: PeoplePickerKind.OnCallSchedule,
+            name: "Primary",
+          }}
+          size={size}
+        />,
+      );
+      const tile: HTMLElement = container.firstElementChild as HTMLElement;
+
+      expect(tile).toHaveClass("items-center", "justify-center", circle);
+      expect(tile.querySelector("svg")).toHaveClass(height, width);
+    },
+  );
 
   /*
    * "mini": the 16px avatar in a filter chip's one line of small text

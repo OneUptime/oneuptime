@@ -112,6 +112,20 @@ const SIZE_CLASSES: Record<PeopleAvatarSize, string> = {
   mini: "h-4 w-4 text-[9px]",
 };
 
+/*
+ * A schedule's or a policy's icon, half as big as its circle. In sizes of
+ * its own: Icon draws its svg in a box, and half of a box as wide as the
+ * circle put the icon at the circle's left edge.
+ */
+const ICON_SIZE_CLASSES: Record<PeopleAvatarSize, string> = {
+  lg: "h-7 w-7",
+  md: "h-5 w-5",
+  sm: "h-4 w-4",
+  xs: "h-3.5 w-3.5",
+  chip: "h-3 w-3",
+  mini: "h-2 w-2",
+};
+
 const BADGE_SIZE_CLASSES: Record<PeopleAvatarSize, string> = {
   lg: "h-4 w-4 -bottom-0.5 -right-0.5",
   md: "h-4 w-4 -bottom-0.5 -right-0.5",
@@ -168,7 +182,7 @@ const PeopleAvatar: FunctionComponent<ComponentProps> = (
         className={`${sizeClasses} flex flex-shrink-0 items-center justify-center rounded-full bg-gray-100 text-gray-600 ${isMini ? "" : "ring-2 ring-white"}`}
         aria-hidden="true"
       >
-        <Icon icon={style.icon} className="h-1/2 w-1/2" />
+        <Icon icon={style.icon} className={ICON_SIZE_CLASSES[size]} />
       </div>
     );
   }
