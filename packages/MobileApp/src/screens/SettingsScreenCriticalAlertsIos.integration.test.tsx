@@ -305,9 +305,7 @@ describe("Critical alerts turned off in iOS Settings since they were turned on",
     await render(<SettingsScreen />);
 
     const lead: ReturnType<typeof screen.getByTestId> =
-      await screen.findByTestId(
-        "settings-critical-alerts-off-in-phone-settings-title",
-      );
+      await screen.findByTestId("settings-critical-alerts-phone-notice-title");
 
     expect(lead).toHaveTextContent("Off in iOS Settings.", { exact: false });
     expect(

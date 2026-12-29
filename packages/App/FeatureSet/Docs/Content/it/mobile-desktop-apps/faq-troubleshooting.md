@@ -136,6 +136,8 @@ Imposta l'utilizzo della batteria dell'app su **Senza restrizioni** nelle impost
 
 :::details Gli avvisi critici non suonano in modalità silenziosa
 Apri **Settings** nell'app: la riga sotto **Critical On-Call Alerts** dice cosa manca su quel telefono. Poi controlla in **Impostazioni utente → Come contattarmi** che la regola di reperibilità che ha inviato l'avviso sia impostata su **Avviso critico**, non su **Standard**. Ogni telefono ha il suo interruttore.
+
+Su Android, aggiorna anche l'app: fino alla versione 1.8.0, un avviso critico resta muto su un telefono in vibrazione o in silenzioso. Un telefono Samsung deve essere su **Suono**, con **Non disturbare** per una notte tranquilla: vedi [Suonare in modalità silenziosa](/docs/mobile-desktop-apps/android-installation#suonare-in-modalità-silenziosa).
 :::
 
 ### App desktop

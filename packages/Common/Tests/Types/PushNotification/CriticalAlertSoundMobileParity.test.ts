@@ -23,28 +23,34 @@ import { describe, expect, jest, test } from "@jest/globals";
  * FILES THEY NAME.
  *
  * A critical page names its sound twice - a file for iOS, a channel for
- * Android - and both have to exist on the phone. The server's list is
+ * Android - and the phone has to know both. The server's list is
  * Common/Types/PushNotification/CriticalAlertSound.ts; the app keeps its own
- * copy (MobileApp/src/notifications/criticalAlertSounds.ts and channels.ts)
- * because it is built without Common's code, and the files are bundled
- * through the expo-notifications plugin in app.json. A copy drifts, and every
- * drift is silent:
+ * copy because it is built without Common's code: criticalAlertSounds.ts and
+ * channels.ts (MobileApp/src/notifications) for its screens, and
+ * AlarmRules.kt (MobileApp/modules/page-alarm) for the page itself, which on
+ * Android plays on an alarm channel the app makes for the one the server
+ * names. The files are bundled through the expo-notifications plugin in
+ * app.json. A copy drifts, and every drift is silent:
  *
  *   - a file name that differs plays iOS's default sound instead;
- *   - a channel id that differs, or a channel the app never creates, delivers
- *     an Android page with default settings - silently;
+ *   - a channel id the app does not know plays an Android page on another
+ *     alarm than the chosen one, or on no alarm at all;
  *   - a file missing from app.json is never bundled, with the same result;
  *   - a file longer than 30 seconds, or not linear PCM, is not played by iOS.
  *
  * So this suite reads the app's files as they are - compiling its TypeScript
- * and running it beside the server's list - reads app.json, and opens every
- * WAV file, down to checking each one is exactly what the generator script
- * renders.
+ * and running it beside the server's list, and reading the list in its
+ * Kotlin - reads app.json, and opens every WAV file, down to checking each
+ * one is exactly what the generator script renders.
  */
 
 const REPOSITORY_ROOT: string = path.resolve(__dirname, "../../../../..");
 const MOBILE_APP: string = path.join(REPOSITORY_ROOT, "packages/MobileApp");
 const MOBILE_NOTIFICATIONS: string = path.join(MOBILE_APP, "src/notifications");
+const PAGE_ALARM: string = path.join(
+  MOBILE_APP,
+  "modules/page-alarm/android/src/main/java/com/oneuptime/pagealarm",
+);
 const SOUNDS_DIRECTORY: string = path.join(MOBILE_APP, "assets/sounds");
 const APP_JSON: string = path.join(MOBILE_APP, "app.json");
 const GENERATOR: string = path.join(
@@ -90,10 +96,15 @@ interface MobileSounds {
 
 interface MobileChannels {
   NotificationChannelId: Record<string, string>;
-  CRITICAL_CHANNEL: Record<string, unknown>;
-  CRITICAL_SOUND_CHANNELS: Array<MobileChannel>;
-  CRITICAL_CHANNELS: Array<MobileChannel>;
   NOTIFICATION_CHANNELS: Array<MobileChannel>;
+}
+
+// One alarm sound of the app's Kotlin: AlarmSound(suffix, title, file).
+interface AndroidAlarm {
+  // The channel the server names for it.
+  channelId: string;
+  title: string | null;
+  fileName: string | null;
 }
 
 interface SoundGenerator {
@@ -197,9 +208,34 @@ const MOBILE_OPTIONS: Array<MobileSoundOption> = JSON.parse(
   JSON.stringify(MOBILE_SOUNDS.CRITICAL_ALERT_SOUND_OPTIONS),
 ) as Array<MobileSoundOption>;
 
-const MOBILE_SOUND_CHANNELS: Array<MobileChannel> = JSON.parse(
-  JSON.stringify(MOBILE_CHANNELS.CRITICAL_SOUND_CHANNELS),
-) as Array<MobileChannel>;
+/*
+ * The alarms an Android phone rings critical pages with, from the list in the
+ * app's Kotlin. Nothing here compiles Kotlin: the list is plain text of one
+ * shape, and a list this cannot read is an empty one, which fails below.
+ */
+function readAndroidAlarms(): Array<AndroidAlarm> {
+  const rules: string = fs.readFileSync(
+    path.join(PAGE_ALARM, "AlarmRules.kt"),
+    "utf8",
+  );
+  const criticalChannel: string =
+    rules.match(/const val CRITICAL_CHANNEL = "(\w+)"/)?.[1] ?? "";
+
+  return Array.from(
+    rules.matchAll(
+      /AlarmSound\("(\w*)", (?:null|"([^"]+)"), (?:null|"(\w+)")\)/g,
+    ),
+  ).map((match: RegExpMatchArray): AndroidAlarm => {
+    return {
+      channelId: `${criticalChannel}${match[1]}`,
+      title: match[2] ?? null,
+      // The app names a sound in res/raw, where a file has no extension.
+      fileName: match[3] ? `${match[3]}.wav` : null,
+    };
+  });
+}
+
+const ANDROID_ALARMS: Array<AndroidAlarm> = readAndroidAlarms();
 
 /*
  * The generator script through Node's own require, rooted at this file:
@@ -366,15 +402,11 @@ describe("the app's copy of the sounds loads from the app's own files", () => {
     );
     expect(typeof MOBILE_SOUNDS.isCriticalAlertSoundId).toBe("function");
     expect(typeof MOBILE_SOUNDS.getCriticalAlertSoundOption).toBe("function");
-    expect(Array.isArray(MOBILE_CHANNELS.CRITICAL_SOUND_CHANNELS)).toBe(true);
     expect(Array.isArray(MOBILE_CHANNELS.NOTIFICATION_CHANNELS)).toBe(true);
   });
 
-  test("the stub stands in for expo-notifications' enums only - every sound a channel names is the app's own text", () => {
-    for (const entry of MOBILE_SOUND_CHANNELS) {
-      expect(typeof entry.channel["sound"]).toBe("string");
-      expect(String(entry.channel["sound"])).not.toContain("Android");
-    }
+  test("and so does the list in its Kotlin", () => {
+    expect(ANDROID_ALARMS).not.toHaveLength(0);
   });
 });
 
@@ -510,51 +542,45 @@ describe("the app and the server offer the same sounds", () => {
   });
 });
 
-describe("the app creates every channel a critical page can be sent on", () => {
+describe("the app knows every channel a page can be sent on", () => {
   test("the app names exactly the channel ids the server does", () => {
     expect(Object.values(MOBILE_CHANNELS.NotificationChannelId).sort()).toEqual(
       Object.values(AndroidNotificationChannel).sort(),
     );
   });
 
-  test("every channel the server can name is one the app creates on launch", () => {
+  test("every channel the server can name is one the app creates on launch, or one it rings an alarm for", () => {
     const created: Array<string> = MOBILE_CHANNELS.NOTIFICATION_CHANNELS.map(
       (entry: MobileChannel): string => {
         return entry.id;
       },
     );
+    const alarms: Array<string> = ANDROID_ALARMS.map(
+      (alarm: AndroidAlarm): string => {
+        return alarm.channelId;
+      },
+    );
 
-    for (const channelId of Object.values(AndroidNotificationChannel)) {
-      expect(created).toContain(channelId);
-    }
-
-    expect(new Set<string>(created).size).toBe(created.length);
+    /*
+     * Never both: a critical channel the app also created itself would come
+     * back with the settings 1.8.0 gave it, which a silenced phone silences.
+     */
+    expect([...created, ...alarms].sort()).toEqual(
+      Object.values(AndroidNotificationChannel).sort(),
+    );
   });
 
-  test("every sound's channel is among the critical channels the app creates", () => {
-    const criticalChannels: Array<string> =
-      MOBILE_CHANNELS.CRITICAL_CHANNELS.map((entry: MobileChannel): string => {
-        return entry.id;
-      });
-
-    expect([...criticalChannels].sort()).toEqual(
+  test("the alarms are the server's sounds, in the server's order", () => {
+    expect(
+      ANDROID_ALARMS.map((alarm: AndroidAlarm): string => {
+        return alarm.channelId;
+      }),
+    ).toEqual(
       CRITICAL_ALERT_SOUNDS.map(
         (definition: CriticalAlertSoundDefinition): string => {
           return definition.androidChannelId;
         },
-      ).sort(),
-    );
-  });
-
-  test("one channel per bundled sound, and none for the default", () => {
-    expect(
-      MOBILE_SOUND_CHANNELS.map((entry: MobileChannel): string => {
-        return entry.id;
-      }).sort(),
-    ).toEqual(
-      CUSTOM_SOUNDS.map((definition: CriticalAlertSoundDefinition): string => {
-        return definition.androidChannelId;
-      }).sort(),
+      ),
     );
   });
 
@@ -571,97 +597,33 @@ describe("the app creates every channel a critical page can be sent on", () => {
       },
     ),
   )(
-    "%s plays %s - the same file the server names for iOS",
+    "%s plays %s - the same file the server names for iOS - and is named after its sound in Android's settings",
     (
       channelId: string,
       fileName: string,
       definition: CriticalAlertSoundDefinition,
     ) => {
-      const entry: MobileChannel | undefined = MOBILE_SOUND_CHANNELS.find(
-        (candidate: MobileChannel): boolean => {
-          return candidate.id === channelId;
+      const alarm: AndroidAlarm | undefined = ANDROID_ALARMS.find(
+        (candidate: AndroidAlarm): boolean => {
+          return candidate.channelId === channelId;
         },
       );
 
-      expect(entry).toBeDefined();
-      expect(entry?.channel["sound"]).toBe(fileName);
-      expect(entry?.channel["sound"]).toBe(
-        mobileOptionFor(definition.sound).fileName,
-      );
+      expect(alarm).toEqual({
+        channelId: channelId,
+        title: definition.title,
+        fileName: fileName,
+      });
+      expect(alarm?.fileName).toBe(mobileOptionFor(definition.sound).fileName);
     },
   );
 
-  test.each(
-    CUSTOM_SOUNDS.map(
-      (
-        definition: CriticalAlertSoundDefinition,
-      ): [string, CriticalAlertSoundDefinition] => {
-        return [definition.androidChannelId, definition];
-      },
-    ),
-  )(
-    "%s is named after its sound in Android's notification settings",
-    (channelId: string, definition: CriticalAlertSoundDefinition) => {
-      const entry: MobileChannel | undefined = MOBILE_SOUND_CHANNELS.find(
-        (candidate: MobileChannel): boolean => {
-          return candidate.id === channelId;
-        },
-      );
-
-      expect(String(entry?.channel["name"])).toBe(
-        `Critical On-Call Alerts: ${definition.title}`,
-      );
-    },
-  );
-
-  test.each(
-    CUSTOM_SOUNDS.map((definition: CriticalAlertSoundDefinition): [string] => {
-      return [definition.androidChannelId];
-    }),
-  )(
-    "%s rings through Do Not Disturb exactly as the original critical channel does",
-    (channelId: string) => {
-      /*
-       * The sound is the only thing the responder chose. A sound channel
-       * without the Do Not Disturb bypass, the alarm stream or MAX importance
-       * would be a "critical" page that a silenced phone swallows.
-       */
-      const entry: MobileChannel | undefined = MOBILE_SOUND_CHANNELS.find(
-        (candidate: MobileChannel): boolean => {
-          return candidate.id === channelId;
-        },
-      );
-      const critical: Record<string, unknown> = JSON.parse(
-        JSON.stringify(MOBILE_CHANNELS.CRITICAL_CHANNEL),
-      ) as Record<string, unknown>;
-
-      const withoutChoice: (
-        channel: Record<string, unknown>,
-      ) => Record<string, unknown> = (
-        channel: Record<string, unknown>,
-      ): Record<string, unknown> => {
-        const rest: Record<string, unknown> = { ...channel };
-        delete rest["name"];
-        delete rest["description"];
-        delete rest["sound"];
-        return rest;
-      };
-
-      expect(entry).toBeDefined();
-      expect(withoutChoice(entry!.channel)).toEqual(withoutChoice(critical));
-      expect(entry!.channel["bypassDnd"]).toBe(true);
-    },
-  );
-
-  test("the original critical channel keeps the system's sound", () => {
-    expect(MOBILE_CHANNELS.CRITICAL_CHANNEL["sound"]).toBe("default");
-    expect(
-      MOBILE_CHANNELS.CRITICAL_CHANNELS.find(
-        (entry: MobileChannel): boolean => {
-          return entry.id === AndroidNotificationChannel.Critical;
-        },
-      )?.channel["sound"],
-    ).toBe("default");
+  test("the system default is the phone's own sound, with no file of the app's", () => {
+    expect(ANDROID_ALARMS[0]).toEqual({
+      channelId: AndroidNotificationChannel.Critical,
+      title: null,
+      fileName: null,
+    });
   });
 });
 

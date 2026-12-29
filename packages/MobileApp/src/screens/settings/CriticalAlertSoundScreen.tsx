@@ -18,6 +18,7 @@ import {
   useCriticalAlertSound,
   type CriticalAlertSoundState,
 } from "../../hooks/useCriticalAlertSound";
+import { getPhoneSettingsActionLabel } from "../../notifications/criticalAlerts";
 import {
   CRITICAL_ALERT_VOLUME_OPTIONS,
   type CriticalAlertSoundIdValue,
@@ -57,7 +58,7 @@ function volumeIcon(volume: number): IconName {
 function previewFootnote(): string {
   return Platform.OS === "ios"
     ? "Previews play at your ringer volume, and not at all while your iPhone is on silent. A real critical page rings through silent mode at the volume below."
-    : "Previews play exactly as a page does: on the alarm channel, at your phone's alarm volume.";
+    : "Previews play exactly as a page does, at your phone's alarm volume.";
 }
 
 /*
@@ -320,15 +321,15 @@ export default function CriticalAlertSoundScreen(): React.JSX.Element {
         />
       ) : null}
 
-      {alarm.channelWarning ? (
+      {alarm.phoneNotice ? (
         <Banner
-          testID="critical-alert-sound-channel-warning"
-          tone="warning"
-          title="This sound cannot ring through Do Not Disturb"
-          message={alarm.channelWarning}
-          actionLabel="Open Do Not Disturb access"
+          testID="critical-alert-sound-phone-notice"
+          tone={alarm.phoneNotice.tone}
+          title={alarm.phoneNotice.title}
+          message={alarm.phoneNotice.message}
+          actionLabel={getPhoneSettingsActionLabel(alarm.phoneNotice.place)}
           onAction={() => {
-            void alarm.openDoNotDisturbAccess();
+            void alarm.openPhoneSettings();
           }}
         />
       ) : null}

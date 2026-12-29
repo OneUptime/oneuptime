@@ -112,7 +112,12 @@ Android abre su lista **Acceso a No molestar**. Active el acceso para OneUptime 
 Toque **Alarm Sound** bajo el interruptor. Además del sonido propio del teléfono, ofrece Klaxon, Siren, Digital alarm, Smoke alarm y Rising alarm, que empieza suave y va subiendo. Toque reproducir junto a un sonido para escucharlo. Un aviso crítico suena con el volumen de alarma del teléfono, así que manténgalo alto.
 :::
 
-Solo suenan de todos modos los avisos de guardia, y solo los de reglas de guardia en **Alerta crítica**, el valor predeterminado. Una regla en **Estándar** sigue los ajustes del teléfono diga lo que diga el interruptor, así que puede despertarle un incidente crítico y avisarle en silencio de uno menor. Envíe una **Notificación de prueba** con el teléfono silenciado para oír lo que hará un aviso.
+Solo suenan de todos modos los avisos de guardia, y solo los de reglas de guardia en **Alerta crítica**, el valor predeterminado. Una regla en **Estándar** sigue los ajustes del teléfono diga lo que diga el interruptor, así que puede despertarle un incidente crítico y avisarle en silencio de uno menor. Envíe una **Notificación de prueba** con el teléfono silenciado como lo silencia por la noche, para oír lo que hará un aviso.
+
+En las versiones posteriores a la 1.8.0, un aviso crítico suena como una alarma, así que también lo oye en un teléfono en vibración o en silencio. Hasta la 1.8.0 solo suena a través de No molestar: actualice la aplicación.
+
+> [!IMPORTANT]
+> Un teléfono Samsung no reproduce ningún sonido de notificación en **Silencio** ni en **Vibrar**, así que entonces no suena ningún aviso. Para una noche tranquila, déjelo en **Sonido** y active **No molestar**, o un modo como el de sueño, con las alarmas permitidas en él. La pantalla **Settings** de la aplicación lo indica mientras el teléfono está en Silencio o en Vibrar.
 
 ## Evitar que los avisos lleguen tarde
 
@@ -146,8 +151,11 @@ La aplicación no pudo llegar a `https://<your-oneuptime>/api/status`. Compruebe
 - En un OneUptime autoalojado, compruebe que su servidor llega a su relé push: consulte [Notificaciones push](/docs/self-hosted/push-notifications#acceso-de-red).
 :::
 
-:::details Las alertas críticas no suenan con No molestar
-Abra **Settings** en la aplicación: la línea bajo **Critical On-Call Alerts** dice qué falta. Lo habitual es que no se permitiera el acceso a No molestar: permítalo en **Ajustes → Notificaciones → Acceso a No molestar** y vuelva a la aplicación. Si eligió un sonido de alarma, el canal de notificación de ese sonido también debe poder saltarse No molestar.
+:::details Las alertas críticas no suenan en un teléfono silenciado
+- Actualice la aplicación: hasta la versión 1.8.0, un aviso crítico se queda en silencio en un teléfono en vibración o en silencio.
+- Abra **Settings** en la aplicación: las líneas bajo **Critical On-Call Alerts** dicen qué deja los avisos en silencio y abren el ajuste correcto. A menudo no se permitió el acceso a No molestar: permítalo en **Ajustes → Notificaciones → Acceso a No molestar** y vuelva a la aplicación. Si eligió un sonido de alarma, el canal de notificación de ese sonido también debe poder saltarse No molestar.
+- Permita las alarmas en No molestar y en cada modo que lo activa.
+- Deje un teléfono Samsung en **Sonido**, no en **Silencio** ni en **Vibrar**.
 :::
 
 :::details «Aplicación no instalada» al instalar el APK
