@@ -126,6 +126,7 @@ import ScheduledMaintenanceState from "Common/Models/DatabaseModels/ScheduledMai
 import Service from "Common/Models/DatabaseModels/Service";
 import ServiceLevelObjective from "Common/Models/DatabaseModels/ServiceLevelObjective";
 import StatusPage from "Common/Models/DatabaseModels/StatusPage";
+import Team from "Common/Models/DatabaseModels/Team";
 import TeamMember from "Common/Models/DatabaseModels/TeamMember";
 import User from "Common/Models/DatabaseModels/User";
 import TeamMemberCustomField from "Common/Models/DatabaseModels/TeamMemberCustomField";
@@ -482,6 +483,10 @@ const OWNERS = {
   [ID.alert(310)]: [MAYA, PLATFORM],
   [ID.monitor(1)]: [MAYA],
 };
+// The teams the Owner chip offers.
+for (const { _id, name } of [PLATFORM, RELIABILITY]) {
+  insert(Team, { _id, name });
+}
 // Nobody's, but it pages an on-call policy Maya is on duty for.
 const PAGING_MAYA = ID.alert(309);
 

@@ -2786,7 +2786,8 @@ test.describe("Home, opened again", () => {
       .getByRole("listbox")
       .getByRole("option", { name: "Me", exact: true })
       .click();
-    await page.keyboard.press("Escape");
+    // More than one can be picked, so the list closes on a click beside it.
+    await page.mouse.click(5, 5);
     await expect(page.getByRole("listbox")).toHaveCount(0);
   }
 
