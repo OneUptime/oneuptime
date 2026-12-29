@@ -3,7 +3,7 @@ import { JSONObject } from "../../Types/JSON";
 import Monitor from "../../Models/DatabaseModels/Monitor";
 import CronTab from "../CronTab";
 import { describeCronSchedule } from "../CronScheduleText";
-import { Translator } from "../../Types/Translator";
+import { translationKey, Translator } from "../../Types/Translator";
 import MonitoringIntervalUtil from "./MonitoringIntervalUtil";
 
 /*
@@ -50,6 +50,19 @@ export interface MonitorResultLateness {
   // How late it may be before it counts as overdue.
   graceSeconds: number;
 }
+
+/*
+ * The intervals whose cron names a time ("Every day at 00:00 (UTC)") that a
+ * monitor on them is not checked at: it has a minute of its own after it
+ * (MonitoringIntervalUtil.saysOnlyHowOften).
+ */
+const WORDS_OF_INTERVALS: ReadonlyMap<string, string> = new Map<string, string>(
+  [
+    ["0 * * * *", translationKey("Every hour")],
+    ["0 0 * * *", translationKey("Every day")],
+    ["0 0 * * 0", translationKey("Every week")],
+  ],
+);
 
 const secondsBetween: (later: Date, earlier: Date) => number = (
   later: Date,
@@ -395,12 +408,19 @@ export default class MonitorCheckScheduleUtil {
    * otherwise read as overdue through every night and weekend, because at
    * 20:00 its runs are still five minutes apart. Without a readable
    * interval the result is due one cadence after it arrived, as before.
+   *
+   * A schedule that says only how often is kept at the monitor's own minute,
+   * which its runs do not tell: the next result is due one spacing after the
+   * last. But the first check, `isFirst`, is made when the monitor is, and is
+   * late by the schedule's first run after that, for the mobile app and the
+   * MCP tools as well (MonitorFirstCheckOverdue).
    */
   public static getResultLateness(data: {
     lastResultAt: Date;
     monitoringInterval?: string | null | undefined;
     cadenceSeconds: number;
     now: Date;
+    isFirst?: boolean | undefined;
   }): MonitorResultLateness {
     const nextRun: MonitorScheduledRun | null =
       MonitorCheckScheduleUtil.getNextRunAfter({
@@ -409,8 +429,14 @@ export default class MonitorCheckScheduleUtil {
       });
 
     if (nextRun) {
+      const isAtItsOwnMinute: boolean =
+        !data.isFirst &&
+        MonitoringIntervalUtil.saysOnlyHowOften(data.monitoringInterval);
+
       return {
-        lateSeconds: secondsBetween(data.now, nextRun.runAt),
+        lateSeconds: isAtItsOwnMinute
+          ? secondsBetween(data.now, data.lastResultAt) - nextRun.spacingSeconds
+          : secondsBetween(data.now, nextRun.runAt),
         graceSeconds: MonitorCheckScheduleUtil.getGraceSeconds(
           nextRun.spacingSeconds,
         ),
@@ -433,8 +459,10 @@ export default class MonitorCheckScheduleUtil {
   }
 
   /*
-   * "Every 5 minutes". An empty or unreadable interval, or one that never
-   * runs, is described as the schedule it actually gets: every minute.
+   * "Every 5 minutes", and "Every day" for one whose cron says midnight, as
+   * the monitor has a minute of its own after it. An empty or unreadable
+   * interval, or one that never runs, is described as the schedule it
+   * actually gets: every minute.
    * With a translator, in the reader's language ("Alle 5 Minuten",
    * Common/Utils/CronScheduleText); in English without one.
    */
@@ -442,20 +470,25 @@ export default class MonitorCheckScheduleUtil {
     monitoringInterval: string | null | undefined,
     translator?: Translator | undefined,
   ): string {
-    const everyMinute: () => string = (): string => {
-      return translator
-        ? translator.translateTemplate("Every minute")
-        : "Every minute";
+    const inWords: (words: string) => string = (words: string): string => {
+      return translator ? translator.translateTemplate(words) : words;
     };
+    const everyMinute: string = inWords(translationKey("Every minute"));
 
     const cron: string | null =
       MonitoringIntervalUtil.toCronOrNull(monitoringInterval);
 
     if (!cron || MonitorCheckScheduleUtil.isScheduleWithoutRuns(cron)) {
-      return everyMinute();
+      return everyMinute;
     }
 
-    return describeCronSchedule(cron, translator) || everyMinute();
+    const words: string | undefined = WORDS_OF_INTERVALS.get(cron);
+
+    if (words) {
+      return inWords(words);
+    }
+
+    return describeCronSchedule(cron, translator) || everyMinute;
   }
 
   /*
@@ -476,8 +509,8 @@ export default class MonitorCheckScheduleUtil {
    * `now` must be on the server's clock: every time compared with it
    * (results, claims, creation) was stamped by the server, so a browser
    * clock that runs fast would otherwise read as every check being late.
-   * With `monitoringInterval`, a result is due at the schedule's first run
-   * after it (see getResultLateness); without it, one cadence after it.
+   * With `monitoringInterval`, a result is due as the schedule says (see
+   * getResultLateness); without it, one cadence after the one before.
    */
   public static getCheckFreshness(data: {
     isScheduled: boolean;
@@ -528,6 +561,7 @@ export default class MonitorCheckScheduleUtil {
             monitoringInterval: data.monitoringInterval,
             cadenceSeconds: cadenceSeconds,
             now: data.now,
+            isFirst: true,
           });
 
         if (lateness.lateSeconds > lateness.graceSeconds) {
