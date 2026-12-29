@@ -166,14 +166,23 @@ function linkOf(key: string): HTMLElement {
 }
 
 // What a list's chips are set to by a link: its query, decoded.
-function facetsIn(link: HTMLElement): Array<Record<string, unknown>> {
-  const query: string = link.getAttribute("href")!.split("?")[1] || "";
+function queryOf(link: HTMLElement): URLSearchParams {
+  return new URLSearchParams(link.getAttribute("href")!.split("?")[1] || "");
+}
 
-  return Array.from(new URLSearchParams(query).values()).map(
-    (value: string): Record<string, unknown> => {
+function facetsIn(link: HTMLElement): Array<Record<string, unknown>> {
+  return Array.from(queryOf(link))
+    .filter(([name]: [string, string]): boolean => {
+      return name.endsWith("-facets");
+    })
+    .map(([, value]: [string, string]): Record<string, unknown> => {
       return JSON.parse(value) as Record<string, unknown>;
-    },
-  );
+    });
+}
+
+// Whether a link opens its list whole, whatever it remembers (#16266).
+function isWholeList(link: HTMLElement): boolean {
+  return queryOf(link).get("filters") === "none";
 }
 
 afterEach(() => {
@@ -259,7 +268,7 @@ describe("the words, and beside them the numbers", () => {
     renderStrip({ counts: { ...QUIET, totalMonitors: 0, totalSlos: 0 } });
 
     for (const [key, words, list] of [
-      ["not-operational-monitors", "No monitors yet", "/monitors"],
+      ["not-operational-monitors", "No monitors yet", "/monitors?filters=none"],
       ["slos-needing-attention", "No SLOs yet", "/slos"],
     ] as Array<[string, string, string]>) {
       expect(screen.queryByTestId(`home-stat-${key}`)).toBeNull();
@@ -485,6 +494,7 @@ describe("filtered by owner", () => {
 
     for (const link of links()) {
       expect(facetsIn(link)).toEqual([expect.objectContaining(SRE_AND_ADA)]);
+      expect(isWholeList(link)).toBe(false);
     }
 
     cleanup();
@@ -498,6 +508,13 @@ describe("filtered by owner", () => {
     ).toEqual([0, 0, 0, 0, Object.keys(getSlosAtRiskQueryParams()).length]);
   });
 
+  test("not filtered, each opens as many as it says, whatever its list remembers (#16266)", () => {
+    renderStrip();
+
+    // The lists of maintenance and SLOs open as they always do: they remember none.
+    expect(links().map(isWholeList)).toEqual([true, true, true, false, false]);
+  });
+
   test("what is not set up opens the whole list, where the first one is created", () => {
     renderStrip({
       counts: { ...BUSY, notOperationalMonitors: 0, totalMonitors: 0 },
@@ -507,7 +524,7 @@ describe("filtered by owner", () => {
 
     expect(linkOf("not-operational-monitors")).toHaveAttribute(
       "href",
-      `${PROJECT_PATH}/monitors`,
+      `${PROJECT_PATH}/monitors?filters=none`,
     );
   });
 });

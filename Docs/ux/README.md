@@ -98,9 +98,11 @@ learned one can find their way around the next.
   the work that has no owners - the products' own, such as exceptions - are left out while Home is
   filtered, and Needs attention says that what the filter leaves out is not listed. The page says it is
   filtered, says in its own words when nothing open matches - never "All systems operational" - and Clear
-  all brings the whole project back. The filter lives in Home's address, so a link keeps it. A role that
-  may not filter every kind Home counts gets no chip: one unfiltered number would count other teams' work
-  (#12729). Enforced by [HomeOwnerFilter](../../packages/App/Tests/Dashboard/HomeOwnerFilter.test.ts).
+  all brings the whole project back. The filter lives in Home's address, so a link keeps it, and Home
+  opens with the one its reader last set there, as the lists do (#16266): its chip is in sight, and the
+  bell counts what it leaves out. A role that may not filter every kind Home counts gets no chip: one
+  unfiltered number would count other teams' work (#12729). Enforced by
+  [HomeOwnerFilter](../../packages/App/Tests/Dashboard/HomeOwnerFilter.test.ts).
 - **A job that crosses products is a guided setup, on one page.** "Know when my website is down" needs a
   monitor, who is told and a test page; three products would leave the person to find the chain. A
   guided setup draws its steps in `Components/GuidedSetup/GuidedSetupFrame`: each step saves real
@@ -709,6 +711,16 @@ work out, starts from a default for everything else, and folds what most people 
   descending, where its first click goes (as the dashboard's list widgets sort it); anything else by
   the name it shows. A column of many records (labels, owners) does not sort (#8134). Enforced by
   [RelationColumnSort](../../packages/Common/Tests/UI/Components/ModelTable/RelationColumnSort.test.tsx).
+- **A list a responder comes back to is as they left it.** Somebody who looks after Payments picked
+  Payments on Active Incidents every time they came back to it (#16266). The lists of incidents, alerts,
+  their episodes, monitors and on-call open with the filters their reader last set there, each project's
+  its own (`remembersFilters` on the shared tables, `useRememberedFilters` on a page). What is remembered
+  is never a secret: the chips say it, Clear all forgets it, an empty list says that filters hide what
+  there is, and a team or severity deleted since is taken out instead of hiding the rest. An address with
+  filters in it wins, and changes nothing that is remembered. A link that says how many records there
+  are, or which ones, opens the whole list (`getWholeListRoute`): the 12 monitors of Your project are
+  12 behind the link too. Enforced by
+  [ListsThatRememberGuard](../../packages/Common/Tests/App/Dashboard/ListsThatRememberGuard.test.ts).
 - **A list marks the records that share a name.** Two monitors called "API Health Check", from before
   the project required unique names, read alike in a list and a picker. Each carries a pill beside
   its name, "Same name as another monitor", with the day it was made, and a note above the list
