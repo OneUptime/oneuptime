@@ -178,31 +178,37 @@ describe("rule conditions name their criteria plainly", () => {
 
   /*
    * The rule from the maintainer's screenshot, and its neighbours: every
-   * incident rule lists the same criteria, in the same words.
+   * incident rule lists the same criteria, in the same words. A label rule
+   * asks for the monitor's type too (#13775): a state can be only for some
+   * labels, and the label it is for often says what kind of check failed.
    */
   test.each([
-    "IncidentPrivacyRules.tsx",
-    "IncidentLabelRules.tsx",
-    "IncidentOwnerRules.tsx",
-    "IncidentOnCallRules.tsx",
-    "IncidentGroupingRules.tsx",
-  ])("%s's incident rules list the plain incident criteria", (file: string) => {
-    expect(
-      criteriaTitlesOf(
-        `Pages/Incidents/Settings/${file}`,
-        /Incident (?!Episode)/,
-      ),
-    ).toEqual([
-      "Monitors",
-      "Incident Severities",
-      "Incident Labels",
-      "Monitor Labels",
-      "Incident Title",
-      "Incident Description",
-      "Monitor Name",
-      "Monitor Description",
-    ]);
-  });
+    ["IncidentPrivacyRules.tsx", []],
+    ["IncidentLabelRules.tsx", ["Monitor Type"]],
+    ["IncidentOwnerRules.tsx", []],
+    ["IncidentOnCallRules.tsx", []],
+    ["IncidentGroupingRules.tsx", []],
+  ] as Array<[string, Array<string>]>)(
+    "%s's incident rules list the plain incident criteria",
+    (file: string, besides: Array<string>) => {
+      expect(
+        criteriaTitlesOf(
+          `Pages/Incidents/Settings/${file}`,
+          /Incident (?!Episode)/,
+        ),
+      ).toEqual([
+        "Monitors",
+        "Incident Severities",
+        "Incident Labels",
+        "Monitor Labels",
+        ...besides,
+        "Incident Title",
+        "Incident Description",
+        "Monitor Name",
+        "Monitor Description",
+      ]);
+    },
+  );
 
   test("the alert rules say Alert where the incident rules say Incident", () => {
     expect(
