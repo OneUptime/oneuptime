@@ -5006,6 +5006,7 @@
   "Same name as another policy": "Совпадает с названием другой политики",
   "Same name as another schedule": "Совпадает с названием другого расписания",
   "Created {{date}}": "Создано {{date}}",
+  "Created {{date}} by {{actor}}": "Создано {{date}}, автор: {{actor}}",
   "Signs In As": "Входит как",
   "Check again": "Проверить снова",
   "Couldn't ask the server which AWS identity it signs in as. {{error}}": "Не удалось спросить сервер, под какой идентичностью AWS он входит. {{error}}",

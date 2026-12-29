@@ -12100,6 +12100,7 @@
   "Created {{created}} of {{count}} monitors. {{failed}} failed.": "{{count}} में से {{created}} मॉनिटर बनाए गए। {{failed}} विफल रहे।",
   "Created {{created}} of {{count}} monitors. {{failed}} failed._one": "{{count}} में से {{created}} मॉनिटर बनाया गया। {{failed}} विफल रहे।",
   "Created {{date}}": "{{date}} को बनाया गया",
+  "Created {{date}} by {{actor}}": "{{actor}} द्वारा {{date}} को बनाया गया",
   "Created {{time}}": "{{time}} बनाया गया",
   "Creates": "Creates",
   "Creates a Ping monitor for each selected device with none bound, skipping probe-polled devices. Incidents are off; each counts towards your plan.": "बिना बंधे मॉनिटर वाले हर चुने गए डिवाइस के लिए Ping मॉनिटर बनाता है, और प्रोब से पोल होने वाले डिवाइस छोड़ देता है। घटनाएं बंद रहती हैं; हर मॉनिटर आपके प्लान में गिना जाता है।",

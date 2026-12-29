@@ -12100,6 +12100,7 @@
   "Created {{created}} of {{count}} monitors. {{failed}} failed.": "모니터 {{count}}개 중 {{created}}개를 생성했습니다. {{failed}}개는 실패했습니다.",
   "Created {{created}} of {{count}} monitors. {{failed}} failed._one": "Created {{created}} of {{count}} monitor. {{failed}} failed.",
   "Created {{date}}": "{{date}}에 생성됨",
+  "Created {{date}} by {{actor}}": "{{actor}}이(가) {{date}}에 생성",
   "Created {{time}}": "{{time}} 생성됨",
   "Creates": "Creates",
   "Creates a Ping monitor for each selected device with none bound, skipping probe-polled devices. Incidents are off; each counts towards your plan.": "모니터가 연결되지 않은 선택된 각 디바이스에 Ping 모니터를 만들고, 프로브가 폴링하는 디바이스는 건너뜁니다. 인시던트는 꺼져 있으며, 각 모니터는 요금제 사용량에 포함됩니다.",

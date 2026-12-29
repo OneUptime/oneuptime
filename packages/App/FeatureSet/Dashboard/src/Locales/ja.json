@@ -12100,6 +12100,7 @@
   "Created {{created}} of {{count}} monitors. {{failed}} failed.": "{{count}} 件中 {{created}} 件のモニターを作成しました。{{failed}} 件が失敗しました。",
   "Created {{created}} of {{count}} monitors. {{failed}} failed._one": "Created {{created}} of {{count}} monitor. {{failed}} failed.",
   "Created {{date}}": "{{date}} に作成",
+  "Created {{date}} by {{actor}}": "{{actor}} が {{date}} に作成",
   "Created {{time}}": "{{time}}に作成",
   "Creates": "作成",
   "Creates a Ping monitor for each selected device with none bound, skipping probe-polled devices. Incidents are off; each counts towards your plan.": "モニターが紐付いていない選択済みデバイスごとに Ping モニターを作成します。プローブがポーリングするデバイスはスキップします。インシデントはオフで、各モニターはプランの対象数に含まれます。",

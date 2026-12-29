@@ -12100,6 +12100,7 @@
   "Created {{created}} of {{count}} monitors. {{failed}} failed.": "Skapade: {{created}} av {{count}} monitorer. Misslyckades: {{failed}}.",
   "Created {{created}} of {{count}} monitors. {{failed}} failed._one": "Skapade: {{created}} av {{count}} monitor. Misslyckades: {{failed}}.",
   "Created {{date}}": "Skapad {{date}}",
+  "Created {{date}} by {{actor}}": "Skapad {{date}} av {{actor}}",
   "Created {{time}}": "Skapad {{time}}",
   "Creates": "Creates",
   "Creates a Ping monitor for each selected device with none bound, skipping probe-polled devices. Incidents are off; each counts towards your plan.": "Skapar en Ping-övervakning för varje vald enhet utan bunden övervakning och hoppar över enheter som en sond frågar. Incidenter är avstängda; var och en räknas mot din plan.",

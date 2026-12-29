@@ -12100,6 +12100,7 @@
   "Created {{created}} of {{count}} monitors. {{failed}} failed.": "Создано мониторов: {{created}} из {{count}}. С ошибкой: {{failed}}.",
   "Created {{created}} of {{count}} monitors. {{failed}} failed._one": "Создано мониторов: {{created}} из {{count}}. С ошибкой: {{failed}}.",
   "Created {{date}}": "Создано {{date}}",
+  "Created {{date}} by {{actor}}": "Создано {{date}}, автор: {{actor}}",
   "Created {{time}}": "Создано {{time}}",
   "Creates": "Creates",
   "Creates a Ping monitor for each selected device with none bound, skipping probe-polled devices. Incidents are off; each counts towards your plan.": "Создаёт монитор Ping для каждого выбранного устройства без привязанного монитора и пропускает устройства, которые опрашивает зонд. Инциденты отключены; каждый монитор учитывается в вашем тарифе.",

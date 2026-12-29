@@ -5006,6 +5006,7 @@
   "Same name as another policy": "他のポリシーと同じ名前",
   "Same name as another schedule": "他のスケジュールと同じ名前",
   "Created {{date}}": "{{date}} に作成",
+  "Created {{date}} by {{actor}}": "{{actor}} が {{date}} に作成",
   "Signs In As": "サインインする ID",
   "Check again": "再確認",
   "Couldn't ask the server which AWS identity it signs in as. {{error}}": "サーバーがどの AWS ID でサインインするかを確認できませんでした。{{error}}",

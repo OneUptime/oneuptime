@@ -47,6 +47,11 @@ export interface ComponentProps {
   time?: string | undefined;
   // For a list that gives the picture's room to the name where it is narrow.
   pictureClassName?: string | undefined;
+  /*
+   * Drawn in place of the picture and the name where a list has no room for
+   * them: a sentence with the name in it. The pointer is told the same.
+   */
+  children?: ReactElement | undefined;
   dataTestId: string;
 }
 
@@ -82,13 +87,22 @@ const Picture: FunctionComponent<PictureProps> = (
   );
 };
 
+/*
+ * What a cell calls who it was: a person by their name alone - "Ada Lovelace
+ * via an MCP client" is said whole under the pointer - and what is no person
+ * as the record's own line does.
+ */
+export const getRecordActorName: (
+  actor: RecordActivityActor,
+  translator: Translator,
+) => string = (actor: RecordActivityActor, translator: Translator): string => {
+  return actor.personName || getRecordActorText(actor, translator);
+};
+
 const RecordActorValue: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
-  // "Ada Lovelace via an MCP client" is said whole under the pointer.
-  const whole: string = getRecordActorText(props.actor, translator);
-  const name: string = props.actor.personName || whole;
 
   const details: ReactElement = (
     <div className="flex min-w-[180px] items-center gap-3 p-1.5">
@@ -100,7 +114,7 @@ const RecordActorValue: FunctionComponent<ComponentProps> = (
       />
       <div className="flex min-w-0 flex-col">
         <IsolatedLine
-          text={whole}
+          text={getRecordActorText(props.actor, translator)}
           className="break-words text-sm font-semibold text-gray-900"
         />
         {props.time ? (
@@ -124,6 +138,21 @@ const RecordActorValue: FunctionComponent<ComponentProps> = (
    * before the name (isStateSayingAcknowledged), the two side by side made
    * the State column 117px wider, which it took from the columns beside it.
    */
+  if (props.children) {
+    return (
+      <Tooltip richContent={details} isShownOnFirstTap={true}>
+        <span
+          title=""
+          data-testid={props.dataTestId}
+          data-actor-type={props.actor.type}
+          className="block cursor-default"
+        >
+          {props.children}
+        </span>
+      </Tooltip>
+    );
+  }
+
   return (
     <Tooltip richContent={details} isShownOnFirstTap={true}>
       <span
@@ -142,7 +171,7 @@ const RecordActorValue: FunctionComponent<ComponentProps> = (
         />
         <IsolatedLine
           as="span"
-          text={name}
+          text={getRecordActorName(props.actor, translator)}
           className="line-clamp-2 min-w-0 text-ellipsis break-words"
           dataTestId={`${props.dataTestId}-name`}
         />

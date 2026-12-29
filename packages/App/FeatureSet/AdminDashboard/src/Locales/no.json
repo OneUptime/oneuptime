@@ -5006,6 +5006,7 @@
   "Same name as another policy": "Samme navn som en annen policy",
   "Same name as another schedule": "Samme navn som en annen tidsplan",
   "Created {{date}}": "Opprettet {{date}}",
+  "Created {{date}} by {{actor}}": "Opprettet {{date}} av {{actor}}",
   "Signs In As": "Logger inn som",
   "Check again": "Sjekk igjen",
   "Couldn't ask the server which AWS identity it signs in as. {{error}}": "Kunne ikke spørre serveren hvilken AWS-identitet den logger inn som. {{error}}",

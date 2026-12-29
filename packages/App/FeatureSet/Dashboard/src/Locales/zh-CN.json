@@ -12100,6 +12100,7 @@
   "Created {{created}} of {{count}} monitors. {{failed}} failed.": "已创建 {{count}} 个监视器中的 {{created}} 个。{{failed}} 个失败。",
   "Created {{created}} of {{count}} monitors. {{failed}} failed._one": "Created {{created}} of {{count}} monitor. {{failed}} failed.",
   "Created {{date}}": "创建于 {{date}}",
+  "Created {{date}} by {{actor}}": "由 {{actor}} 于 {{date}} 创建",
   "Created {{time}}": "创建于{{time}}",
   "Creates": "Creates",
   "Creates a Ping monitor for each selected device with none bound, skipping probe-polled devices. Incidents are off; each counts towards your plan.": "为每台未绑定监视器的所选设备创建 Ping 监视器，并跳过由探测器轮询的设备。事件处于关闭状态；每个监视器都计入你的套餐。",

@@ -12100,6 +12100,7 @@
   "Created {{created}} of {{count}} monitors. {{failed}} failed.": "{{created}} از {{count}} مانیتور ساخته شد. {{failed}} ناموفق بود.",
   "Created {{created}} of {{count}} monitors. {{failed}} failed._one": "{{created}} از {{count}} مانیتور ساخته شد. {{failed}} ناموفق بود.",
   "Created {{date}}": "ساخته‌شده در {{date}}",
+  "Created {{date}} by {{actor}}": "ساخته‌شده در {{date}} به‌دست {{actor}}",
   "Created {{time}}": "ایجادشده {{time}}",
   "Creates": "می‌سازد",
   "Creates a Ping monitor for each selected device with none bound, skipping probe-polled devices. Incidents are off; each counts towards your plan.": "برای هر دستگاه انتخاب‌شده بدون مانیتور متصل یک مانیتور Ping می‌سازد و از دستگاه‌هایی که پراب پرس‌وجو می‌کند می‌گذرد. حادثه‌ها خاموش است؛ هر مانیتور در طرح شما شمرده می‌شود.",

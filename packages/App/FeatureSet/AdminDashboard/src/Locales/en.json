@@ -5006,6 +5006,7 @@
   "Same name as another policy": "Same name as another policy",
   "Same name as another schedule": "Same name as another schedule",
   "Created {{date}}": "Created {{date}}",
+  "Created {{date}} by {{actor}}": "Created {{date}} by {{actor}}",
   "Signs In As": "Signs In As",
   "Check again": "Check again",
   "Couldn't ask the server which AWS identity it signs in as. {{error}}": "Couldn't ask the server which AWS identity it signs in as. {{error}}",

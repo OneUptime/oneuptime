@@ -12100,6 +12100,7 @@
   "Created {{created}} of {{count}} monitors. {{failed}} failed.": "Criados: {{created}} de {{count}} monitores. Com falha: {{failed}}.",
   "Created {{created}} of {{count}} monitors. {{failed}} failed._one": "Criados: {{created}} de {{count}} monitor. Com falha: {{failed}}.",
   "Created {{date}}": "Criado em {{date}}",
+  "Created {{date}} by {{actor}}": "Criado em {{date}} por {{actor}}",
   "Created {{time}}": "Criado {{time}}",
   "Creates": "Creates",
   "Creates a Ping monitor for each selected device with none bound, skipping probe-polled devices. Incidents are off; each counts towards your plan.": "Cria um monitor Ping para cada dispositivo selecionado sem monitor vinculado, ignorando os dispositivos consultados por uma sonda. Os incidentes ficam desativados; cada um conta para o seu plano.",

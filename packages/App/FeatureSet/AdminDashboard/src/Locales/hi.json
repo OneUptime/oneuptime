@@ -5006,6 +5006,7 @@
   "Same name as another policy": "किसी दूसरी नीति जैसा नाम",
   "Same name as another schedule": "किसी दूसरी अनुसूची जैसा नाम",
   "Created {{date}}": "{{date}} को बनाया गया",
+  "Created {{date}} by {{actor}}": "{{actor}} द्वारा {{date}} को बनाया गया",
   "Signs In As": "इस रूप में साइन इन करता है",
   "Check again": "फिर से जाँचें",
   "Couldn't ask the server which AWS identity it signs in as. {{error}}": "सर्वर से नहीं पूछा जा सका कि वह किस AWS पहचान से साइन इन करता है। {{error}}",

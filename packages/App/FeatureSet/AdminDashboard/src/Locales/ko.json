@@ -5006,6 +5006,7 @@
   "Same name as another policy": "다른 정책과 같은 이름",
   "Same name as another schedule": "다른 일정과 같은 이름",
   "Created {{date}}": "{{date}}에 생성됨",
+  "Created {{date}} by {{actor}}": "{{actor}}이(가) {{date}}에 생성",
   "Signs In As": "로그인 ID",
   "Check again": "다시 확인",
   "Couldn't ask the server which AWS identity it signs in as. {{error}}": "서버가 어떤 AWS ID로 로그인하는지 서버에 물을 수 없었습니다. {{error}}",

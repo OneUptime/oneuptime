@@ -12100,6 +12100,7 @@
   "Created {{created}} of {{count}} monitors. {{failed}} failed.": "Oprettet: {{created}} af {{count}} monitorer. Mislykkedes: {{failed}}.",
   "Created {{created}} of {{count}} monitors. {{failed}} failed._one": "Oprettet: {{created}} af {{count}} monitor. Mislykkedes: {{failed}}.",
   "Created {{date}}": "Oprettet {{date}}",
+  "Created {{date}} by {{actor}}": "Oprettet {{date}} af {{actor}}",
   "Created {{time}}": "Oprettet {{time}}",
   "Creates": "Creates",
   "Creates a Ping monitor for each selected device with none bound, skipping probe-polled devices. Incidents are off; each counts towards your plan.": "Opretter en Ping-monitor for hver valgt enhed uden bundet monitor og springer enheder over, som en sonde forespørger. Hændelser er slået fra; hver tæller med i dit abonnement.",

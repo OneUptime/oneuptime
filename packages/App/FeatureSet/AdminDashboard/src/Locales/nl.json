@@ -5006,6 +5006,7 @@
   "Same name as another policy": "Zelfde naam als een ander beleid",
   "Same name as another schedule": "Zelfde naam als een ander schema",
   "Created {{date}}": "Aangemaakt op {{date}}",
+  "Created {{date}} by {{actor}}": "Aangemaakt op {{date}} door {{actor}}",
   "Signs In As": "Meldt zich aan als",
   "Check again": "Opnieuw controleren",
   "Couldn't ask the server which AWS identity it signs in as. {{error}}": "Kon de server niet vragen als welke AWS-identiteit hij zich aanmeldt. {{error}}",

@@ -259,4 +259,27 @@ describe("in a table", () => {
       "dir",
     );
   });
+
+  test("without the room for a picture it is the words it is given, and the pointer is told the same", async () => {
+    render(
+      <RecordActorValue
+        actor={{ type: RecordActorType.McpClient, personName: "Ada Lovelace" }}
+        time="Created Sep 30 2026, 14:25 BST"
+        dataTestId="record-creator"
+      >
+        <span>Created by Ada Lovelace</span>
+      </RecordActorValue>,
+    );
+
+    expect(cell()).toHaveTextContent(/^Created by Ada Lovelace$/);
+    expect(cell().querySelector("[aria-hidden]")).toBeNull();
+    // No title of the cell's beside what the pointer is told.
+    expect(cell()).toHaveAttribute("title", "");
+    expect(cell()).toHaveAttribute("data-actor-type", "McpClient");
+
+    const words: HTMLElement = await readPointerWords();
+
+    expect(words).toHaveTextContent("Ada Lovelace via an MCP client");
+    expect(words).toHaveTextContent("Created Sep 30 2026, 14:25 BST");
+  });
 });

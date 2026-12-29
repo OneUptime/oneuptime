@@ -5006,6 +5006,7 @@
   "Same name as another policy": "Mismo nombre que otra política",
   "Same name as another schedule": "Mismo nombre que otra programación",
   "Created {{date}}": "Creado el {{date}}",
+  "Created {{date}} by {{actor}}": "Creado el {{date}} por {{actor}}",
   "Signs In As": "Inicia sesión como",
   "Check again": "Comprobar de nuevo",
   "Couldn't ask the server which AWS identity it signs in as. {{error}}": "No se pudo preguntar al servidor con qué identidad de AWS inicia sesión. {{error}}",

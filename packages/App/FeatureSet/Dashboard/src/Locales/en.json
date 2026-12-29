@@ -12100,6 +12100,7 @@
   "Created {{created}} of {{count}} monitors. {{failed}} failed.": "Created {{created}} of {{count}} monitors. {{failed}} failed.",
   "Created {{created}} of {{count}} monitors. {{failed}} failed._one": "Created {{created}} of {{count}} monitor. {{failed}} failed.",
   "Created {{date}}": "Created {{date}}",
+  "Created {{date}} by {{actor}}": "Created {{date}} by {{actor}}",
   "Created {{time}}": "Created {{time}}",
   "Creates": "Creates",
   "Creates a Ping monitor for each selected device with none bound, skipping probe-polled devices. Incidents are off; each counts towards your plan.": "Creates a Ping monitor for each selected device with none bound, skipping probe-polled devices. Incidents are off; each counts towards your plan.",

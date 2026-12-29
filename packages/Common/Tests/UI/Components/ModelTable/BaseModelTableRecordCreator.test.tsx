@@ -79,6 +79,8 @@ import { ButtonStyleType } from "../../../../UI/Components/Button/Button";
 import BaseModelTable, {
   ComponentProps as BaseModelTableProps,
 } from "../../../../UI/Components/ModelTable/BaseModelTable";
+import { TABLE_FOLDED_VALUE_TEST_ID } from "../../../../UI/Components/Table/TableFoldedValues";
+import { forgetRememberedTableFits } from "../../../../UI/Components/Table/useTableFit";
 import FieldType from "../../../../UI/Components/Types/FieldType";
 import PermissionGate from "../../../../UI/Utils/PermissionGate";
 import TableColumnsToCsv from "../../../../UI/Utils/TableColumnsToCsv";
@@ -601,6 +603,288 @@ describe("a list that shows them", () => {
       "description",
       "name",
     ]);
+  });
+});
+
+/*
+ * Two more columns in a list that filled its card. On a 1280px laptop, beside
+ * the side menu, the Monitors list ran 140px past its card with "Created By"
+ * alone, and that was the column out of sight. jsdom lays nothing out: each
+ * header cell takes 200px here, the box that selects every row too, and the
+ * card is as wide as a test says. packages/E2E/ModelTables measures the real
+ * thing.
+ */
+describe("in a card without the room for them", () => {
+  const COLUMN_WIDTH: number = 200;
+  const LAPTOP_WIDTH: number = 1280;
+  const PHONE_WIDTH: number = 390;
+
+  let cardWidth: number = 0;
+
+  const setWindowWidth: (width: number) => void = (width: number): void => {
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      writable: true,
+      value: width,
+    });
+  };
+
+  const asWideAs: (width: number) => DOMRect = (width: number): DOMRect => {
+    return { width: width, right: width, height: 40, bottom: 40 } as DOMRect;
+  };
+
+  beforeEach(() => {
+    setWindowWidth(LAPTOP_WIDTH);
+    jest
+      .spyOn(Element.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: Element): DOMRect {
+        if (this.getAttribute("data-testid") === "table-scroll") {
+          return asWideAs(cardWidth);
+        }
+
+        return asWideAs(
+          this.tagName === "TABLE"
+            ? this.querySelectorAll("thead th").length * COLUMN_WIDTH
+            : 0,
+        );
+      });
+  });
+
+  afterEach(() => {
+    forgetRememberedTableFits();
+    setWindowWidth(1024);
+  });
+
+  // The lines under a cell's own value; one that is empty the table hides.
+  const getFolded: (cell: Element) => Array<string> = (
+    cell: Element,
+  ): Array<string> => {
+    return within(cell as HTMLElement)
+      .queryAllByTestId(TABLE_FOLDED_VALUE_TEST_ID)
+      .map((line: HTMLElement): string => {
+        return line.textContent || "";
+      })
+      .filter((text: string): boolean => {
+        return text !== "";
+      });
+  };
+
+  // A row's cells, after the box that selects it.
+  const getCells: (name: string) => Array<Element> = (
+    name: string,
+  ): Array<Element> => {
+    return Array.from(getRow(name).querySelectorAll("td")).slice(1);
+  };
+
+  test("with room for both, each is a column of its own", async () => {
+    cardWidth = 1000;
+    showColumns({ hidden: [] });
+    renderTable();
+    await waitForRows();
+
+    expect(getHeaders()).toEqual([
+      "Name",
+      "Description",
+      "Created By",
+      "Created",
+    ]);
+    expect(screen.queryAllByTestId(TABLE_FOLDED_VALUE_TEST_ID)).toEqual([]);
+  });
+
+  test("with room for one more, the day goes under who created it, as any date in the list", async () => {
+    cardWidth = 900;
+    showColumns({ hidden: [] });
+    renderTable();
+    await waitForRows();
+
+    expect(getHeaders()).toEqual(["Name", "Description", "Created By"]);
+
+    const [name, , creator] = getCells("by-a-person");
+
+    expect(getFolded(name!)).toEqual([]);
+    // What it is is heard there, and not shown.
+    expect(getFolded(creator!)).toEqual([
+      expect.stringMatching(/^CreatedSep 30.*\d:\d\d/),
+    ]);
+    expect(within(creator as HTMLElement).getByText("Created")).toHaveClass(
+      "sr-only",
+    );
+    // On one line, though nobody recorded who: the dash above is narrower.
+    expect(getFolded(getCells("from-before-it-was-kept")[2]!)).toEqual([
+      expect.stringMatching(/^CreatedJan 24, 2025$/),
+    ]);
+    expect(screen.getByText("Jan 24, 2025").parentElement).toHaveClass(
+      "whitespace-nowrap",
+    );
+    // Who it was is what it is in any column: a picture beside a name.
+    expect(getCreator("by-a-person")).toBe("Ada Lovelace");
+    expect(
+      within(creator as HTMLElement)
+        .getByTestId("record-creator")
+        .querySelector("[aria-hidden]"),
+    ).not.toBeNull();
+  });
+
+  test("with room for neither, both go under the record's name, as one small line", async () => {
+    cardWidth = 780;
+    showColumns({ hidden: [] });
+    renderTable();
+    await waitForRows();
+
+    expect(getHeaders()).toEqual(["Name", "Description"]);
+
+    const getLines: (row: string) => Array<string> = (
+      row: string,
+    ): Array<string> => {
+      return getFolded(getCells(row)[0]!);
+    };
+
+    // Its own words, all of them: neither column's title before it.
+    expect(getLines("by-a-person")).toEqual([
+      expect.stringMatching(/^Created Sep 30(, 2026)? by Ada Lovelace$/),
+    ]);
+    expect(getLines("by-oneuptime")).toEqual([
+      expect.stringMatching(/^Created Sep 24(, 2026)? by OneUptime$/),
+    ]);
+    expect(getLines("by-someone-deleted-since")).toEqual([
+      expect.stringMatching(/^Created Sep 28(, 2026)? by Deleted user$/),
+    ]);
+    // Nobody recorded who: the day is there alone.
+    expect(getLines("from-before-it-was-kept")).toEqual([
+      "Created Jan 24, 2025",
+    ]);
+    // A line of text there, with no picture.
+    expect(
+      within(getCells("by-a-person")[0] as HTMLElement)
+        .getByTestId("record-creator")
+        .querySelector("[aria-hidden]"),
+    ).toBeNull();
+  });
+
+  test.each([
+    ["createdAt", /^Created by Ada Lovelace$/],
+    ["createdByUser", /^Created Sep 30(, 2026)?$/],
+  ])(
+    "one of them alone goes there too (%s off)",
+    async (hidden: string, text: RegExp) => {
+      cardWidth = 780;
+      showColumns({ hidden: [hidden] });
+      renderTable();
+      await waitForRows();
+
+      expect(getHeaders()).toEqual(["Name", "Description"]);
+      expect(getFolded(getCells("by-a-person")[0]!)).toEqual([
+        expect.stringMatching(text),
+      ]);
+    },
+  );
+
+  test("a list that folds columns of its own keeps them: these two fold before they do, under the name though a number comes first", async () => {
+    cardWidth = 900;
+    showColumns({
+      hidden: [],
+      order: [
+        "monitorType",
+        "name",
+        "description",
+        "createdByUser",
+        "createdAt",
+      ],
+    });
+    renderTable({
+      columns: [
+        { field: { monitorType: true }, title: "Type", type: FieldType.Text },
+        { field: { name: true }, title: "Name", type: FieldType.Text },
+        {
+          field: { description: true },
+          title: "Description",
+          type: FieldType.Text,
+          hideBelowLargeScreen: true,
+          foldInto: "name",
+        },
+      ],
+    });
+    await waitForRows();
+
+    expect(getHeaders()).toEqual(["Type", "Name", "Description"]);
+
+    const [type, name] = getCells("by-a-person");
+
+    expect(getFolded(type!)).toEqual([]);
+    expect(getFolded(name!)).toEqual([
+      expect.stringMatching(/^Created Sep 30(, 2026)? by Ada Lovelace$/),
+    ]);
+  });
+
+  test("a list with a day of its own keeps it, and the line says who alone", async () => {
+    cardWidth = 780;
+    showColumns({ hidden: [] });
+    renderTable({
+      columns: [
+        { field: { name: true }, title: "Name", type: FieldType.Text },
+        { field: { createdAt: true }, title: "Added", type: FieldType.Date },
+        {
+          field: { description: true },
+          title: "Description",
+          type: FieldType.Text,
+        },
+      ],
+    });
+    await waitForRows();
+
+    expect(getHeaders()).toEqual(["Name", "Description", "Added"]);
+    expect(getFolded(getCells("by-a-person")[0]!)).toEqual([
+      "Created by Ada Lovelace",
+    ]);
+  });
+
+  test("the day alone says what it is under the name, though the list says who in a column of its own", async () => {
+    cardWidth = 900;
+    showColumns({ hidden: [] });
+    renderTable({
+      columns: [
+        { field: { name: true }, title: "Name", type: FieldType.Text },
+        {
+          field: { description: true },
+          title: "Description",
+          type: FieldType.Text,
+          hideBelowLargeScreen: true,
+          foldInto: "name",
+        },
+        {
+          field: { createdByUser: { name: true } },
+          title: "Added By",
+          type: FieldType.Element,
+          getElement: (): ReactElement => {
+            return <span>Added by someone</span>;
+          },
+        },
+      ],
+    });
+    await waitForRows();
+
+    expect(getHeaders()).toEqual(["Name", "Description", "Added By"]);
+    expect(getFolded(getCells("by-a-person")[0]!)).toEqual([
+      expect.stringMatching(/^Created Sep 30(, 2026)?$/),
+    ]);
+  });
+
+  test("a phone's card has room down the page: both are fields of it, the picture too", async () => {
+    setWindowWidth(PHONE_WIDTH);
+    cardWidth = 342;
+    showColumns({ hidden: [] });
+    renderTable();
+    await waitForRows();
+
+    expect(screen.queryAllByTestId(TABLE_FOLDED_VALUE_TEST_ID)).toEqual([]);
+    expect(screen.getAllByText("Created")).toHaveLength(ROWS.length);
+    // Not on the card of the record nobody recorded it for.
+    expect(screen.getAllByText("Created By")).toHaveLength(ROWS.length - 1);
+    expect(
+      screen
+        .getAllByTestId("record-creator")[0]!
+        .querySelector("[aria-hidden]"),
+    ).not.toBeNull();
   });
 });
 

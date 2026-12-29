@@ -5006,6 +5006,7 @@
   "Same name as another policy": "與另一個策略同名",
   "Same name as another schedule": "與另一個排程同名",
   "Created {{date}}": "建立於 {{date}}",
+  "Created {{date}} by {{actor}}": "由 {{actor}} 於 {{date}} 建立",
   "Signs In As": "登入身分",
   "Check again": "重新檢查",
   "Couldn't ask the server which AWS identity it signs in as. {{error}}": "無法詢問伺服器以哪個 AWS 身分登入。{{error}}",
