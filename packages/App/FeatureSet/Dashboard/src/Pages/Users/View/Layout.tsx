@@ -6,6 +6,7 @@ import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import ObjectID from "Common/Types/ObjectID";
 import Exception from "Common/Types/Exception/Exception";
 import Page from "Common/UI/Components/Page/Page";
+import { nameRecordInTrail } from "Common/UI/Components/Page/RecordNameInTrail";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "Common/UI/Utils/Navigation";
@@ -95,13 +96,18 @@ const UserViewLayout: FunctionComponent = (): ReactElement => {
     });
   }, []);
 
-  const title: string =
-    user?.name?.toString() || user?.email?.toString() || "User";
+  const personName: string | undefined =
+    user?.name?.toString() || user?.email?.toString();
 
   return (
     <Page
-      title={title}
-      breadcrumbLinks={getUsersBreadcrumbs(path)}
+      title={personName || "User"}
+      // The trail, the browser tab and the top bar say whose page it is.
+      breadcrumbLinks={nameRecordInTrail({
+        links: getUsersBreadcrumbs(path),
+        recordId: userId.toString(),
+        recordName: personName,
+      })}
       sideMenu={
         <UserViewSideMenu modelId={userId} hasCustomFields={hasCustomFields} />
       }

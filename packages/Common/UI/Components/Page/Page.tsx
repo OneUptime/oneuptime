@@ -16,14 +16,21 @@ import GlossaryTerm from "../../../Types/Docs/GlossaryTerm";
 import DefinedTerm from "../Glossary/LazyDefinedTerm";
 import { getProductName } from "../../Utils/ProductBranding";
 import { publishPageTrail } from "../../Utils/PageTrail";
+import { setRecordOnPage } from "../../Utils/RecordOnPage";
 import PageTrailEndContext from "./PageTrailEnd";
-import { getCrumbTitle, getRecordCrumbName } from "./RecordNameInTrail";
+import {
+  getCrumbTitle,
+  getRecordCrumbName,
+  getRecordOfTrail,
+} from "./RecordNameInTrail";
 import { PAGE_RECORD_TITLE_SENTENCE } from "./PageRecordTitle";
 import React, {
   FunctionComponent,
   ReactElement,
+  RefObject,
   useContext,
   useEffect,
+  useRef,
   useState,
 } from "react";
 
@@ -343,6 +350,38 @@ const Page: FunctionComponent<ComponentProps> = (
     props.documentTitleName,
   ]);
 
+  /*
+   * Whose page it is, told to the bar above the page, which says so once the
+   * page's title has scrolled away (Utils/RecordOnPage): the record its
+   * title names, or its trail where the page draws a title of its own lower
+   * down, as a security case's does.
+   */
+  const titleRef: RefObject<HTMLHeadingElement> =
+    useRef<HTMLHeadingElement>(null);
+  const headerRef: RefObject<HTMLDivElement> = useRef<HTMLDivElement>(null);
+  const record: { number?: string | undefined; name: string } | null =
+    recordHeading || recordTitle || getRecordOfTrail(breadcrumbLinks);
+  const recordName: string | undefined = record?.name;
+  const recordNumber: string | undefined = record?.number;
+  const recordKind: string | undefined = recordTitle?.isTitleTranslated
+    ? recordTitle.title
+    : translateString(recordTitle?.title);
+
+  useEffect(() => {
+    const title: HTMLElement | null = titleRef.current || headerRef.current;
+
+    if (!recordName || !title) {
+      return undefined;
+    }
+
+    return setRecordOnPage({
+      kind: recordKind,
+      number: recordNumber,
+      name: recordName,
+      title: title,
+    });
+  }, [recordKind, recordNumber, recordName, props.error]);
+
   if (props.error) {
     return <ErrorMessage message={props.error} />;
   }
@@ -363,7 +402,7 @@ const Page: FunctionComponent<ComponentProps> = (
       {((breadcrumbLinks && breadcrumbLinks.length > 0) ||
         props.title ||
         recordHeading) && (
-        <div className="mb-5">
+        <div ref={headerRef} className="mb-5">
           {breadcrumbLinks && breadcrumbLinks.length > 0 && (
             <div className="mt-2">
               <Breadcrumbs links={breadcrumbLinks} />
@@ -375,6 +414,7 @@ const Page: FunctionComponent<ComponentProps> = (
                 <div className="flex flex-col gap-1 min-w-0">
                   {recordHeading ? (
                     <h1
+                      ref={titleRef}
                       className={PAGE_RECORD_HEADING_CLASS_NAME}
                       title={recordHeadingText}
                       data-testid={PAGE_RECORD_HEADING_TEST_IDS.heading}
@@ -394,6 +434,7 @@ const Page: FunctionComponent<ComponentProps> = (
                     </h1>
                   ) : recordTitle ? (
                     <h1
+                      ref={titleRef}
                       className={PAGE_RECORD_TITLE_HEADING_CLASS_NAME}
                       title={translatedTitle}
                       data-testid={PAGE_RECORD_TITLE_TEST_IDS.heading}
@@ -431,6 +472,7 @@ const Page: FunctionComponent<ComponentProps> = (
                       data-testid={PAGE_TITLE_ROW_TEST_ID}
                     >
                       <h1
+                        ref={titleRef}
                         className={`min-w-0 text-xl font-semibold leading-7 text-gray-900 sm:text-xl sm:tracking-tight sm:truncate ${PRODUCT_TEXT_CLASS_NAME}`}
                       >
                         {props.titleGlossaryTerm && translatedTitle ? (
@@ -445,6 +487,7 @@ const Page: FunctionComponent<ComponentProps> = (
                     </div>
                   ) : (
                     <h1
+                      ref={titleRef}
                       className={`text-xl font-semibold leading-7 text-gray-900 sm:text-xl sm:tracking-tight sm:truncate ${PRODUCT_TEXT_CLASS_NAME}`}
                     >
                       {props.titleGlossaryTerm && translatedTitle ? (
