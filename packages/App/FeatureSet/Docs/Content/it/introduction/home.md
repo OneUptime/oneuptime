@@ -14,7 +14,7 @@ La home è la prima pagina che vedi in un progetto. Ti dice a colpo d'occhio se 
 Apri **Home** nella barra in alto, oppure premi `g` e poi `h` da qualsiasi punto. La home è la panoramica del tuo progetto, una sola pagina senza menu laterale. Dall'alto verso il basso, mostra:
 
 1. Una casella di ricerca, con accanto **Dichiara incidente** e **Crea**.
-2. Una riga che dice se qualcosa non va, sopra cinque numeri che contano ciò che richiede attenzione.
+2. Una fascia che dice se qualcosa non va, con cinque numeri che contano ciò che richiede attenzione.
 3. **Benvenuto in OneUptime 👋**, un elenco per un nuovo progetto, finché non è completato, poi **Altro da configurare** finché resta qualcosa.
 4. **Richiede attenzione**, ogni problema aperto in questo momento, per nome.
 5. **Il tuo progetto**, di cosa è fatto il progetto, e **Prossime manutenzioni** quando ce n'è qualcuna in programma.
@@ -28,13 +28,13 @@ La casella di ricerca apre la ricerca, come `Mod` + `K`: digita il nome di quals
 
 ### Il titolo
 
-La riga in alto nomina la cosa più urgente tra quelle aperte, in un colore corrispondente:
+La fascia in alto dice a parole come vanno le cose. Decide la cosa più urgente tra quelle aperte, che dà alla fascia il suo colore:
 
 | Quando | La home dice |
 | --- | --- |
-| C'è un incidente aperto | Quanti incidenti sono attivi, in rosso |
-| Nessun incidente è aperto, ma ci sono avvisi aperti, monitor non operativi o SLO a rischio | Quanti problemi richiedono attenzione, in ambra |
-| Non c'è nessun problema e una manutenzione è in corso | Quanti eventi di manutenzione sono in corso |
+| C'è un incidente aperto | **C'è un impatto sui tuoi utenti**, in rosso |
+| Nessun incidente è aperto, ma ci sono avvisi aperti, monitor non operativi o SLO a rischio | **Qualcosa richiede attenzione**, in ambra |
+| Non c'è nessun problema e una manutenzione è in corso | **Manutenzione in corso** |
 | I monitor sono attivi e non c'è nulla di aperto | **Tutti i sistemi sono operativi** |
 | Il progetto non ha ancora monitor | **Non c'è ancora nulla sotto monitoraggio** |
 
@@ -44,17 +44,17 @@ Finché non c'è ancora nulla sotto monitoraggio, la riga termina con il pulsant
 
 ### I cinque numeri
 
-Ogni numero conta qualcosa, dice se richiede la tua attenzione e apre l'elenco che c'è dietro, nel prodotto a cui appartiene.
+Accanto al titolo, ogni numero conta qualcosa e apre l'elenco che c'è dietro, nel prodotto a cui appartiene. Un numero sopra lo zero è a colori, uno zero è grigio.
 
-| Numero | Cosa conta | Quando il numero è zero | Apre |
-| --- | --- | --- | --- |
-| **Incidenti attivi** | Gli incidenti non risolti | **Tutto a posto** | **Incidenti → Incidenti attivi** |
-| **Avvisi attivi** | Gli avvisi non risolti | **Tutto a posto** | **Avvisi → Avvisi attivi** |
-| **Monitor non operativi** | I monitor il cui stato non è operativo. I monitor archiviati, e quelli con il monitoraggio disattivato, non contano. | **Tutti operativi** | **Monitor → Non operativo** |
-| **Manutenzione in corso** | Gli eventi di manutenzione in corso | **Nessuna in corso** | **Manutenzione programmata → Eventi di manutenzione in corso** |
-| **SLO a rischio** | Gli SLO attivi che sono a rischio o hanno esaurito il loro error budget | **Budget in salute** | **SLOs** |
+| Numero | Cosa conta | Apre |
+| --- | --- | --- |
+| **Incidenti attivi** | Gli incidenti non risolti | **Incidenti → Incidenti attivi** |
+| **Avvisi attivi** | Gli avvisi non risolti | **Avvisi → Avvisi attivi** |
+| **Monitor non operativi** | I monitor il cui stato non è operativo. I monitor archiviati, e quelli con il monitoraggio disattivato, non contano. | **Monitor → Non operativo** |
+| **Manutenzione in corso** | Gli eventi di manutenzione in corso | **Manutenzione programmata → Eventi di manutenzione in corso** |
+| **SLO a rischio** | Gli SLO attivi che sono a rischio o hanno esaurito il loro error budget | **SLOs** |
 
-Un numero sopra lo zero mostra **Richiede attenzione**, oppure **In corso** e **Budget in esaurimento** per manutenzione e SLO. Finché un SLO è a rischio, **SLO a rischio** apre l'elenco **SLOs** filtrato su quegli SLO. Un progetto senza monitor vede **Nessun monitor ancora**, e uno senza SLO vede **Nessun SLO ancora**: un progetto vuoto non è un progetto sano. Questi due aprono allora gli elenchi **Monitor** e **SLOs**, dove ne crei uno.
+Finché un SLO è a rischio, **SLO a rischio** apre l'elenco **SLOs** filtrato su quegli SLO. Un progetto senza monitor vede **Nessun monitor ancora**, e uno senza SLO vede **Nessun SLO ancora**: un progetto vuoto non è un progetto sano. Questi due aprono allora gli elenchi **Monitor** e **SLOs**, dove ne crei uno.
 
 ### Filtrare la home per proprietario
 

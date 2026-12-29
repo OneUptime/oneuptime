@@ -14,7 +14,7 @@ Inicio es la primera página que ves en un proyecto. Te dice de un vistazo si al
 Abre **Inicio** en la barra superior, o pulsa `g` y luego `h` desde cualquier sitio. Inicio es la vista general de tu proyecto, una sola página sin menú lateral. De arriba abajo, muestra:
 
 1. Un cuadro de búsqueda, con **Declarar incidente** y **Crear** al lado.
-2. Una línea que dice si algo va mal, sobre cinco números que cuentan lo que necesita atención.
+2. Una franja que dice si algo va mal, con cinco números que cuentan lo que necesita atención.
 3. **Te damos la bienvenida a OneUptime 👋**, una lista para un proyecto nuevo, hasta que esté completa, y luego **Más por configurar** mientras quede algo.
 4. **Requiere atención**, cada problema abierto ahora mismo, por su nombre.
 5. **Tu proyecto**, de qué se compone el proyecto, y **Próximos mantenimientos** cuando hay alguno programado.
@@ -28,13 +28,13 @@ El cuadro de búsqueda abre la búsqueda, igual que `Mod` + `K`: escribe el nomb
 
 ### El titular
 
-La línea superior nombra lo más urgente que hay abierto, en un color acorde:
+La franja superior dice con palabras cómo está todo. Lo más urgente que hay abierto decide, y le da a la franja su color:
 
 | Cuándo | Inicio dice |
 | --- | --- |
-| Hay un incidente abierto | Cuántos incidentes están activos, en rojo |
-| No hay ningún incidente abierto, pero hay alertas abiertas, monitores no operativos o SLO en riesgo | Cuántos problemas requieren atención, en ámbar |
-| No hay ningún problema y hay un mantenimiento en curso | Cuántos eventos de mantenimiento están en curso |
+| Hay un incidente abierto | **Tus usuarios se ven afectados**, en rojo |
+| No hay ningún incidente abierto, pero hay alertas abiertas, monitores no operativos o SLO en riesgo | **Algo requiere atención**, en ámbar |
+| No hay ningún problema y hay un mantenimiento en curso | **Hay un mantenimiento en curso** |
 | Hay monitores funcionando y no hay nada abierto | **Todos los sistemas están operativos** |
 | El proyecto aún no tiene monitores | **Aún no se monitoriza nada** |
 
@@ -44,17 +44,17 @@ Mientras todavía no se monitoriza nada, la línea termina con el botón **Crea 
 
 ### Los cinco números
 
-Cada número cuenta algo, dice si eso te necesita y abre la lista que hay detrás, en el producto al que pertenece.
+Junto al titular, cada número cuenta algo y abre la lista que hay detrás, en el producto al que pertenece. Un número mayor que cero va en color, y un cero, en gris.
 
-| Número | Qué cuenta | Cuando el número es cero | Abre |
-| --- | --- | --- | --- |
-| **Incidentes activos** | Incidentes que no están resueltos | **Todo en orden** | **Incidentes → Incidentes activos** |
-| **Alertas activas** | Alertas que no están resueltas | **Todo en orden** | **Alertas → Alertas activas** |
-| **Monitores no operativos** | Monitores cuyo estado no es uno operativo. Los monitores archivados, y los que tienen el monitoreo desactivado, no cuentan. | **Todos operativos** | **Monitores → No operativo** |
-| **Mantenimiento en curso** | Eventos de mantenimiento en curso | **Ninguno en curso** | **Mantenimiento programado → Eventos de mantenimiento en curso** |
-| **SLO en riesgo** | SLO activados que están en riesgo o han agotado su presupuesto de error | **Presupuestos en buen estado** | **SLO** |
+| Número | Qué cuenta | Abre |
+| --- | --- | --- |
+| **Incidentes activos** | Incidentes que no están resueltos | **Incidentes → Incidentes activos** |
+| **Alertas activas** | Alertas que no están resueltas | **Alertas → Alertas activas** |
+| **Monitores no operativos** | Monitores cuyo estado no es uno operativo. Los monitores archivados, y los que tienen el monitoreo desactivado, no cuentan. | **Monitores → No operativo** |
+| **Mantenimiento en curso** | Eventos de mantenimiento en curso | **Mantenimiento programado → Eventos de mantenimiento en curso** |
+| **SLO en riesgo** | SLO activados que están en riesgo o han agotado su presupuesto de error | **SLO** |
 
-Un número mayor que cero muestra **Requiere atención**, o **En curso** y **Presupuesto agotándose** para el mantenimiento y los SLO. Mientras algún SLO esté en riesgo, **SLO en riesgo** abre la lista **SLO** filtrada a esos SLO. Un proyecto sin monitores ve **Aún no hay monitores**, y uno sin SLO ve **Aún no hay SLO**: un proyecto vacío no es lo mismo que uno sano. Esos dos abren entonces las listas **Monitores** y **SLO**, donde creas uno.
+Mientras algún SLO esté en riesgo, **SLO en riesgo** abre la lista **SLO** filtrada a esos SLO. Un proyecto sin monitores ve **Aún no hay monitores**, y uno sin SLO ve **Aún no hay SLO**: un proyecto vacío no es lo mismo que uno sano. Esos dos abren entonces las listas **Monitores** y **SLO**, donde creas uno.
 
 ### Filtrar Inicio por propietario
 

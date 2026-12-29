@@ -78,18 +78,23 @@ learned one can find their way around the next.
   step (#7759). Enforced by
   [HomePage](../../packages/Common/Tests/App/Dashboard/HomePage.test.tsx) for Home; elsewhere, not
   enforced: use judgement.
-- **A project teams share can show one team its own Home.** Teams that share a project each saw
-  every team's open work on Home (#12701). Home has the Owner chip every list has, right over its
-  health card. Set, it narrows the headline, the strip, Needs attention and Upcoming maintenance to
-  what the chip matches, and every number and View all opens its list with the same chip set, so the
-  list shows what Home counted. The totals that tell an empty project from a healthy one stay the
-  project's. Setup, and the work that has no owners - the products' own, such as exceptions - are
-  left out while Home is filtered, and Needs attention says that what the filter leaves out is not
-  listed. The page says it is filtered, says in its own words when nothing open matches - never "All
-  systems operational" - and Clear all brings the whole project back. The filter lives in Home's
-  address, so a link keeps it. A role that may not filter every kind Home counts gets no chip: one
-  unfiltered number would count other teams' work (#12729). Enforced by
-  [HomeOwnerFilter](../../packages/App/Tests/Dashboard/HomeOwnerFilter.test.ts).
+- **Home says how things are once.** One strip: in words, what the worst thing open means, in its
+  color, and beside it a number for each kind, each a link to the list it counts. The words never
+  repeat a number that stands beside them: "6 active incidents" over cards that said "Active
+  incidents 6 · Needs attention" pushed what needs attention off the screen to say it twice (#16257).
+  A number above zero has the color of what it counts, and a zero is gray and says nothing more.
+  Enforced by [HomeStatusStrip](../../packages/Common/Tests/App/Dashboard/HomeStatusStrip.test.tsx).
+- **A project teams share can show one team its own Home.** Teams that share a project each saw every
+  team's open work on Home (#12701). Home has the Owner chip every list has, right over its status strip.
+  Set, it narrows the strip's words and numbers, Needs attention and Upcoming maintenance to what the chip
+  matches, and every number and View all opens its list with the same chip set, so the list shows what
+  Home counted. The totals that tell an empty project from a healthy one stay the project's. Setup, and
+  the work that has no owners - the products' own, such as exceptions - are left out while Home is
+  filtered, and Needs attention says that what the filter leaves out is not listed. The page says it is
+  filtered, says in its own words when nothing open matches - never "All systems operational" - and Clear
+  all brings the whole project back. The filter lives in Home's address, so a link keeps it. A role that
+  may not filter every kind Home counts gets no chip: one unfiltered number would count other teams' work
+  (#12729). Enforced by [HomeOwnerFilter](../../packages/App/Tests/Dashboard/HomeOwnerFilter.test.ts).
 - **A job that crosses products is a guided setup, on one page.** "Know when my website is down" needs a
   monitor, who is told and a test page; three products would leave the person to find the chain. A
   guided setup draws its steps in `Components/GuidedSetup/GuidedSetupFrame`: each step saves real

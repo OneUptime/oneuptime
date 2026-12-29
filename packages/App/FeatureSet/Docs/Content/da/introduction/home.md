@@ -14,7 +14,7 @@ Hjem er den første side, du ser i et projekt. Den viser med et blik, om noget h
 Åbn **Hjem** i bjælken øverst, eller tryk `g` og derefter `h` hvor som helst. Hjem er oversigten over dit projekt, én side uden sidemenu. Fra top til bund viser den:
 
 1. Et søgefelt med **Erklær hændelse** og **Opret** ved siden af.
-2. Én linje, der siger, om noget er galt, over fem tal, der tæller det, der kræver opmærksomhed.
+2. Én bjælke, der siger, om noget er galt, med fem tal, der tæller det, der kræver opmærksomhed.
 3. **Velkommen til OneUptime 👋**, en tjekliste til et nyt projekt, indtil den er gennemført, og derefter **Mere at sætte op**, så længe der er noget tilbage.
 4. **Kræver opmærksomhed**, hvert problem, der er åbent lige nu, ved navn.
 5. **Dit projekt**, hvad projektet består af, og **Kommende vedligeholdelse**, når der er planlagt noget.
@@ -28,13 +28,13 @@ Søgefeltet åbner søgningen, ligesom `Mod` + `K`: skriv navnet på en side, mo
 
 ### Overskriften
 
-Linjen øverst nævner det mest presserende, der er åbent, i en tilsvarende farve:
+Bjælken øverst siger med ord, hvordan det står til. Det mest presserende, der er åbent, afgør det og giver bjælken dens farve:
 
 | Når | Hjem siger |
 | --- | --- |
-| En hændelse er åben | Hvor mange hændelser der er aktive, med rødt |
-| Ingen hændelse er åben, men der er åbne advarsler, monitorer, der ikke er i drift, eller SLO'er i fare | Hvor mange problemer der kræver opmærksomhed, med ravgult |
-| Intet er galt, og en vedligeholdelse er i gang | Hvor mange vedligeholdelseshændelser der er i gang |
+| En hændelse er åben | **Dine brugere er ramt**, med rødt |
+| Ingen hændelse er åben, men der er åbne advarsler, monitorer, der ikke er i drift, eller SLO'er i fare | **Noget kræver opmærksomhed**, med ravgult |
+| Intet er galt, og en vedligeholdelse er i gang | **Vedligeholdelse er i gang** |
 | Monitorer kører, og intet er åbent | **Alle systemer er i drift** |
 | Projektet har ingen monitorer endnu | **Der overvåges ikke noget endnu** |
 
@@ -44,17 +44,17 @@ Så længe intet overvåges endnu, slutter linjen med knappen **Opret din først
 
 ### De fem tal
 
-Hvert tal tæller noget, siger, om det kræver din opmærksomhed, og åbner listen bag det i det produkt, den hører til.
+Ved siden af overskriften tæller hvert tal noget og åbner listen bag det i det produkt, den hører til. Et tal over nul har en farve, og et nul er gråt.
 
-| Tal | Hvad det tæller | Når tallet er nul | Åbner |
-| --- | --- | --- | --- |
-| **Aktive hændelser** | Hændelser, der ikke er løst | **Alt er i orden** | **Hændelser → Aktive hændelser** |
-| **Aktive advarsler** | Advarsler, der ikke er løst | **Alt er i orden** | **Advarsler → Aktive advarsler** |
-| **Ikke-operationelle monitorer** | Monitorer, hvis status ikke er en driftsstatus. Arkiverede monitorer, og monitorer med overvågning slået fra, tæller ikke med. | **Alle i drift** | **Monitorer → Ikke operationel** |
-| **Igangværende vedligeholdelse** | Vedligeholdelseshændelser, der er i gang | **Ingen i gang** | **Planlagt vedligeholdelse → Igangværende vedligeholdelseshændelser** |
-| **SLO'er i fare** | Aktive SLO'er, der er i fare eller har brugt deres fejlbudget op | **Budgetterne er sunde** | **SLOs** |
+| Tal | Hvad det tæller | Åbner |
+| --- | --- | --- |
+| **Aktive hændelser** | Hændelser, der ikke er løst | **Hændelser → Aktive hændelser** |
+| **Aktive advarsler** | Advarsler, der ikke er løst | **Advarsler → Aktive advarsler** |
+| **Ikke-operationelle monitorer** | Monitorer, hvis status ikke er en driftsstatus. Arkiverede monitorer, og monitorer med overvågning slået fra, tæller ikke med. | **Monitorer → Ikke operationel** |
+| **Igangværende vedligeholdelse** | Vedligeholdelseshændelser, der er i gang | **Planlagt vedligeholdelse → Igangværende vedligeholdelseshændelser** |
+| **SLO'er i fare** | Aktive SLO'er, der er i fare eller har brugt deres fejlbudget op | **SLOs** |
 
-Et tal over nul viser **Kræver opmærksomhed**, eller **I gang** og **Budgettet bruges op** for vedligeholdelse og SLO'er. Så længe en SLO er i fare, åbner **SLO'er i fare** listen **SLOs** filtreret til netop dem. Et projekt uden monitorer ser **Ingen monitorer endnu**, og et uden SLO'er ser **Ingen SLO'er endnu**: et tomt projekt er ikke det samme som et sundt. De to åbner så listerne **Monitorer** og **SLOs**, hvor du opretter en.
+Så længe en SLO er i fare, åbner **SLO'er i fare** listen **SLOs** filtreret til netop dem. Et projekt uden monitorer ser **Ingen monitorer endnu**, og et uden SLO'er ser **Ingen SLO'er endnu**: et tomt projekt er ikke det samme som et sundt. De to åbner så listerne **Monitorer** og **SLOs**, hvor du opretter en.
 
 ### Filtrer Hjem efter ejer
 
