@@ -1852,7 +1852,7 @@ function renderSeriesControls(input: {
             <label htmlFor={`series-sort-${chartId}`} className="sr-only">
               {translator.translateText("Sort series by")}
             </label>
-            <div title={translator.translateText("Sort the node list by")}>
+            <div title={translator.translateText("Sort series by")}>
               <Dropdown
                 inputId={`series-sort-${chartId}`}
                 className="relative w-40 max-w-full overflow-visible"

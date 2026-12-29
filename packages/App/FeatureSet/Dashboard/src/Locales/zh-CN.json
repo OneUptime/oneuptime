@@ -46935,7 +46935,6 @@
   "Sort insights": "排序洞察",
   "Sort series by": "序列排序方式",
   "Sort sessions": "Sort sessions",
-  "Sort the node list by": "列表排序方式",
   "Sort your cloud spend into teams, products or cost centers. Each cost falls into the first group whose rules match it, so nothing is counted twice.": "将云支出分配到团队、产品或成本中心。每笔成本归入规则与之匹配的第一个组，因此不会重复计算。",
   "Sort your spend by team, product or cost center with cost groups.": "使用成本组按团队、产品或成本中心分配支出。",
   "Sort: {{direction}}": "排序：{{direction}}",

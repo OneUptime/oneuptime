@@ -46935,7 +46935,6 @@
   "Sort insights": "インサイトを並べ替え",
   "Sort series by": "系列の並べ替え基準",
   "Sort sessions": "セッションを並べ替え",
-  "Sort the node list by": "ノード一覧の並べ替え基準",
   "Sort your cloud spend into teams, products or cost centers. Each cost falls into the first group whose rules match it, so nothing is counted twice.": "クラウドの支出をチーム、製品、コストセンターに振り分けます。各コストはルールが一致する最初のグループに入るため、二重に数えられることはありません。",
   "Sort your spend by team, product or cost center with cost groups.": "コストグループで、支出をチーム、製品、コストセンター別に振り分けます。",
   "Sort: {{direction}}": "並べ替え: {{direction}}",
