@@ -70624,5 +70624,6 @@
   "{{count}} threads above": "Обсуждений выше: {{count}}",
   "{{count}} threads above_one": "{{count}} обсуждение выше",
   "{{count}} threads below": "Обсуждений ниже: {{count}}",
-  "{{count}} threads below_one": "{{count}} обсуждение ниже"
+  "{{count}} threads below_one": "{{count}} обсуждение ниже",
+  "Search by name, description or address": "Поиск по имени, описанию или адресу"
 }

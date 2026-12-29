@@ -70624,5 +70624,6 @@
   "{{count}} threads above": "{{count}} hilos más arriba",
   "{{count}} threads above_one": "{{count}} hilo más arriba",
   "{{count}} threads below": "{{count}} hilos más abajo",
-  "{{count}} threads below_one": "{{count}} hilo más abajo"
+  "{{count}} threads below_one": "{{count}} hilo más abajo",
+  "Search by name, description or address": "Buscar por nombre, descripción o dirección"
 }

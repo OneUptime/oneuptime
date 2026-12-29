@@ -70624,5 +70624,6 @@
   "{{count}} threads above": "ऊपर {{count}} थ्रेड",
   "{{count}} threads above_one": "ऊपर {{count}} थ्रेड",
   "{{count}} threads below": "नीचे {{count}} थ्रेड",
-  "{{count}} threads below_one": "नीचे {{count}} थ्रेड"
+  "{{count}} threads below_one": "नीचे {{count}} थ्रेड",
+  "Search by name, description or address": "नाम, विवरण या पते से खोजें"
 }

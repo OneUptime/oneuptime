@@ -70624,5 +70624,6 @@
   "{{count}} threads above": "{{count}} trådar ovanför",
   "{{count}} threads above_one": "{{count}} tråd ovanför",
   "{{count}} threads below": "{{count}} trådar nedanför",
-  "{{count}} threads below_one": "{{count}} tråd nedanför"
+  "{{count}} threads below_one": "{{count}} tråd nedanför",
+  "Search by name, description or address": "Sök efter namn, beskrivning eller adress"
 }

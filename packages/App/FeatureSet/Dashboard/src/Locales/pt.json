@@ -70624,5 +70624,6 @@
   "{{count}} threads above": "{{count}} discussões acima",
   "{{count}} threads above_one": "{{count}} discussão acima",
   "{{count}} threads below": "{{count}} discussões abaixo",
-  "{{count}} threads below_one": "{{count}} discussão abaixo"
+  "{{count}} threads below_one": "{{count}} discussão abaixo",
+  "Search by name, description or address": "Pesquisar por nome, descrição ou endereço"
 }

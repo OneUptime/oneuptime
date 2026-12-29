@@ -70624,5 +70624,6 @@
   "{{count}} threads above": "위에 스레드 {{count}}개",
   "{{count}} threads above_one": "위에 스레드 {{count}}개",
   "{{count}} threads below": "아래에 스레드 {{count}}개",
-  "{{count}} threads below_one": "아래에 스레드 {{count}}개"
+  "{{count}} threads below_one": "아래에 스레드 {{count}}개",
+  "Search by name, description or address": "이름, 설명 또는 주소로 검색"
 }

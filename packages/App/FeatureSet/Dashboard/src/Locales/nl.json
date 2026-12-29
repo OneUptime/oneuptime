@@ -70624,5 +70624,6 @@
   "{{count}} threads above": "{{count}} discussies hierboven",
   "{{count}} threads above_one": "{{count}} discussie hierboven",
   "{{count}} threads below": "{{count}} discussies hieronder",
-  "{{count}} threads below_one": "{{count}} discussie hieronder"
+  "{{count}} threads below_one": "{{count}} discussie hieronder",
+  "Search by name, description or address": "Zoeken op naam, beschrijving of adres"
 }

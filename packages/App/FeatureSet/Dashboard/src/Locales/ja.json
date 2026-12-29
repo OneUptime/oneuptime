@@ -70624,5 +70624,6 @@
   "{{count}} threads above": "上のスレッド {{count}} 件",
   "{{count}} threads above_one": "上のスレッド {{count}} 件",
   "{{count}} threads below": "下のスレッド {{count}} 件",
-  "{{count}} threads below_one": "下のスレッド {{count}} 件"
+  "{{count}} threads below_one": "下のスレッド {{count}} 件",
+  "Search by name, description or address": "名前、説明、アドレスで検索"
 }

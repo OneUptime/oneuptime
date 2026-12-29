@@ -70624,5 +70624,6 @@
   "{{count}} threads above": "上方 {{count}} 个讨论",
   "{{count}} threads above_one": "上方 {{count}} 个讨论",
   "{{count}} threads below": "下方 {{count}} 个讨论",
-  "{{count}} threads below_one": "下方 {{count}} 个讨论"
+  "{{count}} threads below_one": "下方 {{count}} 个讨论",
+  "Search by name, description or address": "按名称、描述或地址搜索"
 }

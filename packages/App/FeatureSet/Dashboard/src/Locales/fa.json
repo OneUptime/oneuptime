@@ -70624,5 +70624,6 @@
   "{{count}} threads above": "{{count}} رشته گفتگو در بالا",
   "{{count}} threads above_one": "{{count}} رشته گفتگو در بالا",
   "{{count}} threads below": "{{count}} رشته گفتگو در پایین",
-  "{{count}} threads below_one": "{{count}} رشته گفتگو در پایین"
+  "{{count}} threads below_one": "{{count}} رشته گفتگو در پایین",
+  "Search by name, description or address": "جست‌وجو بر اساس نام، توضیحات یا نشانی"
 }
