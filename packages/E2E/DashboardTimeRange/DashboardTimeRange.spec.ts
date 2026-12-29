@@ -67,7 +67,10 @@ const dashboardId: (value: number) => string = (value: number): string => {
 };
 
 // The fixture's dashboards (Fixture/Boards.js).
-const DASHBOARDS: Record<"wall" | "plain" | "weekly" | "empty", string> = {
+const DASHBOARDS: Record<
+  "wall" | "plain" | "weekly" | "empty" | "tall",
+  string
+> = {
   // Past 1 Day, refreshing every minute.
   wall: dashboardId(1),
   // Saved before the defaults: the past hour, auto-refresh off.
@@ -76,6 +79,8 @@ const DASHBOARDS: Record<"wall" | "plain" | "weekly" | "empty", string> = {
   weekly: dashboardId(3),
   // A new dashboard with no widget yet.
   empty: dashboardId(4),
+  // The wall screen's, its charts five rows tall.
+  tall: dashboardId(5),
 };
 
 type DashboardKey = keyof typeof DASHBOARDS;
@@ -1432,6 +1437,10 @@ test.describe("the dashboard inside OneUptime at any width", () => {
    * narrower chart's would be - the name gives way first but keeps its first
    * letters, and then the value is cut, inside the chip, never under its
    * Investigate button.
+   *
+   * On a chart five rows tall: three rows are too short for a legend beside
+   * so narrow a plot, and a chart of one series is named by its title there
+   * (#22008).
    */
   test("on a narrow chart the legend's chip keeps its series' name and stays inside its frame", async ({
     page,
@@ -1439,8 +1448,12 @@ test.describe("the dashboard inside OneUptime at any width", () => {
     atDesktopProjectOnly();
 
     await page.setViewportSize({ width: 600, height: 900 });
-    await openApp(page, "wall", "Past 1 Day");
+    await openApp(page, "tall", "Past 1 Day");
     await settledBoard(page);
+    // Drawn with its series, once they are read.
+    await expect(
+      page.locator('[id^="dashboard-component-"] button[aria-pressed]').first(),
+    ).toBeVisible();
 
     interface Chip {
       row: number;
