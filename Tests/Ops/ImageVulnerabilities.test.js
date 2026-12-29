@@ -180,6 +180,7 @@ describe("which reports are of what", () => {
       "nginx-16.0.0-linux-amd64.cdx.json",
       "oneuptime-infrastructure-agent_linux_amd64.cdx.json",
       "oneuptime-infrastructure-agent_windows_arm64.zip.cdx.json",
+      "test-16.0.0-linux-amd64.cdx.json",
     ]);
   });
 

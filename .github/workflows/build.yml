@@ -592,6 +592,13 @@ jobs:
           max_attempts: 3
           command: docker build --no-cache -t oneuptime-test:ci -f ./Tests/Dockerfile .
 
+      - name: SBOM for the vulnerability gate
+        if: env.VULNERABILITY_GATE == 'true'
+        uses: ./.github/actions/image-sbom
+        with:
+          image: oneuptime-test:ci
+          name: test
+
       - uses: actions/setup-node@v4
         with:
           node-version: 26
@@ -781,6 +788,7 @@ jobs:
       - docker-build-sip-voice-gateway
       - docker-build-agent
       - docker-build-resource-ai-agent
+      - docker-build-test-server
       - docker-build-nginx
       - docker-build-docker-agent
       - docker-build-podman-agent
