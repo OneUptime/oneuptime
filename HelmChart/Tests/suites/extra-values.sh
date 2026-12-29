@@ -167,24 +167,31 @@ split_workloads() {
     ' "$1"
 }
 
+# The names of a list's entries, one per line. An entry's `name:` is not always
+# its first key: Helm writes the keys in the order of the alphabet, so an
+# `emptyDir:` that comes from a helper stands before it.
+names_in() {
+    # names_in <list key> <workload-file>
+    awk -v list="$1" '
+        /^ *(#|$)/ { next }
+        { at = match($0, /[^ ]/) }
+        inblock && (at < indent || (at == indent && !/^ *- /)) { inblock = 0 }
+        !inblock { if ($0 ~ "^ *" list ": *$") { inblock = 1; indent = at; dash = 0 } next }
+        /^ *- / && (!dash || at == dash) { dash = at; sub(/- /, "  "); at = match($0, /[^ ]/) }
+        at == dash + 2 && /^ *name:/ { sub(/^[^:]*:[[:space:]]*/, ""); print }
+    ' "$2"
+}
+
 # The pod-level volume names in a rendered workload, one per line.
 pod_volume_names() {
     # pod_volume_names <workload-file>
-    awk '
-        /^[[:space:]]*volumes:[[:space:]]*$/ { inblock = 1; indent = match($0, /[^ ]/); next }
-        inblock && /^[[:space:]]*-[[:space:]]*name:/ { sub(/^[^:]*:[[:space:]]*/, ""); print; next }
-        inblock && /^[[:space:]]*[a-zA-Z]/ { if (match($0, /[^ ]/) <= indent) { inblock = 0 } }
-    ' "$1"
+    names_in volumes "$1"
 }
 
 # The volume names every container mounts, deduplicated.
 mounted_volume_names() {
     # mounted_volume_names <workload-file>
-    awk '
-        /^[[:space:]]*volumeMounts:[[:space:]]*$/ { inblock = 1; indent = match($0, /[^ ]/); next }
-        inblock && /^[[:space:]]*-[[:space:]]*name:/ { sub(/^[^:]*:[[:space:]]*/, ""); print; next }
-        inblock && /^[[:space:]]*[a-zA-Z]/ { if (match($0, /[^ ]/) <= indent) { inblock = 0 } }
-    ' "$1" | sort -u
+    names_in volumeMounts "$1" | sort -u
 }
 
 # A StatefulSet may mount a volumeClaimTemplate, which is not a pod volume.
