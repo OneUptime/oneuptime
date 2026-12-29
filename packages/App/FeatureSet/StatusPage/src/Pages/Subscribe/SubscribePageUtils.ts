@@ -1,5 +1,4 @@
 import PageComponentProps from "../PageComponentProps";
-import type { StatusPageReportsSettings } from "./SubscribeReport";
 import StatusPageSubscriber from "Common/Models/DatabaseModels/StatusPageSubscriber";
 import IconProp from "Common/Types/Icon/IconProp";
 import Field, {
@@ -8,6 +7,14 @@ import Field, {
 } from "Common/UI/Components/Forms/Types/Field";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
+import { StatusPageReportScheduleColumns } from "Common/Utils/StatusPage/ReportSchedule";
+
+// The reports a page emails, as its public settings hold them (statusPage.reports).
+export interface StatusPageReportsSettings
+  extends StatusPageReportScheduleColumns {
+  // Whether a new subscriber who does not choose gets them.
+  sendReportsToNewSubscribers?: boolean | undefined;
+}
 
 export interface SubscribePageProps extends PageComponentProps {
   enableEmailSubscribers: boolean;
