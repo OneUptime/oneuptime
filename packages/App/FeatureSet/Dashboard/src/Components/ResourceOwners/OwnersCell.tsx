@@ -1,11 +1,12 @@
 import React, { FunctionComponent, ReactElement } from "react";
-import ObjectID from "Common/Types/ObjectID";
 import Tooltip from "Common/UI/Components/Tooltip/Tooltip";
-import PeopleAvatar, {
-  PeopleAvatarItem,
-} from "Common/UI/Components/PeoplePicker/PeopleAvatar";
+import PeopleAvatar from "Common/UI/Components/PeoplePicker/PeopleAvatar";
 import { PeoplePickerKind } from "Common/UI/Components/PeoplePicker/PeoplePickerTypes";
-import { ResourceOwnerEntry } from "./OwnerEntry";
+import {
+  OwnerAvatarItem,
+  ResourceOwnerEntry,
+  toOwnerAvatarItem,
+} from "./OwnerEntry";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
@@ -17,36 +18,8 @@ export interface ComponentProps {
   maxVisible?: number | undefined;
 }
 
-interface CellOwner extends PeopleAvatarItem {
-  key: string;
-  email?: string | undefined;
-}
-
-function toCellOwner(entry: ResourceOwnerEntry, index: number): CellOwner {
-  if (entry.kind === "user") {
-    const userId: ObjectID | undefined = entry.user.id ?? undefined;
-    const name: string =
-      entry.user.name?.toString() || entry.user.email?.toString() || "User";
-    return {
-      key: `user-${userId?.toString() || entry.user._id?.toString() || index}`,
-      kind: PeoplePickerKind.User,
-      name,
-      userId,
-      hasProfilePicture: Boolean(entry.user.profilePictureId),
-      email: entry.user.email?.toString(),
-    };
-  }
-
-  return {
-    key: `team-${entry.team._id?.toString() || index}`,
-    kind: PeoplePickerKind.Team,
-    name: entry.team.name?.toString() || "Team",
-    hasProfilePicture: false,
-  };
-}
-
 interface OwnerCircleProps {
-  item: CellOwner;
+  item: OwnerAvatarItem;
 }
 
 const OwnerCircle: FunctionComponent<OwnerCircleProps> = (
@@ -133,14 +106,14 @@ const OwnersCell: FunctionComponent<ComponentProps> = (
     return <TableEmptyValue screenReaderText="No owners." />;
   }
 
-  const cellOwners: Array<CellOwner> = owners.map(toCellOwner);
+  const cellOwners: Array<OwnerAvatarItem> = owners.map(toOwnerAvatarItem);
   const maxVisible: number = props.maxVisible ?? 4;
-  const visibleOwners: Array<CellOwner> = cellOwners.slice(0, maxVisible);
-  const hiddenOwners: Array<CellOwner> = cellOwners.slice(maxVisible);
+  const visibleOwners: Array<OwnerAvatarItem> = cellOwners.slice(0, maxVisible);
+  const hiddenOwners: Array<OwnerAvatarItem> = cellOwners.slice(maxVisible);
 
   const overflowTooltip: ReactElement = (
     <div className="flex flex-col gap-1 p-1.5 min-w-[180px]">
-      {hiddenOwners.map((owner: CellOwner) => {
+      {hiddenOwners.map((owner: OwnerAvatarItem) => {
         return (
           <div key={owner.key} className="flex items-center gap-2">
             <PeopleAvatar item={owner} size="xs" />
@@ -167,7 +140,7 @@ const OwnersCell: FunctionComponent<ComponentProps> = (
 
   return (
     <div className="flex h-6 items-center">
-      {visibleOwners.map((owner: CellOwner) => {
+      {visibleOwners.map((owner: OwnerAvatarItem) => {
         return <OwnerCircle key={owner.key} item={owner} />;
       })}
       {hiddenOwners.length > 0 ? (
@@ -181,7 +154,7 @@ const OwnersCell: FunctionComponent<ComponentProps> = (
               className="h-6 w-6 rounded-full bg-gray-100 ring-2 ring-white shadow-sm flex items-center justify-center text-xs font-semibold text-gray-700 select-none cursor-default"
               role="img"
               aria-label={hiddenOwners
-                .map((owner: CellOwner): string => {
+                .map((owner: OwnerAvatarItem): string => {
                   return owner.name;
                 })
                 .join(", ")}

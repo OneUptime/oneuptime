@@ -92,10 +92,11 @@ import {
  *   products' own open work, which has no owners, is not read; the totals
  *   stay the project's. Another filter is another page: what was counted for
  *   the last one leaves the screen at once, and an answer for it that
- *   arrives late is dropped. Who owns a record then decides whether it
- *   counts, so an owner added to or taken off an incident or an alert - the
- *   owner tables that announce theirs (#12591) - reads its part as a change
- *   of the record does, at the same pace.
+ *   arrives late is dropped.
+ * - Every row says whose it is (#16255), so an owner added to or taken off
+ *   an incident or an alert - the owner tables that announce theirs
+ *   (#12591) - reads its part as a change of the record does, at the same
+ *   pace.
  */
 
 export const HOME_OVERVIEW_STALE_AFTER_MS: number = 60 * 1000;
@@ -153,9 +154,8 @@ const readTotalAlone: (
 export interface HomeOverviewSection {
   modelType: { new (): BaseModel };
   /*
-   * The kind's owner tables, where they announce their changes (#12591):
-   * while Home is filtered by owner, an owner added or taken off moves the
-   * part as a change of the record does (#12701).
+   * The kind's owner tables, where they announce their changes (#12591): an
+   * owner added or taken off moves the part as a change of the record does.
    */
   ownerModelTypes?: ReadonlyArray<{ new (): BaseModel }> | undefined;
   // The part the server reads for it, alone, as the batch reads it.
@@ -211,26 +211,22 @@ const isPageHidden: () => boolean = (): boolean => {
 /*
  * One part following the changes of its kind in the project on show: read
  * alone, at once for the first change, then at most once every
- * HOME_OVERVIEW_LIVE_MIN_INTERVAL_IN_MS however many follow. Filtered by
- * owner, its owner tables' changes are its changes too, at the same pace.
+ * HOME_OVERVIEW_LIVE_MIN_INTERVAL_IN_MS however many follow.
  */
 const useSectionFollowsChanges: (data: {
   section: HomeOverviewSection;
   projectIdString: string | null;
-  isFilteredByOwner: boolean;
   readAfterChange: (section: HomeOverviewSection) => Promise<void>;
 }) => void = (data: {
   section: HomeOverviewSection;
   projectIdString: string | null;
-  isFilteredByOwner: boolean;
   readAfterChange: (section: HomeOverviewSection) => Promise<void>;
 }): void => {
-  const modelTypes: Array<{ new (): BaseModel }> = data.isFilteredByOwner
-    ? [data.section.modelType, ...(data.section.ownerModelTypes || [])]
-    : [data.section.modelType];
-
   useLiveRefresh({
-    modelTypes: modelTypes,
+    modelTypes: [
+      data.section.modelType,
+      ...(data.section.ownerModelTypes || []),
+    ],
     isEnabled: Boolean(data.projectIdString),
     getTenantId: (): ObjectID | null => {
       return data.projectIdString ? new ObjectID(data.projectIdString) : null;
@@ -852,31 +848,26 @@ const useHomeOverview: (
   useSectionFollowsChanges({
     section: INCIDENTS_SECTION,
     projectIdString,
-    isFilteredByOwner,
     readAfterChange: readSectionAfterChange,
   });
   useSectionFollowsChanges({
     section: ALERTS_SECTION,
     projectIdString,
-    isFilteredByOwner,
     readAfterChange: readSectionAfterChange,
   });
   useSectionFollowsChanges({
     section: MONITORS_SECTION,
     projectIdString,
-    isFilteredByOwner,
     readAfterChange: readSectionAfterChange,
   });
   useSectionFollowsChanges({
     section: MAINTENANCE_SECTION,
     projectIdString,
-    isFilteredByOwner,
     readAfterChange: readSectionAfterChange,
   });
   useSectionFollowsChanges({
     section: SLOS_SECTION,
     projectIdString,
-    isFilteredByOwner,
     readAfterChange: readSectionAfterChange,
   });
 

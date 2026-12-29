@@ -1,4 +1,5 @@
-import { HomeOverviewData } from "./HomeOverviewData";
+import AttentionRowOwner from "./AttentionRowOwner";
+import { HomeList, HomeOverviewData, HomeRowWhose } from "./HomeOverviewData";
 import { getHomeListRoute } from "./HomeListRoute";
 import { HomeOwnerFacets } from "./HomeOwnerFilter";
 import { OWNERS_CLEAR_HEADLINE } from "./ProjectHealth";
@@ -29,6 +30,7 @@ import SloStatus from "Common/Types/ServiceLevelObjective/SloStatus";
 import Card from "Common/UI/Components/Card/Card";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import { COULD_NOT_LOAD_THIS_LIST } from "Common/UI/Components/Table/EmptyTableMessage";
 import TableEmptyState, {
   TableEmptyStateKind,
@@ -55,8 +57,11 @@ import {
 import { ReadingDirection } from "Common/Types/ReadingDirection";
 import AIInsight from "Common/Models/DatabaseModels/AIInsight";
 import Alert from "Common/Models/DatabaseModels/Alert";
+import AlertState from "Common/Models/DatabaseModels/AlertState";
+import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import DataSecurityIssue from "Common/Models/DatabaseModels/DataSecurityIssue";
 import Incident from "Common/Models/DatabaseModels/Incident";
+import IncidentState from "Common/Models/DatabaseModels/IncidentState";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import ScheduledMaintenance from "Common/Models/DatabaseModels/ScheduledMaintenance";
 import SecurityCase from "Common/Models/DatabaseModels/SecurityCase";
@@ -131,6 +136,13 @@ export interface AttentionRow {
    */
   pill?: { text: string; color: Color; isUserContent: boolean } | undefined;
   time?: AttentionRowTime | undefined;
+  /*
+   * Somebody is on it: it has left the state new ones start in. Left out
+   * for what nobody acknowledges - a monitor, an SLO.
+   */
+  isPickedUp?: boolean | undefined;
+  // Whose it is, where the server says (#16255).
+  whose?: HomeRowWhose | undefined;
   to: Route;
 }
 
@@ -150,6 +162,29 @@ export interface AttentionGroup {
 }
 
 export const NEEDS_ATTENTION_TITLE: string = translationKey("Needs attention");
+
+// The mark on a row its reader answers for, and why it is there (#16255).
+export const YOURS: string = translationKey("Yours");
+
+export const YOURS_TOOLTIP: string = translationKey(
+  "You or one of your teams owns it, you hold a role on it, or you are on call for it.",
+);
+
+/*
+ * WAITING, OR PICKED UP, IN ONE GLANCE (#16255). As mail tells the unread
+ * from the read: what nobody is on yet has a bold name beside a full bar,
+ * what somebody is on a plain one beside a faded bar. Its state says it in
+ * words, so nothing rests on the weight or the colour alone.
+ */
+const getTitleClassName: (isPickedUp: boolean | undefined) => string = (
+  isPickedUp: boolean | undefined,
+): string => {
+  if (isPickedUp === undefined) {
+    return "font-medium text-gray-900";
+  }
+
+  return isPickedUp ? "text-gray-600" : "font-semibold text-gray-900";
+};
 
 export const ALL_CLEAR_TITLE: string = translationKey(
   "Nothing needs your attention",
@@ -247,6 +282,20 @@ const viewRoute: ViewRouteFunction = (pageMap: PageMap, id: string): Route => {
   });
 };
 
+/*
+ * Whether somebody is on it. Unknown where its state does not say, and then
+ * never drawn as though somebody were.
+ */
+const isPickedUp: (
+  state: IncidentState | AlertState | undefined,
+) => boolean | undefined = (
+  state: IncidentState | AlertState | undefined,
+): boolean | undefined => {
+  return state?.isCreatedState === undefined
+    ? undefined
+    : !state.isCreatedState;
+};
+
 const incidentRow: (
   incident: Incident,
   translator: Translator,
@@ -288,6 +337,7 @@ const incidentRow: (
         }
       : undefined,
     time: date ? { date } : undefined,
+    isPickedUp: isPickedUp(incident.currentIncidentState),
     to: viewRoute(PageMap.INCIDENT_VIEW, id),
   };
 };
@@ -328,6 +378,7 @@ const alertRow: (alert: Alert, translator: Translator) => AttentionRow = (
         }
       : undefined,
     time: date ? { date } : undefined,
+    isPickedUp: isPickedUp(alert.currentAlertState),
     to: viewRoute(PageMap.ALERT_VIEW, id),
   };
 };
@@ -678,6 +729,21 @@ const aiInsightRow: (
   };
 };
 
+// The rows of a list whose records have owners, each with whose it is.
+const ownedRows: <TModel extends BaseModel>(
+  list: HomeList<TModel>,
+  toRow: (record: TModel) => AttentionRow,
+) => Array<AttentionRow> = <TModel extends BaseModel>(
+  list: HomeList<TModel>,
+  toRow: (record: TModel) => AttentionRow,
+): Array<AttentionRow> => {
+  return list.items.map((record: TModel): AttentionRow => {
+    const row: AttentionRow = toRow(record);
+
+    return { ...row, whose: list.whose?.[row.id] };
+  });
+};
+
 /*
  * The groups with something open, most urgent kind first: incidents affect
  * users, alerts and failing monitors are next, a burning budget after them,
@@ -702,7 +768,8 @@ export const getAttentionGroups: (
       icon: IconProp.Alert,
       iconClassName: "text-red-600",
       count: data.activeIncidents.count,
-      rows: data.activeIncidents.items.map(
+      rows: ownedRows(
+        data.activeIncidents,
         (incident: Incident): AttentionRow => {
           return incidentRow(incident, translator);
         },
@@ -715,7 +782,7 @@ export const getAttentionGroups: (
       icon: IconProp.ExclaimationCircle,
       iconClassName: "text-amber-600",
       count: data.activeAlerts.count,
-      rows: data.activeAlerts.items.map((alert: Alert): AttentionRow => {
+      rows: ownedRows(data.activeAlerts, (alert: Alert): AttentionRow => {
         return alertRow(alert, translator);
       }),
       viewAll: PageMap.UNRESOLVED_ALERTS,
@@ -726,7 +793,8 @@ export const getAttentionGroups: (
       icon: IconProp.AltGlobe,
       iconClassName: "text-red-600",
       count: data.notOperationalMonitors.count,
-      rows: data.notOperationalMonitors.items.map(
+      rows: ownedRows(
+        data.notOperationalMonitors,
         (monitor: Monitor): AttentionRow => {
           return monitorRow(monitor, translator);
         },
@@ -739,7 +807,8 @@ export const getAttentionGroups: (
       icon: IconProp.Gauge,
       iconClassName: "text-amber-600",
       count: data.slosNeedingAttention.count,
-      rows: data.slosNeedingAttention.items.map(
+      rows: ownedRows(
+        data.slosNeedingAttention,
         (slo: ServiceLevelObjective): AttentionRow => {
           return sloRow(slo, translator);
         },
@@ -753,7 +822,7 @@ export const getAttentionGroups: (
       icon: IconProp.Clock,
       iconClassName: "text-indigo-600",
       count: data.ongoingMaintenance.count,
-      rows: data.ongoingMaintenance.items.map(maintenanceRow),
+      rows: ownedRows(data.ongoingMaintenance, maintenanceRow),
       viewAll: PageMap.ONGOING_SCHEDULED_MAINTENANCE_EVENTS,
     },
   ];
@@ -975,7 +1044,9 @@ const NeedsAttention: FunctionComponent<ComponentProps> = (
             <span
               aria-hidden="true"
               data-ou-pill-dot=""
-              className="h-9 w-1 flex-none rounded-full"
+              className={`h-9 w-1 flex-none rounded-full${
+                row.isPickedUp ? " opacity-40" : ""
+              }`}
               style={getPillDotStyle(getPillColors(row.accentColor))}
             ></span>
             <span className="flex min-w-0 flex-1 flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
@@ -985,7 +1056,9 @@ const NeedsAttention: FunctionComponent<ComponentProps> = (
                  * page loses its end, not its start (LineDirection).
                  */}
                 <span
-                  className={`block truncate text-sm font-medium text-gray-900${
+                  className={`block truncate text-sm ${getTitleClassName(
+                    row.isPickedUp,
+                  )}${
                     titleDirection
                       ? ` ${LINE_ALIGNED_AS_THE_PAGE_CLASS_NAME}`
                       : ""
@@ -1014,17 +1087,47 @@ const NeedsAttention: FunctionComponent<ComponentProps> = (
                   <></>
                 )}
               </span>
-              {row.pill ? (
-                <span
-                  data-testid="home-attention-row-pill"
-                  className="inline-flex flex-none self-start sm:self-center"
-                >
-                  <Pill
-                    text={row.pill.text}
-                    isUserContent={row.pill.isUserContent}
-                    color={row.pill.color}
-                    size={PillSize.Small}
-                  />
+              {/*
+               * How far it is, and under that whose it is: at the end of
+               * the row, or on a phone on one line under its title.
+               */}
+              {row.pill || row.whose ? (
+                <span className="flex min-w-0 max-w-full items-center gap-2.5 sm:max-w-[45%] sm:flex-none sm:flex-col sm:items-end sm:gap-1">
+                  <span className="flex min-w-0 max-w-full items-center gap-1.5 sm:flex-row-reverse">
+                    {row.pill ? (
+                      <span
+                        data-testid="home-attention-row-pill"
+                        className="inline-flex min-w-0"
+                      >
+                        <Pill
+                          text={row.pill.text}
+                          isUserContent={row.pill.isUserContent}
+                          color={row.pill.color}
+                          size={PillSize.Small}
+                        />
+                      </span>
+                    ) : (
+                      <></>
+                    )}
+                    {row.whose?.isYours ? (
+                      <Pill
+                        text={YOURS}
+                        tone={PillTone.Info}
+                        isDotHidden={true}
+                        size={PillSize.Small}
+                        tooltip={YOURS_TOOLTIP}
+                        className="flex-none"
+                        dataTestId="home-attention-row-yours"
+                      />
+                    ) : (
+                      <></>
+                    )}
+                  </span>
+                  {row.whose?.owners ? (
+                    <AttentionRowOwner owners={row.whose.owners} />
+                  ) : (
+                    <></>
+                  )}
                 </span>
               ) : (
                 <></>

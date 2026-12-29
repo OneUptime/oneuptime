@@ -146,10 +146,35 @@ export interface DashboardHomeOverviewRequest {
   owners?: OwnedBy | null | undefined;
 }
 
-// A part as it travels: its first rows, as JSON, and how many match.
+// Who owns a row: a person or a team, as JSON.
+export type DashboardHomeOverviewOwnerJSON =
+  | { kind: "user"; user: JSONObject }
+  | { kind: "team"; team: JSONObject };
+
+// Whose a row is (#16255).
+export interface DashboardHomeOverviewWhoseJSON {
+  /*
+   * Its owners, people before teams: none for a row nobody owns, left out
+   * for a reader who may not see them.
+   */
+  owners?: Array<DashboardHomeOverviewOwnerJSON> | undefined;
+  /*
+   * The reader answers for it: they or one of their teams own it, they hold
+   * a role on it, or it pages an on-call policy they are on duty for - the
+   * rule the notification bell counts by (WhoseRecord).
+   */
+  isYours?: boolean | undefined;
+}
+
+/*
+ * A part as it travels: its first rows, as JSON, how many match, and whose
+ * each of those rows is, by its id. Incidents and alerts nobody has picked
+ * up come before those somebody has.
+ */
 export interface DashboardHomeOverviewPartJSON {
   items: JSONArray;
   count: number;
+  whose?: Record<string, DashboardHomeOverviewWhoseJSON> | undefined;
 }
 
 /*
