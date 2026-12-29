@@ -137,6 +137,7 @@ jest.mock(
 import TracesViewer from "../../../../App/FeatureSet/Dashboard/src/Components/Traces/TracesViewer";
 import ExceptionsViewer from "../../../../App/FeatureSet/Dashboard/src/Components/Exceptions/ExceptionsViewer";
 import DashboardLogsViewer from "../../../../App/FeatureSet/Dashboard/src/Components/Logs/LogsViewer";
+import Log from "../../../Models/AnalyticsModels/Log";
 import InBetween from "../../../Types/BaseDatabase/InBetween";
 import Includes from "../../../Types/BaseDatabase/Includes";
 import ObjectID from "../../../Types/ObjectID";
@@ -334,9 +335,12 @@ describe("the logs explorer pinned to a host's window", () => {
   const ZOOM_END: string = "2026-08-20T10:08:00.000Z";
 
   beforeEach(() => {
-    // Enough rows for a second page: the explorer clamps its page to the count.
+    /*
+     * Enough rows for a second page, and one on each page: from a page
+     * without any the explorer goes to the last one that has some.
+     */
     analyticsGetListMock.mockImplementation(async () => {
-      return { data: [], count: 100 };
+      return { data: [new Log()], count: 100 };
     });
   });
 
