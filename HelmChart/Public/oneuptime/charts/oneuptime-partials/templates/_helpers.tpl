@@ -1143,7 +1143,9 @@ Given Root (the chart's root context), they start from the volume, mount and
 NODE_EXTRA_CA_CERTS of ssl.trustedCaBundle (templates/_trusted-ca.tpl,
 #12974), which either list overrides by the same key. Given TelemetryWal too
 (the service's key in the values), from those of its telemetry's write-ahead
-log as well (telemetryWal, templates/_telemetry-wal.tpl).
+log as well (telemetryWal, templates/_telemetry-wal.tpl). Given Scratch, from
+the volume and mount of a /tmp for a read-only root file system
+(oneuptime.scratch.entries, templates/_security-context.tpl).
 */}}
 {{- define "oneuptime.mergeExtraEnv" -}}
 {{- $global := .Global | default list -}}
@@ -1201,6 +1203,7 @@ POSTGRES_VOLUME_SIZE_BYTES (oneuptime.postgres.volume.env) and LOG_LEVEL
 {{- end -}}
 {{- $merged := include "oneuptime.trustedCa.entries" (dict "Root" .Root "Kind" "volume" "Global" $global "Service" $service) | fromYamlArray -}}
 {{- $merged = concat $merged (include "oneuptime.telemetryWal.entries" (dict "Root" .Root "TelemetryWal" .TelemetryWal "Kind" "volume" "Global" $global "Service" $service) | fromYamlArray) -}}
+{{- $merged = concat $merged (include "oneuptime.scratch.entries" (dict "Scratch" .Scratch "Kind" "volume" "Global" $global "Service" $service) | fromYamlArray) -}}
 {{- range $global -}}
 {{- if or (not .name) (not (hasKey $serviceKeys (toString .name))) -}}
 {{- $merged = append $merged . -}}
@@ -1223,6 +1226,7 @@ POSTGRES_VOLUME_SIZE_BYTES (oneuptime.postgres.volume.env) and LOG_LEVEL
 {{- end -}}
 {{- $merged := include "oneuptime.trustedCa.entries" (dict "Root" .Root "Kind" "volumeMount" "Global" $global "Service" $service) | fromYamlArray -}}
 {{- $merged = concat $merged (include "oneuptime.telemetryWal.entries" (dict "Root" .Root "TelemetryWal" .TelemetryWal "Kind" "volumeMount" "Global" $global "Service" $service) | fromYamlArray) -}}
+{{- $merged = concat $merged (include "oneuptime.scratch.entries" (dict "Scratch" .Scratch "Kind" "volumeMount" "Global" $global "Service" $service) | fromYamlArray) -}}
 {{- range $global -}}
 {{- if or (not .mountPath) (not (hasKey $serviceKeys (toString .mountPath))) -}}
 {{- $merged = append $merged . -}}
@@ -1989,14 +1993,14 @@ It runs the pod's own image, which has bash, so the node pulls nothing more,
 under the security context of the pod's own container, with the resources
 of the migrate Job's wait (migrate.waitForPostgres.resources).
 
-  {{`{{- with include "oneuptime.postgres.runtimeWaitInitContainer" (dict "Root" $ "ServiceName" "app" "Own" $.Values.app.containerSecurityContext) }}`}}
+  {{`{{- with include "oneuptime.postgres.runtimeWaitInitContainer" (dict "Root" $ "ServiceName" "app" "Own" $.Values.app.containerSecurityContext "Pod" $.Values.app.podSecurityContext) }}`}}
   {{`initContainers:`}}
     {{`{{- . | nindent 8 }}`}}
   {{`{{- end }}`}}
 
 Root is the chart's root context. ServiceName and ImageName are
-oneuptime.image's; Own is the container's own security context, as
-oneuptime.securityContext.container takes it.
+oneuptime.image's; Own and Pod are the container's own security context and
+its pod's, as oneuptime.securityContext.container takes them.
 */}}
 {{- define "oneuptime.postgres.runtimeWaitInitContainer" -}}
 {{- $values := .Root.Values -}}
@@ -2004,7 +2008,7 @@ oneuptime.securityContext.container takes it.
 - name: wait-for-postgres
   image: {{ include "oneuptime.image" (dict "Values" $values "ServiceName" .ServiceName "ImageName" .ImageName) }}
   imagePullPolicy: {{ $values.image.pullPolicy }}
-  {{- include "oneuptime.securityContext.container" (dict "Values" $values "Own" .Own "Indent" 2) }}
+  {{- include "oneuptime.securityContext.container" (dict "Values" $values "Capabilities" .Root.Capabilities "Own" .Own "Pod" .Pod "User" (ternary "nginx" "node" (eq .ServiceName "nginx")) "ReadOnly" true "Image" (include "oneuptime.image" (dict "Values" $values "ServiceName" .ServiceName "ImageName" .ImageName)) "Indent" 2) }}
   {{- /* The migrate Job's wait-for-postgres resources: the same bash loop. */}}
   {{- with (($values.migrate).waitForPostgres).resources }}
   resources:
@@ -4516,10 +4520,24 @@ project's owners about its custom domains' certificates (#12983).
 
 {{/*
   The heartbeat someone outside OneUptime watches: a URL the workers call
-  every minute while OneUptime is well. Empty: no call is made.
+  every minute while OneUptime is well. Empty: no call is made. The secret is
+  for a monitor that requires one (#16330): each call carries it. The nginx
+  gateway sends no heartbeat.
 */}}
 - name: SELF_HEARTBEAT_URL
   value: {{ default "" (($.Values.selfMonitoring).heartbeatUrl) | quote }}
+{{- if not $.WithoutIntegrations }}
+- name: SELF_HEARTBEAT_SECRET
+  {{- with include "oneuptime.integrations.existingSecretRef" (dict "Secret" ($.Values.selfMonitoring).existingSecret "KeyOf" "heartbeatSecretKey" "Key" "heartbeatSecret") }}
+  {{- . | nindent 2 }}
+  {{- else }}
+  {{- with include "oneuptime.integrations.valueFrom" (dict "Inline" $integrations "Release" $.Release "Name" "SELF_HEARTBEAT_SECRET" "Optional" $.IntegrationsOptional) }}
+  {{- . | nindent 2 }}
+  {{- else }}
+  value: ""
+  {{- end }}
+  {{- end }}
+{{- end }}
 
 {{/*
   Keep Forgejo, Gitea and Git repositories off global Runners (as OneUptime
@@ -4938,6 +4956,9 @@ spec:
       imagePullSecrets:
         {{- toYaml $.Values.imagePullSecrets | nindent 8 }}
       {{- end }}
+      {{- with include "oneuptime.serviceAccountToken" (dict "Values" $.Values) }}
+      {{- . | nindent 6 }}
+      {{- end }}
       {{- include "oneuptime.securityContext.pod" (dict "Values" $.Values "Own" $.PodSecurityContext "User" "node" "Indent" 6) }}
       {{- if $.hostAliases }}
       hostAliases:
@@ -4970,7 +4991,7 @@ spec:
         - image: {{ include "oneuptime.image" (dict "Values" .Values "ServiceName" $.ServiceName) }}
         {{- end}}
           name: {{ printf "%s-%s" $.Release.Name $.ServiceName  }}
-          {{- include "oneuptime.securityContext.container" (dict "Values" $.Values "Own" $.ContainerSecurityContext "Indent" 10) }}
+          {{- include "oneuptime.securityContext.container" (dict "Values" $.Values "Capabilities" $.Capabilities "Own" $.ContainerSecurityContext "Pod" $.PodSecurityContext "User" "node" "Indent" 10) }}
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
           env:
             {{- include "oneuptime.env.common" . | nindent 12 }}
@@ -5897,7 +5918,7 @@ spec:
         - name: apply
           image: {{ include "oneuptime.kubectlImage" $root | quote }}
           imagePullPolicy: {{ $root.Values.image.pullPolicy }}
-          {{- include "oneuptime.securityContext.container" (dict "Values" $root.Values "Indent" 10) }}
+          {{- include "oneuptime.securityContext.container" (dict "Values" $root.Values "Capabilities" $root.Capabilities "User" "kubectl" "Indent" 10) }}
           resources:
             {{- include "oneuptime.kubectlResources" $root | nindent 12 }}
           command:

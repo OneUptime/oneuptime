@@ -1774,7 +1774,13 @@ On the standalone quickstart, put the same line in the `.env` file beside `compo
 
 Each request is a POST of the OneUptime version the server runs, and nothing else. The top of **OneUptime Health** in the Admin Dashboard shows when the last one was sent and what the URL answered. With `SELF_HEARTBEAT_URL` empty, OneUptime sends none.
 
-The requests carry no secret header, so create the monitor in a project that does not [require a secret on every request](/docs/monitor/incoming-request-monitor#require-a-secret-on-every-request): one that does answers them `401`.
+When the monitor's project [requires a secret on every request](/docs/monitor/incoming-request-monitor#require-a-secret-on-every-request), or another service asks for a bearer token, set that secret as well:
+
+```bash title="config.env"
+SELF_HEARTBEAT_SECRET=YOUR_SECRET
+```
+
+Each request then carries it, as `Authorization: Bearer`, and no other address is sent it. Without a secret, or with a wrong one, such a project answers `401`, and **OneUptime Health** says so.
 
 ### Check its address
 

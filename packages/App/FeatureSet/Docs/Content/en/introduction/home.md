@@ -148,12 +148,26 @@ Two bars run across the top of every page.
 | Where | What is there |
 | --- | --- |
 | Top left | The project picker: switch to another of your projects, or create a new one. |
-| Top right | **Search** and **Ask AI**, the notification bell with what needs you now (active incidents and alerts, the on-call policies you are on duty for, pending invitations, and the open work of the products you use), **Help**, and your picture, which opens your [account](/docs/introduction/your-account) menu. |
+| Top right | **Search** and **Ask AI**, the notification bell with [what waits for you](#what-the-bell-counts), **Help**, and your picture, which opens your [account](/docs/introduction/your-account) menu. |
 | Below them | **Home** and **Products** on the left, **User Settings** on the right: how OneUptime reaches you in this project. |
 
 **Help** starts with what helps you learn: the **Quickstart**, **How OneUptime works**, the **Glossary** and these docs (**Documentation**). Under them are the **Keyboard shortcuts** list and support by email and on Slack. On a tablet or in a narrow window, **Ask AI** is left out to save room: it is among the actions in **Search**. On a phone, **Search** and **Help** move to the top of the menu button's list, **Help** right under **Search**; the bell and your picture stay.
 
 A word with a dotted line under it, such as **Probes** on a new monitor's form, says what it means when you point at it, tab to it or tap it. Its **Read more** opens the word in the [Glossary](/docs/introduction/glossary).
+
+### What the bell counts
+
+The bell counts the incidents, alerts and episodes nobody has acknowledged yet, in every project you belong to, and tells yours from everybody else's.
+
+| On the bell | What it means |
+| --- | --- |
+| A red number | This many wait for you: you or one of your teams owns them or the episode they are in, you hold an [incident role](/docs/incidents/settings#incident-roles) on them, or you are on duty for an on-call policy they page. One that nobody owns and that pages nobody waits for everyone, so it is in your number too. |
+| A dot | Nothing waits for you, but others have something to acknowledge, or a product you use has open work. |
+| Nothing | Nothing is left to acknowledge. |
+
+Press the bell for what is behind the number: **Waiting for you**, then **Waiting for others**. Each line opens the list of exactly what it counted, across your projects: **Active Incidents**, **Active Alerts** or the list of their episodes. There, **All**, **Not acknowledged**, **Waiting for you** and **Waiting for others** are one click apart. What somebody acknowledges leaves the bell within seconds, and stays on its list until it is resolved.
+
+The bell also holds the on-call policies you are on duty for, your pending invitations and, under **In this project**, the open work of the products you use, such as unresolved exceptions. None of these is in the red number.
 
 ### Pages and lists
 

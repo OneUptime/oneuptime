@@ -21,6 +21,7 @@ import IconDropdownMenu from "../../../UI/Components/Header/IconDropdown/IconDro
 import ProjectPicker from "../../../UI/Components/Header/ProjectPicker/ProjectPicker";
 import { HeaderAlertType } from "../../../UI/Components/HeaderAlert/HeaderAlert";
 import NotificationBell from "../../../UI/Components/HeaderAlert/NotificationBell/NotificationBell";
+import { NotificationBellSection } from "../../../UI/Components/HeaderAlert/NotificationBell/NotificationItem";
 import Modal from "../../../UI/Components/Modal/Modal";
 import MoreMenu from "../../../UI/Components/MoreMenu/MoreMenu";
 import MoreMenuItem from "../../../UI/Components/MoreMenu/MoreMenuItem";
@@ -62,9 +63,10 @@ describe("Shared Common/UI popups migrated onto LayeredPopover", () => {
             {
               id: "inc",
               icon: IconProp.Alert,
-              title: "Active incidents",
+              title: "2 Unacknowledged Incidents",
               count: 2,
               alertType: HeaderAlertType.ERROR,
+              section: NotificationBellSection.WaitingForYou,
             },
           ]}
           onItemClick={() => {}}

@@ -17,9 +17,8 @@ import Project from "../../../Models/DatabaseModels/Project";
 import Alert from "../../../Models/DatabaseModels/Alert";
 import Incident from "../../../Models/DatabaseModels/Incident";
 import ModelEventType from "../../../Types/Realtime/ModelEventType";
-import DashboardHeader, {
-  HEADER_COUNT_REFRESH_INTERVAL_IN_MS,
-} from "../../../../App/FeatureSet/Dashboard/src/Components/Header/Header";
+import DashboardHeader from "../../../../App/FeatureSet/Dashboard/src/Components/Header/Header";
+import { HEADER_COUNT_REFRESH_INTERVAL_IN_MS } from "../../../../App/FeatureSet/Dashboard/src/Components/Header/HeaderLiveCounts";
 
 /*
  * THE HEADER'S COUNTS, READ AGAIN AT MOST EVERY FIVE SECONDS WHILE RECORDS
@@ -288,7 +287,11 @@ describe("the header's counts while records keep changing", () => {
     expect(countsOf(Alert)).toBe(3);
   });
 
-  test("each count waits on its own: incidents changing does not hold the alert count back", async () => {
+  /*
+   * One read at a time for all of them, not one per kind: what else changes
+   * while the interval runs is read with it (#16262).
+   */
+  test("alerts changing right after incidents are counted within five seconds, and the incidents are not counted twice", async () => {
     render(header());
     await act(async () => {});
 
@@ -296,6 +299,11 @@ describe("the header's counts while records keep changing", () => {
 
     await changed("Incident", ModelEventType.Update);
     await changed("Alert", ModelEventType.Update);
+
+    expect(countsOf(Incident)).toBe(2);
+    expect(countsOf(Alert)).toBe(1);
+
+    await advance(HEADER_COUNT_REFRESH_INTERVAL_IN_MS);
 
     expect(countsOf(Incident)).toBe(2);
     expect(countsOf(Alert)).toBe(2);

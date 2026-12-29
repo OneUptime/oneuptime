@@ -136,6 +136,8 @@ Stellen Sie die Akkunutzung der App in den Android-Einstellungen für OneUptime 
 
 :::details Kritische Warnungen durchbrechen den Stummmodus nicht
 Öffnen Sie in der App **Settings**: Die Zeile unter **Critical On-Call Alerts** sagt, was auf diesem Telefon fehlt. Prüfen Sie dann unter **Benutzereinstellungen → Wie ich erreichbar bin**, dass die Bereitschaftsregel, die die Warnung geschickt hat, auf **Kritische Warnung** steht, nicht auf **Normal**. Jedes Telefon hat seinen eigenen Schalter.
+
+Aktualisieren Sie unter Android auch die App: Bis einschließlich Version 1.8.0 bleibt ein kritischer Alarm auf einem Telefon still, das auf Vibrieren oder Lautlos steht. Ein Samsung-Telefon muss auf **Ton** stehen, mit **Nicht stören** für eine ruhige Nacht: siehe [Den Stummmodus durchbrechen](/docs/mobile-desktop-apps/android-installation#den-stummmodus-durchbrechen).
 :::
 
 ### Desktop-App

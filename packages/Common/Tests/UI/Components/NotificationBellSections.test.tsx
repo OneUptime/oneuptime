@@ -2,11 +2,11 @@ import NotificationBell, {
   BADGE_COLOR_CLASS_NAMES,
 } from "../../../UI/Components/HeaderAlert/NotificationBell/NotificationBell";
 import {
+  NOTIFICATION_BELL_HEADINGS,
   NOTIFICATION_BELL_SECTIONS,
   NotificationBellSection,
   NotificationItem,
   getNotificationBellBadge,
-  getNotificationBellSection,
 } from "../../../UI/Components/HeaderAlert/NotificationBell/NotificationItem";
 import { HeaderAlertType } from "../../../UI/Components/HeaderAlert/HeaderAlert";
 import IconProp from "../../../Types/Icon/IconProp";
@@ -19,9 +19,11 @@ import userEvent from "@testing-library/user-event";
 import React from "react";
 
 /*
- * THE BELL'S PARTS (#7040): which part draws an item, what its badge
- * counts, and an item that says why it is there and can be put away -
- * "Finish setting up your notifications", amber, under On-Call, with Hide.
+ * THE BELL'S PARTS (#7040, #16253, #16262): which part draws an item, what
+ * the mark on the bell says - a red number for what waits for the reader, a
+ * dot for the rest - and an item that says why it is there and can be put
+ * away: "Finish setting up your notifications", amber, under On-Call, with
+ * Hide.
  */
 
 afterEach(() => {
@@ -32,11 +34,11 @@ type User = ReturnType<typeof userEvent.setup>;
 
 const item: (
   id: string,
-  alertType: HeaderAlertType,
+  section: NotificationBellSection,
   extra?: Partial<NotificationItem>,
 ) => NotificationItem = (
   id: string,
-  alertType: HeaderAlertType,
+  section: NotificationBellSection,
   extra?: Partial<NotificationItem>,
 ): NotificationItem => {
   return {
@@ -44,129 +46,216 @@ const item: (
     icon: IconProp.Bell,
     title: `${id} title`,
     count: 1,
-    alertType: alertType,
+    alertType: HeaderAlertType.INFO,
+    section: section,
     ...extra,
   };
 };
 
-const SETUP: NotificationItem = item("setup", HeaderAlertType.WARNING, {
+// Three incidents and four alerts of the reader's, and what others have.
+const INCIDENTS: NotificationItem = item(
+  "incidents",
+  NotificationBellSection.WaitingForYou,
+  { count: 3, alertType: HeaderAlertType.ERROR },
+);
+const ALERTS: NotificationItem = item(
+  "alerts",
+  NotificationBellSection.WaitingForYou,
+  { count: 4, alertType: HeaderAlertType.ERROR },
+);
+const OTHERS: NotificationItem = item(
+  "incidentsForOthers",
+  NotificationBellSection.WaitingForOthers,
+  { count: 12, alertType: HeaderAlertType.WARNING },
+);
+const ON_DUTY: NotificationItem = item(
+  "oncall",
+  NotificationBellSection.OnCall,
+  { alertType: HeaderAlertType.SUCCESS },
+);
+const EXCEPTIONS: NotificationItem = item(
+  "exceptions",
+  NotificationBellSection.InThisProject,
+  { count: 5, alertType: HeaderAlertType.WARNING },
+);
+const INVITATION: NotificationItem = item(
+  "invitations",
+  NotificationBellSection.Information,
+);
+const SETUP: NotificationItem = item("setup", NotificationBellSection.OnCall, {
   title: "Finish setting up your notifications",
   description: "Nothing can reach you yet.",
-  section: NotificationBellSection.OnCall,
+  alertType: HeaderAlertType.WARNING,
   dismissTitle: "Hide for a week",
 });
 
-describe("which part of the panel draws an item", () => {
-  test("its alert type says, unless it names a part", () => {
-    expect(getNotificationBellSection(item("a", HeaderAlertType.ERROR))).toBe(
-      NotificationBellSection.Critical,
-    );
-    expect(getNotificationBellSection(item("b", HeaderAlertType.SUCCESS))).toBe(
-      NotificationBellSection.OnCall,
-    );
-    expect(getNotificationBellSection(item("c", HeaderAlertType.INFO))).toBe(
-      NotificationBellSection.Information,
-    );
-    expect(getNotificationBellSection(item("d", HeaderAlertType.WARNING))).toBe(
-      NotificationBellSection.Information,
-    );
-    expect(getNotificationBellSection(SETUP)).toBe(
-      NotificationBellSection.OnCall,
-    );
-  });
+const drawBell: (items: Array<NotificationItem>) => HTMLElement = (
+  items: Array<NotificationItem>,
+): HTMLElement => {
+  render(<NotificationBell items={items} onItemClick={() => {}} />);
 
-  test("the parts, in the order they are drawn, are named by their headings", () => {
-    expect(NOTIFICATION_BELL_SECTIONS).toEqual([
-      "Critical",
-      "On-Call",
-      "Information",
-    ]);
-  });
+  return screen.getByRole("button", { name: "View notifications" });
+};
+
+test("the panel's parts, in the order they are drawn, the reader's own first", () => {
+  expect(
+    NOTIFICATION_BELL_SECTIONS.map(
+      (section: NotificationBellSection): string => {
+        return NOTIFICATION_BELL_HEADINGS[section];
+      },
+    ),
+  ).toEqual([
+    "Waiting for you",
+    "Waiting for others",
+    "On-Call",
+    "In this project",
+    "Information",
+  ]);
 });
 
-describe("the badge", () => {
-  test("counts the most urgent kind there is: critical, then what asks something of the person, then on-call, then the rest", () => {
-    expect(
-      getNotificationBellBadge([
-        item("a", HeaderAlertType.INFO),
-        item("b", HeaderAlertType.SUCCESS),
-        SETUP,
-        item("c", HeaderAlertType.ERROR),
-        item("d", HeaderAlertType.ERROR),
-      ]),
-    ).toEqual({ count: 2, alertType: HeaderAlertType.ERROR });
-
-    expect(
-      getNotificationBellBadge([
-        item("a", HeaderAlertType.INFO),
-        item("b", HeaderAlertType.SUCCESS),
-        SETUP,
-      ]),
-    ).toEqual({ count: 1, alertType: HeaderAlertType.WARNING });
-
-    expect(
-      getNotificationBellBadge([
-        item("a", HeaderAlertType.INFO),
-        item("b", HeaderAlertType.SUCCESS),
-      ]),
-    ).toEqual({ count: 1, alertType: HeaderAlertType.SUCCESS });
-
-    expect(getNotificationBellBadge([item("a", HeaderAlertType.INFO)])).toEqual(
-      { count: 1, alertType: HeaderAlertType.INFO },
-    );
+describe("the mark on the bell", () => {
+  test("REGRESSION #16253: a red number counts every item that waits for the reader, not the lines they are on", () => {
+    expect(getNotificationBellBadge([INCIDENTS, ALERTS])).toEqual({
+      count: 7,
+      alertType: HeaderAlertType.ERROR,
+    });
   });
 
-  test("an item with nothing to count is not counted, and nothing draws no badge", () => {
+  test("the number holds nothing else: not what waits for others, not the project's, not what is only to read", () => {
     expect(
       getNotificationBellBadge([
-        item("a", HeaderAlertType.ERROR, { count: 0 }),
-        item("b", HeaderAlertType.INFO),
+        INCIDENTS,
+        OTHERS,
+        ON_DUTY,
+        SETUP,
+        EXCEPTIONS,
+        INVITATION,
       ]),
-    ).toEqual({ count: 1, alertType: HeaderAlertType.INFO });
+    ).toEqual({ count: 3, alertType: HeaderAlertType.ERROR });
+  });
+
+  test("#16262: with nothing of the reader's, others' open work is an amber dot without a number", () => {
+    expect(getNotificationBellBadge([OTHERS, INVITATION])).toEqual({
+      count: null,
+      alertType: HeaderAlertType.WARNING,
+    });
+  });
+
+  test("so is what asks for somebody's attention: an exception, an on-call setup to finish", () => {
+    expect(getNotificationBellBadge([EXCEPTIONS])).toEqual({
+      count: null,
+      alertType: HeaderAlertType.WARNING,
+    });
+    expect(getNotificationBellBadge([ON_DUTY, SETUP])).toEqual({
+      count: null,
+      alertType: HeaderAlertType.WARNING,
+    });
+  });
+
+  test("what is only to read is a gray dot", () => {
+    expect(getNotificationBellBadge([ON_DUTY, INVITATION])).toEqual({
+      count: null,
+      alertType: HeaderAlertType.INFO,
+    });
+  });
+
+  test("being on duty marks nothing, and neither does nothing", () => {
+    expect(getNotificationBellBadge([ON_DUTY])).toBeNull();
     expect(getNotificationBellBadge([])).toBeNull();
   });
 
-  test("is drawn in its kind's colour, amber dark enough for its white count", () => {
-    render(<NotificationBell items={[SETUP]} onItemClick={() => {}} />);
+  test("an item with nothing to count is left out", () => {
+    expect(
+      getNotificationBellBadge([
+        { ...INCIDENTS, count: 0 },
+        { ...OTHERS, count: 0 },
+        INVITATION,
+      ]),
+    ).toEqual({ count: null, alertType: HeaderAlertType.INFO });
+  });
 
-    const badge: HTMLElement = screen.getByText("1");
+  test("the number is drawn white on a red it reads on, and said after the button's name", () => {
+    const bell: HTMLElement = drawBell([INCIDENTS, ALERTS]);
+    const badge: HTMLElement = screen.getByTestId("notification-bell-count");
 
-    expect(badge).toHaveClass(BADGE_COLOR_CLASS_NAMES[HeaderAlertType.WARNING]);
-    expect(BADGE_COLOR_CLASS_NAMES[HeaderAlertType.WARNING]).toBe(
-      "bg-amber-600",
+    expect(badge).toHaveTextContent(/^7$/);
+    // White on red-500 is 3.8:1; on red-600 it is 4.8:1.
+    expect(BADGE_COLOR_CLASS_NAMES[HeaderAlertType.ERROR]).toBe("bg-red-600");
+    expect(badge).toHaveClass("bg-red-600", "text-white");
+    expect(badge).toHaveAttribute("aria-hidden", "true");
+    expect(bell).toHaveAccessibleDescription("7 items are waiting for you.");
+    expect(screen.queryByTestId("notification-bell-dot")).toBeNull();
+  });
+
+  test("one item is one item, in the singular", () => {
+    expect(drawBell([{ ...INCIDENTS, count: 1 }])).toHaveAccessibleDescription(
+      "1 item is waiting for you.",
     );
-    expect(BADGE_COLOR_CLASS_NAMES[HeaderAlertType.ERROR]).toBe("bg-red-500");
+  });
+
+  test("a hundred items fit: the mark grows with its number, and stops at 99+", () => {
+    drawBell([{ ...ALERTS, count: 4594 }]);
+
+    const badge: HTMLElement = screen.getByTestId("notification-bell-count");
+
+    expect(badge).toHaveTextContent("99+");
+    // As wide as its words need, never a fixed circle they run out of.
+    expect(badge).toHaveClass("min-w-5", "px-1");
+    expect(badge).not.toHaveClass("w-5");
+  });
+
+  test("a dot has its colour and no number, and says that nothing waits for the reader", () => {
+    const bell: HTMLElement = drawBell([OTHERS]);
+    const dot: HTMLElement = screen.getByTestId("notification-bell-dot");
+
+    expect(dot).toHaveClass("bg-amber-600");
+    expect(dot).toBeEmptyDOMElement();
+    expect(bell).toHaveAccessibleDescription(
+      "Nothing is waiting for you, but there are other notifications.",
+    );
+    expect(screen.queryByTestId("notification-bell-count")).toBeNull();
+  });
+
+  test("without a mark the bell says only its name", () => {
+    const bell: HTMLElement = drawBell([]);
+
+    expect(bell).not.toHaveAttribute("aria-describedby");
+    expect(screen.queryByTestId("notification-bell-count")).toBeNull();
+    expect(screen.queryByTestId("notification-bell-dot")).toBeNull();
   });
 });
 
 describe("the panel", () => {
-  test("draws each part under its heading, in order, an item that names On-Call after that part's own", async () => {
+  test("draws each part under its heading, the reader's own work first and the others' below it", async () => {
     const user: User = userEvent.setup();
 
-    // In the order the Dashboard's header gives them.
-    render(
-      <NotificationBell
-        items={[
-          item("incidents", HeaderAlertType.ERROR),
-          item("oncall", HeaderAlertType.SUCCESS),
-          { ...SETUP, onDismiss: () => {} },
-          item("info", HeaderAlertType.INFO),
-        ]}
-        onItemClick={() => {}}
-      />,
-    );
-
+    // In no order: each part takes its own.
     await user.click(
-      screen.getByRole("button", { name: "View notifications" }),
+      drawBell([
+        INVITATION,
+        EXCEPTIONS,
+        ON_DUTY,
+        { ...SETUP, onDismiss: () => {} },
+        OTHERS,
+        INCIDENTS,
+      ]),
     );
 
     const headings: Array<string> = screen
-      .getAllByText(/^(Critical|On-Call|Information)$/)
+      .getAllByText(
+        /^(Waiting for you|Waiting for others|On-Call|In this project|Information)$/,
+      )
       .map((element: HTMLElement): string => {
         return element.textContent || "";
       });
 
-    expect(headings).toEqual(["Critical", "On-Call", "Information"]);
+    expect(headings).toEqual([
+      "Waiting for you",
+      "Waiting for others",
+      "On-Call",
+      "In this project",
+      "Information",
+    ]);
 
     const onCall: HTMLElement = screen
       .getByText("On-Call")
@@ -183,6 +272,38 @@ describe("the panel", () => {
       "notification-bell-item-setup",
       "notification-bell-item-setup-dismiss",
     ]);
+  });
+
+  test("a part with nothing to show has no heading", async () => {
+    const user: User = userEvent.setup();
+
+    await user.click(drawBell([INCIDENTS, { ...OTHERS, count: 0 }]));
+
+    expect(screen.getByText("Waiting for you")).toBeInTheDocument();
+    expect(screen.queryByText("Waiting for others")).toBeNull();
+  });
+
+  test("what waits for others is drawn quieter than what waits for the reader: no fill, no red", async () => {
+    const user: User = userEvent.setup();
+
+    await user.click(drawBell([INCIDENTS, OTHERS]));
+
+    expect(screen.getByTestId("notification-bell-item-incidents")).toHaveClass(
+      "bg-red-50",
+      "border-red-200",
+    );
+
+    const others: HTMLElement = screen.getByTestId(
+      "notification-bell-item-incidentsForOthers",
+    );
+
+    expect(others).toHaveClass("bg-white", "border-gray-200");
+    expect(others.outerHTML).not.toMatch(/red-/);
+    expect(screen.getByText("incidentsForOthers title")).toHaveClass(
+      "text-gray-700",
+    );
+    // Its icon has the colour of the dot it puts on the bell.
+    expect(others.querySelector("svg")).toHaveClass("text-amber-600");
   });
 
   test("an item says why it is there under its title, and opens on a click", async () => {
@@ -268,16 +389,7 @@ describe("the panel", () => {
   test("an item with no description and no Hide is drawn as it always was", async () => {
     const user: User = userEvent.setup();
 
-    render(
-      <NotificationBell
-        items={[item("incidents", HeaderAlertType.ERROR)]}
-        onItemClick={() => {}}
-      />,
-    );
-
-    await user.click(
-      screen.getByRole("button", { name: "View notifications" }),
-    );
+    await user.click(drawBell([INCIDENTS]));
 
     const button: HTMLElement = screen.getByRole("button", {
       name: "incidents title",

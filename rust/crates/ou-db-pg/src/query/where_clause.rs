@@ -121,6 +121,9 @@ pub enum ScopePredicate {
     /// What every reader of a subject may read of the rows (`read_audience`): a run of
     /// OneUptime's own whose writing all of them read reads only those.
     ReadAudience(crate::read_audience::AudienceCondition),
+    /// Whose the open incidents, alerts or episodes the rows are, for one person
+    /// (`whose_record`).
+    Whose(crate::whose_record::WhoseRecord),
     /// Excludes `User` rows whose accounts only have pending (unaccepted) invitations in the
     /// reader's projects (`PendingInviteeProfiles.getNotPendingCondition`).
     NotPendingInvitee(crate::pending_invitee_profiles::ProfileReader),
@@ -519,6 +522,7 @@ impl ScopePredicate {
             Self::PrivateRecord(condition) => condition.compile(alias, binder),
             Self::AiRun(condition) => condition.compile(alias, binder),
             Self::ReadAudience(condition) => condition.compile(alias, binder),
+            Self::Whose(condition) => condition.compile(alias, binder),
             Self::NotPendingInvitee(reader) => Ok(
                 crate::pending_invitee_profiles::not_pending_sql(alias, *reader, binder),
             ),
