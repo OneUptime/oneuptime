@@ -39,7 +39,7 @@ const DEAD_LETTER_ROTATED_NAME: &str = "dead-letter.jsonl.1";
 pub struct WalRecord {
     /// Target ClickHouse table name (e.g. `LogItemV3`, `MetricItemV3`, `SpanItemV3`).
     pub table: String,
-    /// Serialized RowBinary or JSONEachRow payload bytes.
+    /// Its rows, a line of JSON each (`JSONEachRow`, ADR-007).
     pub payload: Vec<u8>,
 }
 

@@ -210,6 +210,18 @@ describe("bundle hygiene", (): void => {
   });
 
   /*
+   * A customer's page may be read behind a security gateway that cuts
+   * private keys out of what passes through it, and takes these words, with
+   * the code beside them, for one (#21995). The frontends' builds escape
+   * them (Common/UI/esbuild-private-key-text.js); this build is its own.
+   */
+  it("spells no private key a security gateway would cut out of it", (): void => {
+    for (const bundle of [recorderBundle, loaderBundle]) {
+      expect(bundle).not.toContain("PRIVATE KEY");
+    }
+  });
+
+  /*
    * IIFE with one global, because it is loaded by a plain <script src> from
    * arbitrary customer pages. ESM would need type="module" and splitting
    * would need chunk URLs the page cannot know in advance.

@@ -7,7 +7,8 @@
 //! keeps its status instead of every monitor reading down at once
 //! (`PROBE_HOLD_RESULTS_WHEN_OFFLINE`, on by default). A check of a private address, a monitor
 //! test, and every check of a probe that never reached the internet (air-gapped) are reported
-//! as they are. What is known goes to OneUptime with each heartbeat.
+//! as they are. What is known goes to OneUptime with each heartbeat. None of it happens with
+//! `PROBE_INTERNET_ACCESS_CHECK_ENABLED=false` (`OnlineCheck`).
 
 use crate::monitors::network::{HostResolver, SystemResolver};
 use chrono::{DateTime, SecondsFormat, Utc};

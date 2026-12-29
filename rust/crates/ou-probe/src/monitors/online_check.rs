@@ -7,6 +7,9 @@
 //! fail at the same time share one round of asking. A self-hosted probe reports every failed
 //! check but the scheduled ones of public addresses while it has lost the internet access it
 //! had, which it learns by asking the same sites over HTTPS (`ProbeEgress`).
+//!
+//! `PROBE_INTERNET_ACCESS_CHECK_ENABLED=false` turns all of it off, for a probe on a network
+//! that is kept off the internet: it asks no site, and reports every failed check.
 
 use crate::monitors::network::check_port;
 use crate::monitors::ping::{
@@ -135,6 +138,8 @@ pub(crate) struct OnlineCheck {
     /// Whether every failed check asks the sites: on OneUptime's cloud. A self-hosted probe
     /// asks them only for what `egress` holds.
     on_cloud: bool,
+    /// Whether any site is asked at all (`PROBE_INTERNET_ACCESS_CHECK_ENABLED`).
+    is_enabled: bool,
     egress: ProbeEgress,
     book: SharedBook,
     next_round: Arc<AtomicU64>,
@@ -145,6 +150,7 @@ impl std::fmt::Debug for OnlineCheck {
         f.debug_struct("OnlineCheck")
             .field("reference_sites", &self.reference_sites)
             .field("on_cloud", &self.on_cloud)
+            .field("is_enabled", &self.is_enabled)
             .finish_non_exhaustive()
     }
 }
@@ -191,10 +197,23 @@ impl OnlineCheck {
         self
     }
 
+    /// This check, asking no site and reporting every failed check unless `is_enabled`
+    /// (`PROBE_INTERNET_ACCESS_CHECK_ENABLED`).
+    pub(crate) fn with_enabled(mut self, is_enabled: bool) -> Self {
+        self.is_enabled = is_enabled;
+        self
+    }
+
+    /// Whether this probe asks sites on the internet whether it is online itself.
+    pub(crate) fn is_enabled(&self) -> bool {
+        self.is_enabled
+    }
+
     fn with_sites(reference_sites: ReferenceSites, on_cloud: bool, egress: ProbeEgress) -> Self {
         Self {
             reference_sites: Arc::new(reference_sites),
             on_cloud,
+            is_enabled: true,
             egress,
             book: SharedBook::default(),
             next_round: Arc::new(AtomicU64::new(0)),
@@ -246,7 +265,7 @@ impl OnlineCheck {
             ping_program: program,
             ..(*self.reference_sites).clone()
         };
-        Self::with_sites(sites, self.on_cloud, self.egress)
+        Self::with_sites(sites, self.on_cloud, self.egress).with_enabled(self.is_enabled)
     }
 
     /// This check, its port rounds connecting to `ports` (local listeners in tests).
@@ -256,7 +275,7 @@ impl OnlineCheck {
             ports,
             ..(*self.reference_sites).clone()
         };
-        Self::with_sites(sites, self.on_cloud, self.egress)
+        Self::with_sites(sites, self.on_cloud, self.egress).with_enabled(self.is_enabled)
     }
 
     /// What this probe knows of its internet access (in tests, to say it reached it).
@@ -281,6 +300,9 @@ impl OnlineCheck {
     }
 
     async fn check(&self, protocol: OnlineCheckProtocol) -> bool {
+        if !self.is_enabled {
+            return true;
+        }
         if self.on_cloud {
             let verdict = self.ask_references(protocol).await;
             return verdict.is_none_or(|verdict| verdict.is_online);
@@ -298,14 +320,24 @@ impl OnlineCheck {
     }
 
     /// Whether a reference site answers a request (`checkWebsiteReferences`), and why none
-    /// did. `None` when an error in the probe's own code ended the asking.
+    /// did. `None` when they are not asked, or an error in the probe's own code ended the
+    /// asking.
     pub(crate) async fn check_website_references(&self) -> Option<ReferenceSitesVerdict> {
         self.ask_references(OnlineCheckProtocol::Website).await
     }
 
     /// Asks the reference sites whether this probe reaches the internet as it starts and
-    /// every `interval` after (`ProbeEgress.start`). Runs until dropped.
+    /// every `interval` after (`ProbeEgress.start`). Runs until dropped, or ends at once when
+    /// the check is turned off.
     pub(crate) async fn watch_egress(&self, interval: Duration) {
+        if !self.is_enabled {
+            tracing::info!(
+                "This probe does not check whether it reaches the internet \
+                 (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false): it asks no site on it, and reports \
+                 every failed check as it is."
+            );
+            return;
+        }
         let mut ticks = tokio::time::interval(interval);
         ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
@@ -322,7 +354,11 @@ impl OnlineCheck {
     }
 
     /// Asks the sites over `protocol` (`askReferences`), or shares a round already asking.
+    /// Nothing else contacts them, so a check that is turned off reaches none of them.
     async fn ask_references(&self, protocol: OnlineCheckProtocol) -> Option<ReferenceSitesVerdict> {
+        if !self.is_enabled {
+            return None;
+        }
         let sites = Arc::clone(&self.reference_sites);
         let ask = async move { ask_sites(&sites, protocol).await };
         self.share_round(protocol, ask).await
@@ -676,6 +712,57 @@ mod tests {
             report.map(|report| (report.reachable, report.has_reached, report.holds_results)),
             Some((true, true, true))
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_check_that_is_turned_off_asks_no_site_and_reports_every_failure(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Sites nobody reaches, over any protocol: a check that asked them would say the probe
+        // is offline, and hold the failure.
+        let (down, visits) = unreachable_site().await?;
+        let port = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let dir = tempfile::tempdir()?;
+        crate::test_support::write_script(
+            dir.path(),
+            "ping",
+            "echo asked >> \"$0.asked\"; exit 1",
+        )?;
+        let program = PingProgram::in_dir(dir.path(), Duration::from_secs(5));
+        let public = || FakeResolver::answering(&[[1, 1, 1, 1].into()]);
+        for (check, kind) in [
+            (OnlineCheck::asking(vec![down.clone()]), "cloud"),
+            (
+                OnlineCheck::self_hosted_asking(vec![down.clone()], public()),
+                "self-hosted",
+            ),
+        ] {
+            let check = check
+                .with_enabled(false)
+                .pinging(vec!["192.0.2.1".into()], program.clone())
+                .connecting(vec![("127.0.0.1".into(), port.local_addr()?.port())]);
+            assert!(!check.is_enabled(), "{kind}");
+            // As the probe starts, and on the timer: it ends without asking.
+            let watch = check.watch_egress(Duration::from_millis(1));
+            tokio::time::timeout(Duration::from_secs(5), watch).await?;
+            assert_eq!(check.egress_report(), None, "{kind}");
+            assert_eq!(check.check_website_references().await, None, "{kind}");
+            // After a failed check, even one of a public address on a probe that had reached
+            // the internet: exactly what is held while the check is on.
+            for protocol in [
+                OnlineCheckProtocol::Website,
+                OnlineCheckProtocol::Ping,
+                OnlineCheckProtocol::Port,
+            ] {
+                assert_eq!(check.ask_references(protocol).await, None);
+                let (reported, _) = scheduled_public_check(&check, protocol).await;
+                assert!(reported, "{kind} {protocol:?}");
+            }
+        }
+        assert_eq!(visits.load(Ordering::SeqCst), 0);
+        assert!(!dir.path().join("ping.asked").exists());
+        let connected = tokio::time::timeout(Duration::from_millis(100), port.accept()).await;
+        assert!(connected.is_err(), "a site's port was connected to");
         Ok(())
     }
 

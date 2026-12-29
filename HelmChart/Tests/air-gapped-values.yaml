@@ -2,14 +2,15 @@
 # shows it: every image from the customer's own registry (global.imageRegistry
 # moves OneUptime's images and the bundled PostgreSQL, ClickHouse and Valkey
 # alike), the pull secret on every pod, no update check, no public fallback
-# nameserver for the probes, and the probe's monitors and the webhooks allowed
-# to reach private addresses - on a network with no route out, every address
-# they reach is one, and both refuse it by default.
+# nameserver for the probes, no asking the internet whether a probe is online,
+# and the probe's monitors and the webhooks allowed to reach private addresses
+# - on a network with no route out, every address they reach is one, and both
+# refuse it by default.
 #
 # suites/air-gapped.sh renders the chart with this file and checks each of
-# those. The website holds the same values (packages/Home/Utils/AirGapped.ts,
-# AIR_GAPPED_VALUES_YAML), and packages/Home/Tests/AirGappedFacts.test.ts
-# fails when the two differ - change both together.
+# those. The website holds the same values (valuesYaml in the catalogue of
+# rust/crates/ou-home), and that crate's tests fail when the two differ -
+# change both together.
 global:
   imageRegistry: registry.example.com
 imagePullSecrets:
@@ -23,5 +24,6 @@ dnsConfig:
 probes:
   one:
     allowPrivateNetworkMonitors: true
+    internetAccessCheckEnabled: false
 webhooks:
   allowPrivateNetwork: true

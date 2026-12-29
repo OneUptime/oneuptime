@@ -1253,12 +1253,19 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
        *
        * `max-md:hidden`, not `hidden`, for the reason given on the NavBar's
        * desktop view: a foreign `.hidden` rule must not remove the menu.
+       *
+       * `overflow-anchor: none`: when something above what is being read
+       * grows - someone else writes further up in the same postmortem - the
+       * browser scrolls the page by as much, so the words stay where they
+       * are. It goes by the first box on the screen, and that was this
+       * column: as tall as the page, and never moving. So beside a side menu
+       * nothing was held, and the words jumped (#16271).
        */
       className={`${
         isCollapsed
           ? "max-md:hidden md:block w-10 flex-shrink-0 mb-10"
           : "max-md:hidden md:block w-56 lg:w-64 flex-shrink-0 mb-10"
-      } transition-[width] duration-200 ease-in-out motion-reduce:transition-none ${props.className || ""}`}
+      } transition-[width] duration-200 ease-in-out motion-reduce:transition-none [overflow-anchor:none] ${props.className || ""}`}
       role="navigation"
       aria-label={menuName}
       data-collapsed={isCollapsed ? "true" : "false"}

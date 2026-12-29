@@ -201,6 +201,8 @@ const getMovedOnAtOnceNote: (translator: Translator) => ReactElement = (
 
 export interface ComponentProps {
   onCallPolicyExecutionLogId: ObjectID;
+  // Told whenever the timeline was read: as it opened, and by its Refresh.
+  onRead?: (() => void) | undefined;
 }
 
 const ExecutionLogTimelineTable: FunctionComponent<ComponentProps> = (
@@ -277,6 +279,9 @@ const ExecutionLogTimelineTable: FunctionComponent<ComponentProps> = (
           },
         }}
         noItemsMessage={"No notifications sent out so far."}
+        onFetchSuccess={() => {
+          props.onRead?.();
+        }}
         showRefreshButton={true}
         showViewIdButton={true}
         actionButtons={[
@@ -581,6 +586,16 @@ const ExecutionLogTimelineTable: FunctionComponent<ComponentProps> = (
             title: NOTIFIED_VIA_TITLE,
             type: FieldType.Element,
             disableSort: true,
+            /*
+             * Where the seven columns do not fit their card - beside the
+             * side menu on a laptop, where whether anybody acknowledged
+             * stood past the card's edge - how a person was reached and
+             * through which schedule go under their name, and when they
+             * acknowledged goes under the step's status (TableFit). The
+             * chips say what they are; a schedule's name and a time do not.
+             */
+            hideBelowLargeScreen: true,
+            foldInto: "alertSentToUser",
             getElement: (
               item: OnCallDutyPolicyExecutionLogTimeline,
             ): ReactElement => {
@@ -611,6 +626,9 @@ const ExecutionLogTimelineTable: FunctionComponent<ComponentProps> = (
              * next person in the rotation, and which rotation nobody was next
              * in - without it the backup's page reads like any other.
              */
+            hideBelowLargeScreen: true,
+            foldInto: "alertSentToUser",
+            showTitleWhenFolded: true,
             getElement: (
               item: OnCallDutyPolicyExecutionLogTimeline,
             ): ReactElement => {
@@ -656,6 +674,9 @@ const ExecutionLogTimelineTable: FunctionComponent<ComponentProps> = (
             },
             title: "Acknowledged At",
             type: FieldType.DateTime,
+            hideBelowLargeScreen: true,
+            foldInto: "status",
+            showTitleWhenFolded: true,
           },
           {
             field: {
