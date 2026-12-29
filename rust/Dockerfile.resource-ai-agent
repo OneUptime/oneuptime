@@ -83,6 +83,8 @@ RUN set -eu \
          ceph-common \
          util-linux \
          wget \
+    && dpkg --purge --force-depends python3-requests python3-urllib3 python3-certifi \
+    && ceph --version \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 1000 oneuptime \
     && useradd --uid 1000 --gid 1000 --no-create-home --shell /usr/sbin/nologin oneuptime
