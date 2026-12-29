@@ -70603,5 +70603,6 @@
   "{{count}} threads above": "{{count}} discussies hierboven",
   "{{count}} threads above_one": "{{count}} discussie hierboven",
   "{{count}} threads below": "{{count}} discussies hieronder",
-  "{{count}} threads below_one": "{{count}} discussie hieronder"
+  "{{count}} threads below_one": "{{count}} discussie hieronder",
+  "Each marker is one site or a group of sites — click to open it.": "Elke markering is een locatie of een groep locaties — klik om die te openen."
 }

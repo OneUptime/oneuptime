@@ -10,7 +10,6 @@ import DashboardNetworkMapComponent from "Common/Types/Dashboard/DashboardCompon
 import { DEFAULT_MAX_SITES } from "Common/Utils/Dashboard/Components/DashboardNetworkMapComponent";
 import { DashboardBaseComponentProps } from "./DashboardBaseComponent";
 import DashboardWidgetLine from "./DashboardWidgetLine";
-import { useIsDashboardWidgetPreview } from "./DashboardWidgetPreview";
 import DashboardResourceListBase, {
   ResourceListColumn,
   ResourceListNameCell,
@@ -33,22 +32,12 @@ import Route from "Common/Types/API/Route";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import PageMap from "../../../Utils/PageMap";
 import AppLink from "../../AppLink/AppLink";
-import Navigation from "Common/UI/Utils/Navigation";
-import {
-  GeometryFeature,
-  GeometryTier,
-  getCachedGeometryFeatures,
-  loadGeometryFeatures,
-} from "../../NetworkSite/Geo/WorldGeometry";
-import {
-  MapViewport,
-  viewBoxOfViewport,
-  zoomOfViewport,
-} from "../../NetworkSite/Geo/GeoViewport";
+import { MapViewport, mapScale } from "../../NetworkSite/Geo/GeoViewport";
+import useMapBox, { MeasuredMapBox } from "../../NetworkSite/Geo/useMapBox";
 import { SITE_HEALTH_COLORS } from "../../NetworkSite/SiteHealth";
 import SiteHealthLegend from "../../NetworkSite/SiteHealthLegend";
+import NetworkMapWidgetPicture from "./NetworkMapWidgetPicture";
 import {
-  NETWORK_MAP_LABEL_FONT_SIZE,
   NetworkMapMarker,
   NetworkMapSite,
   NetworkMapSiteInput,
@@ -59,7 +48,6 @@ import {
   describeNetworkMapCoverage,
   describeNetworkMapHealth,
   fitNetworkMapViewport,
-  networkMapClusterCellSize,
   resolveNetworkMapMaxSites,
   toNetworkMapSites,
 } from "./NetworkMapWidgetData";
@@ -78,12 +66,12 @@ import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
  * and hierarchy; a dashboard tile is glanced at from across a room, so this
  * one has no controls at all — it simply frames itself to the sites it drew
  * and says, in words above the map, how many of them are offline or
- * degraded. Clicking a marker that stands for exactly one site opens that
- * site.
+ * degraded. Which those are, each marker says under the pointer, and a press
+ * on it leads on to them (NetworkMapWidgetPicture).
  *
  * All of the geometry, clustering and color decisions live in the react-free
  * NetworkMapWidgetData module so they stay unit-testable; this file is the
- * fetch and the drawing.
+ * fetch and what is around the map.
  */
 
 export interface ComponentProps extends DashboardBaseComponentProps {
@@ -105,21 +93,18 @@ const EMPTY_MESSAGE: string = translationKey(
   "No network sites with coordinates. Add latitude and longitude to a site to pin it on the map.",
 );
 
-/*
- * The widget always draws the small overview outlines. The detail tier is
- * ~6x larger and only earns its download once somebody zooms past continent
- * scale — which a dashboard tile, having no zoom controls, never does.
- */
-const GEOMETRY_TIER: GeometryTier = "overview";
-
 interface FetchedSites {
   rows: Array<NetworkSite>;
   // The fetch came back at the cap, so there may be sites it never saw.
   isTruncated: boolean;
 }
 
+/*
+ * A site's page in the app: nowhere on a public dashboard, whose viewer
+ * would be sent to a sign-in.
+ */
 function getSiteRoute(siteId: string): Route | undefined {
-  if (!siteId) {
+  if (!siteId || DashboardResourceList.isPublic()) {
     return undefined;
   }
   return RouteUtil.populateRouteParams(
@@ -128,32 +113,12 @@ function getSiteRoute(siteId: string): Route | undefined {
   );
 }
 
-/**
- * The one thing a marker links to: the site it stands for, when it stands
- * for exactly one. A cluster has no single destination, so it gets none —
- * picking one of its members for the reader would be a guess.
- */
-function getMarkerRoute(marker: NetworkMapMarker): Route | undefined {
-  if (marker.ids.length !== 1) {
-    return undefined;
-  }
-  return getSiteRoute(marker.ids[0] as string);
-}
-
 const DashboardNetworkMapComponentElement: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
   const args: DashboardNetworkMapComponent["arguments"] =
     props.component.arguments;
-
-  /*
-   * In the widget's live preview a site's marker opens nothing (issue
-   * #6859): the preview sits over a board being edited, and the site's
-   * page would take the unsaved widgets with it. The list's names are
-   * their words there too (AppLink).
-   */
-  const isPreview: boolean = useIsDashboardWidgetPreview();
 
   /*
    * COERCED, not type-tested. The settings form renders Max Sites as an
@@ -182,9 +147,7 @@ const DashboardNetworkMapComponentElement: FunctionComponent<ComponentProps> = (
   });
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
-  const [features, setFeatures] = useState<Array<GeometryFeature> | null>(
-    getCachedGeometryFeatures(GEOMETRY_TIER),
-  );
+  const { setElement, box }: MeasuredMapBox = useMapBox();
 
   const fetchSites: () => Promise<void> = useCallback(async () => {
     setIsLoading(true);
@@ -291,37 +254,6 @@ const DashboardNetworkMapComponentElement: FunctionComponent<ComponentProps> = (
     fetchSites();
   }, [fetchSites, props.refreshTick]);
 
-  // Outlines are fetched on demand — see Geo/WorldGeometry.ts.
-  useEffect(() => {
-    if (viewMode !== "map" || features !== null) {
-      return;
-    }
-
-    let isMounted: boolean = true;
-
-    loadGeometryFeatures(GEOMETRY_TIER)
-      .then((loaded: Array<GeometryFeature>) => {
-        if (isMounted) {
-          setFeatures(loaded);
-        }
-        return loaded;
-      })
-      .catch(() => {
-        /*
-         * The markers are the subject and the outlines are the backdrop, so
-         * a failed geometry fetch draws the pins on a bare frame rather than
-         * failing the whole widget.
-         */
-        if (isMounted) {
-          setFeatures([]);
-        }
-      });
-
-    return () => {
-      isMounted = false;
-    };
-  }, [viewMode, features]);
-
   const parsed: NetworkMapSitesResult = useMemo(() => {
     return toNetworkMapSites(
       fetched.rows.map((row: NetworkSite): NetworkMapSiteInput => {
@@ -350,18 +282,19 @@ const DashboardNetworkMapComponentElement: FunctionComponent<ComponentProps> = (
   const sites: Array<NetworkMapSite> = parsed.sites;
 
   const viewport: MapViewport = useMemo(() => {
-    return fitNetworkMapViewport(sites);
-  }, [sites]);
+    return fitNetworkMapViewport(sites, box);
+  }, [sites, box]);
+  const scale: number = mapScale(viewport, box);
 
   const markers: Array<NetworkMapMarker> = useMemo(() => {
     return buildNetworkMapMarkers({
       sites: sites,
-      cellSize: networkMapClusterCellSize(viewport),
+      viewport: viewport,
+      scale: scale,
       showLabels: showLabels,
-      zoom: zoomOfViewport(viewport),
       translator: translator,
     });
-  }, [sites, viewport, showLabels, translator.language]);
+  }, [sites, viewport, scale, showLabels, translator.language]);
 
   const coverage: string = useMemo(() => {
     return describeNetworkMapCoverage(
@@ -482,8 +415,6 @@ const DashboardNetworkMapComponentElement: FunctionComponent<ComponentProps> = (
     return <DashboardWidgetError icon={IconProp.Map} error={error} />;
   }
 
-  const zoom: number = zoomOfViewport(viewport);
-
   return (
     <div
       className="h-full overflow-hidden flex flex-col"
@@ -518,191 +449,14 @@ const DashboardNetworkMapComponentElement: FunctionComponent<ComponentProps> = (
           <DashboardWidgetEmpty icon={IconProp.Map} message={EMPTY_MESSAGE} />
         </div>
       ) : (
-        <div className="flex-1 min-h-0 rounded-md border border-gray-100 overflow-hidden relative">
-          <svg
-            /*
-             * `group`, not `img`: the markers inside are focusable buttons,
-             * and role="img" would hide every one of them from assistive
-             * technology along with the rest of the subtree.
-             */
-            role="group"
-            aria-label={describeNetworkMap(sites, translator)}
-            viewBox={viewBoxOfViewport(viewport)}
-            preserveAspectRatio="xMidYMid meet"
-            className="block w-full h-full"
-            data-testid="network-map-widget-svg"
-          >
-            {/* Land outlines under the pins. */}
-            <g>
-              {(features || []).map(
-                (feature: GeometryFeature): ReactElement => {
-                  return (
-                    <path
-                      key={feature.id}
-                      d={feature.path}
-                      fillRule="evenodd"
-                      fill="var(--ou-surface-quaternary, #e5e7eb)"
-                      stroke="var(--ou-chart-tick, #6b7280)"
-                      strokeWidth={0.6 / zoom}
-                      strokeOpacity={0.8}
-                    />
-                  );
-                },
-              )}
-            </g>
-
-            {/* The markers, biggest first so a lone site is never buried. */}
-            <g>
-              {markers.map((marker: NetworkMapMarker): ReactElement => {
-                const radius: number = marker.screenRadius / zoom;
-                const route: Route | undefined = isPreview
-                  ? undefined
-                  : getMarkerRoute(marker);
-
-                const onActivate: () => void = () => {
-                  if (route) {
-                    Navigation.navigate(route);
-                  }
-                };
-
-                return (
-                  <g
-                    key={marker.key}
-                    data-testid="network-map-widget-marker"
-                    role={route ? "button" : undefined}
-                    tabIndex={route ? 0 : undefined}
-                    aria-label={marker.tooltip}
-                    onClick={route ? onActivate : undefined}
-                    onKeyDown={
-                      route
-                        ? (event: React.KeyboardEvent<SVGGElement>) => {
-                            if (event.key === "Enter" || event.key === " ") {
-                              event.preventDefault();
-                              onActivate();
-                            }
-                          }
-                        : undefined
-                    }
-                    style={{ cursor: route ? "pointer" : "default" }}
-                  >
-                    <circle
-                      cx={marker.x}
-                      cy={marker.y}
-                      r={radius}
-                      fill={SITE_HEALTH_COLORS[marker.health]}
-                      fillOpacity={0.85}
-                      stroke="var(--ou-surface-primary, #ffffff)"
-                      strokeWidth={1.25 / zoom}
-                    />
-                    {marker.count > 1 ? (
-                      <text
-                        x={marker.x}
-                        y={marker.y}
-                        textAnchor="middle"
-                        dominantBaseline="central"
-                        fill="var(--ou-surface-primary, #ffffff)"
-                        /*
-                         * The same three-step band SiteGeoMap uses, against
-                         * the same clusterRadius scale — a size proportional
-                         * to the radius reads fine for "7" and overflows the
-                         * disc for "128".
-                         */
-                        fontSize={
-                          (marker.screenRadius >= 14
-                            ? 13
-                            : marker.screenRadius >= 10
-                              ? 11
-                              : 10) / zoom
-                        }
-                        fontWeight={600}
-                        style={{ pointerEvents: "none" }}
-                      >
-                        {translator.formatNumber(marker.count)}
-                      </text>
-                    ) : (
-                      <></>
-                    )}
-                    {marker.label && marker.labelPlacement ? (
-                      <>
-                        {/*
-                         * A name that could not fit against its marker is
-                         * pushed off it and keeps a thread back, so it is
-                         * still obvious whose name it is. Without this, sites
-                         * sitting on near-identical coordinates lost every
-                         * name but the first.
-                         */}
-                        {marker.labelPlacement.leaderLine ? (
-                          <line
-                            x1={
-                              marker.x +
-                              marker.labelPlacement.leaderLine.x1 / zoom
-                            }
-                            y1={
-                              marker.y +
-                              marker.labelPlacement.leaderLine.y1 / zoom
-                            }
-                            x2={
-                              marker.x +
-                              marker.labelPlacement.leaderLine.x2 / zoom
-                            }
-                            y2={
-                              marker.y +
-                              marker.labelPlacement.leaderLine.y2 / zoom
-                            }
-                            stroke="var(--ou-text-secondary, #4b5563)"
-                            strokeWidth={0.9 / zoom}
-                            strokeOpacity={0.7}
-                            strokeLinecap="round"
-                            style={{ pointerEvents: "none" }}
-                          />
-                        ) : (
-                          <></>
-                        )}
-                        <text
-                          /*
-                           * Position and anchor come straight off the
-                           * placement, in the screen units the collision pass
-                           * measured them in — the map must draw the name in
-                           * the box that pass reserved, or the placement it
-                           * chose is not the placement drawn.
-                           */
-                          x={marker.x + marker.labelPlacement.offsetX / zoom}
-                          y={marker.y + marker.labelPlacement.offsetY / zoom}
-                          dominantBaseline="central"
-                          textAnchor={marker.labelPlacement.textAnchor}
-                          fill="var(--ou-text-secondary, #4b5563)"
-                          fontSize={NETWORK_MAP_LABEL_FONT_SIZE / zoom}
-                          /*
-                           * The weight LABEL_CHAR_WIDTH was measured at, and
-                           * the weight the full-page map paints — see the
-                           * note beside that constant for why a renderer may
-                           * go lighter but never heavier.
-                           *
-                           * It earns its place here on legibility alone: this
-                           * map squeezes the whole world into a dashboard
-                           * tile, so its names land well UNDER
-                           * NETWORK_MAP_LABEL_FONT_SIZE on screen, and a 400
-                           * at that size greys out against a coastline.
-                           */
-                          fontWeight={600}
-                          stroke="var(--ou-surface-primary, #ffffff)"
-                          strokeWidth={2.5 / zoom}
-                          paintOrder="stroke"
-                          style={{ pointerEvents: "none" }}
-                        >
-                          {marker.label}
-                        </text>
-                      </>
-                    ) : (
-                      <></>
-                    )}
-                    <title>{marker.tooltip}</title>
-                  </g>
-                );
-              })}
-            </g>
-          </svg>
-        </div>
+        <NetworkMapWidgetPicture
+          label={describeNetworkMap(sites, translator)}
+          setElement={setElement}
+          viewport={viewport}
+          scale={scale}
+          markers={markers}
+          getSiteRoute={getSiteRoute}
+        />
       )}
 
       <div className="mt-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-1">

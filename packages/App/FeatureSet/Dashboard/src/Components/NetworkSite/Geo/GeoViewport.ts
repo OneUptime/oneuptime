@@ -47,18 +47,68 @@ export const WORLD_VIEWPORT: MapViewport = {
   height: ROBINSON_VIEW_BOX_HEIGHT,
 };
 
-/**
- * The height that goes with a width, at the world's aspect ratio.
+/*
+ * The box a map is drawn in, in CSS pixels.
  *
- * Deliberately multiply-then-divide rather than scaling by a precomputed
- * ratio: 960 * (500 / 960) is 500.00000000000006, so a ratio constant makes
- * the whole world fail its own clamp — the frame ends up a hair taller than
- * the world, gets nudged up by that hair, and "0 0 960 500" reaches the DOM
- * as "0 -5.7e-14 960 500.00000000000006". Everything that compares frames
- * (is this already fitted? is this the whole world?) inherits the noise.
+ * A frame has the shape of its box, so the map fills it and one length is the
+ * same number of pixels either way. The page's map is as wide as the world on
+ * a desktop and taller on a phone; a dashboard's widget is any shape its owner
+ * drags it to.
  */
-const heightForWidth: (width: number) => number = (width: number): number => {
-  return (width * ROBINSON_VIEW_BOX_HEIGHT) / ROBINSON_VIEW_BOX_WIDTH;
+export interface MapBox {
+  width: number;
+  height: number;
+}
+
+const isDrawnBox: (box: MapBox | null | undefined) => box is MapBox = (
+  box: MapBox | null | undefined,
+): box is MapBox => {
+  return Boolean(
+    box &&
+      Number.isFinite(box.width) &&
+      Number.isFinite(box.height) &&
+      box.width > 0 &&
+      box.height > 0,
+  );
+};
+
+/*
+ * A box this close to the world's own shape is a map drawn at that shape and
+ * measured in whole pixels.
+ */
+const SHAPE_ROUNDING: number = 0.01;
+
+/**
+ * The whole world in a box of this shape: the full Robinson viewBox, in the
+ * middle of what is over beside it where the box is wider or taller.
+ */
+export const wholeWorldViewport: (
+  box?: MapBox | null | undefined,
+) => MapViewport = (box?: MapBox | null | undefined): MapViewport => {
+  if (!isDrawnBox(box)) {
+    return { ...WORLD_VIEWPORT };
+  }
+
+  const shape: number =
+    (box.width * WORLD_VIEWPORT.height) / (box.height * WORLD_VIEWPORT.width);
+  if (Math.abs(shape - 1) < SHAPE_ROUNDING) {
+    return { ...WORLD_VIEWPORT };
+  }
+
+  const width: number = WORLD_VIEWPORT.width * Math.max(1, shape);
+  const height: number = WORLD_VIEWPORT.height * Math.max(1, 1 / shape);
+  return {
+    x: (WORLD_VIEWPORT.width - width) / 2,
+    y: (WORLD_VIEWPORT.height - height) / 2,
+    width: width,
+    height: height,
+  };
+};
+
+const isDrawnViewport: (viewport: MapViewport) => boolean = (
+  viewport: MapViewport,
+): boolean => {
+  return isDrawnBox(viewport);
 };
 
 /*
@@ -125,21 +175,37 @@ export const SUBDIVISION_GEOMETRY_MIN_ZOOM: number = 4;
 /*
  * How much breathing room a fitted viewport leaves around the sites, as a
  * fraction of the fitted span. Without it, the outermost pins sit exactly on
- * the frame edge with half a marker clipped.
+ * the frame edge with half a marker clipped, or under the controls in the
+ * corner of the page's map.
  */
-const FIT_PADDING_FRACTION: number = 0.18;
+const FIT_PADDING_FRACTION: number = 0.24;
 
 /*
- * Minimum fitted width in viewBox units, before padding. A single site — or
- * several in one city — has a zero-size bounding box, which would otherwise
- * fit to infinite zoom.
- *
- * This is FIT_MAX_ZOOM's frame, not MAX_ZOOM's: how deep a reader may go and
- * how deep the map opens are different questions, and tying them together
- * meant that raising the manual limit silently dropped every one-town estate
- * onto a street corner the moment the page loaded.
+ * And at least this many pixels of a box on each side, which a marker with
+ * its name under it needs: the fraction of a small widget is less than that.
  */
-const MIN_FIT_WIDTH: number = WORLD_VIEWPORT.width / FIT_MAX_ZOOM;
+const FIT_MARGIN_PX: number = 30;
+
+// The sites keep at least half of a box, however small it is.
+const MAX_FIT_MARGIN_FRACTION: number = 0.25;
+
+/**
+ * How much longer than the span of the sites a frame is, along one side of a
+ * box that long.
+ */
+const fitStretch: (boxLength: number | undefined) => number = (
+  boxLength: number | undefined,
+): number => {
+  const byFraction: number = 1 + FIT_PADDING_FRACTION;
+  if (!boxLength) {
+    return byFraction;
+  }
+  const margin: number = Math.min(
+    FIT_MARGIN_PX / boxLength,
+    MAX_FIT_MARGIN_FRACTION,
+  );
+  return Math.max(byFraction, 1 / (1 - 2 * margin));
+};
 
 export interface ViewportPoint {
   x: number;
@@ -153,68 +219,122 @@ const isFinitePoint: (point: ViewportPoint) => boolean = (
 };
 
 /**
- * Magnification of a viewport relative to the whole world: 1 is the world,
- * 8 shows an eighth of its width. Degenerate viewports read as 1.
+ * Magnification of a viewport relative to the whole world in the same box: 1
+ * is the world, 8 shows an eighth of its width. Degenerate viewports read as
+ * 1.
  */
 export const zoomOfViewport: (viewport: MapViewport) => number = (
   viewport: MapViewport,
 ): number => {
-  if (!Number.isFinite(viewport.width) || viewport.width <= 0) {
+  if (!isDrawnViewport(viewport)) {
     return 1;
   }
-  return WORLD_VIEWPORT.width / viewport.width;
+  return wholeWorldViewport(viewport).width / viewport.width;
+};
+
+/*
+ * Markers, their names and the lines of a map are sized in screen units, not
+ * in the units of the world, so that zooming in tells two sites apart instead
+ * of drawing both larger.
+ *
+ * A screen unit is this many pixels in every box: a name is 12px on the page,
+ * on a phone and in the smallest widget. It used to be a 960th of the map's
+ * width, which left a widget's names at 5px (#22004).
+ */
+export const SCREEN_UNIT_PX: number = 1.2;
+
+/**
+ * How many screen units one unit of the world takes: what the layout of the
+ * markers and their names (MarkerLayout, SiteMapViewModel) calls the zoom.
+ * A map that is not measured yet is as wide as one of 960 screen units.
+ */
+export const mapScale: (
+  viewport: MapViewport,
+  box?: MapBox | null | undefined,
+) => number = (
+  viewport: MapViewport,
+  box?: MapBox | null | undefined,
+): number => {
+  if (!isDrawnBox(box) || !isDrawnViewport(viewport)) {
+    return zoomOfViewport(viewport);
+  }
+  return (
+    Math.min(box.width / viewport.width, box.height / viewport.height) /
+    SCREEN_UNIT_PX
+  );
+};
+
+// Inside the world, or in the middle of it where the frame is larger.
+const clampPosition: (
+  position: number,
+  length: number,
+  worldLength: number,
+) => number = (
+  position: number,
+  length: number,
+  worldLength: number,
+): number => {
+  if (length >= worldLength) {
+    return (worldLength - length) / 2;
+  }
+  return Math.min(
+    worldLength - length,
+    Math.max(0, Number.isFinite(position) ? position : 0),
+  );
 };
 
 /**
- * Force a viewport to be something the map can actually draw: the world's
- * aspect ratio (the SVG box is fixed, so any other ratio would silently
- * letterbox and throw pin positions off), a width within the zoom limits, and
- * a position fully inside the world. Anything non-finite collapses to the
- * whole world.
+ * Force a viewport to be something the map can actually draw: a width within
+ * the zoom limits and a position fully inside the world. It keeps its shape,
+ * which is its box's. Anything without a size collapses to the whole world.
  *
- * Width is authoritative and height is derived from it — a caller that has
- * only ever gone through this function can never hold a viewport whose two
- * dimensions disagree.
+ * Width is authoritative and height follows it, so a frame that is zoomed or
+ * panned never changes its shape.
  */
 export const clampViewport: (viewport: MapViewport) => MapViewport = (
   viewport: MapViewport,
 ): MapViewport => {
-  if (!Number.isFinite(viewport.width) || viewport.width <= 0) {
+  if (!isDrawnViewport(viewport)) {
     return { ...WORLD_VIEWPORT };
   }
 
+  const wholeWorld: MapViewport = wholeWorldViewport(viewport);
   const width: number = Math.min(
-    WORLD_VIEWPORT.width / MIN_ZOOM,
-    Math.max(WORLD_VIEWPORT.width / MAX_ZOOM, viewport.width),
+    wholeWorld.width / MIN_ZOOM,
+    Math.max(wholeWorld.width / MAX_ZOOM, viewport.width),
   );
-  const height: number = heightForWidth(width);
-
-  const x: number = Number.isFinite(viewport.x) ? viewport.x : 0;
-  const y: number = Number.isFinite(viewport.y) ? viewport.y : 0;
+  const height: number = (width * wholeWorld.height) / wholeWorld.width;
 
   return {
-    x: Math.min(WORLD_VIEWPORT.width - width, Math.max(0, x)),
-    y: Math.min(WORLD_VIEWPORT.height - height, Math.max(0, y)),
+    x: clampPosition(viewport.x, width, WORLD_VIEWPORT.width),
+    y: clampPosition(viewport.y, height, WORLD_VIEWPORT.height),
     width: width,
     height: height,
   };
 };
 
 /**
- * The frame that shows every one of these points with a margin around them —
- * the map's opening view, and what the "Fit to sites" control returns to.
+ * The frame that shows every one of these points with a margin around them in
+ * a box of this shape — the map's opening view, and what the "Fit to sites"
+ * control returns to.
  *
  * No points (or no finite ones) means there is nothing to frame, so the whole
  * world is the honest answer. A cluster too tight to fill the frame is
  * widened to the zoom limit rather than magnified past what the outlines can
- * support.
+ * support: a single site — or several in one city — has a bounding box of no
+ * size, which would otherwise fit to infinite zoom.
  */
 export const fitViewportToPoints: (
   points: Array<ViewportPoint>,
-) => MapViewport = (points: Array<ViewportPoint>): MapViewport => {
+  box?: MapBox | null | undefined,
+) => MapViewport = (
+  points: Array<ViewportPoint>,
+  box?: MapBox | null | undefined,
+): MapViewport => {
+  const wholeWorld: MapViewport = wholeWorldViewport(box);
   const finite: Array<ViewportPoint> = points.filter(isFinitePoint);
   if (finite.length === 0) {
-    return { ...WORLD_VIEWPORT };
+    return wholeWorld;
   }
 
   let minX: number = Infinity;
@@ -232,23 +352,47 @@ export const fitViewportToPoints: (
   const centerY: number = (minY + maxY) / 2;
 
   /*
-   * Grow the tighter dimension until the box matches the world's aspect
-   * ratio — the SVG box is fixed, so a box of any other shape would be
-   * letterboxed and the fit would be looser than it looks in one axis.
+   * Grow the tighter dimension until the frame has the shape of its box: any
+   * other shape would be letterboxed, and the fit would be looser than it
+   * looks in one axis.
    */
-  const spanX: number = maxX - minX;
-  const spanY: number = maxY - minY;
+  const measured: MapBox | undefined = isDrawnBox(box) ? box : undefined;
   const width: number = Math.max(
-    MIN_FIT_WIDTH,
-    spanX * (1 + FIT_PADDING_FRACTION),
-    (spanY * (1 + FIT_PADDING_FRACTION) * ROBINSON_VIEW_BOX_WIDTH) /
-      ROBINSON_VIEW_BOX_HEIGHT,
+    wholeWorld.width / FIT_MAX_ZOOM,
+    (maxX - minX) * fitStretch(measured?.width),
+    ((maxY - minY) * fitStretch(measured?.height) * wholeWorld.width) /
+      wholeWorld.height,
   );
-  const height: number = heightForWidth(width);
+  const height: number = (width * wholeWorld.height) / wholeWorld.width;
 
   return clampViewport({
     x: centerX - width / 2,
     y: centerY - height / 2,
+    width: width,
+    height: height,
+  });
+};
+
+/**
+ * The same part of the world in a box of another shape: the frame keeps its
+ * middle and grows on one side, so nothing on it leaves it when a phone is
+ * turned or a window resized.
+ */
+export const reshapeViewport: (
+  viewport: MapViewport,
+  box: MapBox,
+) => MapViewport = (viewport: MapViewport, box: MapBox): MapViewport => {
+  const current: MapViewport = clampViewport(viewport);
+  const wholeWorld: MapViewport = wholeWorldViewport(box);
+  const width: number = Math.max(
+    current.width,
+    (current.height * wholeWorld.width) / wholeWorld.height,
+  );
+  const height: number = (width * wholeWorld.height) / wholeWorld.width;
+
+  return clampViewport({
+    x: current.x + (current.width - width) / 2,
+    y: current.y + (current.height - height) / 2,
     width: width,
     height: height,
   });
@@ -412,22 +556,4 @@ export const shouldUseSubdivisionGeometry: (
   return (
     zoomOfViewport(clampViewport(viewport)) >= SUBDIVISION_GEOMETRY_MIN_ZOOM
   );
-};
-
-/**
- * Convert a length that should stay CONSTANT ON SCREEN — a marker radius, a
- * stroke width, a font size — from screen-relative units into the viewBox
- * units the SVG needs at this zoom.
- *
- * Without this every marker and border grows with the zoom, so zooming in to
- * separate two sites just produces two bigger overlapping blobs.
- */
-export const screenLengthToViewportLength: (
-  length: number,
-  viewport: MapViewport,
-) => number = (length: number, viewport: MapViewport): number => {
-  if (!Number.isFinite(length)) {
-    return 0;
-  }
-  return length / zoomOfViewport(clampViewport(viewport));
 };

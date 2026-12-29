@@ -23,6 +23,7 @@ import {
   LABEL_PUSH_STEP,
   LabelBounds,
   LabelDirection,
+  LabelLeaderLine,
   LabelPlacement,
   MAX_LABEL_PUSH,
   MapMarker,
@@ -36,6 +37,7 @@ import {
   clusterRadius,
   collisionRadiusOfMarker,
   describeMapCoverage,
+  describeMapMarkers,
   describeMarkerHealth,
   describeMarkerSite,
   formatUptimePercent,
@@ -61,9 +63,10 @@ import {
 } from "../../FeatureSet/Dashboard/src/Components/NetworkSite/Geo/GeoProjection";
 import {
   MAX_ZOOM,
+  MapBox,
   MapViewport,
-  WORLD_VIEWPORT,
-  zoomViewport,
+  fitViewportToPoints,
+  mapScale,
 } from "../../FeatureSet/Dashboard/src/Components/NetworkSite/Geo/GeoViewport";
 import {
   GeoCluster,
@@ -242,53 +245,22 @@ describe("clusterRadius", () => {
       previous = radius;
     }
   });
-
-  /*
-   * A marker is UI, not geography. If it grew with the zoom, zooming in to
-   * separate two sites would just give you two bigger overlapping blobs.
-   */
-  test("shrinks in viewBox units as the map zooms in, staying constant on screen", () => {
-    const world: number = clusterRadius(1, WORLD_VIEWPORT);
-    expect(world).toBe(MIN_CLUSTER_RADIUS);
-
-    for (const zoom of [2, 4, 8, MAX_ZOOM]) {
-      const viewport: MapViewport = zoomViewport(WORLD_VIEWPORT, zoom);
-      expect(clusterRadius(1, viewport)).toBeCloseTo(
-        MIN_CLUSTER_RADIUS / zoom,
-        9,
-      );
-    }
-  });
-
-  test("no viewport means screen units — the two forms agree at zoom 1", () => {
-    for (const count of [1, 3, 9, 50]) {
-      expect(clusterRadius(count, WORLD_VIEWPORT)).toBeCloseTo(
-        clusterRadius(count),
-        9,
-      );
-    }
-  });
-
-  test("the count still drives the relative size at every zoom", () => {
-    const viewport: MapViewport = zoomViewport(WORLD_VIEWPORT, 8);
-    expect(clusterRadius(4, viewport) / clusterRadius(1, viewport)).toBeCloseTo(
-      2,
-      9,
-    );
-  });
 });
 
 describe("clusterCellSize", () => {
   test("at zoom 1 it is the base cell size", () => {
-    expect(clusterCellSize(WORLD_VIEWPORT)).toBe(CLUSTER_CELL_SIZE);
+    expect(clusterCellSize(1)).toBe(CLUSTER_CELL_SIZE);
   });
 
   test("shrinks with zoom, so the grid is a constant distance on screen", () => {
     for (const zoom of [2, 4, MAX_ZOOM]) {
-      expect(clusterCellSize(zoomViewport(WORLD_VIEWPORT, zoom))).toBeCloseTo(
-        CLUSTER_CELL_SIZE / zoom,
-        9,
-      );
+      expect(clusterCellSize(zoom)).toBeCloseTo(CLUSTER_CELL_SIZE / zoom, 9);
+    }
+  });
+
+  test("a map with no size yet clusters as one of the world does", () => {
+    for (const zoom of [0, -2, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(clusterCellSize(zoom)).toBe(CLUSTER_CELL_SIZE);
     }
   });
 
@@ -316,16 +288,13 @@ describe("clusterCellSize", () => {
       { id: "d", x: 498, y: 266, statusPriority: 0 },
     ];
 
-    const atWorld: Array<GeoCluster> = clusterPoints(
-      pins,
-      clusterCellSize(WORLD_VIEWPORT),
-    );
+    const atWorld: Array<GeoCluster> = clusterPoints(pins, clusterCellSize(1));
     expect(atWorld).toHaveLength(1);
     expect(atWorld[0]!.totalCount).toBe(4);
 
     const zoomedIn: Array<GeoCluster> = clusterPoints(
       pins,
-      clusterCellSize(zoomViewport(WORLD_VIEWPORT, MAX_ZOOM)),
+      clusterCellSize(MAX_ZOOM),
     );
     expect(zoomedIn.length).toBeGreaterThan(1);
     expect(
@@ -353,7 +322,7 @@ describe("clusterCellSize", () => {
     for (const zoom of [1, 2, 5, 10, MAX_ZOOM]) {
       const clusters: Array<GeoCluster> = clusterPoints(
         pins,
-        clusterCellSize(zoomViewport(WORLD_VIEWPORT, zoom)),
+        clusterCellSize(zoom),
       );
       const ids: Array<string> = clusters.flatMap((cluster: GeoCluster) => {
         return cluster.ids;
@@ -380,10 +349,7 @@ describe("clusterCellSize", () => {
 
     let previous: number = 0;
     for (const zoom of [1, 2, 4, 8, 16, MAX_ZOOM]) {
-      const count: number = clusterPoints(
-        pins,
-        clusterCellSize(zoomViewport(WORLD_VIEWPORT, zoom)),
-      ).length;
+      const count: number = clusterPoints(pins, clusterCellSize(zoom)).length;
       expect(count).toBeGreaterThanOrEqual(previous);
       previous = count;
     }
@@ -909,6 +875,63 @@ describe("isUnitLevelFor", () => {
   });
 });
 
+describe("describeMapMarkers", () => {
+  const group: { isContainer: boolean } = { isContainer: true };
+  const single: { isContainer: boolean } = { isContainer: false };
+
+  test.each([
+    [
+      "regions beside a site of its own",
+      [group, single, group],
+      "Each marker is one site or a group of sites — click to open it.",
+    ],
+    [
+      "nothing but single sites",
+      [single, single],
+      "Each marker is one site — click to open it.",
+    ],
+  ])(
+    "a level of mixed types with %s",
+    (
+      _level: string,
+      markers: Array<{ isContainer: boolean }>,
+      expected: string,
+    ) => {
+      expect(
+        describeMapMarkers({
+          mode: "grouped",
+          childTypeLabel: GENERIC_SITE_TYPE_LABEL,
+          markers: markers,
+        }),
+      ).toBe(expected);
+    },
+  );
+
+  test("a level of one type is named by it, groups or not", () => {
+    for (const marker of [group, single]) {
+      expect(
+        describeMapMarkers({
+          mode: "grouped",
+          childTypeLabel: "Region",
+          markers: [marker],
+        }),
+      ).toBe("Each marker is one region — click to open it.");
+    }
+  });
+
+  test("the flat view draws no groups, and says that neighbors share a marker", () => {
+    expect(
+      describeMapMarkers({
+        mode: "all",
+        childTypeLabel: "Region",
+        markers: [single],
+      }),
+    ).toBe(
+      "Each marker is one site. Nearby sites share a marker; zoom in to separate them.",
+    );
+  });
+});
+
 describe("describeMapCoverage", () => {
   test("grouped mode counts the level's children by their own type name", () => {
     expect(
@@ -1181,6 +1204,125 @@ describe("buildMapMarkers", () => {
     expect(clusterOf([unpolled, { ...unpolled, id: "s5" }]).health).toBe(
       "none",
     );
+  });
+
+  /*
+   * What the card of a marker and the list it opens show (#22004): the
+   * reader points at a red marker to learn which of its sites is offline.
+   */
+  test("a marker of several sites names them worst first, each with its status", () => {
+    const at: (
+      id: string,
+      name: string,
+      status: Partial<MapSiteView>,
+    ) => MapSiteView = (
+      id: string,
+      name: string,
+      status: Partial<MapSiteView>,
+    ): MapSiteView => {
+      return mapSite({
+        id,
+        name,
+        isContainer: false,
+        latitude: 32,
+        longitude: -96,
+        parentBreadcrumb: "US / Texas",
+        ...status,
+      });
+    };
+    const [marker]: Array<MapMarker> = buildMapMarkers({
+      sites: [
+        at("s1", "Austin", { isOperational: true }),
+        at("s2", "Waco", {}),
+        at("s3", "Tyler", { isOperational: false, isOffline: true }),
+        at("s4", "Bryan", { isOperational: true }),
+        at("s5", "Plano", { isOperational: false, isOffline: false }),
+      ],
+      mode: "all",
+      cellSize: CLUSTER_CELL_SIZE,
+    });
+
+    expect(marker!.sites).toEqual([
+      {
+        id: "s3",
+        name: "Tyler",
+        health: "offline",
+        status: "Offline",
+        detail: "US / Texas",
+      },
+      {
+        id: "s5",
+        name: "Plano",
+        health: "degraded",
+        status: "Degraded",
+        detail: "US / Texas",
+      },
+      {
+        id: "s1",
+        name: "Austin",
+        health: "operational",
+        status: "Operational",
+        detail: "US / Texas",
+      },
+      {
+        id: "s4",
+        name: "Bryan",
+        health: "operational",
+        status: "Operational",
+        detail: "US / Texas",
+      },
+      {
+        id: "s2",
+        name: "Waco",
+        health: "none",
+        status: "No status yet",
+        detail: "US / Texas",
+      },
+    ]);
+  });
+
+  test("a level's marker names no sites: its tooltip counts the units in it", () => {
+    for (const marker of buildMapMarkers({
+      sites: REGIONS,
+      mode: "grouped",
+      cellSize: 0,
+    })) {
+      expect(marker.sites).toEqual([]);
+    }
+  });
+
+  /*
+   * The list opened from a marker belongs to its key. A poll hands the rows
+   * over in another order, and the mean of the same coordinates summed in
+   * another order differs in its last bits.
+   */
+  test("a marker is the same marker after a poll, whatever the order of the rows", () => {
+    const rows: Array<MapSiteView> = [0.1, 0.2, 0.3, 0.7].map(
+      (offset: number, index: number): MapSiteView => {
+        return mapSite({
+          id: `s${index}`,
+          name: `Store ${index}`,
+          isContainer: false,
+          latitude: 32 + offset / 3,
+          longitude: -96 - offset / 7,
+        });
+      },
+    );
+    const keysOf: (sites: Array<MapSiteView>) => Array<string> = (
+      sites: Array<MapSiteView>,
+    ): Array<string> => {
+      return buildMapMarkers({
+        sites: sites,
+        mode: "all",
+        cellSize: CLUSTER_CELL_SIZE,
+      }).map((marker: MapMarker): string => {
+        return marker.key;
+      });
+    };
+
+    expect(keysOf(rows)).toEqual(["s0"]);
+    expect(keysOf([...rows].reverse())).toEqual(["s0"]);
+    expect(keysOf([rows[2]!, rows[0]!, rows[3]!, rows[1]!])).toEqual(["s0"]);
   });
 
   test("a lone site in all-sites mode says where it belongs and how it is", () => {
@@ -1469,6 +1611,7 @@ describe("resolveMarkerLabels", () => {
       isContainer: true,
       isApproximate: false,
       label: key,
+      sites: [],
       tooltip: key,
       ...overrides,
     };
@@ -2187,6 +2330,159 @@ describe("resolveMarkerLabels", () => {
   /*
    * ── Names still come back as the frame tightens ────────────────────────
    */
+  /*
+   * A widget's map cannot be panned, so a name its edge cuts off is never
+   * readable: it takes another side of its marker, or stays off.
+   */
+  describe("inside a frame", () => {
+    const box: MapBox = { width: 360, height: 240 };
+    const points: Array<{ x: number; y: number }> = [
+      { x: 200, y: 200 },
+      { x: 260, y: 230 },
+      { x: 215, y: 226 },
+    ];
+    const frame: MapViewport = fitViewportToPoints(points, box);
+    const scale: number = mapScale(frame, box);
+    const names: Array<MapMarker> = points.map(
+      (point: { x: number; y: number }, index: number): MapMarker => {
+        const name: string = `A Distribution Center ${index}`;
+        return markerAt(name, point.x, point.y, {
+          count: 1,
+          isContainer: false,
+        });
+      },
+    );
+
+    const isInFrame: (bounds: LabelBounds) => boolean = (
+      bounds: LabelBounds,
+    ): boolean => {
+      return (
+        bounds.left >= frame.x * scale - 1e-6 &&
+        bounds.top >= frame.y * scale - 1e-6 &&
+        bounds.right <= (frame.x + frame.width) * scale + 1e-6 &&
+        bounds.bottom <= (frame.y + frame.height) * scale + 1e-6
+      );
+    };
+
+    test("no name crosses the edge of the frame", () => {
+      const placements: Map<string, LabelPlacement> = resolveMarkerLabels(
+        names,
+        scale,
+        { allowLabelThreads: true, frame: frame },
+      );
+      const boxes: Array<LabelBounds> = boxesOf(names, placements, scale);
+      expect(boxes.length).toBe(names.length);
+      for (const bounds of boxes) {
+        expect(isInFrame(bounds)).toBe(true);
+      }
+    });
+
+    // The case above has to be one where it matters.
+    test("without a frame the same names would cross it", () => {
+      const boxes: Array<LabelBounds> = boxesOf(
+        names,
+        resolveMarkerLabels(names, scale, { allowLabelThreads: true }),
+        scale,
+      );
+      expect(boxes.every(isInFrame)).toBe(false);
+    });
+
+    /*
+     * Nor can it be zoomed until a thread that runs through another marker
+     * is clear of it: the name would look like the other marker's for good.
+     */
+    test("no thread runs through another marker or name", () => {
+      const town: Array<MapMarker> = Array.from(
+        { length: 12 },
+        (_unused: unknown, index: number): MapMarker => {
+          return markerAt(
+            `A Distribution Center ${index}`,
+            205 + (index % 4) * 14,
+            203 + Math.floor(index / 4) * 12,
+            { count: 1, isContainer: false },
+          );
+        },
+      );
+
+      // The names whose thread passes through what is not theirs.
+      const crossed: (
+        placements: Map<string, LabelPlacement>,
+      ) => Array<string> = (
+        placements: Map<string, LabelPlacement>,
+      ): Array<string> => {
+        return town
+          .filter((marker: MapMarker): boolean => {
+            const thread: LabelLeaderLine | null | undefined = placements.get(
+              marker.key,
+            )?.leaderLine;
+            return Boolean(
+              thread &&
+                town.some((other: MapMarker): boolean => {
+                  if (other.key === marker.key) {
+                    return false;
+                  }
+                  const placement: LabelPlacement | undefined = placements.get(
+                    other.key,
+                  );
+                  const half: number = other.screenRadius;
+                  const boxes: Array<LabelBounds> = [
+                    {
+                      left: other.x * scale - half,
+                      right: other.x * scale + half,
+                      top: other.y * scale - half,
+                      bottom: other.y * scale + half,
+                    },
+                    ...(placement
+                      ? [labelBounds(other, scale, placement)]
+                      : []),
+                  ];
+                  return Array.from(
+                    { length: 99 },
+                    (_unused: unknown, step: number): number => {
+                      return (step + 1) / 100;
+                    },
+                  ).some((at: number): boolean => {
+                    const x: number =
+                      marker.x * scale +
+                      thread.x1 +
+                      (thread.x2 - thread.x1) * at;
+                    const y: number =
+                      marker.y * scale +
+                      thread.y1 +
+                      (thread.y2 - thread.y1) * at;
+                    return boxes.some((box: LabelBounds): boolean => {
+                      return (
+                        x > box.left &&
+                        x < box.right &&
+                        y > box.top &&
+                        y < box.bottom
+                      );
+                    });
+                  });
+                }),
+            );
+          })
+          .map((marker: MapMarker): string => {
+            return marker.key;
+          });
+      };
+
+      const placements: Map<string, LabelPlacement> = resolveMarkerLabels(
+        town,
+        scale,
+        { allowLabelThreads: true, frame: frame },
+      );
+      expect(placements.size).toBeGreaterThan(0);
+      expect(crossed(placements)).toEqual([]);
+
+      // On a map that can be zoomed the name is worth more than its thread.
+      expect(
+        crossed(resolveMarkerLabels(town, scale, { allowLabelThreads: true }))
+          .length,
+      ).toBeGreaterThan(0);
+    });
+  });
+
   describe("zoom", () => {
     /*
      * Markers that ARE apart in the world separate as the frame tightens, so
@@ -2994,6 +3290,7 @@ describe("collisionRadiusOfMarker", () => {
       x: 100,
       y: 100,
       ids: ["m"],
+      sites: [],
       count: 1,
       screenRadius: 10,
       health: "operational",
@@ -3055,6 +3352,7 @@ describe("layoutMapMarkers", () => {
       x: x,
       y: y,
       ids: [key],
+      sites: [],
       count: 4,
       screenRadius: MIN_CLUSTER_RADIUS,
       health: "operational",

@@ -70603,5 +70603,6 @@
   "{{count}} threads above": "ऊपर {{count}} थ्रेड",
   "{{count}} threads above_one": "ऊपर {{count}} थ्रेड",
   "{{count}} threads below": "नीचे {{count}} थ्रेड",
-  "{{count}} threads below_one": "नीचे {{count}} थ्रेड"
+  "{{count}} threads below_one": "नीचे {{count}} थ्रेड",
+  "Each marker is one site or a group of sites — click to open it.": "हर मार्कर एक साइट या साइटों का एक समूह है — खोलने के लिए क्लिक करें।"
 }

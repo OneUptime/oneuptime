@@ -70603,5 +70603,6 @@
   "{{count}} threads above": "{{count}} discussions plus haut",
   "{{count}} threads above_one": "{{count}} discussion plus haut",
   "{{count}} threads below": "{{count}} discussions plus bas",
-  "{{count}} threads below_one": "{{count}} discussion plus bas"
+  "{{count}} threads below_one": "{{count}} discussion plus bas",
+  "Each marker is one site or a group of sites — click to open it.": "Chaque marqueur est un site ou un groupe de sites — cliquez pour l'ouvrir."
 }

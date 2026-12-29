@@ -70603,5 +70603,6 @@
   "{{count}} threads above": "上方 {{count}} 个讨论",
   "{{count}} threads above_one": "上方 {{count}} 个讨论",
   "{{count}} threads below": "下方 {{count}} 个讨论",
-  "{{count}} threads below_one": "下方 {{count}} 个讨论"
+  "{{count}} threads below_one": "下方 {{count}} 个讨论",
+  "Each marker is one site or a group of sites — click to open it.": "每个标记代表一个站点或一组站点，点击即可打开。"
 }

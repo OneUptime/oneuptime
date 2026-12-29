@@ -150,7 +150,8 @@ const MAP_SURFACES: Array<MapSurface> = [
   {
     name: "the site geo map",
     parts: ["Components", "NetworkSite", "SiteGeoMap.tsx"],
-    canvas: /ref=\{containerRef\}\s*className="([^"]*)"/,
+    // Around the map's own box: on a phone its controls stand above that.
+    canvas: /data-testid="site-geo-map-canvas"\s*className="([^"]*)"/,
   },
   {
     name: "the site container graph",
