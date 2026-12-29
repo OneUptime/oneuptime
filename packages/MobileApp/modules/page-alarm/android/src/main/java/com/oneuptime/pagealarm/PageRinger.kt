@@ -131,12 +131,16 @@ internal class PageRinger(private val context: Context) {
     manager.activeNotifications.filter { it.notification.flags and Notification.FLAG_INSISTENT != 0 }
 }
 
-/** Puts a page back, silently, that rang until its limit ([PageRinger.untilAnswered]). */
+/**
+ * Hears that a ringing page has left the shade ([PageRinger.untilAnswered]). One whose time was up is put back without
+ * a sound. One that somebody took away stays away, and answers every other page that rings.
+ */
+@RequiresApi(Build.VERSION_CODES.O)
 class RingLimitReceiver : BroadcastReceiver() {
   @SuppressLint("MissingPermission")
   override fun onReceive(context: Context, intent: Intent) {
-    // Android sends this for a page somebody swiped away, too. That one stays away.
     if (SystemClock.elapsedRealtime() < intent.getLongExtra(EXTRA_ENDS_AT, Long.MAX_VALUE)) {
+      PageRinger(context).silence()
       return
     }
     val page = IntentCompat.getParcelableExtra(intent, EXTRA_PAGE, Notification::class.java) ?: return

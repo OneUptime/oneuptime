@@ -87,13 +87,29 @@ class PageRingerTest {
   }
 
   @Test
-  fun aPageSwipedAwayWhileItRingsStaysAway() {
+  fun aPageSwipedAwayWhileItRingsStaysAwayAndEndsTheRinging() {
     ring("page-1")
+    ring("page-2")
 
     ShadowSystemClock.advanceBy(Duration.ofMinutes(9))
     takeAway("page-1")
 
-    assertTrue(shade().isEmpty())
+    assertEquals(setOf("page-2"), shade().keys)
+    assertFalse(ringer.isRinging())
+  }
+
+  @Test
+  fun aPageWhoseTimeIsUpDoesNotEndTheRingingOfALaterOne() {
+    ring("page-1")
+    ShadowSystemClock.advanceBy(Duration.ofMinutes(5))
+    ring("page-2")
+
+    ShadowSystemClock.advanceBy(Duration.ofMinutes(5))
+    takeAway("page-1")
+
+    assertTrue(isSilent(shade().getValue("page-1")))
+    assertTrue(repeats(shade().getValue("page-2")))
+    assertFalse(isSilent(shade().getValue("page-2")))
   }
 
   @Test
