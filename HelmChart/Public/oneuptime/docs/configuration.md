@@ -2234,9 +2234,11 @@ requests stop. When OneUptime, its databases or its workers stop, so do the
 requests, and someone outside is told. See
 [Watch OneUptime from outside](https://oneuptime.com/docs/installation/kubernetes#watch-oneuptime-from-outside).
 
-| Parameter                     | Description                                             | Default |
-|-------------------------------|---------------------------------------------------------|---------|
-| `selfMonitoring.heartbeatUrl` | The URL to call. Leave it empty to make no call at all. | `""`    |
+| Parameter                            | Description                                             | Default |
+|--------------------------------------|---------------------------------------------------------|---------|
+| `selfMonitoring.heartbeatUrl`        | The URL to call. Leave it empty to make no call at all. | `""`    |
+| `selfMonitoring.heartbeatSecret`     | The secret the monitor asks for, if it asks for one, as a OneUptime project that requires a secret on every request does. Each request carries it, as `Authorization: Bearer`; when the URL answers with a redirect to another address, that address is not sent it. Kept in the Secret `<release>-integrations`. | `""`    |
+| `selfMonitoring.existingSecret.name` | A Secret of yours that holds it instead, under `existingSecret.heartbeatSecretKey` (empty: `heartbeatSecret`). Takes the place of `heartbeatSecret`. See [Credentials set in the values](#credentials-set-in-the-values). | `""`    |
 
 ## Scheduled doctor
 
@@ -2993,7 +2995,7 @@ cannot read Secrets, `kubectl describe`, Argo CD's UI). They are:
 - `vapid.privateKey`, `letsEncrypt.accountKey`, `captcha.secretKey`,
   `analytics.googleAnalytics.measurementProtocolApiSecret`,
   `marketing.webhook.secret`, `inboundEmail.webhookSecret`,
-  `expo.accessToken`, `queueDashboard.secret` and
+  `expo.accessToken`, `selfMonitoring.heartbeatSecret`, `queueDashboard.secret` and
   `cronJobs.e2e.registeredUserPassword`.
 
 The LLM's `vllm.apiKey` and `vllm.huggingFace.token` are kept in
@@ -3011,9 +3013,9 @@ The nginx gateway gets only the two it reads, from the Secret: the telemetry
 headers and the Let's Encrypt account key. It checks no CAPTCHA and sends no
 web push, mobile push or analytics, so it gets no CAPTCHA secret key, VAPID
 private key, Expo token or Google Analytics secret, nor any integration's
-settings, the Global LLM Provider, or the marketing, inbound email and queue
-dashboard secrets. The CAPTCHA site key and the VAPID public key, which every
-browser is given, stay plain values.
+settings, the Global LLM Provider, or the marketing, inbound email, heartbeat
+and queue dashboard secrets. The CAPTCHA site key and the VAPID public key,
+which every browser is given, stay plain values.
 
 Or keep any of them in a Secret of yours, in the release's namespace, and name
 it in the block's `existingSecret`: the pods read it there, and the chart
@@ -3040,6 +3042,7 @@ captcha:
 | `marketing.webhook`         | `secret` (`secretKey`)                                                           |
 | `inboundEmail`              | `webhookSecret` (`webhookSecretKey`)                                             |
 | `expo`                      | `accessToken` (`accessTokenKey`)                                                 |
+| `selfMonitoring`            | `heartbeatSecret` (`heartbeatSecretKey`)                                         |
 | `queueDashboard`            | `secret` (`secretKey`)                                                           |
 | `cronJobs.e2e`              | `registeredUserPassword` (`registeredUserPasswordKey`)                           |
 | `vapid`                     | `privateKey` (`privateKeyKey`): see [Web push notifications](#web-push-notifications) |

@@ -335,8 +335,10 @@ x-common-runtime-variables: &common-runtime-variables
   # channel's; anything else, a pinned version too, the release channel's.
   UPDATE_CHANNEL: ${APP_TAG:-release}
   DISABLE_INSTANCE_CHECK_IN: ${DISABLE_INSTANCE_CHECK_IN:-false}
-  # The heartbeat someone outside watches: empty, no call is made.
+  # The heartbeat someone outside watches, and the secret it asks for, if it
+  # asks for one: with the URL empty, no call is made.
   SELF_HEARTBEAT_URL: ${SELF_HEARTBEAT_URL:-}
+  SELF_HEARTBEAT_SECRET: ${SELF_HEARTBEAT_SECRET:-}
 
   # A self-hosted multi-tenant install keeps Forgejo, Gitea and Git
   # repositories, and the GitLab ones GitLab makes no short-lived token for,

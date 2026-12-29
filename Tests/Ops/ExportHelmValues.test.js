@@ -1287,6 +1287,7 @@ const OWN_VALUES = {
   LATEST_RELEASE_CHECK_URL: "https://updates.example.com/latest",
   SECURITY_ADVISORIES_CHECK_URL: "https://updates.example.com/advisories",
   SELF_HEARTBEAT_URL: "https://heartbeat.example.com/ping",
+  SELF_HEARTBEAT_SECRET: "heartbeat-secret",
   SERVER_PRODUCTS: "monitoring",
   LOG_LEVEL: "WARN",
   APP_LOG_LEVEL: "DEBUG",
