@@ -74,6 +74,9 @@ export interface ResourceFacet {
    * Companion to `loadOptions`. Resolves a set of previously-selected
    * values (e.g. from a saved view) into options so the chip can show
    * proper labels even when the values aren't in the current search page.
+   * A value it leaves out is gone - deleted, or out of the reader's reach -
+   * and drawn "No longer available"; a read that fails throws, or names the
+   * value by its key, so nothing is called gone for a lost connection.
    */
   resolveOptions?:
     | ((
