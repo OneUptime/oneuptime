@@ -70572,6 +70572,7 @@
   "Delivery Report Secret": "送达报告密钥",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "请在用于接收短信送达状态事件的 AWS SNS 主题订阅中输入此 HTTPS 端点。",
   "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "请在用于接收短信送达报告的 Azure Event Grid 订阅中输入此 Webhook 端点。",
+  "(lasts {{duration}})": "（持续 {{duration}}）",
   "{{count}} thread above": "上方 {{count}} 个讨论",
   "{{count}} thread below": "下方 {{count}} 个讨论",
   "{{count}} threads above": "上方 {{count}} 个讨论",

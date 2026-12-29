@@ -70572,6 +70572,7 @@
   "Delivery Report Secret": "سر تقارير التسليم",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "أدخل نقطة نهاية HTTPS هذه في اشتراك موضوع AWS SNS الخاص بك لأحداث حالة تسليم الرسائل النصية.",
   "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "أدخل نقطة نهاية Webhook هذه في اشتراك Azure Event Grid الخاص بك لتقارير تسليم الرسائل النصية.",
+  "(lasts {{duration}})": "(لمدة {{duration}})",
   "{{count}} thread above": "{{count}} سلسلة تعليقات في الأعلى",
   "{{count}} thread below": "{{count}} سلسلة تعليقات في الأسفل",
   "{{count}} threads above": "{{count}} من سلاسل التعليقات في الأعلى",

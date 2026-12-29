@@ -70572,6 +70572,7 @@
   "Delivery Report Secret": "전송 보고서 비밀 키",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "SMS 전송 상태 이벤트를 받으려면 AWS SNS 주제 구독에 이 HTTPS 엔드포인트를 입력하세요.",
   "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "SMS 전송 보고서를 받으려면 Azure Event Grid 구독에 이 웹훅 엔드포인트를 입력하세요.",
+  "(lasts {{duration}})": "({{duration}} 동안)",
   "{{count}} thread above": "위에 스레드 {{count}}개",
   "{{count}} thread below": "아래에 스레드 {{count}}개",
   "{{count}} threads above": "위에 스레드 {{count}}개",
