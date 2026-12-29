@@ -91,9 +91,10 @@ impl<'a> Lines<'a> {
             Event::Text(words) => return self.take_words(&words, at),
             Event::Code(words) => {
                 self.whole_parts += 1;
-                let has_room = self.take_words(&words, at.clone());
+                if !self.take_words(&words, at.clone()) {
+                    return false;
+                }
                 self.end_whole_part(at.end);
-                return has_room;
             }
             Event::Html(html) => {
                 let has_room = self.take_words(&without_tags(&html), at);
@@ -314,6 +315,14 @@ mod tests {
         vec!["checkouts"; count].join(" ")
     }
 
+    /// `markdown` as plain text without its blank lines: a list has none between its items until a
+    /// blank line further down puts them there.
+    fn read(markdown: &str) -> String {
+        let plain = convert_to_plain_text(markdown);
+        let lines = plain.lines().filter(|line| !line.trim().is_empty());
+        lines.collect::<Vec<_>>().join("\n")
+    }
+
     #[test]
     fn a_text_that_is_short_is_all_there() {
         for text in [
@@ -525,7 +534,7 @@ mod tests {
                 }
             });
             let text = picked.collect::<Vec<_>>().join("\n\n");
-            let whole = convert_to_plain_text(&text);
+            let whole = read(&text);
             let Some(first) = first_lines(&text) else {
                 assert!(
                     whole.chars().count() <= FIRST_LINES_MAX_LENGTH + 20,
@@ -533,11 +542,11 @@ mod tests {
                 );
                 continue;
             };
-            let read = convert_to_plain_text(&first);
-            let read = read.strip_suffix('…').unwrap_or(&read);
-            assert!(whole.starts_with(read), "{first}\n---\n{text}");
-            assert!(!read.is_empty(), "{text}");
-            assert!(read.lines().filter(|line| !line.is_empty()).count() <= FIRST_LINES_MAX_COUNT);
+            let start = read(&first);
+            let start = start.strip_suffix('…').unwrap_or(&start);
+            assert!(whole.starts_with(start), "{first}\n---\n{text}");
+            assert!(!start.is_empty(), "{text}");
+            assert!(start.lines().count() <= FIRST_LINES_MAX_COUNT, "{text}");
         }
     }
 
