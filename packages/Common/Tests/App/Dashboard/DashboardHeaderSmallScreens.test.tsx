@@ -414,20 +414,22 @@ describe("dashboard header on small screens", () => {
       "visible at 375px",
     );
 
-    // Two of the alert categories have something in them: incidents and alerts.
-    expect(await screen.findByText("2")).toBeInTheDocument();
+    // Every incident and alert that waits, as the panel's lines add up to.
+    expect(
+      await screen.findByText(`${INCIDENT_COUNT + ALERT_COUNT}`),
+    ).toBeInTheDocument();
   });
 
-  test("the bell's panel opens on a phone and lists what is active", async () => {
+  test("the bell's panel opens on a phone and lists what nobody has acknowledged", async () => {
     await renderHeader();
 
     fireEvent.click(getButton(/View notifications/));
 
     expect(
-      await screen.findByText(`${INCIDENT_COUNT} Active Incidents`),
+      await screen.findByText(`${INCIDENT_COUNT} Unacknowledged Incidents`),
     ).toBeInTheDocument();
     expect(
-      screen.getByText(`${ALERT_COUNT} Active Alerts`),
+      screen.getByText(`${ALERT_COUNT} Unacknowledged Alerts`),
     ).toBeInTheDocument();
   });
 
@@ -442,7 +444,7 @@ describe("dashboard header on small screens", () => {
 
     fireEvent.click(getButton(/View notifications/));
 
-    await screen.findByText(`${INCIDENT_COUNT} Active Incidents`);
+    await screen.findByText(`${INCIDENT_COUNT} Unacknowledged Incidents`);
     const panel: HTMLElement = screen.getByTestId("notification-bell-dropdown");
 
     expect(panel).not.toBeNull();
