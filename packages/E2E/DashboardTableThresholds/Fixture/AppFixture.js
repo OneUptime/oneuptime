@@ -12,11 +12,16 @@
  *   - lang=de|fa|ar   the Dashboard's German, Persian or Arabic words (the
  *                     two read right to left)
  *   - theme=dark   (read by server.js) the dark theme
+ *   - monitor=down|up|unread   the status of the monitor that widgets of the
+ *                  second dashboard follow (PortsBoard.js), or a read of it
+ *                  that fails
  *
  * Everything the page asks for is recorded on
  * window.__dashboardTableThresholdsFixture: every metric read with its
- * window and grouping (aggregates), every save (saves), and every read the
- * fixture does not model (unexpected - the suite fails on any).
+ * window and grouping (aggregates), every read of the followed monitor
+ * (monitorReads), every save (saves), and every read the fixture does not
+ * model (unexpected - the suite fails on any). setMonitor() on it changes
+ * the monitor's status for the reads that follow.
  */
 import "Common/UI/Styles/Theme.css";
 import React from "react";
@@ -35,6 +40,7 @@ import { initReactI18next } from "react-i18next";
 import DashboardViewLayout from "../../../App/FeatureSet/Dashboard/src/Pages/Dashboards/View/Layout";
 import DashboardViewPage from "../../../App/FeatureSet/Dashboard/src/Pages/Dashboards/View/Index";
 import Dashboard from "Common/Models/DatabaseModels/Dashboard";
+import DatabaseBaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import MetricType from "Common/Models/DatabaseModels/MetricType";
 import Project from "Common/Models/DatabaseModels/Project";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
@@ -48,6 +54,7 @@ import Navigation from "Common/UI/Utils/Navigation";
 import PermissionUtil from "Common/UI/Utils/Permission";
 import ProjectUtil from "Common/UI/Utils/Project";
 import UserUtil from "Common/UI/Utils/User";
+import ToastRegion from "Common/UI/Components/Toast/ToastRegion";
 import EN from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
 import { localeResources } from "../../SuiteHelpers/FixtureLocales";
 import {
@@ -59,18 +66,40 @@ import {
   buildConfig,
   pointsFor,
 } from "./Boards";
+import {
+  MONITOR_ID,
+  PORTS_DASHBOARD_ID,
+  PORT_METRIC_TYPES,
+  buildPortsConfig,
+  followedMonitorStatus,
+  portPointsFor,
+  portsQueryAnswer,
+} from "./PortsBoard";
 
 const USER_ID = "40000000-0000-4000-8000-000000005231";
 
-const BOARD_KEY = "dashboard-table-thresholds-fixture-board";
+// Which of the two dashboards the page opens, by its address.
+const isPorts = window.location.pathname
+  .toLowerCase()
+  .includes(PORTS_DASHBOARD_ID);
+
+const BOARD_KEY = isPorts
+  ? "dashboard-table-thresholds-fixture-ports-board"
+  : "dashboard-table-thresholds-fixture-board";
 
 const params = new URLSearchParams(window.location.search);
 const language = ["de", "fa", "ar"].includes(params.get("lang"))
   ? params.get("lang")
   : "en";
 
+let monitorState = params.get("monitor") || "down";
+
 const record = {
   aggregates: [],
+  monitorReads: 0,
+  setMonitor: (state) => {
+    monitorState = state;
+  },
   saves: [],
   unexpected: [],
   // What the metric reads are answered with, for the suite to work out each cell.
@@ -107,7 +136,7 @@ function storedConfig() {
     // A board that cannot be read is the shipped one.
   }
 
-  return buildConfig();
+  return isPorts ? buildPortsConfig() : buildConfig();
 }
 
 function storeConfig(config) {
@@ -164,12 +193,17 @@ function tableOf(options) {
 ModelAPI.getItem = async (options) => {
   const table = tableOf(options);
 
-  if (table === "Dashboard" && idOf(options.id) === DASHBOARD_ID) {
+  if (
+    table === "Dashboard" &&
+    idOf(options.id) === (isPorts ? PORTS_DASHBOARD_ID : DASHBOARD_ID)
+  ) {
     const dashboard = new Dashboard();
-    dashboard._id = DASHBOARD_ID;
+    dashboard._id = isPorts ? PORTS_DASHBOARD_ID : DASHBOARD_ID;
     dashboard.projectId = new ObjectID(PROJECT_ID);
-    dashboard.name = "Fleet health";
-    dashboard.description = "CPU, memory and disk, per host";
+    dashboard.name = isPorts ? "Firewall ports" : "Fleet health";
+    dashboard.description = isPorts
+      ? "Every interface, in a word where a number says little"
+      : "CPU, memory and disk, per host";
     dashboard.isArchived = false;
     dashboard.dashboardViewConfig = storedConfig();
     return dashboard;
@@ -182,13 +216,66 @@ ModelAPI.getItem = async (options) => {
 ModelAPI.getList = async (options) => {
   const table = tableOf(options);
 
-  if (table === "MetricType") {
-    const data = METRIC_TYPES.map(([name, unit]) => {
-      const metricType = new MetricType();
-      metricType.name = name;
-      metricType.unit = unit;
-      return metricType;
+  if (table === "Monitor") {
+    // The one monitor a widget follows, or the settings' list of them.
+    if (idOf(options.query && options.query._id) === MONITOR_ID) {
+      record.monitorReads++;
+
+      if (monitorState === "unread") {
+        throw new Error("The monitor could not be read.");
+      }
+
+      const status = followedMonitorStatus(monitorState);
+      const data = status
+        ? [
+            DatabaseBaseModel.fromJSON(
+              {
+                _type: "Monitor",
+                _id: MONITOR_ID,
+                currentMonitorStatus: status,
+              },
+              options.modelType,
+            ),
+          ]
+        : [];
+
+      return { data, count: data.length, skip: 0, limit: 1 };
+    }
+
+    const data = [
+      { _type: "Monitor", _id: MONITOR_ID, name: "Core uplink" },
+      {
+        _type: "Monitor",
+        _id: "a0000000-0000-4000-8000-000022006002",
+        name: "Checkout website",
+      },
+    ].map((row) => {
+      return DatabaseBaseModel.fromJSON(row, options.modelType);
     });
+
+    return { data, count: data.length, skip: 0, limit: data.length };
+  }
+
+  /*
+   * What the second dashboard's widgets look for besides: the changes a
+   * chart marks, and the other choices of the settings. None.
+   */
+  if (
+    isPorts &&
+    ["Alert", "DataSource", "Incident", "TelemetryService"].includes(table)
+  ) {
+    return { data: [], count: 0, skip: 0, limit: 10 };
+  }
+
+  if (table === "MetricType") {
+    const data = (isPorts ? PORT_METRIC_TYPES : METRIC_TYPES).map(
+      ([name, unit]) => {
+        const metricType = new MetricType();
+        metricType.name = name;
+        metricType.unit = unit;
+        return metricType;
+      },
+    );
 
     return { data, count: data.length, skip: 0, limit: data.length };
   }
@@ -206,7 +293,7 @@ ModelAPI.getCount = ModelAPI.count;
 ModelAPI.updateById = async (options) => {
   const table = tableOf(options);
 
-  if (table === "Dashboard" && idOf(options.id) === DASHBOARD_ID) {
+  if (table === "Dashboard") {
     const config = JSON.parse(JSON.stringify(options.data.dashboardViewConfig));
 
     record.saves.push({ dashboardViewConfig: config });
@@ -223,6 +310,11 @@ function timestampOf(value) {
 }
 
 AnalyticsModelAPI.getList = async (options) => {
+  // What a chart looks for beside its series: changes and exemplars. None.
+  if (isPorts && ["ChangeEventV1", "MetricItemV3"].includes(tableOf(options))) {
+    return { data: [], count: 0, skip: 0, limit: 10 };
+  }
+
   unexpected(`analytics getList ${tableOf(options)}`);
   return { data: [], count: 0, skip: 0, limit: 10 };
 };
@@ -238,7 +330,7 @@ AnalyticsModelAPI.aggregate = async (options) => {
   const end = timestampOf(aggregateBy.endTimestamp);
   const metricName =
     (aggregateBy.query && aggregateBy.query.name) || "unknown.metric";
-  const points = pointsFor({
+  const points = (isPorts ? portPointsFor : pointsFor)({
     start: start || Date.now() - 60 * 60 * 1000,
     end: end || Date.now(),
     metricName,
@@ -278,6 +370,23 @@ API.post = async (options) => {
 
   if (url.indexOf("/telemetry/metrics/get-attribute-values") >= 0) {
     return new HTTPResponse(200, { values: [] }, {});
+  }
+
+  if (isPorts && url.indexOf("/telemetry/metrics/has-exemplars") >= 0) {
+    return new HTTPResponse(200, { hasExemplars: false }, {});
+  }
+
+  if (isPorts && url.indexOf("/data-source/query") >= 0) {
+    return new HTTPResponse(
+      200,
+      {
+        result: portsQueryAnswer({
+          query: options.data.query,
+          now: Date.now(),
+        }),
+      },
+      {},
+    );
   }
 
   unexpected(`API.post ${url}`);
@@ -366,14 +475,17 @@ function Page() {
  * at once, not in a React transition (Tests/Ops/E2EFixtureRouters).
  */
 createRoot(document.getElementById("root")).render(
-  <BrowserRouter useTransitions={false}>
-    <Routes>
-      <PageRoute
-        path="/dashboard/:projectId/dashboards/:id"
-        element={<LayoutShell />}
-      >
-        <PageRoute index element={<Page />} />
-      </PageRoute>
-    </Routes>
-  </BrowserRouter>,
+  <>
+    <BrowserRouter useTransitions={false}>
+      <Routes>
+        <PageRoute
+          path="/dashboard/:projectId/dashboards/:id"
+          element={<LayoutShell />}
+        >
+          <PageRoute index element={<Page />} />
+        </PageRoute>
+      </Routes>
+    </BrowserRouter>
+    <ToastRegion />
+  </>,
 );
