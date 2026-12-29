@@ -391,9 +391,15 @@ test("offline is red, degraded amber: on the page, its cards and the widget", as
   expect(await markerNamed(widgetMarkers(page), "Ann Arbor")).toMatchObject({
     color: AMBER,
   });
-  await expect(page.getByTestId("network-map-widget-summary")).toHaveText(
-    "1 offline · 1 degraded",
-  );
+
+  // A widget as narrow as a phone names the worst, and the rest on hover.
+  const summary: Locator = page.getByTestId("network-map-widget-summary");
+  if (isPhone(testInfo)) {
+    await expect(summary).toHaveText("1 offline");
+    await expect(summary).toHaveAttribute("title", "1 offline · 1 degraded");
+  } else {
+    await expect(summary).toHaveText("1 offline · 1 degraded");
+  }
 });
 
 test("the legend says what each color means, on both", async ({
@@ -460,6 +466,11 @@ test("a card says what is offline, what is degraded and what has no status yet",
 
 function siteList(page: Page): Locator {
   return page.getByTestId("site-marker-list");
+}
+
+// The widget's hover card. One that is leaving stays on the page as it fades.
+function hoverCard(page: Page): Locator {
+  return page.locator('[role="tooltip"][data-state="visible"]');
 }
 
 // Every row of a card or a list: a site's name, and how it is.
@@ -628,14 +639,12 @@ test("under the pointer a marker says how each of its sites is, the worst first"
 
   await openBoard(page, "?sites=region&board=small");
   await markerOf(widgetMarkers(page), "Cleveland Flats").hover();
-  expect(await sitesIn(page.getByRole("tooltip"))).toEqual(rows);
+  expect(await sitesIn(hoverCard(page))).toEqual(rows);
   await screenshot(page, "widget-card", testInfo);
 
   // A site on its own: its name, how it is and what it is.
   await markerOf(widgetMarkers(page), "Grand Rapids").hover();
-  await expect(page.getByRole("tooltip").filter({ visible: true })).toHaveText(
-    "Grand RapidsNo status yetStore",
-  );
+  await expect(hoverCard(page)).toHaveText("Grand RapidsNo status yetStore");
 
   // The page's own card, of the same sites.
   await openMap(page, "?sites=region");
@@ -728,9 +737,7 @@ test("a public dashboard says the same and leads nowhere", async ({
   // A site on its own says how it is where it is pressed, and opens nothing.
   const alone: Locator = markerOf(widgetMarkers(page), "Indianapolis");
   await alone.click();
-  await expect(page.getByRole("tooltip").filter({ visible: true })).toHaveText(
-    "IndianapolisOperationalStore",
-  );
+  await expect(hoverCard(page)).toHaveText("IndianapolisOperationalStore");
   await expect(alone).toHaveRole("img");
 
   await expect(page).toHaveURL(`${PUBLIC_PATH}?sites=region`);
@@ -761,9 +768,7 @@ test("a widget's Live Preview says the same and never leaves the page", async ({
   await expect(siteList(page)).toHaveCount(0);
 
   await markerOf(markers, "Indianapolis").click();
-  await expect(page.getByRole("tooltip").filter({ visible: true })).toHaveText(
-    "IndianapolisOperationalStore",
-  );
+  await expect(hoverCard(page)).toHaveText("IndianapolisOperationalStore");
   await expect(preview).toBeVisible();
   await expect(page).toHaveURL(address);
 });
