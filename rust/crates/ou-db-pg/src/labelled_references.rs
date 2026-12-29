@@ -183,7 +183,7 @@ impl LabelledModels {
         if let Some(owned) = owned_through(table.table_name).filter(|owned| !owned.is_list) {
             for key in owned.keys() {
                 keys.insert(key);
-                for kind in owned.kinds() {
+                for kind in owned.kinds_named_by(key) {
                     add(key, find_table(kind));
                 }
             }

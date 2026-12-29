@@ -140,8 +140,8 @@ pub use milestones::{
 pub use ou_wire::{contains_nul, storable_json, storable_text, strip_nul, strip_nul_json};
 pub use owned_scope::{
     has_owners, leaves_reads_alone, narrows_records, owned_only_team_ids, owned_records_condition,
-    owned_through, tables_owned_through, team_ids_of_owned_rows, OwnedThrough, RecordOwners,
-    TableOwnedThrough, OWNED_THROUGH,
+    owned_through, tables_owned_through, team_ids_of_owned_rows, OtherOwner, OwnedThrough,
+    RecordOwners, TableOwnedThrough, OWNED_THROUGH,
 };
 pub use pending_invitee_profiles::{
     ProfileReader, WithheldProfile, ACCOUNT_DATES_THROUGH_RELATION_REFUSED_MESSAGE,
@@ -179,8 +179,8 @@ pub use metadata::{
     find_relation, find_table, is_count_by_group_column, is_excluded_for_read,
     is_owner_only_column, is_parent_read_optional, is_retired_column, is_scope_exempt_permission,
     is_server_owned_on_create, is_server_owned_on_update, join_table_columns, list_order_spec,
-    list_relation_columns, markdown_columns, operational_wildcard_for, parent_access_rule,
-    parent_list_rule, table_name_to_join_fk, target_table_of, BillingPlanGate,
+    list_relation_columns, markdown_columns, operational_wildcard_for, other_parent_rule,
+    parent_access_rule, parent_list_rule, table_name_to_join_fk, target_table_of, BillingPlanGate,
     BillingPlanGateRegistry, ColumnBillingPlanGate, LinkTableRelation, ListOrderSpec,
     OwnerTableEntry, OwnerTableRegistry, ParentAccessRule, ParentListRule,
     TableBillingLeftoverPolicy, COUNT_BY_GROUP_COLUMN_TYPES, CUSTOM_FIELDS_COLUMN,

@@ -59,6 +59,7 @@ mod read_replica_live;
 mod readable_columns_live;
 mod record_memory;
 mod record_privacy;
+mod records_of_two_parents;
 mod rehash_on_use_live;
 mod related_files;
 mod relation_join_columns;
