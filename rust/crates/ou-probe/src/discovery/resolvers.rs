@@ -53,17 +53,43 @@ pub async fn probe_hosts_fping(
         return Ok(Some(HashSet::new()));
     }
     let answered = run_fping(hosts, interval_ms, fping_bin).await?;
-    if answered.as_ref().is_some_and(HashSet::is_empty) {
-        let itself = [Ipv4Addr::LOCALHOST.to_string()];
-        let heard = run_fping(&itself, interval_ms, fping_bin).await?;
-        if heard.is_some_and(|heard| heard.is_empty()) {
-            return Err(
-                "fping hears nobody, not even this probe itself, so its answers were not used."
-                    .to_string(),
-            );
-        }
+    if answered.as_ref().is_some_and(HashSet::is_empty)
+        && hears_itself(fping_bin).await? == Some(false)
+    {
+        return Err(
+            "fping hears nobody, not even this probe itself, so its answers were not used."
+                .to_string(),
+        );
     }
     Ok(answered)
+}
+
+/// Whether `fping` hears this machine itself answer. `None` where it is not installed.
+async fn hears_itself(fping_bin: &str) -> Result<Option<bool>, String> {
+    let itself = [Ipv4Addr::LOCALHOST.to_string()];
+    let heard = run_fping(&itself, FPING_DEFAULT_INTERVAL_MS, fping_bin).await?;
+    Ok(heard.map(|heard| !heard.is_empty()))
+}
+
+/// Whether a scan can ping its addresses with one `fping`, as far as can be told before.
+///
+/// Without raw sockets, which the Helm chart's probes do not have, an `fping` from before 5.2
+/// hears no answer (#16332). The probe's own image has a newer one, but an image of somebody's
+/// own may have Debian's 5.1. It shows that in two seconds when it is asked about this machine
+/// itself, and with the first addresses of a large scan only after a minute.
+pub(super) async fn can_ping_with_fping(
+    privileges: Option<ProcessPrivilegeInfo>,
+    fping_bin: &str,
+) -> bool {
+    if privileges.is_none_or(ProcessPrivilegeInfo::has_effective_net_raw) {
+        return true;
+    }
+    // Any other failure shows at once with the addresses themselves, and is logged there.
+    if hears_itself(fping_bin).await != Ok(Some(false)) {
+        return true;
+    }
+    tracing::info!("This probe's fping hears no answer without raw sockets (the NET_RAW capability), as fping from version 5.2 does, so this scan runs one ping per address.");
+    false
 }
 
 async fn run_fping(

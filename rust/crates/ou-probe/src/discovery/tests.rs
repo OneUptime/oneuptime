@@ -786,6 +786,69 @@ async fn a_scan_asks_with_ping_where_fping_hears_nobody() -> TestResult {
     Ok(())
 }
 
+/// The Helm chart's probes have no raw sockets, without which an older fping hears nobody (#16332).
+#[tokio::test]
+async fn a_probe_without_raw_sockets_asks_fping_about_itself_before_a_scan() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let asked = dir.path().join("asked");
+    let write = |name: &str, answer: &str| -> std::io::Result<String> {
+        let body = format!("tee -a '{}' | {answer}", asked.display());
+        Ok(write_script(dir.path(), name, &body)?
+            .to_string_lossy()
+            .into_owned())
+    };
+    let deaf = write("deaf", "grep nobody")?;
+    let hears = write("hears", "grep -x 127.0.0.1")?;
+    let fails = write("fails", "grep nobody; exit 4")?;
+    let missing = "/nonexistent/fping";
+    let with = |cap_eff| {
+        Some(ProcessPrivilegeInfo {
+            effective_uid: 65532,
+            cap_eff: Some(cap_eff),
+            cap_bnd: Some(cap_eff),
+            no_new_privs: true,
+        })
+    };
+    let net_bind_service = with(1 << 10);
+    let net_raw = with(1 << 13);
+    let was_asked = || std::fs::read_to_string(&asked).unwrap_or_default();
+
+    // It is not used where it does not even hear this machine. What else goes wrong with it, the
+    // addresses of the scan show at once.
+    for (fping, is_used) in [
+        (&*deaf, false),
+        (&hears, true),
+        (&fails, true),
+        (missing, true),
+    ] {
+        let answer = can_ping_with_fping(net_bind_service, fping).await;
+        assert_eq!(answer, is_used, "{fping}");
+    }
+    assert_eq!(was_asked(), "127.0.0.1\n".repeat(3));
+
+    // With raw sockets it hears them, and on a system that tells no rights it may.
+    assert!(can_ping_with_fping(net_raw, &deaf).await);
+    assert!(can_ping_with_fping(None, &deaf).await);
+    assert_eq!(was_asked(), "127.0.0.1\n".repeat(3));
+
+    // A scan by such a probe loses no time on addresses fping cannot hear.
+    std::fs::remove_file(&asked)?;
+    let scan = SubnetScanParams {
+        cidr: "127.0.0.2/32".into(),
+        is_snmp_enabled: false,
+        snmp_configs: Vec::new(),
+        max_concurrency_override: 1,
+        snmp_timeout_ms: 100,
+        fping_bin: deaf,
+        force_ping_unavailable_for_tests: false,
+    };
+    let _ = sweep_subnet(&scan, Arc::default(), |_| {}).await;
+    let has_raw_sockets =
+        current_process_privileges().is_none_or(ProcessPrivilegeInfo::has_effective_net_raw);
+    assert_eq!(was_asked().contains("127.0.0.2"), has_raw_sockets);
+    Ok(())
+}
+
 /// Projects that do not trust each other share the network a probe OneUptime hosts is in.
 #[tokio::test]
 async fn a_hosted_probe_runs_no_discovery_scan() -> TestResult {
