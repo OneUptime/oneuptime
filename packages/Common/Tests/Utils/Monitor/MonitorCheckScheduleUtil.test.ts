@@ -140,6 +140,27 @@ describe("MonitorCheckScheduleUtil cadence", () => {
     );
   });
 
+  it("an interval is worded as how often, not as the times of its cron", () => {
+    /*
+     * A monitor checked every day has a minute of its own in the first hour
+     * of the day (#14333): "at 00:00 (UTC)" would be wrong for nearly all.
+     */
+    for (const [interval, words] of [
+      ["0 * * * *", "Every hour"],
+      ["Every hour", "Every hour"],
+      ["0 0 * * *", "Every day"],
+      ["0 0 * * 0", "Every week"],
+      // These say when, and are kept to it.
+      ["0 9 * * *", "Every day at 09:00 (UTC)"],
+      ["0 0 * * 1", "Every week on Monday at 00:00 (UTC)"],
+    ]) {
+      expect({
+        interval: interval,
+        words: MonitorCheckScheduleUtil.describeInterval(interval),
+      }).toEqual({ interval: interval, words: words });
+    }
+  });
+
   it("grace is max(300, 2 × cadence)", () => {
     expect(MonitorCheckScheduleUtil.getGraceSeconds(60)).toBe(300);
     expect(MonitorCheckScheduleUtil.getGraceSeconds(150)).toBe(300);
@@ -375,20 +396,59 @@ describe("MonitorCheckScheduleUtil schedules with gaps", () => {
       });
     };
 
-    for (const age of [60, 840, 899, 900, 901, 930, 1000, 7200]) {
-      expect({ age: age, freshness: withInterval(age).freshness }).toEqual({
-        age: age,
-        freshness: freshness({ lastResultAt: secondsAgo(age) }).freshness,
-      });
-    }
-
-    // For a result on a run, "overdue by" is the same number too.
-    for (const age of [300, 900, 1200, 7200]) {
+    // Whichever minute the monitor is checked at.
+    for (const age of [60, 300, 840, 899, 900, 901, 930, 1000, 1200, 7200]) {
       expect({ age: age, result: withInterval(age) }).toEqual({
         age: age,
         result: freshness({ lastResultAt: secondsAgo(age) }),
       });
     }
+  });
+
+  /*
+   * Checked every hour, and at 11:40 and 12:40 as that is its own minute
+   * (#14333). Judged by its cron it would be due at 12:00.
+   */
+  it("a monitor is not late before its own minute", () => {
+    const lateness: (data: {
+      lastResultAt: string;
+      now: string;
+      monitoringInterval: string;
+    }) => number = (data: {
+      lastResultAt: string;
+      now: string;
+      monitoringInterval: string;
+    }): number => {
+      return MonitorCheckScheduleUtil.getResultLateness({
+        lastResultAt: new Date(data.lastResultAt),
+        monitoringInterval: data.monitoringInterval,
+        cadenceSeconds: 3600,
+        now: new Date(data.now),
+      }).lateSeconds;
+    };
+
+    expect(
+      lateness({
+        lastResultAt: "2026-09-21T11:40:00.000Z",
+        now: "2026-09-21T12:30:00.000Z",
+        monitoringInterval: "0 * * * *",
+      }),
+    ).toBe(-600);
+    expect(
+      lateness({
+        lastResultAt: "2026-09-21T11:40:00.000Z",
+        now: "2026-09-21T12:50:00.000Z",
+        monitoringInterval: "0 * * * *",
+      }),
+    ).toBe(600);
+    // Every hour, on the hour: it is due then, however late the last one was.
+    expect(
+      lateness({
+        lastResultAt: "2026-09-21T11:40:00.000Z",
+        now: "2026-09-21T12:50:00.000Z",
+        monitoringInterval: "0 0-23 * * *",
+      }),
+    ).toBe(3000);
   });
 
   it("without a readable interval, lateness is the age less one cadence", () => {

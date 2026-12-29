@@ -45,57 +45,36 @@ U kunt [OneUptime Cloud](https://oneuptime.com) gebruiken of OneUptime op uw eig
 - **[Workflows en runbooks](https://oneuptime.com/docs/nl/workflows/index)**: Routinewerk automatiseren, en Jira, ServiceNow en de andere tools koppelen die uw team al gebruikt.
 - **[OneUptime AI](https://oneuptime.com/docs/nl/ai/ai-sre)**: Onderzoekt nieuwe incidenten en waarschuwingen en plaatst een oorzaakanalyse met bronvermelding. Als u herstellen aanzet, kan het een pull request met een fix openen die uw team beoordeelt.
 - **[API, CLI en Terraform](https://oneuptime.com/docs/nl/api-reference/api-reference)**: OneUptime automatiseren vanuit uw scripts en uw CI, en monitoren, statuspagina's en bereikbaarheid als code beheren.
-- **[MCP-server](https://oneuptime.com/docs/nl/ai/mcp-server)** (`https://oneuptime.com/mcp`): Koppel Claude, Cursor, VS Code met GitHub Copilot of een andere client van het Model Context Protocol (MCP), en vraag hem een incident te bekijken, logs en traces op te vragen, een waarschuwing te bevestigen of een monitor in te stellen.
+- **[MCP-server](https://oneuptime.com/docs/nl/ai/mcp-server)** (`https://oneuptime.com/mcp`): Koppel Claude, Cursor, VS Code of een andere MCP-client om incidenten te onderzoeken, logs en traces op te vragen of monitoren te beheren.
 
-Stapsgewijze handleidingen nemen één taak van begin tot eind met u door, in OneUptime Cloud of op uw eigen server: [Weten wanneer uw website of API uitvalt](https://oneuptime.com/docs/nl/guides/website-down), [Opgeroepen worden via telefoon, sms of push](https://oneuptime.com/docs/nl/guides/paging) en [Een statuspagina publiceren](https://oneuptime.com/docs/nl/guides/status-page).
-
-Al het andere staat in de [documentatie](https://oneuptime.com/docs/nl/introduction/getting-started).
+Handleidingen: [Weten wanneer uw website of API uitvalt](https://oneuptime.com/docs/nl/guides/website-down), [Opgeroepen worden via telefoon, sms of push](https://oneuptime.com/docs/nl/guides/paging) en [Een statuspagina publiceren](https://oneuptime.com/docs/nl/guides/status-page). Al het andere staat in de [documentatie](https://oneuptime.com/docs/nl/introduction/getting-started).
 
 ## Aan de slag
 
 ### OneUptime Cloud
 
-[Meld u aan](https://oneuptime.com/accounts/register) en maak een project aan. Een project heeft geen kaart nodig. Met het Free-abonnement vereist het controleren van een website een betaalmethode.
+[Meld u aan](https://oneuptime.com/accounts/register) en maak een project aan.
 
 ### Zelf hosten met Docker Compose
 
-U hebt een Linux-server nodig met minstens 8 GB geheugen. Op een nieuwe Ubuntu-, Debian- of RHEL-server installeert één opdracht Docker, Git en Node.js waar ze ontbreken, vraagt naar het adres waarmee mensen OneUptime openen en start OneUptime:
+Voer op een Linux-server met minstens 8 GB geheugen uit:
 
 ```bash
 curl -fsSL https://oneuptime.com/install.sh | bash
 ```
 
-Of doe het stap voor stap, met Docker, Docker Compose, Git en Node.js geïnstalleerd. Zet in stap 3 de domeinnaam of het IP-adres waarmee mensen OneUptime bereiken in plaats van `<your-address>`, zonder `http://`: dat is `HOST` in `config.env`. Houd `localhost` alleen aan om OneUptime op uw eigen computer uit te proberen.
-
-```bash
-# 1. Clone the release branch
-git clone --depth 1 --single-branch --branch release https://github.com/OneUptime/oneuptime.git
-cd oneuptime
-
-# 2. Create your config
-cp config.example.env config.env
-
-# 3. Set HOST to the address people will use
-sed -i.bak "s/^HOST=.*/HOST=<your-address>/" config.env && rm config.env.bak
-
-# 4. Start everything
-npm start
-```
-
-`npm start` controleert de server, geeft elk geheim in `config.env` een eigen willekeurige waarde en start OneUptime. Wanneer `npm start` **OneUptime is up!** toont, opent u `http://localhost` of het adres van uw server en registreert u zich. Het eerste account wordt de beheerder van de instantie.
-
-Volg daarna de [Handleiding zelf hosten](https://oneuptime.com/docs/nl/installation/self-hosting-guide) via HTTPS, e-mail en sms, tot OneUptime u kan alarmeren. De [Docker Compose-handleiding](https://oneuptime.com/docs/nl/installation/docker-compose) behandelt servergroottes, back-ups en updates.
+Het installatiescript richt vereisten in, vraagt naar uw serveradres en start OneUptime. Zie de [Handleiding zelf hosten](https://oneuptime.com/docs/nl/installation/self-hosting-guide) en de [Docker Compose-handleiding](https://oneuptime.com/docs/nl/installation/docker-compose) voor handmatige installatie, HTTPS, e-mail, back-ups en updates.
 
 ### Kubernetes met Helm
 
-Voor productie op grote schaal, of hoge beschikbaarheid, installeert u de Helm-chart. Zet `host` op de domeinnaam of het IP-adres waarop mensen OneUptime bereiken:
+Voor productie of hoge beschikbaarheid zet u `host` op uw domein of IP-adres:
 
 ```bash
 helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install my-oneuptime oneuptime/oneuptime --set host=oneuptime.example.com
 ```
 
-De [README van de chart](/HelmChart/Public/oneuptime/README.md) behandelt opslag, HTTPS, databases en upgrades.
+Zie de [README van de chart](/HelmChart/Public/oneuptime/README.md) voor opslag, HTTPS, databases en upgrades.
 
 ## Community en Enterprise
 

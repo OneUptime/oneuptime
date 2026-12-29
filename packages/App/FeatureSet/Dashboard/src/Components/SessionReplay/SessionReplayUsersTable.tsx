@@ -876,6 +876,8 @@ const SessionReplayUsersTable: FunctionComponent<
         totalItemsCount={pageSize * (pageNumber - 1) + rows.length}
         itemsOnPage={pageSize}
         hasMore={hasMore}
+        // A page is found by the cursor that the one before it ends on.
+        isSequential={true}
         paginationDataTestId="session-users-pagination"
         onNavigateToPage={(next: number, itemsOnPage: number): void => {
           if (itemsOnPage !== pageSize) {

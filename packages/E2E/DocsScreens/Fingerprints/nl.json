@@ -281,7 +281,7 @@
       "Bij een storing",
       "Als er geen antwoord komt, of het antwoord een fout is, opent OneUptime een incident (Kritiek incident). Voor een statuswijziging moeten beide verbonden sondes het eens zijn.",
       "Wie wordt ingelicht",
-      "Het bereikbaarheidsbeleid \"Standaard bereikbaarheidsbeleid\" roept Ada Lovelace op voor elk nieuw incident en elke nieuwe waarschuwing. Je bent eigenaar van deze monitor, dus je krijgt een e-mail wanneer de status ervan verandert.",
+      "Het bereikbaarheidsbeleid \"Standaard bereikbaarheidsbeleid\" roept Ada Lovelace op voor elk nieuw incident en elke nieuwe waarschuwing. Je bent eigenaar van deze monitor, maar Monitorstatus gewijzigd staat uit in je meldingsinstellingen, dus je ontvangt geen e-mail wanneer de status verandert.",
       "Getest",
       "Ada Lovelace heeft hem na 14 seconden per e-mail bevestigd.",
       "Volgende stappen",

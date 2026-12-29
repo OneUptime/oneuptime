@@ -7,14 +7,25 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  screen,
+  within,
+} from "@testing-library/react";
 import * as React from "react";
 import { ReactElement } from "react";
 import { renderToString } from "react-dom/server";
 import Table from "../../../../UI/Components/Table/Table";
 import Columns from "../../../../UI/Components/Table/Types/Columns";
 import FieldType from "../../../../UI/Components/Types/FieldType";
-import { forgetRememberedTableFits } from "../../../../UI/Components/Table/useTableFit";
+import { TableFitStep } from "../../../../UI/Components/Table/TableFit";
+import useTableFit, {
+  UseTableFitResult,
+  forgetRememberedTableFits,
+} from "../../../../UI/Components/Table/useTableFit";
 import {
   useIsTableColumnDrawn,
   useIsTableColumnFolded,
@@ -23,7 +34,11 @@ import {
   TABLE_CARDS_HEADER_TEST_ID,
   TABLE_CARDS_SORT_TEST_ID,
 } from "../../../../UI/Components/Table/TableCardsHeader";
-import { TABLE_FOLDED_VALUE_TEST_ID } from "../../../../UI/Components/Table/TableFoldedValues";
+import {
+  TABLE_FOLDED_VALUE_TEST_ID,
+  TABLE_FOLDED_VALUE_TITLE_TEST_ID,
+  TABLE_FOLDED_VALUE_WIDTH_THE_COLUMNS_CLASS_NAME,
+} from "../../../../UI/Components/Table/TableFoldedValues";
 import SortOrder from "../../../../Types/BaseDatabase/SortOrder";
 import GenericObject from "../../../../Types/GenericObject";
 import ObjectID from "../../../../Types/ObjectID";
@@ -69,6 +84,7 @@ interface Incident extends GenericObject {
   state: string;
   severity: string;
   owner: string;
+  acknowledgedBy?: string | undefined;
 }
 
 const INCIDENTS: Array<Incident> = [
@@ -195,6 +211,7 @@ afterEach(() => {
 
 interface DrawProps {
   columns?: Columns<Incident> | undefined;
+  data?: Array<Incident> | undefined;
   onSortChanged?:
     | ((sortBy: keyof Incident | null, order: SortOrder) => void)
     | undefined;
@@ -207,7 +224,7 @@ const TableUnderTest: (props: DrawProps) => ReactElement = (
   return (
     <Table<Incident>
       id="incidents"
-      data={INCIDENTS}
+      data={props.data || INCIDENTS}
       columns={props.columns || COLUMNS}
       singularLabel="Incident"
       pluralLabel="Incidents"
@@ -370,6 +387,148 @@ describe("a box 48rem or wider", () => {
 });
 
 /*
+ * A column given to a list that filled its card (#21627): who acknowledged
+ * each incident. It folds before the others do (Column.foldsFirst), so
+ * where there is no room for one more the list keeps every column it had.
+ */
+const WITH_WHO_ACKNOWLEDGED: Columns<Incident> = [
+  ...COLUMNS.slice(0, 3),
+  {
+    key: "acknowledgedBy",
+    title: "Acknowledged By",
+    type: FieldType.Text,
+    hideBelowLargeScreen: true,
+    foldInto: "state",
+    foldsFirst: true,
+    // Under "Investigating" the name needs saying what it is.
+    showTitleWhenFolded: (incident: Incident): boolean => {
+      return incident.state !== "Acknowledged";
+    },
+  },
+  ...COLUMNS.slice(3),
+];
+
+const ACKNOWLEDGED_INCIDENTS: Array<Incident> = [
+  { ...INCIDENTS[0]!, acknowledgedBy: "Grace Hopper" },
+  { ...INCIDENTS[1]!, state: "Acknowledged", acknowledgedBy: "Ada Lovelace" },
+];
+
+const foldedLines: () => Array<string> = (): Array<string> => {
+  return screen
+    .queryAllByTestId(TABLE_FOLDED_VALUE_TEST_ID)
+    .map((line: HTMLElement): string => {
+      return line.textContent || "";
+    });
+};
+
+describe("a list given one more column", () => {
+  test("has it as a column of its own where there is room for it", () => {
+    boxWidth = 1500;
+    columnWidth = 300;
+
+    draw({ columns: WITH_WHO_ACKNOWLEDGED, data: ACKNOWLEDGED_INCIDENTS });
+
+    expect(headerTitles()).toEqual([
+      "Title",
+      "State",
+      "Severity",
+      "Acknowledged By",
+      "Owner",
+    ]);
+    expect(foldedLines()).toEqual([]);
+  });
+
+  test("where there is none, it alone goes under the state: the list keeps the columns it had", () => {
+    // Five columns of 300px are 1500px; the four it had are 1200px.
+    boxWidth = 1300;
+    columnWidth = 300;
+
+    draw({ columns: WITH_WHO_ACKNOWLEDGED, data: ACKNOWLEDGED_INCIDENTS });
+
+    expect(headerTitles()).toEqual(["Title", "State", "Severity", "Owner"]);
+    expect(foldedLines()).toEqual([
+      "Acknowledged ByGrace Hopper",
+      "Acknowledged ByAda Lovelace",
+    ]);
+  });
+
+  test("its name is shown on the rows that ask for it, and heard on every row", () => {
+    boxWidth = 1300;
+    columnWidth = 300;
+
+    draw({ columns: WITH_WHO_ACKNOWLEDGED, data: ACKNOWLEDGED_INCIDENTS });
+
+    const [investigating, acknowledged]: Array<HTMLElement> =
+      screen.getAllByTestId(TABLE_FOLDED_VALUE_TEST_ID);
+
+    expect(
+      within(investigating!).getByTestId(TABLE_FOLDED_VALUE_TITLE_TEST_ID),
+    ).toHaveTextContent("Acknowledged By");
+    // Under "Acknowledged" the name says it by itself.
+    expect(
+      within(acknowledged!).queryByTestId(TABLE_FOLDED_VALUE_TITLE_TEST_ID),
+    ).toBeNull();
+    expect(within(acknowledged!).getByText("Acknowledged By")).toHaveClass(
+      "sr-only",
+    );
+  });
+
+  test("under the state it is as wide as the column, and never widens it", () => {
+    boxWidth = 1300;
+    columnWidth = 300;
+
+    draw({ columns: WITH_WHO_ACKNOWLEDGED, data: ACKNOWLEDGED_INCIDENTS });
+
+    for (const line of screen.getAllByTestId(TABLE_FOLDED_VALUE_TEST_ID)) {
+      expect(line).toHaveClass(
+        ...TABLE_FOLDED_VALUE_WIDTH_THE_COLUMNS_CLASS_NAME.split(" "),
+      );
+    }
+    cleanup();
+
+    // The severity folded beside it wraps in the column, as it always did.
+    boxWidth = 1100;
+    draw({ columns: WITH_WHO_ACKNOWLEDGED, data: ACKNOWLEDGED_INCIDENTS });
+
+    expect(
+      screen
+        .getAllByTestId(TABLE_FOLDED_VALUE_TEST_ID)
+        .map((line: HTMLElement): boolean => {
+          return line.classList.contains("min-w-0");
+        }),
+    ).toEqual([false, true, false, true]);
+  });
+
+  test("narrower still, the others fold as they always did, and it stays right under the state", () => {
+    // The four it had do not fit either.
+    boxWidth = 1100;
+    columnWidth = 300;
+
+    draw({ columns: WITH_WHO_ACKNOWLEDGED, data: ACKNOWLEDGED_INCIDENTS });
+
+    expect(headerTitles()).toEqual(["Title", "State", "Owner"]);
+    expect(foldedLines()).toEqual([
+      "Acknowledged ByGrace Hopper",
+      "SeverityCritical",
+      "Acknowledged ByAda Lovelace",
+      "SeverityMinor",
+    ]);
+  });
+
+  test("a list without it draws just what it drew", () => {
+    boxWidth = 1300;
+    columnWidth = 300;
+    draw();
+    expect(headerTitles()).toEqual(["Title", "State", "Severity", "Owner"]);
+    cleanup();
+
+    boxWidth = 1100;
+    draw();
+    expect(headerTitles()).toEqual(["Title", "State", "Owner"]);
+  });
+});
+
+/*
  * A person's sizing stands: a column they made wider is the width they
  * asked for, and the rows scroll for it, as they did before a table could
  * fold - Affected Resources made wider folded Severity, Duration, Labels
@@ -377,6 +536,57 @@ describe("a box 48rem or wider", () => {
  * went to another column's. A card narrower than 48rem still folds, and
  * draws cards, as any other.
  */
+/*
+ * A table is measured on each frame its size changes, and React draws what a
+ * measurement asked for when it gets to it: two frames can measure the same
+ * drawing. The second was held against the step the first had asked for, so
+ * the alerts list at 1728px went past the step it fits at to the next, on
+ * one visit in four: its severity, duration, labels and owners folded away
+ * for the one column that had to go.
+ */
+describe("a table measured twice before it is drawn anew", () => {
+  const drawFit: () => { current: UseTableFitResult } = (): {
+    current: UseTableFitResult;
+  } => {
+    return renderHook((): UseTableFitResult => {
+      return useTableFit({
+        isPhone: false,
+        boxWidth: 1434,
+        windowWidth: 1728,
+        hasFoldableColumns: true,
+        hasColumnsFoldingFirst: true,
+        columnsKey: "columns",
+      });
+    }).result;
+  };
+
+  test("goes one step on, not two", () => {
+    const fit: { current: UseTableFitResult } = drawFit();
+
+    expect(fit.current.step).toBe(TableFitStep.Rows);
+
+    act(() => {
+      fit.current.onCannotFit({ tightWidth: 1479, boxWidth: 1434 });
+      fit.current.onCannotFit({ tightWidth: 1479, boxWidth: 1434 });
+    });
+
+    expect(fit.current.step).toBe(TableFitStep.FirstFolded);
+  });
+
+  test("and drawn at that step, too wide still, it goes on", () => {
+    const fit: { current: UseTableFitResult } = drawFit();
+
+    act(() => {
+      fit.current.onCannotFit({ tightWidth: 1479, boxWidth: 1434 });
+    });
+    act(() => {
+      fit.current.onCannotFit({ tightWidth: 1455, boxWidth: 1434 });
+    });
+
+    expect(fit.current.step).toBe(TableFitStep.Folded);
+  });
+});
+
 describe("a table whose columns a person sized", () => {
   const PERSON: string = "80000000-0000-4000-8000-000000000001";
 
@@ -415,6 +625,52 @@ describe("a table whose columns a person sized", () => {
       "data-overflowing",
       "true",
     );
+  });
+
+  /*
+   * The person sized the list's columns before it had one more: the list
+   * must not scroll for the one they were given.
+   */
+  test("only the column that folds first folds, and the ones they had stay", () => {
+    keepWidths({ owner: 320 });
+    boxWidth = 1300;
+    columnWidth = 300;
+
+    draw({ columns: WITH_WHO_ACKNOWLEDGED, data: ACKNOWLEDGED_INCIDENTS });
+
+    expect(
+      headerTitles().filter((title: string): boolean => {
+        return title !== "";
+      }),
+    ).toEqual(["Title", "State", "Severity", "Owner"]);
+    expect(foldedLines()).toHaveLength(2);
+    cleanup();
+    forgetRememberedTableFits();
+
+    // Too narrow for those as well: nothing else folds, the rows scroll.
+    boxWidth = 938;
+    draw({ columns: WITH_WHO_ACKNOWLEDGED, data: ACKNOWLEDGED_INCIDENTS });
+
+    expect(
+      headerTitles().filter((title: string): boolean => {
+        return title !== "";
+      }),
+    ).toEqual(["Title", "State", "Severity", "Owner"]);
+    expect(screen.getByTestId("table-scroll")).toHaveAttribute(
+      "data-overflowing",
+      "true",
+    );
+  });
+
+  test("the column that folds first stays too, once they sized it", () => {
+    keepWidths({ acknowledgedBy: 320 });
+    boxWidth = 1300;
+    columnWidth = 300;
+
+    draw({ columns: WITH_WHO_ACKNOWLEDGED, data: ACKNOWLEDGED_INCIDENTS });
+
+    expect(headerTitles()).toContain("Acknowledged By");
+    expect(foldedLines()).toEqual([]);
   });
 
   test("a width kept for a column the table does not draw changes nothing: it folds", () => {

@@ -287,6 +287,9 @@
       "select": "選擇要訂閱的事件類型",
       "selectDescription": "請選擇您想訂閱的事件類型。"
     },
+    "report": {
+      "title": "訂閱可用率報告"
+    },
     "update": {
       "title": "更新訂閱",
       "description": "您可以在此更新訂閱偏好或取消訂閱。",
@@ -560,6 +563,23 @@
   "Completed in the Last {{count}} Days_one": "最近 1 天內已完成",
   "None is planned, and none took place in the last {{count}} days.": "沒有排定的維護，最近 {{count}} 天內也沒有進行過維護。",
   "None is planned, and none took place in the last {{count}} days._one": "沒有排定的維護，最近 1 天內也沒有進行過維護。",
+  "A summary of uptime and incidents, every hour.": "可用率和事件摘要，每小時寄送一次。",
+  "A summary of uptime and incidents, every {{count}} hours.": "可用率和事件摘要，每 {{count}} 小時寄送一次。",
+  "A summary of uptime and incidents, every {{count}} hours._one": "可用率和事件摘要，每 {{count}} 小時寄送一次。",
+  "A summary of uptime and incidents, every day.": "可用率和事件摘要，每天寄送一次。",
+  "A summary of uptime and incidents, every {{count}} days.": "可用率和事件摘要，每 {{count}} 天寄送一次。",
+  "A summary of uptime and incidents, every {{count}} days._one": "可用率和事件摘要，每 {{count}} 天寄送一次。",
+  "A summary of uptime and incidents, every week.": "可用率和事件摘要，每週寄送一次。",
+  "A summary of uptime and incidents, every {{count}} weeks.": "可用率和事件摘要，每 {{count}} 週寄送一次。",
+  "A summary of uptime and incidents, every {{count}} weeks._one": "可用率和事件摘要，每 {{count}} 週寄送一次。",
+  "A summary of uptime and incidents, every month.": "可用率和事件摘要，每月寄送一次。",
+  "A summary of uptime and incidents, every {{count}} months.": "可用率和事件摘要，每 {{count}} 個月寄送一次。",
+  "A summary of uptime and incidents, every {{count}} months._one": "可用率和事件摘要，每 {{count}} 個月寄送一次。",
+  "A summary of uptime and incidents, every year.": "可用率和事件摘要，每年寄送一次。",
+  "A summary of uptime and incidents, every {{count}} years.": "可用率和事件摘要，每 {{count}} 年寄送一次。",
+  "A summary of uptime and incidents, every {{count}} years._one": "可用率和事件摘要，每 {{count}} 年寄送一次。",
+  "The next one is sent on {{date}} and covers {{startDate}} to {{endDate}}.": "下一份將於 {{date}} 寄送，涵蓋 {{startDate}} 至 {{endDate}}。",
+  "The next one is sent on {{date}} and covers {{coveredDate}}.": "下一份將於 {{date}} 寄送，涵蓋 {{coveredDate}}。",
   "serverMessages": {
     "signInToView": "你沒有存取此狀態頁面的權限。請登入後查看。",
     "sessionExpired": "工作階段已過期。請重新登入。",

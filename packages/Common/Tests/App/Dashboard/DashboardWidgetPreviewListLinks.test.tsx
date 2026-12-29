@@ -613,4 +613,72 @@ describe("the network map's sites", () => {
       "/network-sites/view/",
     );
   });
+
+  /*
+   * Sites near each other share a marker, and a press on it opens the list
+   * of them: that stays on the page, so it works in the preview too (#22004).
+   */
+  describe("two at one place", () => {
+    const OTHER_NAME: string = "warehouse-rotterdam";
+
+    beforeEach(() => {
+      listMock.mockResolvedValue({
+        data: [modelRow(NAME), modelRow(OTHER_NAME)],
+        count: 2,
+      });
+    });
+
+    async function openListIn(within: () => HTMLElement): Promise<HTMLElement> {
+      await waitFor(() => {
+        expect(markersIn(within())).toHaveLength(1);
+      });
+
+      const marker: HTMLElement = markersIn(within())[0]!;
+
+      expect(marker).toHaveAttribute("role", "button");
+      fireEvent.click(marker);
+
+      const list: HTMLElement = screen.getByTestId("site-marker-list");
+
+      expect(list).toHaveTextContent(NAME);
+      expect(list).toHaveTextContent(OTHER_NAME);
+
+      return list;
+    }
+
+    test("in the settings' preview their list is their names as words", async () => {
+      openWidgetSettings(componentOf(DashboardComponentType.NetworkMap, "map"));
+
+      const list: HTMLElement = await openListIn(previewBox);
+
+      expect(linksIn(list)).toEqual([]);
+      expect(roleButtonsIn(list)).toEqual([]);
+
+      const name: HTMLElement = screen.getByText(OTHER_NAME);
+
+      for (
+        let element: HTMLElement | null = name;
+        element && element !== list;
+        element = element.parentElement
+      ) {
+        expect(interactiveClassesOf(element)).toEqual([]);
+      }
+
+      fireEvent.click(name);
+
+      expect(navigateSpy).not.toHaveBeenCalled();
+      expect(currentPath()).toBe(BOARD_PATH);
+    });
+
+    test("on the board, out of edit mode, each name in it is a link to the site", async () => {
+      drawWidgetOnBoard(componentOf(DashboardComponentType.NetworkMap, "map"));
+
+      const list: HTMLElement = await openListIn(boardCard);
+
+      expect(linksIn(list)).toHaveLength(2);
+      fireEvent.click(screen.getByText(OTHER_NAME));
+
+      expect(currentPath()).toMatch(/\/network-sites\/view\//);
+    });
+  });
 });

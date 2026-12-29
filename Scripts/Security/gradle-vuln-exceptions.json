@@ -1,0 +1,4 @@
+{
+  "about": "Fixable Android Gradle dependency vulnerabilities accepted until a date (at most 90 days ahead): see Scripts/Security/GradleDependencyAudit.js.",
+  "exceptions": []
+}

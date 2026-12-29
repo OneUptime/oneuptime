@@ -6,7 +6,7 @@ use super::{
     extract_str, root_props, ChronoDuration, DbError, HookCache, HookContext, InteractionProps,
     Map, PgPool, PgRow, UpdateBy, Utc, Uuid, Value,
 };
-use crate::monitoring_interval::{next_check_after, telemetry_next_run_at};
+use crate::monitoring_interval::{next_probe_check_after, telemetry_next_run_at};
 use crate::probe_pending_work;
 use async_trait::async_trait;
 use ou_db_pg::metadata::find_table;
@@ -669,7 +669,7 @@ async fn write_next_check(
     let now = Utc::now();
     if interval.is_some_and(|interval| !interval.trim().is_empty()) {
         let next = interval
-            .and_then(|interval| next_check_after(interval, now))
+            .and_then(|interval| next_probe_check_after(monitor_id, interval, now))
             .unwrap_or(now + ChronoDuration::minutes(1));
         sqlx::query(
             r#"UPDATE "MonitorProbe" SET "nextPingAt" = $2

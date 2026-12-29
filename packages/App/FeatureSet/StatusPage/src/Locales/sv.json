@@ -287,6 +287,9 @@
       "select": "Välj händelsetyper att prenumerera på",
       "selectDescription": "Välj de händelsetyper du vill prenumerera på."
     },
+    "report": {
+      "title": "Prenumerera på drifttidsrapporten"
+    },
     "update": {
       "title": "Uppdatera prenumeration",
       "description": "Du kan uppdatera dina prenumerationsinställningar eller avsluta prenumerationen här.",
@@ -560,6 +563,23 @@
   "Completed in the Last {{count}} Days_one": "Slutfört under det senaste dygnet",
   "None is planned, and none took place in the last {{count}} days.": "Inget är planerat, och inget har ägt rum under de senaste {{count}} dagarna.",
   "None is planned, and none took place in the last {{count}} days._one": "Inget är planerat, och inget har ägt rum under det senaste dygnet.",
+  "A summary of uptime and incidents, every hour.": "En sammanfattning av drifttid och incidenter, varje timme.",
+  "A summary of uptime and incidents, every {{count}} hours.": "En sammanfattning av drifttid och incidenter, var {{count}}:e timme.",
+  "A summary of uptime and incidents, every {{count}} hours._one": "En sammanfattning av drifttid och incidenter, var {{count}}:e timme.",
+  "A summary of uptime and incidents, every day.": "En sammanfattning av drifttid och incidenter, varje dag.",
+  "A summary of uptime and incidents, every {{count}} days.": "En sammanfattning av drifttid och incidenter, var {{count}}:e dag.",
+  "A summary of uptime and incidents, every {{count}} days._one": "En sammanfattning av drifttid och incidenter, var {{count}}:e dag.",
+  "A summary of uptime and incidents, every week.": "En sammanfattning av drifttid och incidenter, varje vecka.",
+  "A summary of uptime and incidents, every {{count}} weeks.": "En sammanfattning av drifttid och incidenter, var {{count}}:e vecka.",
+  "A summary of uptime and incidents, every {{count}} weeks._one": "En sammanfattning av drifttid och incidenter, var {{count}}:e vecka.",
+  "A summary of uptime and incidents, every month.": "En sammanfattning av drifttid och incidenter, varje månad.",
+  "A summary of uptime and incidents, every {{count}} months.": "En sammanfattning av drifttid och incidenter, var {{count}}:e månad.",
+  "A summary of uptime and incidents, every {{count}} months._one": "En sammanfattning av drifttid och incidenter, var {{count}}:e månad.",
+  "A summary of uptime and incidents, every year.": "En sammanfattning av drifttid och incidenter, varje år.",
+  "A summary of uptime and incidents, every {{count}} years.": "En sammanfattning av drifttid och incidenter, vart {{count}}:e år.",
+  "A summary of uptime and incidents, every {{count}} years._one": "En sammanfattning av drifttid och incidenter, vart {{count}}:e år.",
+  "The next one is sent on {{date}} and covers {{startDate}} to {{endDate}}.": "Nästa skickas den {{date}} och omfattar {{startDate}} till {{endDate}}.",
+  "The next one is sent on {{date}} and covers {{coveredDate}}.": "Nästa skickas den {{date}} och omfattar {{coveredDate}}.",
   "serverMessages": {
     "signInToView": "Du har inte åtkomst till den här statussidan. Logga in för att visa den.",
     "sessionExpired": "Sessionen har gått ut. Logga in igen.",

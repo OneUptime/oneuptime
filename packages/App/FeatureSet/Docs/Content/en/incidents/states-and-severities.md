@@ -223,6 +223,7 @@ An incident is acknowledged from the moment it moves into your acknowledged stat
 - **The SLA is marked responded**, at the first such move; moving on through later states keeps that time.
 - **Time to acknowledge runs to that first move** — the incident **Overview**'s stat tile, the **Time to Acknowledge** metric, a measurement that ends when **The incident is acknowledged**, and the MTTA in Slack and Microsoft Teams summaries. An incident moved straight from **Identified** into **Investigating** was acknowledged then; one resolved straight away was acknowledged when it resolved.
 - **An Acknowledged filter** — on a dashboard's incident list widget, say — shows the incidents in your acknowledged state and in any state after it, short of resolved.
+- **The incidents list says who acknowledged it**, in its **Acknowledged By** column or, where the list has no room for it, under the incident's state: whoever made that first move, from the dashboard, the mobile app, a page, Slack or Microsoft Teams. An API key, a workflow or OneUptime itself is named as that. An incident resolved before anybody acknowledged it names the person who resolved it, or nobody when no person did, and one that is open again names nobody. The **Acknowledged By** filter above the list finds the incidents one person acknowledged.
 
 Alerts and episodes follow the same rule, with your alert states.
 

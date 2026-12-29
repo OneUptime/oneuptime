@@ -612,9 +612,9 @@ still on 17, do 17 → 18 first.
 ### Other changes in 19
 
 These change how OneUptime behaves after the upgrade. Read them if you update
-from a Node.js release with queued jobs, run the app on a read-only root file
-system, send RFC 3164 syslog or MySQL or SQL Server connections, script the
-CLI or MCP server, or run the Kubernetes or infrastructure agent.
+from a Node.js release with queued jobs, install with the Helm chart, send
+RFC 3164 syslog or MySQL or SQL Server connections, script the CLI or MCP
+server, or run the Kubernetes or infrastructure agent.
 
 :::details Read the other changes in 19
 - **When you update from a release that ran on Node.js (up to 18.7), let it
@@ -641,15 +641,25 @@ CLI or MCP server, or run the Kubernetes or infrastructure agent.
 - **From 19.0.0, the app keeps the telemetry it accepts on disk until
   ClickHouse has stored it.** Docker Compose gives it a volume for that, and
   on Helm `telemetryWal.volume` decides where each pod keeps it: `disk` by
-  default (an `emptyDir` on the node's disk that survives a container restart),
-  `memory`, `claim`, or `""` (inside the container, where a restart begins an
-  empty log and loses what ClickHouse has not stored yet). In a container whose
-  file system is read-only, as with
-  `app.containerSecurityContext.readOnlyRootFilesystem: true` on Helm, keep a
-  volume (`disk`, `memory` or `claim`) or mount one of your own at the
-  directory that `TELEMETRY_WAL_DIR` names. Without one, the app keeps up to
-  24 MiB of it in memory, says so in its log, and loses what ClickHouse has not
-  stored when the container stops.
+  default (an `emptyDir` on the node's disk that survives a container
+  restart), `memory`, `claim`, or `""` (the pod's `/tmp`). If you run the
+  app's container yourself on a read-only root file system, mount a volume at
+  the directory that `TELEMETRY_WAL_DIR` names. Without one, the app keeps up
+  to 24 MiB of it in memory, says so in its log, and loses what ClickHouse has
+  not stored when the container stops.
+- **From 19.1.0, the Helm chart takes away what its containers do not need.**
+  They run as a user of their own and not as root, gain no rights, keep only
+  the capabilities they use, run under the `RuntimeDefault` seccomp profile on
+  a read-only root file system, and hold no token for the Kubernetes API.
+  PostgreSQL and ClickHouse still start as root, to give their user the data
+  you have: the upgrade restarts the databases once and moves no data. What
+  you set yourself stays as it is. There is something to do only if you added
+  something to these pods: set `automountServiceAccountToken: true` for a
+  container that uses the Kubernetes API, and
+  `<service>.containerSecurityContext.readOnlyRootFilesystem: false` for
+  something that writes into OneUptime's image. `platform.preset: none` brings
+  back the pods of earlier releases. [What each container may do](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#what-each-container-may-do)
+  lists every container.
 - **From 19.0.0, a syslog message whose time names no zone is stored at the
   time it arrives, when the two are more than 5 minutes apart.** That is an
   RFC 3164 message (`Feb  5 17:32:18`) posted to `/syslog/v1/logs`. Up to 18.7
@@ -746,6 +756,13 @@ CLI or MCP server, or run the Kubernetes or infrastructure agent.
   `webhookSecretKey`, a monitor's `incomingRequestSecretKey`, a status page's
   `embeddedOverallStatusToken`. An agent that needs such a field names it in
   `select`.
+- **From 19.1.0, each monitor is checked at its own minute of its interval.**
+  All monitors checked every 15 minutes used to be due at :00, :15, :30 and
+  :45, so a probe had them all to check at once, four times an hour. Checks are
+  now spread over the interval: they stay exactly as far apart, and run less
+  than an hour later than they did. A monitor that has to be checked at exact
+  times keeps them with a cron expression that names them: see [When probes
+  check](/docs/monitor/criteria-and-statuses#when-probes-check).
 :::
 
 ## Upgrading from OneUptime 17 → 18

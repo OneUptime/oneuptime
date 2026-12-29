@@ -14,6 +14,14 @@ import useBulkLabelActions from "Common/UI/Components/BulkUpdate/BulkLabelAction
 import useBulkOwnerActions from "Common/UI/Components/BulkUpdate/BulkOwnerActions";
 import useValueChangeActions from "Common/UI/Components/BulkUpdate/ValueChangeActions";
 import User from "Common/UI/Utils/User";
+import {
+  getAcknowledgedByElement,
+  getAcknowledgedByExportValue,
+} from "../EventView/AcknowledgedBy";
+import {
+  getAcknowledgedByFacet,
+  isStateSayingAcknowledged,
+} from "../EventView/Acknowledger";
 import useEventStateActions from "../EventView/useEventStateActions";
 import { EventStateKind } from "../EventView/EventStateKinds";
 import { isOwnedByViewer } from "../ResourceOwners/OwnedByViewer";
@@ -137,6 +145,7 @@ const AlertEpisodesTable: FunctionComponent<ComponentProps> = (
     ownerTeamModelType: AlertEpisodeOwnerTeam,
     resourceIdField: "alertEpisodeId",
     showLabelsFacet: true,
+    extraFacets: [getAcknowledgedByFacet()],
   });
 
   /*
@@ -395,6 +404,7 @@ const AlertEpisodesTable: FunctionComponent<ComponentProps> = (
                 _id: true,
                 name: true,
                 color: true,
+                isAcknowledgedState: true,
               },
             },
             title: "State",
@@ -454,6 +464,34 @@ const AlertEpisodesTable: FunctionComponent<ComponentProps> = (
               }
 
               return <></>;
+            },
+          },
+          {
+            // Who has it in hand, as the alerts list says it (#21627).
+            field: {
+              acknowledgedByUser: {
+                _id: true,
+                name: true,
+                email: true,
+                profilePictureId: true,
+              },
+              acknowledgedByUserId: true,
+              acknowledgedByActorType: true,
+              acknowledgedAt: true,
+            },
+            title: "Acknowledged By",
+            type: FieldType.Entity,
+            hideBelowLargeScreen: true,
+            foldInto: "currentAlertState",
+            foldsFirst: true,
+            showTitleWhenFolded: (item: AlertEpisode): boolean => {
+              return !isStateSayingAcknowledged(item);
+            },
+            getElement: (item: AlertEpisode): ReactElement => {
+              return getAcknowledgedByElement(item);
+            },
+            getExportValue: (item: AlertEpisode): string => {
+              return getAcknowledgedByExportValue(item, translator);
             },
           },
           {
