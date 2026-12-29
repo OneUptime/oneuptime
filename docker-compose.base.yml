@@ -1046,6 +1046,10 @@ services:
       # disable the 8 GiB uncompressed cache, bound mark caches, and raise
       # max_concurrent_queries to 10000 (matching Helm).
       - ./Clickhouse/config.d/memory-and-concurrency.xml:/etc/clickhouse-server/config.d/memory-and-concurrency.xml
+      # Shutdown drop-in: ClickHouse lets the queries that run end before it
+      # stops, for less than its stop_grace_period above, so that no insert is
+      # cut off and it ends before Docker kills it (#22080).
+      - ./Clickhouse/config.d/shutdown.xml:/etc/clickhouse-server/config.d/shutdown.xml
       # Internal PKI CA drop-in: trusts TRUSTED_CA_CERTIFICATES_FILE when set
       # for S3/Ceph/MinIO backups and cold-tier storage.
       - ./Clickhouse/config.d/trusted-ca.xml:/etc/clickhouse-server/config.d/trusted-ca.xml

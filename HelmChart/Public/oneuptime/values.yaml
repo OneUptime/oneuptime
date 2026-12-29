@@ -1360,7 +1360,8 @@ clickhouse:
       limits:
         memory: 128Mi
   # Grace period (seconds) for ClickHouse to finish in-flight merges and flush
-  # async insert buffers before SIGKILL.
+  # async insert buffers before SIGKILL. It waits three quarters of it for the
+  # queries that run, unless configuration below sets shutdown_wait_unfinished.
   terminationGracePeriodSeconds: 120
   # Optional hot/cold tiered storage to S3, GCS, or Azure Blob Storage.
   # Keeps hot recent data on the local PVC and transparently moves older parts
@@ -1675,7 +1676,9 @@ clickhouseOperator:
     podSecurityContext: {}
     containerSecurityContext: {}
     # Grace period (seconds) for ClickHouse pods to finish in-flight merges and
-    # flush async inserts cleanly before SIGKILL.
+    # flush async inserts cleanly before SIGKILL. They wait three quarters of it
+    # for the queries that run, unless settings below set
+    # shutdown_wait_unfinished.
     terminationGracePeriodSeconds: 120
     # Optional dedicated ClickHouse read-replica endpoint (CLICKHOUSE_READ_HOST /
     # CLICKHOUSE_READ_PORT) for routing heavy dashboard/query reads separately

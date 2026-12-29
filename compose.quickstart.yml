@@ -1037,6 +1037,8 @@ services:
         target: /etc/clickhouse-server/config.d/system-log-ttl.xml
       - source: clickhouse_memory_and_concurrency
         target: /etc/clickhouse-server/config.d/memory-and-concurrency.xml
+      - source: clickhouse_shutdown
+        target: /etc/clickhouse-server/config.d/shutdown.xml
       - source: clickhouse_distributed_insert_tuning
         target: /etc/clickhouse-server/users.d/distributed-insert-tuning.xml
     # The server's own /ping over HTTP plus the embedded Keeper's /ready
@@ -1496,6 +1498,14 @@ configs:
           <uncompressed_cache_size>0</uncompressed_cache_size>
           <mark_cache_size from_env="CLICKHOUSE_MARK_CACHE_SIZE" replace="1">536870912</mark_cache_size>
           <index_mark_cache_size from_env="CLICKHOUSE_INDEX_MARK_CACHE_SIZE" replace="1">268435456</index_mark_cache_size>
+      </clickhouse>
+
+  clickhouse_shutdown:
+    content: |
+      <?xml version="1.0"?>
+      <clickhouse>
+          <shutdown_wait_unfinished>45</shutdown_wait_unfinished>
+          <shutdown_wait_unfinished_queries>1</shutdown_wait_unfinished_queries>
       </clickhouse>
 
   clickhouse_distributed_insert_tuning:

@@ -40,6 +40,20 @@ data:
             </default>
         </profiles>
     </clickhouse>
+  # How ClickHouse stops: it lets the queries that run end, for less than the
+  # pod's grace period. By default it cancels them, so each stop answered the
+  # insert of telemetry that ran with an error, and OneUptime sent its rows
+  # again: Clickhouse/config.d/shutdown.xml, Docker Compose's, says when they
+  # are there twice then (#22080). A file of its own, read before
+  # clickhouse.configuration (custom.xml), so that it holds for a configuration
+  # of your own too, and a value you set there wins. clickhouse-altinity-chi.yaml
+  # sets the same.
+  shutdown.xml: |
+    <?xml version="1.0"?>
+    <clickhouse>
+        <shutdown_wait_unfinished>{{ include "oneuptime.clickhouse.shutdownWaitSeconds" (dict "ServiceValue" .Values.clickhouse.terminationGracePeriodSeconds) }}</shutdown_wait_unfinished>
+        <shutdown_wait_unfinished_queries>1</shutdown_wait_unfinished_queries>
+    </clickhouse>
 {{- if (.Values.clickhouse.tieredStorage).enabled }}
   tiered-storage.xml: |
     <?xml version="1.0"?>

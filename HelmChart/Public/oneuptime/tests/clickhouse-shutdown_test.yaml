@@ -1,0 +1,110 @@
+suite: how ClickHouse stops (#22080)
+# ClickHouse lets the queries that run end when it stops, for three quarters of
+# its pod's grace period: no insert is cut off, and it ends before Kubernetes
+# kills it. Its own defaults cancel them and wait for 120 seconds, the whole of
+# the chart's grace period. Docker Compose's file is Clickhouse/config.d/shutdown.xml
+# (Tests/Ops/ClickhouseShutdown.test.js).
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  - it: lets the built-in ClickHouse's queries end for three quarters of the grace period
+    templates:
+      - templates/clickhouse-configmap.yaml
+      - templates/clickhouse-statefulset.yaml
+    asserts:
+      - template: templates/clickhouse-statefulset.yaml
+        equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 120
+      - template: templates/clickhouse-configmap.yaml
+        matchRegex:
+          path: data["shutdown.xml"]
+          pattern: '<shutdown_wait_unfinished>90</shutdown_wait_unfinished>'
+      - template: templates/clickhouse-configmap.yaml
+        matchRegex:
+          path: data["shutdown.xml"]
+          pattern: '<shutdown_wait_unfinished_queries>1</shutdown_wait_unfinished_queries>'
+      # Before custom.xml, clickhouse.configuration, so that a value set there wins.
+      - template: templates/clickhouse-statefulset.yaml
+        contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: clickhouse-config-template
+            mountPath: /etc/clickhouse-server/config.d/00-shutdown.xml
+            subPath: shutdown.xml
+
+  - it: follows a grace period of your own
+    templates:
+      - templates/clickhouse-configmap.yaml
+    set:
+      clickhouse.terminationGracePeriodSeconds: 50
+    asserts:
+      - matchRegex:
+          path: data["shutdown.xml"]
+          pattern: '<shutdown_wait_unfinished>37</shutdown_wait_unfinished>'
+
+  - it: waits for nothing without a grace period
+    templates:
+      - templates/clickhouse-configmap.yaml
+    set:
+      clickhouse.terminationGracePeriodSeconds: 0
+    asserts:
+      - matchRegex:
+          path: data["shutdown.xml"]
+          pattern: '<shutdown_wait_unfinished>0</shutdown_wait_unfinished>'
+
+  - it: holds for a configuration of your own too
+    templates:
+      - templates/clickhouse-configmap.yaml
+    set:
+      clickhouse.configuration: "<clickhouse><http_port>8123</http_port></clickhouse>"
+    asserts:
+      - notMatchRegex:
+          path: data["config.xml"]
+          pattern: 'shutdown_wait'
+      - matchRegex:
+          path: data["shutdown.xml"]
+          pattern: '<shutdown_wait_unfinished>90</shutdown_wait_unfinished>'
+
+  - it: lets the queries of the Altinity operator's ClickHouse end too
+    templates:
+      - templates/clickhouse-altinity-chi.yaml
+    set:
+      clickhouseOperator.altinity.enabled: true
+    asserts:
+      - equal:
+          path: spec.templates.podTemplates[0].spec.terminationGracePeriodSeconds
+          value: 120
+      - equal:
+          path: spec.configuration.settings.shutdown_wait_unfinished
+          value: "90"
+      - equal:
+          path: spec.configuration.settings.shutdown_wait_unfinished_queries
+          value: "1"
+
+  - it: follows the operator's own grace period
+    templates:
+      - templates/clickhouse-altinity-chi.yaml
+    set:
+      clickhouseOperator.altinity.enabled: true
+      clickhouseOperator.altinity.terminationGracePeriodSeconds: 300
+    asserts:
+      - equal:
+          path: spec.configuration.settings.shutdown_wait_unfinished
+          value: "225"
+
+  - it: leaves the operator's settings that you set as they are
+    templates:
+      - templates/clickhouse-altinity-chi.yaml
+    set:
+      clickhouseOperator.altinity.enabled: true
+      clickhouseOperator.altinity.settings.shutdown_wait_unfinished: "20"
+      clickhouseOperator.altinity.settings.shutdown_wait_unfinished_queries: "0"
+    asserts:
+      - equal:
+          path: spec.configuration.settings.shutdown_wait_unfinished
+          value: "20"
+      - equal:
+          path: spec.configuration.settings.shutdown_wait_unfinished_queries
+          value: "0"
