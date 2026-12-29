@@ -356,13 +356,17 @@ describe("Navbar", () => {
       window.localStorage.clear();
     });
 
-    // Drawn a moment later, it would push the whole page down.
-    it("has its bar in the first frame of a page", () => {
+    function setWindowWidth(width: number): void {
       Object.defineProperty(window, "innerWidth", {
         configurable: true,
         writable: true,
-        value: 375,
+        value: width,
       });
+    }
+
+    // Drawn a moment later, it would push the whole page down.
+    it("has its bar in the first frame of a page", () => {
+      setWindowWidth(375);
 
       const page: HTMLElement = firstFrameOf(
         <Navbar items={[home]} moreMenuItems={products} />,
@@ -371,6 +375,27 @@ describe("Navbar", () => {
       expect(within(page).getByTestId("mobile-nav-toggle")).toBeInstanceOf(
         HTMLElement,
       );
+    });
+
+    it("comes and goes as the phone is turned, or the window made narrower", () => {
+      setWindowWidth(375);
+      render(<Navbar items={[home]} moreMenuItems={products} />);
+
+      for (const [width, isPhoneBar] of [
+        [812, false],
+        [375, true],
+        [1280, false],
+      ] as Array<[number, boolean]>) {
+        setWindowWidth(width);
+        fireEvent(window, new Event("resize"));
+
+        expect(screen.queryAllByTestId("mobile-nav-toggle")).toHaveLength(
+          isPhoneBar ? 1 : 0,
+        );
+        expect(screen.queryAllByTestId("nav-children")).toHaveLength(
+          isPhoneBar ? 0 : 1,
+        );
+      }
     });
 
     /*

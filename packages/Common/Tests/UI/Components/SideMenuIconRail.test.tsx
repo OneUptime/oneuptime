@@ -61,6 +61,8 @@ import { firstFrameOf } from "../../Helpers/FirstFrame";
 
 const DESKTOP_WIDTH: number = 1280;
 const PHONE_WIDTH: number = 375;
+// The same phone on its side, which has room for the wide screen's menu.
+const TURNED_PHONE_WIDTH: number = 812;
 
 const ALERTS_MENU: Array<SideMenuSectionProps> = [
   {
@@ -148,6 +150,11 @@ function setViewportWidth(width: number): void {
     writable: true,
     value: width,
   });
+}
+
+function resizeTo(width: number): void {
+  setViewportWidth(width);
+  fireEvent(window, new Event("resize"));
 }
 
 function menu(): HTMLElement {
@@ -835,6 +842,37 @@ describe("the first frame of a page", () => {
 });
 
 describe("a phone", () => {
+  test("has the wide screen's menu while it is turned on its side", () => {
+    setViewportWidth(PHONE_WIDTH);
+    render(<SideMenu sections={ALERTS_MENU} />);
+    expect(screen.queryByRole("navigation")).toBeNull();
+
+    resizeTo(TURNED_PHONE_WIDTH);
+    expect(titles()).toEqual([
+      "All Alerts",
+      "Active Alerts",
+      "All Episodes",
+      "Active Episodes",
+    ]);
+    expect(screen.queryByTestId("mobile-sidemenu-toggle")).toBeNull();
+
+    resizeTo(PHONE_WIDTH);
+    expect(screen.getByTestId("mobile-sidemenu-toggle")).toBeInTheDocument();
+    expect(screen.queryByRole("navigation")).toBeNull();
+  });
+
+  test("is what a narrow window gets, and a wide one has its icons back", () => {
+    renderCollapsed(<SideMenu sections={ALERTS_MENU} />);
+
+    resizeTo(PHONE_WIDTH);
+    expect(screen.getByTestId("mobile-sidemenu-toggle")).toBeInTheDocument();
+    expect(screen.queryByRole("navigation")).toBeNull();
+
+    resizeTo(DESKTOP_WIDTH);
+    expect(isCollapsed()).toBe(true);
+    expect(entry("Active Alerts 1,517")).toBeInTheDocument();
+  });
+
   test("counts nothing until its menu is opened", async () => {
     const count: SpyInstance<typeof ModelAPI.count> = jest
       .spyOn(ModelAPI, "count")
