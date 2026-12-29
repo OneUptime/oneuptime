@@ -4,7 +4,7 @@ import path from "path";
 import { expectNoAxeViolations } from "../SuiteHelpers/Axe";
 import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
-import { contrastOf } from "../SuiteHelpers/Popups";
+import { contrastOf, luminanceOf } from "../SuiteHelpers/Popups";
 
 /*
  * Whose page it is, once the page's title has scrolled away (#16337), in a
@@ -504,30 +504,45 @@ test.describe("whose page it is, in the top bar", () => {
 
       await expectNameWhole(page, what);
 
-      const colors: { text: string; behind: string } = await nameInTheBar(
-        page,
-      ).evaluate((element: Element): { text: string; behind: string } => {
-        let at: Element | null = element;
-        let behind: string = "rgb(255, 255, 255)";
+      const colors: { words: Array<string>; behind: string } =
+        await nameInTheBar(page).evaluate(
+          (element: Element): { words: Array<string>; behind: string } => {
+            let at: Element | null = element;
+            let behind: string = "rgb(255, 255, 255)";
 
-        while (at) {
-          const color: string = window.getComputedStyle(at).backgroundColor;
+            while (at) {
+              const color: string = window.getComputedStyle(at).backgroundColor;
 
-          if (color !== "rgba(0, 0, 0, 0)" && color !== "transparent") {
-            behind = color;
-            break;
-          }
+              if (color !== "rgba(0, 0, 0, 0)" && color !== "transparent") {
+                behind = color;
+                break;
+              }
 
-          at = at.parentElement;
-        }
+              at = at.parentElement;
+            }
 
-        return { text: window.getComputedStyle(element).color, behind: behind };
-      });
+            return {
+              // The name, and what it is a name of before it.
+              words: [element, ...Array.from(element.children)].map(
+                (part: Element): string => {
+                  return window.getComputedStyle(part).color;
+                },
+              ),
+              behind: behind,
+            };
+          },
+        );
 
-      expect(
-        contrastOf(colors.text, colors.behind),
-        what,
-      ).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST);
+      // Measured on a page as dark, or as light, as it was asked to be.
+      expect(luminanceOf(colors.behind) < 0.1, `${what}: the bar is dark`).toBe(
+        theme === "dark",
+      );
+
+      for (const color of colors.words) {
+        expect(contrastOf(color, colors.behind), what).toBeGreaterThanOrEqual(
+          MIN_TEXT_CONTRAST,
+        );
+      }
 
       if (lang === "fa") {
         // After the product, which in Persian is to its left.
