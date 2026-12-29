@@ -106,6 +106,11 @@ const DARK_CLASSES: [&str; 6] = [
     "st-ReportDown",
 ];
 
+/// How the uptime report writes the count of a group's resources, and how Node wrote it: in a grey
+/// that could not be read on the grey of the group's own row (#12474).
+const GROUP_COUNT: &str = "color:#475569;text-transform:uppercase;letter-spacing:0.4px;";
+const NODES_GROUP_COUNT: &str = "color:#64748b;text-transform:uppercase;letter-spacing:0.4px;";
+
 /// Whether `email` is what Node rendered for `case`: its subject, and its body whole
 /// or by its length and SHA-256.
 fn renders_as_node(
@@ -122,6 +127,7 @@ fn renders_as_node(
     for class in DARK_CLASSES {
         body = body.replace(&format!(r#" class="{class}""#), "");
     }
+    body = body.replace(GROUP_COUNT, NODES_GROUP_COUNT);
     let subject = email.subject.replace(EmailLogo::data_url(), placeholder);
     let same_body = match case["body"].as_str() {
         Some(expected) => body == expected,

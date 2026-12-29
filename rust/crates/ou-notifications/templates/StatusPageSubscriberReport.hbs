@@ -145,7 +145,7 @@
             {{#if this.isGroup}}
             <tr class="st-ReportGroup" bgcolor="#f1f5f9" style="background-color:#f1f5f9;">
               <td align="{{emailStart}}" style="padding:14px 10px;border-top:1px solid #e2e8f0;font-size:14px;line-height:22px;color:#0f172a;font-weight:700;">
-                <div class="st-ReportName st-ReportIndent" style="margin-{{emailStart}}:{{this.indentInPixels}}px;">{{#if @root.isEmailRightToLeft}}<span{{{emailValueDirAttribute this.name}}}>{{this.name}}</span>{{else}}{{this.name}}{{/if}}<span class="st-ReportNote" style="font-size:11px;font-weight:600;color:#64748b;text-transform:uppercase;letter-spacing:0.4px;"> &middot; {{tp "{{count}} resource" "{{count}} resources" this.totalResources}}</span></div>
+                <div class="st-ReportName st-ReportIndent" style="margin-{{emailStart}}:{{this.indentInPixels}}px;">{{#if @root.isEmailRightToLeft}}<span{{{emailValueDirAttribute this.name}}}>{{this.name}}</span>{{else}}{{this.name}}{{/if}}<span class="st-ReportNote" style="font-size:11px;font-weight:600;color:#475569;text-transform:uppercase;letter-spacing:0.4px;"> &middot; {{tp "{{count}} resource" "{{count}} resources" this.totalResources}}</span></div>
               </td>
               <td align="{{emailEnd}}" style="padding:14px 10px;border-top:1px solid #e2e8f0;font-size:14px;line-height:22px;color:#0f172a;font-weight:700;text-align:{{emailEnd}};">{{this.uptimePercentAsString}}</td>
               <td align="{{emailEnd}}" style="padding:14px 10px;border-top:1px solid #e2e8f0;font-size:14px;line-height:22px;color:#0f172a;font-weight:600;text-align:{{emailEnd}};">{{this.downtimeInHoursAndMinutes}}</td>

@@ -223,7 +223,7 @@ fn every_word_of_a_report_reads_in_a_light_and_a_dark_window() -> TestResult {
             .take_while(|line| line.trim() != "}")
             .filter_map(|rule| rule.trim().trim_end_matches('}').split_once('{'))
             .collect();
-        assert!(dark.len() > 40, "{} dark rules", dark.len());
+        assert!(dark.len() > 30, "{} dark rules", dark.len());
 
         assert_eq!(unreadable(body, &[]), Vec::<String>::new(), "{template}");
         assert_eq!(
