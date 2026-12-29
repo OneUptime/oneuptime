@@ -5,6 +5,7 @@ import ObjectID from "../../ObjectID";
 import Dictionary from "../../Dictionary";
 import { DictionaryEntryValue } from "../../../UI/Components/Dictionary/DictionaryFilterOperator";
 import DashboardComponentType from "../DashboardComponentType";
+import { DashboardValueMappings } from "../DashboardValueMapping";
 import BaseComponent from "./DashboardBaseComponent";
 
 export enum TableReduce {
@@ -94,6 +95,11 @@ export interface TableColumn {
    * the critical one (issue #5231). Left out, the column is not colored.
    */
   thresholds?: TableColumnThresholds | undefined;
+  /*
+   * The words and the colors its values show as (issue #22006), compared as
+   * the cell shows them. A mapping wins over a threshold.
+   */
+  valueMappings?: DashboardValueMappings | undefined;
 }
 
 export interface TableGroupByAttribute {
