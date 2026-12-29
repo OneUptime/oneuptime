@@ -12,6 +12,9 @@
  *
  *   ?estate=    busy (default) | calm | new | large | standby (Data.js)
  *   ?collector= disconnected: the agent stopped reporting three days ago
+ *   ?problems=  what the vCenter's agent or probe tells of the alarms and
+ *               configuration issues vCenter reports (Data.js): counts
+ *               (default) | agent | probe | old-probe
  *   ?alerts=    none (default) | some (two host alerts on) | all | denied
  *               (the role may not read monitors)
  *   ?open=      0 | 1 (default: an incident on esx03, an alert on
@@ -103,6 +106,11 @@ const ESTATE = ["calm", "new", "large", "standby"].includes(
   : "busy";
 const COLLECTOR =
   params.get("collector") === "disconnected" ? "disconnected" : "connected";
+const PROBLEMS = ["agent", "probe", "old-probe"].includes(
+  params.get("problems"),
+)
+  ? params.get("problems")
+  : "counts";
 const ALERTS = ["some", "all", "denied"].includes(params.get("alerts"))
   ? params.get("alerts")
   : "none";
@@ -138,7 +146,10 @@ const project = Object.assign(new Project(), {
   name: "Acme Virtualization",
 });
 
-const estate = buildEstate({ estate: ESTATE, collector: COLLECTOR }, LOADED_AT);
+const estate = buildEstate(
+  { estate: ESTATE, collector: COLLECTOR, problems: PROBLEMS },
+  LOADED_AT,
+);
 
 /*
  * ---------------------------------------------------------------------------
@@ -328,6 +339,7 @@ const fixture = {
   scenario: {
     estate: ESTATE,
     collector: COLLECTOR,
+    problems: PROBLEMS,
     alerts: ALERTS,
     open: OPEN,
     fail: FAIL,
