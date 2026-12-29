@@ -89,9 +89,9 @@ const NAMED_LIKE_A_WORD: ScheduleOverrideScope = onPolicy(
 
 let picked: Array<string> = [];
 
-const Host: FunctionComponent<{ scopes: Array<ScheduleOverrideScope> }> = (props: {
+const Host: FunctionComponent<{
   scopes: Array<ScheduleOverrideScope>;
-}): ReactElement => {
+}> = (props: { scopes: Array<ScheduleOverrideScope> }): ReactElement => {
   const [selected, setSelected] = useState<ScheduleOverrideScope>(
     props.scopes[0]!,
   );
@@ -218,18 +218,15 @@ describe("Applies to", () => {
       scope: NAMED_LIKE_A_WORD,
       says: "This schedule",
     },
-  ])("only $what allowed: it is said, with nothing to pick", async ({
-    scope,
-    says,
-  }: {
-    scope: ScheduleOverrideScope;
-    says: string;
-  }) => {
-    await renderPicker([scope]);
+  ])(
+    "only $what allowed: it is said, with nothing to pick",
+    async ({ scope, says }: { scope: ScheduleOverrideScope; says: string }) => {
+      await renderPicker([scope]);
 
-    expect(
-      screen.getByTestId("schedule-override-scope-only").textContent,
-    ).toBe(says);
-    expect(screen.queryByRole("combobox")).toBeNull();
-  });
+      expect(
+        screen.getByTestId("schedule-override-scope-only").textContent,
+      ).toBe(says);
+      expect(screen.queryByRole("combobox")).toBeNull();
+    },
+  );
 });

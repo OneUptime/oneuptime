@@ -1,11 +1,5 @@
 import "@testing-library/jest-dom";
-import {
-  act,
-  cleanup,
-  render,
-  screen,
-  waitFor,
-} from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import React, { FunctionComponent, ReactElement } from "react";
 import {
   afterEach,
@@ -376,24 +370,23 @@ describe("for somebody whose permission covers only some schedules and policies"
         getListMock.mockRejectedValue(new Error("no answer"));
       },
     },
-  ])("$what: it stays locked, for nothing here guesses", async ({
-    fail,
-  }: {
-    fail: () => void;
-  }) => {
-    onSomeOnly();
-    fail();
+  ])(
+    "$what: it stays locked, for nothing here guesses",
+    async ({ fail }: { fail: () => void }) => {
+      onSomeOnly();
+      fail();
 
-    render(<Host scheduleId={SECONDARY} />);
+      render(<Host scheduleId={SECONDARY} />);
 
-    await waitFor(() => {
-      expect(now()).toEqual({
-        scopes: [],
-        lockedReason: REASON,
-        isAsking: false,
+      await waitFor(() => {
+        expect(now()).toEqual({
+          scopes: [],
+          lockedReason: REASON,
+          isAsking: false,
+        });
       });
-    });
-  });
+    },
+  );
 
   test("permissions that land after the page ask then: what was offered before is not kept", async () => {
     anywhere();

@@ -161,7 +161,8 @@ export default class UserOverrideUtil {
       isFor(
         override.onCallDutyPolicyScheduleId,
         context?.currentOnCallDutyPolicyScheduleId,
-      ) && isFor(override.onCallDutyPolicyId, context?.currentOnCallDutyPolicyId)
+      ) &&
+      isFor(override.onCallDutyPolicyId, context?.currentOnCallDutyPolicyId)
     );
   }
 

@@ -110,7 +110,11 @@ describe("what is offered", () => {
           { ...PAYMENTS, id: PAYMENTS.id.toUpperCase() },
         ]),
       ),
-    ).toEqual([UserOverrideScope.Schedule, UserOverrideScope.Global, "Payments"]);
+    ).toEqual([
+      UserOverrideScope.Schedule,
+      UserOverrideScope.Global,
+      "Payments",
+    ]);
   });
 
   test("a schedule no policy uses can still be covered: on itself, or everywhere", () => {
@@ -160,15 +164,18 @@ describe("what is offered", () => {
       access: { global: true },
       offers: [UserOverrideScope.Global],
     },
-  ])("to somebody the server lets add on $may", ({
-    access,
-    offers,
-  }: {
-    access: Partial<UserOverrideAddAccess>;
-    offers: Array<string>;
-  }) => {
-    expect(offered(scopesFor(access))).toEqual(offers);
-  });
+  ])(
+    "to somebody the server lets add on $may",
+    ({
+      access,
+      offers,
+    }: {
+      access: Partial<UserOverrideAddAccess>;
+      offers: Array<string>;
+    }) => {
+      expect(offered(scopesFor(access))).toEqual(offers);
+    },
+  );
 });
 
 describe("what a scope is saved for", () => {
@@ -255,27 +262,28 @@ describe("what a scope says of itself", () => {
     DASHBOARD_LANGUAGES.filter((language: string): boolean => {
       return language !== "en";
     }),
-  )("%s: every choice and what it says is worded in the language", (
-    language: string,
-  ) => {
-    const words: Record<string, string> = readDashboardLocale(language);
+  )(
+    "%s: every choice and what it says is worded in the language",
+    (language: string) => {
+      const words: Record<string, string> = readDashboardLocale(language);
 
-    for (const key of [
-      SCHEDULE_OVERRIDE_THIS_SCHEDULE_LABEL,
-      SCHEDULE_OVERRIDE_ALL_POLICIES_LABEL,
-      SCHEDULE_OVERRIDE_ON_SCHEDULE_TEXT,
-      SCHEDULE_OVERRIDE_EVERYWHERE_TEXT,
-      SCHEDULE_OVERRIDE_ON_POLICY_TEXT,
-    ]) {
-      expect({
-        key: key,
-        worded: isWordedInDashboardLocale(key, language),
-        placeholders: placeholdersOf(words[key] || ""),
-      }).toEqual({
-        key: key,
-        worded: true,
-        placeholders: placeholdersOf(key),
-      });
-    }
-  });
+      for (const key of [
+        SCHEDULE_OVERRIDE_THIS_SCHEDULE_LABEL,
+        SCHEDULE_OVERRIDE_ALL_POLICIES_LABEL,
+        SCHEDULE_OVERRIDE_ON_SCHEDULE_TEXT,
+        SCHEDULE_OVERRIDE_EVERYWHERE_TEXT,
+        SCHEDULE_OVERRIDE_ON_POLICY_TEXT,
+      ]) {
+        expect({
+          key: key,
+          worded: isWordedInDashboardLocale(key, language),
+          placeholders: placeholdersOf(words[key] || ""),
+        }).toEqual({
+          key: key,
+          worded: true,
+          placeholders: placeholdersOf(key),
+        });
+      }
+    },
+  );
 });

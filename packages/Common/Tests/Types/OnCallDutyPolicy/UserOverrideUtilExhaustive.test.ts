@@ -173,9 +173,15 @@ describe("isOverrideApplicable: global vs policy-scoped vs schedule-scoped vs no
       ...window,
       policyId: null,
     });
-    expect(UserOverrideUtil.isOverrideApplicable(ov, onPolicy("policy-1"))).toBe(true);
-    expect(UserOverrideUtil.isOverrideApplicable(ov, onPolicy(undefined))).toBe(true);
-    expect(UserOverrideUtil.isOverrideApplicable(ov, onPolicy(null))).toBe(true);
+    expect(
+      UserOverrideUtil.isOverrideApplicable(ov, onPolicy("policy-1")),
+    ).toBe(true);
+    expect(UserOverrideUtil.isOverrideApplicable(ov, onPolicy(undefined))).toBe(
+      true,
+    );
+    expect(UserOverrideUtil.isOverrideApplicable(ov, onPolicy(null))).toBe(
+      true,
+    );
     expect(UserOverrideUtil.isOverrideApplicable(ov, onPolicy(""))).toBe(true);
   });
 
@@ -187,8 +193,12 @@ describe("isOverrideApplicable: global vs policy-scoped vs schedule-scoped vs no
       endsAt: window.endsAt,
       // onCallDutyPolicyId omitted entirely -> undefined -> global
     };
-    expect(UserOverrideUtil.isOverrideApplicable(ov, onPolicy("policy-1"))).toBe(true);
-    expect(UserOverrideUtil.isOverrideApplicable(ov, onPolicy(undefined))).toBe(true);
+    expect(
+      UserOverrideUtil.isOverrideApplicable(ov, onPolicy("policy-1")),
+    ).toBe(true);
+    expect(UserOverrideUtil.isOverrideApplicable(ov, onPolicy(undefined))).toBe(
+      true,
+    );
   });
 
   test("policy-scoped override applies ONLY to the matching policy", () => {
@@ -198,8 +208,12 @@ describe("isOverrideApplicable: global vs policy-scoped vs schedule-scoped vs no
       ...window,
       policyId: "policy-1",
     });
-    expect(UserOverrideUtil.isOverrideApplicable(ov, onPolicy("policy-1"))).toBe(true);
-    expect(UserOverrideUtil.isOverrideApplicable(ov, onPolicy("policy-2"))).toBe(false);
+    expect(
+      UserOverrideUtil.isOverrideApplicable(ov, onPolicy("policy-1")),
+    ).toBe(true);
+    expect(
+      UserOverrideUtil.isOverrideApplicable(ov, onPolicy("policy-2")),
+    ).toBe(false);
   });
 
   test("policy-scoped override does NOT apply when caller has no policy context", () => {
@@ -209,8 +223,12 @@ describe("isOverrideApplicable: global vs policy-scoped vs schedule-scoped vs no
       ...window,
       policyId: "policy-1",
     });
-    expect(UserOverrideUtil.isOverrideApplicable(ov, onPolicy(undefined))).toBe(false);
-    expect(UserOverrideUtil.isOverrideApplicable(ov, onPolicy(null))).toBe(false);
+    expect(UserOverrideUtil.isOverrideApplicable(ov, onPolicy(undefined))).toBe(
+      false,
+    );
+    expect(UserOverrideUtil.isOverrideApplicable(ov, onPolicy(null))).toBe(
+      false,
+    );
     expect(UserOverrideUtil.isOverrideApplicable(ov, onPolicy(""))).toBe(false);
   });
 
@@ -225,8 +243,12 @@ describe("isOverrideApplicable: global vs policy-scoped vs schedule-scoped vs no
       ...window,
       policyId: "",
     });
-    expect(UserOverrideUtil.isOverrideApplicable(ov, onPolicy(undefined))).toBe(true);
-    expect(UserOverrideUtil.isOverrideApplicable(ov, onPolicy("policy-1"))).toBe(true);
+    expect(UserOverrideUtil.isOverrideApplicable(ov, onPolicy(undefined))).toBe(
+      true,
+    );
+    expect(
+      UserOverrideUtil.isOverrideApplicable(ov, onPolicy("policy-1")),
+    ).toBe(true);
   });
 
   // #16273: for one schedule, whichever policy pages it.
@@ -264,7 +286,9 @@ describe("isOverrideApplicable: global vs policy-scoped vs schedule-scoped vs no
 
     expect(UserOverrideUtil.isOverrideApplicable(ov)).toBe(false);
     expect(UserOverrideUtil.isOverrideApplicable(ov, {})).toBe(false);
-    expect(UserOverrideUtil.isOverrideApplicable(ov, onPolicy("policy-1"))).toBe(false);
+    expect(
+      UserOverrideUtil.isOverrideApplicable(ov, onPolicy("policy-1")),
+    ).toBe(false);
 
     for (const scheduleId of [undefined, null, ""]) {
       expect(
@@ -452,7 +476,12 @@ describe("which cover has the shift when several scopes match", () => {
       UserOverrideUtil.applyOverridesToEvents({
         events: [hourEvent("A", 8, 14)],
         overrides: [
-          override({ from: "A", to: "globally", startsAt: at(8), endsAt: at(13) }),
+          override({
+            from: "A",
+            to: "globally",
+            startsAt: at(8),
+            endsAt: at(13),
+          }),
           override({
             from: "A",
             to: "on-policy",

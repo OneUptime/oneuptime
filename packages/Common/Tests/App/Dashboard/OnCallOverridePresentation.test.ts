@@ -369,8 +369,12 @@ describe("buildOverrideSummaryRows", () => {
      * schedule, is a legal configuration. Colliding keys would make React
      * drop a row - hiding a substitution the reader has to know about.
      */
-    const window: { from: string; to: string; startHour: number; endHour: number } =
-      { from: ALICE, to: BOB, startHour: 9, endHour: 17 };
+    const window: {
+      from: string;
+      to: string;
+      startHour: number;
+      endHour: number;
+    } = { from: ALICE, to: BOB, startHour: 9, endHour: 17 };
     const rows: Array<OverrideSummaryRow> = buildOverrideSummaryRows({
       records: [
         record(window),

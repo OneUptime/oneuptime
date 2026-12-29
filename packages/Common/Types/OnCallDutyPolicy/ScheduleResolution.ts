@@ -58,7 +58,8 @@ import UserOverrideUtil, {
  */
 
 export interface ScheduleResolutionInput
-  extends MultiLayerProps, UserOverrideContext {
+  extends MultiLayerProps,
+    UserOverrideContext {
   /*
    * The user overrides of the schedule's people - with a cover, or a skip -
    * in any scope. The ones that do not apply in this context are left out

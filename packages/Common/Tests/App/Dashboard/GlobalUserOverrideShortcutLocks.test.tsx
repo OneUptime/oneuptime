@@ -903,9 +903,7 @@ describe("Get cover on the Upcoming shifts card", () => {
     expect(lockedCoverOf(here)).toBeNull();
 
     expect(coverPath(there)).toBeNull();
-    expect(reasonOf(lockedCoverOf(there)!)).toBe(
-      SCHEDULE_OVERRIDE_ADD_REFUSAL,
-    );
+    expect(reasonOf(lockedCoverOf(there)!)).toBe(SCHEDULE_OVERRIDE_ADD_REFUSAL);
   });
 
   test("the other way round too: limited here, over the whole project there", async () => {

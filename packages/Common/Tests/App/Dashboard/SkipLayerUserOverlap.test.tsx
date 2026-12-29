@@ -617,42 +617,45 @@ describe("Skip until... says an overlap as the times are picked", () => {
         until: shown(ON_SECONDARY.endsAt),
       }),
     },
-  ])("the person's other override - $what - is allowed and said plainly", async ({
-    other,
-    applies,
-    sentence,
-  }: {
-    other: SavedOverride;
-    applies: string;
-    sentence: string;
-  }) => {
-    saved = [other];
+  ])(
+    "the person's other override - $what - is allowed and said plainly",
+    async ({
+      other,
+      applies,
+      sentence,
+    }: {
+      other: SavedOverride;
+      applies: string;
+      sentence: string;
+    }) => {
+      saved = [other];
 
-    const modal: HTMLElement = await renderSkip();
+      const modal: HTMLElement = await renderSkip();
 
-    if (applies !== "This schedule") {
-      await pickScope(modal, applies);
-    }
+      if (applies !== "This schedule") {
+        await pickScope(modal, applies);
+      }
 
-    setEnds(modal, BACK_ON);
+      setEnds(modal, BACK_ON);
 
-    const note: HTMLElement = await within(modal).findByTestId(
-      "user-override-overlap-note",
-      {},
-      { timeout: 3000 },
-    );
+      const note: HTMLElement = await within(modal).findByTestId(
+        "user-override-overlap-note",
+        {},
+        { timeout: 3000 },
+      );
 
-    expect(note).toHaveTextContent(sentence);
-    expect(
-      within(modal).queryByTestId("user-override-overlap-conflict"),
-    ).toBeNull();
+      expect(note).toHaveTextContent(sentence);
+      expect(
+        within(modal).queryByTestId("user-override-overlap-conflict"),
+      ).toBeNull();
 
-    await submit(modal);
+      await submit(modal);
 
-    await waitFor(() => {
-      expect(createOrUpdateMock).toHaveBeenCalledTimes(1);
-    });
-  });
+      await waitFor(() => {
+        expect(createOrUpdateMock).toHaveBeenCalledTimes(1);
+      });
+    },
+  );
 
   test("their override on another schedule says nothing under a skip on this one: the two never meet", async () => {
     saved = [{ ...ON_SECONDARY, scheduleId: PRIMARY }];

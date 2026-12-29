@@ -663,9 +663,7 @@ describe("the list", () => {
       [POLICY, [POLICY_SAYS]],
       ["All", [POLICY_SAYS, GLOBAL_SAYS, OWN_SAYS]],
     ] as Array<[string, Array<string>]>) {
-      fireEvent.click(
-        screen.getByTestId(`schedule-overrides-filter-${value}`),
-      );
+      fireEvent.click(screen.getByTestId(`schedule-overrides-filter-${value}`));
       expect(appliesTo()).toEqual(says);
     }
   });
@@ -683,9 +681,9 @@ describe("the list", () => {
       screen.getByText("No overrides match the current filters"),
     ).toBeInTheDocument();
     // The one in the card's header: nothing is missing here that one would add.
-    expect(screen.getAllByRole("button", { name: "Add Override" })).toHaveLength(
-      1,
-    );
+    expect(
+      screen.getAllByRole("button", { name: "Add Override" }),
+    ).toHaveLength(1);
 
     fireEvent.click(screen.getByRole("button", { name: "Clear Filters" }));
     expect(appliesTo()).toEqual([POLICY_SAYS, GLOBAL_SAYS, OWN_SAYS]);
@@ -697,9 +695,9 @@ describe("the list", () => {
 
     expect(screen.getByText("No overrides yet")).toBeInTheDocument();
     expect(screen.queryByTestId("schedule-overrides-filter-bar")).toBeNull();
-    expect(screen.getAllByRole("button", { name: "Add Override" })).toHaveLength(
-      2,
-    );
+    expect(
+      screen.getAllByRole("button", { name: "Add Override" }),
+    ).toHaveLength(2);
   });
 
   test("Delete names whose override it is, and says what it was for", async () => {

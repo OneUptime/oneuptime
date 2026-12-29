@@ -528,7 +528,10 @@ export default class UserOverrideOverlap {
               template: USER_OVERRIDE_NOTE_OVER_SCHEDULE,
               values: { ...when, schedule: data.scheduleName },
             }
-          : { template: USER_OVERRIDE_NOTE_OVER_UNNAMED_SCHEDULE, values: when };
+          : {
+              template: USER_OVERRIDE_NOTE_OVER_UNNAMED_SCHEDULE,
+              values: when,
+            };
 
       case UserOverrideScope.Policy:
         if (!data.policyName) {

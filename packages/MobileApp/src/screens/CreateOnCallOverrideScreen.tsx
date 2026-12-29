@@ -1046,7 +1046,10 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
         </View>
 
         {scheduleId && isCheckingScopes ? (
-          <View testID="cover-scope-checking" style={{ marginTop: spacing.xxl }}>
+          <View
+            testID="cover-scope-checking"
+            style={{ marginTop: spacing.xxl }}
+          >
             <SectionHeader title="Applies to" />
             <AppText variant="footnote" tone="secondary">
               Checking where you can arrange cover…
