@@ -21,6 +21,12 @@ import {
   readTableColumnThresholds,
   readTableThresholdStyle,
 } from "Common/Utils/Dashboard/TableThresholds";
+import { DashboardValueMappings } from "Common/Types/Dashboard/DashboardValueMapping";
+import { readValueMappings } from "Common/Utils/Dashboard/ValueMappings";
+import DashboardTableTextRoom, {
+  TableTextRoom,
+  WIDGET_TABLE_NAMES_BOX_CLASS_NAME,
+} from "./DashboardTableTextRoom";
 import DashboardTableValueCell from "./DashboardTableValueCell";
 import DashboardWidgetLine from "./DashboardWidgetLine";
 import DashboardTableHeader from "./DashboardTableHeader";
@@ -919,7 +925,7 @@ const DashboardTableComponentElement: FunctionComponent<ComponentProps> = (
         </div>
       ) : (
         <div
-          className={`flex-1 overflow-auto rounded-md border border-gray-100 ${
+          className={`flex-1 overflow-auto rounded-md border border-gray-100 ${WIDGET_TABLE_NAMES_BOX_CLASS_NAME} ${
             isShort ? "" : "mx-1 mb-1"
           }`}
         >
@@ -1020,22 +1026,30 @@ const DashboardTableComponentElement: FunctionComponent<ComponentProps> = (
                                 {/*
                                  * One line that gives way to the numbers on a
                                  * narrow widget, cut at its own end
-                                 * (WIDGET_TABLE_NAME_LINE_CLASS_NAME, #7524).
+                                 * (WIDGET_TABLE_NAME_LINE_CLASS_NAME, #7524),
+                                 * down to the room a name keeps.
                                  */}
-                                <div
-                                  className={WIDGET_TABLE_NAME_LINE_CLASS_NAME}
+                                <DashboardTableTextRoom
+                                  text={value || getUnsetText(translator)}
+                                  room={TableTextRoom.Name}
                                 >
-                                  {/*
-                                   * In the gray every table draws a missing
-                                   * value in (TableEmptyValue): gray-300 was
-                                   * 1.5:1 on the card, too faint to read.
-                                   */}
-                                  {value || (
-                                    <span className="text-gray-500">
-                                      {getUnsetText(translator)}
-                                    </span>
-                                  )}
-                                </div>
+                                  <div
+                                    className={
+                                      WIDGET_TABLE_NAME_LINE_CLASS_NAME
+                                    }
+                                  >
+                                    {/*
+                                     * In the gray every table draws a missing
+                                     * value in (TableEmptyValue): gray-300 was
+                                     * 1.5:1 on the card, too faint to read.
+                                     */}
+                                    {value || (
+                                      <span className="text-gray-500">
+                                        {getUnsetText(translator)}
+                                      </span>
+                                    )}
+                                  </div>
+                                </DashboardTableTextRoom>
                               </DashboardWidgetLine>
                             );
                           },
