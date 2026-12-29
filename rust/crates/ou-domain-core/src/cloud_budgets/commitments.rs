@@ -782,18 +782,15 @@ impl Commitment {
                     }
                 ));
             }
-            _ => {
-                // Node reads the column whether or not the cloud said it: an unknown use
-                // reads as 0%.
-                let used = self
-                    .utilization_percent
-                    .filter(|p| p.is_finite())
-                    .unwrap_or(0.0);
-                sentences.push(format!(
+            _ => match self.utilization_percent.filter(|p| p.is_finite()) {
+                Some(used) => sentences.push(format!(
                     "Its cloud does not say what it covers in money; over the last 30 days it was {}% used.",
                     number_text(js::round(used))
-                ));
-            }
+                )),
+                None => sentences.push(
+                    "Its cloud does not say how much of it is used.".to_string(),
+                ),
+            },
         }
         sentences.push(
             "Its renewal plan, with what to buy and what it saves, is on Cloud > Spend > Commitments."
@@ -1898,6 +1895,54 @@ mod tests {
         assert_eq!(
             expiry.description,
             "Reserved Instance web-ri in the web account (AWS 1) ends in 25 days, on December 15, 2026. It covers m5.large, Linux. Over the last 30 days it paid for usage that costs $300.00 at on-demand rates, for $200.00. Once it ends, that usage costs about $304.38 a month on demand: $101.46 a month more. Its renewal plan, with what to buy and what it saves, is on Cloud > Spend > Commitments."
+        );
+        // REGRESSION (#21772): A commitment whose cloud does not report utilization
+        // (every Google Cloud CUD, and Azure reservations without a 30-day figure) must
+        // say its use is unknown, never "0% used".
+        let gcp_unknown_use = Commitment {
+            provider: Some("gcp".to_string()),
+            kind: Some("committed-use-discounts".to_string()),
+            name: Some("commitment-e2-prod".to_string()),
+            commitment_type: Some("Compute Engine".to_string()),
+            covers: Some("us-central1".to_string()),
+            ends_at: Some(at(2026, 12, 15)?),
+            utilization_percent: None,
+            figures: None,
+            ..Commitment::default()
+        };
+        let gcp_expiry = gcp_unknown_use.describe_expiry("prod-project (GCP)", 5);
+        assert_eq!(
+            gcp_expiry.title,
+            "Committed use discount commitment-e2-prod ends in 5 days"
+        );
+        assert!(
+            gcp_expiry
+                .description
+                .contains("Its cloud does not say how much of it is used."),
+            "{}",
+            gcp_expiry.description
+        );
+        assert!(
+            !gcp_expiry.description.contains("0% used"),
+            "unknown utilization must not be reported as 0% used: {}",
+            gcp_expiry.description
+        );
+        let azure_known_use = Commitment {
+            provider: Some("azure".to_string()),
+            kind: Some("reservations".to_string()),
+            name: Some("db-res".to_string()),
+            ends_at: Some(at(2026, 12, 15)?),
+            utilization_percent: Some(74.6),
+            figures: None,
+            ..Commitment::default()
+        };
+        let azure_expiry = azure_known_use.describe_expiry("sub-1 (Azure)", 29);
+        assert!(
+            azure_expiry
+                .description
+                .contains("Its cloud does not say what it covers in money; over the last 30 days it was 75% used."),
+            "{}",
+            azure_expiry.description
         );
         let under = commitment.describe_under_use("the web account (AWS 1)", 42.4, 80.0);
         assert_eq!(

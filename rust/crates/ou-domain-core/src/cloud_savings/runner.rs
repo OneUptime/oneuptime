@@ -8,11 +8,12 @@
 //! recorded as failed (an undo that fails goes back to made, saying why). A change half
 //! made would be worse than either end, so every change begun is finished.
 
-use super::cloud::{CloudError, ConnectionSettings, StepOutcome, MAX_WAITS};
+use super::cloud::{kept_text, CloudError, ConnectionSettings, StepOutcome, MAX_WAITS};
 use super::clouds::{Clouds, Run};
 use super::environment::{self, HoldReason, Readings};
 use super::feed::{self, FeedEvent};
 use super::notify;
+use super::resize;
 use super::starts::{self, KEPT_TRIES_SQL};
 use super::target::Target;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -413,19 +414,57 @@ impl Engine {
         {
             return Ok(Some(action));
         }
+        let stopped_resize = resize::is_stopped_resize(&action.kind, &progress);
+        let resource_label = action
+            .resource_name
+            .as_deref()
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or(&action.resource_id);
         let outcome = match self.step(&action, is_undo, &progress).await {
             Ok(outcome) => outcome,
             Err(error) => {
-                self.record_failure(&action, is_undo, &error, now).await?;
-                return Ok(Some(action));
+                // After a resize stopped a running machine, retry transient errors (e.g. DB
+                // hiccup reading the connection or transient sign-in failure) each minute up to
+                // MAX_WAITS rather than leaving the machine switched off (#21769).
+                if stopped_resize
+                    && resize::is_retryable_after_stop(&error)
+                    && resize::waits_of(&progress) < MAX_WAITS
+                {
+                    StepOutcome::waiting(
+                        &progress,
+                        format!("{} Trying again in a minute.", error.message),
+                    )
+                } else {
+                    let left_stopped = stopped_resize
+                        && !starts::is_gone(&error)
+                        && !resize::was_restarted(&error);
+                    let final_error = if left_stopped {
+                        resize::left_stopped_error(error, resource_label)
+                    } else {
+                        error
+                    };
+                    self.record_failure(&action, is_undo, &final_error, left_stopped, now)
+                        .await?;
+                    return Ok(Some(action));
+                }
             }
         };
-        if !outcome.done && outcome.waits() > MAX_WAITS {
+        if !outcome.done
+            && outcome.waits() > MAX_WAITS
+            && kept_text(&outcome.progress, "step") != "rollback"
+        {
+            let left_stopped = resize::is_stopped_resize(&action.kind, &outcome.progress);
             let error = CloudError::settings(format!(
                 "{} It did not finish within an hour, so OneUptime stopped waiting; check it in your cloud's console.",
                 outcome.summary
             ));
-            self.record_failure(&action, is_undo, &error, now).await?;
+            let error = if left_stopped {
+                resize::left_stopped_error(error, resource_label)
+            } else {
+                error
+            };
+            self.record_failure(&action, is_undo, &error, left_stopped, now)
+                .await?;
             return Ok(Some(action));
         }
         if !outcome.done {
@@ -764,6 +803,7 @@ impl Engine {
         action: &ActionRow,
         is_undo: bool,
         error: &CloudError,
+        left_stopped: bool,
         now: DateTime<Utc>,
     ) -> Result<(), sqlx::Error> {
         let message = clamp_text(
@@ -813,7 +853,34 @@ impl Engine {
             now,
         )
         .await;
+        if left_stopped {
+            self.tell_owners_resize_left_stopped(action, is_undo, &message, now)
+                .await;
+        }
         Ok(())
+    }
+
+    /// Tells the approver and owners when a resize failed after stopping a running machine and
+    /// could not start it again (`#21769`).
+    async fn tell_owners_resize_left_stopped(
+        &self,
+        action: &ActionRow,
+        is_undo: bool,
+        reason: &str,
+        now: DateTime<Utc>,
+    ) {
+        let Some(mail) = &self.mail else {
+            return;
+        };
+        if let Err(error) =
+            notify::tell_owners_resize_left_stopped(&self.pool, mail, action, is_undo, reason, now)
+                .await
+        {
+            tracing::error!(
+                "Cloud savings: could not tell the owners that resize action {} left the machine stopped: {error}",
+                action.id
+            );
+        }
     }
 
     /// What a schedule stopped stands again after a start that failed, to be tried once more by

@@ -22,6 +22,8 @@ use uuid::Uuid;
 pub const START_FAILED_KIND: &str = "CloudSavingsStartFailed";
 /// `OwnerNotificationDelivery.kind` of the email that the resource runs again.
 pub const STARTED_AGAIN_KIND: &str = "CloudSavingsStartedAgain";
+/// `OwnerNotificationDelivery.kind` of the email that a resize left a stopped machine off (`#21769`).
+pub const RESIZE_LEFT_STOPPED_KIND: &str = "CloudSavingsResizeLeftStopped";
 /// Each stop is told of once.
 const ONLY_ONCE: i32 = 0;
 
@@ -222,6 +224,56 @@ pub(super) async fn tell_owners_started_again(
     };
     let told: Vec<Uuid> = told.into_iter().map(|(user_id, _)| user_id).collect();
     email_owners(pool, mail, &email, &told, now).await
+}
+
+/// Emails the approver (and undo requester when undoing) plus the resource's owners when a
+/// resize failed after stopping a running machine and could not start it again (`#21769`).
+pub(super) async fn tell_owners_resize_left_stopped(
+    pool: &PgPool,
+    mail: &MailService,
+    action: &ActionRow,
+    is_undo: bool,
+    reason: &str,
+    now: DateTime<Utc>,
+) -> Result<Emailed, sqlx::Error> {
+    let (owners, is_project_owner) =
+        owners_of(pool, action.project_id, action.cloud_resource_id).await?;
+    let mut recipients: BTreeSet<Uuid> = owners.into_iter().collect();
+    for user_id in [
+        action.approved_by_user_id,
+        action.first_approved_by_user_id,
+        action.requested_by_user_id,
+        is_undo.then_some(action.undone_by_user_id).flatten(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        recipients.insert(user_id);
+    }
+    let recipients: Vec<Uuid> = recipients.into_iter().collect();
+    let resource = name_of(action);
+    let what = if is_undo {
+        "undoing a resize"
+    } else {
+        "a resize"
+    };
+    let email = OwnersEmail {
+        project_id: action.project_id,
+        kind: RESIZE_LEFT_STOPPED_KIND,
+        resource_id: action.cloud_resource_id.unwrap_or(action.id),
+        event_id: action.id,
+        occurrence: if is_undo { 1 } else { 0 },
+        is_project_owner,
+        subject: format!("{resource} is still stopped after {what} failed"),
+        body: format!(
+            "<p>OneUptime stopped <strong>{}</strong> ({} {}) for {what}, and could not finish or start it again:</p><p>{}</p><p>It is still stopped. Start it in your cloud's console.</p>",
+            safe_html_escape(resource),
+            safe_html_escape(&action.provider.to_uppercase()),
+            safe_html_escape(&action.resource_id),
+            safe_html_escape(reason),
+        ),
+    };
+    email_owners(pool, mail, &email, &recipients, now).await
 }
 
 /// An email to the owners of a record, which each of them gets once.

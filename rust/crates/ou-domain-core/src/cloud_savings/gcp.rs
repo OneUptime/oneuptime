@@ -21,11 +21,15 @@ use super::cloud::{
     answer_to, capitalized, final_snapshot_name, format_http_error, js_number, js_string,
     json_answer, kept_text, number_json, plain_http_error_detail, raw_answer_to, scrub, split_list,
     text_at, Answer, CloudError, ConnectionSettings, FailureKind, RawAnswer, StepOutcome,
-    ACTION_TAG_KEY,
+    ACTION_TAG_KEY, MAX_WAITS,
 };
 use super::clouds::{needs, not_made, Clouds, Run, CANNOT_BE_UNDONE};
 use super::plan::{DELETE_IMAGE, DELETE_VOLUME, RELEASE_ADDRESS, RESIZE_INSTANCE, STOP_INSTANCE};
-use super::starts::{was_started, with_started};
+use super::resize::{
+    begin_rollback, is_gcp_no_capacity, is_retryable_after_stop, left_stopped_error,
+    restarted_error, rollback_waiting, rollback_waits_of, waits_of, MAX_ROLLBACK_WAITS,
+};
+use super::starts::{is_gone, was_started, with_started};
 use super::target::{GCP, TYPE_ADDRESS, TYPE_IMAGE, TYPE_INSTANCE, TYPE_VOLUME};
 use crate::live_clients::sign_gcp_service_account_jwt;
 use chrono::Utc;
@@ -1036,10 +1040,36 @@ async fn resize_instance(
                 progress.insert("step".into(), json!("modify"));
             }
             "wait-stopped" => {
-                let Some(instance) = read_instance(clouds, call, run).await? else {
-                    return Err(instance_gone(call));
+                let instance = match read_instance(clouds, call, run).await {
+                    Ok(Some(instance)) => instance,
+                    Ok(None) => return Err(instance_gone(call)),
+                    Err(error) if was_running && is_retryable_after_stop(&error) => {
+                        if waits_of(&progress) < MAX_WAITS {
+                            progress.insert("lastError".into(), json!(error.message));
+                            return Ok(StepOutcome::waiting(
+                                &progress,
+                                format!(
+                                    "Waiting to check whether {} has stopped ({}). Trying again in a minute.",
+                                    call.what, error.message
+                                ),
+                            ));
+                        }
+                        begin_rollback(&mut progress, &error.message);
+                        continue;
+                    }
+                    Err(error) if was_running && !is_gone(&error) => {
+                        return Err(left_stopped_error(error, &what));
+                    }
+                    Err(error) => return Err(error),
                 };
                 if !DOWN_STATES.contains(&instance.status.as_str()) {
+                    if was_running && waits_of(&progress) >= MAX_WAITS {
+                        begin_rollback(
+                            &mut progress,
+                            &format!("{what} did not stop within an hour."),
+                        );
+                        continue;
+                    }
                     return Ok(StepOutcome::waiting(
                         &progress,
                         format!("Waiting for {} to stop.", call.what),
@@ -1061,28 +1091,88 @@ async fn resize_instance(
                 )
                 .await;
                 if let Err(error) = set {
+                    if was_running && is_retryable_after_stop(&error) {
+                        if waits_of(&progress) < MAX_WAITS {
+                            progress.insert("lastError".into(), json!(error.message));
+                            return Ok(StepOutcome::waiting(
+                                &progress,
+                                format!(
+                                    "Waiting to resize {} to {to} ({}). Trying again in a minute.",
+                                    call.what, error.message
+                                ),
+                            ));
+                        }
+                        begin_rollback(&mut progress, &error.message);
+                        continue;
+                    }
+                    let failure =
+                        if error.kind != FailureKind::Permission && error.status == Some(400) {
+                            CloudError::settings(format!(
+                                "Google Cloud would not make {} a {to}, so it was left {}{}. {}",
+                                call.what,
+                                if previous.is_empty() {
+                                    "the size it was".to_string()
+                                } else {
+                                    format!("a {previous}")
+                                },
+                                if was_running {
+                                    " and started again"
+                                } else {
+                                    ""
+                                },
+                                google_message(&error)
+                            ))
+                        } else {
+                            explain(error, &call.what, INSTANCE_SET_MACHINE_TYPE)
+                        };
                     // Never leave a running instance stopped because its resize failed.
                     if was_running {
-                        instance_action(clouds, call, run, false).await?;
+                        match instance_action(clouds, call, run, false).await {
+                            Ok(()) => {
+                                if failure.message.contains("and started again") {
+                                    return Err(failure);
+                                }
+                                let kept = if previous.is_empty() {
+                                    "the size it was".to_string()
+                                } else {
+                                    format!("a {previous}")
+                                };
+                                return Err(CloudError {
+                                    message: format!(
+                                        "{} {what} was left {kept} and started again.",
+                                        failure.message
+                                    ),
+                                    ..failure
+                                });
+                            }
+                            Err(start_err)
+                                if is_retryable_after_stop(&start_err)
+                                    || is_gcp_no_capacity(&start_err) =>
+                            {
+                                begin_rollback(&mut progress, &failure.message);
+                                return Ok(rollback_waiting(
+                                    &progress,
+                                    format!(
+                                        "Could not resize {} to {to}; trying again in a minute to start it again ({}).",
+                                        call.what, start_err.message
+                                    ),
+                                ));
+                            }
+                            Err(start_err) => {
+                                return Err(left_stopped_error(
+                                    CloudError {
+                                        message: format!(
+                                            "{} Could not start {} again: {}",
+                                            failure.message, call.what, start_err.message
+                                        ),
+                                        ..start_err
+                                    },
+                                    &what,
+                                ));
+                            }
+                        }
                     }
-                    if error.kind != FailureKind::Permission && error.status == Some(400) {
-                        return Err(CloudError::settings(format!(
-                            "Google Cloud would not make {} a {to}, so it was left {}{}. {}",
-                            call.what,
-                            if previous.is_empty() {
-                                "the size it was".to_string()
-                            } else {
-                                format!("a {previous}")
-                            },
-                            if was_running {
-                                " and started again"
-                            } else {
-                                ""
-                            },
-                            google_message(&error)
-                        )));
-                    }
-                    return Err(explain(error, &call.what, INSTANCE_SET_MACHINE_TYPE));
+                    return Err(failure);
                 }
                 if !was_running {
                     return Ok(StepOutcome::done(
@@ -1097,25 +1187,74 @@ async fn resize_instance(
                 progress.insert("step".into(), json!("start-again"));
             }
             "start-again" => {
-                let Some(instance) = read_instance(clouds, call, run).await? else {
-                    return Err(instance_gone(call));
+                let instance = match read_instance(clouds, call, run).await {
+                    Ok(Some(instance)) => instance,
+                    Ok(None) => return Err(instance_gone(call)),
+                    Err(error)
+                        if is_retryable_after_stop(&error) && waits_of(&progress) < MAX_WAITS =>
+                    {
+                        progress.insert("lastError".into(), json!(error.message));
+                        return Ok(StepOutcome::waiting(
+                            &progress,
+                            format!(
+                                "Waiting to check {} before starting it ({}). Trying again in a minute.",
+                                call.what, error.message
+                            ),
+                        ));
+                    }
+                    Err(error) => {
+                        begin_rollback(&mut progress, &error.message);
+                        continue;
+                    }
                 };
                 // The machine type is set by an operation of Google's own: started once it has.
                 if instance.machine_type != to {
+                    if waits_of(&progress) >= MAX_WAITS {
+                        begin_rollback(
+                            &mut progress,
+                            &format!(
+                                "Google Cloud did not finish changing {} to {to} within an hour.",
+                                call.what
+                            ),
+                        );
+                        continue;
+                    }
                     return Ok(StepOutcome::waiting(
                         &progress,
                         format!("Waiting for Google Cloud to resize {} to {to}.", call.what),
                     ));
                 }
-                instance_action(clouds, call, run, false).await?;
-                return Ok(StepOutcome::done(
-                    &progress,
-                    true,
-                    format!(
-                        "Resized {} from {previous} to {to}, and started it again.",
-                        call.what
-                    ),
-                ));
+                match instance_action(clouds, call, run, false).await {
+                    Ok(()) => {
+                        return Ok(StepOutcome::done(
+                            &progress,
+                            true,
+                            format!(
+                                "Resized {} from {previous} to {to}, and started it again.",
+                                call.what
+                            ),
+                        ));
+                    }
+                    Err(error)
+                        if (is_retryable_after_stop(&error) || is_gcp_no_capacity(&error))
+                            && waits_of(&progress) < MAX_WAITS =>
+                    {
+                        progress.insert("lastError".into(), json!(error.message));
+                        return Ok(StepOutcome::waiting(
+                            &progress,
+                            format!(
+                                "Waiting to start {} as {to} ({}). Trying again in a minute.",
+                                call.what, error.message
+                            ),
+                        ));
+                    }
+                    Err(error) => {
+                        begin_rollback(&mut progress, &error.message);
+                    }
+                }
+            }
+            "rollback" => {
+                return rollback_gcp_instance(clouds, call, run, to, &previous, &progress).await;
             }
             _ => {
                 return Ok(StepOutcome::done(
@@ -1125,6 +1264,183 @@ async fn resize_instance(
                 ))
             }
         }
+    }
+}
+
+/// Restores a stopped Compute Engine instance to its previous machine type and starts it again
+/// when a resize cannot complete (`#21769`). Retries transient errors up to [`MAX_ROLLBACK_WAITS`].
+async fn rollback_gcp_instance(
+    clouds: &Clouds,
+    call: &GcpCall,
+    run: &Run<'_>,
+    to: &str,
+    previous: &str,
+    progress: &Map<String, Value>,
+) -> Result<StepOutcome, CloudError> {
+    let what = capitalized(&call.what);
+    let reason = match kept_text(progress, "rollbackReason") {
+        "" => "The resize could not finish.".to_string(),
+        text => text.to_string(),
+    };
+    let rb_waits = rollback_waits_of(progress);
+    let mut progress = progress.clone();
+    let instance = match read_instance(clouds, call, run).await {
+        Ok(Some(instance)) => instance,
+        Ok(None) => return Err(instance_gone(call)),
+        Err(err) if is_retryable_after_stop(&err) && rb_waits < MAX_ROLLBACK_WAITS => {
+            return Ok(rollback_waiting(
+                &progress,
+                format!(
+                    "Waiting to check {} to start it again ({}).",
+                    call.what, err.message
+                ),
+            ));
+        }
+        Err(err) => {
+            return Err(left_stopped_error(
+                CloudError {
+                    message: format!(
+                        "{reason} Could not check {} to start it again: {}",
+                        call.what, err.message
+                    ),
+                    ..err
+                },
+                &what,
+            ));
+        }
+    };
+    if UP_STATES.contains(&instance.status.as_str()) {
+        if instance.machine_type == to {
+            return Ok(StepOutcome::done(
+                &progress,
+                true,
+                format!(
+                    "Resized {} from {previous} to {to}, and started it again.",
+                    call.what
+                ),
+            ));
+        }
+        return Err(restarted_error(
+            "Google Cloud",
+            &call.what,
+            to,
+            previous,
+            &reason,
+        ));
+    }
+    if instance.status == "STOPPING" {
+        if rb_waits < MAX_ROLLBACK_WAITS {
+            return Ok(rollback_waiting(
+                &progress,
+                format!(
+                    "Waiting for {} to stop before starting it again.",
+                    call.what
+                ),
+            ));
+        }
+        return Err(left_stopped_error(CloudError::settings(reason), &what));
+    }
+    if !previous.is_empty() && instance.machine_type != previous {
+        if kept_text(&progress, "rollbackRestoring") != previous {
+            let path = call.placed(&["instances", &run.target.id, "setMachineType"]);
+            let restored = request(
+                clouds,
+                call,
+                Method::POST,
+                &path,
+                Some(&json!({
+                    "machineType": format!("zones/{}/machineTypes/{previous}", run.target.location)
+                })),
+                "instance machine type restore",
+            )
+            .await;
+            if let Err(err) = restored {
+                if is_retryable_after_stop(&err) && rb_waits < MAX_ROLLBACK_WAITS {
+                    return Ok(rollback_waiting(
+                        &progress,
+                        format!(
+                            "Waiting to restore {} to {previous} ({}).",
+                            call.what, err.message
+                        ),
+                    ));
+                }
+                let explained = explain(err, &call.what, INSTANCE_SET_MACHINE_TYPE);
+                return Err(left_stopped_error(
+                    CloudError {
+                        message: format!(
+                            "{reason} Could not restore {} to {previous}: {}",
+                            call.what, explained.message
+                        ),
+                        ..explained
+                    },
+                    &what,
+                ));
+            }
+            progress.insert("rollbackRestoring".into(), json!(previous));
+            let ready = matches!(
+                read_instance(clouds, call, run).await,
+                Ok(Some(updated)) if updated.machine_type == previous
+            );
+            if !ready {
+                if rb_waits < MAX_ROLLBACK_WAITS {
+                    return Ok(rollback_waiting(
+                        &progress,
+                        format!(
+                            "Waiting for Google Cloud to restore {} to {previous}.",
+                            call.what
+                        ),
+                    ));
+                }
+                return Err(left_stopped_error(CloudError::settings(reason), &what));
+            }
+        } else if rb_waits < MAX_ROLLBACK_WAITS {
+            return Ok(rollback_waiting(
+                &progress,
+                format!(
+                    "Waiting for Google Cloud to restore {} to {previous}.",
+                    call.what
+                ),
+            ));
+        } else {
+            return Err(left_stopped_error(CloudError::settings(reason), &what));
+        }
+    }
+    match instance_action(clouds, call, run, false).await {
+        Ok(()) => Err(restarted_error(
+            "Google Cloud",
+            &call.what,
+            to,
+            previous,
+            &reason,
+        )),
+        Err(err)
+            if (is_retryable_after_stop(&err) || is_gcp_no_capacity(&err))
+                && rb_waits < MAX_ROLLBACK_WAITS =>
+        {
+            Ok(rollback_waiting(
+                &progress,
+                format!(
+                    "Waiting to start {} again as {} ({}).",
+                    call.what,
+                    if previous.is_empty() {
+                        "its previous size"
+                    } else {
+                        previous
+                    },
+                    err.message
+                ),
+            ))
+        }
+        Err(err) => Err(left_stopped_error(
+            CloudError {
+                message: format!(
+                    "{reason} Could not start {} again: {}",
+                    call.what, err.message
+                ),
+                ..err
+            },
+            &what,
+        )),
     }
 }
 
@@ -2739,6 +3055,190 @@ mod tests {
         mock.push(StatusCode::OK, vec![], r#"{"name":"img-1"}"#);
         mock.push(StatusCode::FORBIDDEN, vec![], "{}");
         assert!(apply(&clouds, &settings, &run_i).await.is_err());
+
+        srv.abort();
+        Ok(())
+    }
+
+    /// REGRESSION (#21769): After stopping a running Compute Engine instance for a resize,
+    /// transient errors and zone stockouts retry as `waiting`; when retries run out, rollback
+    /// restores the previous machine type and starts it again; if rollback fails, the error
+    /// states the instance is still stopped.
+    #[tokio::test]
+    async fn gcp_resize_retries_after_stop_rolls_back_on_capacity_and_marks_still_stopped(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mock = Arc::new(GcpMock::default());
+        let (base, srv) = start_gcp_mock(Arc::clone(&mock)).await?;
+        let clouds = Clouds::local(
+            &base,
+            AwsKeys {
+                access_key_id: "AKIA".into(),
+                secret_access_key: "SEC".into(),
+                session_token: None,
+            },
+        )?;
+        let settings = gcp_settings(make_sa_json()?);
+        let empty = Map::new();
+        let target = gcp_target(TYPE_INSTANCE, "web-gcp-1", "us-central1-a", "zonal");
+
+        // OAuth token.
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            r#"{"access_token":"tok-gcp","expires_in":3600}"#,
+        );
+
+        // 1. Transient 503 during wait-stopped returns waiting instead of failing.
+        let mut p_wait = Map::new();
+        p_wait.insert("step".into(), json!("wait-stopped"));
+        p_wait.insert("wasRunning".into(), json!(true));
+        p_wait.insert("previous".into(), json!("e2-standard-4"));
+        p_wait.insert("waits".into(), json!(1));
+        for _ in 0..3 {
+            mock.push(
+                StatusCode::SERVICE_UNAVAILABLE,
+                vec![],
+                r#"{"error":{"code":503,"message":"backend unavailable"}}"#,
+            );
+        }
+        let out = apply(
+            &clouds,
+            &settings,
+            &Run {
+                action_id: "g1",
+                kind: RESIZE_INSTANCE,
+                target: &target,
+                to: Some("e2-standard-2"),
+                final_snapshot: false,
+                progress: &p_wait,
+                applied: &empty,
+            },
+        )
+        .await
+        .map_err(|e| e.message)?;
+        assert!(!out.done);
+        assert_eq!(out.waits(), 2);
+
+        // 2. ZONE_RESOURCE_POOL_EXHAUSTED on start-again waits while waits < MAX_WAITS.
+        let mut p_start = Map::new();
+        p_start.insert("step".into(), json!("start-again"));
+        p_start.insert("wasRunning".into(), json!(true));
+        p_start.insert("previous".into(), json!("e2-standard-4"));
+        p_start.insert("waits".into(), json!(2));
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            r#"{"status":"TERMINATED","machineType":"zones/us-central1-a/machineTypes/e2-standard-2"}"#,
+        );
+        mock.push(
+            StatusCode::NOT_FOUND,
+            vec![],
+            r#"{"error":{"code":404,"message":"ZONE_RESOURCE_POOL_EXHAUSTED"}}"#,
+        );
+        let cap_wait = apply(
+            &clouds,
+            &settings,
+            &Run {
+                action_id: "g2",
+                kind: RESIZE_INSTANCE,
+                target: &target,
+                to: Some("e2-standard-2"),
+                final_snapshot: false,
+                progress: &p_start,
+                applied: &empty,
+            },
+        )
+        .await
+        .map_err(|e| e.message)?;
+        assert!(!cap_wait.done);
+        assert_eq!(cap_wait.waits(), 3);
+
+        // 3. Once waits reaches MAX_WAITS, rollback restores e2-standard-4 and starts it again.
+        let mut p_exhausted = p_start.clone();
+        p_exhausted.insert("waits".into(), json!(MAX_WAITS));
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            r#"{"status":"TERMINATED","machineType":"zones/us-central1-a/machineTypes/e2-standard-2"}"#,
+        );
+        mock.push(
+            StatusCode::NOT_FOUND,
+            vec![],
+            r#"{"error":{"code":404,"message":"ZONE_RESOURCE_POOL_EXHAUSTED"}}"#,
+        );
+        // Rollback: GET (e2-standard-2) -> setMachineType(e2-standard-4) -> GET (e2-standard-4) -> start.
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            r#"{"status":"TERMINATED","machineType":"zones/us-central1-a/machineTypes/e2-standard-2"}"#,
+        );
+        mock.push(StatusCode::OK, vec![], r#"{"status":"DONE"}"#);
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            r#"{"status":"TERMINATED","machineType":"zones/us-central1-a/machineTypes/e2-standard-4"}"#,
+        );
+        mock.push(StatusCode::OK, vec![], r#"{"status":"DONE"}"#);
+        let err = apply(
+            &clouds,
+            &settings,
+            &Run {
+                action_id: "g3",
+                kind: RESIZE_INSTANCE,
+                target: &target,
+                to: Some("e2-standard-2"),
+                final_snapshot: false,
+                progress: &p_exhausted,
+                applied: &empty,
+            },
+        )
+        .await
+        .err()
+        .ok_or("exhausted gcp resize should fail after rollback")?;
+        assert!(
+            err.message
+                .contains("left a e2-standard-4 and started again"),
+            "unexpected rollback message: {}",
+            err.message
+        );
+
+        // 4. Failed rollback marks instance as still stopped.
+        let mut p_rb = Map::new();
+        p_rb.insert("step".into(), json!("rollback"));
+        p_rb.insert("wasRunning".into(), json!(true));
+        p_rb.insert("previous".into(), json!("e2-standard-4"));
+        p_rb.insert("rollbackReason".into(), json!("Zone exhausted."));
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            r#"{"status":"TERMINATED","machineType":"zones/us-central1-a/machineTypes/e2-standard-4"}"#,
+        );
+        mock.push(
+            StatusCode::FORBIDDEN,
+            vec![],
+            r#"{"error":{"code":403,"message":"denied"}}"#,
+        );
+        let stopped_err = apply(
+            &clouds,
+            &settings,
+            &Run {
+                action_id: "g4",
+                kind: RESIZE_INSTANCE,
+                target: &target,
+                to: Some("e2-standard-2"),
+                final_snapshot: false,
+                progress: &p_rb,
+                applied: &empty,
+            },
+        )
+        .await
+        .err()
+        .ok_or("failed gcp rollback should fail")?;
+        assert!(
+            stopped_err.message.contains("is still stopped"),
+            "failed gcp rollback must say instance is still stopped: {}",
+            stopped_err.message
+        );
 
         srv.abort();
         Ok(())

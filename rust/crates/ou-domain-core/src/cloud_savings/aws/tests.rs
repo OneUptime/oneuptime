@@ -1880,3 +1880,170 @@ async fn aws_coverage_push_all_error_retry_and_dispatch_paths() -> AnyResult {
     srv.abort();
     Ok(())
 }
+
+/// REGRESSION (#21769): After stopping a running EC2 instance for a resize, transient errors and
+/// capacity exhaustion retry as `waiting`; once retries run out, the old type is restored and the
+/// instance is started again; if rollback cannot start it, the error states it is still stopped.
+#[tokio::test]
+async fn resize_instance_retries_after_stop_rolls_back_on_capacity_and_marks_still_stopped(
+) -> AnyResult {
+    let mock = Arc::new(AwsMock::default());
+    let (base, srv) = start_aws_mock(Arc::clone(&mock)).await?;
+    let clouds = Clouds::local(&base, server_keys())?;
+    let settings = access_key_settings();
+    let empty = Map::new();
+    let target = aws_target(TYPE_INSTANCE, "i-resize-1");
+
+    // 1. Transient 503 during wait-stopped returns waiting instead of leaving machine off.
+    let mut p_wait = Map::new();
+    p_wait.insert("step".into(), json!("wait-stopped"));
+    p_wait.insert("wasRunning".into(), json!(true));
+    p_wait.insert("previous".into(), json!("m5.2xlarge"));
+    p_wait.insert("waits".into(), json!(1));
+    for _ in 0..3 {
+        mock.push(
+            StatusCode::SERVICE_UNAVAILABLE,
+            vec![],
+            "<Error><Code>ServiceUnavailable</Code><Message>busy</Message></Error>",
+        );
+    }
+    let out = apply(
+        &clouds,
+        &settings,
+        &Run {
+            action_id: "r1",
+            kind: RESIZE_INSTANCE,
+            target: &target,
+            to: Some("m5.xlarge"),
+            final_snapshot: false,
+            progress: &p_wait,
+            applied: &empty,
+        },
+    )
+    .await
+    .map_err(|e| e.message)?;
+    assert!(!out.done, "transient 503 after stop must keep waiting");
+    assert_eq!(out.waits(), 2);
+
+    // 2. InsufficientInstanceCapacity on start-again retries while waits < MAX_WAITS.
+    let mut p_start = Map::new();
+    p_start.insert("step".into(), json!("start-again"));
+    p_start.insert("wasRunning".into(), json!(true));
+    p_start.insert("previous".into(), json!("m5.2xlarge"));
+    p_start.insert("waits".into(), json!(2));
+    for _ in 0..3 {
+        mock.push(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            vec![],
+            "<Error><Code>InsufficientInstanceCapacity</Code><Message>no room</Message></Error>",
+        );
+    }
+    let cap_wait = apply(
+        &clouds,
+        &settings,
+        &Run {
+            action_id: "r2",
+            kind: RESIZE_INSTANCE,
+            target: &target,
+            to: Some("m5.xlarge"),
+            final_snapshot: false,
+            progress: &p_start,
+            applied: &empty,
+        },
+    )
+    .await
+    .map_err(|e| e.message)?;
+    assert!(!cap_wait.done, "capacity error must wait before giving up");
+    assert_eq!(cap_wait.waits(), 3);
+
+    // 3. Once waits reaches MAX_WAITS on InsufficientInstanceCapacity, rollback restores m5.2xlarge and starts it.
+    let mut p_exhausted = p_start.clone();
+    p_exhausted.insert(
+        "waits".into(),
+        json!(crate::cloud_savings::cloud::MAX_WAITS),
+    );
+    for _ in 0..3 {
+        mock.push(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            vec![],
+            "<Error><Code>InsufficientInstanceCapacity</Code><Message>no room</Message></Error>",
+        );
+    }
+    // Rollback: DescribeInstances (stopped, m5.xlarge) -> ModifyInstanceAttribute(m5.2xlarge) -> StartInstances.
+    mock.push(
+        StatusCode::OK,
+        vec![],
+        "<DescribeInstancesResponse><instancesSet><item><instanceState><name>stopped</name></instanceState><instanceType>m5.xlarge</instanceType></item></instancesSet></DescribeInstancesResponse>",
+    );
+    mock.push(StatusCode::OK, vec![], "<ModifyInstanceAttributeResponse/>");
+    mock.push(StatusCode::OK, vec![], "<StartInstancesResponse/>");
+    let err = apply(
+        &clouds,
+        &settings,
+        &Run {
+            action_id: "r3",
+            kind: RESIZE_INSTANCE,
+            target: &target,
+            to: Some("m5.xlarge"),
+            final_snapshot: false,
+            progress: &p_exhausted,
+            applied: &empty,
+        },
+    )
+    .await
+    .err()
+    .ok_or("exhausted resize should fail after restoring old type")?;
+    assert!(
+        err.message.contains("left a m5.2xlarge and started again"),
+        "expected rollback message: {}",
+        err.message
+    );
+    assert!(
+        mock.requests
+            .lock()
+            .iter()
+            .any(|(_, b)| b.contains("Action=ModifyInstanceAttribute") && b.contains("m5.2xlarge")),
+        "rollback must restore previous type m5.2xlarge"
+    );
+
+    // 4. If rollback cannot start the instance (403), the error explicitly states it is still stopped.
+    let mut p_rb = Map::new();
+    p_rb.insert("step".into(), json!("rollback"));
+    p_rb.insert("wasRunning".into(), json!(true));
+    p_rb.insert("previous".into(), json!("m5.2xlarge"));
+    p_rb.insert("rollbackReason".into(), json!("No capacity for m5.xlarge."));
+    mock.push(
+        StatusCode::OK,
+        vec![],
+        "<DescribeInstancesResponse><instancesSet><item><instanceState><name>stopped</name></instanceState><instanceType>m5.2xlarge</instanceType></item></instancesSet></DescribeInstancesResponse>",
+    );
+    mock.push(
+        StatusCode::FORBIDDEN,
+        vec![],
+        "<Error><Code>UnauthorizedOperation</Code><Message>denied</Message></Error>",
+    );
+    let stopped_err = apply(
+        &clouds,
+        &settings,
+        &Run {
+            action_id: "r4",
+            kind: RESIZE_INSTANCE,
+            target: &target,
+            to: Some("m5.xlarge"),
+            final_snapshot: false,
+            progress: &p_rb,
+            applied: &empty,
+        },
+    )
+    .await
+    .err()
+    .ok_or("failed rollback must return error")?;
+    assert!(
+        stopped_err.message.contains("is still stopped"),
+        "failed rollback must tell caller the machine is still stopped: {}",
+        stopped_err.message
+    );
+
+    srv.abort();
+    Ok(())
+}

@@ -328,11 +328,39 @@ fn refused(error: &ReadError) -> Option<CloudError> {
     }
 }
 
-/// What the sweep found: the pairs with resources, and the Regions it could not read.
+/// Whether AWS answered that the Region is not enabled/opted in for this account
+/// (`UnrecognizedClientException`, `InvalidClientTokenId`, `OptInRequired`), as opposed to a
+/// transient failure (5xx, throttling, timeout).
+fn is_region_not_enabled(error: &ReadError) -> bool {
+    let ReadError::Cloud(error) = error else {
+        return false;
+    };
+    if error.kind == FailureKind::Authentication {
+        return true;
+    }
+    let body = error.body.to_ascii_lowercase();
+    body.contains("optinrequired")
+        || body.contains("unrecognizedclientexception")
+        || body.contains("invalidclienttokenid")
+}
+
+/// What one Region's sweep found: the active pairs and any individual namespaces whose call
+/// failed transiently (`#21770`).
+#[derive(Debug, Default)]
+struct RegionSweep {
+    active_pairs: Vec<String>,
+    failed_pairs: Vec<String>,
+}
+
+/// What the sweep found: the pairs with resources, the Regions that failed transiently, the
+/// Regions AWS says are not enabled for the account, and any individual services whose sweep
+/// call failed (`#21770`).
 #[derive(Debug, Default)]
 pub(super) struct Swept {
     pub(super) active_pairs: Vec<String>,
     pub(super) unreachable_regions: Vec<String>,
+    pub(super) disabled_regions: Vec<String>,
+    pub(super) failed_pairs: Vec<String>,
 }
 
 /// What a read, and a test, says of the Regions the connection names that it could not read.
@@ -400,17 +428,17 @@ impl Reader<'_> {
         &self,
         region: &str,
         only: Option<&[&str]>,
-    ) -> Result<Vec<String>, ReadError> {
+    ) -> Result<RegionSweep, ReadError> {
         let namespaces: Vec<_> = namespaces_for(region)
             .into_iter()
             .filter(|entry| only.is_none_or(|only| only.contains(&entry.namespace.as_str())))
             .collect();
         let Some((first, rest)) = namespaces.split_first() else {
-            return Ok(Vec::new());
+            return Ok(RegionSweep::default());
         };
-        let mut active = Vec::new();
+        let mut swept = RegionSweep::default();
         if self.has_resources(region, first).await? {
-            active.push(pair_key(region, &first.namespace));
+            swept.active_pairs.push(pair_key(region, &first.namespace));
         }
         let asks: Vec<_> = rest
             .iter()
@@ -422,13 +450,17 @@ impl Reader<'_> {
             .await;
         for (namespace, outcome) in rest.iter().zip(outcomes) {
             match outcome {
-                Ok(true) => active.push(pair_key(region, &namespace.namespace)),
+                Ok(true) => swept
+                    .active_pairs
+                    .push(pair_key(region, &namespace.namespace)),
                 Ok(false) => {}
                 Err(error) if is_stopping(&error) => return Err(error),
-                Err(_) => {}
+                Err(_) => swept
+                    .failed_pairs
+                    .push(pair_key(region, &namespace.namespace)),
             }
         }
-        Ok(active)
+        Ok(swept)
     }
 
     /// Which Region-namespace pairs have resources (`sweep`). A refused permission ends the
@@ -448,20 +480,25 @@ impl Reader<'_> {
             .iter()
             .map(|region| self.sweep_region(region, only))
             .collect();
-        let outcomes: Vec<Result<Vec<String>, ReadError>> =
+        let outcomes: Vec<Result<RegionSweep, ReadError>> =
             stream::iter(asks).buffered(CONCURRENCY).collect().await;
         let mut swept = Swept::default();
         let mut reached = 0usize;
         let mut first_error: Option<ReadError> = None;
         for (region, outcome) in regions.iter().zip(outcomes) {
             match outcome {
-                Ok(pairs) => {
+                Ok(region_swept) => {
                     reached += 1;
-                    swept.active_pairs.extend(pairs);
+                    swept.active_pairs.extend(region_swept.active_pairs);
+                    swept.failed_pairs.extend(region_swept.failed_pairs);
                 }
                 Err(error) if is_stopping(&error) => return Err(error),
                 Err(error) => {
-                    swept.unreachable_regions.push(region.clone());
+                    if is_region_not_enabled(&error) {
+                        swept.disabled_regions.push(region.clone());
+                    } else {
+                        swept.unreachable_regions.push(region.clone());
+                    }
                     first_error.get_or_insert(error);
                 }
             }
@@ -942,13 +979,42 @@ async fn sweep_aws_active_pairs(
     };
     match swept {
         Ok(swept) => {
-            // Pairs of Regions not swept this time are kept as they were.
+            // Pairs of Regions not swept this time, Regions that failed transiently, and
+            // individual services whose sweep call failed are kept as they were (`#21770`).
+            // Only Regions AWS says are not enabled (or services confirmed empty) are dropped.
+            let failed_pairs: HashSet<&str> =
+                swept.failed_pairs.iter().map(String::as_str).collect();
+            let keep_region = |region: &str| {
+                !regions.iter().any(|r| r == region)
+                    || swept.unreachable_regions.iter().any(|r| r == region)
+            };
             active_pairs.retain(|key| {
-                read_pair(key).is_none_or(|(region, _)| !regions.iter().any(|r| r == region))
+                read_pair(key).is_none_or(|(region, _)| {
+                    keep_region(region) || failed_pairs.contains(key.as_str())
+                })
             });
-            active_pairs.extend(swept.active_pairs);
-            if !is_auto && !swept.unreachable_regions.is_empty() {
-                warnings.push(regions_not_read(&swept.unreachable_regions));
+            for pair in swept.active_pairs {
+                if !active_pairs.contains(&pair) {
+                    active_pairs.push(pair);
+                }
+            }
+            let mut not_read: Vec<String> = swept.unreachable_regions.clone();
+            if !is_auto {
+                for region in &swept.disabled_regions {
+                    if !not_read.contains(region) {
+                        not_read.push(region.clone());
+                    }
+                }
+            }
+            if !not_read.is_empty() {
+                warnings.push(regions_not_read(&not_read));
+            }
+            for pair in &swept.failed_pairs {
+                if let Some((region, namespace)) = read_pair(pair) {
+                    warnings.push(format!(
+                        "Could not check {namespace} in {region}: kept its previous state."
+                    ));
+                }
             }
             if full_sweep_due {
                 state.insert("fullSweepAt".to_string(), json!(iso(now)));
@@ -962,6 +1028,13 @@ async fn sweep_aws_active_pairs(
     Ok(())
 }
 
+struct ListedSeries {
+    series: Vec<Series>,
+    /// `(region, period_seconds)` pairs where listing failed, so that Region's cursor for that
+    /// period is held back until the missed window is read (`#21770`).
+    failed_listings: HashSet<(String, i64)>,
+}
+
 async fn list_aws_account_series(
     reader: &Reader<'_>,
     account_id: &str,
@@ -969,7 +1042,7 @@ async fn list_aws_account_series(
     added_metrics: &[CloudAddedMetric],
     units: &BTreeMap<String, UnitState>,
     warnings: &mut Vec<String>,
-) -> Result<Vec<Series>, CloudError> {
+) -> Result<ListedSeries, CloudError> {
     let pairs: Vec<(String, &'static AwsNamespaceKeyMetrics)> = active_pairs
         .iter()
         .filter_map(|key| {
@@ -994,13 +1067,31 @@ async fn list_aws_account_series(
     let listed: Vec<Result<Vec<Series>, ReadError>> =
         stream::iter(asks).buffered(CONCURRENCY).collect().await;
     let mut series: Vec<Series> = Vec::new();
-    for ((region, namespace), outcome) in pairs.iter().zip(listed) {
+    let mut failed_listings: HashSet<(String, i64)> = HashSet::new();
+    for (((region, namespace), additions), outcome) in
+        pairs.iter().zip(&namespace_additions).zip(listed)
+    {
         match outcome {
             Ok(found) => series.extend(found),
-            Err(ReadError::BudgetSpent) => {}
+            Err(ReadError::BudgetSpent) => {
+                for metric in &namespace.metrics {
+                    failed_listings.insert((region.clone(), metric.period_seconds));
+                }
+                for added in additions {
+                    let period = added_key_metric(added, None).period_seconds;
+                    failed_listings.insert((region.clone(), period));
+                }
+            }
             Err(error) => {
                 if let Some(refused) = refused(&error) {
                     return Err(refused);
+                }
+                for metric in &namespace.metrics {
+                    failed_listings.insert((region.clone(), metric.period_seconds));
+                }
+                for added in additions {
+                    let period = added_key_metric(added, None).period_seconds;
+                    failed_listings.insert((region.clone(), period));
                 }
                 warnings.push(format!(
                     "Could not list {} in {region}: {error}",
@@ -1015,21 +1106,31 @@ async fn list_aws_account_series(
         let learned = units.get(&metric.key).and_then(|state| state.unit.clone());
         if metric.split_by.is_some() {
             // Split (#9808): its series of each value, as CloudWatch lists them now.
+            let period = added_key_metric(&metric, learned.as_deref()).period_seconds;
+            let region = metric.region.as_deref().unwrap_or("").to_string();
             match reader
                 .list_own_split_series(&metric, account_id, learned.as_deref())
                 .await
             {
                 Ok(found) => series.extend(found),
-                Err(ReadError::BudgetSpent) => break,
+                Err(ReadError::BudgetSpent) => {
+                    if !region.is_empty() {
+                        failed_listings.insert((region, period));
+                    }
+                    break;
+                }
                 Err(error) => {
                     if let Some(refused) = refused(&error) {
                         return Err(refused);
+                    }
+                    if !region.is_empty() {
+                        failed_listings.insert((region.clone(), period));
                     }
                     warnings.push(format!(
                         "Could not list {} {} in {}: {error}",
                         metric.namespace.as_deref().unwrap_or(""),
                         metric.name,
-                        metric.region.as_deref().unwrap_or("")
+                        region
                     ));
                 }
             }
@@ -1051,7 +1152,10 @@ async fn list_aws_account_series(
             });
         }
     }
-    Ok(series)
+    Ok(ListedSeries {
+        series,
+        failed_listings,
+    })
 }
 
 struct AwsMetricReadCtx<'a> {
@@ -1064,23 +1168,29 @@ struct AwsMetricReadCtx<'a> {
 
 struct AwsMetricReadAcc {
     cursors: Map<String, Value>,
+    region_cursors: Map<String, Value>,
     groups: Groups,
     reported: HashSet<String>,
     unit_probes_left: usize,
+}
+
+fn region_cursor_key(region: &str, period_seconds: i64) -> String {
+    format!("{region}|{period_seconds}")
 }
 
 async fn read_aws_metric_windows(
     ctx: &AwsMetricReadCtx<'_>,
     series: &[Series],
     to_read: &[&Series],
+    failed_listings: &HashSet<(String, i64)>,
     units: &mut BTreeMap<String, UnitState>,
     acc: &mut AwsMetricReadAcc,
     warnings: &mut Vec<String>,
 ) -> Result<(), CloudError> {
-    // Every listed series' period, read or not: its cursor moves on either way.
     let mut periods: Vec<i64> = series
         .iter()
         .map(|entry| entry.key_metric.period_seconds)
+        .chain(failed_listings.iter().map(|(_, period)| *period))
         .collect();
     periods.sort_unstable();
     periods.dedup();
@@ -1090,13 +1200,26 @@ async fn read_aws_metric_windows(
         }
         let cursor_key = period_seconds.to_string();
         let policy = metric_window_policy(period_seconds, AWS_METRIC_DELAY_MS, None);
-        let Some(window) = metric_window(
-            &policy,
-            acc.cursors.get(&cursor_key).and_then(Value::as_str),
-            ctx.now,
-        ) else {
-            continue;
-        };
+        let shared_cursor = acc
+            .cursors
+            .get(&cursor_key)
+            .and_then(Value::as_str)
+            .map(str::to_string);
+
+        // Pin any Region whose listing failed for this period so its missed window is read on recovery.
+        let mut period_has_failure = false;
+        for (region, failed_period) in failed_listings {
+            if *failed_period == period_seconds {
+                period_has_failure = true;
+                let rk = region_cursor_key(region, period_seconds);
+                if !acc.region_cursors.contains_key(&rk) {
+                    if let Some(prev) = &shared_cursor {
+                        acc.region_cursors.insert(rk, json!(prev));
+                    }
+                }
+            }
+        }
+
         let mut regions: Vec<String> = Vec::new();
         let mut by_region: HashMap<String, Vec<&Series>> = HashMap::new();
         for &entry in to_read
@@ -1109,15 +1232,62 @@ async fn read_aws_metric_windows(
             }
             by_region.entry(region).or_default().push(entry);
         }
-        if regions.is_empty() {
-            acc.cursors.insert(cursor_key, json!(iso(window.end)));
+
+        // Regions whose series are left to an active AWS stream still advance their cursors
+        // when nothing in that Region failed to list.
+        let mut streamed_only_regions: Vec<String> = Vec::new();
+        for entry in series
+            .iter()
+            .filter(|entry| entry.key_metric.period_seconds == period_seconds)
+        {
+            let region = &entry.resource.region;
+            if !by_region.contains_key(region) && !streamed_only_regions.contains(region) {
+                streamed_only_regions.push(region.clone());
+            }
+        }
+        let mut latest_end: Option<DateTime<Utc>> = None;
+        for region in &streamed_only_regions {
+            if failed_listings.contains(&(region.clone(), period_seconds)) {
+                continue;
+            }
+            let rk = region_cursor_key(region, period_seconds);
+            let cursor = acc
+                .region_cursors
+                .get(&rk)
+                .and_then(Value::as_str)
+                .or(shared_cursor.as_deref());
+            if let Some(window) = metric_window(&policy, cursor, ctx.now) {
+                acc.region_cursors.insert(rk, json!(iso(window.end)));
+                latest_end = Some(latest_end.map_or(window.end, |prev| prev.max(window.end)));
+            }
+        }
+
+        let mut scheduled: Vec<(String, super::windows::MetricWindow)> = Vec::new();
+        for region in regions {
+            let rk = region_cursor_key(&region, period_seconds);
+            let cursor = acc
+                .region_cursors
+                .get(&rk)
+                .and_then(Value::as_str)
+                .or(shared_cursor.as_deref());
+            if let Some(window) = metric_window(&policy, cursor, ctx.now) {
+                scheduled.push((region, window));
+            }
+        }
+        if scheduled.is_empty() {
+            if !period_has_failure {
+                if let Some(end) = latest_end {
+                    acc.cursors.insert(cursor_key, json!(iso(end)));
+                }
+            }
             continue;
         }
+
         // The units of the additions the calls read, asked in those calls where it is due
         // (#10077): no call more, only a few queries.
-        let probes_of: Vec<Vec<UnitProbe>> = regions
+        let probes_of: Vec<Vec<UnitProbe>> = scheduled
             .iter()
-            .map(|region| {
+            .map(|(region, _)| {
                 let of_region = by_region.get(region).map_or(&[][..], Vec::as_slice);
                 let probes = plan_unit_probes(
                     &unit_probe_additions(of_region),
@@ -1130,10 +1300,10 @@ async fn read_aws_metric_windows(
                 probes
             })
             .collect();
-        let asks: Vec<_> = regions
+        let asks: Vec<_> = scheduled
             .iter()
             .zip(&probes_of)
-            .map(|(region, probes)| {
+            .map(|((region, window), probes)| {
                 let of_region = by_region.get(region).map_or(&[][..], Vec::as_slice);
                 let queries: Vec<MetricQuery> = of_region
                     .iter()
@@ -1154,35 +1324,48 @@ async fn read_aws_metric_windows(
                     )
                     .collect();
                 let reader = ctx.reader;
+                let start = window.start;
+                let end = window.end;
                 async move {
                     reader
                         .cloudwatch(region)
-                        .get_metric_data(&queries, window.start, window.end)
+                        .get_metric_data(&queries, start, end)
                         .await
                 }
             })
             .collect();
         let read: Vec<Result<Vec<MetricResult>, ReadError>> =
             stream::iter(asks).buffered(CONCURRENCY).collect().await;
-        // The window moves on only when every Region was read: a partial window is dropped
-        // whole and read again, or a Region that worked would be written twice.
-        if read.iter().any(Result::is_err) {
-            for outcome in &read {
-                if let Err(error) = outcome {
-                    if matches!(error, ReadError::BudgetSpent) {
-                        continue;
-                    }
-                    if let Some(refused) = refused(error) {
-                        return Err(refused);
-                    }
-                    warnings.push(format!("Could not read metrics: {error}"));
+
+        // First fail fast if any Region refused credentials/permissions.
+        for outcome in &read {
+            if let Err(error) = outcome {
+                if let Some(refused) = refused(error) {
+                    return Err(refused);
                 }
             }
-            continue;
         }
-        for ((region, outcome), probes) in regions.iter().zip(read).zip(&probes_of) {
-            let Ok(results) = outcome else {
-                continue;
+
+        // Each Region advances its own cursor when its read succeeded and none of its listings
+        // failed; a Region that failed keeps its cursor so the next read fills the hole (`#21770`).
+        for (((region, window), outcome), probes) in scheduled.iter().zip(read).zip(&probes_of) {
+            let results = match outcome {
+                Ok(results) => results,
+                Err(ReadError::BudgetSpent) => {
+                    period_has_failure = true;
+                    continue;
+                }
+                Err(error) => {
+                    period_has_failure = true;
+                    let rk = region_cursor_key(region, period_seconds);
+                    if !acc.region_cursors.contains_key(&rk) {
+                        if let Some(prev) = &shared_cursor {
+                            acc.region_cursors.insert(rk, json!(prev));
+                        }
+                    }
+                    warnings.push(format!("Could not read metrics in {region}: {error}"));
+                    continue;
+                }
             };
             let of_region = by_region.get(region).map_or(&[][..], Vec::as_slice);
             // What the calls' unit queries say of each addition's unit (#10077); learned now,
@@ -1249,8 +1432,17 @@ async fn read_aws_metric_windows(
                     ),
                 }
             }
+            let rk = region_cursor_key(region, period_seconds);
+            if !failed_listings.contains(&(region.clone(), period_seconds)) {
+                acc.region_cursors.insert(rk, json!(iso(window.end)));
+                latest_end = Some(latest_end.map_or(window.end, |prev| prev.max(window.end)));
+            }
         }
-        acc.cursors.insert(cursor_key, json!(iso(window.end)));
+        if !period_has_failure {
+            if let Some(end) = latest_end {
+                acc.cursors.insert(cursor_key, json!(iso(end)));
+            }
+        }
     }
     Ok(())
 }
@@ -1351,7 +1543,7 @@ pub async fn read_account(ask: AwsReadAsk<'_>) -> Result<CloudReadResult, CloudE
     // The units the reads learned of the additions (#10077), of the ones that are still added:
     // asked again in this read where that is due.
     let mut units: BTreeMap<String, UnitState> = read_units(&state, added_metrics);
-    let series = list_aws_account_series(
+    let listed = list_aws_account_series(
         &reader,
         &account_id,
         &active_pairs,
@@ -1360,6 +1552,8 @@ pub async fn read_account(ask: AwsReadAsk<'_>) -> Result<CloudReadResult, CloudE
         &mut warnings,
     )
     .await?;
+    let series = listed.series;
+    let failed_listings = listed.failed_listings;
 
     // 3. Their values since the last read, per period - leaving to active AWS streams the key
     //    metrics their stacks carry (reading health metrics only when streamed readings are not
@@ -1404,6 +1598,11 @@ pub async fn read_account(ask: AwsReadAsk<'_>) -> Result<CloudReadResult, CloudE
             .and_then(Value::as_object)
             .cloned()
             .unwrap_or_default(),
+        region_cursors: state
+            .get("regionCursors")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default(),
         groups: Groups::default(),
         reported: HashSet::new(),
         unit_probes_left: AWS_UNIT_PROBES_PER_READ,
@@ -1419,12 +1618,30 @@ pub async fn read_account(ask: AwsReadAsk<'_>) -> Result<CloudReadResult, CloudE
         &read_ctx,
         &series,
         &to_read,
+        &failed_listings,
         &mut units,
         &mut acc,
         &mut warnings,
     )
     .await?;
+    // Keep per-Region cursors bounded to Regions still active or pending retry.
+    let kept_regions: HashSet<&str> = active_pairs
+        .iter()
+        .filter_map(|pair| read_pair(pair).map(|(region, _)| region))
+        .chain(series.iter().map(|entry| entry.resource.region.as_str()))
+        .chain(failed_listings.iter().map(|(region, _)| region.as_str()))
+        .collect();
+    acc.region_cursors
+        .retain(|key, _| read_pair(key).is_some_and(|(region, _)| kept_regions.contains(region)));
     state.insert("cursors".to_string(), Value::Object(acc.cursors));
+    if !acc.region_cursors.is_empty() {
+        state.insert(
+            "regionCursors".to_string(),
+            Value::Object(acc.region_cursors),
+        );
+    } else {
+        state.remove("regionCursors");
+    }
     state.insert("awsAddedMetricUnits".to_string(), units_json(&units));
 
     // 4. Names for resources known by an id.
@@ -1627,6 +1844,9 @@ mod tests {
     use axum::http::{HeaderMap, StatusCode};
     use axum::routing::any;
     use axum::Router;
+    use parking_lot::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
     use tokio::net::TcpListener;
     use uuid::Uuid;
 
@@ -2304,6 +2524,361 @@ mod tests {
             .warnings
             .iter()
             .any(|w| w.contains("Could not read metrics")));
+
+        srv.abort();
+        Ok(())
+    }
+
+    /// REGRESSION (#21770): A transient CloudWatch failure during an hourly sweep keeps the
+    /// Region's and service's active pairs, emits warnings even in auto-region mode, pins that
+    /// Region's cursor, and fills the missed window on recovery without duplicating healthy Regions.
+    #[tokio::test]
+    async fn transient_sweep_and_listing_failures_keep_pairs_warn_and_fill_holes_on_recovery(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let fail_eu_all = Arc::new(AtomicBool::new(true));
+        let fail_us_rds = Arc::new(AtomicBool::new(true));
+        let seen_data_windows: Arc<Mutex<Vec<(String, i64, i64)>>> =
+            Arc::new(Mutex::new(Vec::new()));
+
+        let fail_eu_srv = Arc::clone(&fail_eu_all);
+        let fail_rds_srv = Arc::clone(&fail_us_rds);
+        let windows_srv = Arc::clone(&seen_data_windows);
+
+        let app = Router::new().route(
+            "/{*rest}",
+            any(
+                move |axum::extract::Path(rest): axum::extract::Path<String>,
+                      headers: HeaderMap,
+                      body: axum::body::Bytes| {
+                    let fail_eu = Arc::clone(&fail_eu_srv);
+                    let fail_rds = Arc::clone(&fail_rds_srv);
+                    let windows = Arc::clone(&windows_srv);
+                    async move {
+                        let target = headers
+                            .get("x-amz-target")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("");
+                        let body_s = String::from_utf8_lossy(&body);
+                        if rest.contains("/sts/") {
+                            return (
+                                StatusCode::OK,
+                                "<GetCallerIdentityResponse><GetCallerIdentityResult><Account>111111111111</Account></GetCallerIdentityResult></GetCallerIdentityResponse>".to_string(),
+                            );
+                        }
+                        if rest.contains("me-south-1") {
+                            return (
+                                StatusCode::FORBIDDEN,
+                                json!({"__type": "UnrecognizedClientException", "message": "Region not opted in"}).to_string(),
+                            );
+                        }
+                        if rest.contains("eu-west-1") && fail_eu.load(Ordering::SeqCst) {
+                            return (
+                                StatusCode::SERVICE_UNAVAILABLE,
+                                json!({"__type": "ServiceUnavailable", "message": "eu-west-1 busy"}).to_string(),
+                            );
+                        }
+                        if rest.contains("us-east-1")
+                            && body_s.contains("\"AWS/RDS\"")
+                            && fail_rds.load(Ordering::SeqCst)
+                        {
+                            return (
+                                StatusCode::SERVICE_UNAVAILABLE,
+                                json!({"__type": "ServiceUnavailable", "message": "rds list busy"}).to_string(),
+                            );
+                        }
+                        if target.contains("ListMetrics") {
+                            let region_ec2 = if rest.contains("eu-west-1") {
+                                "i-eu1"
+                            } else {
+                                "i-us1"
+                            };
+                            if body_s.contains("\"AWS/EC2\"")
+                                && body_s.contains("CPUUtilization")
+                            {
+                                return (
+                                    StatusCode::OK,
+                                    json!({
+                                        "Metrics": [{
+                                            "Namespace": "AWS/EC2",
+                                            "MetricName": "CPUUtilization",
+                                            "Dimensions": [{ "Name": "InstanceId", "Value": region_ec2 }]
+                                        }]
+                                    })
+                                    .to_string(),
+                                );
+                            }
+                            if body_s.contains("\"AWS/RDS\"")
+                                && body_s.contains("CPUUtilization")
+                                && rest.contains("us-east-1")
+                            {
+                                return (
+                                    StatusCode::OK,
+                                    json!({
+                                        "Metrics": [{
+                                            "Namespace": "AWS/RDS",
+                                            "MetricName": "CPUUtilization",
+                                            "Dimensions": [{ "Name": "DBInstanceIdentifier", "Value": "db-us1" }]
+                                        }]
+                                    })
+                                    .to_string(),
+                                );
+                            }
+                            return (StatusCode::OK, json!({"Metrics": []}).to_string());
+                        }
+                        if target.contains("GetMetricData") {
+                            let parsed: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                            let start = parsed.get("StartTime").and_then(Value::as_i64).unwrap_or(0);
+                            let end = parsed.get("EndTime").and_then(Value::as_i64).unwrap_or(0);
+                            let region = if rest.contains("eu-west-1") {
+                                "eu-west-1"
+                            } else {
+                                "us-east-1"
+                            };
+                            windows.lock().push((region.to_string(), start, end));
+                            let queries = parsed
+                                .get("MetricDataQueries")
+                                .and_then(Value::as_array)
+                                .cloned()
+                                .unwrap_or_default();
+                            let results: Vec<Value> = queries
+                                .iter()
+                                .filter_map(|q| {
+                                    let id = q.get("Id")?.as_str()?;
+                                    Some(json!({
+                                        "Id": id,
+                                        "Timestamps": [end - 300],
+                                        "Values": [25.0]
+                                    }))
+                                })
+                                .collect();
+                            return (
+                                StatusCode::OK,
+                                json!({ "MetricDataResults": results }).to_string(),
+                            );
+                        }
+                        (StatusCode::OK, "{}".to_string())
+                    }
+                },
+            ),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let keys = AwsKeys {
+            access_key_id: "AKIAEXAMPLE".into(),
+            secret_access_key: "SECRETEXAMPLE".into(),
+            session_token: None,
+        };
+        let clouds = Clouds::local(&base, keys)?;
+        let auto_settings = ConnectionSettings {
+            project_id: Uuid::nil(),
+            connection_id: Uuid::nil(),
+            provider: "aws".into(),
+            config: Map::from_iter([("authMethod".into(), json!("aws-access-key"))]),
+            secrets: Map::from_iter([
+                ("accessKeyId".into(), json!("AKIAEXAMPLE")),
+                ("secretAccessKey".into(), json!("SECRETEXAMPLE")),
+            ]),
+        };
+
+        // Hourly sweep due in auto-region mode (AWS_METRIC_DELAY_MS is 10m, so at 10:10Z the window
+        // ends at 10:00Z):
+        // - eu-west-1 returns 503 (transient -> MUST keep activePairs and warn)
+        // - us-east-1 AWS/RDS returns 503 (transient service -> MUST keep activePairs and warn)
+        // - me-south-1 returns UnrecognizedClientException (disabled -> MUST drop, silent in auto mode)
+        let t1 = time("2026-12-18T10:10:00Z");
+        let initial_state = Map::from_iter([
+            ("accounts".into(), json!(["111111111111"])),
+            ("fullSweepAt".into(), json!("2026-12-18T09:00:00.000Z")),
+            ("inventoryAt".into(), json!("2026-12-18T08:00:00.000Z")),
+            (
+                "activePairs".into(),
+                json!([
+                    "us-east-1|AWS/EC2",
+                    "us-east-1|AWS/RDS",
+                    "eu-west-1|AWS/EC2",
+                    "me-south-1|AWS/EC2"
+                ]),
+            ),
+            (
+                "cursors".into(),
+                json!({ "300": "2026-12-18T09:55:00.000Z" }),
+            ),
+        ]);
+        let r1 = read_aws(AwsReadAsk {
+            held_regions: &HeldRegions::new(),
+            clouds: &clouds,
+            settings: &auto_settings,
+            state: &initial_state,
+            service_name: "aws-auto",
+            connection_id: "conn-auto",
+            now: t1,
+            budget: &ReadBudget::new(400, std::time::Duration::from_secs(10)),
+            added_metrics: &[],
+            aws_stream_coverage: None,
+            aws_streamed_reading_sources: None,
+        })
+        .await
+        .map_err(|e| e.message)?;
+
+        let kept_pairs = state_strings(&r1.next_state, "activePairs");
+        assert!(
+            kept_pairs.iter().any(|p| p == "eu-west-1|AWS/EC2"),
+            "transiently unreachable region must keep its pairs: {kept_pairs:?}"
+        );
+        assert!(
+            kept_pairs.iter().any(|p| p == "us-east-1|AWS/RDS"),
+            "service whose sweep failed transiently must keep its pair: {kept_pairs:?}"
+        );
+        assert!(
+            !kept_pairs.iter().any(|p| p.starts_with("me-south-1|")),
+            "disabled/unopted region should be dropped: {kept_pairs:?}"
+        );
+        assert!(
+            r1.warnings.iter().any(|w| w.contains("eu-west-1")),
+            "auto-region mode must warn about transiently unreachable eu-west-1: {:?}",
+            r1.warnings
+        );
+        assert!(
+            r1.warnings
+                .iter()
+                .any(|w| w.contains("AWS/RDS") && w.contains("us-east-1")),
+            "must warn about failed service AWS/RDS in us-east-1: {:?}",
+            r1.warnings
+        );
+        assert!(
+            !r1.warnings.iter().any(|w| w.contains("me-south-1")),
+            "auto-region mode must stay silent for disabled opt-in regions: {:?}",
+            r1.warnings
+        );
+        // Cursor for eu-west-1 must stay pinned at 09:55:00Z so the missed window is recovered.
+        assert_eq!(
+            r1.next_state
+                .get("regionCursors")
+                .and_then(|v| v.get("eu-west-1|300")),
+            Some(&json!("2026-12-18T09:55:00.000Z")),
+            "state: {:?}",
+            r1.next_state
+        );
+        assert_eq!(
+            r1.next_state.get("cursors").and_then(|v| v.get("300")),
+            Some(&json!("2026-12-18T09:55:00.000Z"))
+        );
+
+        // Now AWS recovers on the next ordinary read (5 minutes later, no sweep due).
+        // us-east-1 recovers RDS and eu-west-1 recovers EC2: eu-west-1 must read from 09:55:00Z
+        // (filling the missed 5-minute hole!) up to 10:05:00Z.
+        fail_eu_all.store(false, Ordering::SeqCst);
+        fail_us_rds.store(false, Ordering::SeqCst);
+        seen_data_windows.lock().clear();
+        let t2 = time("2026-12-18T10:15:00Z");
+        let r2 = read_aws(AwsReadAsk {
+            held_regions: &HeldRegions::new(),
+            clouds: &clouds,
+            settings: &auto_settings,
+            state: &r1.next_state,
+            service_name: "aws-auto",
+            connection_id: "conn-auto",
+            now: t2,
+            budget: &ReadBudget::new(400, std::time::Duration::from_secs(10)),
+            added_metrics: &[],
+            aws_stream_coverage: None,
+            aws_streamed_reading_sources: None,
+        })
+        .await
+        .map_err(|e| e.message)?;
+
+        let recorded = seen_data_windows.lock().clone();
+        assert!(
+            recorded.iter().any(|(region, start, end)| {
+                region == "eu-west-1"
+                    && *start == time("2026-12-18T09:55:00Z").timestamp()
+                    && *end == time("2026-12-18T10:05:00Z").timestamp()
+            }),
+            "eu-west-1 must fill the missed window starting at 09:55:00Z: {recorded:?}"
+        );
+        assert_eq!(
+            r2.next_state.get("cursors").and_then(|v| v.get("300")),
+            Some(&json!("2026-12-18T10:05:00.000Z"))
+        );
+
+        // Ordinary (non-sweep) read where ONLY eu-west-1 fails ListMetrics:
+        // us-east-1 advances to 10:10:00Z; eu-west-1 stays pinned at 10:05:00Z;
+        // on recovery at t4, us-east-1 reads [10:10, 10:15) (no duplicates) while
+        // eu-west-1 reads [10:05, 10:15) (filling the 5-minute hole!).
+        fail_eu_all.store(true, Ordering::SeqCst);
+        seen_data_windows.lock().clear();
+        let t3 = time("2026-12-18T10:20:00Z");
+        let r3 = read_aws(AwsReadAsk {
+            held_regions: &HeldRegions::new(),
+            clouds: &clouds,
+            settings: &auto_settings,
+            state: &r2.next_state,
+            service_name: "aws-auto",
+            connection_id: "conn-auto",
+            now: t3,
+            budget: &ReadBudget::new(400, std::time::Duration::from_secs(10)),
+            added_metrics: &[],
+            aws_stream_coverage: None,
+            aws_streamed_reading_sources: None,
+        })
+        .await
+        .map_err(|e| e.message)?;
+        assert_eq!(
+            r3.next_state
+                .get("regionCursors")
+                .and_then(|v| v.get("us-east-1|300")),
+            Some(&json!("2026-12-18T10:10:00.000Z"))
+        );
+        assert_eq!(
+            r3.next_state
+                .get("regionCursors")
+                .and_then(|v| v.get("eu-west-1|300")),
+            Some(&json!("2026-12-18T10:05:00.000Z"))
+        );
+
+        fail_eu_all.store(false, Ordering::SeqCst);
+        seen_data_windows.lock().clear();
+        let t4 = time("2026-12-18T10:25:00Z");
+        let r4 = read_aws(AwsReadAsk {
+            held_regions: &HeldRegions::new(),
+            clouds: &clouds,
+            settings: &auto_settings,
+            state: &r3.next_state,
+            service_name: "aws-auto",
+            connection_id: "conn-auto",
+            now: t4,
+            budget: &ReadBudget::new(400, std::time::Duration::from_secs(10)),
+            added_metrics: &[],
+            aws_stream_coverage: None,
+            aws_streamed_reading_sources: None,
+        })
+        .await
+        .map_err(|e| e.message)?;
+        let recovery = seen_data_windows.lock().clone();
+        assert!(
+            recovery.iter().any(|(region, start, end)| {
+                region == "us-east-1"
+                    && *start == time("2026-12-18T10:10:00Z").timestamp()
+                    && *end == time("2026-12-18T10:15:00Z").timestamp()
+            }),
+            "healthy region must not re-read already-written window: {recovery:?}"
+        );
+        assert!(
+            recovery.iter().any(|(region, start, end)| {
+                region == "eu-west-1"
+                    && *start == time("2026-12-18T10:05:00Z").timestamp()
+                    && *end == time("2026-12-18T10:15:00Z").timestamp()
+            }),
+            "failed region must recover its missed window: {recovery:?}"
+        );
+        assert_eq!(
+            r4.next_state.get("cursors").and_then(|v| v.get("300")),
+            Some(&json!("2026-12-18T10:15:00.000Z"))
+        );
 
         srv.abort();
         Ok(())
