@@ -137,7 +137,7 @@ test.describe("a store that has never been polled", () => {
     expect(await drawnMarkers(pageMarkers(page))).toEqual([
       {
         words:
-          "Great Lakes — Region · 10 units operational · 2 with no status yet · 12 sites · centered on 12 located sites",
+          "Great Lakes — Region · 10 units operational · 2 with no status yet · 12 sites · 36 devices · centered on 12 located sites",
         color: GREEN,
       },
     ]);
@@ -206,7 +206,7 @@ test("offline is red, degraded amber: on the page, its cards and the widget", as
   page: Page;
 }, testInfo: TestInfo) => {
   await openMap(page);
-  // Grouped: a region by the units in it.
+  // Grouped: a region by the units in it, and by what makes up its status (#22009).
   expect(
     (await drawnMarkers(pageMarkers(page))).sort(
       (a: DrawnMarker, b: DrawnMarker): number => {
@@ -214,30 +214,33 @@ test("offline is red, degraded amber: on the page, its cards and the widget", as
       },
     ),
   ).toEqual([
-    { words: "Ashburn data center — Data Center · Operational", color: GREEN },
     {
-      words:
-        "Benelux — Region · 1 of 4 units degraded · 4 sites · centered on 4 located sites",
-      color: AMBER,
-    },
-    {
-      words:
-        "Great Lakes — Region · 1 of 12 units offline · 1 degraded · 2 with no status yet · 12 sites · centered on 12 located sites",
-      color: AMBER,
-    },
-    {
-      words:
-        "Northeast — Region · 5 units operational · 1 with no status yet · 6 sites · centered on 6 located sites",
+      words: "Ashburn data center — Data Center · Operational · 24 devices",
       color: GREEN,
     },
     {
       words:
-        "Pacific Northwest — Region · 2 of 3 units offline · 3 sites · centered on 3 located sites",
+        "Benelux — Region · 1 of 4 units degraded · 4 sites · 1 degraded of 12 devices · centered on 4 located sites",
+      color: AMBER,
+    },
+    {
+      words:
+        "Great Lakes — Region · 1 of 12 units offline · 1 degraded · 2 with no status yet · 12 sites · 3 down, 1 degraded of 36 devices · centered on 12 located sites",
+      color: AMBER,
+    },
+    {
+      words:
+        "Northeast — Region · 5 units operational · 1 with no status yet · 6 sites · 18 devices · centered on 6 located sites",
+      color: GREEN,
+    },
+    {
+      words:
+        "Pacific Northwest — Region · 2 of 3 units offline · 3 sites · 6 down of 9 devices · centered on 3 located sites",
       color: RED,
     },
     {
       words:
-        "Southeast — Region · No status yet · 3 sites · centered on 3 located sites",
+        "Southeast — Region · No status yet · 3 sites · 9 devices · centered on 3 located sites",
       color: GRAY,
     },
   ]);
@@ -515,6 +518,18 @@ test("under the pointer a marker says how each of its sites is, the worst first"
   await screenshot(page, "map-card", testInfo);
 });
 
+// The page of a site: its address, and its name over it.
+async function expectSiteOpen(
+  page: Page,
+  site: number,
+  name: string,
+): Promise<void> {
+  await expect(page).toHaveURL(sitePath(site));
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+    `Network Site - ${name}`,
+  );
+}
+
 test("a press on a marker of several opens the list of them, and one opens its site", async ({
   page,
 }: {
@@ -539,12 +554,12 @@ test("a press on a marker of several opens the list of them, and one opens its s
   await siteList(page)
     .getByRole("link", { name: "Chicago River North" })
     .press("Enter");
-  await expect(page.getByTestId("fixture-elsewhere")).toHaveText(sitePath(102));
+  await expectSiteOpen(page, 102, "Chicago River North");
 
   // A site on its own opens from its marker.
   await openBoard(page, "?sites=region");
   await markerOf(widgetMarkers(page), "Indianapolis").click();
-  await expect(page.getByTestId("fixture-elsewhere")).toHaveText(sitePath(112));
+  await expectSiteOpen(page, 112, "Indianapolis");
 });
 
 test("the page opens the same list", async ({
