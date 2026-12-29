@@ -70571,5 +70571,14 @@
   "Delivery Report Callback URL": "URL обратного вызова для отчётов о доставке",
   "Delivery Report Secret": "Секрет отчётов о доставке",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "Укажите эту HTTPS-конечную точку в подписке на тему AWS SNS для событий статуса доставки SMS.",
-  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Укажите эту вебхук-конечную точку в подписке Azure Event Grid для отчётов о доставке SMS."
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Укажите эту вебхук-конечную точку в подписке Azure Event Grid для отчётов о доставке SMS.",
+  "A role OneUptime signs in to before it reads findings, such as one in the Security Hub administrator account.": "Роль, в которую OneUptime входит перед чтением находок, например роль в аккаунте администратора Security Hub.",
+  "Both can go on to sign in to an IAM role, such as one in another AWS account.": "В обоих случаях OneUptime может затем войти в роль IAM, например в роль в другом аккаунте AWS.",
+  "Create the role with this trust policy and allow it securityhub:GetFindings. This server's own AWS identity has to be allowed sts:AssumeRole on it.": "Создайте роль с этой политикой доверия и разрешите ей securityhub:GetFindings. Собственному удостоверению AWS этого сервера должно быть разрешено sts:AssumeRole для этой роли.",
+  "Create the role with this trust policy, with the AWS account of your access key in place of 123456789012, and allow it securityhub:GetFindings. The access key's user has to be allowed sts:AssumeRole on it.": "Создайте роль с этой политикой доверия, указав вместо 123456789012 аккаунт AWS вашего ключа доступа, и разрешите ей securityhub:GetFindings. Пользователю ключа доступа должно быть разрешено sts:AssumeRole для этой роли.",
+  "Enter the ARN of an IAM role, such as arn:aws:iam::123456789012:role/OneUptimeSecurityHub.": "Введите ARN роли IAM, например arn:aws:iam::123456789012:role/OneUptimeSecurityHub.",
+  "IAM role ARN": "ARN роли IAM",
+  "This OneUptime does not let connections sign in with the server's AWS identity. Choose an access key, or ask whoever runs this OneUptime to allow it.": "Этот OneUptime не позволяет подключениям входить с удостоверением AWS сервера. Выберите ключ доступа или попросите того, кто обслуживает этот OneUptime, разрешить это.",
+  "This server has no AWS identity that works. Ask whoever runs this OneUptime to give it one, such as an IAM role for its pod or its instance.": "У этого сервера нет работающего удостоверения AWS. Попросите того, кто обслуживает этот OneUptime, выдать его, например роль IAM для пода или экземпляра.",
+  "This server's AWS identity": "Удостоверение AWS этого сервера"
 }

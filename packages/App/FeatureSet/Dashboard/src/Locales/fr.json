@@ -70571,5 +70571,14 @@
   "Delivery Report Callback URL": "URL de rappel de rapport de remise",
   "Delivery Report Secret": "Secret de rapport de remise",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "Saisissez ce point de terminaison HTTPS dans votre abonnement à la rubrique AWS SNS pour les événements d'état de remise des SMS.",
-  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Saisissez ce point de terminaison webhook dans votre abonnement Azure Event Grid pour les rapports de remise des SMS."
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Saisissez ce point de terminaison webhook dans votre abonnement Azure Event Grid pour les rapports de remise des SMS.",
+  "A role OneUptime signs in to before it reads findings, such as one in the Security Hub administrator account.": "Un rôle auquel OneUptime se connecte avant de lire les constats, par exemple un rôle du compte administrateur de Security Hub.",
+  "Both can go on to sign in to an IAM role, such as one in another AWS account.": "Avec l'une ou l'autre, OneUptime peut ensuite se connecter à un rôle IAM, par exemple un rôle d'un autre compte AWS.",
+  "Create the role with this trust policy and allow it securityhub:GetFindings. This server's own AWS identity has to be allowed sts:AssumeRole on it.": "Créez le rôle avec cette politique d'approbation et autorisez-lui securityhub:GetFindings. L'identité AWS propre à ce serveur doit être autorisée à effectuer sts:AssumeRole sur ce rôle.",
+  "Create the role with this trust policy, with the AWS account of your access key in place of 123456789012, and allow it securityhub:GetFindings. The access key's user has to be allowed sts:AssumeRole on it.": "Créez le rôle avec cette politique d'approbation, avec le compte AWS de votre clé d'accès à la place de 123456789012, et autorisez-lui securityhub:GetFindings. L'utilisateur de la clé d'accès doit être autorisé à effectuer sts:AssumeRole sur ce rôle.",
+  "Enter the ARN of an IAM role, such as arn:aws:iam::123456789012:role/OneUptimeSecurityHub.": "Saisissez l'ARN d'un rôle IAM, par exemple arn:aws:iam::123456789012:role/OneUptimeSecurityHub.",
+  "IAM role ARN": "ARN du rôle IAM",
+  "This OneUptime does not let connections sign in with the server's AWS identity. Choose an access key, or ask whoever runs this OneUptime to allow it.": "Ce OneUptime n'autorise pas les connexions à utiliser l'identité AWS du serveur. Choisissez une clé d'accès, ou demandez à la personne qui exploite ce OneUptime de l'autoriser.",
+  "This server has no AWS identity that works. Ask whoever runs this OneUptime to give it one, such as an IAM role for its pod or its instance.": "Ce serveur n'a pas d'identité AWS qui fonctionne. Demandez à la personne qui exploite ce OneUptime de lui en donner une, par exemple un rôle IAM pour son pod ou son instance.",
+  "This server's AWS identity": "Identité AWS de ce serveur"
 }

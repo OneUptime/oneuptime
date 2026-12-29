@@ -70571,5 +70571,14 @@
   "Delivery Report Callback URL": "Återuppringnings-URL för leveransrapporter",
   "Delivery Report Secret": "Hemlighet för leveransrapporter",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "Ange den här HTTPS-slutpunkten i din AWS SNS-ämnesprenumeration för händelser om SMS-leveransstatus.",
-  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Ange den här webhook-slutpunkten i din Azure Event Grid-prenumeration för SMS-leveransrapporter."
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Ange den här webhook-slutpunkten i din Azure Event Grid-prenumeration för SMS-leveransrapporter.",
+  "A role OneUptime signs in to before it reads findings, such as one in the Security Hub administrator account.": "En roll som OneUptime loggar in på innan den läser fynd, till exempel en i Security Hubs administratörskonto.",
+  "Both can go on to sign in to an IAM role, such as one in another AWS account.": "Med båda kan OneUptime sedan logga in på en IAM-roll, till exempel en i ett annat AWS-konto.",
+  "Create the role with this trust policy and allow it securityhub:GetFindings. This server's own AWS identity has to be allowed sts:AssumeRole on it.": "Skapa rollen med den här förtroendepolicyn och ge den securityhub:GetFindings. Den här serverns egen AWS-identitet måste ha tillåtelse till sts:AssumeRole på den.",
+  "Create the role with this trust policy, with the AWS account of your access key in place of 123456789012, and allow it securityhub:GetFindings. The access key's user has to be allowed sts:AssumeRole on it.": "Skapa rollen med den här förtroendepolicyn, med din åtkomstnyckels AWS-konto i stället för 123456789012, och ge den securityhub:GetFindings. Åtkomstnyckelns användare måste ha tillåtelse till sts:AssumeRole på den.",
+  "Enter the ARN of an IAM role, such as arn:aws:iam::123456789012:role/OneUptimeSecurityHub.": "Ange ARN:en för en IAM-roll, till exempel arn:aws:iam::123456789012:role/OneUptimeSecurityHub.",
+  "IAM role ARN": "IAM-rollens ARN",
+  "This OneUptime does not let connections sign in with the server's AWS identity. Choose an access key, or ask whoever runs this OneUptime to allow it.": "Den här OneUptime låter inte anslutningar logga in med serverns AWS-identitet. Välj en åtkomstnyckel, eller be den som driver den här OneUptime att tillåta det.",
+  "This server has no AWS identity that works. Ask whoever runs this OneUptime to give it one, such as an IAM role for its pod or its instance.": "Den här servern har ingen AWS-identitet som fungerar. Be den som driver den här OneUptime att ge den en, till exempel en IAM-roll för dess podd eller instans.",
+  "This server's AWS identity": "Den här serverns AWS-identitet"
 }

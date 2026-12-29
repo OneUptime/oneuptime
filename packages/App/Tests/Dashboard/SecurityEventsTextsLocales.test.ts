@@ -523,6 +523,11 @@ describe("the Security Events texts in every language", () => {
           } else {
             words.add(option.label);
           }
+
+          // What a choice drawn as cards says of each: how AWS is signed in to.
+          if (option.description !== undefined) {
+            words.add(option.description);
+          }
         }
       }
     }
@@ -531,6 +536,9 @@ describe("the Security Events texts in every language", () => {
     expect(words.size).toBeGreaterThan(80);
     expect(words).toContain("Select a region");
     expect(words).toContain("Azure Government (US), DoD");
+    expect(words).toContain(
+      "An IAM user's access key ID and secret access key, stored encrypted.",
+    );
     expect(asWritten).toContain("US-1 (api.crowdstrike.com)");
     expect(asWritten).toContain("europe-west2");
     expect(asWritten).toContain("00000000-0000-0000-0000-000000000000");

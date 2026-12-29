@@ -70571,5 +70571,14 @@
   "Delivery Report Callback URL": "配信レポートコールバック URL",
   "Delivery Report Secret": "配信レポートシークレット",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "SMS 配信ステータスイベントを受け取る AWS SNS トピックサブスクリプションにこの HTTPS エンドポイントを入力してください。",
-  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "SMS 配信レポートを受け取る Azure Event Grid サブスクリプションにこの Webhook エンドポイントを入力してください。"
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "SMS 配信レポートを受け取る Azure Event Grid サブスクリプションにこの Webhook エンドポイントを入力してください。",
+  "A role OneUptime signs in to before it reads findings, such as one in the Security Hub administrator account.": "OneUptime が検出結果を読み取る前にサインインするロールです (例: Security Hub の管理者アカウントのロール)。",
+  "Both can go on to sign in to an IAM role, such as one in another AWS account.": "どちらの方法でも、続けて IAM ロール (例: 別の AWS アカウントのロール) にサインインできます。",
+  "Create the role with this trust policy and allow it securityhub:GetFindings. This server's own AWS identity has to be allowed sts:AssumeRole on it.": "この信頼ポリシーでロールを作成し、securityhub:GetFindings をそのロールに許可してください。このサーバー自身の AWS ID には、そのロールに対する sts:AssumeRole を許可する必要があります。",
+  "Create the role with this trust policy, with the AWS account of your access key in place of 123456789012, and allow it securityhub:GetFindings. The access key's user has to be allowed sts:AssumeRole on it.": "この信頼ポリシーの 123456789012 をアクセスキーの AWS アカウントに置き換えてロールを作成し、securityhub:GetFindings をそのロールに許可してください。アクセスキーのユーザーには、そのロールに対する sts:AssumeRole を許可する必要があります。",
+  "Enter the ARN of an IAM role, such as arn:aws:iam::123456789012:role/OneUptimeSecurityHub.": "IAM ロールの ARN を入力してください (例: arn:aws:iam::123456789012:role/OneUptimeSecurityHub)。",
+  "IAM role ARN": "IAM ロール ARN",
+  "This OneUptime does not let connections sign in with the server's AWS identity. Choose an access key, or ask whoever runs this OneUptime to allow it.": "この OneUptime では、接続がサーバーの AWS ID でサインインすることは許可されていません。アクセスキーを選択するか、この OneUptime を運用している人に許可を依頼してください。",
+  "This server has no AWS identity that works. Ask whoever runs this OneUptime to give it one, such as an IAM role for its pod or its instance.": "このサーバーには機能する AWS ID がありません。Pod やインスタンスの IAM ロールなどの AWS ID を用意するよう、この OneUptime を運用している人に依頼してください。",
+  "This server's AWS identity": "このサーバーの AWS ID"
 }
