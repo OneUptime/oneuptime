@@ -22,7 +22,8 @@
  *                  resources entry reads Resources rather than Monitors
  *   - rules=2      the SLO has two enabled monitor rules (none by default)
  *   - lang=de      the Dashboard's German words (fr and fa: French and
- *                  Persian, whose long menu titles wrap)
+ *                  Persian, whose long menu titles wrap; Persian reads
+ *                  from right to left)
  *   - theme=dark   dark mode
  *
  * Every read the fixture does not model is recorded on
@@ -43,6 +44,7 @@ import {
 } from "react-router-dom";
 import i18next from "i18next";
 import { followLanguageForDates } from "Common/UI/Utils/DateDisplayLanguage";
+import { followLanguageForPage } from "Common/UI/Utils/PageLanguage";
 import { initReactI18next } from "react-i18next";
 import StatusPageViewLayout from "../../../App/FeatureSet/Dashboard/src/Pages/StatusPages/View/Layout";
 import SloViewLayout from "../../../App/FeatureSet/Dashboard/src/Pages/Slo/View/Layout";
@@ -301,7 +303,8 @@ await i18next.use(initReactI18next).init({
 });
 // Dates in the reader's language ("vor 2 Stunden"), as Utils/i18n.ts sets them.
 followLanguageForDates(i18next);
-document.documentElement.lang = language;
+// <html lang dir> follow the reader's language: Persian reads right to left.
+followLanguageForPage(i18next);
 
 // ---- the pages ---------------------------------------------------------------
 
