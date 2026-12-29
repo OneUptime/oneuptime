@@ -1,27 +1,31 @@
 /*
- * The two places inside OneUptime that draw a network on the world map, as a
- * signed-in member opens them (issues #22003, #22004):
+ * The places inside OneUptime that draw a network on the world map, as a
+ * signed-in member opens them (issues #22003, #22004), and a site they lead
+ * to (issue #22009):
  *
  *   - Network > Map: the real Network layout and Network Map page;
  *   - a dashboard with the Network Map widget: the real view layout and
  *     Dashboard page (Board.js), and while it is edited the widget's settings
- *     with their live preview.
+ *     with their live preview;
+ *   - a site's Overview and its Monitors page, in the site's real layout
+ *     (SitePages.js).
  *
  * Only the data boundary is replaced: ModelAPI, AnalyticsModelAPI and API,
  * answered from one network of stores (Sites.js), so both draw the same
  * sites. Steered by the query string, read before the app starts:
  *
- *   - sites=   which project (Sites.js): all (default) | region | healthy
+ *   - sites=   which project (Sites.js): all (default) | region | healthy |
+ *              monitors
  *   - board=   small | smallest: a narrow widget, or one as small as it can
  *              be made, beside one drawn as a list
  *   - lang=    de | fa: the Dashboard's German or Persian words (Persian is
  *              read right to left)
  *   - theme=   dark (read by server.js)
  *
- * Every read is recorded on window.__networkMapFixture: every list with its
- * select and query (lists), every question to the map endpoints (posts), and
- * everything the fixture does not model (unexpected - the suite fails on
- * any).
+ * Every read is recorded on window.__networkMapFixture: every list of sites
+ * with its select and query (lists), every question to the map endpoints
+ * (posts), every record written (updates), and everything the fixture does not
+ * model (unexpected - the suite fails on any).
  */
 import "Common/UI/Styles/Theme.css";
 import React from "react";
@@ -41,9 +45,13 @@ import DashboardViewLayout from "../../../App/FeatureSet/Dashboard/src/Pages/Das
 import DashboardViewPage from "../../../App/FeatureSet/Dashboard/src/Pages/Dashboards/View/Index";
 import NetworkLayout from "../../../App/FeatureSet/Dashboard/src/Pages/Network/Layout";
 import NetworkMapPage from "../../../App/FeatureSet/Dashboard/src/Pages/NetworkSite/NetworkMap";
+import NetworkSiteViewLayout from "../../../App/FeatureSet/Dashboard/src/Pages/NetworkSite/View/Layout";
+import NetworkSiteOverviewPage from "../../../App/FeatureSet/Dashboard/src/Pages/NetworkSite/View/Index";
+import NetworkSiteMonitorsPage from "../../../App/FeatureSet/Dashboard/src/Pages/NetworkSite/View/Monitors";
 import RouteMap from "../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
 import PageMap from "../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
 import Dashboard from "Common/Models/DatabaseModels/Dashboard";
+import Monitor from "Common/Models/DatabaseModels/Monitor";
 import MonitorStatus from "Common/Models/DatabaseModels/MonitorStatus";
 import NetworkSite from "Common/Models/DatabaseModels/NetworkSite";
 import NetworkSiteType from "Common/Models/DatabaseModels/NetworkSiteType";
@@ -62,13 +70,26 @@ import ProjectUtil from "Common/UI/Utils/Project";
 import ToastRegion from "Common/UI/Components/Toast/ToastRegion";
 import UserUtil from "Common/UI/Utils/User";
 import EN from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
+import { countByGroupOf } from "../../SuiteHelpers/CountByGroupAnswers";
 import { localeResources } from "../../SuiteHelpers/FixtureLocales";
+import { answerSharedNames } from "../../SuiteHelpers/SharedNameAnswers";
 import { DASHBOARD_ID, DASHBOARD_NAME, boardConfig } from "./Board";
+import {
+  devicesAtSite,
+  everyStatus,
+  listTelemetryAnswer,
+  monitorModels,
+  openStatusEvents,
+  siteModel,
+  statusTimelineOfSite,
+} from "./SitePages";
 import {
   PROJECT_ID,
   childrenAnswer,
   estateOf,
   mapAnswer,
+  monitorHealthAnswer,
+  siteOf,
   siteRows,
 } from "./Sites";
 
@@ -80,7 +101,7 @@ const language = ["de", "fa"].includes(params.get("lang"))
   : "en";
 const estate = estateOf(params.get("sites"));
 
-const record = { lists: [], posts: [], unexpected: [] };
+const record = { lists: [], posts: [], updates: [], unexpected: [] };
 
 window.__networkMapFixture = record;
 
@@ -181,6 +202,17 @@ const tableOf = (options) => {
   return new options.modelType().tableName;
 };
 
+const NONE_OF = [
+  "MetricType",
+  "MonitorCustomField",
+  "MonitorOwnerTeam",
+  "MonitorOwnerUser",
+  "NetworkSiteType",
+  "Probe",
+  "ScheduledMaintenance",
+  "ScheduledMaintenanceState",
+];
+
 ModelAPI.getItem = async (options) => {
   if (
     tableOf(options) === "Dashboard" &&
@@ -200,6 +232,11 @@ ModelAPI.getItem = async (options) => {
     return project;
   }
 
+  // A site, on its own pages.
+  if (tableOf(options) === "NetworkSite") {
+    return siteModel(estate, options.id);
+  }
+
   record.unexpected.push(`getItem ${tableOf(options)}`);
   return null;
 };
@@ -213,14 +250,42 @@ ModelAPI.getList = async (options) => {
       query: plain(options.query),
       limit: options.limit,
     });
-    const data = siteRows(estate).slice(0, options.limit).map(siteModelOf);
+    const data = siteRows(estate, options.query.parentSiteId)
+      .slice(0, options.limit)
+      .map(siteModelOf);
 
     return { data, count: data.length, skip: 0, limit: options.limit };
   }
 
-  // What a widget's settings offer as choices.
-  if (["NetworkSiteType", "MetricType"].includes(table)) {
-    return { data: [], count: 0, skip: 0, limit: options.limit };
+  const answerOf = (rows) => {
+    return {
+      data: rows.slice(options.skip || 0, (options.skip || 0) + options.limit),
+      count: rows.length,
+      skip: options.skip || 0,
+      limit: options.limit,
+    };
+  };
+
+  // What a site's own pages read.
+  if (table === "NetworkDevice") {
+    return answerOf(devicesAtSite(estate, options.query.siteId));
+  }
+  if (table === "NetworkSiteStatusTimeline") {
+    return answerOf(statusTimelineOfSite(estate, options.query.siteId));
+  }
+  if (table === "Monitor") {
+    return answerOf(monitorModels(estate, options.query));
+  }
+  if (table === "MonitorStatusTimeline") {
+    return answerOf(openStatusEvents(estate));
+  }
+  if (table === "MonitorStatus") {
+    return answerOf(everyStatus());
+  }
+
+  // What a widget's settings offer as choices, and what the project has none of.
+  if (NONE_OF.includes(table)) {
+    return answerOf([]);
   }
 
   record.unexpected.push(`getList ${table}`);
@@ -228,13 +293,38 @@ ModelAPI.getList = async (options) => {
 };
 
 ModelAPI.count = async (options) => {
-  record.unexpected.push(`count ${tableOf(options)}`);
+  const table = tableOf(options);
+
+  // The sites in a site.
+  if (table === "NetworkSite") {
+    return siteOf(estate, options.query.parentSiteId).site.children.length;
+  }
+  if (table === "Monitor") {
+    return monitorModels(estate, options.query).length;
+  }
+  if (["NetworkEndpoint", ...NONE_OF].includes(table)) {
+    return 0;
+  }
+
+  record.unexpected.push(`count ${table}`);
   return 0;
 };
 ModelAPI.getCount = ModelAPI.count;
 
+// How many monitors are in each status, for the tiles over their list.
+ModelAPI.countByGroup = async (options) => {
+  return countByGroupOf({
+    records: monitorModels(estate, options.query),
+    groupBy: options.groupBy,
+  });
+};
+
 ModelAPI.updateById = async (options) => {
-  record.unexpected.push(`updateById ${tableOf(options)}`);
+  record.updates.push({
+    table: tableOf(options),
+    id: String(options.id),
+    data: plain(options.data),
+  });
   return new HTTPResponse(200, {}, {});
 };
 
@@ -269,6 +359,24 @@ API.post = async (options) => {
     return new HTTPResponse(200, { data: [], count: 0 }, {});
   }
 
+  // A site's own pages.
+  const monitorHealthOf = pathname.match(
+    /\/network-site\/([^/]+)\/monitor-health$/,
+  );
+  if (monitorHealthOf) {
+    return new HTTPResponse(
+      200,
+      plain(monitorHealthAnswer(estate, monitorHealthOf[1])),
+      {},
+    );
+  }
+  if (pathname.endsWith("/network-site/maintenance-windows")) {
+    return new HTTPResponse(200, { windows: [] }, {});
+  }
+  if (pathname.endsWith("/monitor/list-telemetry")) {
+    return new HTTPResponse(200, listTelemetryAnswer(data.monitorIds), {});
+  }
+
   // The settings' suggestions, which the dashboard loads in the background.
   if (pathname.endsWith("/telemetry/metrics/get-attributes")) {
     return new HTTPResponse(200, { attributes: [] }, {});
@@ -279,6 +387,22 @@ API.post = async (options) => {
 };
 
 API.get = async (options) => {
+  // Which of the monitors listed share a name.
+  const sharedNames = answerSharedNames({
+    url: options.url,
+    kinds: [
+      {
+        modelType: Monitor,
+        records: () => {
+          return monitorModels(estate);
+        },
+      },
+    ],
+  });
+  if (sharedNames) {
+    return new HTTPResponse(200, sharedNames, {});
+  }
+
   record.unexpected.push(`API.get ${String(options && options.url)}`);
   return new HTTPResponse(200, {}, {});
 };
@@ -375,6 +499,16 @@ createRoot(document.getElementById("root")).render(
           <PageRoute
             path={RouteMap[PageMap.NETWORK_SITE_MAP].toString()}
             element={<Page page={NetworkMapPage} />}
+          />
+        </PageRoute>
+        <PageRoute
+          path="/dashboard/:projectId/network-sites/view/:id"
+          element={<Shell page={NetworkSiteViewLayout} />}
+        >
+          <PageRoute index element={<Page page={NetworkSiteOverviewPage} />} />
+          <PageRoute
+            path="monitors"
+            element={<Page page={NetworkSiteMonitorsPage} />}
           />
         </PageRoute>
         <PageRoute path="*" element={<Elsewhere />} />
