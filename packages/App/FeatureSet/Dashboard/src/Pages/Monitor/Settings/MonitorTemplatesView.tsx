@@ -6,9 +6,6 @@ import MonitorsTable from "../../../Components/Monitor/MonitorTable";
 import { getMonitorTemplateFacetSelection } from "../../../Components/Monitor/MonitorFacets";
 import { getMonitorListRouteForFacet } from "../../../Components/Monitor/MonitorListFacetRoute";
 import Route from "Common/Types/API/Route";
-import URL from "Common/Types/API/URL";
-import HTTPResponse from "Common/Types/API/HTTPResponse";
-import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import IconProp from "Common/Types/Icon/IconProp";
 import { ErrorFunction, VoidFunction } from "Common/Types/FunctionTypes";
 import { JSONObject } from "Common/Types/JSON";
@@ -17,23 +14,16 @@ import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchem
 import ModelDelete from "Common/UI/Components/ModelDelete/ModelDelete";
 import CustomFieldsDetail from "Common/UI/Components/CustomFields/CustomFieldsDetail";
 import CardModelDetail from "Common/UI/Components/ModelDetail/CardModelDetail";
-import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
-import {
-  buildSyncResultSummary,
-  getResolvedSentence,
-  readResolvedCounts,
-  SyncResultSummary,
-} from "./MonitorTemplateSyncResultUtil";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import API from "Common/UI/Utils/API/API";
-import { APP_API_URL } from "Common/UI/Config";
 import BasicFormModal from "Common/UI/Components/FormModal/BasicFormModal";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import ProjectUtil from "Common/UI/Utils/Project";
 import Query from "Common/Types/BaseDatabase/Query";
 import Navigation from "Common/UI/Utils/Navigation";
+import Toast from "Common/UI/Utils/Toast";
 import Label from "Common/Models/DatabaseModels/Label";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import MonitorCustomField from "Common/Models/DatabaseModels/MonitorCustomField";
@@ -50,10 +40,7 @@ import MonitorType, {
 } from "Common/Types/Monitor/MonitorType";
 import getMonitorTypeFormField from "../../../Utils/Form/Monitor/MonitorTypeFormField";
 import MonitorStepsForm from "../../../Components/Form/Monitor/MonitorSteps";
-import {
-  getMonitorTemplateSyncFieldSummary,
-  MonitorTemplateSyncFieldsSummary,
-} from "../../../Components/Form/Monitor/MonitorTemplateSyncFields";
+import { MonitorTemplateSyncFieldsSummary } from "../../../Components/Form/Monitor/MonitorTemplateSyncFields";
 import MonitorStepsViewer from "../../../Components/Monitor/MonitorSteps/MonitorSteps";
 import { getMonitoringIntervalOptions } from "../../../Utils/MonitorIntervalDropdownOptions";
 import MonitoringIntervalElement from "../../../Components/Monitor/MonitoringIntervalElement";
@@ -71,16 +58,13 @@ import React, {
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import {
-  ComposedValue,
-  composedValue,
   translatableTerm,
   translationKey,
   Translator,
 } from "Common/UI/Utils/TranslateTemplate";
-import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
-import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
 import {
   LINKED_MONITORS_TITLE,
+  RESOLVED_BY_SYNC,
   SYNC_TO_LINKED_MONITORS_TITLES,
   SYNCED_MONITOR_RESULT,
 } from "./MonitorTemplateLinkedMonitorsWords";
@@ -101,42 +85,20 @@ import {
 } from "../../../Components/Monitor/TemplateChange/MonitorTemplateChangeModel";
 import {
   getActiveMonitorTemplateChanges,
+  getMonitorTemplateDifferences,
+  MonitorTemplateDifferences,
   startMonitorTemplateChange,
 } from "../../../Components/Monitor/TemplateChange/MonitorTemplateChangeApi";
+import MonitorsThatDifferNotice, {
+  MONITORS_THAT_DIFFER,
+} from "../../../Components/Monitor/TemplateChange/MonitorsThatDifferNotice";
+import MonitorTemplateSyncDialog, {
+  ComponentProps as MonitorTemplateSyncDialogProps,
+  MonitorTemplatePart,
+} from "../../../Components/Monitor/TemplateChange/MonitorTemplateSyncDialog";
 
 // How often the line about a change still running is read again.
 export const ACTIVE_CHANGE_REFRESH_MS: number = 10 * 1000;
-
-/*
- * A sentence about one monitor, in the reader's language, with the
- * monitor's name in it as it was written, set apart (IsolatedText) so a
- * name in another script keeps its own reading inside the sentence: what
- * Sync from Template says when it is done (#7678).
- */
-const SentenceWithMonitorName: FunctionComponent<{
-  template: string;
-  monitorName: string | undefined;
-}> = (props: {
-  template: string;
-  monitorName: string | undefined;
-}): ReactElement => {
-  if (!props.monitorName) {
-    return (
-      <TranslatedSentence
-        template={props.template}
-        slots={{}}
-        values={{ monitorName: translatableTerm("this monitor") }}
-      />
-    );
-  }
-
-  return (
-    <TranslatedSentence
-      template={props.template}
-      slots={{ monitorName: <IsolatedText text={props.monitorName} /> }}
-    />
-  );
-};
 
 const MonitorTemplatesView: FunctionComponent<
   PageComponentProps
@@ -177,23 +139,6 @@ const MonitorTemplatesView: FunctionComponent<
   >(undefined);
 
   /*
-   * What the template's steps keep from a sync, for the two sync
-   * confirmations: built in the language their sentence is filled in, so a
-   * dialog never says the summary in one language and the rest in another.
-   */
-  const protectedFieldsSummary: ComposedValue = composedValue(
-    (sentence: Translator): string => {
-      return getMonitorTemplateSyncFieldSummary(
-        {
-          monitorType: monitorType || MonitorType.Manual,
-          monitorSteps: templateMonitorSteps,
-        },
-        sentence,
-      );
-    },
-  );
-
-  /*
    * The default monitor name this template gives the monitors it creates.
    * The criteria form quotes it when it seeds criteria ("Check if <name>
    * is offline"), and compares against those same seeded strings to tell
@@ -213,32 +158,16 @@ const MonitorTemplatesView: FunctionComponent<
   const [linkedMonitorCount, setLinkedMonitorCount] = useState<number | null>(
     null,
   );
-  const [syncResultMessage, setSyncResultMessage] = useState<
-    string | ReactElement
-  >("");
-  const [syncResultTitle, setSyncResultTitle] = useState<string>("Done");
 
-  const [showCriteriaSyncModal, setShowCriteriaSyncModal] =
-    useState<boolean>(false);
-  const [isSyncingCriteria, setIsSyncingCriteria] = useState<boolean>(false);
-  const [criteriaSyncError, setCriteriaSyncError] = useState<string>("");
+  // The sync somebody asked for, while its dialog asks whether to go on.
+  const [askedSync, setAskedSync] = useState<
+    MonitorTemplateSyncDialogProps["sync"] | null
+  >(null);
 
-  const [showIntervalSyncModal, setShowIntervalSyncModal] =
-    useState<boolean>(false);
-  const [isSyncingInterval, setIsSyncingInterval] = useState<boolean>(false);
-  const [intervalSyncError, setIntervalSyncError] = useState<string>("");
+  // How the linked monitors differ from the template; null until it is read.
+  const [differences, setDifferences] =
+    useState<MonitorTemplateDifferences | null>(null);
 
-  const [showLabelsSyncModal, setShowLabelsSyncModal] =
-    useState<boolean>(false);
-  const [isSyncingLabels, setIsSyncingLabels] = useState<boolean>(false);
-  const [labelsSyncError, setLabelsSyncError] = useState<string>("");
-
-  const [showCustomFieldsSyncModal, setShowCustomFieldsSyncModal] =
-    useState<boolean>(false);
-  const [isSyncingCustomFields, setIsSyncingCustomFields] =
-    useState<boolean>(false);
-  const [customFieldsSyncError, setCustomFieldsSyncError] =
-    useState<string>("");
   /*
    * Reported by the Custom Field Defaults card itself rather than fetched
    * here, so it reflects an edit made on this page without a second read.
@@ -246,12 +175,6 @@ const MonitorTemplatesView: FunctionComponent<
   const [templateCustomFields, setTemplateCustomFields] = useState<JSONObject>(
     {},
   );
-
-  const [singleSyncMonitor, setSingleSyncMonitor] = useState<Monitor | null>(
-    null,
-  );
-  const [isSyncingSingle, setIsSyncingSingle] = useState<boolean>(false);
-  const [singleSyncError, setSingleSyncError] = useState<string>("");
 
   const [showLinkModal, setShowLinkModal] = useState<boolean>(false);
   const [isLinking, setIsLinking] = useState<boolean>(false);
@@ -325,10 +248,26 @@ const MonitorTemplatesView: FunctionComponent<
       }
     };
 
+  const fetchDifferences: () => Promise<void> = async (): Promise<void> => {
+    try {
+      setDifferences(await getMonitorTemplateDifferences(modelId.toString()));
+    } catch {
+      // Nothing is said of what could not be compared: the sync buttons stay.
+      setDifferences(null);
+    }
+  };
+
   // The running change the page shows, to tell when it has finished.
   const shownActiveChangeId: React.MutableRefObject<string | null> = useRef<
     string | null
   >(null);
+
+  // Everything the page says about the linked monitors, read again.
+  const readLinkedMonitors: () => void = (): void => {
+    void fetchLinkedMonitorCount();
+    void fetchDifferences();
+    setTableRefreshToggle(Math.random().toString());
+  };
 
   const fetchActiveChange: () => Promise<void> = async (): Promise<void> => {
     try {
@@ -341,8 +280,7 @@ const MonitorTemplatesView: FunctionComponent<
         shownActiveChangeId.current &&
         shownActiveChangeId.current !== next?.id
       ) {
-        fetchLinkedMonitorCount();
-        setTableRefreshToggle(Math.random().toString());
+        readLinkedMonitors();
       }
 
       shownActiveChangeId.current = next?.id || null;
@@ -354,9 +292,8 @@ const MonitorTemplatesView: FunctionComponent<
   };
 
   const onTemplateChanged: () => void = (): void => {
-    fetchLinkedMonitorCount();
+    readLinkedMonitors();
     void fetchActiveChange();
-    setTableRefreshToggle(Math.random().toString());
   };
 
   const goToTemplates: () => void = (): void => {
@@ -386,7 +323,8 @@ const MonitorTemplatesView: FunctionComponent<
   );
 
   useEffect(() => {
-    fetchLinkedMonitorCount();
+    void fetchLinkedMonitorCount();
+    void fetchDifferences();
     void fetchActiveChange();
 
     const fetchMonitorType: () => Promise<void> = async (): Promise<void> => {
@@ -414,242 +352,29 @@ const MonitorTemplatesView: FunctionComponent<
     fetchMonitorType();
   }, []);
 
-  const onSyncCriteriaSubmit: () => Promise<void> = async (): Promise<void> => {
-    setIsSyncingCriteria(true);
-    setCriteriaSyncError("");
-    try {
-      const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
-        await API.post<JSONObject>({
-          url: URL.fromString(APP_API_URL.toString()).addRoute(
-            `/monitor-template/${modelId.toString()}/sync-to-linked-monitors`,
-          ),
-          data: {
-            fields: ["monitorSteps"],
-          },
-          headers: ModelAPI.getCommonHeaders(),
-        });
-
-      if (response.isFailure()) {
-        setCriteriaSyncError(API.getFriendlyMessage(response));
-        setIsSyncingCriteria(false);
-        return;
-      }
-
-      const synced: number = (response.data["syncedMonitors"] as number) || 0;
-      const total: number =
-        (response.data["totalLinkedMonitors"] as number) || 0;
-
-      const summary: SyncResultSummary = buildSyncResultSummary({
-        subject: translationKey("criteria"),
-        syncedMonitors: synced,
-        totalLinkedMonitors: total,
-        ...readResolvedCounts(response.data),
-        translator: translator,
-      });
-
-      setSyncResultTitle(summary.title);
-      setSyncResultMessage(summary.message);
-      setShowCriteriaSyncModal(false);
-      setIsSyncingCriteria(false);
-      fetchLinkedMonitorCount();
-      setTableRefreshToggle(Math.random().toString());
-    } catch (e) {
-      setCriteriaSyncError(API.getFriendlyMessage(e));
-      setIsSyncingCriteria(false);
-    }
+  const askToSyncLinkedMonitors: (part: MonitorTemplatePart) => void = (
+    part: MonitorTemplatePart,
+  ): void => {
+    setAskedSync({ part: part, linkedMonitorCount: linkedMonitorCount ?? 0 });
   };
 
-  const onSyncIntervalSubmit: () => Promise<void> = async (): Promise<void> => {
-    setIsSyncingInterval(true);
-    setIntervalSyncError("");
-    try {
-      const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
-        await API.post<JSONObject>({
-          url: URL.fromString(APP_API_URL.toString()).addRoute(
-            `/monitor-template/${modelId.toString()}/sync-to-linked-monitors`,
-          ),
-          data: {
-            fields: ["monitoringInterval", "minimumProbeAgreement"],
-          },
-          headers: ModelAPI.getCommonHeaders(),
-        });
-
-      if (response.isFailure()) {
-        setIntervalSyncError(API.getFriendlyMessage(response));
-        setIsSyncingInterval(false);
-        return;
-      }
-
-      const synced: number = (response.data["syncedMonitors"] as number) || 0;
-      const total: number =
-        (response.data["totalLinkedMonitors"] as number) || 0;
-
-      const summary: SyncResultSummary = buildSyncResultSummary({
-        subject: translationKey("monitoring interval"),
-        syncedMonitors: synced,
-        totalLinkedMonitors: total,
-        ...readResolvedCounts(response.data),
-        translator: translator,
-      });
-
-      setSyncResultTitle(summary.title);
-      setSyncResultMessage(summary.message);
-      setShowIntervalSyncModal(false);
-      setIsSyncingInterval(false);
-      fetchLinkedMonitorCount();
-      setTableRefreshToggle(Math.random().toString());
-    } catch (e) {
-      setIntervalSyncError(API.getFriendlyMessage(e));
-      setIsSyncingInterval(false);
-    }
-  };
-
-  const onSyncLabelsSubmit: () => Promise<void> = async (): Promise<void> => {
-    setIsSyncingLabels(true);
-    setLabelsSyncError("");
-    try {
-      const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
-        await API.post<JSONObject>({
-          url: URL.fromString(APP_API_URL.toString()).addRoute(
-            `/monitor-template/${modelId.toString()}/sync-to-linked-monitors`,
-          ),
-          data: {
-            fields: ["labels"],
-          },
-          headers: ModelAPI.getCommonHeaders(),
-        });
-
-      if (response.isFailure()) {
-        setLabelsSyncError(API.getFriendlyMessage(response));
-        setIsSyncingLabels(false);
-        return;
-      }
-
-      const synced: number = (response.data["syncedMonitors"] as number) || 0;
-      const total: number =
-        (response.data["totalLinkedMonitors"] as number) || 0;
-
-      const summary: SyncResultSummary = buildSyncResultSummary({
-        subject: translationKey("labels"),
-        syncedMonitors: synced,
-        totalLinkedMonitors: total,
-        ...readResolvedCounts(response.data),
-        translator: translator,
-      });
-
-      setSyncResultTitle(summary.title);
-      setSyncResultMessage(summary.message);
-      setShowLabelsSyncModal(false);
-      setIsSyncingLabels(false);
-      fetchLinkedMonitorCount();
-      setTableRefreshToggle(Math.random().toString());
-    } catch (e) {
-      setLabelsSyncError(API.getFriendlyMessage(e));
-      setIsSyncingLabels(false);
-    }
-  };
-
-  /*
-   * The backfill half of custom field defaults (issue #3548). Setting defaults
-   * on the template only reaches monitors provisioned AFTER the edit, and the
-   * fleet that made this a problem — a thousand devices an auto-import rule
-   * already imported — is entirely on the other side of that line. This is
-   * what reaches them.
-   *
-   * Scoped to `customFields` by name because an unscoped sync deliberately
-   * leaves them alone: see DEFAULT_SYNCABLE_FIELDS in MonitorTemplateService.
-   */
-  const onSyncCustomFieldsSubmit: () => Promise<void> =
-    async (): Promise<void> => {
-      setIsSyncingCustomFields(true);
-      setCustomFieldsSyncError("");
-      try {
-        const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
-          await API.post<JSONObject>({
-            url: URL.fromString(APP_API_URL.toString()).addRoute(
-              `/monitor-template/${modelId.toString()}/sync-to-linked-monitors`,
-            ),
-            data: {
-              fields: ["customFields"],
-            },
-            headers: ModelAPI.getCommonHeaders(),
-          });
-
-        if (response.isFailure()) {
-          setCustomFieldsSyncError(API.getFriendlyMessage(response));
-          setIsSyncingCustomFields(false);
-          return;
-        }
-
-        const synced: number = (response.data["syncedMonitors"] as number) || 0;
-        const total: number =
-          (response.data["totalLinkedMonitors"] as number) || 0;
-
-        const summary: SyncResultSummary = buildSyncResultSummary({
-          subject: translationKey("custom field defaults"),
-          syncedMonitors: synced,
-          totalLinkedMonitors: total,
-          ...readResolvedCounts(response.data),
-          translator: translator,
-        });
-
-        setSyncResultTitle(summary.title);
-        setSyncResultMessage(summary.message);
-        setShowCustomFieldsSyncModal(false);
-        setIsSyncingCustomFields(false);
-        fetchLinkedMonitorCount();
-        setTableRefreshToggle(Math.random().toString());
-      } catch (e) {
-        setCustomFieldsSyncError(API.getFriendlyMessage(e));
-        setIsSyncingCustomFields(false);
-      }
-    };
-
-  const onSingleSyncSubmit: () => Promise<void> = async (): Promise<void> => {
-    if (!singleSyncMonitor || !singleSyncMonitor.id) {
-      return;
-    }
-
-    setIsSyncingSingle(true);
-    setSingleSyncError("");
-    try {
-      const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
-        await API.post<JSONObject>({
-          url: URL.fromString(APP_API_URL.toString()).addRoute(
-            `/monitor-template/${modelId.toString()}/sync-to-monitor/${singleSyncMonitor.id.toString()}`,
-          ),
-          headers: ModelAPI.getCommonHeaders(),
-        });
-
-      if (response.isFailure()) {
-        setSingleSyncError(API.getFriendlyMessage(response));
-        setIsSyncingSingle(false);
-        return;
-      }
-
-      const monitorName: string | undefined = singleSyncMonitor.name;
-      // What the sync resolved on the monitor (#11453), said after it.
-      const resolvedSentence: string | null = getResolvedSentence({
-        ...readResolvedCounts(response.data),
-        translator: translator,
-      });
-      setSingleSyncMonitor(null);
-      setIsSyncingSingle(false);
-      setSyncResultTitle("Done");
-      setSyncResultMessage(
-        <span>
-          <SentenceWithMonitorName
-            template={SYNCED_MONITOR_RESULT}
-            monitorName={monitorName}
-          />
-          {resolvedSentence ? ` ${resolvedSentence}` : ""}
-        </span>,
-      );
-      setTableRefreshToggle(Math.random().toString());
-    } catch (e) {
-      setSingleSyncError(API.getFriendlyMessage(e));
-      setIsSyncingSingle(false);
-    }
+  const onMonitorSynced: (monitor: Monitor, resolvedCount: number) => void = (
+    monitor: Monitor,
+    resolvedCount: number,
+  ): void => {
+    setAskedSync(null);
+    Toast.success(
+      translator.translateTemplate(SYNCED_MONITOR_RESULT, {
+        monitorName: monitor.name || translatableTerm("this monitor"),
+      }),
+      {
+        description:
+          resolvedCount > 0
+            ? translator.translatePlural(RESOLVED_BY_SYNC, resolvedCount)
+            : undefined,
+      },
+    );
+    readLinkedMonitors();
   };
 
   /*
@@ -735,17 +460,24 @@ const MonitorTemplatesView: FunctionComponent<
         );
 
   /*
-   * A template with no defaults set has nothing to push, and a sync that
-   * writes nothing comes back as "0 of N synced" — which the summary reads as
-   * a permissions problem and tells the operator to run it again as somebody
-   * else. Say what is actually wrong instead, on a button that stays visible
-   * so the sentence has somewhere to hang.
+   * A template with no defaults set has nothing to push: its button says so,
+   * and stays visible so the sentence has somewhere to hang.
    */
   const customFieldDefaultNames: Array<string> = Object.keys(
     MonitorTemplateCustomFieldUtil.getDefaults(templateCustomFields),
   );
 
   const hasCustomFieldDefaults: boolean = customFieldDefaultNames.length > 0;
+
+  /*
+   * What the page says of the monitors that differ, above the card they
+   * differ from, with that card's sync button. Not while a change runs: it
+   * may be the one that brings them in line.
+   */
+  const criteriaDiffer: boolean =
+    !activeChange && Boolean(differences?.criteria.count);
+  const intervalDiffers: boolean =
+    !activeChange && Boolean(differences?.interval.count);
 
   /*
    * The count goes in the title rather than only inside the sync buttons: "how
@@ -965,6 +697,19 @@ const MonitorTemplatesView: FunctionComponent<
         }}
       />
 
+      {differences && criteriaDiffer && (
+        <MonitorsThatDifferNotice
+          sentence={MONITORS_THAT_DIFFER.criteria}
+          linkedMonitors={differences.linkedMonitors}
+          differ={differences.criteria}
+          buttonTitle={syncCriteriaButtonTitle}
+          onSync={() => {
+            askToSyncLinkedMonitors(MonitorTemplatePart.Criteria);
+          }}
+          dataTestId="monitor-template-criteria-differ"
+        />
+      )}
+
       {/* Criteria — only meaningful for non-Manual monitor types. */}
       {monitorType && monitorType !== MonitorType.Manual && (
         <CardModelDetail<MonitorTemplate>
@@ -974,19 +719,19 @@ const MonitorTemplatesView: FunctionComponent<
             title: "Criteria",
             description:
               "What this template watches for and when it should fire.",
-            buttons: [
-              {
-                title: syncCriteriaButtonTitle,
-                icon: IconProp.Refresh,
-                buttonStyle: ButtonStyleType.NORMAL,
-                disabled: linkedMonitorCount === 0,
-                onClick: () => {
-                  setSyncResultMessage("");
-                  setCriteriaSyncError("");
-                  setShowCriteriaSyncModal(true);
-                },
-              },
-            ],
+            buttons: criteriaDiffer
+              ? []
+              : [
+                  {
+                    title: syncCriteriaButtonTitle,
+                    icon: IconProp.Refresh,
+                    buttonStyle: ButtonStyleType.NORMAL,
+                    disabled: linkedMonitorCount === 0,
+                    onClick: () => {
+                      askToSyncLinkedMonitors(MonitorTemplatePart.Criteria);
+                    },
+                  },
+                ],
           }}
           createEditModalWidth={ModalWidth.Large}
           isEditable={true}
@@ -1008,6 +753,7 @@ const MonitorTemplatesView: FunctionComponent<
           }}
           onSaveSuccess={(item: MonitorTemplate) => {
             setTemplateMonitorSteps(item.monitorSteps);
+            void fetchDifferences();
           }}
           formFields={[
             {
@@ -1082,6 +828,19 @@ const MonitorTemplatesView: FunctionComponent<
         />
       )}
 
+      {differences && intervalDiffers && (
+        <MonitorsThatDifferNotice
+          sentence={MONITORS_THAT_DIFFER.interval}
+          linkedMonitors={differences.linkedMonitors}
+          differ={differences.interval}
+          buttonTitle={syncIntervalButtonTitle}
+          onSync={() => {
+            askToSyncLinkedMonitors(MonitorTemplatePart.Interval);
+          }}
+          dataTestId="monitor-template-interval-differ"
+        />
+      )}
+
       {/* Monitoring Interval — only for monitor types that have an interval. */}
       {monitorType &&
         MonitorTypeHelper.doesMonitorTypeHaveInterval(monitorType) && (
@@ -1091,22 +850,25 @@ const MonitorTemplatesView: FunctionComponent<
               title: "Monitoring Interval",
               description:
                 "How often monitors created from this template will be evaluated, and how many probes must agree before the status changes.",
-              buttons: [
-                {
-                  title: syncIntervalButtonTitle,
-                  icon: IconProp.Refresh,
-                  buttonStyle: ButtonStyleType.NORMAL,
-                  disabled: linkedMonitorCount === 0,
-                  onClick: () => {
-                    setSyncResultMessage("");
-                    setIntervalSyncError("");
-                    setShowIntervalSyncModal(true);
-                  },
-                },
-              ],
+              buttons: intervalDiffers
+                ? []
+                : [
+                    {
+                      title: syncIntervalButtonTitle,
+                      icon: IconProp.Refresh,
+                      buttonStyle: ButtonStyleType.NORMAL,
+                      disabled: linkedMonitorCount === 0,
+                      onClick: () => {
+                        askToSyncLinkedMonitors(MonitorTemplatePart.Interval);
+                      },
+                    },
+                  ],
             }}
             isEditable={true}
             editButtonText="Edit Interval"
+            onSaveSuccess={() => {
+              void fetchDifferences();
+            }}
             formFields={[
               {
                 field: {
@@ -1199,9 +961,7 @@ const MonitorTemplatesView: FunctionComponent<
               buttonStyle: ButtonStyleType.NORMAL,
               disabled: linkedMonitorCount === 0,
               onClick: () => {
-                setSyncResultMessage("");
-                setLabelsSyncError("");
-                setShowLabelsSyncModal(true);
+                askToSyncLinkedMonitors(MonitorTemplatePart.Labels);
               },
             },
           ],
@@ -1279,9 +1039,7 @@ const MonitorTemplatesView: FunctionComponent<
               ? undefined
               : "Set at least one default above before syncing.",
             onClick: () => {
-              setSyncResultMessage("");
-              setCustomFieldsSyncError("");
-              setShowCustomFieldsSyncModal(true);
+              askToSyncLinkedMonitors(MonitorTemplatePart.CustomFields);
             },
           },
         ]}
@@ -1363,7 +1121,6 @@ const MonitorTemplatesView: FunctionComponent<
             buttonStyle: ButtonStyleType.NORMAL,
             disabled: !monitorType,
             onClick: () => {
-              setSyncResultMessage("");
               setLinkError("");
               setShowLinkModal(true);
             },
@@ -1379,9 +1136,7 @@ const MonitorTemplatesView: FunctionComponent<
               onCompleteAction: VoidFunction,
               _onError: ErrorFunction,
             ) => {
-              setSyncResultMessage("");
-              setSingleSyncError("");
-              setSingleSyncMonitor(monitor);
+              setAskedSync({ monitor: monitor });
               onCompleteAction();
             },
           },
@@ -1394,7 +1149,6 @@ const MonitorTemplatesView: FunctionComponent<
               onCompleteAction: VoidFunction,
               _onError: ErrorFunction,
             ) => {
-              setSyncResultMessage("");
               setTemplateChangeDialog({
                 mode: MonitorTemplateChangeDialogMode.Unlink,
                 monitors: [monitor],
@@ -1473,149 +1227,25 @@ const MonitorTemplatesView: FunctionComponent<
         }}
       />
 
-      {showCriteriaSyncModal && (
-        <ConfirmModal
-          title="Sync Criteria to Linked Monitors"
-          description={
-            <span>
-              {translator.translatePlural(
-                {
-                  one: "Copies the template's criteria and step settings to {{count}} linked monitor. {{protectedFields}} Everything else is kept. This cannot be undone.",
-                  other:
-                    "Copies the template's criteria and step settings to {{count}} linked monitors. {{protectedFields}} Everything else is kept. This cannot be undone.",
-                },
-                linkedMonitorCount ?? 0,
-                { protectedFields: protectedFieldsSummary },
-              )}
-            </span>
-          }
-          submitButtonText="Sync Criteria"
-          submitButtonType={ButtonStyleType.PRIMARY}
-          isLoading={isSyncingCriteria}
-          error={criteriaSyncError}
-          onSubmit={onSyncCriteriaSubmit}
+      {askedSync && (
+        <MonitorTemplateSyncDialog
+          monitorTemplateId={modelId.toString()}
+          monitorType={monitorType || MonitorType.Manual}
+          monitorSteps={templateMonitorSteps}
+          customFieldNames={customFieldDefaultNames}
+          sync={askedSync}
           onClose={() => {
-            setShowCriteriaSyncModal(false);
-            setCriteriaSyncError("");
+            setAskedSync(null);
           }}
-        />
-      )}
-
-      {showIntervalSyncModal && (
-        <ConfirmModal
-          title="Sync Interval to Linked Monitors"
-          description={
-            <span>
-              {translator.translatePlural(
-                {
-                  one: "Copies the template's monitoring interval and minimum probe agreement to {{count}} linked monitor. Everything else is kept. This cannot be undone.",
-                  other:
-                    "Copies the template's monitoring interval and minimum probe agreement to {{count}} linked monitors. Everything else is kept. This cannot be undone.",
-                },
-                linkedMonitorCount ?? 0,
-              )}
-            </span>
-          }
-          submitButtonText="Sync Interval"
-          submitButtonType={ButtonStyleType.PRIMARY}
-          isLoading={isSyncingInterval}
-          error={intervalSyncError}
-          onSubmit={onSyncIntervalSubmit}
-          onClose={() => {
-            setShowIntervalSyncModal(false);
-            setIntervalSyncError("");
+          onStarted={(change: MonitorTemplateChangeView) => {
+            setAskedSync(null);
+            setTemplateChangeDialog({
+              mode: MonitorTemplateChangeDialogMode.Progress,
+              changeId: change.id,
+            });
+            void fetchActiveChange();
           }}
-        />
-      )}
-
-      {showLabelsSyncModal && (
-        <ConfirmModal
-          title="Sync Labels to Linked Monitors"
-          description={
-            <span>
-              {translator.translatePlural(
-                {
-                  one: "Copies the template's labels to {{count}} linked monitor. Everything else is kept. This cannot be undone.",
-                  other:
-                    "Copies the template's labels to {{count}} linked monitors. Everything else is kept. This cannot be undone.",
-                },
-                linkedMonitorCount ?? 0,
-              )}
-            </span>
-          }
-          submitButtonText="Sync Labels"
-          submitButtonType={ButtonStyleType.PRIMARY}
-          isLoading={isSyncingLabels}
-          error={labelsSyncError}
-          onSubmit={onSyncLabelsSubmit}
-          onClose={() => {
-            setShowLabelsSyncModal(false);
-            setLabelsSyncError("");
-          }}
-        />
-      )}
-
-      {showCustomFieldsSyncModal && (
-        <ConfirmModal
-          title="Sync Custom Fields to Linked Monitors"
-          description={
-            <span>
-              {translator.translatePlural(
-                {
-                  one: "Copies the template's {{customFields}} ({{fieldNames}}) to {{count}} linked monitor, replacing its values. This cannot be undone.",
-                  other:
-                    "Copies the template's {{customFields}} ({{fieldNames}}) to {{count}} linked monitors, replacing their values. This cannot be undone.",
-                },
-                linkedMonitorCount ?? 0,
-                {
-                  customFields: translator.translatePlural(
-                    {
-                      one: "{{count}} custom field",
-                      other: "{{count}} custom fields",
-                    },
-                    customFieldDefaultNames.length,
-                  ),
-                  fieldNames: customFieldDefaultNames.join(", "),
-                },
-              )}
-            </span>
-          }
-          submitButtonText="Sync Custom Fields"
-          submitButtonType={ButtonStyleType.PRIMARY}
-          isLoading={isSyncingCustomFields}
-          error={customFieldsSyncError}
-          onSubmit={onSyncCustomFieldsSubmit}
-          onClose={() => {
-            setShowCustomFieldsSyncModal(false);
-            setCustomFieldsSyncError("");
-          }}
-        />
-      )}
-
-      {singleSyncMonitor && (
-        <ConfirmModal
-          title="Sync Monitor from Template"
-          description={
-            <span>
-              {translator.translateTemplate(
-                'Copies the template\'s criteria, step settings, interval, probe agreement and labels to "{{monitorName}}". {{protectedFields}} This cannot be undone.',
-                {
-                  monitorName:
-                    singleSyncMonitor.name || translatableTerm("this monitor"),
-                  protectedFields: protectedFieldsSummary,
-                },
-              )}
-            </span>
-          }
-          submitButtonText="Sync Now"
-          submitButtonType={ButtonStyleType.PRIMARY}
-          isLoading={isSyncingSingle}
-          error={singleSyncError}
-          onSubmit={onSingleSyncSubmit}
-          onClose={() => {
-            setSingleSyncMonitor(null);
-            setSingleSyncError("");
-          }}
+          onSynced={onMonitorSynced}
         />
       )}
 
@@ -1692,18 +1322,6 @@ const MonitorTemplatesView: FunctionComponent<
           onClose={() => {
             setTemplateChangeDialog(null);
             void fetchActiveChange();
-          }}
-        />
-      )}
-
-      {syncResultMessage && (
-        <ConfirmModal
-          title={syncResultTitle}
-          description={syncResultMessage}
-          submitButtonText="OK"
-          submitButtonType={ButtonStyleType.NORMAL}
-          onSubmit={() => {
-            setSyncResultMessage("");
           }}
         />
       )}

@@ -11,14 +11,25 @@ import ResourceGroupSection from "../../../UI/Components/StatusPage/ResourceGrou
 import {
   STATUS_TEXT_ATTRIBUTE,
   STATUS_TEXT_DARK_PROPERTY,
+  STATUS_WASH_ATTRIBUTE,
+  STATUS_WASH_DARK_PROPERTY,
   ThemedProps,
   UPTIME_BAR_EDGE_ATTRIBUTE,
   UPTIME_BAR_EDGE_DARK_PROPERTY,
   getStatusTextProps,
+  getStatusWashProps,
+  getTextOnStatusWashProps,
   getUptimeBarProps,
 } from "../../../UI/Utils/StatusColorStyle";
 import { Green, Moroon500, Red } from "../../../Types/BrandColors";
-import Color from "../../../Types/Color";
+import Color, { RGB } from "../../../Types/Color";
+import {
+  PillColors,
+  composite,
+  getContrastRatio,
+  getPillColors,
+  parseColor,
+} from "../../../UI/Components/Pill/PillColors";
 import OneUptimeDate from "../../../Types/Date";
 import {
   HistoryChartBarColorRuleValues,
@@ -49,6 +60,7 @@ import {
  */
 
 const STATUS_TEXT_SELECTOR: string = `html.dark [${STATUS_TEXT_ATTRIBUTE}]`;
+const WASH_SELECTOR: string = `html.dark [${STATUS_WASH_ATTRIBUTE}]`;
 const BAR_EDGE_SELECTOR: string = `html.dark [${UPTIME_BAR_EDGE_ATTRIBUTE}]`;
 const LOGO_PLATE_SELECTOR: string = "html.dark [data-ou-logo-plate]";
 const NO_DATA_SELECTOR: string = `html.dark .${NO_DATA_BAR_CLASS_NAME}`;
@@ -68,6 +80,12 @@ describe("the dark theme's rules for status colours", () => {
   test("text in a status colour takes the shade its element carries, over its inline colour", () => {
     expect(declaredValue(STATUS_TEXT_SELECTOR, "color")).toBe(
       `var(${STATUS_TEXT_DARK_PROPERTY}) !important`,
+    );
+  });
+
+  test("a tile washed in a colour takes the dark card's wash of it, over its inline one", () => {
+    expect(declaredValue(WASH_SELECTOR, "background-color")).toBe(
+      `var(${STATUS_WASH_DARK_PROPERTY}) !important`,
     );
   });
 
@@ -103,6 +121,7 @@ describe("the dark theme's rules for status colours", () => {
      */
     const names: Array<string> = [
       STATUS_TEXT_ATTRIBUTE,
+      STATUS_WASH_ATTRIBUTE,
       UPTIME_BAR_EDGE_ATTRIBUTE,
       "data-ou-logo-plate",
     ];
@@ -147,6 +166,83 @@ describe("the props a status colour is drawn with", () => {
     expect(props[STATUS_TEXT_ATTRIBUTE]).toBeUndefined();
     expect(props.style).toEqual({ fontSize: "11px", color: "not a colour" });
     expect(getStatusTextProps(null).style).toEqual({});
+  });
+
+  /*
+   * Issue #16498: a Value widget that says DOWN in the colour someone picked,
+   * on a tile washed in it. Whatever the colour, the words read on the wash.
+   */
+  test("words on a tile washed in their colour read on it, whatever the colour, in both themes", () => {
+    const surfaces: { light: RGB; dark: RGB } = {
+      light: { red: 255, green: 255, blue: 255 },
+      dark: { red: 23, green: 32, blue: 51 },
+    };
+
+    // What an "rgba(…)" of the wash is, laid on the card.
+    const onCard: (wash: string, surface: RGB) => RGB = (
+      wash: string,
+      surface: RGB,
+    ): RGB => {
+      const [red, green, blue, alpha]: Array<number> = (
+        wash.match(/[\d.]+/g) || []
+      ).map(Number);
+
+      return composite(
+        { red: red!, green: green!, blue: blue! },
+        alpha!,
+        surface,
+      );
+    };
+
+    for (const color of [
+      "#ef4444",
+      "#22c55e",
+      "#fde047",
+      "#eab308",
+      "#000000",
+      "#ffffff",
+      "#1e3a8a",
+      "#6b7280",
+    ]) {
+      const wash: ThemedProps = getStatusWashProps(color, { opacity: 1 });
+      const words: ThemedProps = getTextOnStatusWashProps(color, {
+        fontWeight: 700,
+      });
+
+      expect(wash[STATUS_WASH_ATTRIBUTE]).toBe("");
+      expect(wash.style.opacity).toBe(1);
+      expect(words[STATUS_TEXT_ATTRIBUTE]).toBe("");
+      expect(words.style.fontWeight).toBe(700);
+
+      for (const [theme, washColor, textColor] of [
+        ["light", wash.style.backgroundColor, words.style.color],
+        [
+          "dark",
+          wash.style[STATUS_WASH_DARK_PROPERTY],
+          words.style[STATUS_TEXT_DARK_PROPERTY],
+        ],
+      ] as Array<["light" | "dark", string, string]>) {
+        const contrast: number = getContrastRatio(
+          parseColor(textColor)!,
+          onCard(washColor, surfaces[theme]),
+        );
+
+        expect([color, theme, contrast >= 4.5]).toEqual([color, theme, true]);
+      }
+    }
+  });
+
+  test("a tile and its words are the shades a pill of that colour has", () => {
+    const pill: PillColors = getPillColors("#ef4444");
+
+    expect(getStatusWashProps(new Color("#ef4444")).style).toEqual({
+      backgroundColor: pill.light.backgroundColor,
+      [STATUS_WASH_DARK_PROPERTY]: pill.dark.backgroundColor,
+    });
+    expect(getTextOnStatusWashProps(new Color("#ef4444")).style).toEqual({
+      color: pill.light.textColor,
+      [STATUS_TEXT_DARK_PROPERTY]: pill.dark.textColor,
+    });
   });
 
   test("a bar keeps its colour exactly, in both themes", () => {

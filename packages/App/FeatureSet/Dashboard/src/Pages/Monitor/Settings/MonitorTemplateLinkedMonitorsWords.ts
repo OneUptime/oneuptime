@@ -56,3 +56,14 @@ export const LINKED_MONITORS_TITLE: string = translationKey(
 export const SYNCED_MONITOR_RESULT: string = translationKey(
   'Synced "{{monitorName}}" from this template.',
 );
+
+/*
+ * What a criteria sync resolved (#11453): the open incidents and alerts the
+ * criteria the template no longer has had opened, set to resolve on their
+ * own - nothing could resolve them once those criteria were gone.
+ */
+export const RESOLVED_BY_SYNC: PluralTemplate = {
+  one: "{{count}} open incident or alert that only the removed criteria could resolve was resolved.",
+  other:
+    "{{count}} open incidents and alerts that only the removed criteria could resolve were resolved.",
+};

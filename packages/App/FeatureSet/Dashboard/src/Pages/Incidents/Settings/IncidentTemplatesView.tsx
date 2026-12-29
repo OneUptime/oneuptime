@@ -36,6 +36,10 @@ import AffectedResourcesPicker, {
 } from "../../../Components/AffectedResources/AffectedResourcesPicker";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import {
+  IsStateOffered,
+  useStatesForFormLabels,
+} from "../../../Components/EventView/useOfferedStates";
+import {
   CustomElementProps,
   FormFieldCollapsibleSection,
 } from "Common/UI/Components/Forms/Types/Field";
@@ -61,6 +65,10 @@ import { Translator } from "Common/UI/Utils/TranslateTemplate";
 
 const TeamView: FunctionComponent<PageComponentProps> = (): ReactElement => {
   const translator: Translator = useTranslator();
+
+  // Initial State offers what the labels picked beside it allow (#13775).
+  const isStateOffered: IsStateOffered<IncidentTemplate> =
+    useStatesForFormLabels<IncidentTemplate>(StateListType.IncidentState);
   const modelId: ObjectID = Navigation.getLastParamAsObjectID();
   const currentProjectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
 
@@ -182,6 +190,7 @@ const TeamView: FunctionComponent<PageComponentProps> = (): ReactElement => {
               sort: {
                 order: SortOrder.Ascending,
               },
+              isOptionOffered: isStateOffered,
             },
             required: false,
             placeholder: "The usual starting state",

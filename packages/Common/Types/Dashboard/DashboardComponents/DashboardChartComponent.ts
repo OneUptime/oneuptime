@@ -15,5 +15,10 @@ export default interface DashboardChartComponent extends BaseComponent {
     chartTitle?: string | undefined;
     chartDescription?: string | undefined;
     chartType?: DashboardChartType | undefined;
+    /*
+     * The monitor the chart follows (issue #16498): while it is not
+     * operational, its status is shown beside the chart's title.
+     */
+    statusMonitorId?: string | undefined;
   };
 }

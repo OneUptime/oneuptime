@@ -26,6 +26,7 @@ import {
   canSearchMembers,
   canSearchRecordsOf,
   computeCreateActionGates,
+  getEntitySearchResultDescription,
   getEntitySearchResultTitle,
   getEntitySearchSpecs,
   getPageSearchCommandRanking,
@@ -535,6 +536,11 @@ function createEntitySearchProvider<
           results.push({
             id: recordId,
             title,
+            description: getEntitySearchResultDescription(
+              data.spec,
+              item,
+              searchText,
+            ),
             icon: data.spec.icon,
             iconColor: data.spec.iconColor,
             recentCommandId: getRecentRecordCommandId(recordId),

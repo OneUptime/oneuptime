@@ -332,10 +332,11 @@ async fn messages_for_project(
 ) -> Result<Vec<(SendUserNotificationRequest, bool)>, sqlx::Error> {
     let recipients = recipients_in(&deps.pool, project_id, project, owners).await?;
     let base_url = deps.public_base_url();
+    // Every monitor there, whatever filters its reader left on the list (`RememberedFilters.ts`).
     // The pages ignore `probeId`: it keeps the links of two probes apart where the emails'
     // rollup folds those of one link into one row.
     let list_link = format!(
-        "{base_url}/dashboard/{project_id}/{}?probeId={}",
+        "{base_url}/dashboard/{project_id}/{}?filters=none&probeId={}",
         if probe.is_disconnected() {
             "monitors/probe-disconnected"
         } else {

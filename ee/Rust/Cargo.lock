@@ -3558,7 +3558,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "oneuptime"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "axum",
  "clap",
@@ -3591,7 +3591,7 @@ dependencies = [
 
 [[package]]
 name = "oneuptime-enterprise"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "oneuptime",
  "ou-ee",
@@ -3683,7 +3683,7 @@ dependencies = [
 
 [[package]]
 name = "ou-admin"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -3732,7 +3732,7 @@ dependencies = [
 
 [[package]]
 name = "ou-ai"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -3791,7 +3791,7 @@ dependencies = [
 
 [[package]]
 name = "ou-analytics-api"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -3835,7 +3835,7 @@ dependencies = [
 
 [[package]]
 name = "ou-app"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -3896,7 +3896,7 @@ dependencies = [
 
 [[package]]
 name = "ou-auth"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "async-trait",
  "aws-lc-rs",
@@ -3941,7 +3941,7 @@ dependencies = [
 
 [[package]]
 name = "ou-base-api"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -3974,7 +3974,7 @@ dependencies = [
 
 [[package]]
 name = "ou-billing"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -3984,7 +3984,7 @@ dependencies = [
 
 [[package]]
 name = "ou-blob"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "bytes",
  "futures",
@@ -3996,7 +3996,7 @@ dependencies = [
 
 [[package]]
 name = "ou-cache"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -4024,7 +4024,7 @@ dependencies = [
 
 [[package]]
 name = "ou-code-host"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "async-trait",
  "aws-lc-rs",
@@ -4047,7 +4047,7 @@ dependencies = [
 
 [[package]]
 name = "ou-codegen"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "axum",
  "bytes",
@@ -4071,7 +4071,7 @@ dependencies = [
 
 [[package]]
 name = "ou-command-redaction"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "fancy-regex",
  "ou-config",
@@ -4080,7 +4080,7 @@ dependencies = [
 
 [[package]]
 name = "ou-config"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "indexmap",
  "serde",
@@ -4090,7 +4090,7 @@ dependencies = [
 
 [[package]]
 name = "ou-connect"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "futures",
  "http",
@@ -4099,7 +4099,7 @@ dependencies = [
 
 [[package]]
 name = "ou-crypto"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "aes 0.8.4",
  "base64 0.22.1",
@@ -4117,7 +4117,7 @@ dependencies = [
 
 [[package]]
 name = "ou-data-classifier"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "flate2",
  "hmac 0.12.1",
@@ -4132,7 +4132,7 @@ dependencies = [
 
 [[package]]
 name = "ou-data-source-reader"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "async-trait",
  "aws-lc-rs",
@@ -4168,7 +4168,7 @@ dependencies = [
 
 [[package]]
 name = "ou-database-agent"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "chrono",
  "native-tls",
@@ -4188,7 +4188,7 @@ dependencies = [
 
 [[package]]
 name = "ou-databases"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "chrono",
  "ou-config",
@@ -4198,7 +4198,7 @@ dependencies = [
 
 [[package]]
 name = "ou-db-ch"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -4233,7 +4233,7 @@ dependencies = [
 
 [[package]]
 name = "ou-db-pg"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -4269,7 +4269,7 @@ dependencies = [
 
 [[package]]
 name = "ou-delivery-ledger"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "chrono",
  "futures",
@@ -4281,7 +4281,7 @@ dependencies = [
 
 [[package]]
 name = "ou-domain-core"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "async-trait",
  "aws-lc-rs",
@@ -4341,7 +4341,7 @@ dependencies = [
 
 [[package]]
 name = "ou-domain-incidents"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -4390,7 +4390,7 @@ dependencies = [
 
 [[package]]
 name = "ou-domain-platform"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -4466,7 +4466,7 @@ dependencies = [
 
 [[package]]
 name = "ou-domain-security"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -4490,7 +4490,7 @@ dependencies = [
 
 [[package]]
 name = "ou-dsym"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "flate2",
  "ou-config",
@@ -4498,7 +4498,7 @@ dependencies = [
 
 [[package]]
 name = "ou-ee"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "async-trait",
  "aws-lc-rs",
@@ -4568,7 +4568,7 @@ dependencies = [
 
 [[package]]
 name = "ou-frontend-host"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "async-trait",
  "aws-lc-rs",
@@ -4620,7 +4620,7 @@ dependencies = [
 
 [[package]]
 name = "ou-home"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -4654,7 +4654,7 @@ dependencies = [
 
 [[package]]
 name = "ou-http-kit"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "async-trait",
  "aws-lc-rs",
@@ -4691,7 +4691,7 @@ dependencies = [
 
 [[package]]
 name = "ou-i18n"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "chrono",
  "ou-tz",
@@ -4701,7 +4701,7 @@ dependencies = [
 
 [[package]]
 name = "ou-ical"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "chrono",
  "ou-tz",
@@ -4709,7 +4709,7 @@ dependencies = [
 
 [[package]]
 name = "ou-ingest"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -4760,7 +4760,7 @@ dependencies = [
 
 [[package]]
 name = "ou-intl"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "brotli",
  "chrono",
@@ -4776,7 +4776,7 @@ dependencies = [
 
 [[package]]
 name = "ou-jobs"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "chrono",
  "ou-runtime",
@@ -4792,7 +4792,7 @@ dependencies = [
 
 [[package]]
 name = "ou-js-engine"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "parking_lot 0.12.5",
  "rand 0.8.8",
@@ -4803,7 +4803,7 @@ dependencies = [
 
 [[package]]
 name = "ou-js-regexp"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "icu_properties",
  "ou-js-values",
@@ -4815,7 +4815,7 @@ dependencies = [
 
 [[package]]
 name = "ou-js-step-sandbox"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "libc",
  "nix 0.31.4",
@@ -4825,14 +4825,14 @@ dependencies = [
 
 [[package]]
 name = "ou-js-values"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "ou-config",
 ]
 
 [[package]]
 name = "ou-kubectl-policy"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "ou-config",
  "serde_json",
@@ -4840,7 +4840,7 @@ dependencies = [
 
 [[package]]
 name = "ou-kubernetes"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "chrono",
  "ou-config",
@@ -4850,7 +4850,7 @@ dependencies = [
 
 [[package]]
 name = "ou-log-redaction"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "data-encoding",
  "memchr",
@@ -4861,7 +4861,7 @@ dependencies = [
 
 [[package]]
 name = "ou-markdown"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "base64 0.22.1",
  "icu_properties",
@@ -4874,7 +4874,7 @@ dependencies = [
 
 [[package]]
 name = "ou-mcp"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -4924,14 +4924,14 @@ dependencies = [
 
 [[package]]
 name = "ou-message-queues"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "ou-config",
 ]
 
 [[package]]
 name = "ou-model-hooks"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4976,7 +4976,7 @@ dependencies = [
 
 [[package]]
 name = "ou-mongodb-relay"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "axum",
  "mongodb",
@@ -4988,7 +4988,7 @@ dependencies = [
 
 [[package]]
 name = "ou-monitor"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -5033,7 +5033,7 @@ dependencies = [
 
 [[package]]
 name = "ou-monitor-text"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "chrono",
  "ou-config",
@@ -5048,7 +5048,7 @@ dependencies = [
 
 [[package]]
 name = "ou-network-events"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "chrono",
  "ou-config",
@@ -5059,7 +5059,7 @@ dependencies = [
 
 [[package]]
 name = "ou-notifications"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "async-trait",
  "aws-lc-rs",
@@ -5115,7 +5115,7 @@ dependencies = [
 
 [[package]]
 name = "ou-openstack"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "chrono",
  "ou-config",
@@ -5128,7 +5128,7 @@ dependencies = [
 
 [[package]]
 name = "ou-ops"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "aes 0.8.4",
  "aws-lc-rs",
@@ -5164,7 +5164,7 @@ dependencies = [
 
 [[package]]
 name = "ou-oracle-reader"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "axum",
  "chrono",
@@ -5184,7 +5184,7 @@ dependencies = [
 
 [[package]]
 name = "ou-postgres-relay"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "ou-http-kit",
  "ou-rustls",
@@ -5195,7 +5195,7 @@ dependencies = [
 
 [[package]]
 name = "ou-probe"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "aes 0.8.4",
  "async-trait",
@@ -5260,7 +5260,7 @@ dependencies = [
 
 [[package]]
 name = "ou-realtime"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -5291,7 +5291,7 @@ dependencies = [
 
 [[package]]
 name = "ou-resource-policy"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "ou-config",
  "regex-automata",
@@ -5301,7 +5301,7 @@ dependencies = [
 
 [[package]]
 name = "ou-runbook"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -5352,7 +5352,7 @@ dependencies = [
 
 [[package]]
 name = "ou-runtime"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "axum",
  "chrono",
@@ -5376,7 +5376,7 @@ dependencies = [
 
 [[package]]
 name = "ou-rustls"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "crypto-bigint",
  "ou-connect",
@@ -5393,7 +5393,7 @@ dependencies = [
 
 [[package]]
 name = "ou-sandbox"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -5426,7 +5426,7 @@ dependencies = [
 
 [[package]]
 name = "ou-schema-ir"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "flate2",
  "hex",
@@ -5438,7 +5438,7 @@ dependencies = [
 
 [[package]]
 name = "ou-security"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -5475,7 +5475,7 @@ dependencies = [
 
 [[package]]
 name = "ou-security-connectors"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "async-trait",
  "aws-lc-rs",
@@ -5498,7 +5498,7 @@ dependencies = [
 
 [[package]]
 name = "ou-security-rules"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "chrono",
  "ou-jobs",
@@ -5513,7 +5513,7 @@ dependencies = [
 
 [[package]]
 name = "ou-setup"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "chrono",
  "ou-auth",
@@ -5538,7 +5538,7 @@ dependencies = [
 
 [[package]]
 name = "ou-sqlx"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "futures",
  "log",
@@ -5552,7 +5552,7 @@ dependencies = [
 
 [[package]]
 name = "ou-telemetry"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -5605,7 +5605,7 @@ dependencies = [
 
 [[package]]
 name = "ou-telemetry-jobs"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -5636,7 +5636,7 @@ dependencies = [
 
 [[package]]
 name = "ou-testkit"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
@@ -5655,7 +5655,7 @@ dependencies = [
 
 [[package]]
 name = "ou-tls"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "openssl",
  "ou-connect",
@@ -5671,7 +5671,7 @@ dependencies = [
 
 [[package]]
 name = "ou-tz"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "chrono",
  "jiff",
@@ -5680,7 +5680,7 @@ dependencies = [
 
 [[package]]
 name = "ou-wire"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "base64 0.22.1",
  "serde",
@@ -5690,7 +5690,7 @@ dependencies = [
 
 [[package]]
 name = "ou-workers"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -5744,7 +5744,7 @@ dependencies = [
 
 [[package]]
 name = "ou-workflow"
-version = "18.8.0"
+version = "19.0.0"
 dependencies = [
  "async-trait",
  "axum",

@@ -54,6 +54,11 @@ const readingDirection = path.join(
   repository,
   "packages/Common/UI/Styles/TailwindReadingDirection.js",
 );
+// People's pictures load from /api/user/profile-picture/:userId: the Dashboard's blank picture.
+const blankProfilePicture = path.join(
+  repository,
+  "packages/Common/UI/Images/users/blank-profile.svg",
+);
 // The Dashboard's own font, so the tiles, the table and the card are measured as they are drawn.
 const font = path.join(
   repository,
@@ -90,6 +95,11 @@ async function main() {
     if (url.pathname === "/pictures/disk-usage.svg") {
       response.setHeader("Content-Type", "image/svg+xml");
       response.end(DISK_USAGE_SVG);
+      return;
+    }
+    if (url.pathname.includes("/user/profile-picture/")) {
+      response.setHeader("Content-Type", "image/svg+xml");
+      fs.createReadStream(blankProfilePicture).pipe(response);
       return;
     }
     if (url.pathname === "/tailwind-reading-direction.js") {

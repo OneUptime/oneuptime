@@ -211,6 +211,13 @@ async fn archivable_value_usage_routes_report_fk_m2m_jsonb_and_enforce_permissio
         .bind(label_id)
         .execute(&pool)
         .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentStateOnlyForLabel" ("incidentStateId", "labelId") VALUES ($1, $2)"#,
+    )
+    .bind(state_id)
+    .bind(label_id)
+    .execute(&pool)
+    .await?;
 
     sqlx::query(
         r#"INSERT INTO "MonitorStatus" ("_id", "projectId", "name", "slug", "color", "priority", "version")
@@ -421,6 +428,16 @@ async fn archivable_value_usage_routes_report_fk_m2m_jsonb_and_enforce_permissio
             p["tableName"] == "Incident" && p["count"] == 1 && p["effect"] == "RemovedFromList"
         }),
         "expected Incident RemovedFromList in label usage: {label_usage}"
+    );
+    // A state that is only for the label is a setting of the project, not a record with the label.
+    assert!(
+        label_items.iter().any(|p| {
+            p["tableName"] == "IncidentState"
+                && p["kind"] == "Settings"
+                && p["count"] == 1
+                && p["effect"] == "RemovedFromList"
+        }),
+        "expected IncidentState among the settings in label usage: {label_usage}"
     );
 
     // 6. POST /api/monitor-status/:id/usage reports Monitor reference.

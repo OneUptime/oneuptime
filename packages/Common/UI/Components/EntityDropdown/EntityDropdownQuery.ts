@@ -2,6 +2,7 @@ import Includes from "../../../Types/BaseDatabase/Includes";
 import IncludesAnyOfGroups from "../../../Types/BaseDatabase/IncludesAnyOfGroups";
 import MultiSearch from "../../../Types/BaseDatabase/MultiSearch";
 import Search from "../../../Types/BaseDatabase/Search";
+import { getTypedWords } from "../../Utils/SearchWords";
 
 /*
  * The queries an entity dropdown sends for its options: the caller's own
@@ -16,34 +17,30 @@ import Search from "../../../Types/BaseDatabase/Search";
  * the reader typed.
  */
 
-// The key the search is sent under when the caller's query has labelField.
+// The key a word is sent under when it cannot go under the column's own.
 export const ENTITY_DROPDOWN_SEARCH_KEY: string = "_entityDropdownSearch";
 
 /*
- * The caller's query, narrowed to the rows whose labelField contains the
- * search text. When the caller's query has a condition on labelField
- * itself, the search is sent as a MultiSearch over that one column under a
- * key of its own: the server ANDs it with the rest of the query
- * (QueryUtil.serializeQuery), with the same case-insensitive "contains"
- * match a Search makes.
+ * The query, narrowed to the rows where one of `fields` contains `word`. It
+ * goes under the column's own name when it looks in one column that has no
+ * condition yet, and otherwise as a MultiSearch under a key of its own: the
+ * server ANDs that with the rest of the query (QueryUtil.serializeQuery),
+ * with the same case-insensitive "contains" match a Search makes.
  */
-export const withSearch: (
+const withWord: (
   query: Record<string, unknown>,
-  labelField: string,
-  searchText: string,
+  fields: Array<string>,
+  word: string,
 ) => Record<string, unknown> = (
   query: Record<string, unknown>,
-  labelField: string,
-  searchText: string,
+  fields: Array<string>,
+  word: string,
 ): Record<string, unknown> => {
-  const trimmed: string = searchText.trim();
+  const onlyField: string | undefined =
+    fields.length === 1 ? fields[0] : undefined;
 
-  if (trimmed.length === 0) {
-    return { ...query };
-  }
-
-  if (query[labelField] === undefined) {
-    return { ...query, [labelField]: new Search(trimmed) };
+  if (onlyField && query[onlyField] === undefined) {
+    return { ...query, [onlyField]: new Search(word) };
   }
 
   let key: string = ENTITY_DROPDOWN_SEARCH_KEY;
@@ -54,17 +51,16 @@ export const withSearch: (
 
   return {
     ...query,
-    [key]: new MultiSearch({ fields: [labelField], value: trimmed }),
+    [key]: new MultiSearch({ fields: fields, value: word }),
   };
 };
 
 /*
- * The caller's query, narrowed to the rows where any of `fields` contains
- * the search text (EntityDropdown's searchFields): withSearch for one
- * field; for several - an inventory item's name and its key - one
- * MultiSearch over them under a key of its own, which the server ANDs with
- * the rest of the query, so a condition of the caller's on any of them
- * stays.
+ * The caller's query, narrowed to the rows that hold every typed word, in any
+ * order (SearchWords): "alpha primary" finds "Alpha Service - Team X -
+ * Primary". A word may be in any of `fields` (EntityDropdown's searchFields):
+ * an inventory item's name or its key. A condition of the caller's on any of
+ * them stays.
  */
 export const withSearchIn: (
   query: Record<string, unknown>,
@@ -75,26 +71,30 @@ export const withSearchIn: (
   fields: Array<string>,
   searchText: string,
 ): Record<string, unknown> => {
-  if (fields.length <= 1) {
-    return withSearch(query, fields[0] || "name", searchText);
-  }
+  const searchedFields: Array<string> = fields.length > 0 ? fields : ["name"];
 
-  const trimmed: string = searchText.trim();
+  return getTypedWords(searchText).reduce(
+    (
+      narrowed: Record<string, unknown>,
+      word: string,
+    ): Record<string, unknown> => {
+      return withWord(narrowed, searchedFields, word);
+    },
+    { ...query },
+  );
+};
 
-  if (trimmed.length === 0) {
-    return { ...query };
-  }
-
-  let key: string = ENTITY_DROPDOWN_SEARCH_KEY;
-
-  while (query[key] !== undefined) {
-    key = `_${key}`;
-  }
-
-  return {
-    ...query,
-    [key]: new MultiSearch({ fields: fields, value: trimmed }),
-  };
+// The same in the one column that names the rows.
+export const withSearch: (
+  query: Record<string, unknown>,
+  labelField: string,
+  searchText: string,
+) => Record<string, unknown> = (
+  query: Record<string, unknown>,
+  labelField: string,
+  searchText: string,
+): Record<string, unknown> => {
+  return withSearchIn(query, [labelField], searchText);
 };
 
 /*

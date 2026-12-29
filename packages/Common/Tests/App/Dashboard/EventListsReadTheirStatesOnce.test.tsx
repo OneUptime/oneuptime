@@ -284,7 +284,27 @@ describe.each(KINDS)("the $name", (kind: ListKind) => {
       isAcknowledgedState: true,
       isResolvedState: true,
       isArchived: true,
+      // The labels a state is only for: what a row may move into (#13775).
+      onlyForLabels: { _id: true },
     });
+  });
+
+  /*
+   * Whether its Labels column is shown or hidden: a hidden column is not
+   * read, and a row whose labels nobody read is offered every state.
+   */
+  test("reads the ids of each row's labels, whatever columns are shown", async () => {
+    await mount(kind);
+
+    const calls: Array<Array<unknown>> = modelTableMock.mock.calls as Array<
+      Array<unknown>
+    >;
+    const table: Record<string, any> = calls[calls.length - 1]![0] as Record<
+      string,
+      any
+    >;
+
+    expect(table["selectMoreFields"]?.["labels"]).toEqual({ _id: true });
   });
 
   test("shown again within the minute, reads none", async () => {

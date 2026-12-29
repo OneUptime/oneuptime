@@ -69,6 +69,7 @@ Las condiciones de una regla deciden sobre qué alertas actúa, y se leen como f
 | Condición                                                     | Compara con                                                                                                    |
 | ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
 | **Monitores**, **Gravedades de alerta**, **Etiquetas de alertas**, **Etiquetas del monitor** | **Tiene alguno de**, **Tiene todos los** o **No tiene ninguno de** los valores que elijas. |
+| **Tipo de monitor**, en las reglas de etiquetas y de agrupación | **Es igual a** o **No es igual a** el tipo que elijas. |
 | **Título de la alerta**, **Descripción de la alerta**, **Nombre del monitor**, **Descripción del monitor** | **Contiene**, **No contiene**, **Es igual a**, **No es igual a**, **Empieza por**, **Termina en**, sin distinguir mayúsculas, o **Coincide con el patrón** y **No coincide con el patrón**, para una expresión regular o un comodín `*`. |
 
 Con dos o más condiciones, elige **Coincidir con todas**, donde deben cumplirse todas, o **Coincidir con cualquiera**, donde basta con una. Las reglas de episodios coinciden en su lugar con la gravedad, las etiquetas, el título y la descripción de un episodio.

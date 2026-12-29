@@ -15,6 +15,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { createInstance, i18n } from "i18next";
 import type { Mock } from "jest-mock";
@@ -32,6 +33,7 @@ import ObjectID from "../../../Types/ObjectID";
 import API from "../../../UI/Utils/API/API";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "../../../UI/Utils/Navigation";
+import Toast, { ToastOptions } from "../../../UI/Utils/Toast";
 import {
   emptyMonitorTemplateChangeProgress,
   MonitorTemplateChangeKind,
@@ -43,6 +45,7 @@ import MonitorTemplatesView, {
 } from "../../../../App/FeatureSet/Dashboard/src/Pages/Monitor/Settings/MonitorTemplatesView";
 import {
   LINKED_MONITORS_TITLE,
+  RESOLVED_BY_SYNC,
   SYNC_TO_LINKED_MONITORS_TITLES,
   SYNCED_MONITOR_RESULT,
 } from "../../../../App/FeatureSet/Dashboard/src/Pages/Monitor/Settings/MonitorTemplateLinkedMonitorsWords";
@@ -55,12 +58,11 @@ import {
   APPLY_SETTINGS_TITLE,
   DeleteChoice,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Monitor/TemplateChange/MonitorTemplateChangeModel";
-import * as ChangeApi from "../../../../App/FeatureSet/Dashboard/src/Components/Monitor/TemplateChange/MonitorTemplateChangeApi";
 import {
-  buildSyncResultSummary,
-  STILL_ON_PREVIOUS_CONFIGURATION,
-  SyncResultSummary,
-} from "../../../../App/FeatureSet/Dashboard/src/Pages/Monitor/Settings/MonitorTemplateSyncResultUtil";
+  DIFFERENT_UNTIL_SYNCED,
+  MONITORS_THAT_DIFFER,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/Monitor/TemplateChange/MonitorsThatDifferNotice";
+import * as ChangeApi from "../../../../App/FeatureSet/Dashboard/src/Components/Monitor/TemplateChange/MonitorTemplateChangeApi";
 import { PluralTemplate, Translator } from "../../../Types/Translator";
 import {
   DASHBOARD_LANGUAGES,
@@ -85,14 +87,12 @@ import {
  * read them in English, with Latin digits. Each is a sentence of the
  * locales now: the count in the reader's digits, the form its number takes
  * ("1 verknüpften Monitor", "4 verknüpften Monitoren"), and a monitor's
- * name as it was written, set apart in the sentence (bdi).
+ * name as it was written.
  *
  * And (#7710): a sync button says the same kind of thing before the count
  * is read as after - in German "Intervall mit verknüpften Monitoren
  * synchronisieren", never the noun "Synchronisierungsintervall" until the
- * count turns it into a command - as its dialog's button does; a sync's
- * summary writes its counts in the reader's digits and runs its two
- * sentences together as the reader's script does.
+ * count turns it into a command - as its dialog's button does.
  *
  * And (#11260, #11266): Link Existing Monitors is one change the server
  * runs, the template's criteria and interval with it unless switched off,
@@ -102,6 +102,10 @@ import {
  * criteria from them first; and a change still running shows on the page.
  * The dialogs' own words, in German and Persian, are held by
  * MonitorTemplateChangeDialogInLocale.
+ *
+ * And (#16490): a sync of every linked monitor is such a change too, and
+ * while some of them differ from the template the page says so above the
+ * card they differ from, with that card's sync button.
  */
 
 interface CardButton {
@@ -113,6 +117,7 @@ interface CardButton {
 interface CapturedDetail {
   name: string;
   cardProps?: { buttons?: Array<CardButton> | undefined } | undefined;
+  onSaveSuccess?: ((item: MonitorTemplate) => void) | undefined;
 }
 
 interface CapturedCustomFields {
@@ -224,6 +229,8 @@ jest.mock(
       __esModule: true,
       startMonitorTemplateChange: jest.fn(),
       getActiveMonitorTemplateChanges: jest.fn(),
+      getMonitorTemplateDifferences: jest.fn(),
+      syncOneMonitor: jest.fn(),
     };
   },
 );
@@ -308,6 +315,9 @@ const PERSIAN: Record<string, string> = readDashboardLocale("fa");
 // The template's linked monitors, as the server counts them.
 let linkedMonitors: number = 0;
 
+// The toasts of the page: a title, and the line under it.
+let saidInTheCorner: Array<[string, unknown]> = [];
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyFunction = (...args: Array<any>) => any;
 
@@ -315,6 +325,16 @@ const startChange: Mock<AnyFunction> =
   ChangeApi.startMonitorTemplateChange as unknown as Mock<AnyFunction>;
 const activeChanges: Mock<AnyFunction> =
   ChangeApi.getActiveMonitorTemplateChanges as unknown as Mock<AnyFunction>;
+const readDifferences: Mock<AnyFunction> =
+  ChangeApi.getMonitorTemplateDifferences as unknown as Mock<AnyFunction>;
+const syncOne: Mock<AnyFunction> =
+  ChangeApi.syncOneMonitor as unknown as Mock<AnyFunction>;
+
+const NONE_DIFFER: ChangeApi.MonitorTemplateDifferences = {
+  linkedMonitors: 0,
+  criteria: { count: 0, monitors: [] },
+  interval: { count: 0, monitors: [] },
+};
 
 function changeView(
   overrides: Partial<MonitorTemplateChangeView> = {},
@@ -346,6 +366,7 @@ const instances: Record<string, i18n> = {};
 
 beforeAll(async () => {
   for (const [language, words] of Object.entries({
+    en: readDashboardLocale("en"),
     de: GERMAN,
     fa: PERSIAN,
   })) {
@@ -379,6 +400,17 @@ beforeEach(() => {
   startChange.mockResolvedValue(changeView());
   activeChanges.mockReset();
   activeChanges.mockResolvedValue([]);
+  readDifferences.mockReset();
+  readDifferences.mockResolvedValue(NONE_DIFFER);
+  syncOne.mockReset();
+  syncOne.mockResolvedValue(0);
+  saidInTheCorner = [];
+  jest
+    .spyOn(Toast, "success")
+    .mockImplementation((title: string, options?: ToastOptions): string => {
+      saidInTheCorner.push([title, options?.description]);
+      return "";
+    });
 
   const template: MonitorTemplate = new MonitorTemplate();
   template.monitorType = MonitorType.API;
@@ -511,11 +543,6 @@ async function changeFinished(): Promise<void> {
   await act(async () => {
     lastChangeDialog().onChanged!();
   });
-}
-
-// The Done dialog's line.
-async function resultLine(): Promise<HTMLElement> {
-  return await screen.findByTestId("confirm-modal-description");
 }
 
 // Starts a row action of the Linked Monitors table on Checkout API: its confirmation opens.
@@ -679,19 +706,41 @@ describe("Link Existing Monitors and the sync buttons, in German", () => {
     });
   });
 
-  test("Sync from Template says it in German, the monitor's name as written, set apart", async () => {
+  test("Sync from Template says it in German, the monitor's name as written", async () => {
     await openPage("de");
     await runRowAction("Sync from Template");
 
-    await waitFor(async () => {
-      expect((await resultLine()).textContent).toBe(
-        "„Checkout API“ wurde aus dieser Vorlage synchronisiert.",
-      );
+    await waitFor(() => {
+      expect(saidInTheCorner).toEqual([
+        ["„Checkout API“ wurde aus dieser Vorlage synchronisiert.", undefined],
+      ]);
     });
+    // Nothing to click away: the page is free again.
+    expect(screen.queryByTestId("modal-title")).toBeNull();
+    // The monitor goes on watching what it watches.
+    expect(syncOne).toHaveBeenCalledWith({
+      monitorTemplateId: TEMPLATE_ID,
+      monitorId: CHECKOUT_ID,
+      keepOwnTargets: true,
+    });
+  });
 
-    expect((await resultLine()).querySelector("bdi")?.textContent).toBe(
-      "Checkout API",
+  test("Sync from Template says how many incidents and alerts it resolved, after what it synced (#11453)", async () => {
+    syncOne.mockResolvedValue(3);
+
+    await openPage("de");
+    await runRowAction("Sync from Template");
+
+    const resolved: string = GERMAN[RESOLVED_BY_SYNC.other]!.replace(
+      "{{count}}",
+      "3",
     );
+
+    await waitFor(() => {
+      expect(saidInTheCorner).toEqual([
+        ["„Checkout API“ wurde aus dieser Vorlage synchronisiert.", resolved],
+      ]);
+    });
   });
 
   test("each sync button says to sync before the count is read, as after it, and so does its dialog (#7710)", async () => {
@@ -810,70 +859,217 @@ describe("Link Existing Monitors and the sync buttons, in Persian", () => {
     // Not a Latin digit anywhere.
     expect(JSON.stringify(titles())).not.toMatch(/[0-9]/);
   });
-
-  test("a sync that reached 3 of 5 linked monitors says so in Persian, with Persian digits (#7710)", async () => {
-    linkedMonitors = 5;
-    jest
-      .spyOn(API, "post")
-      .mockResolvedValue(
-        new HTTPResponse<JSONObject>(
-          200,
-          { syncedMonitors: 3, totalLinkedMonitors: 5 },
-          {},
-        ) as never as HTTPErrorResponse,
-      );
-
-    await openPage("fa");
-    await pressSyncButton("Criteria");
-    await confirm();
-
-    expect((await screen.findByTestId("modal-title")).textContent).toBe(
-      PERSIAN["Partially synced"],
-    );
-    expect((await resultLine()).textContent).toBe(
-      `معیارها روی ۳ مانیتور همگام شد (۵ مانیتور به این قالب پیوند دارند). ${PERSIAN[
-        STILL_ON_PREVIOUS_CONFIGURATION.other
-      ]!.replace("{{count}}", "۲")}`,
-    );
-    expect((await resultLine()).textContent).not.toMatch(/[0-9]/);
-  });
 });
 
-describe("a sync's summary, in the reader's language (#7710)", () => {
-  test("in Persian, every count is written in Persian digits", () => {
-    const summary: SyncResultSummary = buildSyncResultSummary({
-      subject: "criteria",
-      syncedMonitors: 10000,
-      totalLinkedMonitors: 50000,
-      translator: dashboardTranslator("fa"),
-    });
+/*
+ * A linked monitor has a copy of the criteria, and an edit of the template
+ * reaches it when somebody syncs. Nothing said so (#16490): a template that
+ * was given an incident to open stood above monitors that opened none.
+ */
+describe("the page says which linked monitors differ from the template (#16490)", () => {
+  const CORE_SWITCH: { id: string; name: string } = {
+    id: "60000000-0000-4000-8000-000000000011",
+    name: "core-sw-01",
+  };
+  const EDGE_SWITCH: { id: string; name: string } = {
+    id: "60000000-0000-4000-8000-000000000012",
+    name: "edge-sw-07 (Halle 3)",
+  };
 
-    expect(summary.message).toContain("۱۰٬۰۰۰");
-    expect(summary.message).toContain("۵۰٬۰۰۰");
-    expect(summary.message).toContain("۴۰٬۰۰۰");
-    expect(summary.message).not.toMatch(/[0-9]/);
+  const TWO_DIFFER: ChangeApi.MonitorTemplateDifferences = {
+    linkedMonitors: 1200,
+    criteria: { count: 2, monitors: [CORE_SWITCH, EDGE_SWITCH] },
+    interval: { count: 0, monitors: [] },
+  };
+
+  const CRITERIA_NOTICE: string = "monitor-template-criteria-differ";
+  const INTERVAL_NOTICE: string = "monitor-template-interval-differ";
+
+  // The button that a notice carries: the sync of what differs.
+  function noticeButton(testId: string): HTMLElement {
+    return within(screen.getByTestId(testId)).getByRole("button");
+  }
+
+  test("nothing is said while every linked monitor has what the template says", async () => {
+    await openPage("de");
+
+    expect(readDifferences).toHaveBeenCalledWith(TEMPLATE_ID);
+    expect(screen.queryByTestId(CRITERIA_NOTICE)).toBeNull();
+    expect(screen.queryByTestId(INTERVAL_NOTICE)).toBeNull();
+    expect(lastDetail("Criteria").cardProps!.buttons).toHaveLength(1);
   });
 
-  test("in Japanese and both Chinese, the two sentences follow one another with no space; in English, with one", () => {
-    const summaries: Record<string, string> = {};
+  test("nor when they could not be compared: the sync buttons stay on their cards", async () => {
+    readDifferences.mockRejectedValue(
+      new HTTPErrorResponse(500, { message: "Server Error" }, {}),
+    );
 
-    for (const language of ["en", "ja", "zh-CN", "zh-TW"]) {
-      summaries[language] = buildSyncResultSummary({
-        subject: "criteria",
-        syncedMonitors: 3,
-        totalLinkedMonitors: 5,
-        translator: dashboardTranslator(language),
-      }).message;
-    }
+    await openPage("de");
 
-    expect(summaries).toEqual({
-      en: "Synced criteria onto 3 monitors (5 linked to this template). 2 linked monitors still use the previous configuration — usually because your permissions do not cover them. Run the sync again as a user who can update every linked monitor.",
-      ja: "条件を 3 個のモニターに同期しました（このテンプレートにリンクされているのは 5 個）。リンクされた 2 個のモニターは、まだ以前の設定を使っています — 通常は、あなたの権限がそれらに及ばないことが原因です。リンクされたすべてのモニターを更新できるユーザーとして、もう一度同期を実行してください。",
-      "zh-CN":
-        "已将条件同步到 3 个监视器（共 5 个关联到此模板）。2 个已关联的监视器仍在使用之前的配置，通常是因为你的权限不覆盖它们。请以能够更新每个已关联监视器的用户身份重新运行同步。",
-      "zh-TW":
-        "已將條件同步到 3 個監測器（共 5 個連結到此範本）。2 個已連結的監測器仍在使用先前的設定，通常是因為你的權限未涵蓋它們。請以能夠更新每個已連結監測器的使用者身分重新執行同步。",
+    expect(screen.queryByTestId(CRITERIA_NOTICE)).toBeNull();
+    expect(lastDetail("Criteria").cardProps!.buttons).toHaveLength(1);
+  });
+
+  test("two of 1,200 differ in their criteria: the page says so in the reader's language and links to each", async () => {
+    linkedMonitors = 1200;
+    readDifferences.mockResolvedValue(TWO_DIFFER);
+
+    await openPage("de");
+
+    const notice: HTMLElement = await screen.findByTestId(CRITERIA_NOTICE);
+
+    expect(notice).toHaveTextContent(
+      dashboardTranslator("de").translatePlural(
+        MONITORS_THAT_DIFFER.criteria,
+        2,
+        { total: "1.200" },
+      ),
+    );
+    expect(
+      within(notice)
+        .getAllByRole("link")
+        .map((link: HTMLElement) => {
+          return [link.textContent, link.getAttribute("href")];
+        }),
+    ).toEqual([
+      [CORE_SWITCH.name, expect.stringContaining(CORE_SWITCH.id)],
+      [EDGE_SWITCH.name, expect.stringContaining(EDGE_SWITCH.id)],
+    ]);
+
+    // The interval is the same everywhere: nothing is said of it.
+    expect(screen.queryByTestId(INTERVAL_NOTICE)).toBeNull();
+  });
+
+  test("more than it names are said as a number only", async () => {
+    readDifferences.mockResolvedValue({
+      ...TWO_DIFFER,
+      criteria: { count: 900, monitors: [CORE_SWITCH, EDGE_SWITCH] },
     });
+
+    await openPage("en");
+
+    const notice: HTMLElement = await screen.findByTestId(CRITERIA_NOTICE);
+
+    expect(notice).toHaveTextContent(
+      "900 of 1,200 linked monitors do not use these criteria",
+    );
+    expect(within(notice).queryAllByRole("link")).toEqual([]);
+  });
+
+  test("the sync button moves into the notice while it is there, and starts one change for every linked monitor", async () => {
+    linkedMonitors = 1200;
+    readDifferences.mockResolvedValue(TWO_DIFFER);
+
+    await openPage("en");
+    await screen.findByTestId(CRITERIA_NOTICE);
+
+    // One button for one thing: the card's own is gone, the interval's is not.
+    expect(lastDetail("Criteria").cardProps!.buttons).toEqual([]);
+    expect(lastDetail("Monitoring Interval").cardProps!.buttons).toHaveLength(
+      1,
+    );
+    expect(noticeButton(CRITERIA_NOTICE)).toHaveTextContent(
+      "Sync Criteria to 1,200 Linked Monitors",
+    );
+
+    await act(async () => {
+      fireEvent.click(noticeButton(CRITERIA_NOTICE));
+    });
+    await confirm();
+
+    expect(startChange).toHaveBeenCalledTimes(1);
+    expect(startChange).toHaveBeenCalledWith({
+      monitorTemplateId: TEMPLATE_ID,
+      settings: {
+        kind: MonitorTemplateChangeKind.Link,
+        applyTemplateSettings: true,
+        clearTemplateSettings: false,
+        deleteTemplateWhenDone: false,
+        sync: { fields: ["monitorSteps"], keepOwnTargets: true },
+      },
+      allLinkedToTemplate: true,
+    });
+    // Its progress, in the dialog of any change.
+    expect(lastChangeDialog()).toMatchObject({
+      mode: MonitorTemplateChangeDialogMode.Progress,
+      changeId: "change-1",
+    });
+  });
+
+  test("the interval's notice syncs the interval and the probe agreement, and nothing else", async () => {
+    readDifferences.mockResolvedValue({
+      ...NONE_DIFFER,
+      linkedMonitors: 2,
+      interval: { count: 1, monitors: [CORE_SWITCH] },
+    });
+
+    await openPage("en");
+
+    expect(await screen.findByTestId(INTERVAL_NOTICE)).toHaveTextContent(
+      "1 of 2 linked monitors does not use this interval and probe agreement",
+    );
+
+    await act(async () => {
+      fireEvent.click(noticeButton(INTERVAL_NOTICE));
+    });
+    await confirm();
+
+    expect(startChange).toHaveBeenCalledWith(
+      expect.objectContaining({
+        settings: expect.objectContaining({
+          sync: {
+            fields: ["monitoringInterval", "minimumProbeAgreement"],
+            keepOwnTargets: true,
+          },
+        }),
+      }),
+    );
+  });
+
+  test("while a change of the template's monitors runs, only the change is said: it may be the one that brings them in line", async () => {
+    readDifferences.mockResolvedValue(TWO_DIFFER);
+    activeChanges.mockResolvedValue([
+      changeView({ status: MonitorTemplateChangeStatus.Running }),
+    ]);
+
+    await openPage("en");
+    await screen.findByTestId("monitor-template-active-change");
+
+    expect(screen.queryByTestId(CRITERIA_NOTICE)).toBeNull();
+  });
+
+  test("once a sync is done they are compared again, and the notice goes", async () => {
+    readDifferences.mockResolvedValue(TWO_DIFFER);
+
+    await openPage("en");
+    await screen.findByTestId(CRITERIA_NOTICE);
+    await act(async () => {
+      fireEvent.click(noticeButton(CRITERIA_NOTICE));
+    });
+    await confirm();
+
+    readDifferences.mockResolvedValue(NONE_DIFFER);
+    await changeFinished();
+
+    await waitFor(() => {
+      expect(screen.queryByTestId(CRITERIA_NOTICE)).toBeNull();
+    });
+    expect(lastDetail("Criteria").cardProps!.buttons).toHaveLength(1);
+  });
+
+  test("an edit of the template's criteria compares them at once", async () => {
+    await openPage("en");
+    expect(screen.queryByTestId(CRITERIA_NOTICE)).toBeNull();
+
+    readDifferences.mockResolvedValue(TWO_DIFFER);
+    const saved: MonitorTemplate = new MonitorTemplate();
+    saved.monitorSteps = new MonitorSteps();
+
+    await act(async () => {
+      lastDetail("Criteria").onSaveSuccess!(saved);
+    });
+
+    expect(await screen.findByTestId(CRITERIA_NOTICE)).toBeVisible();
   });
 });
 
@@ -885,10 +1081,14 @@ describe("the page's words about its linked monitors", () => {
       SYNC_TO_LINKED_MONITORS_TITLES.interval,
       SYNC_TO_LINKED_MONITORS_TITLES.labels,
       SYNC_TO_LINKED_MONITORS_TITLES.customFields,
+      RESOLVED_BY_SYNC,
+      MONITORS_THAT_DIFFER.criteria,
+      MONITORS_THAT_DIFFER.interval,
     ];
     const sentences: Array<string> = [
       LINKED_MONITORS_TITLE,
       SYNCED_MONITOR_RESULT,
+      DIFFERENT_UNTIL_SYNCED,
     ];
 
     for (const template of counted) {

@@ -834,7 +834,7 @@ async fn verifying_email_via_user_update_seeds_default_notification_settings(
     // In both severities of each kind, for incidents, alerts and their episodes, and the two
     // shift rules.
     assert_eq!(rule_rows, (8, 10));
-    assert_eq!(setting_rows, 55);
+    assert_eq!(setting_rows, 56);
     assert_eq!(reminder_rows, 1);
     Ok(())
 }

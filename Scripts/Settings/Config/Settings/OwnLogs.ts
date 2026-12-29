@@ -355,6 +355,24 @@ const OwnLogsSettings: SettingGroupDefinition = {
       },
     },
     {
+      name: "OPENTELEMETRY_WORKFLOW_ATTRIBUTES",
+      type: SettingType.Boolean,
+      description:
+        "Names the workflow in OneUptime's own metrics of workflow runs, so an alert outside OneUptime can tell which one failed.",
+      helm: "openTelemetryExporter.workflowAttributes",
+      template: {
+        value: "false",
+        isNewBlock: true,
+        comment: [
+          "Name the workflow in OneUptime's own metrics of workflow runs",
+          "(oneuptime.workflow.run.count and oneuptime.workflow.run.duration), as",
+          "workflow.id and workflow.name, so an alert outside OneUptime can tell which",
+          "workflow failed. Off unless set to true: the metrics then hold the names of",
+          "the workflows of every project on this server, and a series for each.",
+        ],
+      },
+    },
+    {
       name: "PUBLIC_OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT",
       type: SettingType.String,
       helm: "browserOpenTelemetryExporter.endpoint",

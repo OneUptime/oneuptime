@@ -41,6 +41,7 @@ import IconProp from "Common/Types/Icon/IconProp";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import { getWidgetTypeBadgeText } from "../Toolbar/WidgetCatalog";
 import { DashboardWidgetSortColumns } from "Common/Types/Dashboard/DashboardWidgetSort";
+import DataSourceTableResult from "Common/Types/DataSource/DataSourceTableResult";
 import {
   GridDndMode,
   ResizeDirection,
@@ -126,6 +127,13 @@ export interface DashboardBaseComponentProps {
    */
   onWidgetSortColumnsChange?:
     | ((sortColumns: DashboardWidgetSortColumns) => void)
+    | undefined;
+  /*
+   * Also only the live preview's: a Data Source table hands over what its
+   * query returned, so its settings can list the columns (issue #22006).
+   */
+  onWidgetTableResultChange?:
+    | ((result: DataSourceTableResult) => void)
     | undefined;
 }
 

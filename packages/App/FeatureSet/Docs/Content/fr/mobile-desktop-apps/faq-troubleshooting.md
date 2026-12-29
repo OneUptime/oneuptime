@@ -136,6 +136,8 @@ Réglez l'utilisation de la batterie de l'application sur **Sans restriction** d
 
 :::details Les alertes critiques ne sonnent pas malgré le mode silencieux
 Ouvrez **Settings** dans l'application : la ligne sous **Critical On-Call Alerts** indique ce qui manque sur ce téléphone. Vérifiez ensuite, sous **Paramètres utilisateur → Comment me joindre**, que la règle d'astreinte qui a envoyé l'alerte est réglée sur **Alerte critique**, et non sur **Standard**. Chaque téléphone a son propre interrupteur.
+
+Sur Android, mettez aussi l'application à jour : jusqu'à la version 1.8.0, une alerte critique reste silencieuse sur un téléphone en vibreur ou en silencieux. Un téléphone Samsung doit être sur **Son**, avec **Ne pas déranger** pour une nuit calme : consultez [Sonner malgré le mode silencieux](/docs/mobile-desktop-apps/android-installation#sonner-malgré-le-mode-silencieux).
 :::
 
 ### Application de bureau

@@ -32,6 +32,7 @@ import {
   useIncidentVideoCalls,
   useOptionalCurrentUserId,
 } from "../hooks/useIncidentCommanderExtras";
+import { useOfferedStates } from "../hooks/useOfferedStates";
 import { useIncidentNotes } from "../hooks/useIncidentNotes";
 import {
   useIncidentPublicNoteReach,
@@ -379,6 +380,14 @@ export default function IncidentDetailScreen({
 
   const currentStateId: string | undefined =
     incident?.currentIncidentState?._id;
+  // The project's states Change State lists for this incident.
+  const offeredStates: Array<IncidentState> = useOfferedStates<IncidentState>({
+    list: "incidents",
+    projectId,
+    recordId: incidentId,
+    states,
+    currentStateId,
+  });
   /*
    * Resolved: in the project's resolved state or in a state placed after
    * it ("Closed"), so there is nothing left to acknowledge or resolve
@@ -1059,7 +1068,7 @@ export default function IncidentDetailScreen({
       <CommanderActionGrid
         testID="incident-commander-actions"
         items={[
-          ...(states && states.length > 1
+          ...(offeredStates.length > 1
             ? [
                 {
                   testID: "incident-change-state-button",
@@ -1495,11 +1504,11 @@ export default function IncidentDetailScreen({
           setLabelsSheetVisible(false);
         }}
       />
-      {states && states.length > 0 ? (
+      {offeredStates.length > 0 ? (
         <StatePickerSheet
           visible={stateSheetVisible}
           recordLabel="incident"
-          states={states}
+          states={offeredStates}
           currentStateId={currentStateId}
           isSubmitting={changingState}
           onSelectState={(stateId: string, stateName: string) => {

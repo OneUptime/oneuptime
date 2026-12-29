@@ -3,7 +3,7 @@ import { AppState, AppStateStatus, Platform } from "react-native";
 import {
   CriticalAlertAvailability,
   CriticalAlertStatus,
-  type CriticalAlertsOffInPhoneSettings,
+  type CriticalAlertsPhoneNotice,
   getCriticalAlertStatus,
   openCriticalAlertSettings,
   requestCriticalAlertPermission,
@@ -15,6 +15,7 @@ import {
   reportCriticalAlerts,
   saveCriticalAlertsChoice,
 } from "../notifications/criticalAlertsReport";
+import { onPhoneChange } from "../notifications/pageAlarm";
 import { getCriticalAlertSound } from "../storage/preferences";
 import type { CriticalAlertSoundIdValue } from "../notifications/criticalAlertSounds";
 import logger from "../utils/logger";
@@ -40,14 +41,16 @@ export interface CriticalAlertsState {
   // What the current state means, in a sentence, for the settings screen.
   statusMessage: string;
   /*
-   * Set while the responder has Critical On-Call Alerts on and the phone's
-   * own settings turn them off (iOS Settings, Android's Do Not Disturb
-   * access): the switch reads off, and this says why, what pages do
-   * meanwhile and where to turn them back on. Null otherwise - the switch
-   * off by choice, granted, or an OS read that failed.
+   * Set while the responder has Critical On-Call Alerts on and the phone
+   * keeps pages from ringing: its settings turn critical alerts off, and the
+   * switch reads off (iOS Settings, Android's Do Not Disturb access), or a
+   * page would be silent as the phone is right now (a Samsung on Mute). It
+   * says why, what pages do meanwhile and where to put it right. Null
+   * otherwise - pages ring, the switch is off by choice, or an OS read
+   * failed.
    */
-  offInPhoneSettings: CriticalAlertsOffInPhoneSettings | null;
-  // Opens the place offInPhoneSettings names, in the phone's settings.
+  phoneNotice: CriticalAlertsPhoneNotice | null;
+  // Opens the place phoneNotice names, in the phone's settings.
   openPhoneSettings: () => Promise<void>;
   setEnabled: (enabled: boolean) => Promise<void>;
   refresh: () => Promise<void>;
@@ -67,8 +70,8 @@ export function useCriticalAlerts(): CriticalAlertsState {
   const [isBusy, setIsBusy] = useState<boolean>(false);
   const [error, setError] = useState<string>("");
   const [statusMessage, setStatusMessage] = useState<string>("");
-  const [offInPhoneSettings, setOffInPhoneSettings] =
-    useState<CriticalAlertsOffInPhoneSettings | null>(null);
+  const [phoneNotice, setPhoneNotice] =
+    useState<CriticalAlertsPhoneNotice | null>(null);
 
   /*
    * State updates are dropped once the screen is gone. The Android flow leaves
@@ -143,16 +146,12 @@ export function useCriticalAlerts(): CriticalAlertsState {
         setIsEnabled(reading.isEffective);
 
         /*
-         * And the switch says why it reads off: chosen, and turned off by
-         * the phone's settings - an answer the OS gave, never a failed read.
+         * And the screen says what is in the way of a page the responder
+         * wants to ring - an answer the OS gave, never a failed read.
          */
-        setOffInPhoneSettings(
-          reading.isChosen &&
-            !reading.isEffective &&
-            reading.isCertain &&
-            reading.status.availability === CriticalAlertAvailability.Denied &&
-            reading.status.offInPhoneSettings
-            ? reading.status.offInPhoneSettings
+        setPhoneNotice(
+          reading.isChosen && reading.isCertain
+            ? reading.status.phoneNotice ?? null
             : null,
         );
       }
@@ -230,6 +229,22 @@ export function useCriticalAlerts(): CriticalAlertsState {
     };
   }, [syncStatus]);
 
+  /*
+   * The sound mode, the alarm volume and Do Not Disturb are also changed
+   * without leaving the app - from the volume keys, or the notification shade -
+   * and a notice about them has to go, or come, with that.
+   */
+  useEffect((): (() => void) => {
+    return onPhoneChange((): void => {
+      refresh().catch((refreshError: unknown): void => {
+        logger.warn(
+          "[CriticalAlerts] Could not refresh critical alert state:",
+          refreshError,
+        );
+      });
+    });
+  }, [refresh]);
+
   const setEnabled: (enabled: boolean) => Promise<void> = useCallback(
     async (enabled: boolean): Promise<void> => {
       if (isBusyRef.current) {
@@ -302,11 +317,11 @@ export function useCriticalAlerts(): CriticalAlertsState {
          * Saved, or - turning it off with no device on the server to turn
          * off - kept on the phone, which the registration that makes the
          * device restates. Either way the switch says what is in force, and
-         * the phone's settings no longer turn off what was chosen.
+         * once it is on, the screen says at once if a page would be silent.
          */
         if (isMountedRef.current) {
           setIsEnabled(enabled);
-          setOffInPhoneSettings(null);
+          setPhoneNotice(enabled ? status.phoneNotice ?? null : null);
         }
       } catch (toggleError: unknown) {
         logger.error(
@@ -339,16 +354,19 @@ export function useCriticalAlerts(): CriticalAlertsState {
   }, [setEnabled]);
 
   /*
-   * The phone's settings page that turns critical alerts back on. Coming
-   * back to the app reads the phone again (the foreground listener above),
-   * so the switch and its explanation follow what was changed there.
+   * The phone's settings page that puts the notice right. Coming back to the
+   * app reads the phone again (the foreground listener above), so the switch
+   * and the notice follow what was changed there.
    */
   const openPhoneSettings: () => Promise<void> =
     useCallback(async (): Promise<void> => {
-      if (offInPhoneSettings) {
-        await openCriticalAlertSettings(offInPhoneSettings.place);
+      if (phoneNotice) {
+        await openCriticalAlertSettings(
+          phoneNotice.place,
+          phoneNotice.channelId,
+        );
       }
-    }, [offInPhoneSettings]);
+    }, [phoneNotice]);
 
   return {
     // Web has no ringer to override; the toggle is not offered there at all.
@@ -358,7 +376,7 @@ export function useCriticalAlerts(): CriticalAlertsState {
     isBusy,
     error,
     statusMessage,
-    offInPhoneSettings,
+    phoneNotice,
     openPhoneSettings,
     setEnabled,
     refresh,

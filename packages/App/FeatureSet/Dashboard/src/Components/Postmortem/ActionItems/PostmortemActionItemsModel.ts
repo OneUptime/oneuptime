@@ -1,4 +1,6 @@
 import IncidentPostmortemActionItem from "Common/Models/DatabaseModels/IncidentPostmortemActionItem";
+import Protocol from "Common/Types/API/Protocol";
+import URL from "Common/Types/API/URL";
 import Select from "Common/Types/BaseDatabase/Select";
 import ColumnLength from "Common/Types/Database/ColumnLength";
 import PostmortemActionItemStatus, {
@@ -29,7 +31,9 @@ export const POSTMORTEM_ACTION_ITEM_SELECT: Select<IncidentPostmortemActionItem>
     title: true,
     description: true,
     status: true,
+    priority: true,
     dueDate: true,
+    link: true,
     closedAt: true,
     createdAt: true,
     codeTaskId: true,
@@ -69,6 +73,75 @@ export function readNewActionItemTitle(value: string): string | null {
   }
 
   return title;
+}
+
+// The most an action item's link holds, as the server keeps it.
+export const POSTMORTEM_ACTION_ITEM_LINK_LIMIT: number = 2048;
+
+const WEB_ADDRESS_SCHEME: RegExp = /^https?:\/\//i;
+
+/*
+ * Where an item's work is tracked: the http or https address of its issue,
+ * as the server keeps it, or nothing. Without a scheme it is an address only
+ * when its host has a dot: "OPS-1234" is an issue's number, and
+ * https://OPS-1234/ opens nothing.
+ */
+export function readActionItemLink(value: unknown): URL | null {
+  const text: string = value ? String(value).trim() : "";
+
+  if (!text) {
+    return null;
+  }
+
+  let link: URL;
+
+  try {
+    link = URL.fromString(text);
+  } catch {
+    return null;
+  }
+
+  if (link.protocol !== Protocol.HTTPS && link.protocol !== Protocol.HTTP) {
+    return null;
+  }
+
+  const host: string = link.hostname?.toString() || "";
+
+  return host && (WEB_ADDRESS_SCHEME.test(text) || host.includes("."))
+    ? link
+    : null;
+}
+
+// A link as its line shows it: its address without the scheme every link has.
+export function getActionItemLinkText(link: URL): string {
+  return link.toString().replace(WEB_ADDRESS_SCHEME, "").replace(/\/$/, "");
+}
+
+// The longest end of an address that is read as a ticket's own number.
+const LONGEST_TICKET_NUMBER: number = 24;
+
+export interface ActionItemLinkTextParts {
+  start: string;
+  // The ticket's own number with the slash before it, or "".
+  end: string;
+}
+
+/*
+ * That address in two parts, for a line without the room for all of it: the
+ * line gives up the middle and keeps the ticket's own number at the end,
+ * "acme.atlassian.net/bro…/OPS-1234". An end too long to be a number
+ * ("problem_task.do?sys_id=9d385017c611…") stays with the rest, cut where
+ * the line ends.
+ */
+export function getActionItemLinkTextParts(
+  text: string,
+): ActionItemLinkTextParts {
+  const lastSlash: number = text.lastIndexOf("/");
+  const end: string = lastSlash > 0 ? text.slice(lastSlash) : "";
+
+  return end.length > 1 && end.length <= LONGEST_TICKET_NUMBER
+    ? { start: text.slice(0, lastSlash), end: end }
+    : { start: text, end: "" };
 }
 
 export interface ActionItemProgress {

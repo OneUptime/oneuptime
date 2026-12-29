@@ -31,6 +31,9 @@ import React, { ReactElement } from "react";
  *   - the built-in rows locked against delete, with why; nothing else;
  *   - on the state pages, a "Counts as" column worked out from the rows on
  *     the page, so it changes when a row is dragged;
+ *   - an incident or alert state of the project's own may be only for some
+ *     labels (#13775): asked last and folded in its form, never of a built-in
+ *     state, and told in a column that is there only once a state is;
  *   - every fetch drops the cached lists the pickers read.
  */
 
@@ -66,6 +69,7 @@ import MonitorStatusesPage from "../../../../App/FeatureSet/Dashboard/src/Pages/
 import ScheduledMaintenanceStatesPage from "../../../../App/FeatureSet/Dashboard/src/Pages/ScheduledMaintenanceEvents/Settings/ScheduledMaintenanceState";
 import {
   STATE_SETTINGS_COPY,
+  StateSettingsOnlyForLabelsCopy,
   StateSettingsPageCopy,
   StateSettingsSharedCopy,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/StateSettings/StateSettingsCopy";
@@ -75,11 +79,13 @@ import AlertState from "../../../Models/DatabaseModels/AlertState";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import IncidentSeverity from "../../../Models/DatabaseModels/IncidentSeverity";
 import IncidentState from "../../../Models/DatabaseModels/IncidentState";
+import Label from "../../../Models/DatabaseModels/Label";
 import MonitorStatus from "../../../Models/DatabaseModels/MonitorStatus";
 import ScheduledMaintenanceState from "../../../Models/DatabaseModels/ScheduledMaintenanceState";
 import Route from "../../../Types/API/Route";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import GlossaryTerm from "../../../Types/Docs/GlossaryTerm";
+import ObjectID from "../../../Types/ObjectID";
 import { StateListType, STATE_LISTS } from "../../../Utils/StateOrder";
 import FormFieldSchemaType from "../../../UI/Components/Forms/Types/FormFieldSchemaType";
 import ModelListCache from "../../../UI/Utils/ModelListCache";
@@ -120,6 +126,9 @@ interface RecordedField {
   placeholder?: string;
   fieldType?: FormFieldSchemaType;
   required?: unknown;
+  dropdownModal?: { type: unknown };
+  collapsibleSection?: { title?: string };
+  showIf?: (values: Record<string, unknown>) => boolean;
 }
 
 interface PageCase {
@@ -128,6 +137,8 @@ interface PageCase {
   modelType: { new (): BaseModel };
   id: string;
   flags: Array<string>;
+  // Its states can be only for some labels.
+  canBeOnlyForLabels?: boolean | undefined;
   /*
    * The Glossary term its title marks, where a newcomer first meets the
    * word (#6935): Monitor Statuses says what a monitor status is.
@@ -142,6 +153,7 @@ const PAGES: Array<PageCase> = [
     modelType: IncidentState,
     id: "incident-state-table",
     flags: ["isCreatedState", "isAcknowledgedState", "isResolvedState"],
+    canBeOnlyForLabels: true,
   },
   {
     type: StateListType.AlertState,
@@ -149,6 +161,7 @@ const PAGES: Array<PageCase> = [
     modelType: AlertState,
     id: "alert-state-table",
     flags: ["isCreatedState", "isAcknowledgedState", "isResolvedState"],
+    canBeOnlyForLabels: true,
   },
   {
     type: StateListType.ScheduledMaintenanceState,
@@ -297,7 +310,12 @@ describe.each(PAGES)("$type settings page", (pageCase: PageCase) => {
   test("the form asks for a name, a description and a colour - with placeholders that fit", () => {
     renderPage(pageCase);
 
-    expect(fieldKeys(formFields())).toEqual(["name", "description", "color"]);
+    expect(fieldKeys(formFields())).toEqual([
+      "name",
+      "description",
+      "color",
+      ...(pageCase.canBeOnlyForLabels ? ["onlyForLabels"] : []),
+    ]);
 
     const [name, description, color] = formFields() as [
       RecordedField,
@@ -372,7 +390,11 @@ describe.each(PAGES)("$type settings page", (pageCase: PageCase) => {
     ] as Record<string, unknown>;
 
     expect(Object.keys(select).sort()).toEqual(
-      ["color", ...pageCase.flags].sort(),
+      [
+        "color",
+        ...pageCase.flags,
+        ...(pageCase.canBeOnlyForLabels ? ["onlyForLabels"] : []),
+      ].sort(),
     );
   });
 
@@ -606,4 +628,169 @@ describe("the Counts as column", () => {
       }),
     ).toEqual(["Scheduled", "Ongoing", "Ongoing", "Ended", "Completed"]);
   });
+});
+
+const LABELLED_PAGES: Array<PageCase> = PAGES.filter(
+  (pageCase: PageCase): boolean => {
+    return pageCase.canBeOnlyForLabels === true;
+  },
+);
+
+describe.each(LABELLED_PAGES)(
+  "$type settings page: the labels a state is only for",
+  (pageCase: PageCase) => {
+    const TLS: Label = new Label(new ObjectID("tls"));
+    TLS.name = "TLS certificate";
+    const VPN: Label = new Label(new ObjectID("vpn"));
+    VPN.name = "VPN";
+
+    const CREATED: Record<string, unknown> = {
+      _id: "1",
+      name: "Created",
+      order: 1,
+      isCreatedState: true,
+      onlyForLabels: [],
+    };
+    const CSR_SENT: Record<string, unknown> = {
+      _id: "2",
+      name: "CSR sent",
+      order: 2,
+      onlyForLabels: [TLS, VPN],
+    };
+    const WAITING: Record<string, unknown> = {
+      _id: "3",
+      name: "Waiting",
+      order: 3,
+      onlyForLabels: [],
+    };
+
+    const offeredOnColumn: () => RecordedColumn | undefined = ():
+      | RecordedColumn
+      | undefined => {
+      return columns().find((column: RecordedColumn) => {
+        return column.id === "offered-on";
+      });
+    };
+
+    const fetched: (rows: Array<unknown>) => void = (
+      rows: Array<unknown>,
+    ): void => {
+      act(() => {
+        (lastTable()["onFetchSuccess"] as (data: Array<unknown>) => void)(rows);
+      });
+    };
+
+    test("are the form's last field, folded, and say what empty means", () => {
+      renderPage(pageCase);
+
+      const field: RecordedField = formFields()[formFields().length - 1]!;
+      const copy: StateSettingsOnlyForLabelsCopy =
+        copyOf(pageCase).onlyForLabels!;
+
+      expect(field).toMatchObject({
+        field: { onlyForLabels: true },
+        title: copy.fieldTitle,
+        description: copy.fieldDescription,
+        fieldType: FormFieldSchemaType.MultiSelectDropdown,
+        required: false,
+      });
+      expect(field.dropdownModal!.type).toBe(Label);
+      expect(field.collapsibleSection).toBeDefined();
+      expect(copy.fieldDescription).toContain("when empty");
+    });
+
+    test("are not asked of a state OneUptime moves records into by itself", () => {
+      renderPage(pageCase);
+
+      const showIf: (values: Record<string, unknown>) => boolean =
+        formFields()[formFields().length - 1]!.showIf!;
+
+      // A new state, and one the project added.
+      expect(showIf({})).toBe(true);
+      expect(showIf({ name: "CSR sent", isCreatedState: false })).toBe(true);
+
+      for (const flag of pageCase.flags) {
+        expect(showIf({ name: "Built", [flag]: true })).toBe(false);
+      }
+
+      // Which the edit form knows of a state from its flags.
+      expect(lastTable()["editFormAlsoReads"]).toEqual(pageCase.flags);
+    });
+
+    test("have no column while every state is for every record", () => {
+      renderPage(pageCase);
+      expect(offeredOnColumn()).toBeUndefined();
+
+      fetched([CREATED, WAITING]);
+      expect(offeredOnColumn()).toBeUndefined();
+    });
+
+    test("have one before the description once a state names a label, and it goes with the last", () => {
+      renderPage(pageCase);
+      fetched([CREATED, CSR_SENT, WAITING]);
+
+      expect(
+        columns().map((column: RecordedColumn): string => {
+          return column.title || "";
+        }),
+      ).toEqual(["Name", "Counts as", "Offered on", "Description"]);
+      expect(offeredOnColumn()!.headerTooltip).toBe(
+        copyOf(pageCase).onlyForLabels!.columnTooltip,
+      );
+
+      fetched([CREATED, { ...CSR_SENT, onlyForLabels: [] }, WAITING]);
+      expect(offeredOnColumn()).toBeUndefined();
+    });
+
+    test("are shown as their pills, and any other state says every record", () => {
+      renderPage(pageCase);
+      fetched([CREATED, CSR_SENT, WAITING]);
+
+      const column: RecordedColumn = offeredOnColumn()!;
+      const every: string = copyOf(pageCase).onlyForLabels!.every;
+
+      render(<div data-testid="labelled">{column.getElement!(CSR_SENT)}</div>);
+      expect(screen.getByTestId("labelled")).toHaveTextContent(
+        "TLS certificate",
+      );
+      expect(screen.getByTestId("labelled")).toHaveTextContent("VPN");
+      expect(screen.getByTestId("labelled")).not.toHaveTextContent(every);
+
+      for (const row of [CREATED, WAITING]) {
+        const { unmount } = render(column.getElement!(row));
+        expect(
+          screen.getByTestId("state-settings-offered-on"),
+        ).toHaveTextContent(every);
+        unmount();
+      }
+
+      expect(
+        [CREATED, CSR_SENT, WAITING].map(
+          (row: Record<string, unknown>): string => {
+            return column.getExportValue!(row);
+          },
+        ),
+      ).toEqual([every, "TLS certificate, VPN", every]);
+    });
+
+    test("say nothing of a built-in state, whatever its row holds", () => {
+      renderPage(pageCase);
+      fetched([{ ...CREATED, onlyForLabels: [TLS] }, WAITING]);
+
+      expect(offeredOnColumn()).toBeUndefined();
+    });
+  },
+);
+
+test("the other lists' states, severities and statuses name no labels", () => {
+  for (const pageCase of PAGES) {
+    renderPage(pageCase);
+    expect(fieldKeys(formFields()).includes("onlyForLabels")).toBe(
+      pageCase.canBeOnlyForLabels === true,
+    );
+    expect(Boolean(copyOf(pageCase).onlyForLabels)).toBe(
+      pageCase.canBeOnlyForLabels === true,
+    );
+    cleanup();
+  }
 });

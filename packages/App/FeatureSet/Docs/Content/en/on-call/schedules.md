@@ -102,7 +102,7 @@ While they are away:
 - Each of their turns goes to the next person in the layer who is not away, in every schedule they are in. Nobody else's turns move, and theirs are theirs again once they are back.
 - If everyone in a layer is away, the layer has nobody on call and the layers below it take over. The layer says **Everyone in this layer is away right now**.
 - Escalation rules that page them directly, or through a team, skip them. The policy's run says they are away, and until when.
-- Their row in the layer says until when they are away, and the final schedule and the **Schedule Timeline** show who has each of their turns.
+- Their row in the layer says until when they are away, and the final schedule and the **Schedule Timeline** show who has each of their turns. In the final schedule's calendar, each of those turns is marked **⇄** and names both people: who is on call, and whose turn it is.
 
 Pick someone under **Who covers?** instead, and that person gets all of their pages, from every schedule and every policy, rather than the rotation taking their turns.
 

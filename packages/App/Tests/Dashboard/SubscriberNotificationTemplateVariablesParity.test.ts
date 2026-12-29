@@ -233,18 +233,57 @@ describe("subscriber template variables agree across the list, the reference and
     );
   });
 
-  test("the report reference still covers every top-level report variable the list offers", () => {
+  /*
+   * Every one, and not only those that start with "report.": the link that
+   * stops the report alone (manageSubscriptionUrl, #12474) and the one that
+   * ends the subscription are as much the template's to place.
+   */
+  test("the report reference covers every variable the list offers", () => {
     const reference: string =
       getSubscriberNotificationTemplateVariablesDocumentation(
         StatusPageSubscriberNotificationEventType.SubscriberReport,
       );
-
-    for (const variable of listed(
+    const offered: Array<string> = listed(
       StatusPageSubscriberNotificationEventType.SubscriberReport,
-    ).filter((name: string): boolean => {
-      return name.startsWith("report.");
-    })) {
+    );
+
+    expect(offered).toEqual(
+      expect.arrayContaining(["manageSubscriptionUrl", "unsubscribeUrl"]),
+    );
+
+    for (const variable of offered) {
       expect(reference).toContain(`{{${variable}}}`);
     }
+  });
+
+  /*
+   * The starter report template leads to stopping the report before it leads
+   * to stopping everything, and shows neither link in a test report, which
+   * goes to a team member who holds no subscription.
+   */
+  test("the starter report template links to both, inside the condition a test report leaves out", () => {
+    const used: Array<string> = usedByStarters(
+      StatusPageSubscriberNotificationEventType.SubscriberReport,
+    );
+
+    expect(used).toEqual(
+      expect.arrayContaining(["manageSubscriptionUrl", "unsubscribeUrl"]),
+    );
+
+    const starter: string = getDefaultSubscriberNotificationTemplate(
+      StatusPageSubscriberNotificationEventType.SubscriberReport,
+      StatusPageSubscriberNotificationMethod.Email,
+    )!.body;
+    const links: string = starter.slice(
+      starter.indexOf("{{#if unsubscribeUrl}}"),
+      starter.lastIndexOf("{{/if}}"),
+    );
+
+    expect(links).toContain('href="{{manageSubscriptionUrl}}"');
+    expect(links).toContain('href="{{unsubscribeUrl}}"');
+    expect(links.indexOf("{{manageSubscriptionUrl}}")).toBeLessThan(
+      links.indexOf('href="{{unsubscribeUrl}}"'),
+    );
+    expect(starter.match(/\{\{manageSubscriptionUrl\}\}/g)).toHaveLength(1);
   });
 });

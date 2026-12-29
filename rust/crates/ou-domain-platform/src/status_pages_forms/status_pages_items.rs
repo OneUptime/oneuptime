@@ -459,6 +459,10 @@ pub(super) fn build_master_page_payload(
         Value::Bool(page.limit_subscribers_to_private_users),
     );
     sp.insert(
+        "reports".to_string(),
+        page.reports.clone().unwrap_or(Value::Null),
+    );
+    sp.insert(
         "requireSsoForLogin".to_string(),
         Value::Bool(page.require_sso_for_login),
     );

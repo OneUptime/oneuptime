@@ -25,6 +25,7 @@ export interface Workflow {
   createdByUserId?: string | null;
   deletedAt?: Date | null;
   description?: string | null;
+  failingSince?: Date | null;
   graph?: JSONValue | null;
   graphRevision?: number;
   incomingEmailSecretKey?: string | null;
@@ -71,6 +72,7 @@ export type WorkflowColumn =
   | "createdByUserId"
   | "deletedAt"
   | "description"
+  | "failingSince"
   | "graph"
   | "graphRevision"
   | "incomingEmailSecretKey"
@@ -150,6 +152,7 @@ export const WorkflowDescriptor: DatabaseModelDescriptor<
     createdByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     deletedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     description: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    failingSince: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
     graph: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     graphRevision: { type: "Number", sqlType: "integer", tsType: "number", required: true, access: { read: TABLE_READ } },
     incomingEmailSecretKey: { type: "Object ID", sqlType: "text", tsType: "string", nullable: true, unique: true, encrypted: true, secret: true, access: { read: ["ProjectOwner", "ProjectAdmin", "EditWorkflow", "WorkflowAdmin"], update: TABLE_UPDATE } },

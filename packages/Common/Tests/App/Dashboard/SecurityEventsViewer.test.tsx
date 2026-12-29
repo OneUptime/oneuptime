@@ -1233,6 +1233,48 @@ describe("pagination", () => {
 
     expect(urlParams().get("page")).toBeNull();
   });
+
+  // An old link, or a number typed too high (#22017).
+  test("a page past the end shows the last page with events, in one step", async () => {
+    getListMock.mockImplementation(
+      async (data: {
+        limit: number;
+        skip?: number;
+      }): Promise<ListResult<SecurityEvent>> => {
+        const skip: number = Number(data.skip || 0);
+        const length: number = Math.max(Math.min(data.limit, 120 - skip), 0);
+
+        return {
+          data: Array.from(
+            { length: length },
+            (_: unknown, index: number): SecurityEvent => {
+              return event({ eventUid: `uid-page-${skip + index}` });
+            },
+          ),
+          count:
+            length === 0 ? 120 : skip + length + (skip + length < 120 ? 1 : 0),
+          skip: skip,
+          limit: data.limit,
+          hasMore: skip + length < 120,
+        };
+      },
+    );
+    window.history.replaceState({}, "", "/?page=4000");
+
+    renderViewer();
+    await waitForLoad();
+
+    expect(
+      listCalls().map((call: Record<string, unknown>): unknown => {
+        return call["skip"];
+      }),
+    ).toEqual([3999 * 50, 100]);
+    expect(rows()).toHaveLength(20);
+    expect(screen.getByTestId("pagination-summary")).toHaveTextContent(
+      "Showing 101-120 of 120 security events",
+    );
+    expect(urlParams().get("page")).toBe("3");
+  });
 });
 
 /*
@@ -1286,7 +1328,17 @@ describe("the footer and the list endpoint's lower bound (#4202)", () => {
     expect(screen.getByTestId("telemetry-pagination").textContent).not.toMatch(
       /of 51/,
     );
-    expect(screen.queryAllByTestId(/^pagination-page-\d+$/)).toHaveLength(0);
+    // The pages known to exist, and no last one.
+    expect(
+      screen
+        .getAllByTestId(/^pagination-page-\d+$/)
+        .map((page: HTMLElement): string | null => {
+          return page.textContent;
+        }),
+    ).toEqual(["1", "2"]);
+    expect(
+      screen.getByRole("button", { name: "Go to a later page" }),
+    ).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: "Go to next page" }),
     ).not.toBeDisabled();

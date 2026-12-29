@@ -106,6 +106,13 @@ export const SubscriberFormCopy: {
   pageDefaultLanguage: string;
   followsPageLanguage: string;
   /*
+   * Whether an email subscriber gets the page's reports: a checkbox named as
+   * on the status page itself, and the list's filter.
+   */
+  reportsTitle: string;
+  reportsDescription: string;
+  reportsFilterTitle: string;
+  /*
    * Every channel's list names its rows Subscriber(s) and adds one with
    * "Add" (the table's singularName / createVerb): these are the phrases
    * the table looks up whole - its button, its dialog's title - and the
@@ -159,6 +166,11 @@ export const SubscriberFormCopy: {
   ),
   pageDefaultLanguage: translationKey("Page default ({{language}})"),
   followsPageLanguage: translationKey("{{language}} (default)"),
+  reportsTitle: translationKey("Subscribe to the Uptime Report"),
+  reportsDescription: translationKey(
+    "The report this status page emails on a schedule.",
+  ),
+  reportsFilterTitle: translationKey("Subscribed to the Uptime Report?"),
   subscriberName: translationKey("Subscriber"),
   addButton: translationKey("Add Subscriber"),
   addDialogTitle: translationKey("Add New Subscriber"),

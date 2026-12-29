@@ -79,7 +79,7 @@ Bewerk een dashboard, klik op **Widget toevoegen** en kies een widget uit de gro
 - Kies de **Gegevensbron** en schrijf de **Query**. De editor noemt de querytaal en toont een voorbeeld voor het type.
 - Op een grafiek legt **Query toevoegen** meer query's op dezelfde assen, en geeft **Legend (optional)** elke reeks een naam op basis van haar labels: `{{instance}} — errors` zet het label `instance` van de reeks vooraan.
 - Op een waarde of een meter maakt **Samenvatten** van de punten één getal: de laatste waarde (de standaard), de eerste, het gemiddelde, de som, het minimum of het maximum. **Eenheid** voegt een achtervoegsel toe, en schaalt de bekende eenheden: `Bytes` leest als 1.5 MB, `ms` als 2.4 s.
-- Op een tabel werkt elke alleen-lezen query, en de rijen worden getoond zoals ze terugkomen.
+- Op een tabel werkt elke alleen-lezen query, en de rijen worden getoond zoals ze terugkomen. Vink onder **Kolommen** een kolom uit om die te verbergen, sleep de kolommen in de gewenste volgorde en open er een om die een naam te geven, om de decimalen en de eenheid van de getallen in te stellen, of om die te kleuren op drempels of [waardetoewijzingen](/docs/dashboards/widgets#waardetoewijzingen). Ook een verborgen kolom sorteert de rijen. Een nieuwe tabel verbergt de kolom `timestamp` van een PromQL-query, die op elke rij hetzelfde is.
 
 ## Een query schrijven
 

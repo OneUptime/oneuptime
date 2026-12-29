@@ -913,6 +913,7 @@ pub const SCHEMA_COLUMN_BILLING_GATES: &[(&str, &str, ColumnBillingPlanGate)] = 
     col_gate("StatusPage", "reportTimezone", G, F, G),
     col_gate("StatusPage", "requireSsoForLogin", S, F, S),
     col_gate("StatusPage", "sendNextReportBy", G, F, G),
+    col_gate("StatusPage", "sendReportsToNewSubscribers", G, F, G),
     col_gate("StatusPage", "showAnnouncementsOnStatusPage", G, F, G),
     col_gate("StatusPage", "showEpisodeHistoryInDays", G, F, G),
     col_gate("StatusPage", "showEpisodeLabelsOnStatusPage", G, F, G),

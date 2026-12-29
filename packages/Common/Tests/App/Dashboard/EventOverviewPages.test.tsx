@@ -464,6 +464,7 @@ import Incident from "../../../Models/DatabaseModels/Incident";
 import IncidentSeverity from "../../../Models/DatabaseModels/IncidentSeverity";
 import IncidentState from "../../../Models/DatabaseModels/IncidentState";
 import IncidentStateTimeline from "../../../Models/DatabaseModels/IncidentStateTimeline";
+import Label from "../../../Models/DatabaseModels/Label";
 import IncidentVideoCall from "../../../Models/DatabaseModels/IncidentVideoCall";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
 import DataAlert from "../../../Models/DatabaseModels/DataAlert";
@@ -589,6 +590,8 @@ interface ChangeStateProps {
   // What the page read, handed down so the header reads neither (#12443).
   states?: Array<IncidentState | AlertState>;
   stateTimeline?: Array<IncidentStateTimeline | AlertStateTimeline>;
+  // Its labels: a state may be only for others (#13775).
+  labels?: Array<Label>;
 }
 
 /*
@@ -2135,6 +2138,71 @@ describe.each([
         ),
       ).toEqual([CREATED_STATE_ID, ACKNOWLEDGED_STATE_ID, RESOLVED_STATE_ID]);
       expect(header.stateTimeline).toHaveLength(REOPENED_TIMELINE.length);
+    });
+
+    /*
+     * #13775: a state may be only for some labels, so the header has to know
+     * the record's - the ones it has now: a label added in the details card
+     * offers its states without a reload.
+     */
+    test("hands the header the record's labels, and the new ones once the details card saved them", async () => {
+      let labelIds: Array<string> = ["44444444-4444-4444-8444-444444444441"];
+
+      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+      getItemMock.mockImplementation(() => {
+        const event: Incident | Alert = pageCase.buildEvent("Checkout slow");
+        event.labels = labelIds.map((id: string): Label => {
+          const label: Label = new Label();
+          label.id = new ObjectID(id);
+          return label;
+        });
+        return Promise.resolve(event);
+      });
+
+      const labelsOfHeader: () => Array<string | undefined> | undefined = ():
+        | Array<string | undefined>
+        | undefined => {
+        return latestProps<ChangeStateProps>(
+          pageCase.changeStateKey,
+        ).labels?.map((label: Label): string | undefined => {
+          return label.id?.toString();
+        });
+      };
+
+      pageCase.renderPage();
+      await waitForPage();
+      await flush();
+
+      expect(
+        (getItemMock.mock.calls[0]![0] as { select: Record<string, unknown> })
+          .select["labels"],
+      ).toEqual({ _id: true });
+      expect(labelsOfHeader()).toEqual(labelIds);
+
+      labelIds = [...labelIds, "44444444-4444-4444-8444-444444444442"];
+
+      act(() => {
+        latestProps<CardModelDetailProps>(
+          `CardModelDetail:${pageCase.detailsCardName}`,
+        ).onSaveSuccess!();
+      });
+
+      await waitFor(() => {
+        expect(labelsOfHeader()).toEqual(labelIds);
+      });
+
+      // And none, once the last one is taken off: never "not read".
+      labelIds = [];
+
+      act(() => {
+        latestProps<CardModelDetailProps>(
+          `CardModelDetail:${pageCase.detailsCardName}`,
+        ).onSaveSuccess!();
+      });
+
+      await waitFor(() => {
+        expect(labelsOfHeader()).toEqual([]);
+      });
     });
 
     test("a state action reads the timeline again, not the states, and the header waits for that read", async () => {

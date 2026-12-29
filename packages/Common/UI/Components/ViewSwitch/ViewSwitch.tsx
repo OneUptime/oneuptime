@@ -21,6 +21,8 @@ export interface ViewSwitchOption<T extends string> {
   label: string;
   // A picture of the view; a word alone is enough for Month | Week | Day.
   icon?: IconProp | undefined;
+  // How many records the view holds, after its label: "Dismissed 12".
+  count?: number | undefined;
 }
 
 export interface ComponentProps<T extends string> {
@@ -110,6 +112,13 @@ function ViewSwitch<T extends string>(props: ComponentProps<T>): ReactElement {
               <></>
             )}
             {translator.translateText(option.label)}
+            {option.count === undefined ? (
+              <></>
+            ) : (
+              <span className="text-xs tabular-nums">
+                {translator.formatNumber(option.count)}
+              </span>
+            )}
           </button>
         );
       })}

@@ -187,22 +187,30 @@ På et build uden entitlementet viser iOS hverken forespørgsel eller kontakt, o
 @tab Android
 Android har intet godkendelsestrin hos producenten, men omgåelse af Forstyr ikke tildeles af brugeren på en systemskærm frem for via en forespørgsel i appen. Når en person slår indstillingen til, åbner appen **Settings > Notifications > Do Not Disturb access** for vedkommende og tjekker igen, når vedkommende vender tilbage.
 
-To mekanismer er i spil, og de dækker forskellige tilfælde:
+I versioner nyere end 1.8.0 afspiller appen en kritisk advarsel som en **alarm** med telefonens alarmlydstyrke. Om den høres, afhænger af, hvordan telefonen er gjort lydløs:
 
-- Hver kritisk notifikationskanal – `oncall_critical` og kanalen for hver alarmlyd – beder om `bypassDnd`, som dækker Forstyr ikke og kræver den adgang, der er beskrevet ovenfor.
-- De samme kanaler bruger lydstrømmen **alarm**, som kan høres på en telefon, hvis ringetone blot er slået fra. Den halvdel kræver slet ingen tilladelse.
+| Telefonen står på | De fleste Android-telefoner | Samsung-telefoner |
+| --- | --- | --- |
+| Forstyr ikke, eller en tilstand, der slår det til | Ringer | Ringer, når telefonen står på Lyd |
+| Vibration eller Lydløs | Ringer | Forbliver tavs |
+| Forstyr ikke, der også gør alarmer tavse | Kan forblive tavs | Kan forblive tavs |
 
-Android fastfryser en kanals indstillinger, når kanalen oprettes første gang, så de kan ikke ændres med en appopdatering – kun ved at udgive et nyt kanal-id.
+- **Samsung**: På Vibration og på Lydløs afspiller telefonen slet ingen notifikationslyde, så ingen advarsel ringer. Vil du have en stille nat, så lad den stå på Lyd, og slå Forstyr ikke eller en tilstand som Søvn til.
+- **Forstyr ikke** lader alarmer komme igennem, medmindre nogen har slået dem fra i den. Hvor de er slået fra, ringer en advarsel stadig med den adgang, der er beskrevet ovenfor, så længe telefonen står på Lyd, og tilstanden ikke har sin egen liste over tilladte apps.
+
+Appens indstillingsskærm siger, når noget på telefonen ville holde en advarsel tavs, og hvad du gør ved det. Til og med version 1.8.0 ringer en kritisk advarsel kun igennem Forstyr ikke og forbliver tavs på Vibration og på Lydløs på alle telefoner.
+
+Serveren behøver ikke at blive opdateret til dette. Den angiver notifikationskanalen `oncall_critical`, eller den valgte alarms egen, som før, og appen afspiller advarslen på den alarmkanal, den har til den. Android fastfryser en kanals lyd, når kanalen oprettes første gang, så opdateringen kommer med nye kanaler og beholder den vigtighed, vibration og lyd, som en person havde valgt for de gamle.
 :::
 
-For at tjekke, at det virker, sender du en testnotifikation til enheden fra **Brugerindstillinger > Notifikationsmetoder > Push-notifikationer**. Når enheden har kritiske advarsler slået til, sendes testen også som en kritisk advarsel – så sæt telefonen på lydløs først, og du hører, om en rigtig advarsel ville nå dig. Den samme liste viser, om hver enhed har kritiske advarsler slået til, og for en telefon, der ikke har, hvordan du slår dem til.
+For at tjekke, at det virker, sender du en testnotifikation til enheden fra **Brugerindstillinger > Notifikationsmetoder > Push-notifikationer**. Når enheden har kritiske advarsler slået til, sendes testen også som en kritisk advarsel – så gør telefonen lydløs først, sådan som den er om natten, og du hører, om en rigtig advarsel ville nå dig. Den samme liste viser, om hver enhed har kritiske advarsler slået til, og for en telefon, der ikke har, hvordan du slår dem til.
 
 ### Valg af alarmlyd
 
 En kritisk alarm afspiller telefonens egen lyd til kritiske alarmer, medmindre personen vælger en anden. I appen tilbyder **Settings > Notifications > Alarm Sound**, som vises, når Critical On-Call Alerts er slået til, fem kraftigere alarmer, der er lavet til at vække folk: Klaxon, Siren, Digital alarm, Smoke alarm og Rising alarm, der starter svagt og bliver ved med at blive højere. Hver af dem kan afspilles, før den vælges. Valget hører til enheden og gemmes i `UserPush.criticalAlertSound`, og testnotifikationen afspiller den også.
 
 - **iOS**: Alarmen angiver lyden, og iOS afspiller den fra appen gennem lydløs tilstand med den lydstyrke, der er valgt på samme skærm: 25 %, 50 %, 75 % eller 100 %, som er standard. Lydstyrken gemmes i `UserPush.criticalAlertVolume`.
-- **Android**: Hver alarm har sin egen notifikationskanal (`oncall_critical_klaxon`, `oncall_critical_siren` og så videre), fordi Android fastlægger en kanals lyd, når kanalen oprettes. Serveren sender alarmen på den valgte alarms kanal, og den spiller med telefonens alarmlydstyrke.
+- **Android**: Hver alarm har sin egen notifikationskanal, fordi Android fastlægger en kanals lyd, når kanalen oprettes. Serveren angiver den valgte alarms kanal (`oncall_critical_klaxon`, `oncall_critical_siren` og så videre), og advarslen spiller med telefonens alarmlydstyrke.
 
 En enhed beholder systemlyden, indtil den kører en version af appen, der tilbyder valget, så en ældre app aldrig får sendt en alarm, den ikke har.
 
@@ -231,7 +239,9 @@ En push-regel kan sende sin advarsel igen, indtil nogen bekræfter den. Under **
 - Tjek, at kontakten er slået til for **den** enhed – indstillingen gælder pr. enhed, og en geninstallation eller en ny telefon, der er sat op fra bunden, opretter en ny enhedsregistrering (en telefon, der er sat op fra en sikkerhedskopi af den gamle, overtager den gamle telefons registrering, så snart den ikke længere modtager notifikationer, med den indstilling, appen havde)
 - Tjek vagtreglen for den alvorlighed under **Brugerindstillinger > Sådan når man mig**: en push-regel på ”Normal” følger telefonens lydindstillinger, uanset hvad enhedens kontakt siger
 - **iOS**: Bekræft, at buildet bærer Apples entitlement til kritiske advarsler (se ovenfor), og at Critical Alerts er tilladt under iOS Settings > Notifications > OneUptime On-Call
-- **Android**: Bekræft, at appen har adgang til Forstyr ikke under Settings > Notifications > Do Not Disturb access
+- **Android**: Opdater OneUptime On-Call. Til og med version 1.8.0 forbliver en kritisk advarsel tavs på en telefon sat til vibration eller lydløs, uanset appens indstillinger
+- **Samsung**: Lad telefonen stå på Lyd. På Vibration og på Lydløs afspiller den slet ingen notifikationslyde, uanset appens indstillinger; Forstyr ikke, eller en tilstand som Søvn, holder natten stille og lader advarsler ringe
+- **Android**: Bekræft, at appen har adgang til Forstyr ikke under Settings > Notifications > Do Not Disturb access, og at alarmer er tilladt i Forstyr ikke og i alle tilstande, der slår det til
 - **Android**: Hvis du har valgt en alarmlyd, skal dens egen notifikationskanal også have lov til at tilsidesætte Forstyr ikke; appens skærm Alarm Sound siger det, når den ikke har det
 - Indstillingsskærmen siger, hvilken af disse der mangler; den læser den aktuelle tilstand tilbage fra operativsystemet i stedet for at stole på, hvad appen sidst bad om, og fortæller serveren, hvad den finder
 

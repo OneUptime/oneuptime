@@ -79,7 +79,7 @@ Bearbeiten Sie ein Dashboard, klicken Sie auf **Widget hinzufügen** und wählen
 - Wählen Sie die **Datenquelle** und schreiben Sie die **Abfrage**. Der Editor nennt die Abfragesprache und zeigt ein Beispiel für den Typ.
 - In einem Diagramm legt **Abfrage hinzufügen** weitere Abfragen auf dieselben Achsen, und **Legende (optional)** benennt jede Reihe nach ihren Labels: `{{instance}} — errors` schreibt das Label `instance` der Reihe nach vorn.
 - Bei einem Wert oder Messwert macht **Zusammenfassen** aus den Punkten eine Zahl: den letzten Wert (Standard), den ersten, den Durchschnitt, die Summe, das Minimum oder das Maximum. **Einheit** fügt ein Suffix hinzu und skaliert die bekannten: `Bytes` wird zu 1.5 MB, `ms` zu 2.4 s.
-- In einer Tabelle funktioniert jede reine Leseabfrage, und ihre Zeilen erscheinen so, wie sie zurückkommen.
+- In einer Tabelle funktioniert jede reine Leseabfrage, und ihre Zeilen erscheinen so, wie sie zurückkommen. Unter **Spalten** entfernen Sie das Häkchen einer Spalte, um sie auszublenden, ziehen die Spalten in die gewünschte Reihenfolge und öffnen eine, um sie zu benennen, um Dezimalstellen und Einheit ihrer Zahlen festzulegen oder um sie nach Schwellenwerten oder [Wertzuordnungen](/docs/dashboards/widgets#wertzuordnungen) einzufärben. Auch eine ausgeblendete Spalte sortiert die Zeilen. Eine neue Tabelle blendet die Spalte `timestamp` einer PromQL-Abfrage aus, die in jeder Zeile gleich ist.
 
 ## Eine Abfrage schreiben
 

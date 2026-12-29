@@ -189,10 +189,18 @@ pub(crate) fn deep_link(
             .map(js_trim)
             .filter(|id| parse_node_uuid(id).is_some())
     };
-    // A list, or one record of it when its id is one.
-    let record = |list: &str, name: &str| match uuid(name) {
-        Some(id) => format!("{list}/{id}"),
-        None => list.to_owned(),
+    // The whole list: these open with the filters their reader left there, which the result was
+    // read without (`RememberingLists.ts`).
+    let list = |path: &str| match path {
+        "incidents" | "alerts" | "monitors" | "on-call-duty/policies" => {
+            format!("{path}?filters=none")
+        }
+        _ => path.to_owned(),
+    };
+    // One record of a list, or the list when its id is none.
+    let record = |path: &str, name: &str| match uuid(name) {
+        Some(id) => format!("{path}/{id}"),
+        None => list(path),
     };
     let path = match target.kind {
         "Logs" => "logs".to_owned(),
@@ -203,13 +211,13 @@ pub(crate) fn deep_link(
         },
         "Metrics" => "metrics".to_owned(),
         "Exceptions" => "exceptions/unresolved".to_owned(),
-        "Incidents" => "incidents".to_owned(),
+        "Incidents" => list("incidents"),
         "IncidentView" => record("incidents", "incidentId"),
-        "Alerts" => "alerts".to_owned(),
+        "Alerts" => list("alerts"),
         "AlertView" => record("alerts", "alertId"),
-        "Monitors" => "monitors".to_owned(),
+        "Monitors" => list("monitors"),
         "MonitorView" => record("monitors", "monitorId"),
-        "OnCallPolicies" => "on-call-duty/policies".to_owned(),
+        "OnCallPolicies" => list("on-call-duty/policies"),
         "OnCallPolicyView" => record("on-call-duty/policies", "onCallDutyPolicyId"),
         "Slos" => "slos".to_owned(),
         "SloView" => record("slos", "sloId"),
@@ -296,7 +304,11 @@ mod tests {
             ),
             (
                 CitationTarget::page("IncidentView").with("incidentId", "../admin"),
-                page("incidents"),
+                page("incidents?filters=none"),
+            ),
+            (
+                CitationTarget::page("SloView").with("sloId", "../admin"),
+                page("slos"),
             ),
             (
                 CitationTarget::page("TraceView").with("traceId", "0af7651916cd43dd8448eb211c80319c"),
@@ -341,6 +353,24 @@ mod tests {
             deep_link(Some(" / "), PROJECT, &CitationTarget::page("Logs")),
             None
         );
+    }
+
+    /// These lists open with the filters their reader left there. "2 active incidents" opens both.
+    #[test]
+    fn a_link_to_a_list_that_remembers_its_filters_asks_for_all_of_it() {
+        for (kind, path) in [
+            ("Incidents", "incidents"),
+            ("Alerts", "alerts"),
+            ("Monitors", "monitors"),
+            ("OnCallPolicies", "on-call-duty/policies"),
+        ] {
+            assert_eq!(
+                link(&CitationTarget::page(kind)),
+                Some(format!(
+                    "https://oneuptime.test/dashboard/{PROJECT}/{path}?filters=none"
+                )),
+            );
+        }
     }
 
     #[test]

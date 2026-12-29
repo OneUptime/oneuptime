@@ -5,8 +5,13 @@ use crate::cron::CronExpression;
 use chrono::{DateTime, Duration, NaiveDate, NaiveTime, Utc};
 use ou_db_pg::DbError;
 use serde_json::Value;
+use uuid::Uuid;
 
 const MINUTE: Duration = Duration::minutes(1);
+
+/// Over how long at most the probes' checks of an interval are spread: a monitor that is checked
+/// once a day still is in the first hour of it.
+const SPREAD_OVER_AT_MOST: Duration = Duration::hours(1);
 
 /// The labels the Dashboard's schedule picker shows (`CronTab.PRESETS`), with their cron.
 const PRESETS: &[(&str, &str)] = &[
@@ -102,6 +107,78 @@ pub fn next_check_after(monitoring_interval: &str, now: DateTime<Utc>) -> Option
 pub fn interval_in_ms(monitoring_interval: &str, now: DateTime<Utc>) -> Option<i64> {
     let (_, schedule) = read(monitoring_interval, now)?;
     Some(schedule.longest_gap(now)?.num_milliseconds())
+}
+
+/// When a monitor's probes check it next after `now`, or `None` where its interval cannot be read:
+/// the one of [`next_probe_checks_after`] that is the monitor's own.
+pub fn next_probe_check_after(
+    monitor_id: Uuid,
+    monitoring_interval: &str,
+    now: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
+    let checks = next_probe_checks_after(monitoring_interval, now)?;
+    let own = usize::from(number_of(monitor_id)).checked_rem(checks.len())?;
+    checks.get(own).copied()
+}
+
+/// When probes check the monitors with this interval next after `now`: one time for each minute
+/// that a monitor may have as its own, from the first on. A monitor's is its [`number_of`] by how
+/// many there are, which PostgreSQL works out with [`number_of_sql`].
+///
+/// Every 15 minutes is, as a cron, at :00, :15, :30 and :45: a probe had every such monitor to
+/// check at once, four times an hour, and none in between. So where a schedule says only how often
+/// ([`how_often`]), a monitor is checked its own number of minutes after each run, which leaves
+/// its checks as far apart as they were. All its probes check it then, as they have to agree.
+pub fn next_probe_checks_after(
+    monitoring_interval: &str,
+    now: DateTime<Utc>,
+) -> Option<Vec<DateTime<Utc>>> {
+    let (cron, schedule) = read(monitoring_interval, now)?;
+    let next_run = schedule.next_after(now)?;
+    let Some(interval) = how_often(&cron) else {
+        return Some(vec![next_run]);
+    };
+    let own_minutes = 0..interval.min(SPREAD_OVER_AT_MOST).num_minutes();
+    let checks = own_minutes.map(|own_minute| {
+        let after_the_next_run = next_run + Duration::minutes(own_minute);
+        let after_the_last_run = after_the_next_run - interval;
+        if after_the_last_run > now {
+            after_the_last_run
+        } else {
+            after_the_next_run
+        }
+    });
+    Some(checks.collect())
+}
+
+/// A number of a monitor's own, from its id: the same on every server and after every upgrade.
+fn number_of(monitor_id: Uuid) -> u16 {
+    let [.., high, low] = monitor_id.into_bytes();
+    u16::from_be_bytes([high, low])
+}
+
+/// [`number_of`] the monitor whose id `column` holds, in PostgreSQL.
+pub fn number_of_sql(column: &str) -> String {
+    format!("(get_byte(uuid_send({column}), 14) * 256 + get_byte(uuid_send({column}), 15))")
+}
+
+/// The interval of a schedule that says only how often, as the Dashboard's list of intervals and
+/// every cadence in words do. `None` where it says when: `0 9 * * *` is checked at nine, and
+/// `0,30 * * * *` on the hour and at half past.
+fn how_often(cron: &str) -> Option<Duration> {
+    let every = |step: &str, of: i64| {
+        let step = step.strip_prefix("*/")?.parse::<i64>().ok()?;
+        (step > 0 && of % step == 0).then_some(step)
+    };
+    let fields: Vec<&str> = cron.split(' ').collect();
+    match *fields.as_slice() {
+        ["0", "0", "*", "*", "0"] => Some(Duration::weeks(1)),
+        ["0", "0", "*", "*", "*"] => Some(Duration::days(1)),
+        ["0", "*", "*", "*", "*"] => Some(Duration::hours(1)),
+        ["0", hours, "*", "*", "*"] => every(hours, 24).map(Duration::hours),
+        [minutes, "*", "*", "*", "*"] => every(minutes, 60).map(Duration::minutes),
+        _ => None,
+    }
 }
 
 /// The interval as a monitor keeps it, a cron expression or none, or why it cannot be one
@@ -311,6 +388,131 @@ mod tests {
         // Twice an hour, unevenly: the longer gap.
         assert_eq!(interval_in_ms("0,10 * * * *", now), Some(50 * 60_000));
         assert_eq!(interval_in_ms("not a cadence", now), None);
+    }
+
+    /// Every interval of the Dashboard's list, and those the API reads from words.
+    #[test]
+    fn the_probes_checks_of_an_interval_are_spread_over_it_and_stay_as_far_apart() {
+        let monday = DateTime::UNIX_EPOCH + Duration::days(20_458);
+        let (hour, day) = (60, 24 * 60);
+        for (interval, minutes, own_minutes) in [
+            ("* * * * *", 1, 1),
+            ("*/2 * * * *", 2, 2),
+            ("*/5 * * * *", 5, 5),
+            ("every 10 minutes", 10, 10),
+            ("*/12 * * * *", 12, 12),
+            ("*/15 * * * *", 15, 15),
+            ("*/20 * * * *", 20, 20),
+            ("*/30 * * * *", 30, 30),
+            ("0 * * * *", hour, 60),
+            ("2h", 2 * hour, 60),
+            ("0 */12 * * *", 12 * hour, 60),
+            ("0 0 * * *", day, 60),
+            ("0 0 * * 0", 7 * day, 60),
+        ] {
+            // In the middle of an hour, as somebody makes the monitor.
+            let now = monday + Duration::seconds(9 * 3_600 + 22 * 60 + 7);
+            let checks = next_probe_checks_after(interval, now).unwrap_or_default();
+            assert_eq!(checks.len(), own_minutes, "{interval}");
+            let last = checks.iter().map(|check| *check - now).max();
+            assert!(last <= Some(Duration::minutes(minutes)), "{interval}");
+            for (minute, check) in checks.into_iter().enumerate() {
+                // Its own number of minutes after a run of its cron.
+                let run = check - Duration::minutes(minute as i64);
+                let next_run = next_check_after(interval, run - Duration::seconds(1));
+                assert_eq!(next_run, Some(run), "{interval}, {minute}");
+                // Whether a probe got to it at once or almost a whole interval late.
+                for late in [0, minutes * 60 - 1] {
+                    let done = check + Duration::seconds(late);
+                    let next = next_probe_checks_after(interval, done)
+                        .and_then(|checks| checks.get(minute).copied());
+                    let expected = Some(check + Duration::minutes(minutes));
+                    assert_eq!(next, expected, "{interval}, {minute}, {late}");
+                }
+            }
+        }
+    }
+
+    /// Every cadence in words says only how often, and the Dashboard words the schedule of each as
+    /// that alone: such a monitor is not checked at the times its cron names.
+    #[test]
+    fn the_dashboard_lists_the_schedules_that_say_only_how_often() {
+        let minutes = (2..=60).map(|minutes| format!("every {minutes} minutes"));
+        let hours = (2..=24).map(|hours| format!("every {hours} hours"));
+        let cadences = minutes.chain(hours).chain(["every week".to_string()]);
+        let crons: Vec<String> = cadences
+            .filter_map(|cadence| normalize_interval(&cadence))
+            .collect();
+        for cron in &crons {
+            assert!(how_often(cron).is_some(), "{cron}");
+        }
+
+        let dashboard =
+            include_str!("../../../../packages/Common/Utils/Monitor/MonitoringIntervalUtil.ts");
+        let (_, list) = dashboard
+            .split_once("SCHEDULES_THAT_SAY_ONLY_HOW_OFTEN: ReadonlyArray<string> = [")
+            .unwrap_or_default();
+        let (list, _) = list.split_once(']').unwrap_or_default();
+        let listed: Vec<&str> = list.split('"').skip(1).step_by(2).collect();
+        assert_eq!(listed, crons);
+    }
+
+    #[test]
+    fn a_schedule_that_says_when_is_checked_then() {
+        let now = DateTime::UNIX_EPOCH + Duration::seconds(20_458 * 86_400 + 11 * 3_600 + 61);
+        for written_out in [
+            "0,15,30,45 * * * *",
+            "0 0-23 * * *",
+            "0 0 * * 0-6",
+            "30 * * * *",
+            "0 9 * * *",
+            "0 9 * * 1",
+            "0 0 1 * *",
+            "*/15 9-17 * * 1-5",
+            // Neither is as regular as it reads: an hour is not made of seven minutes.
+            "*/7 * * * *",
+            "0 */5 * * *",
+            "*/30 * * * * *",
+        ] {
+            let checks = next_probe_checks_after(written_out, now);
+            let by_its_cron = next_check_after(written_out, now).map(|check| vec![check]);
+            assert!(by_its_cron.is_some(), "{written_out}");
+            assert_eq!(checks, by_its_cron, "{written_out}");
+        }
+        assert_eq!(next_probe_checks_after("whenever", now), None);
+    }
+
+    /// Its last four digits, by how many minutes there are: another rule would have every monitor
+    /// checked at another minute after an upgrade.
+    #[test]
+    fn a_monitor_keeps_its_own_minute() {
+        let ten = DateTime::UNIX_EPOCH + Duration::hours(20_458 * 24 + 10);
+        for (id, of_five, of_fifteen, of_an_hour) in [
+            (0x0000_u128, 0, 0, 0),
+            (0x0001, 1, 1, 1),
+            (0x000e, 4, 14, 14),
+            (0x000f, 0, 0, 15),
+            (0x1234, 0, 10, 40),
+            (0xffff, 0, 0, 15),
+            (0xffff_0000, 0, 0, 0),
+        ] {
+            let id = Uuid::from_u128(0x6f1c_40a2_9d3b_4c55_8e0f_0000_0000_0000 | id);
+            for (interval, minutes, own) in [
+                ("*/5 * * * *", 5, of_five),
+                ("*/15 * * * *", 15, of_fifteen),
+                ("0 * * * *", 60, of_an_hour),
+            ] {
+                let first = ten + Duration::minutes(own);
+                let just_before = first - Duration::seconds(1);
+                let next = next_probe_check_after(id, interval, just_before);
+                assert_eq!(next, Some(first), "{id}, {interval}");
+                let second = Some(first + Duration::minutes(minutes));
+                let next = next_probe_check_after(id, interval, first);
+                assert_eq!(next, second, "{id}, {interval}");
+            }
+            let hand_written = next_probe_check_after(id, "0 9 * * *", ten);
+            assert_eq!(hand_written, Some(ten + Duration::hours(23)));
+        }
     }
 
     #[test]

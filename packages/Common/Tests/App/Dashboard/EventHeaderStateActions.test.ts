@@ -82,6 +82,7 @@ describe.each(RESPONSE_KINDS)(
         states: RESPONSE_STATES,
         currentStateId: currentStateId,
         translator: ENGLISH,
+        labels: null,
       });
     };
 
@@ -186,6 +187,7 @@ describe("the state buttons of a scheduled maintenance event", () => {
       states: MAINTENANCE_STATES,
       currentStateId: currentStateId,
       translator: ENGLISH,
+      labels: null,
     }).map((button: EventStateAction): Partial<EventStateAction> => {
       // Its page listens for no triage key, so no button shows one.
       expect(button.shortcutKey).toBeUndefined();
@@ -267,6 +269,7 @@ describe("a state's name on its button, in every Dashboard language", () => {
           ],
           currentStateId: "acknowledged",
           translator: translator,
+          labels: null,
         }) as [EventStateAction];
 
         // As it is written, once.
@@ -282,6 +285,7 @@ describe("a state's name on its button, in every Dashboard language", () => {
       states: MAINTENANCE_STATES,
       currentStateId: "scheduled",
       translator: translatorFor("de"),
+      labels: null,
     }) as [EventStateAction];
     const german: Record<string, string> = readDashboardLocale("de");
 

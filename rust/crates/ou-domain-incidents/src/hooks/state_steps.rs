@@ -11,6 +11,7 @@
 //! The lines of records that move along with it, as an episode's members do, have no job of their
 //! own. This one keeps them ([`LineAlong`]) until all is done that they set off as well (#18561).
 
+use super::moved_by::MovedBy;
 use super::{follow_up_job, moment_of, moved_together, FormFollowUpStateChangeRelay};
 use crate::paging_feed::PagingFeedDeps;
 use crate::policy_runs::run_starter::RunStarterRelay;
@@ -137,6 +138,8 @@ pub(super) struct StateSteps {
     left: StepsLeft,
     /// When the line was written.
     since: DateTime<Utc>,
+    /// Who wrote it, whom the lines of the records name that move along with it.
+    moved_by: MovedBy,
     handed_on: HandedOn,
     is_last_try: bool,
     /// The line's job. None for a line along, and without a database.
@@ -232,6 +235,7 @@ impl StateSteps {
                 .get("createdAt")
                 .and_then(moment_of)
                 .unwrap_or_else(Utc::now),
+            moved_by: MovedBy::of_line(line),
             handed_on,
             is_last_try: on_create.create_by.misc_data_props.get(IS_LAST_TRY) == Some(&json!(true)),
             job,
@@ -251,6 +255,11 @@ impl StateSteps {
     /// started.
     pub(super) fn since(&self) -> DateTime<Utc> {
         self.since
+    }
+
+    /// Who changed the state.
+    pub(super) fn moved_by(&self) -> &MovedBy {
+        &self.moved_by
     }
 
     /// Whether the job goes on with the line, which another server may have done all of, or some.

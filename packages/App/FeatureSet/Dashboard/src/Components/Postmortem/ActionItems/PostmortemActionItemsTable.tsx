@@ -1,3 +1,7 @@
+import PostmortemActionItemLink from "./PostmortemActionItemLink";
+import PostmortemActionItemPriorityPill, {
+  POSTMORTEM_ACTION_ITEM_PRIORITY_OPTIONS,
+} from "./PostmortemActionItemPriorityPill";
 import { POSTMORTEM_ACTION_ITEMS_COPY } from "./PostmortemActionItemsCopy";
 import {
   ActionItemDueState,
@@ -18,11 +22,13 @@ import IconProp from "Common/Types/Icon/IconProp";
 import PostmortemActionItemStatus, {
   POSTMORTEM_ACTION_ITEM_STATUS_NAMES,
 } from "Common/Types/Incident/PostmortemActionItemStatus";
+import { NO_BREAK_SPACE } from "Common/Types/NoBreakSpaces";
 import ObjectID from "Common/Types/ObjectID";
 import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
 import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import { drawsItsOwnLines } from "Common/UI/Components/Table/ColumnLineText";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 import Pill from "Common/UI/Components/Pill/Pill";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import ProjectUtil from "Common/UI/Utils/Project";
@@ -59,8 +65,8 @@ export const POSTMORTEM_ACTION_ITEM_STATUS_OPTIONS: Array<DropdownOption> = [
  * INCIDENTS > ACTION ITEMS (#6801): every postmortem's action items across
  * the project, soonest due first - the open ones first among those due the
  * same day - so a team sees what it said it would do, who owns each, and
- * what is overdue. Filter by status, owner and due date; a row opens its
- * incident's Postmortem page, where it is worked on.
+ * what is overdue. Filter by status, owner, priority and due date; a row
+ * opens its incident's Postmortem page, where it is worked on.
  *
  * Read with the person's own permissions: a private incident's items only
  * for its team (the server's privacy filter).
@@ -134,6 +140,12 @@ const PostmortemActionItemsTable: FunctionComponent = (): ReactElement => {
           },
         },
         {
+          field: { priority: true },
+          title: POSTMORTEM_ACTION_ITEMS_COPY.priorityField,
+          type: FieldType.Dropdown,
+          filterDropdownOptions: POSTMORTEM_ACTION_ITEM_PRIORITY_OPTIONS,
+        },
+        {
           field: { dueDate: true },
           title: POSTMORTEM_ACTION_ITEMS_COPY.dueDateField,
           type: FieldType.Date,
@@ -148,6 +160,7 @@ const PostmortemActionItemsTable: FunctionComponent = (): ReactElement => {
         incidentId: true,
         status: true,
         ownerUserId: true,
+        link: true,
       }}
       columns={[
         {
@@ -171,16 +184,21 @@ const PostmortemActionItemsTable: FunctionComponent = (): ReactElement => {
             }
 
             return (
-              <AppLink
-                className={`font-medium hover:underline ${
-                  isClosed ? "text-gray-500 line-through" : "text-gray-900"
-                }`}
-                to={getIncidentPostmortemRoute(
-                  new ObjectID(item.incidentId.toString()),
-                )}
-              >
-                <IsolatedText text={item.title || ""} />
-              </AppLink>
+              <>
+                <AppLink
+                  className={`font-medium hover:underline ${
+                    isClosed ? "text-gray-500 line-through" : "text-gray-900"
+                  }`}
+                  to={getIncidentPostmortemRoute(
+                    new ObjectID(item.incidentId.toString()),
+                  )}
+                >
+                  <IsolatedText text={item.title || ""} />
+                </AppLink>
+                <div className="flex min-w-0">
+                  <PostmortemActionItemLink link={item.link} />
+                </div>
+              </>
             );
           },
         },
@@ -195,6 +213,15 @@ const PostmortemActionItemsTable: FunctionComponent = (): ReactElement => {
           title: POSTMORTEM_ACTION_ITEMS_COPY.incidentColumn,
           type: FieldType.Element,
           hideOnMobile: true,
+          /*
+           * Beside the side menu at 1280px the six columns do not fit their
+           * card: the day an item is due, which the list is sorted by, and
+           * its status ran under the row's View. There the incident sits
+           * under the item. The priority keeps its column, whose header
+           * sorts by it.
+           */
+          hideBelowLargeScreen: true,
+          foldInto: "title",
           wrapContent: true,
           wrapMaxWidthClassName: "max-w-[14rem]",
           getElement: (item: IncidentPostmortemActionItem): ReactElement => {
@@ -205,11 +232,9 @@ const PostmortemActionItemsTable: FunctionComponent = (): ReactElement => {
                 : "");
 
             return (
-              <span className="text-sm text-gray-700">
+              <span className="font-normal">
                 {numberLabel ? (
-                  <span className="me-1 font-medium text-gray-900">
-                    {numberLabel}
-                  </span>
+                  <span className="me-1 font-medium">{numberLabel}</span>
                 ) : (
                   <></>
                 )}
@@ -245,12 +270,33 @@ const PostmortemActionItemsTable: FunctionComponent = (): ReactElement => {
           },
         },
         {
+          field: { priority: true },
+          title: POSTMORTEM_ACTION_ITEMS_COPY.priorityField,
+          type: FieldType.Element,
+          // High first, as its place among the three has it on the server.
+          firstSortOrder: SortOrder.Descending,
+          getElement: (item: IncidentPostmortemActionItem): ReactElement => {
+            return item.priority ? (
+              <PostmortemActionItemPriorityPill
+                priority={item.priority}
+                isInPriorityColumn={true}
+              />
+            ) : (
+              <TableEmptyValue />
+            );
+          },
+        },
+        {
           field: { dueDate: true },
           title: POSTMORTEM_ACTION_ITEMS_COPY.dueDateField,
           type: FieldType.Element,
+          // "Overdue, due" stands over its date, which keeps to one line.
+          wrapContent: true,
+          wrapMaxWidthClassName: "max-w-[7.5rem]",
+          contentClassName: "min-w-[6rem]",
           getElement: (item: IncidentPostmortemActionItem): ReactElement => {
             if (!item.dueDate) {
-              return <></>;
+              return <TableEmptyValue />;
             }
 
             const isOverdue: boolean =
@@ -259,11 +305,13 @@ const PostmortemActionItemsTable: FunctionComponent = (): ReactElement => {
               OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
                 item.dueDate,
                 true,
-              );
+              )
+                .split(" ")
+                .join(NO_BREAK_SPACE);
 
             return (
               <span
-                className={`whitespace-nowrap text-sm ${
+                className={`text-sm ${
                   isOverdue ? "font-medium text-red-700" : "text-gray-700"
                 }`}
                 data-overdue={isOverdue ? "true" : "false"}

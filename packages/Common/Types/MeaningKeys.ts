@@ -283,6 +283,12 @@ export const MEANING_KEYS: ReadonlyArray<string> = [
    */
   "Standard (row height)",
   "Compact (row height)",
+  /*
+   * From one number to another: what a value mapping is about, beside Value
+   * and No data (#22006). The bare "Range" is a time range ("Zeitraum",
+   * "时间范围").
+   */
+  "Range (of values)",
 ];
 
 // "<word> (<what it means>)": the word, and its meaning in brackets.

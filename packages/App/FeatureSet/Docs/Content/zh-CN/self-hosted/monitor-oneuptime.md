@@ -96,6 +96,7 @@ OneUptime 会自行在端点后加上 `/v1/traces`、`/v1/metrics` 和 `/v1/logs
 | — | `openTelemetryExporter.existingSecret.name` | 保存这些标头的你自己的 Secret，这样任何 Pod 规约中都不会出现它们 |
 | `OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY` | `openTelemetryExporter.metricsTemporality` | 对于 OneUptime 项目为 `delta`；对于 Prometheus 和大多数其他后端则留空，即累计值 |
 | `OPENTELEMETRY_TRACES_SAMPLE_RATIO` | `openTelemetryExporter.tracesSampleRatio` | 发送其追踪的请求、任务和计划运行所占的比例，从 `0` 到 `1` |
+| `OPENTELEMETRY_WORKFLOW_ATTRIBUTES` | `openTelemetryExporter.workflowAttributes` | 设为 `true` 时，工作流运行的指标会写出工作流，即 `workflow.id` 和 `workflow.name` |
 | `OPENTELEMETRY_PROMETHEUS_PORT` | `metrics.prometheus.port` | Prometheus 端点的端口：请参阅 [Prometheus 和 Grafana](#prometheus-和-grafana) |
 
 ## 发送到哪里
@@ -334,7 +335,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 OneUptime 记录的关于自身的每个指标，按测量对象分类。名称采用 OpenTelemetry 的命名；被抓取时，`.` 会变成 `_`，如 [Prometheus 和 Grafana](#prometheus-和-grafana) 中所述。计数器只增不减：请读取它的速率。直方图把值计入各个桶中：请读取它的百分位数。仪表和增减计数器表示当前的值；在 Prometheus 的格式中，增减计数器就是仪表。
 
-每个属性只取少数几个值之一，例如队列的名称或路由的模式，从不包含某个人或某条记录。例外的是 `oneuptime.telemetry.ingest.dropped.count`（它会写出项目和丢弃过滤器），以及通知指标（它们会写出自定义渠道）。每个指标还带有服务自身的属性：`service.name`，在 Kubernetes 上还有它的 Pod、命名空间和节点。
+每个属性只取少数几个值之一，例如队列的名称或路由的模式，从不包含某个人或某条记录。例外的是 `oneuptime.telemetry.ingest.dropped.count`（它会写出项目和丢弃过滤器），以及通知指标（它们会写出自定义渠道）。当 `OPENTELEMETRY_WORKFLOW_ATTRIBUTES` 为 `true` 时，工作流运行的指标也会写出工作流，因此包含此 OneUptime 上每个项目的工作流名称，每个工作流各有一个序列。每个指标还带有服务自身的属性：`service.name`，在 Kubernetes 上还有它的 Pod、命名空间和节点。
 
 指标在 OneUptime 首次记录它之后才会出现：探测器的指标只出现在探测器中，任务的指标在有任务运行之后才出现。
 
@@ -575,8 +576,8 @@ OneUptime 为其项目接收的日志、指标、追踪等。`telemetry.signal` 
 
 | 指标 | 类型 | 单位 | 属性 | 测量内容 |
 | --- | --- | --- | --- | --- |
-| `oneuptime.workflow.run.count` | 计数器 | `1` | `outcome`、`mode` | 工作流运行，按 `outcome` 和 `mode` 区分 |
-| `oneuptime.workflow.run.duration` | 直方图 | `ms` | `outcome`、`mode` | 每次运行所用的时间 |
+| `oneuptime.workflow.run.count` | 计数器 | `1` | `outcome`、`mode`、`workflow.id`、`workflow.name` | 工作流运行，按 `outcome` 和 `mode` 区分，[开启](#设置) 后也按工作流区分 |
+| `oneuptime.workflow.run.duration` | 直方图 | `ms` | `outcome`、`mode`、`workflow.id`、`workflow.name` | 每次运行所用的时间 |
 | `oneuptime.workflow.component.count` | 计数器 | `1` | `workflow.component.id`、`outcome` | 已运行的工作流组件，按 `workflow.component.id` 和 `outcome` 区分 |
 | `oneuptime.workflow.component.duration` | 直方图 | `ms` | `workflow.component.id`、`outcome` | 每个所用的时间 |
 | `oneuptime.runbook.execution.count` | 计数器 | `1` | `outcome` | 运行手册运行，按 `outcome` 区分 |

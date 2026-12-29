@@ -5,8 +5,8 @@ import * as React from "react";
 import TelemetryViewer, {
   TELEMETRY_VIEWER_GROUP_HEADING_TEST_ID,
   TELEMETRY_VIEWER_SELECT_ROW_TEST_ID,
-  TelemetryViewerBulk,
 } from "../../../../UI/Components/TelemetryViewer/TelemetryViewer";
+import { ListBulkActions } from "../../../../UI/Components/BulkUpdate/useListSelection";
 import TimeRange from "../../../../Types/Time/TimeRange";
 
 /*
@@ -177,7 +177,7 @@ describe("a list in sections", () => {
       { id: "requests", section: "Traffic" },
       { id: "latency-gap", section: "Latency" },
     ];
-    const bulk: TelemetryViewerBulk<Item> = {
+    const bulk: ListBulkActions<Item> = {
       buttons: [],
       singularLabel: "Metric",
       pluralLabel: "Metrics",

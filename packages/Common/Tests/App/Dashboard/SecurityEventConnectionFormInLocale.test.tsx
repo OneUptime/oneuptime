@@ -28,9 +28,11 @@ import { MemoryRouter } from "react-router-dom";
 import SecurityEventConnectionFormModal from "../../../../App/FeatureSet/Dashboard/src/Components/SecurityEvents/SecurityEventConnectionFormModal";
 import SecurityEventConnection from "../../../Models/DatabaseModels/SecurityEventConnection";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
+import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import {
   ConnectorField,
+  ConnectorFieldOption,
   SecurityEventConnectorCatalog,
   SecurityEventConnectorDefinition,
   getSecurityEventConnectorDefinition,
@@ -143,8 +145,22 @@ function expectNoEnglish(element: HTMLElement, texts: Array<string>): void {
 
 function fieldWords(fields: Array<ConnectorField>): Array<string> {
   return fields.flatMap((field: ConnectorField): Array<string> => {
-    return [field.title, field.description];
+    return [
+      field.title,
+      field.description,
+      // What a choice drawn as cards says of each.
+      ...(field.options || []).flatMap(
+        (option: ConnectorFieldOption): Array<string> => {
+          return option.description ? [option.label, option.description] : [];
+        },
+      ),
+    ];
   });
+}
+
+// What an AWS connection's form is told it may sign in with (#14913).
+function mockAwsRoleSetup(setup: JSONObject): void {
+  jest.spyOn(API, "get").mockResolvedValue(new HTTPResponse(200, setup, {}));
 }
 
 const PROJECT_ID: ObjectID = new ObjectID(
@@ -267,6 +283,12 @@ beforeEach(async () => {
     .spyOn(ModelAPI, "updateById")
     .mockResolvedValue(new HTTPResponse(200, {}, {}));
   jest.spyOn(API, "post").mockResolvedValue(new HTTPResponse(200, {}, {}));
+  // A server that lets connections sign in as it: AWS then asks everything.
+  mockAwsRoleSetup({
+    isServerIdentityAllowed: true,
+    externalId: "oneuptime-0123456789abcdef0123456789abcdef",
+    trustedPrincipalArn: "arn:aws:iam::210987654321:root",
+  });
 });
 
 afterEach(() => {
@@ -478,6 +500,87 @@ describe("creating a connection in German", () => {
       expectNoEnglish(dialog(), fieldWords(settings));
     },
   );
+});
+
+describe("how an AWS connection signs in, in German (#14913)", () => {
+  // AWS Security Hub's Connection step, as this server's own identity.
+  async function signInAsTheServer(): Promise<void> {
+    await renderModal();
+    await chooseProvider("AWS Security Hub");
+    await next();
+    await act(async (): Promise<void> => {
+      fireEvent.click(
+        within(dialog()).getByRole("radio", {
+          name: new RegExp(
+            `^${escapeRegExp(worded("This server's AWS identity"))}`,
+          ),
+        }),
+      );
+    });
+  }
+
+  test("the two ways, what each stores, and what to make a role with", async () => {
+    await signInAsTheServer();
+
+    for (const text of [
+      "How OneUptime signs in",
+      "Access key",
+      "An IAM user's access key ID and secret access key, stored encrypted.",
+      "This server's AWS identity",
+      "The role AWS gives this server on Amazon EKS, ECS or EC2. No key is stored, and its credentials renew on their own.",
+      "IAM role ARN",
+      "Set Up the Role in AWS",
+    ]) {
+      expect(dialog()).toHaveTextContent(worded(text));
+    }
+
+    await act(async (): Promise<void> => {
+      fireEvent.click(
+        within(dialog()).getByRole("button", {
+          name: new RegExp(escapeRegExp(worded("Set Up the Role in AWS"))),
+        }),
+      );
+    });
+
+    const asTheServer: string =
+      "Create the role with this trust policy and allow it securityhub:GetFindings. This server's own AWS identity has to be allowed sts:AssumeRole on it.";
+
+    expect(dialog()).toHaveTextContent(worded(asTheServer));
+    expect(dialog()).toHaveTextContent(worded("External ID"));
+    expect(dialog()).toHaveTextContent(worded("Trust Policy"));
+    expectNoEnglish(dialog(), [
+      ...fieldWords(
+        definitionOf(SecurityEventConnectorProvider.AwsSecurityHub)
+          .configFields,
+      ),
+      "Set Up the Role in AWS",
+      "External ID",
+      "Trust Policy",
+      asTheServer,
+    ]);
+  });
+
+  test("a server without an identity of its own, and an ARN of something else", async () => {
+    mockAwsRoleSetup({
+      isServerIdentityAllowed: true,
+      externalId: "oneuptime-0123456789abcdef0123456789abcdef",
+    });
+    await signInAsTheServer();
+
+    const missing: string =
+      "This server has no AWS identity that works. Ask whoever runs this OneUptime to give it one, such as an IAM role for its pod or its instance.";
+    const invalid: string =
+      "Enter the ARN of an IAM role, such as arn:aws:iam::123456789012:role/OneUptimeSecurityHub.";
+
+    expect(dialog()).toHaveTextContent(worded(missing));
+
+    fill("Region", "eu-central-1");
+    fill("IAM role ARN", "arn:aws:iam::123456789012:user/oneuptime");
+    await next();
+
+    expect(dialog()).toHaveTextContent(worded(invalid));
+    expectNoEnglish(dialog(), [missing, invalid]);
+  });
 });
 
 describe("editing a connection in German", () => {

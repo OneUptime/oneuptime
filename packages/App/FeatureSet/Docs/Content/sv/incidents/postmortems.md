@@ -216,21 +216,24 @@ För att ändra många samtidigt markerar du dem och öppnar **Massåtgärder**:
 
 ## Följ upp åtgärdspunkter
 
-Åtgärdspunkterna i en efteranalys är det som ditt team ska göra för att incidenten inte ska hända igen. Var och en är en post på incidenten, med en ägare, ett förfallodatum och en status, så att ingen av dem blir kvar som en rad i anteckningen som ingen följer upp. Kortet **Åtgärdspunkter** finns under kortet **Efteranalys** på incidentens sida **Efteranalys**.
+Åtgärdspunkterna i en efteranalys är det som ditt team ska göra för att incidenten inte ska hända igen. Var och en är en post på incidenten, med en ägare, en prioritet, ett förfallodatum och en status, så att ingen av dem blir kvar som en rad i anteckningen som ingen följer upp. Kortet **Åtgärdspunkter** finns under kortet **Efteranalys** på incidentens sida **Efteranalys**.
 
 - För att lägga till en skriver du den på raden under listan och klickar på **Lägg till åtgärdspunkt**.
 - För att ge en punkt en ägare väljer du **Tilldela mig** eller **Tilldela någon annan** i dess meny **⋯**.
 - För att ge en punkt ett förfallodatum väljer du **Redigera åtgärdspunkt** i dess meny **⋯** och anger dess **Förfallodatum**. En öppen åtgärdspunkt vars förfallodatum har passerat visar i rött att den är försenad.
+- För att visa vilka som är viktigast anger du deras **Prioritet** i samma dialogruta: **Hög**, **Medel** eller **Låg**. Den är valfri.
+- För att visa var arbetet följs upp, till exempel i ett ärende i Jira eller ServiceNow, skriver du dess adress i **Länk**, i samma dialogruta. Åtgärdspunkten visar den då som en länk som öppnas i en ny flik. [Ett arbetsflöde kan fylla i den](#håll-jira-eller-servicenow-uppdaterat).
 - För att stänga en kryssar du i dess ruta när den är klar. **Markera som ”Görs inte”** i dess meny **⋯** stänger den när teamet bestämmer sig för att inte göra den, och **Öppna igen** öppnar den på nytt. Varje stängd punkt visar vem som stängde den och när.
 
 Kortet visar hur många som är klara, utan att räkna med dem som är markerade som **Görs inte**. Att lägga till, stänga och lämna över en åtgärdspunkt registreras i incidentens flöde.
 
 ### Följ upp åtgärdspunkterna som anteckningen listar
 
-OneUptime AI:s utkast och varje mall för efteranalys slutar med ett avsnitt med åtgärdspunkter: en checklista, eller en tabell med kolumnerna `Owner` och `Due Date`. När anteckningen har ett sådant avsnitt visar kortet de punkter som incidenten ännu inte följer upp, med en knapp som följer upp dem alla. Var och en blir en åtgärdspunkt:
+OneUptime AI:s utkast och varje mall för efteranalys slutar med ett avsnitt med åtgärdspunkter: en checklista, eller en tabell med kolumnerna `Owner`, `Priority` och `Due Date`. När anteckningen har ett sådant avsnitt visar kortet de punkter som incidenten ännu inte följer upp, med en knapp som följer upp dem alla. Var och en blir en åtgärdspunkt:
 
 - en ikryssad ruta registreras som klar;
 - ett förfallodatum som anteckningen skriver som ett datum, till exempel 2026-11-20, blir dess förfallodatum, i din tidszon;
+- en prioritet `High`, `Medium` eller `Low` blir dess prioritet, och den första länken i den blir dess länk;
 - en punkt som redan följs upp, sett till titeln, hoppas över, så att en ny uppföljning inte lägger till något.
 
 Avsnittets rubrik kan vara `Action Items`, `Follow-ups`, `Next Steps` eller `How We Prevent It`, eller samma ord på något annat av instrumentpanelens språk.
@@ -253,9 +256,36 @@ För en privat incident läses uppgiften och dess pull request bara av dem som f
 
 ### Se alla åtgärdspunkter
 
-**Incidenter → Åtgärdspunkter** visar åtgärdspunkterna från alla efteranalyser i projektet, den som förfaller först överst, med varje punkts incident, ägare, förfallodatum och status. Filtrera listan på **Status**, **Ägare** och **Förfallodatum**, och **Visa** på en rad öppnar incidentens sida **Efteranalys**.
+**Incidenter → Åtgärdspunkter** visar åtgärdspunkterna från alla efteranalyser i projektet, den som förfaller först överst, med varje punkts incident, ägare, prioritet, förfallodatum, status och länk. Klicka på kolumnen **Prioritet** för att få de viktigaste överst. Filtrera listan på **Status**, **Ägare**, **Prioritet** och **Förfallodatum**, och **Visa** på en rad öppnar incidentens sida **Efteranalys**.
 
 Att läsa åtgärdspunkter kräver samma sak som att läsa incidenten. Att lägga till, ändra och ta bort dem kräver rollen Projektägare, Projektadministratör, Projektmedlem, Incidentadministratör eller Incidentmedlem, eller en anpassad roll med motsvarande behörighet för åtgärdspunkter. En privat incidents åtgärdspunkter är, precis som incidenten, bara synliga för användarna som äger den, medlemmarna i teamen som äger den, Projektadministratörer och Projektägare.
+
+### Håll Jira eller ServiceNow uppdaterat
+
+Om ditt team följer upp sitt arbete i ett annat verktyg skapar ett [arbetsflöde](/docs/workflows/index) ett ärende där för varje åtgärdspunkt och sätter in ärendets adress som dess **Länk**. OneUptime har ingen egen synkronisering: inget lämnar det om inte ett arbetsflöde som du slår på skickar det.
+
+För Jira utgår du från två mallar, under **Jira** i dialogrutan **Skapa ett arbetsflöde**:
+
+- **Create a Jira issue when a postmortem action item is added** skapar ett ärende för varje ny åtgärdspunkt.
+- **Close the postmortem action item when its Jira issue is done** stänger åtgärdspunkten i OneUptime när arbetet är klart i Jira.
+
+[Mallar för åtgärdspunkter](/docs/integrations/jira#mallar-för-åtgärdspunkter) beskriver vad var och en behöver.
+
+För ServiceNow, eller ett annat verktyg med ett API, bygger du arbetsflödet av tre block:
+
+1. Utlösaren **Vid skapande: Åtgärdspunkt från efteranalys**. Klicka på **Lägg till fält** under **Fält att skicka vidare** och välj det som ärendet behöver, till exempel **Beskrivning** och **Prioritet**.
+2. Ett **API-anrop POST (JSON)**-block som skapar ärendet, så som [ServiceNow](/docs/integrations/servicenow#skapa-posten) visar för en incident. Ställ in dess **Identifier** på `create-ticket`.
+3. Ett **Uppdatera Åtgärdspunkt från efteranalys (en post)**-block som skriver tillbaka ärendets adress. Ställ in dess **Fråga** på `{"_id": "{{local.components.incident-postmortem-action-item-on-create-1.returnValues.model._id}}"}`, och dess **Data (JSON-objekt)** på:
+
+   ```json
+   {
+     "link": "https://your-instance.service-now.com/incident.do?sys_id={{local.components.create-ticket.returnValues.response-body.result.sys_id}}"
+   }
+   ```
+
+För att stänga åtgärdspunkten från det andra verktyget låter du det anropa ett andra arbetsflöde med en **Webhook**-utlösare, som hittar åtgärdspunkten på dess `link`, så som den andra Jira-mallen gör.
+
+Inget arbetsflöde startar för en privat incidents åtgärdspunkter, så de stannar i OneUptime.
 
 ## Efteranalyser för episoder
 
@@ -283,7 +313,7 @@ Att skriva `showPostmortemOnStatusPage` som `true` över en skriven `postmortemN
 
 Kommentarerna till en efteranalys är egna poster, under `/api/incident-postmortem-comment`: var och en med sitt `incidentId`, sin `note`, `threadId` för kommentaren som den svarar på, `quotedText` som den lämnades på, `mentionedUserIds` som den meddelar och, på kommentaren som inleder en tråd, `isResolved`. Dess versioner finns under `/api/incident-postmortem-version`: var och en med `incidentId`, `markdown`, `name` och `kind` (`Saved`, `EditingSession` eller `BeforeReplace`). En version som du skapar behåller efteranalysen som den lyder i det ögonblicket, oavsett vilken `markdown` du skickar.
 
-Åtgärdspunkterna i en efteranalys är egna poster, under `/api/incident-postmortem-action-item`: var och en med `incidentId`, `title`, `description`, `ownerUserId`, `dueDate` och `status` (`Open`, `Done` eller `WontDo`). Arbetsflöden kan starta när en åtgärdspunkt skapas, ändras eller tas bort.
+Åtgärdspunkterna i en efteranalys är egna poster, under `/api/incident-postmortem-action-item`: var och en med `incidentId`, `title`, `description`, `ownerUserId`, `priority` (`High`, `Medium` eller `Low`), `dueDate`, `link` (en `http`- eller `https`-adress) och `status` (`Open`, `Done` eller `WontDo`). Arbetsflöden kan starta när en åtgärdspunkt skapas, ändras eller tas bort. Ett arbetsflöde kan också fylla i de här fälten.
 
 ## Felsökning
 

@@ -1,6 +1,4 @@
-import { expect, Locator, Page, Route, test, TestInfo } from "@playwright/test";
-import fs from "fs";
-import path from "path";
+import { expect, Locator, Page, test, TestInfo } from "@playwright/test";
 import {
   TableColumnThresholds,
   TableThresholdDirection,
@@ -12,6 +10,20 @@ import {
 } from "Common/Utils/Dashboard/TableThresholds";
 import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
+import {
+  HostReading,
+  atDesktopOnly,
+  channelsOf,
+  enterEditMode,
+  german,
+  isClear,
+  keepToTheFixture,
+  lowContrastTextsIn,
+  press,
+  record,
+  shoot,
+  widgetTitled,
+} from "./FixturePage";
 
 /*
  * A dashboard's metric tables colored by thresholds (issue #5231), in a real
@@ -43,39 +55,11 @@ import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
  * output/playwright/dashboard-table-thresholds-ui.
  */
 
-interface HostReading {
-  host: string;
-  cpu: number;
-  memory: number;
-  freeDisk: number | null;
-  load: number;
-}
-
-interface FixtureRecord {
-  aggregates?: Array<{ metricName: string }> | undefined;
-  saves?: Array<{ dashboardViewConfig: Record<string, unknown> }> | undefined;
-  unexpected: Array<string>;
-  readings?: { hosts: Array<HostReading>; cpuOverTime: Array<number> };
-}
-
-declare global {
-  interface Window {
-    __dashboardTableThresholdsFixture?: FixtureRecord | undefined;
-  }
-}
-
-// The fixture's port, as its config and server read it.
-const PORT: string =
-  process.env["DASHBOARD_TABLE_THRESHOLDS_FIXTURE_PORT"] || "4452";
-
 const PROJECT_ID: string = "10000000-0000-4000-8000-000000005231";
 const DASHBOARD_ID: string = "db000000-0000-4000-8000-000000005231";
 
 const APP_PATH: string = `/dashboard/${PROJECT_ID}/dashboards/${DASHBOARD_ID}`;
 const PUBLIC_PATH: string = `/public-dashboard/${DASHBOARD_ID}`;
-
-const SCREENSHOTS: string =
-  "../../output/playwright/dashboard-table-thresholds-ui";
 
 // The tables of Fixture/Boards.js, by their widget ids.
 const SATURATION: string = "c0000000-0000-4000-8000-0000000052a1";
@@ -154,41 +138,6 @@ const HOST_COLUMNS: Array<ColumnUnderTest> = [
   },
 ];
 
-// The numbers in a computed colour.
-const COLOUR_CHANNELS: RegExp = /[\d.]+/g;
-
-// The German Dashboard's words, as its locale file has them.
-const GERMAN: Record<string, string> = JSON.parse(
-  fs.readFileSync(
-    path.resolve(
-      __dirname,
-      "../../App/FeatureSet/Dashboard/src/Locales/de.json",
-    ),
-    "utf8",
-  ),
-);
-
-// What the German Dashboard draws for an English label.
-const german: (english: string) => string = (english: string): string => {
-  const drawn: string | undefined = GERMAN[english];
-
-  expect(drawn, `a German word for "${english}"`).toBeTruthy();
-
-  return drawn!;
-};
-
-const english: (text: string) => string = (text: string): string => {
-  return text;
-};
-
-const record: (page: Page) => Promise<FixtureRecord> = async (
-  page: Page,
-): Promise<FixtureRecord> => {
-  return page.evaluate((): FixtureRecord => {
-    return window.__dashboardTableThresholdsFixture || { unexpected: [] };
-  });
-};
-
 const readingsOf: (page: Page) => Promise<{
   hosts: Array<HostReading>;
   cpuOverTime: Array<number>;
@@ -202,49 +151,6 @@ const readingsOf: (page: Page) => Promise<{
   expect(readings, "the fixture's readings").toBeTruthy();
 
   return readings!;
-};
-
-const atDesktopOnly: () => void = (): void => {
-  test.skip(
-    test.info().project.name !== "chromium",
-    "a desktop flow; the phone runs its own",
-  );
-};
-
-const shoot: (
-  page: Page,
-  testInfo: TestInfo,
-  name: string,
-  target?: Locator,
-) => Promise<void> = async (
-  page: Page,
-  testInfo: TestInfo,
-  name: string,
-  target?: Locator,
-): Promise<void> => {
-  const file: string = `${SCREENSHOTS}/${testInfo.project.name}-${name}.png`;
-
-  if (target) {
-    await target.screenshot({ path: file });
-    return;
-  }
-
-  await page.screenshot({ path: file, fullPage: true });
-};
-
-const press: (target: Locator) => Promise<void> = async (
-  target: Locator,
-): Promise<void> => {
-  await target.scrollIntoViewIfNeeded();
-  await target.click();
-};
-
-// A table widget on the board, by the id the canvas gives its box.
-const widgetTitled: (scope: Page | Locator, widgetId: string) => Locator = (
-  scope: Page | Locator,
-  widgetId: string,
-): Locator => {
-  return scope.locator(`[id="dashboard-component-${widgetId}"]`);
 };
 
 const tableTitled: (scope: Page | Locator, widgetId: string) => Locator = (
@@ -441,26 +347,6 @@ const openPublic: (page: Page, search?: string) => Promise<void> = async (
   await boardDrawn(page);
 };
 
-// The toolbar's "More dashboard options" menu, then its "Edit Dashboard".
-const enterEditMode: (
-  page: Page,
-  words?: (english: string) => string,
-) => Promise<void> = async (
-  page: Page,
-  words?: (english: string) => string,
-): Promise<void> => {
-  const word: (text: string) => string = words || english;
-
-  await press(
-    page.getByRole("button", { name: word("More dashboard options") }),
-  );
-  await press(page.getByRole("menuitem", { name: word("Edit Dashboard") }));
-  // The editing toolbar's Save Changes: a button, named by its words.
-  await expect(
-    page.getByRole("button", { name: word("Save Changes"), exact: true }),
-  ).toBeVisible();
-};
-
 // A click on a widget's title while editing opens its settings.
 const openSettings: (page: Page, widgetId: string) => Promise<Locator> = async (
   page: Page,
@@ -477,191 +363,7 @@ const openSettings: (page: Page, widgetId: string) => Promise<Locator> = async (
   return modal;
 };
 
-/*
- * Contrast of every visible text inside `scope` against what is behind it:
- * at least 4.5:1 (3:1 for large text), as WCAG asks of text.
- */
-const lowContrastTextsIn: (scope: Locator) => Promise<Array<string>> = async (
-  scope: Locator,
-): Promise<Array<string>> => {
-  return scope.evaluateAll((roots: Array<Element>): Array<string> => {
-    const RGB: RegExp =
-      /rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)(?:,\s*([\d.]+))?\)/;
-    const parse: (value: string) => Array<number> | null = (
-      value: string,
-    ): Array<number> | null => {
-      const match: RegExpExecArray | null = RGB.exec(value);
-
-      if (!match) {
-        return null;
-      }
-
-      return [
-        Number(match[1]),
-        Number(match[2]),
-        Number(match[3]),
-        match[4] === undefined ? 1 : Number(match[4]),
-      ];
-    };
-    const luminance: (rgb: Array<number>) => number = (
-      rgb: Array<number>,
-    ): number => {
-      const linear: (channel: number) => number = (channel: number): number => {
-        const value: number = channel / 255;
-        return value <= 0.03928
-          ? value / 12.92
-          : Math.pow((value + 0.055) / 1.055, 2.4);
-      };
-
-      return (
-        0.2126 * linear(rgb[0]!) +
-        0.7152 * linear(rgb[1]!) +
-        0.0722 * linear(rgb[2]!)
-      );
-    };
-    // What is behind an element: every see-through background down to a solid one.
-    const groundOf: (element: Element) => Array<number> | null = (
-      element: Element,
-    ): Array<number> | null => {
-      const washes: Array<Array<number>> = [];
-      let solid: Array<number> | null = null;
-      let ancestor: Element | null = element;
-
-      while (ancestor && !solid) {
-        const ground: Array<number> | null = parse(
-          getComputedStyle(ancestor).backgroundColor,
-        );
-
-        if (ground && ground[3]! >= 0.999) {
-          solid = ground;
-        } else if (ground && ground[3]! > 0) {
-          washes.push(ground);
-        }
-
-        ancestor = ancestor.parentElement;
-      }
-
-      let seen: Array<number> | null =
-        solid ||
-        parse(getComputedStyle(document.body).backgroundColor) ||
-        parse(getComputedStyle(document.documentElement).backgroundColor);
-
-      if (!seen || seen[3]! < 0.999) {
-        seen = [255, 255, 255, 1];
-      }
-
-      for (let index: number = washes.length - 1; index >= 0; index--) {
-        const wash: Array<number> = washes[index]!;
-        const alpha: number = wash[3]!;
-
-        seen = [
-          wash[0]! * alpha + seen[0]! * (1 - alpha),
-          wash[1]! * alpha + seen[1]! * (1 - alpha),
-          wash[2]! * alpha + seen[2]! * (1 - alpha),
-          1,
-        ];
-      }
-
-      return seen;
-    };
-
-    const found: Array<string> = [];
-
-    for (const root of roots) {
-      for (const element of [root, ...Array.from(root.querySelectorAll("*"))]) {
-        if (element.closest("svg")) {
-          continue;
-        }
-
-        const hasText: boolean = Array.from(element.childNodes).some(
-          (node: ChildNode): boolean => {
-            return (
-              node.nodeType === Node.TEXT_NODE &&
-              (node.textContent || "").trim().length > 0
-            );
-          },
-        );
-
-        if (!hasText) {
-          continue;
-        }
-
-        const style: CSSStyleDeclaration = getComputedStyle(element);
-        const box: DOMRect = element.getBoundingClientRect();
-
-        if (
-          style.visibility === "hidden" ||
-          style.display === "none" ||
-          box.width < 1 ||
-          box.height < 1
-        ) {
-          continue;
-        }
-
-        const text: Array<number> | null = parse(style.color);
-        const ground: Array<number> | null = groundOf(element);
-
-        if (!text || !ground) {
-          continue;
-        }
-
-        const lighter: number = Math.max(luminance(text), luminance(ground));
-        const darker: number = Math.min(luminance(text), luminance(ground));
-        const ratio: number = (lighter + 0.05) / (darker + 0.05);
-        const size: number = parseFloat(style.fontSize);
-        const isLarge: boolean =
-          size >= 24 || (size >= 18.66 && Number(style.fontWeight) >= 700);
-
-        if (ratio < (isLarge ? 3 : 4.5)) {
-          found.push(
-            `${ratio.toFixed(2)} "${(element.textContent || "").trim().slice(0, 40)}" ${style.color} on rgb(${ground.slice(0, 3).join(", ")})`,
-          );
-        }
-      }
-    }
-
-    return found;
-  });
-};
-
-const channelsOf: (colour: string) => Array<number> = (
-  colour: string,
-): Array<number> => {
-  return (colour.match(COLOUR_CHANNELS) || []).map(Number);
-};
-
-// Whether a computed background is see-through: no fill of its own.
-const isClear: (colour: string) => boolean = (colour: string): boolean => {
-  const channels: Array<number> = channelsOf(colour);
-  return channels.length === 4 && channels[3] === 0;
-};
-
-// Nothing the pages ask for leaves the fixture.
-test.beforeEach(async ({ page }: { page: Page }) => {
-  await page.route("**/*", async (route: Route) => {
-    const url: URL = new URL(route.request().url());
-
-    if (url.hostname === "127.0.0.1" && url.port === PORT) {
-      await route.continue();
-      return;
-    }
-
-    await route.abort();
-  });
-});
-
-test.afterEach(async ({ page }: { page: Page }) => {
-  const unexpected: Array<string> = await record(page)
-    .then((fixture: FixtureRecord): Array<string> => {
-      return fixture.unexpected;
-    })
-    .catch((): Array<string> => {
-      return [];
-    });
-
-  // Every request the pages made is one the fixture models.
-  expect(unexpected).toEqual([]);
-});
+keepToTheFixture();
 
 test.describe("metric tables on the dashboard inside OneUptime", () => {
   test("color each value by its column's thresholds, as the shared rules read the number on screen", async ({
@@ -1058,7 +760,8 @@ const narrowTableLayout: (widget: Locator) => Promise<NarrowTableLayout> = (
       const nameBoxOf: (name: string) => HTMLElement = (
         name: string,
       ): HTMLElement => {
-        return rowOf(name).querySelector("td > div") as HTMLElement;
+        // The name's own box, in the one that keeps its column's room.
+        return rowOf(name).querySelector("td > div > div") as HTMLElement;
       };
       const isCut: (nameBox: HTMLElement) => boolean = (
         nameBox: HTMLElement,
@@ -1190,21 +893,23 @@ test.describe("a long group name on a narrow table", () => {
 
     await openApp(page);
 
-    const cut: Array<string> = await tableTitled(page, SATURATION).evaluate(
-      (table: Element): Array<string> => {
-        return Array.from(
-          table.querySelectorAll("tbody tr td:first-child > div"),
-        )
-          .filter((nameBox: Element): boolean => {
-            const box: HTMLElement = nameBox as HTMLElement;
+    const names: Locator = tableTitled(page, SATURATION).locator(
+      "tbody tr td:first-child > div > div",
+    );
 
+    expect(await names.count()).toBeGreaterThan(0);
+
+    const cut: Array<string> = await names.evaluateAll(
+      (boxes: Array<Element>): Array<string> => {
+        return boxes
+          .filter((box: Element): boolean => {
             return (
               box.scrollHeight > box.clientHeight + 1 ||
               box.scrollWidth > box.clientWidth + 1
             );
           })
-          .map((nameBox: Element): string => {
-            return nameBox.textContent || "";
+          .map((box: Element): string => {
+            return box.textContent || "";
           });
       },
     );

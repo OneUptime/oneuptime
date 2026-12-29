@@ -4,6 +4,7 @@ import path from "path";
 import {
   MONITOR_NOT_REACHED_FAILED,
   MONITOR_NOT_REACHED_STOPPED,
+  MONITOR_NO_LONGER_LINKED,
   MONITOR_NO_LONGER_THE_POLICYS,
   MONITOR_TEMPLATE_CHANGE_OWN_REASONS,
   MonitorTemplateChangeKind,
@@ -113,6 +114,12 @@ const LINK: MonitorTemplateChangeSettings = {
   applyTemplateSettings: true,
   clearTemplateSettings: false,
   deleteTemplateWhenDone: false,
+};
+
+// The template's criteria given to every monitor linked to it (#16490).
+const SYNC: MonitorTemplateChangeSettings = {
+  ...LINK,
+  sync: { fields: ["monitorSteps"], keepOwnTargets: true },
 };
 
 const UNLINK: MonitorTemplateChangeSettings = {
@@ -697,6 +704,8 @@ describe("the change's own reasons are in every language", () => {
       MONITOR_NOT_REACHED_FAILED,
       // A policy's move (#11452): a monitor someone moved or unlinked meanwhile.
       MONITOR_NO_LONGER_THE_POLICYS,
+      // A sync (#16490): a monitor someone moved or unlinked meanwhile.
+      MONITOR_NO_LONGER_LINKED,
     ]);
   });
 
@@ -1091,6 +1100,145 @@ describe("pointing an auto import rule at another template (#11451)", () => {
 
   test("while it runs, it says what any change says: it keeps going, and where it shows", () => {
     expect(description(ruleMove())).toBe(description(view()));
+  });
+});
+
+/*
+ * A sync is a change too (#16490): the same dialog, line and list, in words
+ * of its own. "2,000 monitors are linked" says nothing to someone who synced
+ * monitors that were linked all along.
+ */
+describe("a sync of the monitors linked to a template (#16490)", () => {
+  const synced: MonitorTemplateChangeView = view({
+    status: MonitorTemplateChangeStatus.Completed,
+    settings: SYNC,
+    progress: progress({
+      total: 2000,
+      processed: 2000,
+      changed: 1200,
+      unchanged: 800,
+    }),
+  });
+
+  const partly: MonitorTemplateChangeView = {
+    ...synced,
+    progress: progress({
+      total: 2000,
+      processed: 2000,
+      changed: 1190,
+      unchanged: 800,
+      skipped: 7,
+      failed: 3,
+      resolvedIncidents: 12,
+      resolvedAlerts: 1,
+    }),
+  };
+
+  const running: MonitorTemplateChangeView = view({
+    settings: SYNC,
+    progress: progress({ total: 2000, processed: 1200, changed: 1200 }),
+  });
+
+  test("its headline says what it does, then how many monitors have what the template says", () => {
+    expect(title(running)).toBe("Syncing monitors with Switches (new)…");
+    expect(title(synced)).toBe(
+      "2,000 monitors were synced with Switches (new)",
+    );
+    expect(title(partly)).toBe(
+      "1,990 of 2,000 monitors were synced with Switches (new)",
+    );
+    expect(
+      title({
+        ...synced,
+        progress: progress({ total: 1, processed: 1, changed: 1 }),
+      }),
+    ).toBe("1 monitor was synced with Switches (new)");
+  });
+
+  test("one stopped, stopping or failed is said as any change is", () => {
+    expect(title({ ...running, isStopRequested: true })).toBe(
+      "Stopping before the next monitor…",
+    );
+    expect(
+      title({
+        ...running,
+        status: MonitorTemplateChangeStatus.Stopped,
+        progress: progress({
+          total: 2000,
+          processed: 2000,
+          changed: 400,
+          notReached: 1600,
+        }),
+      }),
+    ).toBe("Stopped after 400 of 2,000 monitors");
+    expect(
+      title({ ...running, status: MonitorTemplateChangeStatus.Failed }),
+    ).toBe("The change stopped before it finished");
+  });
+
+  test("once done, everything it did not write stayed - or what Retry would do", () => {
+    expect(description(synced)).toBe(
+      "Everything else on each monitor stayed as it was.",
+    );
+    expect(description({ ...partly, retryableCount: 3 })).toBe(
+      "What changed is kept. Retry changes the monitors that failed or were not reached.",
+    );
+  });
+
+  test("its counts tell a monitor it updated from one that had it all", () => {
+    expect(
+      getMonitorTemplateChangeCounts({ translator: ENGLISH, view: partly }),
+    ).toEqual([
+      "1,190 updated",
+      "800 up to date already",
+      "7 left out",
+      "3 failed",
+      "12 open incidents resolved",
+      "1 open alert resolved",
+    ]);
+  });
+
+  test("on the Monitors list it is one line, then its headline", () => {
+    expect(lineOf(running)).toBe(
+      "Syncing monitors with Switches (new): 1,200 of 2,000 monitors done.",
+    );
+    expect(
+      lineOf(view({ settings: SYNC, progress: progress({ total: 1 }) })),
+    ).toBe("Syncing monitors with Switches (new): 0 of 1 monitor done.");
+    expect(lineOf(synced)).toBe(title(synced));
+  });
+
+  test.each(LANGUAGES)("in %s none of it is English", (language: string) => {
+    const translator: Translator = translatorFor(language);
+
+    const said: (as: Translator) => Array<string> = (
+      as: Translator,
+    ): Array<string> => {
+      return [
+        ...[running, synced, partly].flatMap(
+          (change: MonitorTemplateChangeView): Array<string> => {
+            return [title(change, as), lineOf(change, as)];
+          },
+        ),
+        getMonitorTemplateChangeDescription({
+          translator: as,
+          view: synced,
+          phase: MonitorTemplateChangePhase.Finished,
+        }),
+        ...getMonitorTemplateChangeCounts({
+          translator: as,
+          view: partly,
+        }).slice(0, 2),
+      ];
+    };
+
+    const english: Array<string> = said(ENGLISH);
+
+    expect(
+      said(translator).filter((sentence: string, index: number): boolean => {
+        return sentence === english[index];
+      }),
+    ).toEqual([]);
   });
 });
 

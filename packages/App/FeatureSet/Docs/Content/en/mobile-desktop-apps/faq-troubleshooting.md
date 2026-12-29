@@ -136,6 +136,8 @@ Set the app's battery use to **Unrestricted** in Android's settings for OneUptim
 
 :::details Critical alerts do not ring through silent mode
 Open the app's **Settings**: the line under **Critical On-Call Alerts** says what is missing on that phone. Then check that the on-call rule that sent the page is set to **Critical alert**, not **Standard**, under **User Settings → How to Reach Me**. Each phone has its own switch.
+
+On Android, update the app too: up to version 1.8.0, a critical page stays silent on a phone set to vibrate or silent. A Samsung phone has to be on **Sound**, with **Do not disturb** for a quiet night: see [Ring through silent mode](/docs/mobile-desktop-apps/android-installation#ring-through-silent-mode).
 :::
 
 ### Desktop app

@@ -1,4 +1,8 @@
 import { StateSettingsPageCopy } from "./StateSettingsCopy";
+import type Label from "Common/Models/DatabaseModels/Label";
+import StateLabelsUtil, {
+  ONLY_FOR_LABELS_COLUMN,
+} from "Common/Utils/StateLabels";
 import {
   StateListBuiltIn,
   StateListDefinition,
@@ -96,6 +100,45 @@ export const getStateSettingsBuiltInColumnText: (data: {
   return (
     (builtIn ? data.copy.builtInColumn.byBuiltIn[builtIn.flag] : undefined) ||
     data.copy.builtInColumn.otherwise
+  );
+};
+
+/**
+ * The labels a state is only for, as the page read them: none for a state
+ * that is offered on every record, a built-in one among them.
+ */
+export const getStateSettingsOnlyForLabels: (item: unknown) => Array<Label> = (
+  item: unknown,
+): Array<Label> => {
+  if (
+    StateLabelsUtil.isBuiltInState(item) ||
+    StateLabelsUtil.getOnlyForLabelIds(item).length === 0
+  ) {
+    return [];
+  }
+
+  return (item as Record<string, unknown>)[
+    ONLY_FOR_LABELS_COLUMN
+  ] as Array<Label>;
+};
+
+/**
+ * Whether the page says which records each state is offered on: only once a
+ * state of it is for some labels alone. Where every state is offered on
+ * every record there is nothing to tell apart.
+ */
+export const showsWhereStatesAreOffered: (data: {
+  copy: StateSettingsPageCopy;
+  rows: Array<unknown>;
+}) => boolean = (data: {
+  copy: StateSettingsPageCopy;
+  rows: Array<unknown>;
+}): boolean => {
+  return (
+    Boolean(data.copy.onlyForLabels) &&
+    data.rows.some((row: unknown): boolean => {
+      return getStateSettingsOnlyForLabels(row).length > 0;
+    })
   );
 };
 

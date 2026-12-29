@@ -80,6 +80,24 @@ Tærskler læser det tal, tabellen viser, så en udnyttelsesmetrik, der sendes s
 
 Brug den til en opdeling i stedet for en tendens: de mest støjende værter, fejl pr. tjeneste, anmodninger pr. endpoint.
 
+### Værditilknytninger
+
+Et tal kan sige, hvad det betyder. Angiv under **Værditilknytninger**, i indstillingerne for en værdi eller en tabels kolonne, hvordan nogle af værdierne vises: `DOWN` i rødt ved 101, grønt fra 0 til 80 eller `UNKNOWN` i gråt, når der ikke kommer noget ind. Hver tilknytning gælder én af tre:
+
+- **Værdi**: ét tal eller én tekst, f.eks. 101 eller `failed`.
+- **Interval**: alle tal fra det ene til det andet, begge medregnet. Lad en ende stå tom, hvis der ikke er en grænse i den side.
+- **Ingen data**: der er slet ingen værdi.
+
+Giv den en tekst, en farve eller begge dele. Med en farve alene bliver tallet stående, i den farve. En tekst træder i tallets sted, medmindre du slår **Vis værdien ved siden af teksten** til. Ligesom tærskler læser tilknytninger det tal, widgetten viser, og en tilknytnings farve går forud for en tærskels.
+
+Passer to til den samme værdi, gælder den første på listen; træk dem i den rækkefølge, du vil have. Med intervaller fra 0 til 80 og fra 80 til 95 ligger en måling på 80 i det første.
+
+### Følg en monitor
+
+Et tal kan se fint ud, mens det, det måler, er nede. Vælg en monitor under **Monitorstatus**, i indstillingerne for en værdi eller et diagram, og widgetten siger det, så længe monitoren ikke er i drift. En værdi viser monitorens status, f.eks. »Offline«, i statussens farve med tallet ved siden af. Et diagram viser status ved siden af sin titel og beholder sine linjer. Når monitoren er i drift igen, skifter widgetten selv tilbage ved næste opdatering.
+
+Den, der ikke må se monitoren, ser widgetten uden status.
+
 ## Tekst, ur og HTML
 
 Disse widgets har ikke brug for nogen datakilde.
@@ -207,11 +225,11 @@ Brug dem til én side, der blander tilstanden af din infrastruktur med telemetri
 
 ### Network Map
 
-Dine netværkssites tegnet på verdenskortet, hvert fastgjort på sin egen breddegrad og længdegrad og farvet efter, hvordan det står til med det. Sites tæt på hinanden deler en markør med antallet skrevet indeni; en markør, der står for præcis ét site, åbner det site, når du klikker på den.
+Dine netværkssites tegnet på verdenskortet, hvert fastgjort på sin egen breddegrad og længdegrad og farvet efter, hvordan det står til med det. Sites tæt på hinanden deler en markør med antallet skrevet indeni. Peg på en markør for at læse, hvordan det står til med hvert af dens sites, det værste først. Klik på den for at åbne dens site eller, når den står for flere, for at vælge et på listen over dem. På et offentligt dashboard siger en markør det samme og åbner ingen side.
 
 En markør er rød, når et site i den er offline, ravgul, når intet er offline, men et er forringet, grøn, når alle sites i den, der har en status, er i drift, og grå, når intet af dem har en status endnu. Et site uden status ændrer aldrig en markørs farve: peg på markøren for at læse, hvor mange af dens sites der endnu ikke har en. Signaturforklaringen under kortet nævner farverne, og (i) i slutningen af den siger, hvornår en markør får hver af dem.
 
-Kortet indrammer sig selv om de sites, det har tegnet: et netværk inden for ét land fylder rammen med det land, og ét spredt over flere kontinenter åbner på hele verden. Der er ingen knapper til at zoome eller panorere: en dashboardflise er et billede, og siden Network Map under Network er der, hvor du går hierarkiet igennem.
+Kortet indrammer sig selv om de sites, det har tegnet: et netværk inden for ét land fylder rammen med det land, og ét spredt over flere kontinenter åbner på hele verden. Tæt nok på tegner det også grænserne mellem delstater og provinser. Der er ingen knapper til at zoome eller panorere: en dashboardflise er et billede, og siden Network Map under Network er der, hvor du zoomer ind og går hierarkiet igennem.
 
 Over kortet står, hvor mange sites der er offline, og hvor mange der er forringede, for en rød prik på to pixels blandt to hundrede grønne er ikke noget, nogen læser på dashboardafstand. Under det fortæller en dækningslinje, hvad kortet ikke viser: sites uden koordinater, og om rækkegrænsen blev nået.
 
@@ -234,7 +252,7 @@ Tallene er i den valuta, Omkostninger viser dem i: den, de fleste af dine konti 
 
 ## Eksterne datakilder
 
-Gruppen Eksterne datakilder tegner et **Diagram**, en **Værdi**, en **Måler** eller en **Tabel** ud fra et system, som OneUptime ikke ejer: Prometheus, PostgreSQL, MySQL, SQL Server, ClickHouse, Loki, Elasticsearch eller et hvilket som helst REST API. Du forbinder systemet én gang og skriver derefter hver widgets forespørgsel i systemets eget sprog. [Eksterne datakilder](/docs/dashboards/data-sources) viser hvordan.
+Gruppen Eksterne datakilder tegner et **Diagram**, en **Værdi**, en **Måler** eller en **Tabel** ud fra et system, som OneUptime ikke ejer: Prometheus, PostgreSQL, MySQL, SQL Server, ClickHouse, Loki, Elasticsearch eller et hvilket som helst REST API. Du forbinder systemet én gang og skriver derefter hver widgets forespørgsel i systemets eget sprog. [Eksterne datakilder](/docs/dashboards/data-sources) viser hvordan. En værdi og en tabel kan også have [værditilknytninger](#værditilknytninger), og en værdi og et diagram kan [følge en monitor](#følg-en-monitor).
 
 ## Sortering af lister og tabeller
 
@@ -269,6 +287,8 @@ Et [offentligt dashboard](/docs/dashboards/sharing) tegner de fleste widgets for
 
 - **Logdiagram**, **Spordiagram**, **Sportabel**, **Sikkerhedshændelser**, **Flow af sikkerhedshændelser**, **Tragt**, **Fastholdelse af brugere** og **Cloudomkostning** skriver på deres plads, at de ikke er tilgængelige på offentlige dashboards.
 - Widgets fra Eksterne datakilder viser deres data, når de læser **Dette projekts metrikker (PromQL)**, aldrig deres forespørgsler. En widget med en ekstern datakilde udelades helt fra et offentligt dashboard.
+- En widget, der [følger en monitor](#følg-en-monitor), viser besøgende navnet på og farven af status, så længe monitoren ikke er i drift, og ellers intet om monitoren.
+- En kolonne, der er skjult i en tabel fra gruppen Eksterne datakilder, sendes aldrig til besøgende, heller ikke når tabellen er sorteret efter den.
 
 ## Når en widget ikke kan vises
 

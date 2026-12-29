@@ -1040,6 +1040,54 @@
       "title": "Monitor Name Pattern"
     },
     {
+      "name": "monitorType",
+      "sqlType": "varchar",
+      "columnType": "Monitor Type",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateAlertLabelRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertLabelRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditAlertLabelRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Only trigger for alerts from monitors of this type (for example, SSL Certificate or Ping). Leave empty to trigger for alerts from any monitor type. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
+      "title": "Monitor Type"
+    },
+    {
       "name": "name",
       "sqlType": "varchar",
       "columnType": "Text",
@@ -1487,6 +1535,7 @@
     "alertDescriptionPattern",
     "monitorNamePattern",
     "monitorDescriptionPattern",
+    "monitorType",
     "labelsToAdd",
     "inheritLabelsFromMonitors",
     "inheritLabelsFromHosts",

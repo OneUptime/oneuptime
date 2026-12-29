@@ -71,6 +71,7 @@ jobs:
           - Kubernetes Agent eBPF E2E
           - Mobile Recorder Native Consumer Build
           - Mobile Recorder Test
+          - MobileApp Android Modules
           - MobileApp Test
           - Nginx Test
           - OpenAPI Spec Generation

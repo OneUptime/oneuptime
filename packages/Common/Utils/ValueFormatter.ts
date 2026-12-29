@@ -617,6 +617,28 @@ function formatPercent(value: number, step?: number): string {
 }
 
 /*
+ * How many decimals formatNumber keeps of a number it does not scale: fewer
+ * as it grows ("1.23", "12.3", "123"), and two significant figures below 1.
+ */
+function getNumberDecimals(value: number): number {
+  const absValue: number = Math.abs(value);
+
+  if (absValue === 0 || absValue >= 100) {
+    return 0;
+  }
+
+  if (absValue >= 10) {
+    return 1;
+  }
+
+  if (absValue >= 1) {
+    return 2;
+  }
+
+  return Math.min(20, 1 - Math.floor(Math.log10(absValue)));
+}
+
+/*
  * THE NUMBER IN THE READER'S LANGUAGE (#7094).
  *
  * The formatter writes its numbers the way English does - "73.40", "1.5K" -
@@ -1751,6 +1773,16 @@ export default class ValueFormatter {
     step: number | undefined,
   ): number | undefined {
     return getDecimalsForStep(step);
+  }
+
+  /*
+   * The figures after the point formatValue writes a number with: two for a
+   * percentage, fewer for any other as it grows. What a widget rounds a
+   * number to before it asks which of its rules the number on screen meets
+   * (a value mapping, issue #22006).
+   */
+  public static getShownDecimals(value: number, isPercent: boolean): number {
+    return isPercent ? 2 : getNumberDecimals(value);
   }
 
   /*
