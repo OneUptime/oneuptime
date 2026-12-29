@@ -23,8 +23,8 @@
  * them works.
  *
  * The images OneUptime ships (docker-compose.base.yml, config.example.env,
- * the chart's values.yaml) and the upgrade guide's "Supported versions"
- * (installation/upgrading) are held to this by
+ * the chart's values.yaml) and the upgrade guide's "Datastore versions" and
+ * "Supported versions" (installation/upgrading) are held to this by
  * packages/App/Tests/FeatureSet/Docs/SupportedDatastoreVersions.test.ts.
  *
  * Pure, with no Node or browser APIs.
