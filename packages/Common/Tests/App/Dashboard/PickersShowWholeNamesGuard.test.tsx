@@ -346,7 +346,12 @@ const PICKERS: Array<Picker> = [
   }),
   {
     name: "AffectedResourcesPicker",
-    picker: <AffectedResourcesPicker allowedTypes={["Host"]} />,
+    picker: (
+      <AffectedResourcesPicker
+        resourceTypes={["Host"]}
+        onChange={(): void => {}}
+      />
+    ),
     open: (): void => {
       fireEvent.focus(combobox());
     },
