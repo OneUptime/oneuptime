@@ -261,6 +261,7 @@ Niets op de locatie meldt een status: het pollen van haar apparaten staat uit of
 
 :::cards
 - [Netwerkapparaat-monitor](/docs/monitor/network-device-monitor): Voeg de apparaten die aan deze locaties hangen toe, poll ze en waarschuw erop.
+- [Apparaten per locatie in grafieken](/docs/monitor/network-device-monitor#apparaten-per-locatie-in-grafieken): Vergelijk latentie, pakketverlies of poortverkeer tussen je locaties.
 - [Netwerkverkeer](/docs/monitor/network-traffic): Bekijk het verkeer van een locatie uit de flowrecords van haar apparaten.
 - [Inventaris](/docs/inventory/overview): Netwerkapparaten naast al je andere assets.
 :::

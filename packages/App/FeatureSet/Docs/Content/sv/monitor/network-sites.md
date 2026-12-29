@@ -261,6 +261,7 @@ Inget på platsen rapporterar en status: dess enheter har avsökningen avstängd
 
 :::cards
 - [Nätverksenhets-övervakning](/docs/monitor/network-device-monitor): Lägg till, avsök och varna för de enheter som kopplas till de här platserna.
+- [Enheter per plats i diagram](/docs/monitor/network-device-monitor#enheter-per-plats-i-diagram): Jämför latens, paketförlust eller porttrafik mellan dina platser.
 - [Nätverkstrafik](/docs/monitor/network-traffic): Se en plats trafik utifrån dess enheters flödesposter.
 - [Inventarium](/docs/inventory/overview): Nätverksenheter bredvid alla dina andra tillgångar.
 :::

@@ -261,6 +261,7 @@ Ingenting på lokasjonen rapporterer en status: enhetene har pollingen slått av
 
 :::cards
 - [Monitor for nettverksenhet](/docs/monitor/network-device-monitor): Legg til, poll og varsle om enhetene som knyttes til disse lokasjonene.
+- [Enheter etter lokasjon i diagrammer](/docs/monitor/network-device-monitor#enheter-etter-lokasjon-i-diagrammer): Sammenlign ventetid, pakketap eller porttrafikk på tvers av lokasjonene dine.
 - [Nettverkstrafikk](/docs/monitor/network-traffic): Se en lokasjons trafikk ut fra enhetenes flytposter.
 - [Inventar](/docs/inventory/overview): Nettverksenheter ved siden av alle de andre ressursene dine.
 :::

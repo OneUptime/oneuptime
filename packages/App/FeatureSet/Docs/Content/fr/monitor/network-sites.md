@@ -261,6 +261,7 @@ Plus rien sur le site ne rapporte de statut : ses équipements ont leur interrog
 
 :::cards
 - [Surveillance des équipements réseau](/docs/monitor/network-device-monitor): Ajouter, interroger et alerter sur les équipements rattachés à ces sites.
+- [Les équipements par site dans les graphiques](/docs/monitor/network-device-monitor#les-équipements-par-site-dans-les-graphiques): Comparer la latence, la perte de paquets ou le trafic des ports entre vos sites.
 - [Trafic réseau](/docs/monitor/network-traffic): Voir le trafic d'un site grâce aux enregistrements de flux de ses équipements.
 - [Inventaire](/docs/inventory/overview): Les équipements réseau aux côtés de tous vos autres actifs.
 :::
