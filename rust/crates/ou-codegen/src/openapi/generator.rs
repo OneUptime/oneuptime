@@ -14,7 +14,10 @@ use std::collections::BTreeMap;
 use super::columns::{
     ch_column_schema, pg_column_schema, pg_list_schema, shared_column_schemas, Way,
 };
-use super::filters::{ch_query_filter, filter_and_sort_schemas, pg_query_filter};
+use super::filters::{
+    ch_query_filter, filter_and_sort_schemas, is_protected_column, is_unfilterable_column,
+    pg_query_filter,
+};
 use super::*;
 
 /// What refers to the schema `name`.
@@ -509,9 +512,11 @@ fn insert_pg_model_schemas(
             read_props.insert(name(), answered.clone());
             created_props.insert(name(), answered);
             if is_documented_column(table, col) {
-                query_props.insert(name(), named(pg_query_filter(col)));
+                if !is_unfilterable_column(table, col) {
+                    query_props.insert(name(), named(pg_query_filter(col)));
+                }
                 select_props.insert(name(), serde_json::json!({ "type": "boolean" }));
-                if col.is_sortable() {
+                if col.is_sortable() && !is_protected_column(col) {
                     sort_props.insert(name(), sort_order.clone());
                 }
             }

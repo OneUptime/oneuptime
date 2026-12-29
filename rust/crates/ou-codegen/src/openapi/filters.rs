@@ -3,7 +3,9 @@
 //! the description can write all of them. `tests/answers_as_described.rs` asks the API each.
 
 use super::columns::{EXAMPLE_ID, EXAMPLE_TELEMETRY_TIME};
-use ou_schema_ir::{ChColumnDescriptor, PgColumnDescriptor, QueryOperatorFamily};
+use ou_schema_ir::{
+    ChColumnDescriptor, PgColumnDescriptor, PgTableDescriptor, QueryOperatorFamily,
+};
 use serde_json::{json, Value};
 use std::iter;
 
@@ -247,8 +249,47 @@ fn order_of_a_record_field() -> Value {
     })
 }
 
+/// Whether nobody may compare or sort by `col`, matching `ou-db-pg`'s `is_protected`: a secret,
+/// or a value stored encrypted, hashed, or shown once.
+pub(super) fn is_protected_column(col: &PgColumnDescriptor) -> bool {
+    col.secret || col.hashed || col.encrypted || col.shown_once
+}
+
+/// Whether no non-root caller may filter on `col` in any way (not even `IsNull` / `NotNull`),
+/// matching `ou-db-pg`'s `is_unfilterable_secret_column`.
+pub(super) fn is_unfilterable_column(table: &PgTableDescriptor, col: &PgColumnDescriptor) -> bool {
+    if table.table_name == "UserTotpAuth" && col.name == "twoFactorOtpUrl" {
+        return true;
+    }
+    if !col.read_permissions().is_empty() {
+        return false;
+    }
+    if col.is_kept_as_a_hash()
+        || col.shown_once
+        || matches!(col.name, "passwordSalt" | "masterPasswordSalt")
+    {
+        return true;
+    }
+    if col.encrypted || !col.secret {
+        return false;
+    }
+    !table.read_permissions().is_empty()
+        || matches!(
+            (table.table_name, col.name),
+            ("EmailVerificationToken", "token")
+                | ("EnterpriseLicenseAccessLink", "tokenHash")
+                | ("InstanceTokenSigningKey", "signingKey")
+        )
+}
+
 /// The name of the filter of a column of a database record.
+///
+/// Protected columns (secrets, hashes, encrypted values, shown-once values) only accept
+/// presence checks (`IsNull` / `NotNull`) in the API.
 pub(super) fn pg_query_filter(col: &PgColumnDescriptor) -> &'static str {
+    if is_protected_column(col) {
+        return "QueryFilterPresence";
+    }
     match col.column_type {
         Some("Boolean") => "QueryFilterBoolean",
         Some("Date") => "QueryFilterDate",
