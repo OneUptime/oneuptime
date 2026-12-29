@@ -182,12 +182,7 @@ fn refused(status: u16, code: &str, message: &str) -> HttpResponse {
 
 /// Security Hub, that gives `answers` one after the other, and then nothing found.
 fn endpoint(answers: Vec<HttpResponse>) -> Arc<FakeApi> {
-    FakeApi::new(move |_, before| {
-        Ok(answers
-            .get(before)
-            .cloned()
-            .unwrap_or_else(|| nothing_found()))
-    })
+    FakeApi::new(move |_, before| Ok(answers.get(before).cloned().unwrap_or_else(nothing_found)))
 }
 
 fn statuses(tested: &TestResult) -> Vec<CheckStatus> {

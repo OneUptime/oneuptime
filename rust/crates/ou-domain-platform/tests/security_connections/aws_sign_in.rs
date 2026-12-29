@@ -476,11 +476,13 @@ async fn a_test_names_the_step_that_failed_and_what_to_change() -> TestResult {
     assert_eq!(outcome(&steps), NOT_LET_IN, "{steps:?}");
     let step = failed(&steps);
     assert!(
-        step.message.contains(&format!(
-            "user/{KEY_ID} is not authorized to perform: sts:AssumeRole on resource: {ROLE}"
+        step.message.ends_with(&format!(
+            "is not authorized to perform: sts:AssumeRole on resource: {ROLE}"
         )),
         "{step:?}"
     );
+    // This STS calls a user by the key's ID, which is told to nobody.
+    assert!(!step.message.contains(KEY_ID), "{step:?}");
     assert!(step.remediation.contains("sts:AssumeRole"), "{step:?}");
     assert!(step.remediation.contains(&external_id(project)), "{step:?}");
 
@@ -606,14 +608,14 @@ async fn polls_go_on_with_a_session_of_their_own_connection_until_it_ends() -> T
             "ASIAROLESESSION0001"
         ]
     );
-    // The role was checked once for both.
+    // The role was checked once for each: what one connection found lets no other in.
     let checks = aws
         .sts
         .asked()
         .iter()
         .filter(|asked| asked.is_check)
         .count();
-    assert_eq!(checks, 1);
+    assert_eq!(checks, 2);
 
     // The same finding, which each poll read, is one event of each connection.
     let row = aws.server.connection(first).await?;
@@ -663,10 +665,16 @@ async fn turning_the_setting_off_ends_what_was_saved_before() -> TestResult {
         (text(&run, "status"), text(&run, "error")),
         ("failed", told)
     );
-    let failed_steps = steps_of(&run["result"]);
-    let step = failed(&failed_steps);
-    assert_eq!(step.key, "authentication");
-    assert!(step.remediation.contains(ALLOWED.0), "{step:?}");
+    // A run keeps what stopped it under the name of the step that failed.
+    let mut checks = run["result"]["checks"].as_array().into_iter().flatten();
+    let failure = checks
+        .find(|check| text(check, "key") == "failure")
+        .ok_or("the run keeps no failure")?;
+    assert_eq!(text(failure, "name"), "Authenticate with AWS");
+    assert!(
+        text(failure, "remediation").contains(ALLOWED.0),
+        "{failure}"
+    );
     let row = off.server.connection(connection).await?;
     assert_eq!(text(&row, "lastError"), told);
     assert!(off.hub.requests().is_empty());
@@ -710,6 +718,7 @@ async fn a_form_is_told_what_a_role_of_its_project_has_to_trust() -> TestResult 
     }
 
     // Allowed, but nobody at AWS knows the server: no principal to trust.
+    server.deps = server.deps.clone().with_billing_enabled(false);
     let aws = Aws::over(server, &[ALLOWED], no_identity()).await?;
     let project_text = project.to_string();
     let headers = member_headers(&user, &project_text, "ProjectOwner");
