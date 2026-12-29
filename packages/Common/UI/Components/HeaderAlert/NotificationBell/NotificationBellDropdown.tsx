@@ -167,13 +167,15 @@ const NotificationBellDropdown: (props: ComponentProps) => ReactElement = (
     /*
      * Wide enough for "3 Unacknowledged Incidents" on one line, and never
      * wider than the screen, where NotificationBell's LayeredPopover keeps
-     * it clear of both edges.
+     * it clear of both edges. Tall enough for every kind of work that waits
+     * for the reader and for others; it scrolls past that, and in a window
+     * that has less room (LayeredPopover).
      */
     <div
       ref={dropdownRef}
       data-testid="notification-bell-dropdown"
       onKeyDown={handleKeyDown}
-      className="flex flex-col w-80 max-w-[calc(100vw-1rem)] rounded-xl bg-white shadow-lg ring-1 ring-gray-200 max-h-96 overflow-hidden ou-animate-menu-in"
+      className="flex flex-col w-80 max-w-[calc(100vw-1rem)] rounded-xl bg-white shadow-lg ring-1 ring-gray-200 max-h-[38rem] overflow-hidden ou-animate-menu-in"
     >
       <div className="flex-shrink-0 px-4 py-2.5 border-b border-gray-100">
         <span className="text-sm font-semibold text-gray-900">
