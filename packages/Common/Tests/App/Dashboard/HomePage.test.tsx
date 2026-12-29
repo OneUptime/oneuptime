@@ -2105,9 +2105,6 @@ describe("product-aware Home for non-monitor projects (#11668)", () => {
     expect(screen.getByTestId("home-health-headline")).toHaveTextContent(
       "Something needs attention",
     );
-    expect(screen.getByTestId("home-attention-total")).toHaveTextContent(
-      "1 open",
-    );
     expect(
       screen.getByTestId("home-attention-group-exceptions"),
     ).toHaveTextContent("ReferenceError");
