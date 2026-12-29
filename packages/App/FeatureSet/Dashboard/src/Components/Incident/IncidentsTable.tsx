@@ -66,6 +66,7 @@ import Includes from "Common/Types/BaseDatabase/Includes";
 import buildAffectedResourcesFacet from "../AffectedResources/buildAffectedResourcesFacet";
 import buildStatusPageScopeFacet from "./buildStatusPageScopeFacet";
 import useCustomFieldFacets from "../CustomFields/useCustomFieldFacets";
+import useRememberedFilters from "Common/UI/Hooks/useRememberedFilters";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -110,6 +111,12 @@ export interface ComponentProps {
   description?: string | undefined;
   disableCreate?: boolean | undefined;
   saveFilterProps?: SaveFilterProps | undefined;
+  /*
+   * The page is where this list lives: it opens with the filters its reader
+   * last set on it (useRememberedFilters). Not a record's own tab, whose
+   * list is about that record.
+   */
+  remembersFilters?: boolean | undefined;
   /*
    * The record whose Incidents tab this is - a monitor, a host, a cluster:
    * Declare Incident and Create from Template open the create page with it
@@ -430,6 +437,11 @@ const IncidentsTable: FunctionComponent<ComponentProps> = (
    */
   const tableUrlStateKey: string =
     props.saveFilterProps?.tableId || INCIDENTS_LIST_URL_STATE_KEY;
+
+  // Before anything below reads the list's filters from its address.
+  useRememberedFilters(
+    props.remembersFilters ? { listKey: tableUrlStateKey } : null,
+  );
 
   const {
     getOwnersForResource,

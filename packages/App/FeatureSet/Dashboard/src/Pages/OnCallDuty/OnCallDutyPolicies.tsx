@@ -36,6 +36,7 @@ import OnCallDutyPolicyCustomField from "Common/Models/DatabaseModels/OnCallDuty
 import useCustomFieldFacets from "../../Components/CustomFields/useCustomFieldFacets";
 import OnCallDutyPolicyOwnerTeam from "Common/Models/DatabaseModels/OnCallDutyPolicyOwnerTeam";
 import OnCallDutyPolicyOwnerUser from "Common/Models/DatabaseModels/OnCallDutyPolicyOwnerUser";
+import useRememberedFilters from "Common/UI/Hooks/useRememberedFilters";
 import React, {
   Fragment,
   FunctionComponent,
@@ -139,6 +140,9 @@ const OnCallDutyPage: FunctionComponent<
     useCustomFieldFacets({
       customFieldsModelType: OnCallDutyPolicyCustomField,
     });
+
+  // The list opens with the filters its reader last set on it (#16266).
+  useRememberedFilters({ listKey: "on-call-policies-table" });
 
   const {
     getOwnersForResource,

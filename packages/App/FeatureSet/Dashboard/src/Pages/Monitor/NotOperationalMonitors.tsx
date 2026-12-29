@@ -14,6 +14,7 @@ const NotOperationalMonitors: FunctionComponent<
 > = (): ReactElement => {
   return (
     <MonitorTable
+      remembersFilters={true}
       query={{
         projectId: ProjectUtil.getCurrentProjectId()!,
         ...NotOperationalMonitorQuery.getQuery(

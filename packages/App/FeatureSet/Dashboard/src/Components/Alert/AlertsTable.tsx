@@ -62,6 +62,7 @@ import {
 import Includes from "Common/Types/BaseDatabase/Includes";
 import IsNull from "Common/Types/BaseDatabase/IsNull";
 import NotNull from "Common/Types/BaseDatabase/NotNull";
+import useRememberedFilters from "Common/UI/Hooks/useRememberedFilters";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -112,6 +113,12 @@ export interface ComponentProps {
   title?: string | undefined;
   description?: string | undefined;
   saveFilterProps?: SaveFilterProps | undefined;
+  /*
+   * The page is where this list lives: it opens with the filters its reader
+   * last set on it (useRememberedFilters). Not a record's own tab, whose
+   * list is about that record.
+   */
+  remembersFilters?: boolean | undefined;
   disableCreate?: boolean | undefined;
   /*
    * The record whose Alerts tab this is - a monitor, a host, a cluster:
@@ -607,6 +614,11 @@ const AlertsTable: FunctionComponent<ComponentProps> = (
    */
   const tableUrlStateKey: string =
     props.saveFilterProps?.tableId || ALERTS_LIST_URL_STATE_KEY;
+
+  // Before anything below reads the list's filters from its address.
+  useRememberedFilters(
+    props.remembersFilters ? { listKey: tableUrlStateKey } : null,
+  );
 
   /*
    * One chip per custom field this project has defined, appended after the
