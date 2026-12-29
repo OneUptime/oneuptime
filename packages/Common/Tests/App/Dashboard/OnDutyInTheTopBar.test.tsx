@@ -310,12 +310,12 @@ describe("the on-duty pill", () => {
     ).not.toHaveTextContent(/on duty/i);
   });
 
-  test("has its words from a laptop up, and is its icon alone on a phone and a tablet, still read out", async () => {
+  test("has its words from 1280px, and is its icon alone in a narrower bar, still read out", async () => {
     getMock.mockResolvedValue(onDuty({ escalationRulesByUser: [POLICY_A] }));
     await draw(header(project(PROJECT_A)));
 
     expect(screen.getByRole("link", { name: "On duty" })).toBe(pill());
-    expect(screen.getByText("On duty")).toHaveClass("max-lg:sr-only");
+    expect(screen.getByText("On duty")).toHaveClass("max-xl:sr-only");
     expect(screen.getByText("On duty")).not.toHaveClass("sr-only");
   });
 

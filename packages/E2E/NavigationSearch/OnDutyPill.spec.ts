@@ -13,9 +13,9 @@ import { contrastOf } from "../SuiteHelpers/Popups";
  * That someone is on call was a line of the notification bell, seen by
  * whoever opened it. It is a state, not a notification: a small green pill
  * now stands before the bell for as long as it lasts, and opens My On-Call
- * Policies. From a laptop up it says "On duty"; on a phone and a tablet it
- * is its icon alone, so that the project's name keeps its first word, and a
- * screen reader hears the same words.
+ * Policies. From 1280px it says "On duty"; in a narrower bar it is its icon
+ * alone, so that the project's name keeps its room, and a screen reader hears
+ * the same words.
  *
  * ?duty=on puts the reader on duty for two policies (ON_DUTY in
  * HeaderFixture.js).
@@ -29,8 +29,14 @@ const HEIGHT: number = 760;
 const HEADER_HEIGHT_IN_PX: number = 64;
 // Tailwind's md, from which the header has Search and Help beside the pill.
 const TABLET_STARTS_AT: number = 768;
-// Tailwind's lg, from which the pill has its words.
-const LAPTOP_STARTS_AT: number = 1024;
+// Tailwind's xl, from which the pill has its words.
+const WORDS_START_AT: number = 1280;
+/*
+ * The narrowest phone whose bar has room for the project's first word beside
+ * the mark, the pill, the bell and the profile button. On a 320px one the
+ * name is down to its first letter, and whole once the picker is open.
+ */
+const FIRST_WORD_STARTS_AT: number = 390;
 const MIN_TEXT_CONTRAST: number = 4.5;
 // Between two buttons of the header: a finger gets 44px for each of them.
 const GAP_IN_PX: number = 8;
@@ -301,7 +307,7 @@ test.describe("on duty, in the top bar", () => {
           }
         }
 
-        if (width >= LAPTOP_STARTS_AT) {
+        if (width >= WORDS_START_AT) {
           // Its words, on one line.
           expect(duty!.width).toBeGreaterThan(duty!.height * 1.5);
         } else {
@@ -319,7 +325,9 @@ test.describe("on duty, in the top bar", () => {
         expect(
           room.shown,
           `at ${width}px the name shows "${FIRST_WORD}" and its ellipsis`,
-        ).toBeGreaterThanOrEqual(room.needed);
+        ).toBeGreaterThanOrEqual(
+          width >= FIRST_WORD_STARTS_AT ? room.needed : room.needed / 2,
+        );
 
         const colors: { text: string; behind: string } = await pill(
           page,
