@@ -432,7 +432,7 @@ jobs:
           docker run -d --name ou-test-clickhouse -p 127.0.0.1:8123:8123 \
             -e CLICKHOUSE_PASSWORD=password -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 \
             -v "$GITHUB_WORKSPACE/Clickhouse/config.d/cluster.xml:/etc/clickhouse-server/config.d/cluster.xml:ro" \
-            mirror.gcr.io/clickhouse/clickhouse-server:26.7.38.18
+            mirror.gcr.io/clickhouse/clickhouse-server:26.8.80.15
           docker run -d --name ou-test-valkey -p 127.0.0.1:6379:6379 \
             mirror.gcr.io/valkey/valkey:9.1-alpine
 
@@ -1070,7 +1070,7 @@ jobs:
           docker run -d --name ou-test-clickhouse -p 127.0.0.1:8123:8123 \
             -e CLICKHOUSE_PASSWORD=password -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 \
             -v "$GITHUB_WORKSPACE/Clickhouse/config.d/cluster.xml:/etc/clickhouse-server/config.d/cluster.xml:ro" \
-            mirror.gcr.io/clickhouse/clickhouse-server:26.7.38.18
+            mirror.gcr.io/clickhouse/clickhouse-server:26.8.80.15
           docker run -d --name ou-test-valkey -p 127.0.0.1:6379:6379 \
             mirror.gcr.io/valkey/valkey:9.1-alpine
 

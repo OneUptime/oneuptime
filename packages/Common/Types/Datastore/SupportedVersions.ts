@@ -17,7 +17,7 @@
  * OneUptime Health compares the version each datastore says it runs with
  * this (InstallationHealth/DatastoreVersionHealth). A version is compared
  * by its first `precision` numbers: PostgreSQL by its major version (15,
- * 17), ClickHouse by its year and month (26.7), Valkey by its major and
+ * 17), ClickHouse by its year and month (26.8), Valkey by its major and
  * minor (9.1). A Redis or another cache that speaks Valkey's protocol in
  * its place says no Valkey version, and is held to nothing here: any of
  * them works.
@@ -44,7 +44,7 @@ export interface DatastoreEndOfLife {
 
 export interface DatastoreSupport {
   datastore: Datastore;
-  // How many of a version's numbers compare: 1 for "15", 2 for "26.7".
+  // How many of a version's numbers compare: 1 for "15", 2 for "26.8".
   precision: number;
   minimum: string;
   newestTested: string;
@@ -80,9 +80,17 @@ export const SUPPORTED_DATASTORE_VERSIONS: ReadonlyArray<DatastoreSupport> = [
     datastore: Datastore.ClickHouse,
     precision: 2,
     minimum: "26.7",
-    newestTested: "26.7",
-    recommended: "26.7",
-    endOfLife: [],
+    newestTested: "26.8",
+    recommended: "26.8",
+    /*
+     * ClickHouse publishes no dates ahead: it fixes its three newest versions,
+     * and one with long-term support, as 26.8 is, for a year. 26.7 left its
+     * list (https://github.com/ClickHouse/ClickHouse/blob/master/SECURITY.md)
+     * on this day, with the release of 26.10. 26.8 came out on 30 August 2026:
+     * its day goes here together with the version to move to after it, as a
+     * warning before that would have none to name.
+     */
+    endOfLife: [{ version: "26.7", date: "2026-10-24" }],
   },
   {
     datastore: Datastore.Valkey,
@@ -109,7 +117,7 @@ export default class SupportedVersionsUtil {
 
   /*
    * The numbers a version starts with, or null when it starts with none:
-   * "15.10 (Debian 15.10-1.pgdg120+1)", "26.7.38.18", "9.1.0".
+   * "15.10 (Debian 15.10-1.pgdg120+1)", "26.8.80.15", "9.1.0".
    */
   public static parse(version: unknown): Array<number> | null {
     if (typeof version !== "string") {
@@ -129,7 +137,7 @@ export default class SupportedVersionsUtil {
 
   /*
    * A version as it compares for `datastore`: its first `precision`
-   * numbers, "15" or "26.7". Null when it is no version.
+   * numbers, "15" or "26.8". Null when it is no version.
    */
   public static getComparable(
     datastore: Datastore,

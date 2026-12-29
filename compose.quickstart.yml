@@ -1002,7 +1002,7 @@ services:
   # <<< Services written by Scripts/Install/GenerateQuickstart.js.
 
   clickhouse:
-    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}clickhouse/clickhouse-server:26.7.38.18
+    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}clickhouse/clickhouse-server:26.8.80.15
     restart: always
     stop_grace_period: 60s
     networks:

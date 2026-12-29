@@ -1320,12 +1320,12 @@ clickhouse:
     # Pin the ClickHouse version. Do NOT use `latest`: new releases can add
     # stricter schema validation (26.7 rejects AggregatingMergeTree dimensions
     # outside the sort key unless they are modeled as aggregate measures).
-    # Keep this aligned with docker-compose.base.yml and production.
+    # 26.8 is the line ClickHouse supports for the longest, and the one
+    # docker-compose.base.yml runs: move both together.
     # Pinned to the patch: ClickHouse builds its time zone data into the
-    # server and cuts charts' days in the reader's zone with it. 26.7.1 to
-    # 26.7.12 carry tzdata 2025a, without British Columbia's permanent UTC-7
-    # (#9999), and a node that pulled "26.7" early kept it (IfNotPresent).
-    tag: "26.7.38.18"
+    # server and cuts charts' days in the reader's zone with it, and a node
+    # keeps the image it once pulled for a line's tag (IfNotPresent, #9999).
+    tag: "26.8.80.15"
     pullPolicy: IfNotPresent
   service:
     type: ClusterIP
@@ -1634,7 +1634,7 @@ clickhouseOperator:
     # same patch as clickhouse.image above, for its time zone data.
     image:
       repository: clickhouse/clickhouse-server
-      tag: "26.7.38.18"
+      tag: "26.8.80.15"
       pullPolicy: IfNotPresent
     # Cluster topology. shardsCount distributes data; replicasCount adds copies for
     # HA. replicasCount > 1 requires a coordinator — keeper.enabled (below) provides
@@ -1875,7 +1875,7 @@ clickhouseOperator:
       image:
         repository: clickhouse/clickhouse-keeper
         # Keep Keeper aligned with the ClickHouse server version pinned above.
-        tag: "26.7.38.18-alpine"
+        tag: "26.8.80.15-alpine"
         pullPolicy: IfNotPresent
       # Each replica's volume. Once installed, the StatefulSet keeps the
       # storage class and size its volumes were created with: a bigger size
