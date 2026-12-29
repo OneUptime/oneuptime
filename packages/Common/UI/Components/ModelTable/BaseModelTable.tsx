@@ -40,6 +40,7 @@ import Select from "../../../Types/BaseDatabase/Select";
 import { Logger } from "../../Utils/Logger";
 import Navigation from "../../Utils/Navigation";
 import { openDocumentationLink } from "../../Utils/DocsLinkEvents";
+import RememberedFilters from "../../Utils/RememberedFilters";
 import TableFilterUrlState from "../../Utils/TableFilterUrlState";
 import CreateFormAddress from "../../Utils/CreateFormAddress";
 import TableViewUrlState, {
@@ -1282,6 +1283,44 @@ export const getEntityFilterHeldValues: (rawValue: unknown) => Array<string> = (
 };
 
 /*
+ * The same filter without some of the records it holds, or nothing when it
+ * holds no other: for one remembered from another day (#16266), whose
+ * records can be gone since.
+ */
+export const getEntityFilterWithout: (
+  rawValue: unknown,
+  values: ReadonlyArray<string>,
+) => unknown = (rawValue: unknown, values: ReadonlyArray<string>): unknown => {
+  const left: Array<string> = getEntityFilterHeldValues(rawValue).filter(
+    (value: string): boolean => {
+      return !values.includes(value);
+    },
+  );
+
+  if (left.length === 0) {
+    return undefined;
+  }
+
+  if (rawValue instanceof Includes) {
+    return new Includes(left);
+  }
+
+  if (rawValue instanceof IncludesAll) {
+    return new IncludesAll(left);
+  }
+
+  if (rawValue instanceof IncludesNone) {
+    return new IncludesNone(left);
+  }
+
+  if (rawValue instanceof IncludesNoneOrNull) {
+    return new IncludesNoneOrNull(left);
+  }
+
+  return left;
+};
+
+/*
  * The choices a filter that searches the server offers beside the records
  * it finds (#10764): the options it was handed - a value no record holds,
  * such as the "Unknown Service" telemetry that named no service is filed
@@ -2422,6 +2461,21 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
       ),
     };
   }, []);
+
+  /*
+   * Set by a change of the filters made by hand - in the Filter dialog, on a
+   * chip, by a saved view - until the change is in the address.
+   */
+  const isFilterChangedByHandRef: MutableRefObject<boolean> =
+    React.useRef<boolean>(false);
+
+  /*
+   * Whether the filters are still what the reader left another day (#16266),
+   * not a link's or a saved view's: a record they name that is gone since is
+   * then taken out of them, once looked up (heldFilterOptions).
+   */
+  const isFilterRememberedRef: MutableRefObject<boolean> =
+    React.useRef<boolean>(RememberedFilters.isRestored(urlStateKey));
 
   // Surfaces two tables on one page accidentally sharing a URL namespace.
   useEffect(() => {
@@ -4473,6 +4527,8 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
             }
           }}
           onViewChange={async (tableView: TableView | null) => {
+            isFilterChangedByHandRef.current = true;
+            isFilterRememberedRef.current = false;
             setTableView(tableView);
             setPendingTableViewId(undefined);
 
@@ -5447,7 +5503,9 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
    * reader's reach, so its chip reads "Owner is Payments", never a raw id
    * or nothing at all. A value no record answers to any more reads "No
    * longer available": the filter still applies, as it was saved, until it
-   * is taken out. By filter key, then by value (an id lower-cased).
+   * is taken out. Only one remembered from another day goes by itself:
+   * nobody asked for it today, and it would hide what there is. By filter
+   * key, then by value (an id lower-cased).
    */
   const [heldFilterOptions, setHeldFilterOptions] = useState<
     Record<string, Record<string, DropdownOption>>
@@ -5522,6 +5580,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
 
     (async () => {
       const named: Record<string, Record<string, DropdownOption>> = {};
+      const gone: Record<string, Array<string>> = {};
 
       for (const read of reads) {
         const isIdColumn: boolean = read.search.valueField === "_id";
@@ -5543,6 +5602,10 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
           for (const value of read.values) {
             const lookup: string = isIdColumn ? value.toLowerCase() : value;
             const record: BaseModel | undefined = byValue.get(lookup);
+
+            if (!record) {
+              gone[read.key] = [...(gone[read.key] || []), value];
+            }
 
             options[lookup] = record
               ? // The value as the filter holds it, so its picker finds it.
@@ -5580,6 +5643,20 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
           return next;
         },
       );
+
+      if (isFilterRememberedRef.current && Object.keys(gone).length > 0) {
+        const next: Dictionary<unknown> = { ...filterData };
+
+        for (const [key, values] of Object.entries(gone)) {
+          next[key] = getEntityFilterWithout(next[key], values);
+
+          if (next[key] === undefined) {
+            delete next[key];
+          }
+        }
+
+        onFilterChanged(next as FilterData<TBaseModel>);
+      }
     })();
 
     return () => {
@@ -5639,6 +5716,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
   const onFilterChanged: OnFilterChangedFunction = (
     filterData: FilterData<TBaseModel>,
   ): void => {
+    isFilterChangedByHandRef.current = true;
     setFilterData(filterData);
     setCurrentPageNumber(1);
 
@@ -5680,6 +5758,12 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
         },
       ),
     });
+
+    // In the address: a page that remembers its list's filters keeps them.
+    if (isFilterChangedByHandRef.current) {
+      isFilterChangedByHandRef.current = false;
+      RememberedFilters.remember(urlStateKey);
+    }
   }, [
     urlStateKey,
     filterData,

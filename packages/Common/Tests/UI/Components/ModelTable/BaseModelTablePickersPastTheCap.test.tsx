@@ -61,7 +61,10 @@ import BaseModelTable, {
   BaseTableCallbacks,
   ComponentProps as BaseModelTableProps,
   TABLE_LABEL_SUGGESTIONS_SHOWN,
+  getEntityFilterHeldValues,
+  getEntityFilterWithout,
 } from "../../../../UI/Components/ModelTable/BaseModelTable";
+import RememberedFilters from "../../../../UI/Utils/RememberedFilters";
 import TableFilterUrlState from "../../../../UI/Utils/TableFilterUrlState";
 import Filter from "../../../../UI/Components/ModelFilter/Filter";
 import FieldType from "../../../../UI/Components/Types/FieldType";
@@ -69,6 +72,9 @@ import Label from "../../../../Models/DatabaseModels/Label";
 import Monitor from "../../../../Models/DatabaseModels/Monitor";
 import Team from "../../../../Models/DatabaseModels/Team";
 import Includes from "../../../../Types/BaseDatabase/Includes";
+import IncludesAll from "../../../../Types/BaseDatabase/IncludesAll";
+import IncludesNone from "../../../../Types/BaseDatabase/IncludesNone";
+import IncludesNoneOrNull from "../../../../Types/BaseDatabase/IncludesNoneOrNull";
 import ListResult from "../../../../Types/BaseDatabase/ListResult";
 import Search from "../../../../Types/BaseDatabase/Search";
 import { LIMIT_PER_PROJECT } from "../../../../Types/Database/LimitMax";
@@ -450,6 +456,103 @@ describe("an entity filter restored from a link", () => {
  * holds - never read by its id (it would read as gone). A filter that
  * marks archived records reads each one's archive switch.
  */
+/*
+ * A list that opened with the filters its reader left another day (#16266):
+ * what a link holds is kept for its reader to see, but nobody asked today
+ * for a team that is gone, and it would hide what there is.
+ */
+describe("an entity filter the list remembered from another day", () => {
+  let remembered: Array<unknown> = [];
+
+  beforeEach(() => {
+    remembered = [];
+    jest.spyOn(RememberedFilters, "isRestored").mockReturnValue(true);
+    jest
+      .spyOn(RememberedFilters, "remember")
+      .mockImplementation((listKey: string | undefined): void => {
+        remembered.push(TableFilterUrlState.read(listKey!, "filter"));
+      });
+  });
+
+  function openRemembering(teamIds: Array<string>): void {
+    TableFilterUrlState.write("monitors-table", "filter", {
+      ownerTeams: teamIds,
+    });
+    renderTable([OWNER_TEAMS_FILTER]);
+  }
+
+  test("a team deleted since is taken out, and the rest is remembered from now on", async () => {
+    openRemembering([LATE_TEAM_ID, DELETED_TEAM_ID]);
+
+    await waitFor(() => {
+      expect(appliedChips()).toBe("Owner Team is WB1500KSK on-site");
+    });
+    await waitFor(() => {
+      expect((lastRowQuery()["ownerTeams"] as Includes).values).toEqual([
+        LATE_TEAM_ID,
+      ]);
+    });
+    expect(remembered).toEqual([{ ownerTeams: [LATE_TEAM_ID] }]);
+  });
+
+  test("with none of its teams left, the filter is gone and the whole list is there", async () => {
+    openRemembering([DELETED_TEAM_ID]);
+
+    await waitFor(() => {
+      expect(appliedChips()).toBe("");
+    });
+    await waitFor(() => {
+      expect(lastRowQuery()["ownerTeams"]).toBeUndefined();
+    });
+    expect(remembered).toEqual([null]);
+  });
+
+  test("a read that fails takes nothing out", async () => {
+    const list: CappedListServer["list"] = server.list.bind(server);
+    let isAsked: boolean = false;
+    jest.spyOn(server, "list").mockImplementation((data: never) => {
+      if ((data as { modelType: unknown }).modelType === Team) {
+        isAsked = true;
+        throw new Error("No connection");
+      }
+
+      return list(data);
+    });
+
+    openRemembering([LATE_TEAM_ID, DELETED_TEAM_ID]);
+
+    await waitFor(() => {
+      expect(isAsked).toBe(true);
+    });
+    await act(async () => {});
+
+    expect((lastRowQuery()["ownerTeams"] as Includes).values).toEqual([
+      LATE_TEAM_ID,
+      DELETED_TEAM_ID,
+    ]);
+    expect(remembered).toEqual([]);
+  });
+
+  test.each([
+    ["any of", new Includes([LATE_TEAM_ID, DELETED_TEAM_ID])],
+    ["all of", new IncludesAll([LATE_TEAM_ID, DELETED_TEAM_ID])],
+    ["none of", new IncludesNone([LATE_TEAM_ID, DELETED_TEAM_ID])],
+    [
+      "none of, or empty",
+      new IncludesNoneOrNull([LATE_TEAM_ID, DELETED_TEAM_ID]),
+    ],
+    ["a plain list", [LATE_TEAM_ID, DELETED_TEAM_ID]],
+  ])("%s: the same filter, without what is gone", (_name: string, held) => {
+    const left: unknown = getEntityFilterWithout(held, [DELETED_TEAM_ID]);
+
+    expect((left as object).constructor).toBe(held.constructor);
+    expect(getEntityFilterHeldValues(left)).toEqual([LATE_TEAM_ID]);
+    expect(
+      getEntityFilterWithout(held, [LATE_TEAM_ID, DELETED_TEAM_ID]),
+    ).toBeUndefined();
+  });
+});
+
 describe("a filter that searches the server, with choices of its own", () => {
   const STAND_IN_ID: string = "f0000000-0000-4000-8000-0000000000ee";
   const ARCHIVED_TEAM_ID: string = "f0000000-0000-4000-8000-0000000000ac";
