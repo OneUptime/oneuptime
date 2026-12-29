@@ -97,7 +97,7 @@ En enheds oplysninger — navn, beskrivelse, rolle, lokation, etiketter og adres
 | --- | --- | --- |
 | Værtsnavn | Den IP-adresse eller det værtsnavn, sonden pinger og walker via SNMP, når enheden har loginoplysninger. | Ja |
 | Navn | Et genkendeligt navn, såsom core-switch-01. Lad det være tomt, og enheden bliver opkaldt efter sit værtsnavn. API'et gør det samme: en enhed, der oprettes uden navn, bliver opkaldt efter sit værtsnavn. | Nej |
-| Site | Den [netværkslokation](/docs/monitor/network-sites), enheden står i. Lokationens tilstand opsummeres fra dens enheder, og en lokation med en standardsonde udfylder sonden nedenfor. | Nej |
+| Site | Den [netværkslokation](/docs/monitor/network-sites), enheden står i. Lokationens tilstand opsummeres fra dens enheder og monitorer, og en lokation med en standardsonde udfylder sonden nedenfor. | Nej |
 | Sonde | Den sonde, der pinger enheden, walker den via SNMP, når den har loginoplysninger, og modtager dens traps, syslog og [flowposter](/docs/monitor/network-traffic). Den skal kunne nå enheden direkte: en sonde på det offentlige internet kan ikke nå en privat adresse. | Ja |
 
 **Sonde** udfylder sig selv, hvor den kan: et projekt med præcis én brugerdefineret sonde starter med den, og valg af en lokation erstatter den med [lokationens standardsonde](/docs/monitor/network-sites#overvågningsstandarder). Den overskriver aldrig en sonde, du selv har valgt. Sæt en standardsonde på dine lokationer, så kan en enhed tilføjes alene med sin adresse. Et projekt uden egen sonde får det at vide under feltet: **Tilføj en sonde** ved siden af åbner oversigtens dialog i en ny fane, så formularen bliver, som du forlod den, og projektets egne sonder står først på listen under **Dine sonder**.

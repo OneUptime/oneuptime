@@ -32,7 +32,7 @@ A type whose check is of one address asks for it right after the type: the **Web
 
 ### Name the monitor
 
-Fill in the **Name**. After an address it fills in by itself, such as `example.com`, until you write one of your own. It is used in alerts and incident titles. **Description** and **Labels** are optional and wait under **More fields**.
+Fill in the **Name**. After an address it fills in by itself, such as `example.com`, until you write one of your own. It is used in alerts and incident titles. **Description** and **Labels** are optional and wait under **More fields**. In a project that uses Network, **Network Site** is there too: it says where the monitor is, and [the site's health counts it](/docs/monitor/network-sites#monitors-at-a-site).
 
 A **Manual** monitor needs nothing more, so **Create Monitor** is on this step. For any other type, click **Next**.
 :::

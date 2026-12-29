@@ -32,7 +32,7 @@ En type der sjekken gjelder én adresse, ber om den rett etter typen: **Nettsted
 
 ### Gi monitoren et navn
 
-Fyll ut **Navn**. Etter en adresse fylles det ut av seg selv, for eksempel med `example.com`, til du skriver ditt eget. Det brukes i varsler og i titlene på hendelser. **Beskrivelse** og **Etiketter** er valgfrie og venter under **Flere felt**.
+Fyll ut **Navn**. Etter en adresse fylles det ut av seg selv, for eksempel med `example.com`, til du skriver ditt eget. Det brukes i varsler og i titlene på hendelser. **Beskrivelse** og **Etiketter** er valgfrie og venter under **Flere felt**. I et prosjekt som bruker Nettverk, er **Nettverkslokasjon** der også: den sier hvor monitoren er, og [lokasjonens helse teller den med](/docs/monitor/network-sites#monitorer-på-en-lokasjon).
 
 En **Manuell**-monitor trenger ikke noe mer, så **Opprett monitor** ligger på dette trinnet. For alle andre typer klikker du på **Neste**.
 :::

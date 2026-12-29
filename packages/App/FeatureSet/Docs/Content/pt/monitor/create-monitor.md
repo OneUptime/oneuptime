@@ -32,7 +32,7 @@ Um tipo cuja verificação é de um endereço pede por ele logo depois do tipo: 
 
 ### Dar um nome ao monitor
 
-Preencha o **Nome**. Depois de um endereço ele se preenche sozinho, por exemplo com `example.com`, até você escrever um seu. Ele é usado nos alertas e nos títulos dos incidentes. **Descrição** e **Rótulos** são opcionais e ficam em **Mais campos**.
+Preencha o **Nome**. Depois de um endereço ele se preenche sozinho, por exemplo com `example.com`, até você escrever um seu. Ele é usado nos alertas e nos títulos dos incidentes. **Descrição** e **Rótulos** são opcionais e ficam em **Mais campos**. Em um projeto que usa Rede, **Site de rede** também fica ali: ele diz onde o monitor está, e [a saúde do site o conta](/docs/monitor/network-sites#monitores-em-um-site).
 
 Um monitor **Manual** não precisa de mais nada, então **Criar monitor** está nesta etapa. Para qualquer outro tipo, clique em **Próximo**.
 :::
