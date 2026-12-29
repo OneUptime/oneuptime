@@ -6520,6 +6520,13 @@ pub(crate) static PROJECT_REFERENCE_TABLES: &[ProjectReferenceTable] = &[
                 target: "NetworkDevice",
             },
             ReferenceColumn {
+                column: "site",
+                id_column: Some("siteId"),
+                is_list: false,
+                model_name: "Network Site",
+                target: "NetworkSite",
+            },
+            ReferenceColumn {
                 column: "networkAlertPolicy",
                 id_column: Some("networkAlertPolicyId"),
                 is_list: false,
