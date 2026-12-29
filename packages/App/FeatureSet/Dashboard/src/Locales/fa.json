@@ -706,7 +706,6 @@
   "A billing_worker task stopped running on worker-2.": "اجرای یک وظیفه billing_worker روی worker-2 متوقف شد.",
   "A block already holds this address.": "این نشانی از پیش با یک مسدودسازی مسدود شده است.",
   "A block counts as enforced at the feed for ten minutes after each fetch, so have the firewall fetch it every few minutes.": "یک مسدودسازی تا ده دقیقه پس از هر دریافت، در فید اعمال‌شده به شمار می‌آید؛ پس فایروال را طوری تنظیم کنید که هر چند دقیقه آن را دریافت کند.",
-  "A block marked {{marker}} is an override: the name on it is the substitute the alerts go to, and the name in brackets is the person whose shift it was. Hover a block for the override's window and scope.": "بلوکی که با {{marker}} علامت خورده یک جایگزینی است: نام روی آن، جایگزینی است که هشدارها به او می‌رسد و نام داخل پرانتز، فردی است که نوبت مال او بود. برای دیدن بازه و دامنه جایگزینی، نشانگر را روی بلوک ببرید.",
   "A block permission takes a level away.": "یک دسترسی مسدودشده سطحی را پس می‌گیرد.",
   "A block with a striped edge is covered by a substitute. The stripe is the colour of the person who was overridden.": "بلوکی که لبه راه‌راه دارد را یک جایگزین پوشش می‌دهد. رنگ راه‌راه، رنگ فردی است که جایگزین شده.",
   "A box to tick, such as a confirmation.": "کادری برای علامت زدن، مثل یک تأیید.",
@@ -62799,7 +62798,6 @@
   "counting": "شمارش",
   "cover only those hours": "فقط همان ساعت‌ها را پوشش دهید",
   "covered now": "اکنون پوشش‌داده",
-  "covering": "به‌جای",
   "covering for {{name}}": "به‌جای {{name}}",
   "create one in Project Settings": "یکی در تنظیمات پروژه بسازید",
   "created it": "آن را ساخت",
@@ -69659,7 +69657,6 @@
   "{{subject}} ranged from {{low}} to {{high}}": "{{subject}} بین {{low}} تا {{high}} بود",
   "{{subject}} starts with \"{{value}}\"": "{{subject}} با «{{value}}» شروع می‌شود",
   "{{subject}} was {{value}}": "{{subject}} {{value}} بود",
-  "{{substitute}} (covering {{original}})": "{{substitute}} (به‌جای {{original}})",
   "{{substitute}} is next in the rotation, so this turn is theirs.": "{{substitute}} نفر بعدی در چرخش است، پس این نوبت با اوست.",
   "{{summary}} - view session details": "{{summary}} - دیدن جزئیات نشست",
   "{{summary}} - view sign-in attempt details": "{{summary}} - دیدن جزئیات تلاش برای ورود",
@@ -70576,5 +70573,6 @@
   "Deleted incident": "حادثه حذف‌شده",
   "Deleted incident episode": "اپیزود حادثه حذف‌شده",
   "Deleted on-call policy": "سیاست آنکال حذف‌شده",
-  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "این پراب از هیچ سایتی در اینترنت نمی‌پرسد که آنلاین است یا نه (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false)، پس هر بررسی ناموفق را همان‌طور که هست گزارش می‌دهد."
+  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "این پراب از هیچ سایتی در اینترنت نمی‌پرسد که آنلاین است یا نه (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false)، پس هر بررسی ناموفق را همان‌طور که هست گزارش می‌دهد.",
+  "for {{name}}": "به‌جای {{name}}"
 }

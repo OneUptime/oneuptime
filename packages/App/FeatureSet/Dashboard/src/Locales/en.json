@@ -706,7 +706,6 @@
   "A billing_worker task stopped running on worker-2.": "A billing_worker task stopped running on worker-2.",
   "A block already holds this address.": "A block already holds this address.",
   "A block counts as enforced at the feed for ten minutes after each fetch, so have the firewall fetch it every few minutes.": "A block counts as enforced at the feed for ten minutes after each fetch, so have the firewall fetch it every few minutes.",
-  "A block marked {{marker}} is an override: the name on it is the substitute the alerts go to, and the name in brackets is the person whose shift it was. Hover a block for the override's window and scope.": "A block marked {{marker}} is an override: the name on it is the substitute the alerts go to, and the name in brackets is the person whose shift it was. Hover a block for the override's window and scope.",
   "A block permission takes a level away.": "A block permission takes a level away.",
   "A block with a striped edge is covered by a substitute. The stripe is the colour of the person who was overridden.": "A block with a striped edge is covered by a substitute. The stripe is the colour of the person who was overridden.",
   "A box to tick, such as a confirmation.": "A box to tick, such as a confirmation.",
@@ -62799,7 +62798,6 @@
   "counting": "counting",
   "cover only those hours": "cover only those hours",
   "covered now": "covered now",
-  "covering": "covering",
   "covering for {{name}}": "covering for {{name}}",
   "create one in Project Settings": "create one in Project Settings",
   "created it": "created it",
@@ -69659,7 +69657,6 @@
   "{{subject}} ranged from {{low}} to {{high}}": "{{subject}} ranged from {{low}} to {{high}}",
   "{{subject}} starts with \"{{value}}\"": "{{subject}} starts with \"{{value}}\"",
   "{{subject}} was {{value}}": "{{subject}} was {{value}}",
-  "{{substitute}} (covering {{original}})": "{{substitute}} (covering {{original}})",
   "{{substitute}} is next in the rotation, so this turn is theirs.": "{{substitute}} is next in the rotation, so this turn is theirs.",
   "{{summary}} - view session details": "{{summary}} - view session details",
   "{{summary}} - view sign-in attempt details": "{{summary}} - view sign-in attempt details",
@@ -70576,5 +70573,6 @@
   "Deleted incident": "Deleted incident",
   "Deleted incident episode": "Deleted incident episode",
   "Deleted on-call policy": "Deleted on-call policy",
-  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is."
+  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.",
+  "for {{name}}": "for {{name}}"
 }

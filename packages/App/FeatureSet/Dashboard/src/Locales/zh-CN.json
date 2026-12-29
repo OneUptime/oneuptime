@@ -706,7 +706,6 @@
   "A billing_worker task stopped running on worker-2.": "worker-2 上的一个 billing_worker 任务已停止运行。",
   "A block already holds this address.": "此地址已被封禁。",
   "A block counts as enforced at the feed for ten minutes after each fetch, so have the firewall fetch it every few minutes.": "每次获取后的 10 分钟内，封禁在该源上视为已生效，因此请让防火墙每隔几分钟获取一次。",
-  "A block marked {{marker}} is an override: the name on it is the substitute the alerts go to, and the name in brackets is the person whose shift it was. Hover a block for the override's window and scope.": "标有 {{marker}} 的块是一个覆盖：块上的名字是接收警报的替代者，括号中的名字是原本值班的人。将鼠标悬停在块上可查看覆盖的时间段和范围。",
   "A block permission takes a level away.": "阻止的权限会收回一个级别。",
   "A block with a striped edge is covered by a substitute. The stripe is the colour of the person who was overridden.": "边缘带条纹的块由替代者负责。条纹颜色是被覆盖者的颜色。",
   "A box to tick, such as a confirmation.": "需要勾选的框，例如确认。",
@@ -62799,7 +62798,6 @@
   "counting": "计数中",
   "cover only those hours": "请仅覆盖这些时段",
   "covered now": "当前有人值班",
-  "covering": "代替",
   "covering for {{name}}": "代替 {{name}}",
   "create one in Project Settings": "在项目设置中创建一个",
   "created it": "创建了它",
@@ -69659,7 +69657,6 @@
   "{{subject}} ranged from {{low}} to {{high}}": "{{subject}}介于 {{low}} 和 {{high}} 之间",
   "{{subject}} starts with \"{{value}}\"": "{{subject}} 以“{{value}}”开头",
   "{{subject}} was {{value}}": "{{subject}}为 {{value}}",
-  "{{substitute}} (covering {{original}})": "{{substitute}}（代替 {{original}}）",
   "{{substitute}} is next in the rotation, so this turn is theirs.": "{{substitute}} 是轮换中的下一个人，因此由其值这个班。",
   "{{summary}} - view session details": "{{summary}} - 查看会话详情",
   "{{summary}} - view sign-in attempt details": "{{summary}} - 查看登录尝试详情",
@@ -70576,5 +70573,6 @@
   "Deleted incident": "已删除的事件",
   "Deleted incident episode": "已删除的事件片段",
   "Deleted on-call policy": "已删除的值班策略",
-  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "此探测器不会向互联网上的任何站点询问自己是否在线（PROBE_INTERNET_ACCESS_CHECK_ENABLED=false），因此它会如实报告每次失败的检查。"
+  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "此探测器不会向互联网上的任何站点询问自己是否在线（PROBE_INTERNET_ACCESS_CHECK_ENABLED=false），因此它会如实报告每次失败的检查。",
+  "for {{name}}": "代替 {{name}}"
 }

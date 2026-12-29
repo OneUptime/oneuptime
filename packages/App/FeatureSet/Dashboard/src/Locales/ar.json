@@ -706,7 +706,6 @@
   "A billing_worker task stopped running on worker-2.": "توقفت مهمة billing_worker عن العمل على worker-2.",
   "A block already holds this address.": "يوجد حظر قائم على هذا العنوان بالفعل.",
   "A block counts as enforced at the feed for ten minutes after each fetch, so have the firewall fetch it every few minutes.": "يُعدّ الحظر مُطبَّقًا في الموجز لمدة عشر دقائق بعد كل عملية جلب، لذا اجعل جدار الحماية يجلبه كل بضع دقائق.",
-  "A block marked {{marker}} is an override: the name on it is the substitute the alerts go to, and the name in brackets is the person whose shift it was. Hover a block for the override's window and scope.": "الكتلة المميزة بـ {{marker}} تجاوز: الاسم عليها هو البديل الذي تذهب إليه التنبيهات، والاسم بين القوسين هو الشخص صاحب النوبة. مرّر المؤشر فوق كتلة لمعرفة نافذة التجاوز ونطاقه.",
   "A block permission takes a level away.": "يسحب إذن حظر أحد المستويات.",
   "A block with a striped edge is covered by a substitute. The stripe is the colour of the person who was overridden.": "الكتلة ذات الحافة المخططة يغطيها بديل. لون الخط هو لون الشخص الذي جرى تجاوزه.",
   "A box to tick, such as a confirmation.": "مربع للتحديد، مثل تأكيد.",
@@ -62799,7 +62798,6 @@
   "counting": "جارٍ الاحتساب",
   "cover only those hours": "فاجعله يغطي تلك الساعات فقط",
   "covered now": "مغطى الآن",
-  "covering": "ينوب عن",
   "covering for {{name}}": "ينوب عن {{name}}",
   "create one in Project Settings": "أنشئ واحدًا في إعدادات المشروع",
   "created it": "أنشأه",
@@ -69659,7 +69657,6 @@
   "{{subject}} ranged from {{low}} to {{high}}": "تراوحت قيم {{subject}} بين {{low}} و{{high}}",
   "{{subject}} starts with \"{{value}}\"": "{{subject}} يبدأ بـ «{{value}}»",
   "{{subject}} was {{value}}": "كانت قيمة {{subject}} {{value}}",
-  "{{substitute}} (covering {{original}})": "{{substitute}} (ينوب عن {{original}})",
   "{{substitute}} is next in the rotation, so this turn is theirs.": "{{substitute}} التالي في التناوب، لذا فهذه النوبة له.",
   "{{summary}} - view session details": "{{summary}} - عرض تفاصيل الجلسة",
   "{{summary}} - view sign-in attempt details": "{{summary}} - عرض تفاصيل محاولة تسجيل الدخول",
@@ -70576,5 +70573,6 @@
   "Deleted incident": "حادثة محذوفة",
   "Deleted incident episode": "حلقة حوادث محذوفة",
   "Deleted on-call policy": "سياسة مناوبة محذوفة",
-  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "لا يسأل هذا المسبار أي موقع على الإنترنت عمّا إذا كان متصلًا (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false)، لذا يُبلغ عن كل فحص فاشل كما هو."
+  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "لا يسأل هذا المسبار أي موقع على الإنترنت عمّا إذا كان متصلًا (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false)، لذا يُبلغ عن كل فحص فاشل كما هو.",
+  "for {{name}}": "ينوب عن {{name}}"
 }

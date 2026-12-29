@@ -1,0 +1,806 @@
+import { expect, Locator, Page, test } from "@playwright/test";
+import fs from "fs";
+import path from "path";
+
+/*
+ * "Long names are cut off in the calendar although the block has room" - a
+ * customer (#16338).
+ *
+ * The final schedule's calendar in a browser, against the offline fixture
+ * (OnCallPersonColors/Fixture): what each block shows of who is on call and
+ * of whom they cover for. A block's words
+ *
+ *   - run on for as many lines as the block has room for, and are cut only
+ *     where it is full, at the end of a line;
+ *   - are on one line where that is all there is: a shift of an hour or less,
+ *     a month's block. The name comes first, and the time gives way to it;
+ *   - are written down the block where it is too narrow for a word, in a
+ *     phone's week;
+ *   - never leave the block, and are cut at their own end whichever way the
+ *     page and the name read.
+ *
+ * Screenshots land in output/playwright/on-call-person-colors-ui/, named
+ * *-synthetic.png because every record in them is fabricated.
+ */
+
+const PROJECT_ID: string = "10000000-0000-4000-8000-000000013789";
+const PRIMARY_ID: string = "50000000-0000-4000-8000-000000000001";
+const SCHEDULE_PATH: string = `/dashboard/${PROJECT_ID}/on-call-duty/schedules/${PRIMARY_ID}`;
+
+/*
+ * Wednesday of the week every page draws, at a time of the day no shift
+ * starts at: the line of the current time is then on nobody's name.
+ */
+const NOW: Date = new Date("2026-12-09T20:30:00.000Z");
+
+const ALEXANDRA: string = "Alexandra Papadopoulos-Whitfield";
+const HUBERT: string = "Hubert Wolfeschlegelsteinhausenbergerdorff";
+const MAXIMILIANA: string =
+  "Maximiliana Konstantinopoulou de la Fontaine-Beauregard";
+const SHIRIN: string = "شیرین محمدی‌نژاد تهرانی";
+const YAMADA: string = "山田太郎左衛門尉信長";
+
+const SCREENSHOTS: string = path.resolve(
+  __dirname,
+  "../../../output/playwright/on-call-person-colors-ui",
+);
+
+const PHONE: { width: number; height: number } = { width: 390, height: 844 };
+
+// Half a pixel of rounding either way is no overlap.
+const ROUNDING: number = 1;
+
+interface Box {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+interface Block {
+  // What a screen reader hears: the names, then when.
+  label: string;
+  // What the block shows.
+  words: string;
+  block: Box;
+  // The box of the words, cut or whole.
+  title: Box;
+  // The lines of words in that box: where each of them is.
+  lines: Array<Box>;
+  lineHeight: number;
+  // Whether any of the words are cut short.
+  isCut: boolean;
+  // Whether the words are written down the block.
+  isVertical: boolean;
+  // Whether the block's time is shown over them.
+  showsItsTime: boolean;
+  // Where the block's padding begins under its words.
+  roomUntil: number;
+}
+
+async function open(page: Page, query: string): Promise<void> {
+  await page.clock.setFixedTime(NOW);
+  await page.goto(`${SCHEDULE_PATH}?${query}`);
+  await expect(
+    page.getByTestId("layers-preview-calendar-event").first(),
+  ).toBeVisible();
+
+  if (query.includes("away=1")) {
+    // The calendar is drawn again once the time away is read.
+    await expect(
+      page.locator(".oneuptime-calendar-event-subtitle").first(),
+    ).toBeAttached();
+  }
+
+  // The words are measured in the Dashboard's own font.
+  await page.evaluate(async (): Promise<void> => {
+    await document.fonts.ready;
+  });
+}
+
+async function showView(
+  page: Page,
+  view: "month" | "week" | "day",
+): Promise<void> {
+  const button: Locator = page.getByTestId(`calendar-view-switch-${view}`);
+
+  await button.click();
+  await expect(button).toHaveAttribute("aria-pressed", "true");
+  // The pointer off the blocks, which draw differently under it.
+  await page.mouse.move(0, 0);
+}
+
+async function readBlocks(page: Page): Promise<Array<Block>> {
+  return page
+    .getByTestId("layers-preview-calendar-event")
+    .evaluateAll((buttons: Array<HTMLElement>): Array<Block> => {
+      const boxOf: (rect: DOMRect) => Box = (rect: DOMRect): Box => {
+        return {
+          left: rect.left,
+          top: rect.top,
+          right: rect.right,
+          bottom: rect.bottom,
+        };
+      };
+
+      return buttons.map((button: HTMLElement): Block => {
+        const block: HTMLElement = button.closest<HTMLElement>(".rbc-event")!;
+        const title: HTMLElement = button.querySelector<HTMLElement>(
+          ".oneuptime-calendar-event-title",
+        )!;
+        const titleStyle: CSSStyleDeclaration = window.getComputedStyle(title);
+        const blockStyle: CSSStyleDeclaration = window.getComputedStyle(block);
+        const titleBox: Box = boxOf(title.getBoundingClientRect());
+        const isVertical: boolean =
+          titleStyle.writingMode.startsWith("vertical");
+
+        const range: Range = document.createRange();
+        range.selectNodeContents(title);
+
+        // Pieces of a line - a sign, a name - are one line; one cut off is none.
+        const lines: Array<Box> = [];
+
+        for (const rect of Array.from(range.getClientRects())) {
+          const middle: number = isVertical
+            ? (rect.left + rect.right) / 2
+            : (rect.top + rect.bottom) / 2;
+          const isInView: boolean =
+            rect.width > 0 &&
+            rect.height > 0 &&
+            (isVertical
+              ? middle > titleBox.left && middle < titleBox.right
+              : middle > titleBox.top && middle < titleBox.bottom);
+
+          if (!isInView) {
+            continue;
+          }
+
+          const line: Box | undefined = lines.find((each: Box): boolean => {
+            return isVertical
+              ? middle > each.left && middle < each.right
+              : middle > each.top && middle < each.bottom;
+          });
+
+          if (line) {
+            line.left = Math.min(line.left, rect.left);
+            line.top = Math.min(line.top, rect.top);
+            line.right = Math.max(line.right, rect.right);
+            line.bottom = Math.max(line.bottom, rect.bottom);
+          } else {
+            lines.push(boxOf(rect));
+          }
+        }
+
+        const label: HTMLElement | null =
+          block.querySelector<HTMLElement>(".rbc-event-label");
+
+        return {
+          label: button.getAttribute("aria-label") || "",
+          words: title.textContent || "",
+          block: boxOf(block.getBoundingClientRect()),
+          title: titleBox,
+          lines: lines,
+          lineHeight: parseFloat(titleStyle.lineHeight),
+          isCut: [title, ...Array.from(title.querySelectorAll("*"))].some(
+            (each: Element): boolean => {
+              return (
+                (each.scrollWidth > each.clientWidth + 1 ||
+                  each.scrollHeight > each.clientHeight + 1) &&
+                // An inline box has no size of its own to be cut to.
+                window.getComputedStyle(each).display !== "inline"
+              );
+            },
+          ),
+          isVertical: isVertical,
+          showsItsTime: Boolean(label && label.offsetWidth > 1),
+          roomUntil:
+            block.getBoundingClientRect().bottom -
+            parseFloat(blockStyle.paddingBottom) -
+            parseFloat(blockStyle.borderBottomWidth),
+        };
+      });
+    });
+}
+
+function blocksOf(blocks: Array<Block>, name: string): Array<Block> {
+  const found: Array<Block> = blocks.filter((block: Block): boolean => {
+    return block.words.includes(name);
+  });
+
+  expect({ name, drawn: found.length > 0 }).toEqual({ name, drawn: true });
+
+  return found;
+}
+
+function heightOf(box: Box): number {
+  return box.bottom - box.top;
+}
+
+// Whatever a block shows of its words is inside it: nothing is drawn over its edge.
+function expectWordsInTheirBlocks(blocks: Array<Block>): void {
+  expect(blocks.length).toBeGreaterThan(0);
+
+  for (const block of blocks) {
+    expect({
+      block: block.label,
+      shown: block.lines.length > 0,
+      left: block.title.left >= block.block.left - ROUNDING,
+      right: block.title.right <= block.block.right + ROUNDING,
+      top: block.title.top >= block.block.top - ROUNDING,
+      bottom: block.title.bottom <= block.block.bottom + ROUNDING,
+    }).toEqual({
+      block: block.label,
+      shown: true,
+      left: true,
+      right: true,
+      top: true,
+      bottom: true,
+    });
+  }
+}
+
+/*
+ * The rule: words are cut only where the block is full - with less than a
+ * line left under them - and at the end of a line, never through one.
+ */
+function expectCutOnlyWhereFull(blocks: Array<Block>): void {
+  for (const block of blocks) {
+    const roomLeft: number = block.roomUntil - block.title.bottom;
+
+    expect({
+      block: block.label,
+      cutWithRoomLeft: block.isCut && roomLeft >= block.lineHeight,
+      // What it shows of its words is whole lines.
+      partOfALine:
+        Math.abs(
+          heightOf(block.title) / block.lineHeight -
+            Math.round(heightOf(block.title) / block.lineHeight),
+        ) > 0.1,
+    }).toEqual({
+      block: block.label,
+      cutWithRoomLeft: false,
+      partOfALine: false,
+    });
+  }
+}
+
+async function shot(page: Page, name: string): Promise<void> {
+  fs.mkdirSync(SCREENSHOTS, { recursive: true });
+  await page.getByTestId("layers-preview").screenshot({
+    path: path.join(SCREENSHOTS, `calendar-names-${name}-synthetic.png`),
+  });
+}
+
+test.describe("a week", () => {
+  test("a name longer than its day is wide runs on under itself, whole, where its block has room", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, "people=long&hours=office");
+
+    const blocks: Array<Block> = await readBlocks(page);
+
+    expectWordsInTheirBlocks(blocks);
+    expectCutOnlyWhereFull(blocks);
+
+    // Office hours and the nights around them: every block has room for its name.
+    for (const name of [ALEXANDRA, HUBERT, MAXIMILIANA]) {
+      for (const block of blocksOf(blocks, name)) {
+        expect({ block: block.label, isCut: block.isCut }).toEqual({
+          block: block.label,
+          isCut: false,
+        });
+        expect(block.lines.length).toBeGreaterThan(1);
+        // Under its time, which is still there.
+        expect(block.showsItsTime).toBe(true);
+      }
+    }
+
+    await shot(page, "week");
+  });
+
+  test("where the block is full the name is cut, at the end of its last line", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, "people=long&hours=short");
+
+    const blocks: Array<Block> = await readBlocks(page);
+
+    expectWordsInTheirBlocks(blocks);
+    expectCutOnlyWhereFull(blocks);
+
+    // Three hours: room for some of her names, and no more than some.
+    const releases: Array<Block> = blocksOf(blocks, MAXIMILIANA).filter(
+      (block: Block): boolean => {
+        return block.label.endsWith("14:00 – 17:00");
+      },
+    );
+
+    expect(releases.length).toBeGreaterThan(0);
+
+    for (const block of releases) {
+      expect({ block: block.label, isCut: block.isCut }).toEqual({
+        block: block.label,
+        isCut: true,
+      });
+      expect(block.lines.length).toBeGreaterThan(1);
+    }
+
+    await shot(page, "week-short-shifts");
+  });
+
+  test("a shift of an hour or less shows who has it, not only when", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, "people=long&hours=short");
+
+    const short: Array<Block> = (await readBlocks(page)).filter(
+      (block: Block): boolean => {
+        return (
+          block.label.endsWith("09:00 – 10:00") ||
+          block.label.endsWith("12:00 – 12:30")
+        );
+      },
+    );
+
+    // Seven days of each.
+    expect(short).toHaveLength(14);
+
+    for (const block of short) {
+      expect({
+        block: block.label,
+        lines: block.lines.length,
+        showsItsTime: block.showsItsTime,
+      }).toEqual({ block: block.label, lines: 1, showsItsTime: false });
+    }
+
+    /*
+     * On top of whatever is drawn under it, too: half an hour takes less of
+     * the grid than a block's least height, and the next shift covers its
+     * foot.
+     */
+    const covered: Array<string> = await page
+      .getByTestId("layers-preview-calendar-event")
+      .evaluateAll((buttons: Array<HTMLElement>): Array<string> => {
+        return buttons
+          .filter((button: HTMLElement): boolean => {
+            const title: DOMRect = button
+              .querySelector(".oneuptime-calendar-event-title")!
+              .getBoundingClientRect();
+            const seen: Element | null = document.elementFromPoint(
+              title.left + 4,
+              title.top + title.height / 2,
+            );
+
+            return title.top > 0 && title.bottom < window.innerHeight
+              ? !button.contains(seen) && !seen?.contains(button)
+              : false;
+          })
+          .map((button: HTMLElement): string => {
+            return button.getAttribute("aria-label") || "";
+          });
+      });
+
+    expect(covered).toEqual([]);
+  });
+
+  test("a cover names both people, each on a line of their own, with no line through either", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, "away=1");
+
+    const covers: Locator = page
+      .getByTestId("layers-preview-calendar-event")
+      .filter({ hasText: "for Catherine Cole" });
+
+    expect(await covers.count()).toBeGreaterThan(0);
+
+    const drawn: Array<{
+      name: string;
+      subtitle: string;
+      isUnderIt: boolean;
+      startsWithIt: boolean;
+      struck: boolean;
+    }> = await covers.evaluateAll((buttons: Array<HTMLElement>) => {
+      return buttons.map((button: HTMLElement) => {
+        const name: Element = button.querySelector(
+          ".oneuptime-calendar-event-name",
+        )!;
+        const subtitle: Element = button.querySelector(
+          ".oneuptime-calendar-event-subtitle",
+        )!;
+        const lineOf: (element: Element) => DOMRect = (
+          element: Element,
+        ): DOMRect => {
+          const range: Range = document.createRange();
+          range.selectNodeContents(element);
+          return range.getBoundingClientRect();
+        };
+
+        return {
+          name: name.textContent || "",
+          subtitle: subtitle.textContent || "",
+          isUnderIt:
+            lineOf(subtitle).top >= lineOf(name).bottom - 4 &&
+            lineOf(subtitle).height > 0,
+          startsWithIt: Math.abs(lineOf(subtitle).left - lineOf(name).left) < 1,
+          struck: Array.from(button.querySelectorAll("*")).some(
+            (each: Element): boolean => {
+              return window
+                .getComputedStyle(each)
+                .textDecorationLine.includes("line-through");
+            },
+          ),
+        };
+      });
+    });
+
+    for (const cover of drawn) {
+      expect(cover).toEqual({
+        name: "⇄ Emory Evans",
+        subtitle: "for Catherine Cole",
+        isUnderIt: true,
+        startsWithIt: true,
+        struck: false,
+      });
+    }
+
+    const blocks: Array<Block> = await readBlocks(page);
+
+    expectWordsInTheirBlocks(blocks);
+    expectCutOnlyWhereFull(blocks);
+    await shot(page, "week-covers");
+  });
+
+  test("a cover of an hour has one line: who is on call first, then what fits of whom for", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, "hours=short&away=1");
+
+    const [cover] = blocksOf(
+      (await readBlocks(page)).filter((block: Block): boolean => {
+        return block.label.endsWith("09:00 – 10:00");
+      }),
+      "for Catherine Cole",
+    );
+
+    expect(cover!.lines).toHaveLength(1);
+    expect(cover!.label).toContain("Emory Evans, for Catherine Cole, ");
+
+    const name: Locator = page
+      .getByTestId("layers-preview-calendar-event")
+      .filter({ hasText: "for Catherine Cole" })
+      .first()
+      .locator(".oneuptime-calendar-event-name");
+
+    // All of the name of whoever is on call.
+    expect(
+      await name.evaluate((element: Element): boolean => {
+        return Array.from(element.children).every((each: Element): boolean => {
+          return each.scrollWidth <= each.clientWidth + 1;
+        });
+      }),
+    ).toBe(true);
+  });
+
+  test("a keyboard stops once on each shift, and Enter there says more about it", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, "away=1");
+
+    const shifts: Locator = page.getByTestId("layers-preview-calendar-event");
+
+    await shifts.first().focus();
+    await page.keyboard.press("Tab");
+    await expect(shifts.nth(1)).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(shifts.nth(2)).toBeFocused();
+
+    await page.keyboard.press("Enter");
+    await expect(
+      page.getByTestId("layers-preview-shift-popover"),
+    ).toBeVisible();
+    await expect(shifts.nth(2)).toHaveAttribute("aria-expanded", "true");
+
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("layers-preview-shift-popover")).toHaveCount(
+      0,
+    );
+    await expect(shifts.nth(2)).toBeFocused();
+  });
+});
+
+test.describe("a month", () => {
+  test("a block stays one line high, with the name of whoever is on call first", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, "people=long&away=1");
+    await showView(page, "month");
+
+    const blocks: Array<Block> = await readBlocks(page);
+
+    expectWordsInTheirBlocks(blocks);
+
+    const heights: Array<number> = blocks.map((block: Block): number => {
+      return Math.round(heightOf(block.block));
+    });
+
+    expect(new Set(heights).size).toBe(1);
+
+    for (const block of blocks) {
+      expect({ block: block.label, lines: block.lines.length }).toEqual({
+        block: block.label,
+        lines: 1,
+      });
+    }
+
+    await shot(page, "month");
+  });
+});
+
+test.describe("on a phone", () => {
+  test.use({ viewport: PHONE });
+
+  test("the day it opens on shows every name whole", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, "people=long&hours=office&away=1");
+
+    await expect(page.getByTestId("calendar-view-switch-day")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    const blocks: Array<Block> = await readBlocks(page);
+
+    expectWordsInTheirBlocks(blocks);
+
+    for (const block of blocks) {
+      expect({ block: block.label, isCut: block.isCut }).toEqual({
+        block: block.label,
+        isCut: false,
+      });
+    }
+
+    await shot(page, "day-phone");
+  });
+
+  test("a week's days are too narrow for a word: names are written down their blocks, in every script", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, "people=long&hours=office&away=1");
+    await showView(page, "week");
+
+    const blocks: Array<Block> = await readBlocks(page);
+
+    expectWordsInTheirBlocks(blocks);
+
+    for (const name of [ALEXANDRA, HUBERT, MAXIMILIANA, SHIRIN, YAMADA]) {
+      for (const block of blocksOf(blocks, name)) {
+        expect({
+          block: block.label,
+          isVertical: block.isVertical,
+          lines: block.lines.length,
+          // Long enough to read a word of, where broken to its width it was two letters.
+          isReadable: heightOf(block.title) > 60,
+          fromTheTop: block.title.top - block.block.top < 8,
+        }).toEqual({
+          block: block.label,
+          isVertical: true,
+          lines: 1,
+          isReadable: true,
+          fromTheTop: true,
+        });
+      }
+    }
+
+    await shot(page, "week-phone");
+  });
+
+  test("a week's day names are whole over their columns", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    for (const language of ["en", "de", "fa"]) {
+      await open(page, `lang=${language}`);
+      await showView(page, "week");
+
+      const headers: Array<{ shown: string; isWhole: boolean }> = await page
+        .locator(".rbc-time-header-content > .rbc-row > .rbc-header")
+        .evaluateAll(
+          (
+            elements: Array<HTMLElement>,
+          ): Array<{ shown: string; isWhole: boolean }> => {
+            return elements.map(
+              (header: HTMLElement): { shown: string; isWhole: boolean } => {
+                // What is drawn of it: a day's other forms are not (Calendar.css).
+                const drawn: Array<Text> = [];
+                const walker: TreeWalker = document.createTreeWalker(
+                  header,
+                  NodeFilter.SHOW_TEXT,
+                );
+
+                while (walker.nextNode()) {
+                  const text: Text = walker.currentNode as Text;
+
+                  if (text.parentElement!.offsetWidth > 1) {
+                    drawn.push(text);
+                  }
+                }
+
+                const column: DOMRect = header.getBoundingClientRect();
+
+                return {
+                  shown: drawn
+                    .map((text: Text): string => {
+                      return text.data;
+                    })
+                    .join(""),
+                  isWhole: drawn.every((text: Text): boolean => {
+                    const range: Range = document.createRange();
+                    range.selectNodeContents(text);
+                    const words: DOMRect = range.getBoundingClientRect();
+
+                    return (
+                      words.left >= column.left - 0.5 &&
+                      words.right <= column.right + 0.5 &&
+                      words.bottom <= column.bottom + 0.5
+                    );
+                  }),
+                };
+              },
+            );
+          },
+        );
+
+      expect(headers).toHaveLength(7);
+
+      for (const header of headers) {
+        expect({ language, ...header }).toEqual({
+          language,
+          shown: expect.stringMatching(/\p{L}/u),
+          isWhole: true,
+        });
+      }
+    }
+  });
+});
+
+test.describe("on a page read right to left", () => {
+  test("a name is cut at its own end, whichever way it reads, and a cover starts at the right", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, "lang=fa&people=long&hours=short&away=1");
+
+    const blocks: Array<Block> = await readBlocks(page);
+
+    expectWordsInTheirBlocks(blocks);
+    expectCutOnlyWhereFull(blocks);
+
+    // The first letters of every name, and where its box begins for its own reading.
+    const names: Array<{
+      name: string;
+      direction: string;
+      startsInView: boolean;
+    }> = await page
+      .getByTestId("layers-preview-calendar-event")
+      .evaluateAll((buttons: Array<HTMLElement>) => {
+        return buttons.map((button: HTMLElement) => {
+          const name: HTMLElement =
+            button.querySelector<HTMLElement>(
+              ".oneuptime-calendar-event-name > bdi",
+            ) ||
+            button.querySelector<HTMLElement>(
+              ".oneuptime-calendar-event-title",
+            )!;
+          const walker: TreeWalker = document.createTreeWalker(
+            name,
+            NodeFilter.SHOW_TEXT,
+          );
+          const text: Node = walker.nextNode()!;
+          const range: Range = document.createRange();
+          range.setStart(text, 0);
+          range.setEnd(text, 1);
+          const first: DOMRect = range.getBoundingClientRect();
+          const box: DOMRect = name.getBoundingClientRect();
+          const direction: string = window.getComputedStyle(name).direction;
+
+          return {
+            name: name.textContent || "",
+            direction: direction,
+            startsInView:
+              direction === "rtl"
+                ? Math.abs(box.right - first.right) < 2
+                : Math.abs(first.left - box.left) < 2,
+          };
+        });
+      });
+
+    for (const each of names) {
+      expect(each).toEqual({
+        name: each.name,
+        direction: each.name === SHIRIN ? "rtl" : "ltr",
+        startsInView: true,
+      });
+    }
+
+    // Lines start where the page's do.
+    const covers: Array<Block> = blocksOf(blocks, "به‌جای");
+
+    for (const cover of covers) {
+      expect({
+        block: cover.label,
+        fromTheRight:
+          cover.block.right -
+            Math.max(
+              ...cover.lines.map((line: Box): number => {
+                return line.right;
+              }),
+            ) <
+          20,
+      }).toEqual({ block: cover.label, fromTheRight: true });
+    }
+
+    await shot(page, "week-persian");
+  });
+
+  test("a phone's week writes a cover down its block, beside its stripe", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.setViewportSize(PHONE);
+    await open(page, "lang=fa&people=long&away=1");
+    await showView(page, "week");
+
+    const blocks: Array<Block> = await readBlocks(page);
+
+    expectWordsInTheirBlocks(blocks);
+
+    for (const cover of blocksOf(blocks, "به‌جای")) {
+      expect({
+        block: cover.label,
+        isVertical: cover.isVertical,
+        fromTheTop: cover.title.top - cover.block.top < 8,
+      }).toEqual({ block: cover.label, isVertical: true, fromTheTop: true });
+    }
+
+    await shot(page, "week-phone-persian");
+  });
+});
+
+test("in German, a cover's second line is German", async ({
+  page,
+}: {
+  page: Page;
+}) => {
+  await open(page, "lang=de&away=1");
+
+  const blocks: Array<Block> = await readBlocks(page);
+
+  expectWordsInTheirBlocks(blocks);
+  expectCutOnlyWhereFull(blocks);
+  expect(blocksOf(blocks, "vertritt Catherine Cole").length).toBeGreaterThan(0);
+
+  await shot(page, "week-german");
+});

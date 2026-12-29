@@ -706,7 +706,6 @@
   "A billing_worker task stopped running on worker-2.": "Une tâche billing_worker a cessé de s'exécuter sur worker-2.",
   "A block already holds this address.": "Un blocage s'applique déjà à cette adresse.",
   "A block counts as enforced at the feed for ten minutes after each fetch, so have the firewall fetch it every few minutes.": "Un blocage compte comme appliqué sur le flux pendant dix minutes après chaque récupération : faites donc récupérer le flux par le pare-feu toutes les quelques minutes.",
-  "A block marked {{marker}} is an override: the name on it is the substitute the alerts go to, and the name in brackets is the person whose shift it was. Hover a block for the override's window and scope.": "Un bloc marqué {{marker}} est un remplacement : le nom affiché est celui du remplaçant qui reçoit les alertes, et le nom entre parenthèses est celui de la personne dont c'était le créneau. Survolez un bloc pour voir la période et la portée du remplacement.",
   "A block permission takes a level away.": "Une autorisation bloquée retire un niveau.",
   "A block with a striped edge is covered by a substitute. The stripe is the colour of the person who was overridden.": "Un bloc à bord rayé est couvert par un remplaçant. La rayure a la couleur de la personne remplacée.",
   "A box to tick, such as a confirmation.": "Une case à cocher, par exemple pour une confirmation.",
@@ -62799,7 +62798,6 @@
   "counting": "comptage",
   "cover only those hours": "ne couvrez que ces heures",
   "covered now": "couverts maintenant",
-  "covering": "remplace",
   "covering for {{name}}": "remplace {{name}}",
   "create one in Project Settings": "créez-en une dans les paramètres du projet",
   "created it": "l'a créé",
@@ -69659,7 +69657,6 @@
   "{{subject}} ranged from {{low}} to {{high}}": "{{subject}} variait de {{low}} à {{high}}",
   "{{subject}} starts with \"{{value}}\"": "{{subject}} commence par « {{value}} »",
   "{{subject}} was {{value}}": "{{subject}} était de {{value}}",
-  "{{substitute}} (covering {{original}})": "{{substitute}} (remplace {{original}})",
   "{{substitute}} is next in the rotation, so this turn is theirs.": "{{substitute}} est le suivant dans la rotation : ce tour lui revient.",
   "{{summary}} - view session details": "{{summary}} - voir les détails de la session",
   "{{summary}} - view sign-in attempt details": "{{summary}} - voir les détails de la tentative de connexion",
@@ -70576,5 +70573,6 @@
   "Deleted incident": "Incident supprimé",
   "Deleted incident episode": "Épisode d'incident supprimé",
   "Deleted on-call policy": "Politique d'astreinte supprimée",
-  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "Cette sonde ne demande à aucun site sur Internet si elle est en ligne (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false) : elle signale donc chaque vérification échouée telle quelle."
+  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "Cette sonde ne demande à aucun site sur Internet si elle est en ligne (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false) : elle signale donc chaque vérification échouée telle quelle.",
+  "for {{name}}": "remplace {{name}}"
 }
