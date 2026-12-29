@@ -30,9 +30,8 @@ export interface ComponentProps {
   badgeType?: BadgeType | undefined;
   /*
    * What the badge's count means, for a screen reader, in the reader's
-   * language already ("23 need attention"): the count itself is drawn for
-   * the eye only (Badge is aria-hidden), so without it the entry is read as
-   * its title alone.
+   * language already ("23 need attention"). Without it the count is read
+   * as it stands, after the title.
    */
   badgeLabel?: undefined | string;
   icon?: undefined | IconProp;
@@ -256,12 +255,11 @@ const SideMenuItem: FunctionComponent<ComponentProps> = (
             data-testid={SIDE_MENU_ITEM_BADGES_TEST_ID}
           >
             {props.badge !== undefined && (
-              <Badge badgeCount={props.badge} badgeType={props.badgeType} />
-            )}
-            {props.badge && props.badgeLabel ? (
-              <span className="sr-only">{props.badgeLabel}</span>
-            ) : (
-              <></>
+              <Badge
+                badgeCount={props.badge}
+                badgeType={props.badgeType}
+                label={props.badgeLabel}
+              />
             )}
             {props.showAlert && (
               <Icon icon={IconProp.Error} className="text-red-500 h-4 w-4" />
