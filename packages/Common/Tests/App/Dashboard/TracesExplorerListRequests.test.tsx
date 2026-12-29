@@ -509,6 +509,109 @@ describe("a real change reads once", () => {
   });
 });
 
+/*
+ * An old link, or a page number typed too high: the list used to be empty
+ * there, under "No spans", with nothing on screen to say why (#22017).
+ */
+describe("a page past the end", () => {
+  const SPANS_IN_WINDOW: number = 120;
+
+  // What the analytics list endpoint answers, whichever page is asked for.
+  function answerSpans(args: ListArgs): {
+    data: Array<Span>;
+    count: number;
+    hasMore: boolean;
+  } {
+    const rows: number = Math.max(
+      Math.min(args.limit, SPANS_IN_WINDOW - args.skip),
+      0,
+    );
+    const hasMore: boolean = args.skip + rows < SPANS_IN_WINDOW;
+
+    return {
+      data: Array.from({ length: rows }, (): Span => {
+        const span: Span = new Span();
+        span.name = "GET /orders";
+        return span;
+      }),
+      count:
+        rows === 0 && args.skip > 0
+          ? SPANS_IN_WINDOW
+          : args.skip + rows + (hasMore ? 1 : 0),
+      hasMore: hasMore,
+    };
+  }
+
+  test("shows the last page with spans, in one step", async () => {
+    analyticsGetListMock.mockImplementation(async (args: unknown) => {
+      return answerSpans(args as ListArgs);
+    });
+    window.history.replaceState(
+      {},
+      "",
+      "/dashboard/project/traces?range=Past%201%20Day&page=4000",
+    );
+
+    await mount(<TracesViewer />);
+
+    const pageSize: number = spanReads()[0]!.limit;
+    const lastPage: number = Math.ceil(SPANS_IN_WINDOW / pageSize);
+
+    expect(
+      spanReads().map((read: ListArgs): number => {
+        return read.skip;
+      }),
+    ).toEqual([3999 * pageSize, (lastPage - 1) * pageSize]);
+    expect(viewerProps.page).toBe(lastPage);
+    expect(viewerProps.items).toHaveLength(
+      SPANS_IN_WINDOW - (lastPage - 1) * pageSize,
+    );
+    expect(viewerProps.isLoading).toBe(false);
+    expect(new URLSearchParams(window.location.search).get("page")).toBe(
+      String(lastPage),
+    );
+    // Neither the chart nor the facets are read again for it.
+    expect(postsTo("/telemetry/traces/histogram")).toBe(1);
+    expect(postsTo("/telemetry/traces/facets")).toBe(1);
+    // The last page proves the total: nothing is counted.
+    expect(analyticsCountMock).not.toHaveBeenCalled();
+  });
+
+  test("goes on loading until the last page is there, never through an empty list", async () => {
+    let answerLastPage: () => void = (): void => {};
+    analyticsGetListMock.mockImplementation(async (args: unknown) => {
+      if (spanReads().length > 1) {
+        await new Promise<void>((resolve: () => void) => {
+          answerLastPage = resolve;
+        });
+      }
+
+      return answerSpans(args as ListArgs);
+    });
+
+    await mount(<TracesViewer disableUrlSync={true} />);
+    answerLastPage();
+    await settle();
+
+    await act(async () => {
+      viewerProps.onPageChange(4000);
+    });
+    await settle();
+    // The far page answers: no rows. The last page is on its way.
+    answerLastPage();
+    await settle();
+
+    expect(spanReads()).toHaveLength(3);
+    expect(viewerProps.isLoading).toBe(true);
+
+    answerLastPage();
+    await settle();
+
+    expect(viewerProps.isLoading).toBe(false);
+    expect(viewerProps.items.length).toBeGreaterThan(0);
+  });
+});
+
 describe("smart live mode in TracesViewer", () => {
   test("live poll refreshes histogram silently, gates on page 1, and auto-pauses when inspecting a span", async () => {
     const sampleSpan: Span = new Span();
