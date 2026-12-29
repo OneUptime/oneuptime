@@ -288,12 +288,37 @@ pub(crate) async fn add_access(
             access.policy_ids.push(policy_id.clone());
         }
     }
-    for schedule_id in schedule_ids {
+    let read = schedules_read(service, schedule_ids, props).await?;
+    for schedule_id in schedule_ids.iter().filter(|id| read.contains(*id)) {
         if may(Scope::Schedule(schedule_id.clone())).await? {
             access.schedule_ids.push(schedule_id.clone());
         }
     }
     Ok(access)
+}
+
+/// Of `schedule_ids`, those the caller reads: nobody adds an override on another.
+async fn schedules_read<'a>(
+    service: &PgService,
+    schedule_ids: &'a [String],
+    props: &InteractionProps,
+) -> Result<HashSet<&'a String>, DbError> {
+    let asked: HashMap<Uuid, &String> = schedule_ids
+        .iter()
+        .filter_map(|id| Some((Uuid::parse_str(id).ok()?, id)))
+        .collect();
+    if asked.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let ids: Vec<Uuid> = asked.keys().copied().collect();
+    let schedules = table("OnCallDutyPolicySchedule")?;
+    match service.readable_ids(schedules, &ids, props).await {
+        Err(error) if is_refusal(&error) => Ok(HashSet::new()),
+        read => Ok(read?
+            .iter()
+            .filter_map(|id| asked.get(id).copied())
+            .collect()),
+    }
 }
 
 /// Ends override `id`, under way, at the server's `now`, for the caller (`endNow`): read as

@@ -349,13 +349,13 @@ async fn an_override_is_read_through_what_it_is_on(service: &PgService) -> TestR
             vec![PaymentsPolicy, SearchPolicy, Everything],
         ),
         (
-            "the overrides on what is labelled Payments",
+            "the overrides on what is labelled Payments, and those on nothing with labels",
             vec![
                 on_payments(READ),
                 grant(READ_POLICIES),
                 grant(READ_SCHEDULES),
             ],
-            vec![PaymentsPolicy, PaymentsSchedule],
+            vec![PaymentsPolicy, PaymentsSchedule, Everything],
         ),
         (
             "the overrides on what is not labelled Payments",
@@ -389,9 +389,9 @@ async fn one_is_added_and_changed_where_its_writer_may(service: &PgService) -> T
     for (says, writes, places) in [
         ("everywhere", [grant(CREATE), grant(EDIT)], On::ALL.to_vec()),
         (
-            "on what is labelled Payments",
+            "on what is labelled Payments, and on nothing with labels",
             [on_payments(CREATE), on_payments(EDIT)],
-            vec![PaymentsPolicy, PaymentsSchedule],
+            vec![PaymentsPolicy, PaymentsSchedule, Everything],
         ),
         (
             "on what the team owns",
@@ -430,6 +430,17 @@ async fn one_is_added_and_changed_where_its_writer_may(service: &PgService) -> T
     let payments = [PaymentsPolicy, PaymentsSchedule];
     assert_eq!(added_by(service, &props).await?, payments);
     assert_eq!(changed_by(service, &props).await?, payments);
+
+    // Who may read no schedule puts none on one, and changes none that is.
+    let props = person(vec![
+        grant(READ),
+        grant(READ_POLICIES),
+        grant(CREATE),
+        grant(EDIT),
+    ]);
+    let no_schedule = [PaymentsPolicy, SearchPolicy, Everything];
+    assert_eq!(added_by(service, &props).await?, no_schedule);
+    assert_eq!(changed_by(service, &props).await?, no_schedule);
 
     // Each is deleted where it may be, and is gone for everybody.
     let mut permissions = reads();
@@ -470,6 +481,15 @@ async fn a_refusal_names_what_the_override_was_to_be_on(service: &PgService) -> 
             "{on:?}: {said}"
         );
     }
+    let no_schedule = person(vec![grant(READ), grant(READ_POLICIES), grant(CREATE)]);
+    let said = refusal_of(service, PaymentsSchedule, &no_schedule)
+        .await?
+        .ok_or("not refused")?
+        .to_string();
+    assert!(
+        said.contains("It is read through its On-Call Schedule, and you need one of these permissions to read On-Call Schedules: "),
+        "{said}"
+    );
     let some_of_each = person(vec![
         grant(READ),
         on_payments(READ_POLICIES),

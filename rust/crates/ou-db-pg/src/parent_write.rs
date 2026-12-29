@@ -13,8 +13,7 @@
 //!   read limited to some of the parents does not reach: they need a read of the parents that
 //!   reaches the whole project (`checkParentlessWrite`). One that names the other record its
 //!   model's rows may belong to instead (an override's on-call schedule, `other_parent_rule`) is
-//!   of that record, which the caller may read as they may any record a write names
-//!   (`named_records`).
+//!   of that record: its writer may read records of that kind, and that one (`named_records`).
 //! - A caller who may read none of the parent's kind is refused - but on a model whose parent
 //!   read is optional, whose writes are held to the project alone.
 //!
@@ -152,6 +151,20 @@ impl WriteParent {
     }
 }
 
+/// The table of the other record a model's rows may belong to instead of its parent
+/// (`other_parent_rule`), when `data` names one.
+fn other_parent_named_by(
+    table: &PgTableDescriptor,
+    data: &PgRow,
+) -> Option<&'static PgTableDescriptor> {
+    let other = other_parent_rule(table)?;
+    let is_named = [other.parent_fk_column, other.parent_relation]
+        .iter()
+        .filter_map(|name| data.get(name))
+        .any(|named| !resolve_reference_ids(named).is_empty());
+    find_table(&other.parent_table).filter(|_| is_named)
+}
+
 /// What an update asks of its rows' parents.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct ParentsOfUpdate {
@@ -200,13 +213,10 @@ impl PgService {
         let named = parent.named_by(data);
         if named.is_empty() {
             let is_held = self.is_held_to_parent(table, &parent, props, create)?;
-            let is_of_other = other_parent_rule(table).is_some_and(|other| {
-                [other.parent_fk_column, other.parent_relation]
-                    .iter()
-                    .filter_map(|name| data.get(name))
-                    .any(|named| !resolve_reference_ids(named).is_empty())
-            });
-            if is_held && asked.is_some() && !parent.is_required && !is_of_other {
+            if let Some(other) = other_parent_named_by(table, data) {
+                self.rbac()
+                    .is_held_to_parent_read(table, other, props, create)?;
+            } else if is_held && asked.is_some() && !parent.is_required {
                 check_parentless_write(table, &parent, props, create)?;
             }
             return Ok(named);
@@ -323,7 +333,7 @@ impl PgService {
     }
 
     /// Of `ids`, the records of `table` the caller reads.
-    async fn readable_ids(
+    pub async fn readable_ids(
         &self,
         table: &'static PgTableDescriptor,
         ids: &[Uuid],
