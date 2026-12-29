@@ -2387,12 +2387,12 @@ test.describe("screens and themes", () => {
  * each kind, each a link to its list.
  */
 
-interface StripLook {
+interface Look {
   label: string;
   query: string;
 }
 
-const STRIP_LOOKS: Array<StripLook> = [
+const LOOKS: Array<Look> = [
   { label: "in English", query: "" },
   { label: "in the dark theme", query: "theme=dark" },
   { label: "in German", query: "lang=de" },
@@ -2410,7 +2410,7 @@ const STRIP_HEIGHTS: Array<{ width: number; height: number; most: number }> = [
 ];
 
 test.describe("the status strip", () => {
-  for (const look of STRIP_LOOKS) {
+  for (const look of LOOKS) {
     test(`${look.label}: at every width it is short, whole and readable, and names lie beside or under their numbers`, async ({
       page,
     }: {
@@ -2580,6 +2580,189 @@ test.describe("the status strip", () => {
       "data-page",
       "UNRESOLVED_ALERTS",
     );
+  });
+});
+
+/*
+ * Whose each row of Needs attention is, and whether somebody is on it yet
+ * (#16255), from a wide desktop to a small phone.
+ */
+interface AttentionRowBox {
+  title: string;
+  height: number;
+  // How much of the row its name has, at least.
+  titleShare: number;
+  // What does not fit where it is drawn: only a name may end in "...".
+  cut: Array<string>;
+}
+
+async function attentionRowBoxes(page: Page): Promise<Array<AttentionRowBox>> {
+  return page
+    .locator(
+      '[data-testid="home-needs-attention"] [data-testid^="home-attention-row-"][data-id]',
+    )
+    .evaluateAll((rows: Array<Element>): Array<AttentionRowBox> => {
+      return rows.map((row: Element): AttentionRowBox => {
+        const link: Element = row.closest("a")!;
+        const title: Element = row.querySelector(".truncate")!;
+        const edge: DOMRect = link.getBoundingClientRect();
+
+        return {
+          title: title.textContent || "",
+          height: edge.height,
+          titleShare: title.getBoundingClientRect().width / edge.width,
+          cut: [
+            "home-attention-row-pill",
+            "home-attention-row-yours",
+            "home-attention-row-owner",
+          ].filter((testId: string): boolean => {
+            const part: Element | null = row.querySelector(
+              `[data-testid="${testId}"]`,
+            );
+
+            if (!part) {
+              return false;
+            }
+
+            const box: DOMRect = part.getBoundingClientRect();
+
+            return (
+              box.width === 0 || box.left < edge.left || box.right > edge.right
+            );
+          }),
+        };
+      });
+    });
+}
+
+test.describe("whose each row is", () => {
+  for (const look of LOOKS) {
+    test(`${look.label}: at every width a row is short, and its name comes before whose it is`, async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      for (const width of [1440, 1280, 1024, 768, 390, 320]) {
+        await page.setViewportSize({ width, height: 1000 });
+        await openReady(
+          page,
+          ["scenario=many", look.query].filter(Boolean).join("&"),
+        );
+
+        const at: string = `at ${width}px, ${look.label}`;
+        const rows: Array<AttentionRowBox> = await attentionRowBoxes(page);
+
+        // Five incidents, three alerts, two monitors, two SLOs, one maintenance.
+        expect(rows, at).toHaveLength(13);
+
+        for (const row of rows) {
+          expect(row.cut, `${row.title} ${at}`).toEqual([]);
+          expect(row.height, `${row.title} ${at}`).toBeLessThanOrEqual(
+            width < 640 ? 96 : 66,
+          );
+          expect(row.titleShare, `${row.title} ${at}`).toBeGreaterThan(0.4);
+        }
+
+        await expectNoAxeViolations(page, {
+          include: ['[data-testid="home-needs-attention"]'],
+          message: at,
+        });
+        await expectNoSidewaysScroll(page, { message: at });
+        await page.getByTestId("home-needs-attention").scrollIntoViewIfNeeded();
+        await screenshot(
+          page,
+          `home-rows-${look.query.replace(/[^a-z]+/g, "-") || "en"}-${width}`,
+        );
+      }
+    });
+  }
+
+  test("the owner's name, how many more, and Yours on what is theirs or pages them", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openReady(page);
+
+    const alerts: Locator = page.getByTestId("home-attention-row-alerts");
+
+    // Nobody is on the first two; the newest one has been picked up.
+    await expect(alerts).toHaveText([
+      /^Disk 85% full on logs-2/,
+      /^Error rate above 2% on Search service/,
+      /^CPU above 90% on orders-db-1/,
+    ]);
+
+    const [disk, search, cpu]: [Locator, Locator, Locator] = [
+      alerts.nth(0),
+      alerts.nth(1),
+      alerts.nth(2),
+    ];
+
+    await expect(disk.getByTestId("home-attention-row-owner")).toHaveAttribute(
+      "title",
+      "Maya Chen, Platform",
+    );
+    await expect(disk.getByText("+1", { exact: true })).toBeVisible();
+    await expect(disk.getByTestId("home-attention-row-yours")).toBeVisible();
+
+    // Nobody's, but it pages a policy she is on duty for.
+    await expect(search.getByTestId("home-attention-row-owner")).toHaveText(
+      "No owner",
+    );
+    await expect(search.getByTestId("home-attention-row-yours")).toBeVisible();
+
+    await expect(cpu.getByTestId("home-attention-row-owner")).toHaveAttribute(
+      "title",
+      "Platform",
+    );
+    await expect(cpu.getByTestId("home-attention-row-yours")).toHaveCount(0);
+
+    // Bold while nobody is on it, plain once somebody is.
+    await expect(
+      disk.getByText("Disk 85% full on logs-2", { exact: true }),
+    ).toHaveCSS("font-weight", "600");
+    await expect(
+      cpu.getByText("CPU above 90% on orders-db-1", { exact: true }),
+    ).toHaveCSS("font-weight", "400");
+  });
+
+  test("an older one nobody is on is never hidden behind newer ones somebody is on", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openReady(page, "scenario=many");
+
+    const incidents: Locator = page.getByTestId("home-attention-row-incidents");
+
+    await expect(incidents).toHaveCount(5);
+    // Acknowledged, and newer than all but one of the five.
+    await expect(
+      incidents.filter({
+        hasText: "Elevated latency on payment authorizations",
+      }),
+    ).toHaveCount(0);
+  });
+
+  test("the pointer finds why a row is theirs", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openReady(page);
+    await page
+      .getByTestId("home-attention-row-incidents")
+      .first()
+      .getByTestId("home-attention-row-yours")
+      .hover();
+
+    await expect(
+      page.getByText(
+        "You or one of your teams owns it, you hold a role on it, or you are on call for it.",
+      ),
+    ).toBeVisible();
+    await screenshot(page, "home-rows-why-yours", { fullPage: false });
   });
 });
 
