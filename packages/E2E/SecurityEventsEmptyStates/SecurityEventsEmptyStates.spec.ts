@@ -186,6 +186,7 @@ const DEFENDER: Provider = provider("microsoft-defender-xdr");
 const CROWDSTRIKE: Provider = provider("crowdstrike-falcon");
 const SPLUNK: Provider = provider("splunk");
 const OKTA: Provider = provider("okta");
+const AWS_SECURITY_HUB: Provider = provider("aws-security-hub");
 
 const DOCS_GUIDE_URLS: ReadonlyArray<string> = PROVIDERS.map(
   (item: Provider): string => {
@@ -310,6 +311,7 @@ interface FixtureState {
   events: string;
   cloud: string;
   cloudAudit: string;
+  aws: string;
   listRequests: Array<RecordedModelRequest>;
   countRequests: Array<RecordedModelRequest>;
   aggregateRequests: Array<RecordedModelRequest>;
@@ -370,6 +372,12 @@ interface OpenOptions {
   cloudAudit?: "off" | "on" | "found" | "check-failed" | undefined;
   // Every update refused by the server.
   save?: "ok" | "fail" | undefined;
+  /*
+   * What an AWS Security Hub connection may sign in with: an access key
+   * alone, the server's own AWS identity too, or that on a server that has
+   * none.
+   */
+  aws?: "key" | "server" | "no-identity" | undefined;
   width?: number | undefined;
   height?: number | undefined;
 }
@@ -554,6 +562,9 @@ async function open(
   }
   if (options.save === "fail") {
     params.set("save", "fail");
+  }
+  if (options.aws && options.aws !== "key") {
+    params.set("aws", options.aws);
   }
   if (options.lang && options.lang !== "en") {
     params.set("lang", options.lang);
@@ -4217,6 +4228,292 @@ test.describe("connections empty state actions", () => {
       })
       .not.toBe(INDIGO_600_RGB);
   });
+});
+
+/*
+ * ---------------------------------------------------------------------------
+ * Connections: how AWS Security Hub signs in
+ * ---------------------------------------------------------------------------
+ */
+
+/*
+ * How an AWS Security Hub connection signs in (#14913): with an access key,
+ * or as the server OneUptime runs on where its operator allows that (?aws=),
+ * and from either on to an IAM role. The form asks what the way picked needs
+ * and no more, and gives the role's trust policy to copy.
+ */
+test.describe("connections: how AWS Security Hub signs in", () => {
+  const ROLE_ARN: string =
+    "arn:aws:iam::123456789012:role/security/OneUptimeSecurityHubReadOnly";
+  const EXTERNAL_ID: string = "oneuptime-4f1c8e2ab7d94c06a35e9d1f7b60c284";
+
+  // The Add connection form on its Connection step, with AWS Security Hub picked.
+  async function openAwsConnectionStep(
+    page: Page,
+    options: OpenOptions = {},
+  ): Promise<Locator> {
+    await openConnections(page, options);
+    await tileButton(page, AWS_SECURITY_HUB).click();
+    await expectProviderStep(page, AWS_SECURITY_HUB);
+    const dialog: Locator = addConnectionDialog(page);
+    await dialog.getByRole("button", { name: "Next", exact: true }).click();
+    await expect(activeStep(page)).toHaveText("Connection");
+    return dialog;
+  }
+
+  function signInChoice(dialog: Locator): Locator {
+    return dialog.getByRole("radiogroup", { name: /^How OneUptime signs in/ });
+  }
+
+  function stepsOf(dialog: Locator): Locator {
+    return dialog
+      .getByRole("navigation", { name: "Progress" })
+      .getByRole("listitem");
+  }
+
+  // Nothing in the form is wider than the form: a role's ARN is one long word.
+  async function expectNothingWiderThan(dialog: Locator): Promise<void> {
+    const tooWide: Array<string> = await dialog
+      .getByTestId("modal-content")
+      .evaluate((content: Element): Array<string> => {
+        const right: number = content.getBoundingClientRect().right;
+        return Array.from(content.querySelectorAll<HTMLElement>("*"))
+          .filter((element: HTMLElement): boolean => {
+            const box: DOMRect = element.getBoundingClientRect();
+            return box.width > 0 && box.right > right + 1;
+          })
+          .map((element: HTMLElement): string => {
+            return `${element.tagName} ${(element.textContent || "").slice(0, 60)}`;
+          });
+      });
+    expect(tooWide).toEqual([]);
+  }
+
+  test("where only an access key will do, the form asks for one, with the role folded away", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    const dialog: Locator = await openAwsConnectionStep(page);
+
+    await expect(dialog.getByLabel(/^Region/)).toBeVisible();
+    await expect(dialog.getByLabel(/^Access key ID/)).toBeVisible();
+    await expect(signInChoice(dialog)).toHaveCount(0);
+    await expect(stepsOf(dialog)).toHaveText([
+      "Provider",
+      "Connection",
+      "Credentials",
+      "Polling",
+    ]);
+
+    const moreFields: Locator = dialog.getByRole("button", {
+      name: /^More fields/,
+    });
+    await expect(moreFields).toHaveAttribute("aria-expanded", "false");
+    await expect(dialog.getByTestId("folded-section-item").first()).toHaveText(
+      "IAM role ARN",
+    );
+    await screenshot(page, "connections-aws-access-key-desktop", {
+      fullPage: false,
+    });
+
+    // The role's setup: this project's external id, and the key's account to fill in.
+    await moreFields.click();
+    await dialog.getByLabel(/^IAM role ARN/).fill(ROLE_ARN);
+    await dialog
+      .getByRole("button", { name: /^Set Up the Role in AWS/ })
+      .click();
+    await expect(
+      dialog.getByTestId("aws-security-hub-role-external-id"),
+    ).toContainText(EXTERNAL_ID);
+    await expect(
+      dialog.getByTestId("aws-security-hub-role-trust-policy"),
+    ).toContainText("arn:aws:iam::123456789012:root");
+    await dialog
+      .getByTestId("aws-security-hub-role-setup")
+      .scrollIntoViewIfNeeded();
+    await expectNothingWiderThan(dialog);
+    await screenshot(page, "connections-aws-access-key-role-desktop", {
+      fullPage: false,
+    });
+
+    // The server is asked once, however far the form is gone through.
+    const asked: Array<RecordedApiRequest> = (
+      await fixture(page)
+    ).apiRequests.filter((request: RecordedApiRequest): boolean => {
+      return request.url.endsWith("/aws-role-setup");
+    });
+    expect(asked).toHaveLength(1);
+    await cancelDialog(page);
+  });
+
+  for (const look of [
+    { name: "desktop", options: { width: 1440 } },
+    { name: "dark", options: { width: 1440, theme: "dark" } },
+    { name: "phone", options: { width: 390, height: 1100 } },
+    {
+      name: "phone-dark",
+      options: { width: 390, height: 1100, theme: "dark" },
+    },
+  ] as ReadonlyArray<{ name: string; options: OpenOptions }>) {
+    test(`where the server's identity is allowed, it is a card beside the access key, and asks for no key (${look.name})`, async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      const dialog: Locator = await openAwsConnectionStep(page, {
+        ...look.options,
+        aws: "server",
+      });
+
+      const cards: Locator = signInChoice(dialog).getByRole("radio");
+      await expect(cards).toHaveCount(2);
+      await expect(cards.nth(0)).toBeChecked();
+      await expect(dialog.getByLabel(/^Access key ID/)).toBeVisible();
+      await screenshot(page, `connections-aws-choice-${look.name}`, {
+        fullPage: false,
+      });
+
+      await signInChoice(dialog)
+        .getByText("This server's AWS identity", { exact: true })
+        .click();
+      await expect(cards.nth(1)).toBeChecked();
+      await expect(dialog.getByLabel(/^Access key ID/)).toHaveCount(0);
+      // The role is no extra here: it stands under the choice, unfolded.
+      await expect(dialog.getByLabel(/^IAM role ARN/)).toBeVisible();
+      await expect(
+        dialog.getByRole("button", { name: /^More fields/ }),
+      ).toHaveCount(0);
+      await expect(
+        dialog.getByRole("button", { name: "Test these settings" }),
+      ).toBeVisible();
+
+      await dialog.getByLabel(/^Region/).fill("us-east-1");
+      await dialog.getByLabel(/^IAM role ARN/).fill(ROLE_ARN);
+      await dialog
+        .getByRole("button", { name: /^Set Up the Role in AWS/ })
+        .click();
+      // The policy trusts the account this server is in, ready to paste.
+      await expect(
+        dialog.getByTestId("aws-security-hub-role-trust-policy"),
+      ).toContainText("arn:aws:iam::210987654321:root");
+      await expectNothingWiderThan(dialog);
+      expect(
+        await lowContrastText(dialog.getByTestId("modal-content")),
+      ).toEqual([]);
+      await signInChoice(dialog).scrollIntoViewIfNeeded();
+      await screenshot(page, `connections-aws-server-${look.name}`, {
+        fullPage: false,
+      });
+      await cancelDialog(page);
+    });
+  }
+
+  test("the test says at which step AWS stopped, and what to change there", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    const dialog: Locator = await openAwsConnectionStep(page, {
+      width: 1440,
+      height: 1200,
+      aws: "server",
+    });
+    await signInChoice(dialog)
+      .getByText("This server's AWS identity", { exact: true })
+      .click();
+    await dialog.getByLabel(/^Region/).fill("us-east-1");
+    await dialog.getByLabel(/^IAM role ARN/).fill(ROLE_ARN);
+    await dialog.getByRole("button", { name: "Test these settings" }).click();
+
+    await expect(dialog).toContainText("Sign in to the IAM role");
+    await expect(dialog).toContainText(
+      `Check that the role exists and that its trust policy trusts this OneUptime with your project's external ID, ${EXTERNAL_ID}`,
+    );
+    await expectNothingWiderThan(dialog);
+
+    // No key was asked for, and none is sent.
+    const [sent] = (await fixture(page)).apiRequests.filter(
+      (request: RecordedApiRequest): boolean => {
+        return request.url.endsWith("/security-event-connection/test");
+      },
+    );
+    expect(sent?.body).toMatchObject({
+      provider: "aws-security-hub",
+      config: {
+        region: "us-east-1",
+        authMethod: "server-identity",
+        roleArn: ROLE_ARN,
+      },
+    });
+    expect(sent?.body?.["secrets"] || {}).toEqual({});
+
+    await dialog
+      .getByRole("button", { name: "Test these settings" })
+      .scrollIntoViewIfNeeded();
+    await screenshot(page, "connections-aws-role-refused-desktop", {
+      fullPage: false,
+    });
+    await cancelDialog(page);
+  });
+
+  test("a server that is no one in AWS says so where it is picked, and offers no role to it", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    const dialog: Locator = await openAwsConnectionStep(page, {
+      aws: "no-identity",
+    });
+    await expect(
+      dialog.getByTestId("aws-server-identity-unavailable"),
+    ).toHaveCount(0);
+    await signInChoice(dialog)
+      .getByText("This server's AWS identity", { exact: true })
+      .click();
+    await expect(
+      dialog.getByTestId("aws-server-identity-unavailable"),
+    ).toContainText("This server has no AWS identity that works.");
+    await expect(dialog.getByTestId("aws-security-hub-role-setup")).toHaveCount(
+      0,
+    );
+    await screenshot(page, "connections-aws-no-identity-desktop", {
+      fullPage: false,
+    });
+    await cancelDialog(page);
+  });
+
+  for (const lang of ["de", "ru", "ar"] as const) {
+    test(`${lang}: the choice and the role's setup fit a phone`, async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      await openConnections(page, {
+        lang,
+        aws: "server",
+        width: 390,
+        height: 1100,
+      });
+      await tileButton(page, AWS_SECURITY_HUB).click();
+      const dialog: Locator = page.getByRole("dialog");
+      // Next, in the form's language: the last of the dialog's buttons.
+      await dialog.getByRole("button").last().click();
+      const cards: Locator = dialog.locator("input[type='radio']");
+      await expect(cards).toHaveCount(2);
+      await cards.nth(1).check({ force: true });
+      const fold: Locator = dialog.getByTestId("aws-security-hub-role-setup");
+      await fold.getByRole("button").first().click();
+      await expect(
+        dialog.getByTestId("aws-security-hub-role-trust-policy"),
+      ).toBeVisible();
+      await expectNothingWiderThan(dialog);
+      await expectNoSidewaysScroll(page);
+      await screenshot(page, `connections-aws-server-phone-${lang}`, {
+        fullPage: false,
+      });
+    });
+  }
 });
 
 /*
