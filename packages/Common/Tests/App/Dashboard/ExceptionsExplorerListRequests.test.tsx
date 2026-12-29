@@ -706,6 +706,47 @@ describe("a real change reads once", () => {
     expect(histogramReads()).toHaveLength(1);
     expect(facetReads()).toHaveLength(1);
   });
+
+  // An old link, or a list that got shorter while the page was open (#22017).
+  test("a page past the end: the last page with exceptions, in one step", async () => {
+    const exceptionsInList: number = 120;
+    getListMock.mockImplementation(async (args: unknown) => {
+      const { modelType, skip, limit }: ListArgs = args as ListArgs;
+
+      if (modelType !== TelemetryException) {
+        return { data: [], count: 0 };
+      }
+
+      return {
+        data: Array.from(
+          { length: Math.max(Math.min(limit, exceptionsInList - skip), 0) },
+          (): TelemetryException => {
+            const exception: TelemetryException = new TelemetryException();
+            exception.message = "checkout timed out";
+            return exception;
+          },
+        ),
+        count: exceptionsInList,
+      };
+    });
+
+    await openAt("?page=4000");
+
+    const pageSize: number = listReads()[0]!.limit;
+    const lastPage: number = Math.ceil(exceptionsInList / pageSize);
+
+    expect(
+      listReads().map((read: ListArgs): number => {
+        return read.skip;
+      }),
+    ).toEqual([3999 * pageSize, (lastPage - 1) * pageSize]);
+    expect(viewerProps.page).toBe(lastPage);
+    expect(viewerProps.items.length).toBeGreaterThan(0);
+    expect(viewerProps.isLoading).toBe(false);
+    expect(new URLSearchParams(window.location.search).get("page")).toBe(
+      String(lastPage),
+    );
+  });
 });
 
 describe("the Unresolved page asks whether the project has any exception only of a list that came back empty", () => {

@@ -163,6 +163,9 @@ jobs:
         working-directory: ./Terraform/terraform-provider-oneuptime
         run: go test ./...
 
+      - name: Audit generated provider Go dependencies with govulncheck
+        run: bash ./Scripts/Security/run-govulncheck.sh --dir ./Terraform/terraform-provider-oneuptime
+
       - name: Upload Terraform provider as artifact
         uses: actions/upload-artifact@v4
         with:

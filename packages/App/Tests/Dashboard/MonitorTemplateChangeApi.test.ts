@@ -55,11 +55,14 @@ import {
   MONITOR_TEMPLATE_CHANGE_ROUTES,
   getActiveMonitorTemplateChanges,
   getAutoImportRuleMonitorsToMove,
+  getMonitorDifferences,
   getMonitorTemplateChange,
+  getMonitorTemplateDifferences,
   getProjectMonitorTemplateChanges,
   retryMonitorTemplateChange,
   startMonitorTemplateChange,
   stopMonitorTemplateChange,
+  syncOneMonitor,
   unlinkOneMonitor,
 } from "../../FeatureSet/Dashboard/src/Components/Monitor/TemplateChange/MonitorTemplateChangeApi";
 
@@ -172,6 +175,47 @@ describe("starting a change of many monitors", () => {
         deleteTemplateWhenDone: true,
       },
       allLinkedToTemplate: true,
+    });
+  });
+
+  test("a sync asks for every monitor linked to the template, with the fields it writes and what it leaves (#16490)", async () => {
+    const settings: JSONObject = {
+      kind: MonitorTemplateChangeKind.Link,
+      applyTemplateSettings: true,
+      clearTemplateSettings: false,
+      deleteTemplateWhenDone: false,
+      sync: { fields: ["monitorSteps"], keepOwnTargets: true },
+    };
+    postMock.mockResolvedValue(
+      ok({ change: { ...CHANGE, settings: settings } }),
+    );
+
+    const started: MonitorTemplateChangeView = await startMonitorTemplateChange(
+      {
+        monitorTemplateId: TEMPLATE_ID,
+        settings: {
+          kind: MonitorTemplateChangeKind.Link,
+          applyTemplateSettings: true,
+          clearTemplateSettings: false,
+          deleteTemplateWhenDone: false,
+          sync: { fields: ["monitorSteps"], keepOwnTargets: true },
+        },
+        allLinkedToTemplate: true,
+      },
+    );
+
+    expect(lastCall(postMock).url.toString()).toBe(
+      "http://localhost/api/monitor-template-change/start",
+    );
+    expect(lastCall(postMock).data).toEqual({
+      monitorTemplateId: TEMPLATE_ID,
+      settings: settings,
+      allLinkedToTemplate: true,
+    });
+    // The dialog that follows it knows it for a sync by the answer.
+    expect(started.settings.sync).toEqual({
+      fields: ["monitorSteps"],
+      keepOwnTargets: true,
     });
   });
 
@@ -337,23 +381,165 @@ describe("one monitor's Unlink from Template, at once", () => {
   });
 });
 
+// One linked monitor given what its template says, at once (#16490).
+describe("one monitor's Sync from Template, at once", () => {
+  test("posts to the template's sync-to-monitor route whether the monitor keeps what it watches, and answers how many incidents and alerts that resolved", async () => {
+    postMock.mockResolvedValue(
+      ok({ resolvedIncidentCount: 2, resolvedAlertCount: 1 }),
+    );
+
+    const resolvedCount: number = await syncOneMonitor({
+      monitorTemplateId: TEMPLATE_ID,
+      monitorId: MONITOR_ID,
+      keepOwnTargets: true,
+    });
+
+    const call: CallOptions = lastCall(postMock);
+
+    expect(call.url.toString()).toBe(
+      `http://localhost/api/monitor-template/${TEMPLATE_ID}/sync-to-monitor/${MONITOR_ID}`,
+    );
+    // No fields named: every field a sync writes unless it is told which.
+    expect(call.data).toEqual({ keepOwnTargets: true });
+    expect(call.headers).toEqual(TENANT_HEADERS);
+    expect(resolvedCount).toBe(3);
+  });
+
+  test("names the fields when only some of them are asked for", async () => {
+    postMock.mockResolvedValue(ok({}));
+
+    const resolvedCount: number = await syncOneMonitor({
+      monitorTemplateId: TEMPLATE_ID,
+      monitorId: MONITOR_ID,
+      fields: ["monitoringInterval", "minimumProbeAgreement"],
+      keepOwnTargets: false,
+    });
+
+    expect(lastCall(postMock).data).toEqual({
+      fields: ["monitoringInterval", "minimumProbeAgreement"],
+      keepOwnTargets: false,
+    });
+    expect(resolvedCount).toBe(0);
+  });
+
+  test("a refusal is thrown as it came, for the dialog to say it", async () => {
+    const refusal: HTTPErrorResponse = new HTTPErrorResponse(
+      400,
+      { message: "This monitor is not linked to the template." },
+      {},
+    );
+    postMock.mockResolvedValue(refusal);
+
+    await expect(
+      syncOneMonitor({
+        monitorTemplateId: TEMPLATE_ID,
+        monitorId: MONITOR_ID,
+        keepOwnTargets: true,
+      }),
+    ).rejects.toBe(refusal);
+  });
+});
+
+// Which linked monitors do not do what their template says (#16490).
+describe("how linked monitors differ from their template", () => {
+  test("reads how many differ, and the first of them by name", async () => {
+    getMock.mockResolvedValue(
+      ok({
+        linkedMonitors: 1200,
+        criteria: {
+          count: 2,
+          monitors: [
+            { id: MONITOR_ID, name: "core-sw-01" },
+            { id: OTHER_CHANGE_ID, name: "core-sw-02" },
+          ],
+        },
+        interval: { count: 0, monitors: [] },
+      }),
+    );
+
+    expect(await getMonitorTemplateDifferences(TEMPLATE_ID)).toEqual({
+      linkedMonitors: 1200,
+      criteria: {
+        count: 2,
+        monitors: [
+          { id: MONITOR_ID, name: "core-sw-01" },
+          { id: OTHER_CHANGE_ID, name: "core-sw-02" },
+        ],
+      },
+      interval: { count: 0, monitors: [] },
+    });
+    expect(lastCall(getMock).url.toString()).toBe(
+      `http://localhost/api/monitor-template/${TEMPLATE_ID}/differences`,
+    );
+    expect(lastCall(getMock).headers).toEqual(TENANT_HEADERS);
+  });
+
+  test("an answer that says nothing is no monitor that differs", async () => {
+    getMock.mockResolvedValue(ok({}));
+
+    expect(await getMonitorTemplateDifferences(TEMPLATE_ID)).toEqual({
+      linkedMonitors: 0,
+      criteria: { count: 0, monitors: [] },
+      interval: { count: 0, monitors: [] },
+    });
+  });
+
+  test("of one monitor, reads whether its criteria and its interval differ, anything but true as no", async () => {
+    getMock.mockResolvedValue(ok({ criteria: true, interval: "yes" }));
+
+    expect(
+      await getMonitorDifferences({
+        monitorTemplateId: TEMPLATE_ID,
+        monitorId: MONITOR_ID,
+      }),
+    ).toEqual({ criteria: true, interval: false });
+    expect(lastCall(getMock).url.toString()).toBe(
+      `http://localhost/api/monitor-template/${TEMPLATE_ID}/differences/${MONITOR_ID}`,
+    );
+    expect(lastCall(getMock).headers).toEqual(TENANT_HEADERS);
+  });
+
+  test("a refusal is thrown as it came: the page then says nothing of what it could not compare", async () => {
+    const refusal: HTTPErrorResponse = new HTTPErrorResponse(
+      403,
+      { message: "You do not have permission to read monitors." },
+      {},
+    );
+    getMock.mockResolvedValue(refusal);
+
+    await expect(getMonitorTemplateDifferences(TEMPLATE_ID)).rejects.toBe(
+      refusal,
+    );
+    await expect(
+      getMonitorDifferences({
+        monitorTemplateId: TEMPLATE_ID,
+        monitorId: MONITOR_ID,
+      }),
+    ).rejects.toBe(refusal);
+  });
+});
+
 /*
  * The module's routes, each one a call of the module makes (#11574): a link
  * of one monitor is a change too, so the table has no route of its own for
- * one - Link Existing Monitors and Move to Another Template start a change,
- * and only Unlink from Template posts a template's own route.
+ * one - Link Existing Monitors, Move to Another Template and a sync of every
+ * linked monitor start a change, and only Unlink from Template and Sync from
+ * Template post a template's own route.
  */
 describe("the routes the module calls", () => {
-  test("are the change's own routes and one monitor's unlink, and no link of one monitor", () => {
+  test("are the change's own routes, one monitor's unlink and sync, and what differs, and no link of one monitor", () => {
     expect(Object.keys(MONITOR_TEMPLATE_CHANGE_ROUTES).sort()).toEqual(
       [
         "activeOfTemplate",
         "autoImportRuleMonitors",
         "change",
+        "differences",
+        "differencesOfOne",
         "ofProject",
         "retry",
         "start",
         "stop",
+        "syncOne",
         "unlinkOne",
       ].sort(),
     );
@@ -379,6 +565,15 @@ describe("the routes the module calls", () => {
     expect(MONITOR_TEMPLATE_CHANGE_ROUTES.unlinkOne("t/1", "m 1")).toBe(
       "/monitor-template/t%2F1/unlink-monitor/m%201",
     );
+    expect(MONITOR_TEMPLATE_CHANGE_ROUTES.syncOne("t/1", "m 1")).toBe(
+      "/monitor-template/t%2F1/sync-to-monitor/m%201",
+    );
+    expect(MONITOR_TEMPLATE_CHANGE_ROUTES.differences("t/1")).toBe(
+      "/monitor-template/t%2F1/differences",
+    );
+    expect(MONITOR_TEMPLATE_CHANGE_ROUTES.differencesOfOne("t/1", "m 1")).toBe(
+      "/monitor-template/t%2F1/differences/m%201",
+    );
   });
 
   test("no route of the table is a template's link-monitor route", () => {
@@ -391,6 +586,9 @@ describe("the routes the module calls", () => {
       MONITOR_TEMPLATE_CHANGE_ROUTES.stop(CHANGE_ID),
       MONITOR_TEMPLATE_CHANGE_ROUTES.retry(CHANGE_ID),
       MONITOR_TEMPLATE_CHANGE_ROUTES.unlinkOne(TEMPLATE_ID, MONITOR_ID),
+      MONITOR_TEMPLATE_CHANGE_ROUTES.syncOne(TEMPLATE_ID, MONITOR_ID),
+      MONITOR_TEMPLATE_CHANGE_ROUTES.differences(TEMPLATE_ID),
+      MONITOR_TEMPLATE_CHANGE_ROUTES.differencesOfOne(TEMPLATE_ID, MONITOR_ID),
     ];
 
     for (const route of built) {

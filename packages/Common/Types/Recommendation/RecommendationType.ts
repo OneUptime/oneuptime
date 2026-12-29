@@ -25,6 +25,13 @@ enum RecommendationType {
    * about as the resource (Types/SetupHealth/SetupHealth).
    */
   SetupHealth = "SetupHealth",
+  /*
+   * A Data Observability issue the team dismissed: its kind as the
+   * recommendation, the record it is about as the resource. It hides the
+   * issue while the same problem goes on
+   * (Types/DataObservability/DataObservabilityAttention).
+   */
+  DataIssue = "DataIssue",
 }
 
 export default RecommendationType;

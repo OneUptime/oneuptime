@@ -251,6 +251,25 @@ Quand une évaluation prend trop de temps pour son moniteur, son résumé vous a
 
 Un dixième laisse à un moniteur la place de grandir dix fois avant que ses vérifications ne se chevauchent et prennent du retard : vous en êtes averti tôt. Sous 5 secondes, une vérification est correcte quelle que soit sa taille : évaluer 16 000 séries prend environ 2,5 secondes. Au-delà d'une minute, elle occupe un worker et les bases de données qu'elle lit pendant tout ce temps, quel que soit son intervalle. Pour l'accélérer, affinez les filtres de ses requêtes, regroupez par moins d'attributs ou vérifiez-la moins souvent.
 
+## Quand les sondes vérifient
+
+Une sonde ne vérifie pas tous ses moniteurs au même moment. Chaque moniteur a sa propre minute dans son intervalle, calculée à partir de l'ID du moniteur : un moniteur vérifié toutes les 5 minutes peut l'être à :01, :06 et :11, un autre à :03, :08 et :13. Une sonde a ainsi à peu près autant de moniteurs à vérifier d'une minute à l'autre, au lieu de tous ceux vérifiés toutes les 15 minutes en même temps, quatre fois par heure. Cette minute reste la même quand OneUptime redémarre et après une mise à niveau, et toutes les sondes d'un moniteur le vérifient dans la même minute, pour pouvoir s'accorder sur son statut.
+
+Chaque moniteur garde son intervalle : ses vérifications sont exactement aussi espacées qu'avant. Ce qui change, c'est le moment de l'intervalle où elles s'exécutent, et de moins d'une heure : un moniteur vérifié chaque jour l'est dans la première heure après minuit UTC. Un moniteur vérifié chaque minute n'a pas d'autre minute où aller, et rien ne change pour lui. La **Vue d'ensemble** du moniteur indique quand sa prochaine vérification est prévue.
+
+Pour qu'un moniteur soit vérifié à des heures exactes, réglez son intervalle, par l'[API](/docs/api-reference/api-reference) ou [Terraform](/docs/terraform/quick-start), sur une expression cron qui les nomme, en UTC. OneUptime la respecte exactement comme elle est écrite :
+
+| Expression cron | Quand le moniteur est vérifié |
+| --- | --- |
+| `0,15,30,45 * * * *` | Chaque heure à :00, :15, :30 et :45 |
+| `0 0-23 * * *` | Chaque heure, à l'heure pile |
+| `0 0 * * 0-6` | Chaque jour à 00:00 |
+| `0 9 * * 1-5` | Du lundi au vendredi à 09:00 |
+
+Une expression qui dit seulement à quelle fréquence est répartie, car c'est celle que règle la liste des intervalles du tableau de bord : `*/15 * * * *`, `0 * * * *`, `0 */6 * * *` ou `0 0 * * *`.
+
+Juste après la mise à niveau vers une version de OneUptime qui répartit ces vérifications, chaque moniteur est vérifié une fois encore à l'heure que lui donnait l'ancien calendrier, puis à sa propre minute.
+
 ## Quand les moniteurs de télémétrie vérifient
 
 Les moniteurs qui lisent la télémétrie, comme les moniteurs de journaux, de métriques, de traces, Kubernetes, d'hôte et Docker, ne sont pas tous vérifiés au même moment. Chacun a son propre moment dans son intervalle, calculé à partir de l'ID du moniteur : un moniteur vérifié chaque minute s'exécute à la même seconde de chaque minute, un moniteur vérifié toutes les 5 minutes au même moment de chaque période de 5 minutes, et un moniteur vérifié toutes les heures ou moins souvent dans les 5 premières minutes de l'heure ou du jour que donne son intervalle. Ce moment reste le même quand OneUptime redémarre et sur chaque serveur, si bien que le stockage de télémétrie est lu un peu à la fois au fil de la minute plutôt que par tous les moniteurs en même temps.

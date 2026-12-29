@@ -405,6 +405,7 @@ const SETTINGS = {
     as: asBoolean,
   },
   SELF_HEARTBEAT_URL: { path: "selfMonitoring.heartbeatUrl" },
+  SELF_HEARTBEAT_SECRET: { path: "selfMonitoring.heartbeatSecret" },
   DISABLE_TELEMETRY_FOR_APP: {
     path: [
       "app.disableTelemetryCollection",
@@ -1201,6 +1202,10 @@ const SETTINGS = {
     path: "openTelemetryExporter.captureAiMessageContent",
     as: asBoolean,
   },
+  OPENTELEMETRY_WORKFLOW_ATTRIBUTES: {
+    path: "openTelemetryExporter.workflowAttributes",
+    as: asBoolean,
+  },
   PUBLIC_OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT: {
     path: "browserOpenTelemetryExporter.endpoint",
   },
@@ -1233,6 +1238,10 @@ const SETTINGS = {
   CLOUD_CONNECT_AWS_ACCESS_KEY_ID: { path: "cloudConnect.aws.accessKeyId" },
   CLOUD_CONNECT_AWS_SECRET_ACCESS_KEY: {
     path: "cloudConnect.aws.secretAccessKey",
+  },
+  SECURITY_EVENT_CONNECTIONS_ALLOW_SERVER_AWS_IDENTITY: {
+    path: "securityEventConnections.allowServerAwsIdentity",
+    as: asBoolean,
   },
   GITHUB_APP_ID: { path: "gitHubApp.id" },
   GITHUB_APP_NAME: { path: "gitHubApp.name" },

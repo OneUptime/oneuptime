@@ -102,7 +102,7 @@ async fn query_subscribers(
                   "slackIncomingWebhookUrl", "microsoftTeamsIncomingWebhookUrl",
                   COALESCE("isSubscribedToAllResources", TRUE) AS "allRes",
                   COALESCE("isSubscribedToAllEventTypes", TRUE) AS "allEv",
-                  "statusPageEventTypes", "unsubscribeToken",
+                  "statusPageEventTypes", "isSubscribedToReports", "unsubscribeToken",
                   COALESCE("isAddedByTeam", FALSE) AS "addedByTeam",
                   "language"
            FROM "StatusPageSubscriber"
@@ -219,6 +219,7 @@ async fn query_subscribers(
             is_subscribed_to_all_resources: row.try_get("allRes").unwrap_or(true),
             is_subscribed_to_all_event_types: row.try_get("allEv").unwrap_or(true),
             event_types,
+            is_subscribed_to_reports: row.try_get("isSubscribedToReports")?,
             unsubscribe_token: token,
             is_added_by_team: row.try_get("addedByTeam").unwrap_or(false),
             language: row

@@ -466,7 +466,9 @@ const MonitorTemplateChangeDialog: FunctionComponent<ComponentProps> = (
           : translationKey("Unlink Monitors from Template");
       break;
     default:
-      title = translationKey("Change Monitors' Template");
+      title = view?.settings.sync
+        ? translationKey("Sync from Template")
+        : translationKey("Change Monitors' Template");
   }
 
   if (!isOnProgress) {

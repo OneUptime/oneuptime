@@ -1431,9 +1431,18 @@ pub(crate) fn engine_on(
     queue: &Arc<InMemoryWorkflowQueue>,
     backend: Arc<dyn IntegrationBackend>,
 ) -> WorkflowEngine {
+    engine_of(store.store.clone(), queue, backend)
+}
+
+/// [`engine_on`], of a server that keeps its workflows in `store`.
+pub(crate) fn engine_of(
+    store: PgWorkflowStore,
+    queue: &Arc<InMemoryWorkflowQueue>,
+    backend: Arc<dyn IntegrationBackend>,
+) -> WorkflowEngine {
     WorkflowEngine::new(WorkflowEngineParts {
         config: WorkflowEngineConfig::default(),
-        store: Arc::new(store.store.clone()),
+        store: Arc::new(store),
         queue: Arc::clone(queue) as _,
         model_store: Arc::new(InMemoryBaseModelStore::default()),
         integration_backend: backend,

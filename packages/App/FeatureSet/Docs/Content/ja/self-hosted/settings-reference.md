@@ -194,6 +194,7 @@ Kubernetes では、ワーカーだけのログレベルのように、OneUptime
 | `SECURITY_ADVISORIES_CHECK_URL` | A mirror the security advisory check asks instead of GitHub. | text | `https://api.github.com/repos/OneUptime/oneuptime/security-advisories` | `updateCheck.securityAdvisoriesUrl` | npm start / helm upgrade |
 | `DISABLE_INSTANCE_CHECK_IN` | Stops the daily message that tells oneuptime.com this server's address and version. | true or false | `false` | `instanceCheckIn.disabled` | npm start / helm upgrade |
 | `SELF_HEARTBEAT_URL` | An address OneUptime calls every minute while it is well, for a monitor outside it. | a secret |  | `selfMonitoring.heartbeatUrl` | npm start / helm upgrade |
+| `SELF_HEARTBEAT_SECRET` | The secret sent with each heartbeat, as Authorization: Bearer, for a monitor that requires one. | a secret |  | `selfMonitoring.heartbeatSecret` | npm start / helm upgrade |
 | `DISABLE_TELEMETRY_FOR_APP` | Keeps the app from sending its own traces, logs and metrics. | true or false |  | `app.disableTelemetryCollection`, `worker.disableTelemetryCollection`, `telemetryWriter.disableTelemetryCollection`, `ingest.disableTelemetryCollection` | npm start / helm upgrade |
 | `DISABLE_TELEMETRY_FOR_PROBE` | Keeps the probes from sending their own traces, logs and metrics. | true or false |  | `probes.one.disableTelemetryCollection` | npm start / helm upgrade |
 | `DISABLE_TELEMETRY_FOR_INGRESS` | Keeps the ingress from sending its own traces, logs and metrics. | true or false |  | `nginx.disableTelemetryCollection` | npm start / helm upgrade |
@@ -886,6 +887,7 @@ Kubernetes では、ワーカーだけのログレベルのように、OneUptime
 | `GLOBAL_PROBE_1_PROMETHEUS_PORT` |  | text |  |  | npm start / helm upgrade |
 | `GLOBAL_PROBE_2_PROMETHEUS_PORT` |  | text |  |  | npm start / helm upgrade |
 | `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` | Record what OneUptime AI's own calls said - the system prompt, the messages, the tool calls and their results, and the answer - in the telemetry sent above,... | true or false |  | `openTelemetryExporter.captureAiMessageContent` | npm start / helm upgrade |
+| `OPENTELEMETRY_WORKFLOW_ATTRIBUTES` | Names the workflow in OneUptime's own metrics of workflow runs, so an alert outside OneUptime can tell which one failed. | true or false |  | `openTelemetryExporter.workflowAttributes` | npm start / helm upgrade |
 | `PUBLIC_OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT` | Optional browser RUM exporter configuration. | text |  | `browserOpenTelemetryExporter.endpoint` | npm start / helm upgrade |
 | `PUBLIC_OPENTELEMETRY_EXPORTER_OTLP_BROWSER_INGESTION_KEY` |  | text |  | `browserOpenTelemetryExporter.browserIngestionKey` | npm start / helm upgrade |
 | `ENABLE_QUEUE_DASHBOARD` | Queue Dashboard When enabled, exposes the queue inspector UI at `/worker/inspect/queue/<QUEUE_DASHBOARD_SECRET>`. | true or false | `false` | `queueDashboard.enabled` | npm start / helm upgrade |
@@ -915,6 +917,7 @@ Kubernetes では、ワーカーだけのログレベルのように、OneUptime
 | `MICROSOFT_TEAMS_MEETINGS_APP_TENANT_ID` |  | text |  | `microsoftTeamsMeetingsApp.tenantId` | npm start / helm upgrade |
 | `CLOUD_CONNECT_AWS_ACCESS_KEY_ID` | Cloud &gt; Connect. | a secret |  | `cloudConnect.aws.accessKeyId` | npm start / helm upgrade |
 | `CLOUD_CONNECT_AWS_SECRET_ACCESS_KEY` |  | a secret |  | `cloudConnect.aws.secretAccessKey` | npm start / helm upgrade |
+| `SECURITY_EVENT_CONNECTIONS_ALLOW_SERVER_AWS_IDENTITY` | Whether AWS Security Hub connections (Security Events &gt; Connections) may sign in as this server's own AWS identity, so that no access key is stored. | true or false | `false` | `securityEventConnections.allowServerAwsIdentity` | npm start / helm upgrade |
 | `GITHUB_APP_ID` | GitHub App Configuration Create a GitHub App at https://github.com/settings/apps Required for connecting GitHub repositories to OneUptime The GitHub App must... | text |  | `gitHubApp.id` | npm start / helm upgrade |
 | `GITHUB_APP_NAME` |  | text |  | `gitHubApp.name` | npm start / helm upgrade |
 | `GITHUB_APP_CLIENT_ID` |  | text |  | `gitHubApp.clientId` | npm start / helm upgrade |

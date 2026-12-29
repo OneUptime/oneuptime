@@ -32,6 +32,7 @@ use ou_db_pg::{
 };
 use ou_schema_ir::PgTableDescriptor;
 use ou_wire::{storable_json, storable_text};
+use ou_workers::executors::workflow_failing::{note_end_of_run, RunEnd};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -818,24 +819,42 @@ impl WorkflowStore for PgWorkflowStore {
         let Ok(id) = Uuid::parse_str(log_id) else {
             return Ok(false);
         };
-        let ended = sqlx::query(
+        let ended: Option<(Uuid, bool)> = sqlx::query_as(
             "UPDATE \"WorkflowLog\" SET \"workflowStatus\" = 'Error', \"updatedAt\" = $4, \
              \"logs\" = CASE WHEN COALESCE(\"logs\", '') = '' THEN $3 \
              ELSE \"logs\" || E'\\n' || $3 END, \
              \"completedAt\" = CASE WHEN $5 THEN $4 ELSE \"completedAt\" END, \
              \"resumeData\" = CASE WHEN $5 THEN NULL ELSE \"resumeData\" END, \
              \"resumeAt\" = CASE WHEN $5 THEN NULL ELSE \"resumeAt\" END \
-             WHERE \"_id\" = $1 AND \"workflowStatus\" = $2",
+             WHERE \"_id\" = $1 AND \"workflowStatus\" = $2 \
+             RETURNING \"workflowId\", \"startedByUserId\" IS NULL \
+             AND \"stepTrace\"->>'isDryRun' IS DISTINCT FROM 'true' \
+             AND \"stepTrace\"->>'singleStepComponentId' IS NULL",
         )
         .bind(id)
         .bind(status_text(expected_status))
         .bind(log_line)
         .bind(now)
         .bind(clear_resume_state)
-        .execute(&self.pool)
+        .fetch_optional(&self.pool)
         .await
         .map_err(stored)?;
-        Ok(ended.rows_affected() == 1)
+        let Some((workflow_id, counts)) = ended else {
+            return Ok(false);
+        };
+        // As `WorkflowLogRecord::end_that_counts` says.
+        if counts {
+            note_end_of_run(&self.pool, workflow_id, id, RunEnd::Failed, now).await;
+        }
+        Ok(true)
+    }
+
+    async fn note_end_of_run(&self, log: &WorkflowLogRecord) {
+        let ids = (Uuid::parse_str(&log.workflow_id), Uuid::parse_str(&log.id));
+        if let (Some(end), (Ok(workflow_id), Ok(run_id))) = (log.end_that_counts(), ids) {
+            let ended_at = log.completed_at.unwrap_or_else(Utc::now);
+            note_end_of_run(&self.pool, workflow_id, run_id, end, ended_at).await;
+        }
     }
 
     async fn record_webhook_accepted(

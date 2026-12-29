@@ -2,6 +2,7 @@ import IconProp from "Common/Types/Icon/IconProp";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 import { recordNameInSentence } from "Common/Utils/DefaultRecordNames";
+import { RecordLabels } from "Common/Utils/StateLabels";
 import {
   EVENT_STATE_KINDS,
   EventStateKind,
@@ -89,6 +90,8 @@ export function getEventHeaderStateActions<T extends EventStateLike>(data: {
   // The project's states, in its order.
   states: Array<T>;
   currentStateId: string | null | undefined;
+  // The record's labels: a state only for others is none of its buttons.
+  labels: RecordLabels;
   translator: Translator;
 }): Array<EventStateAction> {
   const definition: EventStateKindDefinition = EVENT_STATE_KINDS[data.kind];
@@ -97,6 +100,7 @@ export function getEventHeaderStateActions<T extends EventStateLike>(data: {
     definition: definition,
     states: data.states,
     currentStateId: data.currentStateId,
+    labels: data.labels,
   }).map((button: EventStateButton<T>): EventStateAction => {
     const look: StateButtonLook = button.move
       ? MOVE_LOOKS[button.move]

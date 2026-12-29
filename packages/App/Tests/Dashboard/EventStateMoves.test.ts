@@ -17,20 +17,24 @@ import {
   MARK_AS_STATE,
   QUICK_MOVE_RESULT_LABELS,
   ROW_CHANGE_STATE_DESCRIPTION,
+  STATE_IS_FOR_OTHER_LABELS,
 } from "../../FeatureSet/Dashboard/src/Components/EventView/EventStateKinds";
 import {
   EventStateButton,
   EventStateLike,
   getMoveRefusal,
   getQuickMoveTarget,
+  getRowLabels,
   getRowStateId,
   getStateButtons,
   getStateId,
   getStatesToOffer,
+  getStatesToOfferSelection,
   isQuickMoveOffered,
 } from "../../FeatureSet/Dashboard/src/Components/EventView/EventStateMoves";
 import { getEventStateMenuStates } from "../../FeatureSet/Dashboard/src/Components/EventView/EventStateMenu";
 import { BulkStateChangeNoteType } from "../../FeatureSet/Dashboard/src/Utils/BulkStateChange";
+import StateLabelsUtil, { RecordLabels } from "Common/Utils/StateLabels";
 import { DASHBOARD_LANGUAGES } from "Common/Tests/Helpers/TranslatedLanguages";
 
 /*
@@ -342,6 +346,7 @@ describe("what a move leaves alone, and why", () => {
           move: EventStateQuickMove.Acknowledge,
           currentStateId: current,
           targetStateId: ACKNOWLEDGED,
+          labels: null,
         }),
       ).toBe(ALREADY_ACKNOWLEDGED);
     }
@@ -356,6 +361,7 @@ describe("what a move leaves alone, and why", () => {
           move: EventStateQuickMove.Resolve,
           currentStateId: current,
           targetStateId: RESOLVED,
+          labels: null,
         }),
       ).toBe(ALREADY_RESOLVED);
     }
@@ -369,6 +375,7 @@ describe("what a move leaves alone, and why", () => {
         move: null,
         currentStateId: INVESTIGATING,
         targetStateId: INVESTIGATING,
+        labels: null,
       }),
     ).toBe(ALREADY_AT_OR_PAST_STATE);
     expect(
@@ -378,6 +385,7 @@ describe("what a move leaves alone, and why", () => {
         move: null,
         currentStateId: RESOLVED,
         targetStateId: INVESTIGATING,
+        labels: null,
       }),
     ).toBe(ALREADY_AT_OR_PAST_STATE);
   });
@@ -390,6 +398,7 @@ describe("what a move leaves alone, and why", () => {
         move: null,
         currentStateId: IDENTIFIED,
         targetStateId: INVESTIGATING,
+        labels: null,
       }),
     ).toBeNull();
     expect(
@@ -399,6 +408,7 @@ describe("what a move leaves alone, and why", () => {
         move: EventStateQuickMove.Acknowledge,
         currentStateId: IDENTIFIED,
         targetStateId: ACKNOWLEDGED,
+        labels: null,
       }),
     ).toBeNull();
     expect(
@@ -408,6 +418,7 @@ describe("what a move leaves alone, and why", () => {
         move: EventStateQuickMove.End,
         currentStateId: SCHEDULED,
         targetStateId: ENDED,
+        labels: null,
       }),
     ).toBeNull();
   });
@@ -420,6 +431,7 @@ describe("what a move leaves alone, and why", () => {
         move: EventStateQuickMove.End,
         currentStateId: ENDED,
         targetStateId: ENDED,
+        labels: null,
       }),
     ).toBe(ALREADY_AT_OR_PAST_STATE);
   });
@@ -432,6 +444,7 @@ describe("the states a row's Change State offers", () => {
         definition: INCIDENT,
         states: INCIDENT_STATES,
         currentStateId: ACKNOWLEDGED,
+        labels: null,
       }).map(getStateId),
     ).toEqual([INVESTIGATING, RESOLVED, POSTMORTEM]);
   });
@@ -442,6 +455,7 @@ describe("the states a row's Change State offers", () => {
         definition: INCIDENT,
         states: INCIDENT_STATES,
         currentStateId: POSTMORTEM,
+        labels: null,
       }),
     ).toEqual([]);
   });
@@ -452,6 +466,7 @@ describe("the states a row's Change State offers", () => {
         definition: INCIDENT,
         states: INCIDENT_STATES,
         currentStateId: undefined,
+        labels: null,
       }).map(getStateId),
     ).not.toContain(RETIRED);
   });
@@ -525,6 +540,7 @@ describe("the state buttons of a record's own header", () => {
       definition: definition,
       states: states,
       currentStateId: currentStateId,
+      labels: null,
     });
     const menu: Array<string> = getEventStateMenuStates({
       list: definition.stateList,
@@ -747,6 +763,7 @@ describe("the state buttons of a record's own header", () => {
           definition: EVENT_STATE_KINDS[kind],
           states: arrived,
           currentStateId: getStateId(current),
+          labels: null,
         }).map((button: EventStateButton<EventStateLike>): string => {
           return `${button.state.name} ${button.isPrimary}`;
         });
@@ -780,6 +797,7 @@ describe("the state buttons of a record's own header", () => {
         definition: INCIDENT,
         states: states,
         currentStateId: getStateId(states[index]),
+        labels: null,
       }).map((button: EventStateButton<EventStateLike>): string => {
         return button.state.name || "";
       });
@@ -806,6 +824,7 @@ describe("the state buttons of a record's own header", () => {
           definition: INCIDENT,
           states: states,
           currentStateId: getStateId(current),
+          labels: null,
         }).map((button: EventStateButton<EventStateLike>): string => {
           return button.state.name || "";
         });
@@ -863,6 +882,7 @@ describe("the state buttons of a record's own header", () => {
             definition: definition,
             states: states,
             currentStateId: getStateId(current),
+            labels: null,
           });
 
         // Every later state is somewhere in the header, and nothing else is.
@@ -894,6 +914,305 @@ describe("the state buttons of a record's own header", () => {
           }),
         ).toBe(false);
       });
+    }
+  });
+});
+
+/*
+ * The issue's own project (#13775): an alert is Created, then Acknowledged,
+ * and a certificate's goes through three steps of its own before it is
+ * Resolved. A full disk's never does.
+ */
+describe("states that are only for some labels", () => {
+  const TLS: string = "d0000000-0000-4000-8000-000000000001";
+  const DISK: string = "d0000000-0000-4000-8000-000000000002";
+  const TEAM: string = "d0000000-0000-4000-8000-000000000003";
+
+  const stateOf: (
+    index: number,
+    name: string,
+    more?: Record<string, unknown>,
+  ) => EventStateLike = (
+    index: number,
+    name: string,
+    more: Record<string, unknown> = {},
+  ): EventStateLike => {
+    return {
+      _id: `e0000000-0000-4000-8000-00000000000${index}`,
+      name: name,
+      order: index,
+      onlyForLabels: [],
+      ...more,
+    };
+  };
+
+  const STATES: Array<EventStateLike> = [
+    stateOf(1, "Created", { isCreatedState: true }),
+    stateOf(2, "Acknowledged", { isAcknowledgedState: true }),
+    stateOf(3, "CSR sent", { onlyForLabels: [{ _id: TLS }] }),
+    stateOf(4, "Certificate received", { onlyForLabels: [{ _id: TLS }] }),
+    stateOf(5, "Space freed", { onlyForLabels: [{ _id: DISK }] }),
+    stateOf(6, "Certificate revoked", {
+      onlyForLabels: [{ _id: TLS }],
+      isArchived: true,
+    }),
+    stateOf(7, "Resolved", { isResolvedState: true }),
+    stateOf(8, "Closed"),
+  ];
+
+  const idOf: (name: string) => string = (name: string): string => {
+    return getStateId(
+      STATES.find((state: EventStateLike): boolean => {
+        return state.name === name;
+      }),
+    );
+  };
+
+  const namesOf: (states: Array<EventStateLike>) => Array<string> = (
+    states: Array<EventStateLike>,
+  ): Array<string> => {
+    return states.map((state: EventStateLike): string => {
+      return state.name || "";
+    });
+  };
+
+  const KINDS: Array<EventStateKind> = [
+    EventStateKind.Alert,
+    EventStateKind.AlertEpisode,
+    EventStateKind.Incident,
+    EventStateKind.IncidentEpisode,
+  ];
+
+  test.each(KINDS)(
+    "%s: Change State offers the ones for its labels",
+    (kind: EventStateKind) => {
+      const offeredTo: (labels: RecordLabels) => Array<string> = (
+        labels: RecordLabels,
+      ): Array<string> => {
+        return namesOf(
+          getStatesToOffer({
+            definition: EVENT_STATE_KINDS[kind],
+            states: STATES,
+            currentStateId: idOf("Acknowledged"),
+            labels: labels,
+          }),
+        );
+      };
+
+      expect(offeredTo([{ _id: TLS }])).toEqual([
+        "CSR sent",
+        "Certificate received",
+        "Resolved",
+        "Closed",
+      ]);
+      expect(offeredTo([{ _id: DISK }, { _id: TEAM }])).toEqual([
+        "Space freed",
+        "Resolved",
+        "Closed",
+      ]);
+      expect(offeredTo([])).toEqual(["Resolved", "Closed"]);
+      // Labels the list did not read rule out nothing.
+      expect(offeredTo(undefined)).toEqual([
+        "CSR sent",
+        "Certificate received",
+        "Space freed",
+        "Resolved",
+        "Closed",
+      ]);
+    },
+  );
+
+  /*
+   * What the header of an alert's page shows in each of its states: the main
+   * button, the one beside it, and what is left in the menu.
+   */
+  const headerIn: (
+    current: string,
+    labels: RecordLabels,
+  ) => { buttons: Array<string>; menu: Array<string> } = (
+    current: string,
+    labels: RecordLabels,
+  ): { buttons: Array<string>; menu: Array<string> } => {
+    const buttons: Array<EventStateButton<EventStateLike>> = getStateButtons({
+      definition: ALERT,
+      states: STATES,
+      currentStateId: idOf(current),
+      labels: labels,
+    });
+
+    return {
+      buttons: buttons.map(
+        (button: EventStateButton<EventStateLike>): string => {
+          return button.state.name || "";
+        },
+      ),
+      // As the panel draws it: from the states it was handed, no archived one.
+      menu: namesOf(
+        StateLabelsUtil.getStatesOfferedOn<EventStateLike>({
+          states: STATES,
+          labels: labels,
+          currentStateId: idOf(current),
+        }).filter((state: EventStateLike): boolean => {
+          return (
+            !state.isArchived &&
+            getEventStateMenuStates({
+              list: ALERT.stateList,
+              states: STATES.map((one: EventStateLike) => {
+                return { id: getStateId(one), order: one.order || undefined };
+              }),
+              currentStateId: idOf(current),
+              buttonStateIds: buttons.map(
+                (button: EventStateButton<EventStateLike>): string => {
+                  return getStateId(button.state);
+                },
+              ),
+            }).some((offeredState: { id: string }): boolean => {
+              return offeredState.id === getStateId(state);
+            })
+          );
+        }),
+      ),
+    };
+  };
+
+  test("a certificate's alert walks down its own steps, the next one its main button", () => {
+    const labels: RecordLabels = [{ _id: TLS }];
+
+    expect(headerIn("Created", labels)).toEqual({
+      buttons: ["Acknowledged", "Resolved"],
+      menu: ["CSR sent", "Certificate received", "Closed"],
+    });
+    expect(headerIn("Acknowledged", labels)).toEqual({
+      buttons: ["CSR sent", "Resolved"],
+      menu: ["Certificate received", "Closed"],
+    });
+    expect(headerIn("CSR sent", labels)).toEqual({
+      buttons: ["Certificate received", "Resolved"],
+      menu: ["Closed"],
+    });
+    expect(headerIn("Certificate received", labels)).toEqual({
+      buttons: ["Resolved"],
+      menu: ["Closed"],
+    });
+  });
+
+  test("a full disk's alert is never told the next step is a certificate's", () => {
+    expect(headerIn("Acknowledged", [{ _id: DISK }])).toEqual({
+      buttons: ["Space freed", "Resolved"],
+      menu: ["Closed"],
+    });
+    expect(headerIn("Acknowledged", [])).toEqual({
+      buttons: ["Resolved"],
+      menu: ["Closed"],
+    });
+  });
+
+  test("an alert in a state that is no longer for its labels moves on from there", () => {
+    expect(headerIn("CSR sent", [])).toEqual({
+      buttons: ["Resolved"],
+      menu: ["Closed"],
+    });
+    expect(
+      isQuickMoveOffered({
+        definition: ALERT,
+        states: STATES,
+        move: EventStateQuickMove.Resolve,
+        currentStateId: idOf("Certificate received"),
+      }),
+    ).toBe(true);
+  });
+
+  test("a record moved with others is left alone where the state is not for its labels", () => {
+    const refusalFor: (data: {
+      current: string;
+      target: string;
+      labels: RecordLabels;
+    }) => string | null = (data: {
+      current: string;
+      target: string;
+      labels: RecordLabels;
+    }): string | null => {
+      return getMoveRefusal({
+        definition: ALERT,
+        states: STATES,
+        move: null,
+        currentStateId: idOf(data.current),
+        targetStateId: idOf(data.target),
+        labels: data.labels,
+      });
+    };
+
+    expect(
+      refusalFor({ current: "Created", target: "CSR sent", labels: [] }),
+    ).toBe(STATE_IS_FOR_OTHER_LABELS);
+    expect(
+      refusalFor({
+        current: "Created",
+        target: "CSR sent",
+        labels: [{ _id: DISK }],
+      }),
+    ).toBe(STATE_IS_FOR_OTHER_LABELS);
+    expect(
+      refusalFor({
+        current: "Created",
+        target: "CSR sent",
+        labels: [{ _id: DISK }, { _id: TLS }],
+      }),
+    ).toBeNull();
+    // Where it stands comes first: labels would not help it back up the list.
+    expect(
+      refusalFor({ current: "Resolved", target: "CSR sent", labels: [] }),
+    ).toBe(ALREADY_AT_OR_PAST_STATE);
+    // The built-in states, and one that names no label, are for every alert.
+    for (const target of ["Acknowledged", "Resolved", "Closed"]) {
+      expect(
+        refusalFor({ current: "Created", target: target, labels: [] }),
+      ).toBeNull();
+    }
+  });
+
+  test("the selected rows are offered every state that is for at least one of them", () => {
+    const offeredToAll: (labels: Array<RecordLabels>) => Array<string> = (
+      labels: Array<RecordLabels>,
+    ): Array<string> => {
+      return namesOf(
+        getStatesToOfferSelection({ states: STATES, labels: labels }),
+      );
+    };
+
+    expect(offeredToAll([[], [{ _id: TEAM }]])).toEqual([
+      "Created",
+      "Acknowledged",
+      "Resolved",
+      "Closed",
+    ]);
+    expect(offeredToAll([[], [{ _id: DISK }]])).toEqual([
+      "Created",
+      "Acknowledged",
+      "Space freed",
+      "Resolved",
+      "Closed",
+    ]);
+    // Never an archived one, whoever's labels it names or nobody knows.
+    expect(offeredToAll([[{ _id: TLS }], undefined])).toEqual([
+      "Created",
+      "Acknowledged",
+      "CSR sent",
+      "Certificate received",
+      "Space freed",
+      "Resolved",
+      "Closed",
+    ]);
+  });
+
+  test("a row's labels are known only where the list read them", () => {
+    expect(getRowLabels({ _id: "1", labels: [{ _id: TLS }] })).toEqual([
+      { _id: TLS },
+    ]);
+    expect(getRowLabels({ _id: "1", labels: [] })).toEqual([]);
+
+    for (const item of [null, undefined, "1", {}, { labels: null }]) {
+      expect(getRowLabels(item)).toBeUndefined();
     }
   });
 });
@@ -1076,6 +1395,7 @@ describe("the words, in every Dashboard language", () => {
     ALREADY_ACKNOWLEDGED,
     ALREADY_RESOLVED,
     ALREADY_AT_OR_PAST_STATE,
+    STATE_IS_FOR_OTHER_LABELS,
     ...Object.values(BULK_QUICK_MOVE_DESCRIPTIONS),
     ...Object.values(BULK_QUICK_MOVE_TITLES).map(
       (template: { other: string }): string => {

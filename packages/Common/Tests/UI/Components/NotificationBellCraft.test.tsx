@@ -18,7 +18,7 @@ afterEach(() => {
 function makeItem(
   id: string,
   alertType: HeaderAlertType,
-  extra?: Partial<NotificationItem>,
+  section: NotificationBellSection,
 ): NotificationItem {
   return {
     id: id,
@@ -26,18 +26,19 @@ function makeItem(
     title: `${id} item`,
     count: 1,
     alertType: alertType,
-    ...extra,
+    section: section,
   };
 }
 
+const INCIDENTS: NotificationItem = makeItem(
+  "incidents",
+  HeaderAlertType.ERROR,
+  NotificationBellSection.WaitingForYou,
+);
+
 describe("NotificationBell popover craft (#11990)", () => {
   test("badge uses RTL-safe -end-1 positioning instead of physical -right-1", () => {
-    render(
-      <NotificationBell
-        items={[makeItem("incidents", HeaderAlertType.ERROR)]}
-        onItemClick={() => {}}
-      />,
-    );
+    render(<NotificationBell items={[INCIDENTS]} onItemClick={() => {}} />);
 
     const badge: HTMLElement = screen.getByText("1");
     expect(badge.className).toContain("-end-1");
@@ -52,7 +53,7 @@ describe("NotificationBell popover craft (#11990)", () => {
     const empty: HTMLElement = screen.getByTestId("notification-bell-empty");
     expect(empty).toHaveTextContent("You're all caught up");
     expect(empty).toHaveTextContent(
-      "No active incidents, alerts, or pending items.",
+      "No incident or alert is waiting to be acknowledged.",
     );
     expect(empty.querySelector("svg")).not.toBeNull();
   });
@@ -81,12 +82,7 @@ describe("NotificationBell popover craft (#11990)", () => {
   });
 
   test("actionable non-dismissible items render a subtle trailing chevron", () => {
-    render(
-      <NotificationBell
-        items={[makeItem("incidents", HeaderAlertType.ERROR)]}
-        onItemClick={() => {}}
-      />,
-    );
+    render(<NotificationBell items={[INCIDENTS]} onItemClick={() => {}} />);
 
     fireEvent.click(screen.getByRole("button", { name: "View notifications" }));
 
@@ -103,11 +99,17 @@ describe("NotificationBell popover craft (#11990)", () => {
     render(
       <NotificationBell
         items={[
-          makeItem("incidents", HeaderAlertType.ERROR),
-          makeItem("oncall", HeaderAlertType.SUCCESS, {
-            section: NotificationBellSection.OnCall,
-          }),
-          makeItem("invitations", HeaderAlertType.INFO),
+          INCIDENTS,
+          makeItem(
+            "exceptions",
+            HeaderAlertType.WARNING,
+            NotificationBellSection.InThisProject,
+          ),
+          makeItem(
+            "invitations",
+            HeaderAlertType.INFO,
+            NotificationBellSection.Information,
+          ),
         ]}
         onItemClick={() => {}}
         onNotificationSettingsClick={onSettingsClick}
@@ -124,7 +126,7 @@ describe("NotificationBell popover craft (#11990)", () => {
       "notification-bell-item-incidents",
     );
     const second: HTMLElement = screen.getByTestId(
-      "notification-bell-item-oncall",
+      "notification-bell-item-exceptions",
     );
     const third: HTMLElement = screen.getByTestId(
       "notification-bell-item-invitations",

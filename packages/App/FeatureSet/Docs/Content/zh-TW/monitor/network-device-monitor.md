@@ -181,6 +181,26 @@ flowchart TB
 
 封包遺失率沿用 [Ping 監測器](/docs/monitor/ping-monitor)的序列，所以在整個產品中讀法一致。往返時間有自己的序列 `oneuptime.monitor.ping.round.trip.time`，因為在網路裝置上，一般的回應時間是 SNMP 遍歷的時間。裝置的**指標**頁面會繪製介面使用率和健康 OID 的圖表；最近一小時的往返時間繪製在地圖上裝置的詳細資料面板中。
 
+### 依站點繪製裝置圖表
+
+裝置的每個指標，包括其連接埠、OID 和 SNMP 表格的指標，都帶有這些屬性：
+
+| 屬性 | 說明的內容 |
+| --- | --- |
+| `networkDeviceId`、`deviceName` | 裝置 |
+| `probeId` | 輪詢該裝置的探測器 |
+| `siteId`、`siteName` | 裝置所在的[站點](/docs/monitor/network-sites) |
+| `siteCode` | 該站點的代碼（如果有） |
+
+因此，一張圖表就能比較你的各個站點，之後新增的站點也會自動加入。在[指標瀏覽器](/docs/telemetry/metrics-explorer)或儀表板的圖表中，在**分組依據**下選擇 `siteName`，或用 [PromQL](/docs/telemetry/promql) 撰寫：
+
+```text title="PromQL"
+# Average round-trip time of each site's devices
+avg by (siteName) (oneuptime_monitor_ping_round_trip_time)
+```
+
+你移動的裝置從下一次輪詢起計入新站點；你重新命名的站點會以新名稱作為一條新的線繼續。`siteId` 保持不變，因此在名稱可能改變的地方請依它篩選。不在任何站點的裝置沒有這幾個屬性中的任何一個。
+
 ### "SNMP failing" 不等於 "Down"
 
 回應 Ping 但遍歷失敗的裝置是 **正常**，並帶有 **SNMP failing** 標記，兩部分都很重要：

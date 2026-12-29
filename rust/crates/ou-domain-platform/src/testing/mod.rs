@@ -537,6 +537,25 @@ impl TwinStore {
         .execute(pool)
         .await?;
 
+        if let Some(reports) = &record.reports {
+            sqlx::query(
+                r#"UPDATE "StatusPage"
+                   SET "isReportEnabled" = true,
+                       "sendReportsToNewSubscribers" = ($2->>'sendReportsToNewSubscribers')::boolean,
+                       "sendNextReportBy" = ($2->>'sendNextReportBy')::timestamptz,
+                       "reportStartDateTime" = ($2->>'reportStartDateTime')::timestamptz,
+                       "reportRecurringInterval" = $2->'reportRecurringInterval',
+                       "reportTimezone" = $2->>'reportTimezone',
+                       "reportPeriodType" = $2->>'reportPeriodType',
+                       "reportDataInDays" = ($2->>'reportDataInDays')::integer
+                   WHERE "_id" = $1"#,
+            )
+            .bind(id)
+            .bind(reports)
+            .execute(pool)
+            .await?;
+        }
+
         for link in &record.header_links {
             sqlx::query(
                 r#"INSERT INTO "StatusPageHeaderLink" (

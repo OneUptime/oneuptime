@@ -24,6 +24,9 @@
  * most visitors see: every resource operational now, and no incident,
  * maintenance event or announcement under way. The history keeps its past
  * outages.
+ * With sendsReports (the query's reports=1, or reports=off for a page that
+ * starts new subscribers without them) the page emails a report every month:
+ * its Subscribe pages offer it as a choice of its own (#12474).
  * Colours are the product's defaults for new projects.
  */
 import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
@@ -46,6 +49,7 @@ import StatusPageHistoryChartBarColorRule from "Common/Models/DatabaseModels/Sta
 import StatusPageResource from "Common/Models/DatabaseModels/StatusPageResource";
 import Color from "Common/Types/Color";
 import ObjectID from "Common/Types/ObjectID";
+import StatusPageReportPeriodType from "Common/Types/StatusPage/StatusPageReportPeriodType";
 import { RECOMMENDED_HISTORY_CHART_BAR_COLOR_RULES } from "Common/Utils/StatusPage/HistoryChartBarColors";
 // data: URLs (Common/UI/esbuild-config's file loader).
 import LOGO_DATA_URL from "./logo.svg";
@@ -59,6 +63,7 @@ export const PAGE_ID = id(1);
 export const INCIDENT_ID = id(500);
 export const ANNOUNCEMENT_ID = id(600);
 export const MAINTENANCE_ID = id(700);
+export const SUBSCRIBER_ID = id(800);
 
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
@@ -118,6 +123,33 @@ const withLogoBytes = (statusPageJson) => {
   }
 
   return statusPageJson;
+};
+
+/*
+ * The report the page emails every month, as the server describes it to a
+ * visitor: on the 1st at 09:00 UTC, about the calendar month before it.
+ */
+const monthlyReports = ({ now, startsOff }) => {
+  const today = new Date(now);
+  const nextOne = new Date(
+    Date.UTC(today.getUTCFullYear(), today.getUTCMonth() + 1, 1, 9),
+  ).toISOString();
+
+  return {
+    sendReportsToNewSubscribers: !startsOff,
+    sendNextReportBy: nextOne,
+    reportStartDateTime: nextOne,
+    reportRecurringInterval: {
+      _type: "Recurring",
+      value: {
+        intervalType: "Month",
+        intervalCount: { _type: "PositiveNumber", value: 1 },
+      },
+    },
+    reportTimezone: "UTC",
+    reportPeriodType: StatusPageReportPeriodType.PreviousCalendarPeriod,
+    reportDataInDays: 30,
+  };
 };
 
 const status = (value, name, color, priority, isOperationalState) => {
@@ -498,6 +530,9 @@ export const buildFixture = (data) => {
     showScheduledMaintenanceEventsOnStatusPage: true,
     showSubscriberPageOnStatusPage: true,
     enableEmailSubscribers: true,
+    // The visitors pick resources and event types (choices=1).
+    allowSubscribersToChooseResources: Boolean(data.hasChoices),
+    allowSubscribersToChooseEventTypes: Boolean(data.hasChoices),
     isPublicStatusPage: !data.isPrivate,
     downtimeMonitorStatuses: [OFFLINE],
     defaultBarColor: new Color("#2ab57d"),
@@ -588,7 +623,13 @@ export const buildFixture = (data) => {
 
   return {
     masterPage: {
-      statusPage: withLogoBytes(json(statusPage, StatusPage)),
+      statusPage: {
+        ...withLogoBytes(json(statusPage, StatusPage)),
+        // None on a page that sends no reports, as the server says it.
+        reports: data.sendsReports
+          ? monthlyReports({ now, startsOff: data.reportsStartOff })
+          : null,
+      },
       footerLinks: [],
       headerLinks: [
         { _id: id(40), title: "Website", link: "https://example.com" },
@@ -684,9 +725,31 @@ export const buildFixture = (data) => {
       statusPageResources: sharedResources,
       monitorsInGroup: {},
     },
+    // What a subscriber picks from: a list, each resource with its group.
     resources: {
-      statusPageResources: sharedResources,
-      resourceGroups: jsonArray(groupsShown, StatusPageGroup),
+      data: resources.map((resource) => {
+        const group = groupsShown.find((shown) => {
+          return shown.id.toString() === resource.statusPageGroupId?.toString();
+        });
+
+        return {
+          _id: resource._id,
+          displayName: resource.displayName,
+          order: resource.order,
+          ...(group
+            ? {
+                statusPageGroup: {
+                  _id: group._id,
+                  name: group.name,
+                  order: group.order,
+                },
+              }
+            : {}),
+        };
+      }),
+      count: resources.length,
+      skip: 0,
+      limit: 1000,
     },
   };
 };

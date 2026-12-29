@@ -28,6 +28,11 @@ import AffectedResourcesPicker, {
 } from "../../../Components/AffectedResources/AffectedResourcesPicker";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import {
+  IsStateOffered,
+  useStatesForFormLabels,
+} from "../../../Components/EventView/useOfferedStates";
+import { StateListType } from "Common/Utils/StateListType";
+import {
   CustomElementProps,
   FormFieldCollapsibleSection,
 } from "Common/UI/Components/Forms/Types/Field";
@@ -75,6 +80,10 @@ import getOwnersFormField from "Common/UI/Components/PeoplePicker/OwnersFormFiel
 const IncidentTemplates: FunctionComponent<
   PageComponentProps
 > = (): ReactElement => {
+  // Initial State offers what the labels picked beside it allow (#13775).
+  const isStateOffered: IsStateOffered<IncidentTemplate> =
+    useStatesForFormLabels<IncidentTemplate>(StateListType.IncidentState);
+
   /*
    * The project's incident custom fields, so a new template can set the
    * values its incidents start with - every field, not only the ones the
@@ -400,6 +409,7 @@ const IncidentTemplates: FunctionComponent<
               sort: {
                 order: SortOrder.Ascending,
               },
+              isOptionOffered: isStateOffered,
             },
             required: false,
             placeholder: "The usual starting state",

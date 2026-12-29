@@ -23,13 +23,13 @@ flowchart TB
     A -->|"Ja"| E404
     IP -->|"Ja"| P{"Ist die Seite<br/>öffentlich?"}
     IP -->|"Nein"| E403["403: IP-Adresse<br/>gesperrt"]
-    P -->|"Nein"| S{"Angemeldet oder<br/>mit dem Passwort<br/>entsperrt?"}
+    P -->|"Nein"| S{"Angemeldet, Passwort<br/>oder API-Schlüssel?"}
     P -->|"Ja"| OK["200 mit JSON"]
     S -->|"Ja"| OK
     S -->|"Nein"| E401["401: nicht<br/>authentifiziert"]
 ```
 
-Eine private Seite antwortet nur einem Browser, der sich bei ihr angemeldet oder sie mit ihrem Passwort entsperrt hat: Die API liest dieselbe Sitzung wie die Seite. Für ein Skript verwenden Sie eine öffentliche Seite. Siehe [Einschränken, wer die Seite sehen darf](/docs/status-pages/index#einschränken-wer-die-seite-sehen-darf).
+Eine private Seite antwortet einem Browser, der sich bei ihr angemeldet oder sie mit ihrem Passwort entsperrt hat, oder einer serverseitigen Anfrage mit einem Projekt-API-Schlüssel im `ApiKey`-Header. Siehe [Einschränken, wer die Seite sehen darf](/docs/status-pages/index#einschränken-wer-die-seite-sehen-darf).
 
 Eine gültig geformte ID, zu der es keine Statusseite gibt, nimmt denselben Weg wie eine private Seite und wird mit `401` beantwortet. Antwortet eine öffentliche Seite mit `401`, prüfen Sie die ID.
 
@@ -418,11 +418,11 @@ Ein Fehler antwortet mit einem Statuscode und einem JSON-Inhalt, der den Grund n
 
 | Status | Wann |
 | ------ | ---- |
-| `400` | Die Anfrage fragt nach etwas, das die Seite nicht zeigt, etwa einer ausgeschalteten Liste, oder der Verfügbarkeitszeitraum ist länger als 90 Tage oder endet, bevor er beginnt. |
-| `401` | Die Seite ist privat, und die Anfrage hat weder eine angemeldete Sitzung noch das Passwort dafür. Auch eine gültig geformte ID, zu der es keine Statusseite gibt, wird mit `401` beantwortet. |
+| `400` | Die Anfrage fragt nach etwas, das die Seite nicht zeigt, etwa einer ausgeschalteten Liste, der Verfügbarkeitszeitraum ist länger als 90 Tage oder endet, bevor er beginnt, oder der `ApiKey`-Header ist ungültig, abgelaufen oder deaktiviert. |
+| `401` | Die Seite ist privat, und die Anfrage hat weder eine angemeldete Sitzung noch das Passwort oder einen `ApiKey`-Header dafür. Auch eine gültig geformte ID, zu der es keine Statusseite gibt, wird mit `401` beantwortet. |
 | `402` | The `ApiKey` header belongs to a project whose plan does not include API keys. |
 | `403` | Die IP-Freigabeliste der Seite enthält die Adresse des Aufrufers nicht. |
-| `404` | Die ID ist nicht gültig geformt, keine verifizierte eigene Domain passt, oder die Seite ist archiviert. Auch eine Episode, von der kein Vorfall auf der Seite ist, wird mit `404` beantwortet. |
+| `404` | Die ID ist nicht gültig geformt, keine verifizierte eigene Domain passt, die Seite ist archiviert, oder der `ApiKey`-Header gehört zu einem anderen Projekt. Auch eine Episode, von der kein Vorfall auf der Seite ist, wird mit `404` beantwortet. |
 | `422` | The `ApiKey` header belongs to the page's project, but does not have permission to read this status page (or is excluded by label-scoped permissions or a block rule). |
 
 ## Andere Wege, eine Statusseite zu lesen

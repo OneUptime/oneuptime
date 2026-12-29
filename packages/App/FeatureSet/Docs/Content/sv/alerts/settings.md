@@ -69,6 +69,7 @@ En regels villkor avgör vilka larm den verkar på, och läses som meningar: "Om
 | Villkor                                                       | Jämför med                                                                                                     |
 | ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
 | **Monitorer**, **Allvarlighetsgrader för larm**, **Larmetiketter**, **Övervakningsetiketter** | **Har någon av**, **Har alla** eller **Har ingen av** de värden som du väljer.                 |
+| **Monitortyp**, i etikett- och grupperingsregler | **Lika med** eller **Inte lika med** den typ som du väljer. |
 | **Larmtitel**, **Larmbeskrivning**, **Övervakningsnamn**, **Övervakningsbeskrivning** | **Innehåller**, **Innehåller inte**, **Lika med**, **Inte lika med**, **Börjar med**, **Slutar med**, utan hänsyn till skiftläge, eller **Matchar mönster** och **Matchar inte mönster**, för ett reguljärt uttryck eller ett jokertecken `*`. |
 
 Med två eller fler villkor väljer du **Matcha alla**, där vart och ett måste gälla, eller **Matcha något**, där ett räcker. Episodregler matchar i stället en episods allvarlighetsgrad, etiketter, titel och beskrivning.

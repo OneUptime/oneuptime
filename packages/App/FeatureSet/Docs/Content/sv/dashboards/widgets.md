@@ -225,11 +225,11 @@ Använd dem för en sida som blandar tillståndet i din infrastruktur med teleme
 
 ### Network Map
 
-Dina nätverksplatser ritade på världskartan, var och en fäst på sin egen latitud och longitud och färgad efter hur den mår. Platser nära varandra delar en markör med antalet tryckt inuti; en markör som står för exakt en plats öppnar den platsen när du klickar på den.
+Dina nätverksplatser ritade på världskartan, var och en fäst på sin egen latitud och longitud och färgad efter hur den mår. Platser nära varandra delar en markör med antalet tryckt inuti. Peka på en markör för att läsa hur var och en av dess platser mår, den värsta först. Klicka på den för att öppna dess plats eller, när den står för flera, för att välja en i listan över dem. På en offentlig instrumentpanel säger en markör samma sak och öppnar ingen sida.
 
 En markör är röd när en plats i den är offline, bärnstensgul när ingen är offline men en har försämrats, grön när alla platser i den som har en status fungerar, och grå när ingen av dem har en status än. En plats utan status ändrar aldrig en markörs färg: peka på markören för att läsa hur många av dess platser som inte har någon än. Teckenförklaringen under kartan namnger färgerna, och (i) i slutet av den säger när en markör får var och en av dem.
 
-Kartan ramar in sig själv kring platserna den ritade: ett nätverk inom ett land fyller ramen med det landet, och ett som är utspritt över kontinenter öppnas på hela världen. Det finns inga kontroller för att zooma eller panorera: en instrumentpanelsruta är en bild, och sidan Network Map under Network är där du går igenom hierarkin.
+Kartan ramar in sig själv kring platserna den ritade: ett nätverk inom ett land fyller ramen med det landet, och ett som är utspritt över kontinenter öppnas på hela världen. Tillräckligt nära ritar den även gränserna mellan delstater och provinser. Det finns inga kontroller för att zooma eller panorera: en instrumentpanelsruta är en bild, och sidan Network Map under Network är där du zoomar in och går igenom hierarkin.
 
 Ovanför kartan står hur många platser som är offline och hur många som har försämrats, eftersom en röd prick på två pixlar bland tvåhundra gröna inte är något någon läser på instrumentpanelsavstånd. Under den talar en täckningsrad om vad kartan inte visar: platser utan koordinater, och om radgränsen nåddes.
 

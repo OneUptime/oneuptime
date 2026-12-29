@@ -1,23 +1,22 @@
 "use strict";
 
 /**
- * The README's Docker Compose quick start, in English and every translation.
+ * The README's Docker Compose install and `npm start`'s secret-generation flow.
  *
- * It clones the release branch, copies config.example.env to config.env and
- * runs `npm start` - nothing else. The secrets are not the reader's job:
- * `npm start` gives each placeholder its own random value before it starts
- * anything. GenerateDatabasePassword.js sets DATABASE_PASSWORD and
+ * The README stays simple: it shows the one-line installer and points to the
+ * Self-Hosting and Docker Compose guides for manual setup. Those guides clone
+ * the release branch, copy config.example.env to config.env and run
+ * `npm start`, which gives each placeholder secret its own random value before
+ * starting anything: GenerateDatabasePassword.js sets DATABASE_PASSWORD and
  * ENCRYPTION_SECRET while the bundled PostgreSQL has no database yet, and
- * ReplacePlaceholderSecrets.js sets every other one. (The quick start used to
- * run a sed loop for that. Only GNU sed runs it - macOS's stops on it - and an
- * install that skipped it ran on keys that are public in this repository.)
- * It also gives config.env a browser push key pair, which the template leaves
- * empty, so there is no `npx web-push` step either (#12843).
+ * ReplacePlaceholderSecrets.js sets every other one and makes the browser push
+ * key pair (#12843).
  *
- * These tests hold every README to that block, hold `npm start` to the steps
- * the block leaves to it, and run the block's config step and those steps for
- * real on config.example.env, with Docker answering that PostgreSQL has no
- * volume, so no database, yet, as on a new install.
+ * These tests hold all 17 READMEs to the one-line installer (keeping manual
+ * config.env / sed / placeholder steps in the docs), hold `npm start` to its
+ * secret and status-check steps, and run `cp config.example.env config.env`
+ * followed by those secret steps for real on config.example.env, with Docker
+ * answering that PostgreSQL has no volume yet, as on a new install.
  */
 
 const fs = require("fs");
@@ -27,23 +26,13 @@ const { spawnSync } = require("child_process");
 const GenerateDatabasePassword = require("../../Scripts/Install/GenerateDatabasePassword");
 const ReplacePlaceholderSecrets = require("../../Scripts/Install/ReplacePlaceholderSecrets");
 const VapidKeys = require("../../Scripts/Install/VapidKeys");
-const Preflight = require("../../Scripts/Install/Preflight");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const TRANSLATIONS_DIR = "Docs/translations";
 const PLACEHOLDER = "please-change-this-to-random-value";
 const PLACEHOLDER_MARK = "please-change-this";
-const CONFIG_STEP = "# 2. Create your config";
+const INSTALLER = "curl -fsSL https://oneuptime.com/install.sh | bash";
 const COPY_LINE = "cp config.example.env config.env";
-const HOST_STEP = "# 3. Set HOST to the address people will use";
-/*
- * Step 3 writes the README's placeholder into HOST, for the reader to replace
- * before they run it. Run as it was copied, npm start stops on it
- * (Preflight's HOST_PLACEHOLDER), so the block cannot start OneUptime on an
- * address nobody set. -i.bak and rm, not -i alone: macOS's sed needs the
- * suffix, and no backup of config.env is left behind.
- */
-const HOST_LINE = `sed -i.bak "s/^HOST=.*/HOST=${Preflight.HOST_PLACEHOLDER}/" config.env && rm config.env.bak`;
 const UP_LINE = "OneUptime is up!";
 const RANDOM_VALUE = /^[0-9a-f]{64}$/;
 const README_TRANSLATION = /^README\.[\w-]+\.md$/;
@@ -52,21 +41,6 @@ const VAPID_LINES = {
   "VAPID_PUBLIC_KEY=": "publicKey",
   "VAPID_PRIVATE_KEY=": "privateKey",
 };
-
-const EXPECTED_QUICK_START = [
-  "# 1. Clone the release branch",
-  "git clone --depth 1 --single-branch --branch release https://github.com/OneUptime/oneuptime.git",
-  "cd oneuptime",
-  "",
-  CONFIG_STEP,
-  COPY_LINE,
-  "",
-  HOST_STEP,
-  HOST_LINE,
-  "",
-  "# 4. Start everything",
-  "npm start",
-];
 
 function read(relativePath) {
   return fs.readFileSync(path.join(REPO_ROOT, relativePath), "utf8");
@@ -111,21 +85,6 @@ function codeBlocks(markdown) {
   return blocks;
 }
 
-function quickStartOf(relativePath) {
-  return codeBlocks(read(relativePath)).filter((block) => {
-    return block.includes(COPY_LINE);
-  });
-}
-
-// The paragraph right after the quick start's block.
-function paragraphAfterQuickStart(relativePath) {
-  const markdown = read(relativePath);
-  const block = markdown.indexOf(COPY_LINE);
-  const end = markdown.indexOf("\n```\n", block) + "\n```\n".length;
-
-  return markdown.slice(end).trim().split("\n\n")[0];
-}
-
 function startScript() {
   return JSON.parse(read("package.json")).scripts.start;
 }
@@ -151,38 +110,19 @@ describe("the README quick start", () => {
   });
 
   test.each(readmes())(
-    "%s clones the release branch, creates config.env, sets HOST and runs npm start",
+    "%s shows the one-line installer and leaves manual config steps to the guides",
     (readme) => {
-      expect(quickStartOf(readme)).toEqual([EXPECTED_QUICK_START]);
+      const text = read(readme);
+
+      expect(codeBlocks(text)[0]).toEqual([INSTALLER]);
+      expect(text).not.toContain(COPY_LINE);
+      expect(text).not.toContain("sed -i");
+      expect(text).not.toContain("<your-address>");
+      expect(text).not.toContain(PLACEHOLDER_MARK);
+      expect(text).toContain("installation/self-hosting-guide");
+      expect(text).toContain("installation/docker-compose");
     },
   );
-
-  test.each(readmes())(
-    "%s leaves the secrets to npm start: it never names the placeholder",
-    (readme) => {
-      expect(read(readme)).not.toContain(PLACEHOLDER_MARK);
-    },
-  );
-
-  test.each(readmes())(
-    "%s says to open OneUptime when npm start prints the status check's last line",
-    (readme) => {
-      const paragraph = paragraphAfterQuickStart(readme);
-
-      expect(paragraph).toContain("`npm start`");
-      expect(paragraph).toContain(UP_LINE);
-      expect(paragraph).toContain("`http://localhost`");
-    },
-  );
-
-  test("the English README says what npm start does before it starts anything", () => {
-    expect(paragraphAfterQuickStart("README.md")).toBe(
-      "`npm start` checks the server, gives every secret in `config.env` its own random value and starts OneUptime. " +
-        "When it prints **OneUptime is up!**, it prints the sign-up link that creates the instance's admin account, " +
-        "on `http://localhost` or your server's address: open it and sign up. " +
-        "Only that link, which holds your server's setup token, can create the first account.",
-    );
-  });
 
   test("the status check prints that line once OneUptime answers", () => {
     expect(read("Tests/Scripts/status-check.sh")).toContain(
@@ -312,11 +252,7 @@ describe("running the quick start on config.example.env, up to npm start's secre
         path.join(REPO_ROOT, "config.example.env"),
         path.join(directory, "config.example.env"),
       );
-      const step = EXPECTED_QUICK_START.slice(
-        EXPECTED_QUICK_START.indexOf(CONFIG_STEP),
-        EXPECTED_QUICK_START.indexOf(COPY_LINE) + 1,
-      );
-      copy = spawnSync("bash", ["--norc", "-e", "-c", step.join("\n")], {
+      copy = spawnSync("bash", ["--norc", "-e", "-c", COPY_LINE], {
         cwd: directory,
         encoding: "utf8",
       });
@@ -422,128 +358,4 @@ describe("running the quick start on config.example.env, up to npm start's secre
     expect(second.replaced).toEqual([]);
     expect(dockerCalls).toHaveLength(2);
   });
-});
-
-describe("running the quick start's step 3, which sets HOST", () => {
-  const ADDRESS = "oneuptime.example.com";
-  let template;
-
-  // Steps 2 and 3 of the block, with `address` in place of the placeholder.
-  function runHostSteps(address) {
-    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "oneuptime-host-"));
-
-    try {
-      fs.copyFileSync(
-        path.join(REPO_ROOT, "config.example.env"),
-        path.join(directory, "config.example.env"),
-      );
-      const steps = EXPECTED_QUICK_START.slice(
-        EXPECTED_QUICK_START.indexOf(CONFIG_STEP),
-        EXPECTED_QUICK_START.indexOf(HOST_LINE) + 1,
-      ).map((line) => {
-        return line.split(Preflight.HOST_PLACEHOLDER).join(address);
-      });
-      const run = spawnSync("bash", ["--norc", "-e", "-c", steps.join("\n")], {
-        cwd: directory,
-        encoding: "utf8",
-      });
-
-      return {
-        run,
-        config: fs.readFileSync(path.join(directory, "config.env"), "utf8"),
-        files: fs.readdirSync(directory).sort(),
-      };
-    } finally {
-      fs.rmSync(directory, { recursive: true, force: true });
-    }
-  }
-
-  // config.env's KEY=value lines as a Map, as npm start's check reads them.
-  function settingsOf(config) {
-    return new Map(
-      config
-        .split("\n")
-        .filter((line) => {
-          return /^[A-Z_][A-Z0-9_]*=/.test(line);
-        })
-        .map((line) => {
-          return [
-            line.slice(0, line.indexOf("=")),
-            line.slice(line.indexOf("=") + 1),
-          ];
-        }),
-    );
-  }
-
-  beforeAll(() => {
-    template = read("config.example.env");
-  });
-
-  test("with an address in place of the placeholder, HOST is that address and no other line changes", () => {
-    const { run, config, files } = runHostSteps(ADDRESS);
-    const before = template.split("\n");
-    const after = config.split("\n");
-
-    expect(run.stderr).toBe("");
-    expect(run.status).toBe(0);
-    expect(after).toHaveLength(before.length);
-    for (let index = 0; index < before.length; index++) {
-      if (before[index] === "HOST=localhost") {
-        expect(after[index]).toBe(`HOST=${ADDRESS}`);
-      } else {
-        expect(after[index]).toBe(before[index]);
-      }
-    }
-    // HOST is set once, and the template ships it as localhost.
-    expect(
-      before.filter((line) => {
-        return line.startsWith("HOST=");
-      }),
-    ).toEqual(["HOST=localhost"]);
-    // No config.env.bak is left beside config.env.
-    expect(files).toEqual(["config.env", "config.example.env"]);
-  });
-
-  test("npm start's check takes the address it set", () => {
-    const settings = settingsOf(runHostSteps(ADDRESS).config);
-
-    expect(settings.get("HOST")).toBe(ADDRESS);
-    expect(
-      Preflight.hostFindings(settings, {}).filter((finding) => {
-        return finding.level === "stop";
-      }),
-    ).toEqual([]);
-  });
-
-  test("copied and run as it is, it leaves the placeholder in HOST, and npm start stops on it before starting anything", () => {
-    const { run, config } = runHostSteps(Preflight.HOST_PLACEHOLDER);
-    const settings = settingsOf(config);
-
-    expect(run.status).toBe(0);
-    expect(settings.get("HOST")).toBe(Preflight.HOST_PLACEHOLDER);
-    expect(Preflight.hostFindings(settings, {})).toEqual([
-      {
-        id: "host-placeholder",
-        level: "stop",
-        message: expect.stringContaining(
-          `HOST in config.env is ${Preflight.HOST_PLACEHOLDER}, which is not an address yet.`,
-        ),
-      },
-    ]);
-    // npm start runs that check first, before the secrets and Docker Compose.
-    expect(startSteps()[0]).toBe("node ./Scripts/Install/Preflight.js");
-  });
-
-  test.each(readmes())(
-    "%s says, right above the block, what to put in place of the placeholder",
-    (readme) => {
-      const markdown = read(readme);
-      const block = markdown.indexOf(`\`\`\`bash\n${EXPECTED_QUICK_START[0]}`);
-      const paragraph = markdown.slice(0, block).trim().split("\n\n").pop();
-
-      expect(block).toBeGreaterThan(0);
-      expect(paragraph).toContain(`\`${Preflight.HOST_PLACEHOLDER}\``);
-      expect(paragraph).toContain("`HOST`");
-    },
-  );
 });

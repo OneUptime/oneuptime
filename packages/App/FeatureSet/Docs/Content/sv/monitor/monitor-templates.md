@@ -12,7 +12,7 @@ En monitormall är en sparad monitorkonfiguration (en typ, kriterier, ett interv
 
 ## Så fungerar mallar
 
-En mall övervakar inget själv. Monitorer skapas från den eller länkas till den, och mallens sida listar dem som **Länkade monitorer**. När du ändrar mallen ändras inget på de monitorerna förrän du synkroniserar: varje synkroniseringsknapp kopierar en del av mallen till varje länkad monitor, och fält du skyddar behåller varje monitors eget värde.
+En mall övervakar inget själv. Monitorer skapas från den eller länkas till den, och mallens sida listar dem som **Länkade monitorer**. När du ändrar mallen ändras inget på de monitorerna förrän du synkroniserar: varje synkroniseringsknapp kopierar en del av mallen till varje länkad monitor. Det en monitor övervakar, som dess adress, förblir dess eget, och det gör även fälten du skyddar.
 
 ```mermaid title="En mall och dess länkade monitorer"
 flowchart TB
@@ -56,7 +56,7 @@ Mallen läggs till i listan. Öppna den för att se dess sida, med ett kort för
 ## Skapa monitorer från en mall
 
 - **Ny monitor.** Klicka på **Skapa monitor** på mallens rad i listan, eller på **Skapa övervakning från mall** på dess sida. **Skapa monitor** öppnas med mallens typ och inställningar ifyllda; ändra det du behöver och skapa den. Den nya monitorn länkas till mallen.
-- **Monitorer du redan har.** Under **Länkade monitorer** klickar du på **Länka befintliga monitorer** och väljer dem. Med **Använd mallens kriterier och intervall** påslaget får de mallens kriterier, intervall och sondöverensstämmelse när de länkas; avstängt behåller de sina inställningar tills du synkroniserar. En monitor som är länkad till en annan mall flyttas till den här.
+- **Monitorer du redan har.** Under **Länkade monitorer** klickar du på **Länka befintliga monitorer** och väljer dem. Med **Använd mallens kriterier och intervall** påslaget får de mallens kriterier, intervall och sondöverensstämmelse när de länkas; avstängt behåller de sina inställningar tills du synkroniserar. I båda fallen behåller var och en det den övervakar, som sin adress. En monitor som är länkad till en annan mall flyttas till den här.
 
 Värden som angetts under **Standardvärden för anpassade fält** skrivs till varje monitor som skapas från mallen, även monitorer som regler för automatisk import och larmpolicyer skapar från den.
 
@@ -66,16 +66,27 @@ Att redigera en mall ändrar bara mallen. För att kopiera en ändring till de l
 
 | Knapp | Kopierar till varje länkad monitor | Lämnar orört |
 | --- | --- | --- |
-| **Synkronisera kriterier till länkade monitorer** | Kriterierna och steginställningarna, som mål och begärandealternativ, utom skyddade fält | Övervakningsintervallet, minsta sondöverensstämmelse, namnet, beskrivningen, etiketterna och värdena i anpassade fält |
+| **Synkronisera kriterier till länkade monitorer** | Kriterierna och steginställningarna, som begärandehuvuden och tidsgränser, utom skyddade fält | Det varje monitor övervakar, övervakningsintervallet, minsta sondöverensstämmelse, namnet, beskrivningen, etiketterna och värdena i anpassade fält |
 | **Synkronisera intervall till länkade monitorer** | Övervakningsintervallet och minsta sondöverensstämmelse | Kriterierna, namnet, beskrivningen, etiketterna och värdena i anpassade fält |
 | **Synkronisera etiketter till länkade monitorer** | Etiketterna och inget annat | Allt annat |
 | **Synkronisera anpassade fält till länkade monitorer** | De anpassade fält som mallen har ett standardvärde för, i stället för det varje monitor hade | Anpassade fält som mallen lämnar tomma, och allt annat |
 
-För att synkronisera en enskild monitor klickar du på **Synkronisera från mall** på dess rad under **Länkade monitorer**. Det kopierar kriterierna och steginställningarna (utom skyddade fält), övervakningsintervallet, minsta sondöverensstämmelse och etiketterna, och lämnar monitorns namn, beskrivning och värden i anpassade fält orörda. Om du vill koppla loss en monitor, se [Avlänka monitorer från en mall](#avlänka-monitorer-från-en-mall).
+För att synkronisera en enskild monitor klickar du på **Synkronisera från mall** på dess rad under **Länkade monitorer**. Det kopierar kriterierna och steginställningarna (utom skyddade fält), övervakningsintervallet, minsta sondöverensstämmelse och etiketterna, och lämnar det monitorn övervakar, dess namn, beskrivning och värden i anpassade fält orörda. Om du vill koppla loss en monitor, se [Avlänka monitorer från en mall](#avlänka-monitorer-från-en-mall).
 
-Efter en synkronisering anger en sammanfattning hur många monitorer som uppdaterades. **Delvis synkroniserad** betyder att några länkade monitorer fortfarande har den tidigare konfigurationen, oftast för att dina behörigheter inte täcker dem.
+Det en monitor övervakar är dess adress och port, eller domänen, databasen, värden eller klustret den handlar om. I bekräftelsen av en synkronisering är **Behåll det varje monitor övervakar** påslaget; stäng av det för att även kopiera mallens mål till monitorerna, till exempel när alla ska kontrollera en ny adress.
+
+En synkronisering av alla länkade monitorer körs på servern och visar hur långt den har kommit: hur många monitorer som uppdaterades, hur många som redan var uppdaterade, vad som utelämnades och varför, och de öppna incidenter och larm den löste. Den stoppas inte av att du stänger dialogrutan: mallens sida visar en synkronisering som fortfarande körs.
 
 En synkronisering som tar bort kriterierna som öppnade en öppen incident eller ett öppet larm löser den när den var inställd på att lösas av sig själv, eftersom ingenting kan lösa den när de kriterierna är borta: dess tidslinje säger varför, och sammanfattningen säger hur många som löstes. En synkronisering som behåller kriterierna men tar ut incidenten eller larmet ur dem gör samma sak. En incident eller ett larm förblir öppen så länge mallens kriterier fortfarande har den, och en som ska lösas manuellt lämnas åt dig. Redigerar du själv en monitors kriterier, i instrumentpanelen, via API:t eller med Terraform, händer samma sak.
+
+### Se vilka monitorer som skiljer sig
+
+När mallen redigeras, eller en monitors egna kriterier eller intervall, skiljer sig de två åt. OneUptime säger det tills de är lika igen:
+
+- **På mallens sida**, ovanför kortet med kriterierna eller intervallet: hur många länkade monitorer som skiljer sig, deras namn när de är fem eller färre, och synkroniseringsknappen.
+- **På monitorns sida**, ovanför dess kriterier under **Kriterier** och ovanför dess intervall under **Sonder och intervall**: mallens namn och **Synkronisera från mall**, som bara kopierar den delen till den här monitorn.
+
+En monitor kan skilja sig med avsikt, så inget ändras förrän du synkroniserar. Dess namn, beskrivning, etiketter, värden i anpassade fält och det den övervakar räknas inte som en skillnad.
 
 ## Flytta monitorer till en annan mall
 
@@ -97,7 +108,7 @@ Låt **Använd mallens kriterier och intervall** vara påslaget, så att varje m
 
 Det här gör flytten:
 
-- Monitorernas kriterier, intervall och sondöverensstämmelse ersätts av mallens. En öppen incident eller ett öppet larm som de gamla kriterierna var inställda på att lösa automatiskt löses, och de nya kriterierna öppnar en ny om problemet finns kvar. Varje monitor för nätverksenheter fortsätter att bevaka sin egen enhet, och varje adress- eller URL-monitor fortsätter att kontrollera sin egen enhets adress.
+- Monitorernas kriterier, intervall och sondöverensstämmelse ersätts av mallens. En öppen incident eller ett öppet larm som de gamla kriterierna var inställda på att lösa automatiskt löses, och de nya kriterierna öppnar en ny om problemet finns kvar. Varje monitor behåller det den övervakar, som sin adress, sin databas eller sin nätverksenhet.
 - Namn, beskrivningar, statushistorik, etiketter, ägare, värden i anpassade fält och kopplingar till incidenter förblir som de är.
 - En monitor som en import, en regel för automatisk import eller en larmpolicy för nätverket har skapat behåller mallen den skapades från. Den regeln skapar den aldrig igen, och en larmpolicy släpper den: den tar inte längre bort eller ersätter den, och ger inte dess enhet någon annan monitor, inte ens när policyn pekas mot en annan mall eller medan den flyttar sina monitorer dit.
 - En enhet har en monitor från varje mall. När en enhet redan har en monitor som skapats för den från den nya mallen utelämnas dess andra monitor, och ändringen namnger den som står i vägen: ta bort en av de två och flytta sedan igen.
@@ -130,7 +141,7 @@ Om du hellre vill flytta monitorerna till en annan mall använder du **Flytta ti
 
 ## Behåll värden för varje monitor
 
-En kriteriesynkronisering kopierar också steginställningar som mål, begärandehuvuden och tidsgränser, om du inte skyddar de fälten. Skydda ett fält så att varje länkad monitor behåller sitt eget värde för det.
+En kriteriesynkronisering kopierar också steginställningar som begärandehuvuden och tidsgränser, om du inte skyddar de fälten. Skydda ett fält så att varje länkad monitor behåller sitt eget värde för det. Skydda även det monitorerna övervakar, som **Monitor-mål**, när ingen synkronisering någonsin får ersätta det.
 
 :::steps
 ### Öppna mallen
@@ -167,7 +178,7 @@ Vilka alternativ som finns beror på monitortypen. De omfattar mål och portar, 
 - Kriterier synkroniseras alltid. En synkronisering av enbart kriterier lämnar övervakningsintervallet, etiketterna och andra inställningar på monitornivå orörda.
 - Befintliga mallar har inga fältundantag förrän du ställer in dem. Monitorer för nätverksenheter behåller fortfarande sin egen enhetskoppling automatiskt, och de Ping-, IP-, Port- och NTP-monitorer som en import från nätverksidentifiering har skapat för enheter fortsätter att kontrollera varje enhets egen adress. De Webbplats-, API- och SSL-certifikatmonitorer som importen har skapat behåller varje enhets adress som värd i sin URL och tar mallens protokoll, port och sökväg.
 
-För mallar med flera steg matchas skyddade värden via steg-ID:na. Fristående skapade monitorer med ett steg kan också ta emot en mall med ett steg. Om ett skyddat steg inte kan matchas avvisas synkroniseringen innan någon monitor uppdateras, så att ett nytt eller omordnat steg inte av misstag kan kopiera ett annat stegs mål eller inloggningsuppgifter.
+För mallar med flera steg matchas det varje monitor behåller via steg-ID:na. Fristående skapade monitorer med ett steg kan också ta emot en mall med ett steg. En monitor vars steg inte kan matchas lämnas som den är, och synkroniseringen säger det, så att ett nytt eller omordnat steg inte av misstag kan kopiera ett annat stegs mål eller inloggningsuppgifter.
 
 > [!IMPORTANT]
 > Innan du ändrar monitortypen för en sparad mall (med **Redigera monitorns standardvärden**) tar du under **Redigera kriterier** bort de undantag som inte gäller för den nya typen. Alla en malls undantag måste finnas för dess monitortyp.
@@ -195,6 +206,8 @@ Varje mallsteg accepterar en array `doNotSyncFields` i sitt objekt `MonitorStep.
 
 Utelämna arrayen eller sätt den till `[]` för att synkronisera alla steginställningar som stöds. Fältnamn som inte stöds och fält som inte gäller för mallens monitortyp avvisas. Mallens array styr synkroniseringen; sådana metadata på en länkad monitor åsidosätter den inte.
 
+En synkronisering via API:et (`POST /api/monitor-template/<template id>/sync-to-linked-monitors`, eller `/sync-to-monitor/<monitor id>` för en enda monitor) ersätter även det monitorerna övervakar, om inte dess body har `"keepOwnTargets": true`. Den avvisas innan någon monitor uppdateras när en monitors steg inte kan matchas.
+
 :::details Fältnamn för doNotSyncFields, per monitortyp
 | Monitortyp | Fältnamn |
 | --- | --- |
@@ -218,12 +231,16 @@ Infrastrukturmonitorer (Kubernetes, Docker-container, Värd, Podman-container, P
 
 ## Felsökning
 
-:::details En synkronisering säger "Delvis synkroniserad"
-Några länkade monitorer uppdaterades inte, oftast för att dina behörigheter inte täcker dem. Be någon som kan uppdatera alla länkade monitorer att köra synkroniseringen igen.
+:::details En länkad monitor gör inte det dess mall säger, som att öppna en incident
+Monitorn har fortfarande kriterierna från innan mallen redigerades. Dess sida **Kriterier** säger det: klicka på **Synkronisera från mall** där, eller synkronisera alla länkade monitorer från mallens sida.
 :::
 
-:::details En synkronisering misslyckas med "a template step cannot be matched to an existing monitor step"
-Ett skyddat fält kunde inte matchas mot ett steg på en av monitorerna, så synkroniseringen stoppade innan någon av dem ändrades. Ge mallens steg samma ID:n som monitorernas steg, eller använd en mall med ett steg tillsammans med monitorer med ett steg.
+:::details En synkronisering utelämnade monitorer
+Dialogrutan namnger var och en och säger varför, oftast för att dina behörigheter inte täcker den. Be någon som kan uppdatera alla länkade monitorer att köra synkroniseringen igen: det som redan är uppdaterat förblir som det är.
+:::
+
+:::details En synkronisering utelämnar en monitor med "a template step cannot be matched to an existing monitor step"
+Monitorn behåller något eget, och det gick inte att avgöra vilket av dess steg det hör till, så den lämnades som den är. Ge mallens steg samma ID:n som monitorns steg, eller använd en mall med ett steg tillsammans med monitorer med ett steg.
 :::
 
 :::details Synkroniseringsknapparna är nedtonade

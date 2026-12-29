@@ -1,4 +1,5 @@
 import PageComponentProps from "../PageComponentProps";
+import type { StatusPageReportsSettings } from "./SubscribeReport";
 import StatusPageSubscriber from "Common/Models/DatabaseModels/StatusPageSubscriber";
 import IconProp from "Common/Types/Icon/IconProp";
 import Field, {
@@ -21,6 +22,8 @@ export interface SubscribePageProps extends PageComponentProps {
    * subscribe page subscribes the address the reader signed in with.
    */
   subscribeWithSignInEmail?: boolean | undefined;
+  // The reports the page emails, for its email subscribers; none, if it sends none.
+  reports?: StatusPageReportsSettings | null | undefined;
 }
 
 /*

@@ -112,7 +112,12 @@ O Android abre a lista **Acesso ao Não perturbe**. Ative o acesso para o OneUpt
 Toque em **Alarm Sound** abaixo da chave. Além do som do próprio celular, ele oferece Klaxon, Siren, Digital alarm, Smoke alarm e Rising alarm, que começa baixo e vai aumentando. Toque em reproduzir ao lado de um som para ouvi-lo. Um acionamento crítico toca no volume de alarme do celular, então mantenha-o alto.
 :::
 
-Só os acionamentos de plantão tocam mesmo assim, e só os de regras de plantão em **Alerta crítico**, o padrão. Uma regra em **Normal** segue as configurações do celular, diga o que disser a chave, assim você pode ser acordado por um incidente crítico e acionado em silêncio por um menor. Envie uma **Notificação de teste** com o celular silenciado para ouvir o que um acionamento fará.
+Só os acionamentos de plantão tocam mesmo assim, e só os de regras de plantão em **Alerta crítico**, o padrão. Uma regra em **Normal** segue as configurações do celular, diga o que disser a chave, assim você pode ser acordado por um incidente crítico e acionado em silêncio por um menor. Envie uma **Notificação de teste** com o celular silenciado do jeito que você o silencia à noite, para ouvir o que um acionamento fará.
+
+Nas versões posteriores à 1.8.0, um acionamento crítico toca como um alarme, então você também o ouve num celular em vibração ou no silencioso. Até a 1.8.0 ele só toca através do Não Perturbe: atualize o aplicativo.
+
+> [!IMPORTANT]
+> Um celular Samsung não toca nenhum som de notificação em **Mudo** ou em **Vibrar**, então nenhum acionamento toca nessa hora. Para uma noite tranquila, deixe-o em **Som** e ative o **Não Perturbe**, ou um modo como o de dormir, com os alarmes permitidos nele. A tela **Settings** do aplicativo avisa enquanto o celular está em Mudo ou em Vibrar.
 
 ## Evitar que os acionamentos cheguem atrasados
 
@@ -146,8 +151,11 @@ O aplicativo não conseguiu chegar a `https://<your-oneuptime>/api/status`. Veri
 - Num OneUptime auto-hospedado, verifique se o seu servidor chega ao relay push dele: veja [Notificações push](/docs/self-hosted/push-notifications#acesso-de-rede).
 :::
 
-:::details Os alertas críticos ficam mudos no Não Perturbe
-Abra **Settings** no aplicativo: a linha abaixo de **Critical On-Call Alerts** diz o que falta. Normalmente o acesso ao Não Perturbe não foi permitido: permita-o em **Configurações → Notificações → Acesso ao Não perturbe** e volte ao aplicativo. Se você escolheu um som de alarme, o canal de notificação desse som também precisa poder ignorar o Não Perturbe.
+:::details Os alertas críticos ficam mudos num celular silenciado
+- Atualize o aplicativo: até a versão 1.8.0, um acionamento crítico fica em silêncio num celular em vibração ou no silencioso.
+- Abra **Settings** no aplicativo: as linhas abaixo de **Critical On-Call Alerts** dizem o que deixa os acionamentos mudos e abrem a configuração certa. Muitas vezes o acesso ao Não Perturbe não foi permitido: permita-o em **Configurações → Notificações → Acesso ao Não perturbe** e volte ao aplicativo. Se você escolheu um som de alarme, o canal de notificação desse som também precisa poder ignorar o Não Perturbe.
+- Permita alarmes no Não Perturbe e em cada modo que o ativa.
+- Deixe um celular Samsung em **Som**, não em **Mudo** nem em **Vibrar**.
 :::
 
 :::details “App não instalado” ao instalar o APK

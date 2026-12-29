@@ -26,6 +26,7 @@ import {
   DataObservabilityStoreUpdateRequest,
   DataObservabilityDataProductBadgeResetResponse,
   DataObservabilityDataProductSyncResponse,
+  DataObservabilityIssuesChangeResponse,
   DataObservabilityIssuesRequest,
   DataObservabilityIssuesResponse,
   DataObservabilityOverview,
@@ -132,6 +133,26 @@ export default class DataObservabilityApi {
         request as unknown as JSONObject,
       ),
     );
+  }
+
+  /*
+   * Hides issues for everyone in the project, or shows dismissed ones again:
+   * what became of each, by its id. At most
+   * MAX_DATA_OBSERVABILITY_ISSUES_PAGE at a time.
+   */
+  public static async changeIssues(data: {
+    isDismissed: boolean;
+    issueIds: Array<string>;
+  }): Promise<DataObservabilityIssuesChangeResponse["outcomes"]> {
+    const body: JSONObject = await post(
+      data.isDismissed
+        ? DATA_OBSERVABILITY_API_ROUTES.issuesDismiss
+        : DATA_OBSERVABILITY_API_ROUTES.issuesRestore,
+      { issueIds: data.issueIds },
+    );
+
+    return (body["outcomes"] ||
+      {}) as DataObservabilityIssuesChangeResponse["outcomes"];
   }
 
   public static async getStores(): Promise<

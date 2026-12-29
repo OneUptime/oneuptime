@@ -287,6 +287,9 @@
       "select": "購読するイベントタイプを選択",
       "selectDescription": "購読したいイベントタイプを選択してください。"
     },
+    "report": {
+      "title": "稼働率レポートを購読する"
+    },
     "update": {
       "title": "購読を更新",
       "description": "ここで購読設定を更新または解除できます。",
@@ -560,6 +563,23 @@
   "Completed in the Last {{count}} Days_one": "過去 1 日間に完了",
   "None is planned, and none took place in the last {{count}} days.": "予定はなく、過去 {{count}} 日間に実施されたメンテナンスもありません。",
   "None is planned, and none took place in the last {{count}} days._one": "予定はなく、過去 1 日間に実施されたメンテナンスもありません。",
+  "A summary of uptime and incidents, every hour.": "稼働率とインシデントの概要を毎時お届けします。",
+  "A summary of uptime and incidents, every {{count}} hours.": "稼働率とインシデントの概要を {{count}} 時間ごとにお届けします。",
+  "A summary of uptime and incidents, every {{count}} hours._one": "稼働率とインシデントの概要を {{count}} 時間ごとにお届けします。",
+  "A summary of uptime and incidents, every day.": "稼働率とインシデントの概要を毎日お届けします。",
+  "A summary of uptime and incidents, every {{count}} days.": "稼働率とインシデントの概要を {{count}} 日ごとにお届けします。",
+  "A summary of uptime and incidents, every {{count}} days._one": "稼働率とインシデントの概要を {{count}} 日ごとにお届けします。",
+  "A summary of uptime and incidents, every week.": "稼働率とインシデントの概要を毎週お届けします。",
+  "A summary of uptime and incidents, every {{count}} weeks.": "稼働率とインシデントの概要を {{count}} 週間ごとにお届けします。",
+  "A summary of uptime and incidents, every {{count}} weeks._one": "稼働率とインシデントの概要を {{count}} 週間ごとにお届けします。",
+  "A summary of uptime and incidents, every month.": "稼働率とインシデントの概要を毎月お届けします。",
+  "A summary of uptime and incidents, every {{count}} months.": "稼働率とインシデントの概要を {{count}} か月ごとにお届けします。",
+  "A summary of uptime and incidents, every {{count}} months._one": "稼働率とインシデントの概要を {{count}} か月ごとにお届けします。",
+  "A summary of uptime and incidents, every year.": "稼働率とインシデントの概要を毎年お届けします。",
+  "A summary of uptime and incidents, every {{count}} years.": "稼働率とインシデントの概要を {{count}} 年ごとにお届けします。",
+  "A summary of uptime and incidents, every {{count}} years._one": "稼働率とインシデントの概要を {{count}} 年ごとにお届けします。",
+  "The next one is sent on {{date}} and covers {{startDate}} to {{endDate}}.": "次回は {{date}} に送信され、{{startDate}} から {{endDate}} までが対象です。",
+  "The next one is sent on {{date}} and covers {{coveredDate}}.": "次回は {{date}} に送信され、{{coveredDate}} が対象です。",
   "serverMessages": {
     "signInToView": "このステータスページへのアクセス権がありません。表示するにはサインインしてください。",
     "sessionExpired": "セッションの有効期限が切れました。もう一度サインインしてください。",

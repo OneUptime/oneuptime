@@ -1,9 +1,9 @@
 import React, { ReactElement, RefObject, useEffect, useRef } from "react";
 import {
+  NOTIFICATION_BELL_HEADINGS,
   NOTIFICATION_BELL_SECTIONS,
   NotificationBellSection as NotificationBellSectionName,
   NotificationItem,
-  getNotificationBellSection,
 } from "./NotificationItem";
 import NotificationBellItem from "./NotificationBellItem";
 import NotificationBellSection from "./NotificationBellSection";
@@ -27,13 +27,15 @@ export interface ComponentProps {
 
 const ACTION_BUTTON_SELECTOR: string = '[data-notification-bell-action="true"]';
 
-// The colour each section's heading is drawn in.
+// The colour each section's heading is drawn in: red for the reader's alone.
 const SECTION_ALERT_TYPES: Record<
   NotificationBellSectionName,
   HeaderAlertType
 > = {
-  [NotificationBellSectionName.Critical]: HeaderAlertType.ERROR,
-  [NotificationBellSectionName.OnCall]: HeaderAlertType.SUCCESS,
+  [NotificationBellSectionName.WaitingForYou]: HeaderAlertType.ERROR,
+  [NotificationBellSectionName.WaitingForOthers]: HeaderAlertType.INFO,
+  [NotificationBellSectionName.OnCall]: HeaderAlertType.INFO,
+  [NotificationBellSectionName.InThisProject]: HeaderAlertType.INFO,
   [NotificationBellSectionName.Information]: HeaderAlertType.INFO,
 };
 
@@ -146,7 +148,7 @@ const NotificationBellDropdown: (props: ComponentProps) => ReactElement = (
       return {
         section: section,
         items: props.items.filter((item: NotificationItem): boolean => {
-          return item.count > 0 && getNotificationBellSection(item) === section;
+          return item.count > 0 && item.section === section;
         }),
       };
     },
@@ -163,14 +165,17 @@ const NotificationBellDropdown: (props: ComponentProps) => ReactElement = (
 
   return (
     /*
-     * w-64 below sm: kept comfortably inside a phone screen, and placed on
-     * the shared tooltip layer by NotificationBell's LayeredPopover.
+     * Wide enough for "3 Unacknowledged Incidents" on one line, and never
+     * wider than the screen, where NotificationBell's LayeredPopover keeps
+     * it clear of both edges. Tall enough for every kind of work that waits
+     * for the reader and for others; it scrolls past that, and in a window
+     * that has less room (LayeredPopover).
      */
     <div
       ref={dropdownRef}
       data-testid="notification-bell-dropdown"
       onKeyDown={handleKeyDown}
-      className="flex flex-col w-64 max-w-[calc(100vw-1rem)] rounded-xl bg-white shadow-lg ring-1 ring-gray-200 max-h-96 overflow-hidden ou-animate-menu-in sm:w-80"
+      className="flex flex-col w-80 max-w-[calc(100vw-1rem)] rounded-xl bg-white shadow-lg ring-1 ring-gray-200 max-h-[38rem] overflow-hidden ou-animate-menu-in"
     >
       <div className="flex-shrink-0 px-4 py-2.5 border-b border-gray-100">
         <span className="text-sm font-semibold text-gray-900">
@@ -206,7 +211,7 @@ const NotificationBellDropdown: (props: ComponentProps) => ReactElement = (
             </p>
             <p className="mt-0.5 text-xs text-gray-500">
               {translator.translateText(
-                "No active incidents, alerts, or pending items.",
+                "No incident or alert is waiting to be acknowledged.",
               )}
             </p>
           </div>
@@ -220,7 +225,7 @@ const NotificationBellDropdown: (props: ComponentProps) => ReactElement = (
             return (
               <NotificationBellSection
                 key={group.section}
-                title={group.section}
+                title={NOTIFICATION_BELL_HEADINGS[group.section]}
                 alertType={SECTION_ALERT_TYPES[group.section]}
               >
                 {group.items.map((item: NotificationItem) => {

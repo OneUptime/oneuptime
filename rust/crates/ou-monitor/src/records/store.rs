@@ -1226,14 +1226,17 @@ impl MonitorRecords {
         Ok(first)
     }
 
-    /// The row of `table_name` with id `id` in the project, as Node asks for
-    /// it (an id PostgreSQL does not read as one fails the read).
+    /// The row of `table_name` with the ID `id` in the project. What is no ID is not looked up:
+    /// PostgreSQL would answer with an error, and nothing would be opened.
     pub(super) async fn usable(
         &self,
         table_name: &str,
         id: &str,
         project_id: Uuid,
     ) -> Result<Option<Uuid>, RecordsError> {
+        if !is_uuid(id) {
+            return Ok(None);
+        }
         let found = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             r#"SELECT "_id" FROM "{table_name}" WHERE "_id" = $1::uuid AND "projectId" = $2 AND "deletedAt" IS NULL"#
         )))
@@ -1262,12 +1265,7 @@ impl MonitorRecords {
             if key.is_empty() || !seen.insert(key.clone()) {
                 continue;
             }
-            let found = if is_uuid(&key) {
-                self.usable(table_name, &key, opening.project_id).await?
-            } else {
-                None
-            };
-            match found {
+            match self.usable(table_name, &key, opening.project_id).await? {
                 Some(found) => usable.push(found),
                 None => dropped.push(id),
             }

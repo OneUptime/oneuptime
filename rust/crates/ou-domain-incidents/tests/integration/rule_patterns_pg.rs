@@ -478,6 +478,76 @@ async fn rules_about_one_monitor() -> TestResult {
     Ok(())
 }
 
+/// A label rule for one type of monitor labels what the monitors of that type open and nothing
+/// else, by a condition and by its setting, and Setup Health says the same: here an on-call rule
+/// is for the records it labels, since a label is what a rule after it, and a state, can be for.
+#[test]
+fn a_label_rule_is_for_one_type_of_monitor_pg() -> TestResult {
+    on_a_deep_stack(label_rules_about_the_type_of_a_monitor)
+}
+
+async fn label_rules_about_the_type_of_a_monitor() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed(&pool).await?;
+    let service = service(&pool, &Arc::default(), &Arc::default())?;
+    let state = state_of(&pool, Arc::new(ManualClock::new(Utc::now())));
+    let does = ["Label", "OnCall"];
+    for asks in [
+        all_of(&[("monitorType", "Equals", json!("SSL Certificate"))]),
+        all_of(&[("monitorType", "NotEquals", json!("Website"))]),
+        json!({ "monitorType": "SSL Certificate" }),
+    ] {
+        let project = a_project(&pool).await?;
+        let certificates = json!([project["Label"]]);
+        for (kind, labels) in [("Incident", "incidentLabels"), ("Alert", "alertLabels")] {
+            add_rule(&service, &project, (kind, "Label"), asks.clone(), "").await?;
+            let labelled = all_of(&[(labels, "HasAnyOf", certificates.clone())]);
+            add_rule(&service, &project, (kind, "OnCall"), labelled, "").await?;
+        }
+        let opens = |column: &str, severity: &str| json!({ "id": severity, "title": "Expires", "description": "Expires", column: object_id(project[severity]) });
+        for monitor_type in ["SSL Certificate", "Website"] {
+            let steps = monitor_steps(
+                project["MonitorStatus"],
+                Some(opens("incidentSeverityId", "IncidentSeverity")),
+                Some(opens("alertSeverityId", "AlertSeverity")),
+            );
+            let monitor = json!({ "monitorType": monitor_type, "monitorSteps": steps,
+                "currentMonitorStatusId": project["MonitorStatus"] });
+            row(&pool, "Monitor", project.get("Project"), monitor).await?;
+        }
+
+        let monitors = read_chain_monitors(&pool, project["Project"]).await?;
+        assert_eq!(monitors.len(), 2);
+        let server = ServerSettings::default();
+        let resolved =
+            resolve_project(&pool, &state, &server, project["Project"], &monitors, None).await?;
+        for (monitor, chain) in monitors.iter().zip(&resolved.chains) {
+            let applies = monitor.monitor_type == "SSL Certificate";
+            let events = &chain.criteria[0].events;
+            assert_eq!(events.len(), 2);
+            for event in events {
+                let pages: &[&str] = if applies { &["OnCall"] } else { &[] };
+                assert_eq!(said(event), pages, "{asks} {}", monitor.monitor_type);
+            }
+            for (kind, about) in [
+                ("Incident", json!({ "monitors": [monitor.id] })),
+                ("Alert", json!({ "monitorId": monitor.id })),
+            ] {
+                let texts = ("Expires", "Expires");
+                let record = add_record(&service, &project, kind, texts, about).await?;
+                let expected = if applies { does.as_slice() } else { &[] };
+                assert_eq!(
+                    did(&pool, (kind, &does), &record).await?,
+                    expected,
+                    "{kind} {asks} {}",
+                    monitor.monitor_type
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A rule for maintenance events that asks for the event's labels reads them (#17656).
 #[test]
 fn a_maintenance_rule_reads_the_labels_of_the_event_pg() -> TestResult {

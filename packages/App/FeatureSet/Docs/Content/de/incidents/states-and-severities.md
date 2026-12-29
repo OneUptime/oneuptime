@@ -124,6 +124,7 @@ Ziehen Sie eine Zeile an ihrem Griff, um sie zu verschieben. Die neue Reihenfolg
 | **Name**        | Ja       | Mindestens zwei Zeichen. Der Platzhalter schlägt etwa „Investigating“ vor. |
 | **Beschreibung** | Nein    | Freitext, der erklärt, wann ein Vorfall in diesem Status steht. |
 | **Farbe**       | Ja       | Beim Öffnen des Formulars schon gewählt: eine Farbe, die noch kein Status der Liste verwendet, damit ein neuer Status nie im selben Rot wie der darüber erscheint. Wählen Sie eine andere aus der Reihe benannter Farben (Rot, Orange, Limette, Grün, Petrol, Blau, Indigo, Lila, Magenta, Rosa) oder nehmen Sie **Benutzerdefinierte Farbe** für eine exakte Markenfarbe wie `#fd625e`. |
+| **Nur für Vorfälle mit diesen Beschriftungen** | Nein | Unter **Weitere Felder**, bei einem Status, den Sie angelegt haben. Mit Beschriftungen wird der Status nur bei Vorfällen angeboten, die eine davon haben; leer bei jedem Vorfall. Siehe [Einen Status auf manche Vorfälle beschränken](#einen-status-auf-manche-vorfälle-beschränken). |
 
 Die Farbe färbt das Etikett des Status und den Punkt vor seinem Namen in jeder Statusauswahl: in den Melde- und Vorlagenformularen, der Massenaktion **Status ändern**, dem Statusmenü der Kopfzeile sowie in Regel- und Filterbedingungen. Jede dieser Auswahlen listet die Status in der Reihenfolge, die diese Seite vorgibt.
 
@@ -138,6 +139,29 @@ Die drei Flags können Sie in diesem Formular nicht setzen – sie gehören zu d
 
 > [!NOTE]
 > In OneUptime Cloud braucht das Hinzufügen oder Ändern von Vorfallstatus und Schweregraden den Plan **Growth** oder höher. Jeder Plan kann sie lesen, verwenden und hinzugefügte löschen.
+
+## Einen Status auf manche Vorfälle beschränken
+
+Manche Schritte gehören nur zu einer Art von Vorfall: „Behörde informiert“ bedeutet etwas bei einem Datenleck und nichts bei einer langsamen Seite. Geben Sie einem solchen Status eine Beschriftung, dann wird er nur bei Vorfällen angeboten, die diese Beschriftung haben.
+
+:::steps
+### Den Vorfällen die Beschriftung geben
+
+Wer den Vorfall meldet, kann die Beschriftung wählen, oder eine Regel fügt sie hinzu: Unter **Vorfälle → Regeln → Beschriftungsregeln** kann eine Regel auf den Titel eines Vorfalls passen, auf seinen Schweregrad, seine Monitore, deren Beschriftungen oder deren **Monitortyp**. Siehe [Beschriftungs- und Eigentümerregeln](/docs/configuration/label-and-owner-rules).
+
+### Dem Status die Beschriftung geben
+
+Gehen Sie zu **Vorfälle → Einstellungen → Status & Schweregrade → Vorfallsstatus** und bearbeiten Sie den Status. Wählen Sie unter **Weitere Felder** die Beschriftung bei **Nur für Vorfälle mit diesen Beschriftungen**; von mehreren Beschriftungen braucht ein Vorfall nur eine. Die Liste zeigt jetzt die Spalte **Angeboten bei** mit den Beschriftungen jedes Status, oder **Alle Vorfälle** bei einem Status ohne Beschriftung.
+:::
+
+Einem Vorfall ohne die Beschriftung wird der Status nicht mehr angeboten: nicht von den Schaltflächen und dem Fortschrittsbalken auf seiner Seite, nicht von **Status ändern** in der Liste, nicht auf seiner Zeitachse und auch nicht in Slack, Microsoft Teams, Mattermost oder der mobilen App. Eine Massenänderung lässt einen solchen Vorfall, wie er ist, und sagt, warum. Wenn Sie einen Vorfall melden, bietet **Anfangsstatus** den Status an, sobald Sie die Beschriftung gewählt haben.
+
+- **Die vordefinierten Status gelten für jeden Vorfall.** Bestätigen und Beheben, von Hand oder automatisch, funktionieren aus jedem Status heraus.
+- **Ein Vorfall bleibt in dem Status, in dem er ist**, auch wenn er die Beschriftung verliert, und geht von dort aus weiter.
+- **Filter listen weiterhin jeden Status auf**, damit Sie die Vorfälle in jedem davon finden.
+- **Eine Episode richtet sich nach ihren eigenen Beschriftungen**, die eine Regel auf der Registerkarte **Episodenregeln** hinzufügen kann. Ihre Vorfälle wechseln mit ihr, egal welche Beschriftungen sie haben.
+- **Löschen Sie die Beschriftung**, verschwindet sie auch vom Status. Ein Status, der ohne Beschriftung übrig bleibt, wird wieder bei jedem Vorfall angeboten.
+- **Beschriftungen entscheiden, was angeboten wird, nicht, was erlaubt ist.** Die API, Terraform und Workflows können einen Vorfall in jeden späteren Status versetzen. In der API sind die Beschriftungen das Feld `onlyForLabels` des Status.
 
 ## Die Reihenfolge ist eine echte Einschränkung, keine Anzeigevorliebe
 
@@ -223,6 +247,7 @@ Ein Vorfall ist bestätigt ab dem Moment, in dem er in Ihren bestätigten Status
 - **Das SLA gilt als beantwortet**, beim ersten solchen Wechsel; spätere Status behalten diese Zeit.
 - **Die Zeit bis zur Bestätigung läuft bis zu diesem ersten Wechsel** – die Kennzahlenkachel der **Übersicht** des Vorfalls, die Metrik **Time to Acknowledge**, eine Messung, die bei **Der Vorfall wird bestätigt** endet, und die MTTA in Slack- und Microsoft-Teams-Zusammenfassungen. Ein Vorfall, der direkt von **Identifiziert** zu **Investigating** wechselt, wurde dann bestätigt; einer, der sofort behoben wird, wurde beim Beheben bestätigt.
 - **Ein Filter Bestätigt** – etwa in einem Vorfalllisten-Widget eines Dashboards – zeigt die Vorfälle in Ihrem bestätigten Status und in jedem Status danach, vor behoben.
+- **Die Vorfallliste sagt, wer ihn bestätigt hat**, in der Spalte **Bestätigt von** oder, wo die Liste keinen Platz dafür hat, unter dem Status des Vorfalls: wer diesen ersten Wechsel vorgenommen hat, im Dashboard, in der mobilen App, über eine Alarmierung, in Slack oder in Microsoft Teams. Ein API-Schlüssel, ein Workflow oder OneUptime selbst wird als solches genannt. Ein Vorfall, der behoben wurde, bevor jemand ihn bestätigt hat, nennt die Person, die ihn behoben hat, oder niemanden, wenn es keine Person war, und ein wieder offener nennt niemanden. Der Filter **Bestätigt von** über der Liste findet die Vorfälle, die eine Person bestätigt hat.
 
 Warnungen und Episoden folgen derselben Regel, mit Ihren Warnungsstatus.
 
@@ -269,7 +294,7 @@ Der Eintrag im Seitenmenü trägt ein rotes Zähler-Badge mit derselben Abfrage,
 
 Die praktische Folge: Ein eigener Status, den Sie über dem behobenen Status anlegen, hält Vorfälle in dieser Liste – „Mitigated“ heißt nicht „erledigt“ –, und einer, den Sie danach platzieren, nimmt sie heraus, wie der behobene Status selbst. Warnungen und Episoden folgen derselben Regel mit ihren eigenen Status, und die Zähler im Seitenmenü, Erinnerungen, Statusseiten und die mobile App lesen sie alle.
 
-**Alle Projekte**, oben in dieser Liste, wenn Sie zu mehr als einem Projekt gehören, öffnet sie für alle Projekte, zu denen Sie gehören, auf einmal, mit dem Projekt jedes Vorfalls daneben. Die Benachrichtigungsglocke und **Aktive Vorfälle** in der Befehlspalette öffnen sie ebenfalls. Die Vorfälle jedes Projekts folgen dessen eigenen Status, jeder Vorfall öffnet sich in seinem eigenen Projekt, und Sie sehen, was Sie in diesem Projekt sehen könnten: nichts aus einem Projekt, in dem Ihre Rolle keine Vorfälle lesen darf oder das Single Sign-On verlangt, bis Sie sich damit anmelden, und einen privaten Vorfall nur, wenn er Ihnen oder einem Ihrer Teams gehört. **Nicht bestätigt** beschränkt die Liste auf die Vorfälle, die noch im Erstellungsstatus ihres Projekts sind. Genau diese zählt die Glocke, und sie öffnet die Liste mit dieser Ansicht.
+**Alle Projekte**, oben in dieser Liste, wenn Sie zu mehr als einem Projekt gehören, öffnet sie für alle Projekte, zu denen Sie gehören, auf einmal, mit dem Projekt jedes Vorfalls daneben. Die Benachrichtigungsglocke und **Aktive Vorfälle** in der Befehlspalette öffnen sie ebenfalls. Die Vorfälle jedes Projekts folgen dessen eigenen Status, jeder Vorfall öffnet sich in seinem eigenen Projekt, und Sie sehen, was Sie in diesem Projekt sehen könnten: nichts aus einem Projekt, in dem Ihre Rolle keine Vorfälle lesen darf oder das Single Sign-On verlangt, bis Sie sich damit anmelden, und einen privaten Vorfall nur, wenn er Ihnen oder einem Ihrer Teams gehört. **Nicht bestätigt** beschränkt die Liste auf die Vorfälle, die noch im Erstellungsstatus ihres Projekts sind. **Wartet auf Sie** und **Wartet auf andere** teilen diese danach auf, wer sie übernehmen soll, wie es auch die Glocke tut: siehe [Was die Glocke zählt](/docs/introduction/home#was-die-glocke-zählt).
 
 ## Statusseiten-Abonnenten über einen Statuswechsel informieren
 

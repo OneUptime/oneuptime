@@ -60,8 +60,8 @@ function postmortemActionItemsFor(incidentId) {
     return [];
   }
   return [
-    { _id: "pm-item-1", title: "Add the cache to the load balancer health check", status: "Open", dueDate: "2026-09-08T00:00:00Z", ownerUser: priyaUser },
-    { _id: "pm-item-2", title: "Page on cache memory above 85%", status: "Open", dueDate: "2026-09-18T00:00:00Z", ownerUser: user },
+    { _id: "pm-item-1", title: "Add the cache to the load balancer health check", status: "Open", priority: "High", dueDate: "2026-09-08T00:00:00Z", ownerUser: priyaUser, link: { _type: "URL", value: "https://acme.atlassian.net/browse/OPS-1234" } },
+    { _id: "pm-item-2", title: "Page on cache memory above 85%", status: "Open", dueDate: "2026-09-18T00:00:00Z", ownerUser: user, link: { _type: "URL", value: "https://acme.service-now.com/now/nav/ui/classic/params/target/problem_task.do%3Fsys_id%3D9d385017c611228701d22104cc95c371" } },
     { _id: "pm-item-3", title: "Roll back the cache configuration", status: "Done", closedAt: "2026-09-10T08:40:00Z", ownerUser: { _id: "responder-3", name: "Jordan Lee", email: "jordan@example.test" } },
   ];
 }

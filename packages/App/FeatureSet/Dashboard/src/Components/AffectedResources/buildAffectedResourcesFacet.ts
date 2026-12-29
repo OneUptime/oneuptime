@@ -682,8 +682,8 @@ const buildAffectedResourcesFacet: <T extends BaseModel>(
      * What a link or a saved view picked, read by its ids: each resource
      * found by its name (marked archived when it is), each one gone -
      * deleted, or out of the reader's reach - as "No longer available"
-     * under its type, never as its key. A read that fails names nothing,
-     * so the chip shows what it holds as it can rather than calling it gone.
+     * under its type, never as its key. One a failed read could not look up
+     * keeps its key: nobody knows that it is gone.
      */
     resolveOptions: async (
       projectId: ObjectID,
@@ -709,7 +709,7 @@ const buildAffectedResourcesFacet: <T extends BaseModel>(
               return [];
             }
             const config: ResourceTypeConfig = RESOURCE_TYPES[type];
-            let found: Map<string, NamedResource>;
+            let found: Map<string, NamedResource> | null = null;
 
             try {
               found = await resolveNamedModelsByIds({
@@ -718,11 +718,11 @@ const buildAffectedResourcesFacet: <T extends BaseModel>(
                 ids: ids,
               });
             } catch {
-              return [];
+              // Named by their keys below.
             }
 
             return ids.map((id: string): FilterChipDropdownOption => {
-              const item: NamedResource | undefined = found.get(
+              const item: NamedResource | undefined = found?.get(
                 id.toLowerCase(),
               );
 
@@ -731,7 +731,7 @@ const buildAffectedResourcesFacet: <T extends BaseModel>(
                 label: item ? item.name : encodeKey(type, id),
                 icon: config.icon,
                 group: config.pluralLabel,
-                ...(item ? {} : { isNotFound: true }),
+                ...(found && !item ? { isNotFound: true } : {}),
                 ...(item?.isArchived ? { isArchived: true } : {}),
               };
             });

@@ -124,6 +124,7 @@ Trascinate una riga per la sua maniglia per spostarla. Il nuovo ordine viene sal
 | **Nome**        | Sì           | Almeno due caratteri. Il testo segnaposto suggerisce qualcosa come «Investigating».                                                                                                                                                                                |
 | **Descrizione** | No           | Testo libero che spiega quando un incidente si trova in questo stato.                                                                                                                                                                                              |
 | **Colore**      | Sì           | Già scelto all'apertura del modulo: un colore che nessuno degli stati dell'elenco usa ancora, così un nuovo stato non esce mai dello stesso rosso di quello sopra. Sceglietene un altro dalla fila di colori con nome (Rosso, Arancione, Verde lime, Verde, Verde acqua, Blu, Indaco, Viola, Magenta, Rosa), oppure usate **Colore personalizzato** per un colore del marchio esatto come `#fd625e`. |
+| **Solo per gli incidenti con queste etichette** | No | Sotto **Altri campi**, per uno stato che avete aggiunto. Con delle etichette, lo stato viene proposto solo sugli incidenti che ne hanno una; vuoto, su tutti gli incidenti. Vedete [Limitare uno stato ad alcuni incidenti](#limitare-uno-stato-ad-alcuni-incidenti). |
 
 Il colore tinge l'etichetta dello stato e il punto prima del suo nome in ogni selettore di stato: i moduli di dichiarazione e di modello, l'azione di massa **Cambia stato**, il menu degli stati nell'intestazione e le condizioni di regole e filtri. Ognuno di quei selettori elenca gli stati nell'ordine in cui li mette questa pagina.
 
@@ -138,6 +139,29 @@ Non potete impostare i tre flag da questo modulo — appartengono alle righe pre
 
 > [!NOTE]
 > Su OneUptime Cloud, aggiungere o modificare stati e gravità degli incidenti richiede il piano **Growth** o superiore. Ogni piano può leggerli, usarli ed eliminare quelli che avete aggiunto.
+
+## Limitare uno stato ad alcuni incidenti
+
+Alcuni passaggi appartengono a un solo tipo di incidente: «Autorità informata» significa qualcosa per una violazione dei dati e nulla per una pagina lenta. Date un'etichetta a uno stato del genere e verrà proposto solo sugli incidenti che hanno quell'etichetta.
+
+:::steps
+### Etichettare gli incidenti
+
+Chi dichiara l'incidente può scegliere l'etichetta, oppure la aggiunge una regola: in **Incidenti → Regole → Regole etichette**, una regola può corrispondere a un incidente per il titolo, la gravità, i monitor, le loro etichette o il loro **Tipo di monitor**. Vedete [Regole per etichette e proprietari](/docs/configuration/label-and-owner-rules).
+
+### Dare l'etichetta allo stato
+
+Andate in **Incidenti → Impostazioni → Stati e gravità → Stato incidente** e modificate lo stato. Sotto **Altri campi**, scegliete l'etichetta in **Solo per gli incidenti con queste etichette**; se le etichette sono diverse, a un incidente ne basta una. L'elenco mostra ora la colonna **Proposto su** con le etichette di ogni stato, oppure **Tutti gli incidenti** per uno stato che non ne ha.
+:::
+
+A un incidente senza l'etichetta lo stato non viene più proposto: né dai pulsanti e dalla barra di avanzamento della sua pagina, né da **Cambia stato** nell'elenco, né nella sua cronologia, né in Slack, Microsoft Teams, Mattermost o nell'app mobile. Una modifica in blocco lascia un incidente del genere com'è e dice perché. Quando dichiarate un incidente, **Stato iniziale** propone lo stato non appena avete scelto l'etichetta.
+
+- **Gli stati integrati valgono per tutti gli incidenti.** Riconoscere e risolvere, a mano o automaticamente, funziona da qualsiasi stato.
+- **Un incidente resta nello stato in cui si trova**, anche se perde l'etichetta, e prosegue da lì.
+- **I filtri elencano ancora tutti gli stati**, così trovate gli incidenti in ognuno di essi.
+- **Un episodio segue le proprie etichette**, che una regola della scheda **Regole degli episodi** può aggiungere. I suoi incidenti cambiano stato con lui, qualunque etichetta abbiano.
+- **Se eliminate l'etichetta**, sparisce anche dallo stato. Uno stato rimasto senza etichette viene di nuovo proposto su tutti gli incidenti.
+- **Le etichette decidono che cosa viene proposto, non che cosa è permesso.** L'API, Terraform e i flussi di lavoro possono portare un incidente in qualsiasi stato successivo. Nell'API, le etichette sono il campo `onlyForLabels` dello stato.
 
 ## L'ordine è un vincolo reale, non una preferenza di visualizzazione
 
@@ -223,6 +247,7 @@ Un incidente è riconosciuto dal momento in cui passa nel vostro stato riconosci
 - **Lo SLA viene segnato come con risposta**, al primo spostamento di questo tipo; avanzare poi attraverso stati successivi mantiene quell'ora.
 - **Il tempo di riconoscimento corre fino a quel primo spostamento** — il riquadro statistico della **Panoramica** dell'incidente, la metrica **Time to Acknowledge**, una misurazione che termina quando **L'incidente viene riconosciuto**, e l'MTTA nei riepiloghi di Slack e Microsoft Teams. Un incidente passato direttamente da **Identificato** a **Investigating** è stato riconosciuto allora; uno risolto subito è stato riconosciuto al momento della risoluzione.
 - **Un filtro Riconosciuto** — sul widget dell'elenco degli incidenti di una dashboard, ad esempio — mostra gli incidenti nel vostro stato riconosciuto e in qualsiasi stato successivo, prima della risoluzione.
+- **L'elenco degli incidenti dice chi lo ha riconosciuto**, nella colonna **Riconosciuto da** o, dove l'elenco non ha spazio per essa, sotto lo stato dell'incidente: chi ha fatto quel primo spostamento, dalla dashboard, dall'app mobile, da un avviso di reperibilità, da Slack o da Microsoft Teams. Una chiave API, un flusso di lavoro o OneUptime stesso sono indicati come tali. Un incidente risolto prima che qualcuno lo riconoscesse indica la persona che lo ha risolto, o nessuno se non è stata una persona, e uno di nuovo aperto non indica nessuno. Il filtro **Riconosciuto da** sopra l'elenco trova gli incidenti riconosciuti da una persona.
 
 Avvisi ed episodi seguono la stessa regola, con i vostri stati degli avvisi.
 
@@ -269,7 +294,7 @@ La voce del menu laterale porta un badge rosso con un contatore che usa la stess
 
 La conseguenza pratica: uno stato personalizzato che aggiungete sopra lo stato risolto mantiene gli incidenti in questo elenco — «Mitigated» non significa «finito» — e uno che mettete dopo li toglie, come fa lo stato risolto. Avvisi ed episodi seguono la stessa regola con i propri stati, e i contatori del menu laterale, i promemoria, le pagine di stato e l'app mobile la leggono tutti.
 
-**Tutti i progetti**, in cima a questo elenco quando fate parte di più di un progetto, lo apre per tutti i progetti di cui fate parte in una volta, con il progetto di ogni incidente accanto. Anche la campanella delle notifiche e **Incidenti attivi** nella palette dei comandi lo aprono. Gli incidenti di ogni progetto seguono gli stati di quel progetto, ogni incidente si apre nel proprio progetto e vedete ciò che potreste vedere in quel progetto: niente da un progetto in cui il vostro ruolo non può leggere gli incidenti, o che richiede il single sign-on finché non accedete con esso, e un incidente privato solo se appartiene a voi o a uno dei vostri team. **Non riconosciuto** restringe l'elenco agli incidenti ancora nello stato di creazione del loro progetto. Sono quelli che la campanella conta, e la campanella apre l'elenco su di essi.
+**Tutti i progetti**, in cima a questo elenco quando fate parte di più di un progetto, lo apre per tutti i progetti di cui fate parte in una volta, con il progetto di ogni incidente accanto. Anche la campanella delle notifiche e **Incidenti attivi** nella palette dei comandi lo aprono. Gli incidenti di ogni progetto seguono gli stati di quel progetto, ogni incidente si apre nel proprio progetto e vedete ciò che potreste vedere in quel progetto: niente da un progetto in cui il vostro ruolo non può leggere gli incidenti, o che richiede il single sign-on finché non accedete con esso, e un incidente privato solo se appartiene a voi o a uno dei vostri team. **Non riconosciuto** restringe l'elenco agli incidenti ancora nello stato di creazione del loro progetto. **In attesa di te** e **In attesa di altri** li separano in base a chi deve occuparsene, come fa la campanella: vedete [Che cosa conta la campanella](/docs/introduction/home#che-cosa-conta-la-campanella).
 
 ## Informare gli iscritti alla pagina di stato di un cambio di stato
 

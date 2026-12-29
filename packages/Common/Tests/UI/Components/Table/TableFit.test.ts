@@ -59,9 +59,10 @@ const state: (
 };
 
 describe("the steps and the widths they turn at", () => {
-  test("rows, then folded, then cards: from the roomiest", () => {
+  test("rows, then folded - what folds first, then the rest - then cards: from the roomiest", () => {
     expect(TABLE_FIT_STEPS).toEqual([
       TableFitStep.Rows,
+      TableFitStep.FirstFolded,
       TableFitStep.Folded,
       TableFitStep.Cards,
     ]);
@@ -479,5 +480,107 @@ describe("how far past its box a table given way stays given way", () => {
     for (const boxWidth of [768, 834, 938, 1214]) {
       expect(getTableNearlyFitsWithin(boxWidth)).toBe(128);
     }
+  });
+});
+
+/*
+ * A column given to a list that filled its card folds before the others do
+ * (Column.foldsFirst, #21627): with who acknowledged each one, the alerts
+ * list folded its severity, duration, episode, labels and owners at 1728px
+ * and the incidents list at 1920px, where they stood side by side before.
+ */
+describe("a table with a column that folds first", () => {
+  const list: (data: Partial<TableFitInput>) => TableFitInput = (
+    data: Partial<TableFitInput>,
+  ): TableFitInput => {
+    return input({
+      hasFoldableColumns: true,
+      hasColumnsFoldingFirst: true,
+      ...data,
+    });
+  };
+
+  test("folds it by itself first, and the others only where that is not enough", () => {
+    const firstFolded: TableFitState = getTableFitStateAfterCannotFit(
+      state(TableFitStep.Rows),
+      list({ boxWidth: 1386 }),
+      1510,
+    );
+
+    expect(firstFolded).toEqual({
+      step: TableFitStep.FirstFolded,
+      neededWidths: { [TableFitStep.Rows]: 1510 },
+    });
+
+    // The card is narrower still: the others fold as well.
+    const folded: TableFitState = getTableFitStateAfterCannotFit(
+      firstFolded,
+      list({ boxWidth: 1258 }),
+      1375,
+    );
+
+    expect(folded).toEqual({
+      step: TableFitStep.Folded,
+      neededWidths: {
+        [TableFitStep.Rows]: 1510,
+        [TableFitStep.FirstFolded]: 1375,
+      },
+    });
+    // The last way there is in a wide box: after it, the rows scroll.
+    expect(
+      getNextTableFitStep(folded.step, list({ boxWidth: 938 })),
+    ).toBeNull();
+  });
+
+  test("comes back a step at a time as its box widens", () => {
+    const folded: TableFitState = state(TableFitStep.Folded, {
+      [TableFitStep.Rows]: 1510,
+      [TableFitStep.FirstFolded]: 1375,
+    });
+
+    expect(getTableFitStateFor(folded, list({ boxWidth: 1374 }))).toBe(folded);
+    expect(getTableFitStateFor(folded, list({ boxWidth: 1375 })).step).toBe(
+      TableFitStep.FirstFolded,
+    );
+    expect(getTableFitStateFor(folded, list({ boxWidth: 1509 })).step).toBe(
+      TableFitStep.FirstFolded,
+    );
+    expect(getTableFitStateFor(folded, list({ boxWidth: 1510 })).step).toBe(
+      TableFitStep.Rows,
+    );
+  });
+
+  test("a narrow box folds everything at once, and a phone draws cards", () => {
+    expect(getLeastTableFitStep(list({ boxWidth: 700 }))).toBe(
+      TableFitStep.Folded,
+    );
+    expect(
+      getTableFitStateFor(
+        state(TableFitStep.FirstFolded),
+        list({ boxWidth: 700 }),
+      ).step,
+    ).toBe(TableFitStep.Folded);
+    expect(getLeastTableFitStep(list({ isPhone: true, boxWidth: 390 }))).toBe(
+      TableFitStep.Cards,
+    );
+  });
+
+  test("a table with none never takes that step", () => {
+    const plain: TableFitInput = input({ hasFoldableColumns: true });
+
+    expect(isTableFitStepAllowed(TableFitStep.FirstFolded, plain)).toBe(false);
+    expect(isTableFitStepAllowed(TableFitStep.FirstFolded, list({}))).toBe(
+      true,
+    );
+    expect(getNextTableFitStep(TableFitStep.Rows, plain)).toBe(
+      TableFitStep.Folded,
+    );
+    expect(getPreviousTableFitStep(TableFitStep.Folded, plain)).toBe(
+      TableFitStep.Rows,
+    );
+    // The column switched off (Columns) while the table was at that step.
+    expect(
+      getTableFitStateFor(state(TableFitStep.FirstFolded), plain).step,
+    ).toBe(TableFitStep.Rows);
   });
 });

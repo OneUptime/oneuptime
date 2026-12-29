@@ -225,11 +225,11 @@ Cada uno de estos widgets lista los recursos que un agente o un colector comunic
 
 ### Mapa de red
 
-Tus sitios de red dibujados en el mapa del mundo, cada uno fijado en su propia latitud y longitud y coloreado según cómo está. Los sitios cercanos comparten un marcador con el recuento impreso dentro; un marcador que representa exactamente un sitio abre ese sitio al hacer clic en él.
+Tus sitios de red dibujados en el mapa del mundo, cada uno fijado en su propia latitud y longitud y coloreado según cómo está. Los sitios cercanos comparten un marcador con el recuento impreso dentro. Apunta a un marcador para leer cómo está cada uno de sus sitios, el peor primero. Haz clic en él para abrir su sitio o, cuando representa varios, para elegir uno de su lista. En un panel público, un marcador dice lo mismo y no abre ninguna página.
 
 Un marcador es rojo cuando uno de sus sitios está sin conexión, ámbar cuando ninguno está sin conexión pero uno está degradado, verde cuando todos sus sitios que tienen estado están operativos, y gris cuando ninguno tiene estado todavía. Un sitio que aún no tiene estado nunca cambia el color de un marcador: pasa el puntero por encima del marcador para leer cuántos de sus sitios no lo tienen. La leyenda bajo el mapa nombra los colores, y la (i) del final dice cuándo toma cada uno un marcador.
 
-El mapa se encuadra en los sitios que dibujó: una red dentro de un solo país llena el encuadre con ese país, y una repartida entre continentes se abre sobre el mundo. No hay controles de zoom ni de desplazamiento: una casilla de panel es una imagen, y la página Mapa de red, en Red, es donde se recorre la jerarquía.
+El mapa se encuadra en los sitios que dibujó: una red dentro de un solo país llena el encuadre con ese país, y una repartida entre continentes se abre sobre el mundo. Lo bastante cerca, dibuja también las fronteras de estados y provincias. No hay controles de zoom ni de desplazamiento: una casilla de panel es una imagen, y la página Mapa de red, en Red, es donde se amplía el mapa y se recorre la jerarquía.
 
 Encima del mapa indica cuántos sitios están sin conexión y cuántos degradados, porque nadie distingue un punto rojo de dos píxeles entre doscientos verdes a la distancia a la que se mira un panel. Debajo, una línea de cobertura dice lo que el mapa no muestra: los sitios sin coordenadas, y si se alcanzó el límite de filas.
 

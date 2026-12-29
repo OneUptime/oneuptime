@@ -648,7 +648,9 @@ async fn auth_store_shedding_job_queue_and_buffer() -> TestResult {
     );
     let mut enc_hdrs = HeaderMap::new();
     enc_hdrs.insert("content-encoding", HeaderValue::from_static("br"));
-    assert!(decode_body_http(&enc_hdrs, b"abc", 1024, 1024, false).is_err());
+    assert!(decode_body_http(&enc_hdrs, b"abc", 1024, 1024, false)
+        .await
+        .is_err());
     buffer.set_backpressure(Some(503));
     assert!(
         write_rows_http(buffer.as_ref(), "LogItemV3", &[json!({"a": 1})])

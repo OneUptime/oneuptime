@@ -1,9 +1,13 @@
 use super::left_open::{LeftOpen, LeftRecords};
 use super::*;
 use ou_db_pg::{relation_id, StepsLeft};
+use ou_model_hooks::monitor_of_template::{
+    intervals_differ, keep_targets, steps_differ, StepsDoNotMatch, Targets,
+};
 use ou_model_hooks::monitor_template_change::running_criteria_change;
 use ou_model_hooks::network_device_status::follow_monitor_status;
 use ou_workers::after_a_change::settle;
+use serde::Serialize;
 use std::collections::hash_map::Entry;
 
 /// Builds synced `monitorSteps` for a linked monitor matching `MonitorTemplateService.buildMonitorStepsUpdate`:
@@ -12,11 +16,13 @@ use std::collections::hash_map::Entry;
 /// 3. For device-provisioned target monitors (`Ping`, `IP`, `Port`, `NTP`, `Website`, `API`,
 ///    `SSL Certificate` with `auto_provisioned_network_device_id`), preserves each monitor's own
 ///    target address or URL host.
+/// 4. For any other monitor, leaves it what it watches when `targets` says so.
 pub fn build_monitor_steps_for_template_sync(
     template_monitor_type: &str,
     template_monitor_steps: Option<&Value>,
     current_monitor_steps: Option<&Value>,
     auto_provisioned_network_device_id: Option<&str>,
+    targets: Targets,
 ) -> Result<Value, DomainError> {
     let Some(steps) = template_monitor_steps else {
         return Err(DomainError::BadData(
@@ -59,6 +65,10 @@ pub fn build_monitor_steps_for_template_sync(
             current_monitor_steps,
             Some(template_monitor_type),
         )?;
+    } else if targets == Targets::OfTheMonitor {
+        keep_targets(&mut merged, current_monitor_steps).map_err(|StepsDoNotMatch| {
+            DomainError::BadData(STEP_MATCH_FAILED_REFUSAL.to_string())
+        })?;
     }
 
     Ok(merged)
@@ -67,14 +77,16 @@ pub fn build_monitor_steps_for_template_sync(
 /// What `fields` of `template` write to `monitor`: only what the template says. An empty probe
 /// agreement says that all probes must agree, and no labels say that it has none, so both are
 /// written; without steps or an interval the monitor keeps its own. The step fields that the template
-/// keeps out of a sync stay the monitor's, as do its own device or address, and what somebody
-/// typed into a custom field that the template gives no default (`MonitorTemplateService`'s
-/// `buildUpdateData`, `buildMonitorStepsUpdate` and `buildCustomFieldsUpdate`).
+/// keeps out of a sync stay the monitor's, as do its own device or address, what it watches when
+/// `targets` says so, and what somebody typed into a custom field that the template gives no
+/// default (`MonitorTemplateService`'s `buildUpdateData`, `buildMonitorStepsUpdate` and
+/// `buildCustomFieldsUpdate`).
 pub fn template_fields_patch(
     template: &MonitorTemplateRecord,
     monitor: &MonitorRecord,
     fields: &[impl AsRef<str>],
     auto_provisioned_network_device_id: Option<&str>,
+    targets: Targets,
 ) -> Result<Map<String, Value>, DomainError> {
     let mut patch = Map::new();
     for field in fields {
@@ -92,6 +104,7 @@ pub fn template_fields_patch(
                         Some(steps),
                         monitor.monitor_steps.as_ref(),
                         auto_provisioned_network_device_id,
+                        targets,
                     )?)
                 }
                 None => None,
@@ -116,6 +129,46 @@ pub fn template_fields_patch(
         }
     }
     Ok(patch)
+}
+
+/// What a monitor linked to a template does otherwise than its template says now, by the card of
+/// the template's page that says it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct TemplateDifferences {
+    /// Its criteria, or how its steps check. What it watches is its own, and no difference.
+    pub criteria: bool,
+    /// How often it is checked, or how many probes must agree.
+    pub interval: bool,
+}
+
+/// Compares a monitor with its template as a sync that leaves it what it watches would change it.
+/// Steps that such a sync refuses to match differ: the sync says why when it is asked for.
+pub fn template_differences(
+    template: &MonitorTemplateRecord,
+    monitor: &MonitorRecord,
+    auto_provisioned_network_device_id: Option<&str>,
+) -> TemplateDifferences {
+    if monitor.monitor_type.trim() == "Manual" {
+        return TemplateDifferences::default();
+    }
+    let given = template_fields_patch(
+        template,
+        monitor,
+        &["monitorSteps"],
+        auto_provisioned_network_device_id,
+        Targets::OfTheMonitor,
+    )
+    .map(|mut patch| patch.remove("monitorSteps"));
+    let criteria = match given {
+        Ok(Some(given)) => steps_differ(given, monitor.monitor_steps.as_ref()),
+        Ok(None) => false,
+        Err(_) => true,
+    };
+    let interval = intervals_differ(
+        template.monitoring_interval.as_deref(),
+        monitor.monitoring_interval.as_deref(),
+    ) || template.minimum_probe_agreement != monitor.minimum_probe_agreement;
+    TemplateDifferences { criteria, interval }
 }
 
 /// Lays a patch of [`template_fields_patch`], and the template it links, over a record.
@@ -152,6 +205,7 @@ pub fn apply_template_fields_to_monitor_with_provenance(
         monitor,
         fields,
         auto_provisioned_network_device_id,
+        Targets::OfTheTemplate,
     )?;
     lay_template_patch_over_monitor(monitor, &patch);
     Ok(())
@@ -224,13 +278,51 @@ pub fn parse_template_change_settings(
                 .to_string(),
         ));
     }
+    let sync = settings_obj
+        .and_then(|s| s.get("sync")?.as_object())
+        .map(parse_template_sync_settings)
+        .transpose()?;
+    if sync.is_some() && kind != "link" {
+        return Err(DomainError::BadData(
+            "A change either unlinks a template's monitors or syncs them, not both.".to_string(),
+        ));
+    }
 
     Ok(MonitorTemplateChangeSettings {
         kind,
-        apply_template_settings,
+        apply_template_settings: apply_template_settings || sync.is_some(),
         clear_template_settings,
         delete_template_when_done,
+        sync,
     })
+}
+
+/// Reads what a sync writes. A change leaves each monitor what it watches unless it is told not
+/// to: it is asked for by a person, for thousands of monitors, and cannot be undone.
+fn parse_template_sync_settings(
+    sync: &Map<String, Value>,
+) -> Result<MonitorTemplateSyncSettings, DomainError> {
+    Ok(MonitorTemplateSyncSettings {
+        fields: parse_template_sync_fields(sync)?,
+        keep_own_targets: sync.get("keepOwnTargets") != Some(&Value::Bool(false)),
+    })
+}
+
+/// Whose target a sync route leaves a monitor with. A caller that does not say gets what the
+/// routes always did: the template's, but for the fields that the template protects.
+pub fn asked_targets(payload: &Map<String, Value>) -> Targets {
+    if payload.get("keepOwnTargets") == Some(&Value::Bool(true)) {
+        Targets::OfTheMonitor
+    } else {
+        Targets::OfTheTemplate
+    }
+}
+
+/// Whether a line of a change's results is worth reading: a monitor that was left out, failed or
+/// was not reached, with why. The others are counted.
+pub(crate) fn is_worth_a_line(line: &&Value) -> bool {
+    let outcome = line.get("outcome").and_then(Value::as_str);
+    matches!(outcome, Some("skipped" | "failed" | "notReached"))
 }
 
 /// Serializes `MonitorTemplateChangeRecord` into Node's `MonitorTemplateChangeView` JSON.
@@ -239,16 +331,14 @@ pub fn serialize_template_change_view(
     include_all_lines: bool,
 ) -> Value {
     let all_lines = &change.results;
-    let is_truncated = !include_all_lines && all_lines.len() > TEMPLATE_CHANGE_DEFAULT_LINES_LIMIT;
-    let lines: Vec<Value> = if include_all_lines {
-        all_lines.clone()
+    let limit = if include_all_lines {
+        usize::MAX
     } else {
-        all_lines
-            .iter()
-            .take(TEMPLATE_CHANGE_DEFAULT_LINES_LIMIT)
-            .cloned()
-            .collect()
+        TEMPLATE_CHANGE_DEFAULT_LINES_LIMIT
     };
+    let mut worth_a_line = all_lines.iter().filter(is_worth_a_line);
+    let lines: Vec<Value> = worth_a_line.by_ref().take(limit).cloned().collect();
+    let is_truncated = worth_a_line.next().is_some();
 
     let mut changed = 0u64;
     let mut unchanged = 0u64;
@@ -286,15 +376,7 @@ pub fn serialize_template_change_view(
     let mut out = Map::new();
     out.insert("id".to_string(), Value::String(change.id.clone()));
     out.insert("status".to_string(), Value::String(change.status.clone()));
-    out.insert(
-        "settings".to_string(),
-        json!({
-            "kind": change.settings.kind,
-            "applyTemplateSettings": change.settings.apply_template_settings,
-            "clearTemplateSettings": change.settings.clear_template_settings,
-            "deleteTemplateWhenDone": change.settings.delete_template_when_done,
-        }),
-    );
+    out.insert("settings".to_string(), change.settings.as_json());
     if !change.monitor_template_id.is_empty() {
         out.insert(
             "monitorTemplateId".to_string(),
@@ -945,10 +1027,23 @@ mod tests {
     #[test]
     fn template_sync_change_settings_serialization_and_host_extraction_cover_all_branches() {
         // build_monitor_steps_for_template_sync: missing steps, non-array steps, excluded fields, Network Device rebind, target monitor address preservation
-        assert!(build_monitor_steps_for_template_sync("Website", None, None, None).is_err());
+        assert!(build_monitor_steps_for_template_sync(
+            "Website",
+            None,
+            None,
+            None,
+            Targets::OfTheTemplate
+        )
+        .is_err());
         assert_eq!(
-            build_monitor_steps_for_template_sync("Website", Some(&json!({"raw": 1})), None, None)
-                .ok(),
+            build_monitor_steps_for_template_sync(
+                "Website",
+                Some(&json!({"raw": 1})),
+                None,
+                None,
+                Targets::OfTheTemplate
+            )
+            .ok(),
             Some(json!({"raw": 1}))
         );
 
@@ -977,7 +1072,8 @@ mod tests {
             "",
             Some(&template_steps),
             Some(&current_steps),
-            None
+            None,
+            Targets::OfTheTemplate,
         )
         .is_err());
         let synced_web = build_monitor_steps_for_template_sync(
@@ -985,6 +1081,7 @@ mod tests {
             Some(&template_steps),
             Some(&current_steps),
             Some("dev-1"),
+            Targets::OfTheTemplate,
         );
         assert!(synced_web.is_ok());
 
@@ -1003,6 +1100,7 @@ mod tests {
             Some(&net_steps),
             Some(&net_steps),
             Some("dev-99"),
+            Targets::OfTheTemplate,
         )
         .is_ok());
 
@@ -1108,6 +1206,7 @@ mod tests {
                 apply_template_settings: true,
                 clear_template_settings: false,
                 delete_template_when_done: false,
+                sync: None,
             },
             target_monitor_ids: vec!["m1".to_string(), "m2".to_string(), "m3".to_string()],
             results: vec![

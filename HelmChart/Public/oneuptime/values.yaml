@@ -3056,6 +3056,15 @@ instanceCheckIn:
 # See https://oneuptime.com/docs/installation/kubernetes#watch-oneuptime-from-outside
 selfMonitoring:
   heartbeatUrl:
+  # The secret that monitor asks for, if it asks for one, as a OneUptime
+  # project that requires a secret on every request does. Each call carries
+  # it, as "Authorization: Bearer", and no other address is ever sent it.
+  heartbeatSecret:
+  # A Secret of yours that holds it instead, under heartbeatSecretKey (empty:
+  # heartbeatSecret). Takes the place of heartbeatSecret when name is set.
+  existingSecret:
+    name:
+    heartbeatSecretKey:
 
 # How many reverse proxies that YOU run sit in front of OneUptime and append to
 # the X-Forwarded-For header. This decides which address OneUptime treats as the
@@ -3167,12 +3176,13 @@ dashboard:
 # Security defaults of the probe's container. The probe runs as its image's user,
 # 65532, and not as root. It uses two capabilities, which the program its image
 # starts with hands on to it and to the tools it runs: NET_RAW for ping,
-# traceroute, network discovery and packet captures, and NET_BIND_SERVICE for
-# receivers on ports below 1024, as SNMP traps come to UDP 162. The others are of
-# use only to a probe you run as root (runAsUser: 0). Its pod opens pings and
-# those ports to it as well, for a container runtime that gives a user other than
-# root no capabilities (sysctls, unless its podSecurityContext names some), and
-# the files of a Secret that only root may read (fsGroup, unless it names one).
+# traceroute and network discovery, and NET_BIND_SERVICE for receivers on ports
+# below 1024, as SNMP traps come to UDP 162. Its pod opens
+# pings and those ports to it as well, for a container runtime that gives a user
+# other than root no capabilities (sysctls, unless its podSecurityContext names
+# some), and the files of a Secret that only root may read (fsGroup, unless it
+# names one). An image from before release 19 (image.overrides.probe) starts as
+# root, and gets the five more it changes users with beside these two.
 #
 # Kubernetes RuntimeDefault is available without provisioning files on every
 # node, so it is the operational default. RuntimeDefault blocks the
@@ -3201,13 +3211,8 @@ probeContainerSecurityContext:
     drop:
       - ALL
     add:
-      - CHOWN
-      - DAC_OVERRIDE
-      - KILL
       - NET_BIND_SERVICE
       - NET_RAW
-      - SETGID
-      - SETUID
   seccompProfile:
     type: RuntimeDefault
 
@@ -3623,6 +3628,13 @@ openTelemetryExporter:
   # who asked), so turn it on only when everyone who can read that project may
   # read them.
   captureAiMessageContent: false
+  # Name the workflow in OneUptime's own metrics of workflow runs
+  # (oneuptime.workflow.run.count and oneuptime.workflow.run.duration), as
+  # workflow.id and workflow.name, so an alert outside OneUptime can tell which
+  # workflow failed (sets OPENTELEMETRY_WORKFLOW_ATTRIBUTES). The metrics then
+  # hold the names of the workflows of every project on this server, and a
+  # series for each.
+  workflowAttributes: false
   # While this exporter sends OneUptime's logs (endpoint set, and a header in
   # headers or, with extraEnv, in OTEL_EXPORTER_OTLP_HEADERS or
   # OTEL_EXPORTER_OTLP_LOGS_HEADERS), the pods that run OneUptime's code - app,
@@ -3698,6 +3710,19 @@ browserOpenTelemetryExporter:
 
 # Pod Security for every pod the chart renders: the services, the datastores,
 # init containers, hook Jobs, CronJobs and the `helm test` pod (#12859).
+#
+# Empty gives each container what it needs and no more (#17125). OneUptime's
+# services, nginx, PgBouncer and the chart's Jobs run as their image's user,
+# never root, with no capability, no privilege escalation and the
+# RuntimeDefault seccomp profile, and most of them with a read-only root file
+# system. PostgreSQL and ClickHouse still start as root, as their images do, to
+# give their volume to their own user, with fewer capabilities.
+# docs/configuration.md ("What each container may do") lists every container.
+# On OpenShift, which gives each pod its user and seccomp profile itself, the
+# pods are left to it.
+#
+# A namespace that enforces a Pod Security level needs a preset, which goes for
+# the datastores, the global Runner and the probe too:
 #   restricted     Kubernetes Pod Security "restricted". Each pod runs as the
 #                  user its image's own processes run as, never root, with the
 #                  RuntimeDefault seccomp profile, no privilege escalation and
@@ -3706,18 +3731,26 @@ browserOpenTelemetryExporter:
 #   openshift      The same, leaving each pod's user, group and fsGroup to
 #                  OpenShift's restricted-v2 SCC.
 #   gke-autopilot  The same as restricted, for GKE Autopilot.
-# Empty runs the pods as before: the probe with the capabilities
-# probeContainerSecurityContext adds, of which Pod Security baseline refuses
-# NET_RAW.
+#   none           No security settings of the chart's own, as in earlier
+#                  releases: only what you set.
 # A context you set (podSecurityContext, containerSecurityContext or a
-# service's own) is laid over the preset's, key by key. docs/configuration.md
-# ("Pod Security") says what each preset needs of vLLM and of the operators
-# highAvailability installs.
+# service's own) is laid over the chart's, key by key, and wins.
+# docs/configuration.md ("Pod Security") says what each preset needs of vLLM
+# and of the operators highAvailability installs.
 platform:
   preset: ""
 
 containerSecurityContext:
 podSecurityContext:
+# Whether the pods that ask the Kubernetes API nothing get their service
+# account's token: OneUptime's services, nginx, PgBouncer and the datastores.
+# Empty: they do not, so code that gets into one finds no token there, except
+# for the services that run as a service account you name (serviceAccount),
+# whose token stays as that account has it. Set it to true where something you
+# add to the pods reads the token, such as a service mesh's sidecar (Consul's).
+# The probes have probes.<key>.automountServiceAccountToken, and the global
+# Runner never gets one.
+automountServiceAccountToken:
 affinity:
 tolerations:
 nodeSelector:
@@ -3845,8 +3878,8 @@ telemetryWaitForAsyncInsert: true
 telemetryWal:
   # disk      (default) a volume on the node's disk. It lives as long as the
   #           pod, so a container that restarts goes on with its log.
-  # ""        in the container, on its node's disk. A container that restarts
-  #           begins an empty log, losing what ClickHouse has not stored yet.
+  # ""        in the pod's /tmp, on the node's disk too, without a size of its
+  #           own.
   # memory    a volume in the node's memory: the log writes to no disk. What it
   #           holds counts towards the pod's memory limit.
   # claim     a volume of storageClass for each pod, made with the pod and
@@ -4899,7 +4932,8 @@ globalRunner:
   #     capabilities, for example
   #       capabilities: { drop: ["ALL"], add: ["SETUID", "SETGID"] }
   #     Without them steps still run in their own process, but as the Runner's
-  #     user, and the Runner's log says so.
+  #     user, and the Runner's log says so. With no context of yours, the
+  #     container keeps those two and KILL, and loses the other capabilities.
   #   - No network of its own: the image's no-network filter sets a seccomp
   #     filter that lets the step's process open no socket, so code that got
   #     out of a step's sandbox reaches nothing by itself - not this cluster,
@@ -5368,6 +5402,21 @@ cloudConnect:
     #   name: "cloud-connect-aws-secret"
     #   accessKeyIdKey: accessKeyId
     #   secretAccessKeyKey: secretAccessKey
+
+# Security Events > Connections: whether an AWS Security Hub connection may sign
+# in as this OneUptime's own AWS identity instead of with an access key, so that
+# no long-lived key is stored: on Amazon EKS, the IAM role of OneUptime's pods
+# (serviceAccount.annotations for IAM roles for service accounts, or an EKS Pod
+# Identity association). Allow that role securityhub:GetFindings, or
+# sts:AssumeRole on the role a connection names, such as one in the account that
+# holds your Security Hub findings.
+# The identity is the whole server's. Set to true, everyone who can add a
+# connection, in every project, can read the findings it may read: leave it off
+# when projects on this server belong to people who should not see that. It does
+# nothing on a server that charges for its plans (billing.enabled).
+# See https://oneuptime.com/docs/integrations/aws-security-hub
+securityEventConnections:
+  allowServerAwsIdentity: false
 
 # GitHub Example Configuration
 #

@@ -110,6 +110,8 @@ A channel a rule creates is named after its record: incident INC-42 gets `inc-42
 
 A channel a rule creates for an incident, alert, episode or maintenance event says where the record stands in its header, as a Slack channel says it in its topic: see [Channel topics](/docs/workspace-connections/slack#channel-topics). Mattermost notes each change of the header in the channel. To leave the header to people, turn off **Keep the channel header up to date** under **More fields** in the rule's **Destination** step.
 
+The message that announces a record carries its description in full. To keep long ones out of a channel, pick **First lines** or **No description** under **Description in Messages** in the rule: see [Descriptions in messages](/docs/workspace-connections/slack#descriptions-in-messages).
+
 To post to an existing channel, enter its name as it appears in its address, such as `incidents` for `chat.example.com/team/channels/incidents`, or its display name. OneUptime joins a public channel by itself the first time it posts there. Add the bot to a private channel in Mattermost before a rule posts to it. When the bot is in more than one team, a rule also picks the team its channels are in: see [More than one team](#more-than-one-team).
 
 People join a rule's channel by the Mattermost account they connected, or else by the Mattermost account with their email address, when your server shows email addresses to the bot (**System Console** > **Site Configuration** > **Users and Teams** > **Show Email Address**). OneUptime names whoever it could not add in one message in the channel, with a link to connect their account.

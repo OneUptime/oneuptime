@@ -10,9 +10,10 @@ import React from "react";
 import { I18nextProvider } from "react-i18next";
 import CalendarElement, {
   DefaultCalendarView,
-  EVENT_TITLE_DIRECTION_CLASS_NAMES,
-  getEventTitleClassName,
 } from "../../../../UI/Components/Calendar/Calendar";
+import CalendarEventTitle, {
+  CALENDAR_EVENT_TITLE_CLASS_NAME,
+} from "../../../../UI/Components/Calendar/CalendarEventTitle";
 import CalendarEvent from "../../../../Types/Calendar/CalendarEvent";
 
 /*
@@ -21,14 +22,13 @@ import CalendarEvent from "../../../../Types/Calendar/CalendarEvent";
  * A month's day is narrow, and a block's title is cut short to it. On a
  * Persian page an English title - a maintenance event, a person on call -
  * was cut at its start ("...rade" for "Database upgrade"): the block's words
- * read right to left, as the page's do, and a line ends at the left. A block
- * whose title reads the other way from the page now carries a class
- * (getEventTitleClassName) that turns its words that way (Calendar.css), so
- * the title loses its end. And every block's words start where the page's
- * lines do: react-big-calendar's own text-align: left put a Persian title at
- * the left of its block.
+ * read right to left, as the page's do, and a line ends at the left. A title
+ * that reads the other way from the page now has a dir of its own
+ * (CalendarEventTitle), so it loses its end. And every block's words start
+ * where the page's lines do: react-big-calendar's own text-align: left put a
+ * Persian title at the left of its block.
  *
- * jsdom applies no styles: the classes are read here, and the rules from
+ * jsdom applies no styles: the dir is read here, and the rules from
  * Calendar.css; Chromium's half is the ReadingDirection browser suite ("a
  * narrow month's events").
  */
@@ -50,7 +50,7 @@ const CALENDAR_CSS: string = fs
 const instances: Record<string, i18n> = {};
 
 beforeAll(async () => {
-  for (const language of ["en", "fa"]) {
+  for (const language of ["en", "de", "fa"]) {
     const instance: i18n = createInstance();
 
     await instance.init({
@@ -89,101 +89,98 @@ const EVENTS: Array<CalendarEvent> = [
   },
 ];
 
-function drawMonth(
+function drawCalendar(
   language: string,
-  backgroundEvents?: Array<CalendarEvent>,
+  view: DefaultCalendarView,
 ): HTMLElement {
   return render(
     <I18nextProvider i18n={instances[language]!}>
       <CalendarElement
         events={EVENTS}
-        backgroundEvents={backgroundEvents}
-        defaultDate={october(20, 12)}
-        defaultCalendarView={DefaultCalendarView.Month}
-        views={[DefaultCalendarView.Month]}
+        defaultDate={october(14, 12)}
+        defaultCalendarView={view}
+        views={[DefaultCalendarView.Month, DefaultCalendarView.Week]}
         onRangeChange={() => {}}
       />
     </I18nextProvider>,
   ).container;
 }
 
-function blockOf(container: HTMLElement, title: string): HTMLElement {
-  const found: HTMLElement | undefined = Array.from(
-    container.querySelectorAll<HTMLElement>(".rbc-event"),
-  ).find((element: HTMLElement): boolean => {
-    return Boolean(element.textContent?.includes(title));
+// The title in the block that shows it, and nothing else of the block.
+function titleIn(container: HTMLElement, title: string): HTMLElement {
+  const found: Array<HTMLElement> = Array.from(
+    container.querySelectorAll<HTMLElement>(
+      `.rbc-event .${CALENDAR_EVENT_TITLE_CLASS_NAME}`,
+    ),
+  ).filter((element: HTMLElement): boolean => {
+    return element.textContent === title;
   });
 
-  expect({ title, found: Boolean(found) }).toEqual({ title, found: true });
+  expect({ title, drawn: found.length }).toEqual({ title, drawn: 1 });
 
-  return found!;
+  return found[0]!;
 }
 
-describe("getEventTitleClassName", () => {
-  test("names the way a title reads only where that is not the page's", () => {
-    expect(getEventTitleClassName(ENGLISH_TITLE, "fa")).toBe(
-      EVENT_TITLE_DIRECTION_CLASS_NAMES.ltr,
-    );
-    expect(getEventTitleClassName(PERSIAN_TITLE, "en")).toBe(
-      EVENT_TITLE_DIRECTION_CLASS_NAMES.rtl,
-    );
-    expect(getEventTitleClassName(PERSIAN_TITLE, "fa")).toBeUndefined();
-    expect(getEventTitleClassName(ENGLISH_TITLE, "en")).toBeUndefined();
-    expect(getEventTitleClassName(ENGLISH_TITLE, "de")).toBeUndefined();
+// The dir a title has on a page in `language`; null when it has none.
+function directionOf(title: string, language: string): string | null {
+  const { container } = render(
+    <I18nextProvider i18n={instances[language]!}>
+      <CalendarEventTitle title={title} />
+    </I18nextProvider>,
+  );
+  const direction: string | null = container
+    .querySelector(`.${CALENDAR_EVENT_TITLE_CLASS_NAME}`)!
+    .getAttribute("dir");
+
+  cleanup();
+
+  return direction;
+}
+
+describe("CalendarEventTitle", () => {
+  test("says the way a title reads only where that is not the page's", () => {
+    expect(directionOf(ENGLISH_TITLE, "fa")).toBe("ltr");
+    expect(directionOf(PERSIAN_TITLE, "en")).toBe("rtl");
+    expect(directionOf(PERSIAN_TITLE, "fa")).toBeNull();
+    expect(directionOf(ENGLISH_TITLE, "en")).toBeNull();
+    expect(directionOf(ENGLISH_TITLE, "de")).toBeNull();
   });
 
   test("a title with no letters reads as the page does", () => {
-    expect(getEventTitleClassName("2026-10-14 09:00", "fa")).toBeUndefined();
-    expect(getEventTitleClassName("", "fa")).toBeUndefined();
-    expect(getEventTitleClassName(undefined, "fa")).toBeUndefined();
+    expect(directionOf("2026-10-14 09:00", "fa")).toBeNull();
+    expect(directionOf("", "fa")).toBeNull();
   });
 });
 
-describe("a month's blocks", () => {
-  test("on a Persian page an English title's block reads left to right, a Persian one's as the page does", () => {
-    const container: HTMLElement = drawMonth("fa");
+describe.each([DefaultCalendarView.Month, DefaultCalendarView.Week])(
+  "a %s's blocks",
+  (view: DefaultCalendarView) => {
+    test("on a Persian page an English title reads left to right, a Persian one as the page does", () => {
+      const container: HTMLElement = drawCalendar("fa", view);
 
-    expect(blockOf(container, ENGLISH_TITLE)).toHaveClass(
-      EVENT_TITLE_DIRECTION_CLASS_NAMES.ltr,
-    );
+      expect(titleIn(container, ENGLISH_TITLE)).toHaveAttribute("dir", "ltr");
+      expect(titleIn(container, PERSIAN_TITLE)).not.toHaveAttribute("dir");
+    });
 
-    const persian: HTMLElement = blockOf(container, PERSIAN_TITLE);
+    test("on an English page a Persian title reads right to left, an English one as the page does", () => {
+      const container: HTMLElement = drawCalendar("en", view);
 
-    expect(persian).not.toHaveClass(EVENT_TITLE_DIRECTION_CLASS_NAMES.ltr);
-    expect(persian).not.toHaveClass(EVENT_TITLE_DIRECTION_CLASS_NAMES.rtl);
-  });
-
-  test("on an English page an English title's block is drawn as before; a Persian one's reads right to left", () => {
-    const container: HTMLElement = drawMonth("en");
-    const english: HTMLElement = blockOf(container, ENGLISH_TITLE);
-
-    expect(english).not.toHaveClass(EVENT_TITLE_DIRECTION_CLASS_NAMES.ltr);
-    expect(english).not.toHaveClass(EVENT_TITLE_DIRECTION_CLASS_NAMES.rtl);
-    expect(blockOf(container, PERSIAN_TITLE)).toHaveClass(
-      EVENT_TITLE_DIRECTION_CLASS_NAMES.rtl,
-    );
-  });
-});
+      expect(titleIn(container, ENGLISH_TITLE)).not.toHaveAttribute("dir");
+      expect(titleIn(container, PERSIAN_TITLE)).toHaveAttribute("dir", "rtl");
+    });
+  },
+);
 
 describe("Calendar.css", () => {
-  test("turns a block's words the way its title reads, lined up as the page's", () => {
-    for (const direction of ["ltr", "rtl"] as const) {
-      const className: string = EVENT_TITLE_DIRECTION_CLASS_NAMES[direction];
-      const rule: string =
-        CALENDAR_CSS.split(
-          `.oneuptime-calendar .rbc-event.${className} .rbc-event-content`,
-        )[1]?.split("}")[0] || "";
+  test("a title with a dir of its own is as wide as its words, so it starts where the page's lines do", () => {
+    const rule: string =
+      CALENDAR_CSS.split(
+        `.${CALENDAR_EVENT_TITLE_CLASS_NAME}[dir] {`,
+      )[1]?.split("}")[0] || "";
 
-      expect({ direction, rule }).toEqual({
-        direction,
-        rule: expect.stringContaining(`direction: ${direction};`),
-      });
-      expect(rule).toContain("text-align: end;");
-      // The day's "+N more" list draws the same blocks.
-      expect(CALENDAR_CSS).toContain(
-        `.rbc-overlay .rbc-event.${className} .rbc-event-content`,
-      );
-    }
+    expect(rule).toContain("inline-size: fit-content;");
+    // ...and no wider than its block, where it is cut at its own end.
+    expect(rule).toContain("max-inline-size: 100%;");
   });
 
   test("starts every block's words where the page's lines do", () => {

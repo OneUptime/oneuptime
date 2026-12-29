@@ -124,6 +124,7 @@ Faites glisser une ligne par sa poignée pour la déplacer. Le nouvel ordre est 
 | **Nom**         | Oui         | Au moins deux caractères. Le texte indicatif suggère quelque chose comme « Investigating ».                                                                                                                                                                        |
 | **Description** | Non         | Un texte libre qui explique quand un incident se trouve dans cet état.                                                                                                                                                                                             |
 | **Couleur**     | Oui         | Déjà choisie à l'ouverture du formulaire : une couleur qu'aucun état de la liste n'utilise encore, si bien qu'un nouvel état ne sort jamais du même rouge que celui du dessus. Choisissez-en une autre dans la rangée de couleurs nommées (Rouge, Orange, Citron vert, Vert, Bleu canard, Bleu, Indigo, Violet, Magenta, Rose), ou utilisez **Couleur personnalisée** pour une couleur de marque exacte comme `#fd625e`. |
+| **Uniquement pour les incidents avec ces étiquettes** | Non | Sous **Plus de champs**, pour un état que vous avez ajouté. Avec des étiquettes, l'état n'est proposé que sur les incidents qui en portent une ; vide, sur tous les incidents. Voir [Limiter un état à certains incidents](#limiter-un-état-à-certains-incidents). |
 
 La couleur teinte la pastille de l'état et le point devant son nom dans chaque sélecteur d'état : les formulaires de déclaration et de modèle, l'action groupée **Modifier l'état**, le menu d'état de l'en-tête, et les conditions des règles et des filtres. Chacun de ces sélecteurs liste les états dans l'ordre où cette page les place.
 
@@ -138,6 +139,29 @@ Vous ne pouvez pas définir les trois indicateurs depuis ce formulaire — ils a
 
 > [!NOTE]
 > Sur OneUptime Cloud, ajouter ou modifier des états et des gravités d'incident nécessite l'offre **Growth** ou supérieure. Toutes les offres peuvent les lire, les utiliser et supprimer ceux que vous avez ajoutés.
+
+## Limiter un état à certains incidents
+
+Certaines étapes n'appartiennent qu'à un type d'incident : « Autorité notifiée » a du sens pour une fuite de données, et aucun pour une page lente. Donnez une étiquette à un tel état, et il n'est proposé que sur les incidents qui portent cette étiquette.
+
+:::steps
+### Étiqueter les incidents
+
+La personne qui déclare l'incident peut choisir l'étiquette, ou une règle l'ajoute : dans **Incidents → Règles → Règles d'étiquettes**, une règle peut porter sur le titre d'un incident, sa gravité, ses moniteurs, leurs étiquettes ou leur **Type de moniteur**. Voir [Règles d'étiquettes et de propriétaires](/docs/configuration/label-and-owner-rules).
+
+### Donner l'étiquette à l'état
+
+Allez dans **Incidents → Paramètres → États et gravités → État de l'incident** et modifiez l'état. Sous **Plus de champs**, choisissez l'étiquette dans **Uniquement pour les incidents avec ces étiquettes** ; s'il y en a plusieurs, une seule suffit à un incident. La liste affiche maintenant une colonne **Proposé sur** avec les étiquettes de chaque état, ou **Tous les incidents** pour un état qui n'en a pas.
+:::
+
+Un incident sans l'étiquette ne se voit plus proposer l'état : ni par les boutons et la barre de progression de sa page, ni par **Modifier l'état** dans la liste, ni dans sa chronologie, ni dans Slack, Microsoft Teams, Mattermost ou l'application mobile. Un changement groupé laisse cet incident tel quel et dit pourquoi. Quand vous déclarez un incident, **État initial** propose l'état dès que vous avez choisi l'étiquette.
+
+- **Les états intégrés valent pour tous les incidents.** Prendre en compte et résoudre, à la main ou automatiquement, fonctionne depuis n'importe quel état.
+- **Un incident reste dans l'état où il est**, même s'il perd l'étiquette, et continue à partir de là.
+- **Les filtres listent toujours tous les états**, pour que vous retrouviez les incidents de chacun d'eux.
+- **Un épisode suit ses propres étiquettes**, qu'une règle de l'onglet **Règles d'épisode** peut ajouter. Ses incidents changent d'état avec lui, quelles que soient leurs étiquettes.
+- **Si vous supprimez l'étiquette**, elle disparaît aussi de l'état. Un état qui n'a plus d'étiquette est de nouveau proposé sur tous les incidents.
+- **Les étiquettes décident de ce qui est proposé, pas de ce qui est permis.** L'API, Terraform et les flux de travail peuvent faire passer un incident à n'importe quel état suivant. Dans l'API, les étiquettes sont le champ `onlyForLabels` de l'état.
 
 ## L'ordre est une vraie contrainte, pas une préférence d'affichage
 
@@ -223,6 +247,7 @@ Un incident est pris en compte dès qu'il passe dans votre état pris en compte,
 - **Le SLA est marqué comme répondu**, au premier passage de ce type ; avancer ensuite dans des états ultérieurs conserve cette heure.
 - **Le délai de prise en compte court jusqu'à ce premier passage** — la tuile de statistiques de la **Vue d'ensemble** de l'incident, la métrique **Time to Acknowledge**, une mesure qui se termine quand **L'incident est pris en compte**, et le MTTA des résumés Slack et Microsoft Teams. Un incident passé directement de **Identifié** à **Investigating** a été pris en compte à ce moment-là ; un incident résolu tout de suite a été pris en compte au moment de sa résolution.
 - **Un filtre Pris en compte** — sur le widget de liste d'incidents d'un tableau de bord, par exemple — montre les incidents dans votre état pris en compte et dans tout état qui le suit, avant la résolution.
+- **La liste des incidents dit qui l'a pris en compte**, dans sa colonne **Pris en compte par** ou, là où la liste n'a pas de place pour elle, sous l'état de l'incident : la personne qui a fait ce premier passage, depuis le tableau de bord, l'application mobile, une alerte d'astreinte, Slack ou Microsoft Teams. Une clé API, un flux de travail ou OneUptime lui-même est nommé comme tel. Un incident résolu avant que quelqu'un ne le prenne en compte nomme la personne qui l'a résolu, ou personne si aucune personne ne l'a fait, et un incident de nouveau ouvert ne nomme personne. Le filtre **Pris en compte par**, au-dessus de la liste, trouve les incidents qu'une personne a pris en compte.
 
 Les alertes et les épisodes suivent la même règle, avec vos états d'alerte.
 
@@ -269,7 +294,7 @@ L'entrée du menu latéral porte un badge rouge de compteur qui utilise la même
 
 La conséquence pratique : un état personnalisé que vous ajoutez au-dessus de l'état résolu garde les incidents dans cette liste — « Mitigated » ne veut pas dire « terminé » — et un état que vous placez après les en retire, comme le fait l'état résolu. Les alertes et les épisodes suivent la même règle avec leurs propres états, et les compteurs du menu latéral, les rappels, les pages de statut et l'application mobile la lisent tous.
 
-**Tous les projets**, en haut de cette liste lorsque vous appartenez à plus d'un projet, l'ouvre pour tous les projets auxquels vous appartenez à la fois, avec le projet de chaque incident à côté. La cloche de notifications et **Incidents actifs** dans la palette de commandes l'ouvrent aussi. Les incidents de chaque projet suivent ses propres états, chaque incident s'ouvre dans son propre projet, et vous voyez ce que vous pourriez voir dans ce projet : rien d'un projet où votre rôle ne peut pas lire les incidents, ou qui exige l'authentification unique tant que vous ne vous êtes pas connecté avec elle, et un incident privé seulement s'il vous appartient, à vous ou à l'une de vos équipes. **Non pris en compte** limite la liste aux incidents encore dans l'état de création de leur projet. Ce sont eux que la cloche compte, et elle ouvre la liste sur cette vue.
+**Tous les projets**, en haut de cette liste lorsque vous appartenez à plus d'un projet, l'ouvre pour tous les projets auxquels vous appartenez à la fois, avec le projet de chaque incident à côté. La cloche de notifications et **Incidents actifs** dans la palette de commandes l'ouvrent aussi. Les incidents de chaque projet suivent ses propres états, chaque incident s'ouvre dans son propre projet, et vous voyez ce que vous pourriez voir dans ce projet : rien d'un projet où votre rôle ne peut pas lire les incidents, ou qui exige l'authentification unique tant que vous ne vous êtes pas connecté avec elle, et un incident privé seulement s'il vous appartient, à vous ou à l'une de vos équipes. **Non pris en compte** limite la liste aux incidents encore dans l'état de création de leur projet. **En attente de votre part** et **En attente d'autres personnes** les séparent selon qui doit s'en charger, comme le fait la cloche : voir [Ce que compte la cloche](/docs/introduction/home#ce-que-compte-la-cloche).
 
 ## Prévenir les abonnés de la page de statut d'un changement d'état
 

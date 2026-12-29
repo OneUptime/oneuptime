@@ -42,6 +42,7 @@ use ou_db_pg::{
     WorkflowTriggerEmitter,
 };
 use ou_domain_core::message_limits::{MessageLimitConfig, MessageLimits};
+use ou_domain_incidents::responders::Responders;
 use ou_http_kit::ssrf::SsrfPolicy;
 use ou_monitor::receiving_coverage::ReceivingCoverage;
 use ou_notifications::custom_channel::webhook_ssrf_policy;
@@ -509,6 +510,9 @@ pub struct PlatformDomainState {
     /// Auth resolver used for enriching chat member props (plan & edition) when
     /// drawing the Slack Home tab after OAuth connect.
     pub auth_resolver: Option<Arc<dyn AuthResolver>>,
+    /// Tells what the reader answers for, for the bell to tell their open work from everybody
+    /// else's; `None` where no server composed it, which then shows all of it as theirs.
+    pub responders: Option<Arc<dyn Responders>>,
     /// What Run now applies a rule with; `None` where no server composed it, which then runs none.
     pub rule_runs: Option<Arc<dyn RuleRuns>>,
     /// Reads a calendar drawn on the maintenance calendar at once (Read now on Calendar
@@ -691,6 +695,7 @@ impl PlatformDomainState {
             hooked_service: None,
             on_call_answers: OnCallKeypadAnswersRelay::default(),
             auth_resolver: None,
+            responders: None,
             rule_runs: None,
             external_calendar_reader: None,
             security_connections: None,
@@ -854,6 +859,7 @@ impl PlatformDomainState {
                 self.form_automations.workflow_runs.is_some(),
             ),
             ("shares_status_page_reads", self.status_page_reads.is_some()),
+            ("tells_whose_open_work_is_whose", self.responders.is_some()),
             ("has_realtime_emitter", self.realtime_emitter.is_some()),
         ]
     }
@@ -922,6 +928,12 @@ impl PlatformDomainState {
         dns: Arc<dyn crate::security_own_load_balancers::OwnLoadBalancerDnsResolver>,
     ) -> Self {
         self.own_load_balancer_dns = Some(dns);
+        self
+    }
+
+    /// Tells the bell what its reader answers for through `responders`.
+    pub fn with_responders(mut self, responders: Arc<dyn Responders>) -> Self {
+        self.responders = Some(responders);
         self
     }
 

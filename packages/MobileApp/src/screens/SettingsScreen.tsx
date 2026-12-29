@@ -286,9 +286,9 @@ function AppearancePicker({
 
 /*
  * Help or status text under a group, with an icon that repeats its tone: a
- * lead in bold when it has one (what turned a switch off), and an action
- * under the text when it names one (the phone's settings), as tall to tap
- * as a Banner's.
+ * lead in bold when it has one (what is in the way), and an action under the
+ * text when it names one (the phone's settings), as tall to tap as a
+ * Banner's.
  */
 function GroupFootnote({
   tone,
@@ -693,7 +693,11 @@ export default function SettingsScreen(): React.JSX.Element {
             testID="settings-row-critical-alerts"
             title="Critical On-Call Alerts"
             icon="alert-circle-outline"
-            subtitle="Only urgent on-call notifications override silent mode or Do Not Disturb."
+            subtitle={
+              Platform.OS === "android"
+                ? "Urgent on-call pages ring as an alarm, even in Do Not Disturb."
+                : "Only urgent on-call notifications override silent mode or Do Not Disturb."
+            }
             accessibleContainer={false}
             disabled={criticalAlerts.isBusy}
             showChevron={false}
@@ -703,7 +707,11 @@ export default function SettingsScreen(): React.JSX.Element {
             trailing={
               <Switch
                 accessibilityLabel="Critical On-Call Alerts"
-                accessibilityHint="Allow urgent on-call notifications to override silent mode."
+                accessibilityHint={
+                  Platform.OS === "android"
+                    ? "Let urgent on-call pages ring as an alarm."
+                    : "Allow urgent on-call notifications to override silent mode."
+                }
                 value={criticalAlerts.isEnabled}
                 onValueChange={handleCriticalAlertsToggle}
                 disabled={criticalAlerts.isBusy}
@@ -759,24 +767,24 @@ export default function SettingsScreen(): React.JSX.Element {
         >
           {criticalAlerts.error}
         </GroupFootnote>
-      ) : criticalAlerts.isSupported && criticalAlerts.offInPhoneSettings ? (
+      ) : criticalAlerts.isSupported && criticalAlerts.phoneNotice ? (
         <GroupFootnote
-          testID="settings-critical-alerts-off-in-phone-settings"
-          tone={criticalAlerts.offInPhoneSettings.tone}
+          testID="settings-critical-alerts-phone-notice"
+          tone={criticalAlerts.phoneNotice.tone}
           icon={
-            criticalAlerts.offInPhoneSettings.tone === "danger"
+            criticalAlerts.phoneNotice.tone === "danger"
               ? "alert-circle"
               : "warning"
           }
-          title={criticalAlerts.offInPhoneSettings.title}
+          title={criticalAlerts.phoneNotice.title}
           actionLabel={getPhoneSettingsActionLabel(
-            criticalAlerts.offInPhoneSettings.place,
+            criticalAlerts.phoneNotice.place,
           )}
           onAction={() => {
             void criticalAlerts.openPhoneSettings();
           }}
         >
-          {criticalAlerts.offInPhoneSettings.message}
+          {criticalAlerts.phoneNotice.message}
         </GroupFootnote>
       ) : criticalAlerts.isSupported &&
         criticalAlerts.isEnabled &&

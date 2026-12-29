@@ -1,18 +1,19 @@
 /*
  * The two places inside OneUptime that draw a network on the world map, as a
- * signed-in member opens them (issue #22003):
+ * signed-in member opens them (issues #22003, #22004):
  *
  *   - Network > Map: the real Network layout and Network Map page;
  *   - a dashboard with the Network Map widget: the real view layout and
- *     Dashboard page.
+ *     Dashboard page (Board.js), and while it is edited the widget's settings
+ *     with their live preview.
  *
  * Only the data boundary is replaced: ModelAPI, AnalyticsModelAPI and API,
  * answered from one network of stores (Sites.js), so both draw the same
  * sites. Steered by the query string, read before the app starts:
  *
  *   - sites=   which project (Sites.js): all (default) | region | healthy
- *   - board=   small: the widget at its smallest size, beside one drawn as a
- *              list
+ *   - board=   small | smallest: a narrow widget, or one as small as it can
+ *              be made, beside one drawn as a list
  *   - lang=    de | fa: the Dashboard's German or Persian words (Persian is
  *              read right to left)
  *   - theme=   dark (read by server.js)
@@ -52,7 +53,6 @@ import Color from "Common/Types/Color";
 import ObjectID from "Common/Types/ObjectID";
 import Permission from "Common/Types/Permission";
 import PermissionScope from "Common/Types/Database/AccessControl/PermissionScope";
-import DashboardNetworkMapComponentUtil from "Common/Utils/Dashboard/Components/DashboardNetworkMapComponent";
 import API from "Common/UI/Utils/API/API";
 import AnalyticsModelAPI from "Common/UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
@@ -63,6 +63,7 @@ import ToastRegion from "Common/UI/Components/Toast/ToastRegion";
 import UserUtil from "Common/UI/Utils/User";
 import EN from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
 import { localeResources } from "../../SuiteHelpers/FixtureLocales";
+import { DASHBOARD_ID, DASHBOARD_NAME, boardConfig } from "./Board";
 import {
   PROJECT_ID,
   childrenAnswer,
@@ -72,15 +73,11 @@ import {
 } from "./Sites";
 
 const USER_ID = "40000000-0000-4000-8000-0000000022a3";
-const DASHBOARD_ID = "db000000-0000-4000-8000-0000000022a3";
-const MAP_WIDGET_ID = "c0000000-0000-4000-8000-0000000022a3";
-const LIST_WIDGET_ID = "c0000000-0000-4000-8000-0000000022a4";
 
 const params = new URLSearchParams(window.location.search);
 const language = ["de", "fa"].includes(params.get("lang"))
   ? params.get("lang")
   : "en";
-const isSmallBoard = params.get("board") === "small";
 const estate = estateOf(params.get("sites"));
 
 const record = { lists: [], posts: [], unexpected: [] };
@@ -152,52 +149,6 @@ AnalyticsModelAPI.getCommonHeaders = () => {
   return { tenantid: PROJECT_ID };
 };
 
-// ---- the dashboard ------------------------------------------------------------
-
-const widget = (data) => {
-  const component = DashboardNetworkMapComponentUtil.getDefaultComponent();
-  component.componentId = new ObjectID(data.id);
-  component.topInDashboardUnits = 0;
-  component.leftInDashboardUnits = data.left;
-  component.widthInDashboardUnits = data.width;
-  component.heightInDashboardUnits = data.height;
-  component.arguments = { ...component.arguments, ...data.arguments };
-  return component;
-};
-
-const boardConfig = () => {
-  return {
-    _type: "DashboardViewConfig",
-    heightInDashboardUnits: 12,
-    components: isSmallBoard
-      ? [
-          widget({
-            id: MAP_WIDGET_ID,
-            left: 0,
-            width: 4,
-            height: 4,
-            arguments: { title: "Stores" },
-          }),
-          widget({
-            id: LIST_WIDGET_ID,
-            left: 4,
-            width: 8,
-            height: 4,
-            arguments: { title: "Stores by name", viewMode: "list" },
-          }),
-        ]
-      : [
-          widget({
-            id: MAP_WIDGET_ID,
-            left: 0,
-            width: 8,
-            height: 6,
-            arguments: { title: "Stores" },
-          }),
-        ],
-  };
-};
-
 // ---- the data boundary ---------------------------------------------------------
 
 const siteModelOf = (row) => {
@@ -238,10 +189,15 @@ ModelAPI.getItem = async (options) => {
     const dashboard = new Dashboard();
     dashboard._id = DASHBOARD_ID;
     dashboard.projectId = new ObjectID(PROJECT_ID);
-    dashboard.name = "Operations wall";
+    dashboard.name = DASHBOARD_NAME;
     dashboard.isArchived = false;
-    dashboard.dashboardViewConfig = boardConfig();
+    dashboard.dashboardViewConfig = boardConfig(params.get("board"));
     return dashboard;
+  }
+
+  // The layout the project's topology maps open on: it has chosen none.
+  if (tableOf(options) === "Project") {
+    return project;
   }
 
   record.unexpected.push(`getItem ${tableOf(options)}`);
@@ -302,6 +258,15 @@ API.post = async (options) => {
       plain(mapAnswer(estate, data.siteId, data.mode)),
       {},
     );
+  }
+
+  // A store opened from the map shows its devices: a map of its own.
+  if (pathname.endsWith("/network-device/topology")) {
+    record.posts.push({ route: "devices", data });
+    return new HTTPResponse(200, { nodes: [], edges: [] }, {});
+  }
+  if (pathname.endsWith("/network-discovered-device/list")) {
+    return new HTTPResponse(200, { data: [], count: 0 }, {});
   }
 
   // The settings' suggestions, which the dashboard loads in the background.

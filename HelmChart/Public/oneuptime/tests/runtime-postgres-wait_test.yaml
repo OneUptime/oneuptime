@@ -541,12 +541,22 @@ tests:
             allowPrivilegeEscalation: false
             capabilities:
               drop: ["ALL"]
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            seccompProfile:
+              type: RuntimeDefault
       - equal:
           path: spec.template.spec.containers[0].securityContext
           value:
             allowPrivilegeEscalation: false
             capabilities:
               drop: ["ALL"]
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            seccompProfile:
+              type: RuntimeDefault
 
   - it: runs under the chart-wide container security context when the pod has none of its own
     templates:
@@ -557,16 +567,32 @@ tests:
     set:
       image.tag: 18.3.0
       containerSecurityContext:
-        runAsNonRoot: true
+        procMount: Default
     asserts:
       - equal:
           path: spec.template.spec.initContainers[0].securityContext
           value:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            procMount: Default
             runAsNonRoot: true
+            runAsUser: 101
+            runAsGroup: 101
+            seccompProfile:
+              type: RuntimeDefault
       - equal:
           path: spec.template.spec.containers[0].securityContext
           value:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            procMount: Default
             runAsNonRoot: true
+            runAsUser: 101
+            runAsGroup: 101
+            seccompProfile:
+              type: RuntimeDefault
 
   - it: runs under a platform preset's container context, as every container does
     templates:

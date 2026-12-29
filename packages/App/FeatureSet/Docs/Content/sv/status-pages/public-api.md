@@ -23,13 +23,13 @@ flowchart TB
     A -->|"Ja"| E404
     IP -->|"Ja"| P{"Är sidan<br/>offentlig?"}
     IP -->|"Nej"| E403["403: IP-adress<br/>blockerad"]
-    P -->|"Nej"| S{"Inloggad, eller<br/>upplåst med<br/>lösenordet?"}
+    P -->|"Nej"| S{"Inloggad, lösenord<br/>eller API-nyckel?"}
     P -->|"Ja"| OK["200 med JSON"]
     S -->|"Ja"| OK
     S -->|"Nej"| E401["401: inte<br/>autentiserad"]
 ```
 
-En privat sida svarar bara en webbläsare som har loggat in på den eller låst upp den med dess lösenord: API:et läser samma session som sidan. Använd en offentlig sida för ett skript. Se [Begränsa vem som kan se sidan](/docs/status-pages/index#begränsa-vem-som-kan-se-sidan).
+En privat sida svarar en webbläsare som har loggat in på den eller låst upp den med dess lösenord, eller en server-side request med en projekt-API-nyckel i `ApiKey`-headern. Se [Begränsa vem som kan se sidan](/docs/status-pages/index#begränsa-vem-som-kan-se-sidan).
 
 Ett välformat ID som ingen statussida har går samma väg som en privat sida och får svaret `401`. Om en offentlig sida svarar `401`, kontrollera ID:t.
 
@@ -418,11 +418,11 @@ Ett fel svarar med en statuskod och JSON-innehåll som säger varför:
 
 | Status | När |
 | ------ | ---- |
-| `400` | Requesten frågar efter något som sidan inte visar, till exempel en avstängd lista, eller drifttidsintervallet är längre än 90 dagar eller slutar innan det börjar. |
-| `401` | Sidan är privat, och requesten har varken en inloggad session eller lösenordet till den. Ett välformat ID som ingen statussida har får också svaret `401`. |
+| `400` | Requesten frågar efter något som sidan inte visar, till exempel en avstängd lista, drifttidsintervallet är längre än 90 dagar eller slutar innan det börjar, eller `ApiKey`-headern är ogiltig, utgången eller inaktiverad. |
+| `401` | Sidan är privat, och requesten har varken en inloggad session, lösenord eller `ApiKey`-header till den. Ett välformat ID som ingen statussida har får också svaret `401`. |
 | `402` | The `ApiKey` header belongs to a project whose plan does not include API keys. |
 | `403` | Sidans IP-tillåtelselista innehåller inte anroparens adress. |
-| `404` | ID:t är inte välformat, ingen verifierad anpassad domän matchar, eller sidan är arkiverad. En episod där ingen av incidenterna finns på sidan får också svaret `404`. |
+| `404` | ID:t är inte välformat, ingen verifierad anpassad domän matchar, sidan är arkiverad, eller `ApiKey`-headern tillhör ett annat projekt. En episod där ingen av incidenterna finns på sidan får också svaret `404`. |
 | `422` | The `ApiKey` header belongs to the page's project, but does not have permission to read this status page (or is excluded by label-scoped permissions or a block rule). |
 
 ## Andra sätt att läsa en statussida

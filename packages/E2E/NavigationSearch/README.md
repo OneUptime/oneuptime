@@ -136,6 +136,34 @@ top bar is one landmark named "Main menu" in the reader's language, on a
 phone with its menu open too. Screenshots are saved as
 `header-menus-*.png`.
 
+`HeaderBell.spec.ts` (#16253, #16262) covers whose work the notification
+bell counts. `?header=true&bell=yours|others|quiet|storm` says whose the
+unacknowledged incidents, alerts and episodes are (`BELL_STATES` in
+`HeaderFixture.js`; without it, two incidents and three alerts nobody has
+said whose they are). What waits for the reader or for nobody in particular
+is a red number, what waits for others alone a dot without one, and nothing
+waiting nothing at all, each also in the bell's description for a screen
+reader; over 99 the bell says 99+ and its panel the whole number. The panel
+puts Waiting for you above Waiting for others, which is drawn without red,
+says how many have no owner, and each line opens the list of exactly what it
+counted (`?view=waiting-for-you` or `?view=waiting-for-others`). Every line,
+the number and the dot are checked for contrast at 1280, 768 and 390px in
+English light and dark, German, Persian dark and Arabic, the panel is drawn
+whole inside the window, and on the mobile project each line is at least
+44px tall. Screenshots are saved as `header-bell-*.png`.
+
+`OnDutyPill.spec.ts` (#16254) covers the pill that says the reader is on
+call. `?header=true&duty=on` puts them on duty for two on-call policies
+(`ON_DUTY` in `HeaderFixture.js`). At 1280, 1024, 768, 390 and 320px, in
+English light and dark, German, French, Persian dark and Arabic, the pill
+stands between the project's name and the bell, on the header's one row, with
+nothing over anything else and no sideways scroll; it says "On duty" from
+1280px up and is its icon alone in a narrower bar, with the same name for a
+screen reader; its text is at least 4.5:1 and the project's name keeps its
+first word, from a 390px phone up. Its tooltip counts the policies, each once,
+it opens My On-Call Policies by mouse, key and touch, and the bell has no line
+for it. Screenshots are saved as `header-on-duty-*.png`.
+
 `PaletteOnPhonesAndDesktops.spec.ts` (#7038) drives the phone menu and
 Search (Cmd/Ctrl+K) in a real browser at 390px and 1280px, light and dark,
 in German and Persian (right to left), on the desktop project. Its

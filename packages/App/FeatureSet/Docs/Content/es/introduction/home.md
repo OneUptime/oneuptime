@@ -14,7 +14,7 @@ Inicio es la primera página que ves en un proyecto. Te dice de un vistazo si al
 Abre **Inicio** en la barra superior, o pulsa `g` y luego `h` desde cualquier sitio. Inicio es la vista general de tu proyecto, una sola página sin menú lateral. De arriba abajo, muestra:
 
 1. Un cuadro de búsqueda, con **Declarar incidente** y **Crear** al lado.
-2. Una línea que dice si algo va mal, sobre cinco números que cuentan lo que necesita atención.
+2. Una franja que dice si algo va mal, con cinco números que cuentan lo que necesita atención.
 3. **Te damos la bienvenida a OneUptime 👋**, una lista para un proyecto nuevo, hasta que esté completa, y luego **Más por configurar** mientras quede algo.
 4. **Requiere atención**, cada problema abierto ahora mismo, por su nombre.
 5. **Tu proyecto**, de qué se compone el proyecto, y **Próximos mantenimientos** cuando hay alguno programado.
@@ -28,13 +28,13 @@ El cuadro de búsqueda abre la búsqueda, igual que `Mod` + `K`: escribe el nomb
 
 ### El titular
 
-La línea superior nombra lo más urgente que hay abierto, en un color acorde:
+La franja superior dice con palabras cómo está todo. Lo más urgente que hay abierto decide, y le da a la franja su color:
 
 | Cuándo | Inicio dice |
 | --- | --- |
-| Hay un incidente abierto | Cuántos incidentes están activos, en rojo |
-| No hay ningún incidente abierto, pero hay alertas abiertas, monitores no operativos o SLO en riesgo | Cuántos problemas requieren atención, en ámbar |
-| No hay ningún problema y hay un mantenimiento en curso | Cuántos eventos de mantenimiento están en curso |
+| Hay un incidente abierto | **Tus usuarios se ven afectados**, en rojo |
+| No hay ningún incidente abierto, pero hay alertas abiertas, monitores no operativos o SLO en riesgo | **Algo requiere atención**, en ámbar |
+| No hay ningún problema y hay un mantenimiento en curso | **Hay un mantenimiento en curso** |
 | Hay monitores funcionando y no hay nada abierto | **Todos los sistemas están operativos** |
 | El proyecto aún no tiene monitores | **Aún no se monitoriza nada** |
 
@@ -44,17 +44,17 @@ Mientras todavía no se monitoriza nada, la línea termina con el botón **Crea 
 
 ### Los cinco números
 
-Cada número cuenta algo, dice si eso te necesita y abre la lista que hay detrás, en el producto al que pertenece.
+Junto al titular, cada número cuenta algo y abre la lista que hay detrás, en el producto al que pertenece. Un número mayor que cero va en color, y un cero, en gris.
 
-| Número | Qué cuenta | Cuando el número es cero | Abre |
-| --- | --- | --- | --- |
-| **Incidentes activos** | Incidentes que no están resueltos | **Todo en orden** | **Incidentes → Incidentes activos** |
-| **Alertas activas** | Alertas que no están resueltas | **Todo en orden** | **Alertas → Alertas activas** |
-| **Monitores no operativos** | Monitores cuyo estado no es uno operativo. Los monitores archivados, y los que tienen el monitoreo desactivado, no cuentan. | **Todos operativos** | **Monitores → No operativo** |
-| **Mantenimiento en curso** | Eventos de mantenimiento en curso | **Ninguno en curso** | **Mantenimiento programado → Eventos de mantenimiento en curso** |
-| **SLO en riesgo** | SLO activados que están en riesgo o han agotado su presupuesto de error | **Presupuestos en buen estado** | **SLO** |
+| Número | Qué cuenta | Abre |
+| --- | --- | --- |
+| **Incidentes activos** | Incidentes que no están resueltos | **Incidentes → Incidentes activos** |
+| **Alertas activas** | Alertas que no están resueltas | **Alertas → Alertas activas** |
+| **Monitores no operativos** | Monitores cuyo estado no es uno operativo. Los monitores archivados, y los que tienen el monitoreo desactivado, no cuentan. | **Monitores → No operativo** |
+| **Mantenimiento en curso** | Eventos de mantenimiento en curso | **Mantenimiento programado → Eventos de mantenimiento en curso** |
+| **SLO en riesgo** | SLO activados que están en riesgo o han agotado su presupuesto de error | **SLO** |
 
-Un número mayor que cero muestra **Requiere atención**, o **En curso** y **Presupuesto agotándose** para el mantenimiento y los SLO. Mientras algún SLO esté en riesgo, **SLO en riesgo** abre la lista **SLO** filtrada a esos SLO. Un proyecto sin monitores ve **Aún no hay monitores**, y uno sin SLO ve **Aún no hay SLO**: un proyecto vacío no es lo mismo que uno sano. Esos dos abren entonces las listas **Monitores** y **SLO**, donde creas uno.
+Mientras algún SLO esté en riesgo, **SLO en riesgo** abre la lista **SLO** filtrada a esos SLO. Un proyecto sin monitores ve **Aún no hay monitores**, y uno sin SLO ve **Aún no hay SLO**: un proyecto vacío no es lo mismo que uno sano. Esos dos abren entonces las listas **Monitores** y **SLO**, donde creas uno.
 
 ### Filtrar Inicio por propietario
 
@@ -62,7 +62,7 @@ Cuando varios equipos comparten un proyecto, el chip **Propietario** que hay sob
 
 Mientras Inicio está filtrado, el titular, los cinco números, **Requiere atención** y **Próximos mantenimientos** cuentan solo lo que coincide, y la línea bajo el titular lo indica. Siguen actualizándose cuando algo cambia, también cuando alguien añade un propietario a un incidente o a una alerta, o quita uno. Cada número y **Ver todo** abren su lista con el mismo chip **Propietario**, así que la lista muestra lo que Inicio contó. Cuando nada abierto coincide, el titular dice **Nada abierto coincide con el filtro de propietario**. **Tu proyecto** y **Explora OneUptime** siguen mostrando todo el proyecto, igual que la cantidad de monitores y SLO que distingue un proyecto vacío de uno sano. Los casos de seguridad, las ejecuciones de playbook, los problemas de datos, las excepciones y los hallazgos de IA no tienen propietarios, así que **Requiere atención** los deja fuera mientras Inicio está filtrado, y también **Configuración**. El filtro nunca te muestra más de lo que podías ver antes: un incidente privado sigue viéndolo solo quien tiene permiso para verlo.
 
-El filtro se guarda en la dirección de la página: guarda en marcadores o comparte un Inicio filtrado, o abre una lista desde él y vuelve atrás, e Inicio sigue filtrado. **Borrar todo** vuelve a mostrar todo el proyecto, y en cualquier otro caso Inicio se abre con todo el proyecto. El chip se ofrece a quienes pueden ver de quién son los incidentes, las alertas, los monitores, los mantenimientos programados y los SLO. Para los demás, Inicio no tiene el chip, y un enlace a un Inicio filtrado muestra todo el proyecto.
+El filtro se guarda en la dirección de la página: guarda en marcadores o comparte un Inicio filtrado, o abre una lista desde él y vuelve atrás, e Inicio sigue filtrado. Inicio también lo recuerda por ti: sigue puesto la próxima vez que lo abras. **Borrar todo** vuelve a mostrar todo el proyecto. El chip se ofrece a quienes pueden ver de quién son los incidentes, las alertas, los monitores, los mantenimientos programados y los SLO. Para los demás, Inicio no tiene el chip, y un enlace a un Inicio filtrado muestra todo el proyecto.
 
 ### La lista de bienvenida
 
@@ -115,6 +115,8 @@ Cuando la lista está completa, **Más por configurar** ocupa su lugar bajo el t
 
 **Requiere atención** lista, por su nombre, lo que cuentan los números: los incidentes abiertos, las alertas abiertas, los monitores no operativos, los SLO en riesgo y los mantenimientos en curso, primero lo más urgente. Para los productos que usa tu proyecto, también lista los casos de seguridad abiertos, las ejecuciones de playbook que esperan aprobación, los problemas abiertos de seguridad y de observabilidad de datos, las excepciones sin resolver y los nuevos hallazgos de IA. Cada fila muestra su gravedad o su estado, dice cuándo empezó un incidente o una alerta y cuándo termina un mantenimiento, y abre el elemento. De cada tipo se muestran hasta cinco, con **Ver todo** para el resto, que abre la misma lista que su número. Cuando no hay nada abierto, dice **Nada requiere tu atención**.
 
+Entre los incidentes y las alertas, lo que nadie ha reconocido todavía va primero, en negrita, como un correo sin leer. En cuanto alguien se encarga, su fila se vuelve discreta. Las filas de incidentes, alertas, monitores, SLO y mantenimientos dicen también de quién son, o **Sin propietario**. **A tu cargo** marca lo que te toca mirar: es tuyo o de uno de tus equipos, tienes un rol en ello o estás de guardia para una política de guardia a la que avisa.
+
 ### Salud de la configuración
 
 Cuando algo en la configuración del proyecto impediría avisar a las personas, **Requiere atención** termina con **Configuración**: cuántas cosas conviene revisar. Abre **Salud de la configuración**, que empieza con una línea del color del hallazgo más grave: cuántos problemas impedirían avisar a las personas, cuántas cosas conviene corregir, o **Nada que corregir**. Debajo, la página lista lo que está mal configurado, lo más grave primero, bajo **Los avisos no llegarán**, **Conviene corregir** y **Sugerencias**: un monitor que no avisa a nadie, una política de guardia que nada ejecuta, una persona a la que no se puede avisar, los SMS desactivados, una programación de guardia sin nadie de guardia, una página de estado que no muestra ningún monitor, un dominio personalizado cuyo certificado SSL no se ha podido emitir, una clave de ingesta con la que no ha llegado ningún dato. Cada hallazgo dice en una frase qué está mal, con los nombres de tus monitores, políticas y personas en negrita, los monitores o políticas a los que afecta tras **Afecta a**, y justo debajo el botón que abre su corrección. Dos se corrigen ahí mismo, después de que un diálogo diga exactamente qué cambiará: **Activar SMS** (o las llamadas telefónicas, WhatsApp o Telegram), para quien pueda activarlo, y **Crear regla de guardia**, que activa la política de guardia que elijas para un monitor que no avisaba a nadie. Los hallazgos de un monitor son los cortes que nombra su tarjeta **Cuando falla**, y una política de guardia que nada ejecuta, o un dominio personalizado que no abre su página de estado, también lo dice arriba de la página de la política o de la página de estado. Cada propietario al que, según la tarjeta, nunca llega el correo de creación también es un hallazgo que conviene corregir, con la misma página para arreglarlo. La configuración de Twilio o el servidor de correo propios de un proyecto cuyos mensajes fallan es un hallazgo de que los avisos no llegarán, con desde cuándo falla y, para los Propietarios del proyecto y los Administradores del proyecto, lo que respondió Twilio o el servidor de correo en **Detalles**: **Abrir configuración de Twilio** o **Abrir configuraciones de SMTP personalizado** abre su tabla. Una conexión de Slack o de Microsoft Teams que rechaza las publicaciones de OneUptime, como una app desinstalada de Slack, es un hallazgo de que los avisos no llegarán, y una regla de notificación cuyo canal rechaza sus publicaciones, como un canal archivado, conviene corregirla: cada uno dice desde cuándo y, para quien pueda leer la conexión o la regla, lo que respondió Slack o Microsoft Teams en **Detalles**. **Volver a conectar** abre la página del espacio de trabajo, y **Abrir reglas de notificación**, las reglas de notificación del proyecto. Un host, clúster Kubernetes o host Docker que envía datos a OneUptime sin que ningún monitor alerte sobre él es una sugerencia aparte: **Añadir monitores** abre sus **Recomendaciones**, donde sus monitores recomendados se crean para él, o para todos los de su tipo a la vez. Un hallazgo que tu equipo deja así a propósito se puede descartar con un motivo, para todos, y restaurar desde **Descartado**. La búsqueda encuentra la página como **Salud de la configuración**, y Preguntar a la IA responde a "¿está bien mi configuración?" a partir de ella.
@@ -148,12 +150,26 @@ Dos barras recorren la parte superior de cada página.
 | Dónde | Qué hay |
 | --- | --- |
 | Arriba a la izquierda | El selector de proyectos: cambiar a otro de tus proyectos, o crear uno nuevo. |
-| Arriba a la derecha | **Buscar** y **Preguntar a la IA**, la campana de notificaciones con lo que te necesita ahora (incidentes y alertas activos, las políticas de guardia en las que estás de turno, invitaciones pendientes, y lo que queda abierto en los productos que usas), **Ayuda**, y tu foto, que abre el menú de tu [cuenta](/docs/introduction/your-account). |
+| Arriba a la derecha | **Buscar** y **Preguntar a la IA**, **De guardia** mientras estás de guardia, la campana de notificaciones con [lo que te espera](#qué-cuenta-la-campana), **Ayuda**, y tu foto, que abre el menú de tu [cuenta](/docs/introduction/your-account). |
 | Debajo | **Inicio** y **Productos** a la izquierda, **Ajustes de usuario** a la derecha: cómo te localiza OneUptime en este proyecto. |
 
 **Ayuda** empieza por lo que te ayuda a aprender: **Inicio rápido**, **Cómo funciona OneUptime**, **Glosario** y esta documentación (**Documentación**). Debajo están la lista **Atajos de teclado** y el soporte por correo y en Slack. En una tableta o en una ventana estrecha, **Preguntar a la IA** se quita para ganar espacio: está entre las acciones de **Buscar**. En un teléfono, **Buscar** y **Ayuda** pasan arriba del todo en la lista del botón de menú, **Ayuda** justo debajo de **Buscar**; la campana y tu foto se quedan.
 
 Una palabra con una línea de puntos debajo, como **Sondas** en el formulario de un monitor nuevo, dice qué significa cuando la señalas, llegas a ella con Tab o la tocas. Su **Leer más** abre la palabra en el [Glosario](/docs/introduction/glossary).
+
+### Qué cuenta la campana
+
+La campana cuenta los incidentes, las alertas y los episodios que nadie ha reconocido todavía, en todos los proyectos a los que perteneces, y separa los tuyos de los de los demás.
+
+| En la campana | Qué significa |
+| --- | --- |
+| Un número rojo | Son los que te esperan: tú o uno de tus equipos es propietario de ellos o del episodio en el que están, tienes un [rol de incidente](/docs/incidents/settings#roles-de-incidente) en ellos, o estás de turno en una política de guardia a la que avisan. Uno que no es de nadie y que no avisa a nadie espera a todos, así que también está en tu número. |
+| Un punto | Nada te espera, pero otros tienen algo por reconocer, o queda algo abierto en un producto que usas. |
+| Nada | No queda nada por reconocer. |
+
+Pulsa la campana para ver qué hay detrás del número: **Esperándote** y, debajo, **Esperando a otros**. Cada línea abre la lista de exactamente lo que contó, en todos tus proyectos: **Incidentes activos**, **Alertas activas** o la lista de sus episodios. Allí, **Todos**, **No reconocido**, **Esperándote** y **Esperando a otros** están a un clic. Lo que alguien reconoce sale de la campana en segundos, y sigue en su lista hasta que se resuelve.
+
+La campana también tiene tus invitaciones pendientes y, bajo **En este proyecto**, lo que queda abierto en los productos que usas, como las excepciones sin resolver. Nada de eso está en el número rojo.
 
 ### Páginas y listas
 
@@ -161,6 +177,7 @@ Sobre el título de cada página, una ruta como *Proyecto › Docker › Ajustes
 
 - **Las listas se mantienen al día solas.** Cuando se crea, cambia o elimina un incidente, una alerta, un monitor o un evento de mantenimiento en cualquier lugar, las listas de incidentes, alertas, episodios, monitores y eventos de mantenimiento lo muestran en segundos, sin recargar, y lo mismo hacen los recuentos que tienen al lado en los menús laterales. Los recuentos de la campana, y las listas **Incidentes activos**, **Alertas activas**, **Episodios de incidente activos** y **Episodios de alerta activos**, siguen todos los proyectos a los que perteneces, no solo el que está abierto. Mientras estás a mitad de algo en una lista, como filas marcadas o un diálogo abierto, la lista espera y se pone al día cuando terminas.
 - **En un teléfono, los chips de filtro se pliegan** tras **Filtro**, para que la lista empiece más arriba. Los chips que fijaste siguen a la vista, con **Borrar todo**. Pulsa **Filtro** para ver todos los chips, y otra vez para plegarlos.
+- **Las listas recuerdan tus filtros.** Inicio y las listas de incidentes, alertas, sus episodios, monitores, políticas de guardia, programaciones de guardia y políticas de llamadas entrantes se abren con los últimos filtros que pusiste en ellas, propios de cada proyecto. Los chips muestran lo que está puesto, y **Borrar todo** lo borra también para la próxima vez. Un enlace que pone sus propios filtros muestra esos y deja los tuyos como estaban. Se guardan en este navegador hasta que cierras sesión. Una búsqueda no se recuerda.
 - **Yo** y **Mis equipos** van primero en el filtro **Propietario** de cada lista con propietarios, como incidentes, alertas, monitores y políticas de guardia: **Yo** encuentra lo que es tuyo, y **Mis equipos** lo que es de los equipos de los que eres miembro. Un enlace o una vista guardada los conserva tal cual, así que quien lo abre ve lo suyo, y **Mis equipos** te sigue cuando entras en equipos y sales de ellos. Mientras no estés en ningún equipo, **Mis equipos** no se ofrece.
 - La opción **Columnas** del menú **⋯** de una lista elige qué columnas muestra la lista y en qué orden, y las guarda para ti en este navegador. Un Propietario del proyecto o un Administrador del proyecto también puede marcar ahí **Mostrar estas columnas a todos en este proyecto**: quien no haya elegido sus propias columnas para esa lista las ve, y **Restablecer los valores predeterminados del proyecto** devuelve las tuyas a ellas.
 - La opción **Filas compactas**, en el mismo menú, dibuja más bajas las filas de todas las listas, así que una lista larga muestra alrededor de una quinta parte más. La elección se guarda en este navegador.

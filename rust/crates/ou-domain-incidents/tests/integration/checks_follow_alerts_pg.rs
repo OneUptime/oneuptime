@@ -3,7 +3,7 @@
 
 use super::data_alerts_pg::row;
 use super::on_call_world::{run_sql, Kind, OnCallWorld, Severity, State, TestResult, PROJECT};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use ou_db_pg::testing::ToldWorkflows;
 use ou_db_pg::{find_table, InteractionProps};
 use serde_json::{json, Value};
@@ -93,6 +93,13 @@ impl Checked {
         Ok(())
     }
 
+    /// When the health of `check` last changed.
+    async fn changed_at(&self, check: Uuid) -> TestResult<Option<DateTime<Utc>>> {
+        let at =
+            sqlx::query_scalar(r#"SELECT "healthChangedAt" FROM "DataCheck" WHERE "_id" = $1"#);
+        Ok(at.bind(check).fetch_one(&self.w.pool).await?)
+    }
+
     /// What the workflows of `check` heard of it, in turn.
     fn heard_of(&self, check: Uuid) -> Vec<Value> {
         let news = self.told.news("DataCheck").into_iter();
@@ -152,6 +159,26 @@ async fn a_check_fails_while_an_alert_of_its_monitor_is_open() -> TestResult {
     let twice = ["Failing", "Passing", "Failing", "Passing"];
     assert_eq!(c.heard_of(rates), twice);
     assert_eq!(c.heard_of(stock), twice);
+    Ok(())
+}
+
+/// When its health last changed is kept with it, by which a dismissed issue about it is told of
+/// again (#14495): a second alert, while it fails already, changes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_check_keeps_when_its_health_last_changed() -> TestResult {
+    let c = ou_testkit::or_skip!(Checked::new().await?);
+    let (rates, of_rates) = c.check("No empty rates").await?;
+    assert_eq!(c.changed_at(rates).await?, None);
+
+    let first = c.open(of_rates).await?;
+    let failing_since = c.changed_at(rates).await?;
+    assert!(failing_since.is_some());
+    let second = c.open(of_rates).await?;
+    c.move_to(Kind::Alert, first, State::Resolved).await?;
+    assert_eq!(c.changed_at(rates).await?, failing_since);
+
+    c.move_to(Kind::Alert, second, State::Resolved).await?;
+    assert!(c.changed_at(rates).await? > failing_since);
     Ok(())
 }
 

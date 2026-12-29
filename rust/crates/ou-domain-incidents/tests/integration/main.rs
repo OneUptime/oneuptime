@@ -1,6 +1,7 @@
 //! Consolidated integration tests for `ou-domain-incidents` (#15509).
 
 mod acknowledged_from_page_pg;
+mod active_lists_by_whose_pg;
 mod ai_activity_pg;
 mod ai_commands_pg;
 mod ai_drafts_pg;
@@ -106,6 +107,7 @@ mod past_states_pg;
 mod pg_rows;
 mod pg_unavailable;
 mod policies_of_one_schedule_pg;
+mod postmortem_action_items_pg;
 mod postmortem_comments_pg;
 mod pressed_keys_pg;
 mod private_records_in_episodes_pg;
@@ -188,6 +190,7 @@ mod welcome_checklist_pg;
 mod what_a_run_says_pg;
 mod what_a_save_changed_pg;
 mod which_project_pg;
+mod who_acknowledged_pg;
 mod who_is_paged_pg;
 mod who_is_told_maintenance_and_chat_pg;
 mod who_is_told_pg;

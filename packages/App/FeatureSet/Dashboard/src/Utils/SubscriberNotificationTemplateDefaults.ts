@@ -877,7 +877,7 @@ const reportDefaults: EventDefaults = {
   {{/if}}
   {{#if unsubscribeUrl}}
   <p style="color: #64748b; font-size: 12px; line-height: 18px; margin: 32px 0 0 0;">
-    If you no longer wish to receive these notifications, you can <a href="{{unsubscribeUrl}}" style="color: #64748b;">unsubscribe</a>.
+    You can <a href="{{manageSubscriptionUrl}}" style="color: #64748b;">stop this report</a> and keep the other updates from this status page, or <a href="{{unsubscribeUrl}}" style="color: #64748b;">unsubscribe</a> from all of them.
   </p>
   {{/if}}
 </div>`,
