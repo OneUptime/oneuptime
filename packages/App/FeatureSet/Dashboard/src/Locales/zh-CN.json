@@ -70585,7 +70585,7 @@
   "Add Override (health rule)": "添加规则覆盖",
   "Overrides (health rules)": "规则覆盖",
   "Deleting an on-call schedule also deletes its layers and overrides, and takes it out of every escalation rule that pages it.": "删除值班排班也会删除其层和覆盖，并将其从呼叫它的每条升级规则中移除。",
-  "The copy has this schedule's layers and the people in them. Owners, overrides, calendar links and its place in on-call policies stay with the original.": "副本包含此计划的层及其中的人员。所有者、覆盖、日历链接以及它在值班策略中的位置保留在原计划中。",
+  "The copy has this schedule's layers and their people. Owners, overrides, calendar links and its place in on-call policies stay with the original.": "副本包含此计划的层及其中的人员。所有者、覆盖、日历链接以及它在值班策略中的位置保留在原计划中。",
   "While someone is away, all of their pages go to whoever covers for them, or to the next person in the rotation. For one schedule or policy only, add the override on that schedule or policy.": "某人离开期间，发给他的所有呼叫都会转给代班的人，或轮值中的下一个人。仅针对一个排班或策略时，请在该排班或策略上添加覆盖。",
   "While someone is away, this policy pages whoever covers for them, or the next person in the rotation. For one schedule only, use its Overrides page. For everything, use On-Call > Schedules > User Overrides.": "某人离开期间，此策略发给他的呼叫会转给代班的人，或轮值中的下一个人。仅针对一个排班时，请使用该排班的“覆盖”页面。针对全部时，请使用 值班 > 计划 > 用户覆盖。"
 }

@@ -70585,7 +70585,7 @@
   "Add Override (health rule)": "إضافة تجاوز القاعدة",
   "Overrides (health rules)": "تجاوزات القواعد",
   "Deleting an on-call schedule also deletes its layers and overrides, and takes it out of every escalation rule that pages it.": "يؤدي حذف جدول مناوبة إلى حذف طبقاته وتجاوزاته أيضًا وإخراجه من كل قاعدة تصعيد تستدعيه.",
-  "The copy has this schedule's layers and the people in them. Owners, overrides, calendar links and its place in on-call policies stay with the original.": "تحتوي النسخة على طبقات هذا الجدول والأشخاص فيها. أما المالكون والتجاوزات وروابط التقويم وموضعه في سياسات المناوبة فتبقى مع الأصل.",
+  "The copy has this schedule's layers and their people. Owners, overrides, calendar links and its place in on-call policies stay with the original.": "تحتوي النسخة على طبقات هذا الجدول والأشخاص فيها. أما المالكون والتجاوزات وروابط التقويم وموضعه في سياسات المناوبة فتبقى مع الأصل.",
   "While someone is away, all of their pages go to whoever covers for them, or to the next person in the rotation. For one schedule or policy only, add the override on that schedule or policy.": "أثناء غياب شخص ما، تذهب كل استدعاءاته إلى من ينوب عنه، أو إلى الشخص التالي في التناوب. لجدول واحد أو سياسة واحدة فقط، أضف التجاوز على ذلك الجدول أو تلك السياسة.",
   "While someone is away, this policy pages whoever covers for them, or the next person in the rotation. For one schedule only, use its Overrides page. For everything, use On-Call > Schedules > User Overrides.": "أثناء غياب شخص ما، تذهب استدعاءاته من هذه السياسة إلى من ينوب عنه، أو إلى الشخص التالي في التناوب. لجدول واحد فقط، استخدم صفحة «التجاوزات» لذلك الجدول. لكل شيء، استخدم المناوبة > الجداول > تجاوزات المستخدمين."
 }

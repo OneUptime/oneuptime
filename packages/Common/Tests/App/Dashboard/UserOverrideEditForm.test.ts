@@ -58,6 +58,7 @@ afterEach(() => {
 const JANE: string = "7631eeee-0000-4000-8000-0000000000a1";
 const BOB: string = "7631eeee-0000-4000-8000-0000000000b1";
 const POLICY: string = "7631eeee-0000-4000-8000-000000000002";
+const SCHEDULE: string = "7631eeee-0000-4000-8000-000000000004";
 const OTHER_POLICY: string = "7631eeee-0000-4000-8000-000000000003";
 const EDITED: string = "7631eeee-0000-4000-8000-0000000000e1";
 
@@ -493,9 +494,22 @@ describe("what the dialog asks the overlap check", () => {
       id: null,
       overrideUserId: JANE,
       onCallDutyPolicyId: POLICY,
+      onCallDutyPolicyScheduleId: null,
       routeAlertsToUserId: BOB,
       startsAt: UPCOMING.startsAt,
       endsAt: UPCOMING.endsAt,
+    });
+  });
+
+  test("an add on a schedule names the schedule and no policy", () => {
+    expect(
+      getUserOverrideOverlapCandidate({
+        values: picked({}),
+        target: { onCallDutyPolicyScheduleId: SCHEDULE },
+      }),
+    ).toMatchObject({
+      onCallDutyPolicyId: null,
+      onCallDutyPolicyScheduleId: SCHEDULE,
     });
   });
 

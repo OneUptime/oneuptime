@@ -70585,7 +70585,7 @@
   "Add Override (health rule)": "上書きを追加",
   "Overrides (health rules)": "ルールの上書き",
   "Deleting an on-call schedule also deletes its layers and overrides, and takes it out of every escalation rule that pages it.": "オンコールスケジュールを削除すると、そのレイヤーとオーバーライドも削除され、そのスケジュールを呼び出すすべてのエスカレーションルールから外れます。",
-  "The copy has this schedule's layers and the people in them. Owners, overrides, calendar links and its place in on-call policies stay with the original.": "コピーには、このスケジュールのレイヤーとその担当者が入ります。所有者、オーバーライド、カレンダーリンク、オンコールポリシーでの割り当ては元のスケジュールに残ります。",
+  "The copy has this schedule's layers and their people. Owners, overrides, calendar links and its place in on-call policies stay with the original.": "コピーには、このスケジュールのレイヤーとその担当者が入ります。所有者、オーバーライド、カレンダーリンク、オンコールポリシーでの割り当ては元のスケジュールに残ります。",
   "While someone is away, all of their pages go to whoever covers for them, or to the next person in the rotation. For one schedule or policy only, add the override on that schedule or policy.": "不在の間、その人へのすべての呼び出しは代理の人、またはローテーションの次の人に送られます。1 つのスケジュールまたはポリシーだけなら、そのスケジュールまたはポリシーでオーバーライドを追加します。",
   "While someone is away, this policy pages whoever covers for them, or the next person in the rotation. For one schedule only, use its Overrides page. For everything, use On-Call > Schedules > User Overrides.": "不在の間、このポリシーからその人への呼び出しは代理の人、またはローテーションの次の人に送られます。1 つのスケジュールだけなら、そのスケジュールの「オーバーライド」ページを使います。すべてに適用するには、オンコール > スケジュール > ユーザーオーバーライド を使います。"
 }

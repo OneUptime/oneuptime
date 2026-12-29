@@ -70585,7 +70585,7 @@
   "Add Override (health rule)": "新增規則覆寫",
   "Overrides (health rules)": "規則覆寫",
   "Deleting an on-call schedule also deletes its layers and overrides, and takes it out of every escalation rule that pages it.": "刪除待命排班也會刪除其層和覆寫，並將其從呼叫它的每條上報規則中移除。",
-  "The copy has this schedule's layers and the people in them. Owners, overrides, calendar links and its place in on-call policies stay with the original.": "副本包含此排程的層及其中的人員。擁有者、覆寫、行事曆連結以及它在待命策略中的位置會保留在原排程中。",
+  "The copy has this schedule's layers and their people. Owners, overrides, calendar links and its place in on-call policies stay with the original.": "副本包含此排程的層及其中的人員。擁有者、覆寫、行事曆連結以及它在待命策略中的位置會保留在原排程中。",
   "While someone is away, all of their pages go to whoever covers for them, or to the next person in the rotation. For one schedule or policy only, add the override on that schedule or policy.": "某人離開期間，發給他的所有呼叫都會轉給代班的人，或輪值中的下一個人。僅針對一個排程或策略時，請在該排程或策略上新增覆寫。",
   "While someone is away, this policy pages whoever covers for them, or the next person in the rotation. For one schedule only, use its Overrides page. For everything, use On-Call > Schedules > User Overrides.": "某人離開期間，此策略發給他的呼叫會轉給代班的人，或輪值中的下一個人。僅針對一個排程時，請使用該排程的「覆寫」頁面。針對全部時，請使用 待命 > 排程 > 使用者覆寫。"
 }

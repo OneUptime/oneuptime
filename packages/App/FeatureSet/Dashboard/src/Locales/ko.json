@@ -70585,7 +70585,7 @@
   "Add Override (health rule)": "재정의 추가",
   "Overrides (health rules)": "재정의",
   "Deleting an on-call schedule also deletes its layers and overrides, and takes it out of every escalation rule that pages it.": "온콜 일정을 삭제하면 해당 레이어와 재정의도 삭제되고, 그 일정을 호출하는 모든 에스컬레이션 규칙에서 빠집니다.",
-  "The copy has this schedule's layers and the people in them. Owners, overrides, calendar links and its place in on-call policies stay with the original.": "복사본에는 이 일정의 레이어와 그 안의 사람들이 들어 있습니다. 소유자, 재정의, 캘린더 링크, 온콜 정책에서의 지정은 원본에 남습니다.",
+  "The copy has this schedule's layers and their people. Owners, overrides, calendar links and its place in on-call policies stay with the original.": "복사본에는 이 일정의 레이어와 그 안의 사람들이 들어 있습니다. 소유자, 재정의, 캘린더 링크, 온콜 정책에서의 지정은 원본에 남습니다.",
   "While someone is away, all of their pages go to whoever covers for them, or to the next person in the rotation. For one schedule or policy only, add the override on that schedule or policy.": "누군가 자리를 비운 동안 모든 호출은 대신 맡은 사람이나 로테이션의 다음 사람에게 갑니다. 한 일정이나 정책에만 적용하려면 해당 일정이나 정책에서 재정의를 추가하세요.",
   "While someone is away, this policy pages whoever covers for them, or the next person in the rotation. For one schedule only, use its Overrides page. For everything, use On-Call > Schedules > User Overrides.": "누군가 자리를 비운 동안 이 정책의 호출은 대신 맡은 사람이나 로테이션의 다음 사람에게 갑니다. 한 일정에만 적용하려면 해당 일정의 재정의 페이지를 사용하세요. 모두에 적용하려면 온콜 > 스케줄 > 사용자 재정의를 사용하세요."
 }
