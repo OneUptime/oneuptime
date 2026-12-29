@@ -76,9 +76,11 @@ const DashboardTableHeader: FunctionComponent<ComponentProps> = (
           <DashboardWidgetLine
             as="p"
             text={props.description}
-            className={`text-xs text-gray-400 ${
-              isShort ? "truncate" : "mt-0.5 whitespace-normal"
-            }`}
+            className={
+              isShort
+                ? "text-xs text-gray-400 truncate"
+                : "mt-0.5 text-xs text-gray-400 whitespace-normal"
+            }
             title={isShort ? tooltip : undefined}
           />
         )}

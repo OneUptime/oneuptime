@@ -323,11 +323,14 @@ const DashboardResourceListBase: FunctionComponent<
         <div className="flex-1 overflow-auto rounded-md border border-gray-100">
           {widgetColumns.resizable.styles}
           <table
-            className={`${
+            className={[
               widgetColumns.resizable.areAllColumnsSized
                 ? DASHBOARD_LIST_SIZED_TABLE_CLASS_NAME
-                : DASHBOARD_LIST_TABLE_CLASS_NAME
-            } ${tableRoom.tableClassName}`}
+                : DASHBOARD_LIST_TABLE_CLASS_NAME,
+              tableRoom.tableClassName,
+            ]
+              .filter(Boolean)
+              .join(" ")}
             {...widgetColumns.resizable.tableAttributes}
           >
             <thead className="text-xs text-gray-400 uppercase bg-gray-50/80 sticky top-0 border-b border-gray-100">

@@ -43,13 +43,9 @@ const DashboardTextComponentElement: FunctionComponent<ComponentProps> = (
       ? 17
       : Math.min(Math.max(props.dashboardComponentHeightInPx * 0.24, 18), 34);
 
-  const textClassName: string = `flex h-full w-full text-gray-900 tracking-tight leading-snug ${
-    props.isEditMode
-      ? "items-center justify-start"
-      : "items-end justify-start pb-1.5 border-b border-gray-200"
-  } ${props.component.arguments.isBold ? "font-semibold" : "font-medium"} ${
-    props.component.arguments.isItalic ? "italic" : ""
-  } ${
+  const textClassName: string = `min-w-0 truncate text-gray-900 tracking-tight leading-snug ${
+    props.component.arguments.isBold ? "font-semibold" : "font-medium"
+  } ${props.component.arguments.isItalic ? "italic" : ""} ${
     props.component.arguments.isUnderline
       ? "underline decoration-gray-300 underline-offset-4"
       : ""
@@ -58,10 +54,11 @@ const DashboardTextComponentElement: FunctionComponent<ComponentProps> = (
   return (
     <div className="h-full px-1">
       <div
-        className={textClassName}
-        style={{
-          fontSize: textHeightInPx > 0 ? `${textHeightInPx}px` : "",
-        }}
+        className={`flex h-full w-full ${
+          props.isEditMode
+            ? "items-center justify-start"
+            : "items-end justify-start pb-1.5 border-b border-gray-200"
+        }`}
       >
         {/*
          * One line, whatever its size: cut at its own end, whole under the
@@ -71,8 +68,11 @@ const DashboardTextComponentElement: FunctionComponent<ComponentProps> = (
           <DashboardWidgetLine
             as="span"
             text={props.component.arguments.text}
-            className="min-w-0 truncate"
+            className={textClassName}
             title={props.component.arguments.text}
+            style={{
+              fontSize: textHeightInPx > 0 ? `${textHeightInPx}px` : "",
+            }}
           />
         ) : (
           <span className="text-gray-500 text-sm font-normal">

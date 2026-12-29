@@ -1385,10 +1385,12 @@ const DashboardBaseComponentElement: FunctionComponent<ComponentProps> = (
          * draw around its rows or its plot (DashboardWidgetRoom).
          */}
         <DashboardWidgetIdContext.Provider value={props.componentId.toString()}>
-          <DashboardWidgetPreviewProvider isPreview={Boolean(props.isPreview)}>
-            <DashboardWidgetRoomProvider
-              widthInPx={props.dashboardComponentWidthInPx}
-              heightInPx={props.dashboardComponentHeightInPx}
+          <DashboardWidgetRoomProvider
+            widthInPx={props.dashboardComponentWidthInPx}
+            heightInPx={props.dashboardComponentHeightInPx}
+          >
+            <DashboardWidgetPreviewProvider
+              isPreview={Boolean(props.isPreview)}
             >
               <Widget
                 {...props}
@@ -1397,8 +1399,8 @@ const DashboardBaseComponentElement: FunctionComponent<ComponentProps> = (
                 isSelected={props.isSelected}
                 component={component}
               />
-            </DashboardWidgetRoomProvider>
-          </DashboardWidgetPreviewProvider>
+            </DashboardWidgetPreviewProvider>
+          </DashboardWidgetRoomProvider>
         </DashboardWidgetIdContext.Provider>
       </ContainedErrorBoundary>
     );
