@@ -8,6 +8,7 @@
 //! and policies' real pages, its status-page scope updates, and the state each row its timeline
 //! gains (or loses on delete) moves it to.
 
+mod acknowledgements;
 mod alert_monitor;
 mod data_alert;
 mod declared_from_alerts;
@@ -22,6 +23,8 @@ mod status_page_scope;
 mod tests;
 mod timelines;
 
+pub(super) use acknowledgements::put_acknowledgements_right;
+use acknowledgements::{write_acknowledgements, AcknowledgementOfLines};
 use alert_monitor::{keep_monitor_of_raised_alerts, MONITOR_KEYS};
 use data_alert::write_down_data_alert;
 use declared_from_alerts::apply_carried_incident_alerts;
@@ -47,6 +50,7 @@ use super::incident_templates::{
     unreadable_status_pages_message,
 };
 use super::lifecycle::{self, TimelineStateLock};
+use super::moved_by::changed_by;
 use super::moved_together::TakenAlongBy;
 use super::public_notes::is_told_by_its_note;
 use super::role_feed_text::RoleCause;
@@ -398,6 +402,7 @@ impl Names {
             state_table: self.state_table,
             kind: self.kind,
             updates_resolved_at: false,
+            says_who_acknowledged: true,
         }
     }
 }
@@ -1068,18 +1073,6 @@ pub(super) async fn topic_follows_edit(
             .refresh_channel_topic(record)
             .await;
     }
-}
-
-/// Who moved a record to the state `created` names: the member the state row credits, else
-/// whoever asked for it. None for an API key, a workflow and OneUptime itself.
-pub(super) fn changed_by(created: &PgRow, props: &InteractionProps) -> Option<Uuid> {
-    let credited = id_of(created, "createdByUserId");
-    let user_id = if credited.is_empty() {
-        props.user_id.as_deref()
-    } else {
-        Some(credited.as_str())
-    };
-    user_id.and_then(|id| Uuid::parse_str(id).ok())
 }
 
 /// What the on-call runs a record's change writes tell its feed with

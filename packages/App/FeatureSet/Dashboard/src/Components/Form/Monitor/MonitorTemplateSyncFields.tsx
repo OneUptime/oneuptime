@@ -30,6 +30,11 @@ export interface ComponentProps {
 export interface SummaryProps {
   monitorType: MonitorType;
   monitorSteps: MonitorSteps | undefined;
+  /*
+   * Whether each monitor keeps what it watches too, besides the fields the
+   * template protects: what a sync does unless its dialog's switch is off.
+   */
+  keepsTargets: boolean;
 }
 
 /*
@@ -65,6 +70,13 @@ export const getMonitorTemplateSyncFieldSummary: (
 
   const fields: Array<MonitorTemplateSyncField> =
     MonitorTemplateSyncFieldUtil.getFields(props.monitorType);
+  const targets: Array<string> = props.keepsTargets
+    ? MonitorTemplateSyncFieldUtil.getTargetFields(props.monitorType).map(
+        (field: MonitorTemplateSyncField): string => {
+          return field.path;
+        },
+      )
+    : [];
   const steps: Array<MonitorStep> =
     props.monitorSteps?.data?.monitorStepsInstanceArray || [];
   // Each step that protects fields: its number and the fields' English names.
@@ -72,8 +84,11 @@ export const getMonitorTemplateSyncFieldSummary: (
 
   steps.forEach((step: MonitorStep, index: number) => {
     const labels: Array<string> = fields
-      .filter((field: MonitorTemplateSyncField) => {
-        return step.data?.doNotSyncFields?.includes(field.path);
+      .filter((field: MonitorTemplateSyncField): boolean => {
+        return (
+          targets.includes(field.path) ||
+          Boolean(step.data?.doNotSyncFields?.includes(field.path))
+        );
       })
       .map((field: MonitorTemplateSyncField) => {
         return field.label;
@@ -127,9 +142,10 @@ export const getMonitorTemplateSyncFieldSummary: (
   );
 };
 
+// On the template's page: what a sync leaves each monitor, unless its dialog is told otherwise.
 export const MonitorTemplateSyncFieldsSummary: FunctionComponent<
-  SummaryProps
-> = (props: SummaryProps): ReactElement => {
+  Omit<SummaryProps, "keepsTargets">
+> = (props: Omit<SummaryProps, "keepsTargets">): ReactElement => {
   const translator: Translator = useTranslator();
   return (
     <div className="mb-5 rounded-lg border border-indigo-100 bg-indigo-50 px-4 py-3 text-sm text-gray-700">
@@ -141,6 +157,7 @@ export const MonitorTemplateSyncFieldsSummary: FunctionComponent<
           {
             monitorType: props.monitorType,
             monitorSteps: props.monitorSteps,
+            keepsTargets: true,
           },
           translator,
         )}

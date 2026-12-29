@@ -96,7 +96,7 @@ Ett projekts första policy kan göra det redan när den skapas: låt **Utlös d
 
 **Policyer** och **Scheman** är öppna; de andra avsnitten börjar ihopfällda, och ett avsnitt öppnas av sig självt när du är på någon av dess sidor. **Arbetsyta** visar chattverktygen som projektet har anslutit, eller **Anslut en arbetsyta** när det inte har några.
 
-När du har jour för en policy visar klockan uppe till höger det. Klicka på den för att öppna **Mina jourpolicyer**: varje policy du har jour för, i alla dina projekt, och om du är nämnd direkt, via ett team eller via ett schema.
+Medan du har jour för en policy, i vilket som helst av dina projekt, står det **Har jour** i det övre fältet. På en liten skärm är det en grön telefonlur. Klicka på den för att öppna **Mina jourpolicyer**: varje policy du har jour för, i alla dina projekt, och om du är nämnd direkt, via ett team eller via ett schema.
 
 ## Felsökning
 

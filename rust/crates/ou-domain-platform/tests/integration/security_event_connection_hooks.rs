@@ -2,9 +2,11 @@
 //! Dashboard's form saves, edits and deletes one: settings held to the product's catalog entry,
 //! its own rules and the addresses the server may reach, credentials merged on an edit, the
 //! product fixed, settings changed one connection at a time, a blocking connection's blocklist
-//! reconciled, and a Cloudflare connection that blocks kept until blocking is off and taken away.
+//! reconciled, a Cloudflare connection that blocks kept until blocking is off and taken away, and
+//! an AWS connection that signs in as the server saved only where its operator lets it.
 //! Node's `SecurityEventConnectionService` is the reference.
 
+use ou_config::EnvSource;
 use ou_db_pg::{
     DbError, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, PlanType,
     SqlxPgExecutor, UpdateBy, UserGlobalAccessPermission, UserPermission,
@@ -31,12 +33,18 @@ const CASE_SEVERITY_REFUSED: &str =
 
 /// The service with the connection's hooks, on a self-hosted server.
 fn service(pool: &PgPool) -> TestResult<PgService> {
+    service_of(pool, &[])
+}
+
+/// The same, on a server set up as `env` says.
+fn service_of(pool: &PgPool, env: &[(&str, &str)]) -> TestResult<PgService> {
     let mut hooks = PgHookRegistry::new();
     hooks.register(
         "SecurityEventConnection",
         Arc::new(
             SecurityEventConnectionHooks::new(SecurityDataHookDeps::new(Some(pool.clone()), None))
-                .with_transport(Arc::new(GuardedTransport::new(false, "OneUptime"))),
+                .with_transport(Arc::new(GuardedTransport::new(false, "OneUptime")))
+                .with_env(Arc::new(EnvSource::from_pairs(env.iter().copied()))),
         ),
     )?;
     Ok(PgService::new(
@@ -502,5 +510,205 @@ async fn a_cloudflare_connection_that_blocks_is_kept_and_a_blocking_one_s_delete
         )
         .await?;
     assert_eq!(reconciles_queued(&pool, project).await?, 1);
+    Ok(())
+}
+
+const ROLE: &str = "arn:aws:iam::123456789012:role/OneUptimeSecurityHub";
+const AWS_KEY_ID: &str = "AKIAIOSFODNN7EXAMPLE";
+const ALLOW_SERVER_IDENTITY: (&str, &str) = (
+    "SECURITY_EVENT_CONNECTIONS_ALLOW_SERVER_AWS_IDENTITY",
+    "true",
+);
+
+/// An AWS Security Hub connection of `project`, as the create form and Terraform send it.
+fn security_hub(project: Uuid, config: Value, secrets: Value) -> Map<String, Value> {
+    record(json!({
+        "projectId": project.to_string(),
+        "name": format!("Security Hub {}", Uuid::new_v4().simple()),
+        "provider": "aws-security-hub",
+        "config": config,
+        "secrets": secrets,
+    }))
+}
+
+#[tokio::test]
+async fn a_connection_is_saved_to_sign_in_as_the_server_only_where_its_operator_lets_it(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = seed_project(&pool).await?;
+    let table = connections()?;
+    let admin = security_admin(project);
+    let as_the_server = json!({ "region": "eu-central-1", "authMethod": "server-identity" });
+    let to_a_role = json!({
+        "region": "eu-central-1", "authMethod": "server-identity", "roleArn": ROLE
+    });
+
+    let ask = "This OneUptime does not let connections sign in as its own AWS identity. Sign in with an access key, or ask whoever runs this OneUptime to set SECURITY_EVENT_CONNECTIONS_ALLOW_SERVER_AWS_IDENTITY=true and restart it.";
+    let cloud = "This OneUptime does not let connections sign in as its own AWS identity. Sign in with an access key, which can sign in to an IAM role.";
+    let billing = ("BILLING_ENABLED", "true");
+    let refusing: [(&[(&str, &str)], &str); 4] = [
+        (&[], ask),
+        (&[(ALLOW_SERVER_IDENTITY.0, "false")], ask),
+        (&[ALLOW_SERVER_IDENTITY, billing], cloud),
+        (&[billing], cloud),
+    ];
+    for (env, words) in refusing {
+        let service = service_of(&pool, env)?;
+        // Not the project's own admin, nor a key of the API, which is no more than one.
+        for config in [&as_the_server, &to_a_role] {
+            let data = security_hub(project, config.clone(), json!("{}"));
+            let refused = service.create(table, data, &admin, Vec::new()).await;
+            assert_eq!(refusal(refused), words, "{env:?}");
+        }
+        // Nor by changing one that signs in with a key.
+        let key = json!({ "region": "eu-central-1", "accessKeyId": AWS_KEY_ID });
+        let data = security_hub(project, key.clone(), json!({ "secretAccessKey": "stored" }));
+        let id = id_of(&service.create(table, data, &admin, Vec::new()).await?)?;
+        for props in [&admin, &InteractionProps::root()] {
+            let change = record(json!({ "config": as_the_server }));
+            let refused = service
+                .update_one_by_id(table, id, change, None, props)
+                .await;
+            assert_eq!(refusal(refused), words, "{env:?}");
+        }
+        assert_eq!(stored(&pool, id).await?.0, key);
+        assert_eq!(
+            secrets_of(&service, id).await?,
+            json!({ "secretAccessKey": "stored" })
+        );
+        service.delete_one_by_id(table, id, false, &admin).await?;
+    }
+
+    // Allowed, it needs no credentials: none, an object without any, or Terraform's
+    // `jsonencode({})`.
+    let service = service_of(&pool, &[ALLOW_SERVER_IDENTITY])?;
+    for (config, secrets) in [
+        (&as_the_server, json!("{}")),
+        (&to_a_role, json!({})),
+        (&to_a_role, json!("")),
+    ] {
+        let data = security_hub(project, config.clone(), secrets);
+        let id = id_of(&service.create(table, data, &admin, Vec::new()).await?)?;
+        assert_eq!(&stored(&pool, id).await?.0, config);
+        assert_eq!(secrets_of(&service, id).await?, json!({}));
+    }
+    // A key it would not use is refused, not kept and forgotten about.
+    for (config, secrets, words) in [
+        (
+            json!({ "region": "eu-central-1", "authMethod": "server-identity", "accessKeyId": AWS_KEY_ID }),
+            json!({}),
+            "Access key ID is not used when authMethod is \"server-identity\": leave it out.",
+        ),
+        (
+            as_the_server.clone(),
+            json!({ "secretAccessKey": "s" }),
+            "Secret access key is not used when authMethod is \"server-identity\": leave it out.",
+        ),
+    ] {
+        let data = security_hub(project, config, secrets);
+        let refused = service.create(table, data, &admin, Vec::new()).await;
+        assert_eq!(refusal(refused), words);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_aws_connection_changes_how_it_signs_in_without_keeping_a_key_it_does_not_use(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = seed_project(&pool).await?;
+    let service = service_of(&pool, &[ALLOW_SERVER_IDENTITY])?;
+    let table = connections()?;
+    let admin = security_admin(project);
+    let key = json!({ "region": "eu-central-1", "accessKeyId": AWS_KEY_ID });
+    let secret = json!({ "secretAccessKey": "stored-secret" });
+    let data = security_hub(project, key.clone(), secret.clone());
+    let id = id_of(&service.create(table, data, &admin, Vec::new()).await?)?;
+    let update = |data: Value| service.update_one_by_id(table, id, record(data), None, &admin);
+
+    // A role is added without the key being entered again: it still goes to AWS and nowhere else.
+    let mut with_a_role = key.clone();
+    with_a_role["roleArn"] = ROLE.into();
+    update(json!({ "config": with_a_role })).await?;
+    assert_eq!(stored(&pool, id).await?.0, with_a_role);
+    assert_eq!(secrets_of(&service, id).await?, secret);
+
+    // What no role or Region is, is refused.
+    for (name, value, words) in [
+        (
+            "roleArn",
+            "arn:aws:iam::123456789012:user/someone",
+            "IAM role ARN must be the ARN of an IAM role, such as arn:aws:iam::123456789012:role/OneUptimeSecurityHub.",
+        ),
+        (
+            "roleArn",
+            "https://sts.example.com/role",
+            "IAM role ARN must be the ARN of an IAM role, such as arn:aws:iam::123456789012:role/OneUptimeSecurityHub.",
+        ),
+        (
+            "roleArn",
+            "arn:aws-us-gov:iam::123456789012:role/Reader",
+            "IAM role ARN must be a role that can read the Region eu-central-1, whose roles start with arn:aws: - AWS keeps its GovCloud (US) and China Regions apart from the others.",
+        ),
+        (
+            "region",
+            "eu-central-1.example.com",
+            "Region must be an AWS Region code such as us-east-1, eu-central-1 or us-gov-west-1.",
+        ),
+        (
+            "authMethod",
+            "anyone",
+            "How OneUptime signs in must be one of: access-key, server-identity.",
+        ),
+    ] {
+        let mut config = with_a_role.clone();
+        config[name] = value.into();
+        assert_eq!(
+            refusal(update(json!({ "config": config })).await),
+            words,
+            "{name} {value}"
+        );
+    }
+
+    // As the server: the key is gone from the row, also when only the configuration is sent, as
+    // Terraform does for a connection whose `secrets` did not change.
+    let as_the_server = json!({ "region": "eu-central-1", "authMethod": "server-identity" });
+    update(json!({ "config": as_the_server })).await?;
+    assert_eq!(stored(&pool, id).await?.0, as_the_server);
+    assert_eq!(secrets_of(&service, id).await?, json!({}));
+
+    // Back to a key: there is none to go back to, so it is asked for.
+    assert_eq!(
+        refusal(update(json!({ "config": key })).await),
+        "Secret access key is required for AWS Security Hub."
+    );
+    update(json!({ "config": key, "secrets": secret })).await?;
+    assert_eq!(stored(&pool, id).await?.0, key);
+    assert_eq!(secrets_of(&service, id).await?, secret);
+    Ok(())
+}
+
+/// Turned off since, the connection can still be renamed, turned off and deleted: only its
+/// settings have to be ones it may have.
+#[tokio::test]
+async fn a_connection_saved_while_it_was_allowed_can_still_be_turned_off() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = seed_project(&pool).await?;
+    let table = connections()?;
+    let admin = security_admin(project);
+    let config = json!({ "region": "eu-central-1", "authMethod": "server-identity" });
+    let data = security_hub(project, config, json!({}));
+    let created = service_of(&pool, &[ALLOW_SERVER_IDENTITY])?
+        .create(table, data, &admin, Vec::new())
+        .await?;
+    let id = id_of(&created)?;
+
+    let service = service(&pool)?;
+    let change = record(json!({ "name": "Security Hub (old)", "isEnabled": false }));
+    service
+        .update_one_by_id(table, id, change, None, &admin)
+        .await?;
+    service.delete_one_by_id(table, id, false, &admin).await?;
+    assert_eq!(count(&pool, project).await?, 0);
     Ok(())
 }

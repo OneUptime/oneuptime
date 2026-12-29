@@ -11,6 +11,11 @@ import { escapeRegExp } from "Common/Utils/RegExpEscape";
  * its state, its labels and owners under its title (TableFit,
  * TableFoldedValues).
  *
+ * A column given to a list whose columns filled its card folds before the
+ * others do (Column.foldsFirst), so that the list keeps every column it had
+ * (#21627). Only a column that says where it folds can: the table draws its
+ * value there itself.
+ *
  * A name that names no column folds nothing wrong to the eye - the value
  * goes under the row's first column instead, so it is never lost - which
  * is exactly why it would go unseen: the severity under the incident's
@@ -36,6 +41,11 @@ const LINE_COMMENT: RegExp = /(^|[^:])\/\/[^\n]*/g;
 const SOURCE_FILE_NAME: RegExp = /\.tsx?$/;
 // A column the table may fold, just before where it says it folds to.
 const FOLDABLE_JUST_BEFORE: RegExp = /hideBelowLargeScreen:\s*true,\s*$/;
+// A column that folds before the others (Column.foldsFirst).
+const FOLDS_FIRST: RegExp = /\bfoldsFirst:/g;
+// ...right after where it says it folds to.
+const FOLDS_FIRST_AFTER_FOLD_INTO: RegExp =
+  /foldInto:\s*"[^"]+",\s*foldsFirst:\s*true,/g;
 
 function stripComments(text: string): string {
   return text.replace(BLOCK_COMMENT, " ").replace(LINE_COMMENT, "$1");
@@ -203,6 +213,44 @@ describe("every folded column says where its value goes, and it is a column of i
       });
 
     expect(notFoldable).toEqual([]);
+  });
+
+  test("a column that folds before the others says where it folds to", () => {
+    const foldingFirst: Array<string> = [];
+    const nowhere: Array<string> = [];
+
+    for (const file of sourceFiles(FEATURE_SETS)) {
+      const code: string = stripComments(fs.readFileSync(file, "utf8"));
+      const uses: number = Array.from(code.matchAll(FOLDS_FIRST)).length;
+
+      if (uses === 0) {
+        continue;
+      }
+
+      const name: string = path
+        .relative(FEATURE_SETS, file)
+        .split(path.sep)
+        .join("/");
+
+      foldingFirst.push(name);
+
+      if (
+        Array.from(code.matchAll(FOLDS_FIRST_AFTER_FOLD_INTO)).length !== uses
+      ) {
+        nowhere.push(name);
+      }
+    }
+
+    expect(nowhere).toEqual([]);
+    // Who acknowledged each record, in the lists a responder works from.
+    expect(foldingFirst).toEqual(
+      expect.arrayContaining([
+        "Dashboard/src/Components/Alert/AlertsTable.tsx",
+        "Dashboard/src/Components/AlertEpisode/AlertEpisodesTable.tsx",
+        "Dashboard/src/Components/Incident/IncidentsTable.tsx",
+        "Dashboard/src/Components/IncidentEpisode/IncidentEpisodesTable.tsx",
+      ]),
+    );
   });
 
   test("ResourceTable folds a ResourceColumn that says where it goes, and has the columns one may name", () => {

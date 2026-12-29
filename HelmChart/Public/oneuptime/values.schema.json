@@ -6288,6 +6288,10 @@
                     "type": "boolean",
                     "description": "Record the prompts and answers of OneUptime AI's own calls in this telemetry (OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT). Off by default: they hold incident details, logs and private Ask AI chats."
                 },
+                "workflowAttributes": {
+                    "type": "boolean",
+                    "description": "Name the workflow in OneUptime's own metrics of workflow runs, as workflow.id and workflow.name (OPENTELEMETRY_WORKFLOW_ATTRIBUTES). Off by default: they then hold the names of the workflows of every project on this server, and a series for each."
+                },
                 "skipAgentPodLogs": {
                     "type": "boolean",
                     "description": "While this exporter sends OneUptime's telemetry, annotate the pods that run OneUptime's code oneuptime.com/pod-logs: \"false\", so the OneUptime Kubernetes agent does not send their logs a second time. On by default."
@@ -10568,6 +10572,17 @@
                         }
                     },
                     "additionalProperties": false
+                }
+            },
+            "additionalProperties": false
+        },
+        "securityEventConnections": {
+            "type": "object",
+            "description": "Security Events > Connections: what the connections of every project may use of this server.",
+            "properties": {
+                "allowServerAwsIdentity": {
+                    "type": "boolean",
+                    "description": "Whether an AWS Security Hub connection may sign in as this server's own AWS identity instead of with an access key. Everyone who can add a connection can then read the findings that identity may read."
                 }
             },
             "additionalProperties": false

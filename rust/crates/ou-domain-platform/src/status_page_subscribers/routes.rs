@@ -256,9 +256,10 @@ async fn read_subscriber_choice_flags(
     Ok((false, false))
 }
 
-/// Checks whether a status page is active and open for subscriber operations (`subscribe`,
-/// `manage-subscription`, `get-subscription`, `update-subscription`).
-fn assert_status_page_subscriber_page_open(
+/// Checks whether a status page still answers those who are subscribed to it
+/// (`get-subscription`, `update-subscription`). One that hides its Subscribe page does: its team
+/// adds its subscribers, and each of them can still change or stop what they get.
+fn assert_status_page_answers_subscribers(
     policy: &StatusPageSubscriberPolicy,
 ) -> Result<(), PlatformError> {
     if policy.is_project_blocked {
@@ -271,6 +272,15 @@ fn assert_status_page_subscriber_page_open(
             ARCHIVED_PAGE_NO_SUBSCRIBERS_MESSAGE.to_string(),
         ));
     }
+    Ok(())
+}
+
+/// Checks whether a status page takes sign-ups (`subscribe`, `manage-subscription`, and a
+/// cancelled subscription that is turned on again).
+fn assert_status_page_subscriber_page_open(
+    policy: &StatusPageSubscriberPolicy,
+) -> Result<(), PlatformError> {
+    assert_status_page_answers_subscribers(policy)?;
     if !policy.show_subscriber_page_on_status_page {
         return Err(PlatformError::BadData(
             "Subscribes not enabled for this status page.".to_string(),
@@ -428,6 +438,10 @@ async fn make_subscription(
         .get("isSubscribedToAllEventTypes")
         .and_then(Value::as_bool)
         .unwrap_or(event_types.is_empty());
+    let is_subscribed_to_reports = body
+        .get("isSubscribedToReports")
+        .and_then(Value::as_bool)
+        .unwrap_or(policy.send_reports_to_new_subscribers);
 
     let subscriber_id = Uuid::new_v4().to_string();
     let unsubscribe_token = ou_crypto::generate_password_salt();
@@ -485,6 +499,7 @@ async fn make_subscription(
         is_subscribed_to_all_resources,
         is_subscribed_to_all_event_types,
         status_page_event_types: event_types,
+        is_subscribed_to_reports,
     };
 
     let contacts = SubscriberContact::all_of(&full);
@@ -1541,7 +1556,7 @@ pub(crate) async fn get_subscription(
         .get_status_page_subscriber_policy(&sub.record.status_page_id)
         .await?
     {
-        assert_status_page_subscriber_page_open(&policy)?;
+        assert_status_page_answers_subscribers(&policy)?;
     }
     let status_page_resources: Vec<Value> = sub
         .record
@@ -1568,6 +1583,7 @@ pub(crate) async fn get_subscription(
             "isSubscribedToAllResources": sub.is_subscribed_to_all_resources,
             "isSubscribedToAllEventTypes": sub.is_subscribed_to_all_event_types,
             "statusPageEventTypes": sub.status_page_event_types,
+            "isSubscribedToReports": sub.is_subscribed_to_reports,
             "language": sub.language,
         }),
     ))
@@ -1610,7 +1626,7 @@ pub(crate) async fn update_subscription(
         .get_status_page_subscriber_policy(&sub.record.status_page_id)
         .await?;
     if let Some(ref policy) = policy {
-        assert_status_page_subscriber_page_open(policy)?;
+        assert_status_page_answers_subscribers(policy)?;
     }
 
     let mut before = sub.clone();
@@ -1671,17 +1687,24 @@ pub(crate) async fn update_subscription(
             updated_fields.insert("statusPageEventTypes".to_string(), json!(evs));
         }
     }
+    // Everyone may stop the reports, and get them again, on every page: it is a choice of its own,
+    // and not one of the event types a page may leave to its subscribers.
+    if let Some(reports) = body.get("isSubscribedToReports").and_then(Value::as_bool) {
+        recognized_field = true;
+        sub.is_subscribed_to_reports = reports;
+        updated_fields.insert("isSubscribedToReports".to_string(), json!(reports));
+    }
     // The language the visitor reads the page in now, when the request names one OneUptime
     // writes in: what they read their notifications in from now on (`getLanguageToStore`).
     if body.get("language").is_some() {
         recognized_field = true;
     }
     let page_default = if reader_language_of(&headers).is_some() {
-        policy.and_then(|p| p.default_language)
+        policy.as_ref().and_then(|p| p.default_language.as_deref())
     } else {
         None
     };
-    if let Some(lang) = language_of_request(&headers, body, page_default.as_deref())? {
+    if let Some(lang) = language_of_request(&headers, body, page_default)? {
         sub.language = lang.clone();
         updated_fields.insert("language".to_string(), json!(lang));
     }
@@ -1708,6 +1731,9 @@ pub(crate) async fn update_subscription(
         }
     } else if let Some(unsub) = wants_unsub {
         if sub.record.is_unsubscribed && !unsub {
+            if let Some(ref policy) = policy {
+                assert_status_page_subscriber_page_open(policy)?;
+            }
             assert_may_subscribe_again(&state, &sub).await?;
         }
         sub.record.is_unsubscribed = unsub;

@@ -181,7 +181,7 @@ test.describe("First run: a brand-new project", () => {
     await expect(page.getByTestId("getting-started")).toHaveCount(0);
   });
 
-  test("Home says what is not set up yet, instead of all clear", async () => {
+  test("Home says what is not set up yet, instead of a zero", async () => {
     test.setTimeout(180000);
 
     await gotoProjectPage({
@@ -198,18 +198,19 @@ test.describe("First run: a brand-new project", () => {
       page.getByTestId("home-stat-slos-needing-attention-status"),
     ).toHaveText("No SLOs yet");
 
-    // Nothing is open, so these still read as before.
-    await expect(
-      page.getByTestId("home-stat-active-incidents-status"),
-    ).toHaveText("All clear");
-    await expect(page.getByTestId("home-stat-active-alerts-status")).toHaveText(
-      "All clear",
+    // What can be counted is: nothing is open.
+    await expect(page.getByTestId("home-stat-active-incidents")).toHaveText(
+      "0",
     );
+    await expect(page.getByTestId("home-stat-active-alerts")).toHaveText("0");
 
-    const tiles: Locator = page.getByTestId("home-overview-stats");
-    await expect(tiles).toContainText("Not operational monitors");
-    await expect(tiles).not.toContainText("All operational");
-    await expect(tiles).not.toContainText("Budgets healthy");
+    // And no zero stands for what nothing watches yet.
+    await expect(
+      page.getByTestId("home-stat-not-operational-monitors"),
+    ).toHaveCount(0);
+    await expect(
+      page.getByTestId("home-stat-slos-needing-attention"),
+    ).toHaveCount(0);
 
     // Home is one page with no side menu (#6857).
     await expect(
@@ -237,7 +238,7 @@ test.describe("First run: a brand-new project", () => {
     await expect(menu).not.toContainText("Inoperational");
   });
 
-  test("the empty monitors tile opens the Monitors list, and its button opens the form", async () => {
+  test("the monitors cell opens the Monitors list, and its button opens the form", async () => {
     test.setTimeout(180000);
 
     await gotoProjectPage({
@@ -444,20 +445,20 @@ test.describe("First run: a brand-new project", () => {
     expect(monitor["monitoringInterval"] ?? null).toBeNull();
   });
 
-  test("with a monitor, the tile reads normally again", async () => {
+  test("with a monitor, its cell counts", async () => {
     test.setTimeout(180000);
 
     await gotoProjectPage({
       page,
       projectId,
       url: projectUrl(projectId, "/home"),
-      ready: page.getByTestId("home-stat-not-operational-monitors-status"),
+      ready: page.getByTestId("home-stat-not-operational-monitors"),
     });
 
     await expect(
       page.getByTestId("home-stat-not-operational-monitors-status"),
-    ).not.toHaveText("No monitors yet", { timeout: 30000 });
-    // The SLO tile is untouched by monitors.
+    ).toHaveCount(0);
+    // The SLOs' cell is untouched by monitors.
     await expect(
       page.getByTestId("home-stat-slos-needing-attention-status"),
     ).toHaveText("No SLOs yet");

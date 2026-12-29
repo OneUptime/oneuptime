@@ -18,7 +18,7 @@ const SIGNS_IN: [&str; 3] = [
 const ALLOWED: [(&str, &str); 5] = [
     (
         "crates/ou-domain-core/src/cloud_savings/aws/mod.rs",
-        "the role of a cloud connection, once it was checked: every read of a customer's account",
+        "the role of a cloud or an AWS Security Hub connection, once it was checked: every read of a customer's account",
     ),
     (
         "crates/ou-notifications/src/aws_sts.rs",
@@ -52,7 +52,7 @@ fn a_customers_aws_role_is_signed_in_to_in_one_way() -> Result<(), Box<dyn Error
         &SIGNS_IN,
         &[],
         &allowed,
-        "these sign in to an AWS role by themselves. Sign in with ou_domain_core::cloud_savings::aws::sign_in.",
+        "these sign in to an AWS role by themselves. Sign in with ou_domain_core::cloud_savings::aws: sign_in for a cloud connection, sign_in_to_role for any other.",
     )
 }
 

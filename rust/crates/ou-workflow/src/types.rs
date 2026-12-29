@@ -6,6 +6,7 @@ use chrono::{DateTime, Utc};
 use ou_config::js_json::{self, JsObject, JsValue};
 use ou_db_pg::UserPermission;
 use ou_wire::storable_json;
+use ou_workers::executors::workflow_failing::RunEnd;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, VecDeque};
@@ -686,6 +687,28 @@ pub struct WorkflowLogRecord {
     pub is_test_run: bool,
     /// Whether this was a dry run.
     pub is_dry_run: bool,
+}
+
+impl WorkflowLogRecord {
+    /// How the run ended, when that says how its workflow does. A run that is not over says
+    /// nothing, and neither does one of a single step or without its effects. Whoever starts a run
+    /// by hand sees for themselves that it failed: only that it went well says something.
+    pub fn end_that_counts(&self) -> Option<RunEnd> {
+        if self.is_dry_run || self.step_trace.single_step_component_id.is_some() {
+            return None;
+        }
+        match self.workflow_status {
+            WorkflowStatus::Success => Some(RunEnd::Worked),
+            WorkflowStatus::Error | WorkflowStatus::Timeout => {
+                (self.started_by_user_id.is_none()).then_some(RunEnd::Failed)
+            }
+            WorkflowStatus::Scheduled
+            | WorkflowStatus::Running
+            | WorkflowStatus::Waiting
+            | WorkflowStatus::WorkflowCountExceeded
+            | WorkflowStatus::NotScheduled => None,
+        }
+    }
 }
 
 /// Request payload dispatched onto the `Workflow` queue (`ExecuteWorkflowType`).

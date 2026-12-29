@@ -7,10 +7,12 @@ use super::super::{
 use crate::probe_valkey;
 use crate::state::{
     MonitorRecord, MonitorStatusTimelineRow, MonitorTemplateChangeRecord,
-    MonitorTemplateChangeSettings, PacketCaptureRecord, ProbeRecord, MANUAL_MONITOR_TYPE,
+    MonitorTemplateChangeSettings, MonitorTemplateSyncSettings, PacketCaptureRecord, ProbeRecord,
+    MANUAL_MONITOR_TYPE,
 };
 use crate::DomainError;
 use chrono::Utc;
+use serde::Deserialize;
 use serde_json::{Map, Value};
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, Row};
@@ -360,6 +362,9 @@ pub(super) fn change_from(row: &PgRow) -> Result<MonitorTemplateChangeRecord, sq
             .and_then(|o| o.get("deleteTemplateWhenDone"))
             .and_then(Value::as_bool)
             .unwrap_or(false),
+        sync: settings_obj
+            .and_then(|o| o.get("sync"))
+            .and_then(|sync| MonitorTemplateSyncSettings::deserialize(sync).ok()),
     };
     let results: Map<String, Value> = match row.try_get("results")? {
         Some(Value::Object(results)) => results,

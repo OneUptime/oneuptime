@@ -83,7 +83,7 @@ fn is_read_by_the_minute(metric_monitor: &Map<String, Value>) -> bool {
 
 /// Gives each query of a cloud resource that names no aggregation the sum, where the metric it
 /// reads is the sum of the resource's parts (`fillMissingAggregationsOfSteps`).
-fn add_missing_aggregations(steps: &mut Value) {
+pub(crate) fn add_missing_aggregations(steps: &mut Value) {
     for step in steps_in_mut(steps) {
         let Some(metric_monitor) = step.get_mut("metricMonitor").and_then(Value::as_object_mut)
         else {

@@ -21,6 +21,7 @@ import {
   getSubscribePreferenceFields,
   isSubscribeChannelMenuShown,
 } from "./SubscribePageUtils";
+import { getSubscribeToReportsField } from "./SubscribeReport";
 import Navigation from "Common/UI/Utils/Navigation";
 import Route from "Common/Types/API/Route";
 import Tabs from "Common/UI/Components/Tabs/Tabs";
@@ -39,6 +40,8 @@ import ModelForm, {
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import { FormSkeleton } from "../../Components/Skeleton/PageSkeletons";
 import SubscriberUtil from "Common/UI/Utils/StatusPage";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import useTranslator from "Common/UI/Utils/UseTranslator";
 import StatusPageSubscriber from "Common/Models/DatabaseModels/StatusPageSubscriber";
 import React, {
   FunctionComponent,
@@ -53,6 +56,7 @@ const SubscribePage: FunctionComponent<SubscribePageProps> = (
   props: SubscribePageProps,
 ): ReactElement => {
   const { t } = useTranslation();
+  const translator: Translator = useTranslator();
   const [isSuccess, setIsSuccess] = useState<boolean>(false);
   /*
    * The manage tab gets its own flag: the server answers a manage request the
@@ -205,6 +209,16 @@ const SubscribePage: FunctionComponent<SubscribePageProps> = (
       disableSpellCheck: true,
       disabled: Boolean(signInEmail),
     },
+    // On a page that sends reports: whether they come too.
+    ...(props.reports
+      ? [
+          getSubscribeToReportsField({
+            reports: props.reports,
+            title: t("subscribe.report.title"),
+            translator: translator,
+          }),
+        ]
+      : []),
     // On a page that lets subscribers choose: Preferences, folded.
     ...getSubscribePreferenceFields({
       allowSubscribersToChooseResources: Boolean(

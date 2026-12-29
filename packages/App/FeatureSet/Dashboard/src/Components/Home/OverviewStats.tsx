@@ -16,12 +16,17 @@ import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import React, { FunctionComponent, ReactElement } from "react";
 
 /*
- * The five numbers under Home's health headline: what is open right now, one
- * cell per kind, each opening the list it counts - in its own product, with
- * that product's side menu, filters and actions (Alerts > Active Alerts for
- * active alerts). Home is one page and keeps no lists of its own. SLOs have
- * no list of the ones at risk, so that cell opens the SLOs list with its
- * Status and Enabled chips set to them (linkQuery).
+ * The numbers of Home's status strip, beside the sentence that says how
+ * things are (ProjectHealthCard): what is open right now, one cell per kind,
+ * each opening the list it counts - in its own product, with that product's
+ * side menu, filters and actions (Alerts > Active Alerts for active alerts).
+ * Home is one page and keeps no lists of its own. SLOs have no list of the
+ * ones at risk, so that cell opens the SLOs list with its Status and Enabled
+ * chips set to them (linkQuery).
+ *
+ * A number and its name, and nothing else (#16257): a number above zero has
+ * the colour of what it counts, and a zero is grey. It is good news, and
+ * must not compete with the number that is not.
  *
  * The counts come in from Home's one parallel batch (HomeOverviewData), which
  * also feeds the headline and the attention list, so the strip makes no
@@ -46,8 +51,8 @@ export interface ComponentProps {
 }
 
 /*
- * A cell about something the project has not set up yet. "All operational"
- * over zero monitors reads as though monitors were watching and found nothing
+ * A cell about something the project has not set up yet. "0 not operational"
+ * over no monitors reads as though monitors were watching and found nothing
  * wrong, which is exactly the wrong impression to give someone who has not
  * created one. Such a cell says so instead, and opens the place to fix it.
  */
@@ -69,8 +74,8 @@ export interface StatTile {
   label: string;
   count: number;
   tone: StatTileTone;
-  statusLabel: string;
-  statusIcon: IconProp;
+  // In place of the number and its name, while there is nothing to count.
+  notSetUpLabel?: string | undefined;
   // Where the cell opens.
   pageMap: PageMap;
   /*
@@ -92,12 +97,8 @@ interface StatTileDefinition {
    */
   attentionLinkQuery?: (() => Dictionary<string>) | undefined;
   count: (counts: HomeCounts) => number;
-  // Shown when the count is above zero.
-  attentionLabel: string;
+  // The colour of a count above zero.
   attentionTone: StatTileTone;
-  attentionIcon: IconProp;
-  // Shown when the count is zero.
-  allClearLabel: string;
   // The product the cell counts: left out while it is off on the server.
   product: ProductKey;
   notSetUp?: ((counts: HomeCounts) => NotSetUpState) | undefined;
@@ -115,10 +116,7 @@ const STAT_TILE_DEFINITIONS: Array<StatTileDefinition> = [
     count: (counts: HomeCounts): number => {
       return counts.activeIncidents;
     },
-    attentionLabel: "Needs attention",
     attentionTone: StatTileTone.Attention,
-    attentionIcon: IconProp.Alert,
-    allClearLabel: "All clear",
     product: ProductKey.Incidents,
   },
   {
@@ -128,10 +126,7 @@ const STAT_TILE_DEFINITIONS: Array<StatTileDefinition> = [
     count: (counts: HomeCounts): number => {
       return counts.activeAlerts;
     },
-    attentionLabel: "Needs attention",
     attentionTone: StatTileTone.Attention,
-    attentionIcon: IconProp.Alert,
-    allClearLabel: "All clear",
     product: ProductKey.Alerts,
   },
   {
@@ -141,10 +136,7 @@ const STAT_TILE_DEFINITIONS: Array<StatTileDefinition> = [
     count: (counts: HomeCounts): number => {
       return counts.notOperationalMonitors;
     },
-    attentionLabel: "Needs attention",
     attentionTone: StatTileTone.Attention,
-    attentionIcon: IconProp.Error,
-    allClearLabel: "All operational",
     product: ProductKey.Monitors,
     /*
      * The Monitors list, not the create form: its empty state offers the
@@ -166,10 +158,7 @@ const STAT_TILE_DEFINITIONS: Array<StatTileDefinition> = [
     count: (counts: HomeCounts): number => {
       return counts.ongoingMaintenance;
     },
-    attentionLabel: "In progress",
     attentionTone: StatTileTone.Warning,
-    attentionIcon: IconProp.Clock,
-    allClearLabel: "None ongoing",
     product: ProductKey.ScheduledMaintenance,
   },
   {
@@ -180,10 +169,7 @@ const STAT_TILE_DEFINITIONS: Array<StatTileDefinition> = [
     count: (counts: HomeCounts): number => {
       return counts.slosNeedingAttention;
     },
-    attentionLabel: "Budget burning",
     attentionTone: StatTileTone.Warning,
-    attentionIcon: IconProp.Gauge,
-    allClearLabel: "Budgets healthy",
     product: ProductKey.Slos,
     notSetUp: (counts: HomeCounts): NotSetUpState => {
       return {
@@ -220,13 +206,17 @@ export const getStatTileKeysOnServer: (
   });
 };
 
-// The grid's columns from xl up, for as many cells as are shown.
-const XL_COLUMNS_CLASS_NAME: Record<number, string> = {
-  1: "xl:grid-cols-1",
-  2: "xl:grid-cols-2",
-  3: "xl:grid-cols-3",
-  4: "xl:grid-cols-4",
-  5: "xl:grid-cols-5",
+/*
+ * The columns, for as many cells as are shown: two on a phone, one row of
+ * them from a tablet up, and from xl up each as wide as its words need, so
+ * the sentence beside them gets the rest of the row.
+ */
+const COLUMNS_CLASS_NAME: Record<number, string> = {
+  1: "md:grid-cols-1 xl:grid-cols-[repeat(1,7.5rem)]",
+  2: "md:grid-cols-2 xl:grid-cols-[repeat(2,7.5rem)]",
+  3: "md:grid-cols-3 xl:grid-cols-[repeat(3,7.5rem)]",
+  4: "md:grid-cols-4 xl:grid-cols-[repeat(4,7.5rem)]",
+  5: "md:grid-cols-5 xl:grid-cols-[repeat(5,7.5rem)]",
 };
 
 // What each cell says for these counts. Pure, for the tests.
@@ -244,8 +234,7 @@ export const getStatTiles: (counts: HomeCounts) => Array<StatTile> = (
           label: definition.label,
           count: count,
           tone: StatTileTone.NotSetUp,
-          statusLabel: notSetUp.label,
-          statusIcon: IconProp.Add,
+          notSetUpLabel: notSetUp.label,
           pageMap: notSetUp.pageMap,
         };
       }
@@ -256,8 +245,6 @@ export const getStatTiles: (counts: HomeCounts) => Array<StatTile> = (
           label: definition.label,
           count: count,
           tone: definition.attentionTone,
-          statusLabel: definition.attentionLabel,
-          statusIcon: definition.attentionIcon,
           pageMap: definition.pageMap,
           linkQuery: definition.attentionLinkQuery?.(),
         };
@@ -268,47 +255,44 @@ export const getStatTiles: (counts: HomeCounts) => Array<StatTile> = (
         label: definition.label,
         count: count,
         tone: StatTileTone.AllClear,
-        statusLabel: definition.allClearLabel,
-        statusIcon: IconProp.CheckCircle,
         pageMap: definition.pageMap,
       };
     },
   );
 };
 
-const STATUS_CLASS_NAME: Record<StatTileTone, string> = {
+const COUNT_CLASS_NAME: Record<StatTileTone, string> = {
   [StatTileTone.Attention]: "text-red-600",
-  [StatTileTone.Warning]: "text-amber-600",
-  [StatTileTone.AllClear]: "text-emerald-600",
+  [StatTileTone.Warning]: "text-amber-700",
+  [StatTileTone.AllClear]: "text-gray-500",
   [StatTileTone.NotSetUp]: "text-gray-500",
 };
 
-const COUNT_CLASS_NAME: Record<StatTileTone, string> = {
-  [StatTileTone.Attention]: "text-red-600",
-  [StatTileTone.Warning]: "text-amber-600",
-  [StatTileTone.AllClear]: "text-gray-900",
-  [StatTileTone.NotSetUp]: "text-gray-400",
-};
-
-const TOP_ACCENT_CLASS_NAME: Record<StatTileTone, string> = {
-  [StatTileTone.Attention]: "border-t-2 border-red-500",
-  [StatTileTone.Warning]: "border-t-2 border-amber-500",
-  [StatTileTone.AllClear]: "border-t-2 border-transparent",
-  [StatTileTone.NotSetUp]: "border-t-2 border-transparent",
+const LABEL_CLASS_NAME: Record<StatTileTone, string> = {
+  [StatTileTone.Attention]: "text-gray-900",
+  [StatTileTone.Warning]: "text-gray-900",
+  [StatTileTone.AllClear]: "text-gray-500",
+  [StatTileTone.NotSetUp]: "text-gray-600",
 };
 
 /*
  * The cells sit on a 1px grey grid: the container is grey and every cell is
- * white, so the hairlines between them line up at every breakpoint.
- *
- * Each cell spans three of the grid's rows as a subgrid (CELL_ROWS): title,
- * number, status. A title or status that takes two lines in one cell, as
- * German ones do, makes that row taller for the whole row of cells, so the
- * numbers and statuses still line up across it. Nothing is cut off. The one
- * column is grid-cols-1, minmax(0, 1fr): an auto column would grow to fit a
- * word longer than the cell and push it past the cell's edge.
+ * white, so the hairlines between them line up at every width. From a tablet
+ * up each starts at its top, so the numbers of a row stay on one line however
+ * many lines a name takes: three, in German.
  */
-const CELL_ROWS: string = "row-span-3 grid grid-cols-1 grid-rows-subgrid";
+const CELL_CLASS_NAME: string =
+  "flex min-h-11 min-w-0 items-center bg-white px-4 py-2.5 md:items-start md:px-3";
+
+/*
+ * On a phone, a line: the number, then its name. From a tablet up the name
+ * is under the number.
+ */
+const CELL_CONTENT_CLASS_NAME: string =
+  "grid w-full min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2 md:grid-cols-[minmax(0,1fr)_auto]";
+
+const CELL_LABEL_CLASS_NAME: string =
+  "min-w-0 break-words text-xs font-medium leading-4 md:order-last md:col-span-2 md:mt-0.5";
 
 const OverviewStats: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
@@ -338,9 +322,8 @@ const OverviewStats: FunctionComponent<ComponentProps> = (
   return (
     <div
       data-testid="home-overview-stats"
-      className={`grid grid-cols-2 gap-px border-t border-gray-200 bg-gray-200 ${
-        XL_COLUMNS_CLASS_NAME[Math.max(1, definitions.length)] ||
-        "xl:grid-cols-5"
+      className={`grid grid-cols-2 gap-px border-t border-gray-200 bg-gray-200 xl:flex-none xl:border-t-0 xl:border-s ${
+        COLUMNS_CLASS_NAME[definitions.length] || ""
       }`}
     >
       {definitions.map(
@@ -352,12 +335,12 @@ const OverviewStats: FunctionComponent<ComponentProps> = (
             : null;
 
           /*
-           * Two to a row until they all fit on one: an odd last one then
-           * spans its row, so no empty grey slot is left beside it.
+           * Two to a row on a phone: an odd last one then spans its row, so
+           * no empty grey slot is left beside it.
            */
           const spanClassName: string =
             index === definitions.length - 1 && definitions.length % 2 === 1
-              ? "col-span-2 xl:col-span-1"
+              ? "col-span-2 md:col-span-1"
               : "";
 
           if (props.isLoading || !tile) {
@@ -365,13 +348,14 @@ const OverviewStats: FunctionComponent<ComponentProps> = (
               <div
                 key={definition.key}
                 data-testid={`home-stat-${definition.key}-loading`}
-                className={`${CELL_ROWS} border-t-2 border-transparent bg-white px-5 py-4 ${spanClassName}`}
+                className={`${CELL_CLASS_NAME} ${spanClassName}`}
               >
-                <div className="break-words text-xs font-medium uppercase leading-4 tracking-wide text-gray-500">
-                  {translator.translateText(definition.label)}
+                <div className={CELL_CONTENT_CLASS_NAME}>
+                  <div className="h-6 w-6 motion-safe:animate-pulse rounded bg-gray-100"></div>
+                  <div className={`${CELL_LABEL_CLASS_NAME} text-gray-500`}>
+                    {translator.translateText(definition.label)}
+                  </div>
                 </div>
-                <div className="mt-2 h-7 w-12 motion-safe:animate-pulse rounded bg-gray-100"></div>
-                <div className="mt-2 h-4 w-24 motion-safe:animate-pulse rounded bg-gray-100"></div>
               </div>
             );
           }
@@ -384,43 +368,43 @@ const OverviewStats: FunctionComponent<ComponentProps> = (
                 tile.linkQuery,
                 tile.tone === StatTileTone.NotSetUp ? null : props.ownerFacets,
               )}
-              className={`group relative ${CELL_ROWS} ${TOP_ACCENT_CLASS_NAME[tile.tone]} bg-white px-5 py-4 transition-colors duration-150 ease-out hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 ${spanClassName}`}
+              className={`group ${CELL_CLASS_NAME} transition-colors duration-150 ease-out hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 ${spanClassName}`}
             >
-              <span
-                aria-hidden="true"
-                className="pointer-events-none absolute top-4 end-4"
+              <div
+                data-testid={`home-stat-${tile.key}-tile`}
+                data-tone={tile.tone}
+                className={`${CELL_CONTENT_CLASS_NAME} ou-animate-fade-in`}
               >
+                {tile.notSetUpLabel ? (
+                  <div
+                    data-testid={`home-stat-${tile.key}-status`}
+                    className={`col-span-2 flex min-w-0 items-center gap-1.5 text-xs font-medium leading-4 md:col-span-1 ${LABEL_CLASS_NAME[tile.tone]}`}
+                  >
+                    <Icon icon={IconProp.Add} className="h-4 w-4 flex-none" />
+                    <span className="min-w-0 break-words">
+                      {translator.translateText(tile.notSetUpLabel)}
+                    </span>
+                  </div>
+                ) : (
+                  <>
+                    <div
+                      data-testid={`home-stat-${tile.key}`}
+                      className={`text-xl font-semibold leading-6 tabular-nums ${COUNT_CLASS_NAME[tile.tone]}`}
+                    >
+                      {translator.formatNumber(tile.count)}
+                    </div>
+                    <div
+                      data-testid={`home-stat-${tile.key}-label`}
+                      className={`${CELL_LABEL_CLASS_NAME} ${LABEL_CLASS_NAME[tile.tone]}`}
+                    >
+                      {translator.translateText(tile.label)}
+                    </div>
+                  </>
+                )}
                 <Icon
                   icon={IconProp.ChevronRight}
                   className="h-3.5 w-3.5 text-gray-400 transition-transform duration-150 ease-out motion-reduce:transition-none group-hover:translate-x-0.5 [&:dir(rtl)]:group-hover:-translate-x-0.5"
                 />
-              </span>
-              <div
-                data-testid={`home-stat-${tile.key}-tile`}
-                data-tone={tile.tone}
-                className={`${CELL_ROWS} min-w-0 ou-animate-fade-in`}
-              >
-                <div className="break-words pe-5 text-xs font-medium uppercase leading-4 tracking-wide text-gray-500">
-                  {translator.translateText(tile.label)}
-                </div>
-                <div
-                  data-testid={`home-stat-${tile.key}`}
-                  className={`mt-1 text-2xl font-semibold tabular-nums ${COUNT_CLASS_NAME[tile.tone]}`}
-                >
-                  {translator.formatNumber(tile.count)}
-                </div>
-                <div
-                  data-testid={`home-stat-${tile.key}-status`}
-                  className={`mt-1 flex items-start gap-1.5 text-sm font-medium ${STATUS_CLASS_NAME[tile.tone]}`}
-                >
-                  <Icon
-                    icon={tile.statusIcon}
-                    className="mt-0.5 h-4 w-4 flex-none"
-                  />
-                  <span className="min-w-0 break-words">
-                    {translator.translateText(tile.statusLabel)}
-                  </span>
-                </div>
               </div>
             </AppLink>
           );

@@ -130,6 +130,30 @@ describe("the valueless operators", () => {
     ).toBeInstanceOf(NotNull);
   });
 
+  /*
+   * A list that says "API key" where no person acknowledged an alert: the
+   * column of the person's id is empty there, and nobody would call that
+   * "is empty" (#21627).
+   */
+  test("ask the column that says so, where it is not the one of the picks", () => {
+    const acknowledgedBy: ResourceFacet = facet({
+      key: "acknowledgedByUser",
+      queryField: "acknowledgedByUserId",
+      emptinessQueryField: "acknowledgedAt",
+      isMultiSelect: true,
+    });
+
+    expect(
+      query({ facet: acknowledgedBy, operator: "is_empty", values: [] }),
+    ).toEqual({ field: "acknowledgedAt", value: new IsNull() });
+    expect(
+      query({ facet: acknowledgedBy, operator: "is_not_empty", values: [] }),
+    ).toEqual({ field: "acknowledgedAt", value: new NotNull() });
+    expect(
+      query({ facet: acknowledgedBy, operator: "is", values: ["a"] })?.field,
+    ).toBe("acknowledgedByUserId");
+  });
+
   test("go through toQueryValue when the facet opts in", () => {
     /*
      * A chip over one key inside a JSON column has to build this itself —

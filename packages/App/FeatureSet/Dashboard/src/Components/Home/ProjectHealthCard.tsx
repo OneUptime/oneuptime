@@ -25,15 +25,20 @@ import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import React, { FunctionComponent, ReactElement } from "react";
 
 /*
- * The top of Home: one sentence that says whether anything is wrong in the
- * project, and the five numbers it is made of. Its colour follows the worst
- * thing open - red for an incident, amber for anything else that needs
- * someone, indigo for maintenance in progress, green when all is well and
- * grey before anything is monitored.
+ * The top of Home, one strip (#16257): what is happening in the project, in
+ * words, and beside it the numbers, each opening its list. The words never
+ * repeat a number the strip has, so the two are read once: a headline of
+ * "6 active incidents" over a card that said "Active incidents 6" pushed
+ * what needs attention off the screen to say it twice.
  *
- * Filtered by owner (#12701), it says so under the sentence, in every state
- * but the one whose headline already names the owners picked: a red "2
- * active incidents" that are one team's must not read as the project's.
+ * The colour behind the words follows the worst thing open - red for an
+ * incident, amber for anything else that needs someone, indigo for
+ * maintenance in progress, green when all is well and grey before anything
+ * is monitored.
+ *
+ * Filtered by owner (#12701), the line under the words says that the numbers
+ * count only what the filter matches, in every state but the one whose words
+ * already do: a red strip that is one team's must not read as the project's.
  */
 
 export interface ComponentProps {
@@ -75,10 +80,18 @@ export interface ComponentProps {
  * whose first step links to Create Monitor for every other type.
  */
 export const CREATE_FIRST_MONITOR_BUTTON_CLASS_NAME: string =
-  "mt-4 inline-flex items-center gap-1.5 rounded-md bg-indigo-600 px-3 py-2 text-sm font-medium text-white shadow-sm transition hover:bg-indigo-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2";
+  "mt-3 inline-flex items-center gap-1.5 rounded-md bg-indigo-600 px-3 py-2 text-sm font-medium text-white shadow-sm transition hover:bg-indigo-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2";
+
+/*
+ * "Updated just now" is beside Refresh, on the headline's line, where it
+ * costs the strip no height. A phone has no room for it there: it is the
+ * last line.
+ */
+const UPDATED_CLASS_NAME: string =
+  "ou-animate-fade-in col-span-full row-start-3 whitespace-nowrap text-xs sm:col-span-1 sm:col-start-2 sm:row-start-1 sm:self-center";
 
 interface ToneClassNames {
-  // The band behind the headline.
+  // Behind the words.
   band: string;
   // The disc behind the icon.
   disc: string;
@@ -115,8 +128,21 @@ const ProjectHealthCard: FunctionComponent<ComponentProps> = (
       ? null
       : verdict;
 
+  // When the numbers were read, or that they could not be read again.
   const getUpdatedElement: () => ReactElement | null =
     (): ReactElement | null => {
+      if (props.error) {
+        return (
+          <span
+            data-testid="home-health-refresh-failed"
+            className={`${UPDATED_CLASS_NAME} font-medium text-red-600`}
+            title={props.error}
+          >
+            {translator.translateText("Could not refresh")}
+          </span>
+        );
+      }
+
       if (!props.loadedAt) {
         return null;
       }
@@ -137,6 +163,7 @@ const ProjectHealthCard: FunctionComponent<ComponentProps> = (
       return (
         <span
           data-testid="home-health-updated"
+          className={`${UPDATED_CLASS_NAME} text-gray-500`}
           title={OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
             props.loadedAt,
           )}
@@ -156,7 +183,7 @@ const ProjectHealthCard: FunctionComponent<ComponentProps> = (
       aria-label={refreshLabel}
       title={refreshLabel}
       data-testid="home-health-refresh"
-      className={`inline-flex h-8 w-8 items-center justify-center rounded-md text-gray-500 transition focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${getHandDrawnButtonStateClassName(
+      className={`col-start-2 row-start-1 -my-1 -me-1 inline-flex h-8 w-8 items-center justify-center rounded-md text-gray-500 [@media(pointer:coarse)]:-my-2.5 [@media(pointer:coarse)]:-me-2.5 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 sm:col-start-3 transition focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${getHandDrawnButtonStateClassName(
         {
           isBusy: props.isLoading || props.isRefreshing,
           hoverClassName: "hover:bg-white hover:text-gray-900",
@@ -178,40 +205,38 @@ const ProjectHealthCard: FunctionComponent<ComponentProps> = (
         data-health="error"
         className="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm"
       >
-        <div className="flex flex-col gap-4 bg-gray-50 px-5 py-5 sm:flex-row sm:items-start sm:justify-between md:px-6">
-          <div className="flex min-w-0 items-start gap-4">
-            <span className="flex h-11 w-11 flex-none items-center justify-center rounded-full bg-gray-500">
-              <Icon icon={IconProp.Error} className="h-6 w-6 text-white" />
-            </span>
-            <div className="min-w-0">
-              <h2 className="text-lg font-semibold text-gray-900">
-                {translator.translateText(
-                  "We could not load what is happening in this project",
-                )}
-              </h2>
-              <p
-                data-testid="home-health-error"
-                className="mt-1 max-w-2xl break-words text-sm text-gray-600"
-              >
-                {/*
-                 * What failed is the heading above; nobody's explanation
-                 * says what to do next, with the reference to give (#6836).
-                 */}
-                <ErrorExplanation
-                  message={props.error || UNEXPLAINED_ERROR_MESSAGES.server}
-                  hideWhatFailed={true}
-                />
-              </p>
-              <button
-                type="button"
-                onClick={props.onRefresh}
-                data-testid="home-health-try-again"
-                className="mt-3 inline-flex items-center gap-1.5 rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm font-medium text-gray-700 shadow-sm transition hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
-              >
-                <Icon icon={IconProp.Refresh} className="h-4 w-4" />
-                {translator.translateText("Try again")}
-              </button>
-            </div>
+        <div className="flex items-start gap-3 bg-gray-50 px-4 py-3 md:px-5">
+          <span className="flex h-9 w-9 flex-none items-center justify-center rounded-full bg-gray-500">
+            <Icon icon={IconProp.Error} className="h-5 w-5 text-white" />
+          </span>
+          <div className="min-w-0">
+            <h2 className="text-base font-semibold leading-6 text-gray-900 sm:text-lg">
+              {translator.translateText(
+                "We could not load what is happening in this project",
+              )}
+            </h2>
+            <p
+              data-testid="home-health-error"
+              className="mt-0.5 max-w-2xl break-words text-sm text-gray-600"
+            >
+              {/*
+               * What failed is the heading above; nobody's explanation
+               * says what to do next, with the reference to give (#6836).
+               */}
+              <ErrorExplanation
+                message={props.error || UNEXPLAINED_ERROR_MESSAGES.server}
+                hideWhatFailed={true}
+              />
+            </p>
+            <button
+              type="button"
+              onClick={props.onRefresh}
+              data-testid="home-health-try-again"
+              className="mt-3 inline-flex items-center gap-1.5 rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm font-medium text-gray-700 shadow-sm transition hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+            >
+              <Icon icon={IconProp.Refresh} className="h-4 w-4" />
+              {translator.translateText("Try again")}
+            </button>
           </div>
         </div>
       </section>
@@ -220,69 +245,71 @@ const ProjectHealthCard: FunctionComponent<ComponentProps> = (
 
   const tone: ProjectHealthTone = health?.tone || ProjectHealthTone.Neutral;
 
+  /*
+   * Under the headline: what to do about it - or, filtered by owner, whose
+   * numbers these are, which the reader has to know before acting on them.
+   */
+  const summary: ReactElement | null =
+    !health ? null : props.isFilteredByOwner &&
+      health.kind !== ProjectHealthKind.OwnersClear ? (
+      <span
+        data-testid="home-health-owner-scope"
+        className="flex items-start gap-1.5"
+      >
+        <Icon icon={IconProp.Filter} className="mt-0.5 h-4 w-4 flex-none" />
+        <span className="min-w-0">
+          {translator.translateText(OWNERS_SCOPE_NOTE)}
+        </span>
+      </span>
+    ) : (
+      <span data-testid="home-health-summary">
+        {translateProjectHealthText(translator, health.summary)}
+      </span>
+    );
+
   return (
     <section
       data-testid="home-project-health"
       data-health={health ? health.kind : "loading"}
       aria-busy={props.isLoading || props.isRefreshing}
-      className="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm"
+      className="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm xl:flex"
     >
       <div
-        className={`flex flex-col gap-4 px-5 py-5 transition-colors duration-300 ease-out motion-reduce:transition-none sm:flex-row sm:items-start sm:justify-between md:px-6 ${TONE_CLASS_NAMES[tone].band}`}
+        className={`flex min-w-0 flex-1 items-start gap-3 px-4 py-3 transition-colors duration-300 ease-out motion-reduce:transition-none md:px-5 ${TONE_CLASS_NAMES[tone].band}`}
       >
-        <div className="flex min-w-0 items-start gap-4">
+        {health ? (
+          <span
+            className={`relative mt-0.5 flex h-9 w-9 flex-none items-center justify-center rounded-full transition-colors duration-300 ease-out motion-reduce:transition-none ${TONE_CLASS_NAMES[tone].disc}`}
+            aria-hidden="true"
+          >
+            {/*
+             * A calm ring ripples out of the disc while an incident is open:
+             * "this is happening right now". Never under reduced motion.
+             */}
+            {health.kind === ProjectHealthKind.Incidents ? (
+              <span className="ou-status-ring absolute inline-flex h-full w-full rounded-full bg-red-500 opacity-0"></span>
+            ) : null}
+            <Icon icon={health.icon} className="relative h-5 w-5 text-white" />
+          </span>
+        ) : (
+          <span className="mt-0.5 h-9 w-9 flex-none motion-safe:animate-pulse rounded-full bg-gray-200"></span>
+        )}
+        <div className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] gap-x-3 sm:grid-cols-[minmax(0,1fr)_auto_auto]">
           {health ? (
-            <span
-              className={`relative flex h-11 w-11 flex-none items-center justify-center rounded-full transition-colors duration-300 ease-out motion-reduce:transition-none ${TONE_CLASS_NAMES[tone].disc}`}
-              aria-hidden="true"
-            >
-              {/*
-               * A calm ring ripples out of the disc while an incident is open:
-               * "this is happening right now". Never under reduced motion.
-               */}
-              {health.kind === ProjectHealthKind.Incidents ? (
-                <span className="ou-status-ring absolute inline-flex h-full w-full rounded-full bg-red-500 opacity-0"></span>
-              ) : null}
-              <Icon
-                icon={health.icon}
-                className="relative h-6 w-6 text-white"
-              />
-            </span>
-          ) : (
-            <span className="h-11 w-11 flex-none motion-safe:animate-pulse rounded-full bg-gray-200"></span>
-          )}
-          <div className="min-w-0">
-            {health ? (
-              <div className="ou-animate-fade-in">
-                <h2
-                  data-testid="home-health-headline"
-                  className="text-lg font-semibold text-gray-900 sm:text-xl"
-                >
-                  {translateProjectHealthText(translator, health.headline)}
-                </h2>
-                <p
-                  data-testid="home-health-summary"
-                  className="mt-1 max-w-2xl text-sm text-gray-600"
-                >
-                  {translateProjectHealthText(translator, health.summary)}
-                </p>
-                {props.isFilteredByOwner &&
-                health.kind !== ProjectHealthKind.OwnersClear ? (
-                  <p
-                    data-testid="home-health-owner-scope"
-                    className="mt-2 flex max-w-2xl items-start gap-1.5 text-xs font-medium text-gray-600"
-                  >
-                    <Icon
-                      icon={IconProp.Filter}
-                      className="mt-px h-3.5 w-3.5 flex-none"
-                    />
-                    <span className="min-w-0">
-                      {translator.translateText(OWNERS_SCOPE_NOTE)}
-                    </span>
-                  </p>
-                ) : null}
-                {health.kind === ProjectHealthKind.NotSetUp &&
-                props.canCreateMonitor ? (
+            <>
+              <h2
+                data-testid="home-health-headline"
+                className="ou-animate-fade-in col-start-1 row-start-1 text-base font-semibold leading-6 text-gray-900 sm:text-lg"
+              >
+                {translateProjectHealthText(translator, health.headline)}
+              </h2>
+              <p className="ou-animate-fade-in col-span-full row-start-2 max-w-2xl text-sm text-gray-600">
+                {summary}
+              </p>
+              {getUpdatedElement()}
+              {health.kind === ProjectHealthKind.NotSetUp &&
+              props.canCreateMonitor ? (
+                <div className="ou-animate-fade-in col-span-full row-start-4">
                   <AppLink
                     to={RouteUtil.populateRouteParams(
                       RouteMap[PageMap.MONITOR_GUIDED_SETUP] as Route,
@@ -299,27 +326,28 @@ const ProjectHealthCard: FunctionComponent<ComponentProps> = (
                       </span>
                     </span>
                   </AppLink>
-                ) : null}
-              </div>
-            ) : (
-              <div data-testid="home-health-loading" className="space-y-2">
-                <div className="h-6 w-56 motion-safe:animate-pulse rounded bg-gray-200"></div>
-                <div className="h-4 w-80 max-w-full motion-safe:animate-pulse rounded bg-gray-200"></div>
-              </div>
-            )}
-          </div>
-        </div>
-        <div className="flex flex-none items-center gap-2 text-xs text-gray-500 sm:pt-1">
-          {props.error && verdict ? (
-            <span
-              data-testid="home-health-refresh-failed"
-              className="font-medium text-red-600"
-              title={props.error}
-            >
-              {translator.translateText("Could not refresh")}
-            </span>
+                </div>
+              ) : null}
+            </>
           ) : (
-            getUpdatedElement()
+            // A bar on the line of each of the words to come, so that nothing below moves.
+            <div
+              data-testid="home-health-loading"
+              className="col-start-1 row-span-2 row-start-1 motion-safe:animate-pulse"
+            >
+              <div className="flex h-6 items-center sm:h-7">
+                <div className="h-4 w-56 max-w-full rounded bg-gray-200"></div>
+              </div>
+              <div className="flex h-5 items-center">
+                <div className="h-3 w-80 max-w-full rounded bg-gray-200"></div>
+              </div>
+              <div className="flex h-5 items-center sm:hidden">
+                <div className="h-3 w-40 max-w-full rounded bg-gray-200"></div>
+              </div>
+              <div className="flex h-4 items-center sm:hidden">
+                <div className="h-2.5 w-24 rounded bg-gray-200"></div>
+              </div>
+            </div>
           )}
           {refreshButton}
         </div>

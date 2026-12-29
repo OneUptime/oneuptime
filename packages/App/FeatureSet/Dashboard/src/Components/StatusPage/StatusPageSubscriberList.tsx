@@ -36,6 +36,7 @@ import {
   getEmailSubscriberAddChoiceFields,
   getSubscriberInternalNoteField,
   getSubscriberLanguageField,
+  getSubscriberReportsField,
   getSubscriberStatusFields,
   getSubscriberWelcomeField,
 } from "./SubscriberFormFields";
@@ -43,6 +44,10 @@ import {
   getSubscriberLanguageColumn,
   getSubscriberPageDefaultLanguageText,
 } from "./SubscriberLanguageColumn";
+import {
+  doesPageSendReports,
+  REPORTS_CHOICE_SELECT,
+} from "./StatusPageReportsCopy";
 import { getColumnChoiceRadioButtons } from "../../Utils/Form/ColumnChoice";
 import Route from "Common/Types/API/Route";
 import { Green, Red } from "Common/Types/BrandColors";
@@ -130,6 +135,7 @@ interface TextBulkAddFormData {
   statusPageResources?: Array<string>;
   isSubscribedToAllEventTypes?: boolean;
   statusPageEventTypes?: Array<StatusPageEventType>;
+  isSubscribedToReports?: boolean;
 }
 
 const StatusPageSubscriberList: FunctionComponent<ComponentProps> = (
@@ -156,6 +162,13 @@ const StatusPageSubscriberList: FunctionComponent<ComponentProps> = (
     allowSubscribersToChooseEventTypes,
     setAllowSubscribersToChooseEventTypes,
   ] = useState<boolean>(false);
+  /*
+   * Whether these subscribers can get the page's reports - by email, from a
+   * page that sends them - and whether a new one starts with them.
+   */
+  const [offersReports, setOffersReports] = useState<boolean>(false);
+  const [sendsReportsToNewSubscribers, setSendsReportsToNewSubscribers] =
+    useState<boolean>(true);
   const [isChannelEnabled, setIsChannelEnabled] = useState<boolean>(false);
   /*
    * Loading from the first render: the list, and the channel's switch above
@@ -192,6 +205,7 @@ const StatusPageSubscriberList: FunctionComponent<ComponentProps> = (
           allowSubscribersToChooseEventTypes: true,
           [channel.enabledColumn]: true,
           defaultLanguage: true,
+          ...REPORTS_CHOICE_SELECT,
         },
       });
 
@@ -209,6 +223,14 @@ const StatusPageSubscriberList: FunctionComponent<ComponentProps> = (
       if (statusPage && statusPage.allowSubscribersToChooseEventTypes) {
         setAllowSubscribersToChooseEventTypes(true);
       }
+
+      setOffersReports(
+        channel.channel === StatusPageSubscriberChannel.Email &&
+          doesPageSendReports(statusPage),
+      );
+      setSendsReportsToNewSubscribers(
+        statusPage?.sendReportsToNewSubscribers !== false,
+      );
 
       setIsChannelEnabled(Boolean(statusPage?.[channel.enabledColumn]));
     } catch (err) {
@@ -356,6 +378,10 @@ const StatusPageSubscriberList: FunctionComponent<ComponentProps> = (
             subscriber.statusPageEventTypes = data.statusPageEventTypes;
           }
         }
+
+        if (offersReports && data.isSubscribedToReports !== undefined) {
+          subscriber.isSubscribedToReports = data.isSubscribedToReports;
+        }
       },
     });
   };
@@ -402,7 +428,8 @@ const StatusPageSubscriberList: FunctionComponent<ComponentProps> = (
    * "When you add them" (subscribe them now, and tell them or not, or ask
    * them to confirm first; SubscriberFormChoices.ts); on Edit, their Status.
    * What they hear about on the second step, when the page lets subscribers
-   * choose; and folded under More fields the welcome (every channel but
+   * choose; whether an email subscriber gets the page's reports, when it
+   * sends any; and folded under More fields the welcome (every channel but
    * email, which asked already), the language (every channel but a webhook,
    * which gets JSON) and the internal note.
    */
@@ -477,6 +504,10 @@ const StatusPageSubscriberList: FunctionComponent<ComponentProps> = (
       });
     }
 
+    if (offersReports) {
+      formFields.push(getSubscriberReportsField(sendsReportsToNewSubscribers));
+    }
+
     if (!channel.asksHowToAdd) {
       formFields.push(getSubscriberWelcomeField(moreFields));
     }
@@ -543,6 +574,17 @@ const StatusPageSubscriberList: FunctionComponent<ComponentProps> = (
               isSubscriptionConfirmed: true,
             },
             title: "Subscription Confirmed?",
+            type: FieldType.Boolean,
+          },
+        ]
+      : []),
+    ...(offersReports
+      ? [
+          {
+            field: {
+              isSubscribedToReports: true,
+            },
+            title: SubscriberFormCopy.reportsFilterTitle,
             type: FieldType.Boolean,
           },
         ]
@@ -744,6 +786,19 @@ const StatusPageSubscriberList: FunctionComponent<ComponentProps> = (
                     showIf: (model: FormValues<TextBulkAddFormData>) => {
                       return !model || !model.isSubscribedToAllEventTypes;
                     },
+                  },
+                ]
+              : []),
+            ...(offersReports
+              ? [
+                  {
+                    field: { isSubscribedToReports: true },
+                    title: SubscriberFormCopy.reportsTitle,
+                    stepId: "notifications",
+                    description: SubscriberFormCopy.reportsDescription,
+                    fieldType: FormFieldSchemaType.Checkbox,
+                    required: false,
+                    defaultValue: sendsReportsToNewSubscribers,
                   },
                 ]
               : []),

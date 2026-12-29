@@ -2132,6 +2132,10 @@ probes and the global Runner get them in their own templates.
 - name: OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT
   value: "true"
 {{- end }}
+{{- if $.Values.openTelemetryExporter.workflowAttributes }}
+- name: OPENTELEMETRY_WORKFLOW_ATTRIBUTES
+  value: "true"
+{{- end }}
 {{- if $.Values.browserOpenTelemetryExporter.endpoint }}
 - name: PUBLIC_OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT
   value: {{ include "oneuptime.envValue" $.Values.browserOpenTelemetryExporter.endpoint }}
@@ -2333,6 +2337,10 @@ notes and OneUptime Health say so where it hides the level these values give
 # stay reachable on a self-hosted install. See values.yaml.
 - name: DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES
   value: {{ ternary "true" "false" (default false (($.Values.outboundConnections).blockPrivateNetwork)) | quote }}
+# Whether AWS Security Hub connections may sign in as this server's own AWS
+# identity. Off by default: it is one for every project. See values.yaml.
+- name: SECURITY_EVENT_CONNECTIONS_ALLOW_SERVER_AWS_IDENTITY
+  value: {{ ternary "true" "false" (default false (($.Values.securityEventConnections).allowServerAwsIdentity)) | quote }}
 - name: VAPID_PUBLIC_KEY
   value: {{ include "oneuptime.envValue" $.Values.vapid.publicKey }}
 - name: VAPID_SUBJECT

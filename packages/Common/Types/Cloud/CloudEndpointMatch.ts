@@ -68,6 +68,23 @@ export function getCloudEndpointComparisonNames(name: string): Array<string> {
     : [host];
 }
 
+/*
+ * The endpoints of a resource that hold the words searched for: the ones a
+ * search of its list found it by, whole or in part.
+ */
+export function getCloudEndpointsHolding(
+  endpoints: unknown,
+  searchedText: string,
+): Array<string> {
+  const text: string = searchedText.trim().toLowerCase();
+
+  return text
+    ? readCloudEndpoints(endpoints).filter((endpoint: string): boolean => {
+        return endpoint.includes(text);
+      })
+    : [];
+}
+
 // A destination as written: a string, or a URL, Hostname or IP (or their JSON).
 function destinationText(destination: unknown): string {
   if (typeof destination === "string") {

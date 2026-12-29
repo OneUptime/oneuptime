@@ -10,14 +10,17 @@ import TableFoldedValues, {
   TABLE_FOLDED_VALUE_CLASS_NAME,
   TABLE_FOLDED_VALUE_TEST_ID,
   TABLE_FOLDED_VALUE_TITLE_TEST_ID,
+  TABLE_FOLDED_VALUE_WIDTH_THE_COLUMNS_CLASS_NAME,
   TABLE_VALUE_LOADING_ATTRIBUTE,
   TableFoldedMainLayout,
 } from "../../../../UI/Components/Table/TableFoldedValues";
 import TableEmptyValue from "../../../../UI/Components/Table/TableEmptyValue";
 import {
   getColumnsFoldedInto,
+  getColumnsFoldingFirst,
   getDrawnTableColumns,
 } from "../../../../UI/Components/Table/FoldedColumns";
+import { TableFitStep } from "../../../../UI/Components/Table/TableFit";
 import { TABLE_SHRINKABLE_ATTRIBUTE } from "../../../../UI/Components/Table/TableLayout";
 import Column from "../../../../UI/Components/Table/Types/Column";
 import Columns from "../../../../UI/Components/Table/Types/Columns";
@@ -109,6 +112,42 @@ describe("TableFoldedValues", () => {
     expect(within(lines[0]!).getByText("Labels")).toHaveClass("sr-only");
     expect(within(lines[1]!).getByText("Owners")).toHaveClass("sr-only");
     expect(lines[0]).toHaveClass(...TABLE_FOLDED_VALUE_CLASS_NAME.split(" "));
+  });
+
+  /*
+   * Its words wrap (min-w-0), but the longest of them still counts in the
+   * column's width: a name under the German "Bestätigt" made the State
+   * column 43px wider, and the alerts list scrolled for it (#21627).
+   */
+  test("one held to the column's width takes no room of its own, and the others wrap as they did", () => {
+    render(
+      <TableFoldedValues
+        main={<span>Bestätigt</span>}
+        folded={[
+          {
+            title: "Acknowledged By",
+            content: <span>Maximiliana Featherstonehaugh-Cholmondeley</span>,
+            isWidthTheColumns: true,
+          },
+          { title: "Severity", content: <span>Niedrig</span> },
+        ]}
+      />,
+    );
+
+    const [name, severity]: Array<HTMLElement> = screen.getAllByTestId(
+      TABLE_FOLDED_VALUE_TEST_ID,
+    );
+    const held: Array<string> =
+      TABLE_FOLDED_VALUE_WIDTH_THE_COLUMNS_CLASS_NAME.split(" ");
+
+    // The browser counts none of its words, but for a floor it can be read at.
+    expect(held).toEqual(
+      expect.arrayContaining(["[container-type:inline-size]", "min-w-[4rem]"]),
+    );
+    expect(name).toHaveClass(...held);
+    expect(name).not.toHaveClass("min-w-0");
+    expect(severity).toHaveClass("min-w-0");
+    expect(severity).not.toHaveClass("[container-type:inline-size]");
   });
 
   test("a value that does not say what it is shows its column's name before it", () => {
@@ -409,6 +448,7 @@ interface Row extends GenericObject {
   title?: string | undefined;
   state?: string | undefined;
   severity?: string | undefined;
+  acknowledgedBy?: string | undefined;
   labels?: string | undefined;
 }
 
@@ -457,7 +497,7 @@ const COLUMNS: Columns<Row> = [
 describe("which columns a table draws, and where a folded one goes", () => {
   test("unfolded: every column, the same array, nothing folded", () => {
     const drawn: ReturnType<typeof getDrawnTableColumns<Row>> =
-      getDrawnTableColumns<Row>(COLUMNS, false);
+      getDrawnTableColumns<Row>(COLUMNS, TableFitStep.Rows);
 
     expect(drawn.columns).toBe(COLUMNS);
     expect(drawn.areColumnsFolded).toBe(false);
@@ -466,7 +506,7 @@ describe("which columns a table draws, and where a folded one goes", () => {
 
   test("folded: the foldable columns are left out, and those the table shows itself are listed", () => {
     const drawn: ReturnType<typeof getDrawnTableColumns<Row>> =
-      getDrawnTableColumns<Row>(COLUMNS, true);
+      getDrawnTableColumns<Row>(COLUMNS, TableFitStep.Folded);
 
     expect(drawn.columns).toEqual([TITLE, STATE, ACTIONS]);
     expect(drawn.areColumnsFolded).toBe(true);
@@ -476,11 +516,89 @@ describe("which columns a table draws, and where a folded one goes", () => {
 
   test("as cards, a column the table folds is a field of the card again; one the page shows stays folded", () => {
     const drawn: ReturnType<typeof getDrawnTableColumns<Row>> =
-      getDrawnTableColumns<Row>(COLUMNS, true, true);
+      getDrawnTableColumns<Row>(COLUMNS, TableFitStep.Cards);
 
     expect(drawn.columns).toEqual([TITLE, STATE, SEVERITY, LABELS, ACTIONS]);
     expect(drawn.areColumnsFolded).toBe(true);
     expect(drawn.foldedColumns).toEqual([]);
+  });
+
+  /*
+   * Who acknowledged an incident (#21627): a column given to a list whose
+   * columns filled its card folds before the others do (Column.foldsFirst).
+   */
+  const ACKNOWLEDGED_BY: Column<Row> = {
+    key: "acknowledgedBy",
+    title: "Acknowledged By",
+    type: FieldType.Text,
+    hideBelowLargeScreen: true,
+    foldInto: "state",
+    foldsFirst: true,
+  };
+
+  const WITH_ONE_MORE: Columns<Row> = [
+    TITLE,
+    STATE,
+    SEVERITY,
+    ACKNOWLEDGED_BY,
+    LABELS,
+    PAGE_FOLDED,
+    ACTIONS,
+  ];
+
+  test("first folded: only the columns that fold first leave, and the page's own cells show nothing yet", () => {
+    const drawn: ReturnType<typeof getDrawnTableColumns<Row>> =
+      getDrawnTableColumns<Row>(WITH_ONE_MORE, TableFitStep.FirstFolded);
+
+    // What the list drew before it had one more column.
+    expect(drawn.columns).toEqual(COLUMNS);
+    expect(drawn.foldedColumns).toEqual([ACKNOWLEDGED_BY]);
+    // PAGE_FOLDED is still a column: a cell that showed it would say it twice.
+    expect(drawn.areColumnsFolded).toBe(false);
+  });
+
+  test("...then with all the others, right under the value it folded into all the while", () => {
+    const drawn: ReturnType<typeof getDrawnTableColumns<Row>> =
+      getDrawnTableColumns<Row>(WITH_ONE_MORE, TableFitStep.Folded);
+
+    expect(drawn.columns).toEqual([TITLE, STATE, ACTIONS]);
+    expect(drawn.areColumnsFolded).toBe(true);
+    expect(
+      getColumnsFoldedInto<Row>({
+        column: STATE,
+        drawnColumns: drawn.columns,
+        foldedColumns: drawn.foldedColumns,
+      }),
+    ).toEqual([ACKNOWLEDGED_BY, SEVERITY]);
+  });
+
+  test("...and as cards it is a field of the card, like the others", () => {
+    expect(
+      getDrawnTableColumns<Row>(WITH_ONE_MORE, TableFitStep.Cards).columns,
+    ).toEqual([TITLE, STATE, SEVERITY, ACKNOWLEDGED_BY, LABELS, ACTIONS]);
+  });
+
+  test("a table has that step only for a column that says where it folds, beside others that fold later", () => {
+    expect(getColumnsFoldingFirst<Row>(WITH_ONE_MORE)).toEqual([
+      ACKNOWLEDGED_BY,
+    ]);
+    expect(getColumnsFoldingFirst<Row>(COLUMNS)).toEqual([]);
+    // Alone, folding it first and folding them all are the same table.
+    expect(
+      getColumnsFoldingFirst<Row>([TITLE, STATE, ACKNOWLEDGED_BY, ACTIONS]),
+    ).toEqual([]);
+    // One the page's cells show has nowhere to go until they all fold.
+    const shownByThePage: Column<Row> = { ...PAGE_FOLDED, foldsFirst: true };
+
+    expect(
+      getColumnsFoldingFirst<Row>([TITLE, STATE, SEVERITY, shownByThePage]),
+    ).toEqual([]);
+    expect(
+      getDrawnTableColumns<Row>(
+        [TITLE, STATE, SEVERITY, shownByThePage],
+        TableFitStep.FirstFolded,
+      ).columns,
+    ).toEqual([TITLE, STATE, SEVERITY, shownByThePage]);
   });
 
   test("a folded column goes under the column it names, by id or by field", () => {

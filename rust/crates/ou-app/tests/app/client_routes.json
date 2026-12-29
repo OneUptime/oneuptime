@@ -3413,17 +3413,24 @@
       ]
     },
     {
-      "method": "POST",
-      "path": "/api/monitor-template/{}/sync-to-linked-monitors",
+      "method": "GET",
+      "path": "/api/monitor-template/{}/differences",
       "callers": [
-        "packages/App/FeatureSet/Dashboard/src/Pages/Monitor/Settings/MonitorTemplatesView.tsx"
+        "packages/App/FeatureSet/Dashboard/src/Components/Monitor/TemplateChange/MonitorTemplateChangeApi.ts"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/monitor-template/{}/differences/{}",
+      "callers": [
+        "packages/App/FeatureSet/Dashboard/src/Components/Monitor/TemplateChange/MonitorTemplateChangeApi.ts"
       ]
     },
     {
       "method": "POST",
       "path": "/api/monitor-template/{}/sync-to-monitor/{}",
       "callers": [
-        "packages/App/FeatureSet/Dashboard/src/Pages/Monitor/Settings/MonitorTemplatesView.tsx"
+        "packages/App/FeatureSet/Dashboard/src/Components/Monitor/TemplateChange/MonitorTemplateChangeApi.ts"
       ]
     },
     {
@@ -4062,7 +4069,7 @@
       "method": "GET",
       "path": "/api/on-call-duty-policy/current-on-duty-escalation-policies",
       "callers": [
-        "packages/App/FeatureSet/Dashboard/src/Components/Header/Header.tsx",
+        "packages/App/FeatureSet/Dashboard/src/Components/Header/useOnDutyPolicies.ts",
         "packages/App/FeatureSet/Dashboard/src/Pages/Global/MyOnCallPolicies.tsx",
         "packages/MobileApp/src/api/onCallPolicies.ts"
       ]
@@ -5517,6 +5524,13 @@
       "path": "/api/security-case/{}/exposure-assessment/read-logs",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/DataSecurity/DataSecurityApi.ts"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/security-event-connection/aws-role-setup",
+      "callers": [
+        "packages/App/FeatureSet/Dashboard/src/Components/SecurityEvents/AwsSecurityHubSignIn.tsx"
       ]
     },
     {

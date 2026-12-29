@@ -133,6 +133,22 @@ A notification rule can belong to teams. **Owning Teams**, under **More fields**
 
 A channel a rule creates for an incident, alert, episode or maintenance event says in its topic, beside its name, where the record stands: its severity, state, Incident Commander and title, such as "Critical Incident · Acknowledged · Incident Commander: Jane Doe · Payment API latency spike". The names are your project's own: its severities, its states and the name of its primary incident role. An alert's topic names no commander, and a maintenance event's says its state and title. A title too long for the topic is cut short. OneUptime sets the topic before anybody joins the channel, and changes it a few seconds after one of these changes, once for changes made together; Slack notes each change in the channel. A topic someone sets in Slack is theirs: OneUptime leaves it as it is until it is cleared. A channel archived when its record is resolved keeps the topic it had. To leave the topic to people, turn off **Keep the channel topic up to date** under **More fields** in the rule's **Destination** step.
 
+### Descriptions in messages
+
+The message that announces a record carries its description, and so does the message that says the description was edited. When your descriptions are long, pick how much of them a rule posts: **Description in Messages**, under **More fields** in the rule's **Updates** step, or in its **Destination** step for a monitor's rule.
+
+| Choice | What the channel reads |
+| --- | --- |
+| **Full description** | All of it, as it is written in OneUptime. A new rule starts with it. |
+| **First lines** | The first 5 lines, up to 300 characters, and a link to the record's page, which has the rest. |
+| **No description** | Everything else in the message: the title, the severity, the state, who is on it and the buttons. |
+
+The choice is about the description and nothing else: the root cause and the remediation notes stay in the message, and buttons, reactions and threads work the same. When two rules post a record to the same channel, the channel gets the longer of the two. The record's page and its feed in OneUptime always have the whole description. Rules for SLOs and security cases have no such choice, as their messages carry no description.
+
+In a rule made through the API or with Terraform, the choice is `descriptionToPost`: `Full`, `FirstLines` or `None`. A rule without it posts the full description.
+
+To write a message in your own words, have a workflow post it when a record is created: see [Slack](/docs/workflows/components#slack). Such a message has no **Acknowledge** and **Resolve** buttons, so keep a rule for those.
+
 ### On-call messages
 
 At each hand-off, an on-call policy's channels hear who is on call, in one line:

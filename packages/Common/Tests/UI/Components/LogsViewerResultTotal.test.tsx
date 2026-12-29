@@ -199,6 +199,15 @@ function pageButtons(): Array<string> {
     });
 }
 
+// The page numbers and the gaps between and after them, as they are drawn.
+function pageSlots(): Array<string> {
+  return within(footer())
+    .queryAllByTestId(/^pagination-(page|ellipsis)-/)
+    .map((slot: HTMLElement): string => {
+      return slot.textContent || "";
+    });
+}
+
 function nextButton(): HTMLButtonElement {
   return within(footer()).getByTestId(
     "pagination-next-button",
@@ -223,7 +232,8 @@ describe("REGRESSION (#4202): the list endpoint's lower bound is never printed a
     expect(toolbarText()).not.toContain("101");
     expect(toolbarText()).not.toContain("Page 1 of 2");
     expect(footerSummary()).not.toContain("of 101");
-    expect(pageButtons()).toEqual([]);
+    // The page after this one exists, and nothing says which is the last.
+    expect(pageSlots()).toEqual(["1", "2", "…"]);
   });
 
   test("on page 2 the bound grows to 201, and still is not printed as a total", async () => {
@@ -238,7 +248,7 @@ describe("REGRESSION (#4202): the list endpoint's lower bound is never printed a
     expect(toolbarText()).not.toContain("201");
     expect(toolbarText()).not.toContain("Page 2 of 3");
     expect(footerSummary()).toBe("Showing 101-200+ logs");
-    expect(pageButtons()).toEqual([]);
+    expect(pageSlots()).toEqual(["1", "2", "3", "…"]);
   });
 
   /*
@@ -343,7 +353,7 @@ describe("an exact total", () => {
 });
 
 describe("a total still being counted", () => {
-  test("says so, and the footer pages forward with no 'of N' and no page numbers", async () => {
+  test("says so, and the footer has no 'of N' and no last page", async () => {
     const { onPageChange } = await renderViewer({
       logs: makeLogs(100),
       totalCount: 101,
@@ -356,7 +366,7 @@ describe("a total still being counted", () => {
     expect(toolbarPage()).toBe("Page 1");
 
     expect(footerSummary()).toBe("Showing 1-100+ logs");
-    expect(pageButtons()).toEqual([]);
+    expect(pageSlots()).toEqual(["1", "2", "…"]);
     expect(nextButton()).not.toBeDisabled();
 
     fireEvent.click(nextButton());
@@ -377,7 +387,7 @@ describe("a total still being counted", () => {
     });
 
     expect(footerSummary()).toBe("Showing 1-30 logs");
-    expect(pageButtons()).toEqual([]);
+    expect(pageSlots()).toEqual(["1"]);
     expect(nextButton()).toBeDisabled();
   });
 });
@@ -395,7 +405,7 @@ describe("a total that could not be counted", () => {
     expect(resultTotal()).toHaveTextContent(`100+ logs · ${TOO_MANY_TO_COUNT}`);
     expect(toolbarPage()).toBe("Page 1");
     expect(footerSummary()).toBe("Showing 1-100+ logs");
-    expect(pageButtons()).toEqual([]);
+    expect(pageSlots()).toEqual(["1", "2", "…"]);
     expect(nextButton()).not.toBeDisabled();
   });
 
@@ -509,7 +519,7 @@ describe("hasMore without a result total", () => {
     });
 
     expect(footerSummary()).toBe("Showing 1-100+ logs");
-    expect(pageButtons()).toEqual([]);
+    expect(pageSlots()).toEqual(["1", "2", "…"]);
     expect(nextButton()).not.toBeDisabled();
   });
 
@@ -526,7 +536,8 @@ describe("hasMore without a result total", () => {
     });
 
     expect(footerSummary()).toBe("No logs");
-    expect(pageButtons()).toEqual([]);
+    // The way back, and no page after it.
+    expect(pageSlots()).toEqual(["1", "…", "5"]);
     expect(nextButton()).toBeDisabled();
   });
 });

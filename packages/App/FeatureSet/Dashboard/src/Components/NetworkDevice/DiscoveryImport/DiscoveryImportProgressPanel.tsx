@@ -1,6 +1,7 @@
 import { getHandDrawnButtonStateClassName } from "Common/UI/Components/Button/ButtonStates";
 import AppLink from "../../AppLink/AppLink";
 import PageMap from "../../../Utils/PageMap";
+import { getWholeListRoute } from "../../../Utils/RememberingLists";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import Route from "Common/Types/API/Route";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -848,9 +849,7 @@ const DiscoveryImportProgressPanel: FunctionComponent<
             )}
             {progress.monitorsCreated + progress.monitorsAlreadyThere > 0 && (
               <AppLink
-                to={RouteUtil.populateRouteParams(
-                  RouteMap[PageMap.MONITORS] as Route,
-                )}
+                to={getWholeListRoute(PageMap.MONITORS)}
                 className="font-medium text-indigo-600 hover:text-indigo-700 hover:underline"
               >
                 {translator.translateText("View monitors") as string}

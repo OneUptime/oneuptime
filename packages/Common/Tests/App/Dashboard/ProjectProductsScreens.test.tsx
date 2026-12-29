@@ -958,7 +958,6 @@ describe("Home and Header Bell honor hidden products (#11666)", () => {
       { id: "incidentEpisodes" },
       { id: "alerts" },
       { id: "alertEpisodes" },
-      { id: "oncall" },
       { id: NOTIFICATION_SETUP_NUDGE_ITEM_ID },
       { id: "invitations" },
       { id: "trial" },

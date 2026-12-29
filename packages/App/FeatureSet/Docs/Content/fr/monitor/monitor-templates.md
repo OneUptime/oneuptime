@@ -12,7 +12,7 @@ Un modèle de moniteur est une configuration de moniteur enregistrée (un type, 
 
 ## Comment fonctionnent les modèles
 
-Un modèle ne surveille rien lui-même. Des moniteurs sont créés à partir de lui, ou liés à lui, et la page du modèle les liste comme **Moniteurs liés**. Quand vous modifiez le modèle, rien ne change sur ces moniteurs tant que vous ne synchronisez pas : chaque bouton de synchronisation copie une partie du modèle sur chaque moniteur lié, et les champs que vous protégez gardent la valeur propre à chaque moniteur.
+Un modèle ne surveille rien lui-même. Des moniteurs sont créés à partir de lui, ou liés à lui, et la page du modèle les liste comme **Moniteurs liés**. Quand vous modifiez le modèle, rien ne change sur ces moniteurs tant que vous ne synchronisez pas : chaque bouton de synchronisation copie une partie du modèle sur chaque moniteur lié. Ce qu'un moniteur surveille, comme son adresse, reste le sien, tout comme les champs que vous protégez.
 
 ```mermaid title="Un modèle et ses moniteurs liés"
 flowchart TB
@@ -56,7 +56,7 @@ Le modèle est ajouté à la liste. Ouvrez-le pour voir sa page, avec une carte 
 ## Créer des moniteurs à partir d'un modèle
 
 - **Nouveau moniteur.** Cliquez sur **Créer un moniteur** sur la ligne du modèle dans la liste, ou sur **Créer un moniteur à partir d'un modèle** sur sa page. **Créer un moniteur** s'ouvre avec le type et les réglages du modèle remplis ; changez ce dont vous avez besoin, puis créez-le. Le nouveau moniteur est lié au modèle.
-- **Moniteurs que vous avez déjà.** Dans **Moniteurs liés**, cliquez sur **Lier des moniteurs existants** et choisissez-les. Avec **Utiliser les critères et l'intervalle du modèle** activé, ils prennent les critères, l'intervalle et l'accord des sondes du modèle au moment où ils sont liés ; désactivé, ils gardent leurs réglages jusqu'à ce que vous synchronisiez. Un moniteur lié à un autre modèle passe à celui-ci.
+- **Moniteurs que vous avez déjà.** Dans **Moniteurs liés**, cliquez sur **Lier des moniteurs existants** et choisissez-les. Avec **Utiliser les critères et l'intervalle du modèle** activé, ils prennent les critères, l'intervalle et l'accord des sondes du modèle au moment où ils sont liés ; désactivé, ils gardent leurs réglages jusqu'à ce que vous synchronisiez. Dans les deux cas, chacun garde ce qu'il surveille, comme son adresse. Un moniteur lié à un autre modèle passe à celui-ci.
 
 Les valeurs définies sous **Valeurs par défaut des champs personnalisés** sont écrites sur chaque moniteur créé à partir du modèle, y compris les moniteurs que les règles d'import automatique et les politiques d'alerte créent à partir de lui.
 
@@ -66,16 +66,27 @@ Modifier un modèle ne change que le modèle. Pour copier une modification sur l
 
 | Bouton | Copie sur chaque moniteur lié | Laisse intact |
 | --- | --- | --- |
-| **Synchroniser les critères vers les moniteurs liés** | Les critères et les réglages d'étape, comme les destinations et les options de requête, sauf les champs protégés | L'intervalle de surveillance, l'accord minimum des sondes, le nom, la description, les étiquettes et les valeurs des champs personnalisés |
+| **Synchroniser les critères vers les moniteurs liés** | Les critères et les réglages d'étape, comme les en-têtes de requête et les délais d'expiration, sauf les champs protégés | Ce que chaque moniteur surveille, l'intervalle de surveillance, l'accord minimum des sondes, le nom, la description, les étiquettes et les valeurs des champs personnalisés |
 | **Synchroniser l'intervalle vers les moniteurs liés** | L'intervalle de surveillance et l'accord minimum des sondes | Les critères, le nom, la description, les étiquettes et les valeurs des champs personnalisés |
 | **Synchroniser les étiquettes vers les moniteurs liés** | Les étiquettes, et rien d'autre | Tout le reste |
 | **Synchroniser les champs personnalisés avec les moniteurs liés** | Les champs personnalisés pour lesquels le modèle a une valeur par défaut, à la place de ce que chaque moniteur avait | Les champs personnalisés que le modèle laisse vides, et tout le reste |
 
-Pour synchroniser un seul moniteur, cliquez sur **Synchroniser depuis le modèle** sur sa ligne dans **Moniteurs liés**. Cela copie les critères et les réglages d'étape (sauf les champs protégés), l'intervalle de surveillance, l'accord minimum des sondes et les étiquettes, et laisse intacts le nom, la description et les valeurs des champs personnalisés du moniteur. Pour déconnecter un moniteur, voir [Dissocier des moniteurs d'un modèle](#dissocier-des-moniteurs-dun-modèle).
+Pour synchroniser un seul moniteur, cliquez sur **Synchroniser depuis le modèle** sur sa ligne dans **Moniteurs liés**. Cela copie les critères et les réglages d'étape (sauf les champs protégés), l'intervalle de surveillance, l'accord minimum des sondes et les étiquettes, et laisse intacts ce que le moniteur surveille, son nom, sa description et les valeurs de ses champs personnalisés. Pour déconnecter un moniteur, voir [Dissocier des moniteurs d'un modèle](#dissocier-des-moniteurs-dun-modèle).
 
-Après une synchronisation, un résumé indique combien de moniteurs ont été mis à jour. **Synchronisé partiellement** signifie que certains moniteurs liés ont encore la configuration précédente, généralement parce que vos autorisations ne les couvrent pas.
+Ce qu'un moniteur surveille, c'est son adresse et son port, ou le domaine, la base de données, l'hôte ou le cluster dont il s'occupe. Dans la confirmation d'une synchronisation, **Conserver ce que chaque moniteur surveille** est activé ; désactivez-le pour copier aussi la cible du modèle sur les moniteurs, par exemple quand tous doivent vérifier une nouvelle adresse.
+
+Une synchronisation de tous les moniteurs liés s'exécute sur le serveur et montre sa progression : combien de moniteurs ont été mis à jour, combien étaient déjà à jour, ce qui a été exclu et pourquoi, et les incidents et alertes ouverts qu'elle a résolus. Fermer la boîte de dialogue ne l'arrête pas : la page du modèle montre une synchronisation encore en cours.
 
 Une synchronisation qui retire les critères à l'origine d'un incident ou d'une alerte ouverts les résout s'ils étaient configurés pour se résoudre automatiquement, car plus rien ne pourrait les résoudre une fois ces critères disparus : leur chronologie indique pourquoi, et le résumé indique combien ont été résolus. Une synchronisation qui garde les critères mais en retire l'incident ou l'alerte fait de même. Un incident ou une alerte reste ouvert tant que les critères du modèle le contiennent encore, et celui qui doit être résolu à la main vous est laissé. Modifier vous-même les critères d'un moniteur, dans le tableau de bord, par l'API ou avec Terraform, fait de même.
+
+### Voir quels moniteurs diffèrent
+
+Après une modification du modèle, ou des critères ou de l'intervalle propres à un moniteur, les deux diffèrent. OneUptime le dit jusqu'à ce qu'ils soient de nouveau identiques :
+
+- **Sur la page du modèle**, au-dessus de la carte des critères ou de l'intervalle : combien de moniteurs liés diffèrent, leurs noms quand il y en a cinq ou moins, et le bouton de synchronisation.
+- **Sur la page du moniteur**, au-dessus de ses critères sous **Critères** et au-dessus de son intervalle sous **Sondes et intervalle** : le nom du modèle et **Synchroniser depuis le modèle**, qui copie cette partie sur ce moniteur seulement.
+
+Un moniteur peut différer volontairement, donc rien ne change tant que vous ne synchronisez pas. Son nom, sa description, ses étiquettes, les valeurs de ses champs personnalisés et ce qu'il surveille ne comptent pas comme une différence.
 
 ## Déplacer des moniteurs vers un autre modèle
 
@@ -97,7 +108,7 @@ Laissez **Utiliser les critères et l'intervalle du modèle** activé, pour que 
 
 Ce que fait le déplacement :
 
-- Les critères, l'intervalle et l'accord des sondes des moniteurs sont remplacés par ceux du modèle. Les incidents et alertes ouverts que leurs anciens critères étaient configurés pour résoudre automatiquement sont résolus, et les nouveaux critères en ouvrent de nouveaux si le problème est toujours présent. Chaque moniteur Équipement réseau continue de surveiller son propre équipement, et chaque moniteur d'adresse ou d'URL continue de vérifier l'adresse de son propre équipement.
+- Les critères, l'intervalle et l'accord des sondes des moniteurs sont remplacés par ceux du modèle. Les incidents et alertes ouverts que leurs anciens critères étaient configurés pour résoudre automatiquement sont résolus, et les nouveaux critères en ouvrent de nouveaux si le problème est toujours présent. Chaque moniteur garde ce qu'il surveille, comme son adresse, sa base de données ou son équipement réseau.
 - Les noms, les descriptions, l'historique de statut, les étiquettes, les propriétaires, les valeurs des champs personnalisés et les liens vers les incidents restent inchangés.
 - Un moniteur qu'un import, une règle d'import automatique ou une politique d'alerte réseau a créé garde le modèle à partir duquel il a été créé. Cette règle ne le recrée jamais, et une politique d'alerte le libère : elle ne le supprime ni ne le remplace plus, et ne donne à son appareil aucun autre moniteur, même une fois la politique dirigée vers un autre modèle ou pendant qu'elle y déplace ses moniteurs.
 - Un équipement a un seul moniteur par modèle. Quand un équipement a déjà un moniteur créé pour lui à partir du nouveau modèle, son autre moniteur est exclu, et le changement nomme celui qui gêne : supprimez l'un des deux, puis déplacez de nouveau.
@@ -130,7 +141,7 @@ Pour déplacer plutôt les moniteurs vers un autre modèle, utilisez **Déplacer
 
 ## Garder des valeurs propres à chaque moniteur
 
-Une synchronisation des critères copie aussi les réglages d'étape comme les destinations, les en-têtes de requête et les délais d'expiration, sauf si vous protégez ces champs. Protégez un champ pour que chaque moniteur lié garde sa propre valeur.
+Une synchronisation des critères copie aussi les réglages d'étape comme les en-têtes de requête et les délais d'expiration, sauf si vous protégez ces champs. Protégez un champ pour que chaque moniteur lié garde sa propre valeur. Protégez aussi ce que les moniteurs surveillent, comme **Cible du moniteur**, quand aucune synchronisation ne doit jamais le remplacer.
 
 :::steps
 ### Ouvrir le modèle
@@ -167,7 +178,7 @@ Les options disponibles dépendent du type de moniteur. Elles comprennent les de
 - Les critères sont toujours synchronisés. Une synchronisation des critères seuls laisse intacts l'intervalle de surveillance, les étiquettes et les autres réglages au niveau du moniteur.
 - Les modèles existants n'ont aucune exclusion de champ tant que vous n'en configurez pas. Les moniteurs d'équipement réseau continuent de garder automatiquement leur propre liaison à l'équipement, et les moniteurs Ping, IP, Port et NTP qu'un import de la découverte réseau a créés pour des équipements continuent de vérifier l'adresse propre de chaque équipement. Les moniteurs Site web, API et Certificat SSL d'un tel import gardent l'adresse de chaque équipement comme hôte de leur URL et prennent le schéma, le port et le chemin du modèle.
 
-Pour les modèles à plusieurs étapes, les valeurs protégées sont associées par les ID d'étape. Des moniteurs à une seule étape créés indépendamment peuvent aussi recevoir un modèle à une seule étape. Si une étape protégée ne peut pas être associée, la synchronisation est refusée avant toute mise à jour de moniteur, pour qu'une étape nouvelle ou réordonnée ne puisse pas copier par accident la destination ou les identifiants d'une autre étape.
+Pour les modèles à plusieurs étapes, ce que chaque moniteur garde est associé par les ID d'étape. Des moniteurs à une seule étape créés indépendamment peuvent aussi recevoir un modèle à une seule étape. Un moniteur dont les étapes ne peuvent pas être associées reste tel quel, et la synchronisation le dit, pour qu'une étape nouvelle ou réordonnée ne puisse pas copier par accident la destination ou les identifiants d'une autre étape.
 
 > [!IMPORTANT]
 > Avant de changer le type de moniteur d'un modèle enregistré (avec **Modifier les valeurs par défaut du moniteur**), retirez dans **Modifier les critères** les exclusions qui ne s'appliquent pas au nouveau type. Toutes les exclusions d'un modèle doivent exister pour son type de moniteur.
@@ -195,6 +206,8 @@ Chaque étape de modèle accepte un tableau `doNotSyncFields` dans son objet `Mo
 
 Omettez le tableau ou mettez-le à `[]` pour synchroniser chaque réglage d'étape pris en charge. Les noms de champ non pris en charge et les champs qui ne s'appliquent pas au type de moniteur du modèle sont refusés. Le tableau du modèle commande la synchronisation ; de telles métadonnées sur un moniteur lié ne le remplacent pas.
 
+Une synchronisation par l'API (`POST /api/monitor-template/<template id>/sync-to-linked-monitors`, ou `/sync-to-monitor/<monitor id>` pour un seul moniteur) remplace aussi ce que les moniteurs surveillent, sauf si son corps contient `"keepOwnTargets": true`. Elle est refusée avant toute mise à jour de moniteur quand les étapes d'un moniteur ne peuvent pas être associées.
+
 :::details Noms de champ pour doNotSyncFields, par type de moniteur
 | Type de moniteur | Noms de champ |
 | --- | --- |
@@ -218,12 +231,16 @@ Les moniteurs d'infrastructure (Kubernetes, Conteneur Docker, Hôte, Conteneur P
 
 ## Dépannage
 
-:::details Une synchronisation indique « Synchronisé partiellement »
-Certains moniteurs liés n'ont pas été mis à jour, généralement parce que vos autorisations ne les couvrent pas. Demandez à quelqu'un qui peut mettre à jour chaque moniteur lié de relancer la synchronisation.
+:::details Un moniteur lié ne fait pas ce que dit son modèle, comme ouvrir un incident
+Le moniteur a encore les critères d'avant la modification du modèle. Sa page **Critères** le dit : cliquez-y sur **Synchroniser depuis le modèle**, ou synchronisez tous les moniteurs liés depuis la page du modèle.
 :::
 
-:::details Une synchronisation échoue avec « a template step cannot be matched to an existing monitor step »
-Un champ protégé n'a pas pu être associé à une étape de l'un des moniteurs, donc la synchronisation s'est arrêtée avant de changer l'un d'eux. Donnez aux étapes du modèle les mêmes ID que les étapes des moniteurs, ou utilisez un modèle à une seule étape avec des moniteurs à une seule étape.
+:::details Une synchronisation a exclu des moniteurs
+La boîte de dialogue nomme chacun d'eux et dit pourquoi, généralement parce que vos autorisations ne le couvrent pas. Demandez à quelqu'un qui peut mettre à jour chaque moniteur lié de relancer la synchronisation : ce qui est déjà à jour reste tel quel.
+:::
+
+:::details Une synchronisation exclut un moniteur avec « a template step cannot be matched to an existing monitor step »
+Le moniteur garde quelque chose qui lui est propre, et il n'a pas été possible de savoir à laquelle de ses étapes cela appartient, donc il est resté tel quel. Donnez aux étapes du modèle les mêmes ID que les étapes du moniteur, ou utilisez un modèle à une seule étape avec des moniteurs à une seule étape.
 :::
 
 :::details Les boutons de synchronisation sont grisés

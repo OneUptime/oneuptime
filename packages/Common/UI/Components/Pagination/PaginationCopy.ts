@@ -22,9 +22,13 @@ export const PaginationCopy: {
   goToPageNumber: string;
   pageOfPages: string;
   pagesInBetween: string;
+  laterPages: string;
   goToPage: string;
   pageNumber: string;
   goToPageDescription: string;
+  goToPageDescriptionMoreThan: string;
+  goToPageDescriptionUncounted: string;
+  goToLastPageHint: string;
   loading: string;
   showingRangeOfTotal: string;
   showingRange: string;
@@ -40,11 +44,20 @@ export const PaginationCopy: {
   pageOfPages: "Page {{page}} of {{total}}",
   // A collapsed gap in the page list, which opens the jump dialog.
   pagesInBetween: "Go to a page in between",
+  // The gap that ends the page list where nobody counted how far it goes.
+  laterPages: "Go to a later page",
   // The jump dialog's title and its button, and the hint on what opens it.
   goToPage: "Go to page",
   pageNumber: "Page number",
   goToPageDescription:
     "This list has {{count}} pages. Enter the one you want to see.",
+  // A list whose count stopped at its cap: "Showing 1-10 of 10,000+".
+  goToPageDescriptionMoreThan:
+    "This list has more than {{count}} pages. Enter the one you want to see.",
+  // A list that never counts, which can say nothing about its end.
+  goToPageDescriptionUncounted: "Enter the number of the page you want to see.",
+  // Under the box, where the bar has no last page to click.
+  goToLastPageHint: "A number past the end opens the last page.",
   loading: "Loading...",
   /*
    * The summary in a locale. English names the rows instead ("Showing 1-10

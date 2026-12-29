@@ -351,7 +351,7 @@ describe("REGRESSION (#4202): the traces explorer shows its total", () => {
 
     // Before the count lands, and after it fails: never "of 51".
     expect(footerSummary()).toBe("Showing 1-50+ spans");
-    expect(pageButtons()).toEqual([]);
+    expect(pageButtons()).toEqual(["1", "2"]);
 
     await act(async () => {
       heldCounts[0]!.reject(new HTTPErrorResponse(500, { message: "x" }, {}));
@@ -495,7 +495,7 @@ describe("when the total cannot be counted", () => {
       "50+ spans · Too many to count in time. Narrow the time range for an exact total.",
     );
     expect(footerSummary()).toBe("Showing 1-50+ spans");
-    expect(pageButtons()).toEqual([]);
+    expect(pageButtons()).toEqual(["1", "2"]);
     // Next still works off the list's own hasMore.
     expect(screen.getByTestId("pagination-next-button")).not.toBeDisabled();
   });

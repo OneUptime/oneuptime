@@ -44,12 +44,15 @@ const COPY: ActiveRecordsPageCopy = {
   },
 };
 
+const TABLE_ID: string = "active-alerts-table";
+
 const ActiveAlerts: FunctionComponent<CrossProjectPageProps> = (
   props: CrossProjectPageProps,
 ): ReactElement => {
   const views: ActiveRecordsViews<Alert> = useActiveRecordsViews<Alert>({
     kind: BellKind.Alerts,
     modelType: Alert,
+    tableId: TABLE_ID,
     copy: COPY,
   });
 
@@ -72,10 +75,10 @@ const ActiveAlerts: FunctionComponent<CrossProjectPageProps> = (
       <ModelTable<Alert>
         modelType={Alert}
         name="Active Alerts"
-        id="active-alerts-table"
-        userPreferencesKey="active-alerts-table"
+        id={TABLE_ID}
+        userPreferencesKey={TABLE_ID}
         saveFilterProps={{
-          tableId: "active-alerts-table",
+          tableId: TABLE_ID,
         }}
         isDeleteable={false}
         query={views.query}

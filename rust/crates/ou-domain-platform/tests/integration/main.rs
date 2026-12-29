@@ -159,6 +159,7 @@ mod stored_late_pg_ch;
 mod subscriber_confirmation_links_pg;
 mod subscriber_contacts_pg;
 mod subscriber_language_and_templates;
+mod subscriber_reports_pg;
 mod subscriber_resources_pg;
 mod team_subscriber_limits_pg;
 mod teams_app_package;
