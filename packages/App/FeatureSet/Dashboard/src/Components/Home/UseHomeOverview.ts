@@ -287,7 +287,6 @@ const useHomeOverview: (
    * must not re-fire the batch.
    */
   const ownerFilterKey: string = ownedBy ? ownedBy.toString() : "";
-  const isFilteredByOwner: boolean = ownerFilterKey !== "";
 
   /*
    * Keep only the active products that produce Home attention signals, in
