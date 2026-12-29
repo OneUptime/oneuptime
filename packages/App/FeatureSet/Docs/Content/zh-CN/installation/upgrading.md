@@ -276,6 +276,10 @@ OneUptime 发布频繁，次要版本也可能带有破坏性变更。请选择�
 | 使用 Helm 的 Kubernetes | `helm rollback my-oneuptime` | 数据库（保持较新版本的迁移 Job 留下的状态），以及每个持久卷。 | 当某个主要版本的说明要求这样做时：恢复你在升级前做的卷快照或 PostgreSQL 备份。 |
 | 使用 Helm 和 CloudNativePG 的 Kubernetes | `helm rollback my-oneuptime` | CloudNativePG 集群及其数据：chart 从不删除它的 `Cluster`。 | 当某个主要版本的说明要求这样做时：CloudNativePG 会把卷快照恢复为一个从该快照启动的新集群（`bootstrap.recovery`）。 |
 
+还不认识以下内容的版本会以不同的方式处理它们。请在回滚之前先处理好：
+
+- **只针对一个值班计划的覆盖**，在那样的版本中会适用于所有策略和所有值班计划：代班的人会收到不在岗者的全部呼叫，而被跳过且无人代班的人在覆盖结束前完全不会被呼叫。请在每个值班计划的 **覆盖** 中删除尚未结束的覆盖，仍然需要的请改为添加到策略上。
+
 #### 在 Docker Compose 上回滚
 
 ```bash

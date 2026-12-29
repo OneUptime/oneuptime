@@ -276,6 +276,10 @@ Revenir à la version que vous exécutiez avant une mise à niveau ramène le co
 | Kubernetes avec Helm | `helm rollback my-oneuptime` | La base de données, telle que l'a laissée le Job de migration de la version plus récente, et chaque volume persistant. | Quand les notes d'une version majeure le disent : restaurez l'instantané de volume ou la sauvegarde PostgreSQL faite avant la mise à niveau. |
 | Kubernetes avec Helm et CloudNativePG | `helm rollback my-oneuptime` | Le cluster CloudNativePG et ses données : le chart ne supprime jamais son `Cluster`. | Quand les notes d'une version majeure le disent : CloudNativePG restaure un instantané de volume sous la forme d'un nouveau cluster qui démarre à partir de celui-ci (`bootstrap.recovery`). |
 
+Une version qui ne connaît pas encore ce qui suit le traite autrement. Occupez-vous-en avant de revenir en arrière :
+
+- **Les remplacements sur un seul planning d'astreinte** y valent pour toutes les politiques et tous les plannings : la personne qui remplace reçoit toutes les alertes de la personne absente, et une personne sautée sans remplaçant n'est plus alertée du tout jusqu'à la fin du remplacement. Supprimez ceux qui ne sont pas terminés sous **Remplacements** dans chaque planning, et ajoutez plutôt sur une politique ceux dont vous avez encore besoin.
+
 #### Revenir en arrière sur Docker Compose
 
 ```bash

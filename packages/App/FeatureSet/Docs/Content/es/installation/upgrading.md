@@ -276,6 +276,10 @@ Volver a la versión que ejecutaba antes de una actualización devuelve el códi
 | Kubernetes con Helm | `helm rollback my-oneuptime` | La base de datos, tal como la dejó el Job de migración de la versión más reciente, y cada volumen persistente. | Cuando lo dicen las notas de una versión principal: restaure la instantánea de volumen o la copia de seguridad de PostgreSQL que hizo antes de la actualización. |
 | Kubernetes con Helm y CloudNativePG | `helm rollback my-oneuptime` | El clúster de CloudNativePG y sus datos: el chart nunca elimina su `Cluster`. | Cuando lo dicen las notas de una versión principal: CloudNativePG restaura una instantánea de volumen como un clúster nuevo que parte de ella (`bootstrap.recovery`). |
 
+Una versión que todavía no conoce lo siguiente lo trata de otra manera. Ocúpese de ello antes de volver atrás:
+
+- **Las sustituciones en una sola programación de guardia** valen allí para todas las políticas y programaciones: quien cubre recibe todos los avisos de la persona ausente, y una persona omitida sin nadie que la cubra no recibe ningún aviso hasta que termina la sustitución. Elimine las que no hayan terminado en **Sustituciones** de cada programación, y añada en una política las que aún necesite.
+
 #### Volver atrás en Docker Compose
 
 ```bash

@@ -276,6 +276,10 @@ Att gå tillbaka till versionen du körde före en uppgradering tar tillbaka One
 | Kubernetes med Helm | `helm rollback my-oneuptime` | Databasen, som den nyare versionens migrerings-Job lämnade den, och varje beständig volym. | När en huvudversions anteckningar säger det: återställ volymögonblicksbilden eller PostgreSQL-säkerhetskopian som du tog före uppgraderingen. |
 | Kubernetes med Helm och CloudNativePG | `helm rollback my-oneuptime` | CloudNativePG-klustret och dess data: charten tar aldrig bort sitt `Cluster`. | När en huvudversions anteckningar säger det: CloudNativePG återställer en volymögonblicksbild som ett nytt kluster som startar från den (`bootstrap.recovery`). |
 
+En version som ännu inte känner till följande hanterar det annorlunda. Ta hand om det innan du går tillbaka:
+
+- **Åsidosättningar på ett enda jourschema** gäller där för alla policyer och alla scheman: den som täcker upp får alla utlarmningar till den som är borta, och en person som hoppas över utan någon som täcker upp larmas inte alls förrän åsidosättningen slutar. Ta bort dem som inte har slutat än under **Åsidosättningar** i varje schema, och lägg i stället till dem du fortfarande behöver på en policy.
+
 #### Gå tillbaka på Docker Compose
 
 ```bash
