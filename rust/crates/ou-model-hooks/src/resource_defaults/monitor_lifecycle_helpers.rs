@@ -48,6 +48,13 @@ const RESERVED_CUSTOM_LOCAL_PARTS: &[&str] = &[
 pub(super) const MONITOR_TEMPLATE_RELATION_KEYS: &[&str] =
     &["monitorTemplateId", "monitorTemplate"];
 const NETWORK_DEVICE_KEYS: &[&str] = &["networkDeviceId", "networkDevice"];
+const AUTO_PROVISIONED_NETWORK_DEVICE_KEYS: &[&str] = &[
+    "autoProvisionedNetworkDeviceId",
+    "autoProvisionedNetworkDevice",
+];
+/// Exact Node error (`Utils/NetworkDevice/MonitorDeviceLink.ts`): a monitor OneUptime made for a
+/// network device keeps that device by provenance and cannot be tied to another device (`#21774`).
+const MONITOR_MADE_FOR_DEVICE_STAYS_ITS_OWN: &str = "An import, an auto import rule or an alert policy made this monitor for its network device, so it is that device's already. Its Network Device cannot be changed.";
 
 const PAUSE_FLAG_COLUMNS: &[&str] = &[
     "isArchived",
@@ -255,7 +262,14 @@ pub(super) fn stamp_create_provenance_and_tie_source(
     }
 
     let device_id = relation_id::read_consistent(data, NETWORK_DEVICE_KEYS, "Network Device")?;
+    let auto_provisioned_id =
+        relation_id::read_consistent(data, AUTO_PROVISIONED_NETWORK_DEVICE_KEYS, "Network Device")?;
     if device_id.is_some() {
+        if auto_provisioned_id.is_some() {
+            return Err(DbError::BadData(
+                MONITOR_MADE_FOR_DEVICE_STAYS_ITS_OWN.to_string(),
+            ));
+        }
         let source = network_device_tie_source_of_write(data, is_root);
         data.insert(
             "networkDeviceTieSource".to_string(),
@@ -409,6 +423,39 @@ pub(super) async fn apply_update_provenance_and_tie_source(
     }
 
     if is_written(&update_by.data, NETWORK_DEVICE_KEYS) {
+        let written_device_id =
+            relation_id::read_consistent(&update_by.data, NETWORK_DEVICE_KEYS, "Network Device")?;
+        if written_device_id.is_some() {
+            let written_auto_provisioned_id = relation_id::read_consistent(
+                &update_by.data,
+                AUTO_PROVISIONED_NETWORK_DEVICE_KEYS,
+                "Network Device",
+            )?;
+            if written_auto_provisioned_id.is_some() {
+                return Err(DbError::BadData(
+                    MONITOR_MADE_FOR_DEVICE_STAYS_ITS_OWN.to_string(),
+                ));
+            }
+            let mut select = Map::new();
+            select.insert("_id".to_string(), Value::Bool(true));
+            select.insert(
+                "autoProvisionedNetworkDeviceId".to_string(),
+                Value::Bool(true),
+            );
+            let tied = ctx
+                .service
+                .find_rows_and_hold_update_to_them(ctx.table, update_by, &select)
+                .await?;
+            if tied.iter().any(|row| {
+                row.get("autoProvisionedNetworkDeviceId")
+                    .and_then(relation_id::read)
+                    .is_some()
+            }) {
+                return Err(DbError::BadData(
+                    MONITOR_MADE_FOR_DEVICE_STAYS_ITS_OWN.to_string(),
+                ));
+            }
+        }
         let source = network_device_tie_source_of_write(&update_by.data, update_by.props.is_root);
         update_by.server_set_columns.insert(
             "networkDeviceTieSource".to_string(),

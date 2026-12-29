@@ -64,7 +64,9 @@ pub fn parse_if_mib_interfaces(varbinds: &[SnmpVarbind]) -> Vec<SnmpInterface> {
             interface_type: None,
             speed_in_bits_per_second: None,
             in_octets: None,
+            in_octets_counter_bits: None,
             out_octets: None,
+            out_octets_counter_bits: None,
             in_errors: None,
             out_errors: None,
             in_discards: None,
@@ -121,14 +123,34 @@ pub fn parse_if_mib_interfaces(varbinds: &[SnmpVarbind]) -> Vec<SnmpInterface> {
             }
             "1.3.6.1.2.1.2.2.1.7" => entry.is_administratively_up = vb.value.as_u64() == Some(1),
             "1.3.6.1.2.1.2.2.1.8" => entry.is_operationally_up = vb.value.as_u64() == Some(1),
-            "1.3.6.1.2.1.2.2.1.10" | "1.3.6.1.2.1.31.1.1.1.6" => {
-                if let Some(v) = vb.value.as_u64() {
-                    entry.in_octets = Some(v);
+            "1.3.6.1.2.1.2.2.1.10" => {
+                // 32-bit ifInOctets: never overwrite a 64-bit ifHCInOctets reading.
+                if entry.in_octets_counter_bits != Some(64) {
+                    if let Some(v) = vb.value.as_u64() {
+                        entry.in_octets = Some(v);
+                        entry.in_octets_counter_bits = Some(32);
+                    }
                 }
             }
-            "1.3.6.1.2.1.2.2.1.16" | "1.3.6.1.2.1.31.1.1.1.10" => {
+            "1.3.6.1.2.1.31.1.1.1.6" => {
+                if let Some(v) = vb.value.as_u64() {
+                    entry.in_octets = Some(v);
+                    entry.in_octets_counter_bits = Some(64);
+                }
+            }
+            "1.3.6.1.2.1.2.2.1.16" => {
+                // 32-bit ifOutOctets: never overwrite a 64-bit ifHCOutOctets reading.
+                if entry.out_octets_counter_bits != Some(64) {
+                    if let Some(v) = vb.value.as_u64() {
+                        entry.out_octets = Some(v);
+                        entry.out_octets_counter_bits = Some(32);
+                    }
+                }
+            }
+            "1.3.6.1.2.1.31.1.1.1.10" => {
                 if let Some(v) = vb.value.as_u64() {
                     entry.out_octets = Some(v);
+                    entry.out_octets_counter_bits = Some(64);
                 }
             }
             "1.3.6.1.2.1.2.2.1.13" => entry.in_discards = vb.value.as_u64(),
@@ -1734,11 +1756,14 @@ async fn read_system_info_and_engine_id(
     (sys, has_sys)
 }
 
-fn build_oid_responses(
+pub(super) fn build_oid_responses(
     config: &SnmpPollConfig,
     varbinds: &[SnmpVarbind],
     name_by_oid: &BTreeMap<String, String>,
 ) -> Vec<SnmpOidResponse> {
+    if config.oids.is_empty() {
+        return Vec::new();
+    }
     let requested_set: Vec<String> = config
         .oids
         .iter()
@@ -1746,7 +1771,7 @@ fn build_oid_responses(
         .collect();
     varbinds
         .iter()
-        .filter(|vb| requested_set.is_empty() || requested_set.contains(&vb.oid))
+        .filter(|vb| requested_set.contains(&vb.oid))
         .map(|vb| SnmpOidResponse {
             oid: vb.oid.clone(),
             name: name_by_oid.get(&vb.oid).cloned(),

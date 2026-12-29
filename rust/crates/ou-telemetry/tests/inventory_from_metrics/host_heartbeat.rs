@@ -160,7 +160,14 @@ async fn a_host_s_row_within_a_window(h: Harness) -> TestResult {
     }
 
     // Once the window has passed, the next batch is written, with all it says.
-    h.open_gates("host-last-seen", &id).await;
+    let gate_ns = ou_telemetry::inventory::heartbeat::HOST.namespace_for_columns(&[
+        "osType",
+        "hostArch",
+        "processCount",
+        "latestLoadAverage15m",
+        "readingsUpdatedAt",
+    ]);
+    h.open_gates(&gate_ns, &id).await;
     h.scrape(
         &[HOST[0], HOST[1], ("host.arch", "arm64")],
         &scrape(5.0, 150.0),
@@ -177,5 +184,129 @@ async fn a_host_s_row_within_a_window(h: Harness) -> TestResult {
             "{column}: {first} then {next}"
         );
     }
+    Ok(())
+}
+
+/// REGRESSION (#21766): A collector that sends system.* metrics and systemd.unit.state in two
+/// separate requests back-to-back must not have the second request dropped by the first request's
+/// throttle window — in either arrival order.
+#[tokio::test]
+async fn split_system_and_systemd_requests_are_both_written_without_dropping_either() -> TestResult
+{
+    on_each_server(split_system_and_systemd_requests).await
+}
+
+async fn split_system_and_systemd_requests(h: Harness) -> TestResult {
+    let now = Utc::now();
+    let gauge = |name: &str, points: &[(f64, &[(&str, &str)])]| {
+        let points: Vec<Value> = points
+            .iter()
+            .map(|(value, labels)| {
+                json!({
+                    "timeUnixNano": nanos(now), "asDouble": value,
+                    "attributes": attributes(labels),
+                })
+            })
+            .collect();
+        json!({ "name": name, "gauge": { "dataPoints": points } })
+    };
+    let of = |resource: &[(&str, &str)], metrics: Vec<Value>| {
+        json!({
+            "resource": { "attributes": attributes(resource) },
+            "scopeMetrics": [{ "scope": { "name": "hostmetrics" }, "metrics": metrics }],
+        })
+    };
+
+    // Host A: system metrics arrive first, systemd.unit.state arrives immediately after.
+    let host_a: &[(&str, &str)] = &[
+        ("host.name", "web-split-sys-first"),
+        ("os.type", "linux"),
+        ("host.arch", "amd64"),
+    ];
+    let sys_a = of(
+        host_a,
+        vec![
+            gauge(
+                "system.cpu.utilization",
+                &[(0.42, &[("cpu", "cpu0"), ("state", "user")])],
+            ),
+            gauge(
+                "system.memory.usage",
+                &[(2e9, &[("state", "used")]), (2e9, &[("state", "free")])],
+            ),
+        ],
+    );
+    let unit_a_attrs: Vec<(&str, &str)> = host_a
+        .iter()
+        .copied()
+        .chain([("systemd.unit.name", "nginx.service")])
+        .collect();
+    let unit_a = of(
+        &unit_a_attrs,
+        vec![gauge(
+            "systemd.unit.state",
+            &[(1.0, &[("systemd.unit.active_state", "failed")])],
+        )],
+    );
+    h.metrics(vec![sys_a]).await?;
+    h.metrics(vec![unit_a]).await?;
+
+    let row_a = h
+        .row(
+            r#"SELECT "latestCpuPercent"::float8 AS cpu, "latestMemoryPercent"::float8 AS memory,
+                      "failedSystemdUnitCount" AS failed, "failedSystemdUnits" AS units
+               FROM "Host" WHERE "projectId" = $1 AND "hostIdentifier" = 'web-split-sys-first'"#,
+        )
+        .await?;
+    says(
+        &row_a,
+        &json!({ "cpu": 42, "memory": 50, "failed": 1, "units": ["nginx.service"] }),
+    );
+
+    // Host B: systemd.unit.state arrives first, system metrics arrive immediately after.
+    let host_b: &[(&str, &str)] = &[
+        ("host.name", "web-split-unit-first"),
+        ("os.type", "linux"),
+        ("host.arch", "amd64"),
+    ];
+    let unit_b_attrs: Vec<(&str, &str)> = host_b
+        .iter()
+        .copied()
+        .chain([("systemd.unit.name", "postgres.service")])
+        .collect();
+    let unit_b = of(
+        &unit_b_attrs,
+        vec![gauge(
+            "systemd.unit.state",
+            &[(1.0, &[("systemd.unit.active_state", "failed")])],
+        )],
+    );
+    let sys_b = of(
+        host_b,
+        vec![
+            gauge(
+                "system.cpu.utilization",
+                &[(0.28, &[("cpu", "cpu0"), ("state", "user")])],
+            ),
+            gauge(
+                "system.memory.usage",
+                &[(3e9, &[("state", "used")]), (1e9, &[("state", "free")])],
+            ),
+        ],
+    );
+    h.metrics(vec![unit_b]).await?;
+    h.metrics(vec![sys_b]).await?;
+
+    let row_b = h
+        .row(
+            r#"SELECT "latestCpuPercent"::float8 AS cpu, "latestMemoryPercent"::float8 AS memory,
+                      "failedSystemdUnitCount" AS failed, "failedSystemdUnits" AS units
+               FROM "Host" WHERE "projectId" = $1 AND "hostIdentifier" = 'web-split-unit-first'"#,
+        )
+        .await?;
+    says(
+        &row_b,
+        &json!({ "cpu": 28, "memory": 75, "failed": 1, "units": ["postgres.service"] }),
+    );
     Ok(())
 }
