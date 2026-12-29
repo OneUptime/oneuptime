@@ -94,7 +94,8 @@
     "simple-plist": {
       "plist": "^5.0.1"
     },
-    "parse5": "^8.1.1"
+    "parse5": "^8.1.1",
+    "node-forge": "^1.6.0"
   },
   "private": true
 }
