@@ -70571,5 +70571,7 @@
   "Delivery Report Callback URL": "Delivery Report Callback URL",
   "Delivery Report Secret": "Delivery Report Secret",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.",
-  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports."
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.",
+  "Acknowledged By Actor Type": "Acknowledged By Actor Type",
+  "Acknowledged {{time}}": "Acknowledged {{time}}"
 }

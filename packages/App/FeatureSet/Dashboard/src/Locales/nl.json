@@ -2444,8 +2444,8 @@
   "Acknowledged because linked Incident {{incident}} was resolved.": "Bevestigd omdat het gekoppelde incident {{incident}} is opgelost.",
   "Acknowledged by Team": "Acknowledged by Team",
   "Acknowledged by Team ID": "Acknowledged by Team ID",
-  "Acknowledged by User": "Acknowledged by User",
-  "Acknowledged by User ID": "Acknowledged by User ID",
+  "Acknowledged by User": "Bevestigd door gebruiker",
+  "Acknowledged by User ID": "ID van gebruiker die bevestigde",
   "Acknowledged by user.": "Bevestigd door de gebruiker.",
   "Acknowledged messages": "Bevestigde berichten",
   "Acknowledged via API.": "Bevestigd via de API.",
@@ -70571,5 +70571,7 @@
   "Delivery Report Callback URL": "Callback-URL voor bezorgrapporten",
   "Delivery Report Secret": "Geheim voor bezorgrapporten",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "Vul dit HTTPS-eindpunt in bij uw AWS SNS-onderwerpabonnement voor SMS-bezorgstatusgebeurtenissen.",
-  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Vul dit webhook-eindpunt in bij uw Azure Event Grid-abonnement voor SMS-bezorgrapporten."
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Vul dit webhook-eindpunt in bij uw Azure Event Grid-abonnement voor SMS-bezorgrapporten.",
+  "Acknowledged By Actor Type": "Type van wie bevestigde",
+  "Acknowledged {{time}}": "Bevestigd op {{time}}"
 }

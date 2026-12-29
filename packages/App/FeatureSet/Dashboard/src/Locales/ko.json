@@ -2444,8 +2444,8 @@
   "Acknowledged because linked Incident {{incident}} was resolved.": "연결된 인시던트 {{incident}}이(가) 해결되어 인지되었습니다.",
   "Acknowledged by Team": "Acknowledged by Team",
   "Acknowledged by Team ID": "Acknowledged by Team ID",
-  "Acknowledged by User": "Acknowledged by User",
-  "Acknowledged by User ID": "Acknowledged by User ID",
+  "Acknowledged by User": "인지한 사용자",
+  "Acknowledged by User ID": "인지한 사용자 ID",
   "Acknowledged by user.": "사용자가 인지했습니다.",
   "Acknowledged messages": "확인된 메시지",
   "Acknowledged via API.": "API를 통해 인지되었습니다.",
@@ -70571,5 +70571,7 @@
   "Delivery Report Callback URL": "전송 보고서 콜백 URL",
   "Delivery Report Secret": "전송 보고서 비밀 키",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "SMS 전송 상태 이벤트를 받으려면 AWS SNS 주제 구독에 이 HTTPS 엔드포인트를 입력하세요.",
-  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "SMS 전송 보고서를 받으려면 Azure Event Grid 구독에 이 웹훅 엔드포인트를 입력하세요."
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "SMS 전송 보고서를 받으려면 Azure Event Grid 구독에 이 웹훅 엔드포인트를 입력하세요.",
+  "Acknowledged By Actor Type": "인지한 주체 유형",
+  "Acknowledged {{time}}": "{{time}}에 인지됨"
 }

@@ -2444,8 +2444,8 @@
   "Acknowledged because linked Incident {{incident}} was resolved.": "已確認，因為關聯事件 {{incident}} 已解決。",
   "Acknowledged by Team": "Acknowledged by Team",
   "Acknowledged by Team ID": "Acknowledged by Team ID",
-  "Acknowledged by User": "Acknowledged by User",
-  "Acknowledged by User ID": "Acknowledged by User ID",
+  "Acknowledged by User": "確認者",
+  "Acknowledged by User ID": "確認者使用者 ID",
   "Acknowledged by user.": "已由使用者確認。",
   "Acknowledged messages": "已確認訊息",
   "Acknowledged via API.": "已透過 API 確認。",
@@ -70571,5 +70571,7 @@
   "Delivery Report Callback URL": "送達報告回呼 URL",
   "Delivery Report Secret": "送達報告密鑰",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "請在用於接收簡訊送達狀態事件的 AWS SNS 主題訂閱中輸入此 HTTPS 端點。",
-  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "請在用於接收簡訊送達報告的 Azure Event Grid 訂閱中輸入此 Webhook 端點。"
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "請在用於接收簡訊送達報告的 Azure Event Grid 訂閱中輸入此 Webhook 端點。",
+  "Acknowledged By Actor Type": "確認者類型",
+  "Acknowledged {{time}}": "確認於 {{time}}"
 }

@@ -2444,8 +2444,8 @@
   "Acknowledged because linked Incident {{incident}} was resolved.": "Bekräftat eftersom den länkade incidenten {{incident}} löstes.",
   "Acknowledged by Team": "Acknowledged by Team",
   "Acknowledged by Team ID": "Acknowledged by Team ID",
-  "Acknowledged by User": "Acknowledged by User",
-  "Acknowledged by User ID": "Acknowledged by User ID",
+  "Acknowledged by User": "Bekräftad av användare",
+  "Acknowledged by User ID": "Id för användare som bekräftade",
   "Acknowledged by user.": "Bekräftad av användaren.",
   "Acknowledged messages": "Bekräftade meddelanden",
   "Acknowledged via API.": "Bekräftad via API:et.",
@@ -70571,5 +70571,7 @@
   "Delivery Report Callback URL": "Återuppringnings-URL för leveransrapporter",
   "Delivery Report Secret": "Hemlighet för leveransrapporter",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "Ange den här HTTPS-slutpunkten i din AWS SNS-ämnesprenumeration för händelser om SMS-leveransstatus.",
-  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Ange den här webhook-slutpunkten i din Azure Event Grid-prenumeration för SMS-leveransrapporter."
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Ange den här webhook-slutpunkten i din Azure Event Grid-prenumeration för SMS-leveransrapporter.",
+  "Acknowledged By Actor Type": "Typ av den som bekräftade",
+  "Acknowledged {{time}}": "Bekräftad {{time}}"
 }

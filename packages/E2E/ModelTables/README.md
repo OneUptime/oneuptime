@@ -18,7 +18,9 @@ The pages:
   screenshot of it: four alerts raised on monitors of the oneuptime-test
   cluster and linked to the cluster too, one created by hand about a
   database, one linked to nothing, and one raised on a standalone API
-  monitor with no linked resources;
+  monitor with no linked resources; two were acknowledged by a member
+  (`?data=long` gives one of them a long name), one by a script with an API
+  key, and the rest by nobody;
 - `/dashboard/<project>/monitors` - Monitors (status dots, labels, owners);
   with `?data=labels`, the Monitors list of issues #5187 and #5183: labels
   numbered the way that customer numbers theirs ("1.Category=Application",
@@ -82,6 +84,11 @@ The suite (`ModelTables.spec.ts`) measures in Chromium what jsdom cannot:
   breaks anyway); a row on a laptop keeps it to one line, ending in "...",
   the whole name under the pointer; a chip with a long monitor picked stays
   inside the bar on a phone, its words ending in "...";
+- the Alerts and Incidents lists say who acknowledged a record (#21627), in
+  a column where the table has room for one and under the state where it has
+  not, the first column to give way: every other column stays where it was
+  without it; the time is under the pointer; the Acknowledged By chip offers
+  the project's members in the colours the rows draw them in;
 - every row is 48px and its hairline, whatever it holds - text, pills,
   a label, avatars, a dash, the row's buttons, a drag grip - each part on
   the row's 24px line; a row's labels are listed one under another, as

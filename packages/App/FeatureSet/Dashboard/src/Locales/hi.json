@@ -2444,8 +2444,8 @@
   "Acknowledged because linked Incident {{incident}} was resolved.": "स्वीकार किया गया क्योंकि जुड़ी घटना {{incident}} सुलझा दी गई।",
   "Acknowledged by Team": "Acknowledged by Team",
   "Acknowledged by Team ID": "Acknowledged by Team ID",
-  "Acknowledged by User": "Acknowledged by User",
-  "Acknowledged by User ID": "Acknowledged by User ID",
+  "Acknowledged by User": "स्वीकार करने वाला उपयोगकर्ता",
+  "Acknowledged by User ID": "स्वीकार करने वाले उपयोगकर्ता की ID",
   "Acknowledged by user.": "उपयोगकर्ता द्वारा स्वीकार किया गया।",
   "Acknowledged messages": "स्वीकार किए गए संदेश",
   "Acknowledged via API.": "API के ज़रिए स्वीकार किया गया।",
@@ -70571,5 +70571,7 @@
   "Delivery Report Callback URL": "डिलीवरी रिपोर्ट कॉलबैक URL",
   "Delivery Report Secret": "डिलीवरी रिपोर्ट सीक्रेट",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "SMS डिलीवरी स्थिति इवेंट के लिए अपने AWS SNS विषय सदस्यता में यह HTTPS एंडपॉइंट दर्ज करें।",
-  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "SMS डिलीवरी रिपोर्ट के लिए अपनी Azure Event Grid सदस्यता में यह वेबहुक एंडपॉइंट दर्ज करें।"
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "SMS डिलीवरी रिपोर्ट के लिए अपनी Azure Event Grid सदस्यता में यह वेबहुक एंडपॉइंट दर्ज करें।",
+  "Acknowledged By Actor Type": "स्वीकार करने वाले का प्रकार",
+  "Acknowledged {{time}}": "{{time}} को स्वीकार किया गया"
 }

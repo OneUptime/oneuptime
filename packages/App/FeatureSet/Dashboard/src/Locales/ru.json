@@ -2444,8 +2444,8 @@
   "Acknowledged because linked Incident {{incident}} was resolved.": "Подтверждено, так как связанный инцидент {{incident}} устранён.",
   "Acknowledged by Team": "Acknowledged by Team",
   "Acknowledged by Team ID": "Acknowledged by Team ID",
-  "Acknowledged by User": "Acknowledged by User",
-  "Acknowledged by User ID": "Acknowledged by User ID",
+  "Acknowledged by User": "Подтвердил пользователь",
+  "Acknowledged by User ID": "ID подтвердившего пользователя",
   "Acknowledged by user.": "Подтверждён пользователем.",
   "Acknowledged messages": "Подтверждённые сообщения",
   "Acknowledged via API.": "Подтверждён через API.",
@@ -70571,5 +70571,7 @@
   "Delivery Report Callback URL": "URL обратного вызова для отчётов о доставке",
   "Delivery Report Secret": "Секрет отчётов о доставке",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "Укажите эту HTTPS-конечную точку в подписке на тему AWS SNS для событий статуса доставки SMS.",
-  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Укажите эту вебхук-конечную точку в подписке Azure Event Grid для отчётов о доставке SMS."
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Укажите эту вебхук-конечную точку в подписке Azure Event Grid для отчётов о доставке SMS.",
+  "Acknowledged By Actor Type": "Тип подтвердившего",
+  "Acknowledged {{time}}": "Подтверждено {{time}}"
 }
