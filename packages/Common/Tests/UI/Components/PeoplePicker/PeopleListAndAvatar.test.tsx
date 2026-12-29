@@ -69,6 +69,10 @@ const PROJECT_ID: string = "11111111-1111-4111-8111-111111111111";
 const ADA: string = "0000000e-0000-4000-8000-000000000001";
 const PLATFORM: string = "0000000b-0000-4000-8000-000000000001";
 
+// Tailwind's classes of a size, such as h-5 and w-5.
+const FIXED_HEIGHT: RegExp = /^h-[\d.]+$/;
+const WIDTH_OR_HEIGHT: RegExp = /^[hw]-/;
+
 describe("getPeopleInitials", () => {
   test("takes the first and last name's first letters", () => {
     expect(getPeopleInitials("Ada Byron Lovelace")).toBe("AL");
@@ -275,7 +279,7 @@ describe("PeopleAvatar", () => {
         expect(container.innerHTML).not.toContain("h-1/2");
         expect(
           Array.from(icon.classList).some((className: string): boolean => {
-            return /^h-[\d.]+$/.test(className);
+            return FIXED_HEIGHT.test(className);
           }),
         ).toBe(true);
       },
@@ -288,7 +292,7 @@ describe("PeopleAvatar", () => {
         return Array.from(
           container.querySelector(".rounded-full")!.classList,
         ).filter((className: string): boolean => {
-          return /^[hw]-/.test(className);
+          return WIDTH_OR_HEIGHT.test(className);
         });
       };
 
