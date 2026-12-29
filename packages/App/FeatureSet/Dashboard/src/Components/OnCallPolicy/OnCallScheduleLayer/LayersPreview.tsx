@@ -54,6 +54,7 @@ import ScheduleShiftUtil, {
   ScheduleCoverageStatus,
 } from "Common/Types/OnCallDutyPolicy/ScheduleShiftUtil";
 import ScheduleTimelineLayout from "Common/Types/OnCallDutyPolicy/ScheduleTimelineLayout";
+import ShiftSeamUtil from "Common/Types/OnCallDutyPolicy/ShiftSeamUtil";
 import UserOverrideUtil, {
   OverrideEventMeta,
   UserOverrideContext,
@@ -685,10 +686,15 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
      * the segment they are covering - and a shift only inherits metadata from
      * its first segment, so the merged block would silently lose the fact that
      * half of it is cover. See ScheduleShiftUtil.groupKeyByUserAndOverride.
+     *
+     * And on the minute, as the timeline, the emails and the phone read them
+     * (ShiftSeamUtil): the engine ends a shift one second before a layer above
+     * it takes over, and "Until 8:59 AM" was said of one that ends at 9:00.
      */
-    const shifts: Array<OnCallShift> = ScheduleShiftUtil.groupEventsIntoShifts(
-      events,
-      { groupKey: ScheduleShiftUtil.groupKeyByUserAndOverride },
+    const shifts: Array<OnCallShift> = ShiftSeamUtil.normalizeSeams(
+      ScheduleShiftUtil.groupEventsIntoShifts(events, {
+        groupKey: ScheduleShiftUtil.groupKeyByUserAndOverride,
+      }),
     );
 
     /*

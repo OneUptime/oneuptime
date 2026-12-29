@@ -334,6 +334,14 @@ pub async fn read_probe_self_checks(
             if let Some(egress) = obj.get("egress").filter(|v| !v.is_null()) {
                 item.insert("egress".to_string(), egress.clone());
             }
+            item.insert(
+                "internetAccessCheckEnabled".to_string(),
+                Value::Bool(
+                    obj.get("internetAccessCheckEnabled")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true),
+                ),
+            );
             replicas_with_sort.push((hostname, instance_id, Value::Object(item)));
         }
     }
@@ -680,6 +688,12 @@ mod tests {
                     "devicePollSlotsTotal": 20,
                     "devicePollSaturated": true
                 }).to_string(),
+                // Its internet check is turned off.
+                "rep-2": json!({
+                    "receivedAt": iso_from_ms(now_ms - 10_000),
+                    "hostname": "probe-2",
+                    "internetAccessCheckEnabled": false
+                }).to_string(),
                 "rep-stale": json!({"receivedAt": iso_from_ms(now_ms - 400_000), "hostname": "stale"}).to_string()
             }),
         )
@@ -698,7 +712,18 @@ mod tests {
             }
         }
         let checks = read_probe_self_checks(Some(&cache), pid, now_ms).await;
-        assert_eq!(checks["replicas"].as_array().map(Vec::len), Some(1));
+        let replicas = checks["replicas"].as_array().ok_or("replicas")?;
+        assert_eq!(replicas.len(), 2);
+        // Whether each checks its internet access: one that says nothing of it does.
+        assert_eq!(
+            replicas
+                .iter()
+                .map(|replica| replica["internetAccessCheckEnabled"].clone())
+                .collect::<Vec<_>>(),
+            [json!(true), json!(false)]
+        );
+        assert_eq!(replicas[0]["egress"], json!({ "ok": true }));
+        assert_eq!(replicas[1].get("egress"), None);
         assert_eq!(
             checks["disagreement"],
             json!({ "checkCount": 12, "failedCheckCount": 12, "monitorCount": 12, "failedPercent": 100 })

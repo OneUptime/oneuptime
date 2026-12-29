@@ -82,6 +82,7 @@ dnsConfig:
 probes:
   one:
     allowPrivateNetworkMonitors: true
+    internetAccessCheckEnabled: false
 webhooks:
   allowPrivateNetwork: true
 ```
@@ -94,6 +95,7 @@ webhooks:
 | `updateCheck.disabled` | Stopper det daglige tjek af nye udgivelser og sikkerhedsmeddelelser mod GitHubs API. Se [Opdaterings- og sikkerhedstjek](/docs/self-hosted/update-checks). |
 | `instanceCheckIn.disabled` | Stopper den daglige indtjekning hos `oneuptime.com` og tilmeldingsformularens tilbud om e-mails om nye udgivelser derfra. |
 | `dnsConfig.nameservers` | Udelader de offentlige resolvere, som sonder falder tilbage på, så hvert opslag bliver på din egen DNS. |
+| `probes.one.internetAccessCheckEnabled` | Stopper sonden i at spørge kendte websteder, f.eks. `google.com`, om den stadig når internettet: den rapporterer hvert fejlet tjek, som det er. På en [brugerdefineret sonde](/docs/probe/custom-probe) inde i det isolerede netværk sætter du `PROBE_INTERNET_ACCESS_CHECK_ENABLED=false`. |
 | `probes.one.allowPrivateNetworkMonitors`, `webhooks.allowPrivateNetwork` | Lader monitorer og webhooks nå private adresser, hvilket enhver adresse inde i det isolerede netværk er. Se [Adgang til privat netværk](/docs/self-hosted/private-network-access). |
 
 Til Enterprise Edition tilføjer du `type: enterprise-edition` under `image`. Installér derefter fra chartet i pakken:
@@ -149,6 +151,7 @@ Disse indstillinger i `config.env` slår hver forbindelse fra, som OneUptime opr
 ```bash title="config.env"
 DISABLE_UPDATE_CHECK=true
 DISABLE_INSTANCE_CHECK_IN=true
+GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false
 PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true
 ALLOW_PRIVATE_NETWORK_WEBHOOKS=true
 ```

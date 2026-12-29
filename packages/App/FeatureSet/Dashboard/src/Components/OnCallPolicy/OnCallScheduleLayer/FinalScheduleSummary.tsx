@@ -1,10 +1,13 @@
 import { ON_CALL_SECTION_LABEL_CLASS_NAME } from "../OnCallLabelClasses";
+import { endsInCoverageWindow } from "./CoverageWindow";
 import PersonColors, { getUserInitials } from "./LayerUserColors";
 import { usePersonColors } from "./PersonColorScope";
 import HandOffTimes from "./HandOffTimes";
 import OverrideScopePill from "./OverrideScopePill";
 import {
   formatDurationFromSeconds,
+  formatHandOffEnd,
+  formatHandOffInstant,
   formatHeadlineHandOffInstant,
   formatRelativeStart,
   formatShiftDuration,
@@ -60,13 +63,32 @@ export const SECTION_LABEL_CLASS_NAME: string =
   ON_CALL_SECTION_LABEL_CLASS_NAME;
 
 /*
+ * The person a headline card names: their picture level with their name,
+ * however many lines the card says under it - two in "Up next", one in "On
+ * call right now" - so that the two cards line up. A name with no line under
+ * it sits in the middle of its picture.
+ */
+export const HEADLINE_PERSON_CLASS_NAME: string =
+  "mt-2.5 flex items-start gap-3";
+export const HEADLINE_PERSON_WORDS_CLASS_NAME: string =
+  "flex min-h-[2.5rem] min-w-0 flex-col justify-center";
+
+/*
  * How far off the headline cards' hand-off is - "(1h left)", "(in 1
- * hour)" - kept whole: a phone broke it as "(in 1" / "hour)". It goes to
- * the next line as one piece, after a plain space, with no margin to
- * indent that line.
+ * hour)" - or how long the next shift lasts, "(lasts 7d)", kept whole: a
+ * phone broke it as "(in 1" / "hour)". It goes to the next line as one
+ * piece, after a plain space, with no margin to indent that line.
  */
 export const HEADLINE_RELATIVE_TIME_CLASS_NAME: string =
   "whitespace-nowrap text-gray-500";
+
+/*
+ * Said for a shift nobody is to take over in the weeks worked out: on its
+ * own where there is no next shift, and where the next shift's end would be.
+ */
+const NO_FURTHER_HAND_OFFS_SENTENCE: string = translationKey(
+  "No further hand-offs scheduled in the coming weeks.",
+);
 
 export const UPCOMING_HAND_OFFS_LIST_CLASS_NAME: string =
   "divide-y divide-gray-100 rounded-lg border border-gray-200 bg-white";
@@ -138,6 +160,12 @@ const FinalScheduleSummary: FunctionComponent<ComponentProps> = (
   const current: OnCallShift | null = props.coverage.current;
   const next: OnCallShift | null = props.coverage.next;
   const gaps: Array<CoverageGap> = props.coverage.gaps;
+
+  const hasKnownEnd: (shift: OnCallShift) => boolean = (
+    shift: OnCallShift,
+  ): boolean => {
+    return endsInCoverageWindow(shift, props.windowEnd);
+  };
 
   /*
    * Split the gaps into ones worth their own warning row and sub-minute slivers
@@ -405,33 +433,72 @@ const FinalScheduleSummary: FunctionComponent<ComponentProps> = (
           </span>
           {translator.translateText("On call right now")}
         </div>
-        <div className="mt-2.5 flex items-center gap-3">
+        <div className={HEADLINE_PERSON_CLASS_NAME}>
           {getAvatar(current.userId, "h-10 w-10 text-sm")}
-          <div className="min-w-0">
+          <div className={HEADLINE_PERSON_WORDS_CLASS_NAME}>
             <div className="truncate text-base font-semibold text-gray-900">
               {getName(current.userId)}
             </div>
-            <div className="text-xs text-gray-500">
-              {translator.translateTemplate("Until {{time}}", {
-                time: formatHeadlineHandOffInstant(
-                  current.end,
-                  props.timezone,
-                  props.now,
-                ),
-              })}{" "}
-              <span
-                className={HEADLINE_RELATIVE_TIME_CLASS_NAME}
-                data-testid="on-call-now-time-left"
-              >
-                {translator.translateTemplate("({{duration}} left)", {
-                  duration: formatShiftDuration(props.now, current.end),
-                })}
-              </span>
-            </div>
+            {/*
+             * With nobody to take over there is no "until": the card beside
+             * it says that no hand-off is scheduled.
+             */}
+            {hasKnownEnd(current) ? (
+              <div className="text-xs text-gray-500">
+                {translator.translateTemplate("Until {{time}}", {
+                  time: formatHeadlineHandOffInstant(
+                    current.end,
+                    props.timezone,
+                    props.now,
+                  ),
+                })}{" "}
+                <span
+                  className={HEADLINE_RELATIVE_TIME_CLASS_NAME}
+                  data-testid="on-call-now-time-left"
+                >
+                  {translator.translateTemplate("({{duration}} left)", {
+                    duration: formatShiftDuration(props.now, current.end),
+                  })}
+                </span>
+              </div>
+            ) : null}
           </div>
         </div>
         {getOverrideStrip(current, "on-call-now-override")}
       </div>
+    );
+  };
+
+  /*
+   * Until when the next shift runs and for how long (#16658), as the card
+   * beside it says it of the one under way. "Lasts" sets the length apart
+   * from that card's "4d 21h left", which counts from now.
+   */
+  const getNextShiftEnd: (shift: OnCallShift) => ReactElement = (
+    shift: OnCallShift,
+  ): ReactElement => {
+    if (!hasKnownEnd(shift)) {
+      return <>{translator.translateText(NO_FURTHER_HAND_OFFS_SENTENCE)}</>;
+    }
+
+    return (
+      <>
+        {translator.translateTemplate("Until {{time}}", {
+          time: formatHandOffEnd({
+            start: shift.start,
+            end: shift.end,
+            timezone: props.timezone,
+          }),
+        })}{" "}
+        <span
+          className={HEADLINE_RELATIVE_TIME_CLASS_NAME}
+          data-testid="up-next-lasts"
+        >
+          {translator.translateTemplate("(lasts {{duration}})", {
+            duration: formatShiftDuration(shift.start, shift.end),
+          })}
+        </span>
+      </>
     );
   };
 
@@ -443,9 +510,7 @@ const FinalScheduleSummary: FunctionComponent<ComponentProps> = (
             {translator.translateText("Up next")}
           </div>
           <div className="mt-2 text-sm text-gray-500">
-            {translator.translateText(
-              "No further hand-offs scheduled in the coming weeks.",
-            )}
+            {translator.translateText(NO_FURTHER_HAND_OFFS_SENTENCE)}
           </div>
         </div>
       );
@@ -456,9 +521,9 @@ const FinalScheduleSummary: FunctionComponent<ComponentProps> = (
         <div className={`${SECTION_LABEL_CLASS_NAME} text-gray-500`}>
           {translator.translateText("Up next")}
         </div>
-        <div className="mt-2.5 flex items-center gap-3">
+        <div className={HEADLINE_PERSON_CLASS_NAME}>
           {getAvatar(next.userId, "h-10 w-10 text-sm")}
-          <div className="min-w-0">
+          <div className={HEADLINE_PERSON_WORDS_CLASS_NAME}>
             <div className="truncate text-base font-semibold text-gray-900">
               {getName(next.userId)}
             </div>
@@ -477,6 +542,7 @@ const FinalScheduleSummary: FunctionComponent<ComponentProps> = (
                 ({formatRelativeStart(next.start, props.now)})
               </span>
             </div>
+            <div className="text-xs text-gray-500">{getNextShiftEnd(next)}</div>
           </div>
         </div>
         {getOverrideStrip(next, "up-next-override")}
@@ -653,6 +719,9 @@ const FinalScheduleSummary: FunctionComponent<ComponentProps> = (
           data-testid="upcoming-hand-offs"
         >
           {upcoming.map((shift: OnCallShift, index: number) => {
+            // The last hand-off there is says when it starts, and no more.
+            const isEndKnown: boolean = hasKnownEnd(shift);
+
             return (
               <li
                 key={`upcoming-${index}`}
@@ -664,19 +733,31 @@ const FinalScheduleSummary: FunctionComponent<ComponentProps> = (
                     {getName(shift.userId)}
                   </div>
                   <div className="mt-0.5 text-xs text-gray-500">
-                    <HandOffTimes
-                      start={shift.start}
-                      end={shift.end}
-                      timezone={props.timezone}
-                      now={props.now}
-                    />
+                    {isEndKnown ? (
+                      <HandOffTimes
+                        start={shift.start}
+                        end={shift.end}
+                        timezone={props.timezone}
+                        now={props.now}
+                      />
+                    ) : (
+                      translator.translateTemplate("Starts {{time}}", {
+                        time: formatHandOffInstant(
+                          shift.start,
+                          props.timezone,
+                          props.now,
+                        ),
+                      })
+                    )}
                   </div>
                   {getOverridePill(shift)}
                 </div>
                 <div className="flex flex-shrink-0 flex-col items-end gap-0.5">
-                  <span className="rounded-md bg-gray-50 px-2 py-0.5 text-[11px] font-medium text-gray-600 ring-1 ring-inset ring-gray-200">
-                    {formatShiftDuration(shift.start, shift.end)}
-                  </span>
+                  {isEndKnown ? (
+                    <span className="rounded-md bg-gray-50 px-2 py-0.5 text-[11px] font-medium text-gray-600 ring-1 ring-inset ring-gray-200">
+                      {formatShiftDuration(shift.start, shift.end)}
+                    </span>
+                  ) : null}
                   <span className="text-xs font-medium text-gray-500">
                     {formatRelativeStart(shift.start, props.now)}
                   </span>
