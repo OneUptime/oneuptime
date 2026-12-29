@@ -224,6 +224,12 @@ pub trait WorkflowStore: Send + Sync + Debug {
         now: DateTime<Utc>,
     ) -> Result<bool, WorkflowError>;
 
+    /// Notes on its workflow how the run `log` ended, for the workflow's owners to be told when it
+    /// starts failing and when it works again (`ou_workers::executors::workflow_failing`), if it
+    /// says how the workflow does ([`WorkflowLogRecord::end_that_counts`]). A store with no
+    /// database has nobody to tell.
+    async fn note_end_of_run(&self, _log: &WorkflowLogRecord) {}
+
     /// Records a verified incoming webhook delivery on the workflow row
     /// (`lastWebhookRequestAt = at`, clearing `lastWebhookError` / `lastWebhookErrorAt`,
     /// without bumping `updatedAt`).

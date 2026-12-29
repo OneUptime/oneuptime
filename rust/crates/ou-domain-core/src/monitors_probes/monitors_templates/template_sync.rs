@@ -2,7 +2,10 @@
 
 use super::super::*;
 use super::monitor_routes::{require_project_template, require_template_target_monitor};
-use crate::monitor_lifecycle::{lay_template_patch_over_monitor, template_fields_patch};
+use crate::monitor_lifecycle::{
+    asked_targets, lay_template_patch_over_monitor, template_fields_patch,
+};
+use ou_model_hooks::monitor_of_template::Targets;
 use ou_model_hooks::monitor_template_change::{
     stamp_policies_on_template, within_criteria_change, ResolvedRecords,
 };
@@ -17,26 +20,28 @@ const LINKED_TEMPLATE_FIELDS: [&str; 3] = [
 ];
 
 /// Reads `"autoProvisionedNetworkDeviceId"` from PostgreSQL `"Monitor"` when backed by Postgres,
-/// falling back to `mon.network_device_id` on in-memory stores.
-async fn lookup_auto_provisioned_device_id(
+/// falling back to `mon.network_device_id` on in-memory stores. One that cannot be read ends the
+/// sync: taken for none, a device's monitor would be written the template's address.
+pub(super) async fn lookup_auto_provisioned_device_id(
     state: &CoreDomainState,
     mon: &MonitorRecord,
-) -> Option<String> {
-    if let Some(pool) = state.store.pg_pool() {
-        let Ok(monitor_uuid) = Uuid::parse_str(&mon.id) else {
-            return None;
-        };
-        let res: Result<Option<Option<Uuid>>, sqlx::Error> = sqlx::query_scalar(
-            r#"SELECT "autoProvisionedNetworkDeviceId"
-               FROM "Monitor"
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(monitor_uuid)
-        .fetch_optional(pool)
-        .await;
-        return res.ok().flatten().flatten().map(|id| id.to_string());
-    }
-    mon.network_device_id.clone()
+) -> Result<Option<String>, DomainError> {
+    let Some(pool) = state.store.pg_pool() else {
+        return Ok(mon.network_device_id.clone());
+    };
+    let Ok(monitor_uuid) = Uuid::parse_str(&mon.id) else {
+        return Ok(None);
+    };
+    let device: Option<Option<Uuid>> = sqlx::query_scalar(
+        r#"SELECT "autoProvisionedNetworkDeviceId"
+           FROM "Monitor"
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(monitor_uuid)
+    .fetch_optional(pool)
+    .await
+    .map_err(|err| DomainError::Internal(format!("reading a monitor's device: {err}")))?;
+    Ok(device.flatten().map(|id| id.to_string()))
 }
 
 /// Writes each monitor's patch as the caller, all in one change of template, which the monitors'
@@ -152,6 +157,7 @@ pub(in super::super) async fn template_sync_linked(
     assert_credential_can_write(&props)?;
     assert_authenticated_project_principal(&props, &project_id)?;
     let fields = parse_template_sync_fields(&payload)?;
+    let targets = asked_targets(&payload);
     let mut tpl = require_project_template(&state, &props, &project_id, &tid).await?;
     let total_linked = tpl.linked_monitor_ids.len();
     let update = DatabaseRequestType::Update;
@@ -178,8 +184,9 @@ pub(in super::super) async fn template_sync_linked(
             if mon.project_id.eq_ignore_ascii_case(&project_id)
                 && reachable_updates.allows_monitor(&mon, &props, update)
             {
-                let provenance = lookup_auto_provisioned_device_id(&state, &mon).await;
-                let patch = template_fields_patch(&tpl, &mon, &fields, provenance.as_deref())?;
+                let provenance = lookup_auto_provisioned_device_id(&state, &mon).await?;
+                let patch =
+                    template_fields_patch(&tpl, &mon, &fields, provenance.as_deref(), targets)?;
                 if !patch.is_empty() {
                     writes.push((mon, patch));
                 }
@@ -237,6 +244,7 @@ pub(in super::super) async fn template_sync_one(
     assert_credential_can_write(&props)?;
     assert_authenticated_project_principal(&props, &project_id)?;
     let fields = parse_template_sync_fields(&payload)?;
+    let targets = asked_targets(&payload);
     let tpl = require_project_template(&state, &props, &project_id, &tid).await?;
     let update = DatabaseRequestType::Update;
     let mon = require_template_target_monitor(&state, &props, update, &project_id, &mid).await?;
@@ -247,8 +255,8 @@ pub(in super::super) async fn template_sync_one(
     {
         return Err(DomainError::BadData(MONITOR_NOT_LINKED_MESSAGE.to_string()));
     }
-    let provenance = lookup_auto_provisioned_device_id(&state, &mon).await;
-    let patch = template_fields_patch(&tpl, &mon, &fields, provenance.as_deref())?;
+    let provenance = lookup_auto_provisioned_device_id(&state, &mon).await?;
+    let patch = template_fields_patch(&tpl, &mon, &fields, provenance.as_deref(), targets)?;
     let mut out = Map::new();
     if !patch.is_empty() {
         let change = (
@@ -305,9 +313,15 @@ pub(in super::super) async fn template_link_monitor(
         patch.insert("monitorTemplateId".to_string(), json!(tid));
     }
     if apply_settings {
-        let provenance = lookup_auto_provisioned_device_id(&state, &mon).await;
-        let settings =
-            template_fields_patch(&tpl, &mon, &LINKED_TEMPLATE_FIELDS, provenance.as_deref())?;
+        let provenance = lookup_auto_provisioned_device_id(&state, &mon).await?;
+        // A monitor that comes to a template brings what it watches.
+        let settings = template_fields_patch(
+            &tpl,
+            &mon,
+            &LINKED_TEMPLATE_FIELDS,
+            provenance.as_deref(),
+            Targets::OfTheMonitor,
+        )?;
         patch.extend(settings);
     }
     if patch.is_empty() {

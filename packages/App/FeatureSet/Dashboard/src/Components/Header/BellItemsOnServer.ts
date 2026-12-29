@@ -8,11 +8,11 @@ import { ServerProductsOff } from "Common/Types/Product/ServerProducts";
  * THE BELL LEAVES OUT A PRODUCT SWITCHED OFF ON THE SERVER (#7478).
  *
  * The header's bell counts what is waiting in every project the person is
- * in: unacknowledged incidents, alerts and their episodes, the on-call
- * policies they are on duty for, and the setup their on-call duty still needs. While the
- * server's admin has switched one of those products off, its items are not
- * drawn - the pages they open say the product is off, and a count of an
- * off product is noise - as the menus, Home and Search leave it out.
+ * in: unacknowledged incidents, alerts and their episodes, and the setup
+ * their on-call duty still needs. While the server's admin has switched one
+ * of those products off, its items are not drawn - the pages they open say
+ * the product is off, and a count of an off product is noise - as the menus,
+ * Home and Search leave it out.
  * Invitations belong to no product and always show.
  */
 
@@ -26,7 +26,6 @@ export const BELL_ITEM_PRODUCTS: Readonly<Record<string, ProductKey>> = {
   [getForOthersItemId(BellKind.Alerts)]: ProductKey.Alerts,
   [BellKind.AlertEpisodes]: ProductKey.Alerts,
   [getForOthersItemId(BellKind.AlertEpisodes)]: ProductKey.Alerts,
-  oncall: ProductKey.OnCall,
   // How the person is reached when they are on duty: On-Call's setup.
   [NOTIFICATION_SETUP_NUDGE_ITEM_ID]: ProductKey.OnCall,
   // Product-gated attention signals (#11668).

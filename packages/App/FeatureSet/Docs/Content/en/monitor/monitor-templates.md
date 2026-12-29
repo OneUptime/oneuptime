@@ -12,7 +12,7 @@ A monitor template is a saved monitor configuration (a type, criteria, an interv
 
 ## How templates work
 
-A template does not watch anything itself. Monitors are created from it, or linked to it, and the template's page lists them as **Linked Monitors**. When you change the template, nothing changes on those monitors until you sync: each sync button copies one part of the template onto every linked monitor, and fields you protect keep each monitor's own value.
+A template does not watch anything itself. Monitors are created from it, or linked to it, and the template's page lists them as **Linked Monitors**. When you change the template, nothing changes on those monitors until you sync: each sync button copies one part of the template onto every linked monitor. What a monitor watches, such as its address, stays its own, and so do the fields you protect.
 
 ```mermaid title="A template and its linked monitors"
 flowchart TB
@@ -56,7 +56,7 @@ The template is added to the list. Open it to see its page, with a card for each
 ## Create monitors from a template
 
 - **New monitor.** Click **Create Monitor** on the template's row in the list, or **Create Monitor from Template** on its page. **Create Monitor** opens with the template's type and settings filled in; change anything you need, then create it. The new monitor is linked to the template.
-- **Monitors you already have.** In **Linked Monitors**, click **Link Existing Monitors** and pick them. With **Use the template's criteria and interval** on, they take the template's criteria, interval and probe agreement as they are linked; switched off, they keep their settings until you sync. A monitor linked to another template moves to this one.
+- **Monitors you already have.** In **Linked Monitors**, click **Link Existing Monitors** and pick them. With **Use the template's criteria and interval** on, they take the template's criteria, interval and probe agreement as they are linked; switched off, they keep their settings until you sync. Either way each keeps what it watches, such as its address. A monitor linked to another template moves to this one.
 
 Custom field values set under **Custom Field Defaults** are written onto every monitor created from the template, including monitors that auto-import rules and alert policies create from it.
 
@@ -66,16 +66,27 @@ Editing a template changes only the template. To copy a change onto the linked m
 
 | Button | Copies onto every linked monitor | Leaves alone |
 | --- | --- | --- |
-| **Sync Criteria to Linked Monitors** | The criteria and the step settings, such as destinations and request options, except protected fields | The monitoring interval, minimum probe agreement, name, description, labels and custom field values |
+| **Sync Criteria to Linked Monitors** | The criteria and the step settings, such as request headers and timeouts, except protected fields | What each monitor watches, the monitoring interval, minimum probe agreement, name, description, labels and custom field values |
 | **Sync Interval to Linked Monitors** | The monitoring interval and minimum probe agreement | The criteria, name, description, labels and custom field values |
 | **Sync Labels to Linked Monitors** | The labels, and nothing else | Everything else |
 | **Sync Custom Fields to Linked Monitors** | The custom fields the template has a default for, replacing what each monitor had | Custom fields the template leaves blank, and everything else |
 
-To sync one monitor, click **Sync from Template** on its row in **Linked Monitors**. That copies the criteria and step settings (except protected fields), the monitoring interval, minimum probe agreement and labels, and leaves the monitor's name, description and custom field values alone. To disconnect a monitor, see [Unlink monitors from a template](#unlink-monitors-from-a-template).
+To sync one monitor, click **Sync from Template** on its row in **Linked Monitors**. That copies the criteria and step settings (except protected fields), the monitoring interval, minimum probe agreement and labels, and leaves what the monitor watches, its name, description and custom field values alone. To disconnect a monitor, see [Unlink monitors from a template](#unlink-monitors-from-a-template).
 
-After a sync, a summary says how many monitors were updated. **Partially synced** means some linked monitors still have the previous configuration, usually because your permissions do not cover them.
+What a monitor watches is its address and port, or the domain, database, host or cluster it is about. In the confirmation of a sync, **Keep what each monitor watches** is switched on; switch it off to copy the template's onto the monitors as well, for example when all of them should check a new address.
+
+A sync of all linked monitors runs on the server and shows its progress: how many monitors were updated, how many were up to date already, what was left out and why, and the open incidents and alerts it resolved. Closing the dialog does not stop it: the template's page shows a sync that is still running.
 
 A sync that takes away the criteria behind an open incident or alert resolves it when it was set to resolve on its own, since nothing could resolve it once those criteria were gone: its timeline says why, and the summary says how many were resolved. A sync that keeps the criteria but takes the incident or alert out of it does the same. An incident or alert stays open while the template's criteria still have it, and one set to be resolved by hand is left to you. Editing a monitor's criteria yourself, in the Dashboard, through the API or with Terraform, does the same.
+
+### See which monitors differ
+
+After an edit of the template, or of a monitor's own criteria or interval, the two differ. OneUptime says so until they are the same again:
+
+- **On the template's page**, above the card of the criteria or of the interval: how many linked monitors differ, their names when they are five or fewer, and the sync button.
+- **On the monitor's page**, above its criteria under **Criteria** and above its interval under **Probes & Interval**: the name of the template, and **Sync from Template**, which copies that part to this monitor only.
+
+A monitor may differ on purpose, so nothing changes until you sync. Its name, description, labels, custom field values and what it watches count as no difference.
 
 ## Move monitors to another template
 
@@ -97,7 +108,7 @@ Leave **Use the template's criteria and interval** on, so each monitor takes the
 
 What the move does:
 
-- The monitors' criteria, interval and probe agreement are replaced by the template's. An open incident or alert their old criteria were set to resolve on their own is resolved, and the new criteria open a new one if the problem is still there. Each Network Device monitor keeps watching its own device, and each address or URL monitor keeps checking its own device's address.
+- The monitors' criteria, interval and probe agreement are replaced by the template's. An open incident or alert their old criteria were set to resolve on their own is resolved, and the new criteria open a new one if the problem is still there. Each monitor keeps what it watches, such as its address, its database or its network device.
 - Names, descriptions, status history, labels, owners, custom field values and incident links stay as they are.
 - A monitor that an import, an auto import rule or a network alert policy made keeps the template it was created from. That rule never makes it again, and an alert policy lets it go: it no longer deletes or replaces it, and gives its device no other monitor, even once the policy is pointed at another template or while it moves its monitors there.
 - A device has one monitor from each template. When a device already has a monitor made for it from the new template, its other monitor is left out, and the change names the one in the way: delete one of the two, then move again.
@@ -130,7 +141,7 @@ To move the monitors to another template instead, use **Move to Another Template
 
 ## Keep values specific to each monitor
 
-A criteria sync also copies step settings such as destinations, request headers, and timeouts unless you protect those fields. Protect a field to keep each linked monitor's own value for it.
+A criteria sync also copies step settings such as request headers and timeouts unless you protect those fields. Protect a field to keep each linked monitor's own value for it. Protect what the monitors watch too, such as **Monitor destination**, when no sync may ever replace it.
 
 :::steps
 ### Open the template
@@ -167,7 +178,7 @@ The available options depend on the monitor type. These include destinations and
 - Criteria always sync. Criteria-only sync leaves monitoring interval, labels, and other monitor-level settings alone.
 - Existing templates have no field exclusions until you configure them. Network Device monitors continue to retain their own device binding automatically, and the Ping, IP, Port and NTP monitors a network discovery import made for devices keep checking each device's own address. Its Website, API and SSL Certificate monitors keep each device's address as their URL's host and take the template's scheme, port and path.
 
-For templates with multiple steps, protected values are matched using the step IDs. Independently created single-step monitors can also receive a single-step template. If a protected step cannot be matched, the sync is rejected before any monitor updates, so a new or reordered step cannot accidentally copy another step's destination or credentials.
+For templates with multiple steps, what each monitor keeps is matched using the step IDs. Independently created single-step monitors can also receive a single-step template. A monitor whose steps cannot be matched is left as it is, and the sync says so: a new or reordered step cannot accidentally copy another step's destination or credentials.
 
 > [!IMPORTANT]
 > Before changing a saved template's monitor type (with **Edit Monitor Defaults**), clear exclusions that do not apply to the new type in **Edit Criteria**. A template's exclusions must all exist for its monitor type.
@@ -195,6 +206,8 @@ Each template step accepts a `doNotSyncFields` array in its `MonitorStep.value` 
 
 Omit the array or set it to `[]` to sync every supported step setting. Unsupported field names and fields that do not apply to the template's monitor type are rejected. The template's array controls sync; any such metadata on a linked monitor does not override it.
 
+A sync through the API (`POST /api/monitor-template/<template id>/sync-to-linked-monitors`, or `/sync-to-monitor/<monitor id>` for one monitor) replaces what the monitors watch as well, unless its body has `"keepOwnTargets": true`. It is rejected before any monitor is updated when a monitor's steps cannot be matched.
+
 :::details Field names for doNotSyncFields, by monitor type
 | Monitor type | Field names |
 | --- | --- |
@@ -218,12 +231,16 @@ Infrastructure monitors (Kubernetes, Docker Container, Host, Podman Container, P
 
 ## Troubleshooting
 
-:::details A sync says "Partially synced"
-Some linked monitors were not updated, usually because your permissions do not cover them. Ask someone who can update every linked monitor to run the sync again.
+:::details A linked monitor does not do what its template says, such as open an incident
+The monitor still has the criteria from before the template was edited. Its **Criteria** page says so: click **Sync from Template** there, or sync all linked monitors from the template's page.
 :::
 
-:::details A sync fails with "a template step cannot be matched to an existing monitor step"
-A protected field could not be matched to a step on one of the monitors, so the sync stopped before changing any of them. Give the template's steps the same IDs as the monitors' steps, or use a single-step template with single-step monitors.
+:::details A sync left monitors out
+The dialog names each one and says why, usually because your permissions do not cover it. Ask someone who can update every linked monitor to run the sync again: what is up to date already stays as it is.
+:::
+
+:::details A sync leaves a monitor out with "a template step cannot be matched to an existing monitor step"
+The monitor keeps something of its own, and which of its steps that belongs to could not be told, so it was left as it is. Give the template's steps the same IDs as the monitor's steps, or use a single-step template with single-step monitors.
 :::
 
 :::details The sync buttons are greyed out

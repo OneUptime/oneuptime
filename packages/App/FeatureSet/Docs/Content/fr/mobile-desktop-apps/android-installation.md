@@ -112,7 +112,12 @@ Android ouvre sa liste **Accès à « Ne pas déranger »**. Activez l'accès po
 Appuyez sur **Alarm Sound** sous l'interrupteur. En plus du son du téléphone, elle propose Klaxon, Siren, Digital alarm, Smoke alarm et Rising alarm, qui commence doucement et monte. Appuyez sur lecture à côté d'un son pour l'écouter. Une alerte critique joue au volume d'alarme du téléphone : gardez-le donc élevé.
 :::
 
-Seules les alertes d'astreinte sonnent malgré tout, et seulement celles des règles d'astreinte réglées sur **Alerte critique**, la valeur par défaut. Une règle sur **Standard** suit les réglages du téléphone quoi qu'indique l'interrupteur : vous pouvez ainsi être réveillé pour un incident critique et alerté discrètement pour un incident mineur. Envoyez une **Notification de test** téléphone en sourdine pour entendre ce que fera une alerte.
+Seules les alertes d'astreinte sonnent malgré tout, et seulement celles des règles d'astreinte réglées sur **Alerte critique**, la valeur par défaut. Une règle sur **Standard** suit les réglages du téléphone quoi qu'indique l'interrupteur : vous pouvez ainsi être réveillé pour un incident critique et alerté discrètement pour un incident mineur. Envoyez une **Notification de test** avec le téléphone en silencieux comme vous le mettez la nuit, pour entendre ce que fera une alerte.
+
+Dans les versions ultérieures à la 1.8.0, une alerte critique sonne comme une alarme : vous l'entendez donc aussi sur un téléphone en vibreur ou en silencieux. Jusqu'à la 1.8.0, elle ne sonne qu'à travers Ne pas déranger : mettez l'application à jour.
+
+> [!IMPORTANT]
+> Un téléphone Samsung ne joue aucun son de notification sur **Muet** ni sur **Vibreur** : aucune alerte ne sonne alors. Pour une nuit calme, laissez-le sur **Son** et activez **Ne pas déranger**, ou un mode comme Sommeil, en y autorisant les alarmes. L'écran **Settings** de l'application le signale tant que le téléphone est sur Muet ou sur Vibreur.
 
 ## Éviter que les alertes arrivent en retard
 
@@ -146,8 +151,11 @@ L'application n'a pas pu joindre `https://<your-oneuptime>/api/status`. Vérifie
 - Sur un OneUptime auto-hébergé, vérifiez que votre serveur joint son relais push : voir [Notifications push](/docs/self-hosted/push-notifications#accès-réseau).
 :::
 
-:::details Les alertes critiques restent muettes en Ne pas déranger
-Ouvrez **Settings** dans l'application : la ligne sous **Critical On-Call Alerts** indique ce qui manque. Le plus souvent, l'accès à Ne pas déranger n'a pas été autorisé : autorisez-le sous **Paramètres → Notifications → Accès à « Ne pas déranger »**, puis revenez à l'application. Si vous avez choisi un son d'alarme, le canal de notification de ce son doit lui aussi pouvoir outrepasser Ne pas déranger.
+:::details Les alertes critiques restent muettes sur un téléphone en silencieux
+- Mettez l'application à jour : jusqu'à la version 1.8.0, une alerte critique reste silencieuse sur un téléphone en vibreur ou en silencieux.
+- Ouvrez **Settings** dans l'application : les lignes sous **Critical On-Call Alerts** indiquent ce qui rend les alertes muettes et ouvrent le bon réglage. Souvent, l'accès à Ne pas déranger n'a pas été autorisé : autorisez-le sous **Paramètres → Notifications → Accès à « Ne pas déranger »**, puis revenez à l'application. Si vous avez choisi un son d'alarme, le canal de notification de ce son doit lui aussi pouvoir outrepasser Ne pas déranger.
+- Autorisez les alarmes dans Ne pas déranger, et dans chaque mode qui l'active.
+- Laissez un téléphone Samsung sur **Son**, pas sur **Muet** ni sur **Vibreur**.
 :::
 
 :::details « Application non installée » quand vous installez l'APK

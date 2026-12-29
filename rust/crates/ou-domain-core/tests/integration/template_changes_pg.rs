@@ -35,18 +35,18 @@ const MOVE_JOB: &str = "MonitorTemplate:RunTemplateChanges";
 
 /// A project whose rule "Cameras" gives the devices at 10.0.2.0/24 a monitor made from
 /// "Device Health", and that has a template "Camera Health" as well.
-struct Acme {
-    scene: Scene,
+pub(super) struct Acme {
+    pub(super) scene: Scene,
     service: Arc<PgService>,
-    owner: Person,
+    pub(super) owner: Person,
     probe: Uuid,
     device_health: Uuid,
     camera_health: Uuid,
-    cameras: Uuid,
+    pub(super) cameras: Uuid,
 }
 
 impl Acme {
-    async fn start(pool: PgPool) -> TestResult<Self> {
+    pub(super) async fn start(pool: PgPool) -> TestResult<Self> {
         let mut hooks = every_hook(&pool, SECRET)?;
         register_network_rule_hooks(&mut hooks)?;
         let service = service_with(&pool, SECRET, hooks);
@@ -217,7 +217,7 @@ impl Acme {
         .await
     }
 
-    async fn starts(&self, who: &Person, asked: Value) -> TestResult<String> {
+    pub(super) async fn starts(&self, who: &Person, asked: Value) -> TestResult<String> {
         let uri = "/api/monitor-template-change/start";
         let (status, answer) = self.scene.ask(who, Method::POST, uri, Some(asked)).await?;
         assert_eq!(status, StatusCode::OK, "{answer}");
@@ -228,7 +228,7 @@ impl Acme {
     }
 
     /// The job runs the change to its end, and whoever asked for it reads what came of it.
-    async fn runs(&self, who: &Person, change: &str) -> TestResult<Value> {
+    pub(super) async fn runs(&self, who: &Person, change: &str) -> TestResult<Value> {
         let change = self.runs_and_shows(who, change).await?;
         assert_eq!(change["status"], "Completed", "{change}");
         Ok(change)
@@ -334,8 +334,8 @@ impl Acme {
         .await?)
     }
 
-    /// A label of the project, which "Device Health" carries.
-    async fn label_of_device_health(&self) -> TestResult<Uuid> {
+    /// A label of the project.
+    pub(super) async fn label(&self) -> TestResult<Uuid> {
         let label = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color")
@@ -345,6 +345,12 @@ impl Acme {
         .bind(self.scene.project)
         .execute(&self.scene.pool)
         .await?;
+        Ok(label)
+    }
+
+    /// A label of the project, which "Device Health" carries.
+    async fn label_of_device_health(&self) -> TestResult<Uuid> {
+        let label = self.label().await?;
         sqlx::query(
             r#"INSERT INTO "MonitorTemplateLabel" ("monitorTemplateId", "labelId") VALUES ($1, $2)"#,
         )
@@ -356,7 +362,7 @@ impl Acme {
     }
 
     /// A team that holds `permission` for what carries `label`.
-    async fn team_for(&self, label: Uuid, permission: &str) -> TestResult<Uuid> {
+    pub(super) async fn team_for(&self, label: Uuid, permission: &str) -> TestResult<Uuid> {
         let team = self.scene.team(permission).await?;
         sqlx::query(
             r#"WITH "held" AS (
@@ -409,7 +415,7 @@ impl Acme {
 }
 
 /// The lines of a change about monitors that it did not move.
-fn not_moved(change: &Value) -> Vec<Value> {
+pub(super) fn not_moved(change: &Value) -> Vec<Value> {
     let mut lines = change["lines"].as_array().cloned().unwrap_or_default();
     lines.retain(|line| line["outcome"] != "changed");
     lines

@@ -54,6 +54,10 @@ use ou_db_pg::metadata::find_table;
 use ou_db_pg::DbError;
 use ou_jobs::lock::SharedLock;
 use ou_jobs::PgJobQueue;
+use ou_model_hooks::monitor_of_template::{
+    has_template_custom_field_defaults, intervals_differ, overlay_template_custom_fields,
+    steps_differ, Targets,
+};
 use ou_model_hooks::monitor_template_change::{
     stamp_policies_on_template, within_criteria_change, CriteriaReplacedBecause,
 };
@@ -67,6 +71,7 @@ use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use template_change_auth::{
     actor_can_read_template, left_out_or_failed, read_monitor_name_as_actor, CannotAct,
     TemplateChangeActor, MONITOR_UNREACHABLE_MESSAGE,
@@ -90,6 +95,19 @@ pub(super) const MAX_TEMPLATE_CHANGE_RESUMES: i32 = 3;
 /// How often a change looks for monitors its auto import rule made while it ran
 /// (`MAX_AUTO_IMPORT_RULE_APPEND_ROUNDS`).
 const MAX_RULE_APPEND_ROUNDS: u32 = 3;
+/// A change of at most this many monitors saves how far it got after each of them, a larger one
+/// every [`SAVED_EVERY`]: each save writes the lines of all monitors before it.
+const SAVED_AFTER_EACH: usize = 25;
+const SAVED_EVERY: Duration = Duration::from_secs(2);
+/// What a link brings of its template: labels, custom fields, name, description and owners stay
+/// the monitor's own.
+const LINKED_TEMPLATE_FIELDS: [&str; 3] = [
+    "monitorSteps",
+    "monitoringInterval",
+    "minimumProbeAgreement",
+];
+/// Why a sync leaves a monitor as it is (`MONITOR_NO_LONGER_LINKED`).
+const MONITOR_NO_LONGER_LINKED: &str = "Not linked to the template any more.";
 /// Why a monitor was not reached when the change failed (`MONITOR_NOT_REACHED_FAILED`).
 pub(super) const MONITOR_NOT_REACHED_FAILED: &str = "The change stopped before it finished.";
 /// Why an alert policy's change leaves a monitor as it is (`MONITOR_NO_LONGER_THE_POLICYS`).
@@ -424,6 +442,50 @@ pub(super) struct LoadedTemplate {
     pub(super) monitor_steps: Option<Value>,
     pub(super) monitoring_interval: Option<String>,
     pub(super) minimum_probe_agreement: Option<i32>,
+    pub(super) custom_fields: Option<Value>,
+    pub(super) label_ids: Vec<Uuid>,
+}
+
+/// What of its template a change writes to a monitor.
+#[derive(Debug, Clone)]
+pub(super) struct BroughtSettings {
+    /// The template's fields, as its sync routes name them.
+    pub(super) fields: Vec<String>,
+    pub(super) targets: Targets,
+    /// A sync reaches the monitors that are on the template, and links none.
+    pub(super) is_sync: bool,
+}
+
+impl BroughtSettings {
+    /// What the settings of a change ask for: a sync, a link with the template's settings, or a
+    /// link alone.
+    pub(super) fn of(settings: &Value) -> Option<Self> {
+        let Some(sync) = settings.get("sync").filter(|sync| sync.is_object()) else {
+            let brings = settings.get("applyTemplateSettings") == Some(&Value::Bool(true));
+            return brings.then(Self::of_a_link);
+        };
+        let fields = sync.get("fields").and_then(Value::as_array);
+        let fields = fields.into_iter().flatten().filter_map(Value::as_str);
+        let targets = if sync.get("keepOwnTargets") == Some(&Value::Bool(false)) {
+            Targets::OfTheTemplate
+        } else {
+            Targets::OfTheMonitor
+        };
+        Some(Self {
+            fields: fields.map(str::to_string).collect(),
+            targets,
+            is_sync: true,
+        })
+    }
+
+    /// A monitor that comes to a template brings what it watches.
+    pub(super) fn of_a_link() -> Self {
+        Self {
+            fields: LINKED_TEMPLATE_FIELDS.map(str::to_string).to_vec(),
+            targets: Targets::OfTheMonitor,
+            is_sync: false,
+        }
+    }
 }
 
 /// `MonitorTemplate:RunTemplateChanges` (`MonitorTemplateChangeRunner.runProjectChanges`): runs
@@ -529,7 +591,7 @@ struct ClaimedTemplateChange {
     template_id: Option<Uuid>,
     template_name_snapshot: Option<String>,
     kind: String,
-    apply_template_settings: bool,
+    brings: Option<BroughtSettings>,
     clear_template_settings: bool,
     delete_template_when_done: bool,
     target_ids: Vec<String>,
@@ -547,6 +609,10 @@ struct ClaimedTemplateChange {
 }
 
 impl ClaimedTemplateChange {
+    fn is_sync(&self) -> bool {
+        self.brings.as_ref().is_some_and(|brings| brings.is_sync)
+    }
+
     fn has_moved_every_monitor(&self) -> bool {
         let is_on_it = |line: &&Value| {
             let outcome = line.get("outcome").and_then(Value::as_str);
@@ -704,10 +770,6 @@ async fn claim_template_change_row(
         .unwrap_or("link")
         .trim()
         .to_ascii_lowercase();
-    let apply_template_settings = settings
-        .get("applyTemplateSettings")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
     let clear_template_settings = settings
         .get("clearTemplateSettings")
         .and_then(Value::as_bool)
@@ -750,7 +812,7 @@ async fn claim_template_change_row(
         template_id,
         template_name_snapshot,
         kind,
-        apply_template_settings,
+        brings: BroughtSettings::of(&settings),
         clear_template_settings,
         delete_template_when_done,
         target_ids,
@@ -810,7 +872,7 @@ async fn run_claimed_template_change(
             .template_name_snapshot
             .as_deref()
             .map(str::trim)
-            .filter(|s| !s.is_empty())
+            .filter(|name| !name.is_empty() && !run.is_sync())
         {
             Some(name) => format!(
                 "The template \"{name}\" was deleted, or you may no longer read it, so no monitor was linked to it. What was changed is kept."
@@ -827,12 +889,7 @@ async fn run_claimed_template_change(
         .or_else(|| run.template_name_snapshot.clone())
         .unwrap_or_default();
 
-    let flush_every = if run.target_ids.len() <= 25 {
-        1usize
-    } else {
-        10usize
-    };
-    let mut since_flush = 0usize;
+    let mut saved_at = Instant::now();
 
     while let Some(mid) = run.next_monitor(deps, &actor).await? {
         if run.processed_ids.contains(&mid.to_ascii_lowercase()) {
@@ -909,7 +966,7 @@ async fn run_claimed_template_change(
                 target_template_id: run.template_id,
                 template: loaded_template.as_ref(),
                 template_name: &effective_template_name,
-                apply_template_settings: run.apply_template_settings,
+                brings: run.brings.as_ref(),
                 clear_template_settings: run.clear_template_settings,
                 alert_policy_id: run.alert_policy_id,
             },
@@ -919,10 +976,8 @@ async fn run_claimed_template_change(
         run.lines.push(line);
         run.resolved_incidents = run.resolved_incidents.saturating_add(inc_res);
         run.resolved_alerts = run.resolved_alerts.saturating_add(alert_res);
-        since_flush += 1;
 
-        if since_flush >= flush_every {
-            since_flush = 0;
+        if run.target_ids.len() <= SAVED_AFTER_EACH || saved_at.elapsed() >= SAVED_EVERY {
             persist_template_change_progress(
                 &deps.pool,
                 change_id,
@@ -933,6 +988,7 @@ async fn run_claimed_template_change(
                 run.resolved_alerts,
             )
             .await?;
+            saved_at = Instant::now();
         }
     }
 
@@ -978,6 +1034,12 @@ async fn run_claimed_template_change(
         }
     }
 
+    if let Some(template_id) = run.template_id.filter(|_| run.is_sync()) {
+        if run.has_moved_every_monitor() {
+            stamp_policies_of_synced_template(&deps.pool, &run, template_id).await;
+        }
+    }
+
     if let (Some(policy_id), Some(template_id)) = (run.alert_policy_id, run.template_id) {
         // Every monitor of the policy moved, none left out: its fleet runs the template it names.
         if run.has_moved_every_monitor() {
@@ -1013,6 +1075,36 @@ async fn run_claimed_template_change(
     Ok(true)
 }
 
+/// Says on the alert policies of a template that their monitors run it as it is now, once a sync
+/// reached every monitor that is on it. What was asked for is done by then, so a failure is only
+/// logged.
+async fn stamp_policies_of_synced_template(
+    pool: &PgPool,
+    run: &ClaimedTemplateChange,
+    template_id: Uuid,
+) {
+    let synced = run.target_ids.iter();
+    let synced: Vec<Uuid> = synced.filter_map(|id| Uuid::parse_str(id).ok()).collect();
+    let is_left_out: Result<bool, sqlx::Error> = sqlx::query_scalar(
+        r#"SELECT EXISTS (SELECT 1 FROM "Monitor"
+               WHERE "monitorTemplateId" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
+                 AND NOT "_id" = ANY($3))"#,
+    )
+    .bind(template_id)
+    .bind(run.project_id)
+    .bind(synced)
+    .fetch_one(pool)
+    .await;
+    let stamped = match is_left_out {
+        Ok(true) => return,
+        Ok(false) => stamp_policies_on_template(pool, run.project_id, template_id, None).await,
+        Err(error) => Err(error),
+    };
+    if let Err(error) = stamped {
+        tracing::warn!(%template_id, %error, "could not say that a template's policies are synced");
+    }
+}
+
 pub(super) async fn load_monitor_template_for_worker(
     pool: &PgPool,
     project_id: Uuid,
@@ -1020,7 +1112,10 @@ pub(super) async fn load_monitor_template_for_worker(
 ) -> Result<Option<LoadedTemplate>, sqlx::Error> {
     let row = sqlx::query(
         r#"SELECT "_id", "templateName", "monitorType", "monitorSteps",
-                  "monitoringInterval", "minimumProbeAgreement"
+                  "monitoringInterval", "minimumProbeAgreement", "customFields",
+                  ARRAY(SELECT "labelId" FROM "MonitorTemplateLabel"
+                        WHERE "monitorTemplateId" = "MonitorTemplate"."_id"
+                        ORDER BY "labelId") AS "labelIds"
            FROM "MonitorTemplate"
            WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
     )
@@ -1044,6 +1139,8 @@ pub(super) async fn load_monitor_template_for_worker(
         monitor_steps: row.try_get("monitorSteps")?,
         monitoring_interval: row.try_get("monitoringInterval")?,
         minimum_probe_agreement: row.try_get("minimumProbeAgreement")?,
+        custom_fields: row.try_get("customFields")?,
+        label_ids: row.try_get("labelIds")?,
     }))
 }
 
@@ -1055,6 +1152,10 @@ struct LoadedMonitorForTemplate {
     monitor_type: String,
     current_template_id: Option<Uuid>,
     current_steps: Option<Value>,
+    current_interval: Option<String>,
+    current_probe_agreement: Option<i32>,
+    current_custom_fields: Option<Value>,
+    current_label_ids: Vec<Uuid>,
     auto_dev_id: Option<String>,
 }
 
@@ -1126,15 +1227,71 @@ async fn write_monitor_of_change(
     }
 }
 
-/// Links a monitor to a template (`MonitorTemplateService.linkMonitorOnce`). With the template's
-/// settings it takes its steps, its interval and its probe agreement, an empty one too, and nothing
-/// else: labels, custom fields, name, description and owners stay the monitor's own.
+/// What of `tpl` a change writes to a monitor, or why it writes nothing. A template that names no
+/// steps or no interval leaves the monitor its own; one that names no probe agreement says that
+/// all probes must agree. A sync leaves out what the monitor has already.
+fn patch_of_template(
+    tpl: &LoadedTemplate,
+    mon: &LoadedMonitorForTemplate,
+    brings: &BroughtSettings,
+) -> Result<Map<String, Value>, String> {
+    let writes = |differs: bool| differs || !brings.is_sync;
+    let mut patch = Map::new();
+    for field in &brings.fields {
+        let given = match (field.as_str(), &tpl.monitor_steps) {
+            ("monitorSteps", Some(tpl_steps)) => {
+                let effective_type = if !tpl.monitor_type.trim().is_empty() {
+                    tpl.monitor_type.as_str()
+                } else {
+                    mon.monitor_type.as_str()
+                };
+                let current = mon.current_steps.as_ref();
+                let given = worker_build_synced_steps(
+                    effective_type,
+                    tpl_steps,
+                    current,
+                    mon.auto_dev_id.as_deref(),
+                    brings.targets,
+                )?;
+                writes(steps_differ(given.clone(), current)).then_some(given)
+            }
+            ("monitoringInterval", _) => {
+                let given = tpl.monitoring_interval.as_deref();
+                let differs = intervals_differ(given, mon.current_interval.as_deref());
+                given.filter(|_| writes(differs)).map(Value::from)
+            }
+            ("minimumProbeAgreement", _) => {
+                let differs = tpl.minimum_probe_agreement != mon.current_probe_agreement;
+                writes(differs).then(|| json!(tpl.minimum_probe_agreement))
+            }
+            ("labels", _) => {
+                let differs = tpl.label_ids != mon.current_label_ids;
+                writes(differs).then(|| json!(tpl.label_ids))
+            }
+            ("customFields", _)
+                if has_template_custom_field_defaults(tpl.custom_fields.as_ref()) =>
+            {
+                let current = mon.current_custom_fields.as_ref();
+                let given = overlay_template_custom_fields(current, tpl.custom_fields.as_ref());
+                given.filter(|given| writes(Some(given) != current))
+            }
+            _ => None,
+        };
+        if let Some(given) = given {
+            patch.insert(field.clone(), given);
+        }
+    }
+    Ok(patch)
+}
+
+/// Links a monitor to a template (`MonitorTemplateService.linkMonitorOnce`), with what the change
+/// brings of the template's settings, or syncs one that is on it.
 async fn apply_link_template_to_monitor(
     deps: &ExecutorDeps,
     actor: &TemplateChangeActor,
     mon: LoadedMonitorForTemplate,
     template: Option<&LoadedTemplate>,
-    apply_template_settings: bool,
+    brings: Option<&BroughtSettings>,
     alert_policy_id: Option<Uuid>,
 ) -> (Value, u64, u64) {
     let Some(tpl) = template else {
@@ -1151,39 +1308,19 @@ async fn apply_link_template_to_monitor(
         return unwritten(&mon, "skipped", &reason);
     }
     let is_linked_already = mon.current_template_id == Some(tpl.id);
-    if is_linked_already && !apply_template_settings {
-        return unchanged(&mon);
+    if !is_linked_already && brings.is_some_and(|brings| brings.is_sync) {
+        return unwritten(&mon, "skipped", MONITOR_NO_LONGER_LINKED);
     }
-
-    let mut patch = Map::new();
+    let mut patch = match brings.map(|brings| patch_of_template(tpl, &mon, brings)) {
+        Some(Ok(patch)) => patch,
+        Some(Err(reason)) => return unwritten(&mon, "skipped", &reason),
+        None => Map::new(),
+    };
     if !is_linked_already {
         patch.insert("monitorTemplateId".to_string(), json!(tpl.id));
     }
-    if apply_template_settings {
-        if let Some(tpl_steps) = tpl.monitor_steps.as_ref() {
-            let effective_type = if !tpl.monitor_type.trim().is_empty() {
-                tpl.monitor_type.as_str()
-            } else {
-                mon.monitor_type.as_str()
-            };
-            match worker_build_synced_steps(
-                effective_type,
-                tpl_steps,
-                mon.current_steps.as_ref(),
-                mon.auto_dev_id.as_deref(),
-            ) {
-                Ok(merged) => patch.insert("monitorSteps".to_string(), merged),
-                Err(reason) => return unwritten(&mon, "skipped", &reason),
-            };
-        }
-        if let Some(interval) = &tpl.monitoring_interval {
-            patch.insert("monitoringInterval".to_string(), json!(interval));
-        }
-        // An empty one says that all probes must agree.
-        patch.insert(
-            "minimumProbeAgreement".to_string(),
-            json!(tpl.minimum_probe_agreement),
-        );
+    if patch.is_empty() {
+        return unchanged(&mon);
     }
     let because = if is_linked_already {
         CriteriaReplacedBecause::SyncedFromTemplate
@@ -1254,7 +1391,7 @@ pub(super) struct TemplateMonitorChangeInput<'a> {
     pub(super) target_template_id: Option<Uuid>,
     pub(super) template: Option<&'a LoadedTemplate>,
     pub(super) template_name: &'a str,
-    pub(super) apply_template_settings: bool,
+    pub(super) brings: Option<&'a BroughtSettings>,
     pub(super) clear_template_settings: bool,
     /// The alert policy whose monitors the change moves.
     pub(super) alert_policy_id: Option<Uuid>,
@@ -1304,7 +1441,7 @@ async fn process_single_monitor_in_template_change(
         target_template_id,
         template,
         template_name,
-        apply_template_settings,
+        brings,
         clear_template_settings,
         alert_policy_id,
     } = *input;
@@ -1369,7 +1506,10 @@ async fn process_single_monitor_in_template_change(
 
     let mon_row = match sqlx::query(
         r#"SELECT "_id", "name", "monitorType", "monitorTemplateId", "monitorSteps",
-                  "autoProvisionedNetworkDeviceId", "networkAlertPolicyId"
+                  "monitoringInterval", "minimumProbeAgreement", "customFields",
+                  "autoProvisionedNetworkDeviceId", "networkAlertPolicyId",
+                  ARRAY(SELECT "labelId" FROM "MonitorLabel"
+                        WHERE "monitorId" = "Monitor"."_id" ORDER BY "labelId") AS "labelIds"
            FROM "Monitor"
            WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
     )
@@ -1421,6 +1561,10 @@ async fn process_single_monitor_in_template_change(
             .try_get::<Option<Value>, _>("monitorSteps")
             .ok()
             .flatten(),
+        current_interval: mon_row.try_get("monitoringInterval").ok().flatten(),
+        current_probe_agreement: mon_row.try_get("minimumProbeAgreement").ok().flatten(),
+        current_custom_fields: mon_row.try_get("customFields").ok().flatten(),
+        current_label_ids: mon_row.try_get("labelIds").unwrap_or_default(),
         auto_dev_id: mon_row
             .try_get::<Option<Uuid>, _>("autoProvisionedNetworkDeviceId")
             .ok()
@@ -1435,15 +1579,7 @@ async fn process_single_monitor_in_template_change(
     }
 
     if kind == "link" {
-        apply_link_template_to_monitor(
-            deps,
-            actor,
-            mon,
-            template,
-            apply_template_settings,
-            alert_policy_id,
-        )
-        .await
+        apply_link_template_to_monitor(deps, actor, mon, template, brings, alert_policy_id).await
     } else {
         apply_unlink_template_from_monitor(
             deps,

@@ -96,6 +96,7 @@ OneUptime hängt `/v1/traces`, `/v1/metrics` und `/v1/logs` selbst an den Endpun
 | — | `openTelemetryExporter.existingSecret.name` | Ein eigenes Secret, das die Header enthält, sodass keine Pod-Spezifikation sie enthält |
 | `OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY` | `openTelemetryExporter.metricsTemporality` | `delta` für ein OneUptime-Projekt; leer, also laufende Summen, für Prometheus und die meisten anderen Backends |
 | `OPENTELEMETRY_TRACES_SAMPLE_RATIO` | `openTelemetryExporter.tracesSampleRatio` | Der Anteil der Anfragen, Jobs und geplanten Läufe, deren Traces gesendet werden, von `0` bis `1` |
+| `OPENTELEMETRY_WORKFLOW_ATTRIBUTES` | `openTelemetryExporter.workflowAttributes` | `true` nennt in den Metriken der Workflow-Ausführungen den Workflow, als `workflow.id` und `workflow.name` |
 | `OPENTELEMETRY_PROMETHEUS_PORT` | `metrics.prometheus.port` | Der Port des Prometheus-Endpunkts: siehe [Prometheus und Grafana](#prometheus-und-grafana) |
 
 ## Wohin senden
@@ -334,7 +335,7 @@ Die Warnung liest `up`, das Prometheus bei jedem Abruf aufzeichnet, daher hat ei
 
 Jede Metrik, die OneUptime über sich selbst aufzeichnet, nach dem, was sie misst. Die Namen sind die von OpenTelemetry; beim Abruf wird ein `.` zu einem `_`, wie unter [Prometheus und Grafana](#prometheus-und-grafana). Ein Zähler wächst nur: Lesen Sie seine Rate. Ein Histogramm zählt Werte in Buckets: Lesen Sie seine Perzentile. Ein Gauge und ein Up-Down-Zähler sind ein Wert, wie er gerade ist; im Format von Prometheus ist ein Up-Down-Zähler ein Gauge.
 
-Jedes Attribut enthält einen von wenigen Werten, etwa den Namen einer Warteschlange oder das Muster einer Route, nie eine Person oder einen Datensatz. Die Ausnahmen sind `oneuptime.telemetry.ingest.dropped.count`, die das Projekt und den Drop-Filter nennt, und die Benachrichtigungsmetriken, die einen benutzerdefinierten Kanal nennen. Jede Metrik trägt außerdem die eigenen Attribute des Dienstes: `service.name` und auf Kubernetes seinen Pod, Namespace und Knoten.
+Jedes Attribut enthält einen von wenigen Werten, etwa den Namen einer Warteschlange oder das Muster einer Route, nie eine Person oder einen Datensatz. Die Ausnahmen sind `oneuptime.telemetry.ingest.dropped.count`, die das Projekt und den Drop-Filter nennt, und die Benachrichtigungsmetriken, die einen benutzerdefinierten Kanal nennen. Solange `OPENTELEMETRY_WORKFLOW_ATTRIBUTES` auf `true` steht, nennen die Metriken der Workflow-Ausführungen auch den Workflow und enthalten so die Namen der Workflows aller Projekte auf diesem OneUptime, mit einer Reihe für jeden. Jede Metrik trägt außerdem die eigenen Attribute des Dienstes: `service.name` und auf Kubernetes seinen Pod, Namespace und Knoten.
 
 Eine Metrik erscheint, sobald OneUptime sie zum ersten Mal aufzeichnet: die einer Sonde nur in den Sonden und die eines Jobs, sobald ein Job läuft.
 
@@ -575,8 +576,8 @@ Dieses Release zeichnet auf: die verbundenen Seiten und was sie verfolgen, die A
 
 | Metrik | Typ | Einheit | Attribute | Was sie misst |
 | --- | --- | --- | --- | --- |
-| `oneuptime.workflow.run.count` | Zähler | `1` | `outcome`, `mode` | Workflow-Ausführungen, nach `outcome` und `mode` |
-| `oneuptime.workflow.run.duration` | Histogramm | `ms` | `outcome`, `mode` | Wie lange jede Ausführung dauerte |
+| `oneuptime.workflow.run.count` | Zähler | `1` | `outcome`, `mode`, `workflow.id`, `workflow.name` | Workflow-Ausführungen, nach `outcome` und `mode`, und nach Workflow, wenn das [eingeschaltet](#die-einstellungen) ist |
+| `oneuptime.workflow.run.duration` | Histogramm | `ms` | `outcome`, `mode`, `workflow.id`, `workflow.name` | Wie lange jede Ausführung dauerte |
 | `oneuptime.workflow.component.count` | Zähler | `1` | `workflow.component.id`, `outcome` | Ausgeführte Workflow-Komponenten, nach `workflow.component.id` und `outcome` |
 | `oneuptime.workflow.component.duration` | Histogramm | `ms` | `workflow.component.id`, `outcome` | Wie lange jede dauerte |
 | `oneuptime.runbook.execution.count` | Zähler | `1` | `outcome` | Runbook-Ausführungen, nach `outcome` |

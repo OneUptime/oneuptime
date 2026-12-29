@@ -121,7 +121,6 @@ describe("the bell", () => {
     { id: "alerts" },
     { id: "alertEpisodes" },
     { id: "incidentEpisodes" },
-    { id: "oncall" },
     { id: NOTIFICATION_SETUP_NUDGE_ITEM_ID },
     { id: "invitations" },
     { id: "trial" },
@@ -141,7 +140,6 @@ describe("the bell", () => {
     ).toEqual([
       "alerts",
       "alertEpisodes",
-      "oncall",
       NOTIFICATION_SETUP_NUDGE_ITEM_ID,
       "invitations",
       "trial",
@@ -152,14 +150,13 @@ describe("the bell", () => {
     expect(ids(getBellItemsOnServer(items, off([ProductKey.Alerts])))).toEqual([
       "incidents",
       "incidentEpisodes",
-      "oncall",
       NOTIFICATION_SETUP_NUDGE_ITEM_ID,
       "invitations",
       "trial",
     ]);
   });
 
-  test("with On-Call off, shows no duty and does not ask to finish its setup", () => {
+  test("with On-Call off, does not ask to finish its setup", () => {
     expect(ids(getBellItemsOnServer(items, off([ProductKey.OnCall])))).toEqual([
       "incidents",
       "alerts",

@@ -286,6 +286,40 @@ impl WorkspaceUpdateKind {
     }
 }
 
+/// How much of a record's description a rule's messages say, from the least to the most
+/// (`NotificationRuleDescription`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum DescriptionToPost {
+    /// Nothing of it. (`None`)
+    None,
+    /// Its first lines, with a link to all of it. (`FirstLines`)
+    FirstLines,
+    /// All of it, as every rule did before it could choose. (`Full`)
+    #[default]
+    Full,
+}
+
+impl DescriptionToPost {
+    /// Every choice, in the order a rule's form lists them.
+    pub const ALL: [Self; 3] = [Self::Full, Self::FirstLines, Self::None];
+
+    /// The choice as a rule's JSON holds it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "Full",
+            Self::FirstLines => "FirstLines",
+            Self::None => "None",
+        }
+    }
+
+    /// The choice `value` names in a rule's JSON.
+    pub fn from_value(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|choice| choice.as_str() == value)
+    }
+}
+
 /// The queue of the job that opens a new record's channels and posts its Created message
 /// (`QueueName.RecordCreatedFollowUp`).
 pub const RECORD_FOLLOW_UP_QUEUE: &str = "RecordCreatedFollowUp";
@@ -630,6 +664,15 @@ pub struct WorkspaceChannelToSkip {
     pub channel_id: String,
 }
 
+/// What a message that says its record's description says where rules ask for less of it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LessDescription {
+    /// With the first lines of the description, and a link to all of it.
+    pub first_lines: String,
+    /// Without the description.
+    pub none: String,
+}
+
 /// A message about a record (`WorkspaceMarkdownNotification`). Node's
 /// `sendWorkspaceNotification: false` is a message a caller does not post.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -639,6 +682,8 @@ pub struct WorkspaceMessage {
     pub record: WorkspaceRecord,
     /// What it says, in Markdown (`feedInfoInMarkdown`).
     pub markdown: String,
+    /// What it says with less of its record's description, if it says the description.
+    pub less_description: Option<LessDescription>,
     /// What its notification shows, as plain text (`notificationText`).
     pub notification_text: Option<String>,
     /// What a workspace is sent in place of `markdown` (`markdownByWorkspaceType`).
@@ -682,6 +727,7 @@ impl WorkspaceMessage {
         Self {
             record,
             markdown: markdown.into(),
+            less_description: None,
             notification_text: None,
             markdown_by_workspace_type: Vec::new(),
             mentions_by_workspace_type: Vec::new(),
@@ -698,6 +744,15 @@ impl WorkspaceMessage {
             announces_record: false,
             broadcast_in_thread: false,
             created_card_facts: None,
+        }
+    }
+
+    /// What it says, with as much of its record's description as `description`.
+    pub fn markdown_with(&self, description: DescriptionToPost) -> &str {
+        match (&self.less_description, description) {
+            (Some(less), DescriptionToPost::FirstLines) => &less.first_lines,
+            (Some(less), DescriptionToPost::None) => &less.none,
+            _ => &self.markdown,
         }
     }
 }
@@ -1594,5 +1649,31 @@ mod tests {
             .render_playbook_approval(&approval, &["en"])
             .await
             .is_none());
+    }
+
+    #[test]
+    fn a_message_says_as_much_of_a_description_as_it_is_asked_for() {
+        for choice in DescriptionToPost::ALL {
+            assert_eq!(DescriptionToPost::from_value(choice.as_str()), Some(choice));
+        }
+        assert_eq!(DescriptionToPost::from_value("full"), None);
+        // Of two rules that post in one channel, the one that asks for more is heard.
+        assert!(DescriptionToPost::Full > DescriptionToPost::FirstLines);
+        assert!(DescriptionToPost::FirstLines > DescriptionToPost::None);
+
+        let record = WorkspaceRecord::new("p1", WorkspaceEventType::Incident, "i1");
+        let mut message = WorkspaceMessage::new(record, "all of it");
+        let said = |message: &WorkspaceMessage| {
+            DescriptionToPost::ALL.map(|choice| message.markdown_with(choice).to_string())
+        };
+        assert_eq!(said(&message), ["all of it"; 3]);
+        message.less_description = Some(LessDescription {
+            first_lines: "its first lines".to_string(),
+            none: "none of it".to_string(),
+        });
+        assert_eq!(
+            said(&message),
+            ["all of it", "its first lines", "none of it"]
+        );
     }
 }

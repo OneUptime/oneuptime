@@ -288,12 +288,21 @@ pub(super) async fn resolve_created_state_ids(
     Ok(Some(ids))
 }
 
-/// Resolves unresolved state IDs (`ResolvedStateUtil.getUnresolvedStateIds`) for one project.
-pub(super) async fn resolve_unresolved_state_ids(
+/// The states of one project's incidents or alerts that are not resolved yet.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct OpenStates {
+    /// The one new records start in: nobody has picked them up.
+    pub(super) created: Vec<String>,
+    /// Those somebody moved a record to since.
+    pub(super) picked_up: Vec<String>,
+}
+
+/// Reads the [`OpenStates`] of a project, by the order it puts its own states in.
+pub(super) async fn resolve_open_states(
     service: &PgService,
     state_table: &str,
     project_id: &str,
-) -> Result<Vec<String>, DbError> {
+) -> Result<OpenStates, DbError> {
     let Some(definition) = state_order::state_list_of_table(state_table) else {
         return Err(DbError::Database(format!(
             "No state list definition for {state_table}"
@@ -326,16 +335,21 @@ pub(super) async fn resolve_unresolved_state_ids(
         .iter()
         .map(|r| state_order::to_state_list_row(definition, r))
         .collect();
-    let unresolved = state_order::sort_rows(&rows)
-        .into_iter()
-        .filter(|row| {
-            !row.id.is_empty()
-                && !row.has("isResolvedState")
-                && state_order::reached_built_in(definition, &rows, row) != Some("isResolvedState")
-        })
-        .map(|row| row.id)
-        .collect();
-    Ok(unresolved)
+    let mut open = OpenStates::default();
+    for row in state_order::sort_rows(&rows) {
+        if row.id.is_empty()
+            || row.has("isResolvedState")
+            || state_order::reached_built_in(definition, &rows, &row) == Some("isResolvedState")
+        {
+            continue;
+        }
+        if row.has("isCreatedState") {
+            open.created.push(row.id);
+        } else {
+            open.picked_up.push(row.id);
+        }
+    }
+    Ok(open)
 }
 
 /// Resolves in-progress scheduled maintenance state IDs (`ScheduledMaintenanceStartUtil.getInProgressStateIds`).

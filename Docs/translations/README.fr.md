@@ -45,57 +45,36 @@ Vous pouvez l'utiliser sur [OneUptime Cloud](https://oneuptime.com) ou l'exécut
 - **[Workflows et runbooks](https://oneuptime.com/docs/fr/workflows/index)** : Automatiser le travail répétitif, et connecter Jira, ServiceNow et les autres outils que votre équipe utilise déjà.
 - **[OneUptime AI](https://oneuptime.com/docs/fr/ai/ai-sre)** : Enquête sur les nouveaux incidents et les nouvelles alertes, et publie une analyse des causes racines sourcée. Quand vous activez la correction, il peut ouvrir une pull request avec un correctif que votre équipe relira.
 - **[API, CLI et Terraform](https://oneuptime.com/docs/fr/api-reference/api-reference)** : Automatiser OneUptime depuis vos scripts et votre CI, et gérer les moniteurs, les pages de statut et l'astreinte en tant que code.
-- **[Serveur MCP](https://oneuptime.com/docs/fr/ai/mcp-server)** (`https://oneuptime.com/mcp`) : Connectez Claude, Cursor, VS Code avec GitHub Copilot ou tout autre client du Model Context Protocol (MCP), et demandez-lui d'examiner un incident, d'interroger des logs et des traces, d'accuser réception d'une alerte ou de configurer un moniteur.
+- **[Serveur MCP](https://oneuptime.com/docs/fr/ai/mcp-server)** (`https://oneuptime.com/mcp`) : Connectez Claude, Cursor, VS Code ou tout client MCP pour analyser des incidents, interroger des logs et des traces ou gérer des moniteurs.
 
-Des guides pas à pas vous accompagnent dans une tâche du début à la fin, sur OneUptime Cloud ou sur votre propre serveur : [Savoir quand votre site web ou votre API tombe](https://oneuptime.com/docs/fr/guides/website-down), [Être alerté par appel, SMS ou push](https://oneuptime.com/docs/fr/guides/paging) et [Publier une page de statut](https://oneuptime.com/docs/fr/guides/status-page).
-
-Tout le reste se trouve dans la [documentation](https://oneuptime.com/docs/fr/introduction/getting-started).
+Guides : [Savoir quand votre site web ou votre API tombe](https://oneuptime.com/docs/fr/guides/website-down), [Être alerté par appel, SMS ou push](https://oneuptime.com/docs/fr/guides/paging) et [Publier une page de statut](https://oneuptime.com/docs/fr/guides/status-page). Tout le reste se trouve dans la [documentation](https://oneuptime.com/docs/fr/introduction/getting-started).
 
 ## Démarrer
 
 ### OneUptime Cloud
 
-[Inscrivez-vous](https://oneuptime.com/accounts/register) et créez un projet. Un projet ne nécessite aucune carte. Avec le forfait Free, surveiller un site web nécessite un moyen de paiement.
+[Inscrivez-vous](https://oneuptime.com/accounts/register) et créez un projet.
 
 ### Auto-héberger avec Docker Compose
 
-Il vous faut un serveur Linux avec au moins 8 Go de mémoire. Sur un nouveau serveur Ubuntu, Debian ou basé sur RHEL, une seule commande installe Docker, Git et Node.js là où ils manquent, demande l'adresse qu'on utilisera et démarre OneUptime :
+Sur un serveur Linux avec au moins 8 Go de mémoire, exécutez :
 
 ```bash
 curl -fsSL https://oneuptime.com/install.sh | bash
 ```
 
-Ou procédez étape par étape, avec Docker, Docker Compose, Git et Node.js installés. À l'étape 3, mettez à la place de `<your-address>` le nom de domaine ou l'adresse IP qu'on utilisera pour joindre OneUptime, sans `http://` : c'est `HOST` dans `config.env`. Ne gardez `localhost` que pour essayer OneUptime sur votre propre ordinateur.
-
-```bash
-# 1. Clone the release branch
-git clone --depth 1 --single-branch --branch release https://github.com/OneUptime/oneuptime.git
-cd oneuptime
-
-# 2. Create your config
-cp config.example.env config.env
-
-# 3. Set HOST to the address people will use
-sed -i.bak "s/^HOST=.*/HOST=<your-address>/" config.env && rm config.env.bak
-
-# 4. Start everything
-npm start
-```
-
-`npm start` vérifie le serveur, donne à chaque secret de `config.env` sa propre valeur aléatoire et démarre OneUptime. Quand `npm start` affiche **OneUptime is up!**, ouvrez `http://localhost`, ou l'adresse de votre serveur, et inscrivez-vous. Le premier compte devient l'administrateur de l'instance.
-
-Suivez ensuite le [Guide de l'auto-hébergement](https://oneuptime.com/docs/fr/installation/self-hosting-guide) à travers HTTPS, l'e-mail et les SMS, jusqu'à ce que OneUptime puisse vous alerter. Le [guide Docker Compose](https://oneuptime.com/docs/fr/installation/docker-compose) couvre la taille des serveurs, les sauvegardes et les mises à jour.
+L'installeur configure les prérequis, demande l'adresse de votre serveur et démarre OneUptime. Consultez le [Guide de l'auto-hébergement](https://oneuptime.com/docs/fr/installation/self-hosting-guide) et le [guide Docker Compose](https://oneuptime.com/docs/fr/installation/docker-compose) pour l'installation manuelle, HTTPS, l'e-mail, les sauvegardes et les mises à jour.
 
 ### Kubernetes avec Helm
 
-Pour la production à grande échelle, ou la haute disponibilité, installez le chart Helm. Réglez `host` sur le nom de domaine ou l'adresse IP par lesquels on joindra OneUptime :
+Pour la production ou la haute disponibilité, réglez `host` sur votre domaine ou adresse IP :
 
 ```bash
 helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install my-oneuptime oneuptime/oneuptime --set host=oneuptime.example.com
 ```
 
-Le [README du chart](/HelmChart/Public/oneuptime/README.md) couvre le stockage, HTTPS, les bases de données et les mises à niveau.
+Consultez le [README du chart](/HelmChart/Public/oneuptime/README.md) pour le stockage, HTTPS, les bases de données et les mises à niveau.
 
 ## Community et Enterprise
 

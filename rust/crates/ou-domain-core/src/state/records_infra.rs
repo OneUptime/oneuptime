@@ -167,6 +167,35 @@ pub struct MonitorTemplateChangeSettings {
     /// Whether to delete the template after unlinking completes.
     #[serde(default)]
     pub delete_template_when_done: bool,
+    /// What a sync writes: only monitors that are on the template get it, and none is linked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync: Option<MonitorTemplateSyncSettings>,
+}
+
+impl MonitorTemplateChangeSettings {
+    /// As a change stores them, and as its view gives them back.
+    pub fn as_json(&self) -> Value {
+        let mut settings = json!({
+            "kind": self.kind.to_ascii_lowercase(),
+            "applyTemplateSettings": self.apply_template_settings,
+            "clearTemplateSettings": self.clear_template_settings,
+            "deleteTemplateWhenDone": self.delete_template_when_done,
+        });
+        if let Some(sync) = &self.sync {
+            settings["sync"] = json!(sync);
+        }
+        settings
+    }
+}
+
+/// What a sync of a template writes to the monitors linked to it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorTemplateSyncSettings {
+    /// The fields of the template, as its sync routes name them.
+    pub fields: Vec<String>,
+    /// Whether each monitor goes on watching what it watches.
+    pub keep_own_targets: bool,
 }
 
 impl Default for MonitorTemplateChangeSettings {
@@ -176,6 +205,7 @@ impl Default for MonitorTemplateChangeSettings {
             apply_template_settings: false,
             clear_template_settings: false,
             delete_template_when_done: false,
+            sync: None,
         }
     }
 }

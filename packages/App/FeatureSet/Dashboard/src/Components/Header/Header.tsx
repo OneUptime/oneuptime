@@ -27,7 +27,7 @@ import {
   NotificationBell,
   NotificationItem,
 } from "Common/UI/Components/HeaderAlert/NotificationBell";
-import { APP_API_URL, BILLING_ENABLED, getAllEnvVars } from "Common/UI/Config";
+import { BILLING_ENABLED, getAllEnvVars } from "Common/UI/Config";
 import Navigation from "Common/UI/Utils/Navigation";
 import User from "Common/UI/Utils/User";
 import AIInsight from "Common/Models/DatabaseModels/AIInsight";
@@ -63,19 +63,12 @@ import React, {
 } from "react";
 import { useTranslation } from "react-i18next";
 import ProjectUtil from "Common/UI/Utils/Project";
-import OnCallDutyPolicyEscalationRuleUser from "Common/Models/DatabaseModels/OnCallDutyPolicyEscalationRuleUser";
-import OnCallDutyPolicyEscalationRuleTeam from "Common/Models/DatabaseModels/OnCallDutyPolicyEscalationRuleTeam";
-import OnCallDutyPolicyEscalationRuleSchedule from "Common/Models/DatabaseModels/OnCallDutyPolicyEscalationRuleSchedule";
-import HTTPResponse from "Common/Types/API/HTTPResponse";
-import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import SSOAuthorizationException from "Common/Types/Exception/SsoAuthorizationException";
 import { JSONObject } from "Common/Types/JSON";
-import API from "Common/UI/Utils/API/API";
-import OnCallDutyPolicy from "Common/Models/DatabaseModels/OnCallDutyPolicy";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
-import URL from "Common/Types/API/URL";
-import DatabaseBaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import OnCallLookupFailedLine from "./OnCallLookupFailedLine";
+import OnDutyPill from "./OnDutyPill";
+import useOnDutyPolicies, { OnDutyPoliciesState } from "./useOnDutyPolicies";
 import { getBellItemsOnServer } from "./BellItemsOnServer";
 import useProjectProducts from "../../Utils/ProjectProducts/UseProjectProducts";
 import { ProjectProductsState } from "../../Utils/ProjectProducts/ProjectProductsStore";
@@ -100,10 +93,9 @@ export interface ComponentProps {
   selectedProject: Project | null;
   paymentMethodsCount?: number | undefined;
   /*
-   * The header's on-call lookup is a plain API call, so it does not get
-   * ModelAPI's redirect on an SSO error. It reports one here instead, which
-   * lets the shell send the user to the project's SSO page whether or not
-   * billing is enabled.
+   * The open project was refused for want of its single sign-on: the shell
+   * sends the person to the project's SSO page, whether or not billing is
+   * enabled.
    */
   onSsoAuthorizationRequired?: (() => void) | undefined;
 }
@@ -162,22 +154,16 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
       }
     }, []);
 
+  // The on-call policies that would page the person right now, in any project.
+  const onDutyPolicies: OnDutyPoliciesState = useOnDutyPolicies();
+
   /*
-   * Why the policies the person is on duty for could not be read
-   * (API.getFriendlyMessage). Said quietly in the bell, with Try again: it
-   * was a dialog over whatever page they were on, for a lookup they never
-   * asked for (#9120).
+   * Off on the server, On-Call pages nobody. A project that only hides it
+   * does not change that the person is on duty, there or in another one.
    */
-  const [onCallDutyPolicyFetchError, setOnCallDutyPolicyFetchError] = useState<
-    string | null
-  >(null);
-
-  // Bumped by Try again: the lookup below runs again.
-  const [onCallLookupCount, setOnCallLookupCount] = useState<number>(0);
-
-  const [currentOnCallPolicies, setCurrentOnCallPolicies] = useState<
-    Array<OnCallDutyPolicy>
-  >([]);
+  const isOnCallOffOnServer: boolean = Boolean(
+    products.answer.offOnServer?.[ProductKey.OnCall],
+  );
 
   const currentProjectId: string | undefined =
     ProjectUtil.getCurrentProjectId()?.toString();
@@ -468,149 +454,20 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
       projectId: currentProjectId || null,
     });
 
+  /*
+   * The open project asks for its single sign-on. Its products, which every
+   * page of it asks for (ProjectProductsStore), were refused for want of it:
+   * the shell sends the person to sign in, whether or not billing is on.
+   */
+  const isSsoSignInAwaited: boolean = SSOAuthorizationException.isException(
+    products.error || "",
+  );
+
   useEffect(() => {
-    let isCancelled: boolean = false;
-
-    setCurrentOnCallPolicies([]);
-    setOnCallDutyPolicyFetchError(null);
-
-    const fetchCurrentOnCallDutyPolicies: PromiseVoidFunction =
-      async (): Promise<void> => {
-        try {
-          if (currentProjectId) {
-            const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
-              await API.get<JSONObject>({
-                url: URL.fromString(APP_API_URL.toString()).addRoute(
-                  `/${
-                    new OnCallDutyPolicy().crudApiPath
-                  }/current-on-duty-escalation-policies`,
-                ),
-                data: {},
-                headers: ModelAPI.getCommonHeaders(),
-              });
-
-            if (response.isFailure()) {
-              throw response;
-            }
-
-            if (isCancelled) {
-              return;
-            }
-
-            const result: JSONObject = response.jsonData as JSONObject;
-
-            const escalationRulesByUser: Array<OnCallDutyPolicyEscalationRuleUser> =
-              DatabaseBaseModel.fromJSONArray(
-                result["escalationRulesByUser"] as Array<JSONObject>,
-                OnCallDutyPolicyEscalationRuleUser,
-              ) as Array<OnCallDutyPolicyEscalationRuleUser>;
-
-            const escalationRulesByTeam: Array<OnCallDutyPolicyEscalationRuleTeam> =
-              DatabaseBaseModel.fromJSONArray(
-                result["escalationRulesByTeam"] as Array<JSONObject>,
-                OnCallDutyPolicyEscalationRuleTeam,
-              ) as Array<OnCallDutyPolicyEscalationRuleTeam>;
-
-            const escalationRulesBySchedule: Array<OnCallDutyPolicyEscalationRuleSchedule> =
-              DatabaseBaseModel.fromJSONArray(
-                result["escalationRulesBySchedule"] as Array<JSONObject>,
-                OnCallDutyPolicyEscalationRuleSchedule,
-              ) as Array<OnCallDutyPolicyEscalationRuleSchedule>;
-
-            // now get the current on call schedules from escalationRulesBySchedule
-            const currentOnCallPolicies: Array<OnCallDutyPolicy> = [];
-
-            for (const escalationRule of escalationRulesBySchedule) {
-              const onCallPolicy: OnCallDutyPolicy | undefined =
-                escalationRule.onCallDutyPolicy;
-
-              if (onCallPolicy) {
-                // check if the onCallPolicy is already in the currentOnCallSchedules
-                const onCallPolicyIndex: number =
-                  currentOnCallPolicies.findIndex(
-                    (schedule: OnCallDutyPolicy) => {
-                      return (
-                        schedule.id?.toString() === onCallPolicy.id?.toString()
-                      );
-                    },
-                  );
-
-                if (onCallPolicyIndex === -1) {
-                  currentOnCallPolicies.push(onCallPolicy);
-                }
-              }
-            }
-
-            // do the same for users and teams.
-            for (const escalationRule of escalationRulesByUser) {
-              const onCallPolicy: OnCallDutyPolicy | undefined =
-                escalationRule.onCallDutyPolicy;
-              if (onCallPolicy) {
-                // check if the onCallPolicy is already in the currentOnCallSchedules
-                const onCallPolicyIndex: number =
-                  currentOnCallPolicies.findIndex(
-                    (schedule: OnCallDutyPolicy) => {
-                      return (
-                        schedule.id?.toString() === onCallPolicy.id?.toString()
-                      );
-                    },
-                  );
-                if (onCallPolicyIndex === -1) {
-                  currentOnCallPolicies.push(onCallPolicy);
-                }
-              }
-            }
-
-            // do the same for teams.
-
-            for (const escalationRule of escalationRulesByTeam) {
-              const onCallPolicy: OnCallDutyPolicy | undefined =
-                escalationRule.onCallDutyPolicy;
-              if (onCallPolicy) {
-                // check if the onCallPolicy is already in the currentOnCallSchedules
-                const onCallPolicyIndex: number =
-                  currentOnCallPolicies.findIndex(
-                    (schedule: OnCallDutyPolicy) => {
-                      return (
-                        schedule.id?.toString() === onCallPolicy.id?.toString()
-                      );
-                    },
-                  );
-                if (onCallPolicyIndex === -1) {
-                  currentOnCallPolicies.push(onCallPolicy);
-                }
-              }
-            }
-
-            setCurrentOnCallPolicies(currentOnCallPolicies);
-          }
-        } catch (err) {
-          if (isCancelled) {
-            return;
-          }
-
-          if (
-            err instanceof HTTPErrorResponse &&
-            SSOAuthorizationException.isException(err.message)
-          ) {
-            // Not an on-call failure: the project needs an SSO sign-in.
-            props.onSsoAuthorizationRequired?.();
-            return;
-          }
-
-          setOnCallDutyPolicyFetchError(API.getFriendlyMessage(err));
-        }
-      };
-
-    fetchCurrentOnCallDutyPolicies().catch(() => {
-      // ignore this.
-    });
-
-    return () => {
-      isCancelled = true;
-    };
-    // Cached and refreshed Project instances share one lookup for the same id.
-  }, [currentProjectId, onCallLookupCount]);
+    if (isSsoSignInAwaited) {
+      props.onSsoAuthorizationRequired?.();
+    }
+  }, [isSsoSignInAwaited, currentProjectId]);
 
   const showAddCardButton: boolean = Boolean(
     BILLING_ENABLED &&
@@ -763,28 +620,9 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
         });
       }
 
-      // The policies the person is on duty for.
-      if (props.selectedProject && currentOnCallPolicies.length > 0) {
-        items.push({
-          id: "oncall",
-          icon: IconProp.Call,
-          title: t(
-            currentOnCallPolicies.length === 1
-              ? "header.onDutyOne"
-              : "header.onDutyOther",
-            { count: currentOnCallPolicies.length },
-          ),
-          count: currentOnCallPolicies.length,
-          alertType: HeaderAlertType.SUCCESS,
-          section: NotificationBellSection.OnCall,
-          tooltip: t("header.onDutyTooltip"),
-        });
-      }
-
       /*
-       * Under On-Call, beside the duty it is about: one click to the page
-       * that fixes it, and Hide puts it away for a week. It goes by itself
-       * once the person can be reached.
+       * One click to the page that fixes it, and Hide puts it away for a
+       * week. It goes by itself once the person can be reached.
        */
       if (props.selectedProject && notificationSetup.reason) {
         items.push({
@@ -920,11 +758,6 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
           RouteUtil.populateRouteParams(RouteMap[PageMap.SETTINGS_BILLING]!),
         );
         break;
-      case "oncall":
-        Navigation.navigate(
-          RouteUtil.populateRouteParams(RouteMap[PageMap.MY_ON_CALL_POLICIES]!),
-        );
-        break;
       case NOTIFICATION_SETUP_NUDGE_ITEM_ID:
         if (notificationSetup.reason) {
           Navigation.navigate(
@@ -958,7 +791,7 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
             {/*
              * Each entry of the rail says from which width it is drawn, in
              * the order the desktop rail has always had: Upgrade, Search,
-             * Ask AI, the bell, Help, the profile button.
+             * Ask AI, on duty, the bell, Help, the profile button.
              *
              * - Search and Help from md (768px). Below md the phone's menu
              *   carries them both, at its top (NavBar's mobileMenuTop,
@@ -1003,6 +836,9 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
             <div className={FROM_LAPTOP_WIDTH_CLASS_NAME}>
               <AskAI />
             </div>
+            <OnDutyPill
+              policyCount={isOnCallOffOnServer ? 0 : onDutyPolicies.count}
+            />
             {/*
              * The bell and the profile button stay at every width. They are the
              * two the header cannot do without: what is on fire right now, and
@@ -1024,14 +860,10 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
                   : undefined
               }
               notice={
-                onCallDutyPolicyFetchError ? (
+                onDutyPolicies.error ? (
                   <OnCallLookupFailedLine
-                    error={onCallDutyPolicyFetchError}
-                    onTryAgain={() => {
-                      setOnCallLookupCount((count: number): number => {
-                        return count + 1;
-                      });
-                    }}
+                    error={onDutyPolicies.error}
+                    onTryAgain={onDutyPolicies.readAgain}
                   />
                 ) : undefined
               }

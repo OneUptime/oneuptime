@@ -120,6 +120,7 @@ pub mod executors {
     mod unfinished_monitors;
     pub mod upgrade_reports;
     pub mod user_on_call_log;
+    pub mod workflow_failing;
     pub mod workspace_app_health;
     pub mod workspace_reaction_notes;
     pub mod workspace_summaries;

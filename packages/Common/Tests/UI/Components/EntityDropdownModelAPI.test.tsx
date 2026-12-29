@@ -2,6 +2,7 @@ import Label from "../../../Models/DatabaseModels/Label";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
 import Project from "../../../Models/DatabaseModels/Project";
 import Includes from "../../../Types/BaseDatabase/Includes";
+import MultiSearch from "../../../Types/BaseDatabase/MultiSearch";
 import Search from "../../../Types/BaseDatabase/Search";
 import Dictionary from "../../../Types/Dictionary";
 import EntityDropdown from "../../../UI/Components/EntityDropdown/EntityDropdown";
@@ -232,9 +233,15 @@ describe("EntityDropdown with a modelAPI (a form's own)", () => {
       () => {
         expect(
           requests(formGetList).some((request: ListRequest) => {
+            // A condition for each word (#14304).
             return (
               request.query["name"] instanceof Search &&
-              request.query["name"].toString() === "Okta OIN"
+              request.query["name"].toString() === "Okta" &&
+              Object.values(request.query).some((condition: unknown) => {
+                return (
+                  condition instanceof MultiSearch && condition.value === "OIN"
+                );
+              })
             );
           }),
         ).toBe(true);

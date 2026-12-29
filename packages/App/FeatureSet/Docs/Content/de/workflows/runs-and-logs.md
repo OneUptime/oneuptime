@@ -5,6 +5,7 @@ Jedes Mal, wenn ein Workflow läuft, speichert OneUptime, was passiert ist – w
 :::cards
 - [Status einer Ausführung](#status-einer-ausführung): Was Geplant, Wartet, Ausgeführt und die anderen Status bedeuten.
 - [Eine Ausführung lesen](#eine-ausführung-lesen): Dem Pfad einer Ausführung folgen, Baustein für Baustein.
+- [Erfahren, wenn ein Workflow fehlschlägt](#erfahren-wenn-ein-workflow-fehlschlägt): Seine Eigentümer erfahren es einmal, und noch einmal, wenn er wieder funktioniert.
 - [Fehlerbehebung](#fehlerbehebung): Ein Workflow, der nicht lief, ein Baustein, der nie lief, ein Wert, der leer ankam.
 :::
 
@@ -110,6 +111,16 @@ Dieselben beiden Downloads stehen im Menü **⋯** jeder Ausführung in beiden A
 Dateien werden nach dem Workflow, der Ausführung und ihrem Start benannt, in UTC, sodass ein Ordner voller Dateien nach Workflow und dann nach Zeit sortiert ist: `nightly-sync-run-<run id>-2026-09-30T10-00-01.txt`.
 
 Ein Download enthält nichts, was Sie nicht schon in der Ausführung lesen könnten. Geheimnisse und Felder, die ein Baustein als sensibel markiert, werden beim Aufzeichnen der Ausführung geschwärzt, also auch in der Datei, und jeder, der eine Ausführung öffnen kann, kann sie herunterladen.
+
+## Erfahren, wenn ein Workflow fehlschlägt
+
+Wenn ein Workflow beginnt fehlzuschlagen, erhalten seine Eigentümer eine E-Mail mit dem Grund und einem Link zu seinen Ausführungen. Sie erfahren es einmal, nicht bei jeder fehlgeschlagenen Ausführung, und noch einmal, wenn er wieder funktioniert: Eine Ausführung ist gut gegangen, und seit einer Stunde ist keine fehlgeschlagen. Ein Workflow ohne Eigentümer sagt es den Projektinhabern. Um es über einen anderen Kanal oder gar nicht zu erfahren, ändern Sie **Arbeitsablauf schlägt fehl** in Ihren [Benachrichtigungseinstellungen](/docs/notifications/notification-settings).
+
+Solange er fehlschlägt, zeigt der Workflow **Fehlerhaft** neben **Aktiviert** unter **Arbeitsabläufe**, und seine eigene Seite sagt, seit wann.
+
+Eine Ausführung, die jemand von Hand gestartet hat, auch ein Testlauf, meldet niemandem, dass sie fehlgeschlagen ist: Wer sie gestartet hat, sieht es.
+
+In einer eigenen Installation können die Metriken von OneUptime selbst sagen, welcher Workflow fehlgeschlagen ist, für eine Warnung außerhalb von OneUptime: siehe [Die Einstellungen](/docs/self-hosted/monitor-oneuptime#die-einstellungen).
 
 ## Fehlerbehebung
 

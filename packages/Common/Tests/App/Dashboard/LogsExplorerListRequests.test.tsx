@@ -48,8 +48,8 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  *   - a saved view that applies on load (the URL names one, or the project
  *     default) is waited for, so the list, the chart and the facets read
  *     once, what the page shows, on the page the URL named;
- *   - an old link to a page past the end goes back to page 1 in one step
- *     rather than one request per page.
+ *   - a page past the end - an old link's, a number typed too high - shows
+ *     the last page, in one step rather than one request per page (#22017).
  */
 
 const getListMock: MockFunction = getJestMockFunction();
@@ -280,7 +280,10 @@ function makeLogs(count: number, skip: number): Array<Log> {
   return logs;
 }
 
-// What the analytics list endpoint answers: a page and a lower bound.
+/*
+ * What the analytics list endpoint answers: a page and a lower bound, or, of
+ * a page past the end, how many logs there are.
+ */
 function answerList(args: ListArgs): {
   data: Array<Log>;
   count: number;
@@ -292,10 +295,11 @@ function answerList(args: ListArgs): {
   const limit: number = Number(args.limit || PAGE_SIZE);
   const rows: number = Math.max(Math.min(limit, logsInWindow - skip), 0);
   const hasMore: boolean = skip + rows < logsInWindow;
+  const isPastTheEnd: boolean = rows === 0 && skip > 0;
 
   return {
     data: makeLogs(rows, skip),
-    count: skip + rows + (hasMore ? 1 : 0),
+    count: isPastTheEnd ? logsInWindow : skip + rows + (hasMore ? 1 : 0),
     skip,
     limit,
     hasMore,
@@ -701,36 +705,57 @@ describe("a page load reads the list once (#4709)", () => {
     expect(urlParams().get("pageSize")).toBe("50");
   });
 
-  test("an old link to a page past the end goes back to page 1 in one step", async () => {
+  test("an old link to a page past the end shows the last page in one step", async () => {
     logsInWindow = 150;
 
     await openAt("?range=Past%201%20Hour&page=40");
 
-    /*
-     * The empty page 40, then page 1 - not page 39, 38, ... one request
-     * each, which reading the lower-bound count as a total did.
-     */
+    // The empty page 40, then page 2 - not page 39, 38, ... one request each.
+    expect(
+      listCalls().map((call: ListArgs): number => {
+        return call.skip;
+      }),
+    ).toEqual([39 * PAGE_SIZE, PAGE_SIZE]);
+    expect(footerSummary()).toBe("Showing 101-150 of 150 logs");
+    expect(urlParams().get("page")).toBe("2");
+  });
+
+  test("a link to a page of logs that are all gone shows page 1", async () => {
+    logsInWindow = 0;
+
+    await openAt("?range=Past%201%20Hour&page=40");
+
     expect(
       listCalls().map((call: ListArgs): number => {
         return call.skip;
       }),
     ).toEqual([39 * PAGE_SIZE, 0]);
-    expect(footerSummary()).toBe("Showing 1-100 of 150 logs");
     expect(urlParams().get("page")).toBeNull();
   });
 
-  test("an empty page whose count still says rows follow it stays where it is", async () => {
-    // Rows that went between two reads: the count does not prove an end.
+  test("logs that went between the read and its count: one page back", async () => {
     analyticsGetListMock.mockImplementation(async (args: unknown) => {
-      const skip: number = Number((args as ListArgs).skip || 0);
-      return { data: [], count: skip + 50, skip, limit: 100, hasMore: true };
+      const listArgs: ListArgs = args as ListArgs;
+
+      return listArgs.skip === 2 * PAGE_SIZE
+        ? {
+            data: [],
+            count: 2 * PAGE_SIZE + 50,
+            skip: listArgs.skip,
+            limit: PAGE_SIZE,
+            hasMore: false,
+          }
+        : answerList(listArgs);
     });
 
     await openAt("?range=Past%201%20Hour&page=3");
 
-    expect(listCalls()).toHaveLength(1);
-    expect(lastListCall().skip).toBe(2 * PAGE_SIZE);
-    expect(urlParams().get("page")).toBe("3");
+    expect(
+      listCalls().map((call: ListArgs): number => {
+        return call.skip;
+      }),
+    ).toEqual([2 * PAGE_SIZE, PAGE_SIZE]);
+    expect(urlParams().get("page")).toBe("2");
   });
 });
 
@@ -1320,9 +1345,10 @@ describe("a saved view that applies on load is waited for", () => {
     expect(screen.queryByText("No logs found")).toBeNull();
     expect(footerSummary()).toBe("Loading...");
     // The page the link named is the page the footer is on.
-    expect(
-      within(footer()).getByTestId("pagination-current-page-indicator-desktop"),
-    ).toHaveTextContent("Page 2");
+    expect(within(footer()).getByTestId("pagination-page-2")).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
 
     await act(async () => {
       gate.resolve();
