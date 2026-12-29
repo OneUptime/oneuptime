@@ -181,6 +181,26 @@ Usable credentials are a v1 or v2c set with a community string, or a v3 set with
 
 Packet loss reuses the [Ping monitor](/docs/monitor/ping-monitor)'s series, so it reads the same across the product. Round-trip time has a series of its own, `oneuptime.monitor.ping.round.trip.time`, because on a network device the plain response time is the SNMP walk's. The device's **Metrics** page charts interface utilization and health OIDs; the round-trip time of the last hour is drawn in the device's drawer on the map.
 
+### Charting devices by site
+
+Every metric of a device, also of its ports, its OIDs and its SNMP tables, carries these attributes:
+
+| Attribute | What it names |
+| --- | --- |
+| `networkDeviceId`, `deviceName` | The device |
+| `probeId` | The probe that polled it |
+| `siteId`, `siteName` | The [site](/docs/monitor/network-sites) the device is at |
+| `siteCode` | The code of that site, when it has one |
+
+So one chart can compare your sites, and a site you add later joins it by itself. Choose `siteName` under **Group by** in the [Metrics explorer](/docs/telemetry/metrics-explorer) or in a dashboard's chart, or write it in [PromQL](/docs/telemetry/promql):
+
+```text title="PromQL"
+# Average round-trip time of each site's devices
+avg by (siteName) (oneuptime_monitor_ping_round_trip_time)
+```
+
+A device you move counts at its new site from its next poll on, and a site you rename goes on as a new line under its new name. `siteId` stays the same, so filter by it where a name may change. A device at no site has none of the three.
+
 ### "SNMP failing" is not "Down"
 
 A device that answers ping but whose walk fails is **Up**, tagged **SNMP failing**, and both halves matter:
