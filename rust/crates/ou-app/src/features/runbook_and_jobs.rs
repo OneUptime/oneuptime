@@ -832,12 +832,17 @@ pub(super) fn runbook(context: &Context<'_>, builder: &mut Builder) {
         .set_server_products(server_products);
     // Wake waiting Runners and dedicated AI agents from `runner-job:pending` Pub/Sub hints
     // and PostgreSQL `ou_runner_job_pending` notifications instead of polling every 100 ms.
+    // Give the listener a dedicated one-connection pool (preferring DATABASE_DIRECT_HOST and
+    // disabling idle_session_timeout) so LISTEN never steals a slot from the main app pool.
     pg_runbook
         .server_state()
         .attach_job_pubsub(context.datastores.pubsub_backend());
     pg_runbook
         .server_state()
-        .attach_job_pg_listener(context.datastores.postgres.clone());
+        .attach_job_pg_listener(crate::datastores::listener_pool(
+            context.env,
+            &context.datastores.postgres,
+        ));
     // The different wrong Runner keys each client sends, counted in Valkey with every other
     // route that takes a Runner's or an AI agent's key.
     pg_runbook
