@@ -44,6 +44,23 @@ internal fun alarmSoundFor(channelId: String?): AlarmSound? =
     else -> null
   }
 
+/** Where Android keeps the sounds a person chose for the whole phone: `notification_sound`, `alarm_alert`, `ringtone`. */
+private const val PHONE_SOUNDS = "content://settings/system/"
+
+/**
+ * Whether a channel's successor keeps its [sound] (null: none): what the person chose, but not what the app itself had
+ * given it. [canOpen] says whether the app may open that sound, since Android 9 to 13 refuse a notification with a file
+ * the app may not.
+ */
+internal fun keepsSound(sound: String?, packageName: String, canOpen: () -> Boolean): Boolean =
+  when {
+    sound == null -> true
+    sound == "${PHONE_SOUNDS}notification_sound" || sound.startsWith("android.resource://$packageName/") -> false
+    // The phone's alarm sound, say. Android plays it for every app and lets none open it.
+    sound.startsWith(PHONE_SOUNDS) -> true
+    else -> canOpen()
+  }
+
 internal enum class RingerMode { SOUND, VIBRATE, MUTE }
 
 /** Do Not Disturb as it is now. Android calls these all, priority, alarms and none. */

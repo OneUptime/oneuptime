@@ -151,17 +151,15 @@ internal class AlarmChannels(private val context: Context) {
     setShowBadge(other.canShowBadge())
   }
 
-  /* The sound too, when it is not one of the app's own: none, or a file of the person's that this app may play. */
   private fun NotificationChannel.keepSound(other: NotificationChannel) {
     val chosen = other.sound
-    val isAppSound = chosen == Settings.System.DEFAULT_NOTIFICATION_URI || chosen?.authority == context.packageName
 
-    if (chosen == null || (!isAppSound && canPlay(chosen))) {
+    if (keepsSound(chosen?.toString(), context.packageName) { canOpen(chosen) }) {
       setSound(chosen, attributes(AudioAttributes.USAGE_ALARM))
     }
   }
 
-  private fun canPlay(sound: Uri): Boolean =
+  private fun canOpen(sound: Uri): Boolean =
     try {
       context.contentResolver.openAssetFileDescriptor(sound, "r").use { it != null }
     } catch (error: Exception) {

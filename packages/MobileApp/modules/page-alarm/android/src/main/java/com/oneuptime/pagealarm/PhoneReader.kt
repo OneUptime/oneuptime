@@ -60,13 +60,14 @@ private fun areAlarmsAllowed(manager: NotificationManager): Boolean {
 
 @RequiresApi(Build.VERSION_CODES.O)
 internal fun readChannel(context: Context, channel: NotificationChannel): ChannelState {
-  val isMissingSystemSound = channel.sound == Settings.System.DEFAULT_NOTIFICATION_URI &&
-    RingtoneManager.getActualDefaultRingtoneUri(context, RingtoneManager.TYPE_NOTIFICATION) == null
+  // Which of the phone's own sounds the channel plays (its notification or alarm sound), or -1 for none of them.
+  val phoneSound = RingtoneManager.getDefaultType(channel.sound)
+  val isSetToNone = phoneSound != -1 && RingtoneManager.getActualDefaultRingtoneUri(context, phoneSound) == null
 
   return ChannelState(
     isOn = channel.importance != NotificationManager.IMPORTANCE_NONE,
-    makesSound = channel.importance >= NotificationManager.IMPORTANCE_DEFAULT && channel.sound != null && !isMissingSystemSound,
-    playsMissingSystemSound = isMissingSystemSound,
+    makesSound = channel.importance >= NotificationManager.IMPORTANCE_DEFAULT && channel.sound != null && !isSetToNone,
+    playsMissingSystemSound = isSetToNone && phoneSound == RingtoneManager.TYPE_NOTIFICATION,
     bypassesDoNotDisturb = channel.canBypassDnd()
   )
 }

@@ -55,6 +55,30 @@ class AlarmRulesTest {
     }
   }
 
+  // The sound a person gave the channel before this one
+
+  private fun keeps(sound: String?, canOpen: Boolean) = keepsSound(sound, "com.oneuptime.oncall") { canOpen }
+
+  @Test
+  fun aSoundThePersonChoseIsKept() {
+    assertTrue("none", keeps(null, canOpen = false))
+    assertTrue(keeps("content://media/internal/audio/media/217?title=Cesium&canonical=1", canOpen = true))
+    // The phone's own alarm sound and ringtone: Android lets no app open them, and plays them for every one.
+    assertTrue(keeps("content://settings/system/alarm_alert", canOpen = false))
+    assertTrue(keeps("content://settings/system/ringtone", canOpen = false))
+  }
+
+  @Test
+  fun aFileTheAppMayNoLongerOpenIsNotKept() {
+    assertFalse(keeps("content://media/external/audio/media/13", canOpen = false))
+  }
+
+  @Test
+  fun theSoundTheAppHadGivenTheChannelIsNotAChoice() {
+    assertFalse(keeps("content://settings/system/notification_sound", canOpen = true))
+    assertFalse(keeps("android.resource://com.oneuptime.oncall/raw/oneuptime_siren", canOpen = true))
+  }
+
   @Test
   fun noTwoChannelsShareAnIdAndNoneOfThisPhonesIsReadAsAServersName() {
     val ids = ALARM_SOUNDS.flatMap { listOf(it.criticalChannelId, it.alarmChannelId, it.ringerChannelId) }
