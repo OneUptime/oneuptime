@@ -14,7 +14,7 @@ Home is the first page you see in a project. It tells you at a glance whether an
 Open **Home** in the bar at the top, or press `g` then `h` from anywhere. Home is the overview of your project, one page with no side menu. From top to bottom, it shows:
 
 1. A search box, with **Declare Incident** and **Create** beside it.
-2. One line that says whether anything is wrong, over five numbers that count what needs attention.
+2. One strip that says whether anything is wrong, with five numbers that count what needs attention.
 3. **Welcome to OneUptime 👋**, a checklist for a new project, until it is done, then **More to set up** while anything is left.
 4. **Needs attention**, every problem that is open right now, by name.
 5. **Your project**, what the project is made of, and **Upcoming maintenance** when any is scheduled.
@@ -28,13 +28,13 @@ The search box opens Search, the same as `Mod` + `K`: type the name of any page,
 
 ### The headline
 
-The line at the top names the most urgent thing that is open, in a matching color:
+The strip at the top says in words how things are. The most urgent thing that is open decides, and gives the strip its color:
 
 | When | Home says |
 | --- | --- |
-| An incident is open | How many incidents are active, in red |
-| No incident is open, but there are open alerts, monitors that are not operational or SLOs at risk | How many issues need attention, in amber |
-| Nothing is wrong and maintenance is in progress | How many maintenance events are in progress |
+| An incident is open | **Your users are affected**, in red |
+| No incident is open, but there are open alerts, monitors that are not operational or SLOs at risk | **Something needs attention**, in amber |
+| Nothing is wrong and maintenance is in progress | **Maintenance is in progress** |
 | Monitors are running and nothing is open | **All systems operational** |
 | The project has no monitors yet | **Nothing is being monitored yet** |
 
@@ -44,17 +44,17 @@ While nothing is monitored yet, the line ends on **Create your first monitor**, 
 
 ### The five numbers
 
-Each number counts something, says whether that needs you, and opens the list behind it, in the product it belongs to.
+Beside the headline, each number counts something and opens the list behind it, in the product it belongs to. A number above zero is in color, and a zero is gray.
 
-| Number | What it counts | When the count is zero | Opens |
-| --- | --- | --- | --- |
-| **Active incidents** | Incidents that are not resolved | **All clear** | **Incidents → Active Incidents** |
-| **Active alerts** | Alerts that are not resolved | **All clear** | **Alerts → Active Alerts** |
-| **Not operational monitors** | Monitors whose status is not an operational one. Archived monitors, and monitors with monitoring turned off, are left out. | **All operational** | **Monitors → Not Operational** |
-| **Ongoing maintenance** | Maintenance events in progress | **None ongoing** | **Scheduled Maintenance → Ongoing Maintenance Events** |
-| **SLOs at risk** | Turned-on SLOs that are at risk or have used up their error budget | **Budgets healthy** | **SLOs** |
+| Number | What it counts | Opens |
+| --- | --- | --- |
+| **Active incidents** | Incidents that are not resolved | **Incidents → Active Incidents** |
+| **Active alerts** | Alerts that are not resolved | **Alerts → Active Alerts** |
+| **Not operational monitors** | Monitors whose status is not an operational one. Archived monitors, and monitors with monitoring turned off, are left out. | **Monitors → Not Operational** |
+| **Ongoing maintenance** | Maintenance events in progress | **Scheduled Maintenance → Ongoing Maintenance Events** |
+| **SLOs at risk** | Turned-on SLOs that are at risk or have used up their error budget | **SLOs** |
 
-A count above zero reads **Needs attention**, or **In progress** and **Budget burning** for maintenance and SLOs. While any SLO is at risk, **SLOs at risk** opens the **SLOs** list filtered to those SLOs. A project with no monitors yet sees **No monitors yet**, and one with no SLOs sees **No SLOs yet**: an empty project is not the same as a healthy one. Those two then open the **Monitors** and **SLOs** lists, where you create one.
+While any SLO is at risk, **SLOs at risk** opens the **SLOs** list filtered to those SLOs. A project with no monitors yet sees **No monitors yet**, and one with no SLOs sees **No SLOs yet**: an empty project is not the same as a healthy one. Those two then open the **Monitors** and **SLOs** lists, where you create one.
 
 ### Filtering Home by owner
 

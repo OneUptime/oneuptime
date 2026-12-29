@@ -14,7 +14,7 @@ L'accueil est la première page que vous voyez dans un projet. Il vous dit d'un 
 Ouvrez **Accueil** dans la barre du haut, ou appuyez sur `g` puis `h` depuis n'importe où. L'accueil est la vue d'ensemble de votre projet, une seule page sans menu latéral. De haut en bas, il affiche :
 
 1. Un champ de recherche, avec **Déclarer un incident** et **Créer** à côté.
-2. Une ligne qui dit si quelque chose ne va pas, au-dessus de cinq nombres qui comptent ce qui demande de l'attention.
+2. Un bandeau qui dit si quelque chose ne va pas, avec cinq nombres qui comptent ce qui demande de l'attention.
 3. **Bienvenue sur OneUptime 👋**, une liste de vérification pour un nouveau projet, jusqu'à ce qu'elle soit terminée, puis **À configurer ensuite** tant qu'il reste quelque chose.
 4. **Attention requise**, chaque problème ouvert en ce moment, par son nom.
 5. **Votre projet**, ce qui compose le projet, et **Maintenance à venir** quand une maintenance est planifiée.
@@ -28,13 +28,13 @@ Le champ de recherche ouvre la recherche, comme `Mod` + `K` : tapez le nom de n'
 
 ### Le titre
 
-La ligne du haut nomme ce qui est ouvert de plus urgent, dans une couleur assortie :
+Le bandeau du haut dit en mots où en est le projet. Ce qui est ouvert de plus urgent décide, et donne au bandeau sa couleur :
 
 | Quand | L'accueil affiche |
 | --- | --- |
-| Un incident est ouvert | Combien d'incidents sont actifs, en rouge |
-| Aucun incident n'est ouvert, mais il y a des alertes ouvertes, des moniteurs non opérationnels ou des SLO à risque | Combien de problèmes demandent de l'attention, en orange |
-| Aucun problème, et une maintenance est en cours | Combien d'événements de maintenance sont en cours |
+| Un incident est ouvert | **Vos utilisateurs sont touchés**, en rouge |
+| Aucun incident n'est ouvert, mais il y a des alertes ouvertes, des moniteurs non opérationnels ou des SLO à risque | **Quelque chose nécessite votre attention**, en orange |
+| Aucun problème, et une maintenance est en cours | **Une maintenance est en cours** |
 | Des moniteurs fonctionnent et rien n'est ouvert | **Tous les systèmes sont opérationnels** |
 | Le projet n'a pas encore de moniteur | **Rien n'est encore surveillé** |
 
@@ -44,17 +44,17 @@ Tant que rien n'est encore surveillé, la ligne se termine par le bouton **Crée
 
 ### Les cinq nombres
 
-Chaque nombre compte quelque chose, dit si cela demande votre attention, et ouvre la liste qui se cache derrière lui, dans le produit auquel elle appartient.
+À côté du titre, chaque nombre compte quelque chose et ouvre la liste qui se cache derrière lui, dans le produit auquel elle appartient. Un nombre supérieur à zéro est en couleur, un zéro est gris.
 
-| Nombre | Ce qu'il compte | Quand le nombre est zéro | Ouvre |
-| --- | --- | --- | --- |
-| **Incidents actifs** | Les incidents qui ne sont pas résolus | **Tout va bien** | **Incidents → Incidents actifs** |
-| **Alertes actives** | Les alertes qui ne sont pas résolues | **Tout va bien** | **Alertes → Alertes actives** |
-| **Moniteurs non opérationnels** | Les moniteurs dont l'état n'est pas un état opérationnel. Les moniteurs archivés, et ceux dont la surveillance est désactivée, ne comptent pas. | **Tous opérationnels** | **Moniteurs → Non opérationnel** |
-| **Maintenance en cours** | Les événements de maintenance en cours | **Aucune en cours** | **Maintenance planifiée → Événements de maintenance en cours** |
-| **SLO à risque** | Les SLO activés qui sont à risque ou ont épuisé leur budget d'erreur | **Budgets sains** | **SLO** |
+| Nombre | Ce qu'il compte | Ouvre |
+| --- | --- | --- |
+| **Incidents actifs** | Les incidents qui ne sont pas résolus | **Incidents → Incidents actifs** |
+| **Alertes actives** | Les alertes qui ne sont pas résolues | **Alertes → Alertes actives** |
+| **Moniteurs non opérationnels** | Les moniteurs dont l'état n'est pas un état opérationnel. Les moniteurs archivés, et ceux dont la surveillance est désactivée, ne comptent pas. | **Moniteurs → Non opérationnel** |
+| **Maintenance en cours** | Les événements de maintenance en cours | **Maintenance planifiée → Événements de maintenance en cours** |
+| **SLO à risque** | Les SLO activés qui sont à risque ou ont épuisé leur budget d'erreur | **SLO** |
 
-Un nombre supérieur à zéro affiche **Attention requise**, ou **En cours** et **Budget qui s'épuise** pour la maintenance et les SLO. Tant qu'un SLO est à risque, **SLO à risque** ouvre la liste **SLO** filtrée sur ces SLO. Un projet sans moniteur voit **Aucun moniteur pour l'instant**, et un projet sans SLO voit **Aucun SLO pour l'instant** : un projet vide n'est pas un projet en bonne santé. Ces deux-là ouvrent alors les listes **Moniteurs** et **SLO**, où vous en créez un.
+Tant qu'un SLO est à risque, **SLO à risque** ouvre la liste **SLO** filtrée sur ces SLO. Un projet sans moniteur voit **Aucun moniteur pour l'instant**, et un projet sans SLO voit **Aucun SLO pour l'instant** : un projet vide n'est pas un projet en bonne santé. Ces deux-là ouvrent alors les listes **Moniteurs** et **SLO**, où vous en créez un.
 
 ### Filtrer l'accueil par propriétaire
 

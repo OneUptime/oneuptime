@@ -14,7 +14,7 @@ Start is de eerste pagina die u in een project ziet. Ze laat in één oogopslag 
 Open **Start** in de balk bovenaan, of druk vanaf elke plek op `g` en dan `h`. Start is het overzicht van uw project, één pagina zonder zijmenu. Van boven naar beneden toont Start:
 
 1. Een zoekvak, met **Incident melden** en **Aanmaken** ernaast.
-2. Eén regel die zegt of er iets mis is, boven vijf getallen die tellen wat aandacht nodig heeft.
+2. Eén strook die zegt of er iets mis is, met vijf getallen die tellen wat aandacht nodig heeft.
 3. **Welkom bij OneUptime 👋**, een checklist voor een nieuw project, tot die klaar is, en daarna **Meer om in te stellen** zolang er nog iets over is.
 4. **Vraagt aandacht**, elk probleem dat nu openstaat, bij naam.
 5. **Je project**, waaruit het project bestaat, en **Aankomend onderhoud** als er onderhoud gepland is.
@@ -28,13 +28,13 @@ Het zoekvak opent Zoeken, net als `Mod` + `K`: typ de naam van een pagina, monit
 
 ### De kopregel
 
-De regel bovenaan noemt het dringendste dat openstaat, in een bijpassende kleur:
+De strook bovenaan zegt in woorden hoe het ervoor staat. Het dringendste dat openstaat bepaalt dat, en geeft de strook haar kleur:
 
 | Wanneer | Start zegt |
 | --- | --- |
-| Er staat een incident open | Hoeveel incidenten actief zijn, in rood |
-| Er staat geen incident open, maar er zijn open waarschuwingen, monitoren die niet operationeel zijn of SLO's in gevaar | Hoeveel problemen aandacht vragen, in oranje |
-| Er is niets mis en er loopt onderhoud | Hoeveel onderhoudsgebeurtenissen er lopen |
+| Er staat een incident open | **Je gebruikers hebben er last van**, in rood |
+| Er staat geen incident open, maar er zijn open waarschuwingen, monitoren die niet operationeel zijn of SLO's in gevaar | **Er is iets dat aandacht vraagt**, in oranje |
+| Er is niets mis en er loopt onderhoud | **Er is onderhoud bezig** |
 | Er draaien monitoren en er staat niets open | **Alle systemen operationeel** |
 | Het project heeft nog geen monitoren | **Er wordt nog niets gemonitord** |
 
@@ -44,17 +44,17 @@ Zolang er nog niets wordt gemonitord, eindigt de regel met de knop **Maak je eer
 
 ### De vijf getallen
 
-Elk getal telt iets, zegt of dat uw aandacht nodig heeft, en opent de lijst erachter, in het product waar die bij hoort.
+Naast de kopregel telt elk getal iets en opent het de lijst erachter, in het product waar die bij hoort. Een getal boven nul heeft een kleur, een nul is grijs.
 
-| Getal | Wat het telt | Als het getal nul is | Opent |
-| --- | --- | --- | --- |
-| **Actieve incidenten** | Incidenten die niet zijn opgelost | **Alles in orde** | **Incidenten → Actieve incidenten** |
-| **Actieve waarschuwingen** | Waarschuwingen die niet zijn opgelost | **Alles in orde** | **Waarschuwingen → Actieve waarschuwingen** |
-| **Niet-operationele monitoren** | Monitoren waarvan de status geen operationele status is. Gearchiveerde monitoren, en monitoren waarvan de bewaking uit staat, tellen niet mee. | **Alle operationeel** | **Monitoren → Niet operationeel** |
-| **Lopend onderhoud** | Onderhoudsgebeurtenissen die nu lopen | **Geen lopend** | **Gepland onderhoud → Lopende onderhoudsgebeurtenissen** |
-| **SLO's in gevaar** | Ingeschakelde SLO's die in gevaar zijn of hun foutbudget hebben opgebruikt | **Budgetten gezond** | **SLOs** |
+| Getal | Wat het telt | Opent |
+| --- | --- | --- |
+| **Actieve incidenten** | Incidenten die niet zijn opgelost | **Incidenten → Actieve incidenten** |
+| **Actieve waarschuwingen** | Waarschuwingen die niet zijn opgelost | **Waarschuwingen → Actieve waarschuwingen** |
+| **Niet-operationele monitoren** | Monitoren waarvan de status geen operationele status is. Gearchiveerde monitoren, en monitoren waarvan de bewaking uit staat, tellen niet mee. | **Monitoren → Niet operationeel** |
+| **Lopend onderhoud** | Onderhoudsgebeurtenissen die nu lopen | **Gepland onderhoud → Lopende onderhoudsgebeurtenissen** |
+| **SLO's in gevaar** | Ingeschakelde SLO's die in gevaar zijn of hun foutbudget hebben opgebruikt | **SLOs** |
 
-Een getal boven nul toont **Vraagt aandacht**, of **Bezig** en **Budget raakt op** voor onderhoud en SLO's. Zolang er een SLO in gevaar is, opent **SLO's in gevaar** de lijst **SLOs**, gefilterd op die SLO's. Een project zonder monitoren ziet **Nog geen monitoren**, en een project zonder SLO's ziet **Nog geen SLO's**: een leeg project is niet hetzelfde als een gezond project. Die twee openen dan de lijsten **Monitoren** en **SLOs**, waar u er een aanmaakt.
+Zolang er een SLO in gevaar is, opent **SLO's in gevaar** de lijst **SLOs**, gefilterd op die SLO's. Een project zonder monitoren ziet **Nog geen monitoren**, en een project zonder SLO's ziet **Nog geen SLO's**: een leeg project is niet hetzelfde als een gezond project. Die twee openen dan de lijsten **Monitoren** en **SLOs**, waar u er een aanmaakt.
 
 ### Start filteren op eigenaar
 

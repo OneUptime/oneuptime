@@ -14,7 +14,7 @@ Die Startseite ist die erste Seite, die Sie in einem Projekt sehen. Sie zeigt au
 Öffnen Sie **Startseite** in der Leiste oben, oder drücken Sie von überall `g` und dann `h`. Die Startseite ist die Übersicht Ihres Projekts, eine einzige Seite ohne Seitenmenü. Von oben nach unten zeigt sie:
 
 1. Ein Suchfeld, daneben **Vorfall melden** und **Erstellen**.
-2. Eine Zeile, die sagt, ob etwas nicht stimmt, über fünf Zahlen, die zählen, was Aufmerksamkeit braucht.
+2. Eine Leiste, die sagt, ob etwas nicht stimmt, mit fünf Zahlen, die zählen, was Aufmerksamkeit braucht.
 3. **Willkommen bei OneUptime 👋**, eine Checkliste für ein neues Projekt, bis sie erledigt ist, danach **Was Sie noch einrichten können**, solange noch etwas offen ist.
 4. **Erfordert Aufmerksamkeit**, jedes Problem, das gerade offen ist, mit seinem Namen.
 5. **Ihr Projekt**, woraus das Projekt besteht, und **Bevorstehende Wartung**, wenn eine geplant ist.
@@ -28,13 +28,13 @@ Das Suchfeld öffnet die Suche, genau wie `Mod` + `K`: Tippen Sie den Namen eine
 
 ### Die Schlagzeile
 
-Die Zeile ganz oben nennt das Dringendste, was gerade offen ist, in einer passenden Farbe:
+Die Leiste ganz oben sagt in Worten, wie es steht. Das Dringendste, was gerade offen ist, entscheidet und gibt der Leiste ihre Farbe:
 
 | Wann | Die Startseite sagt |
 | --- | --- |
-| Ein Vorfall ist offen | Wie viele Vorfälle aktiv sind, in Rot |
-| Kein Vorfall ist offen, aber es gibt offene Warnungen, nicht betriebsbereite Monitore oder gefährdete SLOs | Wie viele Probleme Aufmerksamkeit erfordern, in Gelb |
-| Es gibt kein Problem, und eine Wartung läuft gerade | Wie viele Wartungsereignisse gerade laufen |
+| Ein Vorfall ist offen | **Ihre Benutzer sind betroffen**, in Rot |
+| Kein Vorfall ist offen, aber es gibt offene Warnungen, nicht betriebsbereite Monitore oder gefährdete SLOs | **Etwas erfordert Aufmerksamkeit**, in Gelb |
+| Es gibt kein Problem, und eine Wartung läuft gerade | **Wartungsarbeiten laufen** |
 | Monitore laufen, und nichts ist offen | **Alle Systeme betriebsbereit** |
 | Das Projekt hat noch keine Monitore | **Es wird noch nichts überwacht** |
 
@@ -44,17 +44,17 @@ Solange noch nichts überwacht wird, endet die Zeile mit der Schaltfläche **Ers
 
 ### Die fünf Zahlen
 
-Jede Zahl zählt etwas, sagt, ob das Ihre Aufmerksamkeit braucht, und öffnet die Liste dahinter, in dem Produkt, zu dem sie gehört.
+Neben der Schlagzeile zählt jede Zahl etwas und öffnet die Liste dahinter, in dem Produkt, zu dem sie gehört. Eine Zahl über null ist farbig, eine Null grau.
 
-| Zahl | Was sie zählt | Wenn die Zahl null ist | Öffnet |
-| --- | --- | --- | --- |
-| **Aktive Vorfälle** | Vorfälle, die nicht behoben sind | **Alles in Ordnung** | **Vorfälle → Aktive Vorfälle** |
-| **Aktive Warnungen** | Warnungen, die nicht behoben sind | **Alles in Ordnung** | **Warnungen → Aktive Warnungen** |
-| **Nicht betriebsbereite Monitore** | Monitore, deren Status kein betriebsbereiter ist. Archivierte Monitore und Monitore mit ausgeschalteter Überwachung zählen nicht mit. | **Alle betriebsbereit** | **Monitore → Nicht betriebsbereit** |
-| **Laufende Wartung** | Wartungsereignisse, die gerade laufen | **Keine laufenden** | **Geplante Wartung → Laufende Wartungsereignisse** |
-| **Gefährdete SLOs** | Eingeschaltete SLOs, die gefährdet sind oder ihr Fehlerbudget aufgebraucht haben | **Budgets in Ordnung** | **SLOs** |
+| Zahl | Was sie zählt | Öffnet |
+| --- | --- | --- |
+| **Aktive Vorfälle** | Vorfälle, die nicht behoben sind | **Vorfälle → Aktive Vorfälle** |
+| **Aktive Warnungen** | Warnungen, die nicht behoben sind | **Warnungen → Aktive Warnungen** |
+| **Nicht betriebsbereite Monitore** | Monitore, deren Status kein betriebsbereiter ist. Archivierte Monitore und Monitore mit ausgeschalteter Überwachung zählen nicht mit. | **Monitore → Nicht betriebsbereit** |
+| **Laufende Wartung** | Wartungsereignisse, die gerade laufen | **Geplante Wartung → Laufende Wartungsereignisse** |
+| **Gefährdete SLOs** | Eingeschaltete SLOs, die gefährdet sind oder ihr Fehlerbudget aufgebraucht haben | **SLOs** |
 
-Eine Zahl über null zeigt **Erfordert Aufmerksamkeit**, bei Wartung und SLOs **Läuft gerade** und **Budget wird verbraucht**. Solange ein SLO gefährdet ist, öffnet **Gefährdete SLOs** die Liste **SLOs**, gefiltert auf genau diese SLOs. Ein Projekt ohne Monitore sieht **Noch keine Monitore**, eines ohne SLOs **Noch keine SLOs**: Ein leeres Projekt ist nicht dasselbe wie ein gesundes. Diese beiden öffnen dann die Listen **Monitore** und **SLOs**, in denen Sie einen anlegen.
+Solange ein SLO gefährdet ist, öffnet **Gefährdete SLOs** die Liste **SLOs**, gefiltert auf genau diese SLOs. Ein Projekt ohne Monitore sieht **Noch keine Monitore**, eines ohne SLOs **Noch keine SLOs**: Ein leeres Projekt ist nicht dasselbe wie ein gesundes. Diese beiden öffnen dann die Listen **Monitore** und **SLOs**, in denen Sie einen anlegen.
 
 ### Die Startseite nach Eigentümer filtern
 
