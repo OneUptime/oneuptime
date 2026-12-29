@@ -97,7 +97,7 @@ flowchart TB
 | --- | --- | --- |
 | 主機名稱 | 探測器 Ping 的 IP 位址或主機名稱，裝置有憑證後也會透過 SNMP 遍歷它。 | 是 |
 | 名稱 | 好記的名稱，例如 core-switch-01。留空時以主機名稱命名。API 也一樣：不帶名稱建立的裝置會以主機名稱命名。 | 否 |
-| Site | 裝置所在的[網路站點](/docs/monitor/network-sites)。站點的健康狀況由其裝置彙總而來，設有預設探測器的站點會填入下方的探測器。 | 否 |
+| Site | 裝置所在的[網路站點](/docs/monitor/network-sites)。站點的健康狀況由其裝置和監測器彙總而來，設有預設探測器的站點會填入下方的探測器。 | 否 |
 | 探測器 | Ping 此裝置、有憑證時透過 SNMP 遍歷它，並接收其 Trap、syslog 和[流記錄](/docs/monitor/network-traffic)的探測器。它必須能直接到達裝置：公用網際網路上的探測器無法到達私有位址。 | 是 |
 
 **探測器**會盡可能自動填入：只有一個自訂探測器的專案會預設使用它，選擇站點後會換成[站點的預設探測器](/docs/monitor/network-sites#監控預設值)。它絕不會覆寫你自己選擇的探測器。在站點上設定預設探測器後，只憑位址就能新增裝置。沒有自己探測器的專案會在欄位下方看到提示：旁邊的**新增探測器**會在新分頁中開啟概覽的對話方塊，表單維持原樣；清單中專案自己的探測器排在最前面，位於**你的探測器**下。
@@ -180,6 +180,26 @@ flowchart TB
 可用的憑證是指透過[憑證鏈](#snmp-憑證和憑證設定檔)找到的、帶有社群字串的 v1 或 v2c 憑證組，或帶有使用者名稱的 v3 憑證組。空的憑證組會被略過，因此裝置絕不會用猜測的預設社群字串去遍歷。
 
 封包遺失率沿用 [Ping 監測器](/docs/monitor/ping-monitor)的序列，所以在整個產品中讀法一致。往返時間有自己的序列 `oneuptime.monitor.ping.round.trip.time`，因為在網路裝置上，一般的回應時間是 SNMP 遍歷的時間。裝置的**指標**頁面會繪製介面使用率和健康 OID 的圖表；最近一小時的往返時間繪製在地圖上裝置的詳細資料面板中。
+
+### 依站點繪製裝置圖表
+
+裝置的每個指標，包括其連接埠、OID 和 SNMP 表格的指標，都帶有這些屬性：
+
+| 屬性 | 說明的內容 |
+| --- | --- |
+| `networkDeviceId`、`deviceName` | 裝置 |
+| `probeId` | 輪詢該裝置的探測器 |
+| `siteId`、`siteName` | 裝置所在的[站點](/docs/monitor/network-sites) |
+| `siteCode` | 該站點的代碼（如果有） |
+
+因此，一張圖表就能比較你的各個站點，之後新增的站點也會自動加入。在[指標瀏覽器](/docs/telemetry/metrics-explorer)或儀表板的圖表中，在**分組依據**下選擇 `siteName`，或用 [PromQL](/docs/telemetry/promql) 撰寫：
+
+```text title="PromQL"
+# Average round-trip time of each site's devices
+avg by (siteName) (oneuptime_monitor_ping_round_trip_time)
+```
+
+你移動的裝置從下一次輪詢起計入新站點；你重新命名的站點會以新名稱作為一條新的線繼續。`siteId` 保持不變，因此在名稱可能改變的地方請依它篩選。不在任何站點的裝置沒有這幾個屬性中的任何一個。
 
 ### "SNMP failing" 不等於 "Down"
 

@@ -29,12 +29,13 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  * Save, with the server's sentence under Ends and no way to open the other
  * one. Now, as Add User Override does, with only the network stubbed:
  *
- *   - another override of the person in the same scope - global, or on the
- *     policy the skip is added on - is said under Ends as soon as the times
- *     are picked, with Edit that override, and the form sends nothing;
+ *   - another override of the person in the same scope - this schedule, or
+ *     where "Applies to" puts the skip - is said under Ends as soon as the
+ *     times are picked, with Edit that override, and the form sends nothing;
  *   - back to back is no overlap, and the skip is saved;
- *   - an override of the person on one policy, under a global skip, is
- *     allowed and said plainly;
+ *   - an override of the person in another scope is allowed, and which of
+ *     the two is used where both apply is said plainly (issue #16273);
+ *   - changing where the skip applies asks again, and what is said follows;
  *   - Edit that override hands the page that override, for its Edit;
  *   - added on several policies, each ticked one is asked about, a
  *     conflict names the policy it is on, and unticking it lets the skip
@@ -148,8 +149,9 @@ jest.mock("../../../UI/Utils/Project", () => {
 import SkipLayerUserModal from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/SkipLayerUserModal";
 import { formatHandOffInstant } from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/LayerSummary";
 import { UserOverrideEditTarget } from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/UserOverrides/UserOverrideFormModal";
-import { UserOverridePolicy } from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/UserOverrides/UserOverridePolicies";
+import { ScheduleOverrideScope } from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/UserOverrides/ScheduleOverrideScopes";
 import OnCallDutyPolicy from "../../../Models/DatabaseModels/OnCallDutyPolicy";
+import OnCallDutyPolicySchedule from "../../../Models/DatabaseModels/OnCallDutyPolicySchedule";
 import OnCallDutyPolicyUserOverride from "../../../Models/DatabaseModels/OnCallDutyPolicyUserOverride";
 import TeamMember from "../../../Models/DatabaseModels/TeamMember";
 import User from "../../../Models/DatabaseModels/User";
@@ -162,9 +164,14 @@ import ObjectID from "../../../Types/ObjectID";
 import {
   USER_OVERRIDE_CONFLICT_COVERED_ON_POLICY,
   USER_OVERRIDE_CONFLICT_SKIPPED_GLOBALLY,
+  USER_OVERRIDE_CONFLICT_SKIPPED_ON_SCHEDULE,
   USER_OVERRIDE_CONFLICT_WHAT_TO_DO,
+  USER_OVERRIDE_NOTE_GLOBAL_UNDER_SCHEDULE,
+  USER_OVERRIDE_NOTE_OVER_SCHEDULE,
   USER_OVERRIDE_NOTE_POLICY_OVER_GLOBAL,
+  USER_OVERRIDE_NOTE_POLICY_UNDER_SCHEDULE,
 } from "../../../Types/OnCallDutyPolicy/UserOverrideOverlap";
+import { UserOverrideScope } from "../../../Types/OnCallDutyPolicy/UserOverrideUtil";
 import Timezone from "../../../Types/Timezone";
 import { fillTemplate } from "../../../Types/Translator";
 
@@ -173,6 +180,8 @@ jest.setTimeout(30000);
 const PROJECT_ID: string = "7898a000-0000-4000-8000-000000000001";
 const PAYMENTS: string = "7898a000-0000-4000-8000-0000000000d1";
 const CHECKOUT: string = "7898a000-0000-4000-8000-0000000000d2";
+const PRIMARY: string = "7898a000-0000-4000-8000-0000000000e1";
+const SECONDARY: string = "7898a000-0000-4000-8000-0000000000e2";
 
 const ALEX: string = "7898a000-0000-4000-8000-0000000000a1";
 const SAM: string = "7898a000-0000-4000-8000-0000000000b1";
@@ -189,6 +198,24 @@ const POLICY_NAMES: Record<string, string> = {
   [CHECKOUT]: "Checkout",
 };
 
+const SCHEDULE_NAMES: Record<string, string> = {
+  [PRIMARY]: "Primary",
+  [SECONDARY]: "Secondary",
+};
+
+// The dialog is opened on Secondary, by somebody who may add it anywhere.
+const THIS_SCHEDULE: ScheduleOverrideScope = {
+  kind: UserOverrideScope.Schedule,
+};
+const ALL_POLICIES: ScheduleOverrideScope = { kind: UserOverrideScope.Global };
+
+function onPolicy(id: string): ScheduleOverrideScope {
+  return {
+    kind: UserOverrideScope.Policy,
+    policy: { id: id, name: POLICY_NAMES[id]! },
+  };
+}
+
 // The dialog opens at 12:34 on 3 March 2026, UTC: the skip starts then.
 const NOW: Date = OneUptimeDate.fromString("2026-03-03T12:34:00.000Z");
 const BACK_ON: Date = OneUptimeDate.fromString("2026-03-10T09:00:00.000Z");
@@ -198,6 +225,7 @@ interface SavedOverride {
   away: string;
   cover: string | null;
   policyId: string | null;
+  scheduleId: string | null;
   startsAt: Date;
   endsAt: Date;
 }
@@ -248,6 +276,14 @@ function toModel(override: SavedOverride): OnCallDutyPolicyUserOverride {
     policy._id = override.policyId;
     policy.name = POLICY_NAMES[override.policyId]!;
     model.onCallDutyPolicy = policy;
+  }
+
+  if (override.scheduleId) {
+    model.onCallDutyPolicyScheduleId = new ObjectID(override.scheduleId);
+    const schedule: OnCallDutyPolicySchedule = new OnCallDutyPolicySchedule();
+    schedule._id = override.scheduleId;
+    schedule.name = SCHEDULE_NAMES[override.scheduleId]!;
+    model.onCallDutyPolicySchedule = schedule;
   }
 
   model.startsAt = override.startsAt;
@@ -311,14 +347,15 @@ afterEach(() => {
 });
 
 async function renderSkip(
-  policies?: Array<UserOverridePolicy> | undefined,
+  scopes: Array<ScheduleOverrideScope> = [THIS_SCHEDULE, ALL_POLICIES],
 ): Promise<HTMLElement> {
   render(
     <MemoryRouter>
       <SkipLayerUserModal
         userId={ALEX}
         name="Alex Chen"
-        policies={policies}
+        onCallDutyPolicyScheduleId={new ObjectID(SECONDARY)}
+        scopes={scopes}
         onClose={() => {}}
         onSkipped={() => {}}
         onEditOverride={(target: UserOverrideEditTarget) => {
@@ -359,6 +396,28 @@ function timeInput(modal: HTMLElement, title: string): HTMLInputElement {
   return modal.querySelector(
     `[id="${label.getAttribute("for")}"]`,
   ) as HTMLInputElement;
+}
+
+async function pickScope(modal: HTMLElement, label: string): Promise<void> {
+  fireEvent.keyDown(
+    within(modal).getByRole("combobox", { name: /^Applies to/ }),
+    { key: "ArrowDown", code: "ArrowDown" },
+  );
+
+  const option: HTMLElement | undefined = screen
+    .getAllByRole("option")
+    .find((candidate: HTMLElement): boolean => {
+      return (
+        within(candidate).getByTestId("dropdown-option-label").textContent ===
+        label
+      );
+    });
+
+  expect(option).toBeDefined();
+
+  await act(async (): Promise<void> => {
+    fireEvent.click(option!);
+  });
 }
 
 function setEnds(modal: HTMLElement, value: Date): void {
@@ -416,8 +475,16 @@ const GLOBAL_SKIP: SavedOverride = {
   away: ALEX,
   cover: null,
   policyId: null,
+  scheduleId: null,
   startsAt: OneUptimeDate.fromString("2026-03-04T09:00:00.000Z"),
   endsAt: OneUptimeDate.fromString("2026-03-05T09:00:00.000Z"),
+};
+
+// The same, on the schedule the dialog is opened on.
+const ON_SECONDARY: SavedOverride = {
+  ...GLOBAL_SKIP,
+  id: "7898a000-0000-4000-8000-0000000000f3",
+  scheduleId: SECONDARY,
 };
 
 // Alex covered by Pat on Checkout, the same days.
@@ -426,13 +493,14 @@ const ON_CHECKOUT: SavedOverride = {
   away: ALEX,
   cover: PAT,
   policyId: CHECKOUT,
+  scheduleId: null,
   startsAt: OneUptimeDate.fromString("2026-03-04T09:00:00.000Z"),
   endsAt: OneUptimeDate.fromString("2026-03-05T09:00:00.000Z"),
 };
 
 describe("Skip until... says an overlap as the times are picked", () => {
-  test("another global override of the person: said under Ends with Edit that override, and the skip sends nothing", async () => {
-    saved = [GLOBAL_SKIP];
+  test("another override of the person on this schedule: said under Ends with Edit that override, and the skip sends nothing", async () => {
+    saved = [ON_SECONDARY];
 
     const modal: HTMLElement = await renderSkip();
 
@@ -445,10 +513,10 @@ describe("Skip until... says an overlap as the times are picked", () => {
     );
 
     expect(conflict).toHaveTextContent(
-      fillTemplate(USER_OVERRIDE_CONFLICT_SKIPPED_GLOBALLY, {
+      fillTemplate(USER_OVERRIDE_CONFLICT_SKIPPED_ON_SCHEDULE, {
         away: "Alex Chen",
-        from: shown(GLOBAL_SKIP.startsAt),
-        until: shown(GLOBAL_SKIP.endsAt),
+        from: shown(ON_SECONDARY.startsAt),
+        until: shown(ON_SECONDARY.endsAt),
       }),
     );
     expect(
@@ -468,13 +536,13 @@ describe("Skip until... says an overlap as the times are picked", () => {
   });
 
   test("back to back is no overlap: nothing is said, and the skip is saved", async () => {
-    saved = [GLOBAL_SKIP];
+    saved = [ON_SECONDARY];
 
     const modal: HTMLElement = await renderSkip();
     const checksBefore: number = overlapChecks();
 
     // Back as the other one starts.
-    setEnds(modal, GLOBAL_SKIP.startsAt);
+    setEnds(modal, ON_SECONDARY.startsAt);
 
     await waitFor(
       () => {
@@ -499,35 +567,165 @@ describe("Skip until... says an overlap as the times are picked", () => {
     ).model;
 
     expect(OneUptimeDate.fromString(sent.endsAt!).toISOString()).toBe(
-      GLOBAL_SKIP.startsAt.toISOString(),
+      ON_SECONDARY.startsAt.toISOString(),
     );
+    expect(String(sent.onCallDutyPolicyScheduleId)).toBe(SECONDARY);
     expect(sent.onCallDutyPolicyId).toBeFalsy();
   });
 
-  test("the person's override on one policy, under a global skip, is allowed and said plainly", async () => {
-    saved = [ON_CHECKOUT];
-
-    const modal: HTMLElement = await renderSkip();
-
-    setEnds(modal, BACK_ON);
-
-    const note: HTMLElement = await within(modal).findByTestId(
-      "user-override-overlap-note",
-      {},
-      { timeout: 3000 },
-    );
-
-    expect(note).toHaveTextContent(
-      fillTemplate(USER_OVERRIDE_NOTE_POLICY_OVER_GLOBAL, {
+  test.each([
+    {
+      what: "a global override, under a skip on this schedule",
+      other: GLOBAL_SKIP,
+      applies: "This schedule",
+      sentence: fillTemplate(USER_OVERRIDE_NOTE_GLOBAL_UNDER_SCHEDULE, {
+        away: "Alex Chen",
+        from: shown(GLOBAL_SKIP.startsAt),
+        until: shown(GLOBAL_SKIP.endsAt),
+      }),
+    },
+    {
+      what: "one on a policy, under a skip on this schedule",
+      other: ON_CHECKOUT,
+      applies: "This schedule",
+      sentence: fillTemplate(USER_OVERRIDE_NOTE_POLICY_UNDER_SCHEDULE, {
         away: "Alex Chen",
         policy: "Checkout",
         from: shown(ON_CHECKOUT.startsAt),
         until: shown(ON_CHECKOUT.endsAt),
       }),
+    },
+    {
+      what: "one on a policy, over a global skip",
+      other: ON_CHECKOUT,
+      applies: "All policies",
+      sentence: fillTemplate(USER_OVERRIDE_NOTE_POLICY_OVER_GLOBAL, {
+        away: "Alex Chen",
+        policy: "Checkout",
+        from: shown(ON_CHECKOUT.startsAt),
+        until: shown(ON_CHECKOUT.endsAt),
+      }),
+    },
+    {
+      what: "one on another schedule, over a global skip",
+      other: { ...ON_SECONDARY, scheduleId: PRIMARY },
+      applies: "All policies",
+      sentence: fillTemplate(USER_OVERRIDE_NOTE_OVER_SCHEDULE, {
+        away: "Alex Chen",
+        schedule: "Primary",
+        from: shown(ON_SECONDARY.startsAt),
+        until: shown(ON_SECONDARY.endsAt),
+      }),
+    },
+  ])(
+    "the person's other override - $what - is allowed and said plainly",
+    async ({
+      other,
+      applies,
+      sentence,
+    }: {
+      other: SavedOverride;
+      applies: string;
+      sentence: string;
+    }) => {
+      saved = [other];
+
+      const modal: HTMLElement = await renderSkip();
+
+      if (applies !== "This schedule") {
+        await pickScope(modal, applies);
+      }
+
+      setEnds(modal, BACK_ON);
+
+      const note: HTMLElement = await within(modal).findByTestId(
+        "user-override-overlap-note",
+        {},
+        { timeout: 3000 },
+      );
+
+      expect(note).toHaveTextContent(sentence);
+      expect(
+        within(modal).queryByTestId("user-override-overlap-conflict"),
+      ).toBeNull();
+
+      await submit(modal);
+
+      await waitFor(() => {
+        expect(createOrUpdateMock).toHaveBeenCalledTimes(1);
+      });
+    },
+  );
+
+  test("their override on another schedule says nothing under a skip on this one: the two never meet", async () => {
+    saved = [{ ...ON_SECONDARY, scheduleId: PRIMARY }];
+
+    const modal: HTMLElement = await renderSkip();
+    const checksBefore: number = overlapChecks();
+
+    setEnds(modal, BACK_ON);
+
+    await waitFor(
+      () => {
+        expect(overlapChecks()).toBeGreaterThan(checksBefore);
+      },
+      { timeout: 3000 },
     );
+    await act(async (): Promise<void> => {});
+
     expect(
       within(modal).queryByTestId("user-override-overlap-conflict"),
     ).toBeNull();
+    expect(
+      within(modal).queryByTestId("user-override-overlap-note"),
+    ).toBeNull();
+  });
+
+  test("changing where it applies: what is said under Ends follows, and so does what is refused", async () => {
+    saved = [GLOBAL_SKIP];
+
+    const modal: HTMLElement = await renderSkip();
+
+    setEnds(modal, BACK_ON);
+
+    await within(modal).findByTestId(
+      "user-override-overlap-note",
+      {},
+      { timeout: 3000 },
+    );
+
+    // For every policy it is the same scope as the one they have.
+    await pickScope(modal, "All policies");
+
+    const conflict: HTMLElement = await within(modal).findByTestId(
+      "user-override-overlap-conflict",
+      {},
+      { timeout: 3000 },
+    );
+
+    expect(conflict).toHaveTextContent(
+      fillTemplate(USER_OVERRIDE_CONFLICT_SKIPPED_GLOBALLY, {
+        away: "Alex Chen",
+        from: shown(GLOBAL_SKIP.startsAt),
+        until: shown(GLOBAL_SKIP.endsAt),
+      }),
+    );
+
+    await submit(modal);
+
+    await waitFor(() => {
+      expect(errorUnder(modal, "Ends")).toBe(USER_OVERRIDE_CONFLICT_WHAT_TO_DO);
+    });
+    expect(createOrUpdateMock).not.toHaveBeenCalled();
+
+    // Back on this schedule, nothing stands in its way.
+    await pickScope(modal, "This schedule");
+
+    await within(modal).findByTestId(
+      "user-override-overlap-note",
+      {},
+      { timeout: 3000 },
+    );
 
     await submit(modal);
 
@@ -537,7 +735,7 @@ describe("Skip until... says an overlap as the times are picked", () => {
   });
 
   test("Edit that override hands the page that override, to open in the dialog's place", async () => {
-    saved = [GLOBAL_SKIP];
+    saved = [ON_SECONDARY];
 
     const modal: HTMLElement = await renderSkip();
 
@@ -558,12 +756,13 @@ describe("Skip until... says an overlap as the times are picked", () => {
     const target: UserOverrideEditTarget = onEditOverride.mock
       .calls[0]![0] as UserOverrideEditTarget;
 
-    expect(target.id).toBe(GLOBAL_SKIP.id);
+    expect(target.id).toBe(ON_SECONDARY.id);
     expect(target.onCallDutyPolicyId).toBeNull();
+    expect(target.onCallDutyPolicyScheduleId).toBe(SECONDARY);
     expect(target.startsAt.toISOString()).toBe(
-      GLOBAL_SKIP.startsAt.toISOString(),
+      ON_SECONDARY.startsAt.toISOString(),
     );
-    expect(target.endsAt.toISOString()).toBe(GLOBAL_SKIP.endsAt.toISOString());
+    expect(target.endsAt.toISOString()).toBe(ON_SECONDARY.endsAt.toISOString());
     expect(target.awayName).toBe("Alex Chen");
     expect(target.coverName).toBeNull();
   });
@@ -571,9 +770,7 @@ describe("Skip until... says an overlap as the times are picked", () => {
   test("added on the one policy a reader may cover: an override of the person on it conflicts", async () => {
     saved = [{ ...ON_CHECKOUT }];
 
-    const modal: HTMLElement = await renderSkip([
-      { id: CHECKOUT, name: "Checkout" },
-    ]);
+    const modal: HTMLElement = await renderSkip([onPolicy(CHECKOUT)]);
 
     setEnds(modal, BACK_ON);
 
@@ -604,8 +801,8 @@ describe("Skip until... says an overlap as the times are picked", () => {
     saved = [{ ...ON_CHECKOUT }];
 
     const modal: HTMLElement = await renderSkip([
-      { id: PAYMENTS, name: "Payments" },
-      { id: CHECKOUT, name: "Checkout" },
+      onPolicy(PAYMENTS),
+      onPolicy(CHECKOUT),
     ]);
 
     setEnds(modal, BACK_ON);

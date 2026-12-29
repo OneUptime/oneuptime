@@ -110,11 +110,16 @@ Android abre su lista **Acceso a No molestar**. Active el acceso para OneUptime 
 
 ### Elegir un sonido de alarma
 Toque **Alarm Sound** bajo el interruptor. Además del sonido propio del teléfono, ofrece Klaxon, Siren, Digital alarm, Smoke alarm y Rising alarm, que empieza suave y va subiendo. Toque reproducir junto a un sonido para escucharlo. Un aviso crítico suena con el volumen de alarma del teléfono, así que manténgalo alto.
+
+### Que suene hasta que responda
+Un aviso reproduce su sonido una vez. Active **Ring Until Answered** bajo el sonido de alarma y seguirá sonando hasta que lo abra o lo descarte, durante 10 minutos como máximo.
 :::
 
 Solo suenan de todos modos los avisos de guardia, y solo los de reglas de guardia en **Alerta crítica**, el valor predeterminado. Una regla en **Estándar** sigue los ajustes del teléfono diga lo que diga el interruptor, así que puede despertarle un incidente crítico y avisarle en silencio de uno menor. Envíe una **Notificación de prueba** con el teléfono silenciado como lo silencia por la noche, para oír lo que hará un aviso.
 
 En las versiones posteriores a la 1.8.0, un aviso crítico suena como una alarma, así que también lo oye en un teléfono en vibración o en silencio. Hasta la 1.8.0 solo suena a través de No molestar: actualice la aplicación.
+
+**Ring Until Answered** también requiere una versión posterior a la 1.8.0. El aviso también deja de sonar cuando abre o usa la aplicación o despliega el panel de notificaciones, y cuando suena una notificación de otra aplicación. Pasados 10 minutos, se queda en el panel sin sonar.
 
 > [!IMPORTANT]
 > Un teléfono Samsung no reproduce ningún sonido de notificación en **Silencio** ni en **Vibrar**, así que entonces no suena ningún aviso. Para una noche tranquila, déjelo en **Sonido** y active **No molestar**, o un modo como el de sueño, con las alarmas permitidas en él. La pantalla **Settings** de la aplicación lo indica mientras el teléfono está en Silencio o en Vibrar.

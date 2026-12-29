@@ -301,7 +301,7 @@ async fn somebody_who_joins_has_a_rule_in_every_severity() -> TestResult {
         seed_default_notification_settings_for_user(&pool, acme.id, ben),
         seed_default_notification_settings_for_user(&pool, acme.id, ben)
     );
-    assert_eq!(first? + second?, 55);
+    assert_eq!(first? + second?, 56);
     assert_eq!(acme.rules(ben).await?.len(), expected.len());
 
     // The project's default ladder says when an address is emailed, or that it is not.

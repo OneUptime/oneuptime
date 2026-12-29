@@ -128,31 +128,31 @@ describe("the verdict, filtered by owner", () => {
       "an open incident",
       counts({ activeIncidents: 2, activeAlerts: 1 }),
       ProjectHealthKind.Incidents,
-      "2 active incidents",
+      "Your users are affected",
     ],
     [
       "an open alert",
       counts({ activeAlerts: 1 }),
       ProjectHealthKind.NeedsAttention,
-      "1 issue needs attention",
+      "Something needs attention",
     ],
     [
       "a monitor that is down",
       counts({ notOperationalMonitors: 3, totalMonitors: 3 }),
       ProjectHealthKind.NeedsAttention,
-      "3 issues need attention",
+      "Something needs attention",
     ],
     [
       "an SLO at risk",
       counts({ slosNeedingAttention: 1, totalSlos: 1 }),
       ProjectHealthKind.NeedsAttention,
-      "1 issue needs attention",
+      "Something needs attention",
     ],
     [
       "maintenance in progress",
       counts({ ongoingMaintenance: 1 }),
       ProjectHealthKind.Maintenance,
-      "1 maintenance event in progress",
+      "Maintenance is in progress",
     ],
   ] as Array<[string, HomeCounts, ProjectHealthKind, string]>)(
     "%s decides it as it does for the whole project",
@@ -266,6 +266,8 @@ type SloRouteModule =
   typeof import("../../FeatureSet/Dashboard/src/Components/Slo/SloListFacetRoute");
 type PageMapEnum =
   (typeof import("../../FeatureSet/Dashboard/src/Utils/PageMap"))["default"];
+type RememberingListsModule =
+  typeof import("../../FeatureSet/Dashboard/src/Utils/RememberingLists");
 type RouteMapModule =
   typeof import("../../FeatureSet/Dashboard/src/Utils/RouteMap");
 type NavigationClass = (typeof import("Common/UI/Utils/Navigation"))["default"];
@@ -277,6 +279,7 @@ let ownerFilterModule: HomeOwnerFilterModule;
 let homeRouteModule: HomeRouteModule;
 let sloRouteModule: SloRouteModule;
 let PageMap: PageMapEnum;
+let rememberingListsModule: RememberingListsModule;
 let routeMapModule: RouteMapModule;
 let Navigation: NavigationClass;
 let TableFilterUrlState: TableFilterUrlStateClass;
@@ -319,6 +322,9 @@ beforeAll(async () => {
   );
   PageMap = (await import("../../FeatureSet/Dashboard/src/Utils/PageMap"))
     .default;
+  rememberingListsModule = await import(
+    "../../FeatureSet/Dashboard/src/Utils/RememberingLists"
+  );
   routeMapModule = await import(
     "../../FeatureSet/Dashboard/src/Utils/RouteMap"
   );
@@ -524,7 +530,11 @@ describe("the lists Home opens, filtered by owner", () => {
     expect(route).toContain("%7B");
   });
 
-  test("not filtered, every link is the one Home always had", () => {
+  /*
+   * The numbers counted everybody's, so a list that opens with the filters
+   * its reader last set on it (#16266) is asked for whole.
+   */
+  test("not filtered, every link opens the whole list", () => {
     for (const pageMap of [
       ...Object.keys(ownerFilterModule.HOME_LIST_URL_STATE_KEYS),
       PageMap.HOME_SETUP_HEALTH,
@@ -532,13 +542,21 @@ describe("the lists Home opens, filtered by owner", () => {
       const page: Parameters<typeof homeRouteModule.getHomeListRoute>[0] =
         pageMap as Parameters<typeof homeRouteModule.getHomeListRoute>[0];
 
+      const wholeList: string = `${pathOf(pageMap)}${
+        rememberingListsModule.LISTS_THAT_REMEMBER.has(page)
+          ? "?filters=none"
+          : ""
+      }`;
+
       expect(
         homeRouteModule.getHomeListRoute(page, undefined, null).toString(),
-      ).toBe(pathOf(pageMap));
-      expect(homeRouteModule.getHomeListRoute(page).toString()).toBe(
-        pathOf(pageMap),
-      );
+      ).toBe(wholeList);
+      expect(homeRouteModule.getHomeListRoute(page).toString()).toBe(wholeList);
     }
+
+    expect(
+      homeRouteModule.getHomeListRoute(PageMap.UNRESOLVED_INCIDENTS).toString(),
+    ).toBe(`${pathOf(PageMap.UNRESOLVED_INCIDENTS)}?filters=none`);
 
     expect(
       homeRouteModule

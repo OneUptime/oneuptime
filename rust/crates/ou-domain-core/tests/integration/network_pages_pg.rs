@@ -2,7 +2,8 @@
 //! `network_pages.json` holds Node's answers about the project of `network_pages.sql`, but for
 //! `ap-silent`: nobody polls it, so it has no status. Node counted it among the devices down. And
 //! Node did not say which sites are offline, and how many units are degraded and offline:
-//! `isOffline`, `degradedUnits` and `offlineUnits` are this server's own (#22003).
+//! `isOffline`, `degradedUnits` and `offlineUnits` are this server's own (#22003). So is what it
+//! says of the monitors at the sites, and of the devices of a site on the map (#22009).
 
 use axum::body::Body;
 use axum::http::{Method, Request};

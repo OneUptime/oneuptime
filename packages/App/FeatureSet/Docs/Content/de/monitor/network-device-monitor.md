@@ -97,7 +97,7 @@ Die Details eines Geräts — Name, Beschreibung, Rolle, Standort, Beschriftunge
 | --- | --- | --- |
 | Hostname | Die IP-Adresse oder der Hostname, den die Sonde anpingt und per SNMP abfragt, sobald das Gerät Anmeldedaten hat. | Ja |
 | Name | Ein sprechender Name, etwa core-switch-01. Lassen Sie ihn leer, und das Gerät wird nach seinem Hostnamen benannt. Die API macht es genauso: Ein ohne Namen angelegtes Gerät wird nach seinem Hostnamen benannt. | Nein |
-| Standort | Der [Netzwerkstandort](/docs/monitor/network-sites), an dem sich das Gerät befindet. Die Integrität des Standorts ergibt sich aus seinen Geräten, und ein Standort mit Standardsonde füllt die Sonde unten aus. | Nein |
+| Standort | Der [Netzwerkstandort](/docs/monitor/network-sites), an dem sich das Gerät befindet. Die Integrität des Standorts ergibt sich aus seinen Geräten und Monitoren, und ein Standort mit Standardsonde füllt die Sonde unten aus. | Nein |
 | Sonde | Die Sonde, die dieses Gerät anpingt, es per SNMP abfragt, wenn es Anmeldedaten hat, und seine Traps, sein Syslog und seine [Flow-Datensätze](/docs/monitor/network-traffic) empfängt. Sie muss das Gerät direkt erreichen: Eine Sonde im öffentlichen Internet erreicht keine private Adresse. | Ja |
 
 **Sonde** füllt sich, wo es geht, von selbst: Ein Projekt mit genau einer benutzerdefinierten Sonde beginnt mit dieser, und die Auswahl eines Standorts ersetzt sie durch die [Standardsonde des Standorts](/docs/monitor/network-sites#überwachungsstandards). Eine Sonde, die Sie selbst gewählt haben, überschreibt sie nie. Legen Sie an Ihren Standorten eine Standardsonde fest, und ein Gerät lässt sich allein mit seiner Adresse hinzufügen. Ohne eigene Sonde sagt das Feld das einem Projekt: **Sonde hinzufügen** daneben öffnet den Dialog der Übersicht in einem neuen Tab, sodass das Formular bleibt, wie Sie es verlassen haben, und die eigenen Sonden des Projekts stehen in der Liste zuerst, unter **Ihre Sonden**.
@@ -180,6 +180,26 @@ Eine Sonde, die keine Pings senden kann, verbindet sich stattdessen mit dem TCP-
 Brauchbare Anmeldedaten sind ein v1- oder v2c-Satz mit Community-String oder ein v3-Satz mit Benutzername, gefunden über die [Anmeldedatenkette](#snmp-anmeldedaten-und-anmeldedatenprofile). Ein leerer Satz wird übersprungen, ein Gerät wird also nie mit einer erratenen Standard-Community abgefragt.
 
 Der Paketverlust nutzt die Reihe des [Ping-Monitors](/docs/monitor/ping-monitor), er liest sich also im ganzen Produkt gleich. Die Round-Trip-Zeit hat eine eigene Reihe, `oneuptime.monitor.ping.round.trip.time`, weil bei einem Netzwerkgerät die einfache Antwortzeit die des SNMP-Walks ist. Die **Metriken**-Seite des Geräts zeigt die Schnittstellenauslastung und die Integritäts-OIDs; die Round-Trip-Zeit der letzten Stunde zeigt die Seitenleiste des Geräts auf der Karte.
+
+### Geräte nach Standort in Diagrammen
+
+Jede Metrik eines Geräts, auch die seiner Ports, seiner OIDs und seiner SNMP-Tabellen, trägt diese Attribute:
+
+| Attribut | Was es nennt |
+| --- | --- |
+| `networkDeviceId`, `deviceName` | Das Gerät |
+| `probeId` | Die Sonde, die es abgefragt hat |
+| `siteId`, `siteName` | Den [Standort](/docs/monitor/network-sites), an dem sich das Gerät befindet |
+| `siteCode` | Den Code dieses Standorts, wenn er einen hat |
+
+So kann ein einziges Diagramm Ihre Standorte vergleichen, und ein später hinzugefügter Standort kommt von selbst dazu. Wählen Sie `siteName` unter **Gruppieren nach** im [Metrik-Explorer](/docs/telemetry/metrics-explorer) oder im Diagramm eines Dashboards, oder schreiben Sie es in [PromQL](/docs/telemetry/promql):
+
+```text title="PromQL"
+# Average round-trip time of each site's devices
+avg by (siteName) (oneuptime_monitor_ping_round_trip_time)
+```
+
+Ein Gerät, das Sie verschieben, zählt ab seiner nächsten Abfrage zum neuen Standort, und ein Standort, den Sie umbenennen, läuft als neue Linie unter seinem neuen Namen weiter. `siteId` bleibt gleich: Filtern Sie danach, wo sich ein Name ändern kann. Ein Gerät ohne Standort hat keines der drei.
 
 ### „SNMP schlägt fehl“ ist nicht „Ausgefallen“
 

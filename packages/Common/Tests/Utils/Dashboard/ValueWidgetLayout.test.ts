@@ -2,8 +2,11 @@ import {
   getValueContentBox,
   getValueWidgetLayout,
   getValueWidthInFontUnits,
+  getWordsWidthInFontUnits,
   MAX_VALUE_FONT_SIZE_IN_PX,
+  MIN_VALUE_BESIDE_WORDS_FONT_SIZE_IN_PX,
   MIN_VALUE_FONT_SIZE_IN_PX,
+  MIN_WORDS_FONT_SIZE_IN_PX,
   ValueContentBox,
   ValueWidgetLayout,
   ValueWidgetStackMode,
@@ -40,6 +43,7 @@ interface LayoutInput {
   hasSparklineData: boolean;
   valueText: string;
   unitText: string;
+  isWords?: boolean | undefined;
 }
 
 type MakeInputFunction = (overrides?: Partial<LayoutInput>) => LayoutInput;
@@ -1123,6 +1127,175 @@ describe("ValueWidgetLayout", () => {
           expect(layout.sparklineHeightInPx).toBeLessThanOrEqual(
             layout.sparklineRowHeightInPx,
           );
+        }
+      }
+    });
+  });
+
+  /*
+   * Issue #16498: a value mapping's words, or the status of the monitor the
+   * widget follows, stand in the number's place, with the number small beside
+   * them. Words are not as wide as digits: cut by the digits' width, "DOWN"
+   * ran past its tile and "Operational" stood at half the size it could have.
+   */
+  describe("words in the number's place", () => {
+    const WORDS: Array<string> = [
+      "OK",
+      "DOWN",
+      "Unknown",
+      "Not Operational",
+      "Wartungsfenster geplant",
+      "در حال نگهداری",
+      "停止しています",
+      "MMMMWWWW",
+    ];
+
+    it("are as wide as their letters, not as many digits", () => {
+      const width: (words: string) => number = getWordsWidthInFontUnits;
+
+      expect(width("")).toBe(0);
+      expect(width("DOWN")).toBeGreaterThan(width("down"));
+      expect(width("WWW")).toBeGreaterThan(width("NNN"));
+      expect(width("NNN")).toBeGreaterThan(width("nnn"));
+      expect(width("nnn")).toBeGreaterThan(width("iii"));
+      // Each a full square: a CJK character, and an emoji, counted once.
+      expect(width("停止")).toBeGreaterThan(width("nn"));
+      expect(width("🔥")).toBe(width("停"));
+      // The number that stays beside them is as wide as a unit is.
+      expect(
+        getValueWidthInFontUnits({
+          valueText: "DOWN",
+          unitText: "101",
+          isWords: true,
+        }) - width("DOWN"),
+      ).toBeCloseTo(
+        getValueWidthInFontUnits({ valueText: "", unitText: "101" }),
+        6,
+      );
+    });
+
+    it("get smaller before they are cut short, on every tile", () => {
+      for (const totalWidthInPx of DASHBOARD_WIDTHS_IN_PX) {
+        for (let widthInUnits: number = 1; widthInUnits <= 6; widthInUnits++) {
+          for (
+            let heightInUnits: number = 1;
+            heightInUnits <= 3;
+            heightInUnits++
+          ) {
+            for (const valueText of WORDS) {
+              for (const unitText of ["", "101", "82.40 %"]) {
+                const layout: ValueWidgetLayout = getValueWidgetLayout(
+                  makeInput({
+                    ...tilePx(widthInUnits, heightInUnits, totalWidthInPx),
+                    valueText,
+                    unitText,
+                    isWords: true,
+                  }),
+                );
+
+                if (layout.valueFontSizeInPx <= MIN_WORDS_FONT_SIZE_IN_PX) {
+                  // Read whole under the pointer, as a number that is cut is.
+                  continue;
+                }
+
+                // The number beside them is drawn at a size of its own.
+                const besideInPx: number = layout.showUnit
+                  ? (getValueWidthInFontUnits({ valueText: "", unitText }) /
+                      VALUE_UNIT_FONT_SCALE) *
+                    layout.unitFontSizeInPx
+                  : 0;
+
+                expect(
+                  getWordsWidthInFontUnits(valueText) *
+                    layout.valueFontSizeInPx +
+                    besideInPx,
+                ).toBeLessThanOrEqual(
+                  layout.contentWidthInPx - HORIZONTAL_PADDING_IN_PX + EPSILON,
+                );
+              }
+            }
+          }
+        }
+      }
+    });
+
+    it("may be smaller than a number, down to a size that is still read", () => {
+      const tile: { widthInPx: number; heightInPx: number } = tilePx(
+        1,
+        1,
+        1000,
+      );
+      const words: ValueWidgetLayout = getValueWidgetLayout(
+        makeInput({
+          ...tile,
+          valueText: "UNKNOWN",
+          unitText: "",
+          isWords: true,
+        }),
+      );
+      const figure: ValueWidgetLayout = getValueWidgetLayout(
+        makeInput({ ...tile, valueText: "1234567", unitText: "" }),
+      );
+
+      expect(words.valueFontSizeInPx).toBe(MIN_WORDS_FONT_SIZE_IN_PX);
+      expect(figure.valueFontSizeInPx).toBe(MIN_VALUE_FONT_SIZE_IN_PX);
+    });
+
+    it("leave the number beside them a size that is read, or stand alone", () => {
+      let narrowest: number = Number.POSITIVE_INFINITY;
+
+      for (let widthInPx: number = 60; widthInPx <= 700; widthInPx += 5) {
+        const layout: ValueWidgetLayout = getValueWidgetLayout(
+          makeInput({
+            widthInPx,
+            valueText: "Not Operational",
+            unitText: "82.40 %",
+            isWords: true,
+          }),
+        );
+
+        expect(layout.unitFontSizeInPx).toBeGreaterThanOrEqual(
+          MIN_VALUE_BESIDE_WORDS_FONT_SIZE_IN_PX,
+        );
+
+        if (layout.showUnit) {
+          narrowest = Math.min(narrowest, widthInPx);
+          expect(layout.valueFontSizeInPx).toBeGreaterThanOrEqual(
+            MIN_VALUE_FONT_SIZE_IN_PX,
+          );
+        } else {
+          // Once there is room for it, it stays on every wider tile.
+          expect(widthInPx).toBeLessThan(narrowest);
+        }
+      }
+
+      expect(narrowest).toBeLessThan(700);
+    });
+
+    it("change nothing else about the tile: it moves no row when it turns to words", () => {
+      for (const widthInPx of [59, 130, 199, 309, 640]) {
+        for (const heightInPx of [70, 150, 230, 400]) {
+          for (const isEditMode of [false, true]) {
+            const input: LayoutInput = makeInput({
+              widthInPx,
+              heightInPx,
+              isEditMode,
+            });
+            const figure: ValueWidgetLayout = getValueWidgetLayout(input);
+            const words: ValueWidgetLayout = getValueWidgetLayout({
+              ...input,
+              valueText: "Not Operational",
+              unitText: "23.5 °C",
+              isWords: true,
+            });
+
+            expect({
+              ...words,
+              showUnit: figure.showUnit,
+              valueFontSizeInPx: figure.valueFontSizeInPx,
+              unitFontSizeInPx: figure.unitFontSizeInPx,
+            }).toEqual(figure);
+          }
         }
       }
     });

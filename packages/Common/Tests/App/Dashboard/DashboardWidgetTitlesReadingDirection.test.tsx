@@ -37,6 +37,7 @@ import GaugeWidgetView, {
 import ValueWidgetView, {
   ValueWidgetViewProps,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/ValueWidgetView";
+import { DASHBOARD_TABLE_TEXT_ROOM_TEST_ID } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardTableTextRoom";
 import { DashboardBaseComponentProps } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardBaseComponent";
 import {
   PublicDashboardContext,
@@ -317,7 +318,12 @@ function expectOneLineReadLeftToRight(element: Element | null): void {
 function expectTableNameReadLeftToRight(cell: Element | null): void {
   expect(cell).toHaveAttribute("dir", "ltr");
   expect(cell).toHaveClass(LINE_ALIGNED_AS_THE_PAGE_CLASS_NAME);
-  expect(cell?.firstElementChild).toHaveClass("line-clamp-1");
+  // The line stands in the box that keeps its column's room for it.
+  expect(
+    cell?.querySelector(
+      `[data-testid="${DASHBOARD_TABLE_TEXT_ROOM_TEST_ID}"] > div`,
+    ),
+  ).toHaveClass("line-clamp-1");
 }
 
 function expectDrawnAsItWas(element: Element | null): void {

@@ -69,8 +69,8 @@ use ou_domain_incidents::policy_runs::user_on_call_pending::{
     UserOnCallPendingReport,
 };
 use ou_domain_incidents::schedule_math::{
-    LayerConfig, RestrictionTimes, RotationInterval, RotationUnit, ScheduleResolution,
-    UserOverrideRecord,
+    LayerConfig, OverrideContext, RestrictionTimes, RotationInterval, RotationUnit,
+    ScheduleResolution, UserOverrideRecord,
 };
 use ou_domain_incidents::state::{
     DomainError, EscalationRuleRecord, IncidentsDomainState, IncidentsSharedParts, ManualClock,
@@ -3909,8 +3909,9 @@ async fn schedule_skip_override_stand_in_records_covering_for_user_and_feed_text
 
     let inputs =
         ou_domain_incidents::escalation::schedule_layer_inputs(w.store.as_ref(), &schedule).await?;
-    let current = ScheduleResolution::current_on_call(&inputs, &[], None, now)
-        .ok_or("expected an on-call user in schedule")?;
+    let current =
+        ScheduleResolution::current_on_call(&inputs, &[], OverrideContext::default(), now)
+            .ok_or("expected an on-call user in schedule")?;
     let (away_user, away_name, stand_in) = if current.user_id.eq_ignore_ascii_case(ADA) {
         (ADA, "Ada Lovelace", GRACE)
     } else {
@@ -3926,6 +3927,7 @@ async fn schedule_skip_override_stand_in_records_covering_for_user_and_feed_text
                 override_user_id: away_user.to_string(),
                 route_alerts_to_user_id: None,
                 on_call_duty_policy_id: None,
+                on_call_duty_policy_schedule_id: None,
                 starts_at: now - Duration::hours(1),
                 ends_at: now + Duration::hours(4),
             },

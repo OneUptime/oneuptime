@@ -5,7 +5,7 @@ Lås ned en självhostad OneUptime för ett reglerat eller air-gapped nätverk: 
 Det finns ingen DISA STIG för OneUptime. Den här guiden följer det som STIG- och SRG-granskningar vanligtvis kräver av en applikation på Kubernetes, och säger var ett krav uppfylls av din plattform snarare än av OneUptime. Din granskare avgör vad ditt godkännande kräver.
 
 :::cards
-- [Minsta behörighet](#kör-containrarna-med-minsta-behörighet): Säkerhetskontexter, och vilka containrar som körs som root och varför.
+- [Minsta behörighet](#kör-containrarna-med-minsta-behörighet): Vad varje container får göra, och vilka som får göra mer och varför.
 - [Nätverk](#håll-trafiken-innanför-din-säkerhetsgräns): Inga utgående anslutningar på eget initiativ, och nätverkspolicyer.
 - [Identitet](#styr-vem-som-loggar-in): Enkel inloggning för alla, två faktorer, sessionsgränser.
 - [FIPS 140](#kryptografi-och-fips-140): Vad OneUptimes avbildningar använder, och var en validerad modul hör hemma.
@@ -13,29 +13,26 @@ Det finns ingen DISA STIG för OneUptime. Den här guiden följer det som STIG- 
 
 ## Kör containrarna med minsta behörighet
 
-Appen, arbetaren och telemetriskrivaren körs som UID 1000, och sonden som UID 65532. Tala om det för Kubernetes, och ta bort det som de aldrig använder:
+Helm-chartet ger varje container det den behöver och inget mer, utan att du ställer in något. OneUptimes tjänster körs som UID 1000, ingressgatewayen som nginx egen användare och sonden som UID 65532. Ingen av dem körs som root, får fler rättigheter medan den körs eller har en token för Kubernetes-API:et. De körs under seccomp-profilen `RuntimeDefault`, på ett rotfilsystem som de inte kan skriva till.
+
+Vissa containrar behåller mer, med avsikt:
+
+| Container | Vad den behåller | Varför |
+| --- | --- | --- |
+| PostgreSQL och ClickHouse | De startar som root och byter sedan till sin egen användare. | För att ge den användaren de data som en installation redan har. |
+| Sond | Capabilities `NET_RAW` och `NET_BIND_SERVICE` | För att pinga och ta emot på portar under 1024. |
+| Global Runner | Rätten att byta användare | För att köra varje steg som en egen användare. |
+
+Ange ett enda värde för att ta bort även detta, som en namnrymd som tillämpar Pod Security `restricted` kräver. Varje steg körs då som Runnerns egen användare:
 
 ```yaml title="values.yaml"
-app:
-  podSecurityContext:
-    runAsNonRoot: true
-    runAsUser: 1000
-    seccompProfile:
-      type: RuntimeDefault
-  containerSecurityContext:
-    allowPrivilegeEscalation: false
-    capabilities:
-      drop:
-        - ALL
+platform:
+  preset: restricted
 ```
 
-Ange samma sak under `worker` och `telemetryWriter` när du kör dem. Varje tjänst tar sin egen `podSecurityContext` och `containerSecurityContext`; de på toppnivå gäller varje tjänst som inte anger några. Prova inställningarna på ett testkluster först, med dina egna admission-policyer.
+På OpenShift anger du `openshift`, och på GKE Autopilot `gke-autopilot`. [Vad varje container får göra](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#what-each-container-may-do) listar alla containrar och deras användare. Det du anger i en tjänsts egen `podSecurityContext` eller `containerSecurityContext` går före chartets värden.
 
-En container startar som root, med avsikt:
-
-| Container | Varför | Vad som begränsar den |
-| --- | --- | --- |
-| Ingressgateway (nginx) | Den är den enda ingångspunkten som betjänar installationen. | Dina nätverkspolicyer och den Kubernetes Pod Security-nivå som du tillämpar på dess namnrymd. |
+Chartet sätter med avsikt inga CPU-gränser. En container som når sin gräns stoppas under resten av varje tiondels sekund, även på en nod utan belastning, och alla förfrågningar som den håller på att besvara väntar. Ange `<service>.resources.limits.cpu` om någon av dina policyer kräver dem.
 
 ## Håll trafiken innanför din säkerhetsgräns
 
@@ -320,7 +317,7 @@ Detta skyddar TLS 1.3-nyckelöverenskommelsen mot harvest-now, decrypt-later-ins
 
 | Krav | Var det uppfylls |
 | --- | --- |
-| Containrar körs utan root, utan eskalering av behörighet, med capabilities borttagna | Säkerhetskontexterna för `app`, `worker` och `telemetryWriter`, som ovan; sondens standardvärden |
+| Containrar körs utan root, utan eskalering av behörighet, med capabilities borttagna | Helm-chartets standardvärden, och `platform.preset: restricted` för databaserna, sonden och den globala Runnern |
 | Inga utgående anslutningar som inte behövs | Värdena för air-gapped installation, och dina nätverkspolicyer |
 | Krypterad överföring | TLS i din lastbalanserare eller ingress |
 | Central inloggning, multifaktorautentisering | SSO med **Kräv SSO för inloggning**, din identitetsleverantörs faktorer |

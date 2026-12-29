@@ -96,6 +96,7 @@ OneUptime خودش `/v1/traces`، `/v1/metrics` و `/v1/logs` را به نقطه
 | — | `openTelemetryExporter.existingSecret.name` | یک Secret از خودتان که سرآیندها را نگه می‌دارد، تا هیچ مشخصات پادی آن‌ها را در خود نداشته باشد |
 | `OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY` | `openTelemetryExporter.metricsTemporality` | `delta` برای یک پروژهٔ OneUptime؛ خالی، یعنی مجموع‌های جاری، برای Prometheus و بیشتر بک‌اندهای دیگر |
 | `OPENTELEMETRY_TRACES_SAMPLE_RATIO` | `openTelemetryExporter.tracesSampleRatio` | سهم درخواست‌ها، کارها و اجراهای زمان‌بندی‌شده‌ای که ترِیس‌هایشان فرستاده می‌شود، از `0` تا `1` |
+| `OPENTELEMETRY_WORKFLOW_ATTRIBUTES` | `openTelemetryExporter.workflowAttributes` | با `true`، متریک‌های اجراهای گردش کار خود گردش کار را هم نام می‌برند، با `workflow.id` و `workflow.name` |
 | `OPENTELEMETRY_PROMETHEUS_PORT` | `metrics.prometheus.port` | پورت نقطه پایانی Prometheus: [Prometheus و Grafana](#prometheus-و-grafana) را ببینید |
 
 ## به کجا بفرستید
@@ -334,7 +335,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 همهٔ متریک‌هایی که OneUptime دربارهٔ خودش ثبت می‌کند، بر اساس آنچه می‌سنجند. نام‌ها نام‌های OpenTelemetry هستند؛ در نام‌های اسکرپ‌شده، هر `.` یک `_` است، مانند [Prometheus و Grafana](#prometheus-و-grafana). یک شمارنده فقط بالا می‌رود: نرخ آن را بخوانید. یک هیستوگرام مقدارها را در باکت‌ها می‌شمارد: صدک‌هایش را بخوانید. یک گِیج، و یک شمارنده بالا-پایین، مقداری است همان‌طور که اکنون هست؛ در قالب Prometheus، یک شمارنده بالا-پایین یک گِیج است.
 
-هر ویژگی یکی از چند مقدار معدود را می‌گیرد، مانند نام یک صف یا الگوی یک مسیر، و هرگز یک شخص یا یک رکورد را. استثناها `oneuptime.telemetry.ingest.dropped.count` هستند، که پروژه و فیلتر حذف را نام می‌برد، و متریک‌های اعلان، که یک کانال سفارشی را نام می‌برند. هر متریک ویژگی‌های خود سرویس را هم دارد: `service.name`، و در Kubernetes پاد، فضای نام و گره آن.
+هر ویژگی یکی از چند مقدار معدود را می‌گیرد، مانند نام یک صف یا الگوی یک مسیر، و هرگز یک شخص یا یک رکورد را. استثناها `oneuptime.telemetry.ingest.dropped.count` هستند، که پروژه و فیلتر حذف را نام می‌برد، و متریک‌های اعلان، که یک کانال سفارشی را نام می‌برند. تا وقتی `OPENTELEMETRY_WORKFLOW_ATTRIBUTES` برابر `true` است، متریک‌های اجراهای گردش کار خود گردش کار را هم نام می‌برند، پس نام گردش‌های کار همهٔ پروژه‌های این OneUptime را در خود دارند، با یک سری برای هر کدام. هر متریک ویژگی‌های خود سرویس را هم دارد: `service.name`، و در Kubernetes پاد، فضای نام و گره آن.
 
 یک متریک وقتی ظاهر می‌شود که OneUptime نخستین بار آن را ثبت کند: متریک یک پراب فقط در پراب‌ها، و متریک یک کار وقتی کاری اجرا شود.
 
@@ -575,8 +576,8 @@ PostgreSQL، ClickHouse و Valkey خود OneUptime. `db.system.name` پایگا�
 
 | متریک | نوع | واحد | ویژگی‌ها | آنچه می‌سنجد |
 | --- | --- | --- | --- | --- |
-| `oneuptime.workflow.run.count` | شمارنده | `1` | `outcome`، `mode` | اجراهای گردش کار، بر اساس `outcome` و `mode` |
-| `oneuptime.workflow.run.duration` | هیستوگرام | `ms` | `outcome`، `mode` | هر اجرا چقدر طول کشید |
+| `oneuptime.workflow.run.count` | شمارنده | `1` | `outcome`، `mode`، `workflow.id`، `workflow.name` | اجراهای گردش کار، بر اساس `outcome` و `mode`، و وقتی [روشن](#تنظیمات) باشد بر اساس خود گردش کار |
+| `oneuptime.workflow.run.duration` | هیستوگرام | `ms` | `outcome`، `mode`، `workflow.id`، `workflow.name` | هر اجرا چقدر طول کشید |
 | `oneuptime.workflow.component.count` | شمارنده | `1` | `workflow.component.id`، `outcome` | اجزای گردش کار که اجرا شدند، بر اساس `workflow.component.id` و `outcome` |
 | `oneuptime.workflow.component.duration` | هیستوگرام | `ms` | `workflow.component.id`، `outcome` | هر کدام چقدر طول کشید |
 | `oneuptime.runbook.execution.count` | شمارنده | `1` | `outcome` | اجراهای رانبوک، بر اساس `outcome` |

@@ -287,6 +287,9 @@
       "select": "انتخاب انواع رویداد برای عضویت",
       "selectDescription": "لطفاً انواع رویدادی که می‌خواهید در آن‌ها عضو شوید را انتخاب کنید."
     },
+    "report": {
+      "title": "عضویت در گزارش زمان کارکرد"
+    },
     "update": {
       "title": "به‌روزرسانی عضویت",
       "description": "می‌توانید تنظیمات عضویت خود را به‌روزرسانی کنید یا لغو عضویت کنید.",
@@ -560,6 +563,23 @@
   "Completed in the Last {{count}} Days_one": "تکمیل‌شده در یک روز گذشته",
   "None is planned, and none took place in the last {{count}} days.": "هیچ موردی برنامه‌ریزی نشده و در {{count}} روز گذشته هم موردی انجام نشده است.",
   "None is planned, and none took place in the last {{count}} days._one": "هیچ موردی برنامه‌ریزی نشده و در یک روز گذشته هم موردی انجام نشده است.",
+  "A summary of uptime and incidents, every hour.": "خلاصه‌ای از زمان کارکرد و حوادث، هر ساعت.",
+  "A summary of uptime and incidents, every {{count}} hours.": "خلاصه‌ای از زمان کارکرد و حوادث، هر {{count}} ساعت.",
+  "A summary of uptime and incidents, every {{count}} hours._one": "خلاصه‌ای از زمان کارکرد و حوادث، هر {{count}} ساعت.",
+  "A summary of uptime and incidents, every day.": "خلاصه‌ای از زمان کارکرد و حوادث، هر روز.",
+  "A summary of uptime and incidents, every {{count}} days.": "خلاصه‌ای از زمان کارکرد و حوادث، هر {{count}} روز.",
+  "A summary of uptime and incidents, every {{count}} days._one": "خلاصه‌ای از زمان کارکرد و حوادث، هر {{count}} روز.",
+  "A summary of uptime and incidents, every week.": "خلاصه‌ای از زمان کارکرد و حوادث، هر هفته.",
+  "A summary of uptime and incidents, every {{count}} weeks.": "خلاصه‌ای از زمان کارکرد و حوادث، هر {{count}} هفته.",
+  "A summary of uptime and incidents, every {{count}} weeks._one": "خلاصه‌ای از زمان کارکرد و حوادث، هر {{count}} هفته.",
+  "A summary of uptime and incidents, every month.": "خلاصه‌ای از زمان کارکرد و حوادث، هر ماه.",
+  "A summary of uptime and incidents, every {{count}} months.": "خلاصه‌ای از زمان کارکرد و حوادث، هر {{count}} ماه.",
+  "A summary of uptime and incidents, every {{count}} months._one": "خلاصه‌ای از زمان کارکرد و حوادث، هر {{count}} ماه.",
+  "A summary of uptime and incidents, every year.": "خلاصه‌ای از زمان کارکرد و حوادث، هر سال.",
+  "A summary of uptime and incidents, every {{count}} years.": "خلاصه‌ای از زمان کارکرد و حوادث، هر {{count}} سال.",
+  "A summary of uptime and incidents, every {{count}} years._one": "خلاصه‌ای از زمان کارکرد و حوادث، هر {{count}} سال.",
+  "The next one is sent on {{date}} and covers {{startDate}} to {{endDate}}.": "گزارش بعدی در {{date}} ارسال می‌شود و از {{startDate}} تا {{endDate}} را پوشش می‌دهد.",
+  "The next one is sent on {{date}} and covers {{coveredDate}}.": "گزارش بعدی در {{date}} ارسال می‌شود و {{coveredDate}} را پوشش می‌دهد.",
   "serverMessages": {
     "signInToView": "به این صفحهٔ وضعیت دسترسی ندارید. برای دیدن آن وارد شوید.",
     "sessionExpired": "نشست منقضی شده است. لطفاً دوباره وارد شوید.",

@@ -96,6 +96,7 @@ OneUptime añade por sí mismo `/v1/traces`, `/v1/metrics` y `/v1/logs` al endpo
 | — | `openTelemetryExporter.existingSecret.name` | Un Secret tuyo que guarda las cabeceras, para que no las contenga ninguna especificación de pod |
 | `OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY` | `openTelemetryExporter.metricsTemporality` | `delta` para un proyecto de OneUptime; vacío, totales acumulados, para Prometheus y la mayoría de los demás backends |
 | `OPENTELEMETRY_TRACES_SAMPLE_RATIO` | `openTelemetryExporter.tracesSampleRatio` | La proporción de solicitudes, trabajos y ejecuciones programadas cuyas trazas se envían, de `0` a `1` |
+| `OPENTELEMETRY_WORKFLOW_ATTRIBUTES` | `openTelemetryExporter.workflowAttributes` | `true` nombra el flujo de trabajo en las métricas de las ejecuciones de flujos de trabajo, con `workflow.id` y `workflow.name` |
 | `OPENTELEMETRY_PROMETHEUS_PORT` | `metrics.prometheus.port` | El puerto del endpoint de Prometheus: consulta [Prometheus y Grafana](#prometheus-y-grafana) |
 
 ## Adónde enviar la telemetría
@@ -334,7 +335,7 @@ Lee `up`, que Prometheus registra en cada scrape, así que un proyecto de OneUpt
 
 Todas las métricas que OneUptime registra sobre sí mismo, según lo que miden. Los nombres son los de OpenTelemetry; recogidos por scrape, un `.` es un `_`, como en [Prometheus y Grafana](#prometheus-y-grafana). Un contador solo crece: lee su tasa. Un histograma cuenta valores en buckets: lee sus percentiles. Un indicador, y un contador que sube y baja, es un valor tal como está ahora; en el formato de Prometheus, un contador que sube y baja es un indicador.
 
-Cada atributo toma uno de unos pocos valores, como el nombre de una cola o el patrón de una ruta, nunca una persona ni un registro. Las excepciones son `oneuptime.telemetry.ingest.dropped.count`, que nombra el proyecto y el filtro de descarte, y las métricas de notificaciones, que nombran un canal personalizado. Todas las métricas llevan además los atributos propios del servicio: `service.name` y, en Kubernetes, su pod, su namespace y su nodo.
+Cada atributo toma uno de unos pocos valores, como el nombre de una cola o el patrón de una ruta, nunca una persona ni un registro. Las excepciones son `oneuptime.telemetry.ingest.dropped.count`, que nombra el proyecto y el filtro de descarte, y las métricas de notificaciones, que nombran un canal personalizado. Mientras `OPENTELEMETRY_WORKFLOW_ATTRIBUTES` es `true`, las métricas de las ejecuciones de flujos de trabajo nombran también el flujo de trabajo, así que contienen los nombres de los flujos de trabajo de todos los proyectos de este OneUptime, con una serie para cada uno. Todas las métricas llevan además los atributos propios del servicio: `service.name` y, en Kubernetes, su pod, su namespace y su nodo.
 
 Una métrica aparece en cuanto OneUptime la registra por primera vez: la de una sonda, solo en las sondas, y la de un trabajo, cuando se ejecuta un trabajo.
 
@@ -575,8 +576,8 @@ Esta versión registra las páginas conectadas y lo que siguen, las solicitudes 
 
 | Métrica | Tipo | Unidad | Atributos | Qué mide |
 | --- | --- | --- | --- | --- |
-| `oneuptime.workflow.run.count` | Contador | `1` | `outcome`, `mode` | Ejecuciones de flujos de trabajo, por `outcome` y `mode` |
-| `oneuptime.workflow.run.duration` | Histograma | `ms` | `outcome`, `mode` | Cuánto tardó cada ejecución |
+| `oneuptime.workflow.run.count` | Contador | `1` | `outcome`, `mode`, `workflow.id`, `workflow.name` | Ejecuciones de flujos de trabajo, por `outcome` y `mode`, y por flujo de trabajo cuando está [activado](#los-ajustes) |
+| `oneuptime.workflow.run.duration` | Histograma | `ms` | `outcome`, `mode`, `workflow.id`, `workflow.name` | Cuánto tardó cada ejecución |
 | `oneuptime.workflow.component.count` | Contador | `1` | `workflow.component.id`, `outcome` | Componentes de flujos de trabajo ejecutados, por `workflow.component.id` y `outcome` |
 | `oneuptime.workflow.component.duration` | Histograma | `ms` | `workflow.component.id`, `outcome` | Cuánto tardó cada uno |
 | `oneuptime.runbook.execution.count` | Contador | `1` | `outcome` | Ejecuciones de runbooks, por `outcome` |

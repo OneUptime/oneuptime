@@ -133,6 +133,22 @@ SLO 的规则会发布其错误预算策略的变化：在 SLO 进入某个级�
 
 规则为事件、警报、片段或维护事件创建的频道，会在名称旁边的主题中写明记录的进展：它的严重程度、状态、Incident Commander 和标题，例如 "Critical Incident · Acknowledged · Incident Commander: Jane Doe · Payment API latency spike"。这些名称是你项目自己的：它的严重程度、状态，以及其主要事件角色的名称。警报的主题不写 Incident Commander，维护事件的主题写明它的状态和标题。对主题来说过长的标题会被截短。OneUptime 在任何人加入频道之前设置主题，并在其中某项变化后几秒钟更改它，同时进行的多项变更只改一次；Slack 会在频道中记下每次更改。有人在 Slack 中设置的主题归其所有：OneUptime 会保持原样，直到它被清除。记录解决时被归档的频道会保留原有的主题。要把主题交给人来管理，请在规则的 **目标** 步骤中，于 **更多字段** 下关闭 **保持频道主题为最新**。
 
+### 消息中的描述
+
+宣布一条记录的消息会带上它的描述，说明描述已被编辑的消息也一样。如果你的描述很长，可以选择规则发布其中多少内容：在规则的 **更新** 步骤中，于 **更多字段** 下设置 **消息中的描述**；监视器的规则则在 **目标** 步骤中设置。
+
+| 选项 | 频道看到的内容 |
+| --- | --- |
+| **完整描述** | 按 OneUptime 中所写显示全部内容。新规则默认使用此项。 |
+| **前几行** | 前 5 行，最多 300 个字符，并附上指向该记录页面的链接，其余内容在那里。 |
+| **无描述** | 消息中的其他所有内容：标题、严重程度、状态、由谁负责，以及按钮。 |
+
+这个选项只影响描述：根本原因和补救备注仍保留在消息中，按钮、表情回应和话题也照常工作。当两条规则把同一条记录发布到同一个频道时，频道会收到两者中较长的那个。OneUptime 中该记录的页面和动态始终有完整描述。SLO 和安全案例的规则没有这个选项，因为它们的消息不带描述。
+
+在通过 API 或 Terraform 创建的规则中，这个选项是 `descriptionToPost`：`Full`、`FirstLines` 或 `None`。没有它的规则会发布完整描述。
+
+要用自己的话来写消息，请让工作流在记录创建时发布它：参见 [Slack](/docs/workflows/components#slack)。这样的消息没有 **Acknowledge** 和 **Resolve** 按钮，所以请为它们保留一条规则。
+
 ### 值班消息
 
 每次交接时，值班策略的频道会收到一行消息，说明谁在值班：
@@ -337,7 +353,7 @@ OneUptime 的 Slack 消息上的按钮同样以您的身份执行：即以您的
 
 - **谁可以使用。** 能在 OneUptime 中做出同样更改的人。确认、解决事件或更改其状态需要更改其状态的权限： **项目所有者**、 **项目管理员**、 **项目成员**、 **事件管理员** 和 **事件成员**，或自定义角色中的 **Create Incident State Timeline**。警报、片段或维护事件需要其自身类型的同等权限（例如 **Create Alert State Timeline** ），备注需要发布该类备注的权限。其他任何人都会收到告知，并且不会有任何更改。
 - **哪些记录。** 与在 OneUptime 中一样，是您可以读取的记录：如果角色仅限于某些标签，则为带有这些标签的事件、警报、片段和活动。任何其他记录上的按钮都会说明原因，并且不会有任何更改：对于您的角色无法触及的事件，回复 "your access in this project does not include this incident. Ask a Project Admin for access to it."；对于您不是负责人的私密事件，回复 "this incident is private, so only its owners, Project Owners and Project Admins can see it. Ask one of them to add you as an owner."；对于此后已删除的事件，回复 "the incident was not found. It may have been deleted." 在 OneUptime Cloud 上，项目套餐不包含的更改会被拒绝，并说明所需的套餐。
-- **Change State 提供什么。** 按项目的顺序，提供您可以读取、记录接下来可以转入的状态：不会提供早于其当前状态的状态，片段也与事件、警报或维护事件一样，因为状态更改永远不会让记录在其列表中回退（参见 [顺序是真正的约束](/docs/incidents/states-and-severities#顺序是真正的约束而不是显示偏好)）。如果您一个都无法读取，会收到 "No incident states are available to you in this project. Ask a Project Admin for access to them."；如果记录处于它能达到的最后一个状态，会收到 "There is no later state to move this incident to." 这两种情况都不会打开空表单。
+- **Change State 提供什么。** 按项目的顺序，提供您可以读取、记录接下来可以转入的状态：不会提供早于其当前状态的状态，片段也与事件、警报或维护事件一样，因为状态更改永远不会让记录在其列表中回退（参见 [顺序是真正的约束](/docs/incidents/states-and-severities#顺序是真正的约束而不是显示偏好)）。[仅限部分标签的状态](/docs/incidents/states-and-severities#将状态限定于部分事件) 在记录没有其中任何标签时不会提供。如果您一个都无法读取，会收到 "No incident states are available to you in this project. Ask a Project Admin for access to them."；如果记录处于它能达到的最后一个状态，会收到 "There is no later state to move this incident to." 这两种情况都不会打开空表单。
 - **私密事件或片段上的 Add Note。** 私密事件或片段不能添加公开备注，因此它的表单不会询问备注类型，而是添加一条私密备注。在它设为私密之前打开的表单也会添加私密备注，并说明这一点。参见[私密事件只能添加私密备注](/docs/incidents/notes-owners-and-feed#私密事件只能添加私密备注)。
 - **在哪里收到回复。** 在带有按钮的消息下方，以只有您能看到的消息回复；只有当 Slack 拒绝时，才会改用私信。按得太晚的按钮会说明谁先操作了、何时操作的，例如 "Incident INC-2 was already acknowledged by Simon Lee at 6:07 PM."
 - **如果您的 Slack 账户未连接。** 回复会请您连接它，并附带一个 **Connect Slack account** 按钮。该按钮会打开您在 OneUptime 中自己的 Slack 设置，并在您按需登录 OneUptime 后一步连接您的账户。随后 OneUptime 会以您的身份完成您按下的操作，并在同一条消息下方回复；对于打开表单的按钮或命令，它会请您再按一次或再运行一次。该按钮只能使用一次，有效 30 分钟，并且只对按下它的 Slack 账户有效：以其他人的身份登录 Slack 时，它不会连接任何账户。

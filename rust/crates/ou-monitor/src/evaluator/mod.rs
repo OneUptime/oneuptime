@@ -54,6 +54,7 @@ use crate::maintenance_suppression::{
     MonitorMaintenanceSuppressionResult,
 };
 use crate::metric_list::MetricList;
+use crate::metric_site::MetricSite;
 use crate::monitor_keys::{KeySecrets, MonitorKeyColumn, PauseReason, PresentedKey};
 use crate::monitor_log::{
     compute_probe_state_fingerprint, persist_incoming_email_request,
@@ -430,6 +431,8 @@ struct CheckedMonitor {
     identity: MonitorIdentity,
     /// What its labels and custom fields say of it, for its metrics.
     resource_attributes: BTreeMap<String, String>,
+    /// The site it is at itself, for its metrics.
+    site: Option<MetricSite>,
     steps: Value,
     monitoring_interval: Option<String>,
     current_status: Option<Uuid>,

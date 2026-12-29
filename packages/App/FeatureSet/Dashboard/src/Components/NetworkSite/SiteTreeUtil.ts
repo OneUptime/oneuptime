@@ -22,12 +22,20 @@ export interface SiteTreeNode {
   deviceCount: number;
   // Devices in this site plus every descendant.
   subtreeDeviceCount: number;
+  // Monitors in this site plus every descendant (#22009).
+  subtreeMonitorCount: number;
   depth: number;
 }
 
+/*
+ * The devices are counted at each site itself and added up here. The monitors
+ * come added up, each site's with those below it: one that stands for a
+ * device is not counted where that device is, which only the server can tell.
+ */
 export function buildSiteTree(
   rows: Array<SiteTreeRow>,
   deviceCountBySiteId: Record<string, number>,
+  monitorCountBySiteId: Record<string, number> = {},
 ): Array<SiteTreeNode> {
   const nodesById: Map<string, SiteTreeNode> = new Map<string, SiteTreeNode>();
 
@@ -40,6 +48,7 @@ export function buildSiteTree(
       children: [],
       deviceCount: deviceCountBySiteId[row._id] || 0,
       subtreeDeviceCount: 0,
+      subtreeMonitorCount: monitorCountBySiteId[row._id] || 0,
       depth: 0,
     });
   }
@@ -158,7 +167,8 @@ export function countTreeNodes(roots: Array<SiteTreeNode>): number {
  * them, all at the top - and the tree drew every one. The Sites page's
  * hierarchy now draws the sites at the top first, a page at a time, opens a
  * site's children when asked, and narrows the tree by what is searched and
- * by whether a site holds devices at all. This decides what it draws.
+ * by whether a site holds devices or monitors at all. This decides what it
+ * draws.
  */
 
 // A search's words, without case: every one must be in a site's name.
@@ -186,7 +196,7 @@ export function siteNameMatches(
 export interface SiteTreeFilter {
   // What the person typed: every word is in the name of a site it finds.
   search: string;
-  // Leave out the sites with no device in them or anywhere below them.
+  // Leave out the sites with no device or monitor in them or below them.
   hideEmpty: boolean;
 }
 
@@ -210,9 +220,9 @@ interface KeptSiteNode {
  * The tree narrowed by a filter. A site the search finds is kept with the
  * sites above it, which are drawn open, and with the sites below it, drawn
  * closed - so a region found by its name still opens on its stores. Hiding
- * the sites with no devices leaves out a site, and everything below it,
- * only when its whole subtree holds none. Pure: the tree it is given is
- * left as it was.
+ * the sites with no devices or monitors leaves out a site, and everything
+ * below it, only when its whole subtree holds none. Pure: the tree it is
+ * given is left as it was.
  */
 export function filterSiteTree(
   roots: Array<SiteTreeNode>,
@@ -230,7 +240,11 @@ export function filterSiteTree(
     node: SiteTreeNode,
     isUnderMatch: boolean,
   ): KeptSiteNode | null => {
-    if (filter.hideEmpty && node.subtreeDeviceCount === 0) {
+    if (
+      filter.hideEmpty &&
+      node.subtreeDeviceCount === 0 &&
+      node.subtreeMonitorCount === 0
+    ) {
       return null;
     }
 

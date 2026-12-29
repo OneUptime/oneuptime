@@ -5,6 +5,7 @@ import Pagination, {
   ComponentProps,
   DISABLED_CONTROL_CLASS_NAME,
   DefaultPaginationSize,
+  JUMPABLE_CURRENT_PAGE_CLASS_NAME,
   PAGE_CLASS_NAME,
   PaginationSize,
 } from "../../../UI/Components/Pagination/Pagination";
@@ -264,7 +265,7 @@ describe("Pagination", () => {
       );
     });
 
-    it("does not re-fetch the page the user is already on", () => {
+    it("asks for another page, not for the one the user is already on", () => {
       const onNavigateToPage: MockFunction = renderPagination({
         currentPageNumber: 2,
         totalItemsCount: 30,
@@ -273,6 +274,9 @@ describe("Pagination", () => {
       fireEvent.click(screen.getByTestId("pagination-page-2"));
 
       expect(onNavigateToPage).not.toHaveBeenCalled();
+      expect(
+        screen.getByTestId("pagination-go-to-page-input"),
+      ).toBeInTheDocument();
     });
 
     /*
@@ -399,11 +403,38 @@ describe("Pagination", () => {
       expect(screen.getByTestId("pagination-next-button")).toBeDisabled();
     });
 
-    it("disables both directions after an error", () => {
+    /*
+     * A page that could not be read - one far into a long list, stopped by
+     * the server - used to freeze the bar with it: the only way back to the
+     * pages that can be read.
+     */
+    it("leads away from a page that failed to load", () => {
+      const onNavigateToPage: MockFunction = renderPagination({
+        currentPageNumber: 5,
+        isError: true,
+      });
+
+      for (const testId of [
+        "pagination-page-1",
+        "pagination-page-24",
+        "pagination-previous-button",
+        "pagination-next-button",
+      ]) {
+        fireEvent.click(screen.getByTestId(testId));
+      }
+
+      expect(
+        onNavigateToPage.mock.calls.map((call: Array<unknown>): unknown => {
+          return call[0];
+        }),
+      ).toEqual([1, 24, 4, 6]);
+      expect(rowsPerPage()).not.toBeDisabled();
+    });
+
+    it("says nothing of the rows of a page that failed to load", () => {
       renderPagination({ currentPageNumber: 5, isError: true });
 
-      expect(screen.getByTestId("pagination-previous-button")).toBeDisabled();
-      expect(screen.getByTestId("pagination-next-button")).toBeDisabled();
+      expect(screen.getByTestId("pagination-summary")).toBeEmptyDOMElement();
     });
 
     it("disables both directions when the caller asks", () => {
@@ -530,6 +561,118 @@ describe("Pagination", () => {
 
       expect(screen.queryByTestId("pagination-ellipsis-end")).toBeNull();
       expect(screen.queryByTestId("pagination-ellipsis-start")).toBeNull();
+    });
+
+    it.each([
+      ["a list of two pages", { totalItemsCount: 11 }, 1],
+      ["a long list", { currentPageNumber: 12 }, 12],
+      ["the last page", { currentPageNumber: 24 }, 24],
+      [
+        "a list counted to its cap",
+        {
+          currentPageNumber: 57,
+          totalItemsCount: 10000,
+          hasMore: true,
+          isCountCapped: true,
+        },
+        57,
+      ],
+      [
+        "a list nobody counts",
+        {
+          currentPageNumber: 57,
+          totalItemsCount: 571,
+          itemsOnCurrentPage: 10,
+          hasMore: true,
+        },
+        57,
+      ],
+    ])(
+      "opens from the number of the page the reader is on: %s",
+      (
+        _list: string,
+        overrides: Partial<ComponentProps>,
+        currentPageNumber: number,
+      ) => {
+        const onNavigateToPage: MockFunction = renderPagination(overrides);
+        const current: HTMLElement = screen.getByTestId(
+          `pagination-page-${currentPageNumber}`,
+        );
+
+        expect(current).toHaveAttribute("aria-haspopup", "dialog");
+        expect(current).toHaveAttribute("title", "Go to page");
+        // It still says where the reader is, before what it does.
+        expect(current).toHaveAccessibleName(`Page ${currentPageNumber}`);
+
+        fireEvent.click(current);
+        fireEvent.change(screen.getByTestId("pagination-go-to-page-input"), {
+          target: { value: "2" },
+        });
+        fireEvent.keyDown(screen.getByTestId("pagination-go-to-page-input"), {
+          key: "Enter",
+        });
+
+        expect(onNavigateToPage.mock.calls).toEqual([[2, 10]]);
+      },
+    );
+
+    it("has nothing to ask of a list of one page", () => {
+      for (const overrides of [
+        { totalItemsCount: 0 },
+        { totalItemsCount: 10 },
+        { totalItemsCount: 3, itemsOnCurrentPage: 3, hasMore: false },
+      ]) {
+        const { unmount } = render(
+          <Pagination
+            {...baseProps}
+            {...overrides}
+            onNavigateToPage={jest.fn()}
+          />,
+        );
+        const current: HTMLElement = screen.getByTestId("pagination-page-1");
+
+        expect(current).not.toHaveAttribute("aria-haspopup");
+        expect(current).not.toHaveAttribute("title");
+
+        fireEvent.click(current);
+        fireEvent.click(
+          screen.getByTestId("pagination-current-page-indicator"),
+        );
+
+        expect(screen.queryByTestId("pagination-go-to-page-input")).toBeNull();
+
+        unmount();
+      }
+    });
+
+    /*
+     * The first click of a double click turns the page, and the bar then
+     * draws the number under the pointer as the page the reader is on: the
+     * second click must not open a dialog nobody asked for.
+     */
+    it("does not open from the second click of a double click", () => {
+      const { rerender } = render(
+        <Pagination {...baseProps} onNavigateToPage={jest.fn()} />,
+      );
+
+      fireEvent.click(screen.getByTestId("pagination-page-2"), { detail: 1 });
+      rerender(
+        <Pagination
+          {...baseProps}
+          currentPageNumber={2}
+          onNavigateToPage={jest.fn()}
+        />,
+      );
+      fireEvent.click(screen.getByTestId("pagination-page-2"), { detail: 2 });
+
+      expect(screen.queryByTestId("pagination-go-to-page-input")).toBeNull();
+
+      // Asked for on its own, it opens; a key press is a click of detail 0.
+      fireEvent.click(screen.getByTestId("pagination-page-2"), { detail: 0 });
+
+      expect(
+        screen.getByTestId("pagination-go-to-page-input"),
+      ).toBeInTheDocument();
     });
 
     it("opens from the gap before the current page too", () => {
@@ -673,6 +816,7 @@ describe("Pagination", () => {
       renderPagination({ isLoading: true });
 
       fireEvent.click(screen.getByTestId("pagination-ellipsis-end"));
+      fireEvent.click(screen.getByTestId("pagination-page-1"));
 
       expect(screen.queryByTestId("pagination-go-to-page-input")).toBeNull();
     });
@@ -833,19 +977,71 @@ describe("Pagination", () => {
       );
     });
 
-    it("renders no page numbers, because there is no last page", () => {
-      renderPagination(hasMoreProps);
+    it.each([
+      // The page after this one has the row that was over-fetched.
+      [1, ["1", "2", ELLIPSIS]],
+      [2, ["1", "2", "3", ELLIPSIS]],
+      [3, ["1", "2", "3", ELLIPSIS]],
+      [4, ["1", ELLIPSIS, "4", ELLIPSIS]],
+      [57, ["1", ELLIPSIS, "57", ELLIPSIS]],
+    ])(
+      "numbers page %i as any other list does, less a last page: %j",
+      (currentPageNumber: number, expected: Array<string>) => {
+        renderPagination({
+          ...hasMoreProps,
+          currentPageNumber: currentPageNumber,
+          totalItemsCount: currentPageNumber * 10 + 1,
+        });
 
-      expect(screen.queryByTestId("pagination-page-1")).toBeNull();
-      expect(screen.queryByTestId("pagination-page-2")).toBeNull();
+        expect(slotTexts()).toEqual(expected);
+      },
+    );
+
+    it("goes back to the first page in one click", () => {
+      const onNavigateToPage: MockFunction = renderPagination({
+        ...hasMoreProps,
+        currentPageNumber: 57,
+        totalItemsCount: 571,
+      });
+
+      fireEvent.click(screen.getByTestId("pagination-page-1"));
+
+      expect(onNavigateToPage).toHaveBeenCalledWith(1, 10);
     });
 
-    it("offers no gap to jump from, because the page count is unknown", () => {
-      renderPagination(hasMoreProps);
+    it("has a last page once it is on it", () => {
+      renderPagination({
+        ...hasMoreProps,
+        currentPageNumber: 57,
+        totalItemsCount: 563,
+        itemsOnCurrentPage: 3,
+        hasMore: false,
+      });
 
-      expect(screen.queryByTestId("pagination-ellipsis-start")).toBeNull();
-      expect(screen.queryByTestId("pagination-ellipsis-end")).toBeNull();
-      expect(screen.queryByTestId("pagination-go-to-page-input")).toBeNull();
+      expect(slotTexts()).toEqual(["1", ELLIPSIS, "55", "56", "57"]);
+      expect(
+        screen.getByTestId("pagination-current-page-indicator"),
+      ).toHaveTextContent("Page 57 of 57");
+      expect(screen.getByTestId("pagination-next-button")).toBeDisabled();
+    });
+
+    it("draws no page after one that has not answered", () => {
+      renderPagination({
+        ...hasMoreProps,
+        currentPageNumber: 57,
+        totalItemsCount: 0,
+        itemsOnCurrentPage: 0,
+        hasMore: false,
+        isLoading: true,
+      });
+
+      expect(slotTexts()).toEqual(["1", ELLIPSIS, "57"]);
+      expect(
+        screen.getByTestId("pagination-current-page-indicator"),
+      ).toHaveTextContent("Page 57");
+      expect(
+        screen.getByTestId("pagination-current-page-indicator"),
+      ).not.toHaveTextContent("of");
     });
 
     it("still offers the page size inline", () => {
@@ -860,10 +1056,10 @@ describe("Pagination", () => {
       renderPagination({ ...hasMoreProps, currentPageNumber: 4 });
 
       expect(
-        screen.getByTestId("pagination-current-page-indicator-desktop"),
+        screen.getByTestId("pagination-current-page-indicator"),
       ).toHaveTextContent("Page 4");
       expect(
-        screen.getByTestId("pagination-current-page-indicator-desktop"),
+        screen.getByTestId("pagination-current-page-indicator"),
       ).not.toHaveTextContent("of");
     });
 
@@ -895,6 +1091,301 @@ describe("Pagination", () => {
       fireEvent.click(screen.getByTestId("pagination-previous-button"));
 
       expect(onNavigateToPage).toHaveBeenCalledWith(2, 10);
+    });
+  });
+
+  /*
+   * A list counted to its cap: "Showing 561-570 of 10,000+ monitors". It has
+   * the pages it counted and at least one more, and no last page (#22017).
+   */
+  describe("a list counted to its cap", () => {
+    const cappedProps: Partial<ComponentProps> = {
+      currentPageNumber: 57,
+      totalItemsCount: 10000,
+      itemsOnPage: 10,
+      itemsOnCurrentPage: 10,
+      hasMore: true,
+      isCountCapped: true,
+    };
+
+    it.each([
+      [1, ["1", "2", "3", ELLIPSIS]],
+      [3, ["1", "2", "3", ELLIPSIS]],
+      [57, ["1", ELLIPSIS, "57", ELLIPSIS]],
+      // Past the cap, where the server counted to this page's end.
+      [1200, ["1", ELLIPSIS, (1200).toLocaleString(), ELLIPSIS]],
+    ])(
+      "on page %i draws %j",
+      (currentPageNumber: number, expected: Array<string>) => {
+        renderPagination({
+          ...cappedProps,
+          currentPageNumber: currentPageNumber,
+          totalItemsCount: Math.max(10000, currentPageNumber * 10),
+        });
+
+        expect(slotTexts()).toEqual(expected);
+        expect(screen.getByTestId("pagination-next-button")).not.toBeDisabled();
+      },
+    );
+
+    it("claims no last page anywhere on the bar", () => {
+      renderPagination(cappedProps);
+
+      expect(screen.queryByTestId("pagination-page-1000")).toBeNull();
+      expect(screen.getByRole("navigation")).not.toHaveTextContent(
+        (1000).toLocaleString(),
+      );
+      expect(
+        screen.getByTestId("pagination-current-page-indicator"),
+      ).toHaveTextContent("Page 57");
+      expect(
+        screen.getByTestId("pagination-current-page-indicator"),
+      ).not.toHaveTextContent("of");
+    });
+
+    it("is one click from the first page", () => {
+      const onNavigateToPage: MockFunction = renderPagination(cappedProps);
+
+      fireEvent.click(screen.getByTestId("pagination-page-1"));
+
+      expect(onNavigateToPage).toHaveBeenCalledWith(1, 10);
+    });
+
+    it("names the gap that ends the bar by what follows it", () => {
+      renderPagination(cappedProps);
+
+      expect(
+        screen.getByTestId("pagination-ellipsis-start"),
+      ).toHaveAccessibleName("Go to a page in between");
+      expect(
+        screen.getByTestId("pagination-ellipsis-end"),
+      ).toHaveAccessibleName("Go to a later page");
+    });
+
+    it("draws both pages of a list whose page is as long as the count", () => {
+      renderPagination({
+        ...cappedProps,
+        currentPageNumber: 1,
+        totalItemsCount: 100,
+        itemsOnPage: 100,
+        itemsOnCurrentPage: 100,
+      });
+
+      expect(slotTexts()).toEqual(["1", "2", ELLIPSIS]);
+    });
+  });
+
+  // What the dialog says of a list whose end nobody has counted.
+  describe("go to page, with no last page known", () => {
+    const lists: Record<string, Partial<ComponentProps>> = {
+      capped: {
+        currentPageNumber: 57,
+        totalItemsCount: 10000,
+        itemsOnCurrentPage: 10,
+        hasMore: true,
+        isCountCapped: true,
+      },
+      uncounted: {
+        currentPageNumber: 57,
+        totalItemsCount: 571,
+        itemsOnCurrentPage: 10,
+        hasMore: true,
+      },
+    };
+
+    const HINT: string = "A number past the end opens the last page.";
+
+    const typePage: (value: string) => void = (value: string): void => {
+      fireEvent.change(screen.getByTestId("pagination-go-to-page-input"), {
+        target: { value: value },
+      });
+      fireEvent.keyDown(screen.getByTestId("pagination-go-to-page-input"), {
+        key: "Enter",
+      });
+    };
+
+    it("says there are more pages than a capped list counted", () => {
+      renderPagination(lists["capped"]);
+      fireEvent.click(screen.getByTestId("pagination-page-57"));
+
+      expect(screen.getByTestId("modal-description")).toHaveTextContent(
+        `This list has more than ${(1000).toLocaleString()} pages. Enter the one you want to see.`,
+      );
+    });
+
+    it("counts a capped list's pages by its own page size", () => {
+      renderPagination({
+        ...lists["capped"],
+        currentPageNumber: 3,
+        itemsOnPage: 25,
+        itemsOnCurrentPage: 25,
+      });
+      fireEvent.click(screen.getByTestId("pagination-page-3"));
+
+      expect(screen.getByTestId("modal-description")).toHaveTextContent(
+        "This list has more than 400 pages.",
+      );
+    });
+
+    it("says nothing of the length of a list nobody counts", () => {
+      renderPagination(lists["uncounted"]);
+      fireEvent.click(screen.getByTestId("pagination-page-57"));
+
+      expect(screen.getByTestId("modal-description")).toHaveTextContent(
+        "Enter the number of the page you want to see.",
+      );
+      expect(screen.getByTestId("modal-description")).not.toHaveTextContent(
+        "This list has",
+      );
+    });
+
+    it.each(["capped", "uncounted"])(
+      "says what a number past the end does: %s",
+      (list: string) => {
+        renderPagination(lists[list]);
+        fireEvent.click(screen.getByTestId("pagination-ellipsis-end"));
+
+        const input: HTMLElement = screen.getByTestId(
+          "pagination-go-to-page-input",
+        );
+
+        expect(
+          screen.getByTestId("pagination-go-to-last-page-hint"),
+        ).toHaveTextContent(HINT);
+        expect(input).toHaveAccessibleDescription(HINT);
+        // No highest number to offer, nor to refuse one by.
+        expect(input).not.toHaveAttribute("max");
+        expect(input).not.toHaveAttribute("placeholder");
+      },
+    );
+
+    it("needs no such line where the last page is on the bar", () => {
+      renderPagination({ currentPageNumber: 12 });
+      fireEvent.click(screen.getByTestId("pagination-page-12"));
+
+      expect(
+        screen.queryByTestId("pagination-go-to-last-page-hint"),
+      ).toBeNull();
+      expect(
+        screen.getByTestId("pagination-go-to-page-input"),
+      ).not.toHaveAttribute("aria-describedby");
+      expect(screen.getByTestId("pagination-go-to-page-input")).toHaveAttribute(
+        "max",
+        "24",
+      );
+    });
+
+    it.each(["capped", "uncounted"])(
+      "asks for the page that was typed, however far: %s",
+      (list: string) => {
+        const onNavigateToPage: MockFunction = renderPagination(lists[list]);
+
+        fireEvent.click(screen.getByTestId("pagination-page-57"));
+        typePage("4321");
+        fireEvent.click(screen.getByTestId("pagination-page-57"));
+        typePage("99999999");
+        fireEvent.click(screen.getByTestId("pagination-page-57"));
+        typePage("-4");
+
+        expect(onNavigateToPage.mock.calls).toEqual([
+          [4321, 10],
+          [99999999, 10],
+          [1, 10],
+        ]);
+      },
+    );
+
+    it("asks for no page whose rows a request cannot count to", () => {
+      const onNavigateToPage: MockFunction = renderPagination(
+        lists["uncounted"],
+      );
+
+      fireEvent.click(screen.getByTestId("pagination-page-57"));
+      typePage("1e300");
+
+      const [pageNumber] = onNavigateToPage.mock.calls[0] as [number, number];
+
+      expect(Number.isSafeInteger(pageNumber * 10)).toBe(true);
+      // As the address and the request write it: digits, no exponent.
+      expect(String((pageNumber - 1) * 10)).not.toContain("e");
+    });
+  });
+
+  /*
+   * A list read one page after another: a page is found by the cursor the one
+   * before it ends on, so no number can be asked for but those it has read.
+   */
+  describe("a sequential list", () => {
+    const sequentialProps: Partial<ComponentProps> = {
+      currentPageNumber: 6,
+      totalItemsCount: 60,
+      itemsOnCurrentPage: 10,
+      hasMore: true,
+      isSequential: true,
+    };
+
+    it("numbers its pages, and offers none to type", () => {
+      const onNavigateToPage: MockFunction = renderPagination(sequentialProps);
+
+      expect(slotTexts()).toEqual(["1", ELLIPSIS, "6", ELLIPSIS]);
+
+      for (const testId of [
+        "pagination-ellipsis-start",
+        "pagination-ellipsis-end",
+        "pagination-page-6",
+        "pagination-current-page-indicator",
+      ]) {
+        fireEvent.click(screen.getByTestId(testId));
+
+        expect(screen.queryByTestId("pagination-go-to-page-input")).toBeNull();
+        expect(screen.getByTestId(testId)).not.toHaveAttribute("aria-haspopup");
+        expect(screen.getByTestId(testId)).not.toHaveAttribute("title");
+      }
+
+      expect(onNavigateToPage).not.toHaveBeenCalled();
+    });
+
+    it("goes to the pages it has read, and to the next one", () => {
+      const onNavigateToPage: MockFunction = renderPagination({
+        ...sequentialProps,
+        currentPageNumber: 2,
+      });
+
+      expect(slotTexts()).toEqual(["1", "2", "3", ELLIPSIS]);
+
+      fireEvent.click(screen.getByTestId("pagination-page-1"));
+      fireEvent.click(screen.getByTestId("pagination-page-3"));
+
+      expect(onNavigateToPage.mock.calls).toEqual([
+        [1, 10],
+        [3, 10],
+      ]);
+    });
+
+    it("draws its gaps as text that a screen reader passes over", () => {
+      renderPagination(sequentialProps);
+
+      for (const testId of [
+        "pagination-ellipsis-start",
+        "pagination-ellipsis-end",
+      ]) {
+        const gap: HTMLElement = screen.getByTestId(testId);
+
+        expect(gap.tagName).toBe("SPAN");
+        expect(gap.closest('[aria-hidden="true"]')).not.toBeNull();
+        expect(
+          classTokens(gap).filter((token: string): boolean => {
+            return token.startsWith("hover:");
+          }),
+        ).toEqual([]);
+      }
+
+      expect(
+        screen.getByTestId("pagination-current-page-indicator").tagName,
+      ).toBe("SPAN");
+      expect(screen.getByTestId("pagination-page-6")).toHaveClass(
+        "cursor-default",
+      );
     });
   });
 
@@ -1155,7 +1646,9 @@ describe("Pagination", () => {
 
       const current: HTMLElement = screen.getByTestId("pagination-page-12");
 
-      expect(current).toHaveClass(...CURRENT_PAGE_CLASS_NAME.split(" "));
+      expect(current).toHaveClass(
+        ...JUMPABLE_CURRENT_PAGE_CLASS_NAME.split(" "),
+      );
       expect(current).toHaveClass(
         "bg-indigo-50",
         "text-indigo-700",
@@ -1165,19 +1658,27 @@ describe("Pagination", () => {
       );
     });
 
-    it("gives the current page no hover, since clicking it does nothing", () => {
+    it("answers a pointer over the current page, since clicking it asks for another", () => {
       renderPagination({ currentPageNumber: 12 });
 
-      expect(
-        classTokens(screen.getByTestId("pagination-page-12")).filter(
-          (token: string): boolean => {
-            return token.startsWith("hover:");
-          },
-        ),
-      ).toEqual([]);
       expect(screen.getByTestId("pagination-page-12")).toHaveClass(
-        "cursor-default",
+        "cursor-pointer",
+        "hover:bg-indigo-100",
       );
+    });
+
+    it("gives the only page no hover, since clicking it does nothing", () => {
+      renderPagination({ totalItemsCount: 8 });
+
+      const only: HTMLElement = screen.getByTestId("pagination-page-1");
+
+      expect(only).toHaveClass(...CURRENT_PAGE_CLASS_NAME.split(" "));
+      expect(
+        classTokens(only).filter((token: string): boolean => {
+          return token.startsWith("hover:");
+        }),
+      ).toEqual([]);
+      expect(only).toHaveClass("cursor-default");
     });
 
     it("gives any other page a background only while it is hovered", () => {
@@ -1662,31 +2163,38 @@ describe("Pagination", () => {
       );
     });
 
-    it("keeps a short list's indicator plain text", () => {
-      renderPagination({ currentPageNumber: 2, totalItemsCount: 50 });
+    it("keeps the indicator of a list of one page plain text", () => {
+      renderPagination({ totalItemsCount: 8 });
 
       const indicator: HTMLElement = screen.getByTestId(
         "pagination-current-page-indicator",
       );
 
       expect(indicator.tagName).toBe("SPAN");
-      expect(indicator).toHaveTextContent("Page 2 of 5");
-      expect(screen.queryByRole("button", { name: "Page 2 of 5" })).toBeNull();
+      expect(indicator).toHaveTextContent("Page 1 of 1");
+      expect(screen.queryByRole("button", { name: "Page 1 of 1" })).toBeNull();
     });
 
-    it("offers the jump from the first list long enough to collapse a gap", () => {
-      renderPagination({ totalItemsCount: 60 });
+    // The numbers are not drawn there: it is the only way to page 4 of 5.
+    it("offers the jump from the first list with a page to go to", () => {
+      const onNavigateToPage: MockFunction = renderPagination({
+        currentPageNumber: 2,
+        totalItemsCount: 50,
+      });
 
-      expect(
-        screen.getByTestId("pagination-current-page-indicator").tagName,
-      ).toBe("BUTTON");
-      expect(screen.getByTestId("pagination-ellipsis-end")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Page 2 of 5" }));
+      fireEvent.change(screen.getByTestId("pagination-go-to-page-input"), {
+        target: { value: "4" },
+      });
+      fireEvent.click(screen.getByTestId("modal-footer-submit-button"));
+
+      expect(onNavigateToPage).toHaveBeenCalledWith(4, 10);
     });
 
-    it("keeps the indicator plain text when the total is unknown", () => {
-      renderPagination({
-        currentPageNumber: 3,
-        totalItemsCount: 31,
+    it("offers the jump when the total is unknown", () => {
+      const onNavigateToPage: MockFunction = renderPagination({
+        currentPageNumber: 57,
+        totalItemsCount: 571,
         itemsOnCurrentPage: 10,
         hasMore: true,
       });
@@ -1695,9 +2203,17 @@ describe("Pagination", () => {
         "pagination-current-page-indicator",
       );
 
-      expect(indicator.tagName).toBe("SPAN");
-      expect(indicator).toHaveTextContent("Page 3");
+      expect(indicator.tagName).toBe("BUTTON");
+      expect(indicator).toHaveTextContent("Page 57");
       expect(indicator).not.toHaveTextContent("of");
+
+      fireEvent.click(indicator);
+      fireEvent.change(screen.getByTestId("pagination-go-to-page-input"), {
+        target: { value: "1" },
+      });
+      fireEvent.click(screen.getByTestId("modal-footer-submit-button"));
+
+      expect(onNavigateToPage).toHaveBeenCalledWith(1, 10);
     });
 
     it("freezes the indicator while loading", () => {

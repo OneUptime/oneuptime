@@ -23,13 +23,13 @@ flowchart TB
     A -->|"Ja"| E404
     IP -->|"Ja"| P{"Er siden<br/>offentlig?"}
     IP -->|"Nej"| E403["403: IP-adresse<br/>blokeret"]
-    P -->|"Nej"| S{"Logget ind, eller<br/>låst op med<br/>adgangskoden?"}
+    P -->|"Nej"| S{"Logget ind, adgangskode,<br/>eller API-nøgle?"}
     P -->|"Ja"| OK["200 med JSON"]
     S -->|"Ja"| OK
     S -->|"Nej"| E401["401: ikke<br/>godkendt"]
 ```
 
-En privat side svarer kun en browser, der er logget ind på den eller har låst den op med dens adgangskode: API'et læser den samme session som siden. Brug en offentlig side til et script. Se [At begrænse hvem der må se siden](/docs/status-pages/index#at-begrænse-hvem-der-må-se-siden).
+En privat side svarer en browser, der er logget ind på den eller har låst den op med dens adgangskode, eller et server-side request med en projekt-API-nøgle i `ApiKey`-headeren. Se [At begrænse hvem der må se siden](/docs/status-pages/index#at-begrænse-hvem-der-må-se-siden).
 
 Et velformet ID, som ingen statusside har, går samme vej som en privat side og besvares med `401`. Svarer en offentlig side med `401`, så tjek ID'et.
 
@@ -418,11 +418,11 @@ En fejl svarer med en statuskode og JSON-indhold, der fortæller hvorfor:
 
 | Status | Hvornår |
 | ------ | ---- |
-| `400` | Requesten beder om noget, siden ikke viser, for eksempel en liste, der er slået fra, eller oppetidsintervallet er længere end 90 dage eller slutter, før det begynder. |
-| `401` | Siden er privat, og requesten har hverken en logget-ind-session eller adgangskoden til den. Et velformet ID, som ingen statusside har, besvares også med `401`. |
+| `400` | Requesten beder om noget, siden ikke viser, for eksempel en liste, der er slået fra, oppetidsintervallet er længere end 90 dage eller slutter, før det begynder, eller `ApiKey`-headeren er ugyldig, udløbet eller deaktiveret. |
+| `401` | Siden er privat, og requesten har hverken en logget-ind-session, en adgangskode eller en `ApiKey`-header til den. Et velformet ID, som ingen statusside har, besvares også med `401`. |
 | `402` | The `ApiKey` header belongs to a project whose plan does not include API keys. |
 | `403` | Sidens IP-tilladelsesliste indeholder ikke kalderens adresse. |
-| `404` | ID'et er ikke velformet, intet verificeret brugerdefineret domæne passer, eller siden er arkiveret. En episode, hvis hændelser slet ikke er på siden, besvares også med `404`. |
+| `404` | ID'et er ikke velformet, intet verificeret brugerdefineret domæne passer, siden er arkiveret, eller `ApiKey`-headeren tilhører et andet projekt. En episode, hvis hændelser slet ikke er på siden, besvares også med `404`. |
 | `422` | The `ApiKey` header belongs to the page's project, but does not have permission to read this status page (or is excluded by label-scoped permissions or a block rule). |
 
 ## Andre måder at læse en statusside på

@@ -49,6 +49,9 @@ pub(super) struct ScheduleTimelineOverrideJson {
     override_starts_at: String,
     override_ends_at: String,
     on_call_duty_policy_id: Option<String>,
+    /// The schedule, for an override on it alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    on_call_duty_policy_schedule_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     is_skip: Option<bool>,
 }
@@ -493,17 +496,19 @@ pub(super) async fn get_schedule_timeline(
     } else {
         (Vec::new(), HashMap::new())
     };
-    // Whom a policy's own override covers is told to who may read that override, and whom the
-    // policy pages instead to who may read the policy as well.
-    let told_policies = if include_overrides {
-        reach.policies_of_overrides_read(&overrides).await?
+    // Whom an override of a policy or of a schedule covers is told to who may read that override,
+    // and whom the policy pages instead to who may read the policy as well.
+    let told = if include_overrides {
+        reach.scopes_of_overrides_read(&overrides).await?
     } else {
-        BTreeSet::new()
+        OverrideScopes::default()
     };
-    let is_told_of = |policy: &String| told_policies.contains(&policy.to_lowercase());
+    let is_told_of = |policy: &String| told.policies.contains(&policy.to_lowercase());
+    let is_told_on = |schedule: &String| told.schedules.contains(&schedule.to_lowercase());
     let is_told = |cover: &OverrideMeta| {
         let policy = cover.on_call_duty_policy_id.as_ref();
-        include_overrides && policy.is_none_or(is_told_of)
+        let schedule = cover.on_call_duty_policy_schedule_id.as_ref();
+        include_overrides && policy.is_none_or(is_told_of) && schedule.is_none_or(is_told_on)
     };
     let told_ids: Vec<&String> = paging
         .values()
@@ -556,13 +561,23 @@ pub(super) async fn get_schedule_timeline(
             .map(Vec::as_slice)
             .unwrap_or_default();
         let policy_ids: Vec<String> = policies.iter().map(|policy| policy.id.clone()).collect();
-        let resolved = resolve_shifts(&layers, &overrides, &policy_ids, cache_start, cache_end);
+        let resolved = resolve_shifts(
+            &schedule.id,
+            &layers,
+            &overrides,
+            &policy_ids,
+            cache_start,
+            cache_end,
+        );
         any_truncated |= resolved.truncated;
-        let is_shown = |shift: &TimelineShift| shift.end > window_from && shift.start < window_to;
-        let mut shifts: Vec<TimelineShift> = resolved.roster.into_iter().filter(is_shown).collect();
-        for shift in &mut shifts {
-            shift.override_meta = shift.override_meta.take().filter(is_told);
-        }
+        let shown = |shift: TimelineShift| {
+            let is_shown = shift.end > window_from && shift.start < window_to;
+            is_shown.then(|| TimelineShift {
+                override_meta: shift.override_meta.filter(is_told),
+                ..shift
+            })
+        };
+        let shifts: Vec<TimelineShift> = resolved.roster.into_iter().filter_map(shown).collect();
         let policy_shifts: Vec<(PagingPolicy, Vec<TimelineShift>)> = resolved
             .by_policy
             .into_iter()
@@ -570,7 +585,7 @@ pub(super) async fn get_schedule_timeline(
             .filter_map(|of_policy| {
                 let policy = policies.iter().find(|p| p.id == of_policy.policy_id)?;
                 let shifts = of_policy.shifts.into_iter().map(|(shift, _)| shift);
-                let shifts: Vec<TimelineShift> = shifts.filter(is_shown).collect();
+                let shifts: Vec<TimelineShift> = shifts.filter_map(shown).collect();
                 (!shifts.is_empty()).then(|| (policy.clone(), shifts))
             })
             .collect();
@@ -664,6 +679,7 @@ fn shift_json(
             override_starts_at: iso_millis(meta.override_starts_at.unwrap_or(shift.start)),
             override_ends_at: iso_millis(meta.override_ends_at.unwrap_or(shift.end)),
             on_call_duty_policy_id: meta.on_call_duty_policy_id,
+            on_call_duty_policy_schedule_id: meta.on_call_duty_policy_schedule_id,
             is_skip: meta.is_skip.then_some(true),
         });
     ScheduleTimelineShiftJson {

@@ -1,16 +1,17 @@
 /*
- * The toolchain every release build of the Terraform provider and the
- * infrastructure agent uses (#11464): Go, GoReleaser and syft, pinned to
- * exact versions in .github/actions/setup-release-toolchain/versions.env,
- * which that action installs and checks, which each release's notes name,
- * and which Scripts/Release/ReleaseToolchain.js checks every week against the
- * newest releases.
+ * The release toolchain (#11464): the Go and GoReleaser every release build
+ * of the Terraform provider uses, and the syft that writes the infrastructure
+ * agent's SBOMs, pinned to exact versions in
+ * .github/actions/setup-release-toolchain/versions.env, which that action
+ * installs and checks, and which Scripts/Release/ReleaseToolchain.js checks
+ * every week against the newest releases. The provider's release notes name
+ * its Go and GoReleaser.
  *
- * The builds are reproducible for a given toolchain: the provider's zips
- * (Scripts/TerraformProvider/Tests/GoReleaserConfig.test.ts) and the agent's
- * files (InfrastructureAgentReproducibleBuild.test.js) are the same bytes when
- * built twice. With `go-version: stable` and GoReleaser's `~> v2`, a version
- * built again weeks later got other tools, and with them other bytes.
+ * The provider's build is reproducible for a given toolchain: its zips are the
+ * same bytes when built twice
+ * (Scripts/TerraformProvider/Tests/GoReleaserConfig.test.ts). With
+ * `go-version: stable` and GoReleaser's `~> v2`, a version built again weeks
+ * later got other tools, and with them other bytes.
  */
 
 "use strict";
@@ -570,6 +571,43 @@ describe("the one issue that says a pin is behind", () => {
     );
   });
 
+  /*
+   * The agent's Go build went (#14322), and for two weeks this issue still
+   * sent whoever moves a pin to its workflow, which was gone too (#21833).
+   */
+  test("sends whoever moves a pin to a workflow that is there, and installs these pins", () => {
+    const body = renderIssue(stale);
+    // "The One workflow installs it", or "The One and Another workflows ...".
+    const named = [
+      ...body.matchAll(/(?:The|and) ((?:[A-Z]\w* )+)(?=and |workflows? )/g),
+    ].map((match) => {
+      return match[1].trim();
+    });
+    expect(named).toContain("Terraform Provider Generation");
+
+    const folder = path.join(REPO_ROOT, ".github", "workflows");
+    const installing = fs
+      .readdirSync(folder)
+      .map((file) => {
+        return fs.readFileSync(path.join(folder, file), "utf8");
+      })
+      .filter((text) => {
+        return text.includes("uses: ./.github/actions/setup-release-toolchain");
+      })
+      .map((text) => {
+        return yaml.load(text).name;
+      });
+    for (const name of named) {
+      expect(installing).toContain(name);
+    }
+
+    const scripts = body.match(/Scripts\/[\w/]+\.sh/g);
+    expect(scripts).toEqual(["Scripts/PackageManagers/GenerateAgentSbom.sh"]);
+    for (const script of scripts) {
+      expect(fs.existsSync(path.join(REPO_ROOT, script))).toBe(true);
+    }
+  });
+
   // A stand-in gh: its answers to `issue list`, and every call it got.
   function fakeGh(listed) {
     const calls = [];
@@ -651,20 +689,12 @@ describe("the command line", () => {
     };
   }
 
-  test("describe names the pinned toolchain, syft when asked", async () => {
+  test("describe names what builds the Terraform provider", async () => {
     const pins = readPins();
     const out = capture();
     expect(await main(["describe"], { out: out.stream })).toBe(0);
     expect(out.text()).toBe(
       `Go ${pins.go} and GoReleaser ${pins.goreleaser}\n`,
-    );
-
-    const withSyft = capture();
-    expect(
-      await main(["describe", "--with-syft"], { out: withSyft.stream }),
-    ).toBe(0);
-    expect(withSyft.text()).toBe(
-      `Go ${pins.go}, GoReleaser ${pins.goreleaser} and syft ${pins.syft}\n`,
     );
   });
 
@@ -793,38 +823,13 @@ describe("the Release Toolchain Pins workflow", () => {
 
 /* --------------------------------------------------- the release notes */
 
-describe("each release's notes name the toolchain", () => {
-  const toolchain = "Go 1.27.4, GoReleaser v2.20.3 and syft v1.57.2";
-
-  test("OneUptime's: the infrastructure agent's, after the changelog", () => {
-    const notes = MainNotes.renderNotes({
-      version: "18.1.0",
-      previous: "18.0.0",
-      repository: "OneUptime/oneuptime",
-      entries: [],
-      contributors: [],
-      toolchain,
-    });
-    expect(notes).toContain(
-      `**Built with:** ${toolchain}. The infrastructure agent's archives, packages and SBOMs, built from this tag with them, are the same bytes.`,
-    );
-    expect(notes.indexOf("**Built with:**")).toBeGreaterThan(
-      notes.indexOf("**Full changelog:**"),
-    );
-  });
-
-  test("OneUptime's, when GitHub could not be read and the notes fall back", () => {
-    expect(
-      MainNotes.renderFallbackNotes({
-        version: "18.1.0",
-        previous: "18.0.0",
-        repository: "OneUptime/oneuptime",
-        toolchain,
-      }),
-    ).toContain(`**Built with:** ${toolchain}.`);
-  });
-
-  test("not when it is not known", () => {
+describe("which release's notes name the toolchain", () => {
+  /*
+   * They named it for the infrastructure agent, and promised that a build of
+   * the tag with it is the same bytes. The agent is a Rust program now, which
+   * neither Go nor GoReleaser builds.
+   */
+  test("not OneUptime's own: nothing in that release is built with it", () => {
     for (const notes of [
       MainNotes.renderNotes({
         version: "18.1.0",
@@ -839,9 +844,15 @@ describe("each release's notes name the toolchain", () => {
         repository: "OneUptime/oneuptime",
       }),
     ]) {
-      expect(notes).not.toContain("Built with");
+      expect(notes).not.toMatch(/Built with|GoReleaser|same bytes/);
       expect(notes).not.toMatch(/\n\n\n/);
     }
+    expect(() => {
+      return MainNotes.parseArguments(["--toolchain", "Go 1.27.4"], {});
+    }).toThrow("Unknown or incomplete option: --toolchain");
+    expect(read(".github/workflows/release.yml")).not.toMatch(
+      /ReleaseToolchain\.js describe|--toolchain/,
+    );
   });
 
   test("the Terraform provider's, and those of a version published again", () => {

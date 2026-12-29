@@ -8,8 +8,9 @@ use crate::public_dashboard::{
     build_public_component_summaries, build_slo_history_policy,
     collect_dashboard_variable_attribute_keys, collect_public_dashboard_metrics_used,
     extract_drawn_data_source_widgets, format_public_slo_record, get_drawn_view_config,
-    parse_dashboard_theme, sanitize_public_dashboard_view_config, select_public_resource_widget,
-    SloWidgetTarget, PUBLIC_RESOURCE_NOT_ON_DASHBOARD_MESSAGE,
+    get_page_view_config, parse_dashboard_theme, parse_data_source_sort_choice,
+    select_public_resource_widget, DataSourceTableColumns, SloWidgetTarget,
+    PUBLIC_RESOURCE_NOT_ON_DASHBOARD_MESSAGE,
 };
 use crate::public_dashboard_lists::{
     build_policy as build_resource_list_policy, find_public_dashboard_resource, keep_to_states,
@@ -521,7 +522,7 @@ pub(super) async fn dashboard_overview(
     )
     .await?;
     let dash = resolve_dashboard_read_access(&state, &id_or_domain, &headers).await?;
-    let public_view_config = sanitize_public_dashboard_view_config(&dash.view_config);
+    let public_view_config = get_page_view_config(&dash.view_config);
     let drawn_view_config = get_drawn_view_config(&dash.view_config);
     let components = build_public_component_summaries(&drawn_view_config);
     let metrics_used = collect_public_dashboard_metrics_used(&drawn_view_config);
@@ -666,7 +667,7 @@ pub(super) async fn dashboard_view_config(
     )
     .await?;
     let dash = resolve_dashboard_read_access(&state, &dashboard_id, &headers).await?;
-    let public_view_config = sanitize_public_dashboard_view_config(&dash.view_config);
+    let public_view_config = get_page_view_config(&dash.view_config);
     let name = if dash.name.is_empty() {
         "Dashboard"
     } else {

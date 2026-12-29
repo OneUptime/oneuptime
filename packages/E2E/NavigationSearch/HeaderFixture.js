@@ -41,7 +41,7 @@ import {
  * (Components/Header/Header) and nav bar (Components/NavBar/NavBar), stacked
  * in Common's TopSection as the Dashboard's MasterPage stacks them - in a
  * project named "Acme Commerce Production" with 2 incidents and 3 alerts
- * nobody has acknowledged. The page's reading language is ?lang= (en, de, ar or fa:
+ * nobody has acknowledged. The page's reading language is ?lang= (en, de, fr, ar or fa:
  * the Arabic and Persian pages read right to left) and ?theme=dark draws it
  * dark, with the
  * Dashboard's own fonts, tailwind.config and Theme.css (server.js).
@@ -51,6 +51,9 @@ import {
  * does not say whose it is, as one with no way to tell answers. With it, the
  * address a line about incidents opens draws the list
  * (ActiveIncidentsFixture.js).
+ * ?duty=on has the person on duty for two on-call policies, one of them by
+ * name and by a schedule (ON_DUTY, OnDutyPill.spec.ts); without it nobody is
+ * on call.
  * ?palette=true mounts the Dashboard's Search (Cmd/Ctrl+K) beside them, as
  * App.tsx does, so the header's Search, the phone menu's and the keys open
  * it (PaletteOnPhonesAndDesktops.spec.ts): its Glossary, its docs search
@@ -63,6 +66,9 @@ import {
  * search's answer until the spec gives it
  * (window.__answerHeldMemberSearches), as a slow server would, so what
  * Search does while it still searches is looked at for as long as needed.
+ *
+ * ?records=true draws a record's own page under the header, to scroll past
+ * its title (RecordPageFixture.js, RecordNameInTopBar.spec.ts).
  *
  * The header's reads are answered here, with nothing sent: the counts, the
  * current on-call lookup, whether the signed-in person (Morgan Lee) has
@@ -83,8 +89,8 @@ const query = new URLSearchParams(window.location.search);
 
 export const isHeaderMode = query.get("header") === "true";
 
-// The languages the header is drawn in here: one long, two right to left.
-const HEADER_LANGUAGES = ["en", "de", "ar", "fa"];
+// The languages the header is drawn in here: two long, two right to left.
+const HEADER_LANGUAGES = ["en", "de", "fr", "ar", "fa"];
 
 export const headerLanguage =
   isHeaderMode && HEADER_LANGUAGES.includes(query.get("lang"))
@@ -130,6 +136,42 @@ const BELL_STATES = {
 };
 
 const bellState = isHeaderMode ? BELL_STATES[query.get("bell")] : undefined;
+
+/*
+ * ?duty=on: the on-call lookup's answer for someone two policies would page
+ * now. One of them pages them twice over, by name and by a schedule.
+ */
+const isOnDuty = isHeaderMode && query.get("duty") === "on";
+
+const NOBODY_ON_DUTY = {
+  escalationRulesByUser: [],
+  escalationRulesByTeam: [],
+  escalationRulesBySchedule: [],
+};
+
+function escalationRule(id, policy) {
+  return {
+    _id: `00000000-0000-4000-8000-0000000000${id}`,
+    projectId: PROJECT_ID,
+    onCallDutyPolicy: policy,
+  };
+}
+
+const PAYMENTS_POLICY = {
+  _id: "00000000-0000-4000-8000-0000000000a1",
+  name: "Payments primary",
+};
+
+const WEB_POLICY = {
+  _id: "00000000-0000-4000-8000-0000000000a2",
+  name: "Web and API",
+};
+
+const ON_DUTY = {
+  escalationRulesByUser: [escalationRule("b1", PAYMENTS_POLICY)],
+  escalationRulesByTeam: [escalationRule("b2", WEB_POLICY)],
+  escalationRulesBySchedule: [escalationRule("b3", PAYMENTS_POLICY)],
+};
 
 // The header's counts, as the server words them.
 function headerCounts() {
@@ -342,7 +384,7 @@ function installPaletteFixture(counted) {
   return { heldMemberAnswers };
 }
 
-function makeProject(id = PROJECT_ID, name = PROJECT_NAME) {
+export function makeProject(id = PROJECT_ID, name = PROJECT_NAME) {
   const project = new Project();
   project.id = new ObjectID(id);
   project.name = name;
@@ -521,16 +563,8 @@ export function installHeaderFixture() {
       );
     }
 
-    // The current on-call lookup: nobody is on call.
-    return new HTTPResponse(
-      200,
-      {
-        escalationRulesByUser: [],
-        escalationRulesByTeam: [],
-        escalationRulesBySchedule: [],
-      },
-      {},
-    );
+    // The current on-call lookup.
+    return new HTTPResponse(200, isOnDuty ? ON_DUTY : NOBODY_ON_DUTY, {});
   };
   GlobalConfigUtil.fetchVars = async () => {
     return { disableUserProjectCreation: false };

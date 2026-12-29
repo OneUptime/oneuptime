@@ -75,6 +75,28 @@ afterEach(() => {
   window.localStorage.clear();
 });
 
+describe("how many records a view holds", () => {
+  test("is said after its label, in the reader's digits, by the views that say it", () => {
+    render(
+      <ViewSwitch<View>
+        options={[
+          { value: "list", label: "List" },
+          { value: "calendar", label: "Calendar", count: 1234 },
+        ]}
+        value="list"
+        onChange={(): void => {}}
+        ariaLabel="Show the events as"
+        dataTestId="view"
+      />,
+    );
+
+    expect(screen.getByTestId("view-list")).toHaveTextContent(/^List$/);
+    expect(screen.getByTestId("view-calendar")).toHaveTextContent(
+      /^Calendar\s?1,234$/,
+    );
+  });
+});
+
 describe("ViewSwitch on a phone", () => {
   /*
    * The role picker's Whole project | One area heads a dialog: on a phone it

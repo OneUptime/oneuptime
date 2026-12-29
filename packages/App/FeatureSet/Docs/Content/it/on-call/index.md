@@ -96,7 +96,7 @@ Aprite **Reperibilità** dal menu **Prodotti** nella barra superiore. Si apre su
 
 **Policy** e **Pianificazioni** sono aperte; le altre sezioni partono chiuse, e una sezione si apre da sola quando siete su una delle sue pagine. **Area di lavoro** elenca gli strumenti di chat che il progetto ha collegato, oppure **Collega un'area di lavoro** se non ne ha nessuno.
 
-Quando siete reperibili per una policy, la campanella in alto a destra lo indica. Fateci clic per aprire **I miei criteri di reperibilità**: ogni policy per cui siete reperibili, in tutti i vostri progetti, e se vi siete nominati direttamente, tramite un team o tramite una pianificazione.
+Finché siete reperibili per una policy, in uno qualsiasi dei vostri progetti, la barra in alto dice **Reperibile**. Su uno schermo piccolo è una cornetta verde. Fateci clic per aprire **I miei criteri di reperibilità**: ogni policy per cui siete reperibili, in tutti i vostri progetti, e se vi siete nominati direttamente, tramite un team o tramite una pianificazione.
 
 ## Risoluzione dei problemi
 
@@ -109,7 +109,7 @@ Aprite **Reperibilità → Prontezza** e fate clic su **Copertura** nella sua ri
 :::
 
 :::details Una persona in ferie viene ancora avvisata
-Aggiungete una sostituzione utente con lei in **Chi è assente?**. Una sostituzione in **Reperibilità → Pianificazioni → Sostituzioni utente** copre tutte le policy; una sulla pagina **Sostituzioni utente** di una policy copre solo quella policy. Vedi [Sostituzioni utente](/docs/on-call/user-overrides).
+Aggiungete una sostituzione utente con lei in **Chi è assente?**. Una sostituzione sulla pagina **Sostituzioni** di una pianificazione copre solo quella pianificazione; una in **Reperibilità → Pianificazioni → Sostituzioni utente** copre tutte le policy; una sulla pagina **Sostituzioni utente** di una policy copre solo quella policy. Vedi [Sostituzioni utente](/docs/on-call/user-overrides).
 :::
 
 ## Passi successivi

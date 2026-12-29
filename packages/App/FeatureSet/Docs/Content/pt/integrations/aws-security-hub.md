@@ -1,9 +1,10 @@
 # AWS Security Hub
 
-Importe as descobertas do [AWS Security Hub](https://aws.amazon.com/security-hub/) para os eventos de segurança do OneUptime: descobertas do GuardDuty, do Inspector, do Macie e do IAM Access Analyzer, as verificações de controle do próprio Security Hub e as descobertas de produtos de parceiros. Lá você as pesquisa ao lado dos seus logs, traces e métricas, correlaciona-as com todas as outras fontes e aciona o plantão para as que importam. O OneUptime as lê com uma chave de acesso que você cria, autorizada a uma única ação somente leitura, e não altera nada na AWS. Não há agente, regra do EventBridge nem exportação para o S3 para configurar.
+Importe as descobertas do [AWS Security Hub](https://aws.amazon.com/security-hub/) para os eventos de segurança do OneUptime: descobertas do GuardDuty, do Inspector, do Macie e do IAM Access Analyzer, as verificações de controle do próprio Security Hub e as descobertas de produtos de parceiros. Lá você as pesquisa ao lado dos seus logs, traces e métricas, correlaciona-as com todas as outras fontes e aciona o plantão para as que importam. O OneUptime as lê com uma chave de acesso ou uma função do IAM às quais você permite uma única ação somente leitura, e não altera nada na AWS. Não há agente, regra do EventBridge nem exportação para o S3 para configurar.
 
 :::cards
 - [Configurar a conexão](#configurar-a-conexão): Uma política do IAM, uma chave de acesso e o formulário da conexão.
+- [Entrar em uma função do IAM](#entrar-em-uma-função-do-iam): Ler outra conta da AWS, ou não armazenar nenhuma chave no OneUptime.
 - [O que é importado](#o-que-é-importado): Como cada descoberta vira um evento de segurança.
 - [Como a consulta funciona](#como-a-consulta-funciona): A janela que cada consulta lê, e por que ela se sobrepõe 10 minutos à anterior.
 - [Solução de problemas](#solução-de-problemas): O que cada erro significa e o que mudar.
@@ -14,7 +15,7 @@ Importe as descobertas do [AWS Security Hub](https://aws.amazon.com/security-hub
 ```mermaid title="De uma descoberta a um evento de segurança"
 flowchart TB
     finding["Um serviço ou uma<br/>verificação de<br/>controle cria<br/>uma descoberta"] --> poll["O OneUptime consulta<br/>no intervalo da<br/>conexão"]
-    poll --> sign["Ele assina a<br/>requisição com a sua<br/>chave de acesso"]
+    poll --> sign["Ele assina a<br/>requisição com a sua<br/>chave ou função"]
     sign --> list["Lista as descobertas<br/>criadas desde<br/>a última vez"]
     list --> event["Cada uma é salva<br/>como Detection ou<br/>Compliance Finding"]
 ```
@@ -27,10 +28,11 @@ A cada minuto, o OneUptime consulta cada conexão habilitada cujo intervalo de c
 - Uma conta da AWS com o Security Hub habilitado na região que você conecta. O Security Hub é regional: uma conexão lê as descobertas que uma conta tem em uma região.
 - Para ler as descobertas de todas as contas e regiões por uma única conexão, a conta de administrador delegado do Security Hub, na região de origem dela, com a [agregação entre regiões](https://docs.aws.amazon.com/securityhub/latest/userguide/finding-aggregation.html) ativada. **Security Hub → Settings → Regions** mostra a região de origem.
 - HTTPS de saída do aplicativo e dos workers do OneUptime para `securityhub.<region>.amazonaws.com`, ou `securityhub.<region>.amazonaws.com.cn` na China, e um relógio correto nos hosts deles: a AWS recusa uma requisição assinada com mais de 5 minutos de diferença.
+- Para entrar em uma função do IAM, HTTPS de saída também para o AWS STS: `sts.us-east-1.amazonaws.com`, ou `sts.us-gov-west-1.amazonaws.com` para as regiões GovCloud e `sts.cn-north-1.amazonaws.com.cn` para a China.
 
 ## Configurar a conexão
 
-A conexão assina as suas requisições com uma chave de acesso do IAM. A identidade da chave precisa de uma única ação, `securityhub:GetFindings`, e de nada mais: a conexão nunca altera uma descoberta.
+A conexão assina as suas requisições com uma chave de acesso do IAM. A identidade da chave precisa de uma única ação, `securityhub:GetFindings`, e de nada mais: a conexão nunca altera uma descoberta. Ela também pode [entrar em uma função do IAM](#entrar-em-uma-função-do-iam) antes de ler, e no seu próprio servidor pode [não armazenar nenhuma chave](#não-armazenar-nenhuma-chave-no-oneuptime).
 
 :::steps
 ### Permitir a leitura das descobertas
@@ -70,13 +72,119 @@ Clique em **Testar estas configurações** em **Testar antes de salvar**. O test
 | Configuração | O que informar |
 | --- | --- |
 | **Região** | O código da região, por exemplo `us-east-1`, `eu-central-1` ou `us-gov-west-1`: para as descobertas de outras contas, a região de origem da conta de administrador. |
+| **Como o OneUptime faz login** | Com uma **Chave de acesso**, ou como **Identidade da AWS deste servidor**, que não armazena nenhuma chave. O formulário só pergunta em um servidor que [permite isso](#não-armazenar-nenhuma-chave-no-oneuptime). |
 | **ID da chave de acesso** | O ID da chave: de 16 a 128 letras ou dígitos, normalmente 20, começando com `AKIA`, ou com `ASIA` para credenciais temporárias. |
+| **ARN da função do IAM** | Opcional: a função em que o OneUptime [entra](#entrar-em-uma-função-do-iam) antes de ler. Com uma chave de acesso, fica em **Mais campos**. |
 | **Chave de acesso secreta** | O segredo da chave. Ele é criptografado, nunca devolvido pela API e nunca mostrado de novo. Substitua-o com **Atualizar credenciais** na conexão. |
 | **Token de sessão** | Só para credenciais temporárias, que precisam dele: uma chave `ASIA` é recusada sem ele, e uma chave `AKIA` é recusada com ele. |
 
-Credenciais temporárias de `aws sts assume-role` ou `aws sts get-session-token` expiram, depois de no máximo 12 horas para uma função assumida, e a consulta para até você colar novas com **Atualizar credenciais**. Uma chave de longa duração com esta política restrita, rotacionada no seu próprio calendário, continua consultando sem intervenção. Para passar de credenciais temporárias para uma chave de longa duração, informe a nova chave em **Atualizar credenciais** e ative **Remover o campo Token de sessão armazenado**.
+Credenciais temporárias de `aws sts assume-role` ou `aws sts get-session-token` expiram, depois de no máximo 12 horas para uma função assumida, e a consulta para até você colar novas com **Atualizar credenciais**. Para continuar consultando sem intervenção, deixe o OneUptime [entrar na função por conta própria](#entrar-em-uma-função-do-iam), ou use uma chave de longa duração com esta política restrita, rotacionada no seu próprio calendário. Para passar de credenciais temporárias para uma chave de longa duração, informe a nova chave em **Atualizar credenciais** e ative **Remover o campo Token de sessão armazenado**.
 
 A etapa **Consulta periódica** também tem uma **Descrição** opcional, o **Intervalo de consulta (minutos)**, um número inteiro de `1` a `1440` que começa em `5`, e **Habilitado**, que começa ativado.
+
+## Entrar em uma função do IAM
+
+Uma conexão pode entrar em uma função do IAM antes de ler, por exemplo uma função da conta de administrador do Security Hub quando a sua chave de acesso pertence a outra conta. Cada sessão com a função dura uma hora, e o OneUptime obtém a próxima antes que ela termine.
+
+:::steps
+### Criar a função
+
+Na conta cujas descobertas você quer, crie uma função com a política `OneUptimeSecurityHubRead` de [Configurar a conexão](#configurar-a-conexão) e uma política de confiança como esta:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Principal": { "AWS": "arn:aws:iam::123456789012:root" },
+      "Action": "sts:AssumeRole",
+      "Condition": {
+        "StringEquals": {
+          "sts:ExternalId": "oneuptime-0123456789abcdef0123456789abcdef"
+        }
+      }
+    }
+  ]
+}
+```
+
+O formulário tem a sua pronta para copiar, com o ID externo do próprio projeto: em **ARN da função do IAM**, abra **Configurar a função na AWS**. Com uma chave de acesso, coloque a conta da AWS da chave no lugar de `123456789012`.
+
+### Permitir que o OneUptime entre nela
+
+Anexe esta política, com o ARN da sua função, ao usuário da chave de acesso, ou à função com que o seu servidor do OneUptime roda:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": "sts:AssumeRole",
+      "Resource": "arn:aws:iam::123456789012:role/OneUptimeSecurityHub"
+    }
+  ]
+}
+```
+
+Não precisa de mais nada: é a função que lê as descobertas.
+
+### Informar a função
+
+Informe o ARN da função como **ARN da função do IAM** no formulário da conexão e clique em **Testar estas configurações**. **Sign in to the IAM role** é uma verificação à parte, então você vê qual lado corrigir.
+:::
+
+O ID externo é do seu projeto, e não é um segredo. Quando o OneUptime entra como o próprio servidor, ele recusa uma função cuja política de confiança não exige esse ID: todos os projetos do servidor entram como a mesma identidade, então qualquer um deles que conheça o ARN da função poderia ler a sua conta. A verificação acontece cerca de uma vez por dia, e aparece no CloudTrail da função como um `AccessDenied` para `sts:AssumeRole`.
+
+## Não armazenar nenhuma chave no OneUptime
+
+Em um servidor que você mesmo administra, uma conexão pode entrar como a identidade da AWS que o servidor já tem, por exemplo a função do IAM do pod dele no Amazon EKS. Nenhuma chave é armazenada, e as credenciais se renovam sozinhas. [Entrar com a função do IAM do servidor](/docs/emails/email-providers#entrar-com-a-função-do-iam-do-servidor) mostra como executar o OneUptime com uma função no Amazon EKS, ECS e EC2, e fora da AWS.
+
+> [!WARNING]
+> O servidor tem uma única identidade da AWS para todos os seus projetos. Assim que você permite isso, qualquer pessoa que possa adicionar uma conexão, em qualquer projeto, pode ler as descobertas que essa identidade pode ler. Deixe desativado quando houver projetos no servidor que pertençam a pessoas que não deveriam vê-las. O OneUptime Cloud nunca permite.
+
+Fica desativado até que quem administra o servidor permita:
+
+:::tabs
+@tab Docker Compose
+Defina isso no `config.env` e depois execute `npm start`:
+
+```bash title="config.env"
+SECURITY_EVENT_CONNECTIONS_ALLOW_SERVER_AWS_IDENTITY=true
+```
+@tab Kubernetes
+Defina isso nos seus valores do Helm e depois execute `helm upgrade`:
+
+```yaml title="values.yaml"
+securityEventConnections:
+  allowServerAwsIdentity: true
+```
+:::
+
+O formulário da conexão agora pergunta **Como o OneUptime faz login**. Escolha **Identidade da AWS deste servidor**, e ele não pede nenhuma chave. Sem um **ARN da função do IAM**, é a função do próprio servidor que lê as descobertas e precisa da política `OneUptimeSecurityHubRead`. Com um, o OneUptime entra primeiro nessa função. Quando o servidor tem uma chave de acesso do [Cloud Connect](/docs/telemetry/cloud-accounts) em `CLOUD_CONNECT_AWS_ACCESS_KEY_ID`, é o usuário dessa chave que entra na função.
+
+Desativar a configuração de novo para essas conexões na próxima consulta delas. Dê a cada uma delas uma chave de acesso para continuar.
+
+### Com o Terraform
+
+A mesma conexão no [provider Terraform](/docs/terraform/index). Não há chave para armazenar, então `secrets` é um objeto vazio:
+
+```hcl title="security-hub.tf"
+resource "oneuptime_security_event_connection" "security_hub" {
+  name           = "Security Hub"
+  provider_value = "aws-security-hub"
+
+  config = jsonencode({
+    region     = "us-east-1"
+    authMethod = "server-identity"
+    roleArn    = "arn:aws:iam::123456789012:role/OneUptimeSecurityHub"
+  })
+  secrets = jsonencode({})
+}
+```
+
+Para entrar com uma chave de acesso, omita `authMethod`, adicione `accessKeyId` a `config` e coloque `secretAccessKey` em `secrets`. `roleArn` é opcional nos dois casos.
 
 ## O que é importado
 
@@ -151,7 +259,8 @@ Clique em **Diagnóstico** em uma conexão para ver as execuções recentes dela
 | Verificação | O que ela verifica |
 | --- | --- |
 | **Configuração** | Cada configuração está presente e bem formada. Nada é contatado quando isso falha. |
-| **Authenticate with AWS** | A AWS aceita uma requisição `GetFindings` assinada para uma descoberta criada nas últimas 24 horas. A AWS verifica a assinatura antes da política do IAM, então uma recusa da política ainda passa nesta verificação: a chave está certa. |
+| **Authenticate with AWS** | A AWS aceita uma requisição `GetFindings` assinada para uma descoberta criada nas últimas 24 horas. A AWS verifica a assinatura antes da política do IAM, então uma recusa da política ainda passa nesta verificação: a chave está certa. Com uma função: a AWS aceita a identidade que entra nela. |
+| **Sign in to the IAM role** | Só com uma função: a política de confiança dela deixa o OneUptime entrar, com o ID externo do seu projeto. |
 | **Read findings** | O Security Hub responde a essa requisição: a identidade pode chamar `securityhub:GetFindings`, e o Security Hub está habilitado na região. |
 | **Findings available to import** | Quantas descobertas foram criadas nas últimas 24 horas e nos últimos 7 dias, uma página de 100 cada, então `100+` significa mais. Nenhuma em 7 dias é um aviso, não uma falha. |
 | **Background workers**, **Poll scheduler**, **Security event storage** | O lado do próprio OneUptime: um processo pega os jobs da fila Worker, o job de consulta roda a cada minuto e o armazenamento de eventos de segurança responde. |
@@ -161,9 +270,18 @@ Cada requisição de um teste tem um prazo de 20 segundos. Um teste nunca import
 
 ## Solução de problemas
 
-O **Último erro** da conexão guarda a mensagem de erro completa, com as credenciais ocultadas, atrás de um prefixo que nomeia a etapa que falhou. Quando uma conexão tem um erro, selecione **Ver erro** na coluna **Ações** dela para lê-lo, e **Copiar erro** na caixa de diálogo para copiá-lo. Toda mensagem começa com `AWS Security Hub findings request`; leia o que vem depois.
+O **Último erro** da conexão guarda a mensagem de erro completa, com as credenciais ocultadas, atrás de um prefixo que nomeia a etapa que falhou. Quando uma conexão tem um erro, selecione **Ver erro** na coluna **Ações** dela para lê-lo, e **Copiar erro** na caixa de diálogo para copiá-lo. Uma mensagem que começa com `AWS Security Hub findings request` é sobre a leitura das descobertas: procure o que vem depois. As outras são sobre entrar em uma função, ou como o servidor.
 
-:::details Last Error diz `failed (HTTP 401)` ou `failed (HTTP 403)`
+:::details Último erro nomeia uma função, a chave de acesso ou a identidade da AWS do servidor
+- `AWS did not let the access key sign in to the role` ou `AWS did not let OneUptime sign in to the role`: a função não existe, a política de confiança dela nomeia outra conta ou outro ID externo, ou a identidade que entra não tem permissão para `sts:AssumeRole` nela. Compare as duas políticas com [Entrar em uma função do IAM](#entrar-em-uma-função-do-iam).
+- `The role lets OneUptime sign in without your project's external ID`: adicione a condição `sts:ExternalId` de **Configurar a função na AWS** à política de confiança da função. Depois execute **Testar conexão**, que verifica a função de novo na hora.
+- `AWS did not accept the access key`: ela foi digitada errado, excluída ou desativada, ou as credenciais temporárias dela expiraram. Salve uma nova com **Atualizar credenciais**.
+- `This OneUptime does not let connections sign in as its own AWS identity`: a configuração do servidor está desativada. Peça a quem o administra que [permita isso](#não-armazenar-nenhuma-chave-no-oneuptime), ou dê à conexão uma chave de acesso.
+- `This server has no AWS credentials of its own that work` ou `AWS did not accept this server's own AWS credentials`: o servidor não roda com nenhuma função do IAM, ou as credenciais dele estão erradas. O log do servidor diz o que ele tentou.
+- `AWS did not answer while OneUptime signed in to the role`: verifique DNS, firewalls e proxies entre o aplicativo e os workers do OneUptime e o AWS STS, cujos endereços estão em [Antes de começar](#antes-de-começar).
+:::
+
+:::details Último erro diz `failed (HTTP 401)` ou `failed (HTTP 403)`
 A AWS recusou a requisição. A mensagem cita o código de erro da AWS, ou as próprias palavras da AWS quando ela não enviou código:
 
 - `AccessDeniedException`, ou `is not authorized to perform`: a chave está certa, mas a identidade dela não pode chamar `securityhub:GetFindings`. Anexe a política de [Configurar a conexão](#configurar-a-conexão). Um limite de permissões ou uma política de controle de serviço também pode negá-la.
@@ -175,23 +293,23 @@ A AWS recusou a requisição. A mensagem cita o código de erro da AWS, ou as pr
 - Nenhum código: a AWS não disse se foi a chave ou a política que a recusou. Verifique primeiro a chave, depois a política.
 :::
 
-:::details Last Error diz `failed (HTTP ...)` com outro status
+:::details Último erro diz `failed (HTTP ...)` com outro status
 - `HTTP 404`: nenhum endpoint do Security Hub respondeu nesta **Região**. Compare-a com o menu de regiões do console da AWS: `us-east-1`, não `us-east1` nem `N. Virginia`.
 - `HTTP 429`: a conta atingiu o limite do Security Hub, 3 requisições `GetFindings` por segundo em uma região. A consulta seguinte tenta de novo. Se continuar acontecendo, procure outra ferramenta ou conexão que leia a mesma conta e região.
 - `HTTP 5xx`: o Security Hub teve um problema do lado dele. A consulta seguinte tenta de novo.
 - `HTTP 400`: o Security Hub recusou a consulta, que o OneUptime monta, e não as suas configurações. Envie a mensagem ao suporte do OneUptime.
 :::
 
-:::details Last Error diz `returned` ou `did not complete`
+:::details Último erro diz `returned` ou `did not complete`
 - `returned a non-JSON body` ou `returned an unrecognized response shape`: respondeu algo diferente do Security Hub, por exemplo a página de login de um proxy ou um gateway que reescreve as respostas. Isso é relatado em vez de ser tomado como uma janela vazia, para que o cursor nunca passe de descobertas que ninguém leu.
 - `did not complete`: a requisição não recebeu resposta: um tempo limite esgotado, um nome que não resolve, um certificado em que o OneUptime não confia, ou um endereço recusado. Os endpoints do Security Hub são públicos, então verifique DNS, firewalls e proxies entre o aplicativo e os workers do OneUptime e `securityhub.<region>.amazonaws.com`.
 :::
 
-:::details Last Polled é Never e Last Error está vazio
+:::details Última consulta é Nunca e Último erro está vazio
 Nenhuma consulta terminou para essa conexão. Rode **Testar conexão**: as verificações **Background workers** e **Poll scheduler** dele nomeiam a causa. Em uma instalação auto-hospedada, a causa comum é `DISABLE_QUEUE_WORKERS=true` no aplicativo, sem um deployment separado de workers que pegue os jobs: defina como `false`, ou rode o deployment de workers (Helm: `worker.enabled: true`).
 :::
 
-:::details Uma execução está Partial
+:::details Uma execução está Parcial
 - `Stopped after 20 findings requests`: a janela continha mais do que as 2.000 descobertas que uma execução lê. Nada se perde: a consulta seguinte começa depois da última descoberta lida. Uma conexão que continua **Parcial** consulta após consulta está se atualizando de um atraso, e os seus **Última consulta** e **Último evento importado** continuam avançando. Se ela nunca se atualiza, a conta cria mais de 2.000 descobertas por intervalo de consulta: encurte o **Intervalo de consulta (minutos)**.
 - `More records were created in the one minute from ... than one poll can read`: a consulta passou desse minuto. Importe-o com **Importar este intervalo de tempo** em **Diagnóstico**. Uma importação lê tanto quanto uma consulta.
 :::

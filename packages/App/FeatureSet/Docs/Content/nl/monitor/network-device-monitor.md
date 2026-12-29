@@ -97,7 +97,7 @@ De gegevens van een apparaat — naam, beschrijving, rol, locatie, labels en adr
 | --- | --- | --- |
 | Hostnaam | Het IP-adres of de hostnaam die de sonde pingt, en via SNMP walkt zodra het apparaat inloggegevens heeft. | Ja |
 | Naam | Een herkenbare naam, zoals core-switch-01. Laat het leeg en het apparaat krijgt de naam van zijn hostnaam. De API doet hetzelfde: een apparaat dat zonder naam wordt aangemaakt, krijgt de naam van zijn hostnaam. | Nee |
-| Site | De [netwerklocatie](/docs/monitor/network-sites) waar het apparaat staat. De gezondheid van de locatie wordt samengevat uit haar apparaten, en een locatie met een standaardsonde vult de sonde hieronder in. | Nee |
+| Site | De [netwerklocatie](/docs/monitor/network-sites) waar het apparaat staat. De gezondheid van de locatie wordt samengevat uit haar apparaten en monitors, en een locatie met een standaardsonde vult de sonde hieronder in. | Nee |
 | Sonde | De sonde die dit apparaat pingt, het via SNMP walkt als het inloggegevens heeft, en zijn traps, syslog en [flowrecords](/docs/monitor/network-traffic) ontvangt. Ze moet het apparaat rechtstreeks bereiken: een sonde op het openbare internet kan geen privéadres bereiken. | Ja |
 
 **Sonde** vult zichzelf in waar dat kan: een project met precies één eigen sonde begint met die sonde, en het kiezen van een locatie vervangt haar door de [standaardsonde van de locatie](/docs/monitor/network-sites#monitoringstandaarden). Een sonde die je zelf hebt gekozen, wordt nooit overschreven. Stel een standaardsonde in op je locaties en een apparaat kan met alleen zijn adres worden toegevoegd. Een project zonder eigen sonde ziet dat onder het veld: **Een sonde toevoegen** ernaast opent het dialoogvenster van het overzicht in een nieuw tabblad, zodat het formulier blijft zoals je het achterliet, en de eigen sondes van het project staan bovenaan de lijst, onder **Je sondes**.
@@ -180,6 +180,26 @@ Een sonde die geen pings kan versturen, maakt in plaats daarvan verbinding met T
 Bruikbare inloggegevens zijn een v1- of v2c-set met een community string, of een v3-set met een gebruikersnaam, gevonden via de [keten van inloggegevens](#snmp-inloggegevens-en-inloggegevensprofielen). Een lege set wordt overgeslagen, dus een apparaat wordt nooit gewalkt met een gegokte standaardcommunity.
 
 Pakketverlies hergebruikt de reeks van de [Ping-monitor](/docs/monitor/ping-monitor), zodat het overal in het product hetzelfde leest. De rondetijd heeft een eigen reeks, `oneuptime.monitor.ping.round.trip.time`, omdat op een netwerkapparaat de gewone responstijd die van de SNMP-walk is. De pagina **Metrieken** van het apparaat toont interfacebenutting en gezondheids-OID's in grafieken; de rondetijd van het laatste uur staat in het zijpaneel van het apparaat op de kaart.
+
+### Apparaten per locatie in grafieken
+
+Elke metriek van een apparaat, ook die van zijn poorten, zijn OID's en zijn SNMP-tabellen, heeft deze attributen:
+
+| Attribuut | Wat het noemt |
+| --- | --- |
+| `networkDeviceId`, `deviceName` | Het apparaat |
+| `probeId` | De sonde die het heeft gepolld |
+| `siteId`, `siteName` | De [locatie](/docs/monitor/network-sites) waar het apparaat staat |
+| `siteCode` | De code van die locatie, als zij er een heeft |
+
+Zo kan één grafiek je locaties vergelijken, en een locatie die je later toevoegt komt er vanzelf bij. Kies `siteName` onder **Groeperen op** in de [Metriekverkenner](/docs/telemetry/metrics-explorer) of in de grafiek van een dashboard, of schrijf het in [PromQL](/docs/telemetry/promql):
+
+```text title="PromQL"
+# Average round-trip time of each site's devices
+avg by (siteName) (oneuptime_monitor_ping_round_trip_time)
+```
+
+Een apparaat dat je verplaatst telt vanaf zijn volgende poll mee op zijn nieuwe locatie, en een locatie die je hernoemt gaat verder als een nieuwe lijn onder haar nieuwe naam. `siteId` blijft gelijk, dus filter daarop waar een naam kan veranderen. Een apparaat zonder locatie heeft geen van de drie.
 
 ### "SNMP failing" is niet "Down"
 

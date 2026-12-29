@@ -14,6 +14,7 @@ import NavBarItem from "./NavBarItem";
 import NavBarOfItems from "./NavBarOfItems";
 import NavBarMenuModal from "./NavBarMenuModal";
 import NavBarMobileMenu from "./NavBarMobileMenu";
+import NavBarRecordName, { NavBarPhoneItem } from "./NavBarRecordName";
 import { isMoreMenuItemActive } from "./NavBarMenuCatalog";
 import {
   doesMenuShowRecentProducts,
@@ -595,7 +596,7 @@ const Navbar: FunctionComponent<ComponentProps> = (
         <div className="bg-white text-center justify-between py-2 mt-5">
           {/* Mobile: Show only active item and hamburger menu */}
           <div className="flex items-center justify-between w-full">
-            <NavBarItem
+            <NavBarPhoneItem
               id={activeItem.id}
               title={activeItem.title}
               isTitleTranslated={activeItem.isTitleTranslated}
@@ -605,7 +606,6 @@ const Navbar: FunctionComponent<ComponentProps> = (
               onClick={() => {
                 return setIsMobileMenuOpen(!isMobileMenuVisible);
               }}
-              isRenderedOnMobile={true}
             />
 
             {/*
@@ -701,7 +701,7 @@ const Navbar: FunctionComponent<ComponentProps> = (
       className={props.rightElement ? `flex justify-between items-center` : ""}
       aria-label={mainMenuName}
     >
-      <div data-testid="nav-children" className={className}>
+      <div data-testid="nav-children" className={`${className} min-w-0 flex-1`}>
         {/* Combined Home > Product breadcrumb */}
         <div className="flex items-center">
           {/* Home link */}
@@ -846,6 +846,9 @@ const Navbar: FunctionComponent<ComponentProps> = (
             />
           );
         })}
+
+        {/* Whose page it is, once the page's title has scrolled away. */}
+        <NavBarRecordName />
       </div>
 
       {props.rightElement && (

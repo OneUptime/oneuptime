@@ -32,17 +32,13 @@ import {
   getVariableNameFormField,
   getWorkflowVariableReference,
 } from "../../../../App/FeatureSet/Dashboard/src/Utils/Workflow/WorkflowVariableUtil";
-import { buildSyncResultSummary } from "../../../../App/FeatureSet/Dashboard/src/Pages/Monitor/Settings/MonitorTemplateSyncResultUtil";
 import SloWindowType from "../../../Types/ServiceLevelObjective/SloWindowType";
 import { DEFAULT_SLO_BURN_RATE_TITLE_TEMPLATE } from "../../../Utils/Slo/SloBurnRateTemplate";
 import {
   formatDurationCompact,
   formatDurationCompactInLanguage,
 } from "../../../Utils/Slo/SloDuration";
-import {
-  getGlobalTranslator,
-  translateText,
-} from "../../../UI/Utils/TranslateTemplate";
+import { translateText } from "../../../UI/Utils/TranslateTemplate";
 import { JSONObject } from "../../../Types/JSON";
 
 /*
@@ -116,10 +112,6 @@ const GERMAN: Record<string, string> = {
   // Utils/Workflow/WorkflowVariableUtil.ts
   "Workflows refer to this variable by name, as {{reference}}. Renaming it does not update workflows that already refer to the old name.":
     "Workflows verweisen per Namen auf diese Variable, als {{reference}}. Eine Umbenennung ändert keine Workflows, die schon den alten Namen verwenden.",
-  // Pages/Monitor/Settings/MonitorTemplateSyncResultUtil.ts
-  "Synced {{subject}} onto {{count}} monitors ({{total}} linked to this template).":
-    "{{subject}} auf {{count}} Monitore übertragen ({{total}} mit dieser Vorlage verknüpft).",
-  labels: "Labels",
 };
 
 const NOW: Date = new Date("2026-09-14T12:00:00.000Z");
@@ -253,20 +245,6 @@ describe("before the Dashboard sets up i18next, the helpers answer in English", 
     expect(
       CriteriaFilterUtil.getEvaluateOverTimeMinutesOptions()[0]?.label,
     ).toBe("2 Minutes");
-  });
-
-  // The summary is in the language of the translator it is handed: here the global instance's, English.
-  test("a template sync writes its counts as English writes numbers (#7710)", () => {
-    expect(
-      buildSyncResultSummary({
-        subject: "labels",
-        syncedMonitors: 10000,
-        totalLinkedMonitors: 10000,
-        translator: getGlobalTranslator(),
-      }).message,
-    ).toBe(
-      "Synced labels onto 10,000 monitors (10,000 linked to this template).",
-    );
   });
 });
 
@@ -521,19 +499,6 @@ describe("in German, the page helpers and Utils translate whole sentences", () =
 
     expect(getVariableNameFormField({ isGlobal: false }).description).toBe(
       `Workflows verweisen per Namen auf diese Variable, als ${reference}. Eine Umbenennung ändert keine Workflows, die schon den alten Namen verwenden.`,
-    );
-  });
-
-  test("a template sync names its subject and counts in German", () => {
-    expect(
-      buildSyncResultSummary({
-        subject: "labels",
-        syncedMonitors: 2,
-        totalLinkedMonitors: 2,
-        translator: getGlobalTranslator(),
-      }).message,
-    ).toBe(
-      "Labels auf 2 Monitore übertragen (2 mit dieser Vorlage verknüpft).",
     );
   });
 

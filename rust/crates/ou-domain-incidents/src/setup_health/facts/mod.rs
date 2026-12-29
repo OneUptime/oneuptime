@@ -463,9 +463,11 @@ async fn read_schedules(
             .escalation_engine
             .build_layer_inputs(&schedule)
             .await?;
+        let schedule_id = schedule.id.clone();
         prepared.push((
             schedule,
             ScheduleInputs {
+                schedule_id,
                 layer_count: layers.len(),
                 layers,
                 assigned_user_count: 0,

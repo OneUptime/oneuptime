@@ -114,7 +114,7 @@ U hoeft voor de replica's van de app geen sticky sessions in te stellen. Een pag
 
 ## Veel monitors draaien
 
-Elke worker van elke sonde vraagt de app-pods per batch om de monitors die aan de beurt zijn, en elke monitor die aan de beurt is gaat naar precies één van hen. Alle monitors die elke minuut controleren, zijn samen aan de beurt aan het begin van elke minuut, dus telt hoe snel de monitors van een hele minuut worden uitgedeeld. De getallen hieronder zijn gemeten met 39.700 monitors (28.200 elke minuut gecontroleerd en 11.500 elke vijf minuten) op één sonde met 20 replica's, waarbij elke databaseopdracht 50 of 100 ms trager was dan op een onbelaste machine, zoals op een drukke database.
+Elke worker van elke sonde vraagt de app-pods per batch om de monitors die aan de beurt zijn, en elke monitor die aan de beurt is gaat naar precies één van hen. Alle monitors die elke minuut controleren, zijn samen aan de beurt aan het begin van elke minuut, dus telt hoe snel de monitors van een hele minuut worden uitgedeeld. Monitors die minder vaak controleren, hebben elk hun eigen minuut in hun interval, zodat een minuut er maar een deel van brengt: zie [Wanneer sondes controleren](/docs/monitor/criteria-and-statuses#wanneer-sondes-controleren). De getallen hieronder zijn daarvoor gemeten, met 39.700 monitors (28.200 elke minuut gecontroleerd en 11.500 elke vijf minuten, allemaal in dezelfde) op één sonde met 20 replica's, waarbij elke databaseopdracht 50 of 100 ms trager was dan op een onbelaste machine, zoals op een drukke database.
 
 ### Monitors in grotere batches uitdelen
 

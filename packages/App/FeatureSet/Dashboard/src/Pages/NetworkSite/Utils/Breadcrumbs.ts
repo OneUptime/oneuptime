@@ -23,6 +23,12 @@ export function getNetworkSiteBreadcrumbs(
       "View Site",
       "Devices",
     ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.NETWORK_SITE_VIEW_MONITORS, [
+      "Project",
+      "Network",
+      "View Site",
+      "Monitors",
+    ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.NETWORK_SITE_VIEW_CHILD_SITES, [
       "Project",
       "Network",

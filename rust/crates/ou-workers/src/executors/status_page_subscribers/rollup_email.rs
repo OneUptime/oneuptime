@@ -3,7 +3,6 @@
 //! in the words of the newest, under the heading of its kind.
 
 use chrono::{DateTime, Utc};
-use ou_config::js;
 use ou_markdown::escape::safe_html_escape;
 use ou_notifications::email_color::color_pair;
 use ou_notifications::email_templates::EmailEnvelope;
@@ -13,6 +12,8 @@ use ou_notifications::rollup_category::{
 use serde_json::{json, Map, Value};
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
+
+use crate::executors::support::shortened;
 
 /// The most lines, the newest ones. How many more there are is said below them.
 pub(super) const MOST_LINES: usize = 100;
@@ -277,13 +278,4 @@ const fn flag(is_so: bool) -> &'static str {
 /// A project or a title that looks like a placeholder is not taken for one in a subject.
 fn without_braces(text: &str) -> String {
     text.replace("{{", "").replace("}}", "")
-}
-
-/// `text`, or as much of it as `most` characters hold with the "…" that says there is more.
-fn shortened(text: &str, most: usize) -> String {
-    if js::utf16_len(text) <= most {
-        text.to_owned()
-    } else {
-        format!("{}…", js::utf16_prefix(text, most - 1))
-    }
 }

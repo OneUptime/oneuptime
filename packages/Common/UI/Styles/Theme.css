@@ -361,9 +361,11 @@ html.dark [class~="focus:text-gray-900"]:focus,
 html.dark [class~="focus-visible:text-gray-900"]:focus-visible,
 /*
  * Named as well as matched below: the status page's calendar tiles brighten
- * their arrow on hover, and its dark-mode guard reads named classes.
+ * their arrow on hover, a form's finished steps their title, and the suites
+ * that hold them to the dark theme read named classes.
  */
 html.dark .group:hover [class~="group-hover:text-gray-600"],
+html.dark .group:hover [class~="group-hover:text-gray-900"],
 html.dark .group:hover [class*="group-hover"][class*="text-gray-"],
 /*
  * `group-[:not(:hover)]:hidden` is a group-hover reveal written so a foreign
@@ -876,6 +878,43 @@ html.dark :is(
     [class~="bg-blue-50/50"]
   ) {
   background-color: rgb(30 64 175 / 28%);
+}
+
+/*
+ * A form's steps are chips in a row on a narrow screen, and a plain list from
+ * lg up (Forms/Steps/Step): the chips' light colours are max-lg: variants of
+ * their own, and so are their dark ones. Without them a phone drew white
+ * chips with pale words on a dark form.
+ */
+@media not all and (min-width: 1024px) {
+  html.dark [class~="max-lg:bg-white"] {
+    background-color: var(--ou-surface-primary);
+  }
+
+  html.dark [class~="max-lg:bg-gray-50"],
+  html.dark [class~="max-lg:hover:bg-gray-50"]:hover {
+    background-color: var(--ou-surface-secondary);
+  }
+
+  html.dark [class~="max-lg:border-gray-200"] {
+    border-color: var(--ou-border-default);
+  }
+
+  html.dark [class~="max-lg:text-gray-700"] {
+    color: var(--ou-text-secondary);
+  }
+
+  html.dark [class~="max-lg:bg-indigo-50"] {
+    background-color: rgb(49 46 129 / 35%);
+  }
+
+  html.dark [class~="max-lg:ring-indigo-200"] {
+    --tw-ring-color: rgb(129 140 248 / 35%);
+  }
+
+  html.dark [class~="max-lg:text-indigo-700"] {
+    color: #a5b4fc;
+  }
 }
 
 html.dark :is(
@@ -1916,6 +1955,14 @@ html.dark :fullscreen::backdrop {
  */
 html.dark [data-ou-status-text] {
   color: var(--ou-status-text-dark) !important;
+}
+
+/*
+ * A tile washed in a colour someone picked (a Value widget that says DOWN in
+ * red): on the dark card the same colour's own wash there, as a Pill's is.
+ */
+html.dark [data-ou-status-wash] {
+  background-color: var(--ou-status-wash-dark) !important;
 }
 
 /*

@@ -160,7 +160,8 @@ pub(super) async fn read_ordered_ids(
 }
 
 /// The rows named by `ids`, in that order, with the widget's fields and its related records',
-/// encoded as every list answer encodes them.
+/// encoded as every list answer encodes them. A row says its own id only where the widget reads
+/// it.
 pub(super) async fn read_rows_by_id(
     service: &PgService,
     table: &'static PgTableDescriptor,
@@ -181,7 +182,9 @@ pub(super) async fn read_rows_by_id(
         ]),
         props,
     );
-    find_by.select = Some(select.clone());
+    let mut read = select.clone();
+    read.insert("_id".to_string(), Value::Bool(true));
+    find_by.select = Some(read);
     find_by.limit = u32::try_from(ids.len()).unwrap_or(u32::MAX);
     let found = service
         .find_with(table, find_by)
@@ -198,7 +201,13 @@ pub(super) async fn read_rows_by_id(
     Ok(id_texts
         .iter()
         .filter_map(|id| by_id.remove(id))
-        .map(|row| Value::Object(ou_base_api::wire_response::encode_row_for_wire(table, row)))
+        .map(|row| {
+            let mut answer = ou_base_api::wire_response::encode_row_for_wire(table, row);
+            if !select.contains_key("_id") {
+                answer.remove("_id");
+            }
+            Value::Object(answer)
+        })
         .collect())
 }
 

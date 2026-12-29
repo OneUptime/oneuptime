@@ -373,6 +373,7 @@ describe("an Overview from any server", () => {
     expect(overview.storeCount).toBe(2);
     expect(overview.attention).toEqual([]);
     expect(overview.attentionCount).toBe(0);
+    expect(overview.dismissedAttentionCount).toBe(0);
     expect(overview.failingCheckCount).toBe(0);
     expect(overview.setup).toEqual({
       ...EMPTY_DATA_OBSERVABILITY_SETUP,
@@ -412,11 +413,13 @@ describe("an Overview from any server", () => {
         stores: [store({})],
         attention: [item(DataAttentionKind.TableLate)],
         attentionCount: 30,
+        dismissedAttentionCount: 7,
         failingCheckCount: 2,
         setup: { ...EMPTY_DATA_OBSERVABILITY_SETUP, checkCount: 4 },
       });
 
     expect(overview.attentionCount).toBe(30);
+    expect(overview.dismissedAttentionCount).toBe(7);
     expect(overview.failingCheckCount).toBe(2);
     expect(overview.setup.checkCount).toBe(4);
     expect(isSetupKnown({ setup: { ...EMPTY_DATA_OBSERVABILITY_SETUP } })).toBe(

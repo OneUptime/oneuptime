@@ -57,7 +57,7 @@ spec:
       imagePullSecrets:
         {{- toYaml $.Values.imagePullSecrets | nindent 8 }}
       {{- end }}
-      {{- include "oneuptime.securityContext.pod" (dict "Values" $.Values "Own" $.Values.globalRunner.podSecurityContext "User" "node" "Indent" 6) }}
+      {{- include "oneuptime.securityContext.pod" (dict "Values" $.Values "Own" $.Values.globalRunner.podSecurityContext "User" "runner" "Indent" 6) }}
       {{- with ($.Values.globalRunner.affinity | default $.Values.affinity) }}
       affinity: {{- toYaml . | nindent 8 }}
       {{- end }}
@@ -110,7 +110,7 @@ spec:
             timeoutSeconds: {{ $.Values.readinessProbe.timeoutSeconds }}
             failureThreshold: {{ $.Values.readinessProbe.failureThreshold | default 3 }}
           {{- end }}
-          {{- include "oneuptime.securityContext.container" (dict "Values" $.Values "Own" $.Values.globalRunner.containerSecurityContext "Indent" 10) }}
+          {{- include "oneuptime.securityContext.container" (dict "Values" $.Values "Capabilities" $.Capabilities "Own" $.Values.globalRunner.containerSecurityContext "Pod" $.Values.globalRunner.podSecurityContext "User" "runner" "Indent" 10) }}
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
           env:
             {{- /* Its own, or the chart-wide one (#12835); none where its extraEnv sets one, which wins (#13019). */}}

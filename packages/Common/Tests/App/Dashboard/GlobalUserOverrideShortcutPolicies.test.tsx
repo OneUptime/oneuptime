@@ -22,28 +22,29 @@ import {
 import getJestMockFunction, { MockFunction } from "../../MockType";
 
 /*
- * SKIP UNTIL... AND GET COVER OFFER THE POLICIES A MEMBER MAY COVER
- * (after issue #5617, PR #5651 and PR #5661; Dashboard/src/Components/
- * OnCallPolicy/UserOverrides/UserOverridePolicies).
+ * SKIP UNTIL... AND GET COVER OFFER WHAT A MEMBER MAY COVER
+ * (after issue #5617, PR #5651 and PR #5661, and on the schedule itself
+ * since #16273; Dashboard/src/Components/OnCallPolicy/UserOverrides/
+ * UseScheduleOverrideScopes and UserOverridePolicies).
  *
- * Both shortcuts add a global override - on every on-call policy - which
- * takes a permission to add overrides over the whole project. A member
- * whose permission covers only some policies (their team's label, or the
- * policies their team owns) used to find them locked. Now each asks the
- * server which of the policies it would reach they may cover
- * (POST /on-call-duty-policy-user-override/add-access) and offers those,
- * one override on each. On the real Layers page and the real Upcoming
- * shifts card, with only the network stubbed:
+ * Both shortcuts add an override on the schedule they are opened from. A
+ * member whose permission covers only some schedules and policies (their
+ * team's label, or what their team owns) may not be allowed there, so each
+ * asks the server whether they may, and on which of the policies that use
+ * the schedule (POST /on-call-duty-policy-user-override/add-access). On the
+ * real Layers page and the real Upcoming shifts card, with only the network
+ * stubbed:
  *
- *   - Skip until... asks about the policies that page through the
- *     schedule. One allowed: the dialog names it and the skip is added on
- *     it. Several: each is ticked under "On-call policies", and the skip is
- *     added on every one left ticked. None: locked, as before.
- *   - Get cover asks about the policies of the shift, in the shift's own
- *     project, once per project. One allowed: it links to that policy's
- *     User Overrides page. Several: a menu of them. None: locked.
- *   - A member over the whole project sees no change: no question asked,
- *     and the global override as before.
+ *   - Skip until... on the schedule where it is allowed, with the policies
+ *     allowed as other choices. Only one policy allowed: the dialog names
+ *     it and the skip is added on it. Only several policies: each is ticked
+ *     under "On-call policies", and the skip is added on every one left
+ *     ticked. None: locked.
+ *   - Get cover asks about the shift's schedule and its policies, in the
+ *     shift's own project, once per project. The schedule allowed: it links
+ *     to that schedule's Overrides page. Only one policy: to that policy's
+ *     User Overrides page. Only several: a menu of them. None: locked.
+ *   - A member over the whole project: no question asked, and the schedule.
  */
 
 const PROJECT_ID: string = "0d51a000-0000-4000-8000-000000000001";
@@ -243,6 +244,7 @@ jest.mock("../../../UI/Components/Calendar/Calendar", () => {
 
 import UpcomingShiftsCard from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/CalendarFeed/UpcomingShiftsCard";
 import Layers from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/Layers";
+import { SCHEDULE_OVERRIDE_ADD_REFUSAL } from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/UserOverrides/GlobalUserOverrideLock";
 import OnCallDutyPolicy from "../../../Models/DatabaseModels/OnCallDutyPolicy";
 import OnCallDutyPolicyEscalationRuleSchedule from "../../../Models/DatabaseModels/OnCallDutyPolicyEscalationRuleSchedule";
 import OnCallDutyPolicySchedule from "../../../Models/DatabaseModels/OnCallDutyPolicySchedule";
@@ -261,7 +263,6 @@ import Recurring from "../../../Types/Events/Recurring";
 import { JSONArray, JSONObject } from "../../../Types/JSON";
 import Name from "../../../Types/Name";
 import ObjectID from "../../../Types/ObjectID";
-import { GLOBAL_USER_OVERRIDE_ADD_REFUSAL } from "../../../Types/OnCallDutyPolicy/GlobalUserOverrideAccess";
 import {
   MaterializedShiftJson,
   MaterializedShiftPolicy,
@@ -282,6 +283,7 @@ import PermissionGate from "../../../UI/Utils/PermissionGate";
 jest.setTimeout(30000);
 
 const SCHEDULE_ID: string = "0d51a000-0000-4000-8000-000000000010";
+const SECONDARY_ID: string = "0d51a000-0000-4000-8000-000000000012";
 const LAYER_ID: string = "0d51a000-0000-4000-8000-000000000011";
 const TEAM_A_LABEL: string = "0d51a000-0000-4000-8000-0000000000e1";
 
@@ -405,8 +407,9 @@ function holding(
 // The policies the schedule's escalation rules name, as the page reads them.
 let attachedPolicies: Array<{ id: string; name: string }> = [];
 
-// What the server answers, by project: the policies the member may cover there.
+// What the server answers, by project: the policies the member may cover there, and the schedules.
 let mayCoverByProject: Record<string, Array<string>> = {};
+let mayCoverSchedulesByProject: Record<string, Array<string>> = {};
 let addAccessFails: boolean = false;
 
 function list(data: Array<unknown>): JSONObject {
@@ -517,9 +520,10 @@ function shift(
   };
 }
 
-// The add-access questions the page asked: the project it named, and the policies.
+// The add-access questions the page asked: the project it named, the schedules and the policies.
 function addAccessQuestions(): Array<{
   projectId: string;
+  onCallDutyPolicyScheduleIds: Array<string>;
   onCallDutyPolicyIds: Array<string>;
 }> {
   return apiPostMock.mock.calls
@@ -531,6 +535,9 @@ function addAccessQuestions(): Array<{
     .map((call: Array<any>) => {
       return {
         projectId: call[0].headers.tenantid,
+        onCallDutyPolicyScheduleIds: [
+          ...call[0].data.onCallDutyPolicyScheduleIds,
+        ].sort(),
         onCallDutyPolicyIds: [...call[0].data.onCallDutyPolicyIds].sort(),
       };
     });
@@ -541,6 +548,7 @@ beforeEach(() => {
   allPermissionsForTest = [];
   attachedPolicies = [];
   mayCoverByProject = {};
+  mayCoverSchedulesByProject = {};
   addAccessFails = false;
   PermissionGate.clearPermissionPropsCache();
   OneUptimeDate.setUserTimezone(Timezone.UTC);
@@ -599,16 +607,30 @@ beforeEach(() => {
     }
 
     const projectId: string = String(request.headers.tenantid);
-    const asked: Array<string> = request.data.onCallDutyPolicyIds;
-    const mayCover: Array<string> = mayCoverByProject[projectId] || [];
+    const allowedOf: (
+      asked: Array<string>,
+      allowed: Array<string> | undefined,
+    ) => Array<string> = (
+      asked: Array<string>,
+      allowed: Array<string> | undefined,
+    ): Array<string> => {
+      return asked.filter((id: string): boolean => {
+        return (allowed || []).includes(id);
+      });
+    };
 
     return new HTTPResponse<JSONObject>(
       200,
       {
         global: false,
-        onCallDutyPolicyIds: asked.filter((id: string): boolean => {
-          return mayCover.includes(id);
-        }),
+        onCallDutyPolicyIds: allowedOf(
+          request.data.onCallDutyPolicyIds,
+          mayCoverByProject[projectId],
+        ),
+        onCallDutyPolicyScheduleIds: allowedOf(
+          request.data.onCallDutyPolicyScheduleIds,
+          mayCoverSchedulesByProject[projectId],
+        ),
       },
       {},
     );
@@ -725,18 +747,39 @@ describe("Skip until… for a member whose permission covers only some policies"
   }
 
   // Every override the dialog sent, in order: those it added itself, then the form's.
-  function sentPolicyIds(): Array<string | null> {
+  function sentOverrides(): Array<OnCallDutyPolicyUserOverride> {
     return [...createMock.mock.calls, ...createOrUpdateMock.mock.calls].map(
-      (call: Array<any>): string | null => {
-        const sent: OnCallDutyPolicyUserOverride = call[0].model;
-        return sent.onCallDutyPolicyId
-          ? sent.onCallDutyPolicyId.toString()
-          : null;
+      (call: Array<any>): OnCallDutyPolicyUserOverride => {
+        return call[0].model;
       },
     );
   }
 
-  test("asks the server about the policies that page through the schedule, in this project", async () => {
+  function sentPolicyIds(): Array<string | null> {
+    return sentOverrides().map(
+      (sent: OnCallDutyPolicyUserOverride): string | null => {
+        return sent.onCallDutyPolicyId?.toString() || null;
+      },
+    );
+  }
+
+  function sentScheduleIds(): Array<string | null> {
+    return sentOverrides().map(
+      (sent: OnCallDutyPolicyUserOverride): string | null => {
+        return sent.onCallDutyPolicyScheduleId?.toString() || null;
+      },
+    );
+  }
+
+  // Where the skip applies, where the dialog says it rather than asks.
+  function onlyScope(modal: HTMLElement): string | null {
+    return (
+      within(modal).queryByTestId("schedule-override-scope-only")
+        ?.textContent || null
+    );
+  }
+
+  test("asks the server once, about the schedule and the policies that page through it, in this project", async () => {
     holding(LIMITED_TO_TEAM_A);
     attachedPolicies = [PAYMENTS, CHECKOUT, PAYMENTS];
     mayCoverByProject = { [PROJECT_ID]: [PAYMENTS.id] };
@@ -747,9 +790,75 @@ describe("Skip until… for a member whose permission covers only some policies"
     expect(addAccessQuestions()).toEqual([
       {
         projectId: PROJECT_ID,
+        onCallDutyPolicyScheduleIds: [SCHEDULE_ID],
         onCallDutyPolicyIds: [PAYMENTS.id, CHECKOUT.id].sort(),
       },
     ]);
+  });
+
+  test("the schedule allowed and none of its policies: the dialog says so, and the skip is for this schedule", async () => {
+    holding(LIMITED_TO_TEAM_A);
+    attachedPolicies = [PAYMENTS, CHECKOUT];
+    mayCoverSchedulesByProject = { [PROJECT_ID]: [SCHEDULE_ID] };
+
+    await renderLayers();
+    await waitForSkipUnlocked(BOB);
+
+    const modal: HTMLElement = await openSkipAndSetEnds(BOB);
+
+    expect(onlyScope(modal)).toBe("This schedule");
+    expect(
+      within(modal).getByText(
+        "Only shifts on this schedule, whichever policies use it. No other schedule changes.",
+      ),
+    ).toBeInTheDocument();
+
+    await save(modal, BOB);
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("modal")).toBeNull();
+    });
+
+    expect(sentScheduleIds()).toEqual([SCHEDULE_ID]);
+    expect(sentPolicyIds()).toEqual([null]);
+  });
+
+  test("the schedule and some of its policies allowed: it starts on the schedule, and offers those policies", async () => {
+    holding(LIMITED_TO_TEAM_A);
+    attachedPolicies = [PAYMENTS, CHECKOUT, PLATFORM];
+    mayCoverByProject = { [PROJECT_ID]: [PAYMENTS.id, PLATFORM.id] };
+    mayCoverSchedulesByProject = { [PROJECT_ID]: [SCHEDULE_ID] };
+
+    await renderLayers();
+    await waitForSkipUnlocked(BOB);
+
+    const modal: HTMLElement = await openSkipAndSetEnds(BOB);
+
+    expect(within(modal).queryByRole("checkbox")).toBeNull();
+
+    const scope: HTMLElement = within(modal).getByRole("combobox", {
+      name: /Applies to/,
+    });
+    fireEvent.keyDown(scope, { key: "ArrowDown" });
+
+    // Neither every policy, nor one the server does not allow.
+    expect(
+      screen
+        .getAllByTestId("dropdown-option-label")
+        .map((option: HTMLElement): string => {
+          return option.textContent || "";
+        }),
+    ).toEqual(["This schedule", "Payments", "Platform"]);
+
+    fireEvent.click(screen.getByText("Platform"));
+    await save(modal, BOB);
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("modal")).toBeNull();
+    });
+
+    expect(sentPolicyIds()).toEqual([PLATFORM.id]);
+    expect(sentScheduleIds()).toEqual([null]);
   });
 
   test("one policy allowed: the dialog names it, asks nothing more, and the skip is added on it", async () => {
@@ -764,15 +873,16 @@ describe("Skip until… for a member whose permission covers only some policies"
 
     const modal: HTMLElement = await openSkipAndSetEnds(BOB);
 
+    expect(onlyScope(modal)).toBe("Payments");
+    expect(within(modal).queryByRole("checkbox")).toBeNull();
+    expect(within(modal).queryByText("This schedule")).toBeNull();
+    expect(within(modal).queryByText("All policies")).toBeNull();
+    // Wherever it applies, it is ended on the schedule's own page.
     expect(
       within(modal).getByText(
-        "This applies to the on-call policy Payments. To end it early, delete it on that policy's User Overrides page, under Advanced.",
+        "To end it early, choose End Now on this schedule's Overrides page.",
       ),
     ).toBeInTheDocument();
-    expect(within(modal).queryByRole("checkbox")).toBeNull();
-    expect(
-      within(modal).queryByText(/This applies to every on-call policy/),
-    ).toBeNull();
 
     await save(modal, BOB);
 
@@ -781,6 +891,7 @@ describe("Skip until… for a member whose permission covers only some policies"
     });
 
     expect(sentPolicyIds()).toEqual([PAYMENTS.id]);
+    expect(sentScheduleIds()).toEqual([null]);
     expect(
       String(
         (createOrUpdateMock.mock.calls[0]![0] as any).model.overrideUserId,
@@ -798,9 +909,13 @@ describe("Skip until… for a member whose permission covers only some policies"
 
     const modal: HTMLElement = await openSkipAndSetEnds(ALICE);
 
+    // The policies ticked say where it applies: it is asked once.
+    expect(
+      within(modal).queryByTestId("schedule-override-scope-picker"),
+    ).toBeNull();
     expect(
       within(modal).getByText(
-        "This applies to the on-call policies you tick. To end it early, delete it on each policy's User Overrides page, under Advanced.",
+        "To end it early, choose End Now on this schedule's Overrides page.",
       ),
     ).toBeInTheDocument();
 
@@ -820,6 +935,7 @@ describe("Skip until… for a member whose permission covers only some policies"
     });
 
     expect(sentPolicyIds()).toEqual([PAYMENTS.id, PLATFORM.id]);
+    expect(sentScheduleIds()).toEqual([null, null]);
   });
 
   test("two policies of one name: each is told apart under On-call policies, by when it was made", async () => {
@@ -959,7 +1075,7 @@ describe("Skip until… for a member whose permission covers only some policies"
     });
   });
 
-  test("none of the schedule's policies allowed: locked, with the global page's reason, as before", async () => {
+  test("neither the schedule nor its policies allowed: locked, saying that", async () => {
     holding(LIMITED_TO_TEAM_A);
     attachedPolicies = [CHECKOUT];
     mayCoverByProject = { [PROJECT_ID]: [] };
@@ -972,9 +1088,7 @@ describe("Skip until… for a member whose permission covers only some policies"
     await act(async (): Promise<void> => {});
 
     expect(skipButtonOf(ALICE)).toHaveAttribute("aria-disabled", "true");
-    expect(reasonOf(skipButtonOf(ALICE))).toBe(
-      GLOBAL_USER_OVERRIDE_ADD_REFUSAL,
-    );
+    expect(reasonOf(skipButtonOf(ALICE))).toBe(SCHEDULE_OVERRIDE_ADD_REFUSAL);
 
     fireEvent.click(skipButtonOf(ALICE));
     await act(async (): Promise<void> => {});
@@ -982,15 +1096,21 @@ describe("Skip until… for a member whose permission covers only some policies"
     expect(screen.queryByTestId("modal")).toBeNull();
   });
 
-  test("a schedule no policy pages through: locked, and nothing is asked", async () => {
+  test("a schedule no policy pages through: the schedule alone is asked about, and may be covered", async () => {
     holding(LIMITED_TO_TEAM_A);
     attachedPolicies = [];
+    mayCoverSchedulesByProject = { [PROJECT_ID]: [SCHEDULE_ID] };
 
     await renderLayers();
-    await act(async (): Promise<void> => {});
+    await waitForSkipUnlocked(ALICE);
 
-    expect(skipButtonOf(ALICE)).toHaveAttribute("aria-disabled", "true");
-    expect(addAccessQuestions()).toEqual([]);
+    expect(addAccessQuestions()).toEqual([
+      {
+        projectId: PROJECT_ID,
+        onCallDutyPolicyScheduleIds: [SCHEDULE_ID],
+        onCallDutyPolicyIds: [],
+      },
+    ]);
   });
 
   test("the server failing to answer offers nothing: locked", async () => {
@@ -1006,12 +1126,10 @@ describe("Skip until… for a member whose permission covers only some policies"
     await act(async (): Promise<void> => {});
 
     expect(skipButtonOf(ALICE)).toHaveAttribute("aria-disabled", "true");
-    expect(reasonOf(skipButtonOf(ALICE))).toBe(
-      GLOBAL_USER_OVERRIDE_ADD_REFUSAL,
-    );
+    expect(reasonOf(skipButtonOf(ALICE))).toBe(SCHEDULE_OVERRIDE_ADD_REFUSAL);
   });
 
-  test("a member over the whole project: no question, and the skip is a global override, as before", async () => {
+  test("a member over the whole project: no question, and the skip is for this schedule", async () => {
     holding(OVER_THE_PROJECT);
     attachedPolicies = [PAYMENTS, CHECKOUT];
 
@@ -1019,11 +1137,7 @@ describe("Skip until… for a member whose permission covers only some policies"
 
     const modal: HTMLElement = await openSkipAndSetEnds(BOB);
 
-    expect(
-      within(modal).getByText(
-        "This applies to every on-call policy. To end it early, delete it under On-Call > Schedules > User Overrides.",
-      ),
-    ).toBeInTheDocument();
+    expect(within(modal).getByText("This schedule")).toBeInTheDocument();
     expect(within(modal).queryByRole("checkbox")).toBeNull();
 
     await save(modal, BOB);
@@ -1032,8 +1146,48 @@ describe("Skip until… for a member whose permission covers only some policies"
       expect(screen.queryByTestId("modal")).toBeNull();
     });
 
+    expect(sentScheduleIds()).toEqual([SCHEDULE_ID]);
     expect(sentPolicyIds()).toEqual([null]);
     expect(addAccessQuestions()).toEqual([]);
+  });
+
+  test("a member over the whole project picks All policies: the skip is a global override", async () => {
+    holding(OVER_THE_PROJECT);
+    attachedPolicies = [PAYMENTS, CHECKOUT];
+
+    await renderLayers();
+
+    const modal: HTMLElement = await openSkipAndSetEnds(BOB);
+
+    fireEvent.keyDown(
+      within(modal).getByRole("combobox", { name: /Applies to/ }),
+      { key: "ArrowDown" },
+    );
+
+    expect(
+      screen
+        .getAllByTestId("dropdown-option-label")
+        .map((option: HTMLElement): string => {
+          return option.textContent || "";
+        }),
+    ).toEqual(["This schedule", "All policies", "Payments", "Checkout"]);
+
+    fireEvent.click(screen.getByText("All policies"));
+
+    expect(
+      within(modal).getByText(
+        "Every schedule and every policy that pages the person who is away.",
+      ),
+    ).toBeInTheDocument();
+
+    await save(modal, BOB);
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("modal")).toBeNull();
+    });
+
+    expect(sentScheduleIds()).toEqual([null]);
+    expect(sentPolicyIds()).toEqual([null]);
   });
 
   test("someone who may not add overrides at all: locked, and nothing is asked", async () => {
@@ -1101,6 +1255,36 @@ describe("Get cover for a member whose permission covers only some policies", ()
     return `/dashboard/${projectId}/on-call-duty/policies/${policyId}/user-overrides`;
   }
 
+  function schedulePage(projectId: string, scheduleId: string): string {
+    return `/dashboard/${projectId}/on-call-duty/schedules/${scheduleId}/overrides`;
+  }
+
+  test("the shift's schedule allowed: Get cover links to its Overrides page, with the shift's window, and offers no policy", async () => {
+    holding(LIMITED_TO_TEAM_A);
+    mayCoverByProject = { [PROJECT_ID]: [PAYMENTS.id, CHECKOUT.id] };
+    mayCoverSchedulesByProject = { [PROJECT_ID]: [SCHEDULE_ID] };
+
+    const [shiftRow] = (await renderCard([
+      shift({
+        shiftKey: "own",
+        policies: [policyOfShift(PAYMENTS), policyOfShift(CHECKOUT)],
+      }),
+    ])) as [HTMLElement];
+
+    await waitFor(() => {
+      expect(coverPath(shiftRow)).toBe(schedulePage(PROJECT_ID, SCHEDULE_ID));
+    });
+
+    expect(lockedCoverOf(shiftRow)).toBeNull();
+    expect(
+      within(shiftRow).queryByTestId("upcoming-shift-cover-policies"),
+    ).toBeNull();
+    expect(coverLink(shiftRow)!.getAttribute("href")).toContain(
+      "coverStartsAt=",
+    );
+    expect(coverLink(shiftRow)!.getAttribute("href")).toContain("coverEndsAt=");
+  });
+
   test("one policy allowed: Get cover links to that policy's User Overrides page, with the shift's window", async () => {
     holding(LIMITED_TO_TEAM_A);
     mayCoverByProject = { [PROJECT_ID]: [PAYMENTS.id] };
@@ -1124,6 +1308,7 @@ describe("Get cover for a member whose permission covers only some policies", ()
     expect(addAccessQuestions()).toEqual([
       {
         projectId: PROJECT_ID,
+        onCallDutyPolicyScheduleIds: [SCHEDULE_ID],
         onCallDutyPolicyIds: [PAYMENTS.id, CHECKOUT.id].sort(),
       },
     ]);
@@ -1214,7 +1399,7 @@ describe("Get cover for a member whose permission covers only some policies", ()
     });
   });
 
-  test("none of the shift's policies allowed: locked, with the global page's reason, as before", async () => {
+  test("neither the shift's schedule nor its policies allowed: locked, saying that", async () => {
     holding(LIMITED_TO_TEAM_A);
     mayCoverByProject = { [PROJECT_ID]: [] };
 
@@ -1228,7 +1413,7 @@ describe("Get cover for a member whose permission covers only some policies", ()
     await act(async (): Promise<void> => {});
 
     expect(reasonOf(lockedCoverOf(shiftRow)!)).toBe(
-      GLOBAL_USER_OVERRIDE_ADD_REFUSAL,
+      SCHEDULE_OVERRIDE_ADD_REFUSAL,
     );
     expect(coverPath(shiftRow)).toBeNull();
   });
@@ -1250,7 +1435,7 @@ describe("Get cover for a member whose permission covers only some policies", ()
     expect(coverPath(shiftRow)).toBeNull();
   });
 
-  test("each project is asked about its own shifts' policies, once, naming that project", async () => {
+  test("each project is asked about its own shifts' schedules and policies, once, naming that project", async () => {
     holding(LIMITED_TO_TEAM_A);
     holding(LIMITED_TO_TEAM_A, OTHER_PROJECT_ID);
     mayCoverByProject = {
@@ -1264,6 +1449,8 @@ describe("Get cover for a member whose permission covers only some policies", ()
         shiftKey: "second",
         start: "2026-11-04T12:00:00.000Z",
         end: "2026-11-04T20:00:00.000Z",
+        scheduleId: SECONDARY_ID,
+        scheduleName: "Secondary",
         policies: [policyOfShift(PAYMENTS), policyOfShift(CHECKOUT)],
       }),
       shift({
@@ -1293,27 +1480,30 @@ describe("Get cover for a member whose permission covers only some policies", ()
     ).toEqual([
       {
         projectId: PROJECT_ID,
+        onCallDutyPolicyScheduleIds: [SCHEDULE_ID, SECONDARY_ID].sort(),
         onCallDutyPolicyIds: [PAYMENTS.id, CHECKOUT.id].sort(),
       },
-      { projectId: OTHER_PROJECT_ID, onCallDutyPolicyIds: [PLATFORM.id] },
+      {
+        projectId: OTHER_PROJECT_ID,
+        onCallDutyPolicyScheduleIds: [SCHEDULE_ID],
+        onCallDutyPolicyIds: [PLATFORM.id],
+      },
     ]);
   });
 
-  test("a member over the whole project: no question, and Get cover links to the global page, as before", async () => {
+  test("a member over the whole project: no question, and Get cover links to the schedule's Overrides page", async () => {
     holding(OVER_THE_PROJECT);
 
     const [shiftRow] = (await renderCard([
       shift({ shiftKey: "own", policies: [policyOfShift(PAYMENTS)] }),
     ])) as [HTMLElement];
 
-    expect(coverPath(shiftRow)).toBe(
-      `/dashboard/${PROJECT_ID}/on-call-duty/user-overrides`,
-    );
+    expect(coverPath(shiftRow)).toBe(schedulePage(PROJECT_ID, SCHEDULE_ID));
     expect(addAccessQuestions()).toEqual([]);
   });
 
-  test("a shift that exists only inside one policy is covered on its page, as before, and asks nothing", async () => {
-    holding(LIMITED_TO_TEAM_A);
+  test("a shift that exists only inside one policy is covered on its schedule too, which that policy pages through", async () => {
+    holding(OVER_THE_PROJECT);
 
     const [shiftRow] = (await renderCard([
       shift({
@@ -1327,7 +1517,6 @@ describe("Get cover for a member whose permission covers only some policies", ()
       }),
     ])) as [HTMLElement];
 
-    expect(coverPath(shiftRow)).toBe(policyPage(PROJECT_ID, CHECKOUT.id));
-    expect(addAccessQuestions()).toEqual([]);
+    expect(coverPath(shiftRow)).toBe(schedulePage(PROJECT_ID, SCHEDULE_ID));
   });
 });

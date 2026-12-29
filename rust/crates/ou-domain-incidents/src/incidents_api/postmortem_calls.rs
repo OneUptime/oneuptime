@@ -39,8 +39,8 @@ pub(super) const MAX_ACTION_ITEM_INSTRUCTIONS_LENGTH: usize = 3000;
 
 /// `IncidentPostmortemActionItemService.trackFromPostmortemNote`: each item of the postmortem's
 /// Action Items section that the incident does not track yet becomes an action item - done when
-/// the note ticks it off, due on the day the note gives, in the reader's time zone - and one feed
-/// entry says so.
+/// the note ticks it off, due on the day the note gives, in the reader's time zone, with the
+/// priority and the first link it has there - and one feed entry says so.
 pub(super) async fn track_action_items_from_postmortem(
     State(state): State<Arc<IncidentsDomainState>>,
     headers: HeaderMap,
@@ -151,6 +151,12 @@ pub(super) async fn track_action_items_from_postmortem(
                             "dueDate".to_string(),
                             json!(due_date(day, timezone).to_rfc3339()),
                         );
+                    }
+                    if let Some(priority) = item.priority {
+                        row.insert("priority".to_string(), json!(priority));
+                    }
+                    if let Some(link) = &item.link {
+                        row.insert("link".to_string(), json!(link));
                     }
                     let mut create_by = CreateBy::new(row, caller_props.clone());
                     create_by

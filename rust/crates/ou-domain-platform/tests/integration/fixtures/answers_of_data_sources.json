@@ -703,7 +703,7 @@
             { "key": "env", "title": "env", "type": "Text" },
             { "key": "service", "title": "service", "type": "Text" },
             { "key": "value", "title": "value", "type": "Number" },
-            { "key": "timestamp", "title": "timestamp", "type": "Date" }
+            { "key": "timestamp", "title": "timestamp", "type": "Date", "isQueryTime": true }
           ],
           "rows": [
             { "env": "prod", "service": "basket", "value": 2.5, "timestamp": "2026-12-25T09:00:00.000Z" },
@@ -795,7 +795,7 @@
               { "key": "env", "title": "env", "type": "Text" },
               { "key": "service", "title": "service", "type": "Text" },
               { "key": "value", "title": "value", "type": "Number" },
-              { "key": "timestamp", "title": "timestamp", "type": "Date" }
+              { "key": "timestamp", "title": "timestamp", "type": "Date", "isQueryTime": true }
             ],
             "rows": [
               { "env": "prod", "service": "basket", "value": 2.5, "timestamp": "2026-12-25T09:00:00.000Z" },
@@ -813,7 +813,7 @@
               { "key": "env", "title": "env", "type": "Text" },
               { "key": "service", "title": "service", "type": "Text" },
               { "key": "value", "title": "value", "type": "Number" },
-              { "key": "timestamp", "title": "timestamp", "type": "Date" }
+              { "key": "timestamp", "title": "timestamp", "type": "Date", "isQueryTime": true }
             ],
             "rows": [{"env":"prod","service":"checkout","value":12,"timestamp":"2026-12-25T09:00:00.000Z"}],
             "truncated": false
@@ -828,12 +828,30 @@
               { "key": "env", "title": "env", "type": "Text" },
               { "key": "service", "title": "service", "type": "Text" },
               { "key": "value", "title": "value", "type": "Number" },
-              { "key": "timestamp", "title": "timestamp", "type": "Date" }
+              { "key": "timestamp", "title": "timestamp", "type": "Date", "isQueryTime": true }
             ],
             "rows": [
               { "env": "prod", "service": "basket", "value": 2.5, "timestamp": "2026-12-25T09:00:00.000Z" },
               { "env": "prod", "service": "checkout", "value": 12, "timestamp": "2026-12-25T09:00:00.000Z" }
             ],
+            "truncated": false
+          }
+        },
+        {
+          "componentType": "DataSourceTable",
+          "sort": "value:desc",
+          "requestedSort": "value:asc",
+          "maxRows": 1,
+          "columns": [
+            { "key": "service", "header": "Service" },
+            { "key": "value", "isHidden": true }
+          ],
+          "answer": {
+            "columns": [
+              { "key": "env", "title": "env", "type": "Text" },
+              { "key": "service", "title": "service", "type": "Text" }
+            ],
+            "rows": [{ "env": "prod", "service": "checkout" }],
             "truncated": false
           }
         }

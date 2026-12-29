@@ -140,6 +140,26 @@ describe("createOnCallOverride", () => {
     };
 
     expect(body.data["onCallDutyPolicyId"]).toBe("policy-7");
+    expect("onCallDutyPolicyScheduleId" in body.data).toBe(false);
+  });
+
+  // #16273: cover for one shift is for its schedule, and names no policy.
+  test("includes the schedule id when the override is for one schedule", async () => {
+    await createOnCallOverride({
+      projectId: "project-1",
+      overrideUserId: "user-me",
+      routeAlertsToUserId: "user-teammate",
+      startsAt: new Date("2026-03-03T12:00:00.000Z"),
+      endsAt: new Date("2026-03-03T16:00:00.000Z"),
+      onCallDutyPolicyScheduleId: "schedule-secondary",
+    });
+
+    const body: { data: Record<string, unknown> } = lastPost()[1] as {
+      data: Record<string, unknown>;
+    };
+
+    expect(body.data["onCallDutyPolicyScheduleId"]).toBe("schedule-secondary");
+    expect("onCallDutyPolicyId" in body.data).toBe(false);
   });
 });
 
@@ -274,7 +294,7 @@ describe("fetchOnCallOverrides", () => {
     const overrides: OnCallOverrideItem[] = await fetchOnCallOverrides(PROJECT);
 
     expect(overrides[0]?.onCallDutyPolicyId).toBe("policy-7");
-    // Its name unread: the card says nothing of it, the scope is still known.
+    // Its name unread: the scope is still known.
     expect(overrides[0]?.onCallDutyPolicy).toBeNull();
     expect(overrides[1]?.onCallDutyPolicyId).toBeNull();
     expect(
@@ -282,6 +302,99 @@ describe("fetchOnCallOverrides", () => {
         "onCallDutyPolicyId"
       ],
     ).toBe(true);
+  });
+
+  // #16273: read as "All on-call policies", cover for one schedule misleads.
+  test("reads each override's schedule, by id and by name", async () => {
+    postSpy().mockResolvedValue({
+      data: {
+        data: [
+          {
+            _id: "override-1",
+            startsAt: "2026-03-03T12:00:00.000Z",
+            endsAt: "2026-03-03T16:00:00.000Z",
+            onCallDutyPolicyScheduleId: "schedule-secondary",
+            onCallDutyPolicySchedule: {
+              _id: "schedule-secondary",
+              name: "Secondary",
+            },
+          },
+          {
+            _id: "override-2",
+            startsAt: "2026-03-03T12:00:00.000Z",
+            endsAt: "2026-03-03T16:00:00.000Z",
+            onCallDutyPolicyScheduleId: {
+              _type: "ObjectID",
+              value: "schedule-hidden",
+            },
+          },
+          {
+            _id: "override-3",
+            startsAt: "2026-03-03T12:00:00.000Z",
+            endsAt: "2026-03-03T16:00:00.000Z",
+          },
+        ],
+      },
+    } as never);
+
+    const overrides: OnCallOverrideItem[] = await fetchOnCallOverrides(PROJECT);
+
+    expect(overrides[0]?.onCallDutyPolicyScheduleId).toBe("schedule-secondary");
+    expect(overrides[0]?.onCallDutyPolicySchedule).toEqual({
+      _id: "schedule-secondary",
+      name: "Secondary",
+    });
+    // Its name unread: the scope is still known.
+    expect(overrides[1]?.onCallDutyPolicyScheduleId).toBe("schedule-hidden");
+    expect(overrides[1]?.onCallDutyPolicySchedule).toBeNull();
+    expect(overrides[2]?.onCallDutyPolicyScheduleId).toBeNull();
+    expect(lastPost()[1]).toMatchObject({
+      select: {
+        onCallDutyPolicyScheduleId: true,
+        onCallDutyPolicySchedule: { _id: true, name: true },
+      },
+    });
+  });
+
+  test("a server older than overrides for one schedule refuses that column, and is read again without it", async () => {
+    postSpy()
+      .mockRejectedValueOnce(answered(400) as never)
+      .mockResolvedValueOnce({
+        data: {
+          data: [
+            {
+              _id: "override-1",
+              startsAt: "2026-03-03T12:00:00.000Z",
+              endsAt: "2026-03-03T16:00:00.000Z",
+              onCallDutyPolicyId: "policy-7",
+            },
+          ],
+        },
+      } as never);
+
+    const overrides: OnCallOverrideItem[] = await fetchOnCallOverrides(PROJECT);
+
+    expect(postSpy()).toHaveBeenCalledTimes(2);
+
+    const select: Record<string, unknown> = (
+      lastPost()[1] as { select: Record<string, unknown> }
+    ).select;
+
+    expect("onCallDutyPolicyScheduleId" in select).toBe(false);
+    expect("onCallDutyPolicySchedule" in select).toBe(false);
+    expect(select["onCallDutyPolicyId"]).toBe(true);
+    expect(overrides).toHaveLength(1);
+    expect(overrides[0]?.onCallDutyPolicyId).toBe("policy-7");
+    expect(overrides[0]?.onCallDutyPolicyScheduleId).toBeNull();
+  });
+
+  test("any other failure is not read again: it is the list's to show", async () => {
+    postSpy().mockRejectedValueOnce(answered(500) as never);
+
+    await expect(fetchOnCallOverrides(PROJECT)).rejects.toThrow(
+      "Request failed with status code 500",
+    );
+    expect(postSpy()).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -467,20 +580,50 @@ describe("fetchOverrideAddAccess", () => {
     postSpy().mockReset();
   });
 
-  test("asks about the policies, in the project, and reads the answer", async () => {
+  const ASKED: {
+    onCallDutyPolicyIds: string[];
+    onCallDutyPolicyScheduleIds: string[];
+  } = {
+    onCallDutyPolicyIds: ["policy-1", "policy-2"],
+    onCallDutyPolicyScheduleIds: ["schedule-1"],
+  };
+
+  test("asks about the policies and the schedule, in the project, and reads the answer", async () => {
     postSpy().mockResolvedValue({
-      data: { global: false, onCallDutyPolicyIds: ["policy-1"] },
+      data: {
+        global: false,
+        onCallDutyPolicyIds: ["policy-1"],
+        onCallDutyPolicyScheduleIds: ["schedule-1"],
+      },
     } as never);
 
-    await expect(
-      fetchOverrideAddAccess("project-1", ["policy-1", "policy-2"]),
-    ).resolves.toEqual({ global: false, onCallDutyPolicyIds: ["policy-1"] });
+    await expect(fetchOverrideAddAccess("project-1", ASKED)).resolves.toEqual({
+      global: false,
+      onCallDutyPolicyIds: ["policy-1"],
+      onCallDutyPolicyScheduleIds: ["schedule-1"],
+    });
 
     expect(lastPost()).toEqual([
       "/api/on-call-duty-policy-user-override/add-access",
-      { onCallDutyPolicyIds: ["policy-1", "policy-2"] },
+      ASKED,
       { headers: { tenantid: "project-1" } },
     ]);
+  });
+
+  /*
+   * It ignores the schedules it was asked about, and would save an override
+   * for one as a global override: the app must be able to tell.
+   */
+  test("a server older than overrides for one schedule says nothing about them", async () => {
+    postSpy().mockResolvedValue({
+      data: { global: true, onCallDutyPolicyIds: ["policy-1"] },
+    } as never);
+
+    await expect(fetchOverrideAddAccess("project-1", ASKED)).resolves.toEqual({
+      global: true,
+      onCallDutyPolicyIds: ["policy-1"],
+      onCallDutyPolicyScheduleIds: null,
+    });
   });
 
   test("a server older than the question (404) answers nothing", async () => {
@@ -490,7 +633,7 @@ describe("fetchOverrideAddAccess", () => {
     } as never);
 
     await expect(
-      fetchOverrideAddAccess("project-1", ["policy-1"]),
+      fetchOverrideAddAccess("project-1", ASKED),
     ).resolves.toBeNull();
   });
 
@@ -501,9 +644,9 @@ describe("fetchOverrideAddAccess", () => {
     };
     postSpy().mockRejectedValue(refusal as never);
 
-    await expect(
-      fetchOverrideAddAccess("project-1", ["policy-1"]),
-    ).rejects.toBe(refusal);
+    await expect(fetchOverrideAddAccess("project-1", ASKED)).rejects.toBe(
+      refusal,
+    );
   });
 });
 
@@ -512,20 +655,35 @@ describe("toOverrideAddAccess", () => {
     expect(toOverrideAddAccess(undefined)).toEqual({
       global: false,
       onCallDutyPolicyIds: [],
+      onCallDutyPolicyScheduleIds: null,
     });
     expect(toOverrideAddAccess(["policy-1"])).toEqual({
       global: false,
       onCallDutyPolicyIds: [],
+      onCallDutyPolicyScheduleIds: null,
     });
     expect(
-      toOverrideAddAccess({ global: "true", onCallDutyPolicyIds: "policy-1" }),
-    ).toEqual({ global: false, onCallDutyPolicyIds: [] });
+      toOverrideAddAccess({
+        global: "true",
+        onCallDutyPolicyIds: "policy-1",
+        onCallDutyPolicyScheduleIds: "schedule-1",
+      }),
+    ).toEqual({
+      global: false,
+      onCallDutyPolicyIds: [],
+      onCallDutyPolicyScheduleIds: null,
+    });
     expect(
       toOverrideAddAccess({
         global: true,
         onCallDutyPolicyIds: ["policy-1", "", 3, null],
+        onCallDutyPolicyScheduleIds: ["schedule-1", " ", 7, undefined],
       }),
-    ).toEqual({ global: true, onCallDutyPolicyIds: ["policy-1"] });
+    ).toEqual({
+      global: true,
+      onCallDutyPolicyIds: ["policy-1"],
+      onCallDutyPolicyScheduleIds: ["schedule-1"],
+    });
   });
 });
 

@@ -8,7 +8,9 @@ use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::entry_words::StateStage;
 use ou_model_hooks::feed::member_name;
 use ou_model_hooks::state_changes::{state_tables, RecordStates, StateMeaning};
+use ou_model_hooks::state_labels;
 use sqlx::{AssertSqlSafe, PgPool};
+use std::collections::BTreeSet;
 use uuid::Uuid;
 
 use super::{bold_link, record_heading, ChatAnswer};
@@ -162,6 +164,14 @@ impl PressedRecord {
     /// The states a record of its kind can be in, in its project.
     pub(crate) async fn states(&self, service: &PgService) -> Result<RecordStates, DbError> {
         RecordStates::read(service, &self.record).await
+    }
+
+    /// Those of them the record is not offered: the ones for other labels than its own.
+    pub(crate) async fn states_not_offered(
+        &self,
+        service: &PgService,
+    ) -> Result<BTreeSet<String>, DbError> {
+        state_labels::states_not_offered(service, &self.record).await
     }
 
     /// Whether the record is already where `button` would take it, or further along.

@@ -1,6 +1,7 @@
 import AffectedResourcesDisplay from "../../../Components/AffectedResources/AffectedResourcesDisplay";
 import ResolvedStateUtil from "Common/Utils/ResolvedState";
 import AcknowledgedStateUtil from "Common/Utils/AcknowledgedState";
+import { RecordLabels } from "Common/Utils/StateLabels";
 import { StateListType } from "Common/Utils/StateOrder";
 import ChangeIncidentState from "../../../Components/Incident/ChangeState";
 import IncidentPostmortemPromptCard from "../../../Components/Incident/IncidentPostmortemPromptCard";
@@ -280,6 +281,8 @@ const IncidentView: FunctionComponent<
     IncidentStateTimeline[]
   >([]);
   const [incidentStates, setIncidentStates] = useState<IncidentState[]>([]);
+  // Its labels: the header offers no state that is only for others (#13775).
+  const [incidentLabels, setIncidentLabels] = useState<RecordLabels>(undefined);
 
   // A failed FIRST load, which replaces the page.
   const [error, setError] = useState<string>("");
@@ -820,6 +823,9 @@ const IncidentView: FunctionComponent<
               name: true,
               color: true,
             },
+            labels: {
+              _id: true,
+            },
             postmortemNote: true,
             postmortemDraftWaitingSince: true,
             postmortemStatus: {
@@ -941,6 +947,7 @@ const IncidentView: FunctionComponent<
       );
 
       setTelemetryQuery(telemetryQuery);
+      setIncidentLabels(incident?.labels);
       if (incidentStates) {
         setIncidentStates(incidentStates);
       }
@@ -1456,6 +1463,7 @@ const IncidentView: FunctionComponent<
           // What this page read, so the header reads neither again (#12443).
           states={incidentStates}
           stateTimeline={incidentStateTimeline}
+          labels={incidentLabels}
           onActionComplete={(): Promise<void> => {
             const refreshed: Promise<void> = refreshData();
             setDetailsRefresher((current: boolean): boolean => {

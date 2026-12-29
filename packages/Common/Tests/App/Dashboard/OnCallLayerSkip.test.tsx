@@ -485,7 +485,7 @@ function renderCard(options: {
       isExpanded={false}
       actionsDisabled={false}
       overrides={options.overrides}
-      overridePolicyContextId=""
+      overrideContext={{}}
       overrideUserInfo={options.overrideUserInfo || {}}
       onToggleExpand={noop}
       onMoveUp={noop}

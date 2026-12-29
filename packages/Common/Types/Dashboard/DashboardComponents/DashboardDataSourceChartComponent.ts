@@ -10,8 +10,8 @@ import BaseComponent from "./DashboardBaseComponent";
  * widget (DashboardChartComponent) — this one never touches metric queries,
  * formulas, or the metric explorer.
  *
- * Not available on public dashboards: the anonymous API has no data-source
- * surface, by design.
+ * On a public dashboard it is drawn only when it reads this project's own
+ * metrics (issue #10226): the server runs its stored queries.
  */
 export default interface DashboardDataSourceChartComponent
   extends BaseComponent {
@@ -30,5 +30,7 @@ export default interface DashboardDataSourceChartComponent
      * raw numbers.
      */
     unit?: string | undefined;
+    // The monitor the chart follows, as DashboardChartComponent's.
+    statusMonitorId?: string | undefined;
   };
 }

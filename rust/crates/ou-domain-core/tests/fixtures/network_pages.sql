@@ -94,6 +94,13 @@ INSERT INTO "Monitor" ("_id", version, "projectId", name, slug, "monitorType",
   (id('60', 4), 1, id('10', 1), 'Old line', 'old-line', 'Ping', id('20', 3), false, true,
     ago(497));
 
+-- At a site themselves: the website of Berlin, and a server that is down in its head office.
+INSERT INTO "Monitor" ("_id", version, "projectId", name, slug, "monitorType",
+  "currentMonitorStatusId", "createdAt", "siteId") VALUES
+  (id('60', 5), 1, id('10', 1), 'Shop', 'shop', 'Website', id('20', 1), ago(496), id('40', 2)),
+  (id('60', 6), 1, id('10', 1), 'Till server', 'till-server', 'Server', id('20', 3), ago(495),
+    id('40', 4));
+
 INSERT INTO "Probe" ("_id", version, "projectId", name, slug, key, "probeVersion", "createdAt") VALUES
   (id('61', 1), 1, id('10', 1), 'Berlin probe', 'berlin-probe', 'berlin-probe', '18.8.0', ago(400)),
   (id('61', 2), 1, id('10', 1), 'Munich probe', 'munich-probe', 'munich-probe', '18.8.0', ago(399)),

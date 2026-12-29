@@ -63,7 +63,11 @@ import useTableScrollState, {
   isTableOverflowing,
 } from "./useTableScrollState";
 import { revealFromStickyEnd } from "./TableStickyEndFocus";
-import { DrawnTableColumns, getDrawnTableColumns } from "./FoldedColumns";
+import {
+  DrawnTableColumns,
+  getColumnsFoldingFirst,
+  getDrawnTableColumns,
+} from "./FoldedColumns";
 import {
   TABLE_NARROW_BELOW_WIDTH_IN_PX,
   TableFitStep,
@@ -326,8 +330,8 @@ export interface ComponentProps<T extends GenericObject> {
   currentPageNumber: number;
   totalItemsCount: number;
   /*
-   * Optional. Forwarded to Pagination. When set, count is a lower
-   * bound and pagination switches to a prev/next-only UI.
+   * Optional. Forwarded to Pagination: whether more rows follow this page,
+   * for a list that never counts them. totalItemsCount is then a lower bound.
    */
   hasMore?: boolean | undefined;
   /*
@@ -335,6 +339,11 @@ export interface ComponentProps<T extends GenericObject> {
    * totalItemsCount is that cap ("of 10,000+").
    */
   isCountCapped?: boolean | undefined;
+  /*
+   * Optional. Forwarded to Pagination: the list is read one page after
+   * another, so no page is asked for by typing its number.
+   */
+  isSequential?: boolean | undefined;
   /** Page sizes offered by the shared ModelTable-style footer. */
   itemsOnPageOptions?: Array<number> | undefined;
   /** Optional stable id for consumers that need to target this footer. */
@@ -611,9 +620,13 @@ const Table: TableFunction = <T extends GenericObject>(
   /*
    * How the table fits its box (TableFit): as rows; folded, its foldable
    * columns' values in other cells (in a box narrower than 48rem, and in
-   * any box the rows do not fit); or as cards - on a phone, and in a box
-   * narrower than 48rem that the rows do not fit even folded.
+   * any box the rows do not fit - there those that fold first go first);
+   * or as cards - on a phone, and in a box narrower than 48rem that the
+   * rows do not fit even folded.
    */
+  const columnsFoldingFirst: Columns<T> = getColumnsFoldingFirst<T>(
+    props.columns,
+  );
   const fit: UseTableFitResult = useTableFit({
     isPhone: isPhone,
     boxWidth: boxWidth,
@@ -621,13 +634,13 @@ const Table: TableFunction = <T extends GenericObject>(
     hasFoldableColumns: props.columns.some((column: Column<T>): boolean => {
       return Boolean(column.hideBelowLargeScreen);
     }),
+    hasColumnsFoldingFirst: columnsFoldingFirst.length > 0,
     columnsKey: columnsKey,
     rememberKey: props.columnWidthsKey || props.id,
   });
 
   // Each row a card of its column names over their values.
   const isMobile: boolean = fit.step === TableFitStep.Cards;
-  const isFolded: boolean = fit.step !== TableFitStep.Rows;
 
   /*
    * What is drawn: cards where the rows are cards, and - while the first
@@ -708,18 +721,15 @@ const Table: TableFunction = <T extends GenericObject>(
 
   /*
    * The columns drawn here: folded (TableFit), every one but those marked
-   * hideBelowLargeScreen, whose values the page's cells show in their own
-   * place then (useAreTableColumnsFolded). The CSV export keeps them all.
+   * hideBelowLargeScreen - or, a step before, but those that fold first -
+   * whose values other cells show in their own place then (foldInto,
+   * useAreTableColumnsFolded). The CSV export keeps them all.
    */
   const {
     columns: drawnColumns,
     areColumnsFolded,
     foldedColumns,
-  }: DrawnTableColumns<T> = getDrawnTableColumns<T>(
-    props.columns,
-    isFolded,
-    isMobile,
-  );
+  }: DrawnTableColumns<T> = getDrawnTableColumns<T>(props.columns, fit.step);
 
   /*
    * What a cell may ask of its table: which columns are drawn as columns
@@ -890,24 +900,33 @@ const Table: TableFunction = <T extends GenericObject>(
    * its columns in a card 48rem or wider, its rows scrolling as they always
    * did - Affected Resources made wider folded Severity, Duration, Labels
    * and Owners away under other cells, and the keyboard's focus went with
-   * the edge it was on. In a narrower card the table folds, and is drawn as
-   * cards, as any other. The widths kept are read as the table is
-   * measured, from their store: a width kept draws no row again
-   * (ColumnWidthsStore). The measuring calls the latest drawing's own.
+   * the edge it was on. Only a column that folds first folds even so, unless
+   * they sized that one: a list given one more column does not scroll for
+   * it. In a narrower card the table folds, and is drawn as cards, as any
+   * other. The widths kept are read as the table is measured, from their
+   * store: a width kept draws no row again (ColumnWidthsStore). The
+   * measuring calls the latest drawing's own.
    */
   const onCannotFit: (cannotFit: TableCannotFit) => void = (
     cannotFit: TableCannotFit,
   ): void => {
+    const widths: ColumnWidths = columnWidths.store.getWidths();
     const isSizedByPerson: boolean = Boolean(
-      isColumnResizeOn &&
-        hasDrawnColumnWidths(
-          columnWidths.store.getWidths(),
-          resizableDrawnColumnIds,
-        ),
+      isColumnResizeOn && hasDrawnColumnWidths(widths, resizableDrawnColumnIds),
     );
+    const isNextFoldingFirst: boolean =
+      fit.step === TableFitStep.Rows &&
+      columnsFoldingFirst.length > 0 &&
+      !hasDrawnColumnWidths(
+        widths,
+        columnsFoldingFirst.map((column: Column<T>): string => {
+          return columnIdByColumn.get(column) || "";
+        }),
+      );
 
     if (
       isSizedByPerson &&
+      !isNextFoldingFirst &&
       cannotFit.boxWidth >= TABLE_NARROW_BELOW_WIDTH_IN_PX
     ) {
       return;
@@ -935,6 +954,16 @@ const Table: TableFunction = <T extends GenericObject>(
     // Too wide even given way: folded, then as cards (TableFit).
     onCannotFit: onCannotFit,
   });
+
+  /*
+   * Only rows are held back while they settle. The first page's
+   * placeholders have no words to show cut off, and held back they left the
+   * card of a first visit blank until the page's fonts were in - of the
+   * incidents list on a 1280px screen, once Acknowledged By was one column
+   * more than its card has room for.
+   */
+  const areRowsSettling: boolean =
+    scrollState.isSettling && !isFirstPageLoading;
 
   const onColumnResizeStart: (
     columnId: string,
@@ -1948,23 +1977,21 @@ const Table: TableFunction = <T extends GenericObject>(
          * one.
          */}
         {/*
-         * Not shown while its rows settle: drawn before the page had their
-         * rules or its fonts, they are measured again a frame later and
-         * fold, become cards or scroll then (useTableScrollState's
-         * isSettling) - shown already fitted, fading in, rather than
-         * running past the card first. Hidden by its own style, not a
-         * class: the rule of a class the page has not used yet is written
-         * only after the commit that draws it. See-through, with no fade
-         * out and no pointer (TABLE_SETTLING_STYLE): its rows and their
-         * words are where they are, for the measuring and for anything that
-         * reads them, for the frame or two they settle in.
+         * Not shown while its rows settle (areRowsSettling): drawn before
+         * the page had their rules or its fonts, they are measured again a
+         * frame later and fold, become cards or scroll then
+         * (useTableScrollState's isSettling) - shown already fitted, fading
+         * in, rather than running past the card first. Hidden by its own
+         * style, not a class: the rule of a class the page has not used yet
+         * is written only after the commit that draws it. See-through, with
+         * no fade out and no pointer (TABLE_SETTLING_STYLE): its rows and
+         * their words are where they are, for the measuring and for anything
+         * that reads them, for the frame or two they settle in.
          */}
         <div
           data-testid="table-content"
-          {...(scrollState.isSettling
-            ? { [TABLE_SETTLING_ATTRIBUTE]: "true" }
-            : {})}
-          style={scrollState.isSettling ? TABLE_SETTLING_STYLE : undefined}
+          {...(areRowsSettling ? { [TABLE_SETTLING_ATTRIBUTE]: "true" } : {})}
+          style={areRowsSettling ? TABLE_SETTLING_STYLE : undefined}
           className={
             isRefetchingWithData
               ? "opacity-60 pointer-events-none transition-opacity duration-150"
@@ -2097,6 +2124,7 @@ const Table: TableFunction = <T extends GenericObject>(
             totalItemsCount={props.totalItemsCount}
             hasMore={props.hasMore}
             isCountCapped={props.isCountCapped}
+            isSequential={props.isSequential}
             itemsOnCurrentPage={props.data.length}
             itemsOnPage={props.itemsOnPage}
             itemsOnPageOptions={props.itemsOnPageOptions}

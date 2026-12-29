@@ -154,7 +154,11 @@ function apiSummary(
   translator: Translator,
 ): string {
   return getMonitorTemplateSyncFieldSummary(
-    { monitorType: MonitorType.API, monitorSteps: monitorSteps },
+    {
+      monitorType: MonitorType.API,
+      monitorSteps: monitorSteps,
+      keepsTargets: false,
+    },
     translator,
   );
 }
@@ -721,6 +725,7 @@ describe("the card's rows and the summary's names start like a label, in every l
                 }),
               ),
             ),
+            keepsTargets: false,
           },
           translator,
         );
@@ -788,9 +793,21 @@ describe("the card's rows and the summary's names start like a label, in every l
           name: `${drawn} ${words["Do not sync this field"]}`,
         }),
       ).not.toBeChecked();
+
+      // All that the type's monitors watch: a sync leaves each its own (#16490).
+      const targets: Array<string> =
+        MonitorTemplateSyncFieldUtil.getTargetFields(monitorType).map(
+          (target: MonitorTemplateSyncField): string => {
+            return capitalized(words[target.label] as string, language);
+          },
+        );
+
+      expect(targets).toContain(drawn);
       expect(
         screen.getByText(
-          filled(words[SUMMARY_SENTENCE] as string, { fields: drawn }),
+          filled(words[SUMMARY_SENTENCE] as string, {
+            fields: joinList(targets),
+          }),
         ),
       ).toBeVisible();
       expect(container.textContent).not.toContain(words[label]);
@@ -830,7 +847,7 @@ describe("the card's rows and the summary's names start like a label, in every l
         filled(words[SUMMARY_SENTENCE] as string, {
           fields: `${step("1", ["Monitor destination"])}${semicolon}${step(
             "2",
-            ["Request timeout", "Retry count"],
+            ["Monitor destination", "Request timeout", "Retry count"],
           )}`,
         }),
       );

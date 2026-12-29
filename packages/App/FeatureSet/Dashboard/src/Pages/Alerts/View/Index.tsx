@@ -1,6 +1,7 @@
 import ChangeAlertState from "../../../Components/Alert/ChangeState";
 import ResolvedStateUtil from "Common/Utils/ResolvedState";
 import AcknowledgedStateUtil from "Common/Utils/AcknowledgedState";
+import { RecordLabels } from "Common/Utils/StateLabels";
 import { StateListType } from "Common/Utils/StateOrder";
 import { getAdvancedFormSection } from "Common/UI/Components/Forms/Utils/AdvancedFormSection";
 import LabelsElement from "Common/UI/Components/Label/Labels";
@@ -246,6 +247,8 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
     AlertStateTimeline[]
   >([]);
   const [alertStates, setAlertStates] = useState<AlertState[]>([]);
+  // Its labels: the header offers no state that is only for others (#13775).
+  const [alertLabels, setAlertLabels] = useState<RecordLabels>(undefined);
 
   // A failed FIRST load, which replaces the page.
   const [error, setError] = useState<string>("");
@@ -738,6 +741,9 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
               name: true,
               color: true,
             },
+            labels: {
+              _id: true,
+            },
             // Whether the Affected Resources card may edit the monitor.
             isCreatedAutomatically: true,
             monitorId: true,
@@ -831,6 +837,7 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
       );
 
       setTelemetryQuery(telemetryQuery);
+      setAlertLabels(alert?.labels);
       if (alertStates) {
         setAlertStates(alertStates);
       }
@@ -1175,6 +1182,7 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
           // What this page read, so the header reads neither again (#12443).
           states={alertStates}
           stateTimeline={alertStateTimeline}
+          labels={alertLabels}
           onActionComplete={(): Promise<void> => {
             const refreshed: Promise<void> = refreshData();
             setDetailsRefresher((current: boolean): boolean => {

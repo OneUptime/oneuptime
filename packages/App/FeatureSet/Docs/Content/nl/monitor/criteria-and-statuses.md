@@ -251,6 +251,25 @@ Als een evaluatie te lang duurt voor haar monitor, waarschuwt de samenvatting u.
 
 Een tiende laat een monitor ruimte om tienvoudig te groeien voordat zijn controles elkaar in de weg zitten en achterlopen, zodat u het vroeg merkt. Onder 5 seconden is een controle in orde, hoe groot ook: 16.000 reeksen beoordelen duurt ongeveer 2,5 seconden. Boven een minuut bezet ze zo lang een worker en de databases die ze leest, wat haar interval ook is. Om haar sneller te maken, maakt u de filters van haar query's nauwer, groepeert u op minder attributen of controleert u minder vaak.
 
+## Wanneer sondes controleren
+
+Een sonde controleert niet al haar monitors op hetzelfde moment. Elke monitor heeft zijn eigen minuut in zijn interval, berekend uit de ID van de monitor: een die elke 5 minuten wordt gecontroleerd, kan om :01, :06 en :11 aan de beurt zijn, een andere om :03, :08 en :13. Zo heeft een sonde in elke minuut ongeveer evenveel monitors te controleren, in plaats van vier keer per uur tegelijk alle monitors die elke 15 minuten worden gecontroleerd. De minuut blijft hetzelfde als OneUptime opnieuw opstart en na een upgrade, en alle sondes van een monitor controleren hem in dezelfde minuut, zodat ze het eens kunnen worden over zijn status.
+
+Elke monitor behoudt zijn interval: zijn controles liggen precies even ver uit elkaar als eerder. Wat verschuift, is wanneer in zijn interval ze draaien, en dat met minder dan een uur: een monitor die elke dag wordt gecontroleerd, wordt in het eerste uur na middernacht UTC gecontroleerd. Een monitor die elke minuut wordt gecontroleerd, heeft geen andere minuut om naar te verschuiven, en voor hem verandert er niets. Het **Overzicht** van de monitor toont wanneer zijn volgende controle gepland is.
+
+Wilt u een monitor op exacte tijden laten controleren, stel zijn interval dan via de [API](/docs/api-reference/api-reference) of [Terraform](/docs/terraform/quick-start) in op een cron-expressie die ze noemt, in UTC. OneUptime houdt zich eraan precies zoals ze is geschreven:
+
+| Cron-expressie | Wanneer de monitor wordt gecontroleerd |
+| --- | --- |
+| `0,15,30,45 * * * *` | Elk uur om :00, :15, :30 en :45 |
+| `0 0-23 * * *` | Elk uur, op het hele uur |
+| `0 0 * * 0-6` | Elke dag om 00:00 |
+| `0 9 * * 1-5` | Maandag tot en met vrijdag om 09:00 |
+
+Een expressie die alleen zegt hoe vaak, wordt gespreid, want dat is wat de intervallijst in het dashboard instelt: `*/15 * * * *`, `0 * * * *`, `0 */6 * * *` of `0 0 * * *`.
+
+Direct na de upgrade naar een versie van OneUptime die deze controles spreidt, wordt elke monitor nog één keer gecontroleerd op het tijdstip dat het oude schema voor hem had, en daarna in zijn eigen minuut.
+
 ## Wanneer telemetriemonitors controleren
 
 Monitors die telemetrie lezen, zoals logs-, metrics-, traces-, Kubernetes-, host- en Docker-monitors, worden niet allemaal op hetzelfde moment gecontroleerd. Elke monitor heeft zijn eigen moment in zijn interval, berekend uit de ID van de monitor: een monitor die elke minuut wordt gecontroleerd, draait op dezelfde seconde van elke minuut, een die elke 5 minuten wordt gecontroleerd op hetzelfde moment van elke 5 minuten, en een die elk uur of minder vaak wordt gecontroleerd binnen de eerste 5 minuten van het uur of de dag die zijn interval noemt. Het moment blijft hetzelfde als OneUptime opnieuw opstart en op elke server, zodat de telemetrieopslag in de loop van de minuut beetje bij beetje wordt gelezen in plaats van door alle monitors tegelijk.
@@ -308,6 +327,7 @@ De lijst is een volgorde. Waar monitoren samen worden getoond, wint de status di
 | De lijst **Monitoren** | De huidige status van elke monitor. **Niet operationeel** toont de monitoren in elke status behalve de operationele, met een rood getal ernaast. Monitoren waarvan de bewaking uit staat, ontbreken daar: niets controleert ze, en **Uitgeschakeld** toont ze. **Uitgeschakeld** staat in het zijmenu onder **Alle monitoren**, met een grijs getal: de bewaking uitzetten is een keuze, geen storing. Naast **Niet operationeel**, onder **Aandacht vereist**, toont **Sondes losgekoppeld** de monitoren waarvan de ingeschakelde sondes allemaal losgekoppeld zijn, en **Geen sonde ingeschakeld** de monitoren die geen ingeschakelde sonde controleert: hun sondes zijn allemaal uitgeschakeld, of ze hebben er geen. |
 | Statuspagina's | De kleur van elke rij, en haar beschikbaarheid: alleen de statussen in **Telt als downtime** van de pagina tellen mee. Een nieuwe statuspagina begint met elke status behalve de operationele. Zie [Kiezen wat de pagina toont](/docs/status-pages/index#kiezen-wat-er-op-de-pagina-komt). |
 | Monitorgroepen | De status van de groep: de slechtste van haar monitoren. Zie [Monitorgroepen](/docs/monitor/monitor-groups). |
+| Netwerklocaties | De gezondheid van de locatie waar de monitor aan hangt: zijn status telt daar mee naast de netwerkapparaten. Zie [Monitors op een locatie](/docs/monitor/network-sites#monitors-op-een-locatie). |
 | SLO's | De downtime die een SLO telt, op basis van zijn eigen lijst met statussen. Zie [Welke statussen als downtime tellen](/docs/slo/introduction#welke-statussen-als-downtime-tellen). |
 | Afhankelijkheden | Of een bovenliggende monitor de incidenten en waarschuwingen van de monitoren die van hem afhangen tegenhoudt: standaard zolang hij een offline-status heeft. |
 

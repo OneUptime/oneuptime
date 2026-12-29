@@ -1,5 +1,6 @@
 //! Monitor template step syncing and removed-criteria auto-resolution helpers.
 
+use ou_model_hooks::monitor_of_template::{keep_targets, StepsDoNotMatch, Targets};
 use ou_model_hooks::monitor_template_change::kept_step_paths;
 use serde_json::{json, Map, Value};
 use std::net::IpAddr;
@@ -163,12 +164,17 @@ pub(super) fn worker_read_url_host(url: &str) -> Option<String> {
     }
 }
 
+/// Why a monitor keeps its steps when a field of theirs is to be kept, and which of them it is in
+/// cannot be told.
+const STEPS_DO_NOT_MATCH: &str = "Cannot preserve fields because a template step cannot be matched to an existing monitor step. Match step IDs, or use a single-step template with a single-step monitor.";
+
 /// Target-preserving monitor step merge for `MonitorTemplate:RunTemplateChanges`.
 pub fn worker_build_synced_steps(
     monitor_type: &str,
     template_steps: &Value,
     current_steps: Option<&Value>,
     auto_provisioned_network_device_id: Option<&str>,
+    targets: Targets,
 ) -> Result<Value, String> {
     let empty_steps: Vec<Value> = Vec::new();
     let Some(tpl_arr) = worker_unwrap_container(template_steps)
@@ -205,7 +211,7 @@ pub fn worker_build_synced_steps(
                 continue;
             }
             let Some(tpl_step) = tpl_arr.get(idx) else {
-                return Err("Cannot preserve fields because a template step cannot be matched to an existing monitor step.".to_string());
+                return Err(STEPS_DO_NOT_MATCH.to_string());
             };
             let tid = worker_unwrap_container(tpl_step)
                 .and_then(|s| s.get("id"))
@@ -241,7 +247,7 @@ pub fn worker_build_synced_steps(
                 None
             };
             let Some(matching_data) = matching.and_then(worker_unwrap_container) else {
-                return Err("Cannot preserve fields because a template step cannot be matched to an existing monitor step. Match step IDs, or use a single-step template with a single-step monitor.".to_string());
+                return Err(STEPS_DO_NOT_MATCH.to_string());
             };
             if !unique_tid
                 || !matching_data
@@ -249,7 +255,7 @@ pub fn worker_build_synced_steps(
                     .and_then(Value::as_str)
                     .is_some_and(|s| !s.trim().is_empty())
             {
-                return Err("Cannot preserve fields because a template step cannot be matched to an existing monitor step. Match step IDs, or use a single-step template with a single-step monitor.".to_string());
+                return Err(STEPS_DO_NOT_MATCH.to_string());
             }
             for field in &excluded {
                 for path in kept_step_paths(field) {
@@ -378,6 +384,9 @@ pub fn worker_build_synced_steps(
                 }
             }
         }
+    } else if targets == Targets::OfTheMonitor {
+        keep_targets(&mut result, current_steps)
+            .map_err(|StepsDoNotMatch| STEPS_DO_NOT_MATCH.to_string())?;
     }
 
     Ok(result)

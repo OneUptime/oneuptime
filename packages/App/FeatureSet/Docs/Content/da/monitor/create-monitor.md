@@ -32,7 +32,7 @@ En type, hvis tjek gælder én adresse, beder om den lige efter typen: et webste
 
 ### Navngiv monitoren
 
-Udfyld **Navn**. Efter en adresse udfyldes det af sig selv, for eksempel med `example.com`, indtil du skriver dit eget. Det bruges i advarsler og i hændelsers titler. **Beskrivelse** og **Etiketter** er valgfrie og venter under **Flere felter**.
+Udfyld **Navn**. Efter en adresse udfyldes det af sig selv, for eksempel med `example.com`, indtil du skriver dit eget. Det bruges i advarsler og i hændelsers titler. **Beskrivelse** og **Etiketter** er valgfrie og venter under **Flere felter**. I et projekt, der bruger Netværk, er **Netværkslokation** der også: den siger, hvor monitoren er, og [lokationens tilstand tæller den med](/docs/monitor/network-sites#monitorer-på-en-lokation).
 
 En **Manuel**-monitor behøver ikke mere, så **Opret monitor** ligger på dette trin. For alle andre typer klikker du på **Næste**.
 :::
@@ -91,7 +91,7 @@ Behold de valgte **Sonder**, eller vælg andre. En monitor uden sonder bliver al
 
 ### Vælg, hvor ofte der tjekkes
 
-Vælg et **Overvågningsinterval** fra **Hvert minut** til **Hver uge**. Monitorer af typen Syntetisk monitor, Brugerdefineret JavaScript-kode og SSL-certifikat får tilbudt intervaller på 5 minutter eller mere. En sonde giver hvert tjek 90 % af intervallet: et mislykket forsøg prøves kun igen, når der er tid tilbage til et lige så langt, og et forsøg i et tjek af typen Websted, API, Ping, IP, Port eller SSL-certifikat får kun den resterende tid, når dets timeout er længere. En sonde tjekker aldrig en monitor to gange på én gang: når et tjek varer ud over intervallet, begynder det næste, så snart det slutter.
+Vælg et **Overvågningsinterval** fra **Hvert minut** til **Hver uge**. Monitorer af typen Syntetisk monitor, Brugerdefineret JavaScript-kode og SSL-certifikat får tilbudt intervaller på 5 minutter eller mere. En sonde giver hvert tjek 90 % af intervallet: et mislykket forsøg prøves kun igen, når der er tid tilbage til et lige så langt, og et forsøg i et tjek af typen Websted, API, Ping, IP, Port eller SSL-certifikat får kun den resterende tid, når dets timeout er længere. En sonde tjekker aldrig en monitor to gange på én gang: når et tjek varer ud over intervallet, begynder det næste, så snart det slutter. Hver monitor tjekkes i sit eget minut i sit interval, så en sonde ikke har dem alle at tjekke på én gang: se [Hvornår sonder kontrollerer](/docs/monitor/criteria-and-statuses#hvornår-sonder-kontrollerer).
 
 ### Opret monitoren
 

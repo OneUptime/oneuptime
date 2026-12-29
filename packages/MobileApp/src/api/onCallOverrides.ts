@@ -1,5 +1,6 @@
 import type { AxiosResponse } from "axios";
 import apiClient from "./client";
+import { isRefusedSelect } from "./refusedSelect";
 import { toPlainText } from "../utils/text";
 import type { OnCallOverrideItem, OnCallUserRef } from "./types";
 
@@ -26,26 +27,34 @@ interface CreateOnCallOverrideInput {
   endsAt: Date;
 
   /*
-   * Omitted for a project-wide override, which is what the app creates.
-   * Covering someone on one policy and leaving them paged by the rest is not
-   * what "cover for me" means to the person asking for it. The server takes
-   * a permission to add overrides over the whole project for one; someone
-   * whose permission covers only some policies gets one override on each
-   * policy they may cover instead (fetchOverrideAddAccess).
+   * One of the two, or - for a project-wide override, which is what "Cover
+   * for me" creates - neither: covering someone on one policy and leaving
+   * them paged by the rest is not what it means to the person asking for it.
+   * The server takes a permission to add overrides over the whole project
+   * for one; someone whose permission covers only some policies gets one
+   * override on each policy they may cover instead (fetchOverrideAddAccess).
+   * "Get cover" on a shift is for that shift's schedule (#16273).
    */
   onCallDutyPolicyId?: string;
+  onCallDutyPolicyScheduleId?: string;
 }
 
 /*
  * Where the signed-in person may add a user override in a project: whether
- * a global one, and on which of the policies asked about. The server's own
- * answer (POST /api/on-call-duty-policy-user-override/add-access), from
- * running a create's checks on each - only the server can tell which
- * policies a permission limited to labels or to owned policies reaches.
+ * a global one, and on which of the policies and schedules asked about. The
+ * server's own answer (POST /api/on-call-duty-policy-user-override/
+ * add-access), from running a create's checks on each - only the server can
+ * tell what a permission limited to labels or to owned records reaches.
  */
 export interface OverrideAddAccess {
   global: boolean;
   onCallDutyPolicyIds: string[];
+  /*
+   * Null from a server older than overrides for one schedule, which answers
+   * nothing about them - and which would save one sent to it as a global
+   * override. It is never sent one.
+   */
+  onCallDutyPolicyScheduleIds: string[] | null;
 }
 
 // An on-call policy cover can be arranged on, as the person sees it named.
@@ -54,37 +63,45 @@ export interface CoverPolicy {
   policyName: string;
 }
 
+// The ids a list in the answer holds, or null when it holds no such list.
+function toIds(list: unknown): string[] | null {
+  return Array.isArray(list)
+    ? list.filter((id: unknown): id is string => {
+        return typeof id === "string" && id.trim().length > 0;
+      })
+    : null;
+}
+
 // The answer, read so that nothing it does not plainly say grants anything.
 export function toOverrideAddAccess(raw: unknown): OverrideAddAccess {
   const record: Record<string, unknown> =
     raw && typeof raw === "object" && !Array.isArray(raw)
       ? (raw as Record<string, unknown>)
       : {};
-  const ids: unknown = record["onCallDutyPolicyIds"];
 
   return {
     global: record["global"] === true,
-    onCallDutyPolicyIds: Array.isArray(ids)
-      ? ids.filter((id: unknown): id is string => {
-          return typeof id === "string" && id.trim().length > 0;
-        })
-      : [],
+    onCallDutyPolicyIds: toIds(record["onCallDutyPolicyIds"]) ?? [],
+    onCallDutyPolicyScheduleIds: toIds(record["onCallDutyPolicyScheduleIds"]),
   };
 }
 
 /**
- * Where the person may add an override in `projectId`, about
- * `onCallDutyPolicyIds` - or null from a server older than the question,
+ * Where the person may add an override in `projectId`, about the policies
+ * and schedules in `asked` - or null from a server older than the question,
  * which answers 404: the sheet keeps its lock there, as before.
  */
 export async function fetchOverrideAddAccess(
   projectId: string,
-  onCallDutyPolicyIds: string[],
+  asked: {
+    onCallDutyPolicyIds: string[];
+    onCallDutyPolicyScheduleIds: string[];
+  },
 ): Promise<OverrideAddAccess | null> {
   try {
     const response: AxiosResponse = await apiClient.post(
       "/api/on-call-duty-policy-user-override/add-access",
-      { onCallDutyPolicyIds },
+      asked,
       {
         headers: { tenantid: projectId },
       },
@@ -151,6 +168,30 @@ export async function fetchCoverPolicies(
   return policies;
 }
 
+/*
+ * The policy or the schedule an override is for, as `idKey` and `relationKey`
+ * hold it: its id whether or not the person may read its name - an edit and
+ * a conflict are of one scope - and its name when they may.
+ */
+function toScopeRef(
+  item: Record<string, unknown>,
+  idKey: string,
+  relationKey: string,
+): { id: string | null; named: { _id?: string; name?: string } | null } {
+  const relation: unknown = item[relationKey];
+  const record: Record<string, unknown> =
+    relation && typeof relation === "object"
+      ? (relation as Record<string, unknown>)
+      : {};
+  const relationId: string = toPlainText(record["_id"]);
+  const name: string = toPlainText(record["name"]);
+
+  return {
+    id: toPlainText(item[idKey]) || relationId || null,
+    named: name ? { _id: relationId || undefined, name: name } : null,
+  };
+}
+
 function toUserRef(raw: unknown): OnCallUserRef | null {
   if (!raw || typeof raw !== "object") {
     return null;
@@ -185,20 +226,16 @@ export function toOnCallOverrideItem(
     return null;
   }
 
-  const policyRaw: unknown = item["onCallDutyPolicy"];
-  const policyName: string = policyRaw
-    ? toPlainText((policyRaw as Record<string, unknown>)["name"])
-    : "";
-
-  /*
-   * Its policy by id, whether or not the person may read the policy's name:
-   * an edit and a conflict are of one scope, global or that policy.
-   */
-  const policyId: string =
-    toPlainText(item["onCallDutyPolicyId"]) ||
-    (policyRaw
-      ? toPlainText((policyRaw as Record<string, unknown>)["_id"])
-      : "");
+  const policy: ReturnType<typeof toScopeRef> = toScopeRef(
+    item,
+    "onCallDutyPolicyId",
+    "onCallDutyPolicy",
+  );
+  const schedule: ReturnType<typeof toScopeRef> = toScopeRef(
+    item,
+    "onCallDutyPolicyScheduleId",
+    "onCallDutyPolicySchedule",
+  );
 
   return {
     _id: id,
@@ -206,23 +243,22 @@ export function toOnCallOverrideItem(
     projectName: project.projectName,
     overrideUser: toUserRef(item["overrideUser"]),
     routeAlertsToUser: toUserRef(item["routeAlertsToUser"]),
-    onCallDutyPolicy: policyName
-      ? {
-          _id:
-            toPlainText((policyRaw as Record<string, unknown>)["_id"]) ||
-            undefined,
-          name: policyName,
-        }
-      : null,
-    onCallDutyPolicyId: policyId || null,
+    onCallDutyPolicy: policy.named,
+    onCallDutyPolicyId: policy.id,
+    onCallDutyPolicySchedule: schedule.named,
+    onCallDutyPolicyScheduleId: schedule.id,
     startsAt: toPlainText(item["startsAt"]) || null,
     endsAt: toPlainText(item["endsAt"]) || null,
     createdAt: toPlainText(item["createdAt"]),
   };
 }
 
-// The columns an override is read with, for its card, its edit and its conflicts.
-const OVERRIDE_SELECT: Record<string, unknown> = {
+/*
+ * The columns an override is read with, for its card, its edit and its
+ * conflicts: as a server older than overrides for one schedule has them, and
+ * with the schedule.
+ */
+const OVERRIDE_SELECT_WITHOUT_SCHEDULE: Record<string, unknown> = {
   _id: true,
   createdAt: true,
   startsAt: true,
@@ -233,21 +269,42 @@ const OVERRIDE_SELECT: Record<string, unknown> = {
   onCallDutyPolicy: { _id: true, name: true },
 };
 
-export async function fetchOnCallOverrides(
-  project: { projectId: string; projectName: string },
-  options: { limit?: number } = {},
-): Promise<OnCallOverrideItem[]> {
-  const { limit = 50 } = options;
+const OVERRIDE_SELECT: Record<string, unknown> = {
+  ...OVERRIDE_SELECT_WITHOUT_SCHEDULE,
+  onCallDutyPolicyScheduleId: true,
+  onCallDutyPolicySchedule: { _id: true, name: true },
+};
 
-  const response: AxiosResponse = await apiClient.post(
-    `/api/on-call-duty-policy-user-override/get-list?skip=0&limit=${limit}`,
-    {
-      query: {},
-      select: OVERRIDE_SELECT,
-      sort: { startsAt: "DESC" },
-    },
-    {
-      headers: { tenantid: project.projectId },
+/*
+ * The project's overrides `query` names, each with the schedule it is for -
+ * or without it, from a server that refuses to be asked: none of its
+ * overrides is for a schedule.
+ */
+async function readOverrides(
+  project: { projectId: string; projectName: string },
+  data: {
+    query: Record<string, unknown>;
+    sort: Record<string, unknown>;
+    limit: number;
+  },
+): Promise<OnCallOverrideItem[]> {
+  const post: (select: Record<string, unknown>) => Promise<AxiosResponse> = (
+    select: Record<string, unknown>,
+  ): Promise<AxiosResponse> => {
+    return apiClient.post(
+      `/api/on-call-duty-policy-user-override/get-list?skip=0&limit=${data.limit}`,
+      { query: data.query, select: select, sort: data.sort },
+      { headers: { tenantid: project.projectId } },
+    );
+  };
+
+  const response: AxiosResponse = await post(OVERRIDE_SELECT).catch(
+    (err: unknown): Promise<AxiosResponse> => {
+      if (!isRefusedSelect(err)) {
+        throw err;
+      }
+
+      return post(OVERRIDE_SELECT_WITHOUT_SCHEDULE);
     },
   );
 
@@ -271,6 +328,17 @@ export async function fetchOnCallOverrides(
   return overrides;
 }
 
+export async function fetchOnCallOverrides(
+  project: { projectId: string; projectName: string },
+  options: { limit?: number } = {},
+): Promise<OnCallOverrideItem[]> {
+  return readOverrides(project, {
+    query: {},
+    sort: { startsAt: "DESC" },
+    limit: options.limit ?? 50,
+  });
+}
+
 export async function createOnCallOverride(
   input: CreateOnCallOverrideInput,
 ): Promise<void> {
@@ -285,6 +353,9 @@ export async function createOnCallOverride(
         endsAt: input.endsAt.toISOString(),
         ...(input.onCallDutyPolicyId
           ? { onCallDutyPolicyId: input.onCallDutyPolicyId }
+          : {}),
+        ...(input.onCallDutyPolicyScheduleId
+          ? { onCallDutyPolicyScheduleId: input.onCallDutyPolicyScheduleId }
           : {}),
       },
     },
@@ -309,8 +380,8 @@ export async function deleteOnCallOverride(
 /*
  * What an edit of an override sends (#7897): who covers - somebody, or
  * nobody (null), for the rotation to cover - and either time. Left out,
- * each stays as it is saved. Who is away and its policy never change, so
- * they are never sent.
+ * each stays as it is saved. Who is away and what it applies to never
+ * change, so they are never sent.
  */
 export interface OnCallOverrideChange {
   routeAlertsToUserId?: string | null | undefined;
@@ -408,38 +479,13 @@ export async function fetchOverlappingOverrides(
   project: { projectId: string; projectName: string },
   data: { overrideUserId: string; startsAt: Date; endsAt: Date },
 ): Promise<OnCallOverrideItem[]> {
-  const response: AxiosResponse = await apiClient.post(
-    "/api/on-call-duty-policy-user-override/get-list?skip=0&limit=50",
-    {
-      query: {
-        overrideUserId: data.overrideUserId,
-        startsAt: { _type: "LessThan", value: data.endsAt.toISOString() },
-        endsAt: { _type: "GreaterThan", value: data.startsAt.toISOString() },
-      },
-      select: OVERRIDE_SELECT,
-      sort: { startsAt: "ASC" },
+  return readOverrides(project, {
+    query: {
+      overrideUserId: data.overrideUserId,
+      startsAt: { _type: "LessThan", value: data.endsAt.toISOString() },
+      endsAt: { _type: "GreaterThan", value: data.startsAt.toISOString() },
     },
-    {
-      headers: { tenantid: project.projectId },
-    },
-  );
-
-  const rows: Array<unknown> = Array.isArray(response.data?.data)
-    ? response.data.data
-    : [];
-
-  const overrides: OnCallOverrideItem[] = [];
-
-  rows.forEach((row: unknown) => {
-    const override: OnCallOverrideItem | null = toOnCallOverrideItem(
-      row,
-      project,
-    );
-
-    if (override) {
-      overrides.push(override);
-    }
+    sort: { startsAt: "ASC" },
+    limit: 50,
   });
-
-  return overrides;
 }

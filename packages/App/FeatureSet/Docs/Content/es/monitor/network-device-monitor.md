@@ -97,7 +97,7 @@ Los detalles de un dispositivo — su nombre, descripción, rol, sitio, etiqueta
 | --- | --- | --- |
 | Nombre de host | La dirección IP o el nombre de host al que la sonda hace ping, y que recorre por SNMP cuando el dispositivo tiene credenciales. | Sí |
 | Nombre | Un nombre descriptivo, como core-switch-01. Déjalo vacío y el dispositivo se llamará como su nombre de host. La API hace lo mismo: un dispositivo creado sin nombre se llama como su nombre de host. | No |
-| Sitio | El [sitio de red](/docs/monitor/network-sites) donde está el dispositivo. La salud del sitio se resume a partir de sus dispositivos, y un sitio con una sonda predeterminada rellena la sonda de abajo. | No |
+| Sitio | El [sitio de red](/docs/monitor/network-sites) donde está el dispositivo. La salud del sitio se resume a partir de sus dispositivos y monitores, y un sitio con una sonda predeterminada rellena la sonda de abajo. | No |
 | Sonda | La sonda que hace ping a este dispositivo, lo recorre por SNMP cuando tiene credenciales, y recibe sus traps, su syslog y sus [registros de flujo](/docs/monitor/network-traffic). Debe alcanzar el dispositivo directamente: una sonda en internet pública no puede alcanzar una dirección privada. | Sí |
 
 **Sonda** se rellena sola cuando puede: un proyecto con exactamente una sonda personalizada empieza con esa, y elegir un sitio la sustituye por la [sonda predeterminada del sitio](/docs/monitor/network-sites#valores-predeterminados-de-monitoreo). Nunca sobrescribe una sonda que hayas elegido tú. Define una sonda predeterminada en tus sitios y podrás añadir un dispositivo solo con su dirección. Un proyecto sin sonda propia lo ve indicado bajo el campo: **Añadir una sonda** a su lado abre el diálogo de la vista general en una pestaña nueva, para que el formulario se quede como lo dejaste, y las sondas del proyecto aparecen primero en la lista, bajo **Tus sondas**.
@@ -180,6 +180,26 @@ Una sonda que no puede enviar pings se conecta en su lugar al puerto TCP `80` de
 Las credenciales utilizables son un conjunto v1 o v2c con una cadena de comunidad, o un conjunto v3 con un nombre de usuario, encontrados mediante la [cadena de credenciales](#credenciales-snmp-y-perfiles-de-credenciales). Un conjunto vacío se omite, así que un dispositivo nunca se recorre con una comunidad predeterminada adivinada.
 
 La pérdida de paquetes reutiliza la serie del [monitor Ping](/docs/monitor/ping-monitor), así que se lee igual en todo el producto. El tiempo de ida y vuelta tiene una serie propia, `oneuptime.monitor.ping.round.trip.time`, porque en un dispositivo de red el tiempo de respuesta a secas es el del recorrido SNMP. La página **Métricas** del dispositivo grafica el uso de las interfaces y los OID de salud; el tiempo de ida y vuelta de la última hora se dibuja en el panel del dispositivo en el mapa.
+
+### Dispositivos por sitio en los gráficos
+
+Cada métrica de un dispositivo, también las de sus puertos, sus OID y sus tablas SNMP, lleva estos atributos:
+
+| Atributo | Qué nombra |
+| --- | --- |
+| `networkDeviceId`, `deviceName` | El dispositivo |
+| `probeId` | La sonda que lo sondeó |
+| `siteId`, `siteName` | El [sitio](/docs/monitor/network-sites) donde está el dispositivo |
+| `siteCode` | El código de ese sitio, cuando tiene uno |
+
+Así un solo gráfico puede comparar tus sitios, y un sitio que añadas después se suma por sí solo. Elige `siteName` en **Agrupar por** en el [Explorador de métricas](/docs/telemetry/metrics-explorer) o en el gráfico de un panel, o escríbelo en [PromQL](/docs/telemetry/promql):
+
+```text title="PromQL"
+# Average round-trip time of each site's devices
+avg by (siteName) (oneuptime_monitor_ping_round_trip_time)
+```
+
+Un dispositivo que mueves cuenta en su nuevo sitio desde su siguiente sondeo, y un sitio que renombras sigue como una línea nueva con su nuevo nombre. `siteId` no cambia, así que filtra por él donde un nombre pueda cambiar. Un dispositivo sin sitio no tiene ninguno de los tres.
 
 ### «SNMP fallando» no es «Caído»
 

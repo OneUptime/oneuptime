@@ -391,6 +391,14 @@ pub(crate) fn routes() -> Router<Arc<CoreDomainState>> {
         )
         // MonitorTemplateAPI
         .route(
+            "/monitor-template/{monitorTemplateId}/differences",
+            get(template_differences_of_linked),
+        )
+        .route(
+            "/monitor-template/{monitorTemplateId}/differences/{monitorId}",
+            get(template_differences_of_one),
+        )
+        .route(
             "/monitor-template/{monitorTemplateId}/sync-to-linked-monitors",
             post(template_sync_linked),
         )

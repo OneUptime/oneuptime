@@ -25,6 +25,7 @@ export interface StatusPageSubscriber {
   isAddedByTeam?: boolean;
   isSubscribedToAllEventTypes?: boolean;
   isSubscribedToAllResources?: boolean;
+  isSubscribedToReports?: boolean;
   isSubscriptionConfirmed?: boolean;
   isUnsubscribed?: boolean;
   language?: string | null;
@@ -66,6 +67,7 @@ export type StatusPageSubscriberColumn =
   | "isAddedByTeam"
   | "isSubscribedToAllEventTypes"
   | "isSubscribedToAllResources"
+  | "isSubscribedToReports"
   | "isSubscriptionConfirmed"
   | "isUnsubscribed"
   | "language"
@@ -140,6 +142,7 @@ export const StatusPageSubscriberDescriptor: DatabaseModelDescriptor<
     isAddedByTeam: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, computed: true, access: { read: TABLE_READ } },
     isSubscribedToAllEventTypes: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     isSubscribedToAllResources: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    isSubscribedToReports: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     isSubscriptionConfirmed: { type: "Boolean", sqlType: "boolean", tsType: "boolean", serverOwned: "once-true", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     isUnsubscribed: { type: "Boolean", sqlType: "boolean", tsType: "boolean", serverOwned: "once-true", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     language: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { create: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "StatusPageAdmin", "StatusPageMember", "CreateStatusPageSubscriber"], read: TABLE_READ, update: TABLE_UPDATE } },

@@ -120,7 +120,7 @@ const searchIds: SearchIdsFunction = (search: string): Array<string> => {
 };
 
 /*
- * The two kinds of Jira template, as the catalog files them. Read from the
+ * The three kinds of Jira template, as the catalog files them. Read from the
  * catalog rather than written out, so a new Jira template is covered here
  * the day it is added.
  */
@@ -139,6 +139,12 @@ const INCIDENT_JIRA_IDS: Array<string> = ids(
 const ALERT_JIRA_IDS: Array<string> = ids(
   JIRA_TEMPLATES.filter((candidate: WorkflowTemplate) => {
     return candidate.subcategory === "Alerts";
+  }),
+);
+
+const ACTION_ITEM_JIRA_IDS: Array<string> = ids(
+  JIRA_TEMPLATES.filter((candidate: WorkflowTemplate) => {
+    return candidate.subcategory === "Action Items";
   }),
 );
 
@@ -519,10 +525,18 @@ describe("what a search matches", () => {
     expect(searchIds("teams")).toContain("incident-created-teams");
   });
 
-  test("a search for jira finds the seventeen Jira templates and nothing else", () => {
-    expect(JIRA_TEMPLATES).toHaveLength(17);
+  test("a search for jira finds the nineteen Jira templates and nothing else", () => {
+    expect(JIRA_TEMPLATES).toHaveLength(19);
     expect(new Set(searchIds("jira"))).toEqual(new Set(ids(JIRA_TEMPLATES)));
   });
+
+  // Whichever words somebody has for them: the menu's, or the page they are on.
+  test.each(["action item", "postmortem", "postmortem action items"])(
+    "a search for %s finds the two that keep action items in step with Jira",
+    (query: string) => {
+      expect(searchIds(query)).toEqual(ACTION_ITEM_JIRA_IDS);
+    },
+  );
 
   test("a search for alert finds the alert templates: the two Alerts ones, then the eight Jira ones, the six Dynamics 365 ones, the three Zabbix ones, the Datadog and the New Relic one - and last the one that pages about a new alert", () => {
     expect(searchIds("alert")).toEqual([
@@ -999,7 +1013,7 @@ describe("the list for each state", () => {
     );
   });
 
-  test("Jira is two lists: its incident templates, then its alert ones", () => {
+  test("Jira is three lists: its incident templates, its alert ones, then those for action items", () => {
     const list: WorkflowTemplatePickerList = getWorkflowTemplatePickerList(
       stateWith({ browseView: WorkflowTemplateCategory.Jira }),
     );
@@ -1015,9 +1029,18 @@ describe("the list for each state", () => {
     ).toEqual([
       { id: "incidents", title: "Incidents", templates: INCIDENT_JIRA_IDS },
       { id: "alerts", title: "Alerts", templates: ALERT_JIRA_IDS },
+      {
+        id: "action-items",
+        title: "Action Items",
+        templates: ACTION_ITEM_JIRA_IDS,
+      },
     ]);
     expect(INCIDENT_JIRA_IDS).toHaveLength(9);
     expect(ALERT_JIRA_IDS).toHaveLength(8);
+    expect(ACTION_ITEM_JIRA_IDS).toEqual([
+      "jira-create-issue-for-action-item",
+      "jira-status-to-action-item",
+    ]);
   });
 
   test("Dynamics 365 is two lists as well: its incident templates, then its alert ones", () => {
@@ -1167,7 +1190,7 @@ describe("counts beside each category", () => {
       expect(counts.get(category)).toBe(getTemplatesInView(category).length);
     }
 
-    expect(counts.get(WorkflowTemplateCategory.Jira)).toBe(17);
+    expect(counts.get(WorkflowTemplateCategory.Jira)).toBe(19);
   });
 
   test("with a search, how many match in each, adding up to All", () => {

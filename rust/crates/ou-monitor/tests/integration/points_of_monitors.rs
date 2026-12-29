@@ -1,5 +1,6 @@
 //! What the points that a monitor's checks write say of the monitor: its labels and custom fields
-//! (#17614), and those of a server which network interface they are of (#17615).
+//! (#17614) and the network site it is at (#22009), and those of a server which network interface
+//! they are of (#17615).
 
 use super::complete_monitoring::{
     attach_probe, build_evaluator_and_store, seed_monitor, seed_probe_row, seed_project_fixture,
@@ -78,8 +79,41 @@ pub(super) async fn points_of(
         .collect()
 }
 
+/// Puts `monitor` at a network site of its own, which has this code.
+async fn put_at_site(
+    pool: &PgPool,
+    project: Uuid,
+    monitor: Uuid,
+    code: Option<&str>,
+) -> TestResult<String> {
+    let site: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "NetworkSite" ("version", "projectId", "name", "slug", "code")
+           VALUES (1, $1, 'Store 12', gen_random_uuid()::text, $2) RETURNING "_id""#,
+    )
+    .bind(project)
+    .bind(code)
+    .fetch_one(pool)
+    .await?;
+    sqlx::query(r#"UPDATE "Monitor" SET "siteId" = $2 WHERE "_id" = $1"#)
+        .bind(monitor)
+        .bind(site)
+        .execute(pool)
+        .await?;
+    Ok(site.to_string())
+}
+
+/// The attributes whose names start with `prefix`.
+fn named<'a>(attributes: &'a BTreeMap<String, String>, prefix: &str) -> Vec<(&'a str, &'a str)> {
+    let attributes = attributes
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.as_str()));
+    attributes
+        .filter(|(key, _)| key.starts_with(prefix))
+        .collect()
+}
+
 #[tokio::test]
-async fn each_point_of_a_monitor_says_its_labels_and_custom_fields() -> TestResult {
+async fn each_point_of_a_monitor_says_its_labels_custom_fields_and_site() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(fresh_pool().await?);
     let tables = fresh_clickhouse_tables(&["MetricItemV3"]).await?;
     let (_tables, clickhouse) = ou_testkit::or_skip!(tables);
@@ -102,15 +136,20 @@ async fn each_point_of_a_monitor_says_its_labels_and_custom_fields() -> TestResu
         return Err("two monitors".into());
     };
     attach_probe(&pool, project, script, probe, true).await?;
+    let site_of_script = put_at_site(&pool, project, script, Some("NY-12")).await?;
+    let site_of_server = put_at_site(&pool, project, server, None).await?;
 
     let now = Utc::now();
     let measured = json!({
         "name": "cart.size", "value": 3,
         "attributes": { "region": "eu", "oneuptime.label.product": "the script's own" },
     });
+    // A script that watches several sites says which one a value is of.
+    let elsewhere =
+        json!({ "name": "stock", "value": 7, "attributes": { "siteName": "Warehouse" } });
     let ran = json!({
         "monitorId": script, "probeId": probe, "monitorStepId": "step", "isOnline": true,
-        "customCodeMonitorResponse": { "executionTimeInMS": 12.5, "capturedMetrics": [measured] },
+        "customCodeMonitorResponse": { "executionTimeInMS": 12.5, "capturedMetrics": [measured, elsewhere] },
     });
     evaluator.evaluate_probe_response(&ran, now).await?;
     let interface = |name: &str, received: u32| {
@@ -142,14 +181,25 @@ async fn each_point_of_a_monitor_says_its_labels_and_custom_fields() -> TestResu
         ("oneuptime.label.product", "Checkout"),
         ("oneuptime.label.urgent", "true"),
     ];
-    for (monitor, points) in [(script, &of_script), (server, &of_server)] {
+    let site_of_script = vec![
+        ("siteCode", "NY-12"),
+        ("siteId", site_of_script.as_str()),
+        ("siteName", "Store 12"),
+    ];
+    let site_of_server = vec![
+        ("siteId", site_of_server.as_str()),
+        ("siteName", "Store 12"),
+    ];
+    for (monitor, points, site) in [
+        (script, &of_script, site_of_script),
+        (server, &of_server, site_of_server),
+    ] {
         for (name, _, attributes) in points {
-            let said: Vec<(&str, &str)> = attributes
-                .iter()
-                .map(|(key, value)| (key.as_str(), value.as_str()))
-                .filter(|(key, _)| key.starts_with("oneuptime."))
-                .collect();
-            assert_eq!(said, described, "{name}");
+            assert_eq!(named(attributes, "oneuptime."), described, "{name}");
+            let is_elsewhere = name == "custom.monitor.stock";
+            let of_its_own = vec![("siteName", "Warehouse")];
+            let expected = if is_elsewhere { &of_its_own } else { &site };
+            assert_eq!(&named(attributes, "site"), expected, "{name}");
             let of = attributes.get("monitorId").map(String::as_str);
             assert_eq!(of, Some(monitor.to_string().as_str()), "{name}");
         }

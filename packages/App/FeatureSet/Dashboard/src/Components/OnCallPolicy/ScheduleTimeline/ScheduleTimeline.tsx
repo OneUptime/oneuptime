@@ -14,9 +14,13 @@ import PersonColorScope, {
   useExtendedPersonColors,
 } from "../OnCallScheduleLayer/PersonColorScope";
 import { getGlobalUserOverrideLock } from "../UserOverrides/GlobalUserOverrideLock";
+import ScheduleOverrideFormModal from "../UserOverrides/ScheduleOverrideFormModal";
 import UserOverrideFormModal, {
   UserOverrideEditTarget,
 } from "../UserOverrides/UserOverrideFormModal";
+import useScheduleOverrideScopes, {
+  ScheduleOverrideScopes,
+} from "../UserOverrides/UseScheduleOverrideScopes";
 import OnCallDutyPolicyUserOverride from "Common/Models/DatabaseModels/OnCallDutyPolicyUserOverride";
 import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import TimelineModel, {
@@ -247,6 +251,15 @@ const ScheduleTimeline: FunctionComponent<ComponentProps> = (
     | null
   >(null);
 
+  // The schedule the open dialog adds an override from: the shift's, or the gap's.
+  const dialogScheduleId: string | null =
+    overrideDialog && overrideDialog.kind !== "edit"
+      ? overrideDialog.request.scheduleId
+      : null;
+
+  const addable: ScheduleOverrideScopes =
+    useScheduleOverrideScopes(dialogScheduleId);
+
   const canCreateOverride: boolean = useMemo(() => {
     return (
       PermissionGate.check(
@@ -267,6 +280,21 @@ const ScheduleTimeline: FunctionComponent<ComponentProps> = (
     },
     [],
   );
+
+  // Added or edited: the timeline, and every card that shows them, reads them again.
+  const handleOverrideSaved: () => void = (): void => {
+    setOverrideDialog(null);
+    notifyScheduleUserOverridesChanged();
+    setReloadCounter((count: number): number => {
+      return count + 1;
+    });
+  };
+
+  const handleEditOverride: (target: UserOverrideEditTarget) => void = (
+    target: UserOverrideEditTarget,
+  ): void => {
+    setOverrideDialog({ kind: "edit", target });
+  };
 
   const range: TimelineRange = useMemo(() => {
     return ScheduleTimelineLayout.getRange({ mode, anchor, timezone });
@@ -838,38 +866,23 @@ const ScheduleTimeline: FunctionComponent<ComponentProps> = (
         </div>
       </Card>
 
-      {overrideDialog && (
-        <UserOverrideFormModal
-          key={
-            overrideDialog.kind === "edit"
-              ? `edit-${overrideDialog.target.id}`
-              : overrideDialog.kind === "shift"
-                ? `shift-${overrideDialog.request.scheduleId}-${overrideDialog.request.userId}-${overrideDialog.request.startsAt.getTime()}`
-                : `gap-${overrideDialog.request.scheduleId}-${overrideDialog.request.startsAt.getTime()}`
+      {overrideDialog && overrideDialog.kind !== "edit" && (
+        <ScheduleOverrideFormModal
+          onCallDutyPolicyScheduleId={
+            new ObjectID(overrideDialog.request.scheduleId)
           }
-          overrideToEdit={
-            overrideDialog.kind === "edit" ? overrideDialog.target : undefined
-          }
+          scopes={addable.scopes}
           initialAwayUserId={
             overrideDialog.kind === "shift"
               ? overrideDialog.request.userId
               : undefined
           }
-          initialTimes={
-            overrideDialog.kind === "edit"
-              ? undefined
-              : {
-                  startsAt: overrideDialog.request.startsAt,
-                  endsAt: overrideDialog.request.endsAt,
-                }
-          }
-          timezone={
-            overrideDialog.kind === "edit"
-              ? timezone
-              : overrideDialog.request.scheduleTimezone || timezone
-          }
-          beforeFormElement={
-            overrideDialog.kind !== "edit" &&
+          initialTimes={{
+            startsAt: overrideDialog.request.startsAt,
+            endsAt: overrideDialog.request.endsAt,
+          }}
+          timezone={overrideDialog.request.scheduleTimezone || timezone}
+          context={
             overrideDialog.request.scheduleName ? (
               <div
                 data-testid="timeline-override-modal-context"
@@ -904,16 +917,21 @@ const ScheduleTimeline: FunctionComponent<ComponentProps> = (
           onClose={() => {
             setOverrideDialog(null);
           }}
-          onSaved={() => {
+          onSaved={handleOverrideSaved}
+          onEditOverride={handleEditOverride}
+        />
+      )}
+
+      {overrideDialog?.kind === "edit" && (
+        <UserOverrideFormModal
+          key={overrideDialog.target.id}
+          overrideToEdit={overrideDialog.target}
+          timezone={timezone}
+          onClose={() => {
             setOverrideDialog(null);
-            notifyScheduleUserOverridesChanged();
-            setReloadCounter((count: number): number => {
-              return count + 1;
-            });
           }}
-          onEditOverride={(target: UserOverrideEditTarget) => {
-            setOverrideDialog({ kind: "edit", target });
-          }}
+          onSaved={handleOverrideSaved}
+          onEditOverride={handleEditOverride}
         />
       )}
     </div>

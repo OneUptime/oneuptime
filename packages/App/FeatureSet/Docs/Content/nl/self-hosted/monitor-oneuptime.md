@@ -96,6 +96,7 @@ OneUptime voegt zelf `/v1/traces`, `/v1/metrics` en `/v1/logs` toe aan het endpo
 | — | `openTelemetryExporter.existingSecret.name` | Een eigen Secret dat de headers bevat, zodat geen enkele podspecificatie dat doet |
 | `OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY` | `openTelemetryExporter.metricsTemporality` | `delta` voor een OneUptime-project; leeg, lopende totalen, voor Prometheus en de meeste andere backends |
 | `OPENTELEMETRY_TRACES_SAMPLE_RATIO` | `openTelemetryExporter.tracesSampleRatio` | Het aandeel verzoeken, taken en geplande uitvoeringen waarvan de traces worden verstuurd, van `0` tot `1` |
+| `OPENTELEMETRY_WORKFLOW_ATTRIBUTES` | `openTelemetryExporter.workflowAttributes` | `true` noemt de workflow in de metrics van workflowuitvoeringen, als `workflow.id` en `workflow.name` |
 | `OPENTELEMETRY_PROMETHEUS_PORT` | `metrics.prometheus.port` | De poort van het Prometheus-endpoint: zie [Prometheus en Grafana](#prometheus-en-grafana) |
 
 ## Waar u het naartoe stuurt
@@ -334,7 +335,7 @@ Deze waarschuwing leest `up`, dat Prometheus voor elke scrape vastlegt, dus een 
 
 Elke metric die OneUptime over zichzelf vastlegt, ingedeeld naar wat hij meet. De namen zijn die van OpenTelemetry; gescrapet is een `.` een `_`, zoals in [Prometheus en Grafana](#prometheus-en-grafana). Een teller groeit alleen: lees de rate ervan. Een histogram telt waarden in buckets: lees de percentielen ervan. Een gauge, en een up-down-teller, is een waarde zoals die nu is; in het formaat van Prometheus is een up-down-teller een gauge.
 
-Elk attribuut bevat een van een paar waarden, zoals de naam van een wachtrij of het patroon van een route, nooit een persoon of een record. De uitzonderingen zijn `oneuptime.telemetry.ingest.dropped.count`, dat het project en het drop-filter noemt, en de metrics van meldingen, die een aangepast kanaal noemen. Elke metric draagt ook de eigen attributen van de service: `service.name`, en bij Kubernetes de pod, de namespace en de node ervan.
+Elk attribuut bevat een van een paar waarden, zoals de naam van een wachtrij of het patroon van een route, nooit een persoon of een record. De uitzonderingen zijn `oneuptime.telemetry.ingest.dropped.count`, dat het project en het drop-filter noemt, en de metrics van meldingen, die een aangepast kanaal noemen. Zolang `OPENTELEMETRY_WORKFLOW_ATTRIBUTES` op `true` staat, noemen de metrics van workflowuitvoeringen ook de workflow, en bevatten ze dus de namen van de workflows van elk project op deze OneUptime, met een reeks voor elk. Elke metric draagt ook de eigen attributen van de service: `service.name`, en bij Kubernetes de pod, de namespace en de node ervan.
 
 Een metric verschijnt zodra OneUptime hem voor het eerst vastlegt: die van een sonde alleen in de sondes, en die van een taak zodra er een taak draait.
 
@@ -575,8 +576,8 @@ Deze release legt vast: de verbonden pagina's en wat ze volgen, de verzoeken om 
 
 | Metric | Type | Eenheid | Attributen | Wat het meet |
 | --- | --- | --- | --- | --- |
-| `oneuptime.workflow.run.count` | Teller | `1` | `outcome`, `mode` | Uitvoeringen van workflows, per `outcome` en `mode` |
-| `oneuptime.workflow.run.duration` | Histogram | `ms` | `outcome`, `mode` | Hoe lang elke uitvoering duurde |
+| `oneuptime.workflow.run.count` | Teller | `1` | `outcome`, `mode`, `workflow.id`, `workflow.name` | Uitvoeringen van workflows, per `outcome` en `mode`, en per workflow wanneer dat [aanstaat](#de-instellingen) |
+| `oneuptime.workflow.run.duration` | Histogram | `ms` | `outcome`, `mode`, `workflow.id`, `workflow.name` | Hoe lang elke uitvoering duurde |
 | `oneuptime.workflow.component.count` | Teller | `1` | `workflow.component.id`, `outcome` | Uitgevoerde workflowonderdelen, per `workflow.component.id` en `outcome` |
 | `oneuptime.workflow.component.duration` | Histogram | `ms` | `workflow.component.id`, `outcome` | Hoe lang elk onderdeel duurde |
 | `oneuptime.runbook.execution.count` | Teller | `1` | `outcome` | Uitvoeringen van runbooks, per `outcome` |

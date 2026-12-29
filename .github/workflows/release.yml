@@ -1459,9 +1459,98 @@ jobs:
             exit 1
           fi
 
+  # Audits every npm lockfile (Scripts/Security/npm-audit-check.sh) and both
+  # Rust workspaces (rust/ and ee/Rust/, via cargo-deny against RustSec) on the
+  # release commit itself, so newly disclosed advisories or expired exceptions
+  # cannot slip in between the release PR check and the release run.
+  dependency-audit:
+    name: Audit npm and Rust dependencies
+    needs: [read-version]
+    if: github.ref == 'refs/heads/release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 26
+
+      - name: Audit every npm lockfile
+        run: bash Scripts/Security/npm-audit-check.sh
+
+      # Same pinned cargo-deny release and SHA-256 digest as .github/workflows/rust.yml
+      # and .github/workflows/dependency-audit.yml.
+      - name: Install cargo-deny
+        run: |
+          mkdir -p "$HOME/.cargo/bin"
+          if [ "$("$HOME/.cargo/bin/cargo-deny" --version 2>/dev/null)" != "cargo-deny 0.22.3" ]; then
+            curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/cargo-deny.tar.gz" \
+              https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz
+            echo "f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c  $RUNNER_TEMP/cargo-deny.tar.gz" | sha256sum -c -
+            tar -xzf "$RUNNER_TEMP/cargo-deny.tar.gz" --strip-components=1 -C "$HOME/.cargo/bin" --wildcards '*/cargo-deny'
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Audit rust/ dependencies for RustSec advisories
+        working-directory: rust
+        run: cargo deny --locked check advisories
+
+      - name: Audit ee/Rust/ dependencies for RustSec advisories
+        working-directory: ee/Rust
+        run: cargo deny --locked check advisories
+
+  # Audits the Android device agent's resolved Gradle runtime dependencies
+  # (agents/AndroidAgent) as a CycloneDX SBOM scanned with Grype, failing only
+  # on unexcepted fixable Critical, High, or CISA KEV vulnerabilities.
+  gradle-dependency-audit:
+    name: Audit Android Gradle dependencies
+    needs: [read-version]
+    if: github.ref == 'refs/heads/release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 26
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-strict-match: true
+          cache-read-only: false
+
+      - name: Install the Android SDK packages the agent builds with
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" > /dev/null
+
+      - name: Install grype
+        id: grype
+        uses: anchore/scan-action/download-grype@v7
+
+      - name: Audit Android agent Gradle runtime dependencies
+        env:
+          GRYPE: ${{ steps.grype.outputs.cmd }}
+        run: |
+          PATH="$(dirname "$GRYPE"):$PATH" bash ./Scripts/Security/gradle-audit-check.sh \
+            --project-dir agents/AndroidAgent
+
   publish-npm-packages:
     runs-on: ubuntu-latest
-    needs: [generate-build-number, read-version]
+    needs: [generate-build-number, read-version, dependency-audit]
     # Publishes to npm, so it runs only for `release`, as every job that
     # publishes does (Tests/Ops/ReleaseCriticalPath).
     if: github.ref == 'refs/heads/release'
@@ -1556,6 +1645,9 @@ jobs:
 
       - name: Generate Terraform provider
         run: npm run generate-terraform-provider
+
+      - name: Audit generated provider Go dependencies with govulncheck
+        run: bash ./Scripts/Security/run-govulncheck.sh --dir ./Terraform/terraform-provider-oneuptime
 
       - name: Remove local provider binary before uploading artifact
         run: rm -f Terraform/terraform-provider-oneuptime/terraform-provider-oneuptime Terraform/terraform-provider-oneuptime/terraform-provider-oneuptime.exe
@@ -2026,15 +2118,25 @@ jobs:
   #
   # docs-screens is needed for the same reason: a stale docs screenshot holds
   # the tags, the GitHub release and everything after them back (#7510).
+  #
+  # scan-sbom-vulnerabilities, dependency-audit and gradle-dependency-audit
+  # are needed so a fixable critical, high or known exploited vulnerability in
+  # any multi-arch image or Android Gradle runtime dependency, or an npm /
+  # RustSec advisory, stops the release before `release` tags move, Helm charts
+  # publish, or the GitHub release goes out. Unfixable image/Gradle findings
+  # never fail the gate.
   push-release-tags:
     name: Push release tags before GitHub release
     needs:
       - read-version
       - generate-build-number
+      - dependency-audit
+      - gradle-dependency-audit
       - publish-npm-packages
       - docs-screens
       - merge-core-docker-images
       - home-docker-image-merge
+      - scan-sbom-vulnerabilities
       - test-e2e-release-saas
       - test-e2e-release-self-hosted
       - test-e2e-release-enterprise
@@ -3341,21 +3443,14 @@ jobs:
       # the header of Scripts/Release/GenerateReleaseNotes.js says how to write
       # them again once it is published. Tests/Ops/ReleaseNotes.test.js holds
       # all of this.
-      #
-      # The notes name the toolchain the infrastructure agent was built with,
-      # as this commit pins it (.github/actions/setup-release-toolchain, which
-      # infrastructure-agent-build installs and checks), so anyone can build
-      # it again from the tag the same way, and get the same bytes (#11464).
       - name: Write the release notes
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ needs.read-version.outputs.major_minor }}
         run: |
-          TOOLCHAIN="$(node ./Scripts/Release/ReleaseToolchain.js describe --with-syft)" || TOOLCHAIN=""
           node ./Scripts/Release/GenerateReleaseNotes.js \
             --version "$VERSION" \
             --to "$GITHUB_SHA" \
-            --toolchain "$TOOLCHAIN" \
             --output "$RUNNER_TEMP/release-notes.md" \
             --fallback-on-error
           cat "$RUNNER_TEMP/release-notes.md" >> "$GITHUB_STEP_SUMMARY"
@@ -3611,14 +3706,17 @@ jobs:
           retention-days: 30
           overwrite: true
 
-  # A Grype vulnerability report for each SBOM generate-sboms wrote, and a
-  # summary by severity, for the release to attach: a security reviewer reads
-  # what each image carried on the day it shipped. Grype reads the SBOMs, so
-  # no image is pulled again. It reports and fails on nothing it finds; a
-  # failed scan lets the release go out without the reports, as a failed app
-  # build does (finalize-github-release attaches them only when this
-  # succeeded), so a vulnerability database that cannot be reached never
-  # holds a release back.
+  # A Grype vulnerability report for each SBOM generate-sboms wrote, a summary
+  # by severity for the release to attach, and the release's own fixable-
+  # vulnerability gate (Scripts/Security/ImageVulnerabilities.js gate): Grype
+  # reads the multi-arch SBOMs, so no image is pulled again. The reports are
+  # uploaded as an artifact before the gate runs so they stay inspectable if
+  # the gate fails. The gate fails only on fixable critical, high or known
+  # exploited vulnerabilities in shipped product images that
+  # Scripts/Security/image-vulnerability-exceptions.json does not accept
+  # (never on unfixable vulnerabilities); push-release-tags and
+  # finalize-github-release wait for this job so a failure stops the release
+  # before tags move, Helm charts publish, or the GitHub release goes out.
   scan-sbom-vulnerabilities:
     name: Scan the SBOMs for vulnerabilities
     if: github.ref == 'refs/heads/release'
@@ -3628,8 +3726,10 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
         with:
-          sparse-checkout: Scripts/GHA
+          node-version: 26
 
       - name: Download the SBOMs
         uses: actions/download-artifact@v4
@@ -3657,6 +3757,9 @@ jobs:
           if-no-files-found: error
           retention-days: 30
           overwrite: true
+
+      - name: Fail on fixable vulnerabilities
+        run: node Scripts/Security/ImageVulnerabilities.js gate --reports vulnerabilities --require-product-images
 
   # The Android release APK.
   # Required secrets setup guide: packages/MobileApp/docs/RELEASE_SIGNING.md
@@ -4469,14 +4572,17 @@ jobs:
   # all of this.
   finalize-github-release:
     name: Publish GitHub release
-    needs: [draft-github-release, helm-chart-deploy, generate-sboms, scan-sbom-vulnerabilities, infrastructure-agent-build, android-agent-build, mobile-app-android-build, mobile-app-ios-build, oneuptime-cli-release-assets, generate-build-number, read-version]
+    needs: [draft-github-release, helm-chart-deploy, dependency-audit, gradle-dependency-audit, generate-sboms, scan-sbom-vulnerabilities, infrastructure-agent-build, android-agent-build, mobile-app-android-build, mobile-app-ios-build, oneuptime-cli-release-assets, generate-build-number, read-version]
     runs-on: ubuntu-latest
     if: >-
       ${{ !cancelled()
       && github.ref == 'refs/heads/release'
       && needs.draft-github-release.result == 'success'
       && needs.helm-chart-deploy.result == 'success'
+      && needs.dependency-audit.result == 'success'
+      && needs.gradle-dependency-audit.result == 'success'
       && needs.generate-sboms.result == 'success'
+      && needs.scan-sbom-vulnerabilities.result == 'success'
       && needs.infrastructure-agent-build.result == 'success'
       && needs.oneuptime-cli-release-assets.result == 'success'
       && needs.generate-build-number.result == 'success'
@@ -4529,14 +4635,12 @@ jobs:
         run: node Scripts/Release/AttachReleaseAssets.js --repository "$GITHUB_REPOSITORY" --release-id "$RELEASE_ID" --tag "$VERSION" --when-published skip release-assets/sboms/*.cdx.json
 
       - name: Download the vulnerability reports
-        if: needs.scan-sbom-vulnerabilities.result == 'success'
         uses: actions/download-artifact@v4
         with:
           name: release-vulnerability-reports
           path: release-assets/vulnerabilities
 
       - name: Attach vulnerability reports to release
-        if: needs.scan-sbom-vulnerabilities.result == 'success'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_ID: ${{ needs.draft-github-release.outputs.release_id }}
@@ -4791,9 +4895,9 @@ jobs:
     needs: [read-version, finalize-github-release]
     # Once every job it needs has succeeded, read by name after !cancelled():
     # a plain `if` is `success() && ...`, and success() is false once any job
-    # before this one failed, needed or not. The Android agent's APK, an app
-    # build and the SBOM scan may fail without holding the release back, and
-    # each kept this job from running in 17.1.0 and 17.2.0.
+    # before this one failed, needed or not. The Android agent's APK and an app
+    # build may fail without holding the release back, and each kept this job
+    # from running in 17.1.0 and 17.2.0.
     # Tests/Ops/JobsAfterToleratedFailures.test.js holds every job to this.
     if: >-
       ${{ !cancelled()
@@ -4849,9 +4953,9 @@ jobs:
     needs: [read-version, finalize-github-release]
     # Once every job it needs has succeeded, read by name after !cancelled():
     # a plain `if` is `success() && ...`, and success() is false once any job
-    # before this one failed, needed or not. The Android agent's APK, an app
-    # build and the SBOM scan may fail without holding the release back, and
-    # each kept this job from running in 17.1.0 and 17.2.0.
+    # before this one failed, needed or not. The Android agent's APK and an app
+    # build may fail without holding the release back, and each kept this job
+    # from running in 17.1.0 and 17.2.0.
     # Tests/Ops/JobsAfterToleratedFailures.test.js holds every job to this.
     if: >-
       ${{ !cancelled()
@@ -5100,9 +5204,9 @@ jobs:
     needs: [read-version, finalize-github-release]
     # Once every job it needs has succeeded, read by name after !cancelled():
     # a plain `if` is `success() && ...`, and success() is false once any job
-    # before this one failed, needed or not. The Android agent's APK, an app
-    # build and the SBOM scan may fail without holding the release back, and
-    # each kept this job from running in 17.1.0 and 17.2.0.
+    # before this one failed, needed or not. The Android agent's APK and an app
+    # build may fail without holding the release back, and each kept this job
+    # from running in 17.1.0 and 17.2.0.
     # Tests/Ops/JobsAfterToleratedFailures.test.js holds every job to this.
     if: >-
       ${{ !cancelled()

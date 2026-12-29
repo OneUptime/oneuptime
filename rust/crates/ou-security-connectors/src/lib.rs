@@ -16,6 +16,7 @@
 
 pub mod alert_closing;
 pub mod aws_security_hub;
+pub mod aws_sign_in;
 pub mod catalog;
 pub mod cloudflare;
 pub mod containment;

@@ -32,6 +32,7 @@ mod nested_input;
 mod network_traffic;
 mod network_traffic_usage;
 mod one_profile;
+mod pages_past_the_end;
 mod products_switched_off;
 mod profile_samples_without_frames;
 mod profile_windows;

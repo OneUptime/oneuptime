@@ -57,6 +57,33 @@ describe("a change's settings", () => {
     );
   });
 
+  it("read a sync's fields and what it leaves each monitor, which is what it watches unless said otherwise (#16490)", () => {
+    const link: Record<string, unknown> = {
+      kind: MonitorTemplateChangeKind.Link,
+      applyTemplateSettings: true,
+    };
+
+    expect(
+      readMonitorTemplateChangeSettings({
+        ...link,
+        sync: { fields: ["monitorSteps"], keepOwnTargets: false },
+      }).sync,
+    ).toEqual({ fields: ["monitorSteps"], keepOwnTargets: false });
+    expect(
+      readMonitorTemplateChangeSettings({
+        ...link,
+        sync: { fields: ["labels", 7, null] },
+      }).sync,
+    ).toEqual({ fields: ["labels"], keepOwnTargets: true });
+
+    // Any other change has none, not even an empty one.
+    for (const sync of [undefined, null, true, "monitorSteps", ["labels"]]) {
+      expect(
+        readMonitorTemplateChangeSettings({ ...link, sync: sync }),
+      ).not.toHaveProperty("sync");
+    }
+  });
+
   it("a link needs a template; only an unlink of a template's monitors deletes it", () => {
     expect(() => {
       assertMonitorTemplateChangeSettings({

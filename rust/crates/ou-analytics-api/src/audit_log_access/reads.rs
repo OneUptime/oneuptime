@@ -70,10 +70,10 @@ impl<'a> ReaderReads<'a> {
             return false;
         }
         let mut seen: HashSet<&'static str> = HashSet::new();
-        let mut current: Option<&'static PgTableDescriptor> = Some(table);
-        while let Some(cur) = current {
+        let mut asked: Vec<&'static PgTableDescriptor> = vec![table];
+        while let Some(cur) = asked.pop() {
             if !seen.insert(cur.table_name) {
-                break;
+                continue;
             }
             let readers = cur.read_permissions();
             let roles: Vec<&str> = OWNER_AND_ADMIN
@@ -90,7 +90,13 @@ impl<'a> ReaderReads<'a> {
             if roles.is_empty() || blocked_any || !granted_role {
                 return false;
             }
-            current = parent_access_rule(cur).and_then(|rule| find_pg_table(&rule.parent_table));
+            let read_through = [parent_access_rule(cur), other_parent_rule(cur)];
+            asked.extend(
+                read_through
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|rule| find_pg_table(&rule.parent_table)),
+            );
         }
         true
     }

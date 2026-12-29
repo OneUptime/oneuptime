@@ -251,6 +251,25 @@ Når en evaluering tager for lang tid for sin monitor, advarer dens oversigt dig
 
 En tiendedel giver en monitor plads til at vokse ti gange, før dens kontroller løber ind i hinanden og kommer bagud, så du hører om det tidligt. Under 5 sekunder er en kontrol i orden, uanset hvor stor den er: at vurdere 16.000 serier tager omkring 2,5 sekunder. Over et minut optager den en worker og de databaser, den læser, så længe, uanset dens interval. Gør den hurtigere ved at indsnævre dens forespørgslers filtre, gruppere efter færre attributter eller kontrollere den sjældnere.
 
+## Hvornår sonder kontrollerer
+
+En sonde kontrollerer ikke alle sine monitorer i samme øjeblik. Hver monitor har sit eget minut i sit interval, beregnet ud fra monitorens id: En, der kontrolleres hvert 5. minut, kan blive kontrolleret kl. :01, :06 og :11, en anden kl. :03, :08 og :13. Derfor har en sonde omtrent lige mange monitorer at kontrollere fra minut til minut i stedet for alle dem, der kontrolleres hvert 15. minut, på én gang fire gange i timen. Minuttet forbliver det samme, når OneUptime genstarter og efter en opgradering, og alle en monitors sonder kontrollerer den i det samme minut, så de kan blive enige om dens status.
+
+Hver monitor beholder sit interval: Dens kontroller ligger præcis lige så langt fra hinanden som før. Det, der flytter sig, er, hvornår i intervallet de kører, og det med mindre end en time: En monitor, der kontrolleres hver dag, kontrolleres i den første time efter midnat UTC. En monitor, der kontrolleres hvert minut, har intet andet minut at flytte til, så for den ændrer intet sig. Monitorens **Oversigt** viser, hvornår dens næste kontrol skal køre.
+
+Hvis en monitor skal kontrolleres på præcise tidspunkter, skal du via [API'et](/docs/api-reference/api-reference) eller [Terraform](/docs/terraform/quick-start) sætte dens interval til et cron-udtryk, der nævner dem, i UTC. OneUptime følger det nøjagtigt, som det er skrevet:
+
+| Cron-udtryk | Hvornår monitoren kontrolleres |
+| --- | --- |
+| `0,15,30,45 * * * *` | Hver time kl. :00, :15, :30 og :45 |
+| `0 0-23 * * *` | Hver time, på klokkeslættet |
+| `0 0 * * 0-6` | Hver dag kl. 00:00 |
+| `0 9 * * 1-5` | Mandag til fredag kl. 09:00 |
+
+Et, der kun siger hvor ofte, bliver spredt, for det er det, intervallisten i dashboardet sætter: `*/15 * * * *`, `0 * * * *`, `0 */6 * * *` eller `0 0 * * *`.
+
+Lige efter en opgradering til en version af OneUptime, der spreder disse kontroller, kontrolleres hver monitor én gang til på det tidspunkt, den gamle tidsplan havde den sat til, og derefter i sit eget minut.
+
 ## Hvornår telemetrimonitorer kontrollerer
 
 Monitorer, der læser telemetri, såsom log-, metrik-, trace-, Kubernetes-, vært- og Docker-monitorer, kontrolleres ikke alle i samme øjeblik. Hver har sit eget øjeblik i sit interval, beregnet ud fra monitorens id: En monitor, der kontrolleres hvert minut, kører i samme sekund af hvert minut, en, der kontrolleres hvert 5. minut, i samme øjeblik af hvert 5-minutters interval, og en, der kontrolleres hver time eller sjældnere, inden for de første 5 minutter af den time eller dag, som intervallet angiver. Øjeblikket forbliver det samme, når OneUptime genstarter, og på hver server, så telemetrilageret læses lidt ad gangen hen over minuttet i stedet for af alle monitorer på én gang.
@@ -308,6 +327,7 @@ Listen er en rækkefølge. Hvor monitorer vises sammen, vinder den status, der s
 | Listen **Monitorer** | Hver monitors aktuelle status. **Ikke operationel** viser monitorerne i enhver status undtagen den driftsklare, med et rødt tal ved siden af. Monitorer med overvågning slået fra er udeladt: intet tjekker dem, og **Deaktiveret** viser dem. **Deaktiveret** ligger under **Alle monitorer** i sidemenuen med et gråt tal: at slå overvågning fra er et valg, ikke en fejl. Ved siden af **Ikke operationel**, under **Opmærksomhed kræves**, viser **Sonder afbrudt** de monitorer, hvis aktiverede sonder alle er afbrudt, og **Ingen sonde aktiveret** de monitorer, som ingen aktiveret sonde tjekker: deres sonder er alle deaktiveret, eller de har ingen. |
 | Statussider | Farven på hver række og dens oppetid: kun statusserne i sidens **Tæller som nedetid** tæller imod den. En ny statusside starter med alle statusser undtagen den driftsklare. Se [Vælg, hvad siden viser](/docs/status-pages/index#at-vælge-hvad-der-vises-på-siden). |
 | Monitorgrupper | Gruppens status: den værste blandt dens monitorer. Se [Monitorgrupper](/docs/monitor/monitor-groups). |
+| Netværkslokationer | Tilstanden for den lokation, monitoren er på, hvor dens status tæller med ved siden af netværksenhederne. Se [Monitorer på en lokation](/docs/monitor/network-sites#monitorer-på-en-lokation). |
 | SLO'er | Den nedetid, et SLO tæller, ud fra dets egen liste over statusser. Se [Hvilke statusser tæller som nedetid](/docs/slo/introduction#hvilke-statusser-der-tæller-som-nedetid). |
 | Afhængigheder | Om en overordnet monitor holder sine afhængige monitorers hændelser og advarsler tilbage: som standard, så længe den er i en offline-status. |
 

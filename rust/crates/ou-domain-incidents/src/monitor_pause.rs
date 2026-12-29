@@ -42,6 +42,7 @@ use ou_config::EnvSource;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{CreateBy, DbError, InteractionProps, PgService, StepFailure};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
+use ou_model_hooks::network_device_status::roll_up_sites_of_monitors;
 use ou_model_hooks::told_to_others::ToldRecord;
 use ou_model_hooks::DashboardUrl;
 use ou_runtime::job_failures::one_failed;
@@ -459,6 +460,10 @@ impl<'a> MonitorPauses<'a> {
         (self.service)
             .announce_update("Monitor", &marked, &[column])
             .await;
+        if flag == PauseFlag::Maintenance {
+            // Planned work on a monitor holds it back from the health of its site.
+            roll_up_sites_of_monitors(self.pool, &marked).await;
+        }
         if !is_paused {
             sqlx::query(
                 r#"UPDATE "MonitorProbe" SET "nextPingAt" = NOW()

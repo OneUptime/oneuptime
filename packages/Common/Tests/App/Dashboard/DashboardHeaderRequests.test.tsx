@@ -27,7 +27,10 @@ import SecurityPlaybookRun from "../../../Models/DatabaseModels/SecurityPlaybook
 import TelemetryException from "../../../Models/DatabaseModels/TelemetryException";
 import ProductKey from "../../../Types/Product/ProductKey";
 import { ProductUsage } from "../../../Types/Product/ProductUsage";
-import { getEmptyProjectProductsAnswer } from "../../../Types/Product/ProjectProductsAnswer";
+import {
+  getEmptyProjectProductsAnswer,
+  PROJECT_PRODUCTS_ROUTE,
+} from "../../../Types/Product/ProjectProductsAnswer";
 import { ServerProductOffReason } from "../../../Types/Product/ServerProducts";
 import DashboardHeader from "../../../../App/FeatureSet/Dashboard/src/Components/Header/Header";
 import ProjectProducts from "../../../../App/FeatureSet/Dashboard/src/Utils/ProjectProducts/ProjectProductsStore";
@@ -159,49 +162,67 @@ jest.mock(
 
 const PROJECT_A: string = "11111111-1111-1111-1111-111111111111";
 const PROJECT_B: string = "22222222-2222-2222-2222-222222222222";
-const POLICY_A: string = "33333333-3333-3333-3333-333333333333";
-const POLICY_B: string = "44444444-4444-4444-4444-444444444444";
-const POLICY_C: string = "55555555-5555-5555-5555-555555555555";
 
 interface DeferredResponse {
-  promise: Promise<HTTPResponse<JSONObject>>;
-  resolve: (response: HTTPResponse<JSONObject>) => void;
-  reject: (error: Error) => void;
+  promise: Promise<HTTPResponse<JSONObject> | HTTPErrorResponse>;
+  resolve: (response: HTTPResponse<JSONObject> | HTTPErrorResponse) => void;
 }
 
 function deferredResponse(): DeferredResponse {
   let resolve!: DeferredResponse["resolve"];
-  let reject!: DeferredResponse["reject"];
 
-  const promise: Promise<HTTPResponse<JSONObject>> = new Promise(
-    (
-      resolvePromise: DeferredResponse["resolve"],
-      rejectPromise: DeferredResponse["reject"],
-    ) => {
+  const promise: DeferredResponse["promise"] = new Promise(
+    (resolvePromise: DeferredResponse["resolve"]) => {
       resolve = resolvePromise;
-      reject = rejectPromise;
     },
   );
 
-  return { promise, resolve, reject };
+  return { promise, resolve };
 }
 
-function responseForPolicies(
-  policyIds: Array<string> = [],
-): HTTPResponse<JSONObject> {
-  const rules: Array<JSONObject> = policyIds.map((id: string) => {
-    return {
-      onCallDutyPolicy: { _id: id, name: `Policy ${id}` },
-    };
-  });
-
+// Nobody is on duty here: OnDutyInTheTopBar covers the pill.
+function offDuty(): HTTPResponse<JSONObject> {
   return new HTTPResponse<JSONObject>(
     200,
     {
-      escalationRulesByUser: rules,
+      escalationRulesByUser: [],
       escalationRulesByTeam: [],
       escalationRulesBySchedule: [],
     },
+    {},
+  );
+}
+
+/*
+ * How the server answers the products of a project, the read every page of it
+ * makes: `answers` by the project the request names. Anything else is the
+ * on-call policies.
+ */
+type ProductsAnswer = () => Promise<
+  HTTPResponse<JSONObject> | HTTPErrorResponse
+>;
+
+function answerProducts(answers: Record<string, ProductsAnswer>): void {
+  getMock.mockImplementation(
+    (request: {
+      url: { toString: () => string };
+      headers: { tenantid?: string };
+    }): Promise<HTTPResponse<JSONObject> | HTTPErrorResponse> => {
+      const answer: ProductsAnswer | undefined = request.url
+        .toString()
+        .includes(PROJECT_PRODUCTS_ROUTE)
+        ? answers[request.headers.tenantid || ""]
+        : undefined;
+
+      return answer ? answer() : Promise.resolve(offDuty());
+    },
+  );
+}
+
+function refusedForSso(): HTTPErrorResponse {
+  return new HTTPErrorResponse(
+    406,
+    { message: "SSO Authorization Required" },
     {},
   );
 }
@@ -243,7 +264,7 @@ function openNotifications(): void {
 beforeEach(() => {
   jest.clearAllMocks();
   selectCurrentProject(PROJECT_A);
-  getMock.mockResolvedValue(responseForPolicies());
+  getMock.mockResolvedValue(offDuty());
   countMock.mockResolvedValue(0);
 });
 
@@ -252,292 +273,93 @@ afterEach(() => {
   ProjectProducts.reset();
 });
 
-describe("dashboard header on-call requests", () => {
-  test("shares the cached-project boot lookup with subsequent project selection", async () => {
-    const pending: DeferredResponse = deferredResponse();
-    getMock.mockReturnValue(pending.promise);
-    const view: ReturnType<typeof render> = render(header(null));
-
-    expect(getMock).toHaveBeenCalledTimes(1);
-    expect(getMock.mock.calls[0]?.[0].headers.tenantid).toBe(PROJECT_A);
-
-    view.rerender(header(project(PROJECT_A)));
-    view.rerender(header(project(PROJECT_A)));
-
-    expect(getMock).toHaveBeenCalledTimes(1);
-
-    await act(async () => {
-      pending.resolve(responseForPolicies([POLICY_A]));
-    });
-
-    openNotifications();
-    expect(screen.getByText("header.onDutyOne:1")).toBeInTheDocument();
-  });
-
-  test("does not repeat a completed lookup when the project object is refreshed", async () => {
-    getMock.mockResolvedValue(responseForPolicies([POLICY_A]));
-    const view: ReturnType<typeof render> = render(header(project(PROJECT_A)));
-
-    await act(async () => {});
-
-    view.rerender(header(project(PROJECT_A)));
-    view.rerender(header(project(PROJECT_A)));
-    await act(async () => {});
-
-    expect(getMock).toHaveBeenCalledTimes(1);
-    openNotifications();
-    expect(screen.getByText("header.onDutyOne:1")).toBeInTheDocument();
-  });
-
-  test("skips the request until a project id is available", async () => {
-    selectCurrentProject(null);
-    const view: ReturnType<typeof render> = render(header(null));
-    await act(async () => {});
-
-    expect(getMock).not.toHaveBeenCalled();
-
-    selectCurrentProject(PROJECT_A);
-    view.rerender(header(project(PROJECT_A)));
-    await act(async () => {});
-
-    expect(getMock).toHaveBeenCalledTimes(1);
-    expect(getMock.mock.calls[0]?.[0].headers.tenantid).toBe(PROJECT_A);
-  });
-
-  test("fetches a different project and clears the previous notification while loading", async () => {
-    getMock.mockResolvedValueOnce(responseForPolicies([POLICY_A]));
-    const view: ReturnType<typeof render> = render(header(project(PROJECT_A)));
-    await act(async () => {});
-    openNotifications();
-    expect(screen.getByText("header.onDutyOne:1")).toBeInTheDocument();
-
-    const pending: DeferredResponse = deferredResponse();
-    getMock.mockReturnValueOnce(pending.promise);
-    selectCurrentProject(PROJECT_B);
-    view.rerender(header(project(PROJECT_B)));
-
-    expect(getMock).toHaveBeenCalledTimes(2);
-    expect(getMock.mock.calls[1]?.[0].headers.tenantid).toBe(PROJECT_B);
-    expect(screen.queryByText("header.onDutyOne:1")).not.toBeInTheDocument();
-
-    await act(async () => {
-      pending.resolve(responseForPolicies([POLICY_B, POLICY_C]));
-    });
-
-    expect(screen.getByText("header.onDutyOther:2")).toBeInTheDocument();
-  });
-
-  test("ignores a former project's late success after a newer lookup completes", async () => {
-    const oldRequest: DeferredResponse = deferredResponse();
-    getMock.mockReturnValueOnce(oldRequest.promise);
-    const view: ReturnType<typeof render> = render(header(project(PROJECT_A)));
-
-    selectCurrentProject(PROJECT_B);
-    getMock.mockResolvedValueOnce(responseForPolicies([POLICY_B, POLICY_C]));
-    view.rerender(header(project(PROJECT_B)));
-    await act(async () => {});
-
-    await act(async () => {
-      oldRequest.resolve(responseForPolicies([POLICY_A]));
-    });
-
-    openNotifications();
-    expect(screen.getByText("header.onDutyOther:2")).toBeInTheDocument();
-    expect(screen.queryByText("header.onDutyOne:1")).not.toBeInTheDocument();
-  });
-
-  test("ignores a former project's late failure", async () => {
-    const oldRequest: DeferredResponse = deferredResponse();
-    getMock.mockReturnValueOnce(oldRequest.promise);
-    const view: ReturnType<typeof render> = render(header(project(PROJECT_A)));
-
-    selectCurrentProject(PROJECT_B);
-    view.rerender(header(project(PROJECT_B)));
-    await act(async () => {
-      oldRequest.reject(new Error("Old project failed"));
-    });
-
-    openNotifications();
-    expect(
-      screen.queryByText("header.onCallPoliciesFetchError"),
-    ).not.toBeInTheDocument();
-  });
-
-  test("discards an old lookup even when the user returns to the same project", async () => {
-    const oldRequest: DeferredResponse = deferredResponse();
-    getMock.mockReturnValueOnce(oldRequest.promise);
-    const view: ReturnType<typeof render> = render(header(project(PROJECT_A)));
-
-    selectCurrentProject(PROJECT_B);
-    view.rerender(header(project(PROJECT_B)));
-    await act(async () => {});
-
-    selectCurrentProject(PROJECT_A);
-    getMock.mockResolvedValueOnce(responseForPolicies([POLICY_B, POLICY_C]));
-    view.rerender(header(project(PROJECT_A)));
-    await act(async () => {});
-
-    await act(async () => {
-      oldRequest.resolve(responseForPolicies([POLICY_A]));
-    });
-
-    expect(getMock).toHaveBeenCalledTimes(3);
-    openNotifications();
-    expect(screen.getByText("header.onDutyOther:2")).toBeInTheDocument();
-  });
-
-  test("clears project notifications when there is no longer a current project", async () => {
-    getMock.mockResolvedValueOnce(responseForPolicies([POLICY_A]));
-    const view: ReturnType<typeof render> = render(header(project(PROJECT_A)));
-    await act(async () => {});
-    openNotifications();
-
-    selectCurrentProject(null);
-    view.rerender(header(null));
-    await act(async () => {});
-
-    expect(getMock).toHaveBeenCalledTimes(1);
-    expect(screen.queryByText("header.onDutyOne:1")).not.toBeInTheDocument();
-  });
-
-  test.each(["rejection", "http failure"])(
-    "still shows errors for the current project's %s",
-    async (failure: string) => {
-      if (failure === "rejection") {
-        getMock.mockRejectedValueOnce(new Error("Request failed"));
-      } else {
-        getMock.mockResolvedValueOnce(
-          new HTTPErrorResponse(500, { message: "Request failed" }, {}),
-        );
-      }
-
-      render(header(project(PROJECT_A)));
-      await act(async () => {});
-
-      // Not a dialog over the page: a line in the bell (#9120).
-      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-      openNotifications();
-      expect(
-        screen.getByText("header.onCallPoliciesFetchError"),
-      ).toBeInTheDocument();
-      // Why, as the server or the page said it, not dropped.
-      expect(
-        screen.getByTestId("on-call-lookup-failed-reason"),
-      ).toHaveTextContent("Request failed");
-    },
-  );
-
-  test("Try again looks the policies up again and clears the line once they are read", async () => {
-    getMock.mockRejectedValueOnce(new Error("Request failed"));
-    render(header(project(PROJECT_A)));
-    await act(async () => {});
-
-    openNotifications();
-    expect(screen.getByTestId("on-call-lookup-failed")).toBeInTheDocument();
-
-    getMock.mockResolvedValueOnce(responseForPolicies([POLICY_A]));
-    await act(async () => {
-      fireEvent.click(screen.getByTestId("on-call-lookup-try-again"));
-    });
-
-    expect(getMock).toHaveBeenCalledTimes(2);
-    expect(
-      screen.queryByTestId("on-call-lookup-failed"),
-    ).not.toBeInTheDocument();
-    expect(screen.getByText("header.onDutyOne:1")).toBeInTheDocument();
-  });
-
-  test("continues to suppress the expected SSO authorization error", async () => {
-    getMock.mockResolvedValueOnce(
-      new HTTPErrorResponse(401, { message: "SSO Authorization Required" }, {}),
-    );
-    render(header(project(PROJECT_A)));
-    await act(async () => {});
-
-    openNotifications();
-    expect(
-      screen.queryByText("header.onCallPoliciesFetchError"),
-    ).not.toBeInTheDocument();
-  });
-
-  /*
-   * The on-call lookup is a plain API call, so ModelAPI's redirect on an SSO
-   * error never runs for it. The header's other project-scoped lookups go
-   * through ModelAPI, but that redirect needs the project's details cached,
-   * and the shell's own redirect otherwise hears only about billing. So the
-   * header hands the error to the shell, which sends the user to the
-   * project's SSO page.
-   */
-  test("reports the SSO authorization error to the shell instead of showing it", async () => {
+/*
+ * A project that asks for its single sign-on refuses every read of it until
+ * the person has signed in with it. ModelAPI's redirect needs the project's
+ * details cached, and the shell's own otherwise hears only about billing. So
+ * the header tells the shell, which sends the person to the project's SSO
+ * page, by the read of the project's products (ProjectProductsStore).
+ */
+describe("a project that asks for its single sign-on", () => {
+  test("is told to the shell once, and is no failure the bell speaks of", async () => {
     const onSsoAuthorizationRequired: MockFunction = getJestMockFunction();
-    getMock.mockResolvedValueOnce(
-      new HTTPErrorResponse(406, { message: "SSO Authorization Required" }, {}),
+    answerProducts({
+      [PROJECT_A]: () => {
+        return Promise.resolve(refusedForSso());
+      },
+    });
+    const view: ReturnType<typeof render> = render(
+      header(project(PROJECT_A), onSsoAuthorizationRequired),
     );
-    render(header(project(PROJECT_A), onSsoAuthorizationRequired));
-    await act(async () => {});
+    expect(onSsoAuthorizationRequired).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await ProjectProducts.load(PROJECT_A);
+    });
+    view.rerender(header(project(PROJECT_A), onSsoAuthorizationRequired));
+    await act(async () => {
+      await ProjectProducts.load(PROJECT_A);
+    });
 
     expect(onSsoAuthorizationRequired).toHaveBeenCalledTimes(1);
     openNotifications();
     expect(
-      screen.queryByText("header.onCallPoliciesFetchError"),
+      screen.queryByTestId("on-call-lookup-failed"),
     ).not.toBeInTheDocument();
   });
 
-  test("does not report other on-call failures as an SSO requirement", async () => {
+  test("no other failure is taken for one", async () => {
     const onSsoAuthorizationRequired: MockFunction = getJestMockFunction();
-    getMock.mockResolvedValueOnce(
-      new HTTPErrorResponse(500, { message: "Request failed" }, {}),
-    );
-    render(header(project(PROJECT_A), onSsoAuthorizationRequired));
-    await act(async () => {});
-
-    expect(onSsoAuthorizationRequired).not.toHaveBeenCalled();
-    openNotifications();
-    expect(
-      screen.getByText("header.onCallPoliciesFetchError"),
-    ).toBeInTheDocument();
-  });
-
-  test("does not report a former project's late SSO failure", async () => {
-    const onSsoAuthorizationRequired: MockFunction = getJestMockFunction();
-    const oldRequest: DeferredResponse = deferredResponse();
-    getMock.mockReturnValueOnce(oldRequest.promise);
+    answerProducts({
+      [PROJECT_A]: () => {
+        return Promise.resolve(
+          new HTTPErrorResponse(500, { message: "Request failed" }, {}),
+        );
+      },
+      [PROJECT_B]: () => {
+        return Promise.reject(new Error("The connection was lost"));
+      },
+    });
     const view: ReturnType<typeof render> = render(
       header(project(PROJECT_A), onSsoAuthorizationRequired),
     );
 
-    selectCurrentProject(PROJECT_B);
-    view.rerender(header(project(PROJECT_B), onSsoAuthorizationRequired));
-    await act(async () => {
-      oldRequest.resolve(
-        new HTTPErrorResponse(
-          406,
-          { message: "SSO Authorization Required" },
-          {},
-        ),
-      );
-    });
+    for (const id of [PROJECT_A, PROJECT_B]) {
+      selectCurrentProject(id);
+      view.rerender(header(project(id), onSsoAuthorizationRequired));
+      await act(async () => {
+        await ProjectProducts.load(id);
+      });
+    }
 
     expect(onSsoAuthorizationRequired).not.toHaveBeenCalled();
   });
 
-  test("starts a fresh lookup after unmounting and remounting the header", async () => {
+  test("a project the person has left is not told of", async () => {
+    const onSsoAuthorizationRequired: MockFunction = getJestMockFunction();
     const oldRequest: DeferredResponse = deferredResponse();
-    getMock.mockReturnValueOnce(oldRequest.promise);
-    const view: ReturnType<typeof render> = render(header(project(PROJECT_A)));
-    view.unmount();
+    answerProducts({
+      [PROJECT_A]: () => {
+        return oldRequest.promise;
+      },
+    });
+    const view: ReturnType<typeof render> = render(
+      header(project(PROJECT_A), onSsoAuthorizationRequired),
+    );
+    const oldRead: Promise<void> = ProjectProducts.load(PROJECT_A);
 
-    getMock.mockResolvedValueOnce(responseForPolicies([POLICY_B, POLICY_C]));
-    render(header(project(PROJECT_A)));
+    selectCurrentProject(PROJECT_B);
+    view.rerender(header(project(PROJECT_B), onSsoAuthorizationRequired));
     await act(async () => {
-      oldRequest.resolve(responseForPolicies([POLICY_A]));
+      oldRequest.resolve(refusedForSso());
+      await oldRead;
     });
 
-    expect(getMock).toHaveBeenCalledTimes(2);
-    openNotifications();
-    expect(screen.getByText("header.onDutyOther:2")).toBeInTheDocument();
+    expect(onSsoAuthorizationRequired).not.toHaveBeenCalled();
   });
+});
 
+describe("the counts of the products a project uses", () => {
   test("product-gated bell counts fire zero extra queries when unused, and surface open signals only for in-use visible products (#11668)", async () => {
     // Unused products: only the 5 baseline multi-tenant bell counts fire.
     const unusedView: ReturnType<typeof render> = render(

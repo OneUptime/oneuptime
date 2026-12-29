@@ -716,6 +716,7 @@ impl World {
                     override_user_id: MEMBER.to_string(),
                     route_alerts_to_user_id: Some(THIRD.to_string()),
                     on_call_duty_policy_id: Some(POLICY.to_string()),
+                    on_call_duty_policy_schedule_id: None,
                     starts_at,
                     ends_at,
                 },

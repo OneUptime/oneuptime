@@ -577,6 +577,45 @@ async fn whom_a_policys_test_pages_is_shown_with_what_they_are_reached_through()
     Ok(())
 }
 
+/// Fay covers for Cat on Weekdays alone: a test names Fay for that schedule, and Cat for the level
+/// that names her, as a page does (#16273).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cover_on_one_schedule_is_shown_for_that_schedule_alone() -> TestResult {
+    let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    let weekdays = [w.schedule("Weekdays", &[CAT, DAN]).await?];
+    let until = Utc::now() + Duration::days(2);
+    w.away_in(weekdays[0], CAT, Some(FAY), until).await?;
+    let level = Level {
+        people: &[CAT],
+        schedules: &weekdays,
+        minutes: 5,
+        ..Level::default()
+    };
+    let policy = w.policy_of("Payments", &[level]).await?;
+
+    let shown = preview(&w, json!({ "onCallDutyPolicyId": policy })).await?;
+    let mut people = reached(&shown["people"]);
+    people.sort_by_key(|(name, ..)| *name);
+    let covering = json!({ "code": "CoveringFor", "name": "Cat Stevens" });
+    assert_eq!(
+        people,
+        [
+            ("Cat", None, None),
+            ("Fay", Some("Covering for Cat Stevens"), Some(&covering)),
+        ],
+        "{shown}"
+    );
+    assert_eq!(shown["notPagedCodes"], json!([]));
+
+    let test = json!({ "onCallDutyPolicyId": policy });
+    ask(&w, "/on-call-test-page/page-policy", test).await?;
+    on_their_way::finish().await;
+    let mut paged = w.mail.people();
+    paged.sort();
+    assert_eq!(paged, ["cat", "fay"]);
+    Ok(())
+}
+
 fn code_of(why: &Value) -> String {
     why["code"].to_string()
 }

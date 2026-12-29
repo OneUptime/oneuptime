@@ -1,8 +1,9 @@
 //! AWS Security Hub's `GetFindings` (`AwsSecurityHubClient.ts`,
 //! <https://docs.aws.amazon.com/securityhub/1.0/APIReference/API_GetFindings.html>): `POST
-//! /findings` of the Region's endpoint, signed with the connection's access key, a hundred findings
-//! a page at most.
+//! /findings` of the Region's endpoint, signed with the keys the connection signed in with, a
+//! hundred findings a page at most.
 
+use crate::aws_sign_in::{is_of_the_clock, AwsKeys};
 use crate::redaction::{redact_text, safe_body, scrub};
 use crate::transport::{quoted, ConnectorTransport, HttpRequest, HttpResponse};
 use crate::{iso, ConnectorError, FetchWindow};
@@ -39,12 +40,8 @@ const SIGNATURE_CODES: [&str; 12] = [
     "InvalidAccessKeyId",
 ];
 
-/// What AWS writes of a signature it refused for its time, under the code of a wrong secret too.
-const CLOCK_WORDS: [&str; 3] = [
-    "signature expired",
-    "signature not yet current",
-    "difference between the request time and the current time is too large",
-];
+/// The code of a signature refused for its time: another key would be refused as well.
+pub(super) const CLOCK_CODES: [&str; 2] = ["RequestExpired", "RequestTimeTooSkewed"];
 
 /// What AWS writes for each code where it gives no code, as a refused signature's answer often
 /// does. In order: the words of an expired token begin as an unknown one's do.
@@ -76,11 +73,16 @@ const CODES_BY_WORDS: [(&str, &str); 7] = [
     ),
 ];
 
-/// An access key, with the token of a temporary one.
-pub(super) struct AccessKey {
-    pub id: String,
-    pub secret: String,
-    pub session_token: String,
+/// Whose keys sign the requests: what a refusal most likely means depends on it, and whether a
+/// project may read what AWS answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SignedBy {
+    /// The connection's own access key.
+    AccessKey,
+    /// The IAM role the connection signed in to.
+    Role,
+    /// This server's own AWS identity.
+    Server,
 }
 
 /// A page of findings, and what asks for the next one.
@@ -91,7 +93,8 @@ pub(super) struct Page {
 
 pub(super) struct SecurityHubClient {
     region: String,
-    key: AccessKey,
+    keys: AwsKeys,
+    signed_by: SignedBy,
     transport: Arc<dyn ConnectorTransport>,
     timeout: Duration,
     request_count: AtomicU64,
@@ -101,6 +104,7 @@ impl fmt::Debug for SecurityHubClient {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SecurityHubClient")
             .field("region", &self.region)
+            .field("signed_by", &self.signed_by)
             .finish_non_exhaustive()
     }
 }
@@ -132,12 +136,11 @@ fn code_of(response: &HttpResponse) -> Option<String> {
                 .find(|value| !value.is_empty())
         })
     };
-    let words = of_body(&["message", "Message"])
-        .unwrap_or_else(|| response.body_text.clone())
-        .to_lowercase();
-    if CLOCK_WORDS.iter().any(|said| words.contains(said)) {
+    let words = of_body(&["message", "Message"]).unwrap_or_else(|| response.body_text.clone());
+    if is_of_the_clock(&words) {
         return Some("RequestTimeTooSkewed".to_owned());
     }
+    let words = words.to_lowercase();
     let declared = response
         .header("x-amzn-errortype")
         .map(str::to_owned)
@@ -156,11 +159,19 @@ fn code_of(response: &HttpResponse) -> Option<String> {
 }
 
 /// What a refusal most likely means.
-fn hint(status: u16, code: &str) -> &'static str {
+fn hint(status: u16, code: &str, signed_by: SignedBy) -> &'static str {
+    let is_keys = SIGNATURE_CODES.contains(&code) && !CLOCK_CODES.contains(&code)
+        || status == 401 && code.is_empty();
+    match (signed_by, code) {
+        (SignedBy::Role, _) if is_keys => return "AWS does not take the IAM role's session in this Region, which may not be enabled for the role's account.",
+        (SignedBy::Server, _) if is_keys => return "AWS does not take this server's own credentials in this Region.",
+        (SignedBy::Role | SignedBy::Server, "") if status == 403 => return "AWS refused the request without naming an error code. Check that the identity is allowed securityhub:GetFindings.",
+        _ => {}
+    }
     match code {
         "UnrecognizedClientException" | "InvalidClientTokenId" | "InvalidAccessKeyId" => "AWS does not recognize the Access key ID (or the session token sent with it). Check the id; for temporary credentials paste the matching session token, and for a long-lived AKIA key leave the session token empty.",
         "ExpiredTokenException" | "ExpiredToken" => "The temporary credentials have expired. Issue new credentials with STS and update the connection, or use a long-lived access key.",
-        "RequestExpired" | "RequestTimeTooSkewed" => "AWS rejected the request time; the OneUptime server clock is more than 5 minutes off. Fix NTP on the app and worker hosts.",
+        code if CLOCK_CODES.contains(&code) => "AWS rejected the request time; the OneUptime server clock is more than 5 minutes off. Fix NTP on the app and worker hosts.",
         "InvalidAccessException" => "Security Hub is not enabled for this account in this Region, or the account is not a Security Hub administrator here. Enable Security Hub in the Region, or point the connection at the administrator account's home Region.",
         "AccessDeniedException" => "AWS verified the signature, but the IAM identity is not allowed to call securityhub:GetFindings. Attach a policy that allows securityhub:GetFindings (for example the AWSSecurityHubReadOnlyAccess managed policy) to the user or role.",
         "LimitExceededException" | "ThrottlingException" => "Security Hub is throttling GetFindings (3 requests per second per account and Region); the next poll retries.",
@@ -186,13 +197,15 @@ fn host_of(region: &str) -> String {
 impl SecurityHubClient {
     pub(super) fn new(
         region: String,
-        key: AccessKey,
+        keys: AwsKeys,
+        signed_by: SignedBy,
         transport: Arc<dyn ConnectorTransport>,
         timeout: Duration,
     ) -> Self {
         Self {
             region,
-            key,
+            keys,
+            signed_by,
             transport,
             timeout,
             request_count: AtomicU64::new(0),
@@ -203,8 +216,18 @@ impl SecurityHubClient {
         self.request_count.load(Ordering::Relaxed)
     }
 
+    /// What its requests are signed with.
+    pub(super) fn keys(&self) -> &AwsKeys {
+        &self.keys
+    }
+
+    /// Signs what it asks from now on with `keys`.
+    pub(super) fn sign_with(&mut self, keys: AwsKeys) {
+        self.keys = keys;
+    }
+
     fn secrets(&self) -> [&str; 2] {
-        [&self.key.secret, &self.key.session_token]
+        [&self.keys.secret_access_key, &self.keys.session_token]
     }
 
     /// A page of the findings created in `window`, oldest first: the first one, or the one `next`
@@ -237,9 +260,9 @@ impl SecurityHubClient {
             query: &[],
             headers: &[("Content-Type", "application/json")],
             body: body.as_bytes(),
-            access_key_id: &self.key.id,
-            secret_access_key: &self.key.secret,
-            session_token: Some(&self.key.session_token),
+            access_key_id: &self.keys.access_key_id,
+            secret_access_key: &self.keys.secret_access_key,
+            session_token: Some(&self.keys.session_token),
             region: &self.region,
             service: "securityhub",
             now: Utc::now(),
@@ -281,16 +304,28 @@ impl SecurityHubClient {
             none if none.is_empty() => "(empty response body)".to_owned(),
             body => body,
         };
-        let hint = match hint(response.status, code.as_deref().unwrap_or("")) {
+        let hint = match hint(
+            response.status,
+            code.as_deref().unwrap_or(""),
+            self.signed_by,
+        ) {
             "" => String::new(),
             hint => format!(" — {hint}"),
         };
-        let error = ConnectorError::new(format!(
-            "{STEP} failed (HTTP {}): {}{hint}",
-            response.status,
-            quoted(&body)
-        ))
-        .with_status(response.status);
+        let said = if self.signed_by == SignedBy::Server {
+            // It names the role and the account the server runs as, which are its operator's.
+            tracing::warn!(
+                region = %self.region,
+                status = response.status,
+                "AWS Security Hub refused a request signed as this server: {body}"
+            );
+            let code = code.as_deref().unwrap_or("no error code");
+            format!("(HTTP {}, {code})", response.status)
+        } else {
+            format!("(HTTP {}): {}", response.status, quoted(&body))
+        };
+        let error =
+            ConnectorError::new(format!("{STEP} failed {said}{hint}")).with_status(response.status);
         match code {
             Some(code) => error.with_code(code),
             None => error,

@@ -62,6 +62,9 @@ interface NativeSubscription {
 interface PageAlarmNativeModule {
   prepareChannels: () => Promise<void>;
   readPageSound: (criticalChannelId: string) => Promise<PageSound | null>;
+  readRingsUntilAnswered: () => Promise<boolean | null>;
+  setRingsUntilAnswered: (isOn: boolean) => Promise<void>;
+  appIsUsed: () => Promise<void>;
   addListener: (eventName: string, listener: () => void) => NativeSubscription;
 }
 
@@ -82,6 +85,29 @@ export async function readPageSound(
   criticalChannelId: string,
 ): Promise<PageSound | null> {
   return (await nativeModule?.readPageSound(criticalChannelId)) ?? null;
+}
+
+/*
+ * Whether a critical page rings on this phone until somebody answers it,
+ * instead of once. The native module keeps the choice, since a page that
+ * arrives while the app is closed has to find it. Null where there is no
+ * such choice: outside Android, and on Android 7.
+ */
+export async function readRingsUntilAnswered(): Promise<boolean | null> {
+  return (await nativeModule?.readRingsUntilAnswered()) ?? null;
+}
+
+export async function saveRingsUntilAnswered(isOn: boolean): Promise<void> {
+  await nativeModule?.setRingsUntilAnswered(isOn);
+}
+
+/*
+ * Somebody opened the app, touched it or typed in it (auth/userActivity).
+ * That answers a page which still rings: it goes quiet, and stays in the
+ * notification shade.
+ */
+export async function noteAppIsUsed(): Promise<void> {
+  await nativeModule?.appIsUsed();
 }
 
 /*

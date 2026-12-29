@@ -76,6 +76,29 @@ jest.mock(
   },
 );
 
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/Network/NetworkSummaryApi",
+  () => {
+    return {
+      __esModule: true,
+      // A site with devices only.
+      fetchSiteMonitorHealth: async (): Promise<unknown> => {
+        return {
+          monitorStats: {
+            total: 0,
+            healthy: 0,
+            down: 0,
+            degraded: 0,
+            unknown: 0,
+          },
+          notOperational: [],
+          isTruncated: false,
+        };
+      },
+    };
+  },
+);
+
 import SiteStatusHero from "../../../../App/FeatureSet/Dashboard/src/Components/NetworkSite/SiteStatusHero";
 import MonitorStatus from "../../../Models/DatabaseModels/MonitorStatus";
 import NetworkSite from "../../../Models/DatabaseModels/NetworkSite";

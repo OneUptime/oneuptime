@@ -14,7 +14,7 @@ Hem är den första sidan du ser i ett projekt. Den visar med en blick om något
 Öppna **Hem** i fältet högst upp, eller tryck `g` och sedan `h` var du än är. Hem är översikten över ditt projekt, en enda sida utan sidomeny. Uppifrån och ned visar den:
 
 1. En sökruta, med **Deklarera incident** och **Skapa** bredvid.
-2. En rad som säger om något är fel, ovanför fem siffror som räknar det som behöver uppmärksamhet.
+2. En remsa som säger om något är fel, med fem siffror som räknar det som behöver uppmärksamhet.
 3. **Välkommen till OneUptime 👋**, en checklista för ett nytt projekt, tills den är klar, och sedan **Mer att konfigurera** så länge något återstår.
 4. **Kräver uppmärksamhet**, varje problem som är öppet just nu, med namn.
 5. **Ditt projekt**, vad projektet består av, och **Kommande underhåll** när något underhåll är schemalagt.
@@ -28,13 +28,13 @@ Sökrutan öppnar sökningen, precis som `Mod` + `K`: skriv namnet på vilken si
 
 ### Rubriken
 
-Raden högst upp nämner det mest brådskande som är öppet, i en färg som passar:
+Remsan högst upp säger med ord hur läget är. Det mest brådskande som är öppet avgör, och ger remsan dess färg:
 
 | När | Hem visar |
 | --- | --- |
-| En incident är öppen | Hur många incidenter som är aktiva, i rött |
-| Ingen incident är öppen, men det finns öppna larm, monitorer som inte fungerar eller SLO:er i riskzonen | Hur många problem som kräver uppmärksamhet, i orange |
-| Inget är fel och ett underhåll pågår | Hur många underhållshändelser som pågår |
+| En incident är öppen | **Dina användare påverkas**, i rött |
+| Ingen incident är öppen, men det finns öppna larm, monitorer som inte fungerar eller SLO:er i riskzonen | **Något kräver uppmärksamhet**, i orange |
+| Inget är fel och ett underhåll pågår | **Underhåll pågår** |
 | Monitorer körs och inget är öppet | **Alla system fungerar** |
 | Projektet har inga monitorer ännu | **Inget övervakas ännu** |
 
@@ -44,17 +44,17 @@ Så länge inget övervakas ännu slutar raden med knappen **Skapa din första m
 
 ### De fem siffrorna
 
-Varje siffra räknar något, säger om det behöver dig och öppnar listan bakom den, i den produkt som listan hör till.
+Bredvid rubriken räknar varje siffra något och öppnar listan bakom den, i den produkt som listan hör till. En siffra över noll är färgad, och en nolla är grå.
 
-| Siffra | Vad den räknar | När siffran är noll | Öppnar |
-| --- | --- | --- | --- |
-| **Aktiva incidenter** | Incidenter som inte är lösta | **Allt är i sin ordning** | **Incidenter → Aktiva incidenter** |
-| **Aktiva larm** | Larm som inte är lösta | **Allt är i sin ordning** | **Larm → Aktiva larm** |
-| **Icke-operativa monitorer** | Monitorer vars status inte är en fungerande status. Arkiverade monitorer, och monitorer med avstängd övervakning, räknas inte. | **Alla fungerar** | **Monitorer → Ej operativ** |
-| **Pågående underhåll** | Underhållshändelser som pågår | **Inget pågår** | **Schemalagt underhåll → Pågående underhållshändelser** |
-| **SLO:er i riskzonen** | Påslagna SLO:er som är i riskzonen eller har förbrukat sin felbudget | **Budgetarna är friska** | **SLOs** |
+| Siffra | Vad den räknar | Öppnar |
+| --- | --- | --- |
+| **Aktiva incidenter** | Incidenter som inte är lösta | **Incidenter → Aktiva incidenter** |
+| **Aktiva larm** | Larm som inte är lösta | **Larm → Aktiva larm** |
+| **Icke-operativa monitorer** | Monitorer vars status inte är en fungerande status. Arkiverade monitorer, och monitorer med avstängd övervakning, räknas inte. | **Monitorer → Ej operativ** |
+| **Pågående underhåll** | Underhållshändelser som pågår | **Schemalagt underhåll → Pågående underhållshändelser** |
+| **SLO:er i riskzonen** | Påslagna SLO:er som är i riskzonen eller har förbrukat sin felbudget | **SLOs** |
 
-En siffra över noll visar **Kräver uppmärksamhet**, eller **Pågår** och **Budgeten förbrukas** för underhåll och SLO:er. Så länge en SLO är i riskzonen öppnar **SLO:er i riskzonen** listan **SLOs**, filtrerad på just dem. Ett projekt utan monitorer ser **Inga monitorer ännu**, och ett utan SLO:er ser **Inga SLO:er ännu**: ett tomt projekt är inte detsamma som ett friskt. De två siffrorna öppnar då listorna **Monitorer** och **SLOs**, där du skapar en.
+Så länge en SLO är i riskzonen öppnar **SLO:er i riskzonen** listan **SLOs**, filtrerad på just dem. Ett projekt utan monitorer ser **Inga monitorer ännu**, och ett utan SLO:er ser **Inga SLO:er ännu**: ett tomt projekt är inte detsamma som ett friskt. De två siffrorna öppnar då listorna **Monitorer** och **SLOs**, där du skapar en.
 
 ### Filtrera Hem efter ägare
 
@@ -62,7 +62,7 @@ När flera team delar ett projekt begränsar chippet **Ägare** ovanför rubrike
 
 Så länge filtret används räknar rubriken, de fem siffrorna, **Kräver uppmärksamhet** och **Kommande underhåll** bara det som matchar, och raden under rubriken säger det. De uppdateras fortfarande när något ändras, även när någon lägger till en ägare på en incident eller ett larm, eller tar bort en. Varje siffra och **Visa alla** öppnar sin lista med samma chipp **Ägare**, så listan visar det som Hem räknade. När inget öppet matchar står det i rubriken **Inget öppet matchar ägarfiltret**. **Ditt projekt** och **Utforska OneUptime** visar fortfarande hela projektet, liksom antalet monitorer och SLO:er som skiljer ett tomt projekt från ett friskt. Säkerhetsärenden, playbook-körningar, dataproblem, undantag och AI-insikter har inga ägare, så **Kräver uppmärksamhet** utelämnar dem så länge filtret används, och **Inställning** också. Filtret visar dig aldrig mer än du kunde se tidigare: en privat incident visas fortfarande bara för dem som får se den.
 
-Filtret sparas i sidans adress: spara Hem med filtret som bokmärke, dela det, eller öppna en lista därifrån och gå tillbaka, och filtret finns kvar. **Rensa alla** visar hela projektet igen, och annars öppnas Hem alltid med hela projektet. Chippet erbjuds till dem som får se vem som äger incidenter, larm, monitorer, schemalagt underhåll och SLO:er. För alla andra har Hem inget chipp, och en länk till Hem med ett filter visar hela projektet.
+Filtret sparas i sidans adress: spara Hem med filtret som bokmärke, dela det, eller öppna en lista därifrån och gå tillbaka, och filtret finns kvar. Hem kommer också ihåg det åt dig: det är fortfarande satt nästa gång du öppnar Hem. **Rensa alla** visar hela projektet igen. Chippet erbjuds till dem som får se vem som äger incidenter, larm, monitorer, schemalagt underhåll och SLO:er. För alla andra har Hem inget chipp, och en länk till Hem med ett filter visar hela projektet.
 
 ### Välkomstchecklistan
 
@@ -115,6 +115,8 @@ När checklistan är klar tar **Mer att konfigurera** dess plats under rubriken,
 
 **Kräver uppmärksamhet** listar med namn det som siffrorna räknar: de öppna incidenterna, de öppna larmen, monitorerna som inte fungerar, SLO:erna i riskzonen och underhållet som pågår, det mest brådskande först. För de produkter som ditt projekt använder listar den också de öppna säkerhetsärendena, playbook-körningarna som väntar på godkännande, de öppna problemen med datasäkerhet och dataobserverbarhet, de olösta undantagen och de nya AI-insikterna. Varje rad visar sin allvarlighetsgrad eller status, säger när en incident eller larm började och när ett underhåll slutar, och öppnar posten. Varje typ visar upp till fem, med **Visa alla** för resten, som öppnar samma lista som dess siffra. När inget är öppet står det **Inget kräver din uppmärksamhet**.
 
+Bland incidenterna och larmen kommer det som ingen har bekräftat än först, i fetstil, som ett oläst mejl. Så snart någon tar hand om det blir raden diskret. Raderna för incidenter, larm, monitorer, SLO:er och underhåll säger också vem som äger dem, eller **Ingen ägare**. **För dig** markerar det du ska titta på: du eller ett av dina team äger det, du har en roll i det, eller du har jour för en jourpolicy som det larmar.
+
 ### Inställningarnas hälsa
 
 När något i projektets inställningar skulle hindra att folk får veta, slutar **Kräver uppmärksamhet** med **Inställning**: hur många saker som behöver en titt. Den öppnar **Inställningarnas hälsa**, som börjar med en rad i färgen för det allvarligaste fyndet: hur många problem som skulle hindra att folk får veta, hur många saker som är värda att åtgärda, eller **Inget att åtgärda**. Under den listar sidan vad som är felinställt, det allvarligaste först, under **Larm kommer inte fram**, **Värt att åtgärda** och **Förslag**: en monitor som inte larmar någon, en jourpolicy som ingenting kör, en person som inte kan larmas, sms avstängt, ett jourschema utan någon i jour, en statussida som inte visar någon monitor, en anpassad domän vars SSL-certifikat inte kunde utfärdas, en intagningsnyckel som inga data har kommit in med. Varje fynd säger i en mening vad som är fel, med namnen på era monitorer, policyer och personer i fetstil, de monitorer eller policyer som fyndet rör efter **Påverkar**, och direkt under det knappen som öppnar åtgärden. Två går att åtgärda direkt där, när en dialog har sagt exakt vad som ändras: **Slå på SMS** (eller telefonsamtal, WhatsApp eller Telegram) för den som får slå på det, och **Skapa jourregel**, som larmar den jourpolicy du väljer för en monitor som inte larmade någon. En monitors fynd är de avbrott som dess kort **När den går ner** nämner, och en jourpolicy som ingenting kör, eller en anpassad domän som inte öppnar sin statussida, säger det också högst upp på policyns eller statussidans egen sida. Varje ägare som e-postmeddelandet om skapandet enligt kortet aldrig når är också ett fynd som är värt att åtgärda, med samma sida för att rätta till det. Ett projekts egen Twilio-konfiguration eller e-postserver vars meddelanden misslyckas är ett fynd om att larm inte kommer fram, med sedan när det misslyckas och, för Projektägare och Projektadministratörer, vad Twilio eller e-postservern svarade under **Detaljer**: **Öppna Twilio-konfiguration** eller **Öppna Anpassade SMTP-konfigurationer** öppnar dess tabell. En Slack- eller Microsoft Teams-anslutning som avvisar OneUptimes inlägg, till exempel en app som har avinstallerats från Slack, är ett fynd om att larm inte kommer fram, och en aviseringsregel vars kanal avvisar dess inlägg, till exempel en arkiverad kanal, är värd att åtgärda: var och en anger sedan när och, för den som får läsa anslutningen eller regeln, vad Slack eller Microsoft Teams svarade under **Detaljer**. **Anslut igen** öppnar arbetsytans sida, och **Öppna aviseringsregler** projektets aviseringsregler. En värd, ett Kubernetes-kluster eller en Docker-värd som rapporterar till OneUptime utan att någon monitor larmar på den är ett eget förslag: **Lägg till monitorer** öppnar dess **Rekommendationer**, där de rekommenderade monitorerna skapas för den, eller för alla av samma slag på en gång. Ett fynd som ert team medvetet låter vara kan döljas med en motivering, för alla, och återställas från **Avfärdad**. Sök hittar sidan som **Inställningarnas hälsa**, och Fråga AI svarar på ”är mina inställningar okej?” utifrån den.
@@ -148,7 +150,7 @@ Två fält löper över toppen av varje sida.
 | Var | Vad som finns där |
 | --- | --- |
 | Uppe till vänster | Projektväljaren: växla till ett annat av dina projekt, eller skapa ett nytt. |
-| Uppe till höger | **Sök** och **Fråga AI**, aviseringsklockan med [det som väntar på dig](#vad-klockan-räknar), **Hjälp**, och din bild, som öppnar menyn för ditt [konto](/docs/introduction/your-account). |
+| Uppe till höger | **Sök** och **Fråga AI**, **Har jour** medan du har jour, aviseringsklockan med [det som väntar på dig](#vad-klockan-räknar), **Hjälp**, och din bild, som öppnar menyn för ditt [konto](/docs/introduction/your-account). |
 | Under dem | **Hem** och **Produkter** till vänster, **Användarinställningar** till höger: hur OneUptime når dig i det här projektet. |
 
 **Hjälp** börjar med det som hjälper dig att lära dig: **Snabbstart**, **Så fungerar OneUptime**, **Ordlista** och den här dokumentationen (**Dokumentation**). Under dem finns listan **Kortkommandon** och support via e-post och på Slack. På en surfplatta eller i ett smalt fönster utelämnas **Fråga AI** för att spara plats: den finns bland åtgärderna i **Sök**. På en telefon flyttar **Sök** och **Hjälp** högst upp i menyknappens lista, **Hjälp** direkt under **Sök**; klockan och din bild finns kvar.
@@ -167,7 +169,7 @@ Klockan räknar de incidenter, larm och episoder som ingen har bekräftat än, i
 
 Tryck på klockan för att se vad som ligger bakom siffran: **Väntar på dig**, sedan **Väntar på andra**. Varje rad öppnar listan med exakt det den räknade, i alla dina projekt: **Aktiva incidenter**, **Aktiva larm** eller listan över deras episoder. Där ligger **Alla**, **Inte bekräftad**, **Väntar på dig** och **Väntar på andra** ett klick från varandra. Det som någon bekräftar lämnar klockan inom några sekunder, och ligger kvar på sin lista tills det är löst.
 
-Klockan har också jourpolicyerna du har jour i, dina väntande inbjudningar och, under **I det här projektet**, det som är öppet i produkterna du använder, som olösta undantag. Inget av detta ingår i den röda siffran.
+Klockan har också dina väntande inbjudningar och, under **I det här projektet**, det som är öppet i produkterna du använder, som olösta undantag. Inget av detta ingår i den röda siffran.
 
 ### Sidor och listor
 
@@ -175,6 +177,7 @@ Ovanför varje sidas rubrik visar ett spår som *Projekt › Docker › Inställ
 
 - **Listor håller sig själva aktuella.** När en incident, ett larm, en monitor eller en underhållshändelse skapas, ändras eller tas bort någonstans visar listorna över incidenter, larm, episoder, monitorer och underhållshändelser det inom några sekunder, utan omladdning, och det gör även antalen bredvid dem i sidomenyerna. Klockans antal, och listorna **Aktiva incidenter**, **Aktiva larm**, **Aktiva incidentepisoder** och **Aktiva larmepisoder**, följer alla projekt du är med i, inte bara det som är öppet. Medan du är mitt i något på en lista, till exempel med rader markerade eller en dialogruta öppen, väntar den och kommer i kapp när du är klar.
 - **På en telefon fälls filterchippen ihop** bakom **Filter**, så att listan börjar högre upp. Chippen du har satt syns fortfarande, med **Rensa alla**. Tryck på **Filter** för att se alla chipp, och igen för att fälla ihop dem.
+- **Listor kommer ihåg dina filter.** Hem och listorna över incidenter, larm, deras episoder, monitorer, jourpolicyer, jourscheman och inkommande samtalspolicyer öppnas med de filter du senast satte på dem, egna för varje projekt. Chippen visar vad som är satt, och **Rensa alla** rensar det även till nästa gång. En länk som sätter egna filter visar dem och lämnar dina som de var. De sparas i den här webbläsaren tills du loggar ut. En sökning sparas inte.
 - **Jag** och **Mina team** kommer först i filtret **Ägare** i varje lista med ägare, som incidenter, larm, monitorer och jourpolicyer: **Jag** hittar det du äger, och **Mina team** det som teamen du är medlem i äger. En länk eller en sparad vy behåller dem som de är, så den som öppnar den ser sitt eget, och **Mina team** följer dig när du går med i och lämnar team. Så länge du inte är med i något team erbjuds inte **Mina team**.
 - **Kolumner**, i menyn **⋯** på en lista, väljer vilka kolumner listan visar och i vilken ordning, och sparar dem åt dig i den här webbläsaren. En Projektägare eller en Projektadministratör kan också kryssa i **Visa de här kolumnerna för alla i det här projektet** där: alla som inte har valt egna kolumner för listan ser de här, och **Återställ till projektets standard** sätter tillbaka dina egna till dem.
 - **Kompakta rader**, i samma meny, gör raderna i alla listor lägre, så att en lång lista visar ungefär en femtedel fler av dem. Valet sparas i den här webbläsaren.

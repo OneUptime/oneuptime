@@ -195,7 +195,8 @@ describe("the site Overview hero", () => {
       "<WordsWithInfoTooltip text={translator.translateText(props.title) || props.title} label={props.title} description={props.description} />",
     );
     expect(code).not.toContain("<InfoTooltip");
-    expect(countTag(code, "SiteHeroTileTitle")).toBe(7);
+    // Seven, and Monitors at a site that has any (#22009).
+    expect(countTag(code, "SiteHeroTileTitle")).toBe(8);
     expect(code).not.toContain(
       '<div className="text-sm font-medium text-gray-500">',
     );
@@ -207,6 +208,7 @@ describe("the site Overview hero", () => {
     ['title={translator.translateTemplate("Uptime ({{hours}}h)"', "uptime24h"],
     ['title={translator.translateTemplate("Uptime ({{days}}d)"', "uptime30d"],
     ['title="Devices"', "devices"],
+    ['title="Monitors"', "monitors"],
     ['title="Child Sites"', "childSites"],
     ['title="Discovered Devices"', "endpoints"],
   ] as Array<[string, NetworkSiteMetric]>)(
@@ -239,7 +241,7 @@ describe("the site Overview hero", () => {
     expect(element(code, '<SiteHeroTileTitle title="Site Type"')).not.toContain(
       "description=",
     );
-    expect(count(code, `description={${SITE_RECORD}.`)).toBe(6);
+    expect(count(code, `description={${SITE_RECORD}.`)).toBe(7);
   });
 });
 

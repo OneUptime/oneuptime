@@ -97,7 +97,7 @@ A device's details â€” its name, description, role, site, labels and addresses â
 | --- | --- | --- |
 | Hostname | The IP address or hostname the probe pings, and walks over SNMP once the device has credentials. | Yes |
 | Name | A friendly name, such as core-switch-01. Leave it empty and the device is named after its hostname. The API does the same: a device created with no name is named after its hostname. | No |
-| Site | The [Network Site](/docs/monitor/network-sites) the device is in. The site's health rolls up from its devices, and a site with a default probe fills in the probe below. | No |
+| Site | The [Network Site](/docs/monitor/network-sites) the device is in. The site's health rolls up from its devices and monitors, and a site with a default probe fills in the probe below. | No |
 | Probe | The probe that pings this device, walks it over SNMP when it has credentials, and receives its traps, syslog and [flow records](/docs/monitor/network-traffic). It must reach the device directly: a probe on the public internet cannot reach a private address. | Yes |
 
 **Probe** fills itself in where it can: a project with exactly one custom probe starts on that one, and picking a site replaces it with the [site's default probe](/docs/monitor/network-sites#monitoring-defaults). It never overwrites a probe you picked yourself. Set a default probe on your sites and a device can be added by its address alone. With no probe of its own, a project is told so under the field: **Add a probe** beside it opens the Overview's dialog in a new tab, so the form stays as you left it, and the project's own probes come first in the list, under **Your probes**.
@@ -180,6 +180,26 @@ A probe that cannot send pings connects to TCP port `80` of the device instead. 
 Usable credentials are a v1 or v2c set with a community string, or a v3 set with a username, found through the [credential chain](#snmp-credentials-and-credential-profiles). An empty set is skipped, so a device is never walked with a guessed default community.
 
 Packet loss reuses the [Ping monitor](/docs/monitor/ping-monitor)'s series, so it reads the same across the product. Round-trip time has a series of its own, `oneuptime.monitor.ping.round.trip.time`, because on a network device the plain response time is the SNMP walk's. The device's **Metrics** page charts interface utilization and health OIDs; the round-trip time of the last hour is drawn in the device's drawer on the map.
+
+### Charting devices by site
+
+Every metric of a device, also of its ports, its OIDs and its SNMP tables, carries these attributes:
+
+| Attribute | What it names |
+| --- | --- |
+| `networkDeviceId`, `deviceName` | The device |
+| `probeId` | The probe that polled it |
+| `siteId`, `siteName` | The [site](/docs/monitor/network-sites) the device is at |
+| `siteCode` | The code of that site, when it has one |
+
+So one chart can compare your sites, and a site you add later joins it by itself. Choose `siteName` under **Group by** in the [Metrics explorer](/docs/telemetry/metrics-explorer) or in a dashboard's chart, or write it in [PromQL](/docs/telemetry/promql):
+
+```text title="PromQL"
+# Average round-trip time of each site's devices
+avg by (siteName) (oneuptime_monitor_ping_round_trip_time)
+```
+
+A device you move counts at its new site from its next poll on, and a site you rename goes on as a new line under its new name. `siteId` stays the same, so filter by it where a name may change. A device at no site has none of the three.
 
 ### "SNMP failing" is not "Down"
 

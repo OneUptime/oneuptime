@@ -10,6 +10,7 @@ import { PeopleChip } from "./PeopleList";
 import { getHandDrawnButtonStateClassName } from "../Button/ButtonStates";
 import PeopleSearchPopup, {
   PEOPLE_SEARCH_POPUP_MAX_HEIGHT_PX,
+  PEOPLE_SEARCH_POPUP_MAX_WIDTH_PX,
   PEOPLE_SEARCH_POPUP_WIDTH_PX,
 } from "./PeopleSearchPopup";
 import {
@@ -50,7 +51,8 @@ import { ErrorInSentence } from "../ErrorMessage/ErrorSentence";
  *
  * The button comes first and the chips after it, so the button - and the
  * list hanging from it - stays where it is while picks are added: the next
- * row to click never moves out from under the pointer.
+ * row to click never moves out from under the pointer. The list is as wide
+ * as the field (#14304).
  *
  * Controlled: the value is the picks as ids per kind, and every change is
  * the whole new value. Used as a form field (FormFieldSchemaType.PeoplePicker,
@@ -153,9 +155,14 @@ const PeoplePicker: FunctionComponent<ComponentProps> = (
   const { translateString } = useTranslateValue();
   const errorId: string = `${useId()}-people-picker-error`;
 
+  const fieldRef: React.MutableRefObject<HTMLDivElement | null> =
+    useRef<HTMLDivElement | null>(null);
+
   const popup: AnchoredFieldPopup = useAnchoredFieldPopup({
     popupMaxHeight: PEOPLE_SEARCH_POPUP_MAX_HEIGHT_PX,
     popupWidth: PEOPLE_SEARCH_POPUP_WIDTH_PX,
+    popupMaxWidth: PEOPLE_SEARCH_POPUP_MAX_WIDTH_PX,
+    fieldRef: fieldRef,
   });
 
   const lookup: PeopleOptionsLookup = usePeopleOptions({
@@ -427,7 +434,7 @@ const PeoplePicker: FunctionComponent<ComponentProps> = (
   }
 
   return (
-    <div data-testid={props.dataTestId || "people-picker"}>
+    <div ref={fieldRef} data-testid={props.dataTestId || "people-picker"}>
       <div
         role="group"
         aria-labelledby={props.ariaLabelledby}

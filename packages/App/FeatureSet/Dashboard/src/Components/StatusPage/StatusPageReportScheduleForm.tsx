@@ -12,17 +12,18 @@ import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchem
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import { getAdvancedFormSection } from "Common/UI/Components/Forms/Utils/AdvancedFormSection";
 import TimezoneUtil from "Common/UI/Utils/Timezone";
+import StatusPageReportScheduleUtil, {
+  StatusPageReportScheduleFacts,
+} from "Common/Utils/StatusPage/ReportSchedule";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement } from "react";
 import {
   getReportPeriodDates,
-  getReportScheduleFacts,
   pickReportColumns,
   REPORT_PERIOD_TYPE_OPTIONS,
   REPORT_SCHEDULE_PREVIEW_TEST_ID,
   ReportScheduleColumns,
-  ReportScheduleFacts,
   StatusPageReportsCopy,
 } from "./StatusPageReportsCopy";
 
@@ -67,10 +68,11 @@ export const ReportSchedulePreview: FunctionComponent<
   ReportSchedulePreviewProps
 > = (props: ReportSchedulePreviewProps): ReactElement => {
   const translator: Translator = useTranslator();
-  const facts: ReportScheduleFacts = getReportScheduleFacts({
-    columns: props.columns,
-    isDraft: true,
-  });
+  const facts: StatusPageReportScheduleFacts =
+    StatusPageReportScheduleUtil.getFacts({
+      columns: props.columns,
+      isDraft: true,
+    });
 
   return (
     <div

@@ -13,7 +13,7 @@ const DESCRIPTION: &str = "| Region | Status |\n| --- | --- |\n| EU | `down` |\n
     * [x] Page the on-call\n* [ ] Write the postmortem";
 
 /// The colour `styles` give `property`, the first of them that does: red, green and blue.
-fn color(styles: &str, property: &str) -> Option<[f64; 3]> {
+pub(crate) fn color(styles: &str, property: &str) -> Option<[f64; 3]> {
     let value = styles.split(';').find_map(|style| {
         let (name, value) = style.split_once(':')?;
         (name.trim() == property).then_some(value.trim())
@@ -24,7 +24,7 @@ fn color(styles: &str, property: &str) -> Option<[f64; 3]> {
 
 /// How well text of one colour reads on the other (the contrast ratio of the Web Content
 /// Accessibility Guidelines, which ask for 4.5): 1 when they are the same colour.
-fn contrast(one: [f64; 3], other: [f64; 3]) -> f64 {
+pub(crate) fn contrast(one: [f64; 3], other: [f64; 3]) -> f64 {
     let luminance = |color: [f64; 3]| {
         let [red, green, blue] = color.map(|part| {
             if part <= 0.04045 {

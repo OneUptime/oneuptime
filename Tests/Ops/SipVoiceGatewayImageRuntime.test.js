@@ -10,9 +10,9 @@
  * chart and Docker Compose start it, beside a stand-in for a SIP PBX on this
  * machine, and checks:
  *
- *   - it runs as uid 1000, the user the chart runs it as, with no node,
- *     nodejs, npm or npx anywhere in it, eSpeak-NG answering, and Piper with
- *     every library it links;
+ *   - it runs as uid 1000, the user the chart runs it as, with no capability,
+ *     as there, and with no node, nodejs, npm or npx anywhere in it, eSpeak-NG
+ *     answering, and Piper with every library it links;
  *   - its own health check passes, and /healthz and /voices say eSpeak-NG
  *     speaks (no Piper voice is mounted);
  *   - a signed call to the stand-in is answered, spoken over G.711 RTP for
@@ -271,6 +271,11 @@ describeRuntime("the SIP Voice Gateway image", () => {
       containerName,
       "--network",
       "host",
+      // As the Helm chart runs it (#17125).
+      "--cap-drop",
+      "ALL",
+      "--security-opt",
+      "no-new-privileges:true",
       "-e",
       `PORT=${port}`,
       "-e",

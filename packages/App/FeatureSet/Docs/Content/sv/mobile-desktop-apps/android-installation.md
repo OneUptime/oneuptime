@@ -110,11 +110,16 @@ Android öppnar sin lista **Åtkomst till Stör ej**. Slå på åtkomsten för O
 
 ### Välj ett larmljud
 Tryck på **Alarm Sound** under reglaget. Förutom telefonens eget ljud erbjuder appen Klaxon, Siren, Digital alarm, Smoke alarm och Rising alarm, som börjar mjukt och blir starkare. Tryck på spela upp bredvid ett ljud för att höra det. Ett kritiskt larm spelas med telefonens larmvolym, så håll den uppskruvad.
+
+### Låt det ringa tills du svarar
+Ett larm spelar sitt ljud en gång. Slå på **Ring Until Answered** under larmljudet så fortsätter det att ringa tills du öppnar eller avfärdar det, i upp till 10 minuter.
 :::
 
 Bara jourlarm ringer igenom, och bara från jourregler satta till **Kritiskt larm**, standardvärdet. En regel satt till **Normal** följer telefonens inställningar oavsett vad reglaget säger, så att du kan väckas av en kritisk incident och larmas tyst för en mindre. Skicka en **Testavisering** med telefonen tystad på samma sätt som på natten, för att höra vad ett larm kommer att göra.
 
 I versioner nyare än 1.8.0 ringer ett kritiskt larm som ett alarm, så du hör det också på en telefon som står på vibration eller tyst. Till och med 1.8.0 ringer det bara igenom Stör ej: uppdatera appen.
+
+Även **Ring Until Answered** kräver en version nyare än 1.8.0. Larmet slutar också ringa när du öppnar eller använder appen eller drar ned aviseringspanelen, och när en annan apps avisering låter. Efter 10 minuter ligger larmet kvar i panelen utan att ringa.
 
 > [!IMPORTANT]
 > En Samsung-telefon spelar inga aviseringsljud alls på **Tyst** eller **Vibrera**, så då ringer inget larm. För en lugn natt låter du den stå på **Ljud** och slår på **Stör ej**, eller ett läge som Sömn, med alarm tillåtna i det. Appens **Settings** säger det medan telefonen står på Tyst eller Vibrera.

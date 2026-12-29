@@ -387,39 +387,59 @@ const getSafeDecimals: (decimals: number) => number = (
 };
 
 /*
+ * The most decimals of a number whose table and column set none, as a Data
+ * Source table's do not: 12 is "12" and a third is "0.3333".
+ */
+export const MOST_UNSET_TABLE_DECIMALS: number = 4;
+
+/*
  * A value rounded to the decimals its cell shows: what the cell writes, and
  * what its thresholds are compared against. A threshold reads the number on
  * screen - "80%" for 79.6 at no decimals is a warning at 80 - and a fraction
  * shown as a percent loses the float noise of its x100 (0.29 x 100 is
  * 28.999999999999996, shown and compared as 29).
  */
-export const roundTableValue: (value: number, decimals: number) => number = (
+export const roundTableValue: (
   value: number,
-  decimals: number,
-): number => {
-  const factor: number = Math.pow(10, getSafeDecimals(decimals));
+  decimals: number | undefined,
+) => number = (value: number, decimals: number | undefined): number => {
+  // Whole already, however large: the arithmetic below would lose its end.
+  if (Number.isInteger(value)) {
+    return value;
+  }
 
-  return Math.round(value * factor) / factor;
+  const factor: number = Math.pow(
+    10,
+    getSafeDecimals(decimals ?? MOST_UNSET_TABLE_DECIMALS),
+  );
+
+  // Plus nothing: a small negative number rounds to 0, not to "-0".
+  return Math.round(value * factor) / factor + 0;
 };
 
 /*
  * A cell's value as the table writes it: rounded to its decimals (never
- * fewer than 0), grouped the browser's way, with its unit.
+ * fewer than 0), grouped the browser's way, with its unit. With no decimals
+ * set it has as many as it needs, up to MOST_UNSET_TABLE_DECIMALS.
  */
 export const formatTableValue: (data: {
   value: number;
-  decimals: number;
+  decimals: number | undefined;
   unit: string | undefined;
 }) => string = (data: {
   value: number;
-  decimals: number;
+  decimals: number | undefined;
   unit: string | undefined;
 }): string => {
-  const safeDecimals: number = getSafeDecimals(data.decimals);
-  const rounded: number = roundTableValue(data.value, safeDecimals);
-  const formatted: string = rounded.toLocaleString(getReaderNumberLocale(), {
-    minimumFractionDigits: safeDecimals,
-    maximumFractionDigits: safeDecimals,
+  const most: number = getSafeDecimals(
+    data.decimals ?? MOST_UNSET_TABLE_DECIMALS,
+  );
+  const formatted: string = roundTableValue(
+    data.value,
+    data.decimals,
+  ).toLocaleString(getReaderNumberLocale(), {
+    minimumFractionDigits: data.decimals === undefined ? 0 : most,
+    maximumFractionDigits: most,
   });
 
   return joinTableValueAndUnit(formatted, data.unit);
