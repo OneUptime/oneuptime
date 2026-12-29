@@ -68,6 +68,7 @@ import {
   SharedNamePill,
   SharedNameValueDetail,
 } from "../Dropdown/SharedNameOptionLines";
+import { holdsSearchWords } from "../../Utils/SearchWords";
 
 /*
  * EntityDropdown is the generalized successor to react-select-based Dropdown.
@@ -1398,14 +1399,8 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
     const matches: (opt: DropdownOption) => boolean = (
       opt: DropdownOption,
     ): boolean => {
-      if (q === "") {
-        return true;
-      }
       // The English finds an entry, and so does what the list shows for it.
-      return (
-        opt.label.toLowerCase().includes(q) ||
-        getOptionText(opt).toLowerCase().includes(q)
-      );
+      return holdsSearchWords([opt.label, getOptionText(opt)], q);
     };
     const seen: Map<string, number> = new Map();
     const out: Array<DropdownOption> = [];

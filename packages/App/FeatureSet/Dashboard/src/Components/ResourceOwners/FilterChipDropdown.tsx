@@ -31,6 +31,10 @@ import {
   Translator,
 } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import {
+  holdsSearchWords,
+  searchForEveryWord,
+} from "Common/UI/Utils/SearchWords";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -313,6 +317,22 @@ const FilterChipDropdown: FunctionComponent<ComponentProps> = (
     [value: string]: FilterChipDropdownOption;
   }>({});
 
+  /*
+   * What the typed words are looked for in: an option as it is written and
+   * as the list shows it, and the line under it (an email).
+   */
+  const getOptionTexts: (
+    option: FilterChipDropdownOption,
+  ) => Array<string | undefined> = (
+    option: FilterChipDropdownOption,
+  ): Array<string | undefined> => {
+    return [
+      option.label,
+      getFilterChipOptionLabel(option, translator),
+      option.sublabel,
+    ];
+  };
+
   // Mirror static options into loadedOptions when not in async mode.
   useEffect(() => {
     if (!isAsync) {
@@ -344,7 +364,16 @@ const FilterChipDropdown: FunctionComponent<ComponentProps> = (
     setIsLoading(true);
 
     const timer: ReturnType<typeof setTimeout> = setTimeout(() => {
-      props.loadOptions!(searchText)
+      searchForEveryWord({
+        searchText: searchText,
+        search: (text: string): Promise<Array<FilterChipDropdownOption>> => {
+          return props.loadOptions!(text);
+        },
+        getTexts: getOptionTexts,
+        getKey: (option: FilterChipDropdownOption): string => {
+          return option.value;
+        },
+      })
         .then((opts: Array<FilterChipDropdownOption>) => {
           if (!cancelled) {
             setLoadedOptions(opts);
@@ -496,17 +525,10 @@ const FilterChipDropdown: FunctionComponent<ComponentProps> = (
       if (isAsync) {
         return loadedOptions;
       }
-      const trimmed: string = searchText.trim().toLowerCase();
-      if (!trimmed) {
-        return loadedOptions;
-      }
-      return loadedOptions.filter((o: FilterChipDropdownOption) => {
-        return (
-          o.label.toLowerCase().includes(trimmed) ||
-          (o.sublabel ? o.sublabel.toLowerCase().includes(trimmed) : false)
-        );
+      return loadedOptions.filter((o: FilterChipDropdownOption): boolean => {
+        return holdsSearchWords(getOptionTexts(o), searchText);
       });
-    }, [isAsync, searchText, loadedOptions]);
+    }, [isAsync, searchText, loadedOptions, translator.language]);
 
   /*
    * Teams or labels of the list that share a name (#10064), each with the
