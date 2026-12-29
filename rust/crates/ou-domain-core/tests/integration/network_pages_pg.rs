@@ -1,6 +1,8 @@
 //! What the network pages of the Dashboard are answered, field by field as Node answered them:
 //! `network_pages.json` holds Node's answers about the project of `network_pages.sql`, but for
-//! `ap-silent`: nobody polls it, so it has no status. Node counted it among the devices down.
+//! `ap-silent`: nobody polls it, so it has no status. Node counted it among the devices down. And
+//! Node did not say which sites are offline, and how many units are degraded and offline:
+//! `isOffline`, `degradedUnits` and `offlineUnits` are this server's own (#22003).
 
 use axum::body::Body;
 use axum::http::{Method, Request};
