@@ -370,6 +370,13 @@ fn newest_migrations() -> Vec<SqlMigration> {
             non_transactional: true,
         },
         migration!(timestamp: 1_809_358_800_000, name: "EmptyVerifiedAuthenticatorSetupUrls"),
+        SqlMigration {
+            timestamp: 1_809_359_030_000,
+            name: "LetUserOverridesNameASchedule".to_string(),
+            sql: include_str!("../migrations/1809359030000-LetUserOverridesNameASchedule.sql")
+                .to_string(),
+            non_transactional: true,
+        },
     ]
 }
 
