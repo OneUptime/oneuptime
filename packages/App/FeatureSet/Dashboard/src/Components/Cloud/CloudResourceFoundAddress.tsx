@@ -1,4 +1,5 @@
 import { getCloudEndpointsHolding } from "Common/Types/Cloud/CloudEndpointMatch";
+import BreakableName from "Common/UI/Components/BreakableName/BreakableName";
 import { MATCHED_TEXT_MARK_CLASS_NAME } from "Common/UI/Components/CommandPalette/MatchedText";
 import { useTableSearchedText } from "Common/UI/Components/Table/TableCellContext";
 import React, { FunctionComponent, ReactElement } from "react";
@@ -33,20 +34,30 @@ const CloudResourceFoundAddress: FunctionComponent<ComponentProps> = (
 
   const start: number = address.indexOf(searchedText);
   const end: number = start + searchedText.length;
+  const before: string = address.slice(0, start);
 
-  // A table's cell does not wrap: a long host name does, so what matched shows.
+  /*
+   * A table's cell does not wrap: a long host name does, after its dots, so
+   * what matched shows, and in one piece where a line can hold it. On a page
+   * that reads from right to left, a row's name ends at its column's edge and
+   * so does every line of the address; a phone's card starts both on the left.
+   */
   return (
     <div
-      className="max-w-[18rem] whitespace-normal text-xs text-gray-500"
+      className="max-w-[18rem] whitespace-normal text-xs text-gray-500 [td_&]:rtl:[margin-left:auto] [td_&]:rtl:[text-align:right]"
       title={addresses.join("\n")}
       data-testid="cloud-resource-found-address"
     >
-      <span dir="ltr" className="break-all font-mono">
-        {address.slice(0, start)}
-        <mark className={MATCHED_TEXT_MARK_CLASS_NAME}>
-          {address.slice(start, end)}
+      <span dir="ltr" className="font-mono [overflow-wrap:anywhere]">
+        <BreakableName text={before} breaksFromLength={0} />
+        {before.endsWith(".") ? <wbr /> : <></>}
+        <mark className={`${MATCHED_TEXT_MARK_CLASS_NAME} font-mono`}>
+          <BreakableName
+            text={address.slice(start, end)}
+            breaksFromLength={0}
+          />
         </mark>
-        {address.slice(end)}
+        <BreakableName text={address.slice(end)} breaksFromLength={0} />
       </span>
       {addresses.length > 1 ? ` +${addresses.length - 1}` : ""}
     </div>
