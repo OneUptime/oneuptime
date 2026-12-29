@@ -70608,5 +70608,16 @@
   "{{count}} threads above": "위에 스레드 {{count}}개",
   "{{count}} threads above_one": "위에 스레드 {{count}}개",
   "{{count}} threads below": "아래에 스레드 {{count}}개",
-  "{{count}} threads below_one": "아래에 스레드 {{count}}개"
+  "{{count}} threads below_one": "아래에 스레드 {{count}}개",
+  "Only for Labels": "특정 레이블 전용",
+  "{{state}} is only for certain labels, and this one has none of them.": "{{state}} 상태는 특정 레이블 전용이며, 이 항목에는 그중 어떤 레이블도 없습니다.",
+  "Offered on": "제공 대상",
+  "Every incident": "모든 인시던트",
+  "Every alert": "모든 경고",
+  "Only for incidents with these labels": "이 레이블이 있는 인시던트에만",
+  "Only for alerts with these labels": "이 레이블이 있는 경고에만",
+  "Which incidents a state is offered on: every one, or only those that have at least one of the labels shown. The built-in states are offered on every incident.": "상태가 제공되는 인시던트입니다. 모든 인시던트이거나, 표시된 레이블 중 하나 이상이 있는 인시던트만입니다. 기본 제공 상태는 모든 인시던트에 제공됩니다.",
+  "Which alerts a state is offered on: every one, or only those that have at least one of the labels shown. The built-in states are offered on every alert.": "상태가 제공되는 경고입니다. 모든 경고이거나, 표시된 레이블 중 하나 이상이 있는 경고만입니다. 기본 제공 상태는 모든 경고에 제공됩니다.",
+  "Offered on incidents that have one of these labels, or on every incident when empty. Label rules can label incidents by their monitor or its type.": "이 레이블 중 하나가 있는 인시던트에 제공되며, 비워 두면 모든 인시던트에 제공됩니다. 레이블 규칙은 모니터나 모니터 유형에 따라 인시던트에 레이블을 추가할 수 있습니다.",
+  "Offered on alerts that have one of these labels, or on every alert when empty. Label rules can label alerts by their monitor or its type.": "이 레이블 중 하나가 있는 경고에 제공되며, 비워 두면 모든 경고에 제공됩니다. 레이블 규칙은 모니터나 모니터 유형에 따라 경고에 레이블을 추가할 수 있습니다."
 }

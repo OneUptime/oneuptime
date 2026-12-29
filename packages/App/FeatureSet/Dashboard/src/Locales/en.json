@@ -70608,5 +70608,16 @@
   "{{count}} threads above": "{{count}} threads above",
   "{{count}} threads above_one": "{{count}} thread above",
   "{{count}} threads below": "{{count}} threads below",
-  "{{count}} threads below_one": "{{count}} thread below"
+  "{{count}} threads below_one": "{{count}} thread below",
+  "Only for Labels": "Only for Labels",
+  "{{state}} is only for certain labels, and this one has none of them.": "{{state}} is only for certain labels, and this one has none of them.",
+  "Offered on": "Offered on",
+  "Every incident": "Every incident",
+  "Every alert": "Every alert",
+  "Only for incidents with these labels": "Only for incidents with these labels",
+  "Only for alerts with these labels": "Only for alerts with these labels",
+  "Which incidents a state is offered on: every one, or only those that have at least one of the labels shown. The built-in states are offered on every incident.": "Which incidents a state is offered on: every one, or only those that have at least one of the labels shown. The built-in states are offered on every incident.",
+  "Which alerts a state is offered on: every one, or only those that have at least one of the labels shown. The built-in states are offered on every alert.": "Which alerts a state is offered on: every one, or only those that have at least one of the labels shown. The built-in states are offered on every alert.",
+  "Offered on incidents that have one of these labels, or on every incident when empty. Label rules can label incidents by their monitor or its type.": "Offered on incidents that have one of these labels, or on every incident when empty. Label rules can label incidents by their monitor or its type.",
+  "Offered on alerts that have one of these labels, or on every alert when empty. Label rules can label alerts by their monitor or its type.": "Offered on alerts that have one of these labels, or on every alert when empty. Label rules can label alerts by their monitor or its type."
 }

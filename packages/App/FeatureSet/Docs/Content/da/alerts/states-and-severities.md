@@ -83,6 +83,29 @@ Du flytter en advarsel til en af dine egne tilstande fra advarslens hoved. Når 
 > [!NOTE]
 > På OneUptime Cloud kræver det planen **Growth** eller højere at tilføje eller ændre advarselstilstande og alvorsgrader. Alle planer kan læse dem, bruge dem og slette en tilstand, du har tilføjet.
 
+## Begræns en tilstand til nogle advarsler
+
+Nogle trin hører til én slags advarsel: "Fornyelse bestilt" betyder noget ved et certifikat, der udløber, og intet ved en fuld disk. Giv sådan en tilstand en etiket, så tilbydes den kun på advarsler, der har den etiket.
+
+:::steps
+### Sæt etiket på advarslerne
+
+Gå til **Advarsler → Regler → Etiketregler**, og opret en regel. Vælg i trinnet **Match** **Kun advarsler, der opfylder betingelserne**, og sæt betingelsen til **Monitortype**, **Er lig med**, **SSL-certifikat**. Vælg i trinnet **Etiketter** den etiket, der skal tilføjes. En regel kan lige så godt matche en enkelt monitor eller en monitors etiketter: se [Etiket- og ejerregler](/docs/configuration/label-and-owner-rules).
+
+### Giv tilstanden etiketten
+
+Gå til **Advarsler → Indstillinger → Tilstande og alvorlighed → Advarselsstatus**, og rediger tilstanden. Vælg under **Flere felter** etiketten i **Kun til advarsler med disse etiketter**; er der flere etiketter, behøver en advarsel kun én af dem. Listen viser nu kolonnen **Tilbydes på** med hver tilstands etiketter, eller **Alle advarsler** for en tilstand uden nogen.
+:::
+
+En advarsel uden etiketten får ikke længere tilstanden tilbudt: ikke af knapperne og statuslinjen på dens side, ikke af **Skift tilstand** i listen, ikke på dens tidslinje og ikke i Slack, Microsoft Teams, Mattermost eller mobilappen. Et masseskift lader sådan en advarsel være, som den er, og siger hvorfor. Når du opretter en advarsel, tilbyder **Indledende tilstand** tilstanden, så snart du har valgt etiketten.
+
+- **De indbyggede tilstande gælder alle advarsler.** At bekræfte og løse, i hånden eller automatisk, virker fra enhver tilstand.
+- **En advarsel bliver i den tilstand, den er i**, også når den mister etiketten, og går videre derfra.
+- **Filtre viser stadig alle tilstande**, så du kan finde advarslerne i hver af dem.
+- **En episode går efter sine egne etiketter**, som en regel på fanen **Episoderegler** kan tilføje. Dens advarsler flytter med den, uanset hvilke etiketter de har.
+- **Sletter du etiketten**, forsvinder den også fra tilstanden. En tilstand, der er tilbage uden etiketter, tilbydes igen på alle advarsler.
+- **Etiketter bestemmer, hvad der tilbydes, ikke hvad der er tilladt.** API'et, Terraform og arbejdsgange kan flytte en advarsel til enhver senere tilstand. I API'et er etiketterne tilstandens `onlyForLabels`.
+
 ## Rækkefølgen håndhæves
 
 Hvert tilstandsskift for en advarsel kontrolleres mod listen, uanset hvem der foretager det: dashboardet, Slack, Microsoft Teams, API'et, Terraform, en arbejdsgang eller OneUptime selv.

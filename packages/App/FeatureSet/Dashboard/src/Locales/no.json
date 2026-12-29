@@ -70608,5 +70608,16 @@
   "{{count}} threads above": "{{count}} tråder ovenfor",
   "{{count}} threads above_one": "{{count}} tråd ovenfor",
   "{{count}} threads below": "{{count}} tråder nedenfor",
-  "{{count}} threads below_one": "{{count}} tråd nedenfor"
+  "{{count}} threads below_one": "{{count}} tråd nedenfor",
+  "Only for Labels": "Bare for etiketter",
+  "{{state}} is only for certain labels, and this one has none of them.": "{{state}} er bare for bestemte etiketter, og her er ingen av dem.",
+  "Offered on": "Tilbys på",
+  "Every incident": "Alle hendelser",
+  "Every alert": "Alle varsler",
+  "Only for incidents with these labels": "Bare for hendelser med disse etikettene",
+  "Only for alerts with these labels": "Bare for varsler med disse etikettene",
+  "Which incidents a state is offered on: every one, or only those that have at least one of the labels shown. The built-in states are offered on every incident.": "Hvilke hendelser en tilstand tilbys på: alle, eller bare dem som har minst én av etikettene som vises. De innebygde tilstandene tilbys på alle hendelser.",
+  "Which alerts a state is offered on: every one, or only those that have at least one of the labels shown. The built-in states are offered on every alert.": "Hvilke varsler en tilstand tilbys på: alle, eller bare dem som har minst én av etikettene som vises. De innebygde tilstandene tilbys på alle varsler.",
+  "Offered on incidents that have one of these labels, or on every incident when empty. Label rules can label incidents by their monitor or its type.": "Tilbys på hendelser som har en av disse etikettene, eller på alle hendelser når feltet er tomt. Etikettregler kan gi hendelser etiketter etter monitoren deres eller typen til monitoren.",
+  "Offered on alerts that have one of these labels, or on every alert when empty. Label rules can label alerts by their monitor or its type.": "Tilbys på varsler som har en av disse etikettene, eller på alle varsler når feltet er tomt. Etikettregler kan gi varsler etiketter etter monitoren deres eller typen til monitoren."
 }

@@ -39,7 +39,9 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  *   - the review step names the state picked;
  *   - left empty, no state is sent at all, so the server starts the record
  *     in the project's created state - and the page never looks up which
- *     state comes first itself.
+ *     state comes first itself;
+ *   - a state that is only for some labels is offered once the form's Labels
+ *     include one of them (#13775), and one already picked stays picked.
  */
 
 configure({ asyncUtilTimeout: 15000 });
@@ -50,6 +52,8 @@ const IDENTIFIED_ID: string = "33333333-3333-4333-8333-000000000001";
 const ACKNOWLEDGED_ID: string = "33333333-3333-4333-8333-000000000002";
 const RESOLVED_ID: string = "33333333-3333-4333-8333-000000000003";
 const CREATED_RECORD_ID: string = "55555555-5555-4555-8555-000000000001";
+const TLS_LABEL_ID: string = "44444444-4444-4444-8444-000000000001";
+const DISK_LABEL_ID: string = "44444444-4444-4444-8444-000000000002";
 
 const getListMock: MockFunction = getJestMockFunction();
 const getItemMock: MockFunction = getJestMockFunction();
@@ -171,9 +175,11 @@ import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/Database
 import IncidentEpisode from "../../../Models/DatabaseModels/IncidentEpisode";
 import IncidentSeverity from "../../../Models/DatabaseModels/IncidentSeverity";
 import IncidentState from "../../../Models/DatabaseModels/IncidentState";
+import Label from "../../../Models/DatabaseModels/Label";
 import Project from "../../../Models/DatabaseModels/Project";
 import Route from "../../../Types/API/Route";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
+import ModelListCache from "../../../UI/Utils/ModelListCache";
 import Navigation from "../../../UI/Utils/Navigation";
 import { listedNames } from "../../UI/Components/FoldedSection/FoldedSectionQueries";
 
@@ -212,10 +218,32 @@ function listOf(data: Array<BaseModel>): unknown {
   return { data: data, count: data.length, skip: 0, limit: data.length };
 }
 
+// The labels Identified is only for: none, unless a test says.
+let identifiedIsOnlyFor: Array<string> = [];
+
 function statesOf(modelType: { new (): BaseModel }): Array<BaseModel> {
   return [IDENTIFIED_ID, ACKNOWLEDGED_ID, RESOLVED_ID].map(
     (id: string, index: number): BaseModel => {
-      return named(modelType, id, STATE_NAMES[id]!, index + 1);
+      const state: BaseModel = named(
+        modelType,
+        id,
+        STATE_NAMES[id]!,
+        index + 1,
+      );
+      const row: Record<string, unknown> = state as unknown as Record<
+        string,
+        unknown
+      >;
+      row["isAcknowledgedState"] = id === ACKNOWLEDGED_ID;
+      row["isResolvedState"] = id === RESOLVED_ID;
+      row["onlyForLabels"] =
+        id === IDENTIFIED_ID
+          ? identifiedIsOnlyFor.map((labelId: string): Label => {
+              return new Label(labelId as never);
+            })
+          : [];
+
+      return state;
     },
   );
 }
@@ -232,6 +260,13 @@ async function answerList(request: ListRequest): Promise<unknown> {
 
   if (request.modelType === AlertState || request.modelType === IncidentState) {
     return listOf(statesOf(request.modelType));
+  }
+
+  if (request.modelType === Label) {
+    return listOf([
+      named(Label, TLS_LABEL_ID, "TLS certificate", 1),
+      named(Label, DISK_LABEL_ID, "Disk space", 2),
+    ]);
   }
 
   return listOf([]);
@@ -397,6 +432,30 @@ async function submit(user: UserEvent, form: CreateForm): Promise<BaseModel> {
   return (createOrUpdateMock.mock.calls[0]![0] as { model: BaseModel }).model;
 }
 
+// What Initial State offers as the form stands, its list closed again.
+async function offeredStates(user: UserEvent): Promise<Array<string>> {
+  await user.click(
+    await screen.findByRole("combobox", { name: /^Initial State/ }),
+  );
+  const names: Array<string> = (await screen.findAllByRole("option")).map(
+    (option: HTMLElement): string => {
+      return (option.textContent || "").trim();
+    },
+  );
+  await user.keyboard("{Escape}");
+
+  return names;
+}
+
+async function pickLabel(user: UserEvent, name: string): Promise<void> {
+  await pickOption(
+    user,
+    await screen.findByRole("combobox", { name: /^Labels/ }),
+    name,
+  );
+  await user.keyboard("{Escape}");
+}
+
 function valueOf(model: BaseModel, column: string): unknown {
   return (model as unknown as Record<string, unknown>)[column];
 }
@@ -411,6 +470,9 @@ function idOf(value: unknown): string | undefined {
 }
 
 beforeEach(() => {
+  identifiedIsOnlyFor = [];
+  // The states are read through the cache the lists and the pages share.
+  ModelListCache.invalidateAll();
   getListMock.mockReset().mockImplementation(answerList as never);
   getItemMock.mockReset().mockImplementation(answerItem as never);
   createMock.mockReset().mockResolvedValue({ data: {} } as never);
@@ -546,5 +608,48 @@ describe.each(FORMS)("$name: the Initial State", (form: CreateForm) => {
         );
       }),
     ).toBe(false);
+  });
+
+  test("a state only for some labels is offered once the form's labels include one", async () => {
+    identifiedIsOnlyFor = [TLS_LABEL_ID];
+    const user: UserEvent = await renderPage(form);
+
+    await screen.findByRole("textbox", { name: /^Title/ });
+    await user.click(moreFields());
+
+    expect(await offeredStates(user)).toEqual(["Acknowledged", "Resolved"]);
+
+    await pickLabel(user, "Disk space");
+    expect(await offeredStates(user)).toEqual(["Acknowledged", "Resolved"]);
+
+    await pickLabel(user, "TLS certificate");
+    expect(await offeredStates(user)).toEqual([
+      "Identified",
+      "Acknowledged",
+      "Resolved",
+    ]);
+  });
+
+  test("that state, picked, is sent with the create, though its label is taken off again", async () => {
+    identifiedIsOnlyFor = [TLS_LABEL_ID];
+    const user: UserEvent = await renderPage(form);
+
+    await fillTheRequiredFields(user, form);
+    await user.click(moreFields());
+    await pickLabel(user, "TLS certificate");
+    await pickOption(
+      user,
+      screen.getByRole("combobox", { name: /^Initial State/ }),
+      "Identified",
+    );
+    await user.click(
+      screen.getByRole("button", { name: /Remove.*TLS certificate/ }),
+    );
+    await walkToReview(user, form);
+
+    const model: BaseModel = await submit(user, form);
+
+    expect(idOf(valueOf(model, form.stateRelation))).toBe(IDENTIFIED_ID);
+    expect(valueOf(model, "labels") || []).toEqual([]);
   });
 });

@@ -70608,5 +70608,16 @@
   "{{count}} threads above": "Обсуждений выше: {{count}}",
   "{{count}} threads above_one": "{{count}} обсуждение выше",
   "{{count}} threads below": "Обсуждений ниже: {{count}}",
-  "{{count}} threads below_one": "{{count}} обсуждение ниже"
+  "{{count}} threads below_one": "{{count}} обсуждение ниже",
+  "Only for Labels": "Только для меток",
+  "{{state}} is only for certain labels, and this one has none of them.": "Состояние «{{state}}» — только для определённых меток, а здесь нет ни одной из них.",
+  "Offered on": "Предлагается для",
+  "Every incident": "Все инциденты",
+  "Every alert": "Все оповещения",
+  "Only for incidents with these labels": "Только для инцидентов с этими метками",
+  "Only for alerts with these labels": "Только для оповещений с этими метками",
+  "Which incidents a state is offered on: every one, or only those that have at least one of the labels shown. The built-in states are offered on every incident.": "Для каких инцидентов предлагается состояние: для всех или только для тех, у которых есть хотя бы одна из показанных меток. Встроенные состояния предлагаются для всех инцидентов.",
+  "Which alerts a state is offered on: every one, or only those that have at least one of the labels shown. The built-in states are offered on every alert.": "Для каких оповещений предлагается состояние: для всех или только для тех, у которых есть хотя бы одна из показанных меток. Встроенные состояния предлагаются для всех оповещений.",
+  "Offered on incidents that have one of these labels, or on every incident when empty. Label rules can label incidents by their monitor or its type.": "Предлагается для инцидентов, у которых есть одна из этих меток, а если поле пустое — для всех инцидентов. Правила меток могут ставить инцидентам метки по их монитору или его типу.",
+  "Offered on alerts that have one of these labels, or on every alert when empty. Label rules can label alerts by their monitor or its type.": "Предлагается для оповещений, у которых есть одна из этих меток, а если поле пустое — для всех оповещений. Правила меток могут ставить оповещениям метки по их монитору или его типу."
 }

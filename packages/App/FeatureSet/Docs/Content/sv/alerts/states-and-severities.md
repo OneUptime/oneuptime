@@ -83,6 +83,29 @@ Du flyttar ett larm till ett eget tillstånd från larmets sidhuvud. När larmet
 > [!NOTE]
 > På OneUptime Cloud krävs planen **Growth** eller högre för att lägga till eller ändra larmtillstånd och allvarlighetsgrader. Alla planer kan läsa dem, använda dem och ta bort ett tillstånd som du har lagt till.
 
+## Begränsa ett tillstånd till vissa larm
+
+Vissa steg hör till ett enda slags larm: "Förnyelse beställd" betyder något för ett certifikat som går ut, och ingenting för en full disk. Ge ett sådant tillstånd en etikett, så erbjuds det bara på larm som har den etiketten.
+
+:::steps
+### Sätt etikett på larmen
+
+Gå till **Larm → Regler → Etikettregler** och skapa en regel. Välj i steget **Matcha** alternativet **Endast larm som uppfyller villkoren** och sätt villkoret till **Monitortyp**, **Lika med**, **SSL-certifikat**. Välj i steget **Etiketter** den etikett som ska läggas till. En regel kan lika gärna matcha en enskild monitor eller en monitors etiketter: se [Etikett- och ägarregler](/docs/configuration/label-and-owner-rules).
+
+### Ge tillståndet etiketten
+
+Gå till **Larm → Inställningar → Statusar och allvarlighetsgrad → Larmstatus** och redigera tillståndet. Välj under **Fler fält** etiketten i **Endast för larm med dessa etiketter**; av flera etiketter behöver ett larm bara en. Listan visar nu kolumnen **Erbjuds på** med varje tillstånds etiketter, eller **Alla larm** för ett tillstånd utan några.
+:::
+
+Ett larm utan etiketten erbjuds inte längre tillståndet: inte av knapparna och förloppsindikatorn på dess sida, inte av **Ändra tillstånd** i listan, inte på dess tidslinje och inte i Slack, Microsoft Teams, Mattermost eller mobilappen. En massändring lämnar ett sådant larm som det är och säger varför. När du skapar ett larm erbjuder **Inledande tillstånd** tillståndet så snart du har valt etiketten.
+
+- **De inbyggda tillstånden gäller alla larm.** Att bekräfta och lösa, för hand eller automatiskt, fungerar från alla tillstånd.
+- **Ett larm stannar i det tillstånd det är i**, även om det förlorar etiketten, och går vidare därifrån.
+- **Filter listar fortfarande alla tillstånd**, så att du kan hitta larmen i vart och ett av dem.
+- **En episod går efter sina egna etiketter**, som en regel på fliken **Episodregler** kan lägga till. Dess larm flyttas med den, vilka etiketter de än har.
+- **Tar du bort etiketten** försvinner den även från tillståndet. Ett tillstånd som blir utan etiketter erbjuds på alla larm igen.
+- **Etiketterna avgör vad som erbjuds, inte vad som är tillåtet.** API:et, Terraform och arbetsflöden kan flytta ett larm till vilket senare tillstånd som helst. I API:et är etiketterna tillståndets `onlyForLabels`.
+
 ## Ordningen upprätthålls
 
 Varje tillståndsändring för ett larm kontrolleras mot listan, vem som än gör den: instrumentpanelen, Slack, Microsoft Teams, API:et, Terraform, ett arbetsflöde eller OneUptime självt.

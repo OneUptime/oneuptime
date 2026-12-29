@@ -827,6 +827,10 @@ const AlertsTable: FunctionComponent<ComponentProps> = (
             title: true,
             isFlapping: true,
           },
+          // Change State offers a row the states for its labels.
+          labels: {
+            _id: true,
+          },
           /*
            * The Affected Resources column lists several M2M relations under one
            * `field` block, but BaseModelTable only auto-selects the FIRST key

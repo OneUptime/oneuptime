@@ -683,6 +683,10 @@ const IncidentsTable: FunctionComponent<ComponentProps> = (
           incidentNumberWithPrefix: true,
           isPrivate: true,
           linkedAlertCount: true,
+          // Change State offers a row the states for its labels.
+          labels: {
+            _id: true,
+          },
           /*
            * The Resources Affected column lists several M2M relations under one
            * `field` block, but BaseModelTable only auto-selects the FIRST key

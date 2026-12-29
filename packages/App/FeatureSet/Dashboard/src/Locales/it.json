@@ -70608,5 +70608,16 @@
   "{{count}} threads above": "{{count}} thread più in alto",
   "{{count}} threads above_one": "{{count}} thread più in alto",
   "{{count}} threads below": "{{count}} thread più in basso",
-  "{{count}} threads below_one": "{{count}} thread più in basso"
+  "{{count}} threads below_one": "{{count}} thread più in basso",
+  "Only for Labels": "Solo per etichette",
+  "{{state}} is only for certain labels, and this one has none of them.": "{{state}} è solo per determinate etichette, e questo elemento non ne ha nessuna.",
+  "Offered on": "Proposto su",
+  "Every incident": "Tutti gli incidenti",
+  "Every alert": "Tutti gli avvisi",
+  "Only for incidents with these labels": "Solo per gli incidenti con queste etichette",
+  "Only for alerts with these labels": "Solo per gli avvisi con queste etichette",
+  "Which incidents a state is offered on: every one, or only those that have at least one of the labels shown. The built-in states are offered on every incident.": "Su quali incidenti viene proposto uno stato: su tutti, o solo su quelli che hanno almeno una delle etichette mostrate. Gli stati integrati vengono proposti su tutti gli incidenti.",
+  "Which alerts a state is offered on: every one, or only those that have at least one of the labels shown. The built-in states are offered on every alert.": "Su quali avvisi viene proposto uno stato: su tutti, o solo su quelli che hanno almeno una delle etichette mostrate. Gli stati integrati vengono proposti su tutti gli avvisi.",
+  "Offered on incidents that have one of these labels, or on every incident when empty. Label rules can label incidents by their monitor or its type.": "Proposto sugli incidenti che hanno una di queste etichette, o su tutti se il campo è vuoto. Le regole etichette possono etichettare gli incidenti in base al loro monitor o al suo tipo.",
+  "Offered on alerts that have one of these labels, or on every alert when empty. Label rules can label alerts by their monitor or its type.": "Proposto sugli avvisi che hanno una di queste etichette, o su tutti se il campo è vuoto. Le regole etichette possono etichettare gli avvisi in base al loro monitor o al suo tipo."
 }

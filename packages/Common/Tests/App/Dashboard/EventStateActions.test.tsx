@@ -92,6 +92,8 @@ const created: Array<Created> = [];
 let createGate: Promise<void> | null = null;
 // What the server holds for each record now: its state and privacy.
 let freshForTest: Record<string, Record<string, unknown>> = {};
+// What each of those reads asked for.
+const freshSelects: Array<Record<string, unknown>> = [];
 
 jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
   return {
@@ -102,7 +104,9 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
       },
       getItem: async (request: {
         id: { toString: () => string };
+        select: Record<string, unknown>;
       }): Promise<unknown> => {
+        freshSelects.push(request.select);
         return freshForTest[request.id.toString()] || null;
       },
       create: async (request: {
@@ -160,6 +164,7 @@ import PermissionGate from "../../../UI/Utils/PermissionGate";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Incident from "../../../Models/DatabaseModels/Incident";
 import IncidentState from "../../../Models/DatabaseModels/IncidentState";
+import Label from "../../../Models/DatabaseModels/Label";
 import ScheduledMaintenance from "../../../Models/DatabaseModels/ScheduledMaintenance";
 import ScheduledMaintenanceState from "../../../Models/DatabaseModels/ScheduledMaintenanceState";
 import IconProp from "../../../Types/Icon/IconProp";
@@ -365,6 +370,7 @@ beforeEach(() => {
   created.length = 0;
   createGate = null;
   freshForTest = {};
+  freshSelects.length = 0;
   refreshCount = 0;
   sidebarRefreshes = 0;
   window.addEventListener(REFRESH_SIDEBAR_COUNT_EVENT, onSidebarRefresh);
@@ -650,6 +656,194 @@ describe("Change State from an incident's row", () => {
         },
       ),
     ).toEqual(["Resolved", "Postmortem"]);
+  });
+});
+
+/*
+ * #13775: the steps of a certificate's renewal are only for the label
+ * "certificate" - offered on its incidents, and on no other.
+ */
+describe("Change State where a state is only for some labels", () => {
+  const CSR_SENT: string = "a0000000-0000-4000-8000-000000000003";
+  const CERTIFICATE_LABEL: string = "d0000000-0000-4000-8000-000000000001";
+  const DISK_LABEL: string = "d0000000-0000-4000-8000-000000000002";
+
+  const label: (id: string) => Label = (id: string): Label => {
+    const item: Label = new Label();
+    item._id = id;
+    return item;
+  };
+
+  const STATES: Array<IncidentState> = [
+    incidentState(IDENTIFIED, "Identified", 1, { isCreatedState: true }),
+    incidentState(ACKNOWLEDGED, "Acknowledged", 2, {
+      isAcknowledgedState: true,
+    }),
+    incidentState(CSR_SENT, "CSR Sent", 3, {
+      onlyForLabels: [label(CERTIFICATE_LABEL)],
+    }),
+    incidentState(RESOLVED, "Resolved", 4, { isResolvedState: true }),
+  ];
+
+  const renderWithLabels: (data: {
+    labels: Array<string> | undefined;
+    states?: Array<IncidentState> | undefined;
+  }) => void = (data: {
+    labels: Array<string> | undefined;
+    states?: Array<IncidentState> | undefined;
+  }): void => {
+    const row: Incident = incident({ stateId: ACKNOWLEDGED });
+
+    if (data.labels) {
+      row.labels = data.labels.map(label);
+    }
+
+    render(
+      <RowHarness<Incident>
+        kind={EventStateKind.Incident}
+        states={data.states || STATES}
+        item={row}
+      />,
+    );
+  };
+
+  const openChoices: () => Promise<{
+    modal: HTMLElement;
+    names: Array<string>;
+  }> = async (): Promise<{ modal: HTMLElement; names: Array<string> }> => {
+    const modal: HTMLElement = await clickMenuItem("Change State");
+
+    fireEvent.keyDown(await within(modal).findByRole("combobox"), {
+      key: "ArrowDown",
+      code: "ArrowDown",
+    });
+
+    const names: Array<string> = (await screen.findAllByRole("option")).map(
+      (option: HTMLElement): string => {
+        return (option.textContent || "").trim();
+      },
+    );
+
+    return { modal: modal, names: names };
+  };
+
+  const pickAndMove: (name: string) => Promise<HTMLElement> = async (
+    name: string,
+  ): Promise<HTMLElement> => {
+    const { modal } = await openChoices();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("option", { name: name }));
+    });
+    await act(async () => {
+      fireEvent.click(within(modal).getByTestId("modal-footer-submit-button"));
+    });
+
+    return modal;
+  };
+
+  test("a row with one of its labels is offered the state", async () => {
+    renderWithLabels({ labels: [DISK_LABEL, CERTIFICATE_LABEL] });
+
+    expect((await openChoices()).names).toEqual(["CSR Sent", "Resolved"]);
+  });
+
+  test.each([
+    { which: "another label", labels: [DISK_LABEL] },
+    { which: "no label", labels: [] },
+  ])(
+    "a row with $which is not",
+    async (row: { labels: Array<string> }) => {
+      renderWithLabels({ labels: row.labels });
+
+      expect((await openChoices()).names).toEqual(["Resolved"]);
+    },
+  );
+
+  test("a row whose labels the list did not read is offered every state", async () => {
+    renderWithLabels({ labels: undefined });
+
+    expect((await openChoices()).names).toEqual(["CSR Sent", "Resolved"]);
+  });
+
+  test("a row with nothing left to move into has no Change State", () => {
+    renderWithLabels({
+      labels: [DISK_LABEL],
+      states: STATES.filter((state: IncidentState): boolean => {
+        return state._id !== RESOLVED;
+      }),
+    });
+
+    expect(screen.queryByTestId("row-actions-more-button")).toBeNull();
+  });
+
+  test("the move reads the record's labels with its state, and goes through", async () => {
+    freshForTest[INCIDENT_ID] = {
+      currentIncidentState: stateLink(ACKNOWLEDGED, "Acknowledged", 2),
+      isPrivate: false,
+      labels: [{ _id: CERTIFICATE_LABEL }],
+    };
+    renderWithLabels({ labels: [CERTIFICATE_LABEL] });
+
+    await pickAndMove("CSR Sent");
+
+    await waitFor(() => {
+      expect(created).toHaveLength(1);
+    });
+    expect(created[0]!.row["incidentStateId"]).toBe(CSR_SENT);
+    expect(freshSelects).toHaveLength(1);
+    expect(freshSelects[0]!["labels"]).toEqual({ _id: true });
+  });
+
+  test("a record that lost the label since the list was read stays where it is, saying why", async () => {
+    freshForTest[INCIDENT_ID] = {
+      currentIncidentState: stateLink(ACKNOWLEDGED, "Acknowledged", 2),
+      isPrivate: false,
+      labels: [],
+    };
+    renderWithLabels({ labels: [CERTIFICATE_LABEL] });
+
+    const modal: HTMLElement = await pickAndMove("CSR Sent");
+
+    await waitFor(() => {
+      expect(modal).toHaveTextContent(
+        "CSR Sent is only for certain labels, and this one has none of them.",
+      );
+    });
+    expect(created).toEqual([]);
+    expect(refreshCount).toBe(0);
+  });
+
+  test("Resolve asks no labels: it is for every record", async () => {
+    freshForTest[INCIDENT_ID] = {
+      currentIncidentState: stateLink(ACKNOWLEDGED, "Acknowledged", 2),
+      isPrivate: false,
+      labels: [],
+    };
+    renderWithLabels({ labels: [] });
+
+    await pickAndMove("Resolved");
+
+    await waitFor(() => {
+      expect(created).toHaveLength(1);
+    });
+    expect(created[0]!.row["incidentStateId"]).toBe(RESOLVED);
+  });
+
+  test("a project whose states are all for every record reads no labels for a move", async () => {
+    freshForTest[INCIDENT_ID] = {
+      currentIncidentState: stateLink(ACKNOWLEDGED, "Acknowledged", 2),
+      isPrivate: false,
+    };
+    renderWithLabels({ labels: [], states: INCIDENT_STATES });
+
+    await pickAndMove("Resolved");
+
+    await waitFor(() => {
+      expect(created).toHaveLength(1);
+    });
+    expect(freshSelects).toHaveLength(1);
+    expect(freshSelects[0]).not.toHaveProperty("labels");
   });
 });
 

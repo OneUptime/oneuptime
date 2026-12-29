@@ -1,4 +1,5 @@
 import {
+  StateSettingsOnlyForLabelsCopy,
   StateSettingsPageCopy,
   StateSettingsSharedCopy,
 } from "./StateSettingsCopy";
@@ -6,16 +7,25 @@ import {
   getStateSettingsBuiltInColumnText,
   getStateSettingsBuiltInTooltip,
   getStateSettingsCountsAs,
+  getStateSettingsOnlyForLabels,
+  showsWhereStatesAreOffered,
 } from "./StateSettingsRows";
 import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import Label from "Common/Models/DatabaseModels/Label";
 import { Gray500 } from "Common/Types/BrandColors";
 import Color from "Common/Types/Color";
 import IconProp from "Common/Types/Icon/IconProp";
+import StateLabelsUtil, {
+  ONLY_FOR_LABELS_COLUMN,
+} from "Common/Utils/StateLabels";
 import { StateListDefinition, StateListType } from "Common/Utils/StateOrder";
 import { isRecordNameAsWritten } from "Common/Utils/DefaultRecordNames";
 import { ModelField } from "Common/UI/Components/Forms/ModelForm";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
+import FormValues from "Common/UI/Components/Forms/Types/FormValues";
+import { getAdvancedFormSection } from "Common/UI/Components/Forms/Utils/AdvancedFormSection";
 import Icon from "Common/UI/Components/Icon/Icon";
+import LabelsElement from "Common/UI/Components/Label/Labels";
 import Columns from "Common/UI/Components/ModelTable/Columns";
 import SelectEntityField from "Common/UI/Types/SelectEntityField";
 import Pill from "Common/UI/Components/Pill/Pill";
@@ -171,9 +181,11 @@ export const StateSettingsTextCell: FunctionComponent<
 
 /**
  * The page's columns: the name (with its colour and, for a built-in row, the
- * Built-in tag), what a row counts as on the state pages, and the
- * description. `rows` are the rows on the page, which "Counts as" is worked
- * out from. No column shows or sorts by the order: the rows are dragged.
+ * Built-in tag), what a row counts as on the state pages, which records it
+ * is offered on once a state is only for some labels, and the description.
+ * `rows` are the rows on the page, which "Counts as" and "Offered on" are
+ * worked out from. No column shows or sorts by the order: the rows are
+ * dragged.
  */
 export const getStateSettingsColumns: <T extends BaseModel>(data: {
   definition: StateListDefinition;
@@ -280,6 +292,45 @@ export const getStateSettingsColumns: <T extends BaseModel>(data: {
     });
   }
 
+  if (
+    data.copy.onlyForLabels &&
+    showsWhereStatesAreOffered({ copy: data.copy, rows: data.rows })
+  ) {
+    const every: string = data.copy.onlyForLabels.every;
+
+    columns.push({
+      // Its labels, which every page of states reads with its rows.
+      field: selectField<T>("_id"),
+      id: "offered-on",
+      title: data.copy.onlyForLabels.columnTitle,
+      headerTooltip: data.copy.onlyForLabels.columnTooltip,
+      type: FieldType.Text,
+      getExportValue: (item: T): string => {
+        return (
+          getStateSettingsOnlyForLabels(item)
+            .map((label: Label): string => {
+              return label.name || "";
+            })
+            .join(", ") || every
+        );
+      },
+      getElement: (item: T): ReactElement => {
+        const labels: Array<Label> = getStateSettingsOnlyForLabels(item);
+
+        return labels.length > 0 ? (
+          <LabelsElement labels={labels} />
+        ) : (
+          <StateSettingsTextCell
+            text={every}
+            isOwnCopy={true}
+            isMuted={true}
+            testId="state-settings-offered-on"
+          />
+        );
+      },
+    });
+  }
+
   columns.push({
     field: selectField<T>("description"),
     title: StateSettingsSharedCopy.descriptionColumnTitle,
@@ -308,14 +359,18 @@ export const getStateSettingsColumns: <T extends BaseModel>(data: {
 
 /**
  * The create and edit form: a name, a description and a colour - nothing
- * about the order, which is set by dragging the rows.
+ * about the order, which is set by dragging the rows - and, folded, the
+ * labels an incident or alert state is only for. Most states are for every
+ * record, and so is each one OneUptime moves records into by itself: its form
+ * has no such field, told by its flags, which the pages have their edit
+ * form read too (editFormAlsoReads).
  */
 export const getStateSettingsFormFields: <T extends BaseModel>(
   copy: StateSettingsPageCopy,
 ) => Array<ModelField<T>> = <T extends BaseModel>(
   copy: StateSettingsPageCopy,
 ): Array<ModelField<T>> => {
-  return [
+  const fields: Array<ModelField<T>> = [
     {
       field: selectField<T>("name"),
       title: StateSettingsSharedCopy.nameFieldTitle,
@@ -345,4 +400,29 @@ export const getStateSettingsFormFields: <T extends BaseModel>(
       placeholder: StateSettingsSharedCopy.colorFieldPlaceholder,
     },
   ];
+
+  const onlyForLabels: StateSettingsOnlyForLabelsCopy | undefined =
+    copy.onlyForLabels;
+
+  if (onlyForLabels) {
+    fields.push({
+      field: selectField<T>(ONLY_FOR_LABELS_COLUMN),
+      title: onlyForLabels.fieldTitle,
+      description: onlyForLabels.fieldDescription,
+      fieldType: FormFieldSchemaType.MultiSelectDropdown,
+      dropdownModal: {
+        type: Label,
+        labelField: "name",
+        valueField: "_id",
+      },
+      required: false,
+      placeholder: StateSettingsSharedCopy.labelsFieldPlaceholder,
+      collapsibleSection: getAdvancedFormSection<T>(),
+      showIf: (values: FormValues<T>): boolean => {
+        return !StateLabelsUtil.isBuiltInState(values);
+      },
+    });
+  }
+
+  return fields;
 };

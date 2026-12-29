@@ -184,7 +184,7 @@ describe("fetchIncidents", () => {
 
     const calls: Array<Array<unknown>> = postSpy().mock.calls;
     expect(calls).toHaveLength(2);
-    expect(calls[0]![0]).toBe("/api/incident-state/get-list?skip=0&limit=20");
+    expect(calls[0]![0]).toBe("/api/incident-state/get-list?skip=0&limit=1000");
     expect(calls[0]![2]).toEqual({ headers: { tenantid: "project-1" } });
     expect(lastUrl()).toBe("/api/incident/get-list?skip=0&limit=20");
     expect(lastBody()["query"]).toEqual({
@@ -459,7 +459,7 @@ describe("fetchIncidentStates", () => {
   test("reads the states of the project named in the tenantid header", async () => {
     await fetchIncidentStates("project-7");
 
-    expect(lastUrl()).toBe("/api/incident-state/get-list?skip=0&limit=20");
+    expect(lastUrl()).toBe("/api/incident-state/get-list?skip=0&limit=1000");
     expect(lastHeaders()["tenantid"]).toBe("project-7");
   });
 

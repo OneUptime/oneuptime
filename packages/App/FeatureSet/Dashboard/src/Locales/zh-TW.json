@@ -70608,5 +70608,16 @@
   "{{count}} threads above": "上方 {{count}} 個討論串",
   "{{count}} threads above_one": "上方 {{count}} 個討論串",
   "{{count}} threads below": "下方 {{count}} 個討論串",
-  "{{count}} threads below_one": "下方 {{count}} 個討論串"
+  "{{count}} threads below_one": "下方 {{count}} 個討論串",
+  "Only for Labels": "僅限這些標籤",
+  "{{state}} is only for certain labels, and this one has none of them.": "「{{state}}」僅適用於特定標籤，而此項目一個也沒有。",
+  "Offered on": "適用於",
+  "Every incident": "所有事件",
+  "Every alert": "所有警示",
+  "Only for incidents with these labels": "僅限帶有這些標籤的事件",
+  "Only for alerts with these labels": "僅限帶有這些標籤的警示",
+  "Which incidents a state is offered on: every one, or only those that have at least one of the labels shown. The built-in states are offered on every incident.": "狀態在哪些事件上提供：所有事件，或僅限至少帶有一個所示標籤的事件。內建狀態在所有事件上提供。",
+  "Which alerts a state is offered on: every one, or only those that have at least one of the labels shown. The built-in states are offered on every alert.": "狀態在哪些警示上提供：所有警示，或僅限至少帶有一個所示標籤的警示。內建狀態在所有警示上提供。",
+  "Offered on incidents that have one of these labels, or on every incident when empty. Label rules can label incidents by their monitor or its type.": "在帶有其中任一標籤的事件上提供；留空則在所有事件上提供。標籤規則可以依監測器或其類型為事件新增標籤。",
+  "Offered on alerts that have one of these labels, or on every alert when empty. Label rules can label alerts by their monitor or its type.": "在帶有其中任一標籤的警示上提供；留空則在所有警示上提供。標籤規則可以依監測器或其類型為警示新增標籤。"
 }

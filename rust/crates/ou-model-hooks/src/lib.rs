@@ -146,6 +146,7 @@ pub mod settings_changes;
 mod settings_checks;
 pub mod slo_owners;
 pub mod state_changes;
+pub mod state_labels;
 pub mod state_lists;
 pub mod state_order;
 pub mod state_order_guard;

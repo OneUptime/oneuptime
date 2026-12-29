@@ -70608,5 +70608,16 @@
   "{{count}} threads above": "{{count}} trådar ovanför",
   "{{count}} threads above_one": "{{count}} tråd ovanför",
   "{{count}} threads below": "{{count}} trådar nedanför",
-  "{{count}} threads below_one": "{{count}} tråd nedanför"
+  "{{count}} threads below_one": "{{count}} tråd nedanför",
+  "Only for Labels": "Endast för etiketter",
+  "{{state}} is only for certain labels, and this one has none of them.": "{{state}} är bara för vissa etiketter, och här finns ingen av dem.",
+  "Offered on": "Erbjuds på",
+  "Every incident": "Alla incidenter",
+  "Every alert": "Alla larm",
+  "Only for incidents with these labels": "Endast för incidenter med dessa etiketter",
+  "Only for alerts with these labels": "Endast för larm med dessa etiketter",
+  "Which incidents a state is offered on: every one, or only those that have at least one of the labels shown. The built-in states are offered on every incident.": "Vilka incidenter ett tillstånd erbjuds på: alla, eller bara de som har minst en av etiketterna som visas. De inbyggda tillstånden erbjuds på alla incidenter.",
+  "Which alerts a state is offered on: every one, or only those that have at least one of the labels shown. The built-in states are offered on every alert.": "Vilka larm ett tillstånd erbjuds på: alla, eller bara de som har minst en av etiketterna som visas. De inbyggda tillstånden erbjuds på alla larm.",
+  "Offered on incidents that have one of these labels, or on every incident when empty. Label rules can label incidents by their monitor or its type.": "Erbjuds på incidenter som har en av dessa etiketter, eller på alla incidenter när fältet är tomt. Etikettregler kan ge incidenter etiketter efter deras monitor eller dess typ.",
+  "Offered on alerts that have one of these labels, or on every alert when empty. Label rules can label alerts by their monitor or its type.": "Erbjuds på larm som har en av dessa etiketter, eller på alla larm när fältet är tomt. Etikettregler kan ge larm etiketter efter deras monitor eller dess typ."
 }

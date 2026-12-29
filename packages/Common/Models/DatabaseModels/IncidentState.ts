@@ -1,3 +1,4 @@
+import Label from "./Label";
 import Project from "./Project";
 import User from "./User";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
@@ -459,6 +460,46 @@ export default class IncidentState extends BaseModel {
       "Where this state sits in the project's list of incident states: 1 is the top. Incidents only ever move down the list, and an incident in a state at or below the acknowledged (or resolved) state counts as acknowledged (or resolved), so the created, acknowledged and resolved states have to stay in that order. A new state without a number goes just above the resolved state. Setting a number places the state there and moves no other: two at one number are read the older first. In the dashboard, drag the rows to reorder them.",
   })
   public order?: number = undefined;
+
+  /*
+   * A state of one kind of incident alone (#13775): a certificate's renewal goes
+   * through steps that a full disk has not. Which states a record is offered
+   * is read in one place (Common/Utils/StateLabels). Not named `labels`, the
+   * name of the labels that say who may see a record.
+   */
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.IncidentAdmin,
+      Permission.CreateIncidentState,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.IncidentAdmin,
+      Permission.IncidentMember,
+      Permission.IncidentViewer,
+      Permission.ReadIncidentState,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.IncidentAdmin,
+      Permission.EditIncidentState,
+    ],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.EntityArray,
+    modelType: Label,
+    title: "Only for Labels",
+    description:
+      "Offer this state only on incidents and incident episodes that have at least one of these labels. Leave it empty to offer it on all of them. It limits what people are offered, in the dashboard, in the mobile app and in chat: the API and workflows can still move any incident into it. The created, acknowledged and resolved states are offered on every incident, so they can't have labels here.",
+  })
+  public onlyForLabels?: Array<Label> = undefined;
 
   /*
    * Archiving retires a value without touching a record that has it: it

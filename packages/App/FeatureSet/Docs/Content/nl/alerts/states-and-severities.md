@@ -83,6 +83,29 @@ Je zet een waarschuwing in een eigen status via de kop van de waarschuwing. Zodr
 > [!NOTE]
 > In OneUptime Cloud vraagt het toevoegen of wijzigen van waarschuwingsstatussen en ernstniveaus het abonnement **Growth** of hoger. Elk abonnement kan ze lezen, gebruiken en een toegevoegde status verwijderen.
 
+## Een status tot sommige waarschuwingen beperken
+
+Sommige stappen horen bij één soort waarschuwing: "Vernieuwing aangevraagd" betekent iets bij een certificaat dat verloopt, en niets bij een volle schijf. Geef zo'n status een label, en hij wordt alleen aangeboden bij waarschuwingen die dat label hebben.
+
+:::steps
+### De waarschuwingen labelen
+
+Ga naar **Waarschuwingen → Regels → Labelregels** en maak een regel. Kies in de stap **Overeenkomst** de optie **Alleen waarschuwingen die aan de voorwaarden voldoen** en zet de voorwaarde op **Monitortype**, **Is gelijk aan**, **SSL-certificaat**. Kies in de stap **Labels** het label dat wordt toegevoegd. Een regel kan net zo goed op een enkele monitor of op de labels van een monitor letten: zie [Label- en eigenaarsregels](/docs/configuration/label-and-owner-rules).
+
+### De status het label geven
+
+Ga naar **Waarschuwingen → Instellingen → Statussen en ernst → Status waarschuwing** en bewerk de status. Kies onder **Meer velden** het label bij **Alleen voor waarschuwingen met deze labels**; van meerdere labels heeft een waarschuwing er maar één nodig. De lijst toont nu de kolom **Aangeboden bij** met de labels van elke status, of **Alle waarschuwingen** bij een status zonder label.
+:::
+
+Bij een waarschuwing zonder het label wordt de status niet meer aangeboden: niet door de knoppen en de voortgangsbalk op haar pagina, niet door **Status wijzigen** in de lijst, niet op haar tijdlijn, en ook niet in Slack, Microsoft Teams, Mattermost of de mobiele app. Een bulkwijziging laat zo'n waarschuwing zoals ze is en zegt waarom. Als je een waarschuwing maakt, biedt **Initiële status** de status aan zodra je het label hebt gekozen.
+
+- **De ingebouwde statussen zijn er voor elke waarschuwing.** Bevestigen en oplossen, met de hand of automatisch, werken vanuit elke status.
+- **Een waarschuwing blijft in de status waarin ze staat**, ook als ze het label verliest, en gaat van daaruit verder.
+- **Filters tonen nog steeds elke status**, zodat je de waarschuwingen in elk ervan kunt vinden.
+- **Een episode gaat uit van haar eigen labels**, die een regel op het tabblad **Episoderegels** kan toevoegen. Haar waarschuwingen gaan met haar mee, welke labels ze ook hebben.
+- **Verwijder je het label**, dan verdwijnt het ook van de status. Een status die zonder labels achterblijft, wordt weer bij elke waarschuwing aangeboden.
+- **Labels bepalen wat er wordt aangeboden, niet wat er is toegestaan.** De API, Terraform en workflows kunnen een waarschuwing naar elke latere status zetten. In de API zijn de labels het veld `onlyForLabels` van de status.
+
 ## De volgorde wordt afgedwongen
 
 Elke statuswijziging van een waarschuwing wordt aan de lijst getoetst, wie haar ook uitvoert: het dashboard, Slack, Microsoft Teams, de API, Terraform, een workflow of OneUptime zelf.

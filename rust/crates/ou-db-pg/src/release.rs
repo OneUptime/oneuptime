@@ -370,6 +370,8 @@ fn newest_migrations() -> Vec<SqlMigration> {
             non_transactional: true,
         },
         migration!(timestamp: 1_809_358_800_000, name: "EmptyVerifiedAuthenticatorSetupUrls"),
+        migration!(timestamp: 1_809_359_050_000, name: "LimitStatesToLabels"),
+        migration!(timestamp: 1_809_359_051_000, name: "LabelByMonitorType"),
     ]
 }
 

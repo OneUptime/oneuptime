@@ -40,7 +40,7 @@ Alle etiket- og ejerregler oprettes på samme måde, i to trin.
 
 ### Vælg, hvad reglen matcher
 
-I trinnet **Match** starter **Gælder for** på alle nye ressourcer, for eksempel **Alle værter** i en værtsregel. For at indsnævre reglen vælger du **Kun værter, der opfylder betingelserne** og udfylder den betingelse, der åbnes; klik på **Tilføj betingelse** for hver anden betingelse, ressourcen skal opfylde. Med to eller flere vælger du **Alle skal matche** eller **Én skal matche**.
+I trinnet **Match** starter **Gælder for** på alle nye ressourcer, for eksempel **Alle værter** i en værtsregel. For at indsnævre reglen vælger du **Kun værter, der opfylder betingelserne** og udfylder den betingelse, der åbnes; klik på **Tilføj betingelse** for hver anden betingelse, ressourcen skal opfylde. Med to eller flere vælger du **Alle skal matche** eller **Én skal matche**. En etiketregel for hændelser eller advarsler kan også matche på **Monitortype**, så alt, hvad dine certifikatmonitorer melder, får den samme etiket.
 
 ### Vælg, hvad reglen tilføjer
 

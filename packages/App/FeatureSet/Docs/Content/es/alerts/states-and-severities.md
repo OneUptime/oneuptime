@@ -83,6 +83,29 @@ Llevas una alerta a un estado propio desde la cabecera de la alerta. Una vez rec
 > [!NOTE]
 > En OneUptime Cloud, añadir o cambiar estados y gravedades de alerta requiere el plan **Growth** o superior. Cualquier plan puede leerlos, usarlos y eliminar un estado que hayas añadido.
 
+## Limitar un estado a algunas alertas
+
+Algunos pasos son de un solo tipo de alerta: "Renovación solicitada" significa algo en un certificado que caduca y nada en un disco lleno. Dale una etiqueta a un estado así y solo se ofrecerá en las alertas que tengan esa etiqueta.
+
+:::steps
+### Etiquetar las alertas
+
+Ve a **Alertas → Reglas → Reglas de etiquetas** y crea una regla. En el paso **Coincidencia**, elige **Solo las alertas que cumplen las condiciones** y pon la condición en **Tipo de monitor**, **Es igual a**, **Certificado SSL**. En el paso **Etiquetas**, elige la etiqueta que se va a añadir. Una regla también puede coincidir con un solo monitor o con las etiquetas de un monitor: consulta [Reglas de etiquetas y propietarios](/docs/configuration/label-and-owner-rules).
+
+### Dar la etiqueta al estado
+
+Ve a **Alertas → Ajustes → Estados y gravedades → Estado de la alerta** y edita el estado. En **Más campos**, elige la etiqueta en **Solo para alertas con estas etiquetas**; si hay varias, a una alerta le basta con una. La lista muestra ahora la columna **Se ofrece en** con las etiquetas de cada estado, o **Todas las alertas** si un estado no tiene ninguna.
+:::
+
+A una alerta sin la etiqueta ya no se le ofrece el estado: ni en los botones y la barra de progreso de su página, ni en **Cambiar estado** en la lista, ni en su cronología, ni en Slack, Microsoft Teams, Mattermost o la aplicación móvil. Un cambio masivo deja esa alerta como está y dice por qué. Cuando creas una alerta, **Estado inicial** ofrece el estado en cuanto eliges la etiqueta.
+
+- **Los estados predefinidos son para todas las alertas.** Reconocer y resolver, a mano o automáticamente, funciona desde cualquier estado.
+- **Una alerta se queda en el estado en que está**, aunque pierda la etiqueta, y avanza desde ahí.
+- **Los filtros siguen mostrando todos los estados**, para que encuentres las alertas de cualquiera de ellos.
+- **Un episodio se rige por sus propias etiquetas**, que puede añadir una regla de la pestaña **Reglas de episodios**. Sus alertas cambian con él, tengan las etiquetas que tengan.
+- **Si eliminas la etiqueta**, también desaparece del estado. Un estado que se queda sin etiquetas vuelve a ofrecerse en todas las alertas.
+- **Las etiquetas deciden qué se ofrece, no qué se permite.** La API, Terraform y los flujos de trabajo pueden llevar una alerta a cualquier estado posterior. En la API, las etiquetas son el campo `onlyForLabels` del estado.
+
 ## El orden se impone
 
 Cada cambio de estado de una alerta se comprueba contra la lista, lo haga quien lo haga: el panel, Slack, Microsoft Teams, la API, Terraform, un flujo de trabajo o el propio OneUptime.

@@ -361,6 +361,10 @@ const AlertEpisodesTable: FunctionComponent<ComponentProps> = (
           episodeNumberWithPrefix: true,
           isFlapping: true,
           reopenCount: true,
+          // Change State offers a row the states for its labels.
+          labels: {
+            _id: true,
+          },
         }}
         columns={[
           {

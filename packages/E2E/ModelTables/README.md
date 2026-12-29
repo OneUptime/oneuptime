@@ -18,7 +18,12 @@ The pages:
   screenshot of it: four alerts raised on monitors of the oneuptime-test
   cluster and linked to the cluster too, one created by hand about a
   database, one linked to nothing, and one raised on a standalone API
-  monitor with no linked resources;
+  monitor with no linked resources; with `?states=certificates`, two alerts
+  about certificates first, and the steps of a certificate's renewal among
+  the project's alert states, for the label "certificate" alone (#13775);
+- `/dashboard/<project>/alerts/settings/state` - Alerts > Settings > Alert
+  State, a list put in order by dragging its rows, with the same
+  `?states=certificates`;
 - `/dashboard/<project>/monitors` - Monitors (status dots, labels, owners);
   with `?data=labels`, the Monitors list of issues #5187 and #5183: labels
   numbered the way that customer numbers theirs ("1.Category=Application",
@@ -181,6 +186,17 @@ Checks list 11px past its card at 1100px: a folded value's name and its
 first word could not break apart ("WarnungUngewöhnlich"), and every row
 said "Jetzt ausführen". Its screenshots are `data-observability-*.png`.
 
+`StatesForLabels.spec.ts` walks through alert states that are for some
+labels alone (`?states=certificates`, #13775): the Alert State settings page
+saying nothing of labels while every state is for every alert, and else
+naming, beside each state, "Every alert" or its labels, at 1280 and 390px,
+light and dark; the labels under More fields of a state of the project's own,
+and no such field on a built-in one; Change State on the Alerts list offering
+a certificate's alert the steps of its renewal and a full disk's none of
+them; and Bulk Actions > Change State over both moving the alerts the step is
+for, and saying why it left the other. Its screenshots are
+`states-for-labels-*.png`.
+
 `Fixture/Fixture.js` records every list read on
 `window.__fixture.listRequests`, every count on
 `window.__fixture.countRequests` (a product list counts its table once, to
@@ -214,7 +230,8 @@ Then open
 (or any page above), adding `?data=rich`, `?data=long`, `?data=labels` or
 `?data=empty`, `?services=1` (the first alert is linked to a service as well
 as the cluster and the second to that service alone),
-`?rows=<n>` (n more rows on every list), `?role=viewer`, `?delay=<ms>` (each
+`?states=certificates` (alert states for one label alone, and two alerts
+that have it), `?rows=<n>` (n more rows on every list), `?role=viewer`, `?delay=<ms>` (each
 list read takes this long), `?fail=<table>` (`Incident`, `Monitor`, ... or
 `all`), `?lang=de|ja|fa` or `?theme=dark`. `--watch` rebuilds the bundle as
 the sources change.

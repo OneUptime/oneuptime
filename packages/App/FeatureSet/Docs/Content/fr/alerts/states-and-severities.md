@@ -83,6 +83,29 @@ Vous faites passer une alerte dans un état à vous depuis l'en-tête de l'alert
 > [!NOTE]
 > Sur OneUptime Cloud, ajouter ou modifier des états et des gravités d'alerte nécessite l'offre **Growth** ou supérieure. Toutes les offres peuvent les lire, les utiliser et supprimer un état que vous avez ajouté.
 
+## Limiter un état à certaines alertes
+
+Certaines étapes n'appartiennent qu'à un type d'alerte : « Renouvellement demandé » a du sens pour un certificat qui expire, et aucun pour un disque plein. Donnez une étiquette à un tel état, et il n'est proposé que sur les alertes qui portent cette étiquette.
+
+:::steps
+### Étiqueter les alertes
+
+Allez dans **Alertes → Règles → Règles d'étiquettes** et créez une règle. À l'étape **Correspondance**, choisissez **Uniquement les alertes qui correspondent aux conditions** et réglez la condition sur **Type de moniteur**, **Égal à**, **Certificat SSL**. À l'étape **Étiquettes**, choisissez l'étiquette à ajouter. Une règle peut tout aussi bien porter sur un seul moniteur ou sur les étiquettes d'un moniteur : voir [Règles d'étiquettes et de propriétaires](/docs/configuration/label-and-owner-rules).
+
+### Donner l'étiquette à l'état
+
+Allez dans **Alertes → Paramètres → États et gravités → État de l'alerte** et modifiez l'état. Sous **Plus de champs**, choisissez l'étiquette dans **Uniquement pour les alertes avec ces étiquettes** ; s'il y en a plusieurs, une seule suffit à une alerte. La liste affiche maintenant une colonne **Proposé sur** avec les étiquettes de chaque état, ou **Toutes les alertes** pour un état qui n'en a pas.
+:::
+
+Une alerte sans l'étiquette ne se voit plus proposer l'état : ni par les boutons et la barre de progression de sa page, ni par **Modifier l'état** dans la liste, ni dans sa chronologie, ni dans Slack, Microsoft Teams, Mattermost ou l'application mobile. Un changement groupé laisse cette alerte telle quelle et dit pourquoi. Quand vous créez une alerte, **État initial** propose l'état dès que vous avez choisi l'étiquette.
+
+- **Les états intégrés valent pour toutes les alertes.** Prendre en compte et résoudre, à la main ou automatiquement, fonctionne depuis n'importe quel état.
+- **Une alerte reste dans l'état où elle est**, même si elle perd l'étiquette, et continue à partir de là.
+- **Les filtres listent toujours tous les états**, pour que vous retrouviez les alertes de chacun d'eux.
+- **Un épisode suit ses propres étiquettes**, qu'une règle de l'onglet **Règles d'épisode** peut ajouter. Ses alertes changent d'état avec lui, quelles que soient leurs étiquettes.
+- **Si vous supprimez l'étiquette**, elle disparaît aussi de l'état. Un état qui n'a plus d'étiquette est de nouveau proposé sur toutes les alertes.
+- **Les étiquettes décident de ce qui est proposé, pas de ce qui est permis.** L'API, Terraform et les flux de travail peuvent faire passer une alerte à n'importe quel état suivant. Dans l'API, les étiquettes sont le champ `onlyForLabels` de l'état.
+
 ## L'ordre est imposé
 
 Chaque changement d'état d'une alerte est vérifié par rapport à la liste, qui qu'en soit l'auteur : le tableau de bord, Slack, Microsoft Teams, l'API, Terraform, un flux de travail ou OneUptime lui-même.

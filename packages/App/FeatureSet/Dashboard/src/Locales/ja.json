@@ -70608,5 +70608,16 @@
   "{{count}} threads above": "上のスレッド {{count}} 件",
   "{{count}} threads above_one": "上のスレッド {{count}} 件",
   "{{count}} threads below": "下のスレッド {{count}} 件",
-  "{{count}} threads below_one": "下のスレッド {{count}} 件"
+  "{{count}} threads below_one": "下のスレッド {{count}} 件",
+  "Only for Labels": "対象のラベル",
+  "{{state}} is only for certain labels, and this one has none of them.": "「{{state}}」は特定のラベル専用で、この項目にはそのどれも付いていません。",
+  "Offered on": "選べる対象",
+  "Every incident": "すべてのインシデント",
+  "Every alert": "すべてのアラート",
+  "Only for incidents with these labels": "これらのラベルが付いたインシデントのみ",
+  "Only for alerts with these labels": "これらのラベルが付いたアラートのみ",
+  "Which incidents a state is offered on: every one, or only those that have at least one of the labels shown. The built-in states are offered on every incident.": "どのインシデントでその状態を選べるか：すべて、または表示されているラベルのうち少なくとも1つが付いたものだけです。組み込みの状態はすべてのインシデントで選べます。",
+  "Which alerts a state is offered on: every one, or only those that have at least one of the labels shown. The built-in states are offered on every alert.": "どのアラートでその状態を選べるか：すべて、または表示されているラベルのうち少なくとも1つが付いたものだけです。組み込みの状態はすべてのアラートで選べます。",
+  "Offered on incidents that have one of these labels, or on every incident when empty. Label rules can label incidents by their monitor or its type.": "これらのラベルのいずれかが付いたインシデントで選べます。空の場合は、すべてのインシデントで選べます。ラベルルールを使うと、モニターやその種類に応じてインシデントにラベルを付けられます。",
+  "Offered on alerts that have one of these labels, or on every alert when empty. Label rules can label alerts by their monitor or its type.": "これらのラベルのいずれかが付いたアラートで選べます。空の場合は、すべてのアラートで選べます。ラベルルールを使うと、モニターやその種類に応じてアラートにラベルを付けられます。"
 }

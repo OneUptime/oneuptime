@@ -70608,5 +70608,16 @@
   "{{count}} threads above": "上方 {{count}} 个讨论",
   "{{count}} threads above_one": "上方 {{count}} 个讨论",
   "{{count}} threads below": "下方 {{count}} 个讨论",
-  "{{count}} threads below_one": "下方 {{count}} 个讨论"
+  "{{count}} threads below_one": "下方 {{count}} 个讨论",
+  "Only for Labels": "仅限这些标签",
+  "{{state}} is only for certain labels, and this one has none of them.": "“{{state}}”仅适用于特定标签，而此项一个也没有。",
+  "Offered on": "适用于",
+  "Every incident": "所有事件",
+  "Every alert": "所有警报",
+  "Only for incidents with these labels": "仅限带有这些标签的事件",
+  "Only for alerts with these labels": "仅限带有这些标签的警报",
+  "Which incidents a state is offered on: every one, or only those that have at least one of the labels shown. The built-in states are offered on every incident.": "状态在哪些事件上提供：所有事件，或仅限至少带有一个所示标签的事件。内置状态在所有事件上提供。",
+  "Which alerts a state is offered on: every one, or only those that have at least one of the labels shown. The built-in states are offered on every alert.": "状态在哪些警报上提供：所有警报，或仅限至少带有一个所示标签的警报。内置状态在所有警报上提供。",
+  "Offered on incidents that have one of these labels, or on every incident when empty. Label rules can label incidents by their monitor or its type.": "在带有其中任一标签的事件上提供；留空则在所有事件上提供。标签规则可以按监视器或其类型为事件添加标签。",
+  "Offered on alerts that have one of these labels, or on every alert when empty. Label rules can label alerts by their monitor or its type.": "在带有其中任一标签的警报上提供；留空则在所有警报上提供。标签规则可以按监视器或其类型为警报添加标签。"
 }
