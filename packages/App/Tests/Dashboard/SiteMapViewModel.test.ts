@@ -40,6 +40,7 @@ import {
   describeMapMarkers,
   describeMarkerHealth,
   describeMarkerSite,
+  fitViewportToMarkers,
   formatUptimePercent,
   groupedMarkerRadius,
   isUnitLevelFor,
@@ -58,15 +59,19 @@ import {
   MapSiteView,
 } from "../../FeatureSet/Dashboard/src/Components/NetworkSite/SiteHierarchyTypes";
 import {
+  ProjectedPoint,
   ROBINSON_VIEW_BOX_HEIGHT,
   ROBINSON_VIEW_BOX_WIDTH,
+  projectRobinson,
 } from "../../FeatureSet/Dashboard/src/Components/NetworkSite/Geo/GeoProjection";
 import {
   MAX_ZOOM,
   MapBox,
   MapViewport,
+  clampViewport,
   fitViewportToPoints,
   mapScale,
+  wholeWorldViewport,
 } from "../../FeatureSet/Dashboard/src/Components/NetworkSite/Geo/GeoViewport";
 import {
   GeoCluster,
@@ -1593,6 +1598,208 @@ describe("a site with a blank name takes no label slot", () => {
  * Two positions per marker left ten of those twelve nameless; the spiral
  * below is what fixed it, and most of this suite is about keeping it fixed.
  */
+/*
+ * The frame a map opens on (issue #22004). On a phone, a network on two
+ * continents opened with its region in trouble cut in half: the larger region
+ * beside it had pushed its marker over the edge.
+ */
+describe("fitViewportToMarkers", () => {
+  const regionAt: (
+    key: string,
+    latitude: number,
+    longitude: number,
+    units: number,
+  ) => MapMarker = (
+    key: string,
+    latitude: number,
+    longitude: number,
+    units: number,
+  ): MapMarker => {
+    const point: ProjectedPoint = projectRobinson(latitude, longitude);
+    return {
+      key: key,
+      x: point[0],
+      y: point[1],
+      ids: [key],
+      sites: [],
+      count: units,
+      screenRadius: groupedMarkerRadius(units, 12),
+      health: "operational",
+      isContainer: units > 1,
+      isApproximate: true,
+      label: key,
+      tooltip: key,
+    };
+  };
+
+  const NETWORK: Array<MapMarker> = [
+    regionAt("Pacific Northwest", 46.8, -122.5, 3),
+    regionAt("Great Lakes", 41.7, -84.9, 12),
+    regionAt("Northeast", 41.5, -73.2, 6),
+    regionAt("Ashburn data center", 39, -77.5, 1),
+    regionAt("Southeast", 31.6, -81.8, 3),
+    regionAt("Benelux", 51.9, 4.7, 4),
+  ];
+
+  const PHONE: MapBox = { width: 258, height: 193.5 };
+
+  const placedAt: (scale: number) => Array<PlacedMapMarker> = (
+    scale: number,
+  ): Array<PlacedMapMarker> => {
+    return layoutMapMarkers(NETWORK, scale);
+  };
+
+  // The markers that the edge of a frame would cut.
+  const cutBy: (frame: MapViewport, box: MapBox) => Array<string> = (
+    frame: MapViewport,
+    box: MapBox,
+  ): Array<string> => {
+    const scale: number = mapScale(frame, box);
+    return placedAt(scale)
+      .filter((marker: PlacedMapMarker): boolean => {
+        const radius: number = marker.screenRadius / scale;
+        return (
+          marker.x - radius < frame.x ||
+          marker.x + radius > frame.x + frame.width ||
+          marker.y - radius < frame.y ||
+          marker.y + radius > frame.y + frame.height
+        );
+      })
+      .map((marker: PlacedMapMarker): string => {
+        return marker.key;
+      });
+  };
+
+  test.each([
+    ["a phone's map", PHONE],
+    ["a small widget", { width: 260, height: 150 }],
+    ["a tall widget", { width: 220, height: 420 }],
+    ["the page's map", { width: 792, height: 412.5 }],
+  ])("shows every marker whole in %s", (_box: string, box: MapBox) => {
+    const frame: MapViewport = fitViewportToMarkers({
+      points: NETWORK,
+      box: box,
+      markersAt: placedAt,
+    });
+
+    expect(cutBy(frame, box)).toEqual([]);
+    expect(frame.width / frame.height).toBeCloseTo(box.width / box.height, 6);
+    expect(clampViewport(frame)).toEqual(frame);
+  });
+
+  // The case above has to be one where it matters.
+  test("around the sites alone, a phone's map would cut one", () => {
+    expect(cutBy(fitViewportToPoints(NETWORK, PHONE), PHONE)).toEqual([
+      "Pacific Northwest",
+    ]);
+  });
+
+  test("a map with room for its markers opens around its sites", () => {
+    const box: MapBox = { width: 792, height: 412.5 };
+
+    expect(
+      fitViewportToMarkers({
+        points: NETWORK,
+        box: box,
+        markersAt: placedAt,
+      }),
+    ).toEqual(fitViewportToPoints(NETWORK, box));
+  });
+
+  test("a site at the edge of the world leaves the frame inside it", () => {
+    const suva: MapMarker = regionAt("Suva", -18.1, 179.9, 40);
+    const frame: MapViewport = fitViewportToMarkers({
+      points: [suva],
+      box: PHONE,
+      markersAt: (): Array<MapMarker> => {
+        return [suva];
+      },
+    });
+
+    expect(clampViewport(frame)).toEqual(frame);
+    expect(frame.x + frame.width).toBeLessThanOrEqual(ROBINSON_VIEW_BOX_WIDTH);
+  });
+
+  /*
+   * Whose name is it? On that phone "Northeast" had no room beside its own
+   * marker but in a corner of it, level with the next one: the data center
+   * read as the Northeast.
+   */
+  test("no name in it reads as the name of the marker beside its own", () => {
+    const frame: MapViewport = fitViewportToMarkers({
+      points: NETWORK,
+      box: PHONE,
+      markersAt: placedAt,
+    });
+    const scale: number = mapScale(frame, PHONE);
+    const placed: Array<PlacedMapMarker> = placedAt(scale);
+    // The marker that the name of another one stands against.
+    const takenFor: (
+      placements: Map<string, LabelPlacement>,
+    ) => Array<string> = (
+      placements: Map<string, LabelPlacement>,
+    ): Array<string> => {
+      return placed.flatMap((marker: PlacedMapMarker): Array<string> => {
+        const placement: LabelPlacement | undefined = placements.get(
+          marker.key,
+        );
+        if (!placement) {
+          return [];
+        }
+        const name: LabelBounds = labelBounds(marker, scale, placement);
+        const gapTo: (other: PlacedMapMarker) => number = (
+          other: PlacedMapMarker,
+        ): number => {
+          const x: number = other.x * scale;
+          const y: number = other.y * scale;
+          return Math.hypot(
+            Math.max(0, name.left - x, x - name.right),
+            Math.max(0, name.top - y, y - name.bottom),
+          );
+        };
+        return placed
+          .filter((other: PlacedMapMarker): boolean => {
+            return (
+              other !== marker &&
+              gapTo(other) - other.screenRadius <
+                gapTo(marker) - marker.screenRadius
+            );
+          })
+          .map((other: PlacedMapMarker): string => {
+            return `${marker.key} beside ${other.key}`;
+          });
+      });
+    };
+
+    expect(
+      takenFor(
+        resolveMarkerLabels(placed, scale, {
+          allowLabelThreads: false,
+          frame: frame,
+        }),
+      ),
+    ).toEqual([]);
+    // The case above has to be one where it matters.
+    expect(
+      takenFor(
+        resolveMarkerLabels(placed, scale, { allowLabelThreads: false }),
+      ),
+    ).toEqual(["Northeast beside Ashburn data center"]);
+  });
+
+  test("with nothing to show it is the whole world", () => {
+    expect(
+      fitViewportToMarkers({
+        points: [],
+        box: PHONE,
+        markersAt: (): Array<MapMarker> => {
+          return [];
+        },
+      }),
+    ).toEqual(wholeWorldViewport(PHONE));
+  });
+});
+
 describe("resolveMarkerLabels", () => {
   function markerAt(
     key: string,
@@ -2331,8 +2538,9 @@ describe("resolveMarkerLabels", () => {
    * ── Names still come back as the frame tightens ────────────────────────
    */
   /*
-   * A widget's map cannot be panned, so a name its edge cuts off is never
-   * readable: it takes another side of its marker, or stays off.
+   * A name that the edge of the opening frame would cut off cannot be read,
+   * in a widget's map never: it takes another side of its marker, or stays
+   * off.
    */
   describe("inside a frame", () => {
     const box: MapBox = { width: 360, height: 240 };
@@ -2387,9 +2595,26 @@ describe("resolveMarkerLabels", () => {
       expect(boxes.every(isInFrame)).toBe(false);
     });
 
+    // A phone's map once ended in the last letter of a region's name.
+    test("a name with no place inside the frame stays off", () => {
+      const longest: MapMarker = markerAt("Long", points[0]!.x, points[0]!.y, {
+        label: "W".repeat(60),
+      });
+
+      expect(
+        resolveMarkerLabels([longest], scale, {
+          allowLabelThreads: true,
+          frame: frame,
+        }).size,
+      ).toBe(0);
+      expect(
+        resolveMarkerLabels([longest], scale, { allowLabelThreads: true }).size,
+      ).toBe(1);
+    });
+
     /*
-     * Nor can it be zoomed until a thread that runs through another marker
-     * is clear of it: the name would look like the other marker's for good.
+     * Nor can a widget be zoomed until a thread that runs through another
+     * marker is clear of it: the name would look like the other's for good.
      */
     test("no thread runs through another marker or name", () => {
       const town: Array<MapMarker> = Array.from(
@@ -2470,15 +2695,19 @@ describe("resolveMarkerLabels", () => {
       const placements: Map<string, LabelPlacement> = resolveMarkerLabels(
         town,
         scale,
-        { allowLabelThreads: true, frame: frame },
+        { allowLabelThreads: true, frame: frame, isFrameFixed: true },
       );
       expect(placements.size).toBeGreaterThan(0);
       expect(crossed(placements)).toEqual([]);
 
       // On a map that can be zoomed the name is worth more than its thread.
       expect(
-        crossed(resolveMarkerLabels(town, scale, { allowLabelThreads: true }))
-          .length,
+        crossed(
+          resolveMarkerLabels(town, scale, {
+            allowLabelThreads: true,
+            frame: frame,
+          }),
+        ).length,
       ).toBeGreaterThan(0);
     });
   });

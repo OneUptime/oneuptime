@@ -1,6 +1,13 @@
 import { ProjectedPoint, projectRobinson } from "./Geo/GeoProjection";
 import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
-import { MapViewport, clampViewport } from "./Geo/GeoViewport";
+import {
+  MapBox,
+  MapViewport,
+  ViewportPoint,
+  clampViewport,
+  fitViewportToPoints,
+  mapScale,
+} from "./Geo/GeoViewport";
 import {
   GeoCluster,
   GeoClusterPoint,
@@ -821,13 +828,19 @@ export interface MarkerLabelOptions {
    */
   allowLabelThreads: boolean;
   /*
-   * The frame of a map nobody can pan or zoom, a widget's. A name must not
-   * cross it, as its edge would cut the name off, and one whose thread would
-   * run through another marker or name stays off: there is no zooming in to
-   * see whose it is, and the marker says its name when it is pointed at. Left
-   * out, the names stay as they are while the map is panned under them.
+   * The frame the map opens on. A name that its edge would cut off, or that
+   * reads as the name of the marker beside its own, takes another place or
+   * stays off: a few letters of a name, or the wrong one, are worse than
+   * none, and the marker says its name when it is pointed at. Left out, any
+   * place will do: whoever moved the map can move it again.
    */
   frame?: MapViewport | undefined;
+  /*
+   * Whether that frame is all there is to see, as in a widget, which nobody
+   * can zoom. A name whose thread would run through another marker or name
+   * stays off there too: it would look like the other marker's for good.
+   */
+  isFrameFixed?: boolean | undefined;
 }
 
 /*
@@ -1012,6 +1025,23 @@ const rectsOverlap: (a: LabelBounds, b: LabelBounds) => boolean = (
     a.left >= b.right ||
     a.bottom <= b.top ||
     a.top >= b.bottom
+  );
+};
+
+/*
+ * How much nearer to its own marker than to any other a name without a thread
+ * has to stand to read as its own, in screen units.
+ */
+const NAME_APART: number = 2;
+
+// How far apart two boxes are at their nearest, in screen units.
+const gapBetween: (a: LabelBounds, b: LabelBounds) => number = (
+  a: LabelBounds,
+  b: LabelBounds,
+): number => {
+  return Math.hypot(
+    Math.max(0, b.left - a.right, a.left - b.right),
+    Math.max(0, b.top - a.bottom, a.top - b.bottom),
   );
 };
 
@@ -1252,6 +1282,17 @@ export const resolveMarkerLabels: (
     return true;
   };
 
+  // One with a thread says whose name it is, wherever it stands.
+  const isPlainlyItsOwn: (rect: LabelBounds, index: number) => boolean = (
+    rect: LabelBounds,
+    index: number,
+  ): boolean => {
+    const reach: number = gapBetween(rect, bodies[index]!) + NAME_APART;
+    return !bodies.some((body: LabelBounds | null, other: number): boolean => {
+      return other !== index && body !== null && gapBetween(rect, body) < reach;
+    });
+  };
+
   /*
    * A thread that runs through a name, or through another marker, is worse
    * than no thread: it points at the wrong thing. On a map that can be zoomed
@@ -1293,7 +1334,8 @@ export const resolveMarkerLabels: (
    * The spiral, walked outwards. The first position that fits AND whose
    * thread crosses nothing wins outright; the first that merely fits is
    * kept as the fallback, so a name is only ever dropped when the whole
-   * spiral had nowhere to put it. Inside a frame there is no fallback.
+   * spiral had nowhere to put it. On a map nobody can zoom there is no
+   * fallback.
    */
   const chooseCandidate: (
     marker: MapMarker,
@@ -1334,10 +1376,16 @@ export const resolveMarkerLabels: (
           safeZoom,
           candidate,
         );
-        if (!leader || threadIsClear(marker, leader, index)) {
+        if (!leader) {
+          if (!frame || isPlainlyItsOwn(candidate.rect, index)) {
+            return candidate;
+          }
+          continue;
+        }
+        if (threadIsClear(marker, leader, index)) {
           return candidate;
         }
-        if (!fallback && !frame) {
+        if (!fallback && !options?.isFrameFixed) {
           fallback = candidate;
         }
       }
@@ -1670,6 +1718,74 @@ export const layoutMapMarkers: (
       needsLeaderLine: placement.needsLeaderLine,
     };
   });
+};
+
+// How far the soft halo of a marker reaches past its edge, in screen units.
+export const MARKER_HALO: number = 4;
+
+/*
+ * How often a frame is widened for its markers before it is taken as it is.
+ * In a wider frame the markers stand closer together and push each other
+ * further, so one round may not do; two or three nearly always settle it.
+ */
+const MAX_FIT_ROUNDS: number = 6;
+
+/**
+ * The frame a map opens on: around where its sites are, and wide enough for
+ * their markers as they are drawn. A marker keeps its size on screen and is
+ * pushed off its neighbors, so the edge of a phone's map or of a small widget
+ * could otherwise cut the outermost one in half, and in a widget nobody can
+ * pan to the rest of it.
+ */
+export const fitViewportToMarkers: (input: {
+  points: Array<ViewportPoint>;
+  box?: MapBox | null | undefined;
+  // The markers as they are drawn at a scale (mapScale).
+  markersAt: (scale: number) => Array<MapMarker>;
+}) => MapViewport = (input: {
+  points: Array<ViewportPoint>;
+  box?: MapBox | null | undefined;
+  markersAt: (scale: number) => Array<MapMarker>;
+}): MapViewport => {
+  let viewport: MapViewport = fitViewportToPoints(input.points, input.box);
+
+  for (let round: number = 0; round < MAX_FIT_ROUNDS; round++) {
+    const scale: number = mapScale(viewport, input.box);
+    let left: number = viewport.x;
+    let top: number = viewport.y;
+    let right: number = viewport.x + viewport.width;
+    let bottom: number = viewport.y + viewport.height;
+
+    for (const marker of input.markersAt(scale)) {
+      if (!Number.isFinite(marker.x) || !Number.isFinite(marker.y)) {
+        continue;
+      }
+      const reach: number =
+        (collisionRadiusOfMarker(marker) + MARKER_HALO) / scale;
+      left = Math.min(left, marker.x - reach);
+      top = Math.min(top, marker.y - reach);
+      right = Math.max(right, marker.x + reach);
+      bottom = Math.max(bottom, marker.y + reach);
+    }
+
+    // Grown on the sides that cut a marker, in the shape of the box.
+    const width: number = Math.max(
+      right - left,
+      ((bottom - top) * viewport.width) / viewport.height,
+    );
+    if (width <= viewport.width) {
+      break;
+    }
+    const height: number = (width * viewport.height) / viewport.width;
+    viewport = clampViewport({
+      x: (left + right - width) / 2,
+      y: (top + bottom - height) / 2,
+      width: width,
+      height: height,
+    });
+  }
+
+  return viewport;
 };
 
 /*

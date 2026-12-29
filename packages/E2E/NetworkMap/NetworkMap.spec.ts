@@ -188,6 +188,41 @@ function markerOf(markers: Locator, name: string): Locator {
   );
 }
 
+/*
+ * The markers that the edge of the map cuts, by what they say. A marker keeps
+ * its size in every box and is pushed off its neighbors, so the frame has to
+ * leave room for it.
+ */
+async function cutMarkers(markers: Locator): Promise<Array<string>> {
+  await expect(markers.first()).toBeVisible();
+
+  return await markers.evaluateAll(
+    (elements: Array<Element>): Array<string> => {
+      return elements
+        .filter((element: Element): boolean => {
+          const map: DOMRect = element.closest("svg")!.getBoundingClientRect();
+
+          return Array.from(element.querySelectorAll("circle, rect"))
+            .filter((shape: Element): boolean => {
+              return (shape.getAttribute("fill") || "").startsWith("#");
+            })
+            .some((shape: Element): boolean => {
+              const drawn: DOMRect = shape.getBoundingClientRect();
+              return (
+                drawn.left < map.left - 0.5 ||
+                drawn.right > map.right + 0.5 ||
+                drawn.top < map.top - 0.5 ||
+                drawn.bottom > map.bottom + 0.5
+              );
+            });
+        })
+        .map((element: Element): string => {
+          return element.getAttribute("aria-label") || "";
+        });
+    },
+  );
+}
+
 async function openMap(page: Page, query: string = ""): Promise<void> {
   await page.goto(`${MAP_PATH}${query}`);
   await expect(page.getByTestId("site-health-legend")).toBeVisible();
@@ -759,6 +794,7 @@ for (const look of LOOKS) {
       ),
     );
     await expectNoSidewaysScroll(page);
+    expect(await cutMarkers(pageMarkers(page))).toEqual([]);
     await screenshot(page, `map-${look.name}`, testInfo);
 
     for (const board of ["regular", "small"]) {
@@ -767,6 +803,7 @@ for (const look of LOOKS) {
         dashboardWord(look.language, "Degraded"),
       );
       await expectNoSidewaysScroll(page);
+      expect(await cutMarkers(widgetMarkers(page))).toEqual([]);
       await screenshot(page, `widget-${board}-${look.name}`, testInfo);
       await markerOf(widgetMarkers(page), "Chicago Loop").click();
       await expect(siteList(page)).toBeVisible();

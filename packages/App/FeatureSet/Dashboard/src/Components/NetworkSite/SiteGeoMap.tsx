@@ -20,7 +20,7 @@ import {
   MAX_ZOOM,
   SCREEN_UNIT_PX,
   countPointsInViewport,
-  fitViewportToPoints,
+  isSameZoom,
   mapScale,
   panViewport,
   reshapeViewport,
@@ -48,6 +48,7 @@ import {
   collisionRadiusOfMarker,
   describeMapCoverage,
   describeMapMarkers,
+  fitViewportToMarkers,
   layoutMapMarkers,
   mapLinkPath,
   mapPinFingerprint,
@@ -500,8 +501,21 @@ const SiteGeoMap: FunctionComponent<ComponentProps> = (
 
   // The frame the sites themselves ask for — the opening view, and "Fit".
   const fittedViewport: MapViewport = useMemo(() => {
-    return fitViewportToPoints(pins, box);
-  }, [pins, box]);
+    return fitViewportToMarkers({
+      points: pins,
+      box: box,
+      markersAt: (at: number): Array<MapMarker> => {
+        return layoutMapMarkers(
+          buildMapMarkers({
+            sites: sitesRef.current,
+            mode: props.mode,
+            cellSize: props.mode === "all" ? clusterCellSize(at) : 0,
+          }),
+          at,
+        );
+      },
+    });
+  }, [pins, box, props.mode]);
 
   /*
    * The frame the reader moved the map to, or null while it is the fitted
@@ -612,12 +626,23 @@ const SiteGeoMap: FunctionComponent<ComponentProps> = (
    * Threads are asked for only at the unit level — see the isUnitLevel prop.
    * Above it a name takes a position against its marker or none at all, so
    * this level's map draws no label threads whatever its markers do.
+   *
+   * In the frame the map opens on, its edge cuts no name off. That frame
+   * counts for as long as the map is as large as in it, or the first drag
+   * would rearrange the names after all.
    */
+  const openingFrame: MapViewport | undefined = isSameZoom(
+    viewport,
+    fittedViewport,
+  )
+    ? fittedViewport
+    : undefined;
   const labelPlacements: Map<string, LabelPlacement> = useMemo(() => {
     return resolveMarkerLabels(placedMarkers, scale, {
       allowLabelThreads: props.isUnitLevel,
+      frame: openingFrame,
     });
-  }, [placedMarkers, scale, props.isUnitLevel]);
+  }, [placedMarkers, scale, props.isUnitLevel, openingFrame]);
 
   /*
    * The lines between the markers. Built from the PLACED markers so a line
@@ -747,7 +772,7 @@ const SiteGeoMap: FunctionComponent<ComponentProps> = (
    * same hard-won details, as NetworkDeviceGraph.
    *
    * Pointer deltas convert through the SVG's own rendered box: because every
-   * viewport has the shape of that box (fitViewportToPoints gives it that),
+   * viewport has the shape of that box (fitViewportToMarkers gives it that),
    * the SVG is never letterboxed and one screen pixel is exactly
    * viewport.width / renderedWidth viewBox units.
    */

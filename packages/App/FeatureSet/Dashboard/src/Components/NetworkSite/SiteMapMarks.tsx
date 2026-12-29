@@ -6,6 +6,7 @@ import { MapLineInk, positionAnchorDot } from "./SiteMapInk";
 import {
   CONTAINER_SIDE_FACTOR,
   LABEL_FONT_SIZE,
+  MARKER_HALO,
   LabelPlacement,
   MapMarker,
   PlacedMapMarker,
@@ -151,7 +152,11 @@ export const MarkerShape: FunctionComponent<MarkerShapeProps> = (
        * A soft halo in the marker's own color lifts it off a pale landmass
        * and a dark one, and gives one that stands for many visible weight.
        */}
-      {drawShape({ outset: hasCount ? 4 : 3, fill: color, fillOpacity: 0.18 })}
+      {drawShape({
+        outset: hasCount ? MARKER_HALO : MARKER_HALO - 1,
+        fill: color,
+        fillOpacity: 0.18,
+      })}
 
       {drawShape({
         outset: 0,

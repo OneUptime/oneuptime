@@ -476,6 +476,9 @@ export const viewBoxOfViewport: (viewport: MapViewport) => string = (
   return `${clamped.x} ${clamped.y} ${clamped.width} ${clamped.height}`;
 };
 
+// Rounding: a frame's width is worked out anew with every move.
+const SAME_ZOOM_TOLERANCE: number = 1e-6;
+
 /**
  * Whether two viewports are the same frame, to within a hair of a viewBox
  * unit. Used to decide whether a control is already at its destination (so
@@ -493,6 +496,17 @@ export const viewportsMatch: (a: MapViewport, b: MapViewport) => boolean = (
     Math.abs(a.width - b.width) < epsilon &&
     Math.abs(a.height - b.height) < epsilon
   );
+};
+
+/**
+ * Whether two frames show the world equally large, whichever part of it: a
+ * drag keeps this, a zoom does not.
+ */
+export const isSameZoom: (a: MapViewport, b: MapViewport) => boolean = (
+  a: MapViewport,
+  b: MapViewport,
+): boolean => {
+  return Math.abs(a.width - b.width) <= SAME_ZOOM_TOLERANCE * b.width;
 };
 
 /**

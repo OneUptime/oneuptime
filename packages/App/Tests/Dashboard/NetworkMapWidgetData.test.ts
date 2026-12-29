@@ -450,8 +450,8 @@ describe("buildNetworkMapMarkers", () => {
   });
 
   /*
-   * Eight sites a short drive apart: far enough on this map to be a marker
-   * each, and far too close for eight names to sit side by side under them.
+   * Nine sites a short drive apart: far enough on this map to be a marker
+   * each, and far too close for nine names to sit side by side under them.
    * One that does not fit against its marker is pushed off it and threaded
    * back, as far as its thread runs clear. Nobody can zoom a widget in to see
    * whose a thread through another marker is: such a name stays off, and the
@@ -460,7 +460,7 @@ describe("buildNetworkMapMarkers", () => {
   const CROWDED_SCALE: number = 14;
   function crowdedCity(): Array<NetworkMapSite> {
     return Array.from(
-      { length: 8 },
+      { length: 9 },
       (_unused: unknown, index: number): NetworkMapSite => {
         return site({
           id: `site-${index}`,
@@ -479,7 +479,7 @@ describe("buildNetworkMapMarkers", () => {
       CROWDED_SCALE,
     );
 
-    expect(result.length).toBe(8);
+    expect(result.length).toBe(9);
     expect(
       result.filter((marker: NetworkMapMarker): boolean => {
         return marker.labelPlacement === null;
@@ -532,7 +532,7 @@ describe("buildNetworkMapMarkers", () => {
     expect(countPushed(CROWDED_SCALE * 5)).toBe(0);
     expect(
       nameBounds(markers(crowded, true, CROWDED_SCALE * 5), CROWDED_SCALE * 5),
-    ).toHaveLength(8);
+    ).toHaveLength(9);
   });
 
   // The room each name the widget draws takes, in screen units.
@@ -557,7 +557,7 @@ describe("buildNetworkMapMarkers", () => {
       CROWDED_SCALE,
     );
 
-    expect(boxes.length).toBe(7);
+    expect(boxes.length).toBe(8);
     for (let a: number = 0; a < boxes.length; a++) {
       for (let b: number = a + 1; b < boxes.length; b++) {
         const first: LabelBounds = boxes[a]!;
@@ -1123,6 +1123,64 @@ describe("fitNetworkMapViewport", () => {
       expect(countNetworkMapSitesInViewport(sites, viewport)).toBe(2);
     }
   });
+
+  /*
+   * Nobody can pan a widget to the rest of a marker. The stores of two cities
+   * at the edges of the frame, and a third that pushes one of them outwards.
+   */
+  test.each([
+    { width: 220, height: 160 },
+    { width: 300, height: 200 },
+    { width: 200, height: 420 },
+    { width: 640, height: 300 },
+  ])(
+    "shows every marker whole in a widget of $width by $height",
+    (box: MapBox) => {
+      const cities: Array<[string, number, number, number]> = [
+        ["Seattle", 47.6, -122.3, 9],
+        ["Boise", 43.6, -116.2, 14],
+        ["Denver", 39.7, -105, 3],
+        ["Rotterdam", 51.9, 4.5, 11],
+      ];
+      const sites: Array<NetworkMapSite> = cities.flatMap(
+        ([city, latitude, longitude, stores]: [
+          string,
+          number,
+          number,
+          number,
+        ]): Array<NetworkMapSite> => {
+          return Array.from(
+            { length: stores },
+            (_unused: unknown, index: number): NetworkMapSite => {
+              return site({
+                id: `${city}-${index}`,
+                latitude: latitude + index * 0.01,
+                longitude: longitude,
+              });
+            },
+          );
+        },
+      );
+      const viewport: MapViewport = fitNetworkMapViewport(sites, box);
+      const scale: number = mapScale(viewport, box);
+
+      const cut: Array<string> = widgetMarkers(sites, box)
+        .filter((marker: NetworkMapMarker): boolean => {
+          const radius: number = marker.screenRadius / scale;
+          return (
+            marker.x - radius < viewport.x ||
+            marker.x + radius > viewport.x + viewport.width ||
+            marker.y - radius < viewport.y ||
+            marker.y + radius > viewport.y + viewport.height
+          );
+        })
+        .map((marker: NetworkMapMarker): string => {
+          return marker.key;
+        });
+
+      expect(cut).toEqual([]);
+    },
+  );
 
   test("frames every site it was given", () => {
     const sites: Array<NetworkMapSite> = [

@@ -859,8 +859,9 @@ describe("SiteGeoMap", () => {
       squash("return buildPins(sitesRef.current); }, [pinFingerprint]);"),
     );
     expect(source).toContain(
-      squash("return fitViewportToPoints(pins, box); }, [pins, box]);"),
+      squash("return fitViewportToMarkers({ points: pins, box: box,"),
     );
+    expect(source).toContain(squash("}); }, [pins, box, props.mode]);"));
 
     const reframe: string = source
       .split("if (!isModeChange) {")[1]!
@@ -1020,7 +1021,7 @@ describe("SiteGeoMap", () => {
     expect(source).toContain(squash("allowLabelThreads: props.isUnitLevel,"));
     // Re-resolved when the level changes, or the names would go stale.
     expect(source).toContain(
-      squash("}, [placedMarkers, scale, props.isUnitLevel]);"),
+      squash("}, [placedMarkers, scale, props.isUnitLevel, openingFrame]);"),
     );
     // The map is told; it does not decide for itself.
     expect(source).toContain("isUnitLevel: boolean;");
