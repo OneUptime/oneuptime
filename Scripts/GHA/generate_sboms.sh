@@ -326,9 +326,12 @@ for target in "${SCAN_TARGETS[@]}"; do
 	tag="${tag_prefix}${SANITIZED_VERSION}"
 	ref="${REGISTRY}/${image}:${tag}"
 	# How a failure is named in the summary: "app", or "app:enterprise".
+	# How the SBOM enrichment scripts name the image: "app", or "app-enterprise".
 	failure_name="${image}"
+	sbom_image="${image}"
 	if [[ -n "$tag_prefix" ]]; then
 		failure_name="${image}:${tag_prefix%-}"
+		sbom_image="${image}-${tag_prefix%-}"
 	fi
 
 	for platform in "${PLATFORM_LIST[@]}"; do
@@ -336,7 +339,7 @@ for target in "${SCAN_TARGETS[@]}"; do
 		[[ -z "$platform" ]] && continue
 
 		platform_slug="${platform//\//-}"
-		TASK_IMAGES+=("$image")
+		TASK_IMAGES+=("$sbom_image")
 		TASK_REFS+=("$ref")
 		TASK_PLATFORMS+=("$platform")
 		TASK_OUTS+=("${OUTPUT_DIR}/${image}-${tag}-${platform_slug}.cdx.json")
@@ -419,6 +422,14 @@ PY
 		# The OpenSSL compiled into OneUptime's programs is no package syft sees.
 		if ! node "${REPO_ROOT}/Scripts/Security/AddBundledOpenSsl.js" "${TASK_IMAGES[$idx]}" "$out"; then
 			echo "❌ Could not add the bundled OpenSSL to the SBOM for ${ref} (${platform})" >&2
+			rm -f "$out"
+			echo "fail" >"$status_file"
+			return 0
+		fi
+
+		# The Rust crates compiled into OneUptime's programs are not visible to syft.
+		if ! node "${REPO_ROOT}/Scripts/Security/AddRustCrates.js" "${TASK_IMAGES[$idx]}" "$out"; then
+			echo "❌ Could not add the Rust crates to the SBOM for ${ref} (${platform})" >&2
 			rm -f "$out"
 			echo "fail" >"$status_file"
 			return 0

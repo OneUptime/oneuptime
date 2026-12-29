@@ -230,6 +230,18 @@ done
 for image in agent resource-ai-agent e2e; do
 	assert_eq 0 "$(count_matches "${OUT_DIR}/${image}-12.0.27-linux-arm64.cdx.json" "$OPENSSL_CPE")" "names none for ${image}, whose programs carry none"
 done
+# The Rust crates compiled into OneUptime's own programs are not visible to syft
+# in stripped binaries: each Rust image gets its locked crates from rust/Cargo.lock
+# (and app-enterprise from ee/Rust/Cargo.lock), while non-Rust images get none.
+for image in app nginx probe runner sip-voice-gateway agent resource-ai-agent; do
+	assert_eq 1 "$(count_matches "${OUT_DIR}/${image}-12.0.27-linux-arm64.cdx.json" '"pkg:cargo/tokio@')" "names locked Rust crates in ${image}'s SBOM"
+	assert_eq 1 "$(count_matches "${OUT_DIR}/${image}-12.0.27-linux-arm64.cdx.json" '"rust/Cargo.lock"')" "points ${image}'s Rust crates at rust/Cargo.lock"
+done
+assert_eq 1 "$(count_matches "${OUT_DIR}/app-enterprise-12.0.27-linux-arm64.cdx.json" '"pkg:cargo/tokio@')" "names locked Rust crates in app-enterprise's SBOM"
+assert_eq 1 "$(count_matches "${OUT_DIR}/app-enterprise-12.0.27-linux-arm64.cdx.json" '"ee/Rust/Cargo.lock"')" "points app-enterprise's Rust crates at ee/Rust/Cargo.lock"
+for image in browser-runner docker-agent podman-agent e2e; do
+	assert_eq 0 "$(count_matches "${OUT_DIR}/${image}-12.0.27-linux-arm64.cdx.json" '"pkg:cargo/')" "adds no Rust crates to non-Rust image ${image}"
+done
 # The unified Rust OneUptime Agent replaces the legacy Node Kubernetes and
 # resource agents, so it is scanned like any other image, on both platforms
 # (its kubectl binary differs per architecture).

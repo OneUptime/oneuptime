@@ -6,6 +6,10 @@ on:
       - "**/package.json"
       - "**/package-lock.json"
       - "**/npm-shrinkwrap.json"
+      - "**/Cargo.toml"
+      - "**/Cargo.lock"
+      - "rust/deny.toml"
+      - "ee/Rust/deny.toml"
       - "Scripts/Security/npm-audit-check.sh"
       - "Scripts/Security/npm-audit-fix.sh"
       - "Scripts/Security/npm-audit-exceptions.json"
@@ -22,6 +26,10 @@ on:
       - "**/package.json"
       - "**/package-lock.json"
       - "**/npm-shrinkwrap.json"
+      - "**/Cargo.toml"
+      - "**/Cargo.lock"
+      - "rust/deny.toml"
+      - "ee/Rust/deny.toml"
       - "Scripts/Security/npm-audit-check.sh"
       - "Scripts/Security/npm-audit-fix.sh"
       - "Scripts/Security/npm-audit-exceptions.json"
@@ -33,9 +41,11 @@ on:
       - ".github/workflows/dependency-audit.yml"
   schedule:
     # Advisories can be published without any lockfile changing. Recheck the
-    # current main tree weekly so new disclosures and expired exceptions
-    # cannot remain invisible until the next dependency update.
-    - cron: "0 8 * * 1"
+    # current main tree daily so new npm and RustSec disclosures and expired
+    # exceptions cannot remain invisible until the next dependency update.
+    # Kept in KEPT_SCHEDULED_SCANS of Scripts/Release/PrioritizeReleaseRuns.sh
+    # so releases never cancel it.
+    - cron: "0 8 * * *"
   workflow_dispatch:
 
 permissions:
@@ -43,7 +53,7 @@ permissions:
 
 # Supersede in-flight runs for the same branch/PR: only the newest commit needs
 # CI. It is also the group cancel-closed-pr-runs.yml joins to stop a pull
-# request's run when the pull request closes. The weekly run shares main's
+# request's run when the pull request closes. The daily run shares main's
 # group with the push runs; whichever starts last audits the newest main.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -69,3 +79,31 @@ jobs:
 
       - name: Audit every npm lockfile
         run: bash Scripts/Security/npm-audit-check.sh
+
+  rust-audit:
+    name: Rust Advisory Audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # Same pinned cargo-deny release and SHA-256 digest as .github/workflows/rust.yml.
+      - name: Install cargo-deny
+        run: |
+          mkdir -p "$HOME/.cargo/bin"
+          if [ "$("$HOME/.cargo/bin/cargo-deny" --version 2>/dev/null)" != "cargo-deny 0.22.3" ]; then
+            curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/cargo-deny.tar.gz" \
+              https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz
+            echo "f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c  $RUNNER_TEMP/cargo-deny.tar.gz" | sha256sum -c -
+            tar -xzf "$RUNNER_TEMP/cargo-deny.tar.gz" --strip-components=1 -C "$HOME/.cargo/bin" --wildcards '*/cargo-deny'
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Audit rust/ dependencies for RustSec advisories
+        working-directory: rust
+        run: cargo deny --locked check advisories
+
+      - name: Audit ee/Rust/ dependencies for RustSec advisories
+        working-directory: ee/Rust
+        run: cargo deny --locked check advisories

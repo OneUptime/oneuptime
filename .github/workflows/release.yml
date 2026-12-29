@@ -3566,8 +3566,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           sparse-checkout: |
-            Scripts/GHA
-            .github/workflows
+            /Scripts/GHA/
+            /Scripts/Security/
+            /.github/workflows/
+            /rust/Cargo.lock
+            /ee/Rust/Cargo.lock
+          sparse-checkout-cone-mode: false
 
       # syft reads the manifest over the registry API using the credentials in
       # ~/.docker/config.json — no image pull, so this job stays small and fast.
