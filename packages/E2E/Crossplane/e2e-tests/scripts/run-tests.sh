@@ -210,18 +210,24 @@ k wait provider.pkg.crossplane.io/provider-oneuptime --for=condition=Healthy --t
   fail "the provider is not healthy"
 pass "Crossplane installed the package, and the provider is healthy"
 # Every kind the package defines is activated, by Crossplane's default
-# activation policy, as it is for anyone who installs it.
-for kind in labels teams statuspages telemetryingestionkeys monitors monitorstatusdefinitions incidentseverities; do
-  k wait "crd/${kind}.${GROUP}" --for=condition=Established --timeout=5m >/dev/null ||
-    fail "the ${kind} kind was never established"
-done
-crds="$(k get crd -o name)"
-count="$(grep -c "\.${GROUP}\$" <<<"${crds}" || true)"
+# activation policy, as it is for anyone who installs it: one after the other,
+# so the provider is healthy before the last of them exists.
 expected="$(find "${ROOT}/Crossplane/provider-oneuptime/package/crds" -name '*.yaml' 2>/dev/null | wc -l)"
 if ((expected == 0)); then
   expected=400
 fi
+count=0
+for _ in $(seq 1 120); do
+  crds="$(k get crd -o name)"
+  count="$(grep -c "\.${GROUP}\$" <<<"${crds}" || true)"
+  if ((count >= expected)); then break; fi
+  sleep 5
+done
 check "the package installed its kinds (${count}, expected ${expected} and more)" test "${count}" -ge "${expected}"
+for kind in labels teams statuspages telemetryingestionkeys monitors monitorstatusdefinitions incidentseverities; do
+  k wait "crd/${kind}.${GROUP}" --for=condition=Established --timeout=5m >/dev/null ||
+    fail "the ${kind} kind was never established"
+done
 
 log "The docs' manifests"
 # What the docs' Crossplane pages tell a reader to apply is what the
