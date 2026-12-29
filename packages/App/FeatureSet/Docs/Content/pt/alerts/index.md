@@ -125,7 +125,7 @@ Abra o alerta. O cabeçalho mostra seu estado, sua gravidade, quanto tempo já d
 
 - **Confirmar** indica que alguém está cuidando dele. Impede que as políticas de plantão do alerta acionem o próximo nível.
 - **Resolver** o encerra. O alerta sai de **Alertas ativos** e seus lembretes param.
-- **Alterar estado para**, no menu **⋯** ao lado, leva-o a um estado seu, como "Investigando".
+- **Marcar como {{state}}** leva-o a um estado seu, como "Investigando". É o botão principal quando esse estado é o próximo da sua ordem; a seta do botão principal lista os outros estados.
 - **Declarar incidente** abre um novo incidente pré-preenchido a partir do alerta, quando o problema se revela algo que afeta os usuários. Veja [Alertas vinculados](/docs/incidents/linked-alerts).
 
 Mudar para outro estado pede uma confirmação, com uma nota privada opcional recolhida em **Adicionar uma nota privada**. Resolvê-lo pelo cabeçalho também recolhe **Adicionar a causa raiz**: por que aconteceu, que passa a ser a causa raiz do alerta e aquilo com que a investigação da OneUptime AI é comparada. O que cada estado faz está em [Estados e severidades de alertas](/docs/alerts/states-and-severities).

@@ -121,6 +121,7 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
 import StatusPageReportsCard from "../../../../App/FeatureSet/Dashboard/src/Components/StatusPage/StatusPageReportsCard";
 import {
   REPORT_SCHEDULE_PREVIEW_TEST_ID,
+  STATUS_PAGE_NEW_SUBSCRIBERS_SWITCH_TEST_ID,
   STATUS_PAGE_REPORTS_CARD_TEST_ID,
   STATUS_PAGE_REPORTS_SWITCH_TEST_ID,
   STATUS_PAGE_REPORT_SCHEDULE_DETAILS_ID,
@@ -487,6 +488,7 @@ describe("a page whose reports are off", () => {
         "reportStartDateTime",
         "reportTimezone",
         "sendNextReportBy",
+        "sendReportsToNewSubscribers",
       ].sort(),
     );
   });
@@ -632,6 +634,141 @@ describe("switching reports on", () => {
     expect(reportsSwitch()).toHaveAttribute("aria-checked", "false");
     expect(schedule()).toBeNull();
     expect(editScheduleButton()).toBeNull();
+  });
+});
+
+/*
+ * Each email subscriber can turn the report on or off for themselves
+ * (#12474). What one who says nothing gets is the page's: the second switch,
+ * under the schedule.
+ */
+describe("what a new subscriber starts with", () => {
+  function newSubscribersSwitch(): HTMLElement | null {
+    return screen.queryByTestId(STATUS_PAGE_NEW_SUBSCRIBERS_SWITCH_TEST_ID);
+  }
+
+  function newSubscribersRow(): HTMLElement {
+    return screen.getByTestId(
+      `${STATUS_PAGE_NEW_SUBSCRIBERS_SWITCH_TEST_ID}-row`,
+    );
+  }
+
+  async function pressNewSubscribers(): Promise<void> {
+    await act(async () => {
+      fireEvent.click(newSubscribersSwitch()!);
+    });
+    await flush();
+  }
+
+  const SCHEDULED: Record<string, unknown> = {
+    isReportEnabled: true,
+    reportStartDateTime: OneUptimeDate.fromString("2026-11-01T09:00:00.000Z"),
+    reportRecurringInterval: every(EventInterval.Month, 1),
+    sendNextReportBy: OneUptimeDate.fromString("2026-11-01T09:00:00.000Z"),
+  };
+
+  test("is asked only while reports are on: off, the card is still one switch", async () => {
+    await renderCard();
+
+    expect(screen.getAllByRole("switch")).toHaveLength(1);
+    expect(newSubscribersSwitch()).toBeNull();
+
+    await press();
+
+    await waitFor(() => {
+      expect(newSubscribersSwitch()).not.toBeNull();
+    });
+    expect(screen.getAllByRole("switch")).toHaveLength(2);
+  });
+
+  test("is on for a page that never set it, and says so in full", async () => {
+    stored = { ...stored, ...SCHEDULED };
+
+    await renderCard();
+
+    expect(newSubscribersSwitch()).toHaveAttribute("aria-checked", "true");
+    expect(
+      within(newSubscribersRow()).getByText(
+        StatusPageReportsCopy.newSubscribersTitle,
+      ),
+    ).toBeInTheDocument();
+    expect(newSubscribersRow()).toHaveTextContent(
+      StatusPageReportsCopy.newSubscribersOnDescription,
+    );
+    // Under the schedule it is about.
+    expect(
+      schedule()!.compareDocumentPosition(newSubscribersSwitch()!) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  test("turned off, it saves that alone, and says who still gets reports", async () => {
+    stored = { ...stored, ...SCHEDULED, sendReportsToNewSubscribers: true };
+
+    await renderCard();
+    await pressNewSubscribers();
+
+    expect(updates()).toEqual([{ sendReportsToNewSubscribers: false }]);
+    await waitFor(() => {
+      expect(newSubscribersSwitch()).toHaveAttribute("aria-checked", "false");
+    });
+    expect(newSubscribersRow()).toHaveTextContent(
+      StatusPageReportsCopy.newSubscribersOffDescription,
+    );
+    // Reports themselves go on, on the same schedule.
+    expect(reportsSwitch()).toHaveAttribute("aria-checked", "true");
+    expect(scheduleLines()[StatusPageReportsCopy.howOftenTitle]).toBe(
+      "Every month",
+    );
+  });
+
+  test("both answers promise that whoever is subscribed today keeps what they have", () => {
+    for (const description of [
+      StatusPageReportsCopy.newSubscribersOnDescription,
+      StatusPageReportsCopy.newSubscribersOffDescription,
+    ]) {
+      expect(description).toContain("Current subscribers keep what they have.");
+      expect(description.length).toBeLessThanOrEqual(150);
+    }
+  });
+
+  test("is where it was left after reports are turned off and on again", async () => {
+    stored = { ...stored, ...SCHEDULED, sendReportsToNewSubscribers: true };
+
+    await renderCard();
+    await pressNewSubscribers();
+    await press();
+
+    await waitFor(() => {
+      expect(newSubscribersSwitch()).toBeNull();
+    });
+
+    await press();
+
+    await waitFor(() => {
+      expect(newSubscribersSwitch()).not.toBeNull();
+    });
+    expect(newSubscribersSwitch()).toHaveAttribute("aria-checked", "false");
+    expect(updates()).toEqual([
+      { sendReportsToNewSubscribers: false },
+      { isReportEnabled: false },
+      { isReportEnabled: true },
+    ]);
+  });
+
+  test("a switch the server refuses moves back and says why", async () => {
+    stored = { ...stored, ...SCHEDULED, sendReportsToNewSubscribers: true };
+    updateByIdMock.mockRejectedValue(new Error("You cannot change this."));
+
+    await renderCard();
+    await pressNewSubscribers();
+
+    await waitFor(() => {
+      expect(within(newSubscribersRow()).getByRole("alert")).toHaveTextContent(
+        "You cannot change this.",
+      );
+    });
+    expect(newSubscribersSwitch()).toHaveAttribute("aria-checked", "true");
   });
 });
 

@@ -1,8 +1,8 @@
 {{- $workerEnabled := eq (include "oneuptime.worker.enabled" (dict "Values" $.Values)) "true" }}
 {{- if and $workerEnabled (not $.Values.deployment.disableDeployments) }}
 {{- $workerEffResources := include "oneuptime.effectiveResources" (dict "Values" $.Values "Service" "worker" "Configured" $.Values.worker.resources) | fromYaml }}
-{{- $workerExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $.Values.worker.extraVolumes "Root" $ "TelemetryWal" "worker") }}
-{{- $workerExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.worker.extraVolumeMounts "Root" $ "TelemetryWal" "worker") }}
+{{- $workerExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $.Values.worker.extraVolumes "Root" $ "TelemetryWal" "worker" "Scratch" true) }}
+{{- $workerExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.worker.extraVolumeMounts "Root" $ "TelemetryWal" "worker" "Scratch" true) }}
 {{- $postgresPasswordVolume := include "oneuptime.postgres.passwordFile.volume" $ }}
 {{- $postgresPasswordVolumeMount := include "oneuptime.postgres.passwordFile.volumeMount" $ }}
 {{- $enterpriseLicenseVolume := include "oneuptime.enterpriseLicense.offlineToken.volume" $ }}
@@ -62,6 +62,9 @@ spec:
       imagePullSecrets:
         {{- toYaml $.Values.imagePullSecrets | nindent 8 }}
       {{- end }}
+      {{- with include "oneuptime.serviceAccountToken" (dict "Values" $.Values "Account" (include "oneuptime.serviceAccountName" $)) }}
+      {{- . | nindent 6 }}
+      {{- end }}
       {{- include "oneuptime.securityContext.pod" (dict "Values" $.Values "Own" $.Values.worker.podSecurityContext "User" "node" "Indent" 6 "TelemetryWal" "worker") }}
       {{- if $.Values.worker.hostAliases }}
       hostAliases:
@@ -97,7 +100,7 @@ spec:
         instead, and waits for PostgreSQL in an init container
         (oneuptime.postgres.runtimeWaitInitContainer).
       */}}
-      {{- with include "oneuptime.postgres.runtimeWaitInitContainer" (dict "Root" $ "ServiceName" "worker" "ImageName" "app" "Own" $.Values.worker.containerSecurityContext) }}
+      {{- with include "oneuptime.postgres.runtimeWaitInitContainer" (dict "Root" $ "ServiceName" "worker" "ImageName" "app" "Own" $.Values.worker.containerSecurityContext "Pod" $.Values.worker.podSecurityContext) }}
       initContainers:
         {{- . | nindent 8 }}
       {{- end }}
@@ -137,7 +140,7 @@ spec:
             timeoutSeconds: {{ $.Values.readinessProbe.timeoutSeconds }}
             failureThreshold: {{ $.Values.readinessProbe.failureThreshold | default 3 }}
           {{- end }}
-          {{- include "oneuptime.securityContext.container" (dict "Values" $.Values "Own" $.Values.worker.containerSecurityContext "Indent" 10) }}
+          {{- include "oneuptime.securityContext.container" (dict "Values" $.Values "Capabilities" $.Capabilities "Own" $.Values.worker.containerSecurityContext "Pod" $.Values.worker.podSecurityContext "User" "node" "ReadOnly" true "Image" (include "oneuptime.image" (dict "Values" $.Values "ServiceName" "app")) "Indent" 10) }}
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
           env:
             {{- include "oneuptime.env.common" (dict "Values" $.Values "Release" $.Release "Capabilities" $.Capabilities "Chart" $.Chart "Template" $.Template "Files" $.Files "Subcharts" $.Subcharts "WorkerConcurrency" $.Values.worker.workerConcurrency "LogLevel" $.Values.worker.logLevel "ExtraEnv" $workerExtraEnv) | nindent 12 }}

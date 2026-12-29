@@ -14,6 +14,7 @@ import DashboardBoardLayoutUtil, {
 } from "../../../Utils/Dashboard/DashboardBoardLayout";
 import GridLayoutUtil, { GridRect } from "../../../Utils/Dashboard/GridLayout";
 import DashboardComponentType from "../../../Types/Dashboard/DashboardComponentType";
+import { DashboardRowHeight } from "../../../Types/Dashboard/DashboardRowHeight";
 import {
   DashboardTemplateType,
   getTemplateConfig,
@@ -573,6 +574,98 @@ describe("every board the product ships, on a phone", () => {
       });
     });
   }
+});
+
+/*
+ * A row is as tall as a column is wide, so a wide screen draws the same rows
+ * larger: at 2560px beside the side menu a list four rows tall is 700px. A
+ * dashboard whose Row height is Compact keeps every row at the height of the
+ * narrowest grid's, so a wide screen shows more of them (issue #22008).
+ */
+describe("the dashboard's row height", () => {
+  const WIDTHS: Array<number> = [560, 830, 950, 1130, 1470, 1880, 2110, 3800];
+
+  const layout: (
+    boardWidthInPx: number,
+    rowHeight: DashboardRowHeight | undefined,
+    isEditMode?: boolean | undefined,
+  ) => DashboardBoardLayout = (
+    boardWidthInPx: number,
+    rowHeight: DashboardRowHeight | undefined,
+    isEditMode?: boolean | undefined,
+  ): DashboardBoardLayout => {
+    return DashboardBoardLayoutUtil.getLayout({
+      boardWidthInPx,
+      isEditMode: Boolean(isEditMode),
+      rowHeight,
+    });
+  };
+
+  test("a dashboard that names none is laid out as it always was, and so is one that says Standard", () => {
+    for (const width of [0, 390, ...WIDTHS]) {
+      for (const isEditMode of [false, true]) {
+        const before: DashboardBoardLayout = DashboardBoardLayoutUtil.getLayout(
+          { boardWidthInPx: width, isEditMode },
+        );
+
+        expect(layout(width, undefined, isEditMode)).toEqual(before);
+        expect(layout(width, DashboardRowHeight.Standard, isEditMode)).toEqual(
+          before,
+        );
+      }
+    }
+
+    // As tall as a column is wide, and never under 70px.
+    expect(layout(1470, undefined).rowHeightInPx).toBeCloseTo(
+      layout(1470, undefined).columnWidthInPx,
+      10,
+    );
+    expect(layout(560, undefined).rowHeightInPx).toBe(
+      DASHBOARD_MIN_ROW_HEIGHT_IN_PX,
+    );
+  });
+
+  test("Compact draws every row 70px tall at every width, viewed and edited alike", () => {
+    for (const width of WIDTHS) {
+      for (const isEditMode of [false, true]) {
+        expect([
+          width,
+          layout(width, DashboardRowHeight.Compact, isEditMode).rowHeightInPx,
+        ]).toEqual([width, DASHBOARD_MIN_ROW_HEIGHT_IN_PX]);
+      }
+    }
+  });
+
+  test("and changes nothing else: the columns, the gaps and so the arrangement are the same", () => {
+    for (const width of [0, 390, ...WIDTHS]) {
+      const standard: DashboardBoardLayout = layout(width, undefined);
+      const compact: DashboardBoardLayout = layout(
+        width,
+        DashboardRowHeight.Compact,
+      );
+
+      expect({ ...compact, rowHeightInPx: 0 }).toEqual({
+        ...standard,
+        rowHeightInPx: 0,
+      });
+    }
+  });
+
+  test("a list four rows tall is as tall on a 2560px screen as on a laptop", () => {
+    const list: GridRect = rect({ id: "list", width: 6, height: 4 });
+
+    const heightAt: (width: number, rowHeight: DashboardRowHeight) => number = (
+      width: number,
+      rowHeight: DashboardRowHeight,
+    ): number => {
+      return DashboardBoardLayoutUtil.getGridBox(list, layout(width, rowHeight))
+        .height;
+    };
+
+    expect(heightAt(830, DashboardRowHeight.Standard)).toBe(310);
+    expect(heightAt(2110, DashboardRowHeight.Compact)).toBe(310);
+    expect(heightAt(2110, DashboardRowHeight.Standard)).toBeGreaterThan(690);
+  });
 });
 
 describe("random boards", () => {

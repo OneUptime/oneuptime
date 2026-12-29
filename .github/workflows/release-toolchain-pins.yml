@@ -2,12 +2,13 @@ name: Release Toolchain Pins
 
 # Are the release toolchain's pins at their newest releases?
 #
-# Every release build of the Terraform provider and the infrastructure agent
-# installs Go, GoReleaser and syft at the exact versions in
-# .github/actions/setup-release-toolchain/versions.env, so a version built
-# again from its tag is the same bytes (#11464). A security fix in any of them
-# reaches those builds only once someone moves the pin, and no update bot
-# reads it: the repository runs neither Renovate nor Dependabot.
+# Every release build of the Terraform provider installs Go and GoReleaser at
+# the exact versions in .github/actions/setup-release-toolchain/versions.env,
+# so a version built again from its tag is the same bytes, and the release
+# writes the infrastructure agent's SBOMs with the syft it names (#11464). A
+# security fix in any of them reaches a release only once someone moves the
+# pin, and no update bot reads it: the repository runs neither Renovate nor
+# Dependabot.
 #
 # Every week, and by hand, Scripts/Release/ReleaseToolchain.js reads Go's
 # releases from go.dev and GoReleaser's and syft's from GitHub, and keeps the

@@ -1,6 +1,7 @@
 import { ObjectType } from "../JSON";
 import TimeRange from "../Time/TimeRange";
 import DashboardBaseComponent from "./DashboardComponents/DashboardBaseComponent";
+import { DashboardRowHeight } from "./DashboardRowHeight";
 import DashboardVariable from "./DashboardVariable";
 
 export enum AutoRefreshInterval {
@@ -82,6 +83,12 @@ export default interface DashboardViewConfig {
    */
   timeRange?: TimeRange | undefined;
   refreshInterval?: AutoRefreshInterval | undefined;
+  /*
+   * How tall the board's rows are on a wide screen (DashboardRowHeight.ts),
+   * for everyone who opens it. Left out, they are Standard: as tall as a
+   * column is wide, as on every dashboard saved before the setting.
+   */
+  rowHeight?: DashboardRowHeight | undefined;
   variables?: Array<DashboardVariable> | undefined;
   /*
    * Recent saved snapshots of this dashboard, newest first, stored cleanly

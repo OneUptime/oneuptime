@@ -1,0 +1,130 @@
+# Page alarm
+
+A local Expo module for Android. It plays a critical on-call page as an alarm,
+at the phone's alarm volume, and tells the app what would keep the next one
+quiet.
+
+## Why the app draws its own pages
+
+To ring on a phone that is on Mute, a page needs two things. JavaScript can do
+neither while the app is closed:
+
+1. **A channel that plays as an alarm.** The server names `oncall_critical`, or
+   `oncall_critical_klaxon` and so on for a chosen sound. Up to 1.8.0 the app
+   made those channels with enforced audibility, which moves the sound from the
+   alarm volume to a system one that Mute and Vibrate silence. Android never
+   lets an app change a channel's sound, not even by deleting the channel and
+   making it again, so each has a successor: `oncall_alarm`,
+   `oncall_alarm_klaxon` and so on.
+2. **A notification that says it is an alarm**, by its category. Without it
+   Android 16 and later (and One UI, and Android 8) play an alarm channel as an
+   ordinary notification. A push has no field for the category, so this module
+   draws the push. Firebase draws only what the module could not.
+
+| File                                | What it does                                                                                                             |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `AlarmRules.kt`                     | The rules, in plain Kotlin: which sound a push means, when a page is posted as an alarm, and what would keep it quiet    |
+| `AlarmChannels.kt`                  | Makes the channels, keeps what the person had changed on the ones before them, and takes those away                      |
+| `PageMessagingService.kt`           | Stands before Expo's Firebase service: draws the pushes that arrive while the app is not open                            |
+| `PageNotificationsService.kt`       | Stands before Expo's notification service: draws the notifications the app posts itself (app open, UnifiedPush, preview) |
+| `PagePresentationDelegate.kt`       | Draws both: Expo's builder, on the alarm channel, with the category                                                      |
+| `PhoneReader.kt`, `PhoneWatcher.kt` | The phone's sound mode, Do Not Disturb and volumes, and when they change                                                 |
+| `PageAlarmModule.kt`                | What JavaScript can ask                                                                                                  |
+
+## When a page is heard
+
+| The phone is on                    | Android                                                               | Samsung                                          |
+| ---------------------------------- | --------------------------------------------------------------------- | ------------------------------------------------ |
+| Sound                              | Rings                                                                 | Rings                                            |
+| Vibrate or Mute                    | Rings                                                                 | Silent: One UI starts no notification sound then |
+| Do Not Disturb, alarms allowed     | Rings, with or without Do Not Disturb access                          | Rings, on Sound                                  |
+| Do Not Disturb, alarms not allowed | Rings on `oncall_ringer`, the stand-in, on Sound and with that access | The same, unless the Mode lists its allowed apps |
+| Do Not Disturb, total silence      | Silent                                                                | Silent                                           |
+
+The Android column was measured on emulators. The Samsung column comes from One
+UI 7 and 9's own code and from a person's report (#21022), not from a phone in
+our hands: see [On a device](#on-a-device).
+
+## Rules to keep
+
+- **The server keeps naming `oncall_critical`.** An older app has no other
+  channel, and Android plays a push whose channel does not exist with default
+  settings. The module maps the name, so it works with every server version,
+  and a sound it does not know rings as the system default.
+- **An old channel goes only once its successor is there**, and never while a
+  page is showing on it. `AlarmChannels.alarm()` is the one place that takes
+  one away.
+- **A channel that has shipped never changes its sound or audio attributes.**
+  Ship a new id, and carry over what the person changed, as `AlarmChannels`
+  does.
+- **`app.json` names `oncall_alarm` as the default channel**, for the pushes
+  Google Play services draws itself without starting the app.
+- **Expo's classes are extended here**: `ExpoFirebaseMessagingService`,
+  `NotificationsService`, `ExpoPresentationDelegate` and
+  `ExpoNotificationBuilder`. Expo declares its service and receiver with
+  priority -1 so that an app's own come first. After an Expo upgrade the build
+  says when a class has changed; repeat the checks on a device too.
+
+## JavaScript side
+
+`src/notifications/pageAlarm.ts` asks Expo for the module by name
+(`OneUptimePageAlarm`). `prepareChannels()` makes the channels,
+`readPageSound(channelId)` says what a page on that channel would do on this
+phone now, and a `phoneChange` event says that the answer may have changed.
+`src/notifications/criticalAlerts.ts` turns the answer into words.
+
+Android 7 has no channels: a push says itself how it sounds there, and the
+module leaves it to Firebase. iOS plays critical pages as Critical Alerts and
+the web build does not use the module.
+
+## Checks
+
+- JavaScript, with a stand-in for the module:
+
+  ```bash
+  npx jest src/notifications src/hooks src/__tests__/pageAlarmModule.test.ts
+  ```
+
+  The last suite runs Expo's own autolinking to show the module is linked into
+  Android builds, and pins the names the Kotlin, the JavaScript, the manifest
+  and the server share.
+
+- Kotlin, with the app's Gradle build (Android SDK 36 and JDK 17):
+
+  ```bash
+  npx expo prebuild --platform android --no-install
+  cd android
+  ./gradlew :page-alarm:compileReleaseKotlin :page-alarm:testReleaseUnitTest :expo:compileReleaseKotlin
+  ```
+
+  `testReleaseUnitTest` runs `AlarmRulesTest`; `:expo:compileReleaseKotlin`
+  compiles the module list Expo generates, which names `PageAlarmModule`. The
+  **MobileApp Android Modules** workflow runs them for every change here.
+
+## On a device
+
+An emulator shows what Android does, not what a phone maker changed. Before a
+release that ships a change here, on a Samsung phone and on one other Android
+phone, with critical alerts on and the app closed (page yourself, or send a
+test notification from User Settings > Notification Methods):
+
+1. **Sound**: the page rings with the chosen alarm sound, as loud as the
+   phone's alarm volume. Move the alarm volume: the next page follows it.
+2. **Do Not Disturb on** (on the Samsung: Do not disturb, then the Sleep
+   mode), the phone on Sound: the page rings.
+3. **A Mode with a list of allowed apps** that leaves OneUptime On-Call out
+   (Samsung: Modes and Routines), alarms allowed in it: the page rings. Then
+   turn alarms off in it: note what happens, and that the app's Settings say
+   alarms are silenced.
+4. **Vibrate, then Mute**: the other phone rings. The Samsung stays silent,
+   and the app's Settings say so while it is on either, with a button to its
+   sound settings.
+5. **Update**: install the build over 1.8.0, do not open it, put the phone on
+   Mute and page yourself: the other phone rings, and Acknowledge and Escalate
+   are under the page. Do it again on a phone where the sound or importance of
+   the old "Critical On-Call Alerts" channel was changed first: the change is
+   kept.
+6. **The phone's settings**, Apps > OneUptime On-Call > Notifications: one
+   channel per alarm sound, none twice.
+7. **The app open**: a page rings the same way, and so does the preview of
+   each sound under Settings > Alarm Sound.

@@ -1,3 +1,4 @@
+import "@testing-library/jest-dom";
 import NotifiedVia, {
   getNotifiedViaChannels,
   NOTIFIED_VIA_CHANNEL_ICONS,

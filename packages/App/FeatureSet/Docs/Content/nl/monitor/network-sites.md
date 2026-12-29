@@ -101,6 +101,17 @@ Elke actie is één dialoogvenster en één keer opslaan voor de hele selectie, 
 
 **Netwerk → Kaart** toont je locaties op een kaart, ingekaderd waar ze ook liggen; klik op een locatie om in te zoomen. Een locatie met locaties eronder toont die, op de kaart en als een graaf van de verbindingen ertussen. Een locatie zonder locaties eronder maar met eigen apparaten, of een locatie waarvan het type op unitniveau ligt, opent de live topologie van die apparaten.
 
+De kleur van een markering zegt hoe het gaat met de locaties erachter:
+
+| Kleur | Eén locatie, of meerdere dicht bij elkaar | Een groep, zoals een regio |
+| --- | --- | --- |
+| Groen | Elke locatie die een status heeft, is operationeel. | Elke unit die een status heeft, is operationeel. |
+| Amber | Minstens één werkt verminderd, geen enkele is offline. | Sommige units zijn offline of werken verminderd, maar minder dan de helft is offline. |
+| Rood | Minstens één is offline. | Minstens de helft van de units die een status hebben, is offline. |
+| Grijs | Nog geen enkele heeft een status. | Nog geen enkele unit heeft een status. |
+
+Een locatie of unit zonder status is nog niet gecontroleerd, en dat is geen teken van problemen: ze verandert de kleur van een markering die ook voor andere staat nooit, en de tooltip van de markering zegt hoeveel het er zijn. De [widget Netwerkkaart](/docs/dashboards/widgets#network-map) van een dashboard kleurt zijn markeringen op dezelfde manier, waarbij elke markering voor de locaties staat die dicht bij elkaar liggen.
+
 Een project dat nog geen locaties heeft, heeft toch een kaart: de Map toont dan de topologie van zijn apparaten, en apparaten in locaties groeperen zet ze op ligging op de kaart.
 
 ## Monitoringstandaarden
@@ -261,6 +272,7 @@ Niets op de locatie meldt een status: het pollen van haar apparaten staat uit of
 
 :::cards
 - [Netwerkapparaat-monitor](/docs/monitor/network-device-monitor): Voeg de apparaten die aan deze locaties hangen toe, poll ze en waarschuw erop.
+- [Apparaten per locatie in grafieken](/docs/monitor/network-device-monitor#apparaten-per-locatie-in-grafieken): Vergelijk latentie, pakketverlies of poortverkeer tussen je locaties.
 - [Netwerkverkeer](/docs/monitor/network-traffic): Bekijk het verkeer van een locatie uit de flowrecords van haar apparaten.
 - [Inventaris](/docs/inventory/overview): Netwerkapparaten naast al je andere assets.
 :::

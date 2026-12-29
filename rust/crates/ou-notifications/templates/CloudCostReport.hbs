@@ -28,16 +28,16 @@
     <tr>
       <td class="st-Spacer st-Spacer--gutter" width="40" style="border:0;margin:0;padding:0;font-size:1px;line-height:1px;mso-line-height-rule:exactly;"><div class="st-Spacer st-Spacer--filler"></div></td>
       <td style="border:0;margin:0;padding:0;">
-        <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" bgcolor="#f8fafc" style="width:100%;table-layout:fixed;background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;">
+        <table role="presentation" class="st-ReportCard" border="0" cellpadding="0" cellspacing="0" width="100%" bgcolor="#f8fafc" style="width:100%;table-layout:fixed;background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;">
           <tbody>
             <tr>
               <td align="center" style="padding:26px 24px 24px 24px;">
                 <p class="st-Stat-label" style="Margin:0 0 6px 0;font-size:11px;font-weight:600;letter-spacing:0.6px;text-transform:uppercase;color:#64748b;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Ubuntu,sans-serif;">{{report.totalLabel}}</p>
-                <p style="Margin:0;font-size:40px;line-height:48px;letter-spacing:-1px;font-weight:700;color:#0f172a;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Ubuntu,sans-serif;">{{report.total}}</p>
+                <p class="st-ReportFigure" style="Margin:0;font-size:40px;line-height:48px;letter-spacing:-1px;font-weight:700;color:#0f172a;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Ubuntu,sans-serif;">{{report.total}}</p>
                 {{#if report.change}}
-                <p style="Margin:10px 0 0 0;font-size:14px;line-height:20px;font-weight:600;{{#ifCond report.changeTone "up"}}color:#b45309;{{else}}{{#ifCond report.changeTone "down"}}color:#047857;{{else}}color:#475569;{{/ifCond}}{{/ifCond}}font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Ubuntu,sans-serif;">{{report.change}}</p>
+                <p class="{{#ifCond report.changeTone "up"}}st-ReportUp{{else}}{{#ifCond report.changeTone "down"}}st-ReportDown{{else}}st-ReportNote{{/ifCond}}{{/ifCond}}" style="Margin:10px 0 0 0;font-size:14px;line-height:20px;font-weight:600;{{#ifCond report.changeTone "up"}}color:#b45309;{{else}}{{#ifCond report.changeTone "down"}}color:#047857;{{else}}color:#475569;{{/ifCond}}{{/ifCond}}font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Ubuntu,sans-serif;">{{report.change}}</p>
                 {{/if}}
-                <p style="Margin:6px 0 0 0;font-size:13px;line-height:18px;color:#64748b;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Ubuntu,sans-serif;">{{report.previous}}</p>
+                <p class="st-ReportNote" style="Margin:6px 0 0 0;font-size:13px;line-height:18px;color:#64748b;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Ubuntu,sans-serif;">{{report.previous}}</p>
               </td>
             </tr>
           </tbody>
@@ -59,7 +59,7 @@
     <tr>
       <td class="st-Spacer st-Spacer--gutter" width="40" style="border:0;margin:0;padding:0;font-size:1px;line-height:1px;mso-line-height-rule:exactly;"><div class="st-Spacer st-Spacer--filler"></div></td>
       <td style="border:0;margin:0;padding:0;">
-        <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" bgcolor="#f8fafc" style="width:100%;table-layout:fixed;background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;">
+        <table role="presentation" class="st-ReportCard" border="0" cellpadding="0" cellspacing="0" width="100%" bgcolor="#f8fafc" style="width:100%;table-layout:fixed;background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;">
           <tbody>
             <tr>
               {{#each report.stats}}
@@ -67,7 +67,7 @@
                 <p class="st-Stat-label" style="Margin:0 0 6px 0;font-size:11px;font-weight:600;letter-spacing:0.5px;text-transform:uppercase;color:#64748b;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Ubuntu,sans-serif;">{{this.label}}</p>
                 <div class="st-Stat-value" style="margin:0;font-size:20px;line-height:26px;overflow-wrap:anywhere;word-break:break-word;font-weight:700;color:#0f172a;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Ubuntu,sans-serif;">{{this.value}}</div>
                 {{#if this.hint}}
-                <div style="margin:4px 0 0 0;font-size:12px;line-height:17px;color:#64748b;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Ubuntu,sans-serif;">{{this.hint}}</div>
+                <div class="st-ReportNote" style="margin:4px 0 0 0;font-size:12px;line-height:17px;color:#64748b;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Ubuntu,sans-serif;">{{this.hint}}</div>
                 {{/if}}
               </td>
               {{/each}}
@@ -89,7 +89,7 @@
 {{!-- The section's title, escaped as written: TitleBlock's slot is raw. --}}
 <table role="presentation" class="st-Copy st-Width st-Width--mobile" border="0" cellpadding="0" cellspacing="0" width="100%" style="width: 100%; table-layout: fixed;">
   <tr><td class="st-Gutter " style="padding: 0 40px 8px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; font-size: 15px; line-height: 24px; color: #475569; overflow-wrap: anywhere; word-break: break-word;">
-    <h2 style="margin: 0; color: #0f172a; font-size: 16px; line-height: 24px; font-weight: 600;">{{this.title}}</h2>
+    <h2 class="st-ReportFigure" style="margin: 0; color: #0f172a; font-size: 16px; line-height: 24px; font-weight: 600;">{{this.title}}</h2>
   </td></tr>
 </table>
 <table role="presentation" class="st-Copy st-Width st-Width--mobile" border="0" cellpadding="0" cellspacing="0" width="100%" style="width: 100%; max-width: 100%; table-layout: fixed;">
@@ -107,7 +107,7 @@
               <td align="{{emailEnd}}" width="40%" style="padding:12px 12px;{{#unless @first}}border-top:1px solid #e2e8f0;{{/unless}}font-size:14px;line-height:21px;color:#0f172a;font-weight:600;text-align:{{emailEnd}};">
                 <div>{{this.value}}</div>
                 {{#if this.hint}}
-                <div style="margin:2px 0 0 0;font-size:12px;line-height:17px;font-weight:500;{{#if this.isUp}}color:#b45309;{{else}}{{#if this.isDown}}color:#047857;{{else}}color:#64748b;{{/if}}{{/if}}"{{{emailValueDirAttribute this.hint}}}>{{this.hint}}</div>
+                <div class="{{#if this.isUp}}st-ReportUp{{else}}{{#if this.isDown}}st-ReportDown{{else}}st-ReportNote{{/if}}{{/if}}" style="margin:2px 0 0 0;font-size:12px;line-height:17px;font-weight:500;{{#if this.isUp}}color:#b45309;{{else}}{{#if this.isDown}}color:#047857;{{else}}color:#64748b;{{/if}}{{/if}}"{{{emailValueDirAttribute this.hint}}}>{{this.hint}}</div>
                 {{/if}}
               </td>
             </tr>

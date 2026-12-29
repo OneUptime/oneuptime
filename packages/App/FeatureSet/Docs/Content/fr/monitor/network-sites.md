@@ -101,6 +101,17 @@ Chaque action est une boîte de dialogue et un enregistrement pour toute la sél
 
 **Réseau → Carte** montre vos sites sur une carte, cadrée là où ils se trouvent ; cliquez sur un site pour descendre dedans. Un site qui a des sites en dessous les montre, sur la carte et sous forme de graphe des liens entre eux. Un site sans sites en dessous mais avec ses propres équipements, ou un site dont le type est de niveau unité, ouvre la topologie en direct de ces équipements.
 
+La couleur d'un marqueur dit comment vont les sites qu'il représente :
+
+| Couleur | Un site, ou plusieurs proches les uns des autres | Un groupe, comme une région |
+| --- | --- | --- |
+| Vert | Tous les sites qui ont un statut sont opérationnels. | Toutes les unités qui ont un statut sont opérationnelles. |
+| Ambre | Au moins un est en état dégradé, aucun n'est hors ligne. | Des unités sont hors ligne ou en état dégradé, mais moins de la moitié sont hors ligne. |
+| Rouge | Au moins un est hors ligne. | Au moins la moitié des unités qui ont un statut sont hors ligne. |
+| Gris | Aucun n'a encore de statut. | Aucune unité n'a encore de statut. |
+
+Un site ou une unité qui n'a pas encore de statut n'a pas été vérifié, ce qui n'est pas un signe de problème : il ne change jamais la couleur d'un marqueur qui en représente aussi d'autres, et l'infobulle du marqueur dit combien il y en a. Le [widget Carte du réseau](/docs/dashboards/widgets#carte-du-réseau) d'un tableau de bord colore ses marqueurs de la même façon, chacun représentant les sites proches les uns des autres.
+
 Un projet sans sites a quand même une carte : la carte montre alors la topologie de ses équipements, et regrouper les équipements en sites les place sur la carte selon leur emplacement.
 
 ## Valeurs par défaut de surveillance
@@ -261,6 +272,7 @@ Plus rien sur le site ne rapporte de statut : ses équipements ont leur interrog
 
 :::cards
 - [Surveillance des équipements réseau](/docs/monitor/network-device-monitor): Ajouter, interroger et alerter sur les équipements rattachés à ces sites.
+- [Les équipements par site dans les graphiques](/docs/monitor/network-device-monitor#les-équipements-par-site-dans-les-graphiques): Comparer la latence, la perte de paquets ou le trafic des ports entre vos sites.
 - [Trafic réseau](/docs/monitor/network-traffic): Voir le trafic d'un site grâce aux enregistrements de flux de ses équipements.
 - [Inventaire](/docs/inventory/overview): Les équipements réseau aux côtés de tous vos autres actifs.
 :::

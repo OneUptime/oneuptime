@@ -378,6 +378,7 @@ fn newest_migrations() -> Vec<SqlMigration> {
                 .to_string(),
             non_transactional: true,
         },
+        migration!(timestamp: 1_809_359_060_000, name: "LetSubscribersChooseReports"),
     ]
 }
 

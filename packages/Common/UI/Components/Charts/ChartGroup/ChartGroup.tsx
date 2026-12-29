@@ -29,6 +29,12 @@ import {
 import { ReadingDirection } from "../../../../Types/ReadingDirection";
 import TimeRangeZoomHint from "../TimeRangeZoom/TimeRangeZoomHint";
 import Tooltip from "../../Tooltip/Tooltip";
+import {
+  ChartRoom,
+  ChartRoomContext,
+  ROOMY_CHART,
+  getChartRoom,
+} from "./ChartRoom";
 import React, { FunctionComponent, ReactElement, useState } from "react";
 
 /*
@@ -47,6 +53,14 @@ export const CHART_TITLE_GROUP_CLASS_NAME: string =
   "flex min-w-0 max-w-full items-center";
 export const CHART_TITLE_ROW_HINT_CLASS_NAME: string =
   "ml-auto max-w-full truncate";
+
+/*
+ * The same row where the chart is short (ChartRoom): one line of it. A hint
+ * that does not fit beside the title still wraps under it, out of sight, so
+ * it takes no height from the plot. As tall as its icons, a finger's size
+ * on a touch screen.
+ */
+export const SHORT_CHART_TITLE_ROW_CLASS_NAME: string = `${CHART_TITLE_ROW_CLASS_NAME} h-6 overflow-hidden [@media(pointer:coarse)]:h-11`;
 
 /*
  * A chart's card, and the box its plot is drawn in, when the charts are
@@ -127,6 +141,18 @@ export interface ComponentProps {
    * instead of chrome. Only read when hideCard is set.
    */
   isCompact?: boolean | undefined;
+  /*
+   * How tall and how wide the host is, when its size is fixed: a dashboard
+   * widget's. Its charts share its height, and one that gets little room is
+   * drawn for its plot (ChartRoom). Only read when hideCard is set.
+   */
+  hostHeightInPx?: number | undefined;
+  hostWidthInPx?: number | undefined;
+  /*
+   * The host says what its chart is, right above it. A very short chart
+   * then does not say it again.
+   */
+  isTitledByHost?: boolean | undefined;
 }
 
 const ChartGroup: FunctionComponent<ComponentProps> = (
@@ -148,18 +174,26 @@ const ChartGroup: FunctionComponent<ComponentProps> = (
   const pageZoom: ChartTimeRangeZoomContextValue | null =
     useChartTimeRangeZoom();
 
-  type GetChartContentFunction = (chart: Chart, index: number) => ReactElement;
+  type GetChartContentFunction = (
+    chart: Chart,
+    index: number,
+    room: ChartRoom,
+  ) => ReactElement;
 
   const getChartContent: GetChartContentFunction = (
     chart: Chart,
     index: number,
+    room: ChartRoom,
   ): ReactElement => {
     /*
      * When the chart has its own seriesControls panel, that panel doubles
      * as a colored, interactive legend — so we suppress the built-in
-     * Recharts legend to avoid showing two legends for the same series.
+     * Recharts legend to avoid showing two legends for the same series. A
+     * short chart (ChartRoom) names no single series: its title is right
+     * above it, and the legend's line would be the plot's.
      */
-    const showLegend: boolean = !chart.seriesControls;
+    const showLegend: boolean =
+      !chart.seriesControls && !(room.isShort && chart.props.data.length <= 1);
 
     switch (chart.type) {
       case ChartType.LINE:
@@ -444,6 +478,17 @@ const ChartGroup: FunctionComponent<ComponentProps> = (
   if (props.hideCard) {
     const isCompact: boolean = Boolean(props.isCompact);
     const flexShrinkClass: string = props.minPlotHeight ? "" : " min-h-0";
+    const room: ChartRoom = getChartRoom({
+      heightInPx: props.hostHeightInPx,
+      widthInPx: props.hostWidthInPx,
+      chartCount: props.charts.length,
+    });
+    // Two charts in one widget need their names to be told apart.
+    const isTitleDrawn: boolean = !(
+      room.isVeryShort &&
+      props.isTitledByHost &&
+      props.charts.length === 1
+    );
 
     return (
       <>
@@ -460,43 +505,52 @@ const ChartGroup: FunctionComponent<ComponentProps> = (
                 <div
                   className={`${isCompact ? "px-1 py-0" : "px-5 pt-4 pb-4"} flex flex-col flex-1${flexShrinkClass}`}
                 >
-                  <div
-                    className={
-                      isCompact ? "mb-1" : "mb-3 pb-3 border-b border-gray-100"
-                    }
-                  >
+                  {isTitleDrawn ? (
                     <div
-                      data-testid={CHART_TITLE_ROW_TEST_ID}
-                      className={CHART_TITLE_ROW_CLASS_NAME}
+                      className={
+                        isCompact
+                          ? "mb-1"
+                          : "mb-3 pb-3 border-b border-gray-100"
+                      }
                     >
-                      <div className={CHART_TITLE_GROUP_CLASS_NAME}>
-                        <h3
-                          className={`min-w-0 truncate ${
-                            isCompact
-                              ? "text-xs font-medium text-gray-500"
-                              : "text-sm font-semibold text-gray-800 tracking-tight"
-                          }${lineOf(chart.title).alignment}`}
-                          dir={lineOf(chart.title).dir}
-                          title={chart.title}
-                        >
-                          {chart.title}
-                        </h3>
-                        {getInfoIcon(chart)}
-                        {getExplorerIcon(chart)}
-                      </div>
-                      {getDragToZoomHint(chart)}
-                    </div>
-                    {chart.description && (
-                      <p
-                        className={`mt-1 text-xs text-gray-500 max-md:hidden md:block${
-                          lineOf(chart.description).alignment
-                        }`}
-                        dir={lineOf(chart.description).dir}
+                      <div
+                        data-testid={CHART_TITLE_ROW_TEST_ID}
+                        className={
+                          room.isShort
+                            ? SHORT_CHART_TITLE_ROW_CLASS_NAME
+                            : CHART_TITLE_ROW_CLASS_NAME
+                        }
                       >
-                        {chart.description}
-                      </p>
-                    )}
-                  </div>
+                        <div className={CHART_TITLE_GROUP_CLASS_NAME}>
+                          <h3
+                            className={`min-w-0 truncate ${
+                              isCompact
+                                ? "text-xs font-medium text-gray-500"
+                                : "text-sm font-semibold text-gray-800 tracking-tight"
+                            }${lineOf(chart.title).alignment}`}
+                            dir={lineOf(chart.title).dir}
+                            title={chart.title}
+                          >
+                            {chart.title}
+                          </h3>
+                          {getInfoIcon(chart)}
+                          {getExplorerIcon(chart)}
+                        </div>
+                        {room.isNarrow ? null : getDragToZoomHint(chart)}
+                      </div>
+                      {chart.description && !room.isVeryShort && (
+                        <p
+                          className={`mt-1 text-xs text-gray-500 max-md:hidden md:block${
+                            room.isShort ? " truncate" : ""
+                          }${lineOf(chart.description).alignment}`}
+                          dir={lineOf(chart.description).dir}
+                          title={room.isShort ? chart.description : undefined}
+                        >
+                          {chart.description}
+                        </p>
+                      )}
+                    </div>
+                  ) : null}
                   {/*
                    * The plot takes whatever height the panel has left. With
                    * minPlotHeight the panel grows around a floor instead;
@@ -508,7 +562,9 @@ const ChartGroup: FunctionComponent<ComponentProps> = (
                       props.minPlotHeight ? "min-h-48" : "min-h-0"
                     }`}
                   >
-                    {getChartContent(chart, index)}
+                    <ChartRoomContext.Provider value={room}>
+                      {getChartContent(chart, index, room)}
+                    </ChartRoomContext.Provider>
                   </div>
                   {chart.seriesControls ? (
                     <div className={isCompact ? "mt-1" : "mt-3"}>
@@ -582,7 +638,7 @@ const ChartGroup: FunctionComponent<ComponentProps> = (
                 data-testid={CHART_CARD_PLOT_TEST_ID}
                 className="flex-1 flex flex-col min-h-80 px-4 pt-3 pb-2"
               >
-                {getChartContent(chart, index)}
+                {getChartContent(chart, index, ROOMY_CHART)}
               </div>
               {chart.seriesControls ? (
                 <div className="border-t border-gray-100 px-4 py-3">

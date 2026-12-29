@@ -8,8 +8,8 @@ use crate::auth::{
 };
 use crate::secondary::LARGE_BODY_LIMIT;
 use crate::wire::{
-    capture_request_id, decode_http_body, header_str, json_refusal, map_wire_codec_error,
-    parse_multipart_form, sha256_hex, WireCodecError, UNEXPLAINED_SERVER_ERROR_MESSAGE,
+    capture_request_id, header_str, json_refusal, map_wire_codec_error, parse_multipart_form,
+    sha256_hex, unpack_http_body, WireCodecError, UNEXPLAINED_SERVER_ERROR_MESSAGE,
 };
 use async_trait::async_trait;
 use axum::body::Bytes;
@@ -855,8 +855,8 @@ async fn upload_source_maps(
         Err(refusal) => return refusal.into_response(),
     };
 
-    let decoded = match decode_http_body(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)
-    {
+    let (max_wire, max_decoded) = (LARGE_BODY_LIMIT, LARGE_BODY_LIMIT);
+    let decoded = match unpack_http_body(&headers, &body, max_wire, max_decoded, false).await {
         Ok(b) => b,
         Err(WireCodecError::TooLarge { max_bytes }) => {
             return json_refusal(

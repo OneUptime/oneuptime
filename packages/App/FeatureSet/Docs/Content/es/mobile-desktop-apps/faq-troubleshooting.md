@@ -136,6 +136,8 @@ Ponga el uso de batería de la aplicación en **Sin restricciones** en los ajust
 
 :::details Las alertas críticas no suenan pese al modo silencio
 Abra **Settings** en la aplicación: la línea bajo **Critical On-Call Alerts** dice qué falta en ese teléfono. Después compruebe en **Ajustes de usuario → Cómo contactarme** que la regla de guardia que envió el aviso está en **Alerta crítica**, no en **Estándar**. Cada teléfono tiene su propio interruptor.
+
+En Android, actualice también la aplicación: hasta la versión 1.8.0, un aviso crítico se queda en silencio en un teléfono en vibración o en silencio. Un teléfono Samsung tiene que estar en **Sonido**, con **No molestar** para una noche tranquila: consulte [Sonar pese al modo silencio](/docs/mobile-desktop-apps/android-installation#sonar-pese-al-modo-silencio).
 :::
 
 ### Aplicación de escritorio

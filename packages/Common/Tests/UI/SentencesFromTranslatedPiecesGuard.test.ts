@@ -3496,7 +3496,7 @@ describe("what is not a sentence built in an element's children", () => {
   });
 
   test("a mark another module exports, before a word", () => {
-    // LayersPreview's "⇄ covering": OVERRIDE_TITLE_MARKER is OverridePresentation's.
+    // The timeline's legend, "⇄ Covering": OVERRIDE_TITLE_MARKER is OverridePresentation's.
     const modules: Record<string, string> = {
       "packages/App/FeatureSet/Dashboard/src/Marks.ts":
         'export const MARKER: string = "⇄";',

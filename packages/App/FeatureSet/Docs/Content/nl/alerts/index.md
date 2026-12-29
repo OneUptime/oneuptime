@@ -125,7 +125,7 @@ Open de waarschuwing. De kop toont haar status, haar ernst, hoe lang ze al duurt
 
 - **Bevestigen** zegt dat iemand ermee bezig is. Het voorkomt dat het bereikbaarheidsbeleid van de waarschuwing het volgende niveau oproept.
 - **Oplossen** sluit haar. De waarschuwing verlaat **Actieve waarschuwingen**, en haar herinneringen stoppen.
-- **Status wijzigen naar**, in het menu **⋯** ernaast, zet haar in een eigen status, zoals "In onderzoek".
+- **Markeren als {{state}}** zet haar in een eigen status, zoals "In onderzoek". Het is de hoofdknop als die status de volgende in je volgorde is; de pijl op de hoofdknop toont de andere statussen.
 - **Incident melden** opent een nieuw incident, vooraf ingevuld vanuit de waarschuwing, wanneer blijkt dat het probleem gebruikers treft. Zie [Gekoppelde waarschuwingen](/docs/incidents/linked-alerts).
 
 Een overgang naar een andere status vraagt om bevestiging, met een optionele privénotitie ingeklapt onder **Privénotitie toevoegen**. Oplossen vanuit de kop klapt ook **Hoofdoorzaak toevoegen** in: waarom het gebeurde, wat de hoofdoorzaak van de waarschuwing wordt en waaraan het onderzoek van OneUptime AI wordt getoetst. Wat elke status doet, staat op [Waarschuwingsstatussen en ernstniveaus](/docs/alerts/states-and-severities).

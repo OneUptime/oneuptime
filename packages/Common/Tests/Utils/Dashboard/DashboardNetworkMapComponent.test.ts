@@ -73,17 +73,18 @@ describe("DashboardNetworkMapComponentUtil", () => {
 
     /*
      * The world is roughly 2:1, so a tile that is allowed to be short and
-     * wide letterboxes the map into an unreadable strip. The minimum has to
-     * bound BOTH axes, and the default has to sit at or above it — a widget
-     * that spawns below its own minimum is one the resize handles then
-     * refuse to shrink.
+     * wide letterboxes the map into an unreadable strip. The minimum bounds
+     * BOTH axes: a quarter of the board by two rows (issue #22008) leaves
+     * the map a box of that very shape under its title. The default has to
+     * sit at or above it — a widget that spawns below its own minimum is one
+     * the resize handles then refuse to shrink.
      */
-    it("cannot be resized below a square-ish 4x4, and spawns at or above that", () => {
+    it("cannot be resized below 3x2, and spawns at or above that", () => {
       const component: DashboardNetworkMapComponent =
         DashboardNetworkMapComponentUtil.getDefaultComponent();
 
-      expect(component.minWidthInDashboardUnits).toBe(4);
-      expect(component.minHeightInDashboardUnits).toBe(4);
+      expect(component.minWidthInDashboardUnits).toBe(3);
+      expect(component.minHeightInDashboardUnits).toBe(2);
       expect(component.widthInDashboardUnits).toBeGreaterThanOrEqual(
         component.minWidthInDashboardUnits,
       );

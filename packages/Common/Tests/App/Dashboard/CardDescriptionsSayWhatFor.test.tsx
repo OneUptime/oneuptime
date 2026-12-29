@@ -282,7 +282,7 @@ describe("the cross-project Active lists say what they hold", () => {
       "Incidents that are not resolved yet, from every project you belong to. Open one to see who is responding and to post updates.",
     ],
     [
-      "Active Incidents, Not acknowledged (the bell's view)",
+      "Active Incidents, Not acknowledged",
       "/dashboard/active-incidents?view=not-acknowledged",
       (): ReactElement => {
         return (
@@ -305,7 +305,20 @@ describe("the cross-project Active lists say what they hold", () => {
           />
         );
       },
-      "Alerts nobody has acknowledged yet, from every project you belong to. Open one to acknowledge it.",
+      "Alerts that are not resolved yet, from every project you belong to. Open one to see what set it off and who is on it.",
+    ],
+    [
+      "Active Alerts, Waiting for you (the bell's view)",
+      "/dashboard/active-alerts?view=waiting-for-you",
+      (): ReactElement => {
+        return (
+          <GlobalActiveAlertsPage
+            {...propsFor(PageMap.ACTIVE_ALERTS)}
+            projects={[]}
+          />
+        );
+      },
+      "Nobody has acknowledged these yet, and they are yours to pick up: you or one of your teams owns them, you are on call for them, or they have no owner.",
     ],
   ])(
     "%s, in the header above its all-clear",

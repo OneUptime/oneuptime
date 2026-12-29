@@ -169,11 +169,11 @@ tests:
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
             seccompProfile:
               type: RuntimeDefault
-      # No fixed user: OpenShift's restricted-v2 gives the pod one.
-      - notExists:
-          path: spec.containers[0].securityContext.runAsUser
       - equal:
           path: spec.containers[0].resources
           value:
@@ -182,6 +182,22 @@ tests:
               memory: 64Mi
             limits:
               memory: 256Mi
+
+  - it: names no user on OpenShift, whose restricted-v2 gives the pod one
+    template: templates/tests/test.yaml
+    capabilities:
+      apiVersions:
+        - security.openshift.io/v1
+    asserts:
+      - equal:
+          path: spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
 
   - it: takes the chart-wide security contexts and scheduling over its own
     template: templates/tests/test.yaml

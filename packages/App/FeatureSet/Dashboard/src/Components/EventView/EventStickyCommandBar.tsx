@@ -41,13 +41,44 @@ export const EVENT_STICKY_COMMAND_BAR_TEST_IDS: {
 };
 
 const STICKY_BAR_BUTTON_BASE_CLASS_NAME: string =
-  "inline-flex h-8 shrink-0 select-none items-center justify-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 text-xs font-semibold shadow-sm transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2";
+  "inline-flex h-8 select-none items-center justify-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 text-xs font-semibold shadow-sm transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2";
+
+/*
+ * How each button takes its room. A state button can carry a name of any
+ * length ("Mark as Waiting for customer confirmation"), so it is cut before
+ * it squeezes the record's title out, and the whole name is its title; on a
+ * phone the main one gives way first, so the short word beside it - Resolve -
+ * stays whole and the bar never runs over its edge.
+ */
+enum StickyBarButtonPlace {
+  MainState = "MainState",
+  OtherState = "OtherState",
+  Action = "Action",
+}
+
+const STICKY_BAR_PLACE_CLASS_NAMES: Record<StickyBarButtonPlace, string> = {
+  [StickyBarButtonPlace.MainState]: "min-w-0 max-w-56 lg:max-w-80",
+  [StickyBarButtonPlace.OtherState]:
+    "shrink-0 max-w-32 sm:max-w-56 lg:max-w-80",
+  [StickyBarButtonPlace.Action]: "shrink-0",
+};
+
+/*
+ * A phone has room for the number, the state buttons and one more action:
+ * its icon alone, named for a screen reader. The second one waits for a
+ * wider screen.
+ */
+const STICKY_BAR_ICON_ALONE_ON_PHONE_CLASS_NAME: string = "max-sm:sr-only";
+const STICKY_BAR_NOT_ON_PHONE_CLASS_NAME: string = "max-sm:hidden";
 
 function getStickyBarButtonClassName(data: {
   isPrimary: boolean;
   isLocked: boolean;
+  place: StickyBarButtonPlace;
 }): string {
   return `${STICKY_BAR_BUTTON_BASE_CLASS_NAME} ${
+    STICKY_BAR_PLACE_CLASS_NAMES[data.place]
+  } ${
     data.isPrimary
       ? EVENT_HEADER_PRIMARY_BUTTON_CLASS_NAME
       : EVENT_HEADER_NEUTRAL_BUTTON_CLASS_NAME
@@ -165,16 +196,17 @@ const EventStickyCommandBar: FunctionComponent<EventStickyCommandBarProps> = (
       style={{ top: "var(--app-header-height, 0px)" }}
       className="fixed inset-x-0 z-20 border-b border-gray-200 bg-white shadow-sm"
     >
-      <div className="mx-auto flex max-w-screen-2xl items-center justify-between gap-3 px-4 py-2 sm:px-6 lg:px-8">
-        <div className="flex min-w-0 flex-1 items-center gap-2">
-          {props.identifier && (
-            <span
-              className={`${EVENT_HEADER_NUMBER_CLASS_NAME} shrink-0`}
-              data-testid={EVENT_STICKY_COMMAND_BAR_TEST_IDS.identifier}
-            >
-              {props.identifier}
-            </span>
-          )}
+      <div className="mx-auto flex max-w-screen-2xl items-center justify-between gap-2 px-4 py-2 sm:px-6 lg:px-8">
+        {props.identifier && (
+          <span
+            className={`${EVENT_HEADER_NUMBER_CLASS_NAME} shrink-0`}
+            data-testid={EVENT_STICKY_COMMAND_BAR_TEST_IDS.identifier}
+          >
+            {props.identifier}
+          </span>
+        )}
+        {/* Gives way to the buttons, down to nothing on a phone. */}
+        <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
           {props.identifier && props.title && (
             <span aria-hidden="true" className="shrink-0 text-gray-400">
               <InlineSeparator markOnly />
@@ -230,86 +262,53 @@ const EventStickyCommandBar: FunctionComponent<EventStickyCommandBarProps> = (
         {(props.stateActions.length > 0 ||
           stickySecondaryActions.length > 0) && (
           <div
-            className="flex shrink-0 items-center gap-2"
+            className="flex min-w-0 items-center gap-2"
             role="group"
             aria-label={translateLabel("Event actions")}
             data-testid={EVENT_STICKY_COMMAND_BAR_TEST_IDS.actions}
           >
-            {props.stateActions.map((action: EventStateAction) => {
-              const isPrimary: boolean =
-                action.buttonStyle === ButtonStyleType.PRIMARY;
-              const translatedActionLabel: string = translateLabel(
-                action.label,
-              );
-              const isDisabled: boolean = Boolean(
-                props.isDisabled || props.stateChangeLockReason,
-              );
-              const lockReason: string | undefined = props.stateChangeLockReason
-                ? translateLabel(props.stateChangeLockReason)
-                : undefined;
+            {props.stateActions.map(
+              (action: EventStateAction, index: number) => {
+                const place: StickyBarButtonPlace =
+                  index === 0
+                    ? StickyBarButtonPlace.MainState
+                    : StickyBarButtonPlace.OtherState;
+                const isPrimary: boolean =
+                  action.buttonStyle === ButtonStyleType.PRIMARY;
+                const translatedActionLabel: string = translateLabel(
+                  action.label,
+                );
+                const isDisabled: boolean = Boolean(
+                  props.isDisabled || props.stateChangeLockReason,
+                );
+                const lockReason: string | undefined =
+                  props.stateChangeLockReason
+                    ? translateLabel(props.stateChangeLockReason)
+                    : undefined;
 
-              const button: ReactElement = (
-                <button
-                  key={action.stateId}
-                  type="button"
-                  data-testid={`sticky-${action.id || action.stateId}`}
-                  title={lockReason ? undefined : translatedActionLabel}
-                  aria-keyshortcuts={
-                    isDisabled ? undefined : action.shortcutKey
-                  }
-                  disabled={isDisabled}
-                  aria-disabled={isDisabled}
-                  onClick={() => {
-                    if (isDisabled) {
-                      return;
+                const button: ReactElement = (
+                  <button
+                    key={action.stateId}
+                    type="button"
+                    data-testid={`sticky-${action.id || action.stateId}`}
+                    title={lockReason ? undefined : translatedActionLabel}
+                    aria-keyshortcuts={
+                      isDisabled ? undefined : action.shortcutKey
                     }
+                    disabled={isDisabled}
+                    aria-disabled={isDisabled}
+                    onClick={() => {
+                      if (isDisabled) {
+                        return;
+                      }
 
-                    props.onActionClick(action.stateId);
-                  }}
-                  className={`${getStickyBarButtonClassName({
-                    isPrimary: isPrimary,
-                    isLocked: isDisabled,
-                  })}${lockReason ? " pointer-events-none" : ""}`}
-                >
-                  {action.icon && (
-                    <Icon icon={action.icon} className="h-3.5 w-3.5 shrink-0" />
-                  )}
-                  <span className="truncate">{translatedActionLabel}</span>
-                  {!isDisabled &&
-                    renderShortcutHint(action.shortcutKey, isPrimary)}
-                </button>
-              );
-
-              if (!lockReason) {
-                return button;
-              }
-
-              return (
-                <Tooltip key={action.stateId} text={lockReason}>
-                  <span className="inline-flex" tabIndex={0}>
-                    {button}
-                  </span>
-                </Tooltip>
-              );
-            })}
-
-            {stickySecondaryActions.map((action: EventPanelAction) => {
-              const translatedActionLabel: string = translateLabel(
-                action.label,
-              );
-
-              if (action.href && !props.isDisabled && !action.isDisabled) {
-                return (
-                  <a
-                    key={action.id}
-                    href={action.href}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    data-testid={`sticky-${action.id}`}
-                    className={getStickyBarButtonClassName({
-                      isPrimary: false,
-                      isLocked: false,
-                    })}
+                      props.onActionClick(action.stateId);
+                    }}
+                    className={`${getStickyBarButtonClassName({
+                      isPrimary: isPrimary,
+                      isLocked: isDisabled,
+                      place: place,
+                    })}${lockReason ? " pointer-events-none" : ""}`}
                   >
                     {action.icon && (
                       <Icon
@@ -318,64 +317,136 @@ const EventStickyCommandBar: FunctionComponent<EventStickyCommandBarProps> = (
                       />
                     )}
                     <span className="truncate">{translatedActionLabel}</span>
-                  </a>
+                    {!isDisabled &&
+                      renderShortcutHint(action.shortcutKey, isPrimary)}
+                  </button>
                 );
-              }
 
-              const isDisabled: boolean = Boolean(
-                props.isDisabled || action.isDisabled,
-              );
-              const translatedTooltip: string | undefined = action.tooltip
-                ? translateLabel(action.tooltip)
-                : undefined;
-              const hasReachableTooltip: boolean =
-                isDisabled && Boolean(translatedTooltip);
+                if (!lockReason) {
+                  return button;
+                }
 
-              const button: ReactElement = (
-                <button
-                  key={action.id}
-                  type="button"
-                  data-testid={`sticky-${action.id}`}
-                  title={
-                    hasReachableTooltip ? undefined : translatedActionLabel
-                  }
-                  aria-keyshortcuts={
-                    isDisabled ? undefined : action.shortcutKey
-                  }
-                  disabled={isDisabled}
-                  aria-disabled={isDisabled}
-                  onClick={() => {
-                    if (isDisabled) {
-                      return;
+                return (
+                  <Tooltip key={action.stateId} text={lockReason}>
+                    <span
+                      className={`inline-flex ${STICKY_BAR_PLACE_CLASS_NAMES[place]}`}
+                      tabIndex={0}
+                    >
+                      {button}
+                    </span>
+                  </Tooltip>
+                );
+              },
+            )}
+
+            {stickySecondaryActions.map(
+              (action: EventPanelAction, index: number) => {
+                const translatedActionLabel: string = translateLabel(
+                  action.label,
+                );
+                const placeClassName: string =
+                  index > 0 ? ` ${STICKY_BAR_NOT_ON_PHONE_CLASS_NAME}` : "";
+                const label: ReactElement = (
+                  <>
+                    {action.icon && (
+                      <Icon
+                        icon={action.icon}
+                        className="h-3.5 w-3.5 shrink-0"
+                      />
+                    )}
+                    <span
+                      className={`truncate${
+                        action.icon
+                          ? ` ${STICKY_BAR_ICON_ALONE_ON_PHONE_CLASS_NAME}`
+                          : ""
+                      }`}
+                    >
+                      {translatedActionLabel}
+                    </span>
+                  </>
+                );
+
+                if (action.href && !props.isDisabled && !action.isDisabled) {
+                  return (
+                    <a
+                      key={action.id}
+                      href={action.href}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title={translatedActionLabel}
+                      data-testid={`sticky-${action.id}`}
+                      className={`${getStickyBarButtonClassName({
+                        isPrimary: false,
+                        isLocked: false,
+                        place: StickyBarButtonPlace.Action,
+                      })}${placeClassName}`}
+                    >
+                      {label}
+                    </a>
+                  );
+                }
+
+                const isDisabled: boolean = Boolean(
+                  props.isDisabled || action.isDisabled,
+                );
+                const translatedTooltip: string | undefined = action.tooltip
+                  ? translateLabel(action.tooltip)
+                  : undefined;
+                const hasReachableTooltip: boolean =
+                  isDisabled && Boolean(translatedTooltip);
+
+                const button: ReactElement = (
+                  <button
+                    key={action.id}
+                    type="button"
+                    data-testid={`sticky-${action.id}`}
+                    title={
+                      hasReachableTooltip ? undefined : translatedActionLabel
                     }
+                    aria-keyshortcuts={
+                      isDisabled ? undefined : action.shortcutKey
+                    }
+                    disabled={isDisabled}
+                    aria-disabled={isDisabled}
+                    onClick={() => {
+                      if (isDisabled) {
+                        return;
+                      }
 
-                    action.onClick();
-                  }}
-                  className={`${getStickyBarButtonClassName({
-                    isPrimary: false,
-                    isLocked: isDisabled,
-                  })}${hasReachableTooltip ? " pointer-events-none" : ""}`}
-                >
-                  {action.icon && (
-                    <Icon icon={action.icon} className="h-3.5 w-3.5 shrink-0" />
-                  )}
-                  <span className="truncate">{translatedActionLabel}</span>
-                  {!isDisabled && renderShortcutHint(action.shortcutKey, false)}
-                </button>
-              );
+                      action.onClick();
+                    }}
+                    className={`${getStickyBarButtonClassName({
+                      isPrimary: false,
+                      isLocked: isDisabled,
+                      place: StickyBarButtonPlace.Action,
+                    })}${
+                      hasReachableTooltip
+                        ? " pointer-events-none"
+                        : placeClassName
+                    }`}
+                  >
+                    {label}
+                    {!isDisabled &&
+                      renderShortcutHint(action.shortcutKey, false)}
+                  </button>
+                );
 
-              if (!hasReachableTooltip) {
-                return button;
-              }
+                if (!hasReachableTooltip) {
+                  return button;
+                }
 
-              return (
-                <Tooltip key={action.id} text={translatedTooltip}>
-                  <span className="inline-flex" tabIndex={0}>
-                    {button}
-                  </span>
-                </Tooltip>
-              );
-            })}
+                return (
+                  <Tooltip key={action.id} text={translatedTooltip}>
+                    <span
+                      className={`inline-flex shrink-0${placeClassName}`}
+                      tabIndex={0}
+                    >
+                      {button}
+                    </span>
+                  </Tooltip>
+                );
+              },
+            )}
           </div>
         )}
       </div>

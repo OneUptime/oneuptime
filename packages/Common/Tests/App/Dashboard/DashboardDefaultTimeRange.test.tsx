@@ -21,6 +21,7 @@ import ObjectID from "../../../Types/ObjectID";
 import DashboardViewConfig, {
   AutoRefreshInterval,
 } from "../../../Types/Dashboard/DashboardViewConfig";
+import { DashboardRowHeight } from "../../../Types/Dashboard/DashboardRowHeight";
 import DefaultDashboardSize from "../../../Types/Dashboard/DashboardSize";
 import TimeRange from "../../../Types/Time/TimeRange";
 import RangeStartAndEndDateTime from "../../../Types/Time/RangeStartAndEndDateTime";
@@ -32,13 +33,15 @@ import {
   DASHBOARD_DEFAULTS_BAR_TEST_ID,
   DEFAULT_AUTO_REFRESH_PICKER_TEST_ID,
   DEFAULT_TIME_RANGE_PICKER_TEST_ID,
+  ROW_HEIGHT_PICKER_TEST_ID,
   getDefaultsPickerChoiceTestId,
+  getDefaultsPickerMenuTestId,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Toolbar/DashboardDefaultsCopy";
 
 /*
- * A dashboard's default time range and auto-refresh, inside OneUptime
- * (issue #5080), driven through the real DashboardViewer against a fake
- * dashboard API:
+ * A dashboard's default time range, auto-refresh and row height, inside
+ * OneUptime (issues #5080, #22008), driven through the real DashboardViewer
+ * against a fake dashboard API:
  *
  *   - it opens on the dashboard's saved defaults, the past hour with
  *     auto-refresh off for one saved before them, a viewer's remembered
@@ -142,7 +145,10 @@ jest.mock(
   },
 );
 
-// The canvas, publishing the time range and refresh tick every widget is handed.
+/*
+ * The canvas, publishing the time range and refresh tick every widget is
+ * handed, and the row height its own board is drawn with.
+ */
 jest.mock(
   "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Canvas/Index",
   () => {
@@ -153,12 +159,14 @@ jest.mock(
       __esModule: true,
       default: (props: {
         dashboardStartAndEndDate: RangeStartAndEndDateTime;
+        dashboardViewConfig: DashboardViewConfig;
         refreshTick?: number | undefined;
       }) => {
         return reactModule.createElement("div", {
           "data-testid": "canvas-stub",
           "data-range": props.dashboardStartAndEndDate.range,
           "data-refresh-tick": String(props.refreshTick || 0),
+          "data-row-height": props.dashboardViewConfig.rowHeight || "none",
         });
       },
     };
@@ -170,6 +178,7 @@ import DashboardViewer from "../../../../App/FeatureSet/Dashboard/src/Components
 function makeConfig(defaults: {
   timeRange?: TimeRange | undefined;
   refreshInterval?: AutoRefreshInterval | undefined;
+  rowHeight?: DashboardRowHeight | undefined;
 }): DashboardViewConfig {
   const config: DashboardViewConfig = {
     _type: ObjectType.DashboardViewConfig,
@@ -184,6 +193,10 @@ function makeConfig(defaults: {
 
   if (defaults.refreshInterval) {
     config.refreshInterval = defaults.refreshInterval;
+  }
+
+  if (defaults.rowHeight) {
+    config.rowHeight = defaults.rowHeight;
   }
 
   return config;
@@ -224,6 +237,10 @@ async function renderDashboard(): Promise<void> {
 
 function canvasRange(): string | null {
   return screen.getByTestId("canvas-stub").getAttribute("data-range");
+}
+
+function canvasRowHeight(): string | null {
+  return screen.getByTestId("canvas-stub").getAttribute("data-row-height");
 }
 
 async function enterEditMode(): Promise<void> {
@@ -612,6 +629,130 @@ describe("the defaults, set on purpose while editing", () => {
 
     expect(updateByIdMock).not.toHaveBeenCalled();
     expect(canvasRange()).toBe(TimeRange.PAST_TWO_HOURS);
+  });
+});
+
+/*
+ * How tall the rows of the board are on a wide screen (issue #22008). It is
+ * the dashboard's own, never the viewer's: its widgets are arranged for it.
+ */
+describe("the dashboard's row height", () => {
+  test("is offered beside the other two while editing: Standard until it is changed, each with what it does", async () => {
+    seedServer(makeConfig({}));
+
+    await renderDashboard();
+    expect(screen.queryByTestId(ROW_HEIGHT_PICKER_TEST_ID)).toBeNull();
+
+    await enterEditMode();
+
+    const row: HTMLElement = screen.getByTestId(DASHBOARD_DEFAULTS_BAR_TEST_ID);
+    const picker: HTMLElement = within(row).getByTestId(
+      ROW_HEIGHT_PICKER_TEST_ID,
+    );
+
+    expect(row).toHaveTextContent("Row height");
+    // The English word, never the key that tells its translators what it is.
+    expect(picker).toHaveTextContent(/Standard$/);
+
+    await act(async () => {
+      fireEvent.click(picker);
+    });
+
+    const menu: HTMLElement = screen.getByTestId(
+      getDefaultsPickerMenuTestId(ROW_HEIGHT_PICKER_TEST_ID),
+    );
+
+    expect(menu).toHaveTextContent("Taller on a wider screen");
+    expect(menu).toHaveTextContent("Short on every screen, so more fits");
+    expect(menu).not.toHaveTextContent("(row height)");
+    expect(
+      within(menu).getByTestId(
+        getDefaultsPickerChoiceTestId(ROW_HEIGHT_PICKER_TEST_ID, "Standard"),
+      ),
+    ).toHaveTextContent(TICK);
+  });
+
+  test("Compact is drawn at once while editing, saved with the dashboard, and kept once saved", async () => {
+    seedServer(makeConfig({}));
+
+    await renderDashboard();
+    expect(canvasRowHeight()).toBe("none");
+
+    await enterEditMode();
+    await pickDefault(ROW_HEIGHT_PICKER_TEST_ID, DashboardRowHeight.Compact);
+
+    expect(canvasRowHeight()).toBe("Compact");
+    expect(screen.getByTestId(ROW_HEIGHT_PICKER_TEST_ID)).toHaveTextContent(
+      "Compact",
+    );
+    expect(updateByIdMock).not.toHaveBeenCalled();
+
+    await saveChanges();
+
+    expect(savedConfig()["rowHeight"]).toBe("Compact");
+    expect(canvasRowHeight()).toBe("Compact");
+    // What the other two defaults hold is not touched.
+    expect(savedConfig()["timeRange"]).toBeUndefined();
+    expect(savedConfig()["refreshInterval"]).toBeUndefined();
+  });
+
+  test("Discard Changes puts it back", async () => {
+    seedServer(makeConfig({ rowHeight: DashboardRowHeight.Compact }));
+
+    await renderDashboard();
+    expect(canvasRowHeight()).toBe("Compact");
+
+    await enterEditMode();
+    await pickDefault(ROW_HEIGHT_PICKER_TEST_ID, DashboardRowHeight.Standard);
+    expect(canvasRowHeight()).toBe("none");
+
+    await discardChanges();
+    expect(updateByIdMock).not.toHaveBeenCalled();
+    expect(canvasRowHeight()).toBe("Compact");
+  });
+
+  test("back on Standard, a saved dashboard names none, as one that never had it", async () => {
+    seedServer(makeConfig({ rowHeight: DashboardRowHeight.Compact }));
+
+    await renderDashboard();
+    await enterEditMode();
+    await pickDefault(ROW_HEIGHT_PICKER_TEST_ID, DashboardRowHeight.Standard);
+    await saveChanges();
+
+    expect(updateByIdMock).toHaveBeenCalledTimes(1);
+    expect(Object.keys(savedConfig())).not.toContain("rowHeight");
+  });
+
+  test("trying Compact and going back leaves nothing to save: Cancel asks nothing", async () => {
+    seedServer(makeConfig({}));
+
+    await renderDashboard();
+    await enterEditMode();
+    await pickDefault(ROW_HEIGHT_PICKER_TEST_ID, DashboardRowHeight.Compact);
+    await pickDefault(ROW_HEIGHT_PICKER_TEST_ID, DashboardRowHeight.Standard);
+
+    await act(async () => {
+      fireEvent.click(toolbarButton("Cancel"));
+    });
+
+    expect(screen.queryByText("Discard Changes")).toBeNull();
+    expect(updateByIdMock).not.toHaveBeenCalled();
+  });
+
+  test("is no viewer's pick: nothing is remembered in the browser or said in the link", async () => {
+    seedServer(makeConfig({}));
+
+    await renderDashboard();
+    await enterEditMode();
+    await pickDefault(ROW_HEIGHT_PICKER_TEST_ID, DashboardRowHeight.Compact);
+    await saveChanges();
+
+    expect(
+      Object.keys(window.localStorage).filter((key: string): boolean => {
+        return key.toLowerCase().includes("row");
+      }),
+    ).toEqual([]);
+    expect(window.location.search).not.toContain("row");
   });
 });
 

@@ -40,7 +40,8 @@ import { AUDIT_LOG_EXEMPT_TABLES } from "Common/Types/AuditLog/AuditLogCoverage"
  *
  *   5. a details field on `createdAt` or `updatedAt` that Detail would leave
  *      in the grid - another type, no type, or drawn by the page's own
- *      getElement - which is a Created row of its own again;
+ *      getElement - which is a Created row of its own again - anywhere but
+ *      the cards in TIME_AS_FIELD, each about a moment (#16336);
  *   6. a details field titled "Created", "Created At", "Updated"... that
  *      reads some other column, a Created row by another road;
  *   7. showRecordLine={false} - a Detail that draws every field as a field -
@@ -128,6 +129,21 @@ const TITLED_AS_AN_ID: RegExp = /\bID$/;
 
 // The columns every record keeps its creation and last update times in.
 const RECORD_TIME_COLUMNS: Array<string> = ["createdAt", "updatedAt"];
+
+/*
+ * The cards about a moment: OneUptime wrote the record as it happened, so
+ * its creation time is no small print about the record but when the thing
+ * took place, and what a reader compares every other time on the page with.
+ * Each keeps it as a field, named for what happened then - never "Created" -
+ * and says why in a comment on that field. A record somebody creates does
+ * not belong here: its time goes on the line.
+ */
+const TIME_AS_FIELD: Record<string, string> = {
+  "packages/App/FeatureSet/Dashboard/src/Components/OnCallPolicy/ExecutionLogs/RunSummary.tsx":
+    "An on-call run is an event: when it was triggered is beside who acknowledged it (#16336).",
+  "packages/App/FeatureSet/Dashboard/src/Components/OnCallPolicy/ExecutionLogs/OwnPageSummary.tsx":
+    "A page sent to you is an event: when you were paged is beside when you acknowledged it (#16336).",
+};
 
 // The types Detail moves a time on with (DetailRecordTime.ts).
 const RECORD_TIME_FIELD_TYPES: Array<string> = [
@@ -845,6 +861,7 @@ describe("when the record was created and last updated, on details cards", () =>
       .filter((field: TimeField): boolean => {
         return (
           field.column !== "" &&
+          !(field.file in TIME_AS_FIELD) &&
           (field.hasGetElement ||
             !RECORD_TIME_FIELD_TYPES.includes(field.fieldType))
         );
@@ -856,6 +873,39 @@ describe("when the record was created and last updated, on details cards", () =>
       });
 
     expect(rows).toEqual([]);
+  });
+
+  test("is a field on the cards about a moment alone, once, named for what happened then", () => {
+    for (const file of Object.keys(TIME_AS_FIELD)) {
+      const kept: Array<TimeField> = timeFields.filter(
+        (field: TimeField): boolean => {
+          return field.file === file;
+        },
+      );
+
+      // A card that no longer keeps one leaves the list.
+      expect({
+        file,
+        columns: kept.map((field: TimeField): string => {
+          return field.column;
+        }),
+      }).toEqual({ file, columns: ["createdAt"] });
+      expect(TITLED_AS_A_RECORD_TIME.test(kept[0]!.title)).toBe(false);
+
+      // And says why, in a comment on the field.
+      const lines: Array<string> = fs
+        .readFileSync(path.join(REPOSITORY_DIR, file), "utf8")
+        .split("\n");
+      const field: string = lines
+        .slice(kept[0]!.line - 1)
+        .join("\n")
+        .split("getElement:")[0]!;
+
+      expect({ file, explained: field.includes("RecordIdLineGuard") }).toEqual({
+        file,
+        explained: true,
+      });
+    }
   });
 
   test("is never a Created row read from another column", () => {

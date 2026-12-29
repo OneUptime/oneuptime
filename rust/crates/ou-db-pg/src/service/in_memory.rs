@@ -612,6 +612,8 @@ pub(super) fn eval_scope_pred(state: &InMemoryState, row: &PgRow, pred: &ScopePr
         ScopePredicate::AiRun(_) => false,
         // Nor as a subject's readers' rule reads them: it keeps every row from the run.
         ScopePredicate::ReadAudience(_) => false,
+        // Nor is it known whose they are: a list of somebody's has none.
+        ScopePredicate::Whose(_) => false,
         // Nor are a timeline's rows put in their order: a delete by query leaves every one.
         ScopePredicate::KeptOnDelete { stays, .. } => *stays,
         ScopePredicate::NotPendingInvitee(reader) => eval_not_pending_invitee(state, row, *reader),

@@ -251,6 +251,25 @@ Cuando una evaluación tarda demasiado para su monitor, su resumen le avisa. Dem
 
 Una décima parte deja a un monitor margen para crecer diez veces antes de que sus comprobaciones se solapen y se retrasen, así que usted se entera pronto. Por debajo de 5 segundos, una comprobación está bien por grande que sea: evaluar 16.000 series lleva unos 2,5 segundos. Por encima de un minuto, ocupa un worker y las bases de datos que lee durante todo ese tiempo, sea cual sea su intervalo. Para acelerarla, acote los filtros de sus consultas, agrupe por menos atributos o compruébela con menos frecuencia.
 
+## Cuándo comprueban las sondas
+
+Una sonda no comprueba todos sus monitores en el mismo momento. Cada monitor tiene su propio minuto en su intervalo, calculado a partir del ID del monitor: uno que se comprueba cada 5 minutos puede comprobarse en los minutos :01, :06 y :11, y otro en :03, :08 y :13. Así, una sonda tiene más o menos los mismos monitores que comprobar en cada minuto, en lugar de todos los que se comprueban cada 15 minutos a la vez, cuatro veces por hora. El minuto se mantiene cuando OneUptime se reinicia y después de una actualización, y todas las sondas de un monitor lo comprueban en el mismo, para que puedan ponerse de acuerdo sobre su estado.
+
+Cada monitor conserva su intervalo: sus comprobaciones están exactamente igual de separadas que antes. Lo que cambia es en qué momento de su intervalo se ejecutan, y en menos de una hora: un monitor que se comprueba cada día se comprueba en la primera hora después de la medianoche UTC. Un monitor que se comprueba cada minuto no tiene otro minuto al que moverse, y para él no cambia nada. La **Vista general** del monitor muestra cuándo toca su próxima comprobación.
+
+Para que un monitor se compruebe a horas exactas, ponga su intervalo, mediante la [API](/docs/api-reference/api-reference) o [Terraform](/docs/terraform/quick-start), en una expresión cron que las nombre, en UTC. OneUptime la sigue exactamente como está escrita:
+
+| Expresión cron | Cuándo se comprueba el monitor |
+| --- | --- |
+| `0,15,30,45 * * * *` | Cada hora en los minutos :00, :15, :30 y :45 |
+| `0 0-23 * * *` | Cada hora, a la hora en punto |
+| `0 0 * * 0-6` | Cada día a las 00:00 |
+| `0 9 * * 1-5` | De lunes a viernes a las 09:00 |
+
+Una que solo dice con qué frecuencia se reparte, porque es la que fija la lista de intervalos del panel: `*/15 * * * *`, `0 * * * *`, `0 */6 * * *` o `0 0 * * *`.
+
+Justo después de actualizar a una versión de OneUptime que reparte estas comprobaciones, cada monitor se comprueba una vez más a la hora que le daba la programación anterior, y a partir de entonces en su propio minuto.
+
 ## Cuándo comprueban los monitores de telemetría
 
 Los monitores que leen telemetría, como los monitores de registros, de métricas, de trazas, de Kubernetes, de host y de Docker, no se comprueban todos en el mismo momento. Cada uno tiene su propio momento en su intervalo, calculado a partir del ID del monitor: un monitor que se comprueba cada minuto se ejecuta en el mismo segundo de cada minuto, uno que se comprueba cada 5 minutos en el mismo momento de cada 5 minutos, y uno que se comprueba cada hora o con menos frecuencia dentro de los primeros 5 minutos de la hora o del día que indica su intervalo. El momento se mantiene cuando OneUptime se reinicia y en cada servidor, de modo que el almacén de telemetría se lee poco a poco a lo largo del minuto en lugar de por todos los monitores a la vez.

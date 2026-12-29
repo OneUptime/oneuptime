@@ -9,6 +9,7 @@ import DashboardSloComponent, {
   SloWidgetMetric,
 } from "../../../Types/Dashboard/DashboardComponents/DashboardSloComponent";
 import DashboardComponentType from "../../../Types/Dashboard/DashboardComponentType";
+import { getWidgetMinimumSize } from "../../../Types/Dashboard/DashboardWidgetMinimumSize";
 import { ObjectType } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import DashboardBaseComponentUtil from "./DashboardBaseComponent";
@@ -40,8 +41,7 @@ export default class DashboardSloComponentUtil extends DashboardBaseComponentUti
       topInDashboardUnits: 0,
       leftInDashboardUnits: 0,
       componentId: ObjectID.generate(),
-      minHeightInDashboardUnits: 2,
-      minWidthInDashboardUnits: 2,
+      ...getWidgetMinimumSize(DashboardComponentType.Slo),
       arguments: {
         sloMetric: SloWidgetMetric.Sli,
         displayType: SloWidgetDisplayType.Tile,

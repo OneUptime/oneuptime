@@ -125,7 +125,7 @@ Ouvrez l'alerte. Son en-tête affiche son état, sa gravité, sa durée, ses pro
 
 - **Prendre en compte** indique que quelqu'un s'en occupe. Cela empêche les politiques d'astreinte de l'alerte d'alerter le niveau suivant.
 - **Résoudre** la clôt. L'alerte quitte les **Alertes actives**, et ses rappels s'arrêtent.
-- **Changer l'état en**, dans le menu **⋯** à côté, la fait passer dans un état à vous, comme « En investigation ».
+- **Marquer comme {{state}}** la fait passer dans un état à vous, comme « En investigation ». C'est le bouton principal quand cet état est le suivant dans votre ordre ; la flèche du bouton principal liste les autres états.
 - **Déclarer un incident** ouvre un nouvel incident prérempli à partir de l'alerte, quand le problème s'avère toucher les utilisateurs. Voir [Alertes liées](/docs/incidents/linked-alerts).
 
 Passer à un autre état demande une confirmation, avec une note privée facultative repliée sous **Ajouter une note privée**. La résoudre depuis son en-tête replie aussi **Ajouter la cause racine** : la raison de l'alerte, qui devient sa cause racine et sert à évaluer l'investigation de OneUptime AI. Ce que fait chaque état est expliqué dans [États et sévérités des alertes](/docs/alerts/states-and-severities).

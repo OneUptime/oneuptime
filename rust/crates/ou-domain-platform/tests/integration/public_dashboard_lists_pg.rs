@@ -1040,7 +1040,10 @@ async fn network_map_lists_its_sites_and_one_sentinel() -> TestResult {
         fx.project,
         "Offline",
         1,
-        &[("isOperationalState", json!(false))],
+        &[
+            ("isOperationalState", json!(false)),
+            ("isOfflineState", json!(true)),
+        ],
     )
     .await?;
     let up = ordered_status(
@@ -1123,6 +1126,15 @@ async fn network_map_lists_its_sites_and_one_sentinel() -> TestResult {
         ])
     );
     assert_eq!(row["networkSiteType"]["name"], "Office");
+    // What tells an offline site from a degraded one: the map draws them red and amber.
+    let site_status = &row["currentMonitorStatus"];
+    assert_eq!(
+        (
+            &site_status["isOperationalState"],
+            &site_status["isOfflineState"]
+        ),
+        (&json!(false), &json!(true))
+    );
     fx.assert_refused_where_the_link_does_not_let_in(&map, "network-site")
         .await
 }

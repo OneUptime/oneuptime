@@ -148,12 +148,26 @@ To linjer går over toppen av hver side.
 | Hvor | Hva som er der |
 | --- | --- |
 | Øverst til venstre | Prosjektvelgeren: bytt til et annet av prosjektene dine, eller opprett et nytt. |
-| Øverst til høyre | **Søk** og **Spør AI**, varselklokken med det som trenger deg nå (aktive hendelser og varsler, vaktpolicyene du har vakt i, ventende invitasjoner, og det som står åpent i produktene du bruker), **Hjelp**, og bildet ditt, som åpner menyen for [kontoen](/docs/introduction/your-account) din. |
+| Øverst til høyre | **Søk** og **Spør AI**, varselklokken med [det som venter på deg](#hva-varselklokken-teller), **Hjelp**, og bildet ditt, som åpner menyen for [kontoen](/docs/introduction/your-account) din. |
 | Under dem | **Hjem** og **Produkter** til venstre, **Brukerinnstillinger** til høyre: hvordan OneUptime når deg i dette prosjektet. |
 
 **Hjelp** starter med det som hjelper deg å lære: **Hurtigstart**, **Slik fungerer OneUptime**, **Ordliste** og denne dokumentasjonen (**Dokumentasjon**). Under dem ligger listen **Hurtigtaster** og støtte på e-post og på Slack. På et nettbrett eller i et smalt vindu er **Spør AI** utelatt for å spare plass: den finnes blant handlingene i **Søk**. På en telefon flytter **Søk** og **Hjelp** øverst i listen til menyknappen, **Hjelp** rett under **Søk**; klokken og bildet ditt blir værende.
 
 Et ord med en prikket linje under, som **Sonder** i skjemaet for en ny monitor, forteller hva det betyr når du peker på det, tabber til det eller trykker på det. **Les mer** åpner ordet i [Ordliste](/docs/introduction/glossary).
+
+### Hva varselklokken teller
+
+Varselklokken teller hendelsene, varslene og episodene som ingen har bekreftet ennå, i alle prosjektene du hører til, og skiller dine fra alle andres.
+
+| På klokken | Hva det betyr |
+| --- | --- |
+| Et rødt tall | Så mange venter på deg: Du eller et av teamene dine eier dem eller episoden de er i, du har en [hendelsesrolle](/docs/incidents/settings#hendelsesroller) på dem, eller du har vakt i en vaktpolicy de varsler. En som ingen eier, og som ikke varsler noen, venter på alle, så den er også med i tallet ditt. |
+| En prikk | Ingenting venter på deg, men andre har noe å bekrefte, eller noe står åpent i et produkt du bruker. |
+| Ingenting | Det er ikke mer å bekrefte. |
+
+Trykk på klokken for å se hva som ligger bak tallet: **Venter på deg**, deretter **Venter på andre**. Hver linje åpner listen over nøyaktig det den telte, på tvers av prosjektene dine: **Aktive hendelser**, **Aktive varsler** eller listen over episodene deres. Der er **Alle**, **Ikke bekreftet**, **Venter på deg** og **Venter på andre** ett klikk fra hverandre. Det noen bekrefter, forlater klokken i løpet av sekunder og blir på listen sin til det er løst.
+
+Klokken har også vaktpolicyene du har vakt i, de ventende invitasjonene dine og, under **I dette prosjektet**, det som står åpent i produktene du bruker, som uløste unntak. Ingenting av dette er med i det røde tallet.
 
 ### Sider og lister
 
@@ -219,6 +233,17 @@ Trykk `g` og deretter en bokstav for å gå rett til et produkt. Trykk bokstaven
 | `g` deretter `p` | Prosjektinnstillinger |
 
 Hurtigtastene står ikke i veien for deg. `?`, `/` og `g` gjør ingenting mens du skriver i et felt, og ingenting navigerer bort mens en dialog er åpen, så et feiltrykk kan ikke koste deg et halvutfylt skjema. Alle andre produkter er ett søk unna med `Mod` + `K`.
+
+### På en hendelse, et varsel eller en episode
+
+Disse tastene virker på siden til en hendelse, et varsel eller en av episodene deres. De gjør det samme som knappene i toppen, og spør før de endrer noe.
+
+| Taster | Hva de gjør |
+| --- | --- |
+| `a` | Bekreft. |
+| `n` | Flytt til neste tilstand. |
+| `r` | Løs. |
+| `u` | Publiser en oppdatering. |
 
 ## Neste steg
 

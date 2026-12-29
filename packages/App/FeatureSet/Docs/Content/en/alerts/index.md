@@ -125,7 +125,7 @@ Open the alert. Its header shows its state, its severity, how long it has lasted
 
 - **Acknowledge** says someone is on it. It stops the alert's on-call policies from paging the next level.
 - **Resolve** closes it. The alert leaves **Active Alerts**, and its reminders stop.
-- **Change state to**, in the **⋯** menu beside them, moves it to a state of your own, such as "Investigating".
+- **Mark as {{state}}** moves it to a state of your own, such as "Investigating". You find it as the main button when that state comes next in your order; the arrow on the main button lists the other states.
 - **Declare Incident** opens a new incident prefilled from the alert, when the problem turns out to affect users. See [Linked Alerts](/docs/incidents/linked-alerts).
 
 A move to another state asks you to confirm, with an optional private note folded under **Add a private note**. Resolving it from its header also folds **Add the root cause**: why it happened, which becomes the alert's root cause and what OneUptime AI's investigation of it is graded against. What each state does is on [Alert States & Severities](/docs/alerts/states-and-severities).

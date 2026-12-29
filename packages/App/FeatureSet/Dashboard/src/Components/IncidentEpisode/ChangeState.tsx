@@ -34,8 +34,6 @@ import Toast from "Common/UI/Utils/Toast";
 import Exception from "Common/Types/Exception/Exception";
 import ErrorLine from "Common/UI/Components/ErrorMessage/ErrorLine";
 import { Black } from "Common/Types/BrandColors";
-import IconProp from "Common/Types/Icon/IconProp";
-import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import IncidentNoteTemplate from "Common/Models/DatabaseModels/IncidentNoteTemplate";
 import EventStatusPanel, {
   EventPanelAction,
@@ -43,6 +41,8 @@ import EventStatusPanel, {
   EventStateItem,
   EventStatusFact,
 } from "../EventView/EventStatusPanel";
+import { getEventHeaderStateActions } from "../EventView/EventHeaderStateActions";
+import { EventStateKind } from "../EventView/EventStateKinds";
 import { loadIncidentSeverityOptions } from "../EventView/EventSeverityLoader";
 import { EventSeverityOption } from "../EventView/EventSeverityPicker";
 import useEventTriageShortcuts from "../EventView/useEventTriageShortcuts";
@@ -386,19 +386,6 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
     });
   };
 
-  // Where Resolve moves the episode: the project's resolved state.
-  const resolvedState: IncidentState | undefined =
-    ResolvedStateUtil.getResolvedState({
-      list: StateListType.IncidentState,
-      states: incidentStates,
-    }) || undefined;
-
-  const isResolved: boolean = ResolvedStateUtil.isResolved({
-    list: StateListType.IncidentState,
-    states: incidentStates,
-    stateId: currentStateId,
-  });
-
   const canChangeState: boolean = PermissionGate.check(
     PRIVATE_RECORD_STATE_TIMELINE,
     ModelAction.Create,
@@ -510,20 +497,17 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
     setShowModal(true);
   };
 
+  const actions: Array<EventStateAction> = getEventHeaderStateActions({
+    kind: EventStateKind.IncidentEpisode,
+    states: incidentStates,
+    currentStateId: currentStateId,
+    translator: translator,
+  });
+
   useEventTriageShortcuts({
     isEnabled: hasLoaded && !error && !showModal && !isAcknowledging,
-    onAcknowledge:
-      canChangeState && ackState?.id && !isAcknowledgedStateId(currentStateId)
-        ? () => {
-            openModalForState(ackState.id!.toString());
-          }
-        : undefined,
-    onResolve:
-      canChangeState && resolvedState?.id && !isResolved
-        ? () => {
-            openModalForState(resolvedState.id!.toString());
-          }
-        : undefined,
+    stateActions: canChangeState ? actions : [],
+    onStateAction: openModalForState,
     onPostUpdate: props.onPostUpdate,
   });
 
@@ -533,39 +517,6 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
 
   if (!hasLoaded) {
     return <EpisodeHeaderSkeleton loadingText="Loading episode" />;
-  }
-
-  const actions: Array<EventStateAction> = [];
-
-  if (ackState && !isAcknowledgedStateId(currentStateId)) {
-    actions.push({
-      stateId: ackState.id?.toString() || "",
-      label: "Acknowledge",
-      icon: IconProp.Check,
-      buttonStyle: ButtonStyleType.PRIMARY,
-      id: "episode-acknowledge-btn",
-      shortcutKey: "A",
-    });
-
-    if (resolvedState) {
-      actions.push({
-        stateId: resolvedState.id?.toString() || "",
-        label: "Resolve",
-        icon: IconProp.CheckCircle,
-        buttonStyle: ButtonStyleType.OUTLINE,
-        id: "episode-resolve-btn",
-        shortcutKey: "R",
-      });
-    }
-  } else if (resolvedState && !isResolved) {
-    actions.push({
-      stateId: resolvedState.id?.toString() || "",
-      label: "Resolve",
-      icon: IconProp.CheckCircle,
-      buttonStyle: ButtonStyleType.PRIMARY,
-      id: "episode-resolve-btn",
-      shortcutKey: "R",
-    });
   }
 
   const timing: EpisodeTiming = getEpisodeTiming({
@@ -744,7 +695,6 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
         onStateSelect={openModalForState}
         isDisabled={isAcknowledging}
         secondaryActions={props.secondaryActions}
-        moreMenuTitle={translationKey("Move episode to")}
         facts={[
           ...(props.peopleFacts || []),
           ...getEpisodeHeaderFacts(

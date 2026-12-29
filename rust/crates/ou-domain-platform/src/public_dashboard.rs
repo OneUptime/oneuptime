@@ -1033,6 +1033,23 @@ mod tests {
         }
     }
 
+    /// #22008: a visitor sees the rows that the dashboard's editor arranged its widgets on.
+    #[test]
+    fn a_public_dashboard_is_drawn_with_the_row_height_that_it_was_saved_with() {
+        let served = |saved: Value| {
+            let config = json!({ "rowHeight": saved, "components": [] });
+            let view = sanitize_public_dashboard_view_config(&config)?;
+            view.get("rowHeight").cloned()
+        };
+        for row_height in ["Standard", "Compact"] {
+            assert_eq!(served(json!(row_height)), Some(json!(row_height)));
+        }
+        // No row height of a dashboard: it is drawn as one that names none.
+        for other in [json!("compact"), json!("Tall"), json!(70), Value::Null] {
+            assert_eq!(served(other.clone()), None, "{other}");
+        }
+    }
+
     #[test]
     fn slo_widget_config_history_policy_and_format_record_cover_all_branches(
     ) -> Result<(), Box<dyn std::error::Error>> {

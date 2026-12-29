@@ -1774,7 +1774,13 @@ Sur le démarrage rapide autonome, placez la même ligne dans le fichier `.env` 
 
 Chaque requête est un POST de la version de OneUptime qu'exécute le serveur, et rien d'autre. Le haut de **Santé OneUptime** dans l'Admin Dashboard indique quand la dernière a été envoyée et ce que l'URL a répondu. Avec `SELF_HEARTBEAT_URL` vide, OneUptime n'en envoie aucune.
 
-Les requêtes ne portent aucun en-tête secret : créez donc le moniteur dans un projet qui n'active pas [Exiger un secret à chaque requête](/docs/monitor/incoming-request-monitor#exiger-un-secret-à-chaque-requête), car un projet qui l'active leur répond `401`.
+Si le projet du moniteur [exige un secret à chaque requête](/docs/monitor/incoming-request-monitor#exiger-un-secret-à-chaque-requête), ou si un autre service demande un jeton bearer, définissez aussi ce secret :
+
+```bash title="config.env"
+SELF_HEARTBEAT_SECRET=YOUR_SECRET
+```
+
+Chaque requête le porte alors, sous la forme `Authorization: Bearer`, et aucune autre adresse ne le reçoit. Sans secret, ou avec un mauvais, un tel projet répond `401`, et **Santé OneUptime** l'indique.
 
 ### Vérifier son adresse
 

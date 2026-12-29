@@ -176,6 +176,25 @@ and phone summary: change the suite in the same pull request as the menu.
 - **Every entry in the More menu has an icon.** Enforced by
   [MoreMenuItemIconsGuard](../../packages/App/Tests/MoreMenuItemIconsGuard.test.ts).
 
+### The top bar
+
+The top bar is on every page, so it says only what a person has to know wherever they are.
+
+- **The bell's red number is what waits for the person reading it.** It counts the incidents, alerts
+  and episodes nobody has acknowledged that are theirs to pick up - they or their team owns them, they
+  hold a role on them, they are on duty for a policy they page - and the ones that are nobody's,
+  because an incident nobody owns and nobody looks at is the worst that can happen. It counts items,
+  never kinds of item: four incidents and three alerts read 7, where they read "2" (#16253). What
+  waits for others alone, and the open project's other work, puts a dot there with no number (#16262):
+  a number that is mostly somebody else's teaches people not to look. The server decides whose an item
+  is, for the bell and for the list alike. Enforced by
+  [BellWaitingForYou](../../packages/Common/Tests/App/Dashboard/BellWaitingForYou.test.tsx).
+- **A line of the bell says what it counted, and opens exactly that.** "3 Unacknowledged Incidents",
+  never "3 Active Incidents" beside a Home that says 6, and pressing it opens Active Incidents on
+  Waiting for you, with the same three rows. The person's own come first, others' under them in plain
+  colours. Enforced by
+  [BellWaitingForYou](../../packages/Common/Tests/App/Dashboard/BellWaitingForYou.test.tsx).
+
 ### Finding a page
 
 - **Every page has a breadcrumb trail.** The trail says where a page is and is the way back up. A new
@@ -245,13 +264,23 @@ next, and how to change it last.
   call as the tile counts them, on those of its range that failed, Status and Seen At set in the
   list's own filters (`LlmCallsRoute`), each failed call saying its error under its status. Enforced by
   [ErrorRateTilesOpenFailuresGuard](../../packages/App/Tests/Dashboard/ErrorRateTilesOpenFailuresGuard.test.ts).
+- **The main button is the record's next state.** The header of an incident, an alert, an episode or a
+  scheduled maintenance event shows its track, and its one primary button is the state that track
+  shows next, in the project's own order; until the record is acknowledged it is Acknowledge, which is
+  what stops the paging. The next named move after it (Resolve, or the end of a maintenance) keeps an
+  outline button beside it, and every other state is under the chevron joined to the main button,
+  in order, never in a ⋯ menu. With a state of the project's own between Acknowledged and Resolved,
+  the button said Resolve while the track beside it showed that state as next (#16340). Every header
+  takes its buttons from `getEventHeaderStateActions`, and its keys press the same buttons. Enforced
+  by [EventActionControls](../../packages/App/Tests/Dashboard/EventActionControls.test.ts).
 - **Raw IDs go in a small copy line, not the grid.** A record's own ID and when it was created sit in
   one "ID" line under the other fields, with a copy button. Every record's own page ends its first
   details card with that line, saying who created the record and who last modified it: fourteen
   overviews and a dozen more record pages, an API key's among them, said neither (#10461). A
   details card declares the `_id` field as `FieldType.ObjectID`; a page with no details card draws
   `RecordActivityLine` at the foot of its first card. A page of something nobody creates or edits,
-  such as a trace, is listed in the guard with why. Enforced by
+  such as a trace, is listed in the guard with why. So is a card about a moment, whose own time is
+  what happened then and stays a field: when an on-call run was triggered (#16336). Enforced by
   [RecordIdLineGuard](../../packages/App/Tests/RecordIdLineGuard.test.ts).
 - **A record's details are edited in one place.** Enforced by
   [ResourceDetailsOnePlaceGuard](../../packages/Common/Tests/UI/Components/Forms/ResourceDetailsOnePlaceGuard.test.ts).
@@ -911,6 +940,14 @@ what was further down.
   (`growsWhenLegendWraps={false}`), or draws no legend. Enforced by
   [ChartsGrowWithTheirLegendGuard](../../packages/App/Tests/Dashboard/ChartsGrowWithTheirLegendGuard.test.ts)
   and [ChartLegendRows](../../packages/Common/Tests/UI/Components/Charts/ChartLegendRows.test.tsx).
+- **A chart in a widget draws its plot first.** A dashboard widget cannot grow, so whatever stands around
+  a plot is taken from the plot: a chart of three series, in a widget as large as it is added, drew its
+  title, its search, its sort and its chips, and no line (#22008). A widget tells its chart group the
+  room there is (`hostHeightInPx`, `hostWidthInPx`). A short chart then names its series on one line in
+  place of their controls, and keeps its title and its description to a line each, the whole description
+  under the pointer; a very short one leaves out the title its widget already says. A chart on a page
+  loses nothing: there the card grows. Enforced by
+  [ChartGroupInAWidget](../../packages/Common/Tests/UI/Components/Charts/ChartGroupInAWidget.test.tsx).
 - **A chart's title is the one thing its row must say.** The zoom hint beside it is the shared
   `TimeRangeZoomHint`, never drawn on a phone's width or on a screen that is only touched, where no
   finger drags or double-clicks, and a title row wraps, so a hint that does not fit beside the title

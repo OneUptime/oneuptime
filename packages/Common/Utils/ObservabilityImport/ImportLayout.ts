@@ -7,7 +7,7 @@ import DashboardBaseComponent from "../../Types/Dashboard/DashboardComponents/Da
  * Grafana lays panels out on 24 columns of rows 30px tall; Datadog's
  * ordered dashboards on 12 columns. OneUptime's board is 12 columns of
  * square units, about 100px each on a laptop, and its widgets have
- * minimum sizes (a chart is at least 6 wide and 3 tall). So the source's
+ * minimum sizes (a chart is at least 3 wide and 2 tall). So the source's
  * layout is kept as rows, read top to bottom and left to right: each
  * panel takes its share of the row in OneUptime's units, at least its
  * widget's minimum, and a row that no longer fits on 12 columns goes on

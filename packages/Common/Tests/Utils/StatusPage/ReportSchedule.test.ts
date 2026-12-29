@@ -20,8 +20,10 @@ import StatusPageReportPeriodType from "../../../Types/StatusPage/StatusPageRepo
 import Timezone from "../../../Types/Timezone";
 import StatusPageReportScheduleUtil, {
   StatusPageReportNextSend,
+  StatusPageReportScheduleFacts,
   StatusPageReportScheduleWrite,
 } from "../../../Utils/StatusPage/ReportSchedule";
+import StatusPageReportPeriodUtil from "../../../Utils/StatusPage/ReportPeriod";
 import { describe, expect, test } from "@jest/globals";
 
 function every(intervalType: EventInterval, intervalCount: number): Recurring {
@@ -411,6 +413,128 @@ describe("the next report a saved page shows", () => {
 
     expect(next.sendAt).toBeUndefined();
     expect(next.timezone).toBe(Timezone.AsiaKolkata);
+  });
+});
+
+/*
+ * What a schedule means to whoever reads it: the team on Advanced > Reports,
+ * and a visitor beside the checkbox that subscribes them to the report
+ * (#12474).
+ */
+describe("what a schedule says to its readers", () => {
+  test("a monthly report on the 1st: when the next one goes out, and the calendar month it covers", () => {
+    const facts: StatusPageReportScheduleFacts =
+      StatusPageReportScheduleUtil.getFacts({
+        columns: {
+          reportStartDateTime: at("2026-11-01T09:00:00.000Z"),
+          reportRecurringInterval: every(EventInterval.Month, 1),
+          reportTimezone: Timezone.UTC,
+          reportPeriodType: StatusPageReportPeriodType.PreviousCalendarPeriod,
+          sendNextReportBy: at("2026-11-01T09:00:00.000Z"),
+        },
+        now: at(NOW),
+      });
+
+    expect(iso(facts.nextSendAt)).toBe("2026-11-01T09:00:00.000Z");
+    expect(facts.timezone).toBe(Timezone.UTC);
+    expect(facts.recurring?.toString()).toBe("1 Month");
+    expect(facts.periodType).toBe(
+      StatusPageReportPeriodType.PreviousCalendarPeriod,
+    );
+    expect(iso(facts.period?.startDate)).toBe("2026-10-01T00:00:00.000Z");
+    expect(iso(facts.period?.endDate)).toBe("2026-10-31T23:59:59.999Z");
+  });
+
+  test("reads the columns as an API answer writes them, strings and JSON", () => {
+    // The status page's public settings (statusPage.reports) arrive so.
+    const facts: StatusPageReportScheduleFacts =
+      StatusPageReportScheduleUtil.getFacts({
+        columns: {
+          reportStartDateTime: "2026-10-05T03:30:00.000Z",
+          reportRecurringInterval: every(EventInterval.Week, 2).toJSON(),
+          reportTimezone: "Asia/Kolkata",
+          reportPeriodType: "Rolling",
+          reportDataInDays: "14",
+          sendNextReportBy: "2026-10-19T03:30:00.000Z",
+        },
+        now: at("2026-10-06T00:00:00.000Z"),
+      });
+
+    expect(iso(facts.nextSendAt)).toBe("2026-10-19T03:30:00.000Z");
+    expect(facts.timezone).toBe(Timezone.AsiaKolkata);
+    expect(facts.recurring?.toString()).toBe("2 Week");
+    expect(facts.rollingDays).toBe(14);
+    expect(iso(facts.period?.startDate)).toBe("2026-10-05T03:30:00.000Z");
+    expect(iso(facts.period?.endDate)).toBe("2026-10-19T03:30:00.000Z");
+  });
+
+  test("a page nothing is scheduled for has no next report, and nothing it would cover", () => {
+    const facts: StatusPageReportScheduleFacts =
+      StatusPageReportScheduleUtil.getFacts({
+        columns: {
+          reportStartDateTime: at("2026-11-01T09:00:00.000Z"),
+          reportRecurringInterval: every(EventInterval.Month, 1),
+        },
+        now: at(NOW),
+      });
+
+    expect(facts.nextSendAt).toBeUndefined();
+    expect(facts.period).toBeUndefined();
+    expect(facts.recurring?.toString()).toBe("1 Month");
+  });
+
+  test("columns that hold nothing usable fall back to the columns' own defaults", () => {
+    const facts: StatusPageReportScheduleFacts =
+      StatusPageReportScheduleUtil.getFacts({
+        columns: {
+          reportStartDateTime: "not a date",
+          reportRecurringInterval: { not: "an interval" },
+          reportTimezone: "Mars/Olympus",
+          reportPeriodType: "Fortnightly",
+          reportDataInDays: 0,
+          sendNextReportBy: null,
+        },
+        now: at(NOW),
+      });
+
+    expect(facts).toEqual({
+      nextSendAt: undefined,
+      timezone: Timezone.UTC,
+      recurring: undefined,
+      periodType: StatusPageReportPeriodType.Rolling,
+      rollingDays: StatusPageReportPeriodUtil.DEFAULT_REPORT_DATA_IN_DAYS,
+      period: undefined,
+    });
+  });
+
+  test("a draft is worked out from the schedule it holds, whatever the page was to send next", () => {
+    const columns: {
+      reportStartDateTime: Date;
+      reportRecurringInterval: Recurring;
+      sendNextReportBy: Date;
+    } = {
+      reportStartDateTime: at("2026-10-10T07:30:00.000Z"),
+      reportRecurringInterval: every(EventInterval.Day, 1),
+      sendNextReportBy: at("2027-01-01T00:00:00.000Z"),
+    };
+
+    expect(
+      iso(
+        StatusPageReportScheduleUtil.getFacts({
+          columns: columns,
+          isDraft: true,
+          now: at(NOW),
+        }).nextSendAt,
+      ),
+    ).toBe("2026-10-10T07:30:00.000Z");
+    expect(
+      iso(
+        StatusPageReportScheduleUtil.getFacts({
+          columns: columns,
+          now: at(NOW),
+        }).nextSendAt,
+      ),
+    ).toBe("2027-01-01T00:00:00.000Z");
   });
 });
 

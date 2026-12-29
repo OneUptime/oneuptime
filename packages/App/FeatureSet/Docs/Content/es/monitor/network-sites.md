@@ -101,6 +101,17 @@ Cada acción es un diálogo y un guardado para toda la selección, y cada sitio 
 
 **Red → Mapa** muestra tus sitios en un mapa, encuadrado donde estén; haz clic en un sitio para entrar en él. Un sitio con sitios debajo los muestra, en el mapa y como un grafo de los enlaces entre ellos. Un sitio sin sitios debajo pero con dispositivos propios, o un sitio cuyo tipo es de nivel de unidad, abre la topología en vivo de esos dispositivos.
 
+El color de un marcador dice cómo están los sitios que representa:
+
+| Color | Un sitio, o varios cercanos entre sí | Un grupo, como una región |
+| --- | --- | --- |
+| Verde | Todos los sitios que tienen estado están operativos. | Todas las unidades que tienen estado están operativas. |
+| Ámbar | Al menos uno está degradado y ninguno sin conexión. | Algunas unidades están sin conexión o degradadas, pero menos de la mitad están sin conexión. |
+| Rojo | Al menos uno está sin conexión. | Al menos la mitad de las unidades que tienen estado están sin conexión. |
+| Gris | Ninguno tiene estado todavía. | Ninguna unidad tiene estado todavía. |
+
+Un sitio o una unidad que aún no tiene estado no se ha comprobado, y eso no es señal de problemas: nunca cambia el color de un marcador que también representa a otros, y la información emergente del marcador dice cuántos hay. El [widget Mapa de red](/docs/dashboards/widgets#mapa-de-red) de un panel colorea sus marcadores de la misma manera, y cada uno representa los sitios cercanos entre sí.
+
 Un proyecto todavía sin sitios sigue teniendo un mapa: el Mapa muestra en su lugar la topología de sus dispositivos, y agrupar los dispositivos en sitios los coloca en el mapa por ubicación.
 
 ## Valores predeterminados de monitoreo
@@ -261,6 +272,7 @@ Nada en el sitio informa de un estado: sus dispositivos tienen el sondeo desacti
 
 :::cards
 - [Monitor de dispositivos de red](/docs/monitor/network-device-monitor): Añade, sondea y alerta sobre los dispositivos que pertenecen a estos sitios.
+- [Dispositivos por sitio en los gráficos](/docs/monitor/network-device-monitor#dispositivos-por-sitio-en-los-gráficos): Compara la latencia, la pérdida de paquetes o el tráfico de los puertos entre tus sitios.
 - [Tráfico de red](/docs/monitor/network-traffic): Ve el tráfico de un sitio a partir de los registros de flujo de sus dispositivos.
 - [Inventario](/docs/inventory/overview): Los dispositivos de red junto a todos tus demás activos.
 :::

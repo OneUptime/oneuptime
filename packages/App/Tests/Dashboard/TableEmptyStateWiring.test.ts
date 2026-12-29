@@ -287,12 +287,9 @@ const ALL_CLEAR_PAGES: Array<AllClearPage> = [
   },
   {
     file: "Pages/Global/ActiveIncidentEpisodes.tsx",
-    says: "No active episodes. All episodes are resolved.",
+    says: "No active episodes",
   },
-  {
-    file: "Pages/Global/ActiveAlertEpisodes.tsx",
-    says: "No active episodes. All episodes are resolved.",
-  },
+  { file: "Pages/Global/ActiveAlertEpisodes.tsx", says: "No active episodes" },
   {
     file: "Pages/ScheduledMaintenanceEvents/Ongoing.tsx",
     says: "No ongoing events so far.",
@@ -333,7 +330,7 @@ describe("lists where empty is good news say so", () => {
     },
   );
 
-  test("active incidents and alerts lead with the fact, then the good news", () => {
+  test("active incidents, alerts and episodes lead with the fact, then the good news", () => {
     for (const file of [
       "Pages/Incidents/Unresolved.tsx",
       "Pages/Global/ActiveIncidents.tsx",
@@ -357,6 +354,21 @@ describe("lists where empty is good news say so", () => {
         expect.stringContaining(
           squash(
             'title: "No active alerts", description: "Nice work! Every alert is resolved.",',
+          ),
+        ),
+      ]);
+    }
+
+    // The episodes of every project, which the bell opens.
+    for (const file of [
+      "Pages/Global/ActiveIncidentEpisodes.tsx",
+      "Pages/Global/ActiveAlertEpisodes.tsx",
+    ]) {
+      expect([file, readDashboardCode(file)]).toEqual([
+        file,
+        expect.stringContaining(
+          squash(
+            'title: "No active episodes", description: "Nice work! Every episode is resolved.",',
           ),
         ),
       ]);

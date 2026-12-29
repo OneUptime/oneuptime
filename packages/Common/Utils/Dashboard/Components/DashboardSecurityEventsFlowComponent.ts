@@ -9,6 +9,7 @@ import {
   ComponentInputType,
 } from "../../../Types/Dashboard/DashboardComponents/ComponentArgument";
 import DashboardComponentType from "../../../Types/Dashboard/DashboardComponentType";
+import { getWidgetMinimumSize } from "../../../Types/Dashboard/DashboardWidgetMinimumSize";
 import { DropdownOption } from "../../../UI/Components/Dropdown/Dropdown";
 
 const DisplaySection: ComponentArgumentSection = {
@@ -34,8 +35,7 @@ export default class DashboardSecurityEventsFlowComponentUtil extends DashboardB
       topInDashboardUnits: 0,
       leftInDashboardUnits: 0,
       componentId: ObjectID.generate(),
-      minHeightInDashboardUnits: 4,
-      minWidthInDashboardUnits: 6,
+      ...getWidgetMinimumSize(DashboardComponentType.SecurityEventsFlow),
       arguments: {
         maxEvents: 500,
       },

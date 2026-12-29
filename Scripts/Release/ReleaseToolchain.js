@@ -1,14 +1,15 @@
 #!/usr/bin/env node
 
 /*
- * The toolchain every release build of the Terraform provider and the
- * infrastructure agent uses: Go, GoReleaser and syft, each pinned to an exact
- * version in .github/actions/setup-release-toolchain/versions.env, which that
- * action installs (#11464).
+ * The release toolchain, each tool pinned to an exact version in
+ * .github/actions/setup-release-toolchain/versions.env, which that action
+ * installs (#11464): the Go and GoReleaser every release build of the
+ * Terraform provider uses, and the syft that writes the infrastructure
+ * agent's SBOMs.
  *
- *   node Scripts/Release/ReleaseToolchain.js describe [--with-syft]
- *       The toolchain as a release's notes name it: "Go 1.27.4, GoReleaser
- *       v2.20.3 and syft v1.57.2".
+ *   node Scripts/Release/ReleaseToolchain.js describe
+ *       What builds the Terraform provider, as its release's notes name it:
+ *       "Go 1.27.4 and GoReleaser v2.20.3".
  *   node Scripts/Release/ReleaseToolchain.js check [--keep-issue]
  *       Which pins are behind (findStalePins says what that means), from
  *       go.dev and GitHub's releases. --keep-issue keeps the one issue that
@@ -18,13 +19,12 @@
  *       is. A pin that is behind fails nothing, the issue says so; it fails
  *       when the releases cannot be read.
  *
- * Pinned, a version built again from its tag weeks later is built the same
- * way, and so is the same bytes (the builds are reproducible:
- * agents/InfrastructureAgent/.goreleaser.yaml and the provider's, written by
- * Scripts/TerraformProvider/Core/TerraformProviderGenerator.ts). But a pin
- * left alone ages a toolchain that builds programs making HTTPS calls, so
- * this says when one falls behind. No update bot reads the pins: the
- * repository runs neither Renovate nor Dependabot.
+ * Pinned, a provider version built again from its tag weeks later is built
+ * the same way, and so is the same bytes (the build is reproducible:
+ * Scripts/TerraformProvider/Core/TerraformProviderGenerator.ts writes its
+ * .goreleaser.yml). But a pin left alone ages a toolchain that builds a
+ * program making HTTPS calls, so this says when one falls behind. No update
+ * bot reads the pins: the repository runs neither Renovate nor Dependabot.
  *
  * Tests/Ops/ReleaseToolchain.test.js tests it, and holds every release build
  * to the pins.
@@ -105,8 +105,8 @@ function readPins(root = REPOSITORY_ROOT) {
 }
 
 /*
- * The toolchain as a release's notes name it. `go` is a version, with or
- * without go's own "go" before it, the others with their "v".
+ * A toolchain in words, with the tools given. `go` is a version, with or
+ * without go's own "go" before it, the others with or without their "v".
  */
 function describeToolchain({ go, goreleaser, syft }) {
   const parts = [
@@ -218,9 +218,9 @@ function renderIssue(stale, runUrl) {
       return `| ${pin.name} (\`${pin.variable}\`) | ${pin.pinned} | ${pin.newest} | ${pin.why} |`;
     }),
     "",
-    "Every release build of the Terraform provider and the infrastructure agent installs these (`.github/actions/setup-release-toolchain`), so a security fix in one reaches them only once the pin moves.",
+    "Go and GoReleaser build every release of the Terraform provider, and syft writes the infrastructure agent's SBOMs (`.github/actions/setup-release-toolchain` installs them), so a security fix in one reaches a release only once its pin moves.",
     "",
-    "**To move a pin:** change it in `versions.env`, in a pull request of its own. The Terraform Provider Generation and Infrastructure Agent Test workflows install it and build the provider and the agent twice, which must give the same bytes. A release built with the new pin names it in its notes.",
+    "**To move a pin:** change it in `versions.env`, in a pull request of its own. The Terraform Provider Generation workflow installs the new Go or GoReleaser and builds a provider twice, which must give the same bytes; the provider's next release names them in its notes. No workflow runs syft before a release does, so try a new one by hand: `Scripts/PackageManagers/GenerateAgentSbom.sh`.",
     "",
     runUrl
       ? `This issue is kept by the [Release Toolchain Pins](${runUrl}) workflow, which closes it once no pin is behind.`
@@ -347,14 +347,8 @@ async function main(argv, tools = {}) {
   const [command, ...flags] = argv;
 
   if (command === "describe") {
-    const pins = readPins(tools.root);
-    say(
-      describeToolchain({
-        go: pins.go,
-        goreleaser: pins.goreleaser,
-        syft: flags.includes("--with-syft") ? pins.syft : null,
-      }),
-    );
+    const { go, goreleaser } = readPins(tools.root);
+    say(describeToolchain({ go, goreleaser }));
     return 0;
   }
 
@@ -404,7 +398,7 @@ async function main(argv, tools = {}) {
   }
 
   err.write(
-    "Usage:\n  ReleaseToolchain.js describe [--with-syft]\n  ReleaseToolchain.js check [--keep-issue]\n",
+    "Usage:\n  ReleaseToolchain.js describe\n  ReleaseToolchain.js check [--keep-issue]\n",
   );
   return 2;
 }

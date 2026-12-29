@@ -21,6 +21,7 @@ const {
   createTailwindWatchPlugin,
 } = require("./esbuild-tailwind");
 const { precompressBuild } = require("./esbuild-precompress");
+const { createPrivateKeyTextPlugin } = require("./esbuild-private-key-text");
 
 function createBufferInBrowserPlugin() {
   const bufferEntry = require.resolve("buffer/");
@@ -785,6 +786,13 @@ function createConfig(options) {
        * a file named for its content, a development build inlines it.
        */
       createFileLoaderPlugin({ emitFiles: !isDev }),
+      /*
+       * The words "PRIVATE KEY", which a company's security gateway may take
+       * for a key and cut out of a script with the code beside them: a
+       * production build escapes the space between them, so a page reads
+       * them and a gateway does not (see esbuild-private-key-text.js, #21995).
+       */
+      createPrivateKeyTextPlugin({ enabled: !isDev }),
       ...additionalPlugins,
     ],
     loader: {

@@ -59,14 +59,14 @@ Les quatre états marqués portent l'étiquette **Intégré** sur la page des pa
 | Moyen            | Où                                                                                          | Ce qu'il demande                                                                                                |
 | ---------------- | ------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
 | **L'horloge**    | Une tâche qui s'exécute chaque minute                                                       | Rien : à **Commence le**, elle passe un événement en attente à **En cours**, et à **Se termine le** un événement en cours à **Terminé**. |
-| **L'en-tête**    | La **Vue d'ensemble** de l'événement : les boutons **Marquer comme {{state}}**, et **Changer l'état en** dans son menu **⋯** | Une courte boîte de dialogue, **Marquer la maintenance planifiée comme {{state}}**, avec **Notifier les abonnés de la page de statut** et une note facultative sous **Ajouter une note publique**. |
+| **L'en-tête**    | La **Vue d'ensemble** de l'événement : les boutons **Marquer comme {{state}}**, et **Changer l'état en** sous la flèche du bouton principal | Une courte boîte de dialogue, **Marquer la maintenance planifiée comme {{state}}**, avec **Notifier les abonnés de la page de statut** et une note facultative sous **Ajouter une note publique**. |
 | **La chronologie** | **Chronologie d'état** dans le menu latéral de l'événement                                | Une ligne que vous ajoutez à la main, avec **Statut de la maintenance planifiée** et **Commence le**.           |
 | **Une ligne de la liste** | Le menu **⋯** sur la ligne d'un événement dans la liste des événements : les étapes **Marquer comme {{state}}** et **Modifier l'état** | La boîte de dialogue de l'en-tête, qui nomme l'événement. Un événement qu'un autre changement a déjà fait avancer est laissé tel quel, et la boîte de dialogue dit pourquoi. |
 | **Modification groupée** | **Marquer comme {{state}}** ou **Modifier l'état** sur une sélection dans la liste des événements                  | L'état, et une note publique ajoutée à chaque événement. Les événements déjà à cet état ou au-delà sont ignorés. |
 | **Le chat**      | Les boutons des messages Slack et Microsoft Teams de l'événement                            | Le même changement, fait en votre nom. Voir [Slack](/docs/workspace-connections/slack#agir-sur-les-incidents-alertes-et-événements-depuis-slack). |
 | **L'API**        | Une ligne créée sous `/api/scheduled-maintenance-state-timeline`                            | L'état, et si les abonnés sont prévenus.                                                                        |
 
-Les boutons de l'en-tête portent le nom de vos états. Tant que l'événement attend, il en propose deux : l'un qui le démarre, nommé d'après votre état en cours, et l'autre qui le termine, nommé d'après votre état terminé. Tant que l'événement est en cours, seulement le second. Le menu **⋯** liste chaque autre état après l'état actuel. Une personne dont le rôle ne permet pas de changer l'état de l'événement voit les boutons verrouillés, sans menu des autres états : en pointant l'un d'eux, elle voit les autorisations qui le lui permettraient.
+Les boutons de l'en-tête portent le nom de vos états. Le bouton principal est l'état suivant dans votre ordre et, à côté, se trouve le prochain qui démarre ou termine l'événement. La flèche du bouton principal liste chaque autre état après l'état actuel. Une personne dont le rôle ne permet pas de changer l'état de l'événement voit les boutons verrouillés, sans menu des autres états : en pointant l'un d'eux, elle voit les autorisations qui le lui permettraient.
 
 ## Ce que font le démarrage et la fin
 
@@ -126,7 +126,7 @@ Un état que vous ajoutez n'a pas d'indicateur, donc sa place est ce qu'il signi
 | Entre **Terminé** et **Achevé**         | Est passé, mais pas encore achevé : les rappels qui durent jusqu'à l'achèvement continuent.                     |
 | Sous **Achevé**                         | Est achevé, comme dans **Achevé**.                                                                               |
 
-Gardez vos états sous **Planifié** : chaque nouvel événement commence là, et un événement ne remonte jamais la liste, donc un état au-dessus n'est jamais atteint. Vous faites passer un événement à l'un de vos états depuis le menu **⋯** de son en-tête, sous **Changer l'état en**.
+Gardez vos états sous **Planifié** : chaque nouvel événement commence là, et un événement ne remonte jamais la liste, donc un état au-dessus n'est jamais atteint. Vous faites passer un événement à l'un de vos états depuis son en-tête : c'est le bouton principal quand cet état est le suivant dans votre ordre et, jusque-là, il se trouve sous la flèche du bouton principal, dans **Changer l'état en**.
 
 > [!NOTE]
 > Sur OneUptime Cloud, ajouter ou modifier des états de maintenance requiert le forfait **Growth** ou supérieur. Tous les forfaits peuvent les lire, les utiliser et supprimer un état que vous avez ajouté.
@@ -160,7 +160,7 @@ Les états ne font que descendre la liste. Supprimez les lignes après l'état v
 :::
 
 :::details L'état achevé manque parmi les boutons de l'en-tête
-Les boutons de l'en-tête démarrent et terminent l'événement. L'achever se trouve dans le menu **⋯**, sous **Changer l'état en**.
+L'en-tête démarre et termine d'abord l'événement. Tant que l'événement n'est pas terminé, son état achevé se trouve sous la flèche du bouton principal, dans **Changer l'état en**. Ensuite, il a son propre bouton.
 :::
 
 ## Prochaines étapes

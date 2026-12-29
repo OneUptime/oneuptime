@@ -56,6 +56,7 @@ const HOURS: number = 6.91 * 3600;
 const baseGaugeProps: GaugeWidgetViewProps = {
   widthInPx: 400,
   heightInPx: 260,
+  isEditMode: false,
   componentId: "gauge-units-in-locale",
   isLoading: false,
   hasEverLoaded: true,
