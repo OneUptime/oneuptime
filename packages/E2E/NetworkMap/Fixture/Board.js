@@ -1,7 +1,8 @@
 /*
  * The dashboard this fixture draws, inside OneUptime (AppFixture.js) and as a
- * public dashboard (PublicFixture.js): a Network Map widget, or with
- * ?board=small one at its smallest size beside one drawn as a list.
+ * public dashboard (PublicFixture.js): a Network Map widget. With
+ * ?board=small a narrow one beside one drawn as a list, and with
+ * ?board=smallest one as small as it can be made beside the same.
  */
 import ObjectID from "Common/Types/ObjectID";
 import DashboardNetworkMapComponentUtil from "Common/Utils/Dashboard/Components/DashboardNetworkMapComponent";
@@ -23,17 +24,30 @@ const widget = (data) => {
   return component;
 };
 
-export const boardConfig = (isSmall) => {
+const { minWidthInDashboardUnits, minHeightInDashboardUnits } =
+  DashboardNetworkMapComponentUtil.getDefaultComponent();
+
+const SMALL_SIZES = {
+  small: { width: 4, height: 4 },
+  smallest: {
+    width: minWidthInDashboardUnits,
+    height: minHeightInDashboardUnits,
+  },
+};
+
+// board: what ?board= says.
+export const boardConfig = (board) => {
+  const smallSize = SMALL_SIZES[board];
+
   return {
     _type: "DashboardViewConfig",
     heightInDashboardUnits: 12,
-    components: isSmall
+    components: smallSize
       ? [
           widget({
             id: MAP_WIDGET_ID,
             left: 0,
-            width: 4,
-            height: 4,
+            ...smallSize,
             arguments: { title: "Stores" },
           }),
           widget({

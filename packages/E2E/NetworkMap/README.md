@@ -25,19 +25,20 @@ a region where one store is degraded, one that is mostly offline, one whose only
 without a status is new, and one where nothing reports yet. The map's answers are worked
 out from those stores as the server works them out. `?sites=region` leaves only the
 Great Lakes stores, a project whose sites are in a few neighboring states,
-`?sites=healthy` the same with nothing wrong, `?board=small` draws the widget at its
-smallest size beside one drawn as a list, and `?theme=dark` and `?lang=de|fa` set the
-theme and the words.
+`?sites=healthy` the same with nothing wrong, `?board=small` draws a narrow widget
+beside one drawn as a list and `?board=smallest` one as small as it can be made, and
+`?theme=dark` and `?lang=de|fa` set the theme and the words.
 
-Desktop (1280px) and phone (390px) Chromium cover: a store with no status yet leaving the
-marker it shares green on the page and on the widget, in the same words, and counted in
-them; the same store needing no attention in the page's filter; an offline site red and a
-degraded one amber, on the map and on the site cards, whose words count each; the legend,
-the same on both, and what its (i) says of each color; state lines and lakes on a widget
-that is near enough, and a map of the world fetching neither the lines nor the detailed
-outlines; every name 12px, in the smallest widget and on a phone too; the card under the
-pointer and the list a press opens, both with the worst site first, and where a site opens
-from them by mouse and by keyboard; a public dashboard and a Live Preview saying the same
-and leading nowhere; page and widget fitting both windows in the light and the dark theme,
-in German and in Persian; each page loading its own language alone; and no request leaving
-the fixture's server. Screenshots are under `output/playwright/network-map-ui`.
+Desktop (1280px) and phone (390px) Chromium cover: a store with no status yet leaving
+the marker it shares green on the page and on the widget, in the same words, and counted
+in them; the same store needing no attention in the page's filter; an offline site red
+and a degraded one amber, on the map and on the site cards, whose words count each; the
+legend, the same on both, and what its (i) says of each color; state lines and lakes on
+a widget that is near enough, and a map of the world fetching neither the lines nor the
+detailed outlines; every name 12px, in a narrow widget and on a phone too; the smallest
+widget all map, with what is wrong in the line above it; the card under the pointer and
+the list a press opens, both with the worst site first, and where a site opens from them
+by mouse and by keyboard; a public dashboard and a Live Preview saying the same and
+leading nowhere; page and widget fitting both windows in the light and the dark theme,
+in German and in Persian; each page loading its own language alone; and no request
+leaving the fixture's server. Screenshots are under `output/playwright/network-map-ui`.

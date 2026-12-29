@@ -591,7 +591,7 @@ test("a site's name is 12px wherever the map is drawn", async ({
       map: page.getByTestId("network-map-widget-svg"),
     },
     {
-      name: "the smallest widget",
+      name: "a narrow widget",
       open: async (): Promise<void> => {
         await openBoard(page, "?sites=region&board=small");
       },
@@ -797,11 +797,19 @@ for (const look of LOOKS) {
     expect(await cutMarkers(pageMarkers(page))).toEqual([]);
     await screenshot(page, `map-${look.name}`, testInfo);
 
-    for (const board of ["regular", "small"]) {
+    for (const board of ["regular", "small", "smallest"]) {
       await openBoard(page, `?sites=region&board=${board}${look.query}`);
-      await expect(page.getByTestId("site-health-legend")).toContainText(
-        dashboardWord(look.language, "Degraded"),
-      );
+      const legend: Locator = page.getByTestId("site-health-legend");
+
+      // The smallest is all map: what is wrong is said in the line above it.
+      await (board === "smallest"
+        ? expect(legend).toHaveCount(0)
+        : expect(legend).toContainText(
+            dashboardWord(look.language, "Degraded"),
+          ));
+      await expect(
+        page.getByTestId("network-map-widget-summary"),
+      ).toBeVisible();
       await expectNoSidewaysScroll(page);
       expect(await cutMarkers(widgetMarkers(page))).toEqual([]);
       await screenshot(page, `widget-${board}-${look.name}`, testInfo);

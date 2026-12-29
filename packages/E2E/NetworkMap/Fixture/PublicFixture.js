@@ -22,7 +22,6 @@ import { estateOf, siteRows } from "./Sites";
 
 const params = new URLSearchParams(window.location.search);
 const estate = estateOf(params.get("sites"));
-const isSmallBoard = params.get("board") === "small";
 
 const record = { lists: [], posts: [], unexpected: [] };
 
@@ -68,7 +67,9 @@ const answer = (route, rest) => {
         name: DASHBOARD_NAME,
         pageTitle: DASHBOARD_NAME,
         pageDescription: "Every store on one map",
-        dashboardViewConfig: JSONFunctions.serialize(boardConfig(isSmallBoard)),
+        dashboardViewConfig: JSONFunctions.serialize(
+          boardConfig(params.get("board")),
+        ),
       };
     case "resource-list": {
       if (rest[0] !== "network-site") {

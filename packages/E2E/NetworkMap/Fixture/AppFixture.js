@@ -12,8 +12,8 @@
  * sites. Steered by the query string, read before the app starts:
  *
  *   - sites=   which project (Sites.js): all (default) | region | healthy
- *   - board=   small: the widget at its smallest size, beside one drawn as a
- *              list
+ *   - board=   small | smallest: a narrow widget, or one as small as it can
+ *              be made, beside one drawn as a list
  *   - lang=    de | fa: the Dashboard's German or Persian words (Persian is
  *              read right to left)
  *   - theme=   dark (read by server.js)
@@ -78,7 +78,6 @@ const params = new URLSearchParams(window.location.search);
 const language = ["de", "fa"].includes(params.get("lang"))
   ? params.get("lang")
   : "en";
-const isSmallBoard = params.get("board") === "small";
 const estate = estateOf(params.get("sites"));
 
 const record = { lists: [], posts: [], unexpected: [] };
@@ -192,7 +191,7 @@ ModelAPI.getItem = async (options) => {
     dashboard.projectId = new ObjectID(PROJECT_ID);
     dashboard.name = DASHBOARD_NAME;
     dashboard.isArchived = false;
-    dashboard.dashboardViewConfig = boardConfig(isSmallBoard);
+    dashboard.dashboardViewConfig = boardConfig(params.get("board"));
     return dashboard;
   }
 
