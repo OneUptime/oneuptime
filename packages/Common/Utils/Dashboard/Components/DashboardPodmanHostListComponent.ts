@@ -8,6 +8,7 @@ import {
   ComponentInputType,
 } from "../../../Types/Dashboard/DashboardComponents/ComponentArgument";
 import DashboardComponentType from "../../../Types/Dashboard/DashboardComponentType";
+import { getWidgetMinimumSize } from "../../../Types/Dashboard/DashboardWidgetMinimumSize";
 import { getViewModeArgument } from "./DashboardListSharedArgs";
 
 const DisplaySection: ComponentArgumentSection = {
@@ -33,8 +34,7 @@ export default class DashboardPodmanHostListComponentUtil extends DashboardBaseC
       topInDashboardUnits: 0,
       leftInDashboardUnits: 0,
       componentId: ObjectID.generate(),
-      minHeightInDashboardUnits: 3,
-      minWidthInDashboardUnits: 6,
+      ...getWidgetMinimumSize(DashboardComponentType.PodmanHostList),
       arguments: {
         maxRows: 25,
       },

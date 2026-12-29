@@ -207,11 +207,13 @@ Cada uno de estos widgets lista los recursos que un agente o un colector comunic
 
 ### Mapa de red
 
-Tus sitios de red dibujados en el mapa del mundo, cada uno fijado en su propia latitud y longitud y coloreado por el estado de monitor que se le agrega. Los sitios cercanos comparten un marcador con el recuento impreso dentro; un marcador que representa exactamente un sitio abre ese sitio al hacer clic en él.
+Tus sitios de red dibujados en el mapa del mundo, cada uno fijado en su propia latitud y longitud y coloreado según cómo está. Los sitios cercanos comparten un marcador con el recuento impreso dentro; un marcador que representa exactamente un sitio abre ese sitio al hacer clic en él.
+
+Un marcador es rojo cuando uno de sus sitios está sin conexión, ámbar cuando ninguno está sin conexión pero uno está degradado, verde cuando todos sus sitios que tienen estado están operativos, y gris cuando ninguno tiene estado todavía. Un sitio que aún no tiene estado nunca cambia el color de un marcador: pasa el puntero por encima del marcador para leer cuántos de sus sitios no lo tienen. La leyenda bajo el mapa nombra los colores, y la (i) del final dice cuándo toma cada uno un marcador.
 
 El mapa se encuadra en los sitios que dibujó: una red dentro de un solo país llena el encuadre con ese país, y una repartida entre continentes se abre sobre el mundo. No hay controles de zoom ni de desplazamiento: una casilla de panel es una imagen, y la página Mapa de red, en Red, es donde se recorre la jerarquía.
 
-Encima del mapa indica cuántos sitios están caídos, porque nadie distingue un punto rojo de dos píxeles entre doscientos verdes a la distancia a la que se mira un panel. Debajo, una línea de cobertura dice lo que el mapa no muestra: los sitios sin coordenadas, y si se alcanzó el límite de filas.
+Encima del mapa indica cuántos sitios están sin conexión y cuántos degradados, porque nadie distingue un punto rojo de dos píxeles entre doscientos verdes a la distancia a la que se mira un panel. Debajo, una línea de cobertura dice lo que el mapa no muestra: los sitios sin coordenadas, y si se alcanzó el límite de filas.
 
 **Ajustes**: título, vista de mapa o de lista, número máximo de sitios dibujados, si se imprimen los nombres de los sitios, y filtros por tipo de sitio y por estado. Los nombres de los sitios se ocultan automáticamente cuando el mapa está demasiado cargado para poder leerlos; la información emergente sigue nombrando cada marcador.
 

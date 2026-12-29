@@ -78,7 +78,7 @@ Arrastra una fila por su asa para moverla; el nuevo orden se guarda al soltarla.
 
 Un estado que añades no tiene indicador, así que su posición es lo que significa. Pon un paso de mitigación entre **Reconocido** y **Resuelto**, y un paso de triaje por encima de **Reconocido**. Un estado situado por debajo de **Resuelto** cuenta como resuelto en todas partes.
 
-Llevas una alerta a un estado propio desde el menú **⋯** de la cabecera de la alerta, en **Cambiar el estado a**, que muestra cada estado posterior al actual. Su confirmación se titula **Marcar alerta como {{state}}**, con el nombre del estado dentro.
+Llevas una alerta a un estado propio desde la cabecera de la alerta. Una vez reconocida la alerta, el botón principal es el siguiente estado de tu orden, **Marcar como {{state}}**, con **Resolver** al lado, y la flecha del botón principal muestra todos los demás estados posteriores al actual, en **Cambiar el estado a**. Su confirmación se titula **Marcar alerta como {{state}}**, con el nombre del estado dentro.
 
 > [!NOTE]
 > En OneUptime Cloud, añadir o cambiar estados y gravedades de alerta requiere el plan **Growth** o superior. Cualquier plan puede leerlos, usarlos y eliminar un estado que hayas añadido.
@@ -129,13 +129,13 @@ Archive un estado o una gravedad que su equipo ya no deba usar, en lugar de elim
 
 | Forma                       | Dónde                                                                                     | Qué pregunta                                                                                                                         |
 | --------------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| **Botones de la cabecera**  | La cabecera de la alerta: **Reconocer**, **Resolver** y **Cambiar el estado a** en su menú **⋯** | Una breve confirmación, **Reconocer alerta**, **Resolver alerta** o **Marcar alerta como {{state}}**, con una nota opcional en **Añadir una nota privada**. Al resolver, también se pliega una causa raíz opcional en **Añadir la causa raíz**. |
+| **Botones de la cabecera**  | La cabecera de la alerta: **Reconocer**, **Marcar como {{state}}** y **Resolver**, y **Cambiar el estado a** en la flecha del botón principal | Una breve confirmación, **Reconocer alerta**, **Resolver alerta** o **Marcar alerta como {{state}}**, con una nota opcional en **Añadir una nota privada**. Al resolver, también se pliega una causa raíz opcional en **Añadir la causa raíz**. |
 | **Cronología de estados**   | **Cronología de estados** en el menú lateral de la alerta                                 | Una fila que añades a mano, con **Estado de la alerta** y **Comienza en**.                                                            |
 | **Fila de la lista** | El menú **⋯** de la fila de una alerta en la lista de alertas: **Reconocer**, **Resolver** y **Cambiar estado** | La confirmación de la cabecera, con el nombre de la alerta. Una alerta que otro cambio ya movió se deja como está, y el diálogo dice por qué. No pide la causa raíz. |
 | **Cambio masivo**           | **Reconocer**, **Resolver** o **Cambiar estado** sobre una selección en la lista de alertas                              | El estado y una nota privada que se añade a cada alerta. Las alertas que ya están en ese estado o después se omiten.                  |
 | **Automáticamente**         | Un monitor, un episodio, un incidente vinculado o tu propio código                        | **Resolver alerta automáticamente** en los criterios de un monitor, el cambio de estado de un episodio, los interruptores de incidente de [Alertas vinculadas](/docs/incidents/linked-alerts) o una fila creada en `/api/alert-state-timeline`. |
 
-La cabecera ofrece **Reconocer** y **Resolver** mientras la alerta aún no está reconocida, y solo **Resolver** cuando ya lo está. Una alerta resuelta no muestra ninguno de los dos. Quien, por su rol, no puede cambiar el estado de la alerta ve los botones bloqueados y ningún menú de otros estados: al señalar uno, se nombran los permisos que se lo permitirían.
+La cabecera ofrece **Reconocer** y **Resolver** mientras la alerta aún no está reconocida. Cuando ya lo está, el botón principal es el siguiente estado de tu orden, con **Resolver** al lado, o solo **Resolver** cuando ningún otro estado va antes. Una alerta resuelta no muestra ni **Reconocer** ni **Resolver**. Quien, por su rol, no puede cambiar el estado de la alerta ve los botones bloqueados y ningún menú de otros estados: al señalar uno, se nombran los permisos que se lo permitirían.
 
 ## Qué hace reconocer
 

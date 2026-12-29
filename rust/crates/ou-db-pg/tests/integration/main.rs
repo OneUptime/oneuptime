@@ -83,6 +83,7 @@ mod unique_names;
 mod updates_with_write_live;
 mod values_in_filters;
 mod who_made_it;
+mod whose_record_live;
 mod workflow_changes;
 mod workspace_messaging;
 mod workspace_messaging_relay;

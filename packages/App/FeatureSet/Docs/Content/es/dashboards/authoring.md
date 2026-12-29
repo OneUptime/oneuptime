@@ -47,7 +47,7 @@ Cada plantilla de infraestructura muestra solo su propia clase de recurso, a tra
 
 ## Editar y guardar
 
-Un panel se abre en modo de lectura. Para cambiarlo, abre el menú **⋯** de su barra de herramientas y elige **Editar panel**. La barra de herramientas muestra **Editando** junto al nombre, y sustituye el intervalo de tiempo y sus otros controles por **Añadir widget**, **Variables**, **Cancelar** y **Guardar cambios**, con una fila debajo para el **Intervalo de tiempo predeterminado** y la **Actualización automática predeterminada** del panel.
+Un panel se abre en modo de lectura. Para cambiarlo, abre el menú **⋯** de su barra de herramientas y elige **Editar panel**. La barra de herramientas muestra **Editando** junto al nombre, y sustituye el intervalo de tiempo y sus otros controles por **Añadir widget**, **Variables**, **Cancelar** y **Guardar cambios**, con una fila debajo para el **Intervalo de tiempo predeterminado**, la **Actualización automática predeterminada** y la **Altura de las filas** del panel.
 
 ```mermaid title="De leer un panel a cambiarlo, y vuelta"
 flowchart TB
@@ -60,7 +60,7 @@ flowchart TB
 
 Tus cambios son solo tuyos hasta que los guardas. Nada se guarda mientras editas, así que los demás siguen viendo el panel tal como estaba. En cuanto cambias algo, la barra de herramientas muestra **Cambios sin guardar** donde decía **Editando**.
 
-- **Guardar cambios** guarda los widgets, sus posiciones y tamaños, las variables, y el intervalo de tiempo y la actualización automática predeterminados, todo a la vez, y vuelve al modo de lectura. Si el guardado se rechaza, por ejemplo porque has perdido el permiso entretanto, sigues en modo de edición con tus cambios, y el motivo aparece encima de la cuadrícula.
+- **Guardar cambios** guarda los widgets, sus posiciones y tamaños, las variables, el intervalo de tiempo y la actualización automática predeterminados, y la altura de las filas, todo a la vez, y vuelve al modo de lectura. Si el guardado se rechaza, por ejemplo porque has perdido el permiso entretanto, sigues en modo de edición con tus cambios, y el motivo aparece encima de la cuadrícula.
 - **Cancelar** vuelve al modo de lectura. Si cambiaste algo, pregunta primero, porque descarta tus cambios: **Descartar cambios** vuelve al panel tal como se guardó, y **Seguir editando** te devuelve a tu trabajo.
 
 Salir del panel con cambios sin guardar también pregunta primero. Un enlace del menú lateral, de la ruta de navegación o de la barra superior, o los botones Atrás y Adelante de tu navegador, abren **¿Salir sin guardar?** con tres opciones: **Guardar cambios** guarda el panel y luego sigue hacia la página que estabas abriendo, **Seguir editando** se queda en el panel con tus cambios, y **Descartar cambios** sigue sin guardar. Si el guardado se rechaza, te quedas en el panel y la pregunta dice por qué. Cerrar o recargar la pestaña pregunta con el propio diálogo de tu navegador. Un panel que abriste para editar y no cambiaste no pregunta nada, ni tampoco uno que acabas de guardar.
@@ -93,9 +93,11 @@ Arrastra el widget para moverlo, y arrastra sus bordes o esquinas para cambiar s
 
 El lienzo es una cuadrícula de doce columnas de ancho. Los widgets se ajustan a ella, y la página crece hacia abajo a medida que añades filas. Mientras arrastras un widget, un contorno discontinuo muestra dónde va a quedar, con su columna y su fila; mientras cambias el tamaño de uno, el contorno muestra su tamaño en unidades de la cuadrícula. Los widgets que estorban se apartan, así que dos widgets nunca se solapan.
 
-Cada tipo de widget tiene un tamaño mínimo, para que lo que dibuja siga siendo legible: un gráfico mide al menos seis columnas de ancho y tres filas de alto, mientras que un solo número cabe en una celda.
+Cada tipo de widget tiene un tamaño mínimo, para que lo que dibuja siga siendo legible: un gráfico, una lista o una tabla necesita tres columnas y dos filas, mientras que un solo número cabe en una celda. En un widget pequeño va primero aquello para lo que está: un gráfico omite su búsqueda y su ordenación, y una lista o una tabla se desplaza dentro del widget.
 
 La cuadrícula es tan ancha como la pantalla. En una pantalla más estrecha, sus columnas se estrechan y sus filas conservan su altura. En un teléfono, los widgets se muestran uno debajo de otro, cada uno tan ancho como la pantalla, en el orden en que están en la cuadrícula: fila por fila desde arriba y, dentro de una fila, de izquierda a derecha. Allí un gráfico se dibuja más alto, para que su trazado tenga espacio. Al editar en un teléfono ves la cuadrícula, que se desplaza en horizontal.
+
+En una pantalla más ancha, las filas crecen con las columnas, así que cada widget se dibuja más grande. Para ver allí más filas a la vez, pon **Altura de las filas** en **Compacta** mientras editas: una fila es entonces tan baja en cualquier pantalla como en un portátil, para todos los que abren el panel y también en su página pública. Con **Estándar**, que es lo que tiene cada panel hasta que lo cambias, las filas crecen con la pantalla.
 
 Para cambiar un widget más tarde, haz clic en él mientras editas. Sus ajustes se abren de nuevo, con dos botones más en la parte inferior:
 
@@ -114,9 +116,9 @@ El selector de intervalo de tiempo, las variables y la actualización automátic
 
 ### Los valores predeterminados del panel
 
-Mientras editas el panel, la fila bajo los botones de la barra de herramientas fija con qué lo abre todo el mundo: **Intervalo de tiempo predeterminado**, un preajuste desde los últimos 5 minutos hasta los últimos 3 meses, y **Actualización automática predeterminada**. **Guardar cambios** los guarda con el resto del panel, tanto para tu equipo como para los visitantes de su enlace público. Un inicio y un fin personalizados no pueden ser un valor predeterminado: el panel se quedaría en ese momento para siempre. La fila aparece en cuanto el panel tiene un widget.
+Mientras editas el panel, la fila bajo los botones de la barra de herramientas fija con qué lo abre todo el mundo: **Intervalo de tiempo predeterminado**, un preajuste desde los últimos 5 minutos hasta los últimos 3 meses, **Actualización automática predeterminada** y [**Altura de las filas**](#los-widgets-en-la-cuadrícula). **Guardar cambios** los guarda con el resto del panel, tanto para tu equipo como para los visitantes de su enlace público. Un inicio y un fin personalizados no pueden ser un valor predeterminado: el panel se quedaría en ese momento para siempre. La fila aparece en cuanto el panel tiene un widget.
 
-Los paneles guardados antes de estos ajustes se abren en la última hora, con la actualización automática que tenían. Mediante la API y Terraform, ambos están en el `dashboardViewConfig` del panel: `timeRange`, un preajuste escrito como en la referencia de la API, por ejemplo `Past 1 Day`, y `refreshInterval`, por ejemplo `1m`. Cualquier otro valor se rechaza.
+Los paneles guardados antes de estos ajustes se abren en la última hora, con la actualización automática que tenían y filas de altura estándar. Mediante la API y Terraform, los tres están en el `dashboardViewConfig` del panel: `timeRange`, un preajuste escrito como en la referencia de la API, por ejemplo `Past 1 Day`, `refreshInterval`, por ejemplo `1m`, y `rowHeight`, que es `Standard` o `Compact`. Cualquier otro valor se rechaza.
 
 ### Tus propias elecciones
 

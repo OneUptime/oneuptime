@@ -8,6 +8,7 @@ import {
   ComponentInputType,
 } from "../../../Types/Dashboard/DashboardComponents/ComponentArgument";
 import DashboardComponentType from "../../../Types/Dashboard/DashboardComponentType";
+import { getWidgetMinimumSize } from "../../../Types/Dashboard/DashboardWidgetMinimumSize";
 
 const DataSourceSection: ComponentArgumentSection = {
   name: "Data Source",
@@ -39,8 +40,7 @@ export default class DashboardGaugeComponentUtil extends DashboardBaseComponentU
       topInDashboardUnits: 0,
       leftInDashboardUnits: 0,
       componentId: ObjectID.generate(),
-      minHeightInDashboardUnits: 2,
-      minWidthInDashboardUnits: 2,
+      ...getWidgetMinimumSize(DashboardComponentType.Gauge),
       arguments: {
         metricQueryConfig: {
           metricQueryData: {

@@ -267,9 +267,15 @@ impl PgInstallationHealthFindings {
                 catalogue.guide("selfHeartbeat")
             });
             if let Some(code) = attempt.status_code {
-                built = built
-                    .words(catalogue.sentence("selfHeartbeatRefused"))
-                    .value("status", code.to_string());
+                built = built.value("status", code.to_string());
+                // It requires a secret, and got none or a wrong one (`isSecretRefused`).
+                built = if matches!(code, 401 | 403) {
+                    built
+                        .words(catalogue.sentence("selfHeartbeatSecretRefused"))
+                        .fix(&catalogue.install_words("selfHeartbeatSecretFix", self.install_kind))
+                } else {
+                    built.words(catalogue.sentence("selfHeartbeatRefused"))
+                };
             }
             if let Some(at) = DateTime::parse_from_rfc3339(&attempt.at)
                 .ok()

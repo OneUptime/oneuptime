@@ -380,6 +380,17 @@ for (const look of [LOOKS[0]!, LOOKS[1]!, LOOKS[2]!]) {
     await expect(page.getByTestId("on-call-now-override")).toContainText(
       "This schedule",
     );
+    // In the calendar a cover for this schedule reads as every cover does (#16338).
+    const cover: Locator = page
+      .getByTestId("layers-preview-calendar-event")
+      .filter({ hasText: "for Catherine Cole" })
+      .first();
+    await expect(cover.locator(".oneuptime-calendar-event-name")).toHaveText(
+      "⇄ Maximiliana Featherstonehaugh-Wriothesley",
+    );
+    await expect(
+      cover.locator(".oneuptime-calendar-event-subtitle"),
+    ).toHaveText("for Catherine Cole");
     await expectNoSidewaysScroll(page, { message: look.name });
     await screenshot(page, `schedule-overrides-layers-${look.name}`, true);
 

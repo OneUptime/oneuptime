@@ -2,6 +2,7 @@ import DashboardBaseComponent from "Common/Types/Dashboard/DashboardComponents/D
 import DashboardViewConfig, {
   DashboardVersionSnapshot,
 } from "Common/Types/Dashboard/DashboardViewConfig";
+import { getDashboardRowHeight } from "Common/Types/Dashboard/DashboardRowHeight";
 import { JSONValue } from "Common/Types/JSON";
 import JSONFunctions from "Common/Types/JSONFunctions";
 import ObjectID from "Common/Types/ObjectID";
@@ -35,7 +36,8 @@ export type DashboardConfigChangeKind =
   | "moved"
   | "variables"
   | "timeRange"
-  | "refreshInterval";
+  | "refreshInterval"
+  | "rowHeight";
 
 export interface DashboardConfigChange {
   kind: DashboardConfigChangeKind;
@@ -305,6 +307,13 @@ export function describeDashboardConfigChanges(
     changes.push({ kind: "refreshInterval" });
   }
 
+  if (
+    getDashboardRowHeight(before.rowHeight) !==
+    getDashboardRowHeight(after.rowHeight)
+  ) {
+    changes.push({ kind: "rowHeight" });
+  }
+
   return changes;
 }
 
@@ -351,6 +360,10 @@ export function formatDashboardConfigChange(
       return (
         translator?.translateText("Updated default auto-refresh") ||
         "Updated default auto-refresh"
+      );
+    case "rowHeight":
+      return (
+        translator?.translateText("Updated row height") || "Updated row height"
       );
   }
 }

@@ -603,7 +603,7 @@ impl InteractionProps {
     /// The person who makes the request: signed in, or at an MCP client they connected. Nobody for
     /// a visitor, a step of a workflow, a run of OneUptime's own, and an API key: the master key
     /// acts as the server's admin, and is no person either.
-    pub(crate) fn signed_in_person(&self) -> Option<&str> {
+    pub fn signed_in_person(&self) -> Option<&str> {
         let is_a_key = self.user_type == UserType::Api
             || self.api_key_id.is_some()
             || self.api_key_name.is_some();

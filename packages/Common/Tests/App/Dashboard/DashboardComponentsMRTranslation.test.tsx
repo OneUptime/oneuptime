@@ -28,9 +28,9 @@ import {
   OverrideSummaryRow,
   describeOverrideScope,
   describeSubstituteCoverage,
-  formatOverrideEventTitle,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/OverridePresentation";
 import ActiveOverridesCard from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/ActiveOverridesCard";
+import CalendarShiftTitle from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/CalendarShiftTitle";
 import FinalScheduleSummary from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/FinalScheduleSummary";
 import {
   ReadinessSummaryWire,
@@ -101,8 +101,8 @@ const GERMAN: Record<string, string> = {
     "Vertritt {{name}} und {{count}} weitere",
   "Covering {{name}} and {{count}} others_one":
     "Vertritt {{name}} und eine weitere Person",
-  "{{substitute}} (covering {{original}})":
-    "{{substitute}} (vertritt {{original}})",
+  // OnCallPolicy/OnCallScheduleLayer/CalendarShiftTitle.tsx
+  "for {{name}}": "vertritt {{name}}",
   // OnCallPolicy/OnCallScheduleLayer/ActiveOverridesCard.tsx
   "{{count}} user overrides on this schedule":
     "{{count}} Benutzervertretungen in diesem Dienstplan",
@@ -344,13 +344,14 @@ describe("user overrides in German", () => {
     ).toBe("Dieser Zeitplan");
   });
 
-  test("the block label keeps the override marker in front of the German words", () => {
-    expect(
-      formatOverrideEventTitle({
-        substituteName: "Sam Doe",
-        originalName: "Alex Chen",
-      }),
-    ).toBe(`${OVERRIDE_TITLE_MARKER} Sam Doe (vertritt Alex Chen)`);
+  test("a calendar block says in German whose shift somebody covers", () => {
+    const container: HTMLElement = renderInGerman(
+      <CalendarShiftTitle userName="Sam Doe" coversForUserName="Alex Chen" />,
+    );
+
+    expect(container).toHaveTextContent(
+      `${OVERRIDE_TITLE_MARKER} Sam Doe vertritt Alex Chen`,
+    );
   });
 
   test("covering several people takes the German plural", () => {

@@ -564,8 +564,15 @@ const drawnTable: (
   container: HTMLElement,
 ): Promise<Pick<Drawn, "headings" | "rows">> => {
   await screen.findAllByRole("columnheader");
+  // As it is seen: an empty cell's dash is read out as "Not set".
   const textOf: (cell: Element) => string = (cell: Element): string => {
-    return (cell.textContent || "").trim();
+    const seen: Element = cell.cloneNode(true) as Element;
+
+    seen.querySelectorAll(".sr-only").forEach((hidden: Element): void => {
+      hidden.remove();
+    });
+
+    return (seen.textContent || "").trim();
   };
 
   return {

@@ -102,7 +102,7 @@ Enquanto ela está ausente:
 - Cada um dos turnos dela vai para a próxima pessoa da camada que não está ausente: neste agendamento ou, com **Todas as políticas**, em todo agendamento de que ela faz parte. Os turnos dos outros não se movem, e os dela voltam a ser dela assim que ela volta.
 - Se todos em uma camada estão ausentes, a camada não tem ninguém de plantão e as camadas abaixo assumem. A camada mostra **Todos nesta camada estão ausentes agora**.
 - Com **Todas as políticas**, as regras de escalonamento que a acionam diretamente, ou por meio de uma equipe, também a pulam. A execução da política informa que ela está ausente e até quando.
-- A linha dela na camada informa até quando ela está ausente, e o agendamento final e a **Linha do tempo de plantões** mostram quem tem cada um dos turnos dela.
+- A linha dela na camada informa até quando ela está ausente, e o agendamento final e a **Linha do tempo de plantões** mostram quem tem cada um dos turnos dela. No calendário do agendamento final, cada um desses turnos é marcado com **⇄** e mostra as duas pessoas: quem está de plantão e de quem é o turno.
 
 Se, em vez disso, você escolher alguém em **Quem cobre?**, é essa pessoa, e não a rotação, que fica com os turnos da pessoa ausente neste agendamento. Com **Todas as políticas**, ela recebe todos os acionamentos da pessoa ausente, de todo agendamento e de toda política.
 

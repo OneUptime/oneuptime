@@ -102,7 +102,7 @@ Mentre è assente:
 - Ognuno dei suoi turni passa alla persona successiva del livello che non è assente: in questa pianificazione o, con **Tutte le policy**, in ogni pianificazione di cui fa parte. I turni degli altri non si spostano, e i suoi tornano suoi appena rientra.
 - Se tutti in un livello sono assenti, il livello non ha nessuno di reperibilità e subentrano i livelli sottostanti. Il livello mostra **Tutti in questo livello sono assenti in questo momento**.
 - Con **Tutte le policy**, anche le regole di escalation che la avvisano direttamente, o tramite un team, la saltano. L'esecuzione della policy indica che è assente e fino a quando.
-- La sua riga nel livello indica fino a quando è assente, e la pianificazione finale e la **Cronologia delle reperibilità** mostrano chi ha ciascuno dei suoi turni.
+- La sua riga nel livello indica fino a quando è assente, e la pianificazione finale e la **Cronologia delle reperibilità** mostrano chi ha ciascuno dei suoi turni. Nel calendario della pianificazione finale ognuno di quei turni è contrassegnato da **⇄** e nomina entrambe le persone: chi è reperibile e di chi è il turno.
 
 Se invece scegli qualcuno in **Chi sostituisce?**, è quella persona, e non la rotazione, a prendere i turni della persona assente in questa pianificazione. Con **Tutte le policy**, riceve tutti gli avvisi della persona assente, da ogni pianificazione e da ogni policy.
 

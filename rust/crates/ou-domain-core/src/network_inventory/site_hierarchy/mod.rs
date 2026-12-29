@@ -8,7 +8,7 @@ mod uptime;
 use super::fleet::{devices_by_site, HealthCounts};
 use super::reads::{
     answer, any_of, asked_site, id_in, ids_in, not_checked, related, text_in, MonitorStatus,
-    ProjectReads, Rows, Statuses, LIMIT_PER_PROJECT,
+    ProjectReads, Rows, StatusHealth, Statuses, LIMIT_PER_PROJECT,
 };
 use super::{assert_can_read, auth_project_request, now_of};
 use crate::state::CoreDomainState;
@@ -22,7 +22,7 @@ use ou_db_pg::PgRow;
 use ou_kubernetes::js_builtins::serialize_number;
 use ou_model_hooks::js;
 use ou_model_hooks::line_items::read_date;
-use rollup::{Place, Rollups};
+use rollup::{Place, Rollups, UnitStats};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::cmp::Reverse;
@@ -386,13 +386,6 @@ impl SiteStatus {
     }
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct UnitStats {
-    total_units: i64,
-    operational_units: i64,
-}
-
 /// `POST /network-site/children`.
 pub(super) async fn network_site_children(
     State(state): State<Arc<CoreDomainState>>,
@@ -499,10 +492,7 @@ fn view_of_child(
         child_site_count: rollup.child_sites,
         device_count: rollup.devices.total,
         device_stats: rollup.devices,
-        unit_stats: UnitStats {
-            total_units: rollup.units,
-            operational_units: rollup.operational_units,
-        },
+        unit_stats: rollup.units,
         uptime_percent: uptime.percent_of(child, &planned, uptime.from),
         // A bad day in a good month is hidden in the month's number.
         daily_uptime_percent: uptime.percent_of(child, &planned, uptime.to - DAY_IN_MS),
@@ -683,15 +673,18 @@ struct Marker {
     #[serde(serialize_with = "serialize_number")]
     longitude: f64,
     status_priority: i64,
+    /// Whether all it stands for that has a status is operational; nothing while none has one.
     is_operational: Option<bool>,
+    /// Whether any of it is offline: what is neither operational nor offline is degraded.
+    is_offline: bool,
     parent_breadcrumb: String,
     is_container: bool,
     /// It has no place of its own, and is shown in the middle of what is below it.
     is_derived_location: bool,
     located_descendant_count: i64,
     unlocated_descendant_count: i64,
-    total_units: i64,
-    operational_units: i64,
+    #[serde(flatten)]
+    units: UnitStats,
     child_site_count: i64,
 }
 
@@ -784,27 +777,30 @@ fn marker_of_one(
 ) -> Option<Marker> {
     let place = site.place()?;
     let status = site.status.as_ref().and_then(|id| statuses.get(id));
-    let is_operational = status.map(|status| status.is_operational_state);
-    let units = i64::from(site.is_unit_level);
+    let health = status.map(|status| status.health());
+    let mut units = UnitStats::default();
+    if site.is_unit_level {
+        units.add(health);
+    }
     Some(Marker {
         site: site.kind(),
         latitude: place.latitude,
         longitude: place.longitude,
         status_priority: status.map_or(0, |status| status.priority),
-        is_operational,
+        is_operational: is_operational(health),
+        is_offline: health == Some(StatusHealth::Offline),
         parent_breadcrumb: site.path_text(names),
         is_container: false,
         is_derived_location: false,
         located_descendant_count: 1,
         unlocated_descendant_count: 0,
-        total_units: units,
-        operational_units: if is_operational == Some(true) {
-            units
-        } else {
-            0
-        },
+        units,
         child_site_count: 0,
     })
+}
+
+fn is_operational(health: Option<StatusHealth>) -> Option<bool> {
+    health.map(|health| health == StatusHealth::Operational)
 }
 
 /// A site of the level with what is below it.
@@ -816,15 +812,15 @@ fn marker_of_level(site: &Site, rollups: &Rollups<'_>) -> Option<Marker> {
         latitude: place.latitude,
         longitude: place.longitude,
         status_priority: rollup.worst_priority,
-        is_operational: rollup.is_operational(),
+        is_operational: is_operational(rollup.worst_health),
+        is_offline: rollup.worst_health == Some(StatusHealth::Offline),
         // The page names the sites above the level already.
         parent_breadcrumb: String::new(),
         is_container: !site.is_unit_level,
         is_derived_location,
         located_descendant_count: rollup.located,
         unlocated_descendant_count: rollup.unlocated,
-        total_units: rollup.units,
-        operational_units: rollup.operational_units,
+        units: rollup.units,
         child_site_count: rollup.child_sites,
     })
 }

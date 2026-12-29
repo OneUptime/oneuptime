@@ -102,7 +102,7 @@ Mens de er fraværende:
 - Hver af deres vagter går til den næste person i laget, som ikke er fraværende: i denne vagtplan, eller med **Alle politikker** i alle vagtplaner, de er med i. Ingen andres vagter flytter sig, og deres vagter er deres igen, så snart de er tilbage.
 - Hvis alle i et lag er fraværende, har laget ingen på vagt, og lagene under det overtager. Laget viser **Alle i dette lag er fraværende lige nu**.
 - Med **Alle politikker** springer eskaleringsregler, der tilkalder dem direkte eller via et team, dem også over. Politikkens kørsel viser, at de er fraværende, og til hvornår.
-- Deres række i laget viser, hvornår de er tilbage, og den endelige vagtplan og **Tidslinje for vagtplaner** viser, hvem der har hver af deres vagter.
+- Deres række i laget viser, hvornår de er tilbage, og den endelige vagtplan og **Tidslinje for vagtplaner** viser, hvem der har hver af deres vagter. I den endelige vagtplans kalender er hver af disse vagter mærket **⇄** og nævner begge personer: hvem der er på vagt, og hvis vagt det er.
 
 Vælger du i stedet nogen under **Hvem dækker?**, er det den person og ikke rotationen, der tager deres vagter: i denne vagtplan, eller med **Alle politikker** alle deres tilkald, fra alle vagtplaner og alle politikker.
 

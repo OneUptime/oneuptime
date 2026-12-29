@@ -1,5 +1,6 @@
-import useTranslateValue from "Common/UI/Utils/Translation";
 import React, { FunctionComponent, ReactElement } from "react";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import useTranslator from "Common/UI/Utils/UseTranslator";
 
 /*
  * A segmented control whose options carry a status colour and a live
@@ -45,13 +46,13 @@ export interface ComponentProps {
 const StatusChipGroup: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
-  const { translateString } = useTranslateValue();
+  const translator: Translator = useTranslator();
   const muteEmpty: boolean = props.muteEmptyOptions !== false;
 
   return (
     <div
       role="group"
-      aria-label={translateString(props.ariaLabel) || props.ariaLabel}
+      aria-label={translator.translateText(props.ariaLabel)}
       data-testid={props.dataTestId}
       /*
        * flex-wrap, like the layout-mode group this borrows its shell
@@ -69,7 +70,7 @@ const StatusChipGroup: FunctionComponent<ComponentProps> = (
           <button
             key={option.value}
             type="button"
-            title={option.description}
+            title={translator.translateText(option.description)}
             aria-pressed={isActive}
             data-testid={option.testId}
             /*
@@ -101,13 +102,9 @@ const StatusChipGroup: FunctionComponent<ComponentProps> = (
             ) : (
               <></>
             )}
-            <span>{translateString(option.label) || option.label}</span>
-            <span
-              className={`tabular-nums ${
-                isActive ? "text-gray-500" : "text-gray-500"
-              }`}
-            >
-              {option.count}
+            <span>{translator.translateText(option.label)}</span>
+            <span className="tabular-nums text-gray-500">
+              {translator.formatNumber(option.count)}
             </span>
           </button>
         );

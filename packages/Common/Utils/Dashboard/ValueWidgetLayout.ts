@@ -114,6 +114,12 @@ const STATUS_GATE_VALUE_ROW_IN_PX: number = 40;
  */
 const COMPACT_HEADER_MIN_CONTENT_WIDTH_IN_PX: number = 180;
 
+/**
+ * What the trend needs, "↓ 32.6%" at its smallest: one of a laptop's columns
+ * has less, and cut its last figure off.
+ */
+const STATUS_MIN_CONTENT_WIDTH_IN_PX: number = 48;
+
 /** The value row height at which the value font reaches its ceiling. */
 const MAX_VALUE_ROW_HEIGHT_IN_PX: number =
   MAX_VALUE_FONT_SIZE_IN_PX * VALUE_LINE_HEIGHT_RATIO;
@@ -300,7 +306,9 @@ export const getValueWidgetLayout: GetValueWidgetLayoutFunction = (data: {
    * hover swap provably unable to move anything. The old layout claimed this
    * and did not deliver it: the timestamp was unconstrained and wrapped.
    */
-  const hasStatus: boolean = data.hasTrend || data.hasSparklineData;
+  const hasStatus: boolean =
+    (data.hasTrend || data.hasSparklineData) &&
+    contentWidthInPx >= STATUS_MIN_CONTENT_WIDTH_IN_PX;
 
   /*
    * A short tile stacks title / value / trend and runs out of height; putting

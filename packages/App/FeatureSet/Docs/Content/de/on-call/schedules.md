@@ -102,7 +102,7 @@ Solange die Person abwesend ist:
 - Jede ihrer Schichten geht an die nächste Person der Ebene, die nicht abwesend ist: in diesem Plan, oder mit **Alle Richtlinien** in jedem Plan, in dem sie ist. Die Schichten der anderen verschieben sich nicht, und ihre gehören wieder ihr, sobald sie zurück ist.
 - Sind alle in einer Ebene abwesend, hat die Ebene niemanden in Bereitschaft, und die Ebenen darunter übernehmen. Die Ebene zeigt **Alle in dieser Ebene sind gerade abwesend**.
 - Mit **Alle Richtlinien** überspringen sie auch Eskalationsregeln, die sie direkt oder über ein Team alarmieren. Der Lauf der Richtlinie vermerkt, dass sie abwesend ist und bis wann.
-- Ihre Zeile in der Ebene zeigt, bis wann sie abwesend ist, und der endgültige Plan und die **Zeitachse der Bereitschaftspläne** zeigen, wer jede ihrer Schichten übernimmt.
+- Ihre Zeile in der Ebene zeigt, bis wann sie abwesend ist, und der endgültige Plan und die **Zeitachse der Bereitschaftspläne** zeigen, wer jede ihrer Schichten übernimmt. Im Kalender des endgültigen Plans ist jede dieser Schichten mit **⇄** markiert und nennt beide Personen: wer Bereitschaft hat und wessen Schicht es ist.
 
 Wählen Sie stattdessen jemanden unter **Wer vertritt?**, übernimmt diese Person ihre Schichten statt der Rotation: in diesem Plan, oder mit **Alle Richtlinien** alle ihre Alarmierungen, aus jedem Plan und jeder Richtlinie.
 

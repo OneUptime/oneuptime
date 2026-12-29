@@ -369,7 +369,7 @@ const ON_DUTY_CACHE_TTL_SECS: i64 = 60;
 /// Evaluates or returns the cached on-duty escalation rules for `(project_id, user_id)` at `now`,
 /// reading each project's policies, escalation rules, teams, schedules, holiday calendars, and
 /// overrides in O(1) queries independent of policy/rule count (#21650).
-async fn project_on_duty_for_user(
+pub(crate) async fn project_on_duty_for_user(
     state: &IncidentsDomainState,
     project_id: &str,
     user_id: &str,

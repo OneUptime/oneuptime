@@ -6,7 +6,6 @@ import {
   UserOverrideScope,
 } from "../../../Types/OnCallDutyPolicy/UserOverrideUtil";
 import {
-  OVERRIDE_TITLE_MARKER,
   OverrideSummaryRow,
   OverrideUserDisplayInfo,
   UNKNOWN_USER_LABEL,
@@ -15,7 +14,6 @@ import {
   describeOverrideScope,
   describeShiftOverride,
   describeSubstituteCoverage,
-  formatOverrideEventTitle,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/OverridePresentation";
 
 /*
@@ -165,48 +163,6 @@ describe("describeOverrideScope", () => {
     expect(scope.label).not.toContain("All policies");
     expect(scope.detail).toContain("one on-call policy");
     expect(scope.reach).toBe("Every schedule it uses");
-  });
-});
-
-describe("formatOverrideEventTitle", () => {
-  test("leads with the swap marker, then the substitute, then whose shift it was", () => {
-    const title: string = formatOverrideEventTitle({
-      substituteName: "Bob Covering",
-      originalName: "Alice Scheduled",
-    });
-
-    expect(title).toBe("⇄ Bob Covering (covering Alice Scheduled)");
-  });
-
-  test("the marker is the first character, so it survives truncation", () => {
-    /*
-     * A week-view column clips the label from the right. Any cue placed after
-     * the names is the first thing to disappear on exactly the narrow screens
-     * where the reader most needs it, which is why the marker is a prefix.
-     */
-    const title: string = formatOverrideEventTitle({
-      substituteName: "Bob Covering",
-      originalName: "Alice Scheduled",
-    });
-
-    expect(title.startsWith(OVERRIDE_TITLE_MARKER)).toBe(true);
-    expect(title.slice(0, 6)).toContain(OVERRIDE_TITLE_MARKER);
-  });
-
-  test("the substitute is named before the person they are covering", () => {
-    const title: string = formatOverrideEventTitle({
-      substituteName: "Bob Covering",
-      originalName: "Alice Scheduled",
-    });
-
-    /*
-     * Order carries meaning here: the block's job is still "who is on call in
-     * this slot". Reversing it would read as Alice being on call with Bob as a
-     * footnote - the precise misreading that gets the wrong person called.
-     */
-    expect(title.indexOf("Bob Covering")).toBeLessThan(
-      title.indexOf("Alice Scheduled"),
-    );
   });
 });
 

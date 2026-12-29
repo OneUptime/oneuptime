@@ -1,5 +1,5 @@
 import IncidentsTable from "../../Components/Incident/IncidentsTable";
-import { getAllProjectsCardButtons } from "../../Components/Incident/ActiveIncidentsView";
+import { getAllProjectsCardButtons } from "../../Components/ActiveRecords/ActiveRecords";
 import useUnresolvedStateIds from "../../Components/EventView/useUnresolvedStateIds";
 import ProjectUtil from "Common/UI/Utils/Project";
 import Includes from "Common/Types/BaseDatabase/Includes";

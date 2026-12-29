@@ -1215,7 +1215,7 @@ impl MqttBroker {
             project_id,
             source_id,
             None,
-            &otlp_req,
+            otlp_req,
             payload.len() as u64,
         )
         .await

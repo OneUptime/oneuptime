@@ -62,7 +62,9 @@ import UserUtil from "Common/UI/Utils/User";
  *   ?readNow=  fail: Read now is refused, as for a calendar read a moment ago
  *   ?events=   month (default: October 2026, see EVENTS) | none | many (60
  *              events on the 22nd, past what a cell shows) | error (the first
- *              read of the calendar fails, Try again reads the month)
+ *              read of the calendar fails, Try again reads the month) |
+ *              overlapping (the month, and a week of long titles: work side
+ *              by side on the 13th, twelve hours of it on the 16th)
  *   ?feed=     the team's calendar link: active (default) | empty (none yet)
  *              | disabled | regenerate (the stored link cannot be read) |
  *              restricted (the reader may see only some events) | warnings
@@ -196,6 +198,54 @@ function eventId(index) {
 }
 
 /*
+ * ?events=overlapping: Tuesday 13 October, with work of every length under
+ * way at once - six hours, two, one, half an hour - so its blocks share the
+ * day's column; and Friday 16 October, with a long window that has the day
+ * to itself.
+ */
+function overlappingEvents() {
+  return [
+    {
+      title: "Failover of the primary database to the Frankfurt region",
+      startsAt: "2026-10-13T08:00:00.000Z",
+      endsAt: "2026-10-13T14:00:00.000Z",
+      state: "Scheduled",
+    },
+    {
+      title: "Rolling restart of the payment gateway",
+      startsAt: "2026-10-13T09:00:00.000Z",
+      endsAt: "2026-10-13T11:00:00.000Z",
+      state: "Ongoing",
+    },
+    {
+      title: "Certificate rotation for the status pages",
+      startsAt: "2026-10-13T10:00:00.000Z",
+      endsAt: "2026-10-13T11:00:00.000Z",
+      state: "Scheduled",
+    },
+    {
+      title: "Reboot of the build machines",
+      startsAt: "2026-10-13T16:00:00.000Z",
+      endsAt: "2026-10-13T17:00:00.000Z",
+      state: "Scheduled",
+    },
+    {
+      title: "Renewal of the mail server's address",
+      startsAt: "2026-10-13T18:00:00.000Z",
+      endsAt: "2026-10-13T18:30:00.000Z",
+      state: "Scheduled",
+    },
+    {
+      title:
+        "Network maintenance by the hosting provider in both data centres, with short interruptions of every service",
+      startsAt: "2026-10-16T04:00:00.000Z",
+      endsAt: "2026-10-16T16:00:00.000Z",
+      state: "Scheduled",
+    },
+  ];
+}
+
+/*
  * October 2026, in UTC: one event in progress today, one coming up next
  * week across midnight, one over three days, one done early in the month,
  * one that started in September and ended in October, a busy 22nd, and one
@@ -252,6 +302,10 @@ function monthEvents() {
       state: "Scheduled",
     },
   ];
+
+  if (eventsScenario === "overlapping") {
+    events.push(...overlappingEvents());
+  }
 
   const busyCount = eventsScenario === "many" ? 60 : 4;
 

@@ -176,23 +176,6 @@ export function describeOverrideScope(data: {
 }
 
 /*
- * The label painted on an overridden calendar block.
- *
- * The substitute comes first because the block's primary job is still "who is
- * on call in this slot", and that is them. What follows says whose slot it is.
- */
-export function formatOverrideEventTitle(data: {
-  substituteName: string;
-  originalName: string;
-}): string {
-  // The marker stays in front whatever the language, so it survives a narrow column.
-  return `${OVERRIDE_TITLE_MARKER} ${translateTemplate(
-    "{{substitute}} (covering {{original}})",
-    { substitute: data.substituteName, original: data.originalName },
-  )}`;
-}
-
-/*
  * A hover text's line with an arrow from one value to the next: "Override:
  * {{original}} → {{substitute}}", "{{start}} → {{end}}". Each value is set
  * apart from the sentence (SentenceOptions' setsValuesApart), so the arrow

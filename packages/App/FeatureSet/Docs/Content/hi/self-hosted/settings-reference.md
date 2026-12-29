@@ -194,6 +194,7 @@ Kubernetes पर, OneUptime के अलग-अलग हिस्सों �
 | `SECURITY_ADVISORIES_CHECK_URL` | A mirror the security advisory check asks instead of GitHub. | text | `https://api.github.com/repos/OneUptime/oneuptime/security-advisories` | `updateCheck.securityAdvisoriesUrl` | npm start / helm upgrade |
 | `DISABLE_INSTANCE_CHECK_IN` | Stops the daily message that tells oneuptime.com this server's address and version. | true or false | `false` | `instanceCheckIn.disabled` | npm start / helm upgrade |
 | `SELF_HEARTBEAT_URL` | An address OneUptime calls every minute while it is well, for a monitor outside it. | a secret |  | `selfMonitoring.heartbeatUrl` | npm start / helm upgrade |
+| `SELF_HEARTBEAT_SECRET` | The secret sent with each heartbeat, as Authorization: Bearer, for a monitor that requires one. | a secret |  | `selfMonitoring.heartbeatSecret` | npm start / helm upgrade |
 | `DISABLE_TELEMETRY_FOR_APP` | Keeps the app from sending its own traces, logs and metrics. | true or false |  | `app.disableTelemetryCollection`, `worker.disableTelemetryCollection`, `telemetryWriter.disableTelemetryCollection`, `ingest.disableTelemetryCollection` | npm start / helm upgrade |
 | `DISABLE_TELEMETRY_FOR_PROBE` | Keeps the probes from sending their own traces, logs and metrics. | true or false |  | `probes.one.disableTelemetryCollection` | npm start / helm upgrade |
 | `DISABLE_TELEMETRY_FOR_INGRESS` | Keeps the ingress from sending its own traces, logs and metrics. | true or false |  | `nginx.disableTelemetryCollection` | npm start / helm upgrade |

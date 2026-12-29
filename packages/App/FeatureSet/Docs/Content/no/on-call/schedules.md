@@ -102,7 +102,7 @@ Mens de er borte:
 - Hver av vaktene deres går til neste person i laget som ikke er borte: i denne vaktplanen, eller med **Alle policyer** i alle vaktplaner de er med i. Ingen andres vakter flytter seg, og deres egne er deres igjen så snart de er tilbake.
 - Hvis alle i et lag er borte, har laget ingen på vakt, og lagene under tar over. Laget viser **Alle i dette laget er borte akkurat nå**.
 - Med **Alle policyer** blir de også hoppet over av eskaleringsregler som varsler dem direkte eller gjennom et team. Kjøringen av policyen viser at de er borte, og til når.
-- Raden deres i laget viser når de er tilbake, og den endelige vaktplanen og **Tidslinje for vaktplaner** viser hvem som har hver av vaktene deres.
+- Raden deres i laget viser når de er tilbake, og den endelige vaktplanen og **Tidslinje for vaktplaner** viser hvem som har hver av vaktene deres. I kalenderen til den endelige vaktplanen er hver av disse vaktene merket **⇄** og nevner begge personene: hvem som har vakt, og hvem sin vakt det er.
 
 Velger du i stedet noen under **Hvem dekker?**, er det den personen og ikke rotasjonen som tar vaktene deres: i denne vaktplanen, eller med **Alle policyer** alle varslene deres, fra alle vaktplaner og alle policyer.
 

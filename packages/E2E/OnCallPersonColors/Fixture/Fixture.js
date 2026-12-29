@@ -1,11 +1,11 @@
 /*
  * Offline fixture for the colours the on-call screens draw people in
- * (#13789): "four of the five people on my rotation are the same green". And
- * for what an override added on a schedule changes (#16273), on the same
- * pages. They are the production ones from this branch - a schedule's Layers
- * and Overrides pages, its Overview, and the Schedule Timeline - with only
- * the ModelAPI / API data boundary and the signed-in user's permissions
- * replaced.
+ * (#13789: "four of the five people on my rotation are the same green"), for
+ * the names on the final schedule's calendar (#16338) and for what an override
+ * added on a schedule changes (#16273). The pages are the production ones from
+ * this branch - a schedule's Layers and Overrides pages, its Overview, and the
+ * Schedule Timeline - with only the ModelAPI / API data boundary and the
+ * signed-in user's permissions replaced.
  *
  * The project:
  *
@@ -22,12 +22,20 @@
  * Wednesday 9 December 2026, 10:00 UTC, so every run draws the same week.
  *
  * Steered by the query string:
- *   - theme=dark       dark mode (set before the bundle by server.js)
- *   - lang=de          the Dashboard's German words (fa: Persian, right to
- *                      left)
- *   - seed=overrides   Primary on-call is paged by two policies, one of a
- *                      long name, and an override of each kind changes who is
- *                      on call for it: its own, one policy's and a global one
+ *   - theme=dark      dark mode (set before the bundle by server.js)
+ *   - lang=de|fa      the page in German, or in Persian, read right to left
+ *   - people=long     Primary on-call's five have long names instead: one of
+ *                     a word no column holds, one of six words, one written
+ *                     in Persian and one in Japanese
+ *   - hours=office    Primary on-call has two layers: the five from 09:00 to
+ *                     17:00, and all five again, a day each, around it
+ *   - hours=short     ...or three short ones - an hour, half an hour and
+ *                     three hours a day - over Frank and Grace
+ *   - away=1          Primary's third person is away from Tuesday to
+ *                     Saturday: the fifth covers for them
+ *   - seed=overrides  Primary on-call is paged by two policies, one of a long
+ *                     name, and an override of each kind changes who is on
+ *                     call for it: its own, one policy's and a global one
  *
  * Recorded on window.__fixture: every read of a table or an address this
  * fixture does not model (`unhandled`; the specs fail on any), and what the
@@ -92,13 +100,21 @@ import Page from "Common/UI/Components/Page/Page";
 import EN from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
 import { localeResources } from "../../SuiteHelpers/FixtureLocales";
 
+const ASKED = new URLSearchParams(window.location.search);
+
+// Each a chunk of its own, loaded by a page in it (SuiteHelpers/FixtureLocales.js).
+const LOCALE_LOADERS = {
+  de: () => import("../../../App/FeatureSet/Dashboard/src/Locales/de.json"),
+  fa: () => import("../../../App/FeatureSet/Dashboard/src/Locales/fa.json"),
+};
+
+const LANGUAGE = ["de", "fa"].includes(ASKED.get("lang"))
+  ? ASKED.get("lang")
+  : "en";
+
 const PROJECT_ID = "10000000-0000-4000-8000-000000013789";
 
-const params = new URLSearchParams(window.location.search);
-const language = ["de", "fa"].includes(params.get("lang"))
-  ? params.get("lang")
-  : "en";
-const hasOverrides = params.get("seed") === "overrides";
+const HAS_OVERRIDES = ASKED.get("seed") === "overrides";
 
 window.__fixture = {
   unhandled: [],
@@ -160,7 +176,8 @@ function person(id, name) {
   return record(User, {
     _id: id,
     name: new Name(name),
-    email: new Email(`${name.split(" ")[0].toLowerCase()}@example.com`),
+    // From the id: a name need not be in letters an address has.
+    email: new Email(`person-${id.slice(-2)}@example.com`),
   });
 }
 
@@ -179,6 +196,34 @@ const DAVID = person("30000000-0000-4000-8000-000000000012", "David Dunn");
 const EMORY = person("30000000-0000-4000-8000-00000000002c", "Emory Evans");
 const FRANK = person("30000000-0000-4000-8000-000000000001", "Frank Fisher");
 const GRACE = person("30000000-0000-4000-8000-000000000004", "Grace Green");
+
+// people=long: names that do not fit a line of a day's column.
+const ALEXANDRA = person(
+  "30000000-0000-4000-8000-000000000041",
+  "Alexandra Papadopoulos-Whitfield",
+);
+const HUBERT = person(
+  "30000000-0000-4000-8000-000000000042",
+  "Hubert Wolfeschlegelsteinhausenbergerdorff",
+);
+const MAXIMILIANA = person(
+  "30000000-0000-4000-8000-000000000043",
+  "Maximiliana Konstantinopoulou de la Fontaine-Beauregard",
+);
+const SHIRIN = person(
+  "30000000-0000-4000-8000-000000000044",
+  "شیرین محمدی‌نژاد تهرانی",
+);
+const YAMADA = person(
+  "30000000-0000-4000-8000-000000000045",
+  "山田太郎左衛門尉信長",
+);
+
+// Primary on-call's five, in turn order.
+const PRIMARY_PEOPLE =
+  ASKED.get("people") === "long"
+    ? [ALEXANDRA, HUBERT, MAXIMILIANA, SHIRIN, YAMADA]
+    : [ALICE, BOBBY, CATHERINE, DAVID, EMORY];
 
 function schedule(id, name, description) {
   return record(OnCallDutyPolicySchedule, {
@@ -221,26 +266,74 @@ function aroundTheClock() {
   return restrictionTimes;
 }
 
-function layer(id, onSchedule, name) {
+// On call from one time of the day to another only ("09:00", "17:00").
+function everyDay(from, to) {
+  const restrictionTimes = new RestrictionTimes();
+  restrictionTimes.restictionType = RestrictionType.Daily;
+  restrictionTimes.dayRestrictionTimes = {
+    startTime: new Date(`2026-11-02T${from}:00.000Z`),
+    endTime: new Date(`2026-11-02T${to}:00.000Z`),
+  };
+  restrictionTimes.weeklyRestrictionTimes = [];
+  return restrictionTimes;
+}
+
+function layer(id, onSchedule, name, options = {}) {
   return record(OnCallDutyPolicyScheduleLayer, {
     _id: id,
     projectId: new ObjectID(PROJECT_ID),
     onCallDutyPolicyScheduleId: new ObjectID(onSchedule._id),
-    order: 1,
+    order: options.order || 1,
     name: name,
     description: "Each person is on call for a day.",
     startsAt: ROTATION_START,
     handOffTime: ROTATION_START,
     rotation: dailyRotation(),
-    restrictionTimes: aroundTheClock(),
+    restrictionTimes: options.hours || aroundTheClock(),
   });
 }
 
-const PRIMARY_LAYER = layer(
-  "60000000-0000-4000-8000-000000000001",
-  PRIMARY,
-  "Daily rotation",
-);
+/*
+ * Primary on-call's layers, the first the one that counts where two meet. An
+ * id a layer: `n` is its last figure.
+ */
+function primaryLayer(n, name, hours, people) {
+  return {
+    schedule: PRIMARY,
+    layer: layer(`60000000-0000-4000-8000-00000000001${n}`, PRIMARY, name, {
+      order: n,
+      hours: hours,
+    }),
+    people: people,
+  };
+}
+
+const PRIMARY_ROSTERS = {
+  office: [
+    primaryLayer(1, "Office hours", everyDay("09:00", "17:00"), PRIMARY_PEOPLE),
+    // One place on, so nobody has both a day and the night after it.
+    primaryLayer(2, "Evenings and nights", aroundTheClock(), [
+      ...PRIMARY_PEOPLE.slice(1),
+      PRIMARY_PEOPLE[0],
+    ]),
+  ],
+  short: [
+    primaryLayer(1, "Stand-up", everyDay("09:00", "10:00"), PRIMARY_PEOPLE),
+    primaryLayer(2, "Lunch", everyDay("12:00", "12:30"), PRIMARY_PEOPLE),
+    primaryLayer(3, "Releases", everyDay("14:00", "17:00"), PRIMARY_PEOPLE),
+    primaryLayer(4, "Everything else", aroundTheClock(), [FRANK, GRACE]),
+  ],
+}[ASKED.get("hours")] || [
+  {
+    schedule: PRIMARY,
+    layer: layer(
+      "60000000-0000-4000-8000-000000000001",
+      PRIMARY,
+      "Daily rotation",
+    ),
+    people: PRIMARY_PEOPLE,
+  },
+];
 const PAYMENTS_LAYER = layer(
   "60000000-0000-4000-8000-000000000002",
   PAYMENTS,
@@ -249,11 +342,7 @@ const PAYMENTS_LAYER = layer(
 
 // Who takes turns, in turn order, each joining a month after the one before.
 const ROSTERS = [
-  {
-    schedule: PRIMARY,
-    layer: PRIMARY_LAYER,
-    people: [ALICE, BOBBY, CATHERINE, DAVID, EMORY],
-  },
+  ...PRIMARY_ROSTERS,
   { schedule: PAYMENTS, layer: PAYMENTS_LAYER, people: [FRANK, GRACE] },
 ];
 
@@ -279,9 +368,13 @@ const TEAM = record(Team, {
   name: "Everyone",
 });
 
-const MEMBERS = ROSTERS.flatMap((roster) => {
-  return roster.people;
-}).map((somebody, index) => {
+const MEMBERS = [
+  ...new Set(
+    ROSTERS.flatMap((roster) => {
+      return roster.people;
+    }),
+  ),
+].map((somebody, index) => {
   return record(TeamMember, {
     _id: `80000000-0000-4000-8000-0000000000${String(index).padStart(2, "0")}`,
     projectId: new ObjectID(PROJECT_ID),
@@ -290,6 +383,20 @@ const MEMBERS = ROSTERS.flatMap((roster) => {
     user: somebody,
     hasAcceptedInvitation: true,
   });
+});
+
+// away=1: Primary's third person has a few days off, and the fifth covers.
+const AWAY = PRIMARY_PEOPLE[2];
+const COVERING = PRIMARY_PEOPLE[4];
+const TIME_AWAY = record(OnCallDutyPolicyUserOverride, {
+  _id: "90000000-0000-4000-8000-000000000001",
+  projectId: new ObjectID(PROJECT_ID),
+  overrideUserId: new ObjectID(AWAY._id),
+  overrideUser: AWAY,
+  routeAlertsToUserId: new ObjectID(COVERING._id),
+  routeAlertsToUser: COVERING,
+  startsAt: new Date("2026-12-08T00:00:00.000Z"),
+  endsAt: new Date("2026-12-12T09:00:00.000Z"),
 });
 
 /*
@@ -334,7 +441,7 @@ function override(id, away, cover, startsAt, endsAt, scope) {
   });
 }
 
-if (hasOverrides) {
+if (HAS_OVERRIDES) {
   for (const somebody of [ME, LONG_NAME]) {
     MEMBERS.push(
       record(TeamMember, {
@@ -349,7 +456,7 @@ if (hasOverrides) {
   }
 }
 
-const PAGED_BY = hasOverrides
+const PAGED_BY = HAS_OVERRIDES
   ? [PRODUCTION, CHECKOUT].map((paging, index) => {
       return record(OnCallDutyPolicyEscalationRuleSchedule, {
         _id: `a0000000-0000-4000-8000-00000000000${index}`,
@@ -361,7 +468,7 @@ const PAGED_BY = hasOverrides
     })
   : [];
 
-const OVERRIDES = hasOverrides
+const OVERRIDES = HAS_OVERRIDES
   ? [
       // Under way: Catherine's turn on Primary on-call today, for this schedule alone.
       override(
@@ -397,12 +504,15 @@ const OVERRIDES = hasOverrides
   : [];
 
 const TABLES = {
-  OnCallDutyPolicy: hasOverrides ? [PRODUCTION, CHECKOUT] : [],
+  OnCallDutyPolicy: HAS_OVERRIDES ? [PRODUCTION, CHECKOUT] : [],
   OnCallDutyPolicySchedule: [PRIMARY, PAYMENTS],
-  OnCallDutyPolicyScheduleLayer: [PRIMARY_LAYER, PAYMENTS_LAYER],
+  OnCallDutyPolicyScheduleLayer: ROSTERS.map((roster) => {
+    return roster.layer;
+  }),
   OnCallDutyPolicyScheduleLayerUser: LAYER_USERS,
-  // No time away and no policy that pages these schedules, unless seeded.
-  OnCallDutyPolicyUserOverride: OVERRIDES,
+  // No time away and no policy that pages these schedules, unless asked for.
+  OnCallDutyPolicyUserOverride:
+    ASKED.get("away") === "1" ? [TIME_AWAY, ...OVERRIDES] : OVERRIDES,
   OnCallDutyPolicyEscalationRuleSchedule: PAGED_BY,
   // No holiday calendar.
   HolidayCalendar: [],
@@ -684,26 +794,16 @@ API.post = async (options) => {
   return new HTTPResponse(200, {}, {});
 };
 
-// The other languages ?lang= draws, each in a chunk of its own (FixtureLocales.js).
-const LOCALE_LOADERS = {
-  de: () => {
-    return import("../../../App/FeatureSet/Dashboard/src/Locales/de.json");
-  },
-  fa: () => {
-    return import("../../../App/FeatureSet/Dashboard/src/Locales/fa.json");
-  },
-};
-
 /*
  * The Dashboard looks every string up by its English text, so the
  * separators i18next reads in a key (the "." and ":" of a sentence) are
  * turned off, as the Dashboard's own setup does.
  */
 await i18next.use(initReactI18next).init({
-  lng: language,
+  lng: LANGUAGE,
   fallbackLng: "en",
   resources: await localeResources({
-    language: language,
+    language: LANGUAGE,
     english: EN,
     loaders: LOCALE_LOADERS,
   }),
@@ -713,8 +813,8 @@ await i18next.use(initReactI18next).init({
 });
 // Dates in the reader's language, as Utils/i18n.ts sets them.
 followLanguageForDates(i18next);
-document.documentElement.lang = language;
-document.documentElement.dir = language === "fa" ? "rtl" : "ltr";
+document.documentElement.lang = LANGUAGE;
+document.documentElement.dir = LANGUAGE === "fa" ? "rtl" : "ltr";
 
 function useDashboardNavigation() {
   Navigation.setNavigateHook(useNavigate());

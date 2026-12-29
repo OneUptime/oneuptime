@@ -373,7 +373,7 @@ async fn incidents_api_routes_cover_active_incidents_who_is_told_affected_search
         assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "affected search={v}");
     }
 
-    // 3. AI note generation for Alert & ScheduledMaintenance + map_pg_db_error branches!
+    // 3. AI note generation for Alert & ScheduledMaintenance, and a database refusal of each kind
     let (st, v) = send(
         Method::POST,
         format!("/alert/generate-note-from-ai/{alert_id}"),
@@ -391,49 +391,49 @@ async fn incidents_api_routes_cover_active_incidents_who_is_told_affected_search
     .await;
     assert!(st == StatusCode::OK || st == StatusCode::NOT_FOUND);
 
-    // Exercise map_pg_db_error helper across variants
+    // A database refusal keeps its kind.
     assert!(matches!(
-        incidents::map_pg_db_error(DbError::BadData("x".into())),
+        DomainError::from(DbError::BadData("x".into())),
         DomainError::BadData(_)
     ));
     assert!(matches!(
-        incidents::map_pg_db_error(DbError::NotAuthenticated("x".into())),
+        DomainError::from(DbError::NotAuthenticated("x".into())),
         DomainError::NotAuthenticated(_)
     ));
     assert!(matches!(
-        incidents::map_pg_db_error(DbError::NotAuthorized("x".into())),
+        DomainError::from(DbError::NotAuthorized("x".into())),
         DomainError::NotAuthorized(_)
     ));
     assert!(matches!(
-        incidents::map_pg_db_error(DbError::PaymentRequired("x".into())),
+        DomainError::from(DbError::PaymentRequired("x".into())),
         DomainError::PaymentRequired(_)
     ));
     assert!(matches!(
-        incidents::map_pg_db_error(DbError::Forbidden("x".into())),
+        DomainError::from(DbError::Forbidden("x".into())),
         DomainError::Forbidden(_)
     ));
     assert!(matches!(
-        incidents::map_pg_db_error(DbError::SsoRequired("x".into())),
+        DomainError::from(DbError::SsoRequired("x".into())),
         DomainError::SsoRequired(_)
     ));
     assert!(matches!(
-        incidents::map_pg_db_error(DbError::TenantNotFound("x".into())),
+        DomainError::from(DbError::TenantNotFound("x".into())),
         DomainError::TenantNotFound(_)
     ));
     assert!(matches!(
-        incidents::map_pg_db_error(DbError::Conflict("x".into())),
+        DomainError::from(DbError::Conflict("x".into())),
         DomainError::Conflict(_)
     ));
     assert!(matches!(
-        incidents::map_pg_db_error(DbError::NotFound("x".into())),
+        DomainError::from(DbError::NotFound("x".into())),
         DomainError::NotFound(_)
     ));
     assert!(matches!(
-        incidents::map_pg_db_error(DbError::Database("x".into())),
+        DomainError::from(DbError::Database("x".into())),
         DomainError::Internal(_)
     ));
     assert!(matches!(
-        incidents::map_pg_db_error(DbError::QueryTimeout("x".into())),
+        DomainError::from(DbError::QueryTimeout("x".into())),
         DomainError::QueryTimeout(_)
     ));
 }

@@ -1304,11 +1304,12 @@ function Charts() {
  */
 const BELL_ITEMS = [
   {
-    id: "active-incidents",
+    id: "incidents",
     icon: IconProp.Alert,
-    title: "2 Active Incidents",
+    title: "2 Unacknowledged Incidents",
     count: 2,
     alertType: HeaderAlertType.ERROR,
+    section: NotificationBellSection.WaitingForYou,
   },
   {
     id: "on-call",
@@ -1316,6 +1317,7 @@ const BELL_ITEMS = [
     title: "You are on call",
     count: 1,
     alertType: HeaderAlertType.SUCCESS,
+    section: NotificationBellSection.OnCall,
   },
   /*
    * "Finish setting up your notifications" (#7040), as the Dashboard's

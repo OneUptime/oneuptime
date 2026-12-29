@@ -78,7 +78,7 @@ Drag a row by its grip to move it; the new order is saved as you drop it. The **
 
 A state you add has no flag, so where it sits is what it means. Put a mitigation step between **Acknowledged** and **Resolved**, and a triage step above **Acknowledged**. A state placed below **Resolved** counts as resolved everywhere.
 
-You move an alert into a state of your own from the **⋯** menu in the alert's header, under **Change state to**, which lists every state after the current one. Its confirmation is titled **Mark Alert as {{state}}**, with the state's name in it.
+You move an alert into a state of your own from the alert's header. Once the alert is acknowledged, the main button is the next state in your order, **Mark as {{state}}**, with **Resolve** beside it, and the arrow on the main button lists every other state after the current one, under **Change state to**. The confirmation is titled **Mark Alert as {{state}}**, with the state's name in it.
 
 > [!NOTE]
 > On OneUptime Cloud, adding or changing alert states and severities takes the **Growth** plan or above. Every plan can read them, use them and delete a state you added.
@@ -129,13 +129,13 @@ Archive a state or severity that your team should stop using, instead of deletin
 
 | Way                  | Where                                                                                     | What it asks                                                                                                                         |
 | -------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| **Header buttons**   | The alert's header: **Acknowledge**, **Resolve**, and **Change state to** in its **⋯** menu | A short confirmation, **Acknowledge Alert**, **Resolve Alert** or **Mark Alert as {{state}}**, with an optional note under **Add a private note**. A resolve also folds an optional root cause under **Add the root cause**. |
+| **Header buttons**   | The alert's header: **Acknowledge**, **Mark as {{state}}** and **Resolve**, and **Change state to** under the arrow on the main button | A short confirmation, **Acknowledge Alert**, **Resolve Alert** or **Mark Alert as {{state}}**, with an optional note under **Add a private note**. A resolve also folds an optional root cause under **Add the root cause**. |
 | **State timeline**   | **State Timeline** in the alert's side menu                                               | A row you add by hand, with **Alert Status** and **Starts At**.                                                                       |
 | **List row** | The **⋯** menu on an alert's row in the alerts list: **Acknowledge**, **Resolve** and **Change State** | The header's confirmation, naming the alert. An alert another change moved on meanwhile is left alone, and the dialog says why. It does not ask for the root cause. |
 | **Bulk change**      | **Acknowledge**, **Resolve** or **Change State** on a selection in the alerts list                                        | The state, and one private note added to every alert. Alerts already at or past the state are skipped.                               |
 | **Automatically**    | A monitor, an episode, a linked incident or your own code                                 | **Auto Resolve Alert** on a monitor's criteria, an episode's state change, the incident switches on [Linked Alerts](/docs/incidents/linked-alerts), or a row created at `/api/alert-state-timeline`. |
 
-The header offers **Acknowledge** and **Resolve** while the alert is not acknowledged yet, and only **Resolve** once it is. A resolved alert shows neither. Someone whose role may not change the alert's state sees them locked, with no menu of other states: pointing at one names the permissions that would let them.
+The header offers **Acknowledge** and **Resolve** while the alert is not acknowledged yet. Once it is, the main button is the next state in your order, with **Resolve** beside it, or **Resolve** alone when no other state comes first. A resolved alert shows neither **Acknowledge** nor **Resolve**. Someone whose role may not change the alert's state sees them locked, with no menu of other states: pointing at one names the permissions that would let them.
 
 ## What acknowledging does
 

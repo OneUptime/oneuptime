@@ -102,7 +102,7 @@ Mientras está ausente:
 - Cada uno de sus turnos pasa a la siguiente persona de la capa que no esté ausente: en esta programación o, con **Todas las políticas**, en cada programación en la que esté. Los turnos de los demás no se mueven, y los suyos vuelven a ser suyos en cuanto vuelve.
 - Si todos en una capa están ausentes, la capa no tiene a nadie de guardia y las capas de debajo toman el relevo. La capa muestra **Todos en esta capa están ausentes ahora mismo**.
 - Con **Todas las políticas**, las reglas de escalado que la avisan directamente, o a través de un equipo, también la omiten. La ejecución de la política indica que está ausente y hasta cuándo.
-- Su fila en la capa indica hasta cuándo está ausente, y la programación final y la **Cronología de la programación** muestran quién tiene cada uno de sus turnos.
+- Su fila en la capa indica hasta cuándo está ausente, y la programación final y la **Cronología de la programación** muestran quién tiene cada uno de sus turnos. En el calendario de la programación final, cada uno de esos turnos lleva la marca **⇄** y nombra a las dos personas: quién está de guardia y de quién es el turno.
 
 Si eliges a alguien en **¿Quién cubre?**, es esa persona, y no la rotación, quien se queda con los turnos de la persona ausente en esta programación. Con **Todas las políticas**, recibe todos los avisos de la persona ausente, de cada programación y cada política.
 
