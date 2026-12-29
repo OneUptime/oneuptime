@@ -101,6 +101,17 @@ Ogni azione è una finestra e un salvataggio per l'intera selezione, e ogni sito
 
 **Rete → Mappa** mostra i tuoi siti su una mappa, inquadrata ovunque si trovino; fai clic su un sito per entrarci. Un sito con dei siti sotto li mostra, sulla mappa e come grafo dei collegamenti tra di essi. Un sito senza siti sotto ma con dispositivi propri, o un sito il cui tipo è di livello unità, apre la topologia in tempo reale di quei dispositivi.
 
+Il colore di un indicatore dice come stanno i siti che rappresenta:
+
+| Colore | Un sito, o più siti vicini tra loro | Un gruppo, come una regione |
+| --- | --- | --- |
+| Verde | Tutti i siti che hanno uno stato sono operativi. | Tutte le unità che hanno uno stato sono operative. |
+| Ambra | Almeno uno è degradato, nessuno è offline. | Alcune unità sono offline o degradate, ma meno della metà sono offline. |
+| Rosso | Almeno uno è offline. | Almeno la metà delle unità che hanno uno stato è offline. |
+| Grigio | Nessuno ha ancora uno stato. | Nessuna unità ha ancora uno stato. |
+
+Un sito o un'unità che non ha ancora uno stato non è stato controllato, e questo non è segno di problemi: non cambia mai il colore di un indicatore che ne rappresenta anche altri, e il tooltip dell'indicatore dice quanti ce ne sono. Il [widget Mappa di rete](/docs/dashboards/widgets#network-map) di una dashboard colora i suoi indicatori allo stesso modo, e ciascuno rappresenta i siti vicini tra loro.
+
 Un progetto ancora senza siti ha comunque una mappa: la Map mostra invece la topologia dei suoi dispositivi, e raggruppare i dispositivi in siti li colloca sulla mappa in base alla posizione.
 
 ## Valori predefiniti di monitoraggio
@@ -261,6 +272,7 @@ Nulla nel sito riferisce uno stato: i suoi dispositivi hanno il polling disattiv
 
 :::cards
 - [Monitor dispositivi di rete](/docs/monitor/network-device-monitor): Aggiungi, interroga e ricevi avvisi sui dispositivi collegati a questi siti.
+- [I dispositivi per sito nei grafici](/docs/monitor/network-device-monitor#i-dispositivi-per-sito-nei-grafici): Confronta latenza, perdita di pacchetti o traffico delle porte tra i tuoi siti.
 - [Traffico di rete](/docs/monitor/network-traffic): Vedi il traffico di un sito dai record di flusso dei suoi dispositivi.
 - [Inventario](/docs/inventory/overview): I dispositivi di rete accanto a tutti gli altri tuoi asset.
 :::

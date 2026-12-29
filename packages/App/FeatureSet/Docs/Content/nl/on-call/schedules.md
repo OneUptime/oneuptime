@@ -102,7 +102,7 @@ Zolang die persoon afwezig is:
 - Elke beurt van die persoon gaat naar de volgende persoon in de laag die niet afwezig is, in elk schema waarin die zit. De beurten van anderen verschuiven niet, en die van de persoon zijn weer van hem of haar zodra die terug is.
 - Als iedereen in een laag afwezig is, heeft de laag niemand met dienst en nemen de lagen eronder het over. De laag toont **Iedereen in deze laag is nu afwezig**.
 - Escalatieregels die de persoon rechtstreeks of via een team oproepen, slaan die over. De uitvoering van het beleid vermeldt dat die afwezig is en tot wanneer.
-- De rij van de persoon in de laag toont tot wanneer die afwezig is, en het uiteindelijke schema en de **Tijdlijn van bereikbaarheidsschema's** tonen wie elk van de beurten heeft.
+- De rij van de persoon in de laag toont tot wanneer die afwezig is, en het uiteindelijke schema en de **Tijdlijn van bereikbaarheidsschema's** tonen wie elk van de beurten heeft. In de agenda van het uiteindelijke schema is elk van die beurten gemarkeerd met **⇄** en staan beide personen erbij: wie dienst heeft en wiens beurt het is.
 
 Kies je in plaats daarvan iemand onder **Wie vervangt?**, dan krijgt die alle oproepen van de persoon, uit elk schema en elk beleid, in plaats van dat de rotatie de beurten overneemt.
 

@@ -1155,7 +1155,7 @@
         ]
       },
       "billingAccessControl": null,
-      "description": "Provider-specific secrets (client secret, API token, secret access key) as a JSON object. Encrypted at rest and never returned by the API.",
+      "description": "Provider-specific secrets (client secret, API token, secret access key) as a JSON object, or {} for a connection that has none. Encrypted at rest and never returned by the API.",
       "title": "Credentials"
     },
     {

@@ -20,6 +20,12 @@ export interface TableFoldedValue {
   title: string;
   content: React.ReactNode;
   isTitleShown?: boolean | undefined;
+  /*
+   * As wide as the column is without it, however long its words are: a
+   * column that folds before the others (Column.foldsFirst) takes no room
+   * from them here either.
+   */
+  isWidthTheColumns?: boolean | undefined;
 }
 
 /*
@@ -127,7 +133,19 @@ export const TABLE_VALUE_LOADING_ATTRIBUTE: string = "data-table-loading";
  * words wrap rather than widen the column it is folded into.
  */
 export const TABLE_FOLDED_VALUE_CLASS_NAME: string =
-  "min-w-0 whitespace-normal text-gray-500 [&:has(>div>[data-testid=table-empty-value]:only-child)]:hidden [&:has(>div:empty)]:hidden [&:has(>div>[data-table-loading]:only-child)]:hidden";
+  "whitespace-normal text-gray-500 [&:has(>div>[data-testid=table-empty-value]:only-child)]:hidden [&:has(>div:empty)]:hidden [&:has(>div>[data-table-loading]:only-child)]:hidden";
+
+/*
+ * A value that never widens the column it is folded into
+ * (TableFoldedValue.isWidthTheColumns). Its words count for nothing in the
+ * column's width but 4rem, a short word: in German, where "Bestätigt" is a
+ * narrow pill, a name under it made the State column 43px wider and the
+ * alerts list scroll. They are a size smaller, so that most names still are
+ * one line under the narrowest of pills, and the box is a container, so a
+ * value may leave its decoration out there (AcknowledgedBy's picture).
+ */
+export const TABLE_FOLDED_VALUE_WIDTH_THE_COLUMNS_CLASS_NAME: string =
+  "min-w-[4rem] text-xs leading-6 [container-type:inline-size]";
 
 // The column's name shown before a value that does not say what it is.
 export const TABLE_FOLDED_VALUE_TITLE_CLASS_NAME: string =
@@ -217,7 +235,11 @@ const TableFoldedValues: FunctionComponent<ComponentProps> = (
         return (
           <div
             key={`${value.title}-${index}`}
-            className={TABLE_FOLDED_VALUE_CLASS_NAME}
+            className={`${TABLE_FOLDED_VALUE_CLASS_NAME} ${
+              value.isWidthTheColumns
+                ? TABLE_FOLDED_VALUE_WIDTH_THE_COLUMNS_CLASS_NAME
+                : "min-w-0"
+            }`}
             data-testid={TABLE_FOLDED_VALUE_TEST_ID}
             {...shrinkable}
           >

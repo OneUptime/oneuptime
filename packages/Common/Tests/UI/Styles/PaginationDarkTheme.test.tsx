@@ -65,6 +65,20 @@ const STATES: Array<[string, Partial<ComponentProps>]> = [
       hasMore: true,
     },
   ],
+  [
+    "when the count stopped at its cap",
+    { totalItemsCount: 10000, hasMore: true, isCountCapped: true },
+  ],
+  [
+    "when the list is read one page after another",
+    {
+      currentPageNumber: 4,
+      totalItemsCount: 41,
+      itemsOnCurrentPage: 10,
+      hasMore: true,
+      isSequential: true,
+    },
+  ],
 ];
 
 const COLOUR_NAMES: string =
@@ -263,6 +277,8 @@ describe("the pagination bar in the dark theme", () => {
       "bg-indigo-50",
       "text-indigo-700",
       "ring-indigo-200",
+      // Hovered: the chip opens "Go to page".
+      "hover:bg-indigo-100",
     ]) {
       expect(screen.getByTestId("pagination-page-12")).toHaveClass(token);
       expect(isRemappedForDarkTheme(token)).toBe(true);

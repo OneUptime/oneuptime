@@ -1,29 +1,31 @@
 import { describe, expect, test } from "@jest/globals";
 import {
-  NETWORK_MAP_CLUSTER_CELL_SIZE,
-  NETWORK_MAP_COLORS,
-  NETWORK_MAP_LEGEND,
-  NetworkMapLegendEntry,
   NetworkMapMarker,
   NetworkMapSite,
   NetworkMapSiteInput,
   NetworkMapSitesResult,
-  NetworkMapStatusSummary,
   buildNetworkMapMarkers,
   countNetworkMapSitesInViewport,
+  describeNetworkMap,
   describeNetworkMapCoverage,
+  describeNetworkMapHealth,
   fitNetworkMapViewport,
-  networkMapClusterCellSize,
   NETWORK_MAP_MAX_SITES_CEILING,
   networkMapPoints,
-  networkMapStatusSummary,
   resolveNetworkMapMaxSites,
   toNetworkMapSites,
 } from "../../FeatureSet/Dashboard/src/Components/Dashboard/Components/NetworkMapWidgetData";
+import {
+  SITE_HEALTH_LEGEND,
+  SiteHealth,
+  SiteHealthLegendEntry,
+} from "../../FeatureSet/Dashboard/src/Components/NetworkSite/SiteHealth";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import {
+  MapBox,
   MapViewport,
   WORLD_VIEWPORT,
+  mapScale,
   zoomOfViewport,
 } from "../../FeatureSet/Dashboard/src/Components/NetworkSite/Geo/GeoViewport";
 import {
@@ -67,6 +69,7 @@ const input: MakeInput = (
     statusColor: "#10b981",
     statusPriority: 1,
     isOperational: true,
+    isOffline: false,
     ...overrides,
   };
 };
@@ -85,7 +88,7 @@ const site: MakeSite = (
     statusName: "Operational",
     statusColor: null,
     statusPriority: 1,
-    isOperational: true,
+    health: "operational",
     ...overrides,
   };
 };
@@ -94,17 +97,31 @@ function narrow(rows: Array<NetworkMapSiteInput>): NetworkMapSitesResult {
   return toNetworkMapSites(rows);
 }
 
+// The markers of the whole world, one screen unit to a unit of it.
 function markers(
   sites: Array<NetworkMapSite>,
   showLabels: boolean = true,
-  cellSize: number = NETWORK_MAP_CLUSTER_CELL_SIZE,
-  zoom: number = 1,
+  scale: number = 1,
 ): Array<NetworkMapMarker> {
   return buildNetworkMapMarkers({
     sites: sites,
-    cellSize: cellSize,
+    viewport: WORLD_VIEWPORT,
+    scale: scale,
     showLabels: showLabels,
-    zoom: zoom,
+  });
+}
+
+// The markers as a widget of this size draws them: fitted to its sites.
+function widgetMarkers(
+  sites: Array<NetworkMapSite>,
+  box: MapBox,
+): Array<NetworkMapMarker> {
+  const viewport: MapViewport = fitNetworkMapViewport(sites, box);
+  return buildNetworkMapMarkers({
+    sites: sites,
+    viewport: viewport,
+    scale: mapScale(viewport, box),
+    showLabels: true,
   });
 }
 
@@ -125,7 +142,7 @@ describe("toNetworkMapSites", () => {
         statusName: "Operational",
         statusColor: "#10b981",
         statusPriority: 1,
-        isOperational: true,
+        health: "operational",
       },
     ]);
   });
@@ -227,24 +244,35 @@ describe("toNetworkMapSites", () => {
   });
 
   /*
-   * isOperational is TRI-state. A site that has never been rolled up has no
-   * verdict at all, and collapsing that to `false` would paint a brand new
-   * estate entirely red.
+   * A site that has never been rolled up has no verdict at all, and
+   * collapsing that to "offline" would paint a brand new estate entirely
+   * red. An offline status and a degraded one are not the same either.
    */
-  test("keeps isOperational tri-state rather than collapsing unknown to false", () => {
+  test("tells offline, degraded and no status apart", () => {
     const result: NetworkMapSitesResult = narrow([
-      input({ id: "a", isOperational: true }),
-      input({ id: "b", isOperational: false }),
-      input({ id: "c", isOperational: undefined }),
-      input({ id: "d", isOperational: null }),
-      input({ id: "e", isOperational: "true" as unknown as boolean }),
+      input({ id: "a", isOperational: true, isOffline: false }),
+      input({ id: "b", isOperational: false, isOffline: true }),
+      input({ id: "c", isOperational: false, isOffline: false }),
+      input({ id: "d", isOperational: undefined, isOffline: undefined }),
+      input({ id: "e", isOperational: null, isOffline: null }),
+      input({ id: "f", isOperational: "true" as unknown as boolean }),
+      // From a server that does not say which status is offline.
+      input({ id: "g", isOperational: false, isOffline: undefined }),
     ]);
 
     expect(
-      result.sites.map((s: NetworkMapSite): boolean | null => {
-        return s.isOperational;
+      result.sites.map((s: NetworkMapSite): SiteHealth => {
+        return s.health;
       }),
-    ).toEqual([true, false, null, null, null]);
+    ).toEqual([
+      "operational",
+      "offline",
+      "degraded",
+      "none",
+      "none",
+      "none",
+      "offline",
+    ]);
   });
 
   test("defaults a missing or non-finite status priority to zero", () => {
@@ -324,126 +352,87 @@ describe("buildNetworkMapMarkers", () => {
   });
 
   /*
-   * A smaller cell splits a lump apart. This is what makes the widget's
-   * viewport-scaled cell size mean something rather than being decoration.
+   * What shares a marker is a distance on the screen: a widget framed to one
+   * country tells apart the towns that a world map puts on one marker.
    */
-  test("a smaller cell size separates sites a larger one merged", () => {
+  test("sites near each other come apart as the frame closes in on them", () => {
+    // Paris and Brussels.
     const nearby: Array<NetworkMapSite> = [
-      site({ id: "a", latitude: 51.5, longitude: -0.12 }),
-      site({ id: "b", latitude: 51.9, longitude: -0.6 }),
+      site({ id: "a", latitude: 48.85, longitude: 2.35 }),
+      site({ id: "b", latitude: 50.85, longitude: 4.35 }),
     ];
 
-    expect(markers(nearby, true, 28)).toHaveLength(1);
-    expect(markers(nearby, true, 0.05)).toHaveLength(2);
+    expect(markers(nearby)).toHaveLength(1);
+    expect(markers(nearby, true, 20)).toHaveLength(2);
+    expect(widgetMarkers(nearby, { width: 400, height: 260 })).toHaveLength(2);
   });
 
   /*
-   * An outage must never hide inside a calm cluster. Red beats everything.
+   * The rule itself is pinned in SiteHealth.test.ts, with the full map's:
+   * these hold the widget to it. An outage must never hide inside a calm
+   * cluster, and a site nothing has polled yet must never look like one
+   * (#22003).
    */
-  test("colors a cluster red when any member is down, however many are up", () => {
-    const result: Array<NetworkMapMarker> = markers([
-      site({ id: "a", isOperational: true }),
-      site({ id: "b", isOperational: true, latitude: 51.51 }),
-      site({ id: "c", isOperational: false, latitude: 51.52 }),
-    ]);
+  test("colors a cluster by the worst of the sites that have a status", () => {
+    const clusterOf: (healths: Array<SiteHealth>) => NetworkMapMarker = (
+      healths: Array<SiteHealth>,
+    ): NetworkMapMarker => {
+      const result: Array<NetworkMapMarker> = markers(
+        healths.map((health: SiteHealth, index: number): NetworkMapSite => {
+          return site({
+            id: `site-${index}`,
+            latitude: 51.5 + index * 0.01,
+            health: health,
+          });
+        }),
+      );
+      expect(result).toHaveLength(1);
+      return result[0]!;
+    };
 
-    expect(result).toHaveLength(1);
-    expect(result[0]?.colorKey).toBe("down");
-    expect(result[0]?.color).toBe(NETWORK_MAP_COLORS.down);
-  });
-
-  test("colors a wholly healthy cluster green", () => {
-    const result: Array<NetworkMapMarker> = markers([
-      site({ id: "a", isOperational: true }),
-      site({ id: "b", isOperational: true, latitude: 51.51 }),
-    ]);
-
-    expect(result[0]?.colorKey).toBe("ok");
-  });
-
-  test("colors a cluster gray when no member carries any status at all", () => {
-    const result: Array<NetworkMapMarker> = markers([
-      site({ id: "a", isOperational: null, statusPriority: 0 }),
-      site({
-        id: "b",
-        isOperational: null,
-        statusPriority: 0,
-        latitude: 51.51,
-      }),
-    ]);
-
-    expect(result[0]?.colorKey).toBe("none");
-    expect(result[0]?.color).toBe(NETWORK_MAP_COLORS.none);
-  });
-
-  test("colors a partly-known cluster amber", () => {
-    const result: Array<NetworkMapMarker> = markers([
-      site({ id: "a", isOperational: true }),
-      site({
-        id: "b",
-        isOperational: null,
-        statusPriority: 0,
-        latitude: 51.51,
-      }),
-    ]);
-
-    expect(result[0]?.colorKey).toBe("mixed");
-    expect(result[0]?.color).toBe(NETWORK_MAP_COLORS.mixed);
+    expect(clusterOf(["operational", "operational"]).health).toBe(
+      "operational",
+    );
+    expect(clusterOf(["operational", "none", "none"]).health).toBe(
+      "operational",
+    );
+    expect(clusterOf(["operational", "degraded", "none"]).health).toBe(
+      "degraded",
+    );
+    expect(clusterOf(["operational", "degraded", "offline"]).health).toBe(
+      "offline",
+    );
+    expect(clusterOf(["none", "none"]).health).toBe("none");
   });
 
   /*
    * The legend under the map is only true if every marker obeys it. A
    * project can color its statuses anything, so painting one site's own hex
    * would make the same status one color alone, another inside a cluster,
-   * and a third on the Network Map page — which has always used this
-   * palette.
+   * and a third on the Network Map page. A marker carries its health and
+   * nothing else to be colored by.
    */
-  test("paints the palette, never the project's own status color", () => {
-    const single: Array<NetworkMapMarker> = markers([
-      site({ statusColor: "#7c3aed", isOperational: true }),
-    ]);
-
-    expect(single[0]?.colorKey).toBe("ok");
-    expect(single[0]?.color).toBe(NETWORK_MAP_COLORS.ok);
-
-    const clustered: Array<NetworkMapMarker> = markers([
-      site({ id: "a", statusColor: "#7c3aed", isOperational: true }),
-      site({
-        id: "b",
-        statusColor: "#0ea5e9",
-        isOperational: true,
-        latitude: 51.51,
-      }),
-    ]);
-
-    expect(clustered[0]?.count).toBe(2);
-    expect(clustered[0]?.color).toBe(NETWORK_MAP_COLORS.ok);
-  });
-
-  /*
-   * Every marker's color must be one the legend names, whatever the sites
-   * under it are colored.
-   */
-  test("every marker color is one the legend accounts for", () => {
-    const palette: Array<string> = Object.values(NETWORK_MAP_COLORS);
+  test("a marker is only ever a health the legend names", () => {
+    const named: Array<SiteHealth> = SITE_HEALTH_LEGEND.map(
+      (entry: SiteHealthLegendEntry): SiteHealth => {
+        return entry.health;
+      },
+    );
     const result: Array<NetworkMapMarker> = markers([
-      site({ id: "a", statusColor: "#7c3aed", isOperational: true }),
+      site({ id: "a", statusColor: "#7c3aed" }),
       site({
         id: "b",
         statusColor: "#123456",
-        isOperational: false,
+        health: "offline",
         latitude: 40,
       }),
-      site({
-        id: "c",
-        statusColor: "#abcdef",
-        isOperational: null,
-        latitude: 20,
-      }),
+      site({ id: "c", statusColor: "#abcdef", health: "none", latitude: 20 }),
     ]);
 
+    expect(result).toHaveLength(3);
     for (const marker of result) {
-      expect(palette).toContain(marker.color);
+      expect(named).toContain(marker.health);
+      expect(Object.values(marker)).not.toContain("#7c3aed");
     }
   });
 
@@ -461,34 +450,51 @@ describe("buildNetworkMapMarkers", () => {
   });
 
   /*
-   * Eight sites crowded into one small city: far enough apart at this cell
-   * size to stay separate markers, and far too close for eight names to sit
-   * side by side under them. Every one of them keeps its name — the ones
-   * that cannot fit against their marker are pushed off it and threaded
-   * back rather than dropped.
+   * Nine sites a short drive apart: far enough on this map to be a marker
+   * each, and far too close for nine names to sit side by side under them.
+   * One that does not fit against its marker is pushed off it and threaded
+   * back, as far as its thread runs clear. Nobody can zoom a widget in to see
+   * whose a thread through another marker is: such a name stays off, and the
+   * marker says it when it is pointed at (#22004).
    */
+  const CROWDED_SCALE: number = 14;
   function crowdedCity(): Array<NetworkMapSite> {
     return Array.from(
-      { length: 8 },
+      { length: 9 },
       (_unused: unknown, index: number): NetworkMapSite => {
         return site({
           id: `site-${index}`,
-          name: `A Fairly Long Site Name ${index}`,
-          latitude: 51.5 + index * 0.35,
-          longitude: -0.12 + index * 0.35,
+          name: `A Fairly Long Name ${index}`,
+          latitude: 51.5 + Math.floor(index / 3) * 0.7,
+          longitude: -0.12 + (index % 3) * 0.8,
         });
       },
     );
   }
 
-  test("keeps every name on a crowded map by pushing the ones that do not fit", () => {
-    const result: Array<NetworkMapMarker> = markers(crowdedCity(), true, 0.5);
+  test("pushes a name that does not fit where its thread runs clear, and leaves it off elsewhere", () => {
+    const result: Array<NetworkMapMarker> = markers(
+      crowdedCity(),
+      true,
+      CROWDED_SCALE,
+    );
 
-    expect(result.length).toBe(8);
-    for (const marker of result) {
-      expect(marker.label).not.toBe("");
-      expect(marker.labelPlacement).not.toBeNull();
-    }
+    expect(result.length).toBe(9);
+    expect(
+      result.filter((marker: NetworkMapMarker): boolean => {
+        return marker.labelPlacement === null;
+      }),
+    ).toHaveLength(1);
+    // Named on the map or not, each still has the name its card says.
+    expect(
+      result.map((marker: NetworkMapMarker): string | undefined => {
+        return marker.sites[0]?.name;
+      }),
+    ).toEqual(
+      crowdedCity().map((crowded: NetworkMapSite): string => {
+        return crowded.name;
+      }),
+    );
 
     // Some of these cannot possibly have fitted where they wanted to.
     const pushed: Array<NetworkMapMarker> = result.filter(
@@ -499,69 +505,57 @@ describe("buildNetworkMapMarkers", () => {
     expect(pushed.length).toBeGreaterThan(0);
     // And exactly those carry the thread that explains where they belong.
     for (const marker of result) {
-      expect(marker.labelPlacement?.leaderLine === null).toBe(
-        marker.labelPlacement?.push === 0,
+      expect(Boolean(marker.labelPlacement?.leaderLine)).toBe(
+        pushed.includes(marker),
       );
     }
   });
 
   /*
    * Zoom genuinely separates markers that are apart in the world, so the
-   * names walk back in against them and the threads go away. This is what
-   * keeps a busy frame from being a permanent scattering of labels.
+   * names walk back in against them, the threads go away and none stays off.
+   * This is what keeps a busy frame from being a permanent scattering of
+   * labels.
    */
   test("names settle back against their markers as the frame zooms in", () => {
     const crowded: Array<NetworkMapSite> = crowdedCity();
 
-    const countPushed: (zoom: number) => number = (zoom: number): number => {
-      return markers(crowded, true, 0.5, zoom).filter(
+    const countPushed: (scale: number) => number = (scale: number): number => {
+      return markers(crowded, true, scale).filter(
         (marker: NetworkMapMarker): boolean => {
           return (marker.labelPlacement?.push ?? 0) > 0;
         },
       ).length;
     };
 
-    /*
-     * These eight sit on a diagonal about 15 screen units apart at zoom 12,
-     * which a long label box still collides with — so the check uses a frame
-     * tight enough to actually separate them. MAX_ZOOM is 64.
-     */
-    expect(countPushed(1)).toBeGreaterThan(0);
-    expect(countPushed(40)).toBe(0);
+    expect(countPushed(CROWDED_SCALE)).toBeGreaterThan(0);
+    expect(countPushed(CROWDED_SCALE * 5)).toBe(0);
+    expect(
+      nameBounds(markers(crowded, true, CROWDED_SCALE * 5), CROWDED_SCALE * 5),
+    ).toHaveLength(9);
   });
+
+  // The room each name the widget draws takes, in screen units.
+  function nameBounds(
+    drawn: Array<NetworkMapMarker>,
+    scale: number,
+  ): Array<LabelBounds> {
+    return drawn.flatMap((marker: NetworkMapMarker): Array<LabelBounds> => {
+      return marker.labelPlacement
+        ? [labelBounds(marker, scale, marker.labelPlacement)]
+        : [];
+    });
+  }
 
   /*
    * A name is never printed on top of another one, however crowded the
    * frame: an overlapped label is unreadable AND it hides its neighbour.
    */
   test("no two names the widget draws overlap", () => {
-    const result: Array<NetworkMapMarker> = markers(crowdedCity(), true, 0.5);
-
-    const boxes: Array<LabelBounds> = [];
-    for (const marker of result) {
-      if (!marker.labelPlacement) {
-        continue;
-      }
-      boxes.push(
-        labelBounds(
-          {
-            key: marker.key,
-            x: marker.x,
-            y: marker.y,
-            ids: marker.ids,
-            count: marker.count,
-            screenRadius: marker.screenRadius,
-            colorKey: marker.colorKey,
-            isContainer: false,
-            isApproximate: false,
-            label: marker.label,
-            tooltip: marker.tooltip,
-          },
-          1,
-          marker.labelPlacement,
-        ),
-      );
-    }
+    const boxes: Array<LabelBounds> = nameBounds(
+      markers(crowdedCity(), true, CROWDED_SCALE),
+      CROWDED_SCALE,
+    );
 
     expect(boxes.length).toBe(8);
     for (let a: number = 0; a < boxes.length; a++) {
@@ -576,6 +570,72 @@ describe("buildNetworkMapMarkers", () => {
         ).toBe(true);
       }
     }
+  });
+
+  /*
+   * Nobody can pan a widget: a name its edge cuts off could never be read.
+   * A row of stores from one side of the frame to the other is the case that
+   * used to run out of it (#22004).
+   */
+  test.each([
+    ["as it is added", { width: 640, height: 300 }],
+    ["small and square", { width: 240, height: 240 }],
+    ["wide and low", { width: 900, height: 160 }],
+  ])("no name leaves a widget %s", (_name: string, box: MapBox): void => {
+    const stores: Array<NetworkMapSite> = [
+      site({ id: "a", name: "Fulfilment North", longitude: -5 }),
+      site({ id: "b", name: "Fulfilment South", latitude: 45, longitude: 2 }),
+      site({ id: "c", name: "Fulfilment East", latitude: 48, longitude: 16 }),
+      site({ id: "d", name: "Fulfilment West", latitude: 41, longitude: -8 }),
+    ];
+    const viewport: MapViewport = fitNetworkMapViewport(stores, box);
+    const scale: number = mapScale(viewport, box);
+    const bounds: Array<LabelBounds> = nameBounds(
+      widgetMarkers(stores, box),
+      scale,
+    );
+
+    expect(bounds.length).toBeGreaterThan(0);
+    for (const name of bounds) {
+      expect(name.left).toBeGreaterThanOrEqual(viewport.x * scale - 1e-6);
+      expect(name.top).toBeGreaterThanOrEqual(viewport.y * scale - 1e-6);
+      expect(name.right).toBeLessThanOrEqual(
+        (viewport.x + viewport.width) * scale + 1e-6,
+      );
+      expect(name.bottom).toBeLessThanOrEqual(
+        (viewport.y + viewport.height) * scale + 1e-6,
+      );
+    }
+  });
+
+  /*
+   * Two markers can fall into neighboring cells and still cover each other,
+   * and nobody can zoom the widget in to get at the one below.
+   */
+  test("markers that would cover each other are moved apart, each with its real spot", () => {
+    // Twelve sites in a town, and one just over the edge of their cell.
+    const town: Array<NetworkMapSite> = Array.from(
+      { length: 12 },
+      (_unused: unknown, index: number): NetworkMapSite => {
+        return site({ id: `town-${index}`, latitude: 0, longitude: -1.9 });
+      },
+    );
+    const result: Array<NetworkMapMarker> = markers([
+      ...town,
+      site({ id: "outside", latitude: 0, longitude: -1.1 }),
+    ]);
+    const [cluster, lone]: Array<NetworkMapMarker> = result;
+
+    expect(result).toHaveLength(2);
+    expect(cluster!.count).toBe(12);
+    expect(
+      Math.hypot(cluster!.x - lone!.x, cluster!.y - lone!.y),
+    ).toBeGreaterThanOrEqual(cluster!.screenRadius + lone!.screenRadius);
+    // The thread leads back to where the site is.
+    expect(lone!.needsLeaderLine).toBe(true);
+    const [x, y]: [number, number] = projectRobinson(0, -1.1);
+    expect(lone!.anchorX).toBeCloseTo(x, 6);
+    expect(lone!.anchorY).toBeCloseTo(y, 6);
   });
 
   test("gives a cluster no label, since it stands for more than one name", () => {
@@ -668,8 +728,73 @@ describe("buildNetworkMapMarkers", () => {
 
     const tooltip: string = markers(many)[0]?.tooltip as string;
 
-    expect(tooltip.startsWith("8 sites: ")).toBe(true);
-    expect(tooltip).toContain("+3 more");
+    expect(tooltip).toBe(
+      "8 sites · Operational · Site 0, Site 1, Site 2, Site 3, Site 4, +3 more",
+    );
+  });
+
+  test("says how many members have no status, and names the worst first", () => {
+    const [cluster]: Array<NetworkMapMarker> = markers([
+      site({ id: "a", name: "Leeds", latitude: 51.5 }),
+      site({ id: "b", name: "York", latitude: 51.501, health: "none" }),
+      site({ id: "c", name: "Hull", latitude: 51.502, health: "degraded" }),
+    ]);
+
+    expect(cluster?.tooltip).toBe(
+      "3 sites · 1 degraded · 1 operational · 1 with no status yet · Hull, Leeds, York",
+    );
+  });
+
+  /*
+   * What the marker's card and its list show: the status as the project
+   * named it, in the reader's words where it is a default one.
+   */
+  test("a marker carries its sites, worst first, each with its own status", () => {
+    const [cluster]: Array<NetworkMapMarker> = markers([
+      site({ id: "a", name: "Leeds", latitude: 51.5 }),
+      site({
+        id: "b",
+        name: "Hull",
+        latitude: 51.501,
+        health: "degraded",
+        statusName: "Impaired WAN",
+        siteType: "",
+      }),
+      site({
+        id: "c",
+        name: "York",
+        latitude: 51.502,
+        health: "offline",
+        statusName: "Offline",
+        siteType: "Store",
+      }),
+    ]);
+
+    expect(cluster?.sites).toEqual([
+      {
+        id: "c",
+        name: "York",
+        health: "offline",
+        status: "Offline",
+        detail: "Store",
+      },
+      {
+        id: "b",
+        name: "Hull",
+        health: "degraded",
+        status: "Impaired WAN",
+        detail: "",
+      },
+      {
+        id: "a",
+        name: "Leeds",
+        health: "operational",
+        status: "Operational",
+        detail: "Region",
+      },
+    ]);
+    // The order of the list is not the order the cluster is keyed by.
+    expect(cluster?.key).toBe("a");
   });
 
   /*
@@ -802,45 +927,43 @@ describe("buildNetworkMapMarkers", () => {
   });
 });
 
-// -- networkMapStatusSummary -----------------------------------------------
+// -- describeNetworkMapHealth, describeNetworkMap ----------------------------
 
-describe("networkMapStatusSummary", () => {
-  test("counts nothing for no sites", () => {
-    expect(networkMapStatusSummary([])).toEqual({
-      total: 0,
-      operational: 0,
-      down: 0,
-      unknown: 0,
+describe("the words over the map", () => {
+  const estate: (healths: Array<SiteHealth>) => Array<NetworkMapSite> = (
+    healths: Array<SiteHealth>,
+  ): Array<NetworkMapSite> => {
+    return healths.map((health: SiteHealth, index: number): NetworkMapSite => {
+      return site({ id: `site-${index}`, health: health });
     });
+  };
+
+  test("a healthy network is only counted", () => {
+    expect(describeNetworkMapHealth([])).toBe("0 sites");
+    expect(describeNetworkMapHealth(estate(["operational"]))).toBe("1 site");
+    // Two that nothing has polled yet are no trouble.
+    expect(
+      describeNetworkMapHealth(estate(["operational", "none", "none"])),
+    ).toBe("3 sites");
   });
 
-  test("splits sites across operational, down and unknown", () => {
-    const summary: NetworkMapStatusSummary = networkMapStatusSummary([
-      site({ id: "a", isOperational: true }),
-      site({ id: "b", isOperational: true }),
-      site({ id: "c", isOperational: false }),
-      site({ id: "d", isOperational: null }),
-    ]);
-
-    expect(summary).toEqual({
-      total: 4,
-      operational: 2,
-      down: 1,
-      unknown: 1,
-    });
+  test("what is wrong comes first, offline and degraded apart", () => {
+    expect(
+      describeNetworkMapHealth(
+        estate(["operational", "degraded", "offline", "degraded", "none"]),
+      ),
+    ).toBe("1 offline · 2 degraded");
+    expect(describeNetworkMapHealth(estate(["offline", "offline"]))).toBe(
+      "2 offline",
+    );
   });
 
-  test("the three buckets always add up to the total", () => {
-    const sites: Array<NetworkMapSite> = [
-      site({ id: "a", isOperational: true }),
-      site({ id: "b", isOperational: false }),
-      site({ id: "c", isOperational: null }),
-      site({ id: "d", isOperational: false }),
-    ];
-    const summary: NetworkMapStatusSummary = networkMapStatusSummary(sites);
-
-    expect(summary.operational + summary.down + summary.unknown).toBe(
-      summary.total,
+  test("a screen reader is told how all of the sites are", () => {
+    expect(describeNetworkMap(estate(["operational", "offline", "none"]))).toBe(
+      "World map of 3 network sites: 1 offline · 1 operational · 1 with no status yet",
+    );
+    expect(describeNetworkMap(estate(["operational"]))).toBe(
+      "World map of 1 network site: Operational",
     );
   });
 });
@@ -983,6 +1106,82 @@ describe("fitNetworkMapViewport", () => {
     );
   });
 
+  test("takes the shape of the widget, so no part of it is empty", () => {
+    const sites: Array<NetworkMapSite> = [
+      site({ id: "a", latitude: 51.5, longitude: -0.12 }),
+      site({ id: "b", latitude: 53.48, longitude: -2.24 }),
+    ];
+    for (const box of [
+      { width: 640, height: 300 },
+      { width: 240, height: 420 },
+    ]) {
+      const viewport: MapViewport = fitNetworkMapViewport(sites, box);
+      expect(viewport.width / viewport.height).toBeCloseTo(
+        box.width / box.height,
+        6,
+      );
+      expect(countNetworkMapSitesInViewport(sites, viewport)).toBe(2);
+    }
+  });
+
+  /*
+   * Nobody can pan a widget to the rest of a marker. The stores of two cities
+   * at the edges of the frame, and a third that pushes one of them outwards.
+   */
+  test.each([
+    { width: 220, height: 160 },
+    { width: 300, height: 200 },
+    { width: 200, height: 420 },
+    { width: 640, height: 300 },
+  ])(
+    "shows every marker whole in a widget of $width by $height",
+    (box: MapBox) => {
+      const cities: Array<[string, number, number, number]> = [
+        ["Seattle", 47.6, -122.3, 9],
+        ["Boise", 43.6, -116.2, 14],
+        ["Denver", 39.7, -105, 3],
+        ["Rotterdam", 51.9, 4.5, 11],
+      ];
+      const sites: Array<NetworkMapSite> = cities.flatMap(
+        ([city, latitude, longitude, stores]: [
+          string,
+          number,
+          number,
+          number,
+        ]): Array<NetworkMapSite> => {
+          return Array.from(
+            { length: stores },
+            (_unused: unknown, index: number): NetworkMapSite => {
+              return site({
+                id: `${city}-${index}`,
+                latitude: latitude + index * 0.01,
+                longitude: longitude,
+              });
+            },
+          );
+        },
+      );
+      const viewport: MapViewport = fitNetworkMapViewport(sites, box);
+      const scale: number = mapScale(viewport, box);
+
+      const cut: Array<string> = widgetMarkers(sites, box)
+        .filter((marker: NetworkMapMarker): boolean => {
+          const radius: number = marker.screenRadius / scale;
+          return (
+            marker.x - radius < viewport.x ||
+            marker.x + radius > viewport.x + viewport.width ||
+            marker.y - radius < viewport.y ||
+            marker.y + radius > viewport.y + viewport.height
+          );
+        })
+        .map((marker: NetworkMapMarker): string => {
+          return marker.key;
+        });
+
+      expect(cut).toEqual([]);
+    },
+  );
+
   test("frames every site it was given", () => {
     const sites: Array<NetworkMapSite> = [
       site({ id: "a", latitude: 51.5, longitude: -0.12 }),
@@ -1109,57 +1308,5 @@ describe("resolveNetworkMapMaxSites", () => {
     expect(NETWORK_MAP_MAX_SITES_CEILING + 1).toBeLessThanOrEqual(
       LIMIT_PER_PROJECT,
     );
-  });
-});
-
-describe("networkMapClusterCellSize", () => {
-  /*
-   * The cell is a constant distance ON SCREEN, so it covers less and less of
-   * the world as the map zooms in — which is what lets a lump of nearby
-   * sites come apart instead of staying one blob at every zoom.
-   */
-  test("shrinks in world units as the frame zooms in", () => {
-    const world: number = networkMapClusterCellSize(WORLD_VIEWPORT);
-    const zoomed: number = networkMapClusterCellSize({
-      x: 0,
-      y: 0,
-      width: WORLD_VIEWPORT.width / 4,
-      height: WORLD_VIEWPORT.height / 4,
-    });
-
-    expect(world).toBeCloseTo(NETWORK_MAP_CLUSTER_CELL_SIZE, 6);
-    expect(zoomed).toBeLessThan(world);
-    expect(zoomed).toBeCloseTo(NETWORK_MAP_CLUSTER_CELL_SIZE / 4, 6);
-  });
-});
-
-// -- palette and legend ----------------------------------------------------
-
-describe("NETWORK_MAP_LEGEND", () => {
-  test("names every color the markers can be painted", () => {
-    expect(
-      NETWORK_MAP_LEGEND.map((entry: NetworkMapLegendEntry): string => {
-        return entry.key;
-      }).sort(),
-    ).toEqual(Object.keys(NETWORK_MAP_COLORS).sort());
-  });
-
-  test("uses the same hex for a key as the markers do", () => {
-    for (const entry of NETWORK_MAP_LEGEND) {
-      expect(entry.color).toBe(NETWORK_MAP_COLORS[entry.key]);
-      expect(entry.label.trim().length).toBeGreaterThan(0);
-    }
-  });
-
-  /*
-   * A reader scans a legend for trouble. Healthy first, then the two
-   * degrees of "look at me", then the absence of data.
-   */
-  test("orders the legend healthy-first", () => {
-    expect(
-      NETWORK_MAP_LEGEND.map((entry: NetworkMapLegendEntry): string => {
-        return entry.key;
-      }),
-    ).toEqual(["ok", "mixed", "down", "none"]);
   });
 });

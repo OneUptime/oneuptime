@@ -281,7 +281,7 @@
       "En cas de panne",
       "Si aucune réponse n'arrive, ou si la réponse est une erreur, OneUptime ouvre un incident (Incident critique). Un changement de statut nécessite l'accord des deux sondes connectées.",
       "Qui est prévenu",
-      "La politique d'astreinte « Politique d'astreinte par défaut » alerte Ada Lovelace pour chaque nouvel incident et chaque nouvelle alerte. Vous êtes propriétaire de ce moniteur, vous recevez donc un e-mail lorsque son statut change.",
+      "La politique d'astreinte « Politique d'astreinte par défaut » alerte Ada Lovelace pour chaque nouvel incident et chaque nouvelle alerte. Vous êtes propriétaire de ce moniteur, mais Statut du moniteur modifié est désactivé dans vos paramètres de notification, vous ne recevez donc pas d'e-mail lorsque son statut change.",
       "Testé",
       "Ada Lovelace l'a pris en compte par e-mail après 14 secondes.",
       "Prochaines étapes",
@@ -302,7 +302,7 @@
       "link: Retour à la configuration"
     ],
     "width": 784,
-    "height": 694
+    "height": 714
   },
   "paging-reach-you": {
     "text": [

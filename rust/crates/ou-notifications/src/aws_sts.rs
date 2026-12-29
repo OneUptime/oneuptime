@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::CacheBackend;
-use ou_http_kit::trusting_process_roots;
+use ou_http_kit::{aws_home_region, is_aws_role_arn, trusting_process_roots};
 use ou_runtime::job_places::WaitsOutside;
 use parking_lot::Mutex;
 use rand::RngCore;
@@ -204,31 +204,7 @@ pub fn normalize_trusted_principal_arn(raw: &str) -> String {
 /// Validates an AWS IAM role ARN (`arn:aws(-cn|-us-gov)?:iam::<12 digits>:role/<name>`),
 /// matching Node's `Common/Types/Cloud/AwsRoleArn.ts`.
 pub fn is_valid_aws_iam_role_arn(raw: &str) -> bool {
-    let trimmed = raw.trim();
-    let parts: Vec<&str> = trimmed.split(':').collect();
-    if parts.len() != 6 {
-        return false;
-    }
-    let [arn, partition, service, region, account, resource] =
-        [parts[0], parts[1], parts[2], parts[3], parts[4], parts[5]];
-    if arn != "arn"
-        || !matches!(partition, "aws" | "aws-cn" | "aws-us-gov")
-        || service != "iam"
-        || !region.is_empty()
-        || account.len() != 12
-        || !account.bytes().all(|b| b.is_ascii_digit())
-    {
-        return false;
-    }
-    let Some(name_and_path) = resource.strip_prefix("role/") else {
-        return false;
-    };
-    if name_and_path.is_empty() || resource.len() > 517 || resource.ends_with('/') {
-        return false;
-    }
-    name_and_path
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b"+=,.@_-/".contains(&b))
+    is_aws_role_arn(raw.trim())
 }
 
 /// Extracts the 12-digit AWS account ID from a valid IAM role ARN.
@@ -238,18 +214,6 @@ pub fn aws_role_arn_account(raw: &str) -> Option<&str> {
         return None;
     }
     trimmed.split(':').nth(4)
-}
-
-/// Computes the STS partition home region (`us-east-1`, `us-gov-west-1`, `cn-north-1`).
-pub fn sts_home_region(region: &str) -> &'static str {
-    let clean = region.trim().to_ascii_lowercase();
-    if clean.starts_with("cn-") {
-        "cn-north-1"
-    } else if clean.starts_with("us-gov-") {
-        "us-gov-west-1"
-    } else {
-        "us-east-1"
-    }
 }
 
 /// Computes the STS endpoint host for `region`.
@@ -606,7 +570,7 @@ impl AwsStsClient {
             .chain
             .region()
             .unwrap_or_else(|| "us-east-1".to_owned());
-        sts_home_region(&region)
+        aws_home_region(&region)
     }
 
     fn identity_sts_region(&self, source: RoleIdentitySource) -> &'static str {
@@ -658,7 +622,7 @@ impl AwsStsClient {
 
     /// Forgets the server's own credentials of `access_key_id`, which AWS does not take any more.
     /// Whether there can be others.
-    pub(crate) fn forget_server_credentials(&self, access_key_id: &str) -> bool {
+    pub fn forget_server_credentials(&self, access_key_id: &str) -> bool {
         self.chain.forget(access_key_id)
     }
 
@@ -963,7 +927,7 @@ impl AwsStsClient {
                 }
             })?;
 
-        let sts_region = sts_home_region(&region);
+        let sts_region = aws_home_region(&region);
         let role_session_name = role_session_name_for(config_id);
 
         // 4. Confused-deputy `#10405` ExternalId probe (unless a passing verdict holds and !checks_afresh).
@@ -1108,9 +1072,6 @@ mod aws_sts_unit_tests {
             normalize_trusted_principal_arn("arn:aws:iam::111122223333:role/OneUptimeServer"),
             "arn:aws:iam::111122223333:root"
         );
-        assert_eq!(sts_home_region("eu-west-1"), "us-east-1");
-        assert_eq!(sts_home_region("us-gov-east-1"), "us-gov-west-1");
-        assert_eq!(sts_home_region("cn-northwest-1"), "cn-north-1");
         assert_eq!(role_session_name_for("cfg-12_34!"), "OneUptime-cfg1234");
     }
 

@@ -13,6 +13,7 @@ import {
   fireEvent,
   render,
   screen,
+  within,
 } from "@testing-library/react";
 import fs from "fs";
 import { createInstance, i18n } from "i18next";
@@ -135,7 +136,12 @@ const off: SelfMonitoringStatus = {
   services: [],
   isEnvironmentEndpointSet: false,
   isTelemetryIngestionDisabled: false,
-  heartbeat: { host: null, lastSentAt: null, lastAnswered: null },
+  heartbeat: {
+    host: null,
+    lastSentAt: null,
+    lastAnswered: null,
+    lastStatusCode: null,
+  },
 };
 
 const on: (extra?: Partial<SelfMonitoringStatus>) => SelfMonitoringStatus = (
@@ -479,19 +485,32 @@ describe("the heartbeat to someone outside", () => {
     expect(opened).toEqual([[SELF_MONITORING_GUIDE, "_blank"]]);
   });
 
+  /*
+   * A OneUptime project that requires a secret answers 401 without one
+   * (#16330): what it answered and what to set, not "Not Answered".
+   */
   test.each([
-    [true, SelfMonitoringCopy.heartbeatAnswered],
-    [false, SelfMonitoringCopy.heartbeatNotAnswered],
-    [null, SelfMonitoringCopy.heartbeatNoneSentYet],
-  ] as Array<[boolean | null, string]>)(
-    "set up, last answered %s: %s",
-    async (lastAnswered: boolean | null, pill: string) => {
+    [true, 200, "Answered", false],
+    [false, 401, "Answered 401", true],
+    [false, 403, "Answered 403", true],
+    [false, 404, "Answered 404", false],
+    [false, null, "Not Answered", false],
+    [null, null, "None Sent Yet", false],
+  ] as Array<[boolean | null, number | null, string, boolean]>)(
+    "set up, last answered %s with %s: %s",
+    async (
+      lastAnswered: boolean | null,
+      lastStatusCode: number | null,
+      pill: string,
+      needsSecret: boolean,
+    ) => {
       mockFetch.mockResolvedValue({
         ...off,
         heartbeat: {
           host: "oneuptime.com",
           lastSentAt: lastAnswered === null ? null : "2026-12-04T10:00:00.000Z",
           lastAnswered,
+          lastStatusCode,
         },
       });
       await renderPage();
@@ -501,7 +520,10 @@ describe("the heartbeat to someone outside", () => {
       );
 
       expect(heartbeat).toHaveTextContent("Heartbeats go to oneuptime.com.");
-      expect(heartbeat).toHaveTextContent(pill);
+      expect(within(heartbeat).getByText(pill)).toBeInTheDocument();
+      expect(heartbeat.textContent?.includes("SELF_HEARTBEAT_SECRET")).toBe(
+        needsSecret,
+      );
     },
   );
 });

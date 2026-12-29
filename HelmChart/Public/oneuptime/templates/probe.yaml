@@ -15,6 +15,11 @@
 {{- $probeKedaActive := and (not $val.disableAutoscaler) $.Values.keda.enabled (and $val.keda $val.keda.enabled) }}
 {{- /* Under platform.preset, the preset's in place of the probe's own (_security-context.tpl). */}}
 {{- $probeContainerSecurityContext := ternary (include "oneuptime.securityContext.presetContainer" $ | fromYaml) (deepCopy (default (dict) $.Values.probeContainerSecurityContext)) (ne (include "oneuptime.platformPreset" $) "") }}
+{{- /* An image from before release 19 starts as root, and changes users with five more than the chart's two. */}}
+{{- $probeRunsNodeJs := include "oneuptime.imageRunsNodeJs" (include "oneuptime.image" (dict "Values" $.Values "ServiceName" "probe")) }}
+{{- if and $probeRunsNodeJs (eq (join " " (($probeContainerSecurityContext.capabilities | default dict).add | default list)) "NET_BIND_SERVICE NET_RAW") }}
+{{- $_ := set $probeContainerSecurityContext.capabilities "add" (list "CHOWN" "DAC_OVERRIDE" "KILL" "NET_BIND_SERVICE" "NET_RAW" "SETGID" "SETUID") }}
+{{- end }}
 {{- if $.Values.containerSecurityContext }}
 {{- $probeContainerSecurityContext = mergeOverwrite $probeContainerSecurityContext $.Values.containerSecurityContext }}
 {{- if hasKey $.Values.containerSecurityContext "seccompProfile" }}
@@ -26,6 +31,10 @@
 {{- if hasKey $val.containerSecurityContext "seccompProfile" }}
 {{- $_ := set $probeContainerSecurityContext "seccompProfile" (deepCopy $val.containerSecurityContext.seccompProfile) }}
 {{- end }}
+{{- end }}
+{{- /* As its image's user, on a read-only root file system. */}}
+{{- if not $probeRunsNodeJs }}
+{{- $probeContainerSecurityContext = (include "oneuptime.securityContext.container" (dict "Values" $.Values "Capabilities" $.Capabilities "Own" $probeContainerSecurityContext "Pod" $val.podSecurityContext "User" "probe" "ReadOnly" true "Indent" 0) | fromYaml).securityContext }}
 {{- end }}
 apiVersion: apps/v1
 kind: Deployment
@@ -282,6 +291,14 @@ spec:
             {{- if kindIs "bool" $val.holdResultsWhenOffline }}
             - name: PROBE_HOLD_RESULTS_WHEN_OFFLINE
               value: {{ $val.holdResultsWhenOffline | squote }}
+            {{- end }}
+            # Whether this probe asks well-known sites on the internet whether it
+            # reaches them (#16655). Unset uses the probe's own default (true);
+            # false, for a network that is kept off the internet, asks none and
+            # reports every failed check as it is.
+            {{- if kindIs "bool" $val.internetAccessCheckEnabled }}
+            - name: PROBE_INTERNET_ACCESS_CHECK_ENABLED
+              value: {{ $val.internetAccessCheckEnabled | squote }}
             {{- end }}
             # Whether this probe sends its recent warnings, errors, connection
             # failures and startup settings with its check-ins (#12964, #13081).

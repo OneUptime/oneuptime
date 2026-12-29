@@ -237,6 +237,17 @@ Appuyez sur `g`, puis sur une lettre, pour aller directement à un produit. Appu
 
 Les raccourcis ne vous gênent pas. `?`, `/` et `g` ne font rien pendant que vous tapez dans un champ, et rien ne vous fait quitter la page tant qu'une boîte de dialogue est ouverte : une touche accidentelle ne peut pas vous faire perdre un formulaire à moitié rempli. Tout autre produit est à une recherche de vous avec `Mod` + `K`.
 
+### Sur un incident, une alerte ou un épisode
+
+Ces touches fonctionnent sur la page d'un incident, d'une alerte ou de l'un de leurs épisodes. Elles font la même chose que les boutons de son en-tête et demandent confirmation avant de changer quoi que ce soit.
+
+| Touches | Ce qu'elles font |
+| --- | --- |
+| `a` | Le prendre en compte. |
+| `n` | Le faire passer à l'état suivant. |
+| `r` | Le résoudre. |
+| `u` | Publier une mise à jour. |
+
 ## Étapes suivantes
 
 :::cards

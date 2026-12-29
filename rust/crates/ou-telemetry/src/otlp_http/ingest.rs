@@ -1,5 +1,5 @@
-use super::key_resources::as_kept;
 use super::request_rows::RequestRows;
+use super::whole_request::{Sent, WholeRequest};
 use super::*;
 use crate::host_readings::batch_arrival_time;
 use crate::long_readings::{times_read_by, RulesTurn, TO_COMPILE};
@@ -305,44 +305,56 @@ impl OtlpIngestService {
     /// Processes and durably commits a typed [`OtlpLogsRequest`] through the full
     /// special-log parser -> drop filter -> fail-closed scrub -> pipeline -> exception
     /// -> WAL stack (shared by `/otlp/v1/logs`, gRPC, and secondary log protocols).
-    pub async fn ingest_typed_logs(
+    pub async fn ingest_typed_logs<'a>(
         &self,
         authorized: &AuthorizedIngest,
-        req: &OtlpLogsRequest,
+        req: impl Into<Cow<'a, OtlpLogsRequest>>,
         service_name_header: Option<&str>,
     ) -> Result<IngestResultStats, IngestProcessError> {
         let from = LogsFrom::OpenTelemetry;
-        self.ingest_logs(authorized, Cow::Borrowed(req), service_name_header, from)
-            .await
+        self.ingest_logs(
+            authorized,
+            Sent::Read(req.into()),
+            service_name_header,
+            from,
+        )
+        .await
     }
 
     /// As [`Self::ingest_typed_logs`], for syslog posted over HTTPS, read as what a probe forwards
     /// is. The raw copies of a line hold what the scrub rules left of its parts
     /// ([`syslog_raw_copies::scrub_log`]). An event that a pipeline names on the log of a network
     /// device is a network event; any other sender's log is stored as the pipelines leave it.
-    pub async fn ingest_posted_syslog(
+    pub async fn ingest_posted_syslog<'a>(
         &self,
         authorized: &AuthorizedIngest,
-        req: &OtlpLogsRequest,
+        req: impl Into<Cow<'a, OtlpLogsRequest>>,
         service_name_header: Option<&str>,
     ) -> Result<IngestResultStats, IngestProcessError> {
         let from = LogsFrom::Syslog;
-        self.ingest_logs(authorized, Cow::Borrowed(req), service_name_header, from)
-            .await
+        self.ingest_logs(
+            authorized,
+            Sent::Read(req.into()),
+            service_name_header,
+            from,
+        )
+        .await
     }
 
     async fn ingest_logs(
         &self,
         authorized: &AuthorizedIngest,
-        req: Cow<'_, OtlpLogsRequest>,
+        sent: Sent<'_, OtlpLogsRequest>,
         service_name_header: Option<&str>,
         from: LogsFrom,
     ) -> Result<IngestResultStats, IngestProcessError> {
-        let req = as_kept(req, &authorized.policy);
+        let max_log_bytes = self.wal_writer.max_disk_bytes();
+        let req = WholeRequest::read(sent, authorized, max_log_bytes).await?;
         let mut meter = self.meter(authorized, BudgetSignal::Logs).await;
         let stored = self
             .store_logs(authorized, &req, service_name_header, from, &mut meter)
             .await;
+        req.let_go().await;
         meter.settle(stored.is_ok()).await;
         count_records(BudgetSignal::Logs, &stored);
         stored
@@ -351,7 +363,7 @@ impl OtlpIngestService {
     async fn store_logs(
         &self,
         authorized: &AuthorizedIngest,
-        req: &OtlpLogsRequest,
+        req: &WholeRequest<'_, OtlpLogsRequest>,
         service_name_header: Option<&str>,
         from: LogsFrom,
         meter: &mut BatchMeter<'_>,
@@ -364,8 +376,7 @@ impl OtlpIngestService {
             .await?;
         let now = Utc::now();
         let mut stats = IngestResultStats::default();
-        let whole = logs_bytes(req, self.wal_writer.max_disk_bytes())?;
-        let mut rows = RequestRows::new(self, project_id, now, whole);
+        let mut rows = RequestRows::new(self, project_id, now, req.bytes_of_rows?);
 
         // Fail-closed: load scrub rules BEFORE accepting any log rows.
         let scrub_rules =
@@ -622,28 +633,29 @@ impl OtlpIngestService {
     /// Processes and durably commits a typed [`OtlpTracesRequest`] through the full
     /// span repair -> drop filter -> fail-closed scrub -> pipeline -> correlation -> exception
     /// -> WAL stack (shared by `/otlp/v1/traces`, gRPC, and secondary trace protocols).
-    pub async fn ingest_typed_traces(
+    pub async fn ingest_typed_traces<'a>(
         &self,
         authorized: &AuthorizedIngest,
-        req: &OtlpTracesRequest,
+        req: impl Into<Cow<'a, OtlpTracesRequest>>,
         service_name_header: Option<&str>,
     ) -> Result<IngestResultStats, IngestProcessError> {
-        self.ingest_traces(authorized, Cow::Borrowed(req), service_name_header)
+        self.ingest_traces(authorized, Sent::Read(req.into()), service_name_header)
             .await
     }
 
     async fn ingest_traces(
         &self,
         authorized: &AuthorizedIngest,
-        req: Cow<'_, OtlpTracesRequest>,
+        sent: Sent<'_, OtlpTracesRequest>,
         service_name_header: Option<&str>,
     ) -> Result<IngestResultStats, IngestProcessError> {
-        // What its key makes of a request comes after, so that a pinned service keeps its name.
-        let req = as_kept(repair_request(req), &authorized.policy);
+        let max_log_bytes = self.wal_writer.max_disk_bytes();
+        let req = WholeRequest::read(sent, authorized, max_log_bytes).await?;
         let mut meter = self.meter(authorized, BudgetSignal::Traces).await;
         let stored = self
             .store_traces(authorized, &req, service_name_header, &mut meter)
             .await;
+        req.let_go().await;
         meter.settle(stored.is_ok()).await;
         count_records(BudgetSignal::Traces, &stored);
         stored
@@ -652,7 +664,7 @@ impl OtlpIngestService {
     pub(super) async fn store_traces(
         &self,
         authorized: &AuthorizedIngest,
-        req: &OtlpTracesRequest,
+        req: &WholeRequest<'_, OtlpTracesRequest>,
         service_name_header: Option<&str>,
         meter: &mut BatchMeter<'_>,
     ) -> Result<IngestResultStats, IngestProcessError> {
@@ -664,8 +676,7 @@ impl OtlpIngestService {
             .await?;
         let now = Utc::now();
         let mut stats = IngestResultStats::default();
-        let whole = traces_bytes(req, self.wal_writer.max_disk_bytes())?;
-        let mut rows = RequestRows::new(self, project_id, now, whole);
+        let mut rows = RequestRows::new(self, project_id, now, req.bytes_of_rows?);
 
         // Fail-closed: load trace scrub rules BEFORE accepting any spans.
         let scrub_rules =
@@ -827,24 +838,26 @@ impl OtlpIngestService {
     /// Processes and durably commits a typed [`OtlpMetricsRequest`] through reserved-name
     /// filtering, metric pipeline rules, entity correlation, catalog indexing, and WAL
     /// (shared by `/otlp/v1/metrics`, gRPC, and secondary metric protocols).
-    pub async fn ingest_typed_metrics(
+    pub async fn ingest_typed_metrics<'a>(
         &self,
         authorized: &AuthorizedIngest,
-        req: &OtlpMetricsRequest,
+        req: impl Into<Cow<'a, OtlpMetricsRequest>>,
         service_name_header: Option<&str>,
     ) -> Result<IngestResultStats, IngestProcessError> {
-        self.ingest_metrics(authorized, Cow::Borrowed(req), service_name_header, None)
+        let sent = Sent::Read(req.into());
+        self.ingest_metrics(authorized, sent, service_name_header, None)
             .await
     }
 
     async fn ingest_metrics(
         &self,
         authorized: &AuthorizedIngest,
-        req: Cow<'_, OtlpMetricsRequest>,
+        sent: Sent<'_, OtlpMetricsRequest>,
         service_name_header: Option<&str>,
         received_at: Option<DateTime<Utc>>,
     ) -> Result<IngestResultStats, IngestProcessError> {
-        let req = as_kept(req, &authorized.policy);
+        let max_log_bytes = self.wal_writer.max_disk_bytes();
+        let req = WholeRequest::read(sent, authorized, max_log_bytes).await?;
         let mut meter = self.meter(authorized, BudgetSignal::Metrics).await;
         let stored = self
             .store_metrics(
@@ -855,6 +868,7 @@ impl OtlpIngestService {
                 &mut meter,
             )
             .await;
+        req.let_go().await;
         meter.settle(stored.is_ok()).await;
         count_records(BudgetSignal::Metrics, &stored);
         stored
@@ -999,7 +1013,7 @@ impl OtlpIngestService {
     pub(super) async fn store_metrics(
         &self,
         authorized: &AuthorizedIngest,
-        req: &OtlpMetricsRequest,
+        req: &WholeRequest<'_, OtlpMetricsRequest>,
         service_name_header: Option<&str>,
         received_at: Option<DateTime<Utc>>,
         meter: &mut BatchMeter<'_>,
@@ -1013,8 +1027,7 @@ impl OtlpIngestService {
         let now = Utc::now();
         let heartbeat_arrival = batch_arrival_time(received_at, now);
         let mut stats = IngestResultStats::default();
-        let whole = metrics_bytes(req, self.wal_writer.max_disk_bytes())?;
-        let mut rows = RequestRows::new(self, project_id, now, whole);
+        let mut rows = RequestRows::new(self, project_id, now, req.bytes_of_rows?);
 
         let mut db_keys = DatabaseCallEntityKeys::new(project_id);
         let mut msg_keys = MessagingEntityKeys::new(project_id);
@@ -1370,27 +1383,29 @@ impl OtlpIngestService {
     /// Processes and durably commits a typed [`OtlpProfilesRequest`] through service
     /// resolution, retention resolution, and WAL (shared by `/otlp/v1/profiles`, gRPC,
     /// and Pyroscope profile ingestion).
-    pub async fn ingest_typed_profiles(
+    pub async fn ingest_typed_profiles<'a>(
         &self,
         authorized: &AuthorizedIngest,
-        req: &OtlpProfilesRequest,
+        req: impl Into<Cow<'a, OtlpProfilesRequest>>,
         service_name_header: Option<&str>,
     ) -> Result<IngestResultStats, IngestProcessError> {
-        self.ingest_profiles(authorized, Cow::Borrowed(req), service_name_header)
+        self.ingest_profiles(authorized, Sent::Read(req.into()), service_name_header)
             .await
     }
 
     async fn ingest_profiles(
         &self,
         authorized: &AuthorizedIngest,
-        req: Cow<'_, OtlpProfilesRequest>,
+        sent: Sent<'_, OtlpProfilesRequest>,
         service_name_header: Option<&str>,
     ) -> Result<IngestResultStats, IngestProcessError> {
-        let req = as_kept(req, &authorized.policy);
+        let max_log_bytes = self.wal_writer.max_disk_bytes();
+        let req = WholeRequest::read(sent, authorized, max_log_bytes).await?;
         let mut meter = self.meter(authorized, BudgetSignal::Profiles).await;
         let stored = self
             .store_profiles(authorized, &req, service_name_header, &mut meter)
             .await;
+        req.let_go().await;
         meter.settle(stored.is_ok()).await;
         count_records(BudgetSignal::Profiles, &stored);
         stored
@@ -1399,7 +1414,7 @@ impl OtlpIngestService {
     pub(super) async fn store_profiles(
         &self,
         authorized: &AuthorizedIngest,
-        req: &OtlpProfilesRequest,
+        req: &WholeRequest<'_, OtlpProfilesRequest>,
         service_name_header: Option<&str>,
         meter: &mut BatchMeter<'_>,
     ) -> Result<IngestResultStats, IngestProcessError> {
@@ -1411,8 +1426,7 @@ impl OtlpIngestService {
             .await?;
         let now = Utc::now();
         let mut stats = IngestResultStats::default();
-        let whole = profiles_bytes(req, self.wal_writer.max_disk_bytes())?;
-        let mut rows = RequestRows::new(self, project_id, now, whole);
+        let mut rows = RequestRows::new(self, project_id, now, req.bytes_of_rows?);
         let stored_stacks = &self.service_resolver.stored_stacks;
         let mut stacks = stored_stacks.of_request();
 
@@ -1505,52 +1519,25 @@ impl OtlpIngestService {
         service_name_header: Option<&str>,
         received_at: Option<DateTime<Utc>>,
     ) -> Result<IngestResultStats, IngestProcessError> {
+        let (bytes, named) = (decompressed, service_name_header);
         match signal {
             BudgetSignal::Logs => {
-                let req = if is_protobuf {
-                    decode_logs_protobuf(decompressed)?
-                } else {
-                    decode_logs_json(decompressed)?
-                };
-                count_decoded(BudgetSignal::Logs, decompressed.len());
-                let from = LogsFrom::OpenTelemetry;
-                self.ingest_logs(authorized, Cow::Owned(req), service_name_header, from)
+                let sent = Sent::Body { bytes, is_protobuf };
+                self.ingest_logs(authorized, sent, named, LogsFrom::OpenTelemetry)
                     .await
             }
             BudgetSignal::Traces => {
-                let req = if is_protobuf {
-                    decode_traces_protobuf(decompressed)?
-                } else {
-                    decode_traces_json(decompressed)?
-                };
-                count_decoded(BudgetSignal::Traces, decompressed.len());
-                self.ingest_traces(authorized, Cow::Owned(req), service_name_header)
-                    .await
+                let sent = Sent::Body { bytes, is_protobuf };
+                self.ingest_traces(authorized, sent, named).await
             }
             BudgetSignal::Metrics => {
-                let req = if is_protobuf {
-                    decode_metrics_protobuf(decompressed)?
-                } else {
-                    decode_metrics_json(decompressed)?
-                };
-                count_decoded(BudgetSignal::Metrics, decompressed.len());
-                self.ingest_metrics(
-                    authorized,
-                    Cow::Owned(req),
-                    service_name_header,
-                    received_at,
-                )
-                .await
+                let sent = Sent::Body { bytes, is_protobuf };
+                self.ingest_metrics(authorized, sent, named, received_at)
+                    .await
             }
             BudgetSignal::Profiles => {
-                let req = if is_protobuf {
-                    decode_profiles_protobuf(decompressed)?
-                } else {
-                    decode_profiles_json(decompressed)?
-                };
-                count_decoded(BudgetSignal::Profiles, decompressed.len());
-                self.ingest_profiles(authorized, Cow::Owned(req), service_name_header)
-                    .await
+                let sent = Sent::Body { bytes, is_protobuf };
+                self.ingest_profiles(authorized, sent, named).await
             }
             BudgetSignal::SecurityEvents => Ok(IngestResultStats::default()),
         }

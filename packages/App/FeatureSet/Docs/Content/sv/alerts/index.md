@@ -65,7 +65,7 @@ Utlös ett larm när ditt team bör titta innan någon utanför märker något, 
 
 **Larm** och **Episoder** är öppna; **AI**, **Arbetsyta**, **Regler**, **Inställningar** och **Utvecklare** börjar hopfällda, och ett avsnitt öppnar sig självt när du är på en av dess sidor. Konfigurationen av larm finns här, inte i **Projektinställningar**.
 
-Listan visar **Larmnummer**, **Titel**, **Tillstånd**, **Allvarlighetsgrad**, **Berörda resurser** (länkad infrastruktur eller tjänster, eller larmets monitor om inget är länkat), **Skapad**, **Löst** (när det löstes; kolumnen är dold tills du slår på den under **Kolumner** i menyn **⋯** på listan), **Varaktighet**, **Episod**, **Etiketter** och **Ägare**. Markera larm för att agera på flera samtidigt: **Bekräfta**, **Lös**, **Ändra tillstånd**, **Ändra allvarlighetsgrad**, **Tilldela mig**, **Lägg till ägare**, **Ta bort ägare**, **Lägg till etiketter**, **Ta bort etiketter**, **Länka till incident**, **Deklarera incident** eller ta bort dem.
+Listan visar **Larmnummer**, **Titel**, **Tillstånd**, **Allvarlighetsgrad**, **Bekräftad av** (vem som gjorde det, med tidpunkten under muspekaren), **Berörda resurser** (länkad infrastruktur eller tjänster, eller larmets monitor om inget är länkat), **Skapad**, **Löst** (när det löstes; kolumnen är dold tills du slår på den under **Kolumner** i menyn **⋯** på listan), **Varaktighet**, **Episod**, **Etiketter** och **Ägare**. Markera larm för att agera på flera samtidigt: **Bekräfta**, **Lös**, **Ändra tillstånd**, **Ändra allvarlighetsgrad**, **Tilldela mig**, **Lägg till ägare**, **Ta bort ägare**, **Lägg till etiketter**, **Ta bort etiketter**, **Länka till incident**, **Deklarera incident** eller ta bort dem.
 
 Menyn **⋯** i slutet av varje larms rad gör samma sak för just det larmet: **Bekräfta** och **Lös** så länge larmet kan ta det steget, **Ändra tillstånd**, **Ändra allvarlighetsgrad**, **Tilldela mig** tills du äger det, och **Lägg till ägare** för att lämna över det till någon annan.
 
@@ -125,7 +125,7 @@ Dess regler, ägare, flöde och första tillstånd sker ändå i båda fallen. I
 
 - **Bekräfta** säger att någon tar hand om det. Det hindrar larmets jourpolicyer från att larma nästa nivå.
 - **Lös** stänger det. Larmet lämnar **Aktiva larm**, och dess påminnelser upphör.
-- **Ändra tillstånd till**, i menyn **⋯** bredvid, flyttar det till ett eget tillstånd, till exempel "Under utredning".
+- **Markera som {{state}}** flyttar det till ett eget tillstånd, till exempel "Under utredning". Det är huvudknappen när det tillståndet är nästa i din ordning; pilen på huvudknappen listar de andra tillstånden.
 - **Deklarera incident** öppnar en ny incident, förifylld från larmet, när det visar sig att problemet drabbar användarna. Se [Länkade larm](/docs/incidents/linked-alerts).
 
 Ett byte till ett annat tillstånd ber dig bekräfta, med en valfri privat anteckning hopfälld under **Lägg till en privat anteckning**. När du löser det från sidhuvudet finns även **Lägg till rotorsaken** hopfälld: varför det hände, som blir larmets rotorsak och det som OneUptime AI:s utredning jämförs med. Vad varje tillstånd gör står på [Larmstatusar och allvarlighetsgrader](/docs/alerts/states-and-severities).

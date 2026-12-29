@@ -213,6 +213,16 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 每个请求都是一个带着 OneUptime 版本的 POST，除此之外什么都没有。Admin Dashboard 中 **OneUptime 健康状况** 的顶部会显示最近一次发送的时间，以及该 URL 的响应。
 
+如果该监视器的项目[要求每个请求都携带密钥](/docs/monitor/incoming-request-monitor#要求每个请求都携带密钥)，或者其他服务要求 Bearer 令牌，请同时设置该密钥。此后每个请求都会以 `Authorization: Bearer` 携带它，并且不会发送到其他地址：
+
+```yaml title="values.yaml"
+selfMonitoring:
+  heartbeatUrl: https://oneuptime.com/heartbeat/YOUR_SECRET_KEY
+  heartbeatSecret: YOUR_SECRET
+```
+
+也可以把它保存在您自己的 Secret 的 `heartbeatSecret` 键下，并在 `selfMonitoring.existingSecret.name` 中填写该 Secret 的名称。没有密钥或密钥错误时，这样的项目会响应 `401`，**OneUptime 健康状况** 会指出这一点。
+
 另外，再把一个 HTTP 监视器指向 `https://<host>/status/health`。只要 **OneUptime 健康状况** 上没有需要修复的问题，它就返回 `200`；有需要修复的问题，或者 OneUptime 无法判断时，返回 `503`。它不需要登录，所以只会说 `ok`、`degraded` 或 `unknown`。只要 PostgreSQL、Valkey 和 ClickHouse 有响应，`/status/database`、`/status/global-cache` 和 `/status/analytics-database` 就返回 `200`。
 
 ## 故障排除

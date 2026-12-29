@@ -17,9 +17,10 @@ use crate::secondary::LARGE_BODY_LIMIT;
 use crate::wire::ct_eq_bytes;
 use crate::wire::SentHeaders;
 use crate::wire::{
-    capture_request_id, decode_http_body, header_str, hmac_sha256_hex, json_error_with_retry_after,
-    json_refusal, json_refusal_with_retry_after, read_body_within, sha256_hex, wrong_key_client,
-    BodyReadRefusal, ClientPeer, WireCodecError, UNEXPLAINED_SERVER_ERROR_MESSAGE,
+    capture_request_id, header_str, hmac_sha256_hex, json_error_with_retry_after, json_refusal,
+    json_refusal_with_retry_after, read_body_within, sha256_hex, unpack_http_body,
+    wrong_key_client, BodyReadRefusal, ClientPeer, WireCodecError,
+    UNEXPLAINED_SERVER_ERROR_MESSAGE,
 };
 use async_trait::async_trait;
 use axum::body::{Body, Bytes};
@@ -935,13 +936,8 @@ async fn ingest_server_monitor_response(
         return (StatusCode::OK, Json(json!({}))).into_response();
     }
 
-    let decoded = match decode_http_body(
-        &headers,
-        &raw_body,
-        LARGE_BODY_LIMIT,
-        LARGE_BODY_LIMIT,
-        false,
-    ) {
+    let (max_wire, max_decoded) = (LARGE_BODY_LIMIT, LARGE_BODY_LIMIT);
+    let decoded = match unpack_http_body(&headers, &raw_body, max_wire, max_decoded, false).await {
         Ok(b) => b,
         Err(WireCodecError::TooLarge { max_bytes }) => {
             return json_refusal(
@@ -1372,8 +1368,8 @@ async fn handle_incoming_request(
         return json_refusal(StatusCode::BAD_REQUEST, "Invalid Secret Key");
     }
 
-    let decoded = match decode_http_body(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)
-    {
+    let (max_wire, max_decoded) = (LARGE_BODY_LIMIT, LARGE_BODY_LIMIT);
+    let decoded = match unpack_http_body(&headers, &body, max_wire, max_decoded, false).await {
         Ok(b) => b,
         Err(WireCodecError::TooLarge { max_bytes }) => {
             return json_refusal(

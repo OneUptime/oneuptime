@@ -68,6 +68,11 @@ import {
   SharedNamePill,
   SharedNameValueDetail,
 } from "../Dropdown/SharedNameOptionLines";
+import OptionName from "../Dropdown/OptionName";
+import useActiveOptionInSight, {
+  ActiveOptionInSight,
+} from "../Dropdown/UseActiveOptionInSight";
+import { holdsSearchWords } from "../../Utils/SearchWords";
 
 /*
  * EntityDropdown is the generalized successor to react-select-based Dropdown.
@@ -1398,14 +1403,8 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
     const matches: (opt: DropdownOption) => boolean = (
       opt: DropdownOption,
     ): boolean => {
-      if (q === "") {
-        return true;
-      }
       // The English finds an entry, and so does what the list shows for it.
-      return (
-        opt.label.toLowerCase().includes(q) ||
-        getOptionText(opt).toLowerCase().includes(q)
-      );
+      return holdsSearchWords([opt.label, getOptionText(opt)], q);
     };
     const seen: Map<string, number> = new Map();
     const out: Array<DropdownOption> = [];
@@ -1485,6 +1484,25 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
     Boolean(modelType) &&
     searchResultsQuery === searchQuery.trim().toLowerCase() &&
     searchResults.length >= SEARCH_PAGE_SIZE;
+
+  /*
+   * The option the arrow keys are on, for the search box to name to a
+   * screen reader (aria-activedescendant) and the list to keep in sight.
+   */
+  const menuId: string = `entity-dropdown-menu-${useId()}`;
+  const getOptionElementId: (index: number) => string = (
+    index: number,
+  ): string => {
+    return `${menuId}-${activeTab}-${index}`;
+  };
+  const activeOptionId: string | undefined =
+    isOpen && highlightedIndex >= 0
+      ? getOptionElementId(highlightedIndex)
+      : undefined;
+  const activeOption: ActiveOptionInSight = useActiveOptionInSight({
+    activeOptionId: activeOptionId,
+    isListInPlace: Boolean(menuPosition),
+  });
 
   // Clamp the keyboard cursor when the visible list shrinks.
   useEffect(() => {
@@ -2286,6 +2304,8 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
               tabIndex={props.tabIndex}
               aria-autocomplete="list"
               aria-expanded={isOpen}
+              aria-controls={isOpen ? menuId : undefined}
+              aria-activedescendant={activeOptionId}
               aria-label={props.ariaLabel}
               aria-labelledby={props.ariaLabelledby}
               aria-invalid={props.error ? true : undefined}
@@ -2338,6 +2358,7 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
                   }
                   event.preventDefault();
                   setIsOpen(true);
+                  activeOption.setPointedAt(false);
                   setHighlightedIndex((prev: number): number => {
                     const next: number = prev + 1;
                     return next >= activeLen ? 0 : next;
@@ -2350,6 +2371,7 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
                   }
                   event.preventDefault();
                   setIsOpen(true);
+                  activeOption.setPointedAt(false);
                   setHighlightedIndex((prev: number): number => {
                     if (prev <= 0) {
                       return activeLen - 1;
@@ -2429,6 +2451,7 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
       {isOpen && !props.disabled && (
         <div
           className="fixed flex flex-col overflow-hidden rounded-md border border-gray-200 bg-white text-sm shadow-lg"
+          id={menuId}
           data-testid="entity-dropdown-menu"
           role="listbox"
           style={{
@@ -2560,10 +2583,12 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
                     return (
                       <button
                         key={key}
+                        id={getOptionElementId(idx)}
                         type="button"
                         role="option"
                         aria-selected={isCurrentSelection || isHighlighted}
                         onMouseEnter={(): void => {
+                          activeOption.setPointedAt(true);
                           setHighlightedIndex(idx);
                         }}
                         onMouseDown={(
@@ -2605,10 +2630,8 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
                            * it what sets this one apart.
                            */
                           <span className="min-w-0 flex-1">
-                            <span className="flex min-w-0 items-center gap-2">
-                              <span className="min-w-0 truncate">
-                                {getOptionText(opt)}
-                              </span>
+                            <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                              <OptionName text={getOptionText(opt)} />
                               <SharedNamePill mark={sharedNameMark} />
                             </span>
                             <SharedNameDetail
@@ -2621,8 +2644,8 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
                             />
                           </span>
                         ) : (
-                          <span className="min-w-0 flex-1 truncate">
-                            {getOptionText(opt)}
+                          <span className="min-w-0 flex-1">
+                            <OptionName text={getOptionText(opt)} />
                           </span>
                         )}
                         {/*
@@ -2795,10 +2818,15 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
                       labelLoadErrors[labelId];
                     const colorStr: string | undefined =
                       labelColorString(label);
+                    const labelName: string =
+                      label.name ||
+                      translator.translateText("Unnamed Label") ||
+                      "Unnamed Label";
                     return (
                       <div
                         key={labelId}
                         onMouseEnter={(): void => {
+                          activeOption.setPointedAt(true);
                           setHighlightedIndex(idx);
                         }}
                         className={`border-b border-gray-100 last:border-b-0 ${
@@ -2832,6 +2860,7 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
                             />
                           </button>
                           <button
+                            id={getOptionElementId(idx)}
                             type="button"
                             role="option"
                             aria-selected={isChecked}
@@ -2880,11 +2909,8 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
                             )}
                             {labelSharedNameMarks.get(labelId) ? (
                               <span className="min-w-0 flex-1">
-                                <span className="flex min-w-0 items-center gap-2">
-                                  <span className="min-w-0 truncate">
-                                    {label.name ||
-                                      translator.translateText("Unnamed Label")}
-                                  </span>
+                                <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                                  <OptionName text={labelName} />
                                   <SharedNamePill
                                     mark={labelSharedNameMarks.get(labelId)!}
                                   />
@@ -2895,10 +2921,7 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
                                 />
                               </span>
                             ) : (
-                              <span className="truncate">
-                                {label.name ||
-                                  translator.translateText("Unnamed Label")}
-                              </span>
+                              <OptionName text={labelName} />
                             )}
                           </button>
                           {preview !== undefined && (

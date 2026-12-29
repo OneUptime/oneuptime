@@ -81,6 +81,14 @@ import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import Navigation from "Common/UI/Utils/Navigation";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import IncidentStateTimeline from "Common/Models/DatabaseModels/IncidentStateTimeline";
+import {
+  getAcknowledgedByElement,
+  getAcknowledgedByExportValue,
+} from "../EventView/AcknowledgedBy";
+import {
+  getAcknowledgedByFacet,
+  isStateSayingAcknowledged,
+} from "../EventView/Acknowledger";
 import LiveDuration from "../EventView/LiveDuration";
 import useEventTimelineEndDates from "../EventView/useEventTimelineEndDates";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -419,6 +427,7 @@ const IncidentsTable: FunctionComponent<ComponentProps> = (
     }),
     // Incidents limited to some status pages (Incident.statusPages).
     buildStatusPageScopeFacet(),
+    getAcknowledgedByFacet(),
   ];
 
   /*
@@ -886,6 +895,7 @@ const IncidentsTable: FunctionComponent<ComponentProps> = (
                 _id: true,
                 name: true,
                 color: true,
+                isAcknowledgedState: true,
               },
             },
             title: "State",
@@ -950,6 +960,40 @@ const IncidentsTable: FunctionComponent<ComponentProps> = (
               }
 
               return <></>;
+            },
+          },
+          {
+            /*
+             * Who has it in hand, as the alerts list says it (#21627), and
+             * since when under the pointer: read from the incident itself
+             * (Acknowledger). Where the list has no room for one more column
+             * it is the first to go under another, so the list keeps every
+             * column it had there.
+             */
+            field: {
+              acknowledgedByUser: {
+                _id: true,
+                name: true,
+                email: true,
+                profilePictureId: true,
+              },
+              acknowledgedByUserId: true,
+              acknowledgedByActorType: true,
+              acknowledgedAt: true,
+            },
+            title: "Acknowledged By",
+            type: FieldType.Entity,
+            hideBelowLargeScreen: true,
+            foldInto: "currentIncidentState",
+            foldsFirst: true,
+            showTitleWhenFolded: (item: Incident): boolean => {
+              return !isStateSayingAcknowledged(item);
+            },
+            getElement: (item: Incident): ReactElement => {
+              return getAcknowledgedByElement(item);
+            },
+            getExportValue: (item: Incident): string => {
+              return getAcknowledgedByExportValue(item, translator);
             },
           },
           {

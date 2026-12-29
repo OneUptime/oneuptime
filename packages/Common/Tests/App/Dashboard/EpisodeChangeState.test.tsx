@@ -133,9 +133,10 @@ import Navigation from "../../../UI/Utils/Navigation";
  * Both episode headers used to be a bare legacy stepper: no number, title,
  * severity, privacy, duration or primary actions, and a 208px-margin page
  * loader while they fetched. They now render EventStatusPanel like the
- * incident header: Acknowledge / Resolve as real buttons, the other forward
- * states under "More actions", context facts, and a same-size skeleton while
- * loading. These tests drive both real components against a fake API.
+ * incident header: Acknowledge, the next state and Resolve as real buttons,
+ * the other forward states under the main button's chevron, context facts,
+ * and a same-size skeleton while loading. These tests drive both real
+ * components against a fake API.
  */
 
 const PROJECT_ID: string = "22222222-2222-4222-8222-222222222222";
@@ -525,13 +526,11 @@ const actionButtons: ActionButtonsFunction = (): Array<HTMLElement> => {
     return [];
   }
 
+  // The main button's own chevron is openStateMenu's.
   return within(group)
     .queryAllByRole("button")
     .filter((button: HTMLElement): boolean => {
-      return button.getAttribute("aria-label") !== "More actions";
-    })
-    .filter((button: HTMLElement): boolean => {
-      return !button.textContent?.includes("More actions");
+      return button.getAttribute("aria-label") !== "Change State";
     });
 };
 
@@ -572,8 +571,8 @@ const durationFact: DurationFactFunction = (): [string, string] | null => {
 
 type MenuChoicesFunction = () => Array<string>;
 
-const openMoreActions: MenuChoicesFunction = (): Array<string> => {
-  fireEvent.click(screen.getByRole("button", { name: "More actions" }));
+const openStateMenu: MenuChoicesFunction = (): Array<string> => {
+  fireEvent.click(screen.getByRole("button", { name: "Change State" }));
 
   return Array.from(
     screen.getByRole("menu").querySelectorAll<HTMLElement>('[role="menuitem"]'),
@@ -792,11 +791,32 @@ describe.each(CASES)("$noun episode header", (episodeCase: EpisodeCase) => {
     expect(buttons[1]).toHaveClass("border-gray-300", "bg-white");
 
     // Only states not already on a button, and only forward ones.
-    expect(openMoreActions()).toEqual(["Investigating"]);
+    expect(openStateMenu()).toEqual(["Investigating"]);
   });
 
-  test("an acknowledged episode promotes Resolve to the primary action", async () => {
+  test("an acknowledged episode's main button is the project's next state, with Resolve beside it", async () => {
     installFakeServer(episodeCase, { stage: "acknowledged" });
+
+    await renderLoaded(episodeCase);
+
+    const buttons: Array<HTMLElement> = actionButtons();
+
+    expect(
+      buttons.map((button: HTMLElement): string => {
+        return button.textContent?.trim() || "";
+      }),
+    ).toEqual(["Mark as Investigating", "Resolve"]);
+    expect(buttons[0]).toHaveAttribute("id", "episode-next-state-btn");
+    expect(buttons[0]).toHaveClass("bg-indigo-600");
+    expect(buttons[1]).toHaveAttribute("id", "episode-resolve-btn");
+    expect(buttons[1]).toHaveClass("border-gray-300", "bg-white");
+    // Both states left have a button: no menu.
+    expect(screen.queryByRole("button", { name: "Change State" })).toBeNull();
+    expect(screen.queryByText("Acknowledge")).toBeNull();
+  });
+
+  test("the last state before Resolved promotes Resolve to the primary action", async () => {
+    installFakeServer(episodeCase, { stage: "investigating" });
 
     await renderLoaded(episodeCase);
 
@@ -806,7 +826,6 @@ describe.each(CASES)("$noun episode header", (episodeCase: EpisodeCase) => {
     expect(buttons[0]).toHaveAttribute("id", "episode-resolve-btn");
     expect(buttons[0]).toHaveTextContent("Resolve");
     expect(buttons[0]).toHaveClass("bg-indigo-600");
-    expect(screen.queryByText("Acknowledge")).toBeNull();
   });
 
   test("a resolved episode has nothing left to do", async () => {
@@ -815,7 +834,7 @@ describe.each(CASES)("$noun episode header", (episodeCase: EpisodeCase) => {
     await renderLoaded(episodeCase);
 
     expect(actionButtons()).toHaveLength(0);
-    expect(screen.queryByRole("button", { name: "More actions" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Change State" })).toBeNull();
   });
 
   /*
@@ -872,13 +891,17 @@ describe.each(CASES)("$noun episode header", (episodeCase: EpisodeCase) => {
     });
   };
 
-  test("a resolved episode is offered only the project's own state after Resolved", async () => {
+  test("a resolved episode is offered only the project's own state after Resolved, as a quiet button", async () => {
     serveWithClosed("resolved");
 
     await renderLoaded(episodeCase);
 
-    expect(actionButtons()).toHaveLength(0);
-    expect(openMoreActions()).toEqual(["Closed"]);
+    const buttons: Array<HTMLElement> = actionButtons();
+
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0]).toHaveTextContent("Mark as Closed");
+    expect(buttons[0]).toHaveClass("border-gray-300", "bg-white");
+    expect(screen.queryByRole("button", { name: "Change State" })).toBeNull();
   });
 
   test("an episode in the project's own state after Resolved is offered nothing back up the list", async () => {
@@ -888,7 +911,7 @@ describe.each(CASES)("$noun episode header", (episodeCase: EpisodeCase) => {
 
     expect(screen.getAllByTestId("pill")[0]).toHaveTextContent("Closed");
     expect(actionButtons()).toHaveLength(0);
-    expect(screen.queryByRole("button", { name: "More actions" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Change State" })).toBeNull();
   });
 
   test("the current state follows the latest timeline entry over the stored column", async () => {
@@ -1043,9 +1066,12 @@ describe.each(CASES)("$noun episode header", (episodeCase: EpisodeCase) => {
     );
 
     await waitFor((): void => {
-      expect(actionButtons()).toHaveLength(1);
+      expect(actionButtons()[0]).toHaveAttribute(
+        "id",
+        "episode-next-state-btn",
+      );
     });
-    expect(actionButtons()[0]).toHaveAttribute("id", "episode-resolve-btn");
+    expect(actionButtons()[1]).toHaveAttribute("id", "episode-resolve-btn");
   });
 
   test("Resolve opens the resolve modal", async () => {
@@ -1065,12 +1091,26 @@ describe.each(CASES)("$noun episode header", (episodeCase: EpisodeCase) => {
     ).toBeInTheDocument();
   });
 
-  test("another state from More actions opens a 'Mark as' modal", async () => {
+  test("the next state's button opens its 'Mark as' modal", async () => {
+    installFakeServer(episodeCase, { stage: "acknowledged" });
+
+    await renderLoaded(episodeCase);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Mark as Investigating" }),
+    );
+
+    expect(
+      within(screen.getByTestId("state-change-modal")).getByRole("heading"),
+    ).toHaveTextContent("Mark Episode as Investigating");
+  });
+
+  test("another state from the main button's menu opens a 'Mark as' modal", async () => {
     installFakeServer(episodeCase);
 
     await renderLoaded(episodeCase);
 
-    openMoreActions();
+    openStateMenu();
 
     const choice: HTMLElement | undefined = Array.from(
       screen

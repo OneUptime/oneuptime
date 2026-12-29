@@ -17,6 +17,8 @@
 //! and its channels say what was added to the history ([`over_as_written`]). That is decided as the
 //! line is written: a state that ends a moment later is news all the same.
 //!
+//! Each of these writes says on the record who acknowledged it now ([`AcknowledgementOfLines`]).
+//!
 //! Whoever writes to the timeline of a record holds its lock from before it reads the lines.
 
 use super::*;
@@ -41,6 +43,8 @@ pub(in crate::hooks) struct TimelineSpec {
     pub(super) state_table: &'static str,
     pub(super) kind: StateTimelineRecordKind,
     pub(super) updates_resolved_at: bool,
+    /// Whether the record says who acknowledged it, and when ([`AcknowledgementOfLines`]).
+    pub(super) says_who_acknowledged: bool,
 }
 
 impl TimelineSpec {
@@ -60,6 +64,7 @@ pub(super) const SCHEDULED_MAINTENANCE_TIMELINE: TimelineSpec = TimelineSpec {
     state_table: "ScheduledMaintenanceState",
     kind: StateTimelineRecordKind::ScheduledMaintenance,
     updates_resolved_at: false,
+    says_who_acknowledged: false,
 };
 
 /// What a start is refused with that an update takes from a line.
@@ -181,6 +186,11 @@ pub(super) async fn move_with_line(
         let by = &on_create.create_by.props;
         let state = state_of(ctx, spec, line, by).await?;
         on_create.updates.push(state);
+    }
+    let project_id = project_of(line, on_create.create_by.props.tenant_id.as_deref());
+    let acknowledged = AcknowledgementOfLines::of(ctx, spec, project_id, HashMap::new()).await?;
+    if let Some(acknowledged) = acknowledged {
+        on_create.create_by.writes.push(acknowledged);
     }
     Ok(())
 }
@@ -453,6 +463,14 @@ pub(super) async fn begin_update_of_lines(
     if !corrected.line_before.is_empty() {
         update_by.writes.push(corrected.clone());
     }
+    if starts_at.is_some() || state_id.is_some() {
+        let projects: BTreeSet<String> = lines.values().map(|(of, _)| of.to_string()).collect();
+        let record_of = lines.iter().map(|(line, (_, of))| (*line, *of)).collect();
+        let acknowledged = AcknowledgementOfLines::of(ctx, spec, projects, record_of).await?;
+        if let Some(acknowledged) = acknowledged {
+            update_by.writes.push(acknowledged);
+        }
+    }
     let carried = LinesUpdate {
         lines,
         locks,
@@ -643,6 +661,7 @@ pub(super) async fn begin_delete_of_lines(
     let records: BTreeSet<String> = records.collect();
     let locks = lock_timelines(spec, &records).await;
     let (mut removed, mut updates) = (Vec::new(), Vec::new());
+    let (mut projects, mut record_of) = (BTreeSet::new(), HashMap::new());
     for record_id in &records {
         let lines = lines_of(ctx, spec, record_id).await?;
         let (taken, mut left): (Vec<_>, Vec<_>) = lines
@@ -662,6 +681,11 @@ pub(super) async fn begin_delete_of_lines(
         if !is_in_state_of(ctx, spec, last).await? {
             updates.push(state_of(ctx, spec, last, &delete_by.props).await?);
         }
+        projects.insert(id_of(line, "projectId"));
+        let ids = [id_of(line, "_id"), record_id.clone()].map(|id| Uuid::parse_str(&id).ok());
+        if let [Some(line_id), Some(record_id)] = ids {
+            record_of.insert(line_id, record_id);
+        }
         removed.push(StateRemoved {
             project_id: id_of(line, "projectId"),
             record_id: record_id.clone(),
@@ -669,6 +693,10 @@ pub(super) async fn begin_delete_of_lines(
             set_by_user_id: id_of(line, "createdByUserId"),
             state_now: spec.state_id_of(last),
         });
+    }
+    let acknowledged = AcknowledgementOfLines::of(ctx, spec, projects, record_of).await?;
+    if let Some(acknowledged) = acknowledged {
+        delete_by.reads.push(acknowledged);
     }
     let carried = CarryForward::new(LinesDelete { removed, locks });
     let mut on_delete = OnDelete::with_carry_forward(delete_by, carried);

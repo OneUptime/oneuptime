@@ -23,13 +23,13 @@ flowchart TB
     A -->|"Ja"| E404
     IP -->|"Ja"| P{"Is de pagina<br/>publiek?"}
     IP -->|"Nee"| E403["403: IP-adres<br/>geblokkeerd"]
-    P -->|"Nee"| S{"Aangemeld, of<br/>ontgrendeld met<br/>het wachtwoord?"}
+    P -->|"Nee"| S{"Aangemeld, wachtwoord<br/>of API-sleutel?"}
     P -->|"Ja"| OK["200 met JSON"]
     S -->|"Ja"| OK
     S -->|"Nee"| E401["401: niet<br/>geauthenticeerd"]
 ```
 
-Een privépagina antwoordt alleen een browser die zich erbij heeft aangemeld of haar met haar wachtwoord heeft ontgrendeld: de API leest dezelfde sessie als de pagina. Gebruik voor een script een publieke pagina. Zie [Beperken wie de pagina mag zien](/docs/status-pages/index#beperken-wie-de-pagina-mag-zien).
+Een privépagina antwoordt een browser die zich erbij heeft aangemeld of haar met haar wachtwoord heeft ontgrendeld, of een server-side request met een project-API-sleutel in de `ApiKey`-header. Zie [Beperken wie de pagina mag zien](/docs/status-pages/index#beperken-wie-de-pagina-mag-zien).
 
 Een geldig gevormd ID waar geen statuspagina bij hoort, volgt hetzelfde pad als een privépagina en krijgt `401`. Antwoordt een publieke pagina met `401`, controleer dan het ID.
 
@@ -418,11 +418,11 @@ Een fout antwoordt met een statuscode en JSON-inhoud die de reden noemt:
 
 | Status | Wanneer |
 | ------ | ---- |
-| `400` | Het request vraagt om iets wat de pagina niet toont, zoals een uitgeschakelde lijst, of de beschikbaarheidsperiode is langer dan 90 dagen of eindigt voordat ze begint. |
-| `401` | De pagina is privé, en het request heeft geen aangemelde sessie of wachtwoord ervoor. Ook een geldig gevormd ID waar geen statuspagina bij hoort, krijgt `401`. |
+| `400` | Het request vraagt om iets wat de pagina niet toont, zoals een uitgeschakelde lijst, de beschikbaarheidsperiode is langer dan 90 dagen of eindigt voordat ze begint, of de `ApiKey`-header is ongeldig, verlopen of uitgeschakeld. |
+| `401` | De pagina is privé, en het request heeft geen aangemelde sessie, wachtwoord of `ApiKey`-header ervoor. Ook een geldig gevormd ID waar geen statuspagina bij hoort, krijgt `401`. |
 | `402` | The `ApiKey` header belongs to a project whose plan does not include API keys. |
 | `403` | De IP-toegangslijst van de pagina bevat het adres van de aanroeper niet. |
-| `404` | Het ID is niet geldig gevormd, geen geverifieerd eigen domein komt overeen, of de pagina is gearchiveerd. Ook een episode waarvan geen enkel incident op de pagina staat, krijgt `404`. |
+| `404` | Het ID is niet geldig gevormd, geen geverifieerd eigen domein komt overeen, de pagina is gearchiveerd of de `ApiKey`-header behoort tot een ander project. Ook een episode waarvan geen enkel incident op de pagina staat, krijgt `404`. |
 | `422` | The `ApiKey` header belongs to the page's project, but does not have permission to read this status page (or is excluded by label-scoped permissions or a block rule). |
 
 ## Andere manieren om een statuspagina te lezen

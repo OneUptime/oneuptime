@@ -237,6 +237,17 @@ Tryk på `g` og derefter et bogstav for at gå direkte til et produkt. Tryk bogs
 
 Genvejene står ikke i vejen. `?`, `/` og `g` gør intet, mens du skriver i et felt, og intet navigerer væk, mens en dialog er åben, så et forkert tastetryk ikke kan koste dig en halvt udfyldt formular. Ethvert andet produkt er én søgning væk med `Mod` + `K`.
 
+### På en hændelse, en advarsel eller en episode
+
+Disse taster virker på siden for en hændelse, en advarsel eller en af deres episoder. De gør det samme som knapperne i dens hoved og spørger, før de ændrer noget.
+
+| Taster | Hvad de gør |
+| --- | --- |
+| `a` | Bekræft den. |
+| `n` | Flyt den til den næste tilstand. |
+| `r` | Løs den. |
+| `u` | Udgiv en opdatering. |
+
 ## Næste trin
 
 :::cards

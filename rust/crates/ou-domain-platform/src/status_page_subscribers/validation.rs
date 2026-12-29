@@ -589,6 +589,7 @@ fn subscription_told(sub: &StatusPageSubscriberFull) -> PgRow {
                 json!(sub.is_subscribed_to_all_event_types),
             ),
             ("statusPageEventTypes", json!(sub.status_page_event_types)),
+            ("isSubscribedToReports", json!(sub.is_subscribed_to_reports)),
             ("language", json!(sub.language)),
         ]
         .map(|(column, value)| (column.to_string(), value)),

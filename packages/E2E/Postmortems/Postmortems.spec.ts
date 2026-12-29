@@ -2910,6 +2910,1148 @@ test.describe("an incident's Postmortem page", () => {
     );
     await screenshot(page, "tab-german");
   });
+
+  /*
+   * A long postmortem's comments (#16271). Beside it they drifted away from
+   * the text: by its eighth page they were about something else, and full
+   * screen they stood at the first thread. They scroll along with it now -
+   * the threads of the text on screen in view, a line along their edge - for
+   * as long as the reader leaves the comments themselves alone. `note=long`
+   * is a postmortem of some 22 pages with 200 threads on its words, spread
+   * as people's are, and Bob Jones to answer them (window.__fixture.bob).
+   */
+  test.describe("a long postmortem's comments scroll along with it (#16271)", () => {
+    // Everything these tests look at, read in one frame: threads by their place in the list, 1 the first.
+    interface CommentsNow {
+      // How far the postmortem is scrolled, and the comments.
+      postmortem: number;
+      comments: number;
+      open: number;
+      // The threads whose words are on screen - all of them, and at all.
+      wordsWhole: Array<number>;
+      wordsAtAll: Array<number>;
+      // The threads the comments show - whole, and at all.
+      threadsWhole: Array<number>;
+      threadsAtAll: Array<number>;
+      marked: Array<number>;
+      // Whether the threads marked fit in the comments together.
+      doMarkedFit: boolean;
+      // What "3 threads above" and "4 threads below" say, 0 while they are away.
+      above: number;
+      below: number;
+    }
+
+    async function commentsNow(page: Page): Promise<CommentsNow> {
+      return await page.evaluate((): CommentsNow => {
+        const find: (testId: string) => HTMLElement = (
+          testId: string,
+        ): HTMLElement => {
+          return document.querySelector<HTMLElement>(
+            `[data-testid="${testId}"]`,
+          )!;
+        };
+        const isFullScreen: boolean =
+          find("postmortem-view").getAttribute("data-full-screen") === "true";
+        const scroller: HTMLElement = find("postmortem-scroller");
+        const list: HTMLElement = find("postmortem-comments-list");
+        const listBox: DOMRect = list.getBoundingClientRect();
+        // Where the postmortem is read: under the app's sticky header, or the full-screen bar.
+        const readFrom: number = isFullScreen
+          ? scroller.getBoundingClientRect().top
+          : parseFloat(
+              getComputedStyle(document.documentElement).getPropertyValue(
+                "--app-header-height",
+              ) || "0",
+            );
+        const threads: Array<HTMLElement> = Array.from(
+          document.querySelectorAll<HTMLElement>(
+            '[data-testid="postmortem-open-threads"] > li',
+          ),
+        );
+        const numbersOf: (
+          isOne: (thread: HTMLElement) => boolean,
+        ) => Array<number> = (
+          isOne: (thread: HTMLElement) => boolean,
+        ): Array<number> => {
+          return threads.flatMap(
+            (thread: HTMLElement, index: number): Array<number> => {
+              return isOne(thread) ? [index + 1] : [];
+            },
+          );
+        };
+        const wordsOf: (thread: HTMLElement) => Array<DOMRect> = (
+          thread: HTMLElement,
+        ): Array<DOMRect> => {
+          return Array.from(
+            find("collaborative-editor-content").querySelectorAll(
+              `[data-comment-thread="${thread.dataset["threadId"]}"]`,
+            ),
+          ).map((words: Element): DOMRect => {
+            return words.getBoundingClientRect();
+          });
+        };
+        const marked: Array<DOMRect> = threads
+          .filter((thread: HTMLElement): boolean => {
+            return thread.dataset["onScreen"] === "true";
+          })
+          .map((thread: HTMLElement): DOMRect => {
+            return thread.getBoundingClientRect();
+          });
+        const countIn: (testId: string) => number = (
+          testId: string,
+        ): number => {
+          return parseInt(find(testId).textContent || "0", 10) || 0;
+        };
+
+        return {
+          postmortem: isFullScreen ? scroller.scrollTop : window.scrollY,
+          comments: list.scrollTop,
+          open: threads.length,
+          wordsWhole: numbersOf((thread: HTMLElement): boolean => {
+            return wordsOf(thread).some((box: DOMRect): boolean => {
+              return box.top >= readFrom && box.bottom <= window.innerHeight;
+            });
+          }),
+          wordsAtAll: numbersOf((thread: HTMLElement): boolean => {
+            return wordsOf(thread).some((box: DOMRect): boolean => {
+              return box.bottom > readFrom && box.top < window.innerHeight;
+            });
+          }),
+          threadsWhole: numbersOf((thread: HTMLElement): boolean => {
+            const box: DOMRect = thread.getBoundingClientRect();
+            return (
+              box.top >= listBox.top - 2 && box.bottom <= listBox.bottom + 2
+            );
+          }),
+          threadsAtAll: numbersOf((thread: HTMLElement): boolean => {
+            const box: DOMRect = thread.getBoundingClientRect();
+            return box.bottom > listBox.top && box.top < listBox.bottom;
+          }),
+          marked: numbersOf((thread: HTMLElement): boolean => {
+            return thread.dataset["onScreen"] === "true";
+          }),
+          doMarkedFit:
+            marked.length === 0 ||
+            marked[marked.length - 1]!.bottom - marked[0]!.top <=
+              list.clientHeight,
+          above: countIn("postmortem-threads-above"),
+          below: countIn("postmortem-threads-below"),
+        };
+      });
+    }
+
+    // Both have come to rest: a dozen frames in which neither moved.
+    async function atRest(page: Page): Promise<CommentsNow> {
+      await page.evaluate(async (): Promise<void> => {
+        const places: () => string = (): string => {
+          return [
+            window.scrollY,
+            ...["postmortem-scroller", "postmortem-comments-list"].map(
+              (testId: string): number => {
+                return document.querySelector(`[data-testid="${testId}"]`)!
+                  .scrollTop;
+              },
+            ),
+          ].join();
+        };
+        let last: string = places();
+
+        for (let still: number = 0; still < 12; ) {
+          await new Promise<void>((resolve: () => void): void => {
+            window.requestAnimationFrame((): void => {
+              resolve();
+            });
+          });
+          const now: string = places();
+          still = now === last ? still + 1 : 0;
+          last = now;
+        }
+      });
+
+      return await commentsNow(page);
+    }
+
+    // The threads of the text on screen are in view and marked, and every other open one is counted.
+    function expectInStep(now: CommentsNow, where: string): void {
+      // Marked: every thread with its words on screen, and none without.
+      expect(now.marked, where).toEqual(expect.arrayContaining(now.wordsWhole));
+      expect(now.wordsAtAll, where).toEqual(expect.arrayContaining(now.marked));
+
+      // In view: all of them when they fit, else nothing but them.
+      if (now.doMarkedFit) {
+        expect(now.threadsWhole, where).toEqual(
+          expect.arrayContaining(now.marked),
+        );
+      } else {
+        expect(now.marked, where).toEqual(
+          expect.arrayContaining(now.threadsWhole),
+        );
+      }
+
+      expectAllCounted(now, where);
+    }
+
+    // Every open thread is in view, or counted above or below it.
+    function expectAllCounted(now: CommentsNow, where: string): void {
+      const inView: number = now.open - now.above - now.below;
+
+      expect(inView, where).toBeGreaterThanOrEqual(now.threadsWhole.length);
+      expect(inView, where).toBeLessThanOrEqual(now.threadsAtAll.length);
+      expect(now.above, where).toBeLessThanOrEqual(now.threadsWhole[0]! - 1);
+    }
+
+    async function openLong(page: Page, query: string = ""): Promise<void> {
+      await openTab(page, `&incident=1&note=long&frame=app${query}`);
+      // Its last section, and the discussion beside it.
+      await expect(
+        editor(page).getByRole("heading", { name: "Follow-up work" }),
+      ).toBeAttached();
+      await expect(
+        page
+          .getByTestId("postmortem-open-threads")
+          .getByTestId("postmortem-comment-thread")
+          .first(),
+      ).toBeVisible();
+      await page.mouse.move(500, 500);
+      await atRest(page);
+    }
+
+    // The wheel turned over the postmortem, as someone reads on (or back), until all has come to rest.
+    async function readOn(page: Page, by: number): Promise<CommentsNow> {
+      await page.mouse.move(500, 500);
+      const { postmortem }: CommentsNow = await commentsNow(page);
+      await page.mouse.wheel(0, by);
+      await expect
+        .poll(async (): Promise<number> => {
+          return (await commentsNow(page)).postmortem;
+        })
+        .not.toBe(postmortem);
+
+      return await atRest(page);
+    }
+
+    async function pointAtComments(page: Page): Promise<void> {
+      const [list] = await boxesInOneFrame([
+        page.getByTestId("postmortem-comments-list"),
+      ]);
+      await page.mouse.move(
+        list!.x + list!.width / 2,
+        list!.y + list!.height / 2,
+      );
+    }
+
+    /*
+     * Pressed where it stands, once it stands still, as a hand would. A
+     * locator's own click scrolls the page when its first try finds the
+     * control still on its way in, and the page's place is what is read here.
+     */
+    async function pressWhereItStands(
+      page: Page,
+      locator: Locator,
+    ): Promise<void> {
+      let last: string = "";
+
+      await expect
+        .poll(async (): Promise<boolean> => {
+          const [now] = await boxesInOneFrame([locator]);
+          const place: string = JSON.stringify(now);
+          const isStill: boolean = place === last;
+          last = place;
+
+          return isStill;
+        })
+        .toBe(true);
+      await expect(locator).toBeInViewport({ ratio: 1 });
+
+      const [box] = await boxesInOneFrame([locator]);
+      await page.mouse.click(box!.x + box!.width / 2, box!.y + box!.height / 2);
+    }
+
+    // What is read first: the postmortem's first block under where it is read, by its place in it, and its top.
+    interface FirstRead {
+      block: number;
+      top: number;
+    }
+
+    async function firstRead(page: Page): Promise<FirstRead> {
+      return await page.evaluate((): FirstRead => {
+        const scroller: Element = document.querySelector(
+          '[data-testid="postmortem-scroller"]',
+        )!;
+        const isFullScreen: boolean =
+          document
+            .querySelector('[data-testid="postmortem-view"]')!
+            .getAttribute("data-full-screen") === "true";
+        const readFrom: number = isFullScreen
+          ? scroller.getBoundingClientRect().top
+          : parseFloat(
+              getComputedStyle(document.documentElement).getPropertyValue(
+                "--app-header-height",
+              ) || "0",
+            );
+        const blocks: Array<Element> = Array.from(
+          document.querySelector(
+            '[data-testid="collaborative-editor-content"]',
+          )!.children,
+        );
+        const block: number = blocks.findIndex((element: Element): boolean => {
+          const box: DOMRect = element.getBoundingClientRect();
+
+          return box.height > 0 && box.bottom > readFrom;
+        });
+
+        return { block, top: blocks[block]!.getBoundingClientRect().top };
+      });
+    }
+
+    // It is where it was on the screen, whatever the lines after it do: they wrap anew in another width.
+    async function expectReadWhereItWas(
+      page: Page,
+      read: FirstRead,
+    ): Promise<void> {
+      const top: number = await topOf(
+        editor(page).locator(`> :nth-child(${read.block + 1})`),
+      );
+
+      expect(Math.abs(top - read.top)).toBeLessThan(2);
+    }
+
+    function thread(page: Page, number: number): Locator {
+      return page
+        .getByTestId("postmortem-open-threads")
+        .getByTestId("postmortem-comment-thread")
+        .nth(number - 1);
+    }
+
+    // The words of a thread, by its number in the postmortem.
+    function wordsOfThread(page: Page, number: number): Locator {
+      return editor(page)
+        .locator(`[data-comment-thread$="${String(number).padStart(12, "0")}"]`)
+        .first();
+    }
+
+    // How far the comments are scrolled, frame by frame, while something is done.
+    async function commentsWhile(
+      page: Page,
+      action: () => Promise<unknown>,
+    ): Promise<Array<number>> {
+      await page.evaluate((): void => {
+        const watched: Window & {
+          commentsPlaces?: Array<number>;
+          watchComments?: boolean;
+        } = window;
+        const places: Array<number> = [];
+        const list: Element = document.querySelector(
+          '[data-testid="postmortem-comments-list"]',
+        )!;
+        const look: () => void = (): void => {
+          places.push(list.scrollTop);
+
+          if (watched.watchComments) {
+            window.requestAnimationFrame(look);
+          }
+        };
+
+        watched.commentsPlaces = places;
+        watched.watchComments = true;
+        look();
+      });
+      await action();
+
+      return await page.evaluate((): Array<number> => {
+        const watched: Window & {
+          commentsPlaces?: Array<number>;
+          watchComments?: boolean;
+        } = window;
+        watched.watchComments = false;
+
+        return watched.commentsPlaces || [];
+      });
+    }
+
+    // Read from its beginning to its end, a page at a time, and back up to its beginning.
+    async function expectInStepAllAlong(page: Page): Promise<void> {
+      let now: CommentsNow = await atRest(page);
+      const threadsMarked: Set<number> = new Set(now.marked);
+
+      expect(now.comments).toBe(0);
+      expect(now.above).toBe(0);
+      expect(now.below).toBeGreaterThan(150);
+      expectInStep(now, "where it opens");
+
+      for (let last: number = -1; now.postmortem !== last; ) {
+        last = now.postmortem;
+        const before: CommentsNow = now;
+
+        await page.mouse.wheel(0, 780);
+        await expect
+          .poll(async (): Promise<boolean> => {
+            const { postmortem }: CommentsNow = await commentsNow(page);
+
+            return postmortem > last || (await isAtTheEnd(page));
+          })
+          .toBe(true);
+        now = await atRest(page);
+        expectInStep(now, `read on to ${now.postmortem}`);
+        // On, or where they were: the comments never go back as someone reads on.
+        expect(now.comments).toBeGreaterThanOrEqual(before.comments - 1);
+
+        for (const number of now.marked) {
+          threadsMarked.add(number);
+        }
+      }
+
+      // At the end: each thread was marked beside its words on the way, and the last one is in view.
+      expect(now.postmortem).toBeGreaterThan(20000);
+      expect(threadsMarked.size).toBe(200);
+      expect(now.threadsAtAll).toContain(200);
+
+      now = await readOn(page, -now.postmortem);
+      expect(now.postmortem).toBe(0);
+      expect(now.comments).toBe(0);
+      expectInStep(now, "back at its beginning");
+    }
+
+    async function isAtTheEnd(page: Page): Promise<boolean> {
+      return await page.evaluate((): boolean => {
+        const scroller: Element =
+          document
+            .querySelector('[data-testid="postmortem-view"]')!
+            .getAttribute("data-full-screen") === "true"
+            ? document.querySelector('[data-testid="postmortem-scroller"]')!
+            : document.scrollingElement!;
+
+        return (
+          scroller.scrollTop >=
+          scroller.scrollHeight - scroller.clientHeight - 1
+        );
+      });
+    }
+
+    test("the threads of the text on screen are in view and marked all the way down, the others counted above and below", async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      await openLong(page);
+      await expectInStepAllAlong(page);
+
+      // Eight pages in, where the comments used to be about something else.
+      const now: CommentsNow = await readOn(page, 9000);
+      expect(now.marked.length).toBeGreaterThan(3);
+      expectInStep(now, "eight pages in");
+      await expect(
+        page.getByTestId("postmortem-threads-above-button"),
+      ).toHaveText(`${now.above} threads above`);
+      await expect(
+        page.getByTestId("postmortem-threads-below-button"),
+      ).toHaveText(`${now.below} threads below`);
+      await expectNoSidewaysScroll(page);
+      await screenshot(page, "tab-long", false);
+    });
+
+    test("full screen too; and the words being read keep their place, their threads beside them, going in and coming out", async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      await openLong(page);
+      await goFullScreen(page);
+      await page.mouse.move(500, 500);
+      await expectInStepAllAlong(page);
+
+      const fullScreen: CommentsNow = await readOn(page, 9000);
+      expect(fullScreen.marked.length).toBeGreaterThan(3);
+      expectInStep(fullScreen, "full screen");
+      await screenshot(page, "tab-long-full-screen", false);
+
+      // Out of it, and in again: the same words at the same height, and their threads there at once.
+      const inFullScreen: FirstRead = await firstRead(page);
+      expect(inFullScreen.block).toBeGreaterThan(20);
+
+      await page.keyboard.press("Escape");
+      await expect(postmortemView(page)).toHaveAttribute(
+        "data-full-screen",
+        "false",
+      );
+      await expectReadWhereItWas(page, inFullScreen);
+      expectInStep(await atRest(page), "back in the page");
+      await expectReadWhereItWas(page, inFullScreen);
+
+      const inPage: FirstRead = await firstRead(page);
+      await fullScreenButton(page).evaluate((button: HTMLElement): void => {
+        button.focus({ preventScroll: true });
+      });
+      await page.keyboard.press("Enter");
+      await expect(postmortemView(page)).toHaveAttribute(
+        "data-full-screen",
+        "true",
+      );
+      await expectReadWhereItWas(page, inPage);
+      expectInStep(await atRest(page), "full screen again");
+      await expectReadWhereItWas(page, inPage);
+    });
+
+    test("the comments scrolled are the reader's own at once, and go along again when the postmortem is scrolled", async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      await openLong(page);
+      const reading: CommentsNow = await readOn(page, 9000);
+
+      // The wheel over the comments: they scroll by as much, the postmortem not at all.
+      await pointAtComments(page);
+      await page.mouse.wheel(0, 2500);
+      await expect
+        .poll(async (): Promise<number> => {
+          return (await commentsNow(page)).comments;
+        })
+        .toBe(reading.comments + 2500);
+
+      const own: CommentsNow = await atRest(page);
+      expect(own.comments).toBe(reading.comments + 2500);
+      expect(own.postmortem).toBe(reading.postmortem);
+      // Whose words are on screen is said all the same, and where every thread is.
+      expect(own.marked).toEqual(reading.marked);
+      expect(own.above).toBeGreaterThan(reading.above);
+      expectAllCounted(own, "the comments scrolled on");
+
+      // A few lines on in the postmortem, and they are back beside it.
+      expectInStep(await readOn(page, 120), "read on");
+
+      // On their way with the postmortem, they stop for a wheel over them - no further than it takes them.
+      await page.mouse.wheel(0, 6000);
+      await pointAtComments(page);
+      await page.mouse.wheel(0, -40);
+      const stopped: number = (await commentsNow(page)).comments;
+      const places: Array<number> = await commentsWhile(
+        page,
+        async (): Promise<void> => {
+          await atRest(page);
+        },
+      );
+      expect(Math.max(...places)).toBeLessThanOrEqual(stopped + 1);
+      expect(Math.min(...places)).toBeGreaterThanOrEqual(stopped - 41);
+    });
+
+    test("a reply half written stays where it is, whatever is scrolled, until it is posted", async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      await openLong(page);
+      const reading: CommentsNow = await readOn(page, 9000);
+      const number: number = reading.threadsWhole[0]!;
+
+      await pressWhereItStands(
+        page,
+        thread(page, number).getByTestId("postmortem-comment-reply-button"),
+      );
+      const box: Locator = thread(page, number).getByTestId(
+        "postmortem-comment-reply-text",
+      );
+      await expect(box).toBeFocused();
+      await page.keyboard.type("It was the retention job, ");
+      const boxTop: number = await topOf(box);
+
+      const away: CommentsNow = await readOn(page, 4000);
+      expect(away.postmortem).toBe(reading.postmortem + 4000);
+      await expect(box).toBeFocused();
+      expect(Math.abs((await topOf(box)) - boxTop)).toBeLessThan(2);
+
+      // The focus gone to the postmortem, the words are still in the box: it stays.
+      await editor(page).evaluate((element: HTMLElement): void => {
+        element.focus({ preventScroll: true });
+      });
+      await readOn(page, 300);
+      expect(Math.abs((await topOf(box)) - boxTop)).toBeLessThan(2);
+
+      await box.click();
+      await page.keyboard.press("End");
+      await page.keyboard.type("switched off in March.");
+      await thread(page, number)
+        .getByTestId("postmortem-comment-reply-submit")
+        .click();
+      await expect(box).toHaveCount(0);
+      await expect(thread(page, number)).toContainText(
+        "It was the retention job, switched off in March.",
+      );
+      // Posted, it is still there to be read, until the postmortem is scrolled.
+      await expect(thread(page, number)).toBeInViewport();
+      expectInStep(await readOn(page, 200), "read on");
+    });
+
+    test("a thread pressed takes the postmortem to its words and stays put; words pressed bring their thread beside them", async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      await openLong(page);
+      await readOn(page, 9000);
+
+      // Some way on in the comments, a thread whose words are pages further down.
+      await pointAtComments(page);
+      await page.mouse.wheel(0, 2500);
+      const own: CommentsNow = await atRest(page);
+      const number: number = own.threadsWhole[0]!;
+      expect(own.wordsAtAll).not.toContain(number);
+
+      const quote: Locator = thread(page, number).getByTestId(
+        "postmortem-comment-quote",
+      );
+      const quoteTop: number = await topOf(quote);
+      await pressWhereItStands(page, quote);
+      await expect
+        .poll(async (): Promise<Array<number>> => {
+          return (await commentsNow(page)).wordsWhole;
+        })
+        .toContain(number);
+
+      const shown: CommentsNow = await atRest(page);
+      await expect(thread(page, number)).toHaveAttribute("data-active", "true");
+      expect(shown.marked).toContain(number);
+      // The postmortem came to it: it did not move under the pointer.
+      expect(shown.comments).toBe(own.comments);
+      expect(Math.abs((await topOf(quote)) - quoteTop)).toBeLessThan(2);
+
+      // Read on, the comments go along again.
+      const on: CommentsNow = await readOn(page, 1500);
+      expectInStep(on, "read on");
+
+      // The comments scrolled off to elsewhere, then words pressed in the postmortem: their thread comes to them.
+      await pointAtComments(page);
+      await page.mouse.wheel(0, -4000);
+      const elsewhere: CommentsNow = await atRest(page);
+      const pressed: number = on.wordsWhole[1]!;
+      expect(elsewhere.threadsAtAll).not.toContain(pressed);
+
+      await wordsOfThread(page, pressed).click();
+      await expect
+        .poll(async (): Promise<Array<number>> => {
+          return (await commentsNow(page)).threadsWhole;
+        })
+        .toContain(pressed);
+      await expect(thread(page, pressed)).toHaveAttribute(
+        "data-active",
+        "true",
+      );
+      expect((await atRest(page)).postmortem).toBe(elsewhere.postmortem);
+    });
+
+    test("N threads below and N threads above go through every thread, and skip none", async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      await openLong(page, "&threads=40");
+      const below: Locator = page.getByTestId(
+        "postmortem-threads-below-button",
+      );
+      const above: Locator = page.getByTestId(
+        "postmortem-threads-above-button",
+      );
+      // Read on to where the comments stand beside the text, their foot on screen.
+      const reading: CommentsNow = await readOn(page, 700);
+      let now: CommentsNow = reading;
+
+      expect(now.open).toBe(42);
+
+      // From the first thread on.
+      if ((await above.count()) > 0) {
+        await pressWhereItStands(page, above);
+        now = await atRest(page);
+      }
+
+      expect(now.comments).toBe(0);
+      await expect(above).toHaveCount(0);
+      const seen: Set<number> = new Set(now.threadsWhole);
+      expect(seen.has(1)).toBe(true);
+
+      // Down to the last thread, the postmortem where it is.
+      while ((await below.count()) > 0) {
+        const { comments }: CommentsNow = now;
+        await pressWhereItStands(page, below);
+        await expect
+          .poll(async (): Promise<number> => {
+            return (await commentsNow(page)).comments;
+          })
+          .toBeGreaterThan(comments);
+        now = await atRest(page);
+        expectAllCounted(now, `threads below pressed, at ${now.comments}`);
+
+        for (const number of now.threadsWhole) {
+          seen.add(number);
+        }
+      }
+
+      // The last one is in view, if cut at the foot of the list: nothing is left to count below.
+      expect(now.threadsAtAll).toContain(42);
+      expect(new Set([...seen, 42]).size).toBe(42);
+      expect(now.below).toBe(0);
+      expect(now.postmortem).toBe(reading.postmortem);
+
+      // And back up to the first.
+      seen.clear();
+
+      while ((await above.count()) > 0) {
+        const { comments }: CommentsNow = now;
+        await pressWhereItStands(page, above);
+        await expect
+          .poll(async (): Promise<number> => {
+            return (await commentsNow(page)).comments;
+          })
+          .toBeLessThan(comments);
+        now = await atRest(page);
+
+        for (const number of now.threadsWhole) {
+          seen.add(number);
+        }
+      }
+
+      // All but those the last press down had left at the foot of the list.
+      expect(seen.has(1)).toBe(true);
+      expect(seen.size).toBeGreaterThan(35);
+      expect(now.comments).toBe(0);
+      expect(now.postmortem).toBe(reading.postmortem);
+    });
+
+    test("by keyboard: Tab goes to the threads above, below, then the first in view; Enter goes on, and the focus is never lost", async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      await openLong(page, "&threads=40");
+      await readOn(page, 9000);
+      const focused: Locator = page.locator(":focus");
+      const threadWithFocus: () => Promise<number> =
+        async (): Promise<number> => {
+          return await page.evaluate((): number => {
+            const threads: Array<Element> = Array.from(
+              document.querySelectorAll(
+                '[data-testid="postmortem-open-threads"] > li',
+              ),
+            );
+
+            return (
+              threads.findIndex((candidate: Element): boolean => {
+                return candidate.contains(document.activeElement);
+              }) + 1
+            );
+          });
+        };
+
+      await page.getByTestId("postmortem-comments-close").focus();
+      await page.keyboard.press("Tab");
+      await expect(focused).toHaveAttribute(
+        "data-testid",
+        "postmortem-threads-above-button",
+      );
+      await page.keyboard.press("Tab");
+      await expect(focused).toHaveAttribute(
+        "data-testid",
+        "postmortem-threads-below-button",
+      );
+
+      // Into the comments where they stand, not back at the very first thread; and out the way it came.
+      await page.keyboard.press("Tab");
+      const inView: CommentsNow = await atRest(page);
+      expect(inView.threadsWhole).toContain(await threadWithFocus());
+      expect(await threadWithFocus()).toBeGreaterThan(1);
+
+      // Enter on "threads below", on to the last of them: then the focus is on a thread, for the button is gone.
+      const below: Locator = page.getByTestId(
+        "postmortem-threads-below-button",
+      );
+      await below.focus();
+
+      while ((await below.count()) > 0) {
+        const { below: left }: CommentsNow = await commentsNow(page);
+        await expect(below).toBeFocused();
+        await page.keyboard.press("Enter");
+        await expect
+          .poll(async (): Promise<number> => {
+            return (await commentsNow(page)).below;
+          })
+          .toBeLessThan(left);
+        await atRest(page);
+      }
+
+      expect((await commentsNow(page)).threadsAtAll).toContain(
+        await threadWithFocus(),
+      );
+    });
+
+    test("for someone who asked for less motion, the comments are there at once, after the postmortem has come to rest", async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await openLong(page);
+      const before: CommentsNow = await atRest(page);
+      let after: CommentsNow = before;
+      const places: Array<number> = await commentsWhile(
+        page,
+        async (): Promise<void> => {
+          after = await readOn(page, 9000);
+        },
+      );
+
+      expect(after.comments).toBeGreaterThan(before.comments + 5000);
+      expectInStep(after, "read on");
+      // Nowhere in between.
+      expect(new Set(places)).toEqual(
+        new Set([before.comments, after.comments]),
+      );
+
+      // "Threads below" does not slide either.
+      const { comments }: CommentsNow = after;
+      const jumped: Array<number> = await commentsWhile(
+        page,
+        async (): Promise<void> => {
+          await page.getByTestId("postmortem-threads-below-button").click();
+          after = await atRest(page);
+        },
+      );
+      expect(after.comments).toBeGreaterThan(comments);
+      expect(new Set(jumped)).toEqual(new Set([comments, after.comments]));
+    });
+
+    test("someone else answers, resolves and writes further up: nothing that is being read moves", async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      interface Bob {
+        replies: (number: number, note: string) => void;
+        resolves: (number: number) => void;
+        pastes: (paragraphs: Array<string>) => void;
+      }
+
+      await openLong(page);
+      const reading: CommentsNow = await readOn(page, 9000);
+      const words: Locator = wordsOfThread(page, reading.wordsWhole[1]!);
+      const beside: Locator = page.locator(
+        `[data-testid="postmortem-comment-thread"][data-thread-id$="${String(
+          reading.threadsWhole[0]!,
+        ).padStart(12, "0")}"]`,
+      );
+      const wordsTop: number = await topOf(words);
+      const besideTop: number = await topOf(beside);
+
+      const expectNothingMoved: () => Promise<void> =
+        async (): Promise<void> => {
+          await atRest(page);
+          expect(Math.abs((await topOf(words)) - wordsTop)).toBeLessThan(2);
+          expect(Math.abs((await topOf(beside)) - besideTop)).toBeLessThan(2);
+        };
+
+      // A long answer to a thread far above.
+      await page.evaluate((): void => {
+        (
+          window as unknown as { __fixture: { bob: Bob } }
+        ).__fixture.bob.replies(
+          20,
+          "That was the old retention job, I think. It ran every night until March, then somebody switched it off, and nobody noticed for a month.",
+        );
+      });
+      await expect(thread(page, 20)).toContainText("the old retention job");
+      await expectNothingMoved();
+
+      // Another one there resolved, and gone from the list.
+      await page.evaluate((): void => {
+        (
+          window as unknown as { __fixture: { bob: Bob } }
+        ).__fixture.bob.resolves(30);
+      });
+      await expect
+        .poll(async (): Promise<number> => {
+          return (await commentsNow(page)).open;
+        })
+        .toBe(reading.open - 1);
+      await expectNothingMoved();
+      expect((await commentsNow(page)).above).toBe(reading.above - 1);
+
+      // Twelve paragraphs of his at the top of the postmortem: the words being read stay at their height.
+      await page.evaluate((): void => {
+        (window as unknown as { __fixture: { bob: Bob } }).__fixture.bob.pastes(
+          Array.from(
+            { length: 12 },
+            (_value: unknown, index: number): string => {
+              return `Addendum ${index + 1}. The numbers were checked again after the review.`;
+            },
+          ),
+        );
+      });
+      await expect(editor(page)).toContainText("Addendum 12.");
+      const after: CommentsNow = await atRest(page);
+      expect(after.postmortem).toBeGreaterThan(reading.postmortem + 300);
+      expect(Math.abs((await topOf(words)) - wordsTop)).toBeLessThan(2);
+      expectInStep(after, "twelve paragraphs put in above");
+    });
+
+    test("words commented deep in it: the postmortem stays where it is, and the new thread opens beside them", async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      await openLong(page);
+      const reading: CommentsNow = await readOn(page, 9000);
+      // A paragraph nobody commented on, on screen: dragged over from its first word to its last.
+      const paragraphs: Locator = page
+        .getByTestId("collaborative-editor-content")
+        .locator("> p");
+      const paragraph: Locator = paragraphs.nth(
+        await paragraphs.evaluateAll((all: Array<Element>): number => {
+          return all.findIndex((one: Element): boolean => {
+            const place: DOMRect = one.getBoundingClientRect();
+
+            return (
+              place.top > 300 &&
+              place.bottom < 800 &&
+              !one.querySelector("[data-comment-thread]")
+            );
+          });
+        }),
+      );
+      const words: string = (await paragraph.textContent())!;
+      const [place] = await boxesInOneFrame([paragraph]);
+      await page.mouse.move(place!.x + 1, place!.y + 12);
+      await page.mouse.down();
+      await page.mouse.move(
+        place!.x + place!.width - 1,
+        place!.y + place!.height - 12,
+        { steps: 5 },
+      );
+      await page.mouse.up();
+      await expect
+        .poll(async (): Promise<string> => {
+          return await page.evaluate((): string => {
+            return window.getSelection()!.toString();
+          });
+        })
+        .toBe(words);
+      await pressWhereItStands(
+        page,
+        page.getByTestId("collaborative-editor-comment"),
+      );
+      const box: Locator = page.getByTestId("postmortem-comment-new-thread");
+      await expect(box).toBeInViewport({ ratio: 1 });
+      await expect(box).toContainText(words);
+      expect((await atRest(page)).postmortem).toBe(reading.postmortem);
+
+      await page.keyboard.type("Is this in the runbook?");
+      await pressWhereItStands(
+        page,
+        box.getByTestId("postmortem-comment-new-submit"),
+      );
+
+      const written: Locator = page
+        .getByTestId("postmortem-comment-thread")
+        .filter({ hasText: "Is this in the runbook?" });
+      await expect(written).toBeInViewport({ ratio: 1 });
+      const after: CommentsNow = await atRest(page);
+      expect(after.open).toBe(reading.open + 1);
+      expect(after.postmortem).toBe(reading.postmortem);
+      // In its place among the threads of the text on screen, which need not all fit beside it.
+      expectInStep(after, "a new thread");
+      await expect(written).toHaveAttribute("data-on-screen", "true");
+    });
+
+    test("read on, no thread is drawn anew and next to nothing is measured", async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      await openLong(page);
+      await readOn(page, 3000);
+
+      await page.evaluate((): void => {
+        const watched: Window & {
+          drawn?: Array<string>;
+          boxesRead?: number;
+          framesSeen?: number;
+          isWatched?: boolean;
+        } = window;
+        const read: Element["getBoundingClientRect"] =
+          Element.prototype.getBoundingClientRect;
+
+        watched.drawn = [];
+        watched.boxesRead = 0;
+        watched.framesSeen = 0;
+        watched.isWatched = true;
+        Element.prototype.getBoundingClientRect = function (
+          this: Element,
+        ): DOMRect {
+          watched.boxesRead = (watched.boxesRead || 0) + 1;
+
+          return read.call(this);
+        };
+        new MutationObserver((changes: Array<MutationRecord>): void => {
+          for (const change of changes) {
+            const what: string =
+              change.type === "attributes"
+                ? String(change.attributeName)
+                : change.type;
+
+            if (!watched.drawn!.includes(what)) {
+              watched.drawn!.push(what);
+            }
+          }
+        }).observe(
+          document.querySelector('[data-testid="postmortem-open-threads"]')!,
+          {
+            attributes: true,
+            childList: true,
+            characterData: true,
+            subtree: true,
+          },
+        );
+
+        const count: () => void = (): void => {
+          watched.framesSeen = (watched.framesSeen || 0) + 1;
+
+          if (watched.isWatched) {
+            window.requestAnimationFrame(count);
+          }
+        };
+        window.requestAnimationFrame(count);
+      });
+
+      await page.mouse.move(500, 500);
+
+      for (let turn: number = 0; turn < 20; turn++) {
+        await page.mouse.wheel(0, 300);
+      }
+
+      const counts: { drawn: Array<string>; perFrame: number } =
+        await page.evaluate((): { drawn: Array<string>; perFrame: number } => {
+          const watched: Window & {
+            drawn?: Array<string>;
+            boxesRead?: number;
+            framesSeen?: number;
+            isWatched?: boolean;
+          } = window;
+          watched.isWatched = false;
+
+          return {
+            drawn: watched.drawn || [],
+            perFrame: (watched.boxesRead || 0) / (watched.framesSeen || 1),
+          };
+        });
+
+      // The marks, and nothing else: 400 boxes a frame were 200 threads and their words.
+      expect(counts.drawn).toEqual(["data-on-screen"]);
+      expect(counts.perFrame).toBeLessThan(40);
+      expectInStep(await atRest(page), "twenty turns of the wheel on");
+    });
+
+    test("a short discussion has nothing to scroll: the wheel over it scrolls the postmortem", async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      await openLong(page, "&threads=1");
+      await expect(
+        page.getByTestId("postmortem-threads-below-button"),
+      ).toHaveCount(0);
+      await expect(
+        page.getByTestId("postmortem-threads-above-button"),
+      ).toHaveCount(0);
+
+      await pointAtComments(page);
+      await page.mouse.wheel(0, 600);
+      await expect
+        .poll(async (): Promise<number> => {
+          return (await commentsNow(page)).postmortem;
+        })
+        .toBe(600);
+      expect((await atRest(page)).comments).toBe(0);
+    });
+
+    test("with no room beside it they are under it, all of them: nothing goes along, nothing is marked or counted", async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      for (const viewport of [
+        { width: 1100, height: 800 },
+        { width: 390, height: 844 },
+      ]) {
+        await page.setViewportSize(viewport);
+        await openTab(page, "&incident=1&note=long&threads=30&frame=app");
+        await expect(thread(page, 1)).toBeVisible();
+        await atRest(page);
+
+        const list: Locator = page.getByTestId("postmortem-comments-list");
+        const [postmortemBox, listBox] = await boxesInOneFrame([
+          page.getByTestId("postmortem-document"),
+          list,
+        ]);
+        expect(listBox!.y).toBeGreaterThan(
+          postmortemBox!.y + postmortemBox!.height,
+        );
+        // As tall as what is in it: a part of the page, scrolled with it.
+        expect(
+          await list.evaluate((element: Element): boolean => {
+            return element.scrollHeight <= element.clientHeight + 1;
+          }),
+        ).toBe(true);
+        await expect(page.locator("[data-on-screen]")).toHaveCount(0);
+        await expect(page.getByTestId("postmortem-threads-above")).toBeHidden();
+        await expect(page.getByTestId("postmortem-threads-below")).toBeHidden();
+        await expectNoSidewaysScroll(page);
+
+        // Words pressed still bring their thread into view, down the page.
+        await wordsOfThread(page, 1).click();
+        await expect(thread(page, 1)).toBeInViewport();
+        await expect(thread(page, 1)).toHaveAttribute("data-active", "true");
+      }
+
+      await screenshot(page, "tab-long-phone", false);
+    });
+
+    test("in dark mode, in the page and full screen", async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      await openLong(page, "&theme=dark");
+      const now: CommentsNow = await readOn(page, 9000);
+      expectInStep(now, "eight pages in");
+
+      // What fades the comments at their edges is the card's own dark, not white.
+      const fades: Array<string> = await page.evaluate((): Array<string> => {
+        const list: Element = document.querySelector(
+          '[data-testid="postmortem-comments-list"]',
+        )!;
+
+        return Array.from(list.parentElement!.children)
+          .filter((element: Element): boolean => {
+            return (
+              element.getAttribute("aria-hidden") === "true" &&
+              getComputedStyle(element).display !== "none"
+            );
+          })
+          .map((element: Element): string => {
+            return getComputedStyle(element).backgroundImage;
+          });
+      });
+      expect(fades).toHaveLength(2);
+
+      for (const fade of fades) {
+        expect(fade).toContain("rgb(23, 32, 51)");
+        expect(fade).not.toContain("255, 255, 255");
+      }
+
+      await screenshot(page, "tab-long-dark", false);
+      await goFullScreen(page);
+      await page.mouse.move(500, 500);
+      expectInStep(await readOn(page, 9000), "full screen");
+      await screenshot(page, "tab-long-full-screen-dark", false);
+    });
+  });
 });
 
 /*

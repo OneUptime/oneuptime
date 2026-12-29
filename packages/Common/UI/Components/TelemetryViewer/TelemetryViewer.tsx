@@ -354,8 +354,8 @@ export interface TelemetryViewerProps<T> {
   /*
    * Whether rows follow this page, for a list whose endpoint answers with
    * that instead of a total (the analytics list endpoints skip COUNT(*)).
-   * Set, and with no exact `resultTotal`, the footer pages forward while
-   * more rows follow and prints no "of N" and no page numbers.
+   * Set, and with no exact `resultTotal`, the footer numbers the pages it
+   * knows of and prints no "of N" and no last page.
    */
   hasMore?: boolean | undefined;
   /*
@@ -1440,12 +1440,13 @@ function TelemetryViewerInner<T>(props: TelemetryViewerProps<T>): ReactElement {
           )}
 
           {/*
-           * An exact total numbers the pages. Without one the footer does not
-           * print the endpoint's lower bound as if it were a total ("of 51"):
-           * it pages forward while more rows follow. Not under an error: there
-           * are no rows to page through.
+           * An exact total numbers every page. Without one the footer does
+           * not print the endpoint's lower bound as if it were a total ("of
+           * 51"): it numbers the pages it knows of. A first page that could
+           * not load has none; a later one keeps the way back to those that
+           * did.
            */}
-          {!listError && (
+          {(!listError || props.page > 1) && (
             <TelemetryPagination
               currentPage={props.page}
               totalItems={
@@ -1471,6 +1472,7 @@ function TelemetryViewerInner<T>(props: TelemetryViewerProps<T>): ReactElement {
               onPageSizeChange={props.onPageSizeChange}
               isDisabled={props.isLoading}
               isLoading={props.isLoading && props.items.length === 0}
+              isError={Boolean(listError)}
               itemLabel={props.itemLabel}
             />
           )}

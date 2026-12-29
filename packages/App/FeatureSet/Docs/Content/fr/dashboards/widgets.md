@@ -207,11 +207,13 @@ Utilisez-les pour une page qui réunit l'état de votre infrastructure et la té
 
 ### Carte du réseau
 
-Vos sites réseau dessinés sur la carte du monde, chacun épinglé à sa propre latitude et longitude et coloré selon le statut des moniteurs qui lui est remonté. Les sites proches partagent un marqueur avec leur nombre inscrit dedans ; un marqueur qui représente un seul site ouvre ce site quand vous cliquez dessus.
+Vos sites réseau dessinés sur la carte du monde, chacun épinglé à sa propre latitude et longitude et coloré selon son état. Les sites proches partagent un marqueur avec leur nombre inscrit dedans. Pointez un marqueur pour lire l'état de chacun de ses sites, le pire d'abord. Cliquez dessus pour ouvrir son site ou, quand il en représente plusieurs, pour en choisir un dans leur liste. Sur un tableau de bord public, un marqueur dit la même chose et n'ouvre aucune page.
 
-La carte se cadre sur les sites qu'elle a dessinés — un parc dans un seul pays remplit le cadre avec ce pays, un parc réparti sur plusieurs continents s'ouvre sur le monde. Il n'y a pas de commandes de zoom ni de déplacement : une tuile de tableau de bord est une image, et la page Carte du réseau sous Réseau est l'endroit où parcourir la hiérarchie.
+Un marqueur est rouge quand un de ses sites est hors ligne, ambre quand aucun n'est hors ligne mais qu'un site est en état dégradé, vert quand tous ses sites qui ont un statut sont opérationnels, et gris quand aucun n'a encore de statut. Un site qui n'a pas encore de statut ne change jamais la couleur d'un marqueur : survolez le marqueur pour lire combien de ses sites n'en ont pas. La légende sous la carte nomme les couleurs, et le (i) à la fin dit quand un marqueur prend chacune d'elles.
 
-Au-dessus de la carte s'affiche le nombre de sites en panne, car un point rouge de deux pixels parmi deux cents verts n'est lu par personne à distance de tableau de bord. En dessous, une ligne de couverture dit ce que la carte ne montre pas : les sites sans coordonnées, et si le plafond de lignes a été atteint.
+La carte se cadre sur les sites qu'elle a dessinés — un parc dans un seul pays remplit le cadre avec ce pays, un parc réparti sur plusieurs continents s'ouvre sur le monde. D'assez près, elle dessine aussi les frontières des États et des provinces. Il n'y a pas de commandes de zoom ni de déplacement : une tuile de tableau de bord est une image, et la page Carte du réseau sous Réseau est l'endroit où zoomer et parcourir la hiérarchie.
+
+Au-dessus de la carte s'affiche le nombre de sites hors ligne et de sites en état dégradé, car un point rouge de deux pixels parmi deux cents verts n'est lu par personne à distance de tableau de bord. En dessous, une ligne de couverture dit ce que la carte ne montre pas : les sites sans coordonnées, et si le plafond de lignes a été atteint.
 
 **Paramètres** : titre, vue carte ou liste, nombre maximal de sites dessinés, affichage ou non des noms de sites, et filtres par type de site et par statut. Les noms de sites disparaissent automatiquement quand la carte devient trop chargée pour qu'on les lise ; l'infobulle nomme toujours chaque marqueur.
 

@@ -1774,7 +1774,13 @@ Zet op de zelfstandige snelstart dezelfde regel in het bestand `.env` naast `com
 
 Elk verzoek is een POST van de OneUptime-versie die de server draait, en verder niets. Bovenaan **OneUptime-gezondheid** in het Admin Dashboard ziet u wanneer het laatste is verstuurd en wat de URL antwoordde. Is `SELF_HEARTBEAT_URL` leeg, dan verstuurt OneUptime er geen.
 
-De verzoeken hebben geen geheime header, dus maak de monitor aan in een project dat niet [bij elk verzoek een geheim vereist](/docs/monitor/incoming-request-monitor#bij-elke-aanvraag-een-geheim-vereisen): een project dat dat wel doet, antwoordt ze met `401`.
+Als het project van de monitor [bij elk verzoek een geheim vereist](/docs/monitor/incoming-request-monitor#bij-elke-aanvraag-een-geheim-vereisen), of een andere dienst om een bearer-token vraagt, stel dan ook dat geheim in:
+
+```bash title="config.env"
+SELF_HEARTBEAT_SECRET=YOUR_SECRET
+```
+
+Elk verzoek draagt het dan, als `Authorization: Bearer`, en geen ander adres krijgt het. Zonder geheim, of met een verkeerd geheim, antwoordt zo'n project met `401`, en **OneUptime-gezondheid** meldt dat.
 
 ### Zijn adres controleren
 

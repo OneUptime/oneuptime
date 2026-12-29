@@ -1,5 +1,6 @@
 import FilterCondition from "../../Filter/FilterCondition";
 import NotificationRuleCondition from "./NotificationRuleCondition";
+import { NotificationRuleDescription } from "./NotificationRuleDescription";
 import { NotificationRuleUpdateKind } from "./NotificationRuleUpdates";
 
 /*
@@ -81,6 +82,14 @@ export default interface BaseNotificationRule {
    * both shouldPostUpdatesInThread and this flag are true.
    */
   shouldBroadcastKeyUpdatesInChannel?: boolean | undefined;
+
+  /*
+   * How much of the record's description the rule's messages show, for the
+   * kinds of rule whose messages carry one (NotificationRuleDescription):
+   * all of it, its first lines with a link to the rest, or none of it. Left
+   * out, or null, all of it.
+   */
+  descriptionToPost?: NotificationRuleDescription | null | undefined;
 }
 
 export interface ExistingTeamChannelGroup {

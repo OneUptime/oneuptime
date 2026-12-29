@@ -61,6 +61,11 @@ import {
 import useChartBucketsChange from "../Utils/UseChartBucketsChange";
 import { LegendItemRank, useLegendItemRank } from "../Utils/LegendOrder";
 import { getYAxisDomain } from "../Utils/GetYAxisDomain";
+import {
+  ChartAxesRoom,
+  getChartAxesRoom,
+  useChartRoom,
+} from "../../ChartGroup/ChartRoom";
 import { hasOnlyOneValueForKey } from "../Utils/HasOnlyOneValueForKey";
 import ChartTooltip, {
   ChartTooltipCallbackProps,
@@ -748,8 +753,11 @@ const AreaChart: React.ForwardRefExoticComponent<
     const CustomTooltip: React.ComponentType<TooltipProps> | undefined =
       customTooltip;
     const isReducedMotion: boolean = usePrefersReducedMotion();
-    const paddingValue: 0 | 20 =
-      (!showXAxis && !showYAxis) || (startEndOnly && !showYAxis) ? 0 : 20;
+    const axesRoom: ChartAxesRoom = getChartAxesRoom(useChartRoom());
+    const paddingValue: number =
+      (!showXAxis && !showYAxis) || (startEndOnly && !showYAxis)
+        ? 0
+        : axesRoom.timeAxisPaddingInPx;
     const [legendHeight, setLegendHeight] = React.useState(60);
     const [activeDot, setActiveDot] = React.useState<ActiveDot | undefined>(
       undefined,
@@ -1045,7 +1053,7 @@ const AreaChart: React.ForwardRefExoticComponent<
                 bottom: (xAxisLabel
                   ? 40
                   : showXAxis
-                    ? 24
+                    ? axesRoom.underTimeAxisInPx
                     : 8) as unknown as number,
                 left: (yAxisLabel ? 20 : 0) as unknown as number,
                 right: (yAxisLabel ? 5 : 8) as unknown as number,
@@ -1088,6 +1096,7 @@ const AreaChart: React.ForwardRefExoticComponent<
                 />
               ) : null}
               <XAxis
+                height={axesRoom.timeAxisHeightInPx}
                 padding={{ left: paddingValue, right: paddingValue }}
                 hide={!showXAxis}
                 dataKey={index}

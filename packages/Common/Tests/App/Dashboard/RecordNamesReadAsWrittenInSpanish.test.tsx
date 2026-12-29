@@ -13,6 +13,8 @@ import React, { ReactElement } from "react";
 import { I18nextProvider } from "react-i18next";
 import AlertSeverityElement from "../../../../App/FeatureSet/Dashboard/src/Components/AlertSeverity/AlertSeverityElement";
 import { EVENT_HEADER_TEST_IDS } from "../../../../App/FeatureSet/Dashboard/src/Components/EventView/EventHeaderLayout";
+import { getEventHeaderStateActions } from "../../../../App/FeatureSet/Dashboard/src/Components/EventView/EventHeaderStateActions";
+import { EventStateKind } from "../../../../App/FeatureSet/Dashboard/src/Components/EventView/EventStateKinds";
 import EventStatusPanel, {
   EventStateItem,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/EventView/EventStatusPanel";
@@ -28,6 +30,7 @@ import IncidentState from "../../../Models/DatabaseModels/IncidentState";
 import Label from "../../../Models/DatabaseModels/Label";
 import MonitorStatus from "../../../Models/DatabaseModels/MonitorStatus";
 import Color from "../../../Types/Color";
+import { createTranslator } from "../../../Types/Translator";
 import LabelElement from "../../../UI/Components/Label/Label";
 import { StateListType } from "../../../Utils/StateOrder";
 import { readDashboardLocale } from "../../Helpers/DashboardLocales";
@@ -275,7 +278,8 @@ describe("an incident's header", () => {
   const STATES: Array<EventStateItem> = [
     { id: "identified", name: "Identified", color: RED, order: 1 },
     { id: "open", name: "Open", color: RED, order: 2 },
-    { id: "resolved", name: "Resolved", color: GREEN, order: 3 },
+    { id: "network", name: "Network", color: RED, order: 3 },
+    { id: "resolved", name: "Resolved", color: GREEN, order: 4 },
   ];
 
   function renderHeader(data: {
@@ -291,7 +295,25 @@ describe("an incident's header", () => {
         title="Checkout is down"
         currentStateId={data.currentStateId}
         severity={{ name: data.severity, color: RED }}
-        actions={[]}
+        actions={getEventHeaderStateActions({
+          kind:
+            data.stateList === StateListType.AlertState
+              ? EventStateKind.Alert
+              : EventStateKind.Incident,
+          states: STATES.map((state: EventStateItem) => {
+            return {
+              _id: state.id,
+              name: state.name,
+              order: state.order,
+              isCreatedState: state.id === "identified",
+              isResolvedState: state.id === "resolved",
+            };
+          }),
+          currentStateId: data.currentStateId,
+          translator: createTranslator((text: string): string | undefined => {
+            return SPANISH[text];
+          }, "es"),
+        })}
         onActionClick={(): void => {}}
         onStateSelect={(): void => {}}
       />,
@@ -315,9 +337,21 @@ describe("an incident's header", () => {
     });
   }
 
+  // The state buttons' words, the main one's first.
+  function buttons(): Array<string> {
+    return within(screen.getByTestId(EVENT_HEADER_TEST_IDS.buttons))
+      .getAllByRole("button")
+      .map((button: HTMLElement): string => {
+        return button.textContent || "";
+      })
+      .filter((label: string): boolean => {
+        return label !== "";
+      });
+  }
+
   function menuChoices(): Array<string> {
     fireEvent.click(
-      screen.getByRole("button", { name: SPANISH["More actions"]! }),
+      screen.getByRole("button", { name: SPANISH["Change State"]! }),
     );
 
     return Array.from(
@@ -329,7 +363,7 @@ describe("an incident's header", () => {
     });
   }
 
-  test("in a state the project named Open: its badge, its track and its menu say Open", () => {
+  test("in a state the project named Open: its badge and its track say Open, and its buttons what comes next", () => {
     renderHeader({
       stateList: StateListType.IncidentState,
       currentStateId: "open",
@@ -337,11 +371,11 @@ describe("an incident's header", () => {
     });
 
     expect(chips()).toEqual(["Open", "Incidente crítico"]);
-    expect(track()).toEqual(["Identificado", "Open", "Resuelto"]);
-    expect(menuChoices()).toContain("Resuelto");
+    expect(track()).toEqual(["Identificado", "Open", "Network", "Resuelto"]);
+    expect(buttons()).toEqual(["Marcar como Network", SPANISH["Resolve"]]);
   });
 
-  test("before it, the menu offers Open as written", () => {
+  test("before it, the main button and the menu name the project's states as written", () => {
     renderHeader({
       stateList: StateListType.IncidentState,
       currentStateId: "identified",
@@ -350,10 +384,13 @@ describe("an incident's header", () => {
 
     expect(chips()).toEqual(["Identificado", "Incidente crítico"]);
 
+    // Never "Marcar como Abrir", nor Red for Network.
+    expect(buttons()).toEqual(["Marcar como Open", SPANISH["Resolve"]]);
+
     const choices: Array<string> = menuChoices();
 
-    expect(choices).toEqual(expect.arrayContaining(["Open", "Resuelto"]));
-    expect(choices).not.toContain("Abrir");
+    expect(choices).toContain("Network");
+    expect(choices).not.toContain("Red");
   });
 
   test("resolved: the default Resolved reads Resuelto", () => {

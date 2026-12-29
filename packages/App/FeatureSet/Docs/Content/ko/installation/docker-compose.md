@@ -1774,7 +1774,13 @@ OneUptime은 이메일, 프로브, 데이터베이스가 실패하면 마스터 
 
 각 요청은 서버가 실행하는 OneUptime 버전을 담은 POST이며, 그 밖에는 아무것도 담지 않습니다. Admin Dashboard의 **OneUptime 상태** 맨 위에 마지막 요청을 보낸 시각과 URL의 응답이 표시됩니다. `SELF_HEARTBEAT_URL`이 비어 있으면 OneUptime은 요청을 보내지 않습니다.
 
-요청에는 시크릿 헤더가 없으므로, [모든 요청에 시크릿을 요구](/docs/monitor/incoming-request-monitor#모든-요청에-시크릿-요구하기)하지 않는 프로젝트에 모니터를 만드세요. 시크릿을 요구하는 프로젝트는 이 요청에 `401`로 응답합니다.
+모니터의 프로젝트가 [모든 요청에 시크릿을 요구](/docs/monitor/incoming-request-monitor#모든-요청에-시크릿-요구하기)하거나 다른 서비스가 Bearer 토큰을 요구하면, 그 시크릿도 설정하세요:
+
+```bash title="config.env"
+SELF_HEARTBEAT_SECRET=YOUR_SECRET
+```
+
+그러면 각 요청이 시크릿을 `Authorization: Bearer`로 담아 보내며, 다른 주소로는 보내지 않습니다. 시크릿이 없거나 잘못되면 그런 프로젝트는 `401`로 응답하고, **OneUptime 상태**에 그 사실이 표시됩니다.
 
 ### 주소 확인
 

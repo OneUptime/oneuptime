@@ -237,6 +237,17 @@ Druk op `g` en dan op een letter om direct naar een product te gaan. Druk de let
 
 De sneltoetsen zitten u niet in de weg. `?`, `/` en `g` doen niets terwijl u in een veld typt, en zolang een dialoogvenster open is, navigeert niets weg, dus een verdwaalde toets kan u geen half ingevuld formulier kosten. Elk ander product is met `Mod` + `K` één zoekopdracht verwijderd.
 
+### Op een incident, een waarschuwing of een episode
+
+Deze toetsen werken op de pagina van een incident, een waarschuwing of een van hun episodes. Ze doen hetzelfde als de knoppen in de kop en vragen om bevestiging voordat ze iets wijzigen.
+
+| Toetsen | Wat ze doen |
+| --- | --- |
+| `a` | Bevestigen. |
+| `n` | Naar de volgende status zetten. |
+| `r` | Oplossen. |
+| `u` | Een update plaatsen. |
+
 ## Volgende stappen
 
 :::cards

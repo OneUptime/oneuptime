@@ -1,10 +1,14 @@
 import Includes from "Common/Types/BaseDatabase/Includes";
 import Query from "Common/Types/BaseDatabase/Query";
-import Search from "Common/Types/BaseDatabase/Search";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import ObjectID from "Common/Types/ObjectID";
 import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
+import { getPeoplePickerKindDefinition } from "Common/UI/Components/PeoplePicker/PeoplePickerKinds";
+import {
+  PeoplePickerKind,
+  PeoplePickerOption,
+} from "Common/UI/Components/PeoplePicker/PeoplePickerTypes";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import RecordsById from "Common/UI/Utils/RecordsById";
 import TeamMember from "Common/Models/DatabaseModels/TeamMember";
@@ -107,83 +111,31 @@ export default class ProjectUser {
   /**
    * Search the project's users by name or email, server-side. Safe to call on
    * every (debounced) keystroke of a picker — only the first `limit` matches
-   * are returned. A user is returned once even if they belong to several teams
-   * or match on both name and email.
-   *
-   * `TeamMember` is the only project-scoped link to `User` the dashboard can
-   * list (the `User` model itself is only self-readable), so the search runs
-   * through it.
+   * are returned. The people picker's own search, so a person is found by the
+   * same words wherever they are picked, in any order (SearchWords).
    */
   public static async searchProjectUsers(
     projectId: ObjectID,
     searchTerm: string,
     limit: number = 50,
   ): Promise<Array<ProjectUserResult>> {
-    const trimmed: string = searchTerm.trim();
+    const people: Array<PeoplePickerOption> =
+      await getPeoplePickerKindDefinition(PeoplePickerKind.User).search({
+        projectId: projectId,
+        searchText: searchTerm,
+        limit: limit,
+      });
 
-    /*
-     * There is no OR across two relation fields in a single query, so match the
-     * term against the user's name AND email with one query each, then union +
-     * dedupe below.
-     */
-    const queries: Array<Query<TeamMember>> = trimmed
-      ? [
-          {
-            projectId: projectId,
-            user: { name: new Search(trimmed) },
-          } as unknown as Query<TeamMember>,
-          {
-            projectId: projectId,
-            user: { email: new Search(trimmed) },
-          } as unknown as Query<TeamMember>,
-        ]
-      : [{ projectId: projectId } as Query<TeamMember>];
+    return people.map((person: PeoplePickerOption): ProjectUserResult => {
+      const email: string = person.description || "";
 
-    const results: Array<ListResult<TeamMember>> = await Promise.all(
-      queries.map((query: Query<TeamMember>) => {
-        return ModelAPI.getList<TeamMember>({
-          modelType: TeamMember,
-          query: query,
-          limit: limit,
-          skip: 0,
-          select: {
-            _id: true,
-            user: {
-              _id: true,
-              name: true,
-              email: true,
-            },
-          },
-          sort: {},
-        });
-      }),
-    );
-
-    const seenUserIds: Set<string> = new Set<string>();
-    const users: Array<ProjectUserResult> = [];
-
-    for (const result of results) {
-      for (const teamMember of result.data) {
-        const userId: string | undefined = teamMember.user?._id?.toString();
-
-        if (!userId || seenUserIds.has(userId)) {
-          continue;
-        }
-
-        seenUserIds.add(userId);
-        users.push({
-          userId: userId,
-          name: teamMember.user?.name?.toString() || "",
-          email: teamMember.user?.email?.toString() || "",
-        });
-      }
-    }
-
-    users.sort((a: ProjectUserResult, b: ProjectUserResult) => {
-      return (a.name || a.email).localeCompare(b.name || b.email);
+      return {
+        userId: person.id,
+        // The picker calls somebody without a name by their email.
+        name: person.name === email ? "" : person.name,
+        email: email,
+      };
     });
-
-    return users;
   }
 
   /**

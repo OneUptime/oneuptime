@@ -91,6 +91,13 @@ export interface ResourceFacet {
    */
   queryField?: string | undefined;
   /**
+   * The column "is empty" and "is not empty" ask about, where it is not
+   * `queryField`. The Acknowledged By chip picks people by their id, and an
+   * alert an API key acknowledged has no person's id: asked of that column,
+   * "is empty" would list it beside the alerts nobody acknowledged.
+   */
+  emptinessQueryField?: string | undefined;
+  /**
    * Convert selected raw string values into the query value. Defaults:
    * - multi-select: new Includes(values) (raw strings)
    * - single-select: values[0] (raw string)

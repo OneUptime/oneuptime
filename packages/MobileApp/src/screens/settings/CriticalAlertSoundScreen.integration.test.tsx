@@ -18,7 +18,8 @@ import {
 } from "../../storage/preferences";
 import { PUSH_TOKEN_KEY } from "../../hooks/pushTokenUtils";
 import { setupNotificationChannels } from "../../notifications/setup";
-import { FakeAndroidNotificationChannels } from "../../__tests__/fakeAndroidNotificationChannels";
+import { PageHeldBackBy } from "../../notifications/pageAlarm";
+import { FakePageAlarm } from "../../__tests__/fakePageAlarm";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 
 jest.mock("../../api/pushDevice", () => {
@@ -202,17 +203,17 @@ describe("on an iPhone", () => {
 });
 
 describe("on Android", () => {
-  let android: FakeAndroidNotificationChannels;
+  let android: FakePageAlarm;
 
   beforeEach(async () => {
     setPlatform("android");
-    android = new FakeAndroidNotificationChannels();
+    android = new FakePageAlarm();
     android.install();
     await setupNotificationChannels();
     android.grantDoNotDisturbAccess();
   });
 
-  test("a sound whose channel is through is chosen without a warning", async () => {
+  test("a sound whose channel is through is chosen with nothing to say", async () => {
     await renderLoaded();
 
     await act(async () => {
@@ -225,13 +226,13 @@ describe("on Android", () => {
       expect(isChecked("critical-alert-sound-smoke_alarm-select")).toBe(true);
     });
     expect(
-      screen.queryByTestId("critical-alert-sound-channel-warning"),
+      screen.queryByTestId("critical-alert-sound-phone-notice"),
     ).toBeNull();
     expect(screen.queryByTestId("critical-alert-volume-picker")).toBeNull();
   });
 
-  test("a sound whose channel the responder locked is chosen, and the screen warns about it", async () => {
-    android.userChangesChannel("oncall_critical_klaxon", { bypassDnd: false });
+  test("a sound whose channel the responder locked is chosen, and the screen says so", async () => {
+    android.userChangesChannel("oncall_alarm_klaxon", { bypassDnd: false });
     await renderLoaded();
 
     await act(async () => {
@@ -240,10 +241,35 @@ describe("on Android", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByTestId("critical-alert-sound-channel-warning"),
+        screen.getByText("This alarm may not override Do Not Disturb."),
       ).toBeTruthy();
     });
     expect(isChecked("critical-alert-sound-klaxon-select")).toBe(true);
+  });
+
+  test("the reporter's phone: on Mute, the screen says so before six silent previews do, and stops when it is off Mute", async () => {
+    android.isSamsung = true;
+    await renderLoaded();
+
+    expect(
+      screen.queryByTestId("critical-alert-sound-phone-notice"),
+    ).toBeNull();
+
+    await act(async () => {
+      android.phoneChanges(PageHeldBackBy.SamsungMute);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("This phone is on Mute.")).toBeTruthy();
+    });
+
+    await act(async () => {
+      android.phoneChanges(null);
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByText("This phone is on Mute.")).toBeNull();
+    });
   });
 
   test("play posts the notification on the sound's own channel", async () => {

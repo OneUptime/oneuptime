@@ -587,6 +587,7 @@ The probe reads its settings from its environment when it starts: change one, th
 | `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` | `25` | How many network devices the probe polls at once. Raise it for a probe that polls many devices. |
 | `PROBE_MAX_CONCURRENT_TRACEROUTES` | `8` | Maximum traceroutes the probe runs at once after failed network monitor checks, from 1 to 64. |
 | `PROBE_HOLD_RESULTS_WHEN_OFFLINE` | `true` | Set to `false` to report every failed check of a public address while the probe has lost the internet access it had, instead of holding its result until the probe is back. See [When a probe loses its internet access](#when-a-probe-loses-its-internet-access). |
+| `PROBE_INTERNET_ACCESS_CHECK_ENABLED` | `true` | Set to `false` in a network without internet access: the probe then asks no site on the internet whether it is online, and reports every failed check as it is. See [When a probe loses its internet access](#when-a-probe-loses-its-internet-access). |
 
 The limits a synthetic monitor runs within (how many run at once, their memory and their disk) are on the [Synthetic Monitor](/docs/monitor/synthetic-monitor) page.
 
@@ -725,7 +726,9 @@ A probe that reaches the internet checks that it still does when it starts and e
 
 Set `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false` to report every failed check as it is. A probe that has not reached any of these sites since it started, such as one in an air-gapped network, never holds a result: it reports every check as it always did.
 
-For the probes a self-hosted OneUptime runs, set `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` with Docker Compose (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` for the probe named by `GLOBAL_PROBE_2_NAME`) and run `npm start`, or set `probes.<name>.holdResultsWhenOffline: false` in the Helm chart's values and run `helm upgrade`.
+In a network kept off the internet, set `PROBE_INTERNET_ACCESS_CHECK_ENABLED=false`, so that your firewall sees no attempts to reach these sites. The probe then asks none of them: not when it starts, not every ten minutes and not after a failed check. It does not try Google's, Microsoft's and Apple's mail servers either, as a probe that cannot ping does when a mail server on the internet does not answer on port 25. It reports every failed check as it is, and a custom probe's page says **Check Turned Off** under **Internet Access**.
+
+For the probes a self-hosted OneUptime runs, set `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` with Docker Compose (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` for the probe named by `GLOBAL_PROBE_2_NAME`) and run `npm start`, or set `probes.<name>.holdResultsWhenOffline: false` in the Helm chart's values and run `helm upgrade`. `GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false` and `probes.<name>.internetAccessCheckEnabled: false` turn the check off in the same way.
 
 When more than one probe checks the same monitors, OneUptime also names a probe that fails what the others pass: more than 80% of its checks of at least 10 monitors that another probe saw up in the last 10 minutes. OneUptime Health says so, and a custom probe's page under **Other Probes**.
 

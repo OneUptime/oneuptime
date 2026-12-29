@@ -77,6 +77,20 @@ pub fn validate_fields(
     label: &str,
     require_required: bool,
 ) -> Result<(), String> {
+    validate_fields_of(title, fields, &Map::new(), values, label, require_required)
+}
+
+/// [`validate_fields`] of a connection set up as `config`, by which it has some settings and not
+/// others: one it does not have is not needed, and refused when it is given, because whoever gives
+/// it takes it for used.
+fn validate_fields_of(
+    title: &str,
+    fields: &[ConnectorField],
+    config: &Map<String, Value>,
+    values: &Map<String, Value>,
+    label: &str,
+    require_required: bool,
+) -> Result<(), String> {
     let by_key: BTreeMap<&str, &ConnectorField> =
         fields.iter().map(|field| (field.key, field)).collect();
     for (key, value) in values {
@@ -102,6 +116,17 @@ pub fn validate_fields(
             Value::String(text) => !js_trim(text).is_empty(),
             _ => true,
         });
+        if let Some(choice) = field.only_when.filter(|_| !field.is_asked(config)) {
+            if value.is_some() {
+                return Err(format!(
+                    "{} is not used when {} is \"{}\": leave it out.",
+                    field.title,
+                    choice.key,
+                    choice.chosen(config)
+                ));
+            }
+            continue;
+        }
         let Some(value) = value else {
             if field.required && require_required {
                 return Err(format!("{} is required for {title}.", field.title));
@@ -138,10 +163,11 @@ fn validate_value(field: &ConnectorField, value: &Value) -> Result<(), String> {
     }
 }
 
-/// `stored` with what a form sent over it (`mergeSecrets`). Credentials are never read back, so a
-/// form cannot send the ones it did not change: a value replaces the stored one, an empty one
-/// keeps it, and `null` takes it away - without which an optional credential could never be
-/// cleared, and a revoked one would go on being used.
+/// `stored` with what a form sent over it (`mergeSecrets`), for a connection set up as `config`.
+/// Credentials are never read back, so a form cannot send the ones it did not change: a value
+/// replaces the stored one, an empty one keeps it, and `null` takes it away - without which an
+/// optional credential could never be cleared, and a revoked one would go on being used. A stored
+/// one that a connection set up so does not have is not kept.
 ///
 /// # Errors
 ///
@@ -149,10 +175,16 @@ fn validate_value(field: &ConnectorField, value: &Value) -> Result<(), String> {
 /// what to clear must not read as done.
 pub fn merge_secrets(
     definition: &ConnectorDefinition,
+    config: &Map<String, Value>,
     stored: &Map<String, Value>,
     provided: &Map<String, Value>,
 ) -> Result<Map<String, Value>, String> {
-    merge_secret_values(definition.title, definition.secret_fields, stored, provided)
+    let fields = definition.secret_fields;
+    let mut stored = stored.clone();
+    for field in fields.iter().filter(|field| !field.is_asked(config)) {
+        stored.remove(field.key);
+    }
+    merge_secret_values(definition.title, fields, &stored, provided)
 }
 
 /// [`merge_secrets`] for any form whose credentials `secret_fields` describe, such as a security
@@ -202,20 +234,7 @@ pub async fn validate_settings(
     transport: &Arc<dyn ConnectorTransport>,
 ) -> Result<ConnectorSettings, String> {
     let definition = settings.provider.definition();
-    validate_fields(
-        definition.title,
-        definition.config_fields,
-        &settings.config,
-        "Configuration",
-        true,
-    )?;
-    validate_fields(
-        definition.title,
-        definition.secret_fields,
-        &settings.secrets,
-        "Credentials",
-        true,
-    )?;
+    validate_shape(&settings, true)?;
     connector(settings.provider, Arc::clone(transport))
         .validate_settings(&settings)
         .map_err(|error| error.message().to_owned())?;
@@ -240,22 +259,27 @@ pub async fn validate_settings(
 ///
 /// The first thing wrong, for the person filling the form.
 pub fn validate_credentials(settings: ConnectorSettings) -> Result<ConnectorSettings, String> {
-    let definition = settings.provider.definition();
-    validate_fields(
-        definition.title,
-        definition.config_fields,
-        &settings.config,
-        "Configuration",
-        false,
-    )?;
-    validate_fields(
-        definition.title,
-        definition.secret_fields,
-        &settings.secrets,
-        "Credentials",
-        true,
-    )?;
+    validate_shape(&settings, false)?;
     Ok(settings)
+}
+
+/// The catalog's shape: every setting one the connection has, of its kind, and the credentials
+/// whole; the rest whole too when `is_whole`.
+fn validate_shape(settings: &ConnectorSettings, is_whole: bool) -> Result<(), String> {
+    let definition = settings.provider.definition();
+    let config = &settings.config;
+    for (label, fields, values, is_needed) in [
+        ("Configuration", definition.config_fields, config, is_whole),
+        (
+            "Credentials",
+            definition.secret_fields,
+            &settings.secrets,
+            true,
+        ),
+    ] {
+        validate_fields_of(definition.title, fields, config, values, label, is_needed)?;
+    }
+    Ok(())
 }
 
 /// Whether blocking is on in a connection's `blockingSettings`, for the project whose blocklist it

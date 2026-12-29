@@ -207,11 +207,13 @@ Nutzen Sie sie für eine Seite, die den Zustand Ihrer Infrastruktur mit der Tele
 
 ### Netzwerkkarte
 
-Ihre Netzwerkstandorte auf der Weltkarte, jeder an seinem eigenen Breiten- und Längengrad angeheftet und nach dem darauf zusammengefassten Monitorstatus gefärbt. Nahe beieinander liegende Standorte teilen sich eine Markierung mit der Anzahl darin; eine Markierung, die für genau einen Standort steht, öffnet diesen Standort, wenn Sie darauf klicken.
+Ihre Netzwerkstandorte auf der Weltkarte, jeder an seinem eigenen Breiten- und Längengrad angeheftet und danach gefärbt, wie es um ihn steht. Nahe beieinander liegende Standorte teilen sich eine Markierung mit der Anzahl darin. Zeigen Sie auf eine Markierung, um zu lesen, wie es um jeden ihrer Standorte steht, den schlimmsten zuerst. Klicken Sie darauf, um ihren Standort zu öffnen oder, wenn sie für mehrere steht, einen aus deren Liste zu wählen. Auf einem öffentlichen Dashboard sagt eine Markierung dasselbe und öffnet keine Seite.
 
-Die Karte rahmt sich auf die Standorte ein, die sie gezeichnet hat — ein Bestand innerhalb eines Landes füllt den Rahmen mit diesem Land, einer über Kontinente hinweg öffnet sich mit der Welt. Es gibt keine Zoom- oder Verschiebeelemente: Eine Dashboard-Kachel ist ein Bild, und die Seite Netzwerkkarte unter Netzwerk ist der Ort, an dem Sie die Hierarchie durchlaufen.
+Eine Markierung ist rot, wenn ein Standort darin offline ist, bernsteinfarben, wenn keiner offline, aber einer beeinträchtigt ist, grün, wenn jeder Standort darin, der einen Status hat, betriebsbereit ist, und grau, wenn noch keiner einen Status hat. Ein Standort ohne Status ändert die Farbe einer Markierung nie: Zeigen Sie auf die Markierung, um zu lesen, wie viele ihrer Standorte noch keinen haben. Die Legende unter der Karte nennt die Farben, und das (i) an ihrem Ende sagt, wann eine Markierung welche annimmt.
 
-Über der Karte steht, wie viele Standorte ausgefallen sind, denn einen zwei Pixel großen roten Punkt unter zweihundert grünen liest niemand aus Dashboard-Entfernung. Darunter sagt eine Abdeckungszeile, was die Karte nicht zeigt: Standorte ohne Koordinaten und ob die Zeilenobergrenze erreicht wurde.
+Die Karte rahmt sich auf die Standorte ein, die sie gezeichnet hat — ein Bestand innerhalb eines Landes füllt den Rahmen mit diesem Land, einer über Kontinente hinweg öffnet sich mit der Welt. Nah genug zeichnet sie auch die Grenzen von Bundesstaaten und Provinzen. Es gibt keine Zoom- oder Verschiebeelemente: Eine Dashboard-Kachel ist ein Bild, und die Seite Netzwerkkarte unter Netzwerk ist der Ort, an dem Sie hineinzoomen und die Hierarchie durchlaufen.
+
+Über der Karte steht, wie viele Standorte offline und wie viele beeinträchtigt sind, denn einen zwei Pixel großen roten Punkt unter zweihundert grünen liest niemand aus Dashboard-Entfernung. Darunter sagt eine Abdeckungszeile, was die Karte nicht zeigt: Standorte ohne Koordinaten und ob die Zeilenobergrenze erreicht wurde.
 
 **Einstellungen**: Titel, Karten- oder Listenansicht, maximal gezeichnete Standorte, ob Standortnamen angezeigt werden, und Filter nach Standorttyp und Status. Standortnamen verschwinden automatisch, wenn die Karte zu voll wird, um sie zu lesen; der Tooltip nennt trotzdem jede Markierung.
 

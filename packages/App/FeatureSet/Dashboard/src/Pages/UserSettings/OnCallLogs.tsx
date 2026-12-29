@@ -1,22 +1,11 @@
-import EscalationRuleView from "../../Components/OnCallPolicy/EscalationRule/EscalationRule";
-import OnCallDutyPolicyView from "../../Components/OnCallPolicy/OnCallPolicy";
 import ProjectUtil from "Common/UI/Utils/Project";
 import PageComponentProps from "../PageComponentProps";
-import { Green, Red, Yellow } from "Common/Types/BrandColors";
 import { ErrorFunction, VoidFunction } from "Common/Types/FunctionTypes";
-import { isOnCallDirectPage } from "Common/Types/OnCallDutyPolicy/OnCallDirectPage";
-import { isOnCallTestPage } from "Common/Types/OnCallDutyPolicy/OnCallTestPage";
-import UserNotificationExecutionStatus from "Common/Types/UserNotification/UserNotificationExecutionStatus";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import IconProp from "Common/Types/Icon/IconProp";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
-import DirectPageLabel from "Common/UI/Components/OnCallDirectPage/DirectPageLabel";
-import Pill from "Common/UI/Components/Pill/Pill";
-import {
-  getUserOnCallLogStatusFilterOptions,
-  USER_ON_CALL_LOG_STATUS_LABELS,
-} from "../../Components/OnCallPolicy/ExecutionLogs/OnCallLogStatusLabels";
+import { getUserOnCallLogStatusFilterOptions } from "../../Components/OnCallPolicy/ExecutionLogs/OnCallLogStatusLabels";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import Navigation from "Common/UI/Utils/Navigation";
 import User from "Common/UI/Utils/User";
@@ -31,13 +20,23 @@ import React, {
 } from "react";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
-import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 import ResultLine from "../../Components/OnCallTestPage/ResultLine";
 import {
   getOnCallLogStepWords,
   ON_CALL_LOG_DIALOG_LINE_CLASS_NAME,
 } from "../../Components/OnCallPolicy/ExecutionLogs/OnCallLogLineWords";
-import { DELETED_ESCALATION_RULE_LABEL } from "../../Components/OnCallPolicy/ExecutionLogs/ExecutionLogsTimelineTable";
+import { ON_CALL_LOGS_NAME_COLUMN_MAX_WIDTH_CLASS_NAME } from "../../Components/OnCallPolicy/ExecutionLogs/ExecutionLogsTable";
+import {
+  OWN_PAGE_SELECT,
+  OwnPageEscalationRule,
+  OwnPagePolicy,
+  OwnPageStatus,
+} from "../../Components/OnCallPolicy/ExecutionLogs/OwnPageCells";
+import RunTrigger, {
+  ON_CALL_LOGS_TRIGGERED_BY_COLUMN_MAX_WIDTH_CLASS_NAME,
+  ON_CALL_LOGS_TRIGGERED_BY_COLUMN_MIN_WIDTH_CLASS_NAME,
+  RUN_TRIGGER_SELECT,
+} from "../../Components/OnCallPolicy/ExecutionLogs/RunTrigger";
 
 const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
   const translator: Translator = useTranslator();
@@ -80,15 +79,8 @@ const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
         }}
         selectMoreFields={{
           statusMessage: true,
-          // Read with every row: a row with none is a direct page.
-          onCallDutyPolicyId: true,
-          /*
-           * A policy's page with no rule had its rule deleted (issue
-           * #9036); one whose rule the reader may not read still names it.
-           */
-          onCallDutyPolicyEscalationRuleId: true,
-          // A test page (OnCallTestPage) says so in place of a policy.
-          userNotificationEventType: true,
+          ...RUN_TRIGGER_SELECT,
+          ...OWN_PAGE_SELECT,
         }}
         noItemsMessage={"No notifications sent out so far."}
         viewPageRoute={Navigation.getCurrentRoute()}
@@ -179,31 +171,28 @@ const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
             },
             title: "On-Call Policy",
             type: FieldType.Element,
-
+            // As in the runs' own logs: a long name is read whole.
+            wrapContent: true,
+            wrapMaxWidthClassName:
+              ON_CALL_LOGS_NAME_COLUMN_MAX_WIDTH_CLASS_NAME,
             getElement: (item: UserOnCallLog): ReactElement => {
-              if (item["onCallDutyPolicy"]) {
-                return (
-                  <OnCallDutyPolicyView
-                    onCallPolicy={item["onCallDutyPolicy"] as OnCallDutyPolicy}
-                  />
-                );
-              }
-
-              // A test page sent to this person: no incident, no policy.
-              if (isOnCallTestPage(item)) {
-                return (
-                  <p data-testid="on-call-log-test-page">
-                    {translator.translateText("Test page")}
-                  </p>
-                );
-              }
-
-              // Paged with no on-call policy behind the page: a workflow's Page step.
-              if (isOnCallDirectPage(item)) {
-                return <DirectPageLabel />;
-              }
-
-              return <p>{translator.translateText("No on-call policy.")}</p>;
+              return <OwnPagePolicy page={item} />;
+            },
+          },
+          {
+            field: {
+              triggeredByIncident: RUN_TRIGGER_SELECT.triggeredByIncident,
+            },
+            title: "Triggered By",
+            type: FieldType.Element,
+            // So is a long title, in a column that keeps a readable width.
+            wrapContent: true,
+            wrapMaxWidthClassName:
+              ON_CALL_LOGS_TRIGGERED_BY_COLUMN_MAX_WIDTH_CLASS_NAME,
+            contentClassName:
+              ON_CALL_LOGS_TRIGGERED_BY_COLUMN_MIN_WIDTH_CLASS_NAME,
+            getElement: (item: UserOnCallLog): ReactElement => {
+              return <RunTrigger run={item} />;
             },
           },
           {
@@ -214,40 +203,11 @@ const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
             },
             title: "Escalation Rule",
             type: FieldType.Element,
-
+            // A level of the policy: under its name where the list is tight.
+            hideBelowLargeScreen: true,
+            foldInto: "onCallDutyPolicy",
             getElement: (item: UserOnCallLog): ReactElement => {
-              if (item["onCallDutyPolicyEscalationRule"]) {
-                return (
-                  <EscalationRuleView
-                    escalationRule={
-                      item[
-                        "onCallDutyPolicyEscalationRule"
-                      ] as OnCallDutyPolicyEscalationRule
-                    }
-                  />
-                );
-              }
-              // A direct page has no rules to name.
-              if (isOnCallDirectPage(item)) {
-                return <TableEmptyValue />;
-              }
-
-              /*
-               * Paged by a level whose rule was deleted since (issue #9036):
-               * the page stays, its rule cleared.
-               */
-              if (!item["onCallDutyPolicyEscalationRuleId"]) {
-                return (
-                  <span
-                    data-testid="on-call-log-deleted-escalation-rule"
-                    className="text-sm text-gray-500"
-                  >
-                    {translator.translateText(DELETED_ESCALATION_RULE_LABEL)}
-                  </span>
-                );
-              }
-
-              return <p>{translator.translateText("No escalation rule.")}</p>;
+              return <OwnPageEscalationRule page={item} />;
             },
           },
           {
@@ -264,103 +224,8 @@ const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
             },
             title: "Status",
             type: FieldType.Element,
-
             getElement: (item: UserOnCallLog): ReactElement => {
-              if (
-                item["status"] === UserNotificationExecutionStatus.Completed
-              ) {
-                return (
-                  <Pill
-                    color={Green}
-                    text={
-                      USER_ON_CALL_LOG_STATUS_LABELS[
-                        UserNotificationExecutionStatus.Completed
-                      ]
-                    }
-                  />
-                );
-              } else if (
-                item["status"] === UserNotificationExecutionStatus.Started
-              ) {
-                return (
-                  <Pill
-                    color={Yellow}
-                    text={
-                      USER_ON_CALL_LOG_STATUS_LABELS[
-                        UserNotificationExecutionStatus.Started
-                      ]
-                    }
-                  />
-                );
-              } else if (
-                item["status"] === UserNotificationExecutionStatus.Scheduled
-              ) {
-                return (
-                  <Pill
-                    color={Yellow}
-                    text={
-                      USER_ON_CALL_LOG_STATUS_LABELS[
-                        UserNotificationExecutionStatus.Scheduled
-                      ]
-                    }
-                  />
-                );
-              } else if (
-                item["status"] === UserNotificationExecutionStatus.Executing
-              ) {
-                return (
-                  <Pill
-                    color={Yellow}
-                    text={
-                      USER_ON_CALL_LOG_STATUS_LABELS[
-                        UserNotificationExecutionStatus.Executing
-                      ]
-                    }
-                  />
-                );
-              } else if (
-                // You could not take it, and escalated it (stored "Passed On").
-                item["status"] === UserNotificationExecutionStatus.PassedOn
-              ) {
-                return (
-                  <Pill
-                    color={Yellow}
-                    text={
-                      USER_ON_CALL_LOG_STATUS_LABELS[
-                        UserNotificationExecutionStatus.PassedOn
-                      ]
-                    }
-                  />
-                );
-              } else if (
-                /*
-                 * Another policy is paging you about this already, and its
-                 * page stands for this one (OnCallPageMerge).
-                 */
-                item["status"] === UserNotificationExecutionStatus.AlreadyPaged
-              ) {
-                return (
-                  <Pill
-                    color={Green}
-                    text={
-                      USER_ON_CALL_LOG_STATUS_LABELS[
-                        UserNotificationExecutionStatus.AlreadyPaged
-                      ]
-                    }
-                  />
-                );
-              }
-
-              return (
-                <Pill
-                  color={Red}
-                  text={
-                    USER_ON_CALL_LOG_STATUS_LABELS[
-                      UserNotificationExecutionStatus.Error
-                    ]
-                  }
-                />
-              );
+              return <OwnPageStatus page={item} />;
             },
           },
         ]}
