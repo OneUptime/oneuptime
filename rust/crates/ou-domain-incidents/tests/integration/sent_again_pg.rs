@@ -589,6 +589,35 @@ async fn the_feed_tells_of_the_first_failure_and_of_the_try_that_went_out() -> T
     Ok(())
 }
 
+/// The feed says that Ada is paged before it says that she could not be, also when the mail server
+/// refuses the email sooner than the first is written: one that is tried again, and one that is
+/// not.
+#[tokio::test]
+async fn the_feed_tells_of_the_page_before_its_failure() -> TestResult {
+    for refusal in [away, refuses] {
+        let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
+        let slowly = r#"CREATE FUNCTION slowly() RETURNS trigger LANGUAGE plpgsql AS
+                $$ BEGIN PERFORM pg_sleep(1); RETURN NEW; END $$;
+            CREATE TRIGGER slowly BEFORE UPDATE ON "OnCallDutyPolicyExecutionLogTimeline"
+                FOR EACH ROW WHEN (NEW."status" = 'Notification Sent') EXECUTE FUNCTION slowly();"#;
+        run_sql(&w, slowly).await?;
+        let policy = w.policy("Payments", &[(&[ADA], 60)]).await?;
+        w.mail.refuse(Some(refusal));
+        let incident = open(&w, Kind::Incident, policy).await?;
+        let feed = w.feed(Kind::Incident, incident).await?;
+        let feed: Vec<String> = feed.iter().map(|entry| without_links(entry)).collect();
+        let [.., page, failure] = feed.as_slice() else {
+            return Err(format!("{feed:?}").into());
+        };
+        assert!(page.contains(" is paging **Ada Lovelace** "), "{feed:#?}");
+        assert!(
+            failure.contains(" could not page **Ada Lovelace** via email "),
+            "{feed:#?}"
+        );
+    }
+    Ok(())
+}
+
 /// Ada sends herself a test page.
 pub(crate) async fn send_ada_a_test_page(w: &OnCallWorld) -> TestResult {
     let members = InMemoryAuthResolver::new("sent-again-test");

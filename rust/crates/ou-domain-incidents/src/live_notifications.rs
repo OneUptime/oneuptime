@@ -39,6 +39,7 @@ pub(crate) use waiting::{waits_for_its_next_try, DueAgain, NOT_KNOWN_YET, NOT_SE
 use crate::escalation::{ON_CALL_PAGE_SENT_STATUS_MESSAGE, TEST_PAGE_RULES_RAN_MESSAGE};
 use crate::page_links::short_link_url;
 use crate::paging_feed::channels::OnCallPageChannel;
+use crate::paging_feed::own_entry::OwnEntry;
 use crate::paging_feed::text::STEP_NOTIFICATION_SENT;
 use crate::paging_feed::PagingFeed;
 use crate::pg::pg_err;
@@ -891,7 +892,9 @@ impl LiveNotificationDispatcher {
         // `UserOnCallLog` transitions to `Executing`/`Completed` and
         // `OnCallDutyPolicyExecutionLogTimeline` to `"Notification Sent"`, whatever their
         // transports answer: `UserOnCallLogTimeline` and `EmailLog` say so.
-        let to_send = self.page_to_send(page, message, true).await?;
+        let mut to_send = self.page_to_send(page, message, true).await?;
+        let (own_entry_to_come, own_entry) = OwnEntry::to_come();
+        to_send.own_entry = Some(own_entry);
         let mut notifications = Vec::new();
         let (mut held, mut failed) = (Held::default(), None);
         for rule in due {
@@ -959,6 +962,8 @@ impl LiveNotificationDispatcher {
                 "Could not note that a page went out"
             );
         }
+        // The feed says who is paged, and may say now what could not be sent.
+        drop(own_entry_to_come);
         held.catch_up(&self.pool).await;
         self.tell_feed_of(&cannot_be_sent).await;
         Ok(DispatchPageOutcome::Sent)
