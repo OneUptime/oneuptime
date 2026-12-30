@@ -33097,7 +33097,7 @@
   "Offline": "Не в сети",
   "Offline Network or FC Ports": "Неработающие сетевые порты или порты FC",
   "Offline Nodes": "Узлы не в сети",
-  "Offline Threshold (%)": "Порог недоступности (%)",
+  "Offline Threshold (%)": "Порог офлайна (%)",
   "Offline at {{percent}}%": "Офлайн при {{percent}}%",
   "Offline in an instant": "Отключение видно мгновенно",
   "Offline only": "Только не в сети",

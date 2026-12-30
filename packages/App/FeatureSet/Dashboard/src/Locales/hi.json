@@ -35329,7 +35329,7 @@
   "Open alerts & incidents": "खुले अलर्ट और घटनाएँ",
   "Open an alert": "अलर्ट खोलें",
   "Open an alert for each dataset whose refresh fails, until a later one completes. OneUptime keeps one monitor for it, named after this tool.": "हर उस डेटासेट के लिए अलर्ट खोलें जिसका रिफ्रेश विफल हो, जब तक कोई बाद का रिफ्रेश पूरा न हो जाए। OneUptime इसके लिए एक मॉनिटर रखता है, जिसका नाम इस टूल पर होता है।",
-  "Open an alert when this site's health rollup turns non-operational. The alert auto-resolves when the site recovers.": "जब इस साइट की रोलअप स्थिति कार्यरत नहीं रहती, तो एक अलर्ट खोलता है। साइट के ठीक होने पर अलर्ट अपने आप हल हो जाता है।",
+  "Open an alert when this site's health rollup turns non-operational. The alert auto-resolves when the site recovers.": "जब इस साइट का स्वास्थ्य रोलअप कार्यरत नहीं रहता, तो एक अलर्ट खोलता है। साइट के ठीक होने पर अलर्ट अपने आप हल हो जाता है।",
   "Open an episode once {{count}} matching alerts are ongoing": "{{count}} मेल खाने वाले अलर्ट जारी होने पर एपिसोड खोलें",
   "Open an episode once {{count}} matching incidents are ongoing": "{{count}} मेल खाने वाली घटनाएँ जारी होने पर एपिसोड खोलें",
   "Open an episode only when several matching alerts are ongoing at once, such as an outage that trips many monitors, and put them all in it. Until then, each alert stays on its own and pages only its own on-call policies.": "एपिसोड तभी खोलें जब कई मेल खाने वाले अलर्ट एक साथ जारी हों, जैसे कोई रुकावट जो कई मॉनिटर ट्रिगर करती है, और उन सभी को उसमें रखें। तब तक हर अलर्ट अलग रहता है और केवल अपनी ऑन-कॉल नीतियाँ चलाता है।",
