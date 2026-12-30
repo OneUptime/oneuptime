@@ -615,8 +615,8 @@ describe("the Checks list at 1280px beside the side menu (#7534)", () => {
       TABLE_FOLDED_VALUE_TEST_ID,
     );
 
-    expect(line.className).toBe(TABLE_FOLDED_VALUE_CLASS_NAME);
-    expect(line.className.split(" ")).toContain("whitespace-normal");
+    expect(line).toHaveClass(...TABLE_FOLDED_VALUE_CLASS_NAME.split(" "));
+    expect(line).toHaveClass("whitespace-normal", "min-w-0");
   });
 
   test("in German, each row keeps Run Now where it was", async () => {

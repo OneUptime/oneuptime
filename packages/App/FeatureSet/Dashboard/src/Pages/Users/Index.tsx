@@ -496,6 +496,8 @@ const Users: FunctionComponent<PageComponentProps> = (
          * users and hands each row every team that user belongs to.
          */
         modelAPI={ProjectUsersModelAPI}
+        // Nobody created such a row: it is drawn from all of a person's memberships.
+        disableRecordCreator={true}
         singularName="User"
         pluralName="Users"
         id="teams-table"
