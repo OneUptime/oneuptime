@@ -32,6 +32,32 @@ const queryRangeMock: MockFunction = getJestMockFunction();
 const queryInstantMock: MockFunction = getJestMockFunction();
 const getMetricNamesMock: MockFunction = getJestMockFunction();
 const metricChartsRenderMock: MockFunction = getJestMockFunction();
+// Why a query came back empty, as the server tells it.
+const getReasonsMock: MockFunction = getJestMockFunction();
+
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Utils/EmptyPromQLQuery",
+  () => {
+    const actual: {
+      default: { getKey: (query: unknown) => string };
+    } = jest.requireActual(
+      "../../../../App/FeatureSet/Dashboard/src/Utils/EmptyPromQLQuery",
+    ) as { default: { getKey: (query: unknown) => string } };
+
+    return {
+      ...actual,
+      __esModule: true,
+      default: {
+        getKey: (query: unknown): string => {
+          return actual.default.getKey(query);
+        },
+        getReasons: (...args: Array<any>) => {
+          return getReasonsMock(...args);
+        },
+      },
+    };
+  },
+);
 
 jest.mock("../../../../App/FeatureSet/Dashboard/src/Utils/PromQLQuery", () => {
   return {
@@ -131,6 +157,14 @@ import PromQLQueryView, {
   PROMQL_RUN_BUTTON_TEST_ID,
   PROMQL_SERVER_URL_TEST_ID,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Metrics/PromQL/PromQLQueryView";
+import {
+  EMPTY_PROMQL_REASONS_TEST_ID,
+  SUGGESTED_METRIC_TEST_ID,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/Metrics/PromQL/EmptyPromQLReasons";
+import {
+  EmptyPromQLQuery,
+  EmptyPromQLReasonKind,
+} from "../../../../App/FeatureSet/Dashboard/src/Utils/EmptyPromQLQuery";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import AggregatedModel from "../../../Types/BaseDatabase/AggregatedModel";
 import { PrometheusResult } from "../../../Utils/PromQL/PrometheusResponse";
@@ -197,6 +231,7 @@ describe("The PromQL tab", () => {
         },
       ],
     } as never);
+    getReasonsMock.mockResolvedValue([] as never);
   });
 
   afterEach(() => {
@@ -206,6 +241,7 @@ describe("The PromQL tab", () => {
     queryInstantMock.mockReset();
     getMetricNamesMock.mockReset();
     metricChartsRenderMock.mockReset();
+    getReasonsMock.mockReset();
   });
 
   test("says what to do before anything has run", async () => {
@@ -375,6 +411,141 @@ describe("The PromQL tab", () => {
       expect(
         screen.getByText("No series matched this query in the time range."),
       ).toBeInTheDocument();
+    });
+  });
+
+  describe("why a query matched nothing (#22007)", () => {
+    const EMPTY: PrometheusResult = { resultType: "matrix", series: [] };
+
+    beforeEach(() => {
+      queryRangeMock.mockResolvedValue(EMPTY as never);
+      queryInstantMock.mockResolvedValue({
+        resultType: "vector",
+        series: [],
+      } as never);
+      getReasonsMock.mockResolvedValue([
+        {
+          kind: EmptyPromQLReasonKind.UnknownMetric,
+          metric: "http_requsts_total",
+          suggestions: ["http_requests_total"],
+        },
+      ] as never);
+    });
+
+    test("is said under the query, of the run as it was asked for", async () => {
+      await renderView("rate(http_requsts_total[5m])");
+      await clickRun();
+
+      await waitFor(() => {
+        expect(
+          screen.getByTestId(EMPTY_PROMQL_REASONS_TEST_ID),
+        ).toHaveTextContent(
+          "There is no metric called http_requsts_total. Did you mean http_requests_total?",
+        );
+      });
+      // The Result card says that nothing matched, as it did.
+      expect(
+        screen.getByText("No series matched this query in the time range."),
+      ).toBeInTheDocument();
+
+      const ran: { startDate: Date; endDate: Date } = (
+        queryRangeMock.mock.calls[0] as Array<any>
+      )[0];
+
+      expect(getReasonsMock).toHaveBeenCalledTimes(1);
+      expect((getReasonsMock.mock.calls[0] as Array<any>)[0]).toMatchObject({
+        query: "rate(http_requsts_total[5m])",
+        startDate: ran.startDate,
+        endDate: ran.endDate,
+        stepInSeconds: 15,
+        isInstant: false,
+      });
+    });
+
+    test("of a table is asked at the end of the time range", async () => {
+      await renderView("http_requsts_total");
+
+      await act(async () => {
+        fireEvent.click(screen.getByText("Table"));
+      });
+      await clickRun();
+
+      await waitFor(() => {
+        expect(
+          screen.getByTestId(EMPTY_PROMQL_REASONS_TEST_ID),
+        ).toBeInTheDocument();
+      });
+
+      const asked: EmptyPromQLQuery = (
+        getReasonsMock.mock.calls[0] as Array<any>
+      )[0];
+
+      expect(asked.isInstant).toBe(true);
+      expect(asked.stepInSeconds).toBeUndefined();
+    });
+
+    test("a metric it suggests is put into the query, which runs with it at once", async () => {
+      await renderView("rate(http_requsts_total[5m])");
+      await clickRun();
+
+      await waitFor(() => {
+        expect(
+          screen.getByTestId(SUGGESTED_METRIC_TEST_ID),
+        ).toBeInTheDocument();
+      });
+
+      queryRangeMock.mockResolvedValue(MATRIX as never);
+
+      await act(async () => {
+        fireEvent.click(screen.getByTestId(SUGGESTED_METRIC_TEST_ID));
+      });
+
+      expect(editor().value).toBe("rate(http_requests_total[5m])");
+      expect(queryRangeMock).toHaveBeenCalledTimes(2);
+      expect((queryRangeMock.mock.calls[1] as Array<any>)[0]).toMatchObject({
+        query: "rate(http_requests_total[5m])",
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId("metric-charts")).toBeInTheDocument();
+      });
+      expect(screen.queryByTestId(EMPTY_PROMQL_REASONS_TEST_ID)).toBeNull();
+    });
+
+    test("is asked anew with each press of Run", async () => {
+      await renderView("http_requsts_total");
+      await clickRun();
+      await clickRun();
+
+      const runs: Array<number | undefined> = getReasonsMock.mock.calls.map(
+        (call: Array<any>): number | undefined => {
+          return (call[0] as EmptyPromQLQuery).run;
+        },
+      );
+
+      expect(runs).toHaveLength(2);
+      expect(new Set(runs).size).toBe(2);
+    });
+
+    test("is not asked of a query with results, a text, or one the server refuses", async () => {
+      queryRangeMock.mockResolvedValue(MATRIX as never);
+      await renderView("up");
+      await clickRun();
+
+      queryRangeMock.mockResolvedValue({
+        resultType: "string",
+        value: "fine",
+      } as never);
+      typeQuery('"fine"');
+      await clickRun();
+
+      queryRangeMock.mockRejectedValue(
+        new Error("It does not parse.") as never,
+      );
+      typeQuery("up{");
+      await clickRun();
+
+      expect(queryRangeMock).toHaveBeenCalledTimes(3);
+      expect(getReasonsMock).not.toHaveBeenCalled();
     });
   });
 

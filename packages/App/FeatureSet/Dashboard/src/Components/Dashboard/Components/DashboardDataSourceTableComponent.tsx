@@ -36,6 +36,10 @@ import {
   getRunnableDataSourceQueries,
   sortDataSourceTableRows,
 } from "../Utils/DataSourceWidget";
+import useWhyWidgetIsEmpty, {
+  EmptyWidgetQuery,
+  getEmptyWidgetQuery,
+} from "../Utils/UseWhyWidgetIsEmpty";
 import DataSourceWidgetPlaceholder from "./DataSourceWidgetPlaceholder";
 import DashboardTableTextRoom, {
   TableTextRoom,
@@ -61,7 +65,9 @@ import API from "Common/UI/Utils/API/API";
 import Icon from "Common/UI/Components/Icon/Icon";
 import IconProp from "Common/Types/Icon/IconProp";
 import DashboardWidgetError from "./DashboardWidgetError";
-import DashboardWidgetEmpty from "./DashboardWidgetEmpty";
+import DashboardWidgetEmpty, {
+  DashboardWidgetNoDataReason,
+} from "./DashboardWidgetEmpty";
 import JSONFunctions from "Common/Types/JSONFunctions";
 import { JSONValue } from "Common/Types/JSON";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -160,6 +166,8 @@ const DashboardDataSourceTableComponent: FunctionComponent<ComponentProps> = (
   const areRowsOneLine: boolean = isShort || isNarrow;
   const tableRoom: DashboardTableRoom = useDashboardTableRoom();
   const [result, setResult] = useState<DataSourceTableResult | null>(null);
+  // Its query, while that comes back empty.
+  const [emptyQueries, setEmptyQueries] = useState<Array<EmptyWidgetQuery>>([]);
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
@@ -333,6 +341,9 @@ const DashboardDataSourceTableComponent: FunctionComponent<ComponentProps> = (
             queryConfig: state.queryConfig,
             variables: state.variables,
           });
+      // Sent at once unless the source's type must be read first.
+      const query: string =
+        typeof filledQuery === "string" ? filledQuery : await filledQuery;
 
       // A public dashboard's stored query, by this widget, in its sort.
       const fetched: DataSourceTableResult = isPublicDashboard()
@@ -347,21 +358,24 @@ const DashboardDataSourceTableComponent: FunctionComponent<ComponentProps> = (
             sort: state.sort,
           })
         : await DataSourceQueryUtil.fetchTable({
-            queryConfig: {
-              ...state.queryConfig,
-              // Sent at once unless the source's type must be read first.
-              query:
-                typeof filledQuery === "string"
-                  ? filledQuery
-                  : await filledQuery,
-            },
+            queryConfig: { ...state.queryConfig, query },
             startDate: state.startDate,
             endDate: state.endDate,
           });
+      const emptyQuery: EmptyWidgetQuery | null = getEmptyWidgetQuery({
+        queryConfig: state.queryConfig,
+        filledQuery: query,
+        isEmpty: fetched.rows.length === 0,
+        startDate: state.startDate,
+        endDate: state.endDate,
+        // A table draws its query's values at the end of the time range.
+        isInstant: true,
+      });
       if (fetchId !== fetchSequenceRef.current) {
         return;
       }
       setResult(fetched);
+      setEmptyQueries(emptyQuery ? [emptyQuery] : []);
       setError("");
     } catch (err: unknown) {
       if (fetchId !== fetchSequenceRef.current) {
@@ -469,6 +483,12 @@ const DashboardDataSourceTableComponent: FunctionComponent<ComponentProps> = (
       },
     ),
   );
+
+  const noDataReason: string = useWhyWidgetIsEmpty({
+    emptyQueries: emptyQueries,
+    isSomethingDrawn: false,
+    onEmptyQueriesChange: props.onWidgetEmptyQueriesChange,
+  });
 
   // A public dashboard is served no query of it to run: nothing to draw.
   if (isPublicDashboard() && !isConfigured) {
@@ -654,6 +674,7 @@ const DashboardDataSourceTableComponent: FunctionComponent<ComponentProps> = (
                 ? "Every column of this table is hidden."
                 : "No rows returned."
             }
+            reason={noDataReason}
           />
         </div>
       ) : (
@@ -731,6 +752,7 @@ const DashboardDataSourceTableComponent: FunctionComponent<ComponentProps> = (
                     className={DASHBOARD_WIDGET_EMPTY_ROW_CLASS_NAME}
                   >
                     {translator.translateText("No rows returned.")}
+                    <DashboardWidgetNoDataReason reason={noDataReason} />
                   </td>
                 </tr>
               )}

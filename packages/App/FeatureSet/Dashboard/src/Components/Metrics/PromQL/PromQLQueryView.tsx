@@ -55,6 +55,7 @@ import {
   PrometheusSeries,
 } from "Common/Utils/PromQL/PrometheusResponse";
 import MetricCharts from "../MetricCharts";
+import { EmptyPromQLQuery } from "../../../Utils/EmptyPromQLQuery";
 import PromQLQueryUtil from "../../../Utils/PromQLQuery";
 import {
   buildTimeRangeUrlParams,
@@ -73,6 +74,7 @@ import AddTelemetryToDashboardModal, {
   canAddTelemetryToDashboard,
 } from "../../Telemetry/AddTelemetryToDashboardModal";
 import TelemetryExplorerActionBar from "../../Telemetry/TelemetryExplorerActionBar";
+import EmptyPromQLReasons from "./EmptyPromQLReasons";
 import { buildTelemetryIncidentUrl } from "../../Telemetry/TelemetryIncidentPrefill";
 
 /*
@@ -139,6 +141,8 @@ type RunState =
       result: PrometheusResult;
       view: PromQLResultView;
       window: InBetween<Date>;
+      // Which run it was: each press of Run is another one.
+      run: number;
     };
 
 // The series of a result, numbers only: a chart cannot draw NaN or Inf.
@@ -154,6 +158,35 @@ const drawableSeries: (result: PrometheusResult) => Array<PrometheusSeries> = (
   }
 
   return result.series;
+};
+
+// The query that was run, if nothing came back of it.
+const getEmptyQuery: (runState: RunState) => EmptyPromQLQuery | null = (
+  runState: RunState,
+): EmptyPromQLQuery | null => {
+  if (
+    runState.kind !== "done" ||
+    runState.result.resultType === "string" ||
+    drawableSeries(runState.result).length > 0
+  ) {
+    return null;
+  }
+
+  const startDate: Date = runState.window.startValue;
+  const endDate: Date = runState.window.endValue;
+  // The table is the query's value at the end of the time range.
+  const isInstant: boolean = runState.view === PromQLResultView.Table;
+
+  return {
+    query: runState.query,
+    startDate,
+    endDate,
+    stepInSeconds: isInstant
+      ? undefined
+      : PromQLQueryUtil.getStepInSeconds(startDate, endDate),
+    isInstant,
+    run: runState.run,
+  };
 };
 
 export interface PromQLTextSelection {
@@ -363,6 +396,7 @@ const PromQLQueryView: FunctionComponent<ComponentProps> = (
           result,
           view: data.resultView,
           window,
+          run: sequence,
         });
       } catch (error: unknown) {
         if (sequence !== runSequenceRef.current) {
@@ -542,6 +576,10 @@ const PromQLQueryView: FunctionComponent<ComponentProps> = (
 
   const docsUrl: string = `${DOCS_URL.toString()}${PROMQL_DOCS_PATH}`;
 
+  const emptyQuery: EmptyPromQLQuery | null = useMemo(() => {
+    return getEmptyQuery(runState);
+  }, [runState]);
+
   return (
     <div className="space-y-5">
       <Card
@@ -605,6 +643,20 @@ const PromQLQueryView: FunctionComponent<ComponentProps> = (
               </span>
             </div>
           )}
+
+          {/* Picking the name it meant runs the query with it. */}
+          <EmptyPromQLReasons
+            query={emptyQuery}
+            writtenQuery={query}
+            onQueryCorrected={(corrected: string) => {
+              setQuery(corrected);
+              void run({
+                queryText: corrected,
+                resultView: view,
+                range: timeRange,
+              });
+            }}
+          />
 
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex min-w-0 flex-wrap items-center gap-2">
