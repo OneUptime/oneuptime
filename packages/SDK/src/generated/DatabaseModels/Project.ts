@@ -133,6 +133,7 @@ export interface Project {
   letCustomerSupportAccessProject?: boolean | null;
   limitAlertsToOneEpisode?: boolean;
   limitIncidentsToOneEpisode?: boolean;
+  limitOnCallSmsAndCalls?: boolean;
   logsDailyIngestionBudgetInGB?: number | null;
   logsIngestionRateLimitInMBPerSecond?: number | null;
   manageSignInWithSso?: boolean;
@@ -142,6 +143,10 @@ export interface Project {
   metricsIngestionRateLimitInMBPerSecond?: number | null;
   name?: string;
   notifyStatusPageSubscribersOfNewIncidentsByDefault?: boolean;
+  onCallLimitExemptSeverityIds?: JSONValue | null;
+  onCallLimitMinutes?: number;
+  onCallPhoneCallLimit?: number;
+  onCallSmsLimit?: number;
   paymentProviderCustomerId?: string | null;
   paymentProviderMeteredSubscriptionId?: string | null;
   paymentProviderMeteredSubscriptionStatus?: string | null;
@@ -351,6 +356,7 @@ export type ProjectColumn =
   | "letCustomerSupportAccessProject"
   | "limitAlertsToOneEpisode"
   | "limitIncidentsToOneEpisode"
+  | "limitOnCallSmsAndCalls"
   | "logsDailyIngestionBudgetInGB"
   | "logsIngestionRateLimitInMBPerSecond"
   | "manageSignInWithSso"
@@ -360,6 +366,10 @@ export type ProjectColumn =
   | "metricsIngestionRateLimitInMBPerSecond"
   | "name"
   | "notifyStatusPageSubscribersOfNewIncidentsByDefault"
+  | "onCallLimitExemptSeverityIds"
+  | "onCallLimitMinutes"
+  | "onCallPhoneCallLimit"
+  | "onCallSmsLimit"
   | "paymentProviderCustomerId"
   | "paymentProviderMeteredSubscriptionId"
   | "paymentProviderMeteredSubscriptionStatus"
@@ -602,6 +612,7 @@ export const ProjectDescriptor: DatabaseModelDescriptor<
     letCustomerSupportAccessProject: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadProject", "ProjectApiKey", "ProjectUser"], update: ["ProjectOwner", "ProjectAdmin"] } },
     limitAlertsToOneEpisode: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadProject", "ProjectApiKey", "ProjectUser"], update: ["ProjectOwner", "ProjectAdmin"] } },
     limitIncidentsToOneEpisode: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadProject", "ProjectApiKey", "ProjectUser"], update: ["ProjectOwner", "ProjectAdmin"] } },
+    limitOnCallSmsAndCalls: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadProject", "ProjectApiKey", "ProjectUser"], update: ["ProjectOwner", "ProjectAdmin"] } },
     logsDailyIngestionBudgetInGB: { type: "Number", sqlType: "decimal", tsType: "number", nullable: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadProject", "ProjectApiKey", "ProjectUser", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer"] } },
     logsIngestionRateLimitInMBPerSecond: { type: "Number", sqlType: "decimal", tsType: "number", nullable: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadProject", "ProjectApiKey", "ProjectUser", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer"] } },
     manageSignInWithSso: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadProject", "UnAuthorizedSsoUser", "ProjectUser"], update: ["ProjectOwner", "ProjectAdmin", "EditProject"] } },
@@ -611,6 +622,10 @@ export const ProjectDescriptor: DatabaseModelDescriptor<
     metricsIngestionRateLimitInMBPerSecond: { type: "Number", sqlType: "decimal", tsType: "number", nullable: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadProject", "ProjectApiKey", "ProjectUser", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer"] } },
     name: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadProject", "UnAuthorizedSsoUser", "ProjectUser"], update: ["ProjectOwner", "ManageProjectBilling", "EditProject"] } },
     notifyStatusPageSubscribersOfNewIncidentsByDefault: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadProject", "ProjectApiKey", "ProjectUser"], update: ["ProjectOwner", "ProjectAdmin"] } },
+    onCallLimitExemptSeverityIds: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadProject", "ProjectApiKey", "ProjectUser"], update: ["ProjectOwner", "ProjectAdmin"] } },
+    onCallLimitMinutes: { type: "Number", sqlType: "integer", tsType: "number", required: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadProject", "ProjectApiKey", "ProjectUser"], update: ["ProjectOwner", "ProjectAdmin"] } },
+    onCallPhoneCallLimit: { type: "Number", sqlType: "integer", tsType: "number", required: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadProject", "ProjectApiKey", "ProjectUser"], update: ["ProjectOwner", "ProjectAdmin"] } },
+    onCallSmsLimit: { type: "Number", sqlType: "integer", tsType: "number", required: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadProject", "ProjectApiKey", "ProjectUser"], update: ["ProjectOwner", "ProjectAdmin"] } },
     paymentProviderCustomerId: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadProject", "ProjectApiKey", "ProjectUser", "BillingAdmin", "BillingMember", "BillingViewer"] } },
     paymentProviderMeteredSubscriptionId: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadProject", "ProjectApiKey", "ProjectUser", "BillingAdmin", "BillingMember", "BillingViewer"] } },
     paymentProviderMeteredSubscriptionStatus: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadProject", "ProjectApiKey", "ProjectUser", "BillingAdmin", "BillingMember", "BillingViewer"] } },

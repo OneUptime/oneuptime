@@ -682,7 +682,9 @@
         "Sending",
         "Skipped",
         "Passed On",
-        "Not Answered"
+        "Not Answered",
+        "Held",
+        "Sent in Summary"
       ]
     },
     {
