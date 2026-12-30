@@ -532,6 +532,31 @@ async fn only_who_acts_in_data_observability_dismisses_and_only_what_they_see() 
         change(&platform, &limited, "restore", &asked[..3]).await?,
         [changed; 3]
     );
+    // Everywhere alike they are told of that database, of every pipeline, and of what spans
+    // databases.
+    let [failed, stopped, drifted, product, late, could_not_run] = [
+        "Pipeline Failed",
+        "Pipeline Stopped",
+        "Reconciliation Drifted",
+        "Data Product Late",
+        "Pipeline Late",
+        "Reconciliation Could Not Run",
+    ]
+    .map(|kind| of.id(kind));
+    let [crm, customers] = [&asked[0], &asked[1]].map(String::clone);
+    assert_eq!(
+        told(&platform, &limited).await?,
+        [
+            crm,
+            failed,
+            stopped,
+            drifted,
+            product,
+            customers,
+            late,
+            could_not_run
+        ]
+    );
     let page = platform.ask(&owner, "/issues", json!({})).await?;
     assert_eq!(page["dismissedCount"], 0);
     Ok(())
