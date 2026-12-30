@@ -348,15 +348,11 @@ Open **Producten → Infrastructuur → OpenStack**. De cloud verschijnt onder z
 
 Het **Overzicht** van de cloud zegt of de gegevens OneUptime bereiken, wat het eerst aandacht nodig heeft en hoe elke service het doet:
 
-![Het Overzicht van een OpenStack-cloud: of de gegevens verbonden zijn, de aantallen van wat hij meldt, de mislukte instantie en het mislukte volume die aandacht nodig hebben, en zijn API's, hypervisors, vCPU's, geheugen en opslag](/docs/static/images/OpenStackCloudOverview.png)
+![De bovenkant van het overzicht van een OpenStack-cloud: hij is verbonden maar ongezond, met de aantallen en wat aandacht vraagt, het dringendste eerst](screen:openstack-cloud-overview)
 
-**Hypervisors** zegt wat Nova en Placement op elke compute-host hebben beloofd:
+**Hypervisors** toont elke compute-host met zijn status, zijn aggregates en zijn regio, en wat Nova en Placement erop hebben beloofd: vCPU's, geheugen en schijf.
 
-![De pagina Hypervisors met een compute-host, zijn status, de vCPU's, het geheugen en de schijf die erop zijn toegewezen, zijn aggregates en zijn regio](/docs/static/images/OpenStackHypervisors.png)
-
-**Instanties** toont elke instantie met zijn status in Nova's eigen woorden, zijn project, flavor en hypervisor:
-
-![De pagina Instanties met vijf instanties en hun status, project, flavor, hypervisor en regio, waarvan één in ERROR en één SHUTOFF](/docs/static/images/OpenStackInstances.png)
+**Instanties** toont elke instantie met zijn status in Nova's eigen woorden, zijn project, flavor en hypervisor.
 
 ## Omgevingsvariabelen
 
@@ -737,9 +733,9 @@ De pagina **Topologie** van een cloud tekent hem regio voor regio: beschikbaarhe
 
 Voorbij 5.000 onderdelen leest de kaart wat is mislukt en wat dat meeneemt in plaats van alles, opent op de hosts die zijn mislukt en zegt wat hij heeft weggelaten. **Vraagt aandacht** beperkt hem tot al de rest. [Infrastructuur](/docs/telemetry/topology) tekent de cloud naast uw hosts en clusters.
 
-Met `nova-compute` gestopt op een host wordt de host rood met zijn instanties eronder, en telt de pagina het open incident en de open waarschuwing:
+Met `nova-compute` gestopt op een host toont **Vraagt aandacht** de host in het rood met zijn instanties, en de service die is gestopt:
 
-![De pagina Topologie met nova-compute gestopt: de host is rood en leest Down, zijn instanties staan eronder en hebben aandacht nodig, en één incident en één waarschuwing zijn open](/docs/static/images/OpenStackTopologyComputeDown.png)
+![De pagina Topologie beperkt tot "Vraagt aandacht": de host is rood en uitgevallen, zijn instanties vragen aandacht en nova-compute is uitgevallen](screen:openstack-topology-compute-down)
 
 Het impactgebied van een onderdeel is wat het meeneemt, naar aantal en naar project:
 
@@ -1319,8 +1315,6 @@ workers = 1
 De Nova-chart van OpenStack-Helm zet beide al op 1 en schaalt via pods.
 
 ### Een verzoek traceren
-
-![De pagina Traces van een cloud: wanneer de laatste span aankwam, welke services in een trace hebben gezeten en welke niet, en de opdrachten die een verzoek op deze cloud ondertekenen](/docs/static/images/OpenStackTraces.png)
 
 **Een verzoek traceren**, op de pagina **Traces** van uw cloud, heeft de opdrachten voor deze cloud. Ze vragen om uw sleutel zonder hem te tonen, wat hem uit de geschiedenis van uw shell en de procestabel van de machine houdt:
 

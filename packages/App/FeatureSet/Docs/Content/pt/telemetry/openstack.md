@@ -348,15 +348,11 @@ Abra **Produtos → Infraestrutura → OpenStack**. A nuvem aparece com o seu `O
 
 A **Visão geral** da nuvem informa se os dados dela estão chegando ao OneUptime, o que requer atenção primeiro e como cada serviço está:
 
-![A Visão geral de uma nuvem OpenStack: se os dados estão conectados, as contagens do que ela reporta, a instância e o volume com falha que requerem atenção, e suas APIs, hipervisores, vCPUs, memória e armazenamento](/docs/static/images/OpenStackCloudOverview.png)
+![O topo da visão geral de uma nuvem OpenStack: está conectada, mas não íntegra, com suas contagens e o que requer atenção, o mais urgente primeiro](screen:openstack-cloud-overview)
 
-**Hipervisores** informa o que o Nova e o Placement prometeram em cada host de computação:
+**Hipervisores** lista cada host de computação com seu estado, seus agregados e sua região, e o que o Nova e o Placement prometeram nele: vCPUs, memória e disco.
 
-![A página Hipervisores listando um host de computação com seu estado, as vCPUs, a memória e o disco alocados nele, seus agregados e sua região](/docs/static/images/OpenStackHypervisors.png)
-
-**Instâncias** lista cada instância com seu status nas palavras do próprio Nova, seu projeto, flavor e hipervisor:
-
-![A página Instâncias listando cinco instâncias com seu status, projeto, flavor, hipervisor e região, uma delas em ERROR e uma SHUTOFF](/docs/static/images/OpenStackInstances.png)
+**Instâncias** lista cada instância com seu status nas palavras do próprio Nova, seu projeto, flavor e hipervisor.
 
 ## Variáveis de ambiente
 
@@ -737,9 +733,9 @@ A página **Topologia** de uma nuvem a desenha região por região: zonas de dis
 
 Acima de 5.000 partes, o mapa lê o que falhou e o que isso leva junto em vez de tudo, abre nos hosts que falharam e diz o que deixou de fora. **Requer atenção** o restringe a todo o resto. [Infraestrutura](/docs/telemetry/topology) desenha a nuvem ao lado dos seus hosts e clusters.
 
-Com o `nova-compute` parado em um host, o host fica vermelho com suas instâncias abaixo dele, e a página conta o incidente e o alerta abertos:
+Com o `nova-compute` parado em um host, **Requer atenção** mostra o host em vermelho com suas instâncias, e o serviço que parou:
 
-![A página Topologia com o nova-compute parado: o host está vermelho e indica Down, suas instâncias estão abaixo dele requerendo atenção, e um incidente e um alerta estão abertos](/docs/static/images/OpenStackTopologyComputeDown.png)
+![A página Topologia restrita a "Requer atenção": o host está vermelho e fora do ar, suas instâncias requerem atenção e o nova-compute está fora do ar](screen:openstack-topology-compute-down)
 
 O raio de impacto de uma parte é o que ela leva junto, por contagem e por projeto:
 
@@ -1319,8 +1315,6 @@ workers = 1
 O chart do Nova do OpenStack-Helm já define ambos como 1 e escala por pods.
 
 ### Rastrear uma requisição
-
-![A página Traços de uma nuvem: quando o último span chegou, quais serviços já estiveram em um trace e quais não, e os comandos que assinam uma requisição nesta nuvem](/docs/static/images/OpenStackTraces.png)
 
 **Rastrear uma requisição**, na página **Traços** da sua nuvem, tem os comandos para esta nuvem. Eles pedem a sua chave sem exibi-la na tela, o que a mantém fora do histórico do seu shell e da lista de processos da máquina:
 

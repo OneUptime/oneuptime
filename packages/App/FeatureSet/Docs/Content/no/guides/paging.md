@@ -27,7 +27,7 @@ Serveren din må kunne sende e-post, SMS og anrop. Hovedadministratoren setter d
 :::steps
 ### Åpne det guidede oppsettet
 
-![Hjem spør «Hva vil du gjøre først?», med «Varsle rett person når noe går ned» avkrysset](screen:home-goal-paging)
+![Målet «Varsle rett person når noe går ned» på Hjem, avkrysset](screen:home-goal-paging)
 
 På siden **Hjem** i prosjektet ditt klikker du på **Sett opp en vaktpolicy** i sjekklisten **Velkommen til OneUptime 👋**. Startsiden til et nytt prosjekt spør først **Hva vil du gjøre først?**: kryss av for **Varsle rett person når noe går ned**, og klikk på **Fortsett**. Mangler steget, eller er det allerede gjort, trykker du `Ctrl+K` (`Cmd+K` på en Mac), skriver `get paged` og velger **Varsle rett person når noe går ned**. I **Vakt** åpner **Veiledet oppsett** det også.
 
@@ -57,7 +57,7 @@ Under **Hvem tilkalles først?** er du allerede med i **Tilkalles først**. Klik
 
 ![Steget «Hva om ingen svarer?», med «Lagre og fortsett» uthevet](screen:paging-no-answer)
 
-Under **Hva om ingen svarer?** beholder du **Tilkall noen andre**, velger hvem det skal være under **Tilkalles deretter** og lar **Minutter å vente** stå på `30` eller endrer det. Klikk på **Lagre og fortsett**. På Free-planen tilbyr steget i stedet **Tilkall de samme personene igjen**, med **Antall nye tilkall** på `2`.
+Under **Hva om ingen svarer?** beholder du **Tilkall noen andre**, lar **Minutter å vente** stå på `30` eller endrer det og velger hvem det skal være under **Tilkalles deretter**. Klikk på **Lagre og fortsett**. På Free-planen tilbyr steget i stedet **Tilkall de samme personene igjen**, med **Antall nye tilkall** på `2`.
 
 ### Send et testoppkall
 

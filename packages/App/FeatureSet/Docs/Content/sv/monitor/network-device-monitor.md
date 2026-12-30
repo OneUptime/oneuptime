@@ -729,7 +729,7 @@ Windows- och Samba-värdar saknar ofta SNMP-agent, så utan detta listas de med 
 :::
 
 :::details När en värd saknar namn
-En värd som listas med sin adress i **Granska resultat** visar **No name found** och ett (i) bredvid. Håll muspekaren över (i), eller ge den fokus, för att se vad varje sätt att namnge den gav:
+En värd som listas med sin adress i **Granska resultat** visar **Inget namn hittades** och ett (i) bredvid. Håll muspekaren över (i), eller ge den fokus, för att se vad varje sätt att namnge den gav:
 
 - SNMP: skanningen kontrollerade inte SNMP, värden svarade inte, eller den svarade utan systemnamn eller med ett som inte kan vara ett namn, som `localhost` eller en IP-adress.
 - NetBIOS: alternativet är avslaget för skanningen, skanningen kördes på en global sond, adressen tillfrågades inte (en publik adress, eller värd- eller tidsgränsen nåddes), eller värden svarade inte på UDP 137.
@@ -1241,11 +1241,7 @@ En [Meraki-anslutning](/docs/monitor/network-traffic#cisco-meraki-utan-netflow) 
 
 Enhetens översikt har ett kort **Ansluten till** som namnger switchen, porten och VLAN:et. En switch, router eller brandvägg som rapporterar sina grannar via LLDP eller CDP visar dem där i stället: sin egen port, grannen (en länk när den är en enhet här) och porten i andra änden, med **Öppna kartan** bredvid. På kartan visar enhetens panel samma sak under **Ansluten till**, och länkens panel säger att den lärdes in från switchens vidarebefordringstabell. Parent-Child-vyn ritar enheten under dess switch. En länk som du har ritat för hand under **Enhetslänkar** för samma par slås ihop med den inlärda i stället för att dubbleras: den inlärda porten ersätter en felskriven, och en förälder som du har satt på den handritade länken behålls.
 
-![Parent-Child-topologivy som ritar en kassa med bara ping under dess switch via en inlärd länk](/docs/static/images/NetworkTopologyLearnedLink.png)
-
-![Länkens panel förklarar att switchen lärde sig enhetens MAC-adress på port Gi0/4](/docs/static/images/NetworkTopologyLearnedLinkDrawer.png)
-
-![Kortet Connected to på en enhets översiktssida namnger switchen, porten och VLAN:et](/docs/static/images/NetworkDeviceConnectedToCard.png)
+![Parent-Child-vyn: två kassor och en kamera som bara svarar på ping, under sin switch via streckade inlärda länkar](screen:network-learned-link)
 
 ## Bästa praxis
 

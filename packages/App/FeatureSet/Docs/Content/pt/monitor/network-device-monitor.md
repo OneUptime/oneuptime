@@ -729,7 +729,7 @@ Hosts Windows e Samba muitas vezes não têm agente SNMP, então, sem isto, eles
 :::
 
 :::details Quando um host não tem nome
-Um host listado pelo endereço em **Revisar resultados** mostra **No name found** e um (i) ao lado. Passe o mouse sobre o (i), ou dê foco a ele, para ver o que cada forma de dar nome a ele retornou:
+Um host listado pelo endereço em **Revisar resultados** mostra **Nenhum nome encontrado** e um (i) ao lado. Passe o mouse sobre o (i), ou dê foco a ele, para ver o que cada forma de dar nome a ele retornou:
 
 - SNMP: a varredura não verificou o SNMP, o host não respondeu, ou respondeu sem nome de sistema ou com um que não pode ser um nome, como `localhost` ou um endereço IP.
 - NetBIOS: a opção está desativada para a varredura, a varredura rodou em uma sonda global, o endereço não foi consultado (um endereço público, ou o limite de hosts ou de tempo foi atingido), ou o host não respondeu em UDP 137.
@@ -1241,11 +1241,7 @@ Uma [conexão Meraki](/docs/monitor/network-traffic#cisco-meraki-sem-netflow) fa
 
 A visão geral do dispositivo tem um cartão **Conectado a** que indica o switch, a porta e a VLAN. Um switch, roteador ou firewall que informa seus vizinhos por LLDP ou CDP os lista ali no lugar: a própria porta, o vizinho (um link quando é um dispositivo daqui) e a porta na outra ponta, com **Abrir o mapa** ao lado. No mapa, o painel do dispositivo mostra o mesmo em **Conectado a**, e o painel do enlace diz que ele foi aprendido da tabela de encaminhamento do switch. A visão Parent-Child desenha o dispositivo abaixo do switch dele. Um enlace que você desenhou à mão em **Links do dispositivo** para o mesmo par se funde com o aprendido em vez de duplicá-lo: a porta aprendida substitui uma digitada errado, e um pai que você definiu no enlace desenhado à mão é mantido.
 
-![Visão de topologia Parent-Child desenhando um caixa só com ping abaixo do seu switch por um enlace aprendido](/docs/static/images/NetworkTopologyLearnedLink.png)
-
-![O painel do enlace explicando que o switch aprendeu o endereço MAC do dispositivo na porta Gi0/4](/docs/static/images/NetworkTopologyLearnedLinkDrawer.png)
-
-![O cartão Connected to na visão geral de um dispositivo indicando o switch, a porta e a VLAN](/docs/static/images/NetworkDeviceConnectedToCard.png)
+![A visão Parent-Child: dois caixas e uma câmera que só respondem a ping, abaixo do seu switch, ligados por enlaces aprendidos tracejados](screen:network-learned-link)
 
 ## Boas práticas
 

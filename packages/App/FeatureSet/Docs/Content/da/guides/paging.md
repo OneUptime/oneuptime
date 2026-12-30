@@ -27,7 +27,7 @@ Din server skal kunne sende e-mail, sms og opkald. Dens masteradministrator sæt
 :::steps
 ### Åbn den guidede opsætning
 
-![Hjem spørger »Hvad vil du gøre først?«, med »Tilkalde den rette person, når noget går ned« markeret](screen:home-goal-paging)
+![Målet »Tilkalde den rette person, når noget går ned« på Hjem, markeret](screen:home-goal-paging)
 
 På siden **Hjem** i dit projekt klikker du på **Opsæt en vagtpolitik** i tjeklisten **Velkommen til OneUptime 👋**. Et nyt projekts startside spørger først **Hvad vil du gøre først?**: sæt flueben ved **Tilkalde den rette person, når noget går ned**, og klik på **Fortsæt**. Mangler trinnet, eller er det allerede udført, så tryk på `Ctrl+K` (`Cmd+K` på en Mac), skriv `get paged`, og vælg **Tilkalde den rette person, når noget går ned**. I **Vagt** åbner **Guidet opsætning** den også.
 
@@ -57,7 +57,7 @@ Under **Hvem tilkaldes først?** er du allerede med i **Tilkaldes først**. Klik
 
 ![Trinnet »Hvad hvis ingen svarer?«, med »Gem og fortsæt« fremhævet](screen:paging-no-answer)
 
-Under **Hvad hvis ingen svarer?** beholder du **Tilkald en anden**, vælger, hvem det skal være, under **Tilkaldes derefter** og lader **Minutter at vente** stå på `30` eller ændrer det. Klik på **Gem og fortsæt**. På Free-planen tilbyder trinnet i stedet **Tilkald de samme personer igen**, med **Antal nye tilkaldelser** på `2`.
+Under **Hvad hvis ingen svarer?** beholder du **Tilkald en anden**, lader **Minutter at vente** stå på `30` eller ændrer det og vælger, hvem det skal være, under **Tilkaldes derefter**. Klik på **Gem og fortsæt**. På Free-planen tilbyder trinnet i stedet **Tilkald de samme personer igen**, med **Antal nye tilkaldelser** på `2`.
 
 ### Send et testkald
 

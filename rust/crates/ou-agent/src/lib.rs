@@ -69,7 +69,7 @@ pub(crate) mod test_support {
     use flate2::read::GzDecoder;
     use parking_lot::Mutex;
     use serde_json::Value;
-    use std::collections::VecDeque;
+    use std::collections::{BTreeMap, VecDeque};
     use std::fs::{self, File};
     use std::future::IntoFuture;
     use std::io::{self, Read};
@@ -283,6 +283,18 @@ pub(crate) mod test_support {
             .status()?;
         assert!(written.success(), "could not write {}", path.display());
         fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+    }
+
+    /// What a `/bin/sh` script was given as its environment, by name, from what `env` printed in
+    /// it. Not what the shell adds itself: they all add PWD, bash and Alpine's BusyBox SHLVL too.
+    pub(crate) fn environment_given(printed: &str) -> BTreeMap<String, String> {
+        const THE_SHELLS_OWN: [&str; 4] = ["PWD", "OLDPWD", "SHLVL", "_"];
+        printed
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .filter(|(name, _)| !THE_SHELLS_OWN.contains(name))
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect()
     }
 }
 

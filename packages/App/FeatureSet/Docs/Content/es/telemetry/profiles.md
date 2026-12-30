@@ -45,7 +45,7 @@ Haga clic en **Crear clave de ingesta**. El cuadro de diálogo trae el nombre de
 
 La nueva clave se abre en su propia página. Copie su **Clave secreta**: es el token de ingesta que los ejemplos de abajo llaman `YOUR_ONEUPTIME_INGESTION_TOKEN`.
 
-![La página de una clave de ingesta de telemetría, con su clave secreta](/docs/static/images/TelemetryIngestionKeyView.png)
+![La página de la nueva clave, con «Haz clic para mostrar» resaltado bajo «Clave secreta»](screen:ingestion-key-server)
 :::
 
 ## Endpoint de ingesta

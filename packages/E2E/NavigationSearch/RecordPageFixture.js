@@ -28,8 +28,16 @@ import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import EventStatusPanel from "../../App/FeatureSet/Dashboard/src/Components/EventView/EventStatusPanel";
 import DashboardHeader from "../../App/FeatureSet/Dashboard/src/Components/Header/Header";
 import DashboardNavbar from "../../App/FeatureSet/Dashboard/src/Components/NavBar/NavBar";
+import ExceptionLayout from "../../App/FeatureSet/Dashboard/src/Pages/Exceptions/View/Layout";
 import IncidentLayout from "../../App/FeatureSet/Dashboard/src/Pages/Incidents/View/Layout";
 import ScheduleLayout from "../../App/FeatureSet/Dashboard/src/Pages/OnCallDuty/OnCallDutySchedule/Layout";
+import ProfileLayout from "../../App/FeatureSet/Dashboard/src/Pages/Profiles/View/Layout";
+import TraceLayout from "../../App/FeatureSet/Dashboard/src/Pages/Traces/View/Layout";
+import { useNameRecordInLayout } from "../../App/FeatureSet/Dashboard/src/Utils/RecordNamedByItsPage";
+import {
+  nameException,
+  nameTraceOrProfile,
+} from "../../App/FeatureSet/Dashboard/src/Utils/TelemetryRecordName";
 import { makeProject } from "./HeaderFixture";
 
 /*
@@ -46,6 +54,9 @@ import { makeProject } from "./HeaderFixture";
  * Addresses: on-call-duty/schedules (a list, of no one record),
  * on-call-duty/schedules/<id> and incidents/<id>, by the ids below. ?pins=
  * says how many products the person has pinned to the bar, none to five.
+ *
+ * And exceptions/<id>, traces/view/<id> and profiles/view/<id> (#22183):
+ * their production layouts, around a page that says what it read is called.
  */
 
 const NAMES = {
@@ -59,6 +70,26 @@ const NAMES = {
     "Customer payments platform (EMEA, APAC) - Follow the sun, weekends and bank holidays - Escalation 02",
   "00000000-0000-4000-8000-000000000b01":
     "Checkout API returning 502s across us-east-1",
+};
+
+const STARTED_AT = new Date("2026-12-30T14:31:07Z");
+
+// What an exception's, a trace's and a profile's page reads of its record.
+const TELEMETRY_NAMES = {
+  "00000000-0000-4000-8000-000000000c01": nameException({
+    exceptionType: "TypeError",
+    message: `Cannot read properties of undefined (reading 'customerId') while pricing the cart of a returning customer in eu-west-2, ${"after a retry, ".repeat(20)}`,
+  }),
+  "4bf92f3577b34da6a3ce929d0e0e4736": nameTraceOrProfile({
+    what: "GET /api/v1/orders/{orderId}/items",
+    source: "checkout-api",
+    startedAt: STARTED_AT,
+  }),
+  "00000000-0000-4000-8000-000000000e01": nameTraceOrProfile({
+    what: "CPU time",
+    source: "checkout-api",
+    startedAt: STARTED_AT,
+  }),
 };
 
 const PINNABLE = [
@@ -242,6 +273,14 @@ function IncidentPage() {
   );
 }
 
+function TelemetryPage() {
+  const { id } = useParams();
+
+  useNameRecordInLayout({ recordId: id, recordName: TELEMETRY_NAMES[id] });
+
+  return <LongPage />;
+}
+
 function ScheduleList() {
   return (
     <Page title="On-Call Schedules">
@@ -289,6 +328,15 @@ export default function RecordPageFixture() {
         </PageRoute>
         <PageRoute path="incidents/:id" element={<IncidentLayout />}>
           <PageRoute index element={<IncidentPage />} />
+        </PageRoute>
+        <PageRoute path="exceptions/:id" element={<ExceptionLayout />}>
+          <PageRoute index element={<TelemetryPage />} />
+        </PageRoute>
+        <PageRoute path="traces/view/:id" element={<TraceLayout />}>
+          <PageRoute index element={<TelemetryPage />} />
+        </PageRoute>
+        <PageRoute path="profiles/view/:id" element={<ProfileLayout />}>
+          <PageRoute index element={<TelemetryPage />} />
         </PageRoute>
       </PageRoute>
     </Routes>

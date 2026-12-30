@@ -10,7 +10,12 @@ const path = require("path");
 const { createConfig } = require("../../../Common/UI/esbuild-config.js");
 const {
   dashboardLocalesPlugin,
+  serveDashboardLocale,
 } = require("../../SuiteHelpers/FixtureLocalesBuild.js");
+const {
+  arabicScriptFontFace,
+  serveInterSubset,
+} = require("../../SuiteHelpers/InterSubsets.js");
 const esbuild = require("../../../Common/node_modules/esbuild");
 const repository = path.resolve(__dirname, "../../../..");
 const output = path.join(
@@ -61,8 +66,9 @@ const theme = path.join(repository, "packages/Common/UI/Styles/Theme.css");
  */
 const tailwindConfig = `tailwind.config={darkMode:"class",theme:{extend:{fontFamily:{display:["Inter","sans-serif"],body:["Inter","sans-serif"]}}}};`;
 /*
- * Inter, as production serves it: index.ejs declares the font and gives
- * EVERY element Inter with a universal `*` rule.
+ * Inter, as production serves it: index.ejs declares the font, with Arabic
+ * and Persian letters in Vazirmatn, and gives EVERY element Inter with a
+ * universal `*` rule.
  */
 const inter = path.join(
   repository,
@@ -80,7 +86,7 @@ if (!universalRule) {
   );
 }
 
-const fontRules = `@font-face{font-family:"Inter";font-style:normal;font-weight:100 900;font-display:swap;src:url("/fonts/InterVariable.woff2") format("woff2");}${universalRule[0]}`;
+const fontRules = `@font-face{font-family:"Inter";font-style:normal;font-weight:100 900;font-display:swap;src:url("/fonts/InterVariable.woff2") format("woff2");}${arabicScriptFontFace()}${universalRule[0]}`;
 /*
  * HOST is a made-up domain. Nothing is ever fetched from it: the data
  * boundary is stubbed in the page and the spec aborts any request that
@@ -127,6 +133,14 @@ async function main() {
     if (url.pathname === "/fonts/InterVariable.woff2") {
       response.setHeader("Content-Type", "font/woff2");
       fs.createReadStream(inter).pipe(response);
+      return;
+    }
+    // Arabic and Persian letters, in the product's Vazirmatn.
+    if (serveInterSubset(url.pathname, response)) {
+      return;
+    }
+    // The languages the suite draws are in the bundle; the docs' others are fetched.
+    if (serveDashboardLocale(url.pathname, response)) {
       return;
     }
     if (url.pathname.startsWith("/dist/")) {

@@ -729,7 +729,7 @@ Los hosts Windows y Samba a menudo no tienen agente SNMP, así que sin esto apar
 :::
 
 :::details Cuando un host no tiene nombre
-Un host que aparece por su dirección en **Revisar resultados** muestra **No name found** y un (i) al lado. Pasa el ratón por encima del (i) o dale el foco para ver qué devolvió cada forma de nombrarlo:
+Un host que aparece por su dirección en **Revisar resultados** muestra **No se encontró ningún nombre** y un (i) al lado. Pasa el ratón por encima del (i) o dale el foco para ver qué devolvió cada forma de nombrarlo:
 
 - SNMP: el escaneo no comprobó SNMP, el host no respondió, o respondió sin nombre de sistema o con uno que no sirve como nombre, como `localhost` o una dirección IP.
 - NetBIOS: la opción está desactivada para el escaneo, el escaneo se ejecutó en una sonda global, no se preguntó por la dirección (una dirección pública, o se alcanzó el límite de hosts o de tiempo), o el host no respondió en UDP 137.
@@ -1241,11 +1241,7 @@ Una [conexión de Meraki](/docs/monitor/network-traffic#cisco-meraki-sin-netflow
 
 La vista general del dispositivo tiene una tarjeta **Conectado a** que nombra el switch, el puerto y la VLAN. Un switch, router o firewall que informa de sus vecinos por LLDP o CDP los muestra ahí en su lugar: su propio puerto, el vecino (un enlace cuando es un dispositivo de aquí) y el puerto del otro extremo, con **Abrir el mapa** al lado. En el mapa, el panel del dispositivo muestra lo mismo bajo **Conectado a**, y el panel del enlace indica que se aprendió de la tabla de reenvío del switch. La vista padre-hijo dibuja el dispositivo bajo su switch. Un enlace que dibujaste a mano en **Enlaces del dispositivo** para el mismo par se fusiona con el aprendido en lugar de duplicarlo: el puerto aprendido sustituye a uno mal escrito, y se conserva un padre que hayas definido en el enlace dibujado a mano.
 
-![Vista de topología padre-hijo que dibuja una caja registradora solo con ping bajo su switch mediante un enlace aprendido](/docs/static/images/NetworkTopologyLearnedLink.png)
-
-![El panel del enlace explica que el switch aprendió la dirección MAC del dispositivo en el puerto Gi0/4](/docs/static/images/NetworkTopologyLearnedLinkDrawer.png)
-
-![La tarjeta Conectado a de la vista general de un dispositivo nombra el switch, el puerto y la VLAN](/docs/static/images/NetworkDeviceConnectedToCard.png)
+![La vista padre-hijo: dos cajas registradoras y una cámara que solo responden a ping, bajo su switch, unidas por enlaces aprendidos en línea discontinua](screen:network-learned-link)
 
 ## Buenas prácticas
 

@@ -178,7 +178,9 @@ drawn over it. A name of 100 characters is whole beside no or two pinned
 products, and takes no room from five. On a phone it stands in the product's
 place, whose button keeps its name and still opens the menu. Dark, German
 and Persian are drawn too, another schedule's name replaces the first one's,
-and a list says none. An incident's bar of buttons starts where the top bar
+and a list says none. An exception, a trace and a profile have no name of
+their own (#22183): their layouts say what the page inside read, in the
+trail, the browser's tab and the bar. An incident's bar of buttons starts where the top bar
 ends, does not repeat the name, and shows its state and severity whole at
 800px. Screenshots are saved as `record-name-*.png`.
 

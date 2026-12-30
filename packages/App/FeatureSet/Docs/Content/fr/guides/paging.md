@@ -27,7 +27,7 @@ Votre serveur doit pouvoir envoyer des e-mails et des SMS, et passer des appels.
 :::steps
 ### Ouvrir la configuration guidée
 
-![Accueil demande « Que voulez-vous faire en premier ? », avec « Alerter la bonne personne quand quelque chose tombe en panne » coché](screen:home-goal-paging)
+![L'objectif « Alerter la bonne personne quand quelque chose tombe en panne » sur la page Accueil, coché](screen:home-goal-paging)
 
 Sur la page **Accueil** de votre projet, cliquez sur **Configurez une politique d'astreinte** dans la liste de vérification **Bienvenue sur OneUptime 👋**. Dans un nouveau projet, la page d'accueil demande d'abord **Que voulez-vous faire en premier ?** : cochez **Alerter la bonne personne quand quelque chose tombe en panne** et cliquez sur **Continuer**. Si l'étape n'apparaît pas ou est déjà faite, appuyez sur `Ctrl+K` (`Cmd+K` sur un Mac), tapez `get paged` et choisissez **Alerter la bonne personne quand quelque chose tombe en panne**. Dans **Astreinte**, **Configuration guidée** l'ouvre aussi.
 
@@ -57,7 +57,7 @@ Sous **Qui est alerté en premier ?**, vous êtes déjà dans **Alertés en prem
 
 ![L'étape « Et si personne ne répond ? », avec « Enregistrer et continuer » entouré](screen:paging-no-answer)
 
-Sous **Et si personne ne répond ?**, gardez **Alerter quelqu'un d'autre**, choisissez qui sous **Alertés ensuite**, et laissez **Minutes d'attente** à `30` ou choisissez une autre valeur. Cliquez sur **Enregistrer et continuer**. Avec le forfait Free, l'étape propose plutôt **Alerter à nouveau les mêmes personnes**, avec **Nombre de nouvelles alertes** à `2`.
+Sous **Et si personne ne répond ?**, gardez **Alerter quelqu'un d'autre**, laissez **Minutes d'attente** à `30` ou changez la valeur, et choisissez qui sous **Alertés ensuite**. Cliquez sur **Enregistrer et continuer**. Avec le forfait Free, l'étape propose plutôt **Alerter à nouveau les mêmes personnes**, avec **Nombre de nouvelles alertes** à `2`.
 
 ### Envoyer un appel de test
 

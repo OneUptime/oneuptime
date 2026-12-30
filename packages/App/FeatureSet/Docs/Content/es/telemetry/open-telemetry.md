@@ -56,7 +56,7 @@ flowchart TB
 
 La nueva clave se abre en su propia página. Copia su **Clave secreta**: es el token que envías como `x-oneuptime-token`.
 
-![La página de una clave de ingesta de telemetría, con su clave secreta](/docs/static/images/TelemetryIngestionKeyView.png)
+![La página de la nueva clave, con «Haz clic para mostrar» resaltado bajo «Clave secreta»](screen:ingestion-key-server)
 
 ### Definir las variables de entorno de OpenTelemetry
 

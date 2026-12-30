@@ -1,3 +1,5 @@
+import { translationKey } from "../../Types/Translator";
+
 /*
  * The lifecycle of one network discovery scan, as the four strings its
  * `status` column actually holds.
@@ -46,8 +48,9 @@ export const DiscoveryScanStatus: {
  * claim marker lets the dashboard distinguish that inventory from current
  * progress; the first partial or final report replaces it.
  */
-export const DISCOVERY_SCAN_STARTED_MESSAGE: string =
-  "Scan started. Waiting for the first progress update.";
+export const DISCOVERY_SCAN_STARTED_MESSAGE: string = translationKey(
+  "Scan started. Waiting for the first progress update.",
+);
 
 /*
  * True while a scan's probe has claimed its run and not yet reported on it:
