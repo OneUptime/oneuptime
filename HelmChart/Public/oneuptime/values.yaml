@@ -4688,8 +4688,8 @@ criticalWorker:
 # inserting directly. ClickHouse telemetry-insert load is then
 #   replicaCount x telemetryFanInMaxConcurrentInserts
 # — a constant — regardless of worker fleet size. Overload is shed with 429,
-# and the pod that sent the rows keeps them on its disk and sends them again
-# with the same dedup token, so bursts never land on ClickHouse.
+# and the pod that sent the rows keeps them on its disk and sends them again,
+# so bursts never land on ClickHouse.
 # Size it against ClickHouse capacity, not demand: keep the product above
 # under ~60% of ClickHouse max_concurrent_queries (docs/production-checklist.md).
 # Runs the same image as `app`; no ingress, no queue consumption.

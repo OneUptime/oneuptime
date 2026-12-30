@@ -198,8 +198,8 @@ spec:
             {{- . | nindent 12 }}
             {{- end }}
             # Admission cap for concurrently-served insert requests; beyond it
-            # the pod sheds with 429 and callers retry with the same dedup
-            # token. This — not the fan-in buffer — bounds writer-pod memory
+            # the pod sheds with 429, and callers keep the rows and send them
+            # again. This — not the fan-in buffer — bounds writer-pod memory
             # when the worker fleet is much larger than this tier.
             - name: TELEMETRY_WRITER_MAX_INFLIGHT_REQUESTS
               value: {{ $.Values.telemetryWriter.maxInflightRequests | default 100 | squote }}
