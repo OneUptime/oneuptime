@@ -1318,10 +1318,10 @@ what was further down.
   (#22160). A figure with decimals is `formatReaderFigure`'s (`showsSign` for a change: "+1,2 %"), a
   count `formatReaderCount`'s, an amount in dollars `formatReaderDollars`', a percentage inside a
   translated sentence `percentInSentence`'s, and what a page's own helper writes in English goes
-  through `writeFigureInLanguage` where it is drawn, once. What is copied, exported, compared or sent
-  keeps its point: a CSV, a prompt, a summary kept on an incident (`inEnglishDates`), a width, an SVG
-  path. Each call that is left is on the guard's list with why it may stay, and the list only gets
-  shorter. Enforced by
+  through `writeFigureInLanguage` where it is drawn, once. What is copied, exported, compared or
+  sent keeps its point: a CSV, a prompt, a summary kept on an incident (`inEnglishDates`), a width,
+  an SVG path. Each call that is left is on the guard's list with why it may stay, and the list only
+  gets shorter. Enforced by
   [DecimalsInReadersLanguageGuard](../../packages/Common/Tests/UI/DecimalsInReadersLanguageGuard.test.ts),
   [ReaderFigures](../../packages/Common/Tests/Types/ReaderFigures.test.ts),
   [MoreFiguresInThePagesLanguage](../../packages/Common/Tests/App/Dashboard/MoreFiguresInThePagesLanguage.test.ts)
