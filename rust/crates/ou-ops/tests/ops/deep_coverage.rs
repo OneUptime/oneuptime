@@ -1963,7 +1963,7 @@ async fn encryption_secret_rotation_and_database_url_cli_paths() {
             .await
             .unwrap_or_default();
     assert_eq!(
-        ou_crypto::decrypt(&after_scalar, curr).ok().as_deref(),
+        ou_crypto::decrypt_strict(&after_scalar, curr).as_deref(),
         Some("db-pass-123")
     );
 

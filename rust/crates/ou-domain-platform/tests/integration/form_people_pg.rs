@@ -151,7 +151,10 @@ impl<'a> Request<'a> {
         .fetch_one(&self.server.project.pool)
         .await?;
         let secret = PlatformConfig::default().encryption_secret;
-        Ok(format!("{id}-{}", ou_crypto::decrypt(&token, &secret)?))
+        Ok(format!(
+            "{id}-{}",
+            ou_crypto::decrypt_strict(&token, &secret).ok_or("not encrypted with this secret")?
+        ))
     }
 }
 

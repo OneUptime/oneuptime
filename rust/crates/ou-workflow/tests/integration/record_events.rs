@@ -228,10 +228,10 @@ async fn run_logs(pool: &PgPool, project: &str) -> Fallible<Vec<RunLog>> {
     let mut logs = Vec::new();
     for (id, workflow_id, status, text, is_test_run, can_run_again, kept) in rows {
         let trigger_values = match kept {
-            Some(cipher) => Some(serde_json::from_str(&ou_crypto::decrypt(
-                &cipher,
-                ENCRYPTION_SECRET,
-            )?)?),
+            Some(cipher) => Some(serde_json::from_str(
+                &ou_crypto::decrypt_strict(&cipher, ENCRYPTION_SECRET)
+                    .ok_or("not encrypted with this secret")?,
+            )?),
             None => None,
         };
         logs.push(RunLog {

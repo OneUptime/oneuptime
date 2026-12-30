@@ -20,7 +20,7 @@ use axum::routing::post;
 use axum::{Json, Router};
 use chrono::{Datelike, Duration as ChronoDuration, TimeZone, Timelike};
 use ou_config::EnvSource;
-use ou_crypto::{decrypt_with_rotation, encrypt, ENCRYPTED_VALUE_PREFIX};
+use ou_crypto::{decrypt_strict, encrypt, ENCRYPTED_VALUE_PREFIX};
 use ou_db_pg::page_addresses::PageAddresses;
 use ou_db_pg::{find_table, InteractionProps};
 use ou_http_kit::testing::{is_behind_a_proxy, run_behind_a_proxy, TestError};
@@ -534,7 +534,8 @@ async fn live_pg_incident_notifications_coordination_reminders_reports_and_rollu
         stored_token.starts_with(ENCRYPTED_VALUE_PREFIX),
         "{stored_token}"
     );
-    let token = decrypt_with_rotation(&stored_token, ou_config::DEFAULT_ENCRYPTION_SECRET, None)?;
+    let token = decrypt_strict(&stored_token, ou_config::DEFAULT_ENCRYPTION_SECRET)
+        .ok_or("not encrypted with this secret")?;
     assert!(is_valid_hex64(&token), "{token}");
 
     let feed_count: i64 = sqlx::query_scalar(
