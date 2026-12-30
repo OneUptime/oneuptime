@@ -40,15 +40,20 @@ import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import Exception from "Common/Types/Exception/Exception";
 import ErrorLine from "Common/UI/Components/ErrorMessage/ErrorLine";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
-import { Black } from "Common/Types/BrandColors";
 import Color from "Common/Types/Color";
+import {
+  EVENT_STATE_ROW_AUTHOR_SELECT,
+  EventOpenedBy,
+  EventStateEntry,
+  getEventStateEntries,
+} from "../../Utils/EventStateSteps";
 import EventStatusPanel, {
   EventPanelAction,
   EventStateAction,
-  EventStateItem,
   EventStatusFact,
 } from "../EventView/EventStatusPanel";
 import { getEventHeaderStateActions } from "../EventView/EventHeaderStateActions";
+import { getEventHeaderStates } from "../EventView/EventHeaderStates";
 import { EventStateKind } from "../EventView/EventStateKinds";
 import { loadIncidentSeverityOptions } from "../EventView/EventSeverityLoader";
 import { EventSeverityOption } from "../EventView/EventSeverityPicker";
@@ -81,10 +86,7 @@ import {
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import ResolvedStateUtil from "Common/Utils/ResolvedState";
 import AcknowledgedStateUtil from "Common/Utils/AcknowledgedState";
-import StateLabelsUtil, {
-  ONLY_FOR_LABELS_SELECT,
-  RecordLabels,
-} from "Common/Utils/StateLabels";
+import { ONLY_FOR_LABELS_SELECT, RecordLabels } from "Common/Utils/StateLabels";
 import { StateListType } from "Common/Utils/StateOrder";
 import { getEventEndDateForCurrentState } from "../../Utils/EventDuration";
 import {
@@ -119,8 +121,15 @@ export interface ComponentProps {
    */
   labels?: RecordLabels;
   eventNumber?: string | undefined;
-  title?: string | undefined;
   eventStartsAt?: Date | undefined;
+  /*
+   * What the strip of states says under its first state and under the one
+   * that answered the incident: who declared it, how long impact had gone on
+   * by then, and how long after paging it was answered.
+   */
+  openedBy?: EventOpenedBy | undefined;
+  impactStartedAt?: Date | undefined;
+  firstPagedAt?: Date | undefined;
   severity?:
     | { id?: string | undefined; name: string; color: Color }
     | undefined;
@@ -142,7 +151,7 @@ export interface ComponentProps {
    * badge beside it.
    */
   aiInvestigationVerdict?: AIRunHumanVerdict | null | undefined;
-  // Context shown under the header pills ("Declared", "Declared by", ...).
+  // Facts shown under the strip of states ("Incident Commander", "Owners").
   facts?: Array<EventStatusFact> | undefined;
   /*
    * Actions beside the state actions that change no state - Join call, when
@@ -171,8 +180,8 @@ export interface ComponentProps {
 
 /*
  * Holds the header's place while its states and timeline load, drawn as the
- * loaded header is (EventHeaderSkeleton): Acknowledge and Resolve, and how
- * long, the commander, the owners and the monitors.
+ * loaded header is (EventHeaderSkeleton): Acknowledge and Resolve, with Post
+ * Update beside them, and the commander and the owners.
  */
 export const IncidentStatePlaceholder: FunctionComponent = (): ReactElement => {
   return (
@@ -180,7 +189,8 @@ export const IncidentStatePlaceholder: FunctionComponent = (): ReactElement => {
       testId="incident-state-placeholder"
       loadingText="Loading incident status"
       buttonCount={2}
-      factCount={4}
+      quietActionCount={1}
+      factCount={2}
     />
   );
 };
@@ -314,6 +324,7 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
             _id: true,
             incidentStateId: true,
             startsAt: true,
+            ...EVENT_STATE_ROW_AUTHOR_SELECT,
           },
           sort: {
             startsAt: SortOrder.Ascending,
@@ -780,6 +791,13 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
     );
   }
 
+  const stateEntries: Array<EventStateEntry> = getEventStateEntries(
+    incidentStateTimelines,
+    (row: IncidentStateTimeline): ObjectID | undefined => {
+      return row.incidentStateId;
+    },
+  );
+
   const durationStartsAt: Date | undefined =
     props.eventStartsAt || incidentStateTimelines[0]?.startsAt;
 
@@ -791,22 +809,12 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
    * duration runs to when it was resolved this time.
    */
   const resolvedAt: Date | undefined = getEventEndDateForCurrentState(
-    incidentStateTimelines.map((timeline: IncidentStateTimeline) => {
-      return {
-        stateId: timeline.incidentStateId?.toString(),
-        startsAt: timeline.startsAt,
-      };
-    }),
+    stateEntries,
     resolvedStateIds,
   );
 
   if (resolvedAt) {
     durationEndsAt = resolvedAt;
-    /*
-     * "Lasted", not "Resolved in": this runs to the CURRENT resolution,
-     * while the stat bar's "Resolved in" counts to the FIRST one, so a
-     * reopened incident would show one label with two different numbers.
-     */
     durationPrefix = translationKey("Lasted");
   }
 
@@ -901,18 +909,11 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
     <>
       {liveRegion}
       <EventStatusPanel
-        states={StateLabelsUtil.getStatesOfferedOn<IncidentState>({
+        states={getEventHeaderStates<IncidentState>({
           states: incidentStates,
           labels: props.labels,
           currentStateId: currentStateId,
-        }).map((state: IncidentState): EventStateItem => {
-          return {
-            id: state.id?.toString() || "",
-            name: state.name || "",
-            color: state.color || Black,
-            order: state.order,
-            isArchived: Boolean(state.isArchived),
-          };
+          timeline: stateEntries,
         })}
         stateList={StateListType.IncidentState}
         /*
@@ -933,7 +934,20 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
           ),
         )}
         identifier={props.eventNumber}
-        title={props.title}
+        progress={{
+          entries: stateEntries,
+          startWords: "declared",
+          startedAt: durationStartsAt,
+          openedBy: props.openedBy,
+          impactStartedAt: props.impactStartedAt,
+          firstPagedAt: props.firstPagedAt,
+          answeredStateIds: incidentStates
+            .map((state: IncidentState): string => {
+              return state.id?.toString() || "";
+            })
+            .filter(isAcknowledgedStateId),
+          resolvedStateIds: resolvedStateIds,
+        }}
         currentStateId={currentIncidentState?.id?.toString()}
         severity={props.severity}
         severityPicker={

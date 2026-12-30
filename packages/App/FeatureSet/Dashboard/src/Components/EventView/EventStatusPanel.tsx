@@ -9,11 +9,15 @@ import MoreMenuItem from "Common/UI/Components/MoreMenu/MoreMenuItem";
 import MoreMenuSection from "Common/UI/Components/MoreMenu/MoreMenuSection";
 import Pill from "Common/UI/Components/Pill/Pill";
 import Tooltip from "Common/UI/Components/Tooltip/Tooltip";
-import { getLineDirection } from "Common/UI/Utils/LineDirection";
 import { PermissionGateResult } from "Common/UI/Utils/PermissionGate";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslateValue from "Common/UI/Utils/Translation";
+import useTranslator from "Common/UI/Utils/UseTranslator";
 import { StateMoveList } from "Common/Utils/StateMove";
-import { isRecordNameAsWritten } from "Common/Utils/DefaultRecordNames";
+import {
+  isRecordNameAsWritten,
+  translateRecordName,
+} from "Common/Utils/DefaultRecordNames";
 import { StateListType } from "Common/Utils/StateOrder";
 import React, {
   FunctionComponent,
@@ -28,7 +32,12 @@ import EventSeverityPicker, {
 import EventStickyCommandBar from "./EventStickyCommandBar";
 import LiveDuration from "./LiveDuration";
 import { getEventStateMenuStates } from "./EventStateMenu";
-import EventStateTrack from "./EventStateTrack";
+import EventStateTrack, {
+  EventStateProgress,
+  EventStateTrackState,
+  getEventStateTrackAcrossWidth,
+} from "./EventStateTrack";
+import { formatEventDurationParts } from "../../Utils/EventDuration";
 import {
   EVENT_HEADER_BUTTONS_CLASS_NAME,
   EVENT_HEADER_CLASS_NAME,
@@ -40,21 +49,22 @@ import {
   EVENT_HEADER_FACT_LABEL_TEXT_CLASS_NAME,
   EVENT_HEADER_FACT_VALUE_CLASS_NAME,
   EVENT_HEADER_LOCKED_WRAPPER_CLASS_NAME,
-  EVENT_HEADER_MENU_WRAPPER_CLASS_NAME,
+  EVENT_HEADER_USUAL_DURATION,
   EVENT_HEADER_NOTICE_CLASS_NAMES,
-  EVENT_HEADER_NUMBER_CLASS_NAME,
+  EVENT_HEADER_QUIET_ACTIONS_CLASS_NAME,
   EVENT_HEADER_SPLIT_BUTTON_CLASS_NAME,
   EVENT_HEADER_SPLIT_CLASS_NAME,
   EVENT_HEADER_STATE_LABEL_CLASS_NAME,
   EVENT_HEADER_TEST_IDS,
-  EVENT_HEADER_TITLE_WORDS_CLASS_NAME,
   EVENT_HEADER_TOP_SECTION_CLASS_NAME,
   EventHeaderActionWidthInput,
   EventHeaderNoticeTone,
   EventHeaderTopRowClassNames,
+  atContainerWidth,
   getEventHeaderActionsBesideWidth,
   getEventHeaderButtonClassName,
   getEventHeaderFactsClassName,
+  getEventHeaderQuietActionClassName,
   getEventHeaderSplitChevronClassName,
   getEventHeaderTopRowClassNames,
 } from "./EventHeaderLayout";
@@ -70,10 +80,11 @@ export interface EventStateItem {
    */
   order?: number | undefined;
   /*
-   * An archived state (Common/Utils/ArchivableValues): shown only while the
-   * record is in it, and never offered as a state to move to.
+   * False for a state that is drawn because the record is or was in it, and
+   * is no state to move to: one the project archived, or one that is only
+   * for other labels (getEventHeaderStates).
    */
-  isArchived?: boolean | undefined;
+  isOffered?: boolean | undefined;
 }
 
 export interface EventStateAction {
@@ -87,9 +98,9 @@ export interface EventStateAction {
 
 /*
  * A header action that is not a state change - "Declare Incident" on an
- * alert, say. It sits in the same row as the state actions, with the same
- * size and the neutral look, so the state action stays the one primary
- * button. A disabled one can carry a tooltip saying why.
+ * alert, say. It stands after the state buttons and is quiet, gray words
+ * after an icon, so what is drawn as a button is always a move of the
+ * record. A disabled one can carry a tooltip saying why.
  */
 export interface EventPanelAction {
   id: string;
@@ -157,9 +168,10 @@ export interface ComponentProps {
    * offers its moves (getEventStateMenuStates).
    */
   stateList: StateMoveList;
-  identifier?: string | undefined; // e.g. "INC-42", "#42" — the number chip.
-  // The record's title, on a line of its own under the number and the pills.
-  title?: string | undefined;
+  // e.g. "INC-42", "#42": in the bar that stays when the header is scrolled away.
+  identifier?: string | undefined;
+  // What its strip of states says under each: when, by whom, how long after.
+  progress?: EventStateProgress | undefined;
   currentStateId?: string | undefined;
   severity?: { name: string; color: Color } | undefined;
   /*
@@ -174,9 +186,9 @@ export interface ComponentProps {
    */
   isStickyCommandBarDisabled?: boolean | undefined;
   /*
-   * How long, as the first of the facts: its label ("Ongoing for", "Lasted",
-   * "Starts in") over the duration from durationStartsAt to durationEndsAt,
-   * or to now, ticking.
+   * How long, beside the severity: its label ("Ongoing for", "Lasted",
+   * "Starts in") before the duration from durationStartsAt to
+   * durationEndsAt, or to now, ticking.
    */
   durationPrefix?: string | undefined;
   durationStartsAt?: Date | undefined;
@@ -189,9 +201,9 @@ export interface ComponentProps {
   actions: Array<EventStateAction>;
   onActionClick: (stateId: string) => void;
   /*
-   * Non-state actions, shown after the state buttons. They never change what
-   * the main button's menu offers, and they are shown whatever the current
-   * state is - even when there is no state button left.
+   * Non-state actions, shown quietly after the state buttons. They never
+   * change what the main button's menu offers, and they are shown whatever
+   * the current state is - even when there is no state button left.
    */
   secondaryActions?: Array<EventPanelAction> | undefined;
   onStateSelect?: ((stateId: string) => void) | undefined;
@@ -211,25 +223,26 @@ export interface ComponentProps {
   headerNotice?: ReactElement | undefined;
   headerNoticeTone?: EventHeaderNoticeTone | undefined;
   /*
-   * The labelled facts after how long: who is on it, what it is about.
-   * Facts with an empty value are skipped, so callers can pass optional ones
-   * without filtering first.
+   * The labelled facts: who is on it, what it is about. Facts with an empty
+   * value are skipped, so callers can pass optional ones without filtering
+   * first.
    */
   facts?: Array<EventStatusFact> | undefined;
 }
 
 /*
  * The top of an incident, an alert, an episode or a scheduled maintenance
- * event: its number, state, severity and title, the moves it takes next,
- * where it stands on its way through its states, what a reader needs at a
- * glance, and - in a band of its own - what OneUptime AI made of it. Laid
- * out by its own width, beside the side menu at every window width
- * (EventHeaderLayout.ts).
+ * event, under the page's title that names it: how severe it is and how
+ * long it has been going on, the moves it takes next, where it stands and
+ * how it got there, what a reader needs at a glance, and - in a band of its
+ * own - what OneUptime AI made of it. Laid out by its own width, beside the
+ * side menu at every window width (EventHeaderLayout.ts).
  */
 const EventStatusPanel: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
-  const { translateString, language } = useTranslateValue();
+  const { translateString } = useTranslateValue();
+  const translator: Translator = useTranslator();
   const panelRef: React.RefObject<HTMLElement> = useRef<HTMLElement>(null);
   const [isStickyBarVisible, setIsStickyBarVisible] = useState<boolean>(false);
 
@@ -288,16 +301,7 @@ const EventStatusPanel: FunctionComponent<ComponentProps> = (
     };
   }, [props.isStickyCommandBarDisabled]);
 
-  /*
-   * The states the panel draws and offers: an archived state only while
-   * the record is in it - its header still says where it is - and never as
-   * one to move to, which the server would refuse.
-   */
-  const states: Array<EventStateItem> = props.states.filter(
-    (state: EventStateItem): boolean => {
-      return !state.isArchived || state.id === props.currentStateId;
-    },
-  );
+  const states: Array<EventStateItem> = props.states;
 
   const currentState: EventStateItem | undefined = states.find(
     (state: EventStateItem) => {
@@ -349,7 +353,8 @@ const EventStatusPanel: FunctionComponent<ComponentProps> = (
    * (Common/Utils/StateMove), so the menu holds only the states the record
    * may move into next and never offers a change the server would refuse. A
    * record in a state that is not in the list keeps every other state on
-   * offer, rather than losing the menu it would recover with.
+   * offer, rather than losing the menu it would recover with. A state that is
+   * drawn only because the record was in it is none of them.
    */
   const statesForMenu: Array<EventStateItem> = getEventStateMenuStates({
     list: props.stateList,
@@ -358,6 +363,8 @@ const EventStatusPanel: FunctionComponent<ComponentProps> = (
     buttonStateIds: props.actions.map((action: EventStateAction): string => {
       return action.stateId;
     }),
+  }).filter((state: EventStateItem): boolean => {
+    return state.isOffered !== false;
   });
 
   // A reader who may not change the state gets no menu of states to change it to.
@@ -512,26 +519,24 @@ const EventStatusPanel: FunctionComponent<ComponentProps> = (
     );
   };
 
-  const getSecondaryActionButton: (action: EventPanelAction) => ReactElement = (
+  const getSecondaryAction: (action: EventPanelAction) => ReactElement = (
     action: EventPanelAction,
   ): ReactElement => {
     const translatedActionLabel: string = translateLabel(action.label);
 
     if (action.menuItems && action.menuItems.length > 0 && !props.isDisabled) {
       /*
-       * The menu's own wrapper is what the row lays out, so it grows on a
-       * phone the way the other buttons do, and the button fills it. The
-       * menu is drawn over the page: the header is a size container, and a
-       * menu inside it would sit under the cards after it.
+       * The menu is drawn over the page: the header is a size container, and
+       * a menu inside it would sit under the cards after it.
        */
       return (
-        <div key={action.id} className={EVENT_HEADER_MENU_WRAPPER_CLASS_NAME}>
+        <div key={action.id} className="max-w-full">
           <MoreMenu
             text={translatedActionLabel}
             dataTestId={action.id}
             isMenuPortaled={true}
             elementToBeShownInsteadOfButton={
-              <span className="inline-flex items-center gap-2">
+              <span className="inline-flex items-center gap-1.5">
                 {action.icon && (
                   <Icon icon={action.icon} className="h-4 w-4 shrink-0" />
                 )}
@@ -542,10 +547,9 @@ const EventStatusPanel: FunctionComponent<ComponentProps> = (
                 />
               </span>
             }
-            triggerClassName={`${getEventHeaderButtonClassName({
-              isPrimary: false,
+            triggerClassName={`${getEventHeaderQuietActionClassName({
               isLocked: false,
-            })} w-full cursor-pointer`}
+            })} cursor-pointer`}
           >
             {action.menuItems.map((item: EventPanelMenuItem) => {
               return (
@@ -573,10 +577,7 @@ const EventStatusPanel: FunctionComponent<ComponentProps> = (
           href={action.href}
           target="_blank"
           rel="noopener noreferrer"
-          className={getEventHeaderButtonClassName({
-            isPrimary: false,
-            isLocked: false,
-          })}
+          className={getEventHeaderQuietActionClassName({ isLocked: false })}
         >
           {action.icon && (
             <Icon icon={action.icon} className="h-4 w-4 shrink-0" />
@@ -625,10 +626,9 @@ const EventStatusPanel: FunctionComponent<ComponentProps> = (
 
           action.onClick();
         }}
-        className={`${getEventHeaderButtonClassName({
-          isPrimary: false,
+        className={`${getEventHeaderQuietActionClassName({
           isLocked: isDisabled,
-        })}${hasReachableTooltip ? " pointer-events-none w-full" : ""}`}
+        })}${hasReachableTooltip ? " pointer-events-none" : ""}`}
       >
         {action.icon && (
           <Icon icon={action.icon} className="h-4 w-4 shrink-0" />
@@ -644,7 +644,7 @@ const EventStatusPanel: FunctionComponent<ComponentProps> = (
     return (
       <Tooltip key={action.id} text={translatedTooltip}>
         <span
-          className={EVENT_HEADER_LOCKED_WRAPPER_CLASS_NAME}
+          className="inline-flex max-w-full rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2"
           tabIndex={0}
           data-testid={`${action.id}-disabled-wrapper`}
         >
@@ -655,19 +655,25 @@ const EventStatusPanel: FunctionComponent<ComponentProps> = (
   };
 
   /*
+   * The states draw themselves side by side from this width of the header.
+   * There the strip says where the record stands; narrower it is a list
+   * under the buttons, and the top row says the state in a pill.
+   */
+  const hasStateTrack: boolean = states.length > 1;
+  const stateTrackAcrossWidthRem: number | null = hasStateTrack
+    ? getEventStateTrackAcrossWidth(
+        states.map((state: EventStateItem): string => {
+          return translateRecordName(translator, props.stateList, state.name);
+        }),
+      )
+    : null;
+
+  /*
    * Where the actions go is worked out from the pills and the buttons as the
    * reader's language spells them: beside the pills from the width that
-   * holds both, under the title below it.
+   * holds both, under them below it.
    */
   const pillTexts: Array<string> = [];
-
-  if (currentState) {
-    pillTexts.push(
-      isStateNameAsWritten
-        ? currentState.name
-        : translateLabel(currentState.name),
-    );
-  }
 
   if (props.severity) {
     pillTexts.push(
@@ -700,14 +706,37 @@ const EventStatusPanel: FunctionComponent<ComponentProps> = (
           label: translateLabel(action.label),
           hasIcon: Boolean(action.icon),
           hasMenu: Boolean(action.menuItems && action.menuItems.length > 0),
+          isQuiet: true,
         };
       },
     ),
   ];
 
+  const durationLabel: string = translateLabel(
+    props.durationPrefix || "Ongoing for",
+  );
+
   const besideWidthRem: number | null = getEventHeaderActionsBesideWidth({
-    identifier: props.identifier,
     pills: pillTexts,
+    statePill: currentState
+      ? {
+          text: translateRecordName(
+            translator,
+            props.stateList,
+            currentState.name,
+          ),
+          belowRem: stateTrackAcrossWidthRem,
+        }
+      : undefined,
+    duration: props.durationStartsAt
+      ? {
+          label: durationLabel,
+          value: formatEventDurationParts(
+            EVENT_HEADER_USUAL_DURATION,
+            translator.language,
+          ),
+        }
+      : undefined,
     hasPillIcon: Boolean(props.isPrivate),
     actions: actionWidths,
     hasMore: false,
@@ -721,39 +750,19 @@ const EventStatusPanel: FunctionComponent<ComponentProps> = (
   const hasActions: boolean =
     stateActions.length > 0 || secondaryActions.length > 0;
 
-  /*
-   * How long comes first among the facts, labelled the way the record reads
-   * it: "Ongoing for", "Lasted", "Starts in", "Overrunning by".
-   */
-  const durationFact: EventStatusFact | null = props.durationStartsAt
-    ? {
-        label: props.durationPrefix || "Ongoing for",
-        icon: IconProp.Clock,
-        value: (
-          <span data-testid="event-header-duration">
-            <LiveDuration
-              startDate={props.durationStartsAt}
-              endDate={props.durationEndsAt}
-            />
-          </span>
-        ),
+  const visibleFacts: Array<EventStatusFact> = (props.facts || []).filter(
+    (fact: EventStatusFact) => {
+      if (!fact || !fact.label) {
+        return false;
       }
-    : null;
 
-  const visibleFacts: Array<EventStatusFact> = [
-    ...(durationFact ? [durationFact] : []),
-    ...(props.facts || []),
-  ].filter((fact: EventStatusFact) => {
-    if (!fact || !fact.label) {
-      return false;
-    }
+      if (typeof fact.value === "string") {
+        return fact.value.trim().length > 0;
+      }
 
-    if (typeof fact.value === "string") {
-      return fact.value.trim().length > 0;
-    }
-
-    return Boolean(fact.value);
-  });
+      return Boolean(fact.value);
+    },
+  );
 
   const noticeTone: EventHeaderNoticeTone = props.headerNoticeTone || "neutral";
 
@@ -773,22 +782,22 @@ const EventStatusPanel: FunctionComponent<ComponentProps> = (
               className={topRow.chips}
               data-testid={EVENT_HEADER_TEST_IDS.chips}
             >
-              {props.identifier && (
-                <span
-                  className={EVENT_HEADER_NUMBER_CLASS_NAME}
-                  title={translateLabel("Number")}
-                  data-testid={EVENT_HEADER_TEST_IDS.number}
-                >
-                  {props.identifier}
-                </span>
-              )}
               {currentState && (
-                <Pill
-                  color={currentState.color || Black}
-                  text={currentState.name}
-                  isUserContent={isStateNameAsWritten}
-                  tooltip="Current state"
-                />
+                <span
+                  className={`inline-flex min-w-0 max-w-full ${
+                    stateTrackAcrossWidthRem === null
+                      ? ""
+                      : atContainerWidth(stateTrackAcrossWidthRem, "hidden")
+                  }`}
+                  data-testid={EVENT_HEADER_TEST_IDS.state}
+                >
+                  <Pill
+                    color={currentState.color || Black}
+                    text={currentState.name}
+                    isUserContent={isStateNameAsWritten}
+                    tooltip="Current state"
+                  />
+                </span>
               )}
               {props.severity &&
                 (props.severityPicker ? (
@@ -815,40 +824,26 @@ const EventStatusPanel: FunctionComponent<ComponentProps> = (
                   }
                 />
               )}
-            </div>
-
-            {/*
-             * Before the actions in the page, as it is read and as a screen
-             * reader reads it; on a wide header drawn under the pills and the
-             * actions both.
-             */}
-            {props.title && (
-              <h2
-                className={topRow.title}
-                data-testid={EVENT_HEADER_TEST_IDS.title}
-              >
-                {/*
-                 * The title reads the way it is written. One that reads the
-                 * other way from the page (an English title on an Arabic
-                 * page) is a line of its own inside the heading
-                 * (EVENT_HEADER_TITLE_WORDS_CLASS_NAME): it wraps from its
-                 * own start and keeps its full stop at its own end, while
-                 * the heading keeps its place and its whole width in the
-                 * header. One that reads the page's way is drawn as it
-                 * always was.
-                 */}
-                {getLineDirection(props.title, language) ? (
-                  <IsolatedLine
-                    as="span"
-                    text={props.title}
-                    className={EVENT_HEADER_TITLE_WORDS_CLASS_NAME}
-                    dataTestId={EVENT_HEADER_TEST_IDS.titleWords}
+              {props.durationStartsAt && (
+                <span
+                  data-testid={EVENT_HEADER_TEST_IDS.duration}
+                  className="inline-flex items-center gap-1.5 text-sm text-gray-500"
+                >
+                  <Icon
+                    icon={IconProp.Clock}
+                    className="h-4 w-4 shrink-0 text-gray-400"
                   />
-                ) : (
-                  props.title
-                )}
-              </h2>
-            )}
+                  <span>{durationLabel}</span>
+                  <span className="font-medium text-gray-900">
+                    <LiveDuration
+                      startDate={props.durationStartsAt}
+                      endDate={props.durationEndsAt}
+                      isCompact={true}
+                    />
+                  </span>
+                </span>
+              )}
+            </div>
 
             {hasActions && (
               <div
@@ -862,20 +857,34 @@ const EventStatusPanel: FunctionComponent<ComponentProps> = (
                   data-testid={EVENT_HEADER_TEST_IDS.buttons}
                 >
                   {stateActions.map(getActionButton)}
-                  {secondaryActions.map((action: EventPanelAction) => {
-                    return getSecondaryActionButton(action);
-                  })}
+                  {secondaryActions.length > 0 && (
+                    <div
+                      className={EVENT_HEADER_QUIET_ACTIONS_CLASS_NAME}
+                      data-testid={EVENT_HEADER_TEST_IDS.quietActions}
+                    >
+                      {secondaryActions.map(getSecondaryAction)}
+                    </div>
+                  )}
                 </div>
               </div>
             )}
           </div>
 
-          {states.length > 1 && (
+          {hasStateTrack && (
             <div className="mt-4">
               <EventStateTrack
-                states={states}
-                stateList={props.stateList}
+                states={states.map(
+                  (state: EventStateItem): EventStateTrackState => {
+                    return {
+                      id: state.id,
+                      name: state.name,
+                      color: state.color,
+                    };
+                  },
+                )}
                 currentStateId={props.currentStateId}
+                stateList={props.stateList}
+                progress={props.progress}
               />
             </div>
           )}

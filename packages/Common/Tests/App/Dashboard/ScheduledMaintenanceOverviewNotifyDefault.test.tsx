@@ -282,7 +282,8 @@ interface NotifyDefaultProps {
   // The feed's composer, with the default it starts a public note with.
   noteComposer?: ReactElement<NoteComposerStubProps>;
   subscriberNotificationSettings?: ScheduledMaintenanceStateChangeSubscriberNotificationSetting;
-  title?: string;
+  // The header's: what a refreshed row can be told by.
+  eventEndsAt?: Date;
   refreshToken?: number;
   onActionComplete?: () => void;
 }
@@ -359,9 +360,13 @@ function headerStartsTicked(
   );
 }
 
+// A planned end of its own, so a header that has it was handed the new row.
+const MOVED_END: Date = new Date("2031-05-01T12:00:00.000Z");
+
 interface EventRow {
   id?: string;
   title?: string;
+  endsAt?: Date;
   // Each flag is left out of the row entirely when its key is absent.
   notifyOnCreate?: boolean | null;
   notifyOnOngoing?: boolean | null;
@@ -379,7 +384,7 @@ const buildEvent: (row: EventRow) => ScheduledMaintenance = (
   event.scheduledMaintenanceNumber = 58;
   event.scheduledMaintenanceNumberWithPrefix = "#58";
   event.startsAt = new Date(now + 2 * HOUR);
-  event.endsAt = new Date(now + 4 * HOUR);
+  event.endsAt = row.endsAt || new Date(now + 4 * HOUR);
   event.statusPages = (row.statusPageNames || ["Acme Public"]).map(
     (name: string): StatusPage => {
       const statusPage: StatusPage = new StatusPage();
@@ -503,9 +508,10 @@ describe("scheduled maintenance overview: where Notify Status Page Subscribers s
       expect(requests[0]!.select[NOTIFY_ON_ONGOING_FIELD]).toBe(true);
       expect(requests[0]!.select[NOTIFY_ON_ENDED_FIELD]).toBe(true);
       // Still read alongside the header facts.
-      expect(requests[0]!.select["title"]).toBe(true);
       expect(requests[0]!.select["startsAt"]).toBe(true);
       expect(requests[0]!.select["endsAt"]).toBe(true);
+      // The page's heading reads the title, so this read leaves it out.
+      expect(requests[0]!.select["title"]).toBeUndefined();
     });
 
     test("every refresh of the row selects the settings again", async () => {
@@ -732,7 +738,6 @@ describe("scheduled maintenance overview: where Notify Status Page Subscribers s
         notifyOnCreate: false,
         notifyOnOngoing: true,
         notifyOnEnded: false,
-        title: "Failover drill",
       });
 
       renderPage();
@@ -742,7 +747,7 @@ describe("scheduled maintenance overview: where Notify Status Page Subscribers s
         notifyOnCreate: false,
         notifyOnOngoing: true,
         notifyOnEnded: false,
-        title: "Failover drill (ongoing)",
+        endsAt: MOVED_END,
       });
 
       act(() => {
@@ -750,9 +755,7 @@ describe("scheduled maintenance overview: where Notify Status Page Subscribers s
       });
 
       await waitFor(() => {
-        expect(latestProps(CHANGE_STATE_KEY).title).toBe(
-          "Failover drill (ongoing)",
-        );
+        expect(latestProps(CHANGE_STATE_KEY).eventEndsAt).toEqual(MOVED_END);
       });
 
       expect(latestProps(FEED_KEY).refreshToken).toBe(1);
@@ -771,7 +774,6 @@ describe("scheduled maintenance overview: where Notify Status Page Subscribers s
         notifyOnCreate: true,
         notifyOnOngoing: true,
         notifyOnEnded: true,
-        title: "Failover drill",
       });
 
       renderPage();
@@ -783,7 +785,7 @@ describe("scheduled maintenance overview: where Notify Status Page Subscribers s
         notifyOnCreate: false,
         notifyOnOngoing: true,
         notifyOnEnded: false,
-        title: "Failover drill (updated)",
+        endsAt: MOVED_END,
       });
 
       act(() => {
@@ -791,9 +793,7 @@ describe("scheduled maintenance overview: where Notify Status Page Subscribers s
       });
 
       await waitFor(() => {
-        expect(latestProps(CHANGE_STATE_KEY).title).toBe(
-          "Failover drill (updated)",
-        );
+        expect(latestProps(CHANGE_STATE_KEY).eventEndsAt).toEqual(MOVED_END);
       });
 
       expect(

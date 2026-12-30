@@ -252,7 +252,7 @@ describe("AIInvestigationHeaderStatus completed summary", () => {
     );
 
     const eyebrow: HTMLElement = screen.getByRole("heading", {
-      level: 3,
+      level: 2,
       name: "AI root cause analysis",
     });
     const summary: HTMLElement = screen.getByText(SUMMARY);
@@ -1013,7 +1013,7 @@ describe("AIInvestigationHeaderStatus verdict", () => {
     renderNotice({ verdict: AIRunHumanVerdict.Rejected });
 
     const heading: HTMLElement = screen.getByRole("heading", {
-      level: 3,
+      level: 2,
       name: "AI root cause analysis",
     });
     const badge: HTMLElement = screen.getByText("Rejected by a responder");

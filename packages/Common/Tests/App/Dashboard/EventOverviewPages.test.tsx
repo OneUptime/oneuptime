@@ -26,8 +26,9 @@ import { searchThroughGetList } from "./AffectedResourceSearchFake";
  * card stubbed. What is under test is the page itself: the first load, the
  * background refresh that must never unmount a card, moving to another event
  * on the same route (the page is not remounted, so nothing of the previous
- * event may leak into the next), the stat bar's numbers, the header facts and
- * AI summary it assembles, and the order of the cards.
+ * event may leak into the next), what it hands the header for its strip of
+ * states, the header facts and AI summary it assembles, and the order of the
+ * cards.
  */
 
 const getListMock: MockFunction = getJestMockFunction();
@@ -434,7 +435,7 @@ import {
 import { EventStatusFact } from "../../../../App/FeatureSet/Dashboard/src/Components/EventView/EventStatusPanel";
 import { ResourceOwnerEntry } from "../../../../App/FeatureSet/Dashboard/src/Components/ResourceOwners/OwnerEntry";
 import { EventRolesSnapshot } from "../../../../App/FeatureSet/Dashboard/src/Utils/EventPeople";
-import { getEventStartTileText } from "../../../../App/FeatureSet/Dashboard/src/Utils/EventOverview";
+import { EventOpenedBy } from "../../../../App/FeatureSet/Dashboard/src/Utils/EventStateSteps";
 import { EventAddOwners } from "../../../../App/FeatureSet/Dashboard/src/Components/EventView/EventPeopleFacts";
 import IncidentMember from "../../../Models/DatabaseModels/IncidentMember";
 import ProjectUtil from "../../../UI/Utils/Project";
@@ -469,12 +470,12 @@ import IncidentVideoCall from "../../../Models/DatabaseModels/IncidentVideoCall"
 import Monitor from "../../../Models/DatabaseModels/Monitor";
 import DataAlert from "../../../Models/DatabaseModels/DataAlert";
 import Probe from "../../../Models/DatabaseModels/Probe";
+import Service from "../../../Models/DatabaseModels/Service";
 import ServiceLevelObjective from "../../../Models/DatabaseModels/ServiceLevelObjective";
 import AIRunHumanVerdict from "../../../Types/AI/AIRunHumanVerdict";
 import AIRunStatus from "../../../Types/AI/AIRunStatus";
 import Route from "../../../Types/API/Route";
 import Color from "../../../Types/Color";
-import OneUptimeDate from "../../../Types/Date";
 import ObjectID from "../../../Types/ObjectID";
 import StatusPageSubscriberNotificationStatus from "../../../Types/StatusPage/StatusPageSubscriberNotificationStatus";
 import IncidentCreatedResend from "../../../Types/StatusPage/IncidentCreatedResend";
@@ -577,9 +578,12 @@ const listResult: (data: Array<unknown>) => ListResultShape = (
 };
 
 interface ChangeStateProps {
-  title?: string;
   eventNumber?: string;
   eventStartsAt?: Date;
+  // What the strip of states says under its first state, and "after paging".
+  openedBy?: EventOpenedBy;
+  impactStartedAt?: Date;
+  firstPagedAt?: Date;
   isPrivate?: boolean;
   severity?: { name: string; color: Color };
   facts?: Array<EventStatusFact>;
@@ -643,17 +647,18 @@ interface PageCase {
   timelineModel: typeof IncidentStateTimeline | typeof AlertStateTimeline;
   videoCallModel: typeof IncidentVideoCall | typeof AlertVideoCall;
   changeStateKey: string;
-  buildEvent: (title: string) => Incident | Alert;
+  /*
+   * The event as the server answers it. Its severity, which the header
+   * draws, tells one answer from another: "Critical" unless a test says so.
+   */
+  buildEvent: (severityName?: string) => Incident | Alert;
   buildStates: () => Array<IncidentState | AlertState>;
   buildTimeline: (
     entries: Array<[string, number]>,
   ) => Array<IncidentStateTimeline | AlertStateTimeline>;
-  // The stat bar's first tile: when the event started.
-  startTileLabel: string;
   ownerUserModel: typeof IncidentOwnerUser | typeof AlertOwnerUser;
   ownerTeamModel: typeof IncidentOwnerTeam | typeof AlertOwnerTeam;
   ownerResourceIdField: string;
-  statBarName: string;
   detailsCardName: string;
   expectedDetailTitles: Array<string>;
   leftColumnOrder: Array<string>;
@@ -691,10 +696,9 @@ const INCIDENT_CASE: PageCase = {
   timelineModel: IncidentStateTimeline,
   videoCallModel: IncidentVideoCall,
   changeStateKey: "ChangeIncidentState",
-  buildEvent: (title: string): Incident => {
+  buildEvent: (severityName: string = "Critical"): Incident => {
     const incident: Incident = new Incident();
     incident.id = new ObjectID(EVENT_ID);
-    incident.title = title;
     incident.incidentNumber = 42;
     incident.incidentNumberWithPrefix = "INC-42";
     incident.declaredAt = START;
@@ -702,7 +706,7 @@ const INCIDENT_CASE: PageCase = {
     incident.seriesLabels = { "host.name": "prod-01" };
 
     const severity: IncidentSeverity = new IncidentSeverity();
-    severity.name = "Critical";
+    severity.name = severityName;
     severity.color = new Color("#ef4444");
     incident.incidentSeverity = severity;
 
@@ -729,13 +733,11 @@ const INCIDENT_CASE: PageCase = {
       },
     );
   },
-  startTileLabel: "Declared",
   ownerUserModel: IncidentOwnerUser,
   ownerTeamModel: IncidentOwnerTeam,
   ownerResourceIdField: "incidentId",
-  statBarName: "Incident response times",
   detailsCardName: "Incident Details",
-  // When it was declared, and by whom, are the stat bar's Declared tile.
+  // When it was declared, and by whom, stand under the header's first state.
   expectedDetailTitles: [
     "On-Call Policies",
     "Subscriber Notification Status",
@@ -771,10 +773,9 @@ const ALERT_CASE: PageCase = {
   timelineModel: AlertStateTimeline,
   videoCallModel: AlertVideoCall,
   changeStateKey: "ChangeAlertState",
-  buildEvent: (title: string): Alert => {
+  buildEvent: (severityName: string = "Critical"): Alert => {
     const alert: Alert = new Alert();
     alert.id = new ObjectID(EVENT_ID);
-    alert.title = title;
     alert.alertNumber = 12;
     alert.alertNumberWithPrefix = "ALR-12";
     alert.createdAt = START;
@@ -782,7 +783,7 @@ const ALERT_CASE: PageCase = {
     alert.seriesLabels = { "host.name": "prod-01" };
 
     const severity: AlertSeverity = new AlertSeverity();
-    severity.name = "Critical";
+    severity.name = severityName;
     severity.color = new Color("#ef4444");
     alert.alertSeverity = severity;
 
@@ -809,17 +810,16 @@ const ALERT_CASE: PageCase = {
       },
     );
   },
-  startTileLabel: "Created",
   ownerUserModel: AlertOwnerUser,
   ownerTeamModel: AlertOwnerTeam,
   ownerResourceIdField: "alertId",
-  statBarName: "Alert response times",
   detailsCardName: "Alert Details",
-  // Who raised it is the Created tile; Created At is the card's ID line.
+  /*
+   * Who raised it stands under the header's first state, its monitor leads
+   * Affected Resources, and its episode is a fact of the header.
+   */
   expectedDetailTitles: [
     "Created At",
-    "Monitor",
-    "Episode",
     "On-Call Policies",
     "Labels",
     "Alert Number",
@@ -848,7 +848,7 @@ const REOPENED_TIMELINE: Array<[string, number]> = [
 
 interface FakeServer {
   timeline: Array<[string, number]>;
-  title: string;
+  severityName?: string;
 }
 
 type ServeFunction = (pageCase: PageCase, server: FakeServer) => void;
@@ -875,7 +875,7 @@ const serve: ServeFunction = (pageCase: PageCase, server: FakeServer): void => {
   });
 
   getItemMock.mockImplementation(() => {
-    return Promise.resolve(pageCase.buildEvent(server.title));
+    return Promise.resolve(pageCase.buildEvent(server.severityName));
   });
 
   updateByIdMock.mockImplementation(() => {
@@ -899,6 +899,24 @@ const factLabelsOf: (pageCase: PageCase) => Array<string> = (
   return factsOf(pageCase).map((fact: EventStatusFact) => {
     return fact.label;
   });
+};
+
+// The severity on screen in the header, which came with the row it was read with.
+const severityInHeader: (pageCase: PageCase) => string | undefined = (
+  pageCase: PageCase,
+): string | undefined => {
+  return latestProps<ChangeStateProps>(pageCase.changeStateKey).severity?.name;
+};
+
+// Every severity the header was ever handed.
+const severitiesInHeader: (pageCase: PageCase) => Array<string | undefined> = (
+  pageCase: PageCase,
+): Array<string | undefined> => {
+  return propsHistory<ChangeStateProps>(pageCase.changeStateKey).map(
+    (props: ChangeStateProps): string | undefined => {
+      return props.severity?.name;
+    },
+  );
 };
 
 type WaitForPageFunction = () => Promise<void>;
@@ -1111,7 +1129,7 @@ describe.each([
         Incident | Alert
       >();
 
-      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+      serve(pageCase, { timeline: REOPENED_TIMELINE });
       getItemMock.mockImplementation(() => {
         return item.promise;
       });
@@ -1126,7 +1144,7 @@ describe.each([
       expect(document.querySelector(".mt-52")).toBeNull();
 
       await act(async () => {
-        item.resolve(pageCase.buildEvent("Checkout slow"));
+        item.resolve(pageCase.buildEvent());
       });
 
       await waitForPage();
@@ -1140,7 +1158,7 @@ describe.each([
     });
 
     test("reads the timeline, the states, the video calls and the row in parallel", async () => {
-      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+      serve(pageCase, { timeline: REOPENED_TIMELINE });
 
       const item: Deferred<Incident | Alert> = createDeferred<
         Incident | Alert
@@ -1176,7 +1194,7 @@ describe.each([
     });
 
     test("a failed first load shows the error with a retry that recovers", async () => {
-      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+      serve(pageCase, { timeline: REOPENED_TIMELINE });
       getItemMock.mockImplementationOnce(() => {
         return Promise.reject(new Error("The database is asleep"));
       });
@@ -1197,8 +1215,8 @@ describe.each([
   });
 
   describe("header", () => {
-    test("hands the header the row's title, number, severity, privacy and start", async () => {
-      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+    test("hands the header the row's number, severity, privacy and start: its name is the page's title", async () => {
+      serve(pageCase, { timeline: REOPENED_TIMELINE });
 
       pageCase.renderPage();
       await waitForPage();
@@ -1207,7 +1225,7 @@ describe.each([
         pageCase.changeStateKey,
       );
 
-      expect(props.title).toBe("Checkout slow");
+      expect(props).not.toHaveProperty("title");
       expect(props.eventNumber).toBe(
         pageCase.noun === "incident" ? "INC-42" : "ALR-12",
       );
@@ -1216,25 +1234,31 @@ describe.each([
       expect(props.eventStartsAt).toEqual(START);
     });
 
-    test("says when it started in the stat bar's first tile, not again in the facts", async () => {
-      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+    test("says when it started, and who opened it, under its first state alone: no fact repeats either", async () => {
+      serve(pageCase, { timeline: REOPENED_TIMELINE });
+      getItemMock.mockImplementation(() => {
+        const event: Incident | Alert = pageCase.buildEvent();
+        const user: UserModel = new UserModel();
+        user.name = new Name("Maya Chen");
+        event.createdByUser = user;
+        return Promise.resolve(event);
+      });
 
       pageCase.renderPage();
       await waitForPage();
 
-      expect(factLabelsOf(pageCase)).not.toContain(pageCase.startTileLabel);
-      expect(factLabelsOf(pageCase)).not.toContain("Declared by");
+      const header: ChangeStateProps = latestProps<ChangeStateProps>(
+        pageCase.changeStateKey,
+      );
 
-      const startTile: Element = screen.getByRole("group", {
-        name: pageCase.statBarName,
-      }).children[0]!;
-
-      expect(startTile).toHaveTextContent(pageCase.startTileLabel);
-      expect(startTile.textContent).toContain(getEventStartTileText(START));
+      expect(header.eventStartsAt).toEqual(START);
+      expect(header.openedBy?.user?.name?.toString()).toBe("Maya Chen");
+      // Read with the row, before the owners and the roles are.
+      expect(factLabelsOf(pageCase)).toEqual([]);
     });
 
     test("names who owns it beside the state, teams first as the hook orders them", async () => {
-      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+      serve(pageCase, { timeline: REOPENED_TIMELINE });
       ownersAnswer = [
         ownerTeam("Checkout SRE", "ffffffff-ffff-4fff-8fff-fffffffffff1"),
         ownerPerson("Sam Rivera", "ffffffff-ffff-4fff-8fff-fffffffffff2"),
@@ -1280,7 +1304,7 @@ describe.each([
     });
 
     test("names no owners until they have been read, and None once they are and there are none", async () => {
-      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+      serve(pageCase, { timeline: REOPENED_TIMELINE });
 
       const view: RenderResult = pageCase.renderPage();
       await waitForPage();
@@ -1306,7 +1330,7 @@ describe.each([
     });
 
     test("an owner added from the header reads the owners and the feed again; a refused one only the owners", async () => {
-      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+      serve(pageCase, { timeline: REOPENED_TIMELINE });
       ownersAnswer = [];
 
       pageCase.renderPage();
@@ -1342,7 +1366,7 @@ describe.each([
     });
 
     test("offers Add owners only to a reader who may add one, open or not", async () => {
-      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+      serve(pageCase, { timeline: REOPENED_TIMELINE });
       ownersAnswer = [
         ownerTeam("Checkout SRE", "ffffffff-ffff-4fff-8fff-fffffffffff1"),
       ];
@@ -1367,7 +1391,7 @@ describe.each([
     });
 
     test("lifts the investigation status, summary and verdict into the header", async () => {
-      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+      serve(pageCase, { timeline: REOPENED_TIMELINE });
 
       pageCase.renderPage();
       await waitForPage();
@@ -1431,7 +1455,7 @@ describe.each([
     });
 
     test("once Telemetry & AI is opened, the AI card keeps the header's status, summary and verdict, handed the same callbacks", async () => {
-      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+      serve(pageCase, { timeline: REOPENED_TIMELINE });
 
       pageCase.renderPage();
       await waitForPage();
@@ -1482,7 +1506,7 @@ describe.each([
     });
 
     test("the feed reads again once per run whose report is out, whether the reader or the AI card saw it first", async () => {
-      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+      serve(pageCase, { timeline: REOPENED_TIMELINE });
 
       pageCase.renderPage();
       await waitForPage();
@@ -1528,7 +1552,7 @@ describe.each([
      * its anchor is there, and it is listening for its report to be opened.
      */
     test("the header's View report opens Telemetry & AI and goes to the AI card drawn there, its report opened", async () => {
-      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+      serve(pageCase, { timeline: REOPENED_TIMELINE });
       const scrolledTo: Array<Element> = [];
       Object.defineProperty(Element.prototype, "scrollIntoView", {
         configurable: true,
@@ -1593,83 +1617,88 @@ describe.each([
     });
   });
 
-  describe("stat bar", () => {
-    test("counts to the FIRST acknowledgement and resolution of a reopened event", async () => {
-      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+  /*
+   * The times stand under the states they belong to, in the header: the page
+   * draws no card of them, and hands the header all they are worked out from.
+   */
+  describe("the times under the states", () => {
+    test("hands the header every move of a reopened event, and who made each", async () => {
+      serve(pageCase, { timeline: REOPENED_TIMELINE });
 
       pageCase.renderPage();
       await waitForPage();
 
-      const statBar: HTMLElement = screen.getByRole("group", {
-        name: pageCase.statBarName,
-      });
-      const cells: Array<Element> = Array.from(statBar.children);
-
-      expect(cells).toHaveLength(3);
-      expect(cells[0]).toHaveTextContent(pageCase.startTileLabel);
-      expect(cells[1]).toHaveTextContent("Acknowledged in");
-      expect(cells[1]).toHaveTextContent("5 minutes");
-      expect(cells[1]).toHaveTextContent(
-        OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
-          minutesAfterStart(5),
-        ),
-      );
-      expect(cells[2]).toHaveTextContent("Resolved in");
-      expect(cells[2]).toHaveTextContent("20 minutes");
-      // The duration is the header's alone: no tile says it again.
-      expect(statBar).not.toHaveTextContent("Duration");
-      expect(statBar).not.toHaveTextContent("Ended");
-    });
-
-    test("says not yet for an event nobody has answered", async () => {
-      serve(pageCase, {
-        timeline: [[CREATED_STATE_ID, 0]],
-        title: "Checkout slow",
-      });
-
-      pageCase.renderPage();
-      await waitForPage();
-
-      const statBar: HTMLElement = screen.getByRole("group", {
-        name: pageCase.statBarName,
-      });
-
-      expect(within(statBar).getByText("Not yet acknowledged")).toBeVisible();
-      expect(within(statBar).getByText("Not yet resolved")).toBeVisible();
-    });
-
-    test("a resolution answers both tiles, and the header keeps the duration", async () => {
-      serve(pageCase, {
-        timeline: [
-          [CREATED_STATE_ID, 0],
-          [RESOLVED_STATE_ID, 90],
-        ],
-        title: "Checkout slow",
-      });
-
-      pageCase.renderPage();
-      await waitForPage();
-
-      const cells: Array<Element> = Array.from(
-        screen.getByRole("group", { name: pageCase.statBarName }).children,
+      const header: ChangeStateProps = latestProps<ChangeStateProps>(
+        pageCase.changeStateKey,
       );
 
-      // Resolved without an acknowledgement: the resolution answered it.
-      expect(cells[1]).toHaveTextContent("1 hour, 30 minutes");
-      expect(cells[2]).toHaveTextContent("1 hour, 30 minutes");
-      expect(cells[2]).toHaveTextContent(
-        OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
-          minutesAfterStart(90),
-        ),
-      );
-      // The header draws how long it lasted, from the same start.
+      expect(header.states).toHaveLength(3);
       expect(
-        latestProps<ChangeStateProps>(pageCase.changeStateKey).eventStartsAt,
-      ).toEqual(START);
+        header.stateTimeline?.map(
+          (
+            entry: IncidentStateTimeline | AlertStateTimeline,
+          ): Date | undefined => {
+            return entry.startsAt;
+          },
+        ),
+      ).toEqual([0, 5, 20, 60, 70].map(minutesAfterStart));
+
+      // Who made a move is read with it.
+      const timelineRead: { select: Record<string, unknown> } | undefined =
+        getListMock.mock.calls
+          .map((call: Array<unknown>) => {
+            return call[0] as {
+              modelType: unknown;
+              select: Record<string, unknown>;
+            };
+          })
+          .find((request: { modelType: unknown }): boolean => {
+            return request.modelType === pageCase.timelineModel;
+          });
+
+      expect(timelineRead?.select).toEqual(
+        expect.objectContaining({
+          startsAt: true,
+          createdByActorType: true,
+          createdByUserId: true,
+          createdByUser: { name: true, email: true, profilePictureId: true },
+        }),
+      );
     });
 
-    test("sits between the header and the card grid", async () => {
-      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+    test("hands the header when somebody was first paged, for how long after it was answered", async () => {
+      serve(pageCase, { timeline: REOPENED_TIMELINE });
+      getItemMock.mockImplementation(() => {
+        const event: Incident | Alert = pageCase.buildEvent();
+        event.firstPagedAt = minutesAfterStart(1);
+        return Promise.resolve(event);
+      });
+
+      pageCase.renderPage();
+      await waitForPage();
+
+      expect(
+        latestProps<ChangeStateProps>(pageCase.changeStateKey).firstPagedAt,
+      ).toEqual(minutesAfterStart(1));
+      expect(
+        (getItemMock.mock.calls[0]![0] as { select: Record<string, unknown> })
+          .select["firstPagedAt"],
+      ).toBe(true);
+    });
+
+    test("hands the header no page when nobody was paged", async () => {
+      serve(pageCase, { timeline: REOPENED_TIMELINE });
+
+      pageCase.renderPage();
+      await waitForPage();
+
+      expect(
+        latestProps<ChangeStateProps>(pageCase.changeStateKey).firstPagedAt,
+      ).toBeUndefined();
+    });
+
+    test("nothing stands between the header and the tabs", async () => {
+      serve(pageCase, { timeline: REOPENED_TIMELINE });
 
       pageCase.renderPage();
       await waitForPage();
@@ -1677,22 +1706,25 @@ describe.each([
       const header: HTMLElement = screen.getByTestId(
         `stub-${pageCase.changeStateKey}`,
       );
-      const statBar: HTMLElement = screen.getByRole("group", {
-        name: pageCase.statBarName,
+      const tabs: HTMLElement = screen.getByRole("tablist");
+      const between: Array<Element> = Array.from(
+        document.querySelectorAll("*"),
+      ).filter((element: Element): boolean => {
+        return (
+          Boolean(
+            header.compareDocumentPosition(element) &
+              Node.DOCUMENT_POSITION_FOLLOWING,
+          ) &&
+          Boolean(
+            tabs.compareDocumentPosition(element) &
+              Node.DOCUMENT_POSITION_PRECEDING,
+          ) &&
+          !element.contains(tabs) &&
+          Boolean(element.textContent)
+        );
       });
-      // In the tabs' panels, below.
-      const panel: HTMLElement = screen.getByTestId(
-        "stub-InvestigationHeaderReader",
-      );
 
-      expect(
-        header.compareDocumentPosition(statBar) &
-          Node.DOCUMENT_POSITION_FOLLOWING,
-      ).toBeTruthy();
-      expect(
-        statBar.compareDocumentPosition(panel) &
-          Node.DOCUMENT_POSITION_FOLLOWING,
-      ).toBeTruthy();
+      expect(between).toEqual([]);
     });
   });
 
@@ -1713,7 +1745,7 @@ describe.each([
     };
 
     test("the left column leads with what happened, then the AI investigation", async () => {
-      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+      serve(pageCase, { timeline: REOPENED_TIMELINE });
 
       pageCase.renderPage();
       await waitForPage();
@@ -1728,7 +1760,7 @@ describe.each([
      * is resolved, so it does not offer to try fixing it again.
      */
     test("draws no Remediation card of its own, and tells the AI card whether the record is resolved", async () => {
-      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+      serve(pageCase, { timeline: REOPENED_TIMELINE });
 
       pageCase.renderPage();
       await waitForPage();
@@ -1744,7 +1776,6 @@ describe.each([
 
       serve(pageCase, {
         timeline: [...REOPENED_TIMELINE, [RESOLVED_STATE_ID, 100]],
-        title: "Checkout slow (resolved)",
       });
 
       act(() => {
@@ -1763,9 +1794,9 @@ describe.each([
     });
 
     test("What happened shows the event's own description and root cause, and a save refreshes in place", async () => {
-      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+      serve(pageCase, { timeline: REOPENED_TIMELINE });
       getItemMock.mockImplementation(() => {
-        const event: Incident | Alert = pageCase.buildEvent("Checkout slow");
+        const event: Incident | Alert = pageCase.buildEvent();
         event.description = "Checkout spun for 30 seconds.";
         event.rootCause = "DB_POOL_MAX was cut to 10.";
         return Promise.resolve(event);
@@ -1796,7 +1827,7 @@ describe.each([
       ).refreshToken;
 
       getItemMock.mockImplementation(() => {
-        const event: Incident | Alert = pageCase.buildEvent("Checkout slow");
+        const event: Incident | Alert = pageCase.buildEvent();
         event.description = "Checkout spun for 30 seconds.";
         event.rootCause = "Rolled back to 2026.09.14-1.";
         return Promise.resolve(event);
@@ -1821,7 +1852,7 @@ describe.each([
     });
 
     test("an event nobody wrote anything about hands the card nothing to show", async () => {
-      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+      serve(pageCase, { timeline: REOPENED_TIMELINE });
 
       pageCase.renderPage();
       await waitForPage();
@@ -1836,7 +1867,7 @@ describe.each([
     });
 
     test("the right column orders details, then the rest, custom fields last", async () => {
-      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+      serve(pageCase, { timeline: REOPENED_TIMELINE });
 
       pageCase.renderPage();
       await waitForPage();
@@ -1845,7 +1876,7 @@ describe.each([
     });
 
     test("the details card is compact, fetches nothing extra, and lists when and who first", async () => {
-      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+      serve(pageCase, { timeline: REOPENED_TIMELINE });
 
       pageCase.renderPage();
       await waitForPage();
@@ -1877,7 +1908,7 @@ describe.each([
      * in one column.
      */
     test("every right-column card stacks its header, edit buttons say Edit, resources use one column", async () => {
-      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+      serve(pageCase, { timeline: REOPENED_TIMELINE });
 
       pageCase.renderPage();
       await waitForPage();
@@ -1943,7 +1974,7 @@ describe.each([
     });
 
     test("hands the series labels it already read to the resource card", async () => {
-      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+      serve(pageCase, { timeline: REOPENED_TIMELINE });
 
       pageCase.renderPage();
       await waitForPage();
@@ -1959,7 +1990,7 @@ describe.each([
      * every chip cramped, so the card edits in a Medium one.
      */
     test("the Affected Resources card edits in a Medium modal", async () => {
-      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+      serve(pageCase, { timeline: REOPENED_TIMELINE });
 
       pageCase.renderPage();
       await waitForPage();
@@ -1982,7 +2013,7 @@ describe.each([
     }
 
     test("reads this event's own measurements, in a stacked card", async () => {
-      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+      serve(pageCase, { timeline: REOPENED_TIMELINE });
 
       pageCase.renderPage();
       await waitForPage();
@@ -1998,7 +2029,7 @@ describe.each([
 
     test("an open event's measurements still wait on its states", async () => {
       // Reopened and acknowledged again: open.
-      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+      serve(pageCase, { timeline: REOPENED_TIMELINE });
 
       pageCase.renderPage();
       await waitForPage();
@@ -2014,7 +2045,6 @@ describe.each([
           [CREATED_STATE_ID, 0],
           [RESOLVED_STATE_ID, 20],
         ],
-        title: "Checkout slow",
       });
 
       pageCase.renderPage();
@@ -2026,7 +2056,7 @@ describe.each([
     });
 
     test("an action makes it read again, in place, and says when the event is over", async () => {
-      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+      serve(pageCase, { timeline: REOPENED_TIMELINE });
 
       pageCase.renderPage();
       await waitForPage();
@@ -2036,7 +2066,6 @@ describe.each([
 
       serve(pageCase, {
         timeline: [...REOPENED_TIMELINE, [RESOLVED_STATE_ID, 100]],
-        title: "Checkout slow (resolved)",
       });
 
       act(() => {
@@ -2066,7 +2095,7 @@ describe.each([
      * card must not read its rows again for any of them.
      */
     test("nothing but a state change makes it read again", async () => {
-      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+      serve(pageCase, { timeline: REOPENED_TIMELINE });
 
       pageCase.renderPage();
       await waitForPage();
@@ -2118,7 +2147,7 @@ describe.each([
     };
 
     test("opening it reads the states once and the timeline once, and hands both to the header", async () => {
-      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+      serve(pageCase, { timeline: REOPENED_TIMELINE });
 
       pageCase.renderPage();
       await waitForPage();
@@ -2148,9 +2177,9 @@ describe.each([
     test("hands the header the record's labels, and the new ones once the details card saved them", async () => {
       let labelIds: Array<string> = ["44444444-4444-4444-8444-444444444441"];
 
-      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+      serve(pageCase, { timeline: REOPENED_TIMELINE });
       getItemMock.mockImplementation(() => {
-        const event: Incident | Alert = pageCase.buildEvent("Checkout slow");
+        const event: Incident | Alert = pageCase.buildEvent();
         event.labels = labelIds.map((id: string): Label => {
           const label: Label = new Label();
           label.id = new ObjectID(id);
@@ -2206,7 +2235,7 @@ describe.each([
     });
 
     test("a state action reads the timeline again, not the states, and the header waits for that read", async () => {
-      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+      serve(pageCase, { timeline: REOPENED_TIMELINE });
 
       pageCase.renderPage();
       await waitForPage();
@@ -2267,7 +2296,7 @@ describe.each([
     });
 
     test("another one opened within the minute reads no states again", async () => {
-      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+      serve(pageCase, { timeline: REOPENED_TIMELINE });
 
       const view: RenderResult = pageCase.renderPage();
       await waitForPage();
@@ -2290,7 +2319,7 @@ describe.each([
 
   describe("background refresh", () => {
     test("an action refreshes the page without unmounting a single card", async () => {
-      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+      serve(pageCase, { timeline: REOPENED_TIMELINE });
       ownersAnswer = [];
 
       pageCase.renderPage();
@@ -2316,7 +2345,6 @@ describe.each([
 
       serve(pageCase, {
         timeline: [...REOPENED_TIMELINE, [RESOLVED_STATE_ID, 100]],
-        title: "Checkout slow (resolved)",
       });
 
       act(() => {
@@ -2327,8 +2355,8 @@ describe.each([
 
       await waitFor(() => {
         expect(
-          latestProps<ChangeStateProps>(pageCase.changeStateKey).title,
-        ).toBe("Checkout slow (resolved)");
+          latestProps<ChangeStateProps>(pageCase.changeStateKey).stateTimeline,
+        ).toHaveLength(REOPENED_TIMELINE.length + 1);
       });
 
       observer.disconnect();
@@ -2342,20 +2370,14 @@ describe.each([
       expect(latestProps<{ refreshToken: number }>("Feed").refreshToken).toBe(
         feedTokenBefore + 1,
       );
-      /*
-       * Resolved now: Add owners is no longer offered beside "None", and
-       * the stat bar still opens on when it started.
-       */
+      // Resolved now: Add owners is no longer offered beside "None".
       expect(
         factValueProps(factNamed(pageCase, "Owners")).addOwners,
       ).toBeUndefined();
-      expect(
-        screen.getByRole("group", { name: pageCase.statBarName }).children[0],
-      ).toHaveTextContent(pageCase.startTileLabel);
     });
 
     test("saving the details card refreshes the header data and the feed", async () => {
-      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+      serve(pageCase, { timeline: REOPENED_TIMELINE });
 
       pageCase.renderPage();
       await waitForPage();
@@ -2364,7 +2386,10 @@ describe.each([
         "Feed",
       ).refreshToken;
 
-      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Renamed" });
+      serve(pageCase, {
+        timeline: REOPENED_TIMELINE,
+        severityName: "Major",
+      });
 
       act(() => {
         latestProps<CardModelDetailProps>(
@@ -2373,9 +2398,7 @@ describe.each([
       });
 
       await waitFor(() => {
-        expect(
-          latestProps<ChangeStateProps>(pageCase.changeStateKey).title,
-        ).toBe("Renamed");
+        expect(severityInHeader(pageCase)).toBe("Major");
       });
 
       expect(latestProps<{ refreshToken: number }>("Feed").refreshToken).toBe(
@@ -2385,7 +2408,7 @@ describe.each([
     });
 
     test("a failed refresh keeps the page and says so, with a working retry", async () => {
-      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+      serve(pageCase, { timeline: REOPENED_TIMELINE });
 
       pageCase.renderPage();
       await waitForPage();
@@ -2420,7 +2443,7 @@ describe.each([
     });
 
     test("the refresh banner can be dismissed", async () => {
-      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+      serve(pageCase, { timeline: REOPENED_TIMELINE });
 
       pageCase.renderPage();
       await waitForPage();
@@ -2443,7 +2466,7 @@ describe.each([
     });
 
     test("an older refresh that answers last cannot overwrite a newer one", async () => {
-      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+      serve(pageCase, { timeline: REOPENED_TIMELINE });
 
       pageCase.renderPage();
       await waitForPage();
@@ -2475,22 +2498,18 @@ describe.each([
       });
 
       await act(async () => {
-        newer.resolve(pageCase.buildEvent("Newest title"));
+        newer.resolve(pageCase.buildEvent("Major"));
       });
 
       await waitFor(() => {
-        expect(
-          latestProps<ChangeStateProps>(pageCase.changeStateKey).title,
-        ).toBe("Newest title");
+        expect(severityInHeader(pageCase)).toBe("Major");
       });
 
       await act(async () => {
-        older.resolve(pageCase.buildEvent("Stale title"));
+        older.resolve(pageCase.buildEvent("Minor"));
       });
 
-      expect(latestProps<ChangeStateProps>(pageCase.changeStateKey).title).toBe(
-        "Newest title",
-      );
+      expect(severityInHeader(pageCase)).toBe("Major");
     });
   });
 
@@ -2506,25 +2525,25 @@ describe.each([
   describe("moving to another event on the same route", () => {
     type ServeOtherFunction = (
       otherItem: Promise<Incident | Alert>,
-      fallbackTitle: string,
+      fallbackSeverityName?: string,
     ) => void;
 
     // The next event's row answers when the test says; the first one's at once.
     const serveOther: ServeOtherFunction = (
       otherItem: Promise<Incident | Alert>,
-      fallbackTitle: string,
+      fallbackSeverityName?: string,
     ): void => {
       getItemMock.mockImplementation((...args: Array<unknown>) => {
         if (itemRequestId(args) === OTHER_EVENT_ID) {
           return otherItem;
         }
 
-        return Promise.resolve(pageCase.buildEvent(fallbackTitle));
+        return Promise.resolve(pageCase.buildEvent(fallbackSeverityName));
       });
     };
 
     test("shows the skeleton at once and mounts no card for the new id before its data lands", async () => {
-      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+      serve(pageCase, { timeline: REOPENED_TIMELINE });
 
       const view: RenderResult = pageCase.renderPage();
       await waitForPage();
@@ -2535,7 +2554,7 @@ describe.each([
       const otherItem: Deferred<Incident | Alert> = createDeferred<
         Incident | Alert
       >();
-      serveOther(otherItem.promise, "Checkout slow");
+      serveOther(otherItem.promise);
 
       const readsBefore: number = countItemReads();
 
@@ -2549,9 +2568,6 @@ describe.each([
       expect(screen.queryByTestId("stub-InvestigationHeaderReader")).toBeNull();
       expect(
         screen.queryByTestId(`stub-${pageCase.changeStateKey}`),
-      ).toBeNull();
-      expect(
-        screen.queryByRole("group", { name: pageCase.statBarName }),
       ).toBeNull();
 
       await waitFor(() => {
@@ -2567,13 +2583,11 @@ describe.each([
       expect(mountCounts["InvestigationHeaderReader"]).toBe(1);
 
       await act(async () => {
-        otherItem.resolve(pageCase.buildEvent("Payments failing"));
+        otherItem.resolve(pageCase.buildEvent("Major"));
       });
 
       await waitFor(() => {
-        expect(
-          latestProps<ChangeStateProps>(pageCase.changeStateKey).title,
-        ).toBe("Payments failing");
+        expect(severityInHeader(pageCase)).toBe("Major");
       });
       // Let the mount effects of that render run before counting mounts.
       await flush();
@@ -2589,8 +2603,8 @@ describe.each([
         ).toString(),
       ).toBe(OTHER_EVENT_ID);
 
-      // The header never showed the previous event's title under the new id.
-      const headerTitlesForOther: Array<string | undefined> = propsHistory<
+      // The header never showed the previous event's severity under the new id.
+      const headerSeveritiesForOther: Array<string | undefined> = propsHistory<
         ChangeStateProps & Record<string, unknown>
       >(pageCase.changeStateKey)
         .filter((props: ChangeStateProps & Record<string, unknown>) => {
@@ -2598,17 +2612,15 @@ describe.each([
           return id instanceof ObjectID && id.toString() === OTHER_EVENT_ID;
         })
         .map((props: ChangeStateProps) => {
-          return props.title;
+          return props.severity?.name;
         });
 
-      expect(headerTitlesForOther.length).toBeGreaterThan(0);
-      expect(new Set(headerTitlesForOther)).toEqual(
-        new Set(["Payments failing"]),
-      );
+      expect(headerSeveritiesForOther.length).toBeGreaterThan(0);
+      expect(new Set(headerSeveritiesForOther)).toEqual(new Set(["Major"]));
     });
 
     test("a background refresh of the previous event that answers late is ignored", async () => {
-      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+      serve(pageCase, { timeline: REOPENED_TIMELINE });
 
       const view: RenderResult = pageCase.renderPage();
       await waitForPage();
@@ -2638,7 +2650,7 @@ describe.each([
       await flush();
 
       await act(async () => {
-        lateRefresh.resolve(pageCase.buildEvent("Stale title"));
+        lateRefresh.resolve(pageCase.buildEvent("Minor"));
       });
       await flush();
 
@@ -2648,29 +2660,21 @@ describe.each([
       expect(stubsRenderedWithId(OTHER_EVENT_ID)).toEqual([]);
 
       await act(async () => {
-        otherItem.resolve(pageCase.buildEvent("Payments failing"));
+        otherItem.resolve(pageCase.buildEvent("Major"));
       });
 
       await waitFor(() => {
-        expect(
-          latestProps<ChangeStateProps>(pageCase.changeStateKey).title,
-        ).toBe("Payments failing");
+        expect(severityInHeader(pageCase)).toBe("Major");
       });
       // Let the mount effects of that render run before counting mounts.
       await flush();
 
-      expect(
-        propsHistory<ChangeStateProps>(pageCase.changeStateKey).map(
-          (props: ChangeStateProps) => {
-            return props.title;
-          },
-        ),
-      ).not.toContain("Stale title");
+      expect(severitiesInHeader(pageCase)).not.toContain("Minor");
       expect(mountCounts["InvestigationHeaderReader"]).toBe(2);
     });
 
     test("a responder's verdict stays with the event it was given on", async () => {
-      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+      serve(pageCase, { timeline: REOPENED_TIMELINE });
 
       const view: RenderResult = pageCase.renderPage();
       await waitForPage();
@@ -2713,20 +2717,18 @@ describe.each([
       const otherItem: Deferred<Incident | Alert> = createDeferred<
         Incident | Alert
       >();
-      serveOther(otherItem.promise, "Checkout slow");
+      serveOther(otherItem.promise);
 
       currentEventId = OTHER_EVENT_ID;
       view.rerender(pageCase.pageElement());
       await flush();
 
       await act(async () => {
-        otherItem.resolve(pageCase.buildEvent("Payments failing"));
+        otherItem.resolve(pageCase.buildEvent("Major"));
       });
 
       await waitFor(() => {
-        expect(
-          latestProps<ChangeStateProps>(pageCase.changeStateKey).title,
-        ).toBe("Payments failing");
+        expect(severityInHeader(pageCase)).toBe("Major");
       });
 
       // The next event's header never carried the previous confirmation.
@@ -2751,7 +2753,7 @@ describe.each([
     });
 
     test("a first load of the previous event that answers after the switch is ignored", async () => {
-      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+      serve(pageCase, { timeline: REOPENED_TIMELINE });
 
       const firstItem: Deferred<Incident | Alert> = createDeferred<
         Incident | Alert
@@ -2774,7 +2776,7 @@ describe.each([
       await flush();
 
       await act(async () => {
-        firstItem.resolve(pageCase.buildEvent("Left behind"));
+        firstItem.resolve(pageCase.buildEvent("Minor"));
       });
       await flush();
 
@@ -2785,29 +2787,21 @@ describe.each([
       expect(mountCounts["InvestigationHeaderReader"]).toBeUndefined();
 
       await act(async () => {
-        otherItem.resolve(pageCase.buildEvent("Payments failing"));
+        otherItem.resolve(pageCase.buildEvent("Major"));
       });
 
       await waitFor(() => {
-        expect(
-          latestProps<ChangeStateProps>(pageCase.changeStateKey).title,
-        ).toBe("Payments failing");
+        expect(severityInHeader(pageCase)).toBe("Major");
       });
       // Let the mount effects of that render run before counting mounts.
       await flush();
 
       expect(mountCounts["InvestigationHeaderReader"]).toBe(1);
-      expect(
-        propsHistory<ChangeStateProps>(pageCase.changeStateKey).map(
-          (props: ChangeStateProps) => {
-            return props.title;
-          },
-        ),
-      ).not.toContain("Left behind");
+      expect(severitiesInHeader(pageCase)).not.toContain("Minor");
     });
 
     test("a failed first load of the next event shows its error, not the previous event", async () => {
-      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+      serve(pageCase, { timeline: REOPENED_TIMELINE });
 
       const view: RenderResult = pageCase.renderPage();
       await waitForPage();
@@ -2815,7 +2809,7 @@ describe.each([
       getItemMock.mockImplementation((...args: Array<unknown>) => {
         return itemRequestId(args) === OTHER_EVENT_ID
           ? Promise.reject(new Error("The database is asleep"))
-          : Promise.resolve(pageCase.buildEvent("Checkout slow"));
+          : Promise.resolve(pageCase.buildEvent());
       });
 
       currentEventId = OTHER_EVENT_ID;
@@ -2829,20 +2823,18 @@ describe.each([
 
       serve(pageCase, {
         timeline: REOPENED_TIMELINE,
-        title: "Payments failing",
+        severityName: "Major",
       });
       fireEvent.click(screen.getByTestId("refresh-button"));
 
       await waitForPage();
 
       expect(screen.queryByText("The database is asleep")).toBeNull();
-      expect(latestProps<ChangeStateProps>(pageCase.changeStateKey).title).toBe(
-        "Payments failing",
-      );
+      expect(severityInHeader(pageCase)).toBe("Major");
     });
 
     test("a refresh fired late by a card of the previous event cannot cancel the next event's load", async () => {
-      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+      serve(pageCase, { timeline: REOPENED_TIMELINE });
 
       const view: RenderResult = pageCase.renderPage();
       await waitForPage();
@@ -2854,7 +2846,7 @@ describe.each([
       const otherItem: Deferred<Incident | Alert> = createDeferred<
         Incident | Alert
       >();
-      serveOther(otherItem.promise, "Stale title");
+      serveOther(otherItem.promise, "Minor");
 
       const readsBefore: number = countItemReads();
 
@@ -2875,28 +2867,20 @@ describe.each([
       expect(countItemReads()).toBe(readsBefore + 1);
 
       await act(async () => {
-        otherItem.resolve(pageCase.buildEvent("Payments failing"));
+        otherItem.resolve(pageCase.buildEvent("Major"));
       });
 
       await waitFor(() => {
-        expect(
-          latestProps<ChangeStateProps>(pageCase.changeStateKey).title,
-        ).toBe("Payments failing");
+        expect(severityInHeader(pageCase)).toBe("Major");
       });
       // Let the mount effects of that render run before counting mounts.
       await flush();
 
-      expect(
-        propsHistory<ChangeStateProps>(pageCase.changeStateKey).map(
-          (props: ChangeStateProps) => {
-            return props.title;
-          },
-        ),
-      ).not.toContain("Stale title");
+      expect(severitiesInHeader(pageCase)).not.toContain("Minor");
     });
 
     test("the AI status and summary of the previous event never reach the next one's header", async () => {
-      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+      serve(pageCase, { timeline: REOPENED_TIMELINE });
 
       const view: RenderResult = pageCase.renderPage();
       await waitForPage();
@@ -2914,20 +2898,18 @@ describe.each([
       const otherItem: Deferred<Incident | Alert> = createDeferred<
         Incident | Alert
       >();
-      serveOther(otherItem.promise, "Checkout slow");
+      serveOther(otherItem.promise);
 
       currentEventId = OTHER_EVENT_ID;
       view.rerender(pageCase.pageElement());
       await flush();
 
       await act(async () => {
-        otherItem.resolve(pageCase.buildEvent("Payments failing"));
+        otherItem.resolve(pageCase.buildEvent("Major"));
       });
 
       await waitFor(() => {
-        expect(
-          latestProps<ChangeStateProps>(pageCase.changeStateKey).title,
-        ).toBe("Payments failing");
+        expect(severityInHeader(pageCase)).toBe("Major");
       });
       // Let the mount effects of that render run before counting mounts.
       await flush();
@@ -3032,6 +3014,13 @@ const namedSlo: NamedSloFunction = (name: string): ServiceLevelObjective => {
   return slo;
 };
 
+const namedService: (name: string) => Service = (name: string): Service => {
+  const service: Service = new Service();
+  service.id = new ObjectID("dddddddd-dddd-4ddd-8ddd-ddddddddddd2");
+  service.name = name;
+  return service;
+};
+
 describe("incident-only behaviour", () => {
   /*
    * Measurements can start when the incident was declared, and the server
@@ -3040,7 +3029,6 @@ describe("incident-only behaviour", () => {
   test("a corrected declared time makes the Measurements card read again", async () => {
     serve(INCIDENT_CASE, {
       timeline: REOPENED_TIMELINE,
-      title: "Checkout slow",
     });
 
     INCIDENT_CASE.renderPage();
@@ -3051,9 +3039,7 @@ describe("incident-only behaviour", () => {
     ).refreshKey;
 
     getItemMock.mockImplementation(() => {
-      const incident: Incident = INCIDENT_CASE.buildEvent(
-        "Checkout slow",
-      ) as Incident;
+      const incident: Incident = INCIDENT_CASE.buildEvent() as Incident;
       incident.declaredAt = minutesAfterStart(-5);
       return Promise.resolve(incident);
     });
@@ -3070,15 +3056,10 @@ describe("incident-only behaviour", () => {
     });
   });
 
-  test("the Declared tile says who declared it, read with the incident's own row", async () => {
-    serve(INCIDENT_CASE, {
-      timeline: REOPENED_TIMELINE,
-      title: "Checkout slow",
-    });
+  test("hands the header who declared it and when impact began, read with the incident's own row", async () => {
+    serve(INCIDENT_CASE, { timeline: REOPENED_TIMELINE });
     getItemMock.mockImplementation(() => {
-      const incident: Incident = INCIDENT_CASE.buildEvent(
-        "Checkout slow",
-      ) as Incident;
+      const incident: Incident = INCIDENT_CASE.buildEvent() as Incident;
       const probe: Probe = new Probe();
       probe.name = "Probe US";
       incident.createdByProbe = probe;
@@ -3091,12 +3072,13 @@ describe("incident-only behaviour", () => {
     INCIDENT_CASE.renderPage();
     await waitForPage();
 
-    const declared: Element = screen.getByRole("group", {
-      name: INCIDENT_CASE.statBarName,
-    }).children[0]!;
+    const header: ChangeStateProps = latestProps<ChangeStateProps>(
+      INCIDENT_CASE.changeStateKey,
+    );
 
-    expect(declared).toHaveTextContent("By Probe US");
-    expect(declared).toHaveTextContent("3 minutes after impact began");
+    expect(header.openedBy?.probe?.name).toBe("Probe US");
+    expect(header.openedBy?.isCreatedAutomatically).toBe(true);
+    expect(header.impactStartedAt).toEqual(minutesAfterStart(-3));
 
     // What the page asked for, to say it: no read of its own beyond the row.
     const select: Record<string, unknown> = (
@@ -3110,40 +3092,33 @@ describe("incident-only behaviour", () => {
         impactStartedAt: true,
         isCreatedAutomatically: true,
         createdByProbe: { name: true },
-        createdByUser: { name: true, email: true },
+        createdByUser: { name: true, email: true, profilePictureId: true },
       }),
     );
   });
 
-  test("a person who declared it is named, an automatic one says so, and no impact start says nothing", async () => {
-    serve(INCIDENT_CASE, {
-      timeline: REOPENED_TIMELINE,
-      title: "Checkout slow",
-    });
+  test("a person who declared it is handed on, and so is that nobody did, and no impact start is none", async () => {
+    serve(INCIDENT_CASE, { timeline: REOPENED_TIMELINE });
     getItemMock.mockImplementation(() => {
-      const incident: Incident = INCIDENT_CASE.buildEvent(
-        "Checkout slow",
-      ) as Incident;
+      const incident: Incident = INCIDENT_CASE.buildEvent() as Incident;
       const user: UserModel = new UserModel();
       user.name = new Name("Maya Chen");
       incident.createdByUser = user;
       return Promise.resolve(incident);
     });
 
-    const view: RenderResult = INCIDENT_CASE.renderPage();
+    INCIDENT_CASE.renderPage();
     await waitForPage();
 
-    let declared: Element = screen.getByRole("group", {
-      name: INCIDENT_CASE.statBarName,
-    }).children[0]!;
+    let header: ChangeStateProps = latestProps<ChangeStateProps>(
+      INCIDENT_CASE.changeStateKey,
+    );
 
-    expect(declared).toHaveTextContent("By Maya Chen");
-    expect(declared).not.toHaveTextContent("after impact began");
+    expect(header.openedBy?.user?.name?.toString()).toBe("Maya Chen");
+    expect(header.impactStartedAt).toBeUndefined();
 
     getItemMock.mockImplementation(() => {
-      const incident: Incident = INCIDENT_CASE.buildEvent(
-        "Checkout slow",
-      ) as Incident;
+      const incident: Incident = INCIDENT_CASE.buildEvent() as Incident;
       incident.isCreatedAutomatically = true;
       return Promise.resolve(incident);
     });
@@ -3155,18 +3130,15 @@ describe("incident-only behaviour", () => {
     });
 
     await waitFor(() => {
-      declared = screen.getByRole("group", {
-        name: INCIDENT_CASE.statBarName,
-      }).children[0]!;
-      expect(declared).toHaveTextContent("Automatically");
+      header = latestProps<ChangeStateProps>(INCIDENT_CASE.changeStateKey);
+      expect(header.openedBy?.isCreatedAutomatically).toBe(true);
     });
-    view.unmount();
+    expect(header.openedBy?.user).toBeUndefined();
   });
 
   test("names the commander from what the roles card reads, and follows a change made in it", async () => {
     serve(INCIDENT_CASE, {
       timeline: REOPENED_TIMELINE,
-      title: "Checkout slow",
     });
 
     INCIDENT_CASE.renderPage();
@@ -3219,7 +3191,6 @@ describe("incident-only behaviour", () => {
   test("offers Assign while the incident is open, and only says Not assigned once it is resolved", async () => {
     serve(INCIDENT_CASE, {
       timeline: REOPENED_TIMELINE,
-      title: "Checkout slow",
     });
 
     INCIDENT_CASE.renderPage();
@@ -3302,7 +3273,6 @@ describe("incident-only behaviour", () => {
 
     serve(INCIDENT_CASE, {
       timeline: [...REOPENED_TIMELINE, [RESOLVED_STATE_ID, 100]],
-      title: "Checkout slow",
     });
 
     act(() => {
@@ -3321,7 +3291,6 @@ describe("incident-only behaviour", () => {
   test("a project without a primary role names no commander", async () => {
     serve(INCIDENT_CASE, {
       timeline: REOPENED_TIMELINE,
-      title: "Checkout slow",
     });
 
     INCIDENT_CASE.renderPage();
@@ -3346,7 +3315,6 @@ describe("incident-only behaviour", () => {
   test("a refused Assign names nobody, and the roles card and the feed are not read again", async () => {
     serve(INCIDENT_CASE, {
       timeline: REOPENED_TIMELINE,
-      title: "Checkout slow",
     });
     createMock.mockRejectedValue(new Error("This user already has this role."));
     jest
@@ -3387,7 +3355,6 @@ describe("incident-only behaviour", () => {
   test("a reader who may not give a role is offered no Assign", async () => {
     serve(INCIDENT_CASE, {
       timeline: REOPENED_TIMELINE,
-      title: "Checkout slow",
     });
     currentPermissions = [Permission.IncidentViewer];
 
@@ -3407,7 +3374,6 @@ describe("incident-only behaviour", () => {
   test("the commander comes first, then the owners, then the monitors", async () => {
     serve(INCIDENT_CASE, {
       timeline: REOPENED_TIMELINE,
-      title: "Checkout slow",
     });
     ownersAnswer = [
       ownerTeam("Checkout SRE", "ffffffff-ffff-4fff-8fff-fffffffffff1"),
@@ -3441,7 +3407,6 @@ describe("incident-only behaviour", () => {
   test("the Affected Resources card shows the status the incident holds its monitors in, once it has monitors", async () => {
     serve(INCIDENT_CASE, {
       timeline: REOPENED_TIMELINE,
-      title: "Checkout slow",
     });
 
     INCIDENT_CASE.renderPage();
@@ -3482,7 +3447,6 @@ describe("incident-only behaviour", () => {
   test("the header lists affected monitors as links, with a count past two", async () => {
     serve(INCIDENT_CASE, {
       timeline: REOPENED_TIMELINE,
-      title: "Checkout slow",
     });
 
     INCIDENT_CASE.renderPage();
@@ -3564,7 +3528,6 @@ describe("incident-only behaviour", () => {
   test("an incident with no monitors gets no monitor fact", async () => {
     serve(INCIDENT_CASE, {
       timeline: REOPENED_TIMELINE,
-      title: "Checkout slow",
     });
 
     INCIDENT_CASE.renderPage();
@@ -3579,10 +3542,54 @@ describe("incident-only behaviour", () => {
     expect(factLabelsOf(INCIDENT_CASE)).not.toContain("Monitors");
   });
 
+  test("the header says how many alerts are linked, as a link to them, and nothing while none is", async () => {
+    let linkedAlertCount: number = 0;
+    serve(INCIDENT_CASE, {
+      timeline: REOPENED_TIMELINE,
+    });
+    getItemMock.mockImplementation(() => {
+      const incident: Incident = INCIDENT_CASE.buildEvent() as Incident;
+      incident.linkedAlertCount = linkedAlertCount;
+      return Promise.resolve(incident);
+    });
+
+    INCIDENT_CASE.renderPage();
+    await waitForPage();
+
+    expect(factLabelsOf(INCIDENT_CASE)).not.toContain("Linked Alerts");
+
+    // Each read of the page brings the count as it is by then.
+    for (const { count, words } of [
+      { count: 1, words: "1 alert" },
+      { count: 3, words: "3 alerts" },
+    ]) {
+      linkedAlertCount = count;
+      await act(async (): Promise<void> => {
+        await latestProps<ChangeStateProps>(
+          INCIDENT_CASE.changeStateKey,
+        ).onActionComplete();
+      });
+
+      const linked: EventStatusFact | undefined = factsOf(INCIDENT_CASE).find(
+        (fact: EventStatusFact): boolean => {
+          return fact.label === "Linked Alerts";
+        },
+      );
+      const drawn: ReturnType<typeof render> = render(<>{linked!.value}</>);
+      expect(drawn.container).toHaveTextContent(words);
+      expect(
+        within(drawn.container).getByRole("link", { name: words }),
+      ).toHaveAttribute(
+        "href",
+        expect.stringContaining(`/incidents/${EVENT_ID}/alerts`),
+      );
+      drawn.unmount();
+    }
+  });
+
   test("a role change refreshes only the feed", async () => {
     serve(INCIDENT_CASE, {
       timeline: REOPENED_TIMELINE,
-      title: "Checkout slow",
     });
 
     INCIDENT_CASE.renderPage();
@@ -3609,7 +3616,6 @@ describe("incident-only behaviour", () => {
   test("resending subscriber notifications re-reads only the details card", async () => {
     serve(INCIDENT_CASE, {
       timeline: REOPENED_TIMELINE,
-      title: "Checkout slow",
     });
 
     INCIDENT_CASE.renderPage();
@@ -3664,7 +3670,6 @@ describe("incident-only behaviour", () => {
   test("resending to every status page asks the server to, and re-reads only the details card", async () => {
     serve(INCIDENT_CASE, {
       timeline: REOPENED_TIMELINE,
-      title: "Checkout slow",
     });
     createOrUpdateMock.mockResolvedValue({});
 
@@ -3720,7 +3725,6 @@ describe("incident-only behaviour", () => {
   test("offers Resend after a success, confirmed with who this incident reaches now", async () => {
     serve(INCIDENT_CASE, {
       timeline: REOPENED_TIMELINE,
-      title: "Checkout slow",
     });
 
     INCIDENT_CASE.renderPage();
@@ -3782,7 +3786,6 @@ describe("incident-only behaviour", () => {
   test("Retry's confirmation shows who Retry reaches: without the pages already sent it in full", async () => {
     serve(INCIDENT_CASE, {
       timeline: REOPENED_TIMELINE,
-      title: "Checkout slow",
     });
 
     INCIDENT_CASE.renderPage();
@@ -3823,7 +3826,6 @@ describe("incident-only behaviour", () => {
       currentPermissions = permissions;
       serve(INCIDENT_CASE, {
         timeline: REOPENED_TIMELINE,
-        title: "Checkout slow",
       });
 
       INCIDENT_CASE.renderPage();
@@ -3853,7 +3855,6 @@ describe("incident-only behaviour", () => {
       currentPermissions = permissions;
       serve(INCIDENT_CASE, {
         timeline: REOPENED_TIMELINE,
-        title: "Checkout slow",
       });
 
       INCIDENT_CASE.renderPage();
@@ -3910,7 +3911,6 @@ describe("incident-only behaviour", () => {
   test("a failed resend shows under the notification status, not as a refresh failure", async () => {
     serve(INCIDENT_CASE, {
       timeline: REOPENED_TIMELINE,
-      title: "Checkout slow",
     });
 
     INCIDENT_CASE.renderPage();
@@ -3942,7 +3942,6 @@ describe("incident-only behaviour", () => {
   test("a successful page refresh keeps the resend error, and a successful resend clears it", async () => {
     serve(INCIDENT_CASE, {
       timeline: REOPENED_TIMELINE,
-      title: "Checkout slow",
     });
 
     INCIDENT_CASE.renderPage();
@@ -3990,7 +3989,6 @@ describe("incident-only behaviour", () => {
   test("a failed resend belongs to its incident and is not shown on the next one", async () => {
     serve(INCIDENT_CASE, {
       timeline: REOPENED_TIMELINE,
-      title: "Checkout slow",
     });
 
     const view: RenderResult = INCIDENT_CASE.renderPage();
@@ -4034,7 +4032,6 @@ describe("incident-only behaviour", () => {
   test("header facts reported for the previous incident never show on the next", async () => {
     serve(INCIDENT_CASE, {
       timeline: REOPENED_TIMELINE,
-      title: "Checkout slow",
     });
 
     const view: RenderResult = INCIDENT_CASE.renderPage();
@@ -4067,7 +4064,7 @@ describe("incident-only behaviour", () => {
     getItemMock.mockImplementation((...args: Array<unknown>) => {
       return itemRequestId(args) === OTHER_EVENT_ID
         ? otherItem.promise
-        : Promise.resolve(INCIDENT_CASE.buildEvent("Checkout slow"));
+        : Promise.resolve(INCIDENT_CASE.buildEvent());
     });
 
     currentEventId = OTHER_EVENT_ID;
@@ -4081,13 +4078,11 @@ describe("incident-only behaviour", () => {
     });
 
     await act(async () => {
-      otherItem.resolve(INCIDENT_CASE.buildEvent("Payments failing"));
+      otherItem.resolve(INCIDENT_CASE.buildEvent("Major"));
     });
 
     await waitFor(() => {
-      expect(
-        latestProps<ChangeStateProps>(INCIDENT_CASE.changeStateKey).title,
-      ).toBe("Payments failing");
+      expect(severityInHeader(INCIDENT_CASE)).toBe("Major");
     });
 
     // Every header render for the new incident carried only its own facts.
@@ -4130,7 +4125,6 @@ describe("incident-only behaviour", () => {
   test("the Affected Resources card reads the incident's monitors and lists them under Monitors", async () => {
     serve(INCIDENT_CASE, {
       timeline: REOPENED_TIMELINE,
-      title: "Checkout slow",
     });
 
     INCIDENT_CASE.renderPage();
@@ -4161,7 +4155,7 @@ describe("incident-only behaviour", () => {
 
 describe("alert-only behaviour", () => {
   test("the header shows the monitor and episode once the details card has read them", async () => {
-    serve(ALERT_CASE, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+    serve(ALERT_CASE, { timeline: REOPENED_TIMELINE });
 
     ALERT_CASE.renderPage();
     await waitForPage();
@@ -4212,7 +4206,7 @@ describe("alert-only behaviour", () => {
   });
 
   test("an alert outside any episode gets no episode fact", async () => {
-    serve(ALERT_CASE, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+    serve(ALERT_CASE, { timeline: REOPENED_TIMELINE });
 
     ALERT_CASE.renderPage();
     await waitForPage();
@@ -4226,7 +4220,7 @@ describe("alert-only behaviour", () => {
   });
 
   test("names its owners first, before its monitor and episode, and no commander: alerts have no roles", async () => {
-    serve(ALERT_CASE, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+    serve(ALERT_CASE, { timeline: REOPENED_TIMELINE });
     ownersAnswer = [
       ownerTeam("Payments", "ffffffff-ffff-4fff-8fff-fffffffffff3"),
     ];
@@ -4249,10 +4243,10 @@ describe("alert-only behaviour", () => {
     expect(screen.queryByTestId("stub-Roles")).toBeNull();
   });
 
-  test("the Created tile says who raised it, read with the alert's own row", async () => {
-    serve(ALERT_CASE, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+  test("hands the header who raised it, read with the alert's own row", async () => {
+    serve(ALERT_CASE, { timeline: REOPENED_TIMELINE });
     getItemMock.mockImplementation(() => {
-      const alert: Alert = ALERT_CASE.buildEvent("Checkout slow") as Alert;
+      const alert: Alert = ALERT_CASE.buildEvent() as Alert;
       const probe: Probe = new Probe();
       probe.name = "Probe EU";
       alert.createdByProbe = probe;
@@ -4262,34 +4256,101 @@ describe("alert-only behaviour", () => {
     ALERT_CASE.renderPage();
     await waitForPage();
 
-    const created: Element = screen.getByRole("group", {
-      name: ALERT_CASE.statBarName,
-    }).children[0]!;
-
-    expect(created).toHaveTextContent("Created");
-    expect(created).toHaveTextContent("By Probe EU");
+    expect(
+      latestProps<ChangeStateProps>(ALERT_CASE.changeStateKey).openedBy?.probe
+        ?.name,
+    ).toBe("Probe EU");
   });
 
-  test("the episode row never selects columns a relation query cannot read", async () => {
-    serve(ALERT_CASE, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+  test("the read behind the header's monitor and episode never selects columns a relation query cannot read", async () => {
+    serve(ALERT_CASE, { timeline: REOPENED_TIMELINE });
 
     ALERT_CASE.renderPage();
     await waitForPage();
 
-    const episodeField: DetailFieldProps | undefined =
-      latestProps<CardModelDetailProps>(
-        "CardModelDetail:Alert Details",
-      ).modelDetailProps.fields.find((field: DetailFieldProps) => {
-        return field.title === "Episode";
+    expect(
+      (
+        latestProps<CardModelDetailProps>("CardModelDetail:Alert Details")
+          .modelDetailProps as unknown as {
+          selectMoreFields: Record<string, unknown>;
+        }
+      ).selectMoreFields,
+    ).toEqual(
+      expect.objectContaining({
+        monitor: { name: true, _id: true },
+        alertEpisode: { title: true, _id: true },
+        // Set though the episode does not come back: a private one.
+        alertEpisodeId: true,
+      }),
+    );
+  });
+
+  test("an alert in an episode the reader may not see says so, and names nothing of it", async () => {
+    serve(ALERT_CASE, { timeline: REOPENED_TIMELINE });
+
+    ALERT_CASE.renderPage();
+    await waitForPage();
+
+    const alert: Alert = new Alert();
+    alert.alertEpisodeId = new ObjectID("cccccccc-cccc-4ccc-8ccc-ccccccccccc1");
+
+    act(() => {
+      latestProps<CardModelDetailProps>("CardModelDetail:Alert Details")
+        .modelDetailProps.onItemLoaded!(alert);
+    });
+
+    expect(factLabelsOf(ALERT_CASE)).toEqual(["Episode"]);
+    expect(factNamed(ALERT_CASE, "Episode")?.value).toBe(
+      "In a private episode",
+    );
+  });
+
+  /*
+   * With two columns the monitor leads Affected Resources, beside the feed
+   * and in sight with the header: said in both places it was said twice.
+   */
+  test("beside its Affected Resources the header leaves the monitor to that card, and names it where the card is far below", async () => {
+    const widthBefore: number = window.innerWidth;
+    const resizeTo: (width: number) => void = (width: number): void => {
+      act(() => {
+        window.innerWidth = width;
+        window.dispatchEvent(new Event("resize"));
+      });
+    };
+
+    try {
+      window.innerWidth = 1280;
+      serve(ALERT_CASE, { timeline: REOPENED_TIMELINE });
+
+      ALERT_CASE.renderPage();
+      await waitForPage();
+
+      const alert: Alert = new Alert();
+      alert.monitor = namedMonitor("checkout-api");
+      const episode: AlertEpisode = new AlertEpisode();
+      episode.id = new ObjectID("cccccccc-cccc-4ccc-8ccc-ccccccccccc1");
+      episode.title = "Checkout errors across regions";
+      alert.alertEpisode = episode;
+
+      act(() => {
+        latestProps<CardModelDetailProps>("CardModelDetail:Alert Details")
+          .modelDetailProps.onItemLoaded!(alert);
       });
 
-    expect(episodeField?.field).toEqual({
-      alertEpisode: { title: true, _id: true },
-    });
+      expect(factLabelsOf(ALERT_CASE)).toEqual(["Episode"]);
+
+      resizeTo(1279);
+      expect(factLabelsOf(ALERT_CASE)).toEqual(["Monitor", "Episode"]);
+
+      resizeTo(1280);
+      expect(factLabelsOf(ALERT_CASE)).toEqual(["Episode"]);
+    } finally {
+      window.innerWidth = widthBefore;
+    }
   });
 
   test("the monitor and episode reported for the previous alert never show on the next", async () => {
-    serve(ALERT_CASE, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+    serve(ALERT_CASE, { timeline: REOPENED_TIMELINE });
 
     const view: RenderResult = ALERT_CASE.renderPage();
     await waitForPage();
@@ -4321,7 +4382,7 @@ describe("alert-only behaviour", () => {
     getItemMock.mockImplementation((...args: Array<unknown>) => {
       return itemRequestId(args) === OTHER_EVENT_ID
         ? otherItem.promise
-        : Promise.resolve(ALERT_CASE.buildEvent("Checkout slow"));
+        : Promise.resolve(ALERT_CASE.buildEvent());
     });
 
     currentEventId = OTHER_EVENT_ID;
@@ -4334,13 +4395,11 @@ describe("alert-only behaviour", () => {
     });
 
     await act(async () => {
-      otherItem.resolve(ALERT_CASE.buildEvent("Payments failing"));
+      otherItem.resolve(ALERT_CASE.buildEvent("Major"));
     });
 
     await waitFor(() => {
-      expect(
-        latestProps<ChangeStateProps>(ALERT_CASE.changeStateKey).title,
-      ).toBe("Payments failing");
+      expect(severityInHeader(ALERT_CASE)).toBe("Major");
     });
 
     for (const props of propsHistory<
@@ -4370,7 +4429,6 @@ describe("alert-only behaviour", () => {
     beforeEach(async () => {
       serve(ALERT_CASE, {
         timeline: REOPENED_TIMELINE,
-        title: "Checkout slow",
       });
 
       ALERT_CASE.renderPage();
@@ -4422,30 +4480,53 @@ describe("alert-only behaviour", () => {
       ).toBeNull();
     });
 
-    test("omits the monitor from Affected Resources when a concrete resource like an SLO is linked", () => {
-      const alert: Alert = new Alert();
-      alert.monitor = namedMonitor("Developer portal");
-      alert.serviceLevelObjectives = [namedSlo("Checkout availability")];
+    // The monitor is what raised the alert, and the first thing looked for.
+    test.each([
+      [
+        "a service",
+        (alert: Alert): void => {
+          alert.services = [namedService("Checkout")];
+        },
+        "Services",
+        "Checkout",
+      ],
+      [
+        "an SLO",
+        (alert: Alert): void => {
+          alert.serviceLevelObjectives = [namedSlo("Checkout availability")];
+        },
+        "SLOs",
+        "Checkout availability",
+      ],
+    ])(
+      "lists the monitor first, and %s after it",
+      (
+        _linked: string,
+        link: (alert: Alert) => void,
+        heading: string,
+        name: string,
+      ) => {
+        const alert: Alert = new Alert();
+        alert.monitor = namedMonitor("Developer portal");
+        link(alert);
 
-      const view: RenderResult = renderResourcesDisplay(alert);
-      const grid: HTMLElement = within(view.container).getByTestId(
-        "affected-resources-grid",
-      );
-      const categories: Array<HTMLElement> = Array.from(
-        grid.children,
-      ) as Array<HTMLElement>;
+        const view: RenderResult = renderResourcesDisplay(alert);
+        const grid: HTMLElement = within(view.container).getByTestId(
+          "affected-resources-grid",
+        );
+        const categories: Array<HTMLElement> = Array.from(
+          grid.children,
+        ) as Array<HTMLElement>;
 
-      expect(categories).toHaveLength(1);
-      expect(within(categories[0]!).getByText("SLOs")).toBeVisible();
-      expect(
-        within(categories[0]!).getByText("Checkout availability"),
-      ).toBeVisible();
-      expect(within(grid).queryByText("Monitors")).toBeNull();
-      expect(within(grid).queryByTestId("monitor-element")).toBeNull();
-      expect(
-        within(view.container).queryByTestId("affected-resources-summary"),
-      ).toBeNull();
-    });
+        expect(categories).toHaveLength(2);
+        expect(within(categories[0]!).getByText("Monitors")).toBeVisible();
+        expect(
+          within(categories[0]!).getByText("Developer portal"),
+        ).toBeVisible();
+        expect(within(categories[1]!).getByText(heading)).toBeVisible();
+        expect(within(categories[1]!).getByText(name)).toBeVisible();
+      },
+    );
 
     test("an alert with no monitor and nothing else is still 'No resources affected.'", () => {
       const view: RenderResult = renderResourcesDisplay(new Alert());
@@ -4590,11 +4671,10 @@ describe("alert-only behaviour", () => {
     const serveAlert: ServeAlertFunction = (served: ServedAlert): void => {
       serve(ALERT_CASE, {
         timeline: REOPENED_TIMELINE,
-        title: "Checkout slow",
       });
 
       getItemMock.mockImplementation(() => {
-        const alert: Alert = ALERT_CASE.buildEvent("Checkout slow") as Alert;
+        const alert: Alert = ALERT_CASE.buildEvent() as Alert;
         alert.isCreatedAutomatically = served.isCreatedAutomatically;
 
         if (served.monitorId) {
@@ -4796,11 +4876,10 @@ describe("alert-only behaviour", () => {
 
       serve(ALERT_CASE, {
         timeline: REOPENED_TIMELINE,
-        title: "Checkout slow",
       });
 
       getItemMock.mockImplementation(() => {
-        const alert: Alert = ALERT_CASE.buildEvent("Checkout slow") as Alert;
+        const alert: Alert = ALERT_CASE.buildEvent() as Alert;
         alert.isCreatedAutomatically = options.isCreatedAutomatically;
 
         if (hasMonitor) {
@@ -5111,7 +5190,7 @@ describe.each([
     };
 
     test("opening the page mounts the header's own read of the AI status, and nothing else of the hidden tabs - not the AI card", async () => {
-      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+      serve(pageCase, { timeline: REOPENED_TIMELINE });
 
       pageCase.renderPage();
 
@@ -5136,7 +5215,7 @@ describe.each([
     });
 
     test("each tab's cards mount when it is first opened, and stay mounted, without reading again, as the reader moves between tabs", async () => {
-      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+      serve(pageCase, { timeline: REOPENED_TIMELINE });
 
       pageCase.renderPage();
 
@@ -5187,7 +5266,7 @@ describe.each([
     });
 
     test("a page opened on Telemetry & AI draws the AI card at once", async () => {
-      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+      serve(pageCase, { timeline: REOPENED_TIMELINE });
       // A link straight to the tab, or a refresh on it.
       window.history.replaceState(null, "", "/?tab=telemetry-ai");
 

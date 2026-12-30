@@ -16,67 +16,79 @@ jest.mock("react-i18next", () => {
   };
 });
 
-import EventStatusPanel, {
-  EventStateItem,
-} from "../../../../App/FeatureSet/Dashboard/src/Components/EventView/EventStatusPanel";
+import EventStatusPanel from "../../../../App/FeatureSet/Dashboard/src/Components/EventView/EventStatusPanel";
 import { getEventHeaderStateActions } from "../../../../App/FeatureSet/Dashboard/src/Components/EventView/EventHeaderStateActions";
+import { getEventHeaderStates } from "../../../../App/FeatureSet/Dashboard/src/Components/EventView/EventHeaderStates";
 import { EventStateKind } from "../../../../App/FeatureSet/Dashboard/src/Components/EventView/EventStateKinds";
 import { EventStateLike } from "../../../../App/FeatureSet/Dashboard/src/Components/EventView/EventStateMoves";
+import { EventStateEntry } from "../../../../App/FeatureSet/Dashboard/src/Utils/EventStateSteps";
 import Color from "../../../Types/Color";
 import { createTranslator } from "../../../Types/Translator";
 import { StateListType } from "../../../Utils/StateOrder";
 
 /*
  * The header of an incident, an alert, an episode or a maintenance event
- * draws the project's states as a rail and offers the ones after the
+ * draws the project's states as a strip and offers the ones after the
  * current one: the next as its main button, the rest in that button's menu.
- * An archived state (Common/Utils/ArchivableValues) is shown only while the
- * record is in it - the header still says where it is - and is never offered
- * as a state to move to: the server would refuse it.
+ * An archived state (Common/Utils/ArchivableValues) is drawn only on a
+ * record that is or was in it - the strip still says where it is and how it
+ * got there - and is never offered as a state to move to: the server would
+ * refuse it. Every page hands the header its states by getEventHeaderStates.
  */
 
-const STATES: Array<EventStateItem> = [
+interface ProjectState extends EventStateLike {
+  color: Color;
+}
+
+const STATES: Array<ProjectState> = [
   {
-    id: "identified",
+    _id: "identified",
     name: "Identified",
     color: new Color("#ef4444"),
     order: 1,
   },
   {
-    id: "monitoring",
+    _id: "monitoring",
     name: "Monitoring fix",
     color: new Color("#8b5cf6"),
     order: 2,
     isArchived: true,
   },
   {
-    id: "mitigated",
+    _id: "mitigated",
     name: "Mitigated",
     color: new Color("#0ea5e9"),
     order: 3,
   },
-  { id: "resolved", name: "Resolved", color: new Color("#10b981"), order: 4 },
+  { _id: "resolved", name: "Resolved", color: new Color("#10b981"), order: 4 },
 ];
 
-const renderPanel: (currentStateId: string) => void = (
+const renderPanel: (
   currentStateId: string,
+  beenIn?: Array<EventStateEntry>,
+) => void = (
+  currentStateId: string,
+  beenIn: Array<EventStateEntry> = [],
 ): void => {
   render(
     <EventStatusPanel
       stateList={StateListType.IncidentState}
-      states={STATES}
+      states={getEventHeaderStates({
+        states: STATES,
+        labels: null,
+        currentStateId: currentStateId,
+        timeline: beenIn,
+      })}
+      progress={{
+        entries: beenIn,
+        startWords: "declared",
+        startedAt: beenIn[0]?.startsAt,
+      }}
       identifier="INC-42"
       currentStateId={currentStateId}
       actions={getEventHeaderStateActions({
         kind: EventStateKind.Incident,
-        states: STATES.map((state: EventStateItem): EventStateLike => {
-          return {
-            _id: state.id,
-            name: state.name,
-            order: state.order,
-            isArchived: state.isArchived,
-          };
-        }),
+        states: STATES,
         currentStateId: currentStateId,
         translator: createTranslator(undefined, "en"),
         labels: null,
@@ -138,6 +150,30 @@ describe("an archived state in a record's header", () => {
     renderPanel("monitoring");
 
     expect(screen.getAllByText("Monitoring fix").length).toBeGreaterThan(0);
+    expect(offeredStates()).toEqual(["Mark as Mitigated", "Resolved"]);
+  });
+
+  // Archived last week, it was still where somebody took this incident on.
+  test("is drawn with its time on a record that has been in it, and still not offered", () => {
+    renderPanel("identified", [
+      {
+        stateId: "monitoring",
+        startsAt: new Date("2026-09-14T18:02:00.000Z"),
+      },
+      {
+        stateId: "identified",
+        startsAt: new Date("2026-09-14T18:30:00.000Z"),
+      },
+    ]);
+
+    const step: HTMLElement | null = screen
+      .getByText("Monitoring fix")
+      .closest("li");
+
+    expect(step?.querySelector("time")).toHaveAttribute(
+      "datetime",
+      "2026-09-14T18:02:00.000Z",
+    );
     expect(offeredStates()).toEqual(["Mark as Mitigated", "Resolved"]);
   });
 });

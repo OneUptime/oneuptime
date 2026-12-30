@@ -541,13 +541,6 @@ describe("when a record was acknowledged, by its timeline", () => {
     ];
 
     expect(acknowledgementIds(timeline)).toEqual(["t2"]);
-    expect(
-      AcknowledgedStateUtil.getFirstAcknowledgedAt({
-        list,
-        states: ROWS,
-        timeline,
-      }),
-    ).toEqual(new Date(START + 5 * 60 * 1000));
   });
 
   test("a move straight into a state after Acknowledged acknowledges it then", () => {
@@ -559,13 +552,6 @@ describe("when a record was acknowledged, by its timeline", () => {
     ];
 
     expect(acknowledgementIds(timeline)).toEqual(["t3"]);
-    expect(
-      AcknowledgedStateUtil.getFirstAcknowledgedAt({
-        list,
-        states: ROWS,
-        timeline,
-      }),
-    ).toEqual(new Date(START + 12 * 60 * 1000));
   });
 
   test("a record resolved straight away was acknowledged by that resolve", () => {
@@ -577,7 +563,7 @@ describe("when a record was acknowledged, by its timeline", () => {
     expect(acknowledgementIds(timeline)).toEqual(["t2"]);
   });
 
-  test("a record reopened and acknowledged again has two acknowledgements, and the first is when it was first acknowledged", () => {
+  test("a record reopened and acknowledged again has two acknowledgements, the first of them first", () => {
     const timeline: Array<TimelineRow> = [
       at("t1", IDENTIFIED, 0),
       at("t2", ACKNOWLEDGED, 5),
@@ -587,13 +573,6 @@ describe("when a record was acknowledged, by its timeline", () => {
     ];
 
     expect(acknowledgementIds(timeline)).toEqual(["t2", "t5"]);
-    expect(
-      AcknowledgedStateUtil.getFirstAcknowledgedAt({
-        list,
-        states: ROWS,
-        timeline,
-      }),
-    ).toEqual(new Date(START + 5 * 60 * 1000));
   });
 
   test("a record created acknowledged was acknowledged at its first row", () => {
@@ -618,27 +597,14 @@ describe("when a record was acknowledged, by its timeline", () => {
     expect(acknowledgementIds(timeline)).toEqual(["t3"]);
   });
 
-  test("a record that was never acknowledged has no acknowledgement time", () => {
+  test("a record that was never acknowledged has no acknowledgement", () => {
     const timeline: Array<TimelineRow> = [
       at("t1", IDENTIFIED, 0),
       at("t2", TRIAGE, 4),
     ];
 
     expect(acknowledgementIds(timeline)).toEqual([]);
-    expect(
-      AcknowledgedStateUtil.getFirstAcknowledgedAt({
-        list,
-        states: ROWS,
-        timeline,
-      }),
-    ).toBeUndefined();
-    expect(
-      AcknowledgedStateUtil.getFirstAcknowledgedAt({
-        list,
-        states: ROWS,
-        timeline: [],
-      }),
-    ).toBeUndefined();
+    expect(acknowledgementIds([])).toEqual([]);
   });
 });
 

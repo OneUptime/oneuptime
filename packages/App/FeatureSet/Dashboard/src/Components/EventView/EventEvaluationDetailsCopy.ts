@@ -20,8 +20,8 @@ import { translationKey } from "Common/Types/Translator";
  * evidence that takes room - the values a JavaScript expression read, the
  * excerpt of the response, the filters that did not match - and the check
  * itself: the request, when it ran, from which probe and what came back
- * (the stat bar above already says when the record was declared and by
- * which probe, so they are not repeated before they are asked for).
+ * (the header already says when the record was declared and by which
+ * probe, so they are not repeated before they are asked for).
  */
 
 export const EVALUATION_DETAILS_HEADING: string =
@@ -433,7 +433,7 @@ export const getRequestText: (
  * Whether Show details has anything to add to what the folded section
  * says. When a check was made of nothing the section reads - a Logs
  * monitor's count, say - all it could add is when the check ran, which the
- * stat bar's Declared tile already says: then the section has no toggle.
+ * header already says of the first state: then the section has no toggle.
  */
 export const hasDetailsToShow: (
   details: MonitorEvaluationDetails,

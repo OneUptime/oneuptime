@@ -18,16 +18,16 @@ import { I18nextProvider } from "react-i18next";
  * PERSIAN PAGE (#6866, #6471).
  *
  * The sidebar card (AffectedResourcesDisplay) lists what an incident or an
- * alert is about under each kind's heading: one name to a row, cut short
- * with "..." where the sidebar ends. Each row's box laid the link's bare
- * name out as a block that truncates ([&_span.flex]:block truncate) - a
- * line of the page's - so on a Persian page an English monitor's name too
- * long for the sidebar was cut at its start, "...Utilization on
- * AllNodesInEuWest1", the "..." where the name begins.
+ * alert is about under each kind's heading: one name to a row, on two lines
+ * at most, cut short with "..." after them. Each row's box laid the link's
+ * bare name out as a line of the page's, so on a Persian page an English
+ * monitor's name too long for the sidebar was cut at its start,
+ * "...Utilization on AllNodesInEuWest1", the "..." where the name begins.
  *
- * A row that draws a name alone is a line that reads the way the name does
- * now (IsolatedLine): its "..." at the name's own end, and a short one still
- * starting where the page's lines do. A service's row draws its colour
+ * A row that draws a name alone reads the way the name does now
+ * (IsolatedLine): each of its lines from its own start, its "..." at the
+ * name's own end, and a short one still starting where the page's lines do:
+ * a box as wide as its words. A service's row draws its colour
  * before its name, whose own line already reads its way (ServiceElement):
  * it keeps the page's way, so the colour stays at the line's start. Either
  * way the whole row is still the link's click area, with its focus ring
@@ -61,6 +61,7 @@ jest.mock(
 import AffectedResourcesDisplay, {
   AFFECTED_RESOURCE_ITEM_CLASS_NAME,
   AFFECTED_RESOURCE_ITEM_TEST_ID,
+  AFFECTED_RESOURCE_NAME_CLASS_NAME,
   ComponentProps as AffectedResources,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/AffectedResources/AffectedResourcesDisplay";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
@@ -82,7 +83,7 @@ import NetworkSite from "../../../Models/DatabaseModels/NetworkSite";
 import Service from "../../../Models/DatabaseModels/Service";
 import ServiceLevelObjective from "../../../Models/DatabaseModels/ServiceLevelObjective";
 import Color from "../../../Types/Color";
-import { LINE_ALIGNED_AS_THE_PAGE_CLASS_NAME } from "../../../UI/Utils/LineDirection";
+import { CLAMPED_LINES_ALIGNED_AS_THE_PAGE_CLASS_NAME } from "../../../UI/Utils/LineDirection";
 import { PROJECT_ID, goTo } from "./SideMenuHarness";
 
 const ENGLISH_MONITOR: string =
@@ -237,7 +238,7 @@ const itemNaming: (name: string) => HTMLElement = (
 
 describe("a name drawn alone, on an Arabic or Persian page", () => {
   test.each(RIGHT_TO_LEFT_LANGUAGES)(
-    "%s: an English monitor's row reads left to right, lined up as the page's lines, cut at its own end",
+    "%s: an English monitor's row reads left to right, as wide as its words, cut at its own end",
     (language: string) => {
       drawCard(language, {
         monitors: [named(new Monitor(), ENGLISH_MONITOR)],
@@ -247,14 +248,13 @@ describe("a name drawn alone, on an Arabic or Persian page", () => {
 
       expect(item).toHaveAttribute("dir", "ltr");
       expect(item.getAttribute("class")).toBe(
-        `${AFFECTED_RESOURCE_ITEM_CLASS_NAME} ${LINE_ALIGNED_AS_THE_PAGE_CLASS_NAME}`,
+        `${AFFECTED_RESOURCE_ITEM_CLASS_NAME} ${CLAMPED_LINES_ALIGNED_AS_THE_PAGE_CLASS_NAME}`,
       );
       expect(item).toHaveAttribute("title", ENGLISH_MONITOR);
 
       /*
-       * The link's bare name, which the row lays out as a block that
-       * truncates ([&_span.flex]:block truncate): inside the row's line, so
-       * its "..." is at the name's own end.
+       * The link's bare name, which the row lays out as words of its own
+       * line ([&_span.flex]:inline), so its "..." is at the name's own end.
        */
       const link: HTMLElement = within(item).getByRole("link");
       const bareName: Element | undefined = Array.from(link.children).find(
@@ -287,7 +287,9 @@ describe("a name drawn alone, on an Arabic or Persian page", () => {
         const item: HTMLElement = itemNaming(name);
 
         expect(item).toHaveAttribute("dir", "ltr");
-        expect(item).toHaveClass(LINE_ALIGNED_AS_THE_PAGE_CLASS_NAME);
+        expect(item).toHaveClass(
+          ...CLAMPED_LINES_ALIGNED_AS_THE_PAGE_CLASS_NAME.split(" "),
+        );
         expect(within(item).getByRole("link")).toBeInTheDocument();
       }
     },
@@ -371,7 +373,7 @@ describe("a service: its colour, then its name's own line", () => {
 
       expect(name).toHaveAttribute("dir", "ltr");
       expect(name.getAttribute("class")).toBe(
-        `min-w-0 truncate ${LINE_ALIGNED_AS_THE_PAGE_CLASS_NAME}`,
+        `${AFFECTED_RESOURCE_NAME_CLASS_NAME} ${CLAMPED_LINES_ALIGNED_AS_THE_PAGE_CLASS_NAME}`,
       );
 
       // The colour's box comes first in a row of the page's way.
@@ -393,7 +395,9 @@ describe("a service: its colour, then its name's own line", () => {
       );
 
       expect(name).not.toHaveAttribute("dir");
-      expect(name.getAttribute("class")).toBe("min-w-0 truncate");
+      expect(name.getAttribute("class")).toBe(
+        AFFECTED_RESOURCE_NAME_CLASS_NAME,
+      );
     },
   );
 });
@@ -423,14 +427,14 @@ describe("on an English page", () => {
     ).not.toHaveAttribute("dir");
   });
 
-  test("an Arabic monitor's row reads right to left, lined up as the page's lines", () => {
+  test("an Arabic monitor's row reads right to left, as wide as its words", () => {
     drawCard("en", { monitors: [named(new Monitor(), ARABIC_MONITOR)] });
 
     const item: HTMLElement = itemNaming(ARABIC_MONITOR);
 
     expect(item).toHaveAttribute("dir", "rtl");
     expect(item.getAttribute("class")).toBe(
-      `${AFFECTED_RESOURCE_ITEM_CLASS_NAME} ${LINE_ALIGNED_AS_THE_PAGE_CLASS_NAME}`,
+      `${AFFECTED_RESOURCE_ITEM_CLASS_NAME} ${CLAMPED_LINES_ALIGNED_AS_THE_PAGE_CLASS_NAME}`,
     );
   });
 });

@@ -118,7 +118,6 @@ const CREATED: string = "7f000000-0000-4000-8000-0000000000c1";
 const ACKNOWLEDGED: string = "7f000000-0000-4000-8000-0000000000c2";
 const RESOLVED: string = "7f000000-0000-4000-8000-0000000000c3";
 
-const TITLE: string = "Another Private Incident";
 const DESCRIPTION: string = "Sigh. Updated.";
 const START: Date = new Date("2026-10-28T16:00:00.000Z");
 
@@ -332,7 +331,6 @@ function renderPage(): void {
         <ChangeIncidentState
           incidentId={new ObjectID(INCIDENT_ID)}
           eventNumber="INC-17"
-          title={TITLE}
           eventStartsAt={START}
           onActionComplete={(): void => {}}
         />
@@ -412,7 +410,7 @@ function tooltipOf(wrapper: HTMLElement): string {
 
 async function renderLoaded(): Promise<void> {
   renderPage();
-  await screen.findByRole("heading", { level: 2, name: TITLE });
+  await screen.findByTestId("event-header");
   await screen.findByText(DESCRIPTION);
   await screen.findByText("Checkout API");
 }
@@ -495,9 +493,7 @@ describe("a private incident owned by a view-only team of the reader's (the main
     await renderLoaded();
 
     expect(screen.getByText(DESCRIPTION)).toBeInTheDocument();
-    expect(
-      screen.getByRole("heading", { level: 2, name: TITLE }),
-    ).toBeVisible();
+    expect(screen.getByTestId("event-header")).toBeVisible();
   });
 
   test("the layout asks once whether it is private, then who owns it and whether the reader does", async () => {
@@ -657,7 +653,7 @@ describe("while the page reads who owns the incident", () => {
 
     renderPage();
 
-    await screen.findByRole("heading", { level: 2, name: TITLE });
+    await screen.findByTestId("event-header");
     await screen.findByText(DESCRIPTION);
     await screen.findByText("Checkout API");
 

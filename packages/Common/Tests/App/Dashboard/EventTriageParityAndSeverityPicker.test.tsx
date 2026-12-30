@@ -204,7 +204,6 @@ describe("Inline Hero Severity Picker (#11992)", () => {
     const view: RenderResult = render(
       <EventStatusPanel
         identifier="INC-12"
-        title="Payments slow"
         stateList={StateListType.IncidentState}
         states={[{ id: "s1", name: "Investigating", color: Red, order: 1 }]}
         currentStateId="s1"
@@ -261,7 +260,6 @@ describe("Inline Hero Severity Picker (#11992)", () => {
     view.rerender(
       <EventStatusPanel
         identifier="INC-12"
-        title="Payments slow"
         stateList={StateListType.IncidentState}
         states={[{ id: "s1", name: "Investigating", color: Red, order: 1 }]}
         currentStateId="s1"

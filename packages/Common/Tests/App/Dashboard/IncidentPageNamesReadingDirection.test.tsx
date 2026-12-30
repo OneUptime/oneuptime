@@ -77,7 +77,6 @@ jest.mock(
 
 import {
   EVENT_PERSON_NAME_CLASS_NAME,
-  PersonFactValue,
   getCommanderFact,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/EventView/EventPeopleFacts";
 import EventFactLinks, {
@@ -178,11 +177,50 @@ const drawOn: (language: string, element: ReactElement) => HTMLElement = (
 const CLAMPED_CLASSES: Array<string> =
   CLAMPED_LINES_ALIGNED_AS_THE_PAGE_CLASS_NAME.split(" ");
 
-describe("the header's people: owners, a commander, who created it", () => {
+// The header's fact that names an incident's commanders, as it draws them.
+const commanders: (names: Array<string>) => ReactElement = (
+  names: Array<string>,
+): ReactElement => {
+  const fact: EventStatusFact | null = getCommanderFact({
+    holding: {
+      role: {
+        id: "role-1",
+        name: "Incident Commander",
+        isPrimaryRole: true,
+      },
+      members: names.map(
+        (
+          name: string,
+          index: number,
+        ): {
+          roleId: string;
+          userId: string;
+          name: string;
+          hasProfilePicture: boolean;
+        } => {
+          return {
+            roleId: "role-1",
+            userId: `0193c0de-6471-4aaa-8bbb-00000000000${index + 1}`,
+            name: name,
+            hasProfilePicture: false,
+          };
+        },
+      ),
+    },
+  });
+
+  return fact!.value as ReactElement;
+};
+
+/*
+ * Who opened a record and who moved it on stand under its states, on the
+ * header's strip: EventHeaderTypedLinesReadingDirection.
+ */
+describe("the header's people: owners and a commander", () => {
   test.each(RIGHT_TO_LEFT_LANGUAGES)(
     "%s: an English name wraps from its own start beside its avatar, as wide as its words",
     (language: string) => {
-      drawOn(language, <PersonFactValue name={ENGLISH_PERSON} />);
+      drawOn(language, commanders([ENGLISH_PERSON]));
 
       const name: HTMLElement = screen.getByTestId("event-person-name");
 
@@ -196,7 +234,7 @@ describe("the header's people: owners, a commander, who created it", () => {
       expect(name).not.toHaveClass(LINE_ALIGNED_AS_THE_PAGE_CLASS_NAME);
 
       // The avatar and the name are a row of the page's way.
-      const person: HTMLElement = screen.getByTestId("event-person-entry");
+      const person: HTMLElement = name.parentElement as HTMLElement;
 
       expect(person).not.toHaveAttribute("dir");
       expect(person.lastElementChild).toBe(name);
@@ -204,45 +242,9 @@ describe("the header's people: owners, a commander, who created it", () => {
   );
 
   test.each(RIGHT_TO_LEFT_LANGUAGES)(
-    "%s: an Arabic name is drawn as it was",
+    "%s: an Arabic name beside an English one is drawn as it was",
     (language: string) => {
-      drawOn(language, <PersonFactValue name={ARABIC_PERSON} />);
-
-      const name: HTMLElement = screen.getByTestId("event-person-name");
-
-      expect(name).not.toHaveAttribute("dir");
-      expect(name.getAttribute("class")).toBe(EVENT_PERSON_NAME_CLASS_NAME);
-    },
-  );
-
-  test.each(RIGHT_TO_LEFT_LANGUAGES)(
-    "%s: the commander's names read their own way too",
-    (language: string) => {
-      const fact: EventStatusFact | null = getCommanderFact({
-        holding: {
-          role: {
-            id: "role-1",
-            name: "Incident Commander",
-            isPrimaryRole: true,
-          },
-          members: [
-            {
-              roleId: "role-1",
-              userId: "0193c0de-6471-4aaa-8bbb-000000000001",
-              name: ENGLISH_PERSON,
-              hasProfilePicture: false,
-            },
-            {
-              roleId: "role-1",
-              userId: "0193c0de-6471-4aaa-8bbb-000000000002",
-              name: ARABIC_PERSON,
-              hasProfilePicture: false,
-            },
-          ],
-        },
-      });
-
-      drawOn(language, fact!.value as ReactElement);
+      drawOn(language, commanders([ENGLISH_PERSON, ARABIC_PERSON]));
 
       const [english, arabic] = screen.getAllByTestId("event-person-name");
 
@@ -251,17 +253,12 @@ describe("the header's people: owners, a commander, who created it", () => {
       expect(english).toHaveClass(...CLAMPED_CLASSES);
       expect(arabic!.textContent).toBe(ARABIC_PERSON);
       expect(arabic).not.toHaveAttribute("dir");
+      expect(arabic!.getAttribute("class")).toBe(EVENT_PERSON_NAME_CLASS_NAME);
     },
   );
 
   test("on an English page an English name is drawn as it was, an Arabic one reads right to left", () => {
-    drawOn(
-      "en",
-      <>
-        <PersonFactValue name={ENGLISH_PERSON} />
-        <PersonFactValue name={ARABIC_PERSON} />
-      </>,
-    );
+    drawOn("en", commanders([ENGLISH_PERSON, ARABIC_PERSON]));
 
     const [english, arabic] = screen.getAllByTestId("event-person-name");
 

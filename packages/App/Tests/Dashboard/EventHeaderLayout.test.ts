@@ -9,7 +9,6 @@ import {
   EVENT_HEADER_FACT_LABEL_ICON_CLASS_NAME,
   EVENT_HEADER_FACT_VALUE_CLASS_NAME,
   EVENT_HEADER_LOCKED_WRAPPER_CLASS_NAME,
-  EVENT_HEADER_MENU_WRAPPER_CLASS_NAME,
   EVENT_HEADER_MORE_TRIGGER_CLASS_NAME,
   EVENT_HEADER_NEUTRAL_BUTTON_CLASS_NAME,
   EVENT_HEADER_NEUTRAL_BUTTON_HOVER_CLASS_NAME,
@@ -18,13 +17,17 @@ import {
   EVENT_HEADER_PHONE_WIDTH_REM,
   EVENT_HEADER_PRIMARY_BUTTON_CLASS_NAME,
   EVENT_HEADER_PRIMARY_BUTTON_HOVER_CLASS_NAME,
+  EVENT_HEADER_QUIET_ACTIONS_CLASS_NAME,
+  EVENT_HEADER_QUIET_ACTION_CLASS_NAME,
+  EVENT_HEADER_QUIET_ACTION_HOVER_CLASS_NAME,
   EVENT_HEADER_SPLIT_BUTTON_CLASS_NAME,
   EVENT_HEADER_SPLIT_CLASS_NAME,
   EVENT_HEADER_TEST_IDS,
   EVENT_HEADER_TITLE_CLASS_NAME,
-  EVENT_HEADER_TITLE_WORDS_CLASS_NAME,
+  EVENT_HEADER_USUAL_DURATION,
   EVENT_HEADER_FACT_LABEL_TEXT_CLASS_NAME,
   EventHeaderActionWidthInput,
+  EventHeaderDurationWords,
   EventHeaderNoticeTone,
   EventHeaderTopRowClassNames,
   atContainerWidth,
@@ -37,6 +40,7 @@ import {
   getEventHeaderFactColumns,
   getEventHeaderFactsClassName,
   getEventHeaderMoreTriggerClassName,
+  getEventHeaderQuietActionClassName,
   getEventHeaderSplitChevronClassName,
   getEventHeaderTopRowClassNames,
 } from "../../FeatureSet/Dashboard/src/Components/EventView/EventHeaderLayout";
@@ -47,7 +51,9 @@ import { BUTTON_DISABLED_CLASS_NAME } from "Common/UI/Components/Button/ButtonSt
  * maintenance event lays itself out (EventHeaderLayout.ts): by its own width
  * - it sits beside the record's side menu, so the window says little - with
  * the actions beside the pills from the width they need, worked out from the
- * buttons' words, the title whole under both, and the facts on a grid.
+ * buttons' words, and the facts on a grid. An exception's header, whose page
+ * has no title that says its message, draws a number and a title in the same
+ * rows: whole, under both.
  *
  * The browser checks these at real widths in packages/E2E/EventOverview
  * ("the header, by its own width"); here the rules themselves are pinned.
@@ -60,6 +66,12 @@ function classesOf(className: string): Array<string> {
 }
 
 const PX_PER_REM: number = 16;
+
+// The two pieces the header draws side by side, after a clock.
+const ONGOING_FOR_AN_HOUR: EventHeaderDurationWords = {
+  label: "Ongoing for",
+  value: "59 minutes",
+};
 
 /*
  * The header as the overview pages hand it today, at each of its widths:
@@ -87,9 +99,21 @@ const RESOLVE: EventHeaderActionWidthInput = {
   label: "Resolve",
   hasIcon: true,
 };
+// What moves no state is quiet: words after an icon, with no border.
 const DECLARE_INCIDENT: EventHeaderActionWidthInput = {
   label: "Declare Incident",
   hasIcon: true,
+  isQuiet: true,
+};
+const ADD_NOTE: EventHeaderActionWidthInput = {
+  label: "Add Note",
+  hasIcon: true,
+  isQuiet: true,
+};
+const POST_UPDATE: EventHeaderActionWidthInput = {
+  label: "Post Update",
+  hasIcon: true,
+  isQuiet: true,
 };
 const OPEN_CHANNEL: EventHeaderActionWidthInput = {
   label: "Open channel",
@@ -124,11 +148,11 @@ describe("the header is a size container", () => {
       header: "event-header",
       top: "event-header-top",
       chips: "event-header-chips",
-      number: "event-header-number",
-      title: "event-header-title",
-      titleWords: "event-header-title-words",
+      state: "event-header-state",
+      duration: "event-header-duration",
       actions: "event-header-actions",
       buttons: "event-header-buttons",
+      quietActions: "event-header-quiet-actions",
       splitButton: "event-header-split-button",
       track: "event-state-track",
       facts: "event-status-facts",
@@ -137,6 +161,7 @@ describe("the header is a size container", () => {
   });
 });
 
+// An exception's: a record's own number and title are the page's.
 describe("the number and the title", () => {
   test("draw the number as a security case draws its own", () => {
     expect(classesOf(EVENT_HEADER_NUMBER_CLASS_NAME)).toEqual(
@@ -170,32 +195,6 @@ describe("the number and the title", () => {
     expect(
       classes.some((name: string): boolean => {
         return name.startsWith("line-clamp");
-      }),
-    ).toBe(false);
-  });
-
-  /*
-   * A title that reads the other way from the page (#7086) is a box of its
-   * own inside the heading: a block, so it is a line of its own, that says
-   * its words wrap, so IsolatedLine sizes it to its words at the page's
-   * start rather than lining each wrapped line up by its end. Its size,
-   * weight and line-height are the heading's, which it inherits.
-   */
-  test("keep a title read the other way whole too, on lines of its own", () => {
-    const classes: Array<string> = classesOf(
-      EVENT_HEADER_TITLE_WORDS_CLASS_NAME,
-    );
-
-    expect(classes).toEqual(["block", "[overflow-wrap:anywhere]"]);
-    expect(
-      classes.some((name: string): boolean => {
-        return (
-          name === "truncate" ||
-          name.startsWith("line-clamp") ||
-          name.startsWith("text-") ||
-          name.startsWith("font-") ||
-          name.startsWith("leading-")
-        );
       }),
     ).toBe(false);
   });
@@ -256,7 +255,7 @@ describe("the estimates lean wide of what Chromium draws", () => {
   test.each([
     [ACKNOWLEDGE, 150],
     [RESOLVE, 112],
-    [DECLARE_INCIDENT, 172],
+    [{ label: "Declare Incident", hasIcon: true }, 172],
     [{ label: "Mark as Ongoing", hasIcon: true }, 175],
     [{ label: "Mark as Ended", hasIcon: true }, 159],
     [OPEN_CHANNEL, 176],
@@ -297,6 +296,55 @@ describe("the estimates lean wide of what Chromium draws", () => {
       );
     },
   );
+
+  test("a quiet action is as wide as its words, its icon and its padding: no floor and no cap", () => {
+    expect(
+      estimateEventHeaderButtonWidthPx({
+        label: "OK",
+        hasIcon: false,
+        isQuiet: true,
+      }),
+    ).toBeCloseTo(2 * 0.65 * 14 + 20, 5);
+    expect(estimateEventHeaderButtonWidthPx(ADD_NOTE)).toBeCloseTo(
+      estimateTextWidthEm("Add Note") * 14 + 20 + 22,
+      5,
+    );
+    // The same words as a button are wider: its border and its roomier sides.
+    expect(estimateEventHeaderButtonWidthPx(DECLARE_INCIDENT)).toBeLessThan(
+      estimateEventHeaderButtonWidthPx({ ...DECLARE_INCIDENT, isQuiet: false }),
+    );
+  });
+
+  test("how long it has been going on takes its clock, its label and its value, and the gaps between", () => {
+    const pillsAlone: number = estimateEventHeaderChipsWidthPx({
+      pills: ["SEV-2"],
+    });
+
+    expect(
+      estimateEventHeaderChipsWidthPx({
+        pills: ["SEV-2"],
+        duration: ONGOING_FOR_AN_HOUR,
+      }),
+    ).toBeCloseTo(
+      pillsAlone +
+        8 +
+        22 +
+        estimateTextWidthEm("Ongoing for") * 14 +
+        6 +
+        estimateTextWidthEm("59 minutes") * 14,
+      5,
+    );
+  });
+
+  /*
+   * The header is laid out for this one whatever it says now, so that its
+   * buttons do not jump as the time goes by.
+   */
+  test("the duration it is laid out for is the longest of the first hour", () => {
+    expect(EVENT_HEADER_USUAL_DURATION).toEqual([
+      { count: 59, unit: "minute" },
+    ]);
+  });
 
   test("a button is never estimated narrower than its 7rem floor or wider than its 20rem cap", () => {
     expect(
@@ -395,8 +443,10 @@ describe("where the actions go", () => {
     hasMore: boolean = false,
   ): number | null => {
     return getEventHeaderActionsBesideWidth({
-      identifier: "#1042",
-      pills: ["Created", "SEV-2"],
+      pills: ["SEV-2"],
+      // Three states: side by side from 36rem, a list under the buttons below.
+      statePill: { text: "Created", belowRem: 36 },
+      duration: ONGOING_FOR_AN_HOUR,
       actions: actions,
       hasMore: hasMore,
     });
@@ -425,27 +475,56 @@ describe("where the actions go", () => {
       [RESOLVE, OPEN_CHANNEL],
     ]) {
       const width: number | null = incidentBeside(actions);
-      const needed: number =
-        estimateEventHeaderChipsWidthPx({
-          identifier: "#1042",
-          pills: ["Created", "SEV-2"],
-        }) +
-        16 +
-        estimateEventHeaderActionsWidthPx({ actions, hasMore: false }) +
-        40 +
-        16;
+      // The state is a pill only while the strip is a list.
+      const neededAt: (widthRem: number) => number = (
+        widthRem: number,
+      ): number => {
+        return (
+          estimateEventHeaderChipsWidthPx({
+            pills: widthRem < 36 ? ["Created", "SEV-2"] : ["SEV-2"],
+            duration: ONGOING_FOR_AN_HOUR,
+          }) +
+          16 +
+          estimateEventHeaderActionsWidthPx({ actions, hasMore: false }) +
+          40 +
+          16
+        );
+      };
 
       expect(EVENT_HEADER_BESIDE_WIDTHS_REM).toContain(width);
-      expect(width! * PX_PER_REM).toBeGreaterThanOrEqual(needed);
+      expect(width! * PX_PER_REM).toBeGreaterThanOrEqual(neededAt(width!));
 
       const index: number = EVENT_HEADER_BESIDE_WIDTHS_REM.indexOf(width!);
 
       if (index > 0) {
-        expect(
-          EVENT_HEADER_BESIDE_WIDTHS_REM[index - 1]! * PX_PER_REM,
-        ).toBeLessThan(needed);
+        const narrower: number = EVENT_HEADER_BESIDE_WIDTHS_REM[index - 1]!;
+
+        expect(narrower * PX_PER_REM).toBeLessThan(neededAt(narrower));
       }
     }
+  });
+
+  /*
+   * With more states than fit side by side the strip is a list at every
+   * width, and the state is a pill at every width: its room is counted too.
+   */
+  test("counts the state's pill at every width of a header whose strip is always a list", () => {
+    const besideWith: (belowRem: number | null) => number = (
+      belowRem: number | null,
+    ): number => {
+      return getEventHeaderActionsBesideWidth({
+        pills: ["SEV-2"],
+        statePill: {
+          text: "Waiting for customer confirmation",
+          belowRem: belowRem,
+        },
+        duration: ONGOING_FOR_AN_HOUR,
+        actions: [ACKNOWLEDGE, RESOLVE],
+        hasMore: false,
+      })!;
+    };
+
+    expect(besideWith(null)).toBeGreaterThan(besideWith(20));
   });
 
   test("needs more room for every button, and for the ⋯", () => {
@@ -475,20 +554,29 @@ describe("where the actions go", () => {
   });
 
   /*
-   * What the overview pages draw: a new incident's two buttons fit beside
-   * the pills from a 1024px window, a new alert's three only from 1280px,
-   * and on a phone or beside a tablet's side menu they go under the title.
+   * What the overview pages draw: a new incident's actions sit beside the
+   * pills from a 1280px window, a new alert's, one more, from 1440px, and on
+   * a phone or beside a tablet's side menu they are under the pills.
    */
   test.each([
-    ["a new incident", [ACKNOWLEDGE, RESOLVE], ["laptop", "desktop", "wide"]],
     [
-      "a new alert",
-      [ACKNOWLEDGE, RESOLVE, DECLARE_INCIDENT],
+      "a new incident",
+      [ACKNOWLEDGE, RESOLVE, POST_UPDATE],
       ["desktop", "wide"],
     ],
-    ["an acknowledged incident", [RESOLVE], ["laptop", "desktop", "wide"]],
+    [
+      "a new alert",
+      [ACKNOWLEDGE, RESOLVE, DECLARE_INCIDENT, ADD_NOTE],
+      ["wide"],
+    ],
+    ["an acknowledged incident", [RESOLVE, POST_UPDATE], ["desktop", "wide"]],
+    [
+      "an acknowledged alert",
+      [RESOLVE, DECLARE_INCIDENT, ADD_NOTE],
+      ["desktop", "wide"],
+    ],
   ])(
-    "%s keeps its buttons beside the pills at %j",
+    "%s keeps its actions beside the pills at %j",
     (
       _label: string,
       actions: Array<EventHeaderActionWidthInput>,
@@ -631,7 +719,6 @@ describe("the buttons", () => {
     for (const className of [
       EVENT_HEADER_BUTTON_CLASS_NAME,
       EVENT_HEADER_LOCKED_WRAPPER_CLASS_NAME,
-      EVENT_HEADER_MENU_WRAPPER_CLASS_NAME,
     ]) {
       expect(classesOf(className)).toEqual(
         expect.arrayContaining([
@@ -643,6 +730,81 @@ describe("the buttons", () => {
         ]),
       );
     }
+  });
+
+  /*
+   * What moves the record to another state is a button; everything else is
+   * quiet, so that one thing on the page asks to be pressed (#22021).
+   */
+  test("what moves no state is quiet: gray words, no border, no box, as tall as a button", () => {
+    const classes: Array<string> = classesOf(
+      EVENT_HEADER_QUIET_ACTION_CLASS_NAME,
+    );
+
+    expect(classes).toEqual(
+      expect.arrayContaining([
+        "min-h-9",
+        "text-sm",
+        "font-medium",
+        "text-gray-600",
+        "focus-visible:ring-2",
+      ]),
+    );
+    expect(
+      classes.filter((name: string): boolean => {
+        return (
+          name === "border" ||
+          name.startsWith("border-") ||
+          name.startsWith("bg-") ||
+          name.startsWith("shadow") ||
+          name === "font-semibold"
+        );
+      }),
+    ).toEqual([]);
+
+    const pressable: Array<string> = classesOf(
+      getEventHeaderQuietActionClassName({ isLocked: false }),
+    );
+    const locked: Array<string> = classesOf(
+      getEventHeaderQuietActionClassName({ isLocked: true }),
+    );
+
+    expect(pressable).toEqual(
+      expect.arrayContaining(
+        classesOf(EVENT_HEADER_QUIET_ACTION_HOVER_CLASS_NAME),
+      ),
+    );
+    expect(locked).toEqual(
+      expect.arrayContaining(classesOf(BUTTON_DISABLED_CLASS_NAME)),
+    );
+    expect(
+      locked.filter((name: string): boolean => {
+        return name.startsWith("hover:");
+      }),
+    ).toEqual([]);
+  });
+
+  test("the quiet actions are a row of their own on a phone, in line with the buttons over them, and beside them from there", () => {
+    const at: (className: string) => string = (className: string): string => {
+      return `[@container(min-width:${EVENT_HEADER_PHONE_WIDTH_REM}rem)]:${className}`;
+    };
+    const classes: Array<string> = classesOf(
+      EVENT_HEADER_QUIET_ACTIONS_CLASS_NAME,
+    );
+
+    // As far before the line as the first one's words have around them.
+    expect(classesOf(EVENT_HEADER_QUIET_ACTION_CLASS_NAME)).toContain("px-2.5");
+    expect(classes).toEqual(
+      expect.arrayContaining(["-ms-2.5", "basis-full", "flex-wrap"]),
+    );
+    expect(classes).toEqual(
+      expect.arrayContaining([
+        at("ms-0"),
+        at("max-w-full"),
+        at("flex-none"),
+        at("justify-end"),
+      ]),
+    );
   });
 
   test("the main button and its chevron grow and wrap as one, with room for the chevron on top of a button's own", () => {
@@ -891,10 +1053,9 @@ describe("the facts", () => {
   );
 
   /*
-   * Where the overview pages put them. Five facts (an incident episode's):
-   * two to a row on a phone and beside a tablet's side menu, then three and
-   * two from a laptop, all five on a wide screen. Four (an incident's, an
-   * alert's): two and two until a desktop, then one row.
+   * Where the overview pages put them. Five facts: two to a row on a phone
+   * and beside a tablet's side menu, then three and two from a laptop, all
+   * five on a wide screen. Four: two and two until a desktop, then one row.
    */
   test.each([
     ["phone", 5, 2],

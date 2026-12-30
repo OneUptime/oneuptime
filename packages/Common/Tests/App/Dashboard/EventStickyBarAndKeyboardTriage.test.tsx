@@ -328,7 +328,6 @@ describe("EventStatusPanel sticky command bar on scroll (#11992)", () => {
     const { unmount } = render(
       <EventStatusPanel
         identifier="INC-42"
-        title="Checkout API returning 502s across us-east-1"
         stateList={StateListType.IncidentState}
         states={[
           { id: "s1", name: "Investigating", color: Red, order: 1 },
@@ -462,7 +461,6 @@ describe("EventStatusPanel sticky command bar on scroll (#11992)", () => {
     render(
       <EventStatusPanel
         identifier="INC-42"
-        title="Checkout API returning 502s across us-east-1"
         stateList={StateListType.IncidentState}
         states={[
           { id: "s1", name: "Investigating", color: Red, order: 1 },
