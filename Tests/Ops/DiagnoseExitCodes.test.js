@@ -269,7 +269,8 @@ describe("diagnose.sh's exit code", () => {
     const chPw = "ch-secret-value-98765";
     const vkPw = "vk-secret-value-54321";
 
-    cluster.secrets["oneuptime/oneuptime-postgresql"]["postgres-password"] = pgPw;
+    cluster.secrets["oneuptime/oneuptime-postgresql"]["postgres-password"] =
+      pgPw;
     cluster.secrets["oneuptime/oneuptime-clickhouse"]["admin-password"] = chPw;
     cluster.secrets["oneuptime/oneuptime-valkey"]["valkey-password"] = vkPw;
 

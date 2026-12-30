@@ -860,7 +860,12 @@ static OSS_DEPLOYMENT_WEBHOOK_PERMITS: std::sync::LazyLock<Arc<tokio::sync::Sema
 
 fn oss_deployment_client_key(headers: &HeaderMap) -> String {
     if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
-        if let Some(first) = xff.split(',').next().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(first) = xff
+            .split(',')
+            .next()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             return first.chars().take(64).collect();
         }
     }

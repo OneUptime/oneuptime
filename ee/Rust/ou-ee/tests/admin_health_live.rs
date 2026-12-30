@@ -670,7 +670,11 @@ async fn a_valkey_that_is_away_is_answered_as_not_connected() -> TestResult {
     let nowhere = "redis://127.0.0.1:1";
     let away = ValkeyCacheBackend::connect_or_go_on(nowhere, &tls, timeouts, briefly).await?;
     let ids = Identities::new();
-    let admin = ids.session_with_id(&Uuid::new_v4().to_string(), &Uuid::new_v4().to_string(), true)?;
+    let admin = ids.session_with_id(
+        &Uuid::new_v4().to_string(),
+        &Uuid::new_v4().to_string(),
+        true,
+    )?;
     let away = Arc::new(away);
     let app = router(
         closed_pool().await,
@@ -1309,6 +1313,51 @@ async fn the_health_routes_answer_what_their_pages_parse() -> TestResult {
     .await?;
     assert_eq!(unconfirmed_status, StatusCode::BAD_REQUEST);
     assert_eq!(unconfirmed_body["refusalCode"], "reauthentication_required");
+
+    // Verify the UserSession SignInAgain DB fallback also satisfies reauthentication
+    // when the confirmation cache has no entry for the session.
+    let db_reauth_user_id = Uuid::new_v4();
+    let db_reauth_session_id = Uuid::new_v4();
+    let db_reauth_now = Utc::now();
+    sqlx::query(
+        r#"INSERT INTO "User" (_id, version, name, email, slug)
+           VALUES ($1, 1, 'Reauth Admin', 'reauth-admin@audit.test', 'reauth-admin-audit')"#,
+    )
+    .bind(db_reauth_user_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "UserSession"
+           (_id, version, "createdAt", "userId", "refreshToken", "refreshTokenExpiresAt", "additionalInfo")
+           VALUES ($1, 1, $2, $3, $4, $5, $6)"#,
+    )
+    .bind(db_reauth_session_id)
+    .bind(db_reauth_now)
+    .bind(db_reauth_user_id)
+    .bind(format!("rt-{db_reauth_session_id}"))
+    .bind(db_reauth_now + ChronoDuration::hours(1))
+    .bind(json!({
+        "signInMethod": "SAML single sign-on",
+        "signInAgain": { "reauthenticatedAt": db_reauth_now.to_rfc3339() }
+    }))
+    .execute(&pool)
+    .await?;
+    let db_reauth_admin = ids.session_with_id(
+        &db_reauth_user_id.to_string(),
+        &db_reauth_session_id.to_string(),
+        true,
+    )?;
+    let (db_reauth_status, db_reauth_answer) = send(
+        &app,
+        "POST",
+        "/query/postgres",
+        &[db_reauth_admin],
+        Some(json!({ "query": "SELECT 1 AS one", "maxRows": 5 })),
+    )
+    .await?;
+    assert_eq!(db_reauth_status, StatusCode::OK);
+    assert_eq!(db_reauth_answer["success"], true);
+    assert_eq!(db_reauth_answer["rows"], json!([{ "one": 1 }]));
 
     let (status, answer) = send(
         &app,

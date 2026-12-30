@@ -333,9 +333,12 @@ test("the location that serves an address with a key writes no error line", () =
       );
       if (!errorLineMayHoldIt) {
         // Mixed-case prefixes normalized by ou-app must still hit a silent location.
-        const upperFirst = pathOf(address).replace(/^\/([a-z][^/]*)/, (_, seg) => {
-          return `/${seg.toUpperCase()}`;
-        });
+        const upperFirst = pathOf(address).replace(
+          /^\/([a-z][^/]*)/,
+          (_, seg) => {
+            return `/${seg.toUpperCase()}`;
+          },
+        );
         if (upperFirst !== pathOf(address)) {
           const mixedLocation = resolveNestedLocation(locations, upperFirst);
           assert.equal(

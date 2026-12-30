@@ -104,7 +104,12 @@ impl QueueInspectorState {
 
     fn client_key(headers: &HeaderMap) -> String {
         if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
-            if let Some(first) = xff.split(',').next().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(first) = xff
+                .split(',')
+                .next()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 return first.chars().take(64).collect();
             }
         }
@@ -1279,11 +1284,15 @@ mod tests {
             .await?;
         assert_eq!(ok.status(), StatusCode::OK);
         assert_eq!(
-            ok.headers().get(REFERRER_POLICY).and_then(|v| v.to_str().ok()),
+            ok.headers()
+                .get(REFERRER_POLICY)
+                .and_then(|v| v.to_str().ok()),
             Some("no-referrer")
         );
         assert_eq!(
-            ok.headers().get(X_FRAME_OPTIONS).and_then(|v| v.to_str().ok()),
+            ok.headers()
+                .get(X_FRAME_OPTIONS)
+                .and_then(|v| v.to_str().ok()),
             Some("DENY")
         );
         assert!(ok

@@ -673,7 +673,7 @@ describe("URI scheme allowlist for external Markdown links", () => {
       mockOpenUrl.mockClear();
       alert.mockClear();
 
-      const view = await render(
+      const view: Awaited<ReturnType<typeof render>> = await render(
         <MarkdownContent content={`Click [${label}](${href})`} />,
       );
 

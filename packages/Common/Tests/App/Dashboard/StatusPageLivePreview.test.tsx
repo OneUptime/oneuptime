@@ -236,9 +236,13 @@ describe("StatusPageLivePreviewSanitizer", () => {
     expect(scoped.toLowerCase()).not.toContain("@scope");
     expect(scoped).not.toContain("evil.example");
     // @starting-style inner rule must be scoped inside .preview-scope, never bare body.
-    expect(scoped).toContain("@starting-style { .preview-scope { opacity: 0; } }");
+    expect(scoped).toContain(
+      "@starting-style { .preview-scope { opacity: 0; } }",
+    );
     // Unmatched `{` inside quoted string must not prevent scoping of subsequent `body` rule.
-    expect(scoped).toContain('.preview-scope .ok { content: "{"; color: red; }');
+    expect(scoped).toContain(
+      '.preview-scope .ok { content: "{"; color: red; }',
+    );
     expect(scoped).toContain(".preview-scope { display: block; }");
     // Escaped `url(...)` beacon is stripped while safe declarations remain.
     expect(scoped).toContain(".preview-scope .escaped-bg { color: green; }");

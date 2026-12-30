@@ -1605,7 +1605,10 @@ mod wave3f_pg_scim_unit_tests {
         let on_create = hooks.on_before_create(ctx, create_by).await;
         assert!(on_create.is_ok());
         if let Ok(on_create) = on_create {
-            assert!(!on_create.create_by.data.contains_key("oauthClientSecretHash"));
+            assert!(!on_create
+                .create_by
+                .data
+                .contains_key("oauthClientSecretHash"));
             assert!(!on_create
                 .create_by
                 .data
@@ -1626,7 +1629,10 @@ mod wave3f_pg_scim_unit_tests {
         let on_update = hooks.on_before_update(ctx, update_by).await;
         assert!(on_update.is_ok());
         if let Ok(on_update) = on_update {
-            assert!(!on_update.update_by.data.contains_key("oauthClientSecretHash"));
+            assert!(!on_update
+                .update_by
+                .data
+                .contains_key("oauthClientSecretHash"));
             assert!(!on_update
                 .update_by
                 .data

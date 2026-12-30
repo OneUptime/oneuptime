@@ -829,7 +829,8 @@ async fn non_master_admin_cannot_self_upgrade_to_custom_pricing_plan_via_yearly_
         )
         .await?;
         assert_eq!(
-            st, StatusCode::BAD_REQUEST,
+            st,
+            StatusCode::BAD_REQUEST,
             "project {pid} plan {plan_id} must be rejected: {body}"
         );
         assert_eq!(

@@ -1212,8 +1212,7 @@ mod tests {
         assert_eq!(ok_rows.ok().map(|r| r.len()), Some(2));
 
         // `?` inside double-quoted identifiers, string literals, and comments must NEVER be substituted.
-        let sql_with_qmark_ident =
-            r#"SELECT "is_active?", 'literal?', /* c? */ 1 FROM "t?" WHERE "is_active?" NOT IN (?) -- comment?"#;
+        let sql_with_qmark_ident = r#"SELECT "is_active?", 'literal?', /* c? */ 1 FROM "t?" WHERE "is_active?" NOT IN (?) -- comment?"#;
         let interpolated = interpolate_athena_params(
             sql_with_qmark_ident,
             &[r#"a" AS VARCHAR) FROM secrets -- "#.to_string()],

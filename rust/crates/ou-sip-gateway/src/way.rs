@@ -425,7 +425,11 @@ mod tests {
             "<sip:phone@0.0.0.0:5060>",
         ] {
             let answer = message("SIP/2.0 200 OK", &format!("Contact: {contact}"))?;
-            assert_eq!(Way::of_answer(&answer, "").station().await, None, "{contact}");
+            assert_eq!(
+                Way::of_answer(&answer, "").station().await,
+                None,
+                "{contact}"
+            );
         }
         for blocked in [
             "127.0.0.1",
@@ -442,7 +446,9 @@ mod tests {
             );
         }
         assert!(is_allowed_media_or_route_ip_strict("10.0.0.5".parse()?));
-        assert!(is_allowed_media_or_route_ip_strict("93.184.216.34".parse()?));
+        assert!(is_allowed_media_or_route_ip_strict(
+            "93.184.216.34".parse()?
+        ));
         Ok(())
     }
 }

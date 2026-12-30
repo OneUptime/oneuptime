@@ -563,7 +563,14 @@ mod metric_limit_tests {
     use super::*;
 
     fn runtime(memory_limit: usize) -> HostRuntime {
-        HostRuntime::new(5_000, 100_000, memory_limit, SsrfPolicy::default(), None, None)
+        HostRuntime::new(
+            5_000,
+            100_000,
+            memory_limit,
+            SsrfPolicy::default(),
+            None,
+            None,
+        )
     }
 
     #[test]

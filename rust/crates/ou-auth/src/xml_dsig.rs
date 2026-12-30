@@ -1081,8 +1081,11 @@ pub fn verify_xml_signature_with_policy(
             .decode(&expected_digest_b64)
             .map_err(|_| AuthError::BadData("Invalid DigestValue base64.".to_string()))?;
 
-        let computed_digest =
-            compute_digest_with_policy(digest_alg, canonical_target.as_bytes(), policy.allow_sha1_digest)?;
+        let computed_digest = compute_digest_with_policy(
+            digest_alg,
+            canonical_target.as_bytes(),
+            policy.allow_sha1_digest,
+        )?;
         if computed_digest.len() != expected_digest.len()
             || !bool::from(computed_digest.ct_eq(&expected_digest))
         {
@@ -1748,10 +1751,14 @@ mod tests {
             sha1_default_err.to_string().contains("Legacy SHA-1"),
             "unexpected error: {sha1_default_err}"
         );
-        assert!(
-            verify_signature_bytes_with_policy(&pub_key, SIG_RSA_SHA1, b"legacy", &sig_sha1, true)
-                .is_err()
-        );
+        assert!(verify_signature_bytes_with_policy(
+            &pub_key,
+            SIG_RSA_SHA1,
+            b"legacy",
+            &sig_sha1,
+            true
+        )
+        .is_err());
         assert_eq!(
             XmlDsigAlgorithmPolicy::from_provider_methods(Some("RSA-SHA256"), Some("SHA256")),
             XmlDsigAlgorithmPolicy {

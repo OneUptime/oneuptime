@@ -471,10 +471,7 @@ impl PgIdentityStore {
             "signatureMethod" = EXCLUDED."signatureMethod", "digestMethod" = EXCLUDED."digestMethod",
             "signOnURL" = EXCLUDED."signOnURL", "issuerURL" = EXCLUDED."issuerURL",
             "publicCertificate" = EXCLUDED."publicCertificate", "isEnabled" = EXCLUDED."isEnabled""#;
-        let signature_method = provider
-            .signature_method
-            .as_deref()
-            .unwrap_or("RSA-SHA256");
+        let signature_method = provider.signature_method.as_deref().unwrap_or("RSA-SHA256");
         let digest_method = provider.digest_method.as_deref().unwrap_or("SHA256");
         match provider.owner_id.as_deref() {
             None => {

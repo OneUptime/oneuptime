@@ -1969,10 +1969,7 @@ mod tests {
         let mut downgrade = HeaderMap::new();
         downgrade.insert("host", HeaderValue::from_static("app.example.com"));
         downgrade.insert("x-forwarded-proto", HeaderValue::from_static("https"));
-        downgrade.insert(
-            "origin",
-            HeaderValue::from_static("http://app.example.com"),
-        );
+        downgrade.insert("origin", HeaderValue::from_static("http://app.example.com"));
         downgrade.insert("cookie", HeaderValue::from_static("user-token=jwt-value"));
         assert!(is_foreign_cookie_websocket_upgrade(&downgrade, &uri));
 
@@ -1980,7 +1977,10 @@ mod tests {
         let mut same = HeaderMap::new();
         same.insert("host", HeaderValue::from_static("app.example.com"));
         same.insert("x-forwarded-proto", HeaderValue::from_static("https"));
-        same.insert("origin", HeaderValue::from_static("https://app.example.com"));
+        same.insert(
+            "origin",
+            HeaderValue::from_static("https://app.example.com"),
+        );
         same.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
         same.insert("cookie", HeaderValue::from_static("user-token=jwt-value"));
         assert!(!is_foreign_cookie_websocket_upgrade(&same, &uri));

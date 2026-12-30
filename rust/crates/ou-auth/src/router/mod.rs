@@ -122,9 +122,8 @@ use crate::request_transport::request_cookie_protocol;
 use crate::saml::{
     create_saml_request_url, cut_to_account_name, decode_message_base64, encode_uri_component,
     filter_project_teams, is_usable_single_logout_url, verify_saml_response_with_policy,
-    GlobalSsoAttachment,
-    GlobalSsoProvisioning, ProjectSsoGateOutcome, ProjectSsoGateReason, ProjectSsoGateUser,
-    ProjectSsoIdentityBinding, ProjectSsoSignInGate, SamlAssertionOneTimeUse,
+    GlobalSsoAttachment, GlobalSsoProvisioning, ProjectSsoGateOutcome, ProjectSsoGateReason,
+    ProjectSsoGateUser, ProjectSsoIdentityBinding, ProjectSsoSignInGate, SamlAssertionOneTimeUse,
     SamlLogoutMessageKind, SamlProviderKind, SamlServiceProvider, SamlSingleLogout,
     SsoTeamMembershipOutcome, PROJECT_SSO_CONFIRMATION_REQUIRED_ERROR,
     PROJECT_SSO_CONFIRMATION_REQUIRED_MESSAGE, PROJECT_SSO_CONFIRMATION_REQUIRED_TITLE,

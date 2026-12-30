@@ -1170,10 +1170,13 @@ mod reauthentication_tests {
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-    async fn test_state(cache: Option<Arc<dyn ServerCache>>) -> Result<PgGovernanceApiState, Box<dyn std::error::Error>> {
+    async fn test_state(
+        cache: Option<Arc<dyn ServerCache>>,
+    ) -> Result<PgGovernanceApiState, Box<dyn std::error::Error>> {
         let pool = PgPoolOptions::new().connect_lazy_with(PgConnectOptions::new());
         pool.close().await;
-        let clickhouse = ou_db_ch::ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
+        let clickhouse =
+            ou_db_ch::ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
         let license = Arc::new(LicenseProvider::new(
             Arc::new(crate::license::InMemoryLicenseInputsLoader::new(
                 crate::license::LicenseInputs::default(),

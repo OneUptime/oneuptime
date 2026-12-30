@@ -602,7 +602,10 @@ pub async fn open_sip_transport(
             ip.to_string()
         } else if let Ok(addrs) = tokio::net::lookup_host((bare, udp_port)).await {
             let addrs: Vec<SocketAddr> = addrs.collect();
-            if addrs.iter().any(|addr| !is_allowed_sip_target_ip(addr.ip())) {
+            if addrs
+                .iter()
+                .any(|addr| !is_allowed_sip_target_ip(addr.ip()))
+            {
                 return Err(GatewayError::Message(format!(
                     "SIP target host '{bare}' resolved to an address blocked by egress guard."
                 )));

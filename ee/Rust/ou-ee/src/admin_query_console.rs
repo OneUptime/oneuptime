@@ -144,7 +144,10 @@ static PATTERNS: LazyLock<Option<ConsolePatterns>> = LazyLock::new(|| {
         (r#"(?i)\bpg_read_binary_file"?\s*\("#, "pg_read_binary_file"),
         (r#"(?i)\bpg_ls_\w*dir"?\s*\("#, "pg_ls_*dir"),
         (r#"(?i)\bpg_stat_file"?\s*\("#, "pg_stat_file"),
-        (r#"(?i)\bpg_file_(?:write|unlink|rename)"?\s*\("#, "pg_file_*"),
+        (
+            r#"(?i)\bpg_file_(?:write|unlink|rename)"?\s*\("#,
+            "pg_file_*",
+        ),
         (r#"(?i)\bdblink\w*"?\s*\("#, "dblink"),
         (r#"(?i)\bquery_to_xml\w*"?\s*\("#, "query_to_xml"),
         (r#"(?i)\bcursor_to_xml\w*"?\s*\("#, "cursor_to_xml"),
@@ -726,7 +729,7 @@ pub fn assert_clickhouse_statement_allowed(sql: &str) -> Result<(), String> {
         .find(&without_strings)
     {
         let name: String = without_strings[found.range()]
-            .trim_end_matches(|c: char| matches!(c, '(' | '"' | '`' | ' ' | '\t' | '\n' | '\r'))
+            .trim_end_matches(['(', '"', '`', ' ', '\t', '\n', '\r'])
             .to_lowercase();
         return Err(format!(
             "{name}() is blocked in the query console because it can access external URLs, remote hosts, or server files from ClickHouse."
@@ -1617,10 +1620,10 @@ mod tests {
                 .is_err_and(|e| e.contains("Inline SETTINGS"))
         );
         // ClickHouse C-style backslash-escaped quotes, # comments, quoted identifiers, and dollar quotes.
-        assert!(assert_clickhouse_read_only(
-            r"SELECT '\'' SETTINGS max_execution_time = 0 -- '"
-        )
-        .is_err_and(|e| e.contains("Inline SETTINGS")));
+        assert!(
+            assert_clickhouse_read_only(r"SELECT '\'' SETTINGS max_execution_time = 0 -- '")
+                .is_err_and(|e| e.contains("Inline SETTINGS"))
+        );
         assert!(assert_clickhouse_read_only(
             "SELECT 'a''b', 'c\\\\', \"settings\", `settings`, $$settings$$, $q$settings$q$, $1 # settings\n-- settings\nFROM system.one"
         )

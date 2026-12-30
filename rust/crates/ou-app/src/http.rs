@@ -2149,7 +2149,10 @@ mod tests {
             .route("/idp-login/proj/provider", post(ok_text))
             .route("/dashboard/123", axum::routing::get(ok_text))
             .route("/status-page/123", axum::routing::get(ok_text))
-            .route("/worker/inspect/queue/sec/api/queues", axum::routing::get(ok_text));
+            .route(
+                "/worker/inspect/queue/sec/api/queues",
+                axum::routing::get(ok_text),
+            );
         let app = wrap(routes, &default_settings());
 
         // 1. Sibling subdomain same-site POST with user-token cookie is blocked with 403.
@@ -2211,15 +2214,21 @@ mod tests {
             .body(Body::empty())?;
         let resp = app.clone().oneshot(req).await?;
         assert_eq!(
-            resp.headers().get(X_FRAME_OPTIONS).and_then(|v| v.to_str().ok()),
+            resp.headers()
+                .get(X_FRAME_OPTIONS)
+                .and_then(|v| v.to_str().ok()),
             Some("DENY")
         );
         assert_eq!(
-            resp.headers().get(CONTENT_SECURITY_POLICY).and_then(|v| v.to_str().ok()),
+            resp.headers()
+                .get(CONTENT_SECURITY_POLICY)
+                .and_then(|v| v.to_str().ok()),
             Some("frame-ancestors 'none'")
         );
         assert_eq!(
-            resp.headers().get(REFERRER_POLICY).and_then(|v| v.to_str().ok()),
+            resp.headers()
+                .get(REFERRER_POLICY)
+                .and_then(|v| v.to_str().ok()),
             Some("no-referrer")
         );
 

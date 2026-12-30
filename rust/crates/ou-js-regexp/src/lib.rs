@@ -173,7 +173,9 @@ impl Search<'_> {
             // budget: always bound backtracking by the text's own step budget.
             None => {
                 let mut bounded = Visits::of_text(text);
-                automata.parsed.match_within(text, start, true, &mut bounded)
+                automata
+                    .parsed
+                    .match_within(text, start, true, &mut bounded)
             }
         }
     }

@@ -285,8 +285,10 @@ function isSafeCssValue(rawValue: string): boolean {
     return true;
   }
 
-  // Strip safe inline raster data-URI `url(...)` calls; if any URL/image-set/src
-  // reference remains, block the declaration.
+  /*
+   * Strip safe inline raster data-URI `url(...)` calls; if any URL/image-set/src
+   * reference remains, block the declaration.
+   */
   const withoutSafeUrls: string = decoded.replace(
     SINGLE_URL_CALL_REGEX,
     (match: string): string => {
@@ -374,12 +376,15 @@ function sanitizeDeclarationBlock(body: string): string {
  * Sanitizes the body of a `@keyframes` at-rule, allowing only valid keyframe
  * stop selectors (`from`, `to`, percentages) with sanitized declarations.
  */
+const WHITESPACE_CHAR_REGEX: RegExp = /\s/;
+const BLOCK_SKIP_CHAR_REGEX: RegExp = /[\s;}]/;
+
 function sanitizeKeyframesBody(body: string): string {
   let result: string = "";
   let index: number = 0;
 
   while (index < body.length) {
-    while (index < body.length && /\s/.test(body[index]!)) {
+    while (index < body.length && WHITESPACE_CHAR_REGEX.test(body[index]!)) {
       index += 1;
     }
     if (index >= body.length) {
@@ -473,9 +478,7 @@ export function scopePreviewCss(data: {
   }
 
   // Strip style-tag breakouts and CSS comments before lexing blocks.
-  const cleaned: string = stripCssComments(
-    rawCss.replace(STYLE_TAG_REGEX, ""),
-  );
+  const cleaned: string = stripCssComments(rawCss.replace(STYLE_TAG_REGEX, ""));
 
   const scopeSelector: string = `.${data.scopeClass}`;
   const darkScopeSelector: string = `.${data.scopeClass}.${data.darkClass}`;
@@ -552,7 +555,7 @@ export function scopePreviewCss(data: {
     let index: number = 0;
 
     while (index < css.length) {
-      while (index < css.length && /[\s;}]/.test(css[index]!)) {
+      while (index < css.length && BLOCK_SKIP_CHAR_REGEX.test(css[index]!)) {
         index += 1;
       }
       if (index >= css.length) {

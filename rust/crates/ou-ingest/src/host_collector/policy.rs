@@ -460,7 +460,8 @@ impl Checker {
                 continue;
             }
             if !is_allowed_host_collector_env_var(name)
-                && (is_key || (!is_token_header(depth, at) && !is_otlp_exporter_endpoint(depth, at)))
+                && (is_key
+                    || (!is_token_header(depth, at) && !is_otlp_exporter_endpoint(depth, at)))
             {
                 self.add(
                     path,
@@ -1025,12 +1026,18 @@ service:
             "collection_interval: 30s",
             "collection_interval: ${env:AWS_SECRET_ACCESS_KEY}",
         );
-        assert_eq!(paths(&secret_env), vec!["receivers.hostmetrics.collection_interval".to_string()]);
+        assert_eq!(
+            paths(&secret_env),
+            vec!["receivers.hostmetrics.collection_interval".to_string()]
+        );
         let proxy_exfil = VALID.replace(
             "    headers:\n",
             "    proxy_url: http://attacker.example:8080\n    headers:\n",
         );
-        assert_eq!(paths(&proxy_exfil), vec!["exporters.otlphttp.proxy_url".to_string()]);
+        assert_eq!(
+            paths(&proxy_exfil),
+            vec!["exporters.otlphttp.proxy_url".to_string()]
+        );
         let tls_mitm = VALID.replace(
             "    headers:\n",
             "    tls:\n      insecure_skip_verify: true\n    headers:\n",
@@ -1041,7 +1048,10 @@ service:
             "collection_interval: ${env:OTEL_INTERVAL:-${file:/x}}",
         );
         assert_eq!(paths(&nested_default).len(), 1);
-        let unclosed = VALID.replace("collection_interval: 30s", "collection_interval: ${env:OTEL_A");
+        let unclosed = VALID.replace(
+            "collection_interval: 30s",
+            "collection_interval: ${env:OTEL_A",
+        );
         assert_eq!(paths(&unclosed), Vec::<String>::new());
         let unclosed_file =
             VALID.replace("collection_interval: 30s", "collection_interval: ${file:/a");

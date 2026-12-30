@@ -1674,8 +1674,7 @@
           "ProjectMember",
           "StatusPageAdmin",
           "StatusPageMember",
-          "CreateStatusPageSubscriber",
-          "Public"
+          "CreateStatusPageSubscriber"
         ],
         "read": [
           "ProjectOwner",

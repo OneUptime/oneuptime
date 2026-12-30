@@ -743,16 +743,15 @@ impl ModelHooks for AccountWriteHooks {
         // yet, so theirs stay (`UserEmailChangeHooks`). Writing these
         // through `server_set_columns` commits them in the same atomic `UPDATE` statement as the
         // email change so a failed update (e.g. duplicate email) never burns active links (#16132).
-        let moved_emails: Vec<String> = if new_email.is_some()
-            && (props.is_root || props.is_master_admin)
-        {
-            rows.iter()
-                .filter(|row| changes_email(row, new_email.as_deref()))
-                .filter_map(id_of)
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let moved_emails: Vec<String> =
+            if new_email.is_some() && (props.is_root || props.is_master_admin) {
+                rows.iter()
+                    .filter(|row| changes_email(row, new_email.as_deref()))
+                    .filter_map(id_of)
+                    .collect()
+            } else {
+                Vec::new()
+            };
         if !moved_emails.is_empty() {
             update_by.server_set_columns.extend(no_links());
             update_by.server_set_columns.extend(no_waiting_address());

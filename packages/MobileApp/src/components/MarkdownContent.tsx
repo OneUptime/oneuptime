@@ -33,8 +33,20 @@ export interface MarkdownContentProps {
   variant?: "primary" | "secondary";
 }
 
-const CONTROL_CHARS_REGEX: RegExp = /[\u0000-\u001f\u007f]/g;
 const ALLOWED_EXTERNAL_SCHEME_REGEX: RegExp = /^(https?|mailto):/i;
+
+function stripControlChars(value: string): string {
+  let result: string = "";
+
+  for (let i: number = 0; i < value.length; i += 1) {
+    const code: number = value.charCodeAt(i);
+    if (code > 0x1f && code !== 0x7f) {
+      result += value[i];
+    }
+  }
+
+  return result;
+}
 
 /**
  * Validates that a Markdown link targets an explicitly allowed external URI
@@ -43,7 +55,7 @@ const ALLOWED_EXTERNAL_SCHEME_REGEX: RegExp = /^(https?|mailto):/i;
  * from being dispatched to the OS via `Linking.openURL`.
  */
 export function sanitizeExternalMarkdownUrl(rawHref: string): string | null {
-  const cleaned: string = rawHref.replace(CONTROL_CHARS_REGEX, "").trim();
+  const cleaned: string = stripControlChars(rawHref).trim();
 
   if (!cleaned || !ALLOWED_EXTERNAL_SCHEME_REGEX.test(cleaned)) {
     return null;

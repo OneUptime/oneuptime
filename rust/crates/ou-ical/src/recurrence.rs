@@ -842,8 +842,14 @@ mod tests {
     fn huge_cartesian_period_expansion_is_capped_before_allocation() -> Result<(), String> {
         // 12 months * 31 days * 24 hours * 60 minutes * 60 seconds would allocate >31M entries
         // in a single period without MAX_PERIOD_CANDIDATES.
-        let months = (1..=12).map(|n| n.to_string()).collect::<Vec<_>>().join(",");
-        let days = (1..=31).map(|n| n.to_string()).collect::<Vec<_>>().join(",");
+        let months = (1..=12)
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        let days = (1..=31)
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
         let hours = (0..24).map(|n| n.to_string()).collect::<Vec<_>>().join(",");
         let mins = (0..60).map(|n| n.to_string()).collect::<Vec<_>>().join(",");
         let secs = (0..60).map(|n| n.to_string()).collect::<Vec<_>>().join(",");
