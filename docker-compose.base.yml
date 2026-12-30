@@ -1406,7 +1406,7 @@ services:
       # Firefox content process and the Chromium zygote at launch. Allowing
       # the syscall in the profile, rather than adding the capability back,
       # keeps chroot(2) unusable for the root supervisor itself.
-      # Probe/Tests/Build/ProbeContainerBrowserSandbox.test.ts pins this.
+      # Tests/Ops/BrowserRunnerImageRuntime.test.js runs a browser under it.
       - seccomp=./packages/BrowserRunner/seccomp_profile.json
     environment:
       # stop_grace_period less 5 seconds, in milliseconds (#12921).

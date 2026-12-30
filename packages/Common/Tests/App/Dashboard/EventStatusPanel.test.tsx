@@ -1,3 +1,4 @@
+// UX rule: Docs/ux/README.md#a-records-overview
 import EventStatusPanel, {
   ComponentProps,
   EventPanelAction,
