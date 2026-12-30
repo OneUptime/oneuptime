@@ -43,6 +43,9 @@ import type { XcpNgPool } from "./XcpNgPool";
  */
 export interface Alert {
   _id?: string | null;
+  acknowledgedAt?: Date | null;
+  acknowledgedByActorType?: string | null;
+  acknowledgedByUserId?: string | null;
   alertEpisodeId?: string | null;
   alertNumber?: number | null;
   alertNumberWithPrefix?: string | null;
@@ -85,6 +88,7 @@ export interface Alert {
   title?: string;
   updatedAt?: Date | null;
   version?: number | null;
+  acknowledgedByUser?: User | null;
   alertEpisode?: AlertEpisode | null;
   alertSeverity?: AlertSeverity | null;
   cephClusters?: Array<CephCluster>;
@@ -122,6 +126,9 @@ export interface Alert {
 /** The names of Alert's columns. */
 export type AlertColumn =
   | "_id"
+  | "acknowledgedAt"
+  | "acknowledgedByActorType"
+  | "acknowledgedByUserId"
   | "alertEpisodeId"
   | "alertNumber"
   | "alertNumberWithPrefix"
@@ -167,6 +174,7 @@ export type AlertColumn =
 
 /** The names of Alert's relations. */
 export type AlertRelation =
+  | "acknowledgedByUser"
   | "alertEpisode"
   | "alertSeverity"
   | "cephClusters"
@@ -234,6 +242,9 @@ export const AlertDescriptor: DatabaseModelDescriptor<
   access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE, delete: TABLE_DELETE },
   columns: {
     _id: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, primary: true, computed: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    acknowledgedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
+    acknowledgedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
+    acknowledgedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     alertEpisodeId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, access: { read: TABLE_READ } },
     alertNumber: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, computed: true, readOnRelation: "every-reader-of-the-relation", access: { read: TABLE_READ } },
     alertNumberWithPrefix: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { read: TABLE_READ } },
@@ -278,6 +289,7 @@ export const AlertDescriptor: DatabaseModelDescriptor<
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },
   relations: {
+    acknowledgedByUser: { type: "many-to-one", target: "User", joinColumn: "acknowledgedByUserId", nullable: true, access: { read: TABLE_READ } },
     alertEpisode: { type: "many-to-one", target: "AlertEpisode", joinColumn: "alertEpisodeId", nullable: true, onDelete: "SET NULL", access: { read: TABLE_READ } },
     alertSeverity: { type: "many-to-one", target: "AlertSeverity", joinColumn: "alertSeverityId", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     cephClusters: { type: "many-to-many", target: "CephCluster", joinTable: "AlertCephCluster", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },

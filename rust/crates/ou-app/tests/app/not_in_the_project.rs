@@ -246,6 +246,13 @@ impl Kept {
         if let Some(column) = current_user_column(table.table_name) {
             record.insert(column.to_string(), json!(world.owner));
         }
+        // To come, all of them: the server's own jobs take away what has ended, as the access of
+        // an MCP client.
+        for column in table.columns() {
+            if column.sql_type == "timestamptz" && record.contains_key(column.name) {
+                record.insert(column.name.to_string(), json!("2126-12-17T10:11:12.345Z"));
+            }
+        }
         store_record(&world.pool, table.table_name, &record).await?;
         let path = format!("/api{path}");
         Ok(Some(Self { table, path, id }))
