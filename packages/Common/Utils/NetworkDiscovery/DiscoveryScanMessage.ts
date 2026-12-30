@@ -377,8 +377,15 @@ export const DISCOVERY_SCAN_SENTENCES: ReadonlyArray<ScanSentence> = [
     ),
   ),
 
-  // A scan no probe has reported on, in the server's words.
+  // The probe's refusal, and the server's.
+  {
+    written:
+      "Network discovery scans are not allowed on multi-tenant global probes. Select a private probe deployed on the target network instead.",
+    says: [DISCOVERY_SCAN_HOSTED_PROBE_REFUSAL],
+  },
   asWritten(DISCOVERY_SCAN_HOSTED_PROBE_REFUSAL),
+
+  // A scan no probe has reported on, in the server's words.
   asWritten(
     translationKey(
       "Settings changed, so this scan is queued to run again. The hosts the previous run found have been cleared - they described settings this scan no longer has.",
@@ -432,9 +439,12 @@ function toNumber(text: string): number {
   return Number(text.replace(NOT_A_DIGIT, ""));
 }
 
-// "254", "1,024 hosts", "1 was": a count, with the noun and the verb that agree with it.
+/*
+ * "254", "1,024 hosts", "1 was": a count, with the noun and the verb that
+ * agree with it. A probe before 19.0.0 wrote "12 host(s)".
+ */
 const COUNT: ScanValue = {
-  pattern: "\\d[\\d,]*(?: hosts?)?(?: (?:was|were))?",
+  pattern: "\\d[\\d,]*(?: host(?:s|\\(s\\))?)?(?: (?:was|were))?",
   word: (text: string, translator: Translator): string => {
     return translator.formatNumber(toNumber(text));
   },
