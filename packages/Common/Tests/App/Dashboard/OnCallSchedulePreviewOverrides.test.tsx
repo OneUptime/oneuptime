@@ -111,6 +111,10 @@ jest.mock("../../../UI/Components/Calendar/Calendar", () => {
 });
 
 import LayersPreview from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/LayersPreview";
+import ProjectMembershipLoader, {
+  ProjectMembershipAnswer,
+  ProjectMembershipStatus,
+} from "../../../../App/FeatureSet/Dashboard/src/Utils/ProjectMembershipLoader";
 import OnCallDutyPolicy from "../../../Models/DatabaseModels/OnCallDutyPolicy";
 import OnCallDutyPolicyEscalationRuleSchedule from "../../../Models/DatabaseModels/OnCallDutyPolicyEscalationRuleSchedule";
 import OnCallDutyPolicyScheduleLayer from "../../../Models/DatabaseModels/OnCallDutyPolicyScheduleLayer";
@@ -542,6 +546,161 @@ describe("Schedule preview reflects the overrides that alert routing applies (is
       },
       { timeout: 10000 },
     );
+  });
+});
+
+/*
+ * An override may name a cover who is not a member of the project: only
+ * invited to it, or gone from it. Nothing pages them, so a page goes to the
+ * person away, and the preview shows who is paged (#22214).
+ */
+describe("A cover who is not a member of the project takes no shift", () => {
+  const USER_D_ID: string = "dddddddd-4444-4444-8444-444444444444";
+  const USER_D_NAME: string = "Dan Everywhere";
+
+  beforeEach(() => {
+    getListMock.mockReset();
+  });
+
+  afterEach(() => {
+    cleanup();
+    jest.restoreAllMocks();
+  });
+
+  function hoursFromNow(hours: number): Date {
+    return OneUptimeDate.addRemoveHours(OneUptimeDate.getCurrentDate(), hours);
+  }
+
+  /*
+   * What the calendar says once it has drawn the overrides, with Bob's
+   * membership as given and everybody else a member. Carol covered for Alice
+   * earlier today: the calendar has drawn the overrides when it names Carol.
+   */
+  async function getCalendarNames(
+    membershipOfBob: ProjectMembershipAnswer,
+    overrides: Array<OverrideFixture>,
+  ): Promise<string> {
+    jest
+      .spyOn(ProjectMembershipLoader, "getMembership")
+      .mockImplementation(
+        (data: {
+          userId: ObjectID | string | null | undefined;
+        }): Promise<ProjectMembershipAnswer> => {
+          return Promise.resolve(
+            data.userId?.toString() === USER_B_ID
+              ? membershipOfBob
+              : ProjectMembershipStatus.Member,
+          );
+        },
+      );
+    setupApi({
+      overrides: [
+        ...overrides,
+        {
+          ...activeOverride(POLICY_ID, USER_C_ID, USER_C_NAME),
+          startsAt: hoursFromNow(-9),
+          endsAt: hoursFromNow(-7),
+        },
+      ],
+      attachedPolicyIds: [POLICY_ID],
+    });
+
+    renderPreview();
+
+    const getNames: () => string = (): string => {
+      return screen
+        .getAllByTestId("calendar-event")
+        .map((node: HTMLElement) => {
+          return node.textContent || "";
+        })
+        .join("\n");
+    };
+
+    await waitFor(
+      () => {
+        expect(getNames()).toContain(USER_C_NAME);
+      },
+      { timeout: 10000 },
+    );
+
+    return getNames();
+  }
+
+  test.each([
+    [ProjectMembershipStatus.Invited, "Invitation not accepted yet"],
+    [ProjectMembershipStatus.NotMember, "No longer a member"],
+  ])(
+    "%s: the person away is on call, and the override says why",
+    async (membership: ProjectMembershipStatus, caption: string) => {
+      const names: string = await getCalendarNames(membership, [
+        activeOverride(POLICY_ID),
+      ]);
+
+      expect(names).toContain(USER_A_NAME);
+      expect(names).not.toContain(USER_B_NAME);
+      expect(await getOnCallNowHeadlineName()).toBe(USER_A_NAME);
+      expect(await getOnCallNowText()).not.toContain(USER_B_NAME);
+      expect(screen.getByTestId("final-schedule-legend")).not.toHaveTextContent(
+        USER_B_NAME,
+      );
+
+      const row: HTMLElement = screen.getByTestId("active-override-row");
+      expect(row).toHaveTextContent(USER_B_NAME);
+      await waitFor(() => {
+        expect(
+          within(row).getByTestId("active-override-cover-caption"),
+        ).toHaveTextContent(caption);
+      });
+    },
+  );
+
+  test.each([
+    ["a member", ProjectMembershipStatus.Member],
+    ["somebody whose membership the reader may not see", null],
+  ])(
+    "%s covers, as the override says",
+    async (_label: string, membership: ProjectMembershipAnswer) => {
+      const names: string = await getCalendarNames(membership, [
+        activeOverride(POLICY_ID),
+      ]);
+
+      expect(names).toContain(USER_B_NAME);
+      expect(await getOnCallNowHeadlineName()).toBe(USER_B_NAME);
+      expect(
+        screen.getByTestId("active-override-cover-caption"),
+      ).toHaveTextContent("Covering");
+      expect(screen.getByTestId("final-schedule-legend")).toHaveTextContent(
+        USER_B_NAME,
+      );
+    },
+  );
+
+  test("a wider override that names a member takes the shift", async () => {
+    const names: string = await getCalendarNames(
+      ProjectMembershipStatus.Invited,
+      [activeOverride(POLICY_ID), activeOverride(null, USER_D_ID, USER_D_NAME)],
+    );
+
+    expect(names).toContain(USER_D_NAME);
+    expect(names).not.toContain(USER_B_NAME);
+    expect(await getOnCallNowHeadlineName()).toBe(USER_D_NAME);
+  });
+
+  test("whoever left after they covered did cover; whoever never joined did not", async () => {
+    const ended: OverrideFixture = {
+      ...activeOverride(POLICY_ID),
+      startsAt: hoursFromNow(-3),
+      endsAt: hoursFromNow(-1),
+    };
+
+    expect(
+      await getCalendarNames(ProjectMembershipStatus.NotMember, [ended]),
+    ).toContain(USER_B_NAME);
+    cleanup();
+
+    expect(
+      await getCalendarNames(ProjectMembershipStatus.Invited, [ended]),
+    ).not.toContain(USER_B_NAME);
   });
 });
 

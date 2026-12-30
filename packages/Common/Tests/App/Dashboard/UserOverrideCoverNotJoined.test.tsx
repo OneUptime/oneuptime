@@ -34,8 +34,8 @@ import ObjectID from "../../../Types/ObjectID";
  *
  * The people picker offers someone invited who has not accepted, and the
  * server takes them as the cover, as it does on an escalation rule or in a
- * rotation. Nothing pages them until they join, so until then nobody is
- * paged in place of the person away: the form says so the moment they are
+ * rotation. Nothing pages them until they join, so until then the pages
+ * still go to the person away (#22214): the form says so the moment they are
  * picked, before anything is saved, in both dialogs the form is drawn in
  * (Add and Edit User Override, Skip until...). It says nothing of a member,
  * of nobody picked, or while membership is not known.
@@ -71,7 +71,7 @@ describe("the notice under Who covers?", () => {
     jest.restoreAllMocks();
   });
 
-  test("someone invited who has not accepted: nobody is paged in place of the person away until they do", async () => {
+  test("someone invited who has not accepted: the pages still go to the person away until they do", async () => {
     getMembership.mockResolvedValue(ProjectMembershipStatus.Invited);
 
     render(<UserOverrideCoverNotJoinedNotice coverUserId={IVY} />);
@@ -84,7 +84,9 @@ describe("the notice under Who covers?", () => {
 
     expect(
       screen.getByTestId("user-override-cover-not-joined"),
-    ).toHaveTextContent(USER_OVERRIDE_COVER_NOT_JOINED_TEXT);
+    ).toHaveTextContent(
+      "They haven't accepted their invitation to this project yet, so the pages still go to the person away until they do.",
+    );
     expect(getMembership).toHaveBeenCalledWith({
       projectId: PROJECT,
       userId: IVY,

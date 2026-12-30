@@ -16,17 +16,17 @@ import React, { FunctionComponent, ReactElement } from "react";
  * The picker offers someone invited who has not accepted, and the server
  * takes them as the cover, as it takes them on an escalation rule or in a
  * rotation (#10412): an override is often planned for someone about to join.
- * But nothing pages them until they do, so until then the away person's
- * pages reach nobody - and the form says so the moment they are picked,
- * before anything is saved. The override's lines in the policy's feed and
- * channels say the same once it is (OnCallChatText).
+ * But nothing pages them until they do, so until then the person away is
+ * paged - and the form says so the moment they are picked, before anything
+ * is saved. The override's lines in the policy's feed and channels say the
+ * same once it is (the server's chat_text.rs).
  *
  * Says nothing for a member, for nobody picked, and while membership is not
  * known (ProjectMembershipLoader: null is "say nothing").
  */
 
 export const USER_OVERRIDE_COVER_NOT_JOINED_TEXT: string = translationKey(
-  "They haven't accepted their invitation to this project yet, so nobody is paged in place of the person away until they do.",
+  "They haven't accepted their invitation to this project yet, so the pages still go to the person away until they do.",
 );
 
 export interface ComponentProps {

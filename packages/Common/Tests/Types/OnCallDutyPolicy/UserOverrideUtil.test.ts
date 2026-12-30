@@ -243,6 +243,46 @@ describe("UserOverrideUtil edge cases", () => {
     expect(resolvedAt(result, at(12, 30))).toBe("B"); // untouched
   });
 
+  test("a cover who is not a member of the project takes nothing, and another who is one does", () => {
+    const covers: (
+      cover: string,
+      isCoverNotAMember: boolean | undefined,
+      policyId: string | null,
+    ) => UserOverrideRecord = (
+      cover: string,
+      isCoverNotAMember: boolean | undefined,
+      policyId: string | null,
+    ): UserOverrideRecord => {
+      return {
+        overrideUserId: "A",
+        routeAlertsToUserId: cover,
+        isCoverNotAMember,
+        startsAt: at(9),
+        endsAt: at(11),
+        onCallDutyPolicyId: policyId,
+      };
+    };
+    const onCall: (overrides: Array<UserOverrideRecord>) => string | null = (
+      overrides: Array<UserOverrideRecord>,
+    ): string | null => {
+      const events: Array<CalendarEvent> =
+        UserOverrideUtil.applyOverridesToEvents({
+          events: [event("A", 8, 14)],
+          overrides,
+          currentOnCallDutyPolicyId: "P1",
+        });
+      expect(resolvedAt(events, at(12))).toBe("A");
+      return resolvedAt(events, at(10));
+    };
+
+    expect(onCall([covers("B", true, "P1")])).toBe("A");
+    expect(onCall([covers("B", false, "P1")])).toBe("B");
+    expect(onCall([covers("B", undefined, "P1")])).toBe("B");
+    expect(onCall([covers("B", true, "P1"), covers("C", false, null)])).toBe(
+      "C",
+    );
+  });
+
   test("no overrides returns the events unchanged", () => {
     const base: CalendarEvent = event("A", 8, 14);
     const result: Array<CalendarEvent> =

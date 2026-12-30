@@ -449,6 +449,7 @@ fn four_step_resolution_skips_priority_seam_covers_holidays_and_cap() -> TestRes
             .with_ymd_and_hms(2026, 6, 1, 12, 0, 0)
             .single()
             .ok_or("dt")?,
+        cover_is_no_member: false,
     };
     let with_skip = ScheduleResolution::resolve(
         &[l1.clone(), l2.clone()],
@@ -499,6 +500,7 @@ fn four_step_resolution_skips_priority_seam_covers_holidays_and_cap() -> TestRes
             .with_ymd_and_hms(2026, 6, 1, 12, 0, 0)
             .single()
             .ok_or("dt")?,
+        cover_is_no_member: false,
     };
     let both_away = ScheduleResolution::current_on_call_user(
         &[l1.clone(), l2.clone()],
@@ -522,6 +524,7 @@ fn four_step_resolution_skips_priority_seam_covers_holidays_and_cap() -> TestRes
             .with_ymd_and_hms(2026, 6, 1, 12, 0, 0)
             .single()
             .ok_or("dt")?,
+        cover_is_no_member: false,
     };
     assert_eq!(global_cover.precedence(), 4);
     assert_eq!(skip_a.precedence(), 3);
@@ -973,6 +976,7 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
                 on_call_duty_policy_schedule_id: None,
                 starts_at: base_start,
                 ends_at: base_start + chrono::Duration::days(2),
+                cover_is_no_member: false,
             },
         })
         .await?;

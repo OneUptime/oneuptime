@@ -414,6 +414,11 @@ pub struct UserOverrideRecord {
     pub starts_at: DateTime<Utc>,
     /// Override end (UTC).
     pub ends_at: DateTime<Utc>,
+    /// Whoever it names to cover has not joined the project, or has left it: nothing pages them, so
+    /// whoever is away keeps their turns, unless another override names somebody who can be paged
+    /// (#22214). The store says so as it reads the override.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cover_is_no_member: bool,
 }
 
 /// The id that an override names, when it names one: an empty id is none, as Node reads it.

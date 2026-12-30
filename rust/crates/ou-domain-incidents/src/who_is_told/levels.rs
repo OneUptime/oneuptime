@@ -8,6 +8,7 @@
 use super::targets::{NotPaged, ReachedThrough};
 use crate::schedule_math::{
     off_hours_until, LayerInput, OverrideContext, ScheduleResolution, UserOverrideRecord,
+    UserOverrideUtil,
 };
 use crate::state::{DomainError, IncidentsDomainState};
 use chrono::{DateTime, Utc};
@@ -22,8 +23,8 @@ const LIMIT_PER_PROJECT: i64 = 10_000;
 /// Somebody a level names, before who takes their page is looked at.
 struct Candidate {
     target: LevelTarget,
-    /// Who takes their turn in the schedule that brings the page to them. A schedule applies the
-    /// overrides itself.
+    /// Who takes their turn in the schedule that brings the page to them, or was to: a cover who
+    /// is no member of the project takes none. A schedule applies the overrides itself.
     cover_of_turn: Option<String>,
     /// Whether an override of theirs sends the page on.
     applies_override: bool,
@@ -227,56 +228,6 @@ pub async fn read_first_level(
     })
 }
 
-/// A user override in force that decides what happens to a person's pages (`AwayOverride`):
-/// who covers them, none while they are skipped, and when it ends.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct AwayOverride {
-    cover_user_id: Option<String>,
-    ends_at: DateTime<Utc>,
-}
-
-/// One override as `getAwayOverride` reads it.
-#[derive(Debug, Clone)]
-struct OverrideRow {
-    id: String,
-    record: UserOverrideRecord,
-    created_at: Option<DateTime<Utc>>,
-}
-
-/// Of a person's overrides in force, the one that decides for a page of `policy` that names them
-/// (`pickAwayOverride`): never another policy's own, nor one on a schedule, which is about their
-/// turns in it only; then the policy's own over a global one, the one that names who covers over a
-/// skip, the one that starts first, the one added first (`UserOverrideOverlap.compareUse`).
-fn pick_away_override(overrides: &[OverrideRow], policy: &str) -> Option<AwayOverride> {
-    let mut theirs: Vec<&OverrideRow> = overrides
-        .iter()
-        .filter(|row| {
-            let context = OverrideContext::of_policy(Some(policy));
-            row.record.applies_in(context)
-        })
-        .collect();
-    theirs.sort_by(|a, b| {
-        a.record
-            .precedence()
-            .cmp(&b.record.precedence())
-            .then(a.record.starts_at.cmp(&b.record.starts_at))
-            .then(
-                a.created_at
-                    .map_or(0, |at| at.timestamp_millis())
-                    .cmp(&b.created_at.map_or(0, |at| at.timestamp_millis())),
-            )
-            .then(a.id.to_lowercase().cmp(&b.id.to_lowercase()))
-    });
-    theirs.first().map(|winner| AwayOverride {
-        cover_user_id: winner
-            .record
-            .route_alerts_to_user_id
-            .clone()
-            .filter(|id| !id.is_empty()),
-        ends_at: winner.record.ends_at,
-    })
-}
-
 /// A schedule's layers as a level reads them (`getScheduleLayerProps`): the people in them who
 /// still have an account, and whether it covers only its layers' active hours.
 #[derive(Debug, Clone)]
@@ -378,8 +329,8 @@ impl<'a> LevelReader<'a> {
         Ok(read)
     }
 
-    /// The user overrides of a schedule's project, read once.
-    async fn schedule_overrides(
+    /// The user overrides of a project, read once.
+    async fn overrides_of(
         &mut self,
         project_id: &str,
     ) -> Result<Vec<UserOverrideRecord>, DomainError> {
@@ -397,76 +348,6 @@ impl<'a> LevelReader<'a> {
             .collect();
         self.overrides.insert(key, found.clone());
         Ok(found)
-    }
-
-    /// The overrides in force at `now` of each of `people` that decide what happens to the pages
-    /// `policy` sends them by name or by team (`getAwayOverrides`), by the person's lower-cased id.
-    async fn away_overrides(
-        &self,
-        people: &[Uuid],
-        policy: Uuid,
-    ) -> Result<HashMap<String, AwayOverride>, DomainError> {
-        if people.is_empty() {
-            return Ok(HashMap::new());
-        }
-        let rows = sqlx::query(
-            r#"SELECT "_id"::text AS "id", "overrideUserId"::text AS "overrideUserId",
-                      "routeAlertsToUserId"::text AS "routeAlertsToUserId",
-                      "onCallDutyPolicyId"::text AS "onCallDutyPolicyId",
-                      "startsAt", "endsAt", "createdAt"
-               FROM "OnCallDutyPolicyUserOverride"
-               WHERE "overrideUserId" = ANY($1) AND "projectId" = $2 AND "deletedAt" IS NULL
-                 AND ("onCallDutyPolicyId" = $3 OR "onCallDutyPolicyId" IS NULL)
-                 AND "onCallDutyPolicyScheduleId" IS NULL
-                 AND "startsAt" <= $4 AND "endsAt" >= $4"#,
-        )
-        .bind(people)
-        .bind(self.project)
-        .bind(policy)
-        .bind(self.now)
-        .fetch_all(self.pool)
-        .await
-        .map_err(failed("the user overrides"))?;
-        let mut by_person: HashMap<String, Vec<OverrideRow>> = HashMap::new();
-        for row in &rows {
-            let text = |column: &str| row.try_get::<Option<String>, _>(column).ok().flatten();
-            let (Some(person), Some(starts_at), Some(ends_at)) = (
-                text("overrideUserId"),
-                row.try_get::<Option<DateTime<Utc>>, _>("startsAt")
-                    .ok()
-                    .flatten(),
-                row.try_get::<Option<DateTime<Utc>>, _>("endsAt")
-                    .ok()
-                    .flatten(),
-            ) else {
-                continue;
-            };
-            by_person
-                .entry(person.to_lowercase())
-                .or_default()
-                .push(OverrideRow {
-                    id: text("id").unwrap_or_default(),
-                    record: UserOverrideRecord {
-                        override_user_id: person,
-                        route_alerts_to_user_id: text("routeAlertsToUserId"),
-                        on_call_duty_policy_id: text("onCallDutyPolicyId"),
-                        on_call_duty_policy_schedule_id: None,
-                        starts_at,
-                        ends_at,
-                    },
-                    created_at: row
-                        .try_get::<Option<DateTime<Utc>>, _>("createdAt")
-                        .ok()
-                        .flatten(),
-                });
-        }
-        let policy = policy.to_string();
-        Ok(by_person
-            .into_iter()
-            .filter_map(|(person, overrides)| {
-                pick_away_override(&overrides, &policy).map(|away| (person, away))
-            })
-            .collect())
     }
 
     /// The accepted members of a team who still have an account, each once
@@ -579,9 +460,7 @@ impl<'a> LevelReader<'a> {
                 .map(|read| read.layers.as_slice())
                 .unwrap_or_default();
             let overrides = match &read {
-                Some(read) if !layers.is_empty() => {
-                    self.schedule_overrides(&read.project_id).await?
-                }
+                Some(read) if !layers.is_empty() => self.overrides_of(&read.project_id).await?,
                 _ => Vec::new(),
             };
             if next_in_rotation.unwrap_or(false) {
@@ -611,11 +490,21 @@ impl<'a> LevelReader<'a> {
                 .flatten();
             match on_call {
                 Some(turn) => {
-                    // Whoever comes next in the rotation, as somebody is skipped, has the turn.
-                    let covered = turn.override_meta.filter(|meta| !meta.is_skip);
-                    let (user_id, cover_of_turn) = match covered {
+                    let (user_id, cover_of_turn) = match turn.override_meta {
+                        // Whoever comes next in the rotation, as somebody is skipped, has the turn.
+                        Some(meta) if meta.is_skip => (turn.user_id, None),
                         Some(meta) => (meta.original_user_id, Some(turn.user_id)),
-                        None => (turn.user_id, None),
+                        None => {
+                            let absent = UserOverrideUtil::in_force(
+                                &overrides,
+                                context,
+                                &turn.user_id,
+                                self.now,
+                            )
+                            .filter(|ov| ov.cover_is_no_member)
+                            .and_then(|ov| ov.route_alerts_to_user_id.clone());
+                            (turn.user_id, absent)
+                        }
                     };
                     targets.push(Candidate {
                         target: LevelTarget {
@@ -717,20 +606,27 @@ impl<'a> LevelReader<'a> {
             .await?;
         candidates.extend(through_schedules);
 
-        let overridden: Vec<Uuid> = candidates
+        let names_people = candidates
             .iter()
-            .filter(|candidate| candidate.applies_override)
-            .filter_map(|candidate| uuid(&candidate.target.user_id))
-            .collect::<HashSet<_>>()
-            .into_iter()
-            .collect();
-        let away = self.away_overrides(&overridden, policy).await?;
+            .any(|candidate| candidate.applies_override);
+        let overrides = if names_people {
+            self.overrides_of(&self.project.to_string()).await?
+        } else {
+            Vec::new()
+        };
+        let policy = policy.to_string();
+        let of_policy = OverrideContext::of_policy(Some(&policy));
         let away_override = |candidate: &Candidate| {
-            let own_id = candidate.target.user_id.to_lowercase();
-            away.get(&own_id).filter(|_| candidate.applies_override)
+            candidate
+                .applies_override
+                .then_some(candidate.target.user_id.as_str())
+                .and_then(|person| {
+                    UserOverrideUtil::in_force(&overrides, of_policy, person, self.now)
+                })
         };
         let cover_of = |candidate: &Candidate| match away_override(candidate) {
-            Some(away) => away.cover_user_id.clone(),
+            Some(away) if away.is_skip() => None,
+            Some(away) => away.route_alerts_to_user_id.clone(),
             None => candidate.cover_of_turn.clone(),
         };
         // Who is paged, and who covers for them: whether they are members is asked of these.
@@ -742,14 +638,11 @@ impl<'a> LevelReader<'a> {
             })
             .collect();
         let members = self.project_members(&after_overrides).await?;
-        let covered = candidates
+        let away_or_covered = candidates
             .iter()
-            .filter(|candidate| cover_of(candidate).is_some())
+            .filter(|candidate| away_override(candidate).is_some() || cover_of(candidate).is_some())
             .map(|candidate| candidate.target.user_id.to_lowercase());
-        let named: HashSet<String> = away
-            .keys()
-            .cloned()
-            .chain(covered)
+        let named: HashSet<String> = away_or_covered
             .chain(
                 after_overrides
                     .iter()
@@ -784,7 +677,8 @@ impl<'a> LevelReader<'a> {
                         reached_through: ReachedThrough::CoveringFor(who).if_named(),
                     };
                 } else if said.insert(cover.to_lowercase()) {
-                    // A cover who left the project: the page goes to the person themselves.
+                    // A cover who has not joined the project, or left it: the page goes to the
+                    // person themselves.
                     not_paged.push(NotPaged::NotProjectMember(name_of(&cover)));
                 }
             }
@@ -808,7 +702,6 @@ impl<'a> LevelReader<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Duration;
 
     fn rule(id: &str, order: Option<i64>) -> EscalationRuleRow {
         EscalationRuleRow {
@@ -855,82 +748,6 @@ mod tests {
                 later("third", 5, Some(20)),
                 later("none", 5, Some(70)),
             ]
-        );
-    }
-
-    fn now() -> DateTime<Utc> {
-        DateTime::<Utc>::from_timestamp(1_800_000_000, 0).unwrap_or_default()
-    }
-
-    fn away(
-        id: &str,
-        cover: Option<&str>,
-        policy: Option<&str>,
-        starts_in_minutes: i64,
-        created_minutes_ago: i64,
-    ) -> OverrideRow {
-        let now = now();
-        OverrideRow {
-            id: id.to_string(),
-            record: UserOverrideRecord {
-                override_user_id: "ana".to_string(),
-                route_alerts_to_user_id: cover.map(str::to_string),
-                on_call_duty_policy_id: policy.map(str::to_string),
-                on_call_duty_policy_schedule_id: None,
-                starts_at: now + Duration::minutes(starts_in_minutes),
-                ends_at: now + Duration::hours(5),
-            },
-            created_at: Some(now - Duration::minutes(created_minutes_ago)),
-        }
-    }
-
-    #[test]
-    fn the_override_that_decides_names_a_cover_is_the_policys_own_and_starts_first() {
-        let policy = "p";
-        // Another policy's own override never applies here.
-        assert_eq!(
-            pick_away_override(&[away("x", Some("bob"), Some("other"), 0, 0)], policy),
-            None
-        );
-        // A cover wins over a skip of the same scope; the policy's own over a global one.
-        let decided = pick_away_override(
-            &[
-                away("1", None, Some(policy), -10, 9),
-                away("2", Some("bob"), None, -20, 9),
-                away("3", Some("carol"), Some(policy), -5, 9),
-            ],
-            policy,
-        );
-        assert_eq!(
-            decided,
-            Some(AwayOverride {
-                cover_user_id: Some("carol".to_string()),
-                ends_at: now() + Duration::hours(5),
-            })
-        );
-        // Then the one that starts first, then the one added first.
-        let decided = pick_away_override(
-            &[
-                away("1", Some("bob"), None, -5, 9),
-                away("2", Some("carol"), None, -10, 1),
-                away("3", Some("dan"), None, -10, 8),
-            ],
-            policy,
-        );
-        assert_eq!(
-            decided,
-            Some(AwayOverride {
-                cover_user_id: Some("dan".to_string()),
-                ends_at: now() + Duration::hours(5),
-            })
-        );
-        // A skip: nobody covers.
-        assert_eq!(
-            pick_away_override(&[away("1", Some(""), None, -5, 9)], policy),
-            Some(AwayOverride {
-                cover_user_id: None,
-                ends_at: now() + Duration::hours(5),
-            })
         );
     }
 }

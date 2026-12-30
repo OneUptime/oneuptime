@@ -591,7 +591,8 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
     for (const o of overrideRecords) {
       // A skip names nobody: whoever has the turn is on the roster already.
       const routeId: string = o.routeAlertsToUserId || "";
-      if (!routeId || seen.has(routeId)) {
+      // Somebody who is not a member of the project takes no turn either.
+      if (!routeId || o.isCoverNotAMember || seen.has(routeId)) {
         continue;
       }
       seen.add(routeId);

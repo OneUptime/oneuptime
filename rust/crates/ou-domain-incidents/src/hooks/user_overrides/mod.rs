@@ -508,7 +508,8 @@ impl UserOverrideHooks {
     }
 
     /// Whether `user_id` has only been invited to the project: the cover is paged by nothing
-    /// until they join, and whether the invitation names them (`getCoverNotJoined`).
+    /// until they join, and whether the invitation names them (`getCoverNotJoined`). Whoever is
+    /// away is paged meanwhile.
     async fn cover_not_joined(&self, project_id: &str, user_id: &str) -> Option<bool> {
         let pool = self.pool.as_ref()?;
         let (project, user) = (
@@ -576,24 +577,21 @@ impl UserOverrideHooks {
                 &[t(from), t(until)],
             );
         };
-        let not_joined = match self.cover_not_joined(project_id, cover_id).await {
-            Some(true) => md(
-                &[
-                    "**",
-                    "** hasn't joined the project yet, so nobody is paged in place of **",
-                    "** until they do.",
-                ],
-                &[m(cover), m(away)],
-            ),
-            Some(false) => md(
-                &[
-                    "Nobody is paged in place of **",
-                    "** until they join the project.",
-                ],
-                &[m(away)],
-            ),
-            None => MarkdownText::default(),
+        let who = match self.cover_not_joined(project_id, cover_id).await {
+            Some(true) => Some(md(&["**", "**"], &[m(cover)])),
+            Some(false) => Some(md(&["Whoever covers"], &[])),
+            None => None,
         };
+        let not_joined = who.map_or_else(MarkdownText::default, |who| {
+            md(
+                &[
+                    "",
+                    " hasn't joined the project yet, so **",
+                    "** is still paged until they do.",
+                ],
+                &[m(&who), m(away)],
+            )
+        });
         if is_on_schedule {
             let goes_to = md(
                 &[

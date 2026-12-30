@@ -163,7 +163,7 @@ flowchart TB
 
 | به‌روزرسانی | آنچه کانال می‌شنود |
 | --- | --- |
-| **چه کسی اکنون آنکال است** | خط بالا، در هر تحویل شیفت، و وقتی کسی که آنکال است در نوبت خود به پروژه می‌پیوندد: "📞 Ivy has joined the project and is now on call for Payments until tomorrow at 5:50 PM, then @bob." |
+| **چه کسی اکنون آنکال است** | خط بالا، در هر تحویل شیفت، و وقتی کسی که آنکال است در نوبت خود به پروژه می‌پیوندد: "📞 Ivy has joined the project and is now on call for Payments until tomorrow at 5:50 PM, then @bob." همچنین وقتی جایگزینی‌ای آغاز می‌شود که جانشینش هنوز به پروژه نپیوسته است، چون در آن صورت فرد غایب آنکال می‌ماند: "📞 @ana is still on call for Payments until tomorrow at 5:50 PM. Ivy was to cover for @ana until tomorrow at 9:00 AM, but hasn't joined the project yet." |
 | **چه کسی بعدی آنکال است** | چه کسی در تحویل شیفت بعدی کار را به دست می‌گیرد، و چه زمانی: در پایان همان خط، یا در خطی جداگانه برای قاعده‌ای که منتشر نمی‌کند اکنون چه کسی آنکال است. وقتی نفر بعدی هنوز به پروژه نپیوسته، کسی کار را به دست نمی‌گیرد، و خط می‌گوید چرا: "📞 @ana is now on call for Payments until tomorrow at 5:50 PM, then nobody: Ivy is next but hasn't joined the project yet." |
 | **کسی آنکال نیست** | زمان‌بندی‌ای که در آن کسی آنکال نمی‌ماند، و هشدارهایی که به آن می‌رسند کسی را فرا نمی‌خوانند: "⚠️ Nobody is on call for Payments until tomorrow at 5:50 PM, when @bob takes over." همچنین نوبت کسی که هنوز به پروژه نپیوسته، چون تا وقتی نپیوندد چیزی او را فرا نمی‌خواند: "⚠️ Nobody is paged for Payments through schedule Primary until tomorrow at 5:50 PM, when @bob takes over: Ivy is on call but hasn't joined the project yet." |
 | **جایگزینی‌های کاربر** | جایگزینی افزوده، تغییریافته یا پس‌گرفته‌شده: چه کسی غایب است، و چه کسی جایگزین است. |

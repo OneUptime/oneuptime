@@ -979,6 +979,7 @@ async fn wave13_oncall_and_incidents_api_routes_and_link_pages() -> TestResult {
                 on_call_duty_policy_schedule_id: None,
                 starts_at: now - Duration::hours(1),
                 ends_at: now + Duration::hours(4),
+                cover_is_no_member: false,
             },
         })
         .await?;
