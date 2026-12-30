@@ -84,7 +84,8 @@ export interface DocsScreenFixture {
    * How a page is drawn in a language: `storage` sets the Dashboard's own
    * language key before the page loads (a fixture mounting the Dashboard's
    * i18n, which loads every locale as the product does); `query` adds
-   * `?lang=` to the address.
+   * `?lang=` to the address, with `dir=auto`: the page reads from right to
+   * left where the language does, as the product's own page.
    */
   languageBy: "storage" | "query";
   /*
