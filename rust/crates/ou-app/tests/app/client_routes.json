@@ -4664,6 +4664,13 @@
       ]
     },
     {
+      "method": "ANY",
+      "path": "/api/probe/probes-to-pick",
+      "callers": [
+        "packages/App/FeatureSet/Dashboard/src/Utils/Probe.ts"
+      ]
+    },
+    {
       "method": "GET",
       "path": "/api/probe/set-by-environment",
       "callers": [

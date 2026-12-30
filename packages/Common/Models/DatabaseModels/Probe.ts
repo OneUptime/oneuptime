@@ -49,14 +49,21 @@ export const PROBE_READERS: Array<Permission> = [
 ];
 
 /*
- * Who picks a probe, or reads a page that names one: the probe readers, and
- * whoever may create, edit or read monitors (the operational resource
- * wildcards included), a monitor's probes, network devices, their discovery
- * scans, network sites or vCenters (the probe that collects one). The Network
- * roles do the same for devices and sites (#22103). They read what tells a
- * project's probes apart in a picker - its name, description, icon, status
- * and whether new monitors start with it - and never its key, its version,
- * its labels or what it reports about the host it runs on.
+ * Who reads the list of probes to pick one, or for a page that names one: the
+ * probe readers, and whoever may create, edit or read monitors (the
+ * operational resource wildcards included), a monitor's probes, network
+ * devices, their discovery scans, network sites or vCenters (the probe that
+ * collects one). They read what tells a project's probes apart in a picker -
+ * its name, description, icon, status and whether new monitors start with it
+ * - and never its key, its version, its labels or what it reports about the
+ * host it runs on.
+ *
+ * No product's role is added here: a team that blocks a permission of a list
+ * loses the whole list, so a block on Network Viewer took the probes away
+ * from monitors too. Whoever sets up something a probe works for, and is not
+ * on this list - a Network Admin of a device, a VMware Member of a vCenter -
+ * picks one through POST /probe/probes-to-pick, which asks for the
+ * permission to set it up.
  */
 const PROBE_PICKER_READERS: Array<Permission> = [
   ...PROBE_READERS,
@@ -78,9 +85,6 @@ const PROBE_PICKER_READERS: Array<Permission> = [
   Permission.CreateNetworkSite,
   Permission.EditNetworkSite,
   Permission.ReadNetworkSite,
-  Permission.NetworkAdmin,
-  Permission.NetworkMember,
-  Permission.NetworkViewer,
   Permission.CreateVMwareVCenter,
   Permission.EditVMwareVCenter,
   Permission.ReadVMwareVCenter,

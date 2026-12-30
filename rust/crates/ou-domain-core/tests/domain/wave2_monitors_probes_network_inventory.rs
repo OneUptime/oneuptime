@@ -448,6 +448,7 @@ async fn wave2_monitors_timeline_engine_templates_groups_probes_and_pcap() -> Te
             None,
         ),
         (Method::POST, "/api/probe/global-probes", Some(json!({}))),
+        (Method::POST, "/api/probe/probes-to-pick", Some(json!({}))),
         (Method::GET, "/api/probe/work-status", None),
         (
             Method::GET,

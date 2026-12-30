@@ -30,13 +30,15 @@ import { PRODUCT_RECORD_TABLES } from "./ProductRecordTables";
  * SSO, SCIM, billing, probes, ingestion keys and OneUptime AI's setup), so
  * no level reaches any of them.
  *
- * A few reads aside, which a model's own list names, because a product's
- * pages cannot be drawn without them: Network's levels read what a monitor
- * status is called, its color and what it counts as, since a site and a
- * device are in one, and what a probe picker shows, since a probe polls a
- * device (#22103); and an infrastructure product's levels read its
- * resources' AI agent (ResourceAiAgent). Each is held to that by
- * ProductLevels.test.ts.
+ * One read aside, which its model's own list names: an infrastructure
+ * product's levels read its resources' AI agent (ResourceAiAgent).
+ *
+ * Nor is a level put on another product's table because a page shows its
+ * records: a team that blocks a permission of a table's list loses the
+ * whole table, so a block on Network Viewer took the monitor statuses and
+ * the probes away from the monitors too (#22213). Every member reads what a
+ * status is called (MonitorStatus), and whoever sets up something a probe
+ * works for picks one of the project's (POST /probe/probes-to-pick).
  *
  * THE RULE (withProductLevels): wherever a table of a product lets in the
  * role a level follows, it lets in the level - Viewer's lists take the
@@ -61,8 +63,8 @@ import { PRODUCT_RECORD_TABLES } from "./ProductRecordTables";
  *     that), so the levels are nested too: Admin does all Member does,
  *     Member all Viewer does.
  *   - Only on the product's own tables: never another product's, never
- *     the project's own, but the few reads named above, which change
- *     nothing and read no secret.
+ *     the project's own, but the one read named above, which changes
+ *     nothing and reads no secret.
  *   - Lists written out by hand to keep something to Project Admin - the
  *     project's AI autonomy on a resource, the source code a code fix
  *     reads, every private record - are not product lists, and take no
