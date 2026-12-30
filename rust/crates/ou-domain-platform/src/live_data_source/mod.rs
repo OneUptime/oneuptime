@@ -38,15 +38,17 @@ use axum::http::{header, Method, Request};
 use http_body_util::BodyExt as _;
 use ou_analytics_api::caller::CallerResolver;
 use ou_analytics_api::promql_check::{apply_grafana_interval_macros, default_step_in_seconds};
-use ou_analytics_api::promql_loki::build_promql_loki_router;
-use ou_analytics_api::scope::CallerContext;
+use ou_analytics_api::promql_loki::{build_promql_loki_router, KnownMetrics};
+use ou_analytics_api::scope::{CallerContext, SnappedWindowCache};
 use ou_analytics_api::{AnalyticsApiError, AnalyticsApiState};
+use ou_cache::CacheBackend;
 use ou_config::js_json::{self, JsValue};
 use ou_config::{should_block_private_addresses, DatastoreConfig, EnvSource};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_http_kit::ssrf::SsrfPolicy;
 use serde_json::Value;
 use sqlx::postgres::PgSslMode;
+use sqlx::PgPool;
 use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
@@ -130,6 +132,10 @@ pub(super) const FORBIDDEN_SQL_KEYWORDS: &[&str] = &[
 #[derive(Clone)]
 pub struct LiveDataSourceExecutor {
     clickhouse: Option<ClickHouseClient>,
+    /// Where the projects' catalogues of metrics are: a metric's unit, which its name in a query
+    /// carries, is told there alone.
+    metric_catalogue: Option<PgPool>,
+    known_metrics: KnownMetrics,
     ssrf_policy: SsrfPolicy,
     connect_timeout: Duration,
     query_timeout: Duration,
@@ -157,6 +163,8 @@ impl LiveDataSourceExecutor {
     pub fn new(clickhouse: Option<ClickHouseClient>, ssrf_policy: SsrfPolicy) -> Self {
         Self {
             clickhouse,
+            metric_catalogue: None,
+            known_metrics: KnownMetrics::default(),
             ssrf_policy,
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             query_timeout: DEFAULT_QUERY_TIMEOUT,
@@ -201,6 +209,14 @@ impl LiveDataSourceExecutor {
     /// Overrides the ClickHouse client used for built-in project metrics PromQL.
     pub fn with_clickhouse(mut self, clickhouse: ClickHouseClient) -> Self {
         self.clickhouse = Some(clickhouse);
+        self
+    }
+
+    /// Finds the project's own metrics by the names their catalogue in `pool` gives them, as the
+    /// Metrics page does, and keeps the names it does not list in `cache`.
+    pub fn with_metric_names(mut self, pool: Option<PgPool>, cache: Arc<dyn CacheBackend>) -> Self {
+        self.metric_catalogue = pool;
+        self.known_metrics = KnownMetrics::kept_in(SnappedWindowCache::new(cache));
         self
     }
 
@@ -409,8 +425,12 @@ impl LiveDataSourceExecutor {
                 .map(|ids| ids.to_vec())
                 .unwrap_or_default(),
         });
-        let api_state = Arc::new(AnalyticsApiState::new(ch.clone(), resolver));
-        let router = build_promql_loki_router(api_state);
+        let mut api_state = AnalyticsApiState::new(ch.clone(), resolver)
+            .with_known_metrics(self.known_metrics.clone());
+        if let Some(pool) = &self.metric_catalogue {
+            api_state = api_state.with_pg_pool(pool.clone());
+        }
+        let router = build_promql_loki_router(Arc::new(api_state));
 
         let is_table = is_table(req);
         let (path, form_pairs): (&str, Vec<(&str, String)>) = if is_table {

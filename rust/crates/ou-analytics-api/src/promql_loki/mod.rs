@@ -31,6 +31,7 @@ use label_matchers::{
 pub use label_origins::{LabelOrigins, SeriesAttributes};
 pub use loki::*;
 use matcher_sql::append_label_op_sql;
+pub use metric_catalog::KnownMetrics;
 pub(crate) use metric_catalog::StoredMetricsCache;
 use metric_names::METRIC_NAME_LABEL;
 pub use metric_names::{
