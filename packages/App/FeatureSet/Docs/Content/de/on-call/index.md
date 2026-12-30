@@ -28,7 +28,7 @@ flowchart TB
 1. Ein neuer Vorfall, eine neue Warnung oder Episode führt ihre Bereitschaftsrichtlinien sofort aus: die bei ihr gewählten und die, die ihre Bereitschaftsregeln hinzufügen. Jede Richtlinie läuft für sich. Eine Bereitschaftsregel mit **Nur während der Arbeitszeiten** lässt die Richtlinien, die sie hinzufügt, warten, bis diese Zeiten beginnen.
 2. Die erste Eskalationsregel einer Richtlinie alarmiert sofort: wer in ihren Plänen gerade Bereitschaft hat, jedes Mitglied ihrer Teams und die Personen, die sie nennt.
 3. Ist eine davon abwesend, schickt eine Benutzerüberschreibung ihren Alarm an die Person, die sie vertritt, oder überspringt sie.
-4. Jede Person wird über ihre persönlichen Bereitschaftsregeln erreicht: welche ihrer Methoden versucht wird und nach welcher Zeit. Ein Alarm ohne passende Regel erreicht sie trotzdem über die Methoden, die sie verifiziert hat.
+4. Jede Person wird so erreicht, wie es bei ihr unter „Wie ich erreichbar bin“ steht: welche ihrer Methoden versucht wird und nach welcher Zeit. Ein Alarm ohne passende Regel erreicht sie trotzdem über die Methoden, die sie verifiziert hat.
 5. Bestätigt niemand, bevor die Wartezeit der Regel abläuft, alarmiert die nächste Regel. Nach der letzten beginnt die Richtlinie von vorn, wenn sie sich wiederholt, und hört sonst auf.
 
 Bestätigen oder Beheben des Vorfalls, der Warnung oder der Episode stoppt jede Richtlinie, die dafür noch alarmiert. OneUptime bringt laufende Richtlinien jede Minute einen Schritt weiter und hält jeden Lauf, Regel für Regel, unter **Ausführungsprotokolle** fest.
@@ -51,7 +51,7 @@ Die Wörter, die in ganz OneUptime verwendet werden, stehen im [Glossar](/docs/i
 | Wie ich erreichbar bin | Wie eine Person erreicht wird: über welche Methode und nach welcher Zeit | [Wie ich erreichbar bin](/docs/notifications/on-call-rules) |
 | Richtlinie für eingehende Anrufe | Eine Telefonnummer, unter der klingelt, wer Bereitschaft hat | [Richtlinie für eingehende Anrufe](/docs/on-call/incoming-call-policy) |
 
-Richtlinien, Eskalationsregeln, Pläne und Überschreibungen gehören zum Projekt, unter **Bereitschaft**. Benachrichtigungsmethoden und persönliche Bereitschaftsregeln gehören jeder Person selbst, unter **Benutzereinstellungen**: Ein Admin kann sich die Einrichtung einer Person ansehen, aber nur sie selbst kann ihr Telefon oder ihre E-Mail verifizieren. Siehe [Wie OneUptime Sie erreicht](/docs/notifications/index).
+Richtlinien, Eskalationsregeln, Pläne und Überschreibungen gehören zum Projekt, unter **Bereitschaft**. Benachrichtigungsmethoden und „Wie ich erreichbar bin“ gehören jeder Person selbst, unter **Benutzereinstellungen**: Ein Admin kann sich die Einrichtung einer Person ansehen, aber nur sie selbst kann ihr Telefon oder ihre E-Mail verifizieren. Siehe [Wie OneUptime Sie erreicht](/docs/notifications/index).
 
 ## Bereitschaft einrichten
 

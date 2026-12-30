@@ -33,7 +33,7 @@ flowchart TB
     SignIn["U meldt zich aan:<br/>wachtwoord, Google,<br/>Microsoft, passkey<br/>of SSO"]
     Allow["U staat meldingen toe"]
     Register["De app registreert<br/>het apparaat in elk<br/>van uw projecten"]
-    Rules["Elk project toont<br/>het apparaat,<br/>met de standaard<br/>bereikbaarheidsregels"]
+    Rules["Elk project voegt<br/>het apparaat toe aan uw<br/>Hoe ik bereikbaar ben"]
     Cloud --> Server --> SignIn --> Allow --> Register --> Rules
 ```
 
@@ -54,7 +54,7 @@ Met tweefactorauthenticatie aan voert u de zescijferige code uit uw authenticato
 ### Meldingen toestaan
 Wanneer iOS vraagt of OneUptime On-Call u berichtgeving mag sturen, tikt u op **Sta toe**.
 
-De app registreert de iPhone of iPad daarna in elk van uw projecten. Elk project toont het apparaat tussen uw pushapparaten, met de standaard bereikbaarheidsregels, zodat uw oproepen het vanaf nu bereiken.
+De app registreert de iPhone of iPad daarna in elk van uw projecten. Elk project toont het apparaat tussen uw pushapparaten en voegt het toe aan uw "Hoe ik bereikbaar ben", zodat uw oproepen het vanaf nu bereiken.
 :::
 
 De app toont één project tegelijk: tik bovenaan een scherm op de naam van het project om te wisselen. Een project dat single sign-on vereist, staat onder **Settings → Manage Projects** als **SSO Required** tot u daar op **Authenticate with SSO** tikt.
@@ -102,7 +102,7 @@ Wanneer iOS vraagt of OneUptime On-Call kritieke meldingen mag sturen, tikt u op
 Tik onder de schakelaar op **Alarm Sound**. Naast het eigen geluid van het apparaat voor kritieke meldingen biedt de app Klaxon, Siren, Digital alarm, Smoke alarm en Rising alarm, dat zacht begint en steeds harder wordt. Tik naast een geluid op afspelen om het te horen. Kies daarna het volume waarop een oproep speelt: 25%, 50%, 75% of 100%, de standaard.
 :::
 
-Alleen dienstoproepen klinken toch, en alleen van bereikbaarheidsregels die op **Kritieke waarschuwing** staan, de standaard. Een regel op **Normaal** volgt de instellingen van het apparaat, wat de schakelaar ook zegt, zodat u gewekt kunt worden voor een kritiek incident en stil opgeroepen voor een klein incident. Stuur een **Testmelding** terwijl het apparaat op stil staat om te horen wat een oproep zal doen. Het voorbeeld op het scherm **Alarm Sound** speelt op het belvolume, en helemaal niet op stil; een echte oproep klinkt door de stille modus heen op het volume dat u koos.
+Alleen dienstoproepen klinken toch, en alleen van stappen in "Hoe ik bereikbaar ben" die op **Kritieke waarschuwing** staan, de standaard. Een stap op **Normaal** volgt de instellingen van het apparaat, wat de schakelaar ook zegt, zodat u gewekt kunt worden voor een kritiek incident en stil opgeroepen voor een klein incident. Stuur een **Testmelding** terwijl het apparaat op stil staat om te horen wat een oproep zal doen. Het voorbeeld op het scherm **Alarm Sound** speelt op het belvolume, en helemaal niet op stil; een echte oproep klinkt door de stille modus heen op het volume dat u koos.
 
 > [!NOTE]
 > Kritieke meldingen vereisen OneUptime On-Call 1.5.0 of nieuwer uit de App Store. Eerdere versies zijn gebouwd zonder Apples toestemming voor kritieke meldingen, dus iOS heeft ze de schakelaar nooit aangeboden.
@@ -122,7 +122,7 @@ Schakel in de app onder **Settings** de schakelaar **Biometric Unlock** in, en d
 ## Bijwerken, afmelden of de app verwijderen
 
 - **Bijwerken.** De App Store werkt de app bij; u kunt hem ook bijwerken via uw account in de App Store. De versie van de app staat onderaan het scherm **Settings**.
-- **Afmelden.** **Settings → Sign Out** meldt u af en haalt het apparaat in elk project uit uw pushapparaten, samen met zijn bereikbaarheidsregels. Meldt u zich weer aan, dan komt het terug met de standaardregels.
+- **Afmelden.** **Settings → Sign Out** meldt u af en haalt het apparaat in elk project uit uw pushapparaten, samen met zijn stappen in "Hoe ik bereikbaar ben". Meldt u zich weer aan, dan komt het terug met de standaardstappen.
 - **Verwijderen.** Houd het pictogram van de app ingedrukt en tik op **Verwijder app** en daarna op **Verwijder app** om te bevestigen. Was u nog aangemeld, dan blijft het apparaat in uw lijst tot een push ernaar mislukt: OneUptime markeert het dan als **Ontvangt geen meldingen**. Installeert u de app opnieuw en meldt u zich aan, dan komt die vermelding meestal terug, met zijn regels; gebruikt u het apparaat niet meer, verwijder de vermelding dan met **Verwijderen**.
 
 ## Probleemoplossing

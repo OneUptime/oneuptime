@@ -24,7 +24,7 @@ use std::sync::Arc;
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
-/// What the push service was handed, encrypted for the browser.
+/// What the push service was handed, encrypted for the device.
 type Pushed = Arc<Mutex<Vec<Bytes>>>;
 
 async fn keep(State(pushed): State<Pushed>, body: Bytes) -> StatusCode {
@@ -32,14 +32,15 @@ async fn keep(State(pushed): State<Pushed>, body: Bytes) -> StatusCode {
     StatusCode::CREATED
 }
 
-struct Browser {
+/// A browser, or a phone with a push app, and the push service that takes what is sent to it.
+struct Device {
     keys: UnifiedPushDeviceKeys,
     pushed: Pushed,
 }
 
-impl Browser {
+impl Device {
     /// One of `person`'s, who is paged there at once about every kind of record.
-    async fn of(world: &OnCallWorld, person: Uuid) -> TestResult<Self> {
+    async fn of(world: &OnCallWorld, person: Uuid, device_type: &str) -> TestResult<Self> {
         let pushed = Pushed::default();
         let app = Router::new().fallback(keep).with_state(Arc::clone(&pushed));
         let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -52,11 +53,12 @@ impl Browser {
         });
         let device: Uuid = sqlx::query_scalar(
             r#"INSERT INTO "UserPush" ("version", "projectId", "userId", "deviceToken", "deviceType", "deviceName", "isVerified")
-               VALUES (1, $1, $2, $3, 'Web', 'Browser', TRUE) RETURNING "_id""#,
+               VALUES (1, $1, $2, $3, $4, 'Device', TRUE) RETURNING "_id""#,
         )
         .bind(PROJECT)
         .bind(person)
         .bind(subscription.to_string())
+        .bind(device_type)
         .fetch_one(&world.pool)
         .await?;
         for kind in Kind::ALL {
@@ -107,8 +109,8 @@ impl Browser {
 /// pages Ada again about each of them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_pages_of_two_records_are_both_on_the_screen() -> TestResult {
-    let world = ou_testkit::or_skip!(OnCallWorld::new().await?);
-    let browser = Browser::of(&world, ADA).await?;
+    let world = ou_testkit::or_skip!(OnCallWorld::with_browsers_anywhere().await?);
+    let browser = Device::of(&world, ADA, "Web").await?;
     let ladder: [(&[Uuid], i64); 2] = [(&[ADA], 5), (&[ADA], 5)];
     let policy = world.policy("Checkout", &ladder).await?;
     let mut records = Vec::new();
@@ -133,8 +135,8 @@ async fn the_pages_of_two_records_are_both_on_the_screen() -> TestResult {
 /// first was acknowledged.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn what_an_owner_is_told_takes_away_no_page() -> TestResult {
-    let world = ou_testkit::or_skip!(OnCallWorld::new().await?);
-    let browser = Browser::of(&world, ADA).await?;
+    let world = ou_testkit::or_skip!(OnCallWorld::with_browsers_anywhere().await?);
+    let browser = Device::of(&world, ADA, "Web").await?;
     let policy = world.policy("Checkout", &[(&[ADA], 60)]).await?;
     let kind = Kind::Incident;
     let paged = world.open(kind, Severity::Critical, &[policy]).await?;
@@ -195,8 +197,8 @@ async fn what_an_owner_is_told_takes_away_no_page() -> TestResult {
 /// Ada is kept informed of an incident as an observer, and its policy pages her later on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn what_an_observer_is_told_takes_no_place_of_a_page_to_answer() -> TestResult {
-    let world = ou_testkit::or_skip!(OnCallWorld::new().await?);
-    let browser = Browser::of(&world, ADA).await?;
+    let world = ou_testkit::or_skip!(OnCallWorld::with_browsers_anywhere().await?);
+    let browser = Device::of(&world, ADA, "Web").await?;
     let kind = Kind::Incident;
     let incident = world.open(kind, Severity::Critical, &[]).await?;
     let page = DirectPageRequest {
@@ -227,5 +229,41 @@ async fn what_an_observer_is_told_takes_no_place_of_a_page_to_answer() -> TestRe
         .map(|push| push["data"]["isObserverPage"] == "true")
         .collect();
     assert_eq!(as_an_observer, [true, false]);
+    Ok(())
+}
+
+/// The webhooks of this server may go to private networks. A page to a browser still goes only
+/// where the browsers' makers run their push services; the push server of a phone with a push app
+/// may be anywhere (#22237).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_goes_to_no_browser_at_an_address_of_its_own() -> TestResult {
+    let world = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    let browser = Device::of(&world, ADA, "Web").await?;
+    let phone = Device::of(&world, ADA, "UnifiedPush").await?;
+    let policy = world.policy("Checkout", &[(&[ADA], 60)]).await?;
+    let kind = Kind::Incident;
+    let incident = world.open(kind, Severity::Critical, &[policy]).await?;
+    world.wait_for_people(kind, incident, 1).await?;
+    world.settle().await;
+
+    assert_eq!(browser.how_many_pushes(), 0);
+    assert_eq!(phone.how_many_pushes(), 1);
+    // The log of the page says why.
+    let said: Vec<(String, String)> = sqlx::query_as(
+        r#"SELECT page."status", page."statusMessage"
+           FROM "UserOnCallLogTimeline" page
+           JOIN "UserPush" device ON device."_id" = page."userPushId"
+           WHERE device."deviceType" = 'Web'"#,
+    )
+    .fetch_all(&world.pool)
+    .await?;
+    let [(status, why)] = said.as_slice() else {
+        return Err(format!("one line about the browser: {said:?}").into());
+    };
+    assert_eq!(status, "Error", "{why}");
+    assert!(
+        why.contains("is not on an allowed browser push service host"),
+        "{why}"
+    );
     Ok(())
 }

@@ -1,14 +1,14 @@
 //! config.env on disk: written whole or not at all, a copy kept before a
 //! change, and kept its owner's alone (WriteConfig.js, ConfigFileAccess.js).
 
-use std::fs::{self, File, OpenOptions, Permissions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use rand::RngCore;
 
+use crate::modes::{mode_of, owner_of, set_file_mode, set_file_owner, set_mode, with_mode};
 use crate::CONFIG_FILE;
 
 /// Read and write for its owner, nothing for anyone else.
@@ -22,7 +22,7 @@ const SHARED_WRITE_BITS: u32 = 0o022;
 
 /// The id this process runs as: the owner of `/proc/self`, as Linux makes it.
 pub fn current_uid() -> Option<u32> {
-    fs::metadata("/proc/self").ok().map(|meta| meta.uid())
+    owner_of(&fs::metadata("/proc/self").ok()?)
 }
 
 /// The name of the user with id `uid`, from `passwd` (`/etc/passwd`'s lines).
@@ -79,8 +79,8 @@ fn access_of(path: &Path) -> Option<Access> {
     let meta = fs::metadata(path).ok().filter(|meta| meta.is_file())?;
     let readable = File::open(path).is_ok();
     Some(Access {
-        mode: meta.mode() & 0o777,
-        owner: meta.uid(),
+        mode: mode_of(&meta)? & 0o777,
+        owner: owner_of(&meta)?,
         readable,
     })
 }
@@ -159,11 +159,7 @@ pub struct MadePrivate {
 /// ConfigFileAccess.js's `makePrivate`: config.env made its owner's alone
 /// when others can read or change it and this user may change its mode.
 pub fn make_private(path: &Path, uid: Option<u32>) -> Option<MadePrivate> {
-    make_private_with(path, uid, &set_private_mode)
-}
-
-fn set_private_mode(path: &Path) -> std::io::Result<()> {
-    fs::set_permissions(path, Permissions::from_mode(PRIVATE_MODE))
+    make_private_with(path, uid, &set_private_file_mode)
 }
 
 /// `make_private`, changing the mode with `set_mode`.
@@ -198,6 +194,7 @@ pub fn backup_path_of(path: &Path, now: DateTime<Utc>) -> PathBuf {
 pub fn back_up_config(path: &Path, now: DateTime<Utc>) -> std::io::Result<PathBuf> {
     let base = backup_path_of(path, now);
     let original = fs::metadata(path)?;
+    let mode = mode_of(&original).unwrap_or(PRIVATE_MODE);
     let contents = fs::read(path)?;
     for attempt in 1..=100 {
         let candidate = if attempt == 1 {
@@ -205,27 +202,23 @@ pub fn back_up_config(path: &Path, now: DateTime<Utc>) -> std::io::Result<PathBu
         } else {
             PathBuf::from(format!("{}-{attempt}", base.display()))
         };
-        let written = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(original.mode() & 0o7777)
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        let written = with_mode(&mut options, mode)
             .open(&candidate)
-            .and_then(|mut copy| copy.write_all(&contents));
+            .and_then(|mut copy| {
+                copy.write_all(&contents)?;
+                // Another owner can only be kept by root; the copy is this user's otherwise.
+                let _ = set_file_owner(&copy, &original);
+                Ok(())
+            });
         match written {
             Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
             Err(error) => {
                 let _ = fs::remove_file(&candidate);
                 return Err(error);
             }
-            Ok(()) => {
-                // Another owner can only be kept by root; the copy is this user's otherwise.
-                let _ = std::os::unix::fs::chown(
-                    &candidate,
-                    Some(original.uid()),
-                    Some(original.gid()),
-                );
-                return Ok(candidate);
-            }
+            Ok(()) => return Ok(candidate),
         }
     }
     Err(std::io::Error::other(format!(
@@ -237,34 +230,29 @@ pub fn back_up_config(path: &Path, now: DateTime<Utc>) -> std::io::Result<PathBu
 /// Creates `path` (and missing parent directories) and sets `path` to owner-only mode `0o700`.
 pub fn create_private_dir_all(path: &Path) -> std::io::Result<()> {
     fs::create_dir_all(path)?;
-    fs::set_permissions(path, Permissions::from_mode(PRIVATE_DIR_MODE))
+    set_mode(path, PRIVATE_DIR_MODE)
 }
 
 /// Sets `path` to owner-only mode `0o600`.
 pub fn set_private_file_mode(path: &Path) -> std::io::Result<()> {
-    fs::set_permissions(path, Permissions::from_mode(PRIVATE_MODE))
+    set_mode(path, PRIVATE_MODE)
 }
 
 /// Creates or truncates `path` with owner-only mode `0o600` (enforced via `fchmod`).
 pub fn create_private_file(path: &Path) -> std::io::Result<File> {
-    let file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(PRIVATE_MODE)
-        .open(path)?;
-    file.set_permissions(Permissions::from_mode(PRIVATE_MODE))?;
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    let file = with_mode(&mut options, PRIVATE_MODE).open(path)?;
+    set_file_mode(&file, PRIVATE_MODE)?;
     Ok(file)
 }
 
 /// Opens `path` for appending (creating it if absent) with owner-only mode `0o600`.
 pub fn open_private_append(path: &Path) -> std::io::Result<File> {
-    let file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(PRIVATE_MODE)
-        .open(path)?;
-    file.set_permissions(Permissions::from_mode(PRIVATE_MODE))?;
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    let file = with_mode(&mut options, PRIVATE_MODE).open(path)?;
+    set_file_mode(&file, PRIVATE_MODE)?;
     Ok(file)
 }
 
@@ -285,25 +273,23 @@ pub fn write_file_atomically(path: &Path, contents: &str, mode: u32) -> std::io:
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
     let pid = std::process::id();
-    let final_mode = existing.as_ref().map_or(mode, |meta| meta.mode() & 0o7777);
+    let final_mode = existing.as_ref().and_then(mode_of).unwrap_or(mode);
     let mut nonce = [0u8; 6];
     for _ in 0u32..100 {
         rand::rngs::OsRng.fill_bytes(&mut nonce);
         let temporary = folder.join(format!("{name}.tmp-{pid}-{}", hex::encode(nonce)));
-        let opened = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(final_mode)
-            .open(&temporary);
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        let opened = with_mode(&mut options, final_mode).open(&temporary);
         let mut file = match opened {
             Ok(file) => file,
             Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error),
         };
         let written = (|| -> std::io::Result<()> {
-            file.set_permissions(Permissions::from_mode(final_mode))?;
+            set_file_mode(&file, final_mode)?;
             if let Some(meta) = existing.as_ref() {
-                let _ = std::os::unix::fs::fchown(&file, Some(meta.uid()), Some(meta.gid()));
+                let _ = set_file_owner(&file, meta);
             }
             file.write_all(contents.as_bytes())?;
             file.sync_all()?;
@@ -343,18 +329,15 @@ pub fn write_bytes_atomically_private(path: &Path, bytes: &[u8]) -> std::io::Res
     let pid = std::process::id();
     for attempt in 0u32..100 {
         let temporary = folder.join(format!("{name}.tmp-{pid}-{attempt}"));
-        let opened = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(PRIVATE_MODE)
-            .open(&temporary);
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        let opened = with_mode(&mut options, PRIVATE_MODE).open(&temporary);
         let mut file = match opened {
             Ok(file) => file,
             Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error),
         };
-        let written = file
-            .set_permissions(Permissions::from_mode(PRIVATE_MODE))
+        let written = set_file_mode(&file, PRIVATE_MODE)
             .and_then(|()| file.write_all(bytes))
             .and_then(|()| file.sync_all())
             .and_then(|()| fs::rename(&temporary, path));
@@ -421,6 +404,8 @@ pub fn not_written_fix_of(error: &std::io::Error, command: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs::Permissions;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     #[test]
     fn write_bytes_atomically_private_tightens_existing_0644_and_replaces_symlinks(

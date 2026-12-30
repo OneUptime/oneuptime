@@ -30,6 +30,10 @@ import {
  *     Ping-Only Hosts, Is Exclusion Rule, Host IP Is In...) and its Dry Run
  *     and Run Now dialog.
  *
+ * Import from Grafana or Datadog on Dashboards and Import Alerts on Monitors
+ * came later and stood in English in every language but Arabic and Persian,
+ * their notes on each panel and rule too (#22195).
+ *
  * Every language words them all now, but for a name kept in English on
  * purpose (KEPT_IN_ENGLISH, each with its reason). The Admin Dashboard's
  * JSON import draws the same editor and dialog from its own locale files,
@@ -126,6 +130,11 @@ describe("the import screens in every language", () => {
       "Include Ping-Only Hosts",
       "Is Exclusion Rule",
       "Host IP Is In",
+      "Import from Grafana or Datadog",
+      "Converted approximately",
+      "Convert with OneUptime AI",
+      "Grafana's {{type}} panel is drawn as OneUptime's {{chart}}.",
+      "It waits {{source}} before it fires; OneUptime waits {{window}}, the nearest window it has.",
     ]) {
       expect({ key, drawn: SCREEN_KEYS.includes(key) }).toEqual({
         key,

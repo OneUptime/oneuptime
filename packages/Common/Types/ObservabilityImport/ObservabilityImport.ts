@@ -1,3 +1,4 @@
+import DashboardChartType from "../Dashboard/Chart/ChartType";
 import DashboardBaseComponent from "../Dashboard/DashboardComponents/DashboardBaseComponent";
 import DashboardVariable from "../Dashboard/DashboardVariable";
 import DashboardViewConfig from "../Dashboard/DashboardViewConfig";
@@ -10,6 +11,7 @@ import {
   NoDataPolicy,
 } from "../Monitor/CriteriaFilter";
 import RollingTime from "../RollingTime/RollingTime";
+import TimeRange from "../Time/TimeRange";
 
 /*
  * BRINGING DASHBOARDS AND ALERTS OVER FROM GRAFANA, PROMETHEUS AND DATADOG
@@ -50,15 +52,29 @@ export enum ImportNoteKind {
 }
 
 /*
+ * What OneUptime takes in place of what the file asks for: the window a rule
+ * waits or reads, the range a dashboard opens on, the chart a panel is drawn
+ * as. Each fills the placeholder of its name, worded by the dialog as the
+ * Dashboard words it, in the reader's language: as a value of the file it
+ * stood in English in the middle of a German sentence.
+ */
+export interface ImportNoteChoice {
+  window?: RollingTime | undefined;
+  range?: TimeRange | undefined;
+  chart?: DashboardChartType | undefined;
+}
+
+/*
  * One thing said about an item. `text` is an English sentence that is also
  * its key in the Dashboard's locales (translationKey), with {{placeholders}}
- * filled from `values`: names, queries and numbers from the file, drawn as
- * written.
+ * filled from `values` - names, queries and numbers from the file, drawn as
+ * written - and from what OneUptime `chose`.
  */
 export interface ImportNote {
   kind: ImportNoteKind;
   text: string;
   values?: Record<string, string> | undefined;
+  chose?: ImportNoteChoice | undefined;
 }
 
 // What a source file is, as OneUptime read it.

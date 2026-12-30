@@ -82,6 +82,7 @@ function findBlocks(source, headerPattern) {
       spec: (match[1] || "").trim(),
       body: source.slice(openBraceIndex + 1, closeBraceIndex),
       startIndex: match.index,
+      endIndex: closeBraceIndex + 1,
     });
 
     pattern.lastIndex = closeBraceIndex;
@@ -94,11 +95,26 @@ function getServerBlocks(source) {
   return findBlocks(stripComments(source), /^server\s*\{[^\S\n]*$/);
 }
 
+/**
+ * The locations of a server block. `body` is what stands in the location
+ * itself and `nested` the locations inside it: a request that one of those
+ * takes is not the outer one's.
+ */
 function getLocationBlocks(source) {
   return findBlocks(
     stripComments(source),
     /^[^\S\n]*location[^\S\n]+(.*)\{[^\S\n]*$/,
-  );
+  ).map((location) => {
+    const nested = getLocationBlocks(location.body);
+
+    return {
+      ...location,
+      nested,
+      body: nested.reduceRight((body, { startIndex, endIndex }) => {
+        return body.slice(0, startIndex) + body.slice(endIndex);
+      }, location.body),
+    };
+  });
 }
 
 /**
@@ -210,6 +226,30 @@ function resolveLocation(locations, uri) {
   }
 
   return best;
+}
+
+/**
+ * resolveLocation(), and on into the locations nested in the one it finds.
+ * nginx looks among those of the longest prefix before it asks the regex
+ * locations beside it. The nested ones here are regex locations, which end the
+ * search.
+ */
+function resolveNestedLocation(locations, uri) {
+  const isRegex = (location) => {
+    return location.spec.startsWith("~");
+  };
+  const insideOf = (location) => {
+    return location ? resolveLocation(location.nested, uri) : null;
+  };
+  const prefix = resolveLocation(
+    locations.filter((location) => {
+      return !isRegex(location);
+    }),
+    uri,
+  );
+  const chosen = resolveLocation(locations, uri);
+
+  return insideOf(prefix) || insideOf(chosen) || chosen;
 }
 
 function readTemplate() {
@@ -438,6 +478,63 @@ function readNginxConf() {
   return fs.readFileSync(NGINX_CONF_PATH, "utf8");
 }
 
+/**
+ * nginx.conf's map that writes $`source` to the logs as $`variable`: `rules`
+ * as they stand there, and `write`, what nginx makes of a text - the value of
+ * the first rule that matches, with the rule's named captures in it, or the
+ * text as it is.
+ */
+function readLogMap(source, variable) {
+  const map = new RegExp(
+    `^\\s*map \\$${source} \\$${variable} \\{\\n([\\s\\S]*?)^\\s*\\}`,
+    "m",
+  ).exec(stripComments(readNginxConf()));
+
+  if (!map) {
+    throw new Error(`nginx.conf has no map from $${source} to $${variable}`);
+  }
+
+  const rules = [];
+  let isWrittenOtherwise = false;
+
+  for (const line of map[1].split("\n")) {
+    const rule = /^\s*"~\*(\S.*\S)"\s+"(\S+)";$/.exec(line);
+
+    if (rule) {
+      rules.push({
+        rule: line.trim(),
+        pattern: new RegExp(rule[1], "i"),
+        value: rule[2],
+      });
+    } else if (line.trim().replace(/\s+/g, " ") === `default $${source};`) {
+      isWrittenOtherwise = true;
+    } else if (line.trim() !== "") {
+      throw new Error(`unexpected line in the map $${variable}: ${line}`);
+    }
+  }
+
+  if (!isWrittenOtherwise) {
+    throw new Error(`$${variable} must be $${source} where no rule matches`);
+  }
+
+  return {
+    rules,
+    write: (text) => {
+      for (const { pattern, value } of rules) {
+        const match = pattern.exec(text);
+
+        if (match) {
+          return value.replace(/\$(\w+)/g, (_name, name) => {
+            return match.groups[name];
+          });
+        }
+      }
+
+      return text;
+    },
+  };
+}
+
 module.exports = {
   NGINX_DIRECTORY,
   TEMPLATE_PATH,
@@ -447,6 +544,7 @@ module.exports = {
   withoutProxyProtocol,
   withoutTrustedEdgeOnly,
   readNginxConf,
+  readLogMap,
   ingressListenEnvironment,
   PRIMARY_SERVER_FIXED_NAMES,
   primaryServerNameEnvironment,
@@ -465,4 +563,5 @@ module.exports = {
   hasDirective,
   locationRegexSource,
   resolveLocation,
+  resolveNestedLocation,
 };

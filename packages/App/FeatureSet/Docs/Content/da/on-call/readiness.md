@@ -30,7 +30,7 @@ En modtager er enhver, en vagtpolitik kan tilkalde: en person, der er nævnt i e
 
 | Status | Hvad den betyder |
 | --- | --- |
-| **Klar** | Personen har en bekræftet metode på en kanal, projektet har slået til, og en virkende regel for hver alvorlighed, på hver fane i sine vagtregler. |
+| **Klar** | Personen har en bekræftet metode på en kanal, projektet har slået til, og en virkende regel for hver alvorlighed, på hver fane i sit »Sådan når man mig«. |
 | **Kræver opsætning** | Personen kan nås, men nogle alvorligheder har ingen virkende regel, eller de seneste tilkald, der blev sendt til en af personens metoder, blev ikke leveret. Rækken tæller hullerne eller siger **Ikke leveret**. |
 | **Utilgængelig** | Intet når personen: ingen bekræftet metode, hver bekræftet metode er på en kanal, projektet har slået fra, eller dens seneste tilkald blev ikke leveret, eller personen er ikke medlem af projektet. |
 

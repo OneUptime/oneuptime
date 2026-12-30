@@ -33,14 +33,14 @@ Wanneer een bereikbaarheidsbeleid iemand oproept en diens bereikbaarheidsregel h
 
 1. Open in het Admin Dashboard **Instellingen**, dan **Meldingen > Aangepaste kanalen** in het zijmenu (**Meldingen** is eerst ingeklapt), en kies **Add**.
 2. Vul bij de stap **Channel** in:
-   - **Naam**: wat mensen zien in hun meldingsmethoden en bereikbaarheidsregels, bijvoorbeeld `CorpoApp`.
+   - **Naam**: wat mensen zien in hun meldingsmethoden en in "Hoe ik bereikbaar ben", bijvoorbeeld `CorpoApp`.
    - **Webhook URL**: waar OneUptime elke oproep naartoe stuurt. Die mag in uw privénetwerk liggen.
    - **Ondertekeningsgeheim**: OneUptime maakt er een voor u. Kopieer het naar uw dienst, die er elk verzoek mee controleert. U kunt het opnieuw zien door het kanaal te bewerken.
 3. Sla bij de stap **Delivery** op en kies daarna **Test verzenden** om uw dienst een [testverzoek](#testverzoeken) te sturen.
 
-Bij de stap **Delivery** staat **Page everyone through this channel** aan. OneUptime voegt het kanaal dan toe aan de bereikbaarheidsregels van iedereen in elk project, en aan de regels van iedereen die later aan een project deelneemt, en gebruikt het om iemand van dienst te bereiken die geen regel heeft voor wat er afging. Zet het uit om mensen het kanaal zelf aan hun regels te laten toevoegen.
+Bij de stap **Delivery** staat **Page everyone through this channel** aan. OneUptime voegt het kanaal dan toe aan de "Hoe ik bereikbaar ben" van iedereen in elk project, en aan die van iedereen die later aan een project deelneemt, en gebruikt het om iemand van dienst te bereiken die geen stap heeft voor wat er afging. Zet het uit om mensen het kanaal zelf aan hun "Hoe ik bereikbaar ben" te laten toevoegen.
 
-Mensen zien het kanaal onder **Gebruikersinstellingen**, dan **Meldingsmethoden**, dan **Aangepaste kanalen**, met een knop **Test verzenden**, en kiezen het in hun bereikbaarheidsregels als `Custom Channel: CorpoApp`. Ze stellen niets in: uw dienst krijgt te horen voor wie elke oproep is.
+Mensen zien het kanaal onder **Gebruikersinstellingen**, dan **Meldingsmethoden**, dan **Aangepaste kanalen**, met een knop **Test verzenden**, en kiezen het in "Hoe ik bereikbaar ben" als `Custom Channel: CorpoApp`. Ze stellen niets in: uw dienst krijgt te horen voor wie elke oproep is.
 
 Om te stoppen met versturen zonder iemands regels te wijzigen, kiest u **Uitschakelen** in het ⋯-menu van het kanaal, of bewerkt u het kanaal en zet u **Aan** uit; **Inschakelen** in hetzelfde menu zet het weer aan. Oproepen die er anders heen waren gegaan, worden in het bereikbaarheidslogboek vastgelegd als niet verstuurd. Als u het weer inschakelt, krijgen mensen die aan een project zijn gaan deelnemen terwijl het uit stond het kanaal, als **Page everyone through this channel** aan staat; de regels van alle anderen blijven zoals ze zijn. Een kanaal verwijderen verwijdert elke bereikbaarheidsregel die het gebruikt.
 

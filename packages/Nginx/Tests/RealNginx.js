@@ -302,6 +302,72 @@ async function startNginx(environment, options = {}) {
   };
 }
 
+// The logs nginx.conf names, in the prefix startNginx gives nginx.
+function accessLogOf(nginx) {
+  return path.join(nginx.prefix, "logs", "access.log");
+}
+
+function errorLogOf(nginx) {
+  return path.join(nginx.prefix, "logs", "error.log");
+}
+
+function readLog(file) {
+  return fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+}
+
+/*
+ * The log in `file` once `holds` is true of it, within 10 seconds. The
+ * access log is buffered (buffer=64k flush=10s in nginx.conf), so nginx is
+ * asked to reopen its logs each time, which writes out what it holds.
+ */
+async function logOnceItHolds(nginx, file, holds, description) {
+  const deadline = Date.now() + 10000;
+
+  while (Date.now() < deadline) {
+    nginx.process.kill("SIGUSR1");
+    await wait(200);
+
+    const log = readLog(file);
+
+    if (holds(log)) {
+      return log;
+    }
+  }
+
+  assert.fail(`${description}: ${readLog(file)}`);
+}
+
+/*
+ * A stock install's container environment, IPv4 only, in front of the app
+ * on `appPort`, for HOST `host`. Docker Compose, its quickstart and the Helm
+ * chart always give the ingress NGINX_LISTEN_ADDRESS and NGINX_LISTEN_OPTIONS
+ * (empty unless set), and run.sh exports NGINX_RESOLVER: without them the
+ * script leaves ${NGINX_LISTEN_ADDRESS} in every listen, and nginx does not
+ * start (#13808).
+ */
+function containerEnvironment(appPort, host = "oneuptime.example.com") {
+  return {
+    HOST: host,
+    SERVER_APP_HOSTNAME: "127.0.0.1",
+    APP_PORT: String(appPort),
+    SERVER_INGEST_HOSTNAME: "127.0.0.1",
+    INGEST_PORT: String(appPort),
+    SERVER_HOME_HOSTNAME: "127.0.0.1",
+    HOME_PORT: String(appPort),
+    BILLING_ENABLED: "false",
+    NGINX_RESOLVER: "127.0.0.1",
+    NGINX_LISTEN_ADDRESS: "",
+    NGINX_LISTEN_OPTIONS: "",
+    // No IPv6 twin on [::]:7849, which every nginx started here would share.
+    NGINX_IPV6_SUPPORT_FILE: path.join(
+      os.tmpdir(),
+      `oneuptime-no-ipv6-${process.pid}-absent`,
+    ),
+    NGINX_UPSTREAM_KEEPALIVE: "false",
+    NGINX_STATUS_PAGE_PROXY_CACHE: "false",
+  };
+}
+
 module.exports = {
   scriptSkipReason,
   nginxSkipReason,
@@ -311,6 +377,10 @@ module.exports = {
   defaultConfInPrefix,
   mainConfIn,
   startNginx,
+  accessLogOf,
+  errorLogOf,
+  logOnceItHolds,
+  containerEnvironment,
   wait,
   canConnect,
 };

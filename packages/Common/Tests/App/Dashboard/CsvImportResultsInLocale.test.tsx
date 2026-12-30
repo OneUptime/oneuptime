@@ -39,8 +39,8 @@ import { Translator, formatList } from "../../../Types/Translator";
  *
  * The site and group CSV imports mark a row they created "Created". That
  * was the date column's key: an Arabic reader saw تاريخ الإنشاء ("creation
- * date") on a row that had just been made, a Japanese reader 作成 (the
- * column's "Created"). The results draw the outcome's own key now: تم
+ * date", until #22195) on a row that had just been made, a Japanese reader
+ * 作成 (the column's "Created"). The results draw the outcome's own key now: تم
  * الإنشاء, 作成済み. And the problems the preview lists are whole
  * sentences of the reader's language, after the line in the reader's
  * digits, where they were English.

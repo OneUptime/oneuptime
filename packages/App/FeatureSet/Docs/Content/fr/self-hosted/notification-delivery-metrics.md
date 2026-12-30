@@ -155,7 +155,7 @@ Les statuts n'arrivent que là où le fournisseur peut les signaler :
 
 ### Délai d'envoi
 
-`notification.time_to_send` va du déclencheur d'une alerte à l'acceptation de la notification par son fournisseur. Elle ne chronomètre que les notifications dues au démarrage de l'alerte : les personnes de la première règle d'escalade, selon leurs règles d'astreinte qui n'attendent rien, et tout niveau auquel l'alerte passe aussitôt parce qu'elle n'a joint personne. Les attentes demandées par la configuration d'astreinte ne sont pas un retard de la plateforme, elles sont donc exclues : elles figurent dans le [retard d'envoi](#retard-denvoi). Seules les notifications acceptées par leur fournisseur sont chronométrées ; un échec apparaît dans `notification.send.count`.
+`notification.time_to_send` va du déclencheur d'une alerte à l'acceptation de la notification par son fournisseur. Elle ne chronomètre que les notifications dues au démarrage de l'alerte : les personnes de la première règle d'escalade, selon les étapes de leur « Comment me joindre » qui n'attendent rien, et tout niveau auquel l'alerte passe aussitôt parce qu'elle n'a joint personne. Les attentes demandées par la configuration d'astreinte ne sont pas un retard de la plateforme, elles sont donc exclues : elles figurent dans le [retard d'envoi](#retard-denvoi). Seules les notifications acceptées par leur fournisseur sont chronométrées ; un échec apparaît dans `notification.send.count`.
 
 | Attribut | Valeurs |
 | --- | --- |

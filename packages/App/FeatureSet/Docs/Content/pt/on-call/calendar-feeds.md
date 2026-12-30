@@ -33,7 +33,7 @@ Atribuições fixas — um usuário ou uma equipe citado diretamente em uma regr
 | Link | Quem cria | O que contém | Onde |
 | --- | --- | --- | --- |
 | **Feed pessoal** | Cada usuário, um por projeto | Seus turnos em todos os agendamentos desse projeto, mais os turnos em que você cobre alguém (opcional) | **Configurações do usuário** > **Perfil e calendário** > **Feed de calendário** |
-| **Feed do agendamento** | Quem pode editar o agendamento; quem pode lê-lo pode copiar o link | Os turnos de todos em um agendamento, com eventos opcionais de lacunas de cobertura | A página do agendamento, cartão **Subscrever esta escala** |
+| **Feed do agendamento** | Quem pode editar o agendamento; quem pode lê-lo pode copiar o link | Os turnos de todos em um agendamento, com eventos opcionais de lacunas de cobertura | A página do agendamento, cartão **Assinar esta escala** |
 | **Feed do projeto** | Quem pode editar agendamentos de plantão; quem pode lê-los pode copiar o link | Os turnos de todos em todos os agendamentos do projeto, com eventos opcionais de lacunas de cobertura | **Plantão** > **Feeds de calendário** |
 
 Os links são assim:
@@ -58,7 +58,7 @@ Abra **Configurações do usuário** > **Perfil e calendário** > **Feed de cale
 
 ### Gere o link
 
-Clique em **Gerar link do calendário**. O cartão **Subscrever os seus turnos de prevenção** agora oferece um único fluxo de assinatura:
+Clique em **Gerar link do calendário**. O cartão **Assinar seus turnos de plantão** agora oferece um único fluxo de assinatura:
 
 - **Adicionar ao seu calendário**: **Google Agenda** abre o Google Agenda, que pergunta se deve adicionar o calendário. **Calendário da Apple / Outlook** abre a forma `webcal://` do link no app com que seu computador ou celular assina: o Calendário da Apple no Mac, iPhone ou iPad, o Outlook no Windows.
 - **Ou copie o link**: **Copiar link** copia o link `https://` para qualquer outro app que assine um calendário por URL, sem mostrá-lo. O link fica oculto na página até você clicar em **Mostrar**.
@@ -70,7 +70,7 @@ Siga os passos do seu app em "Assine no seu app de calendário", abaixo. Seus tu
 
 ### Configurações do feed
 
-Clique em **Editar definições** no cartão **Definições do feed de calendário** para mudar o que o link inclui:
+Clique em **Editar configurações** no cartão **Configurações do feed de calendário** para mudar o que o link inclui:
 
 | Configuração | O que faz |
 | --- | --- |
@@ -184,15 +184,15 @@ As URLs dos feeds nunca redirecionam. Elas respondem `200` em qualquer esquema q
 Os apps de calendário não entregam os alarmes de feeds assinados — o Google os descarta, a Apple os remove por padrão, o Outlook os achata —, então o OneUptime envia os seus.
 
 :::steps
-1. Abra **Configurações do usuário** > **Configurações de notificação** (aba Plantão) em **Antes de o meu turno de prevenção começar**, ou **Configurações do usuário** > **Perfil e calendário** > **Feed de calendário** no cartão **Lembrar-me antes dos turnos**.
+1. Abra **Configurações do usuário** > **Configurações de notificação** (aba Plantão) em **Antes de o meu turno de plantão começar**, ou **Configurações do usuário** > **Perfil e calendário** > **Feed de calendário** no cartão **Lembrar-me antes dos turnos**.
 2. Escolha as antecedências: **1 semana**, **1 dia** (ativado por padrão), **1 hora**, **15 min** ou, com **Personalizado**, um valor próprio entre 15 minutos e 14 dias. Você pode escolher várias ao mesmo tempo.
-3. Escolha como os lembretes chegam até você em **Antes de o meu turno de prevenção começar**, em **Configurações do usuário** > **Configurações de notificação** (aba Plantão). E-mail e push vêm ligados por padrão.
+3. Escolha como os lembretes chegam até você em **Antes de o meu turno de plantão começar**, em **Configurações do usuário** > **Configurações de notificação** (aba Plantão). E-mail e push vêm ligados por padrão.
 :::
 
 Cada lembrete é enviado uma vez por turno. A mensagem cita o agendamento, as políticas que acionam você nesse turno e o horário de início no seu fuso. Quando alguém cobre você em apenas uma política, essa pessoa é lembrada dessa política, e você, das outras.
 
 - Um turno que entra em uma das suas antecedências por causa de uma substituição tardia — alguém passa um turno para você 20 minutos antes de ele começar — recebe na hora um único lembrete de recuperação.
-- Se um turno sobre o qual você foi lembrado passar para outra pessoa, você recebe **O meu próximo turno de prevenção é reatribuído**, um tipo de evento separado para que possa ser silenciado à parte.
+- Se um turno sobre o qual você foi lembrado passar para outra pessoa, você recebe **O meu próximo turno de plantão é reatribuído**, um tipo de evento separado para que possa ser silenciado à parte.
 - Os lembretes nunca são enviados depois que um turno começa, nem para agendamentos que não estão ligados a nenhuma política de escalonamento, porque esses não podem acionar ninguém.
 - No WhatsApp, um lembrete chega no modelo de plantão pré-aprovado pela Meta, que cita o agendamento e a política de escalonamento e traz o link do agendamento, mas não traz o horário de início, e que o WhatsApp só envia em inglês. Os avisos de reatribuição não têm modelo aprovado no WhatsApp, então chegam até você pelos seus outros canais.
 
@@ -202,15 +202,15 @@ Um link compartilhado pertence ao **projeto**, não a quem o copiou, e mostra o 
 
 ### Feed do agendamento
 
-Na página de um agendamento, o cartão **Subscrever esta escala** tem duas metades: **Apenas os meus turnos nesta escala** (o seu link pessoal com um filtro de agendamento) e **Turnos de todos nesta escala (link de equipa partilhado)**. Quem tem a permissão **Editar** nos agendamentos pode publicá-lo com **Publicar link partilhado** e, no menu **⋯** do cartão, renová-lo com **Regenerar link** ou pará-lo com **Desativar link**; quem pode ler o agendamento pode copiá-lo. O status do cartão mostra quando o link foi renovado pela última vez.
+Na página de um agendamento, o cartão **Assinar esta escala** tem duas metades: **Apenas os meus turnos nesta escala** (o seu link pessoal com um filtro de agendamento) e **Turnos de todos nesta escala (link de equipe compartilhado)**. Quem tem a permissão **Editar** nos agendamentos pode publicá-lo com **Publicar link compartilhado** e, no menu **⋯** do cartão, renová-lo com **Regenerar link** ou pará-lo com **Desativar link**; quem pode ler o agendamento pode copiá-lo. O status do cartão mostra quando o link foi renovado pela última vez.
 
 ### Feed do projeto
 
-**Plantão** > **Feeds de calendário** tem o cartão **Turnos de todos neste projeto (link partilhado)** — um único link compartilhado que cobre todos os agendamentos do projeto — com as mesmas ações de publicar, regenerar e desativar, e um link para a sua página de feed pessoal.
+**Plantão** > **Feeds de calendário** tem o cartão **Turnos de todos neste projeto (link compartilhado)** — um único link compartilhado que cobre todos os agendamentos do projeto — com as mesmas ações de publicar, regenerar e desativar, e um link para a sua página de feed pessoal.
 
 ### Configurações dos links compartilhados
 
-Clique em **Editar definições** no cartão **Definições do link partilhado**:
+Clique em **Editar configurações** no cartão **Configurações do link compartilhado**:
 
 | Configuração | O que faz |
 | --- | --- |

@@ -230,7 +230,7 @@ Verbindungen zu Loopback (`localhost`, `127.0.0.1`), Link-Local- und Cloud-Metad
 
 ## Paging
 
-Personen aus einem Workflow alarmieren: Jede Person erhält einen Anruf, eine SMS, eine Push-Benachrichtigung oder eine E-Mail, wie es ihre eigenen Bereitschaftsregeln vorsehen, bis jemand bestätigt. Es gibt einen Baustein für jede Art zu sagen, wer alarmiert wird. Suchen Sie im Bereich **Komponente hinzufügen** nach `page`.
+Personen aus einem Workflow alarmieren: Jede Person erhält einen Anruf, eine SMS, eine Push-Benachrichtigung oder eine E-Mail, wie es bei ihr unter „Wie ich erreichbar bin“ steht, bis jemand bestätigt. Es gibt einen Baustein für jede Art zu sagen, wer alarmiert wird. Suchen Sie im Bereich **Komponente hinzufügen** nach `page`.
 
 | Baustein                    | Wen er alarmiert |
 | --------------------------- | ---------------- |
@@ -258,7 +258,7 @@ Wenn Sie einen Workflow anlegen, halten die Vorlagen unter **Bereitschaft** dies
 | **Titel** und **Nachricht** | Für eine neue Warnung. OneUptime legt daraus eine Warnung an, und sie bleibt wie jede andere bei Ihren Warnungen. |
 | **Vorfall-ID** oder **Warnungs-ID** | Für einen Vorfall oder eine Warnung, die es schon gibt, meist die, mit der der Workflow begonnen hat: `{{local.components.incident-on-create-1.returnValues.model._id}}`. |
 | **Alarmieren als** | Für einen Vorfall oder eine Warnung, die es schon gibt, unter **Weitere Felder**. **Bearbeiter** übernehmen ihn. **Beobachter** werden auf dem Laufenden gehalten, während andere reagieren: Bestätigen sie ihre Alarmierung, heißt das nur, dass sie sie gesehen haben, und der Vorfall oder die Warnung wird dadurch nicht bestätigt. |
-| **Schweregrad** | Für eine neue Warnung, unter **Weitere Felder**. Sie entscheidet, welche Bereitschaftsregeln jeder Person sie alarmieren. Bleibt sie leer, ist es der höchste Schweregrad des Projekts. |
+| **Schweregrad** | Für eine neue Warnung, unter **Weitere Felder**. Er entscheidet, welche Schritte unter „Wie ich erreichbar bin“ die jeweilige Person alarmieren. Bleibt er leer, ist es der höchste Schweregrad des Projekts. |
 
 Ein Baustein, der zu einem Workflow hinzugefügt wird, der mit einem Vorfall oder einer Warnung beginnt, ist schon darauf eingestellt, zu diesem Datensatz zu alarmieren, sodass er nur noch fragt, wer alarmiert wird.
 

@@ -88,7 +88,7 @@ Em **Detalhes do serviço**, clique em **Editar detalhes** para alterar **Nome d
 
 ### Escolher a cor e o stack de tecnologia
 
-Em **Configurações do serviço**, clique em **Editar definições**. A **Cor do serviço** marca o serviço em gráficos e listas; um serviço novo recebe uma cor própria. **Stack de Tecnologia** é opcional: deixe em branco para mostrar a linguagem detectada na telemetria dele.
+Em **Configurações do serviço**, clique em **Editar configurações**. A **Cor do serviço** marca o serviço em gráficos e listas; um serviço novo recebe uma cor própria. **Stack de Tecnologia** é opcional: deixe em branco para mostrar a linguagem detectada na telemetria dele.
 
 ### Definir os metadados operacionais
 

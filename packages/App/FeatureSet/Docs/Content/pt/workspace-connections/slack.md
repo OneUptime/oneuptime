@@ -295,7 +295,7 @@ O OneUptime só responde ao que é dirigido a ele.
 
 ## Acionar alguém pelo Slack
 
-`/oneuptime page @nawaz The checkout API is throwing 500s` aciona o Nawaz na hora. Ele recebe uma ligação, um SMS, uma notificação push ou um e-mail, conforme as próprias regras de plantão dele, e cada um diz a ele quem o acionou, por qual equipe ou agendamento, e a sua mensagem. Onde você executa o comando decide sobre o que é o acionamento:
+`/oneuptime page @nawaz The checkout API is throwing 500s` aciona o Nawaz na hora. Ele recebe uma ligação, um SMS, uma notificação push ou um e-mail, como diz o “Como me contatar” dele, e cada um diz a ele quem o acionou, por qual equipe ou agendamento, e a sua mensagem. Onde você executa o comando decide sobre o que é o acionamento:
 
 - **No canal próprio de um incidente ou de um alerta**, aquele que o OneUptime criou para ele, o acionamento é sobre esse incidente ou esse alerta, e nada novo é criado. Ali a mensagem é opcional: basta `/oneuptime page @nawaz`. As pessoas que você aciona são acionadas até que uma delas responda, pelo próprio acionamento ou confirmando o incidente ou o alerta; se outra pessoa o confirmar, o acionamento continua, e resolvê-lo o encerra.
 - **Em qualquer outro lugar**, como outro canal, uma mensagem direta, a aba **Home** do app ou o canal de um incidente ou de um alerta já resolvido, o OneUptime cria um alerta cujo título é a sua mensagem, e aciona até que alguém confirme o alerta. O formulário diz isso, e também a resposta que só você vê antes de qualquer pessoa ser acionada.
@@ -373,7 +373,7 @@ Quando as notas públicas do seu projeto precisam de aprovação e você ativa o
 - Quando um administrador do Slack desinstala o OneUptime do espaço de trabalho ou revoga o acesso dele, nada é desconectado no OneUptime. O cartão do Slack do projeto diz **Não funciona** na hora, e os Proprietários do projeto e os Administradores do projeto recebem um e-mail. Pressione **Conectar de novo** no cartão para instalá-lo de novo: as regras de notificação e os resumos são mantidos.
 
 > [!WARNING]
-> Desinstalar também desvincula a conta do Slack de cada membro do projeto, e remove os métodos de notificação do Slack e as regras de plantão que os usavam. Quem era acionado no Slack passa a ser acionado nos seus outros métodos de notificação até adicionar o Slack de novo.
+> Desinstalar também desvincula a conta do Slack de cada membro do projeto, e remove os métodos de notificação do Slack e as etapas de “Como me contatar” que os usavam. Quem era acionado no Slack passa a ser acionado nos seus outros métodos de notificação até adicionar o Slack de novo.
 
 ## Seus dados do Slack
 

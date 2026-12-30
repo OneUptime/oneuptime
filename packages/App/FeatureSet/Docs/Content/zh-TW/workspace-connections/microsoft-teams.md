@@ -233,7 +233,7 @@ Payments 連結到 OneUptime 中的策略。將 Microsoft Teams 帳戶連結到 
 
 ## 從 Microsoft Teams 呼叫他人
 
-在頻道或群組聊天中，`@OneUptime page @Nawaz Dhandala The checkout API is throwing 500s` 會立即呼叫 Nawaz。他會依其本人的待命規則收到電話、簡訊、推播通知或電子郵件，每一則都會告訴他是誰透過哪個團隊或待命排程呼叫了他，以及您的訊息。這次呼叫是關於什麼的，取決於您在哪裡傳送命令：
+在頻道或群組聊天中，`@OneUptime page @Nawaz Dhandala The checkout API is throwing 500s` 會立即呼叫 Nawaz。他會依其本人的「如何聯絡我」設定收到電話、簡訊、推播通知或電子郵件，每一則都會告訴他是誰透過哪個團隊或待命排程呼叫了他，以及您的訊息。這次呼叫是關於什麼的，取決於您在哪裡傳送命令：
 
 - **在事件或警示的專屬頻道中**（即 OneUptime 為它建立的頻道），呼叫就是關於該事件或警示的，不會建立任何新內容。在那裡訊息是選填的：`@OneUptime page @Nawaz Dhandala` 就夠了。您呼叫的人會一直被呼叫，直到其中有人回應，可以透過呼叫本身，也可以確認該事件或警示；別人確認它不會停止這次呼叫，而解決它會停止。
 - **在其他任何地方**，例如另一個頻道、群組聊天、與機器人的個人聊天，或已解決的事件或警示的頻道中，OneUptime 會建立一則以您的訊息為標題的警示，並一直呼叫，直到有人確認該警示。卡片會說明這一點，對話中顯示的呼叫也會寫明該警示。
@@ -309,7 +309,7 @@ OneUptime AI 提出待核准的修正時，會以一張包含其變更和三個�
 - **專案設定** > **工作區** > **Microsoft Teams** 上的 **Uninstall OneUptime from Microsoft Teams** 會中斷專案的連接。OneUptime 停止向 Microsoft Teams 發布，並且 **工作區** 選單不再列出它。通知規則和摘要會被保留，以便您再次連接時使用。
 
 > [!WARNING]
-> 解除安裝也會解除專案中每位成員自己的 Microsoft Teams 帳戶的連結，並移除 Microsoft Teams 通知方式以及使用它們的待命規則。一個專案只連接到一個 Microsoft 365 組織：要將其移到另一個組織，請改為在同一選單中選擇 **Connect a Different Organization**。它以同樣的方式解除安裝 OneUptime，然後請另一個組織的 Microsoft 365 管理員授予同意。
+> 解除安裝也會解除專案中每位成員自己的 Microsoft Teams 帳戶的連結，並移除 Microsoft Teams 通知方式以及「如何聯絡我」中使用它們的步驟。一個專案只連接到一個 Microsoft 365 組織：要將其移到另一個組織，請改為在同一選單中選擇 **Connect a Different Organization**。它以同樣的方式解除安裝 OneUptime，然後請另一個組織的 Microsoft 365 管理員授予同意。
 
 ## 疑難排解
 

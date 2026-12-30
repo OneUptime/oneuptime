@@ -91,10 +91,10 @@ Se registra todo lo que las personas crean, cambian o eliminan en un proyecto: m
 | Lo que informan los agentes y la telemetría | Los recursos descubiertos, las lecturas y el uso cambian con cada informe, no porque alguien los haya cambiado. |
 | Fuentes de actividad | Una fuente muestra cambios que el registro de auditoría ya registra. |
 | El estado de trabajo de OneUptime | Trabajos en cola y otro estado que OneUptime guarda mientras trabaja. |
-| La configuración de notificaciones propia de una persona | Las direcciones, los números y las reglas de guardia personales de cada persona son solo suyos. |
+| La configuración de notificaciones propia de una persona | Las direcciones, los números y el «Cómo contactarme» de cada persona son solo suyos. |
 | Las preferencias propias de una persona | Los productos que cada persona fija en su propia barra superior son solo suyos, y solo esa persona los ve. |
 
-También se registra que un administrador añada o quite un método de notificación o una regla de guardia personal en la cuenta de otra persona, sin la dirección ni el número en sí.
+También se registra que un administrador añada o quite un método de notificación o una regla de «Cómo contactarme» en la cuenta de otra persona, sin la dirección ni el número en sí.
 
 Los campos que solo escribe OneUptime, como cuándo se vio un host por última vez, se omiten en cada entrada, igual que los campos que nadie puede leer. Cuando OneUptime escribe uno porque alguien se lo pidió, como al fusionar una excepción con otra o restablecer una URL de webhook, la entrada lo registra como un cambio de esa persona. Las claves, los tokens y las contraseñas se registran como `[REDACTED]`: la entrada muestra que cambiaron, nunca su valor. Los pasos de un flujo de trabajo se registran como lo que cambió, con los nombres de los ajustes de un paso, pero nunca lo que se escribió en ellos, y mover un paso en el lienzo no se registra.
 

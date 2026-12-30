@@ -505,7 +505,6 @@ impl LiveNotificationDispatcher {
         };
         let vapid_subject = vapid_subject(&env);
         let webhook_ssrf_policy = self.effective_webhook_ssrf_policy(&env);
-        let enforce_web_push_allowlist = !webhook_ssrf_policy.allow_private_networks;
         // A browser shows a push in the place of the last one with the same tag: a page only in
         // the place of an earlier one about the same record. No notice to an owner has its tag,
         // nor what an observer is told, who is not asked to acknowledge.
@@ -553,7 +552,7 @@ impl LiveNotificationDispatcher {
             &expo_client,
             vapid_keys.as_ref(),
             &vapid_subject,
-            enforce_web_push_allowlist,
+            self.enforce_web_push_allowlist,
             &webhook_ssrf_policy,
         )
         .outside()

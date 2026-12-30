@@ -1,6 +1,6 @@
 # Aviseringsinställningar
 
-Aviseringsinställningar avgör vilka uppdateringar som når dig om det du äger, som en incident, en övervakning eller en statussida, och om dina egna jourpass, och via vilka kanaler. De larmar dig aldrig: att larma är dina jourreglers uppgift. Du ställer in dem under **Användarinställningar → Aviseringsinställningar**, med en brytare per händelse och kanal.
+Aviseringsinställningar avgör vilka uppdateringar som når dig om det du äger, som en incident, en övervakning eller en statussida, och om dina egna jourpass, och via vilka kanaler. De larmar dig aldrig: det gör ”Så når man mig”. Du ställer in dem under **Användarinställningar → Aviseringsinställningar**, med en brytare per händelse och kanal.
 
 :::cards
 - [Så fungerar inställningarna](#så-fungerar-inställningarna): En brytare per händelse och kanal, skickad till varje verifierad metod.

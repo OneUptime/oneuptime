@@ -133,7 +133,7 @@ Hvis intet må forlade dit netværk via Expo, push-relayet eller en browsers pus
 Mens push er slået fra:
 
 - Intet pushes til telefoner eller browsere, i noget projekt. Det gælder også telefoner, der får deres alarmer gennem [UnifiedPush](#air-gapped-push-med-unifiedpush).
-- Ingen enhed kan registreres. Fanen **Push-notifikationer** under **Brugerindstillinger > Notifikationsmetoder** viser hver person, at push er slået fra, og vagtregler tilbyder ingen push-enheder.
+- Ingen enhed kan registreres. Fanen **Push-notifikationer** under **Brugerindstillinger > Notifikationsmetoder** viser hver person, at push er slået fra, og »Sådan når man mig« tilbyder ingen push-enheder.
 - En alarm via en push-regel sendes ikke. Personens vagtlog siger `Push notification not sent: Push notifications are turned off on this server.`
 - Parathed tæller push-enheder som ubrugelige, og reserven springer dem over. En person, hvis eneste bekræftede metode er en push-enhed, vises som utilgængelig.
 

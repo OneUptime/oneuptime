@@ -18,7 +18,7 @@ Een bereikbaarheidsbeleid bepaalt wie wordt opgeroepen voor een incident of waar
 4. Klik op **Bereikbaarheidsbeleid aanmaken**. Het beleid opent op de pagina **Escalatieregels**, met **Level 1** al op zijn plek.
 :::
 
-**Wie wordt als eerste opgeroepen?** is optioneel en wordt alleen gevraagd aan wie escalatieregels mag toevoegen: blijft het leeg, dan roept het beleid niemand op tot het een regel heeft. **Beschrijving** en **Labels** staan onder **Meer velden**. Hoe je de volgende niveaus toevoegt, lees je bij [Escalatieregels](/docs/on-call/escalation-rules).
+**Wie wordt als eerste opgeroepen?** is optioneel en wordt alleen gevraagd aan wie escalatieregels mag toevoegen: blijft het leeg, dan roept het beleid niemand op tot het een regel heeft. **Beschrijving** en **Labels** staan onder **Meer velden**. Hoe u de volgende niveaus toevoegt, leest u bij [Escalatieregels](/docs/on-call/escalation-rules).
 
 Het formulier vraagt ook **Activeren bij elk nieuw incident en elke nieuwe waarschuwing**, aan wie bereikbaarheidsregels mag toevoegen. Het voegt een regel toe onder **Incidenten → Regels → Bereikbaarheidsregels** en een onder **Waarschuwingen → Regels → Bereikbaarheidsregels**, die elk bij alles passen en dit beleid uitvoeren. Bij het eerste beleid van een project staat het aan, zolang het project geen bereikbaarheidsbeleid en geen bereikbaarheidsregel heeft, en bij elk later beleid uit: twee beleidsregels activeren bij elk nieuw incident en elke nieuwe waarschuwing is een bewuste keuze. Staat het uit, dan roept het beleid niemand op totdat een regel, een monitor of iemand het uitvoert.
 
@@ -53,9 +53,9 @@ Open een beleid vanuit de lijst. Het zijmenu ervan bevat alles over het beleid:
 | **Ontwikkelaars** | **Terraform**, **Crossplane**, **API**, **CLI** en **AI-assistenten** |
 | **Geavanceerd** | **Gebruikersoverschrijvingen**, **Aangepaste velden**, **Instellingen**, **Auditlogboeken** en **Beleid verwijderen** |
 
-**Basis** staat open; de andere secties beginnen ingeklapt tot je erop klikt.
+**Basis** staat open; de andere secties beginnen ingeklapt tot u erop klikt.
 
-- **Overzicht** toont de **Details bereikbaarheidsbeleid**, dan **Beleid in één oogopslag**: hoeveel niveaus en ontvangers het beleid heeft, hoe lang het duurt tot het laatste niveau en hoe vaak het zich herhaalt. **Gereedheid van ontvangers** zegt of iedereen die het kan oproepen nu bereikbaar is, en **Feed van het bereikbaarheidsbeleid** toont wat er is veranderd: toegevoegde of verwijderde personen, teams en schema's, overschrijvingen en overdrachten, en een bereikbaarheidsregel die het op andere tijden oproept sinds de upgrade van OneUptime de werktijden van de regel heeft verplaatst naar de dagen die ze noemen. Zijn regels voor Slack, Microsoft Teams, Mattermost en Matrix plaatsen ze in je kanalen, een overdracht in één regel: zie [Dienstberichten](/docs/workspace-connections/slack#dienstberichten).
+- **Overzicht** toont de **Details bereikbaarheidsbeleid**, dan **Beleid in één oogopslag**: hoeveel niveaus en ontvangers het beleid heeft, hoe lang het duurt tot het laatste niveau en hoe vaak het zich herhaalt. **Gereedheid van ontvangers** zegt of iedereen die het kan oproepen nu bereikbaar is, en **Feed van het bereikbaarheidsbeleid** toont wat er is veranderd: toegevoegde of verwijderde personen, teams en schema's, overschrijvingen en overdrachten, en een bereikbaarheidsregel die het op andere tijden oproept sinds de upgrade van OneUptime de werktijden van de regel heeft verplaatst naar de dagen die ze noemen. Zijn regels voor Slack, Microsoft Teams, Mattermost en Matrix plaatsen ze in uw kanalen, een overdracht in één regel: zie [Dienstberichten](/docs/workspace-connections/slack#dienstberichten).
 - **Eigenaren** zijn de personen en teams die verantwoordelijk zijn voor het beleid. Vindt een oproep van het beleid voor iemand geen regel, of kan die niet worden afgeleverd, dan krijgen zij een e-mail; een beleid zonder eigenaren mailt in plaats daarvan de Projecteigenaren.
 - **Meldingslogboeken** toont elk bericht dat het beleid stuurde, met een tabblad per kanaal.
 - **Gebruikersoverschrijvingen** vervangt personen alleen in dit beleid. Zie [Gebruikersoverschrijvingen](/docs/on-call/user-overrides).
@@ -109,7 +109,7 @@ Eén keer opgeroepen worden betekent niet dat iemand een oproep mist. Die ene op
 
 Sommige oproepen gaan na de bevestiging door, tot iemand die ze opriepen antwoordt of het is opgelost: een nieuwe oproep, een oproep aan waarnemers, een oproep die iemand vanuit Slack of Microsoft Teams naar mensen stuurde, en een beleid dat met de hand is gestart.
 
-Een beleid dat met de hand is gestart, is gestart met **Bereikbaarheidsdienstbeleid uitvoeren**, of door een oproep vanuit Slack of Microsoft Teams die het noemt. Het roept niveau voor niveau op zoals elke uitvoering, met gesprekken en herhaalde pushmeldingen, en dat iemand anders het incident bevestigt, stopt het niet: zo roep je een ander team op voor een incident waar al iemand mee bezig is. Wie het opriep, antwoordt vanuit het bericht van zijn oproep, met een gesprek of een sms, of door zelf het incident te bevestigen; zodra het incident bevestigd is, biedt de pagina van het incident **Opnieuw bevestigen** aan. **Escaleren** geeft het door aan het volgende niveau. Bij een incident, waarschuwing of episode dat is opgelost, wordt niets gestart, en je krijgt te horen waarom: het dashboard zet **Bereikbaarheidsdienstbeleid uitvoeren** uit en noemt de reden. De meldingen ervan zeggen wie welk beleid heeft gestart, en bevatten het bericht dat met een oproep vanuit Slack of Microsoft Teams is meegestuurd.
+Een beleid dat met de hand is gestart, is gestart met **Bereikbaarheidsdienstbeleid uitvoeren**, of door een oproep vanuit Slack of Microsoft Teams die het noemt. Het roept niveau voor niveau op zoals elke uitvoering, met gesprekken en herhaalde pushmeldingen, en dat iemand anders het incident bevestigt, stopt het niet: zo roept u een ander team op voor een incident waar al iemand mee bezig is. Wie het opriep, antwoordt vanuit het bericht van zijn oproep, met een gesprek of een sms, of door zelf het incident te bevestigen; zodra het incident bevestigd is, biedt de pagina van het incident **Opnieuw bevestigen** aan. **Escaleren** geeft het door aan het volgende niveau. Bij een incident, waarschuwing of episode dat is opgelost, wordt niets gestart, en u krijgt te horen waarom: het dashboard zet **Bereikbaarheidsdienstbeleid uitvoeren** uit en noemt de reden. De meldingen ervan zeggen wie welk beleid heeft gestart, en bevatten het bericht dat met een oproep vanuit Slack of Microsoft Teams is meegestuurd.
 
 ## Sms'en en oproepen beperken bij een storm aan waarschuwingen
 
@@ -181,7 +181,7 @@ flowchart TB
 | **Uitvoering voltooid - niemand gemeld** | De uitvoering is door elke regel gegaan zonder iemand op te roepen: meestal een schema waarin niemand dienst heeft, of een niveau zonder ontvangers. |
 | **Fout** | De uitvoering is mislukt: een stap mislukte 10 pogingen achter elkaar, in ongeveer 37 minuten, wat de reden ook was. **Statusbericht bekijken** zegt waarom. Een verwijderde escalatieregel beëindigt de uitvoering niet: de volgende regel roept op. |
 
-Uitvoeringslogboeken vind je op drie plekken:
+Uitvoeringslogboeken vindt u op drie plekken:
 
 - in de eigen **Uitvoeringslogboeken** van het beleid, onder **Logboeken**;
 - onder **Bereikbaarheid → Geavanceerd → Uitvoeringslogboeken**, voor elk beleid, waar directe oproepen vanuit workflows en chat staan als **Directe oproep**;
@@ -224,7 +224,7 @@ Bereikbaarheidsbeleid is de resource `/api/on-call-duty-policy`, en in Terraform
 
 `incidentRoleId` is de ID van een van de incidentrollen van het project, of `null` voor **Geen rol**.
 
-Hoe je een beleid met zijn eerste niveau in één verzoek maakt, lees je bij [Regels maken met de API of Terraform](/docs/on-call/escalation-rules#regels-maken-met-de-api-of-terraform).
+Hoe u een beleid met zijn eerste niveau in één verzoek maakt, leest u bij [Regels maken met de API of Terraform](/docs/on-call/escalation-rules#regels-maken-met-de-api-of-terraform).
 
 ## Probleemoplossing
 

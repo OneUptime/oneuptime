@@ -53,7 +53,7 @@ const VALKEY: &str = "Valkey";
 pub struct DatastoreVersions {
     /// `SHOW server_version`: `"15.10 (Debian 15.10-1.pgdg120+1)"`.
     pub postgres: Option<String>,
-    /// `SELECT version()`: `"26.7.38.18"`.
+    /// `SELECT version()`: `"26.8.80.15"`.
     pub clickhouse: Option<String>,
     /// `INFO`'s `valkey_version`: `"9.1.0"`. None from a Redis.
     pub valkey: Option<String>,
@@ -80,7 +80,7 @@ pub struct DatastoreVersionReading {
     pub name: String,
     /// What it says of it.
     pub verdict: DatastoreVersionVerdict,
-    /// As it compares: `"15"`, `"26.7"`.
+    /// As it compares: `"15"`, `"26.8"`.
     pub version: String,
     /// The oldest OneUptime runs on.
     pub minimum: String,
@@ -149,7 +149,7 @@ fn support_of(datastore: &str) -> Option<&'static DatastoreSupport> {
 }
 
 /// A version as it compares for `support`: its first `precision` numbers,
-/// `"15"` or `"26.7"`; `None` when it is no version (`getComparable`).
+/// `"15"` or `"26.8"`; `None` when it is no version (`getComparable`).
 fn comparable(support: &DatastoreSupport, version: &str) -> Option<String> {
     let numbers = numbers_of(version)?;
     if numbers.len() < support.precision {
@@ -395,7 +395,7 @@ mod tests {
 
     #[test]
     fn the_versions_oneuptime_runs_on_are_said_nothing_of() {
-        let fine = versions("17.2", "26.7.38.18", "9.1.5", "2026-12-18");
+        let fine = versions("17.2", "26.8.80.15", "9.1.5", "2026-12-18");
         assert_eq!(
             datastore_version_findings(&fine, InstallKind::DockerCompose),
             vec![]
@@ -442,7 +442,7 @@ mod tests {
                 (
                     "datastore-version-unsupported-clickhouse",
                     InstallationHealthLevel::Fix,
-                    "ClickHouse 25.3 is older than 26.7, the oldest version OneUptime runs on. 26.7 is the version to move to."
+                    "ClickHouse 25.3 is older than 26.7, the oldest version OneUptime runs on. 26.8 is the version to move to."
                 ),
                 (
                     "datastore-version-untested-valkey",
@@ -465,13 +465,43 @@ mod tests {
             == Some("/docs/installation/upgrading#supported-versions")));
     }
 
+    /// ClickHouse fixes 26.7 no longer (#22080), and somebody who runs one of
+    /// their own may still have it: OneUptime runs on it.
+    #[test]
+    fn a_clickhouse_that_gets_no_fixes_any_more_is_worth_a_look_with_the_guide_as_the_way_to_move(
+    ) -> Result<(), String> {
+        for install_kind in [InstallKind::DockerCompose, InstallKind::Kubernetes] {
+            let found = datastore_version_findings(
+                &versions("17.2", "26.7.38.18", "9.1", "2026-12-29"),
+                install_kind,
+            );
+            assert_eq!(found.len(), 1);
+            let found = found.first().ok_or("a finding")?;
+            assert_eq!(found.id, "datastore-version-end-of-life-clickhouse");
+            assert_eq!(found.level, InstallationHealthLevel::Warn);
+            assert_eq!(
+                found.sentence,
+                "ClickHouse 26.7 reached end of life on 2026-10-24, and gets no fixes, security fixes included. 26.8 is the version to move to."
+            );
+            assert_eq!(
+                found.fix_sentence.as_deref(),
+                Some("Back up, then move ClickHouse as the upgrade guide describes.")
+            );
+        }
+        assert_eq!(
+            readings(&versions("17.2", "26.8.80.15", "9.1", "2026-12-29")),
+            vec![]
+        );
+        Ok(())
+    }
+
     #[test]
     fn a_postgresql_near_or_past_its_end_of_life_is_worth_a_look_with_the_installs_way_to_move(
     ) -> Result<(), String> {
         let near = datastore_version_findings(
             &versions(
                 "15.10 (Debian 15.10-1.pgdg120+1)",
-                "26.7",
+                "26.8",
                 "9.1",
                 "2027-06-01",
             ),
@@ -490,7 +520,7 @@ mod tests {
             Some("Back up, then run npm run upgrade-postgres, or upgrade a database of your own as its provider describes.")
         );
         let past = datastore_version_findings(
-            &versions("15.10", "26.7", "9.1", "2027-11-11"),
+            &versions("15.10", "26.8", "9.1", "2027-11-11"),
             InstallKind::Kubernetes,
         );
         assert_eq!(
@@ -503,7 +533,7 @@ mod tests {
             .is_some_and(|fix| fix.starts_with("Move the chart's PostgreSQL to CloudNativePG")));
         // Before its warning months, nothing.
         assert_eq!(
-            readings(&versions("15.10", "26.7", "9.1", "2027-05-10")),
+            readings(&versions("15.10", "26.8", "9.1", "2027-05-10")),
             vec![]
         );
         Ok(())

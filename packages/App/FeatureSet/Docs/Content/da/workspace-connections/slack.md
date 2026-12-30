@@ -155,9 +155,9 @@ Ved hvert vagtskifte hører en vagtpolitiks kanaler i én linje, hvem der har va
 
 > 📞 @ana is now on call for Payments until tomorrow at 5:50 PM, then @bob.
 
-- Payments linker til politikken i OneUptime. Når politikken tilkalder mere end én tidsplan, nævner linjen også tidsplanen: Payments (Primary).
+- Payments linker til politikken i OneUptime. Når politikken tilkalder mere end én vagtplan, nævner linjen også vagtplanen: Payments (Primary).
 - En person nævnes ved sit Slack-navn, når vedkommende har forbundet sin Slack-konto med OneUptime, og ved sit navn i OneUptime indtil da, i hver vagtbesked: vagtskifter, tilsidesættelser og personer, der tilføjes til politikken eller fjernes. En inviteret, der endnu ikke er blevet medlem af projektet, nævnes ved det navn, der blev skrevet med invitationen, eller som "someone who hasn't joined the project yet", aldrig ved sin e-mailadresse, her og i politikkens feed. En person uden navn i OneUptime nævnes ved den del af sin e-mailadresse, der står før @. Tidspunkter vises i hver læsers egen tidszone.
-- Når flere af politikkens eskaleringsregler tilkalder den samme tidsplan, slås hvert vagtskifte op én gang, ikke én gang pr. regel.
+- Når flere af politikkens eskaleringsregler tilkalder den samme vagtplan, slås hvert vagtskifte op én gang, ikke én gang pr. regel.
 
 En regel slår det op, den valgte i sit trin **Opdateringer**, og en ny regel starter med **Kun vigtige opdateringer**: hvem der har vagt nu, og hvornår ingen har. Det gør en regel, der er oprettet via API'et eller med Terraform uden `updatesToPost`, også: send `"updatesToPost": null` for alle opdateringer. En ændring uden `updatesToPost` beholder de opdateringer, reglen slår op.
 
@@ -165,9 +165,9 @@ En regel slår det op, den valgte i sit trin **Opdateringer**, og en ny regel st
 | --- | --- |
 | **Hvem der har vagt nu** | Linjen ovenfor, ved hvert vagtskifte, og når den, der har vagt, bliver medlem af projektet under sin tørn: "📞 Ivy has joined the project and is now on call for Payments until tomorrow at 5:50 PM, then @bob." |
 | **Hvem der har vagt næste gang** | Hvem der overtager ved næste vagtskifte, og hvornår: sidst i den linje, eller i en linje for sig for en regel, der ikke slår op, hvem der har vagt nu. Er den næste endnu ikke blevet medlem af projektet, overtager ingen, og linjen siger hvorfor: "📞 @ana is now on call for Payments until tomorrow at 5:50 PM, then nobody: Ivy is next but hasn't joined the project yet." |
-| **Ingen har vagt** | En tidsplan, der står uden nogen på vagt, så advarsler, der når den, ikke tilkalder nogen: "⚠️ Nobody is on call for Payments until tomorrow at 5:50 PM, when @bob takes over." Også tørnen for en, der endnu ikke er blevet medlem af projektet, da intet tilkalder vedkommende, før det sker: "⚠️ Nobody is paged for Payments through schedule Primary until tomorrow at 5:50 PM, when @bob takes over: Ivy is on call but hasn't joined the project yet." |
+| **Ingen har vagt** | En vagtplan, der står uden nogen på vagt, så advarsler, der når den, ikke tilkalder nogen: "⚠️ Nobody is on call for Payments until tomorrow at 5:50 PM, when @bob takes over." Også tørnen for en, der endnu ikke er blevet medlem af projektet, da intet tilkalder vedkommende, før det sker: "⚠️ Nobody is paged for Payments through schedule Primary until tomorrow at 5:50 PM, when @bob takes over: Ivy is on call but hasn't joined the project yet." |
 | **Brugertilsidesættelser** | En tilsidesættelse tilføjet, ændret eller trukket tilbage: hvem der er fraværende, og hvem der dækker. |
-| **Ændringer i politikken** | Tidsplaner, personer og teams, der er tilføjet til dens eskaleringsregler eller fjernet. |
+| **Ændringer i politikken** | Vagtplaner, personer og teams, der er tilføjet til dens eskaleringsregler eller fjernet. |
 | **Ejere** | Ejere tilføjet og fjernet. |
 
 En kanal får én besked pr. vagtskifte, også når to regler slår op i den. En vagtregel, der blev gemt, før regler valgte deres opdateringer, slår dem alle op som før.
@@ -295,7 +295,7 @@ OneUptime svarer kun på det, der er rettet til den.
 
 ## Tilkald nogen fra Slack
 
-`/oneuptime page @nawaz The checkout API is throwing 500s` tilkalder Nawaz med det samme. Han får et opkald, en SMS, en push-notifikation eller en e-mail, som hans egne vagtregler siger, og hver af dem fortæller ham, hvem der tilkaldte ham, gennem hvilket team eller hvilken vagtplan, og din besked. Hvor du kører kommandoen, afgør, hvad tilkaldet handler om:
+`/oneuptime page @nawaz The checkout API is throwing 500s` tilkalder Nawaz med det samme. Han får et opkald, en SMS, en push-notifikation eller en e-mail, som hans »Sådan når man mig« siger, og hver af dem fortæller ham, hvem der tilkaldte ham, gennem hvilket team eller hvilken vagtplan, og din besked. Hvor du kører kommandoen, afgør, hvad tilkaldet handler om:
 
 - **I en hændelses eller en advarsels egen kanal**, den OneUptime oprettede til den, handler tilkaldet om den hændelse eller advarsel, og intet nyt oprettes. En besked er valgfri der: `/oneuptime page @nawaz` er nok. De personer, du tilkalder, tilkaldes, indtil en af dem svarer, fra tilkaldet eller ved at kvittere for hændelsen eller advarslen; kvitterer en anden, stopper tilkaldet ikke, men løses den, stopper det.
 - **Alle andre steder**, som i en anden kanal, en direkte besked, appens fane **Home** eller kanalen for en løst hændelse eller advarsel, opretter OneUptime en advarsel med din besked som titel og tilkalder, indtil nogen kvitterer for advarslen. Formularen siger det, og det gør svaret, kun du kan se, også, før nogen tilkaldes.
@@ -373,7 +373,7 @@ Når projektets offentlige noter kræver godkendelse, og du slår Slack til for 
 - Når en Slack-administrator afinstallerer OneUptime fra arbejdsområdet eller tilbagekalder dens adgang, afbrydes intet i OneUptime. Projektets Slack-kort siger **Virker ikke** med det samme, og Projektejerne og Projektadministratorerne får en e-mail. Tryk på **Forbind igen** på kortet for at installere den igen: notifikationsreglerne og opsummeringerne bevares.
 
 > [!WARNING]
-> At afinstallere fjerner også tilknytningen af hvert medlems egen Slack-konto i projektet og fjerner Slack-notifikationsmetoderne og de vagtregler, der brugte dem. De, der blev tilkaldt i Slack, tilkaldes via deres andre notifikationsmetoder, indtil de tilføjer Slack igen.
+> At afinstallere fjerner også tilknytningen af hvert medlems egen Slack-konto i projektet og fjerner Slack-notifikationsmetoderne og de trin i »Sådan når man mig«, der brugte dem. De, der blev tilkaldt i Slack, tilkaldes via deres andre notifikationsmetoder, indtil de tilføjer Slack igen.
 
 ## Dine Slack-data
 

@@ -233,7 +233,7 @@ Att skriva `incident` eller `maintenance` till OneUptime-boten öppnar ett formu
 
 ## Larma någon från Microsoft Teams
 
-I en kanal eller en gruppchatt larmar `@OneUptime page @Nawaz Dhandala The checkout API is throwing 500s` Nawaz direkt. Han får ett telefonsamtal, ett sms, en pushnotis eller ett mejl, så som hans egna jourregler säger, och vart och ett berättar för honom vem som larmade honom, genom vilket team eller schema, och ditt meddelande. Var du skickar kommandot avgör vad larmningen gäller:
+I en kanal eller en gruppchatt larmar `@OneUptime page @Nawaz Dhandala The checkout API is throwing 500s` Nawaz direkt. Han får ett telefonsamtal, ett sms, en pushnotis eller ett mejl, så som hans ”Så når man mig” säger, och vart och ett berättar för honom vem som larmade honom, genom vilket team eller schema, och ditt meddelande. Var du skickar kommandot avgör vad larmningen gäller:
 
 - **I en incidents eller ett larms egen kanal**, den som OneUptime skapade för den, gäller larmningen den incidenten eller det larmet, och inget nytt skapas. Ett meddelande är valfritt där: `@OneUptime page @Nawaz Dhandala` räcker. Personerna du larmar larmas tills någon av dem svarar, från larmningen eller genom att bekräfta incidenten eller larmet; bekräftar någon annan stoppas inte larmningen, men löses den stoppas den.
 - **Överallt annars**, till exempel i en annan kanal, en gruppchatt, en personlig chatt med boten eller kanalen för en löst incident eller ett löst larm, skapar OneUptime ett larm med ditt meddelande som rubrik och larmar tills någon bekräftar larmet. Kortet säger det, och larmningen som visas i konversationen nämner larmet.
@@ -309,7 +309,7 @@ När projektets offentliga anteckningar behöver godkännas och du slår på Mic
 - **Uninstall OneUptime from Microsoft Teams**, på **Projektinställningar** > **Arbetsyta** > **Microsoft Teams**, kopplar från projektet. OneUptime slutar publicera i Microsoft Teams, och menyerna **Arbetsyta** slutar visa det. Aviseringsreglerna och sammanfattningarna sparas tills du ansluter igen.
 
 > [!WARNING]
-> Att avinstallera kopplar också från varje medlems eget Microsoft Teams-konto i projektet, och tar bort aviseringsmetoderna för Microsoft Teams och de jourregler som använde dem. Ett projekt är anslutet till en enda Microsoft 365-organisation: för att flytta det till en annan väljer du i stället **Connect a Different Organization** i samma meny. Det avinstallerar OneUptime på samma sätt och ber sedan en Microsoft 365-administratör i den andra organisationen om samtycke.
+> Att avinstallera kopplar också från varje medlems eget Microsoft Teams-konto i projektet, och tar bort aviseringsmetoderna för Microsoft Teams och de steg i ”Så når man mig” som använde dem. Ett projekt är anslutet till en enda Microsoft 365-organisation: för att flytta det till en annan väljer du i stället **Connect a Different Organization** i samma meny. Det avinstallerar OneUptime på samma sätt och ber sedan en Microsoft 365-administratör i den andra organisationen om samtycke.
 
 ## Felsökning
 

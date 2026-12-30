@@ -118,7 +118,7 @@ flowchart TB
     schedule -->|"그때의 온콜 담당자"| person["호출된 사람"]
     team -->|"모든 구성원"| person
     user -->|"직접"| person
-    person --> rules["그 사람의 온콜 규칙"]
+    person --> rules["그 사람의<br/>‘나에게 연락하는 방법’"]
     rules --> methods["그 사람의 알림 방법"]
 ```
 

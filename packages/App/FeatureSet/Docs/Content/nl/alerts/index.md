@@ -38,7 +38,7 @@ Beide leggen een probleem vast, en beide kunnen wie dienst heeft oproepen. Het v
 | **Beginernstniveaus**        | **Hoog**, **Laag**                                      | Critical Incident, Major Incident, Minor Incident |
 | **Nummers in een nieuw project** | `ALT-42`, en `AE-42` voor episodes                 | `INC-42`, en `IE-42` voor episodes                |
 
-Maak een waarschuwing aan wanneer je team moet kijken voordat iemand buiten het team iets merkt, en meld een incident wanneer gebruikers worden getroffen. Blijkt een waarschuwing deel van een storing te zijn, meld dan een incident vanuit de waarschuwing, of koppel haar aan het incident dat haar verklaart: zie [Gekoppelde waarschuwingen](/docs/incidents/linked-alerts).
+Maak een waarschuwing aan wanneer je team moet kijken voordat iemand buiten het team iets merkt, en meld een incident wanneer gebruikers worden getroffen. Blijkt een waarschuwing deel van een storing te zijn, meld dan een incident vanuit de waarschuwing, of koppel haar aan het incident waar ze bij hoort: zie [Gekoppelde waarschuwingen](/docs/incidents/linked-alerts).
 
 ## Waar waarschuwingen vandaan komen
 

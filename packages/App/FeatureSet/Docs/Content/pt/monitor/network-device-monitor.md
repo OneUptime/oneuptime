@@ -269,7 +269,7 @@ Um perfil para o qual um dispositivo ou site ainda aponta não pode ser excluíd
 
 ### Voltar um dispositivo a só ping
 
-Na página **Configurações** do dispositivo, **Editar definições** tem uma caixa **Ping only — clear this device's own SNMP credentials** na etapa **Credenciais SNMP**. Ela apaga a community string e o nome de usuário v3 do próprio dispositivo ao salvar. Ela existe porque esvaziar o campo certo não é óbvio: um dispositivo v3 continua passando por walk enquanto o nome de usuário existir, não importa o que mais você apague.
+Na página **Configurações** do dispositivo, **Editar configurações** tem uma caixa **Ping only — clear this device's own SNMP credentials** na etapa **Credenciais SNMP**. Ela apaga a community string e o nome de usuário v3 do próprio dispositivo ao salvar. Ela existe porque esvaziar o campo certo não é óbvio: um dispositivo v3 continua passando por walk enquanto o nome de usuário existir, não importa o que mais você apague.
 
 Apagar as credenciais próprias do dispositivo não apaga um perfil. Se o dispositivo ou o site dele ainda indicarem um, o dispositivo continua passando por walk com ele; remova também o perfil para que o dispositivo só receba ping.
 
@@ -295,7 +295,7 @@ Um [site de rede](/docs/monitor/network-sites#padrões-de-monitoramento) carrega
 
 ## A substituição por monitor vinculado
 
-Alguns equipamentos nenhuma sonda consegue alcançar ou consultar com ping de forma útil: um dispositivo atrás de um NAT, um appliance cuja saúde é melhor avaliada por uma verificação HTTP, um serviço cujo sinal real é uma verificação de porta. Para esses, **Editar definições** na página **Configurações** do dispositivo tem um **Método de monitoramento**:
+Alguns equipamentos nenhuma sonda consegue alcançar ou consultar com ping de forma útil: um dispositivo atrás de um NAT, um appliance cuja saúde é melhor avaliada por uma verificação HTTP, um serviço cujo sinal real é uma verificação de porta. Para esses, **Editar configurações** na página **Configurações** do dispositivo tem um **Método de monitoramento**:
 
 | Método | O que significa |
 | --- | --- |

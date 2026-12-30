@@ -205,7 +205,7 @@ const ROWS_IN_THEIR_LISTS_WORDS: ReadonlyArray<{
     language: "no",
     list: "Deployments",
     row: "Deployment Detail",
-    word: "distribusjon",
+    word: "utrulling",
   },
   { language: "no", list: "Routes", row: "Route Detail", word: "rute" },
   { language: "da", list: "Routes", row: "Route Detail", word: "rute" },

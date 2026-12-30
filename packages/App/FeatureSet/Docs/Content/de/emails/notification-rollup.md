@@ -64,7 +64,7 @@ Nie verzögert und nie mitgezählt:
 | Bereitschaftsalarmierung | Jede Alarmierung einer Eskalationsrichtlinie und jede Bitte um Bestätigung |
 | Bereitschaftszeiten | „Sie haben jetzt Bereitschaft“, „Sie haben als Nächstes Bereitschaft“, „Ihre Schicht beginnt bald“, „Ihre Schicht wurde neu zugewiesen“ |
 | Kontosicherheit | Passwort zurücksetzen, E-Mail-Bestätigung, Passwort geändert, Zwei-Faktor-Backup-Code verwendet oder neu erzeugt |
-| Verwaltungshinweise zu Ihrem Konto | Ein Administrator hat Ihre Benachrichtigungsmethoden oder Ihre Bereitschaftsregeln geändert |
+| Verwaltungshinweise zu Ihrem Konto | Ein Administrator hat Ihre Benachrichtigungsmethoden oder Ihre Einstellungen unter „Wie ich erreichbar bin“ geändert |
 | Abrechnung und Guthaben | Rechnungen, überfälliges Abonnement, „wir konnten niemanden alarmieren, weil die Karte abgelehnt wurde“ |
 | Zustand der Instanz | Warnungen zu Postgres, Valkey und ClickHouse an Instanz-Administratoren |
 | Abonnenten von Statusseiten | Jede E-Mail, die Ihre Statusseite an Ihre eigenen Abonnenten sendet |

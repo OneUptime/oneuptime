@@ -1196,8 +1196,6 @@ mod tests {
         let with_previous = encrypt_with_salt("xoxb-previous-token", previous, b"ws-auth2");
         let with_default =
             encrypt_with_salt("xoxb-default-token", DEFAULT_ENCRYPTION_SECRET, b"ws-auth3");
-        // Deterministic salt: `ou_crypto::decrypt` leniently unpads arbitrary garbage under a
-        // wrong key (crypto-js parity), so random salts occasionally produce short valid UTF-8.
         let with_wrong = encrypt_with_salt("xoxb-unreachable-token", wrong, b"ws-auth4");
 
         assert_eq!(

@@ -108,7 +108,7 @@ Die Seite **Verbindungen** eines Elements listet seine Nachbarn in beide Richtun
 
 ## Alle Agenten in einer Liste sehen
 
-**Flotte** listet alles auf, was Sie installiert oder verbunden haben, damit Daten bei OneUptime ankommen: Agenten und Collectors, was eine Sonde ohne Agent ausliest, benutzerdefinierte Sonden, Runner sowie Cloud-, Sicherheits- und Datenverbindungen. Was Ihr Eingreifen braucht, steht oben: was nichts mehr meldet und was einen Fehler meldet. Ein Server mit zwei Agenten, etwa dem Host-Collector und dem Docker-Agent, hat für jeden eine eigene Zeile, denn jeder kann für sich ausfallen.
+**Flotte** listet alles auf, was Sie installiert oder verbunden haben, damit Daten bei OneUptime ankommen: Agenten und Collectors, was eine Sonde ohne Agent ausliest, benutzerdefinierte Sonden, Runner, KI-Agenten sowie Cloud-, Sicherheits- und Datenverbindungen. Was Ihr Eingreifen braucht, steht oben: was nichts mehr meldet und was einen Fehler meldet. Ein Server mit zwei Agenten, etwa dem Host-Collector und dem Docker-Agent, hat für jeden eine eigene Zeile, denn jeder kann für sich ausfallen.
 
 - **Einen unter Tausenden finden.** Grenzen Sie die Liste nach Status und Typ ein oder suchen Sie nach Name, Typ oder Version. Die Adresse der Seite behält Ihre Auswahl, sodass Sie sie als Lesezeichen speichern oder jemandem schicken können.
 - **Versionen aktuell halten.** **Update verfügbar** listet auf, was mit einer älteren Version läuft als der neuesten, die OneUptime kennt. **Upgraden** zeigt die Schritte, und Sie führen sie dort aus, wo der Agent läuft.

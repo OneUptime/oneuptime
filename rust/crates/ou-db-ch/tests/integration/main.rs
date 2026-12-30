@@ -15,5 +15,6 @@ mod settings_from_env;
 mod statement_and_settings;
 mod statements_live;
 mod telemetry_writer;
+mod times_live;
 #[cfg(unix)]
 mod wal_appends;

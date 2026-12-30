@@ -118,7 +118,7 @@ flowchart TB
     schedule -->|"जो भी ऑन-कॉल हो"| person["पेज किया गया व्यक्ति"]
     team -->|"हर सदस्य"| person
     user -->|"सीधे"| person
-    person --> rules["उसके ऑन-कॉल नियम"]
+    person --> rules["उसका<br/>“मुझसे कैसे संपर्क करें”"]
     rules --> methods["उसकी सूचना विधियाँ"]
 ```
 
@@ -299,7 +299,7 @@ curl -X POST https://oneuptime.com/api/on-call-duty-policy \
 ## अगले कदम
 
 :::cards
-- [ऑन-कॉल अनुसूची](/docs/on-call/schedules): वे रोटेशन बनाएँ जिन्हें कोई स्तर पेज करता है।
+- [ऑन-कॉल शेड्यूल](/docs/on-call/schedules): वे रोटेशन बनाएँ जिन्हें कोई स्तर पेज करता है।
 - [शेड्यूल टाइमलाइन](/docs/on-call/schedule-timeline): हर शेड्यूल में कौन ऑन-कॉल है, देखें और कवरेज गैप पहचानें।
 - [आने वाली कॉल नीति](/docs/on-call/incoming-call-policy): कॉल करने वालों को फ़ोन से ऑन-कॉल इंजीनियर तक पहुँचने दें।
 :::
