@@ -72,7 +72,12 @@ export const LazyRuleCriteriaSummary: <TEntity extends BaseModel>(
   }
 
   if (!library) {
-    return <Skeleton className="h-4 w-40 max-w-full" />;
+    return (
+      <Skeleton
+        className="h-4 w-40 max-w-full"
+        dataTestId="rule-criteria-loading"
+      />
+    );
   }
 
   return <library.RuleCriteriaSummary<TEntity> {...props} />;
