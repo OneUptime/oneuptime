@@ -64,7 +64,10 @@ import IsolatedTextList from "../IsolatedText/IsolatedTextList";
 import PhoneNumberText from "../PhoneNumber/PhoneNumberText";
 import PhoneNumberTextList from "../PhoneNumber/PhoneNumberTextList";
 import { getPhoneNumbersOfValue } from "../../../Types/PhoneNumberDirection";
-import React, { ReactElement, useEffect, useState } from "react";
+import useIsBelowWidth, {
+  PHONE_BELOW_WIDTH_IN_PX,
+} from "../../Utils/UseIsBelowWidth";
+import React, { ReactElement } from "react";
 
 export enum DetailStyle {
   /*
@@ -161,21 +164,8 @@ const Detail: DetailFunction = <T extends GenericObject>(
 ): ReactElement => {
   const { translateString, translateValue } = useTranslateValue();
   const translator: Translator = useTranslator();
-  // Track mobile view for responsive behavior
-  const [isMobile, setIsMobile] = useState<boolean>(false);
-
-  useEffect(() => {
-    const checkMobile: () => void = (): void => {
-      setIsMobile(window.innerWidth < 768); // md breakpoint
-    };
-
-    checkMobile();
-    window.addEventListener("resize", checkMobile);
-
-    return () => {
-      window.removeEventListener("resize", checkMobile);
-    };
-  }, []);
+  // A phone leaves out the fields marked hideOnMobile, from its first frame on.
+  const isPhone: boolean = useIsBelowWidth(PHONE_BELOW_WIDTH_IN_PX);
 
   type GetMarkdownViewerFunction = (text: string) => ReactElement;
 
@@ -1302,8 +1292,7 @@ const Detail: DetailFunction = <T extends GenericObject>(
 
   const shownFields: Array<Field<T>> = (props.fields || []).filter(
     (field: Field<T>) => {
-      // Filter out fields with hideOnMobile on mobile devices
-      if (field.hideOnMobile && isMobile) {
+      if (field.hideOnMobile && isPhone) {
         return false;
       }
 
