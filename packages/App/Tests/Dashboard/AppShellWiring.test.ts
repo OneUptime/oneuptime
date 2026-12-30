@@ -79,22 +79,31 @@ function dynamicImportSpecifiers(source: string): Array<string> {
  * The two pieces of always-on chrome App.tsx downloads on first use rather
  * than with the shell: the Ask AI panel and the command palette. Each is a
  * LazyLibrary loaded inside withLocaleArea, so its words come with its code
- * rather than in every language's core (#12651; LocaleAreasWiring). They are
- * the only import() calls that are not a route group's or a page's lazy().
+ * rather than in every language's core (#12651; LocaleAreasWiring).
  */
 const SHELL_SURFACES: Array<string> = [
   "./Components/AIChat/AskAiPanel",
   "./Components/CommandPalette/DashboardCommandPalette",
 ];
 
+/*
+ * Home is a LazyLibrary too, the one page that is (#22229): it is fetched
+ * before it is opened, and a lazy() shows its skeleton for a moment the
+ * first time it draws a page, even one that is there already. It and the
+ * two above are the only import() calls that are not a lazy()'s.
+ */
+const HOME: string = "./Pages/Home/Home";
+
 // A route group's module or a standalone page's.
 const ROUTE_OR_PAGE: RegExp = /^\.\/(Routes|Pages)\//;
+// `import Home from "./Pages/Home/Home";`, which would put it in the shell again.
+const STATIC_IMPORT_OF_HOME: RegExp = /\bfrom\s*"\.\/Pages\/Home\/Home"/;
 
 describe("route splitting: each route group owns its chunk", () => {
   const specifiers: Array<string> = dynamicImportSpecifiers(APP_SOURCE);
   const routeSpecifiers: Array<string> = specifiers.filter(
     (specifier: string): boolean => {
-      return !SHELL_SURFACES.includes(specifier);
+      return !SHELL_SURFACES.includes(specifier) && specifier !== HOME;
     },
   );
 
@@ -136,11 +145,20 @@ describe("route splitting: each route group owns its chunk", () => {
     expect([...others].sort()).toEqual([...SHELL_SURFACES].sort());
   });
 
+  test("Home is imported once, when it is asked for, and never with the shell", () => {
+    expect(
+      specifiers.filter((specifier: string): boolean => {
+        return specifier === HOME;
+      }),
+    ).toEqual([HOME]);
+    expect(APP_SOURCE).not.toMatch(STATIC_IMPORT_OF_HOME);
+  });
+
   test("each lazy() call imports its own distinct module", () => {
     /*
      * The regression this exists to stop: 41 lazy() calls all funnelling into
      * ONE shared import. Distinct-specifier count must equal lazy-call count.
-     * The two shell surfaces are not lazy() calls (SHELL_SURFACES above).
+     * The two shell surfaces and Home are not lazy() calls (above).
      */
     const lazyCallCount: number = (APP_SOURCE.match(/\blazy\(/g) || []).length;
     const distinctSpecifiers: Set<string> = new Set(routeSpecifiers);

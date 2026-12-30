@@ -13,7 +13,7 @@ import readHelpDocument, {
 import {
   RULE_CRITERIA_HELP_SECTION_BODY,
   replaceRuleCriteriaHelpMarkdown,
-} from "../../../UI/Components/RuleCriteria/RuleCriteriaModelTable";
+} from "../../../UI/Components/RuleCriteria/RuleCriteriaTableHelp";
 
 /*
  * The help of every resource's label rules and owner rules (#8889), written
