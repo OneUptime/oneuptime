@@ -1288,6 +1288,20 @@ what was further down.
   [StatusPageUptimeFiguresInLanguage](../../packages/Common/Tests/App/StatusPage/StatusPageUptimeFiguresInLanguage.test.ts)
   and
   [UptimeDaySummaryFigure](../../packages/Common/Tests/UI/Components/Graphs/UptimeDaySummaryFigure.test.tsx).
+- **No page draws what `toFixed` or `toPrecision` wrote:** both write an English point and Latin
+  digits in every language, so a German page said "$0.0042" for a call to a model, "3.2%" for a
+  function's share and "1.2KB" for a request, where German writes "0,0042 $", "3,2 %" and "1,2KB"
+  (#22160). A figure with decimals is `formatReaderFigure`'s (`showsSign` for a change: "+1,2 %"), a
+  count `formatReaderCount`'s, an amount in dollars `formatReaderDollars`', and what a page's own
+  helper writes in English goes through `writeFigureInLanguage` where it is drawn, once. What is
+  copied, exported, compared or sent keeps its point: a CSV, a prompt, a summary kept on an incident
+  (`inEnglishDates`), a width, an SVG path. Each call that is left is on the guard's list with why it
+  may stay, and the list only gets shorter. Enforced by
+  [DecimalsInReadersLanguageGuard](../../packages/Common/Tests/UI/DecimalsInReadersLanguageGuard.test.ts),
+  [ReaderFigures](../../packages/Common/Tests/Types/ReaderFigures.test.ts),
+  [MoreFiguresInThePagesLanguage](../../packages/Common/Tests/App/Dashboard/MoreFiguresInThePagesLanguage.test.ts)
+  and
+  [MoreFiguresOnTheirPages](../../packages/Common/Tests/App/Dashboard/MoreFiguresOnTheirPages.test.tsx).
 - **A chart's value axis, its legend and its tooltip write a figure as the tiles beside it do:** in
   the reader's digits, decimal sign and percent sign, as its time axis always has. A duration in
   milliseconds is `formatMilliseconds` with the reader's translator and a longer or shorter one
