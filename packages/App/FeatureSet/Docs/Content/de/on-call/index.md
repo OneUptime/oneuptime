@@ -91,7 +91,7 @@ Die erste Richtlinie eines Projekts kann das schon beim Anlegen: Lassen Sie **Be
 | **Erweitert** | **Ausführungsprotokolle** und **Archivierte Richtlinien** |
 | **Berichte** | **Bereitschaftszeit des Benutzers**: wie lange jede Person Bereitschaft hatte |
 | **Arbeitsbereich** | **Slack**, **Microsoft Teams**, **Mattermost** und **Matrix**: Regeln, die Bereitschaftsereignisse in einem Kanal posten |
-| **Einstellungen** | **Benutzerdefinierte Felder**, **Beschriftungsregeln**, **Eigentümerregeln** und **SMS- und Anruflimits**: wie viele SMS und Anrufe eine Alarmflut an eine Person sendet |
+| **Einstellungen** | **Benutzerdefinierte Felder**, **Beschriftungsregeln**, **Eigentümerregeln** und **SMS- und Anruflimits**: wie viele SMS und Anrufe eine Flut von Warnungen an eine Person sendet |
 | **Entwickler** | **Terraform**, **Crossplane**, **API**, **CLI** und **KI-Assistenten**: Bereitschaft als Code einrichten |
 
 **Richtlinien** und **Zeitpläne** sind geöffnet; die anderen Abschnitte starten eingeklappt, und ein Abschnitt öffnet sich von selbst, wenn Sie auf einer seiner Seiten sind. **Arbeitsbereich** listet die Chat-Werkzeuge, die das Projekt verbunden hat, oder **Arbeitsbereich verbinden**, wenn es keines hat.

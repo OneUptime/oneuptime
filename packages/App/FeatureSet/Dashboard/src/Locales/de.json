@@ -70879,7 +70879,7 @@
   "{{count}} users could not be added._one": "{{count}} Benutzer konnte nicht hinzugefügt werden.",
   "{{email}} joined the project and is added here.": "{{email}} ist dem Projekt beigetreten und hier hinzugefügt.",
   "A held page waits up to {{duration}} for its summary.": "Eine zurückgehaltene Alarmierung wartet bis zu {{duration}} auf ihre Zusammenfassung.",
-  "An alert storm can send one person dozens of SMS messages and calls. Set how many are enough: the rest are held and summed up in one.": "Bei einer Alarmflut kann eine einzige Person Dutzende SMS und Anrufe bekommen. Legen Sie fest, wie viele genügen: Die übrigen werden zurückgehalten und in einer Zusammenfassung gebündelt.",
+  "An alert storm can send one person dozens of SMS messages and calls. Set how many are enough: the rest are held and summed up in one.": "Bei einer Flut von Warnungen kann eine einzige Person Dutzende SMS und Anrufe bekommen. Legen Sie fest, wie viele genügen: Die übrigen werden zurückgehalten und in einer Zusammenfassung gebündelt.",
   "Call held": "Anruf zurückgehalten",
   "Call held: this person had reached the project's limit of {{count}} calls in {{duration}}.": "Anruf zurückgehalten: Diese Person hatte das Limit des Projekts von {{count}} Anrufen in {{duration}} erreicht.",
   "Call held: this person had reached the project's limit of {{count}} calls in {{duration}}._one": "Anruf zurückgehalten: Diese Person hatte das Limit des Projekts von {{count}} Anruf in {{duration}} erreicht.",

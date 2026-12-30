@@ -27,7 +27,7 @@ flowchart TB
 
 Die meisten Nachrichten können den Alarm bestätigen: E-Mails, SMS und Nachrichten über WhatsApp, Telegram, Slack, Microsoft Teams und Mattermost enthalten einen Bestätigungslink, und ein Anruf bittet Sie, die 1 zu drücken. Können Sie einen Alarm nicht übernehmen, können Sie ihn über dieselben Nachrichten eskalieren, und ein Anruf bittet Sie, die 2 zu drücken: Die Richtlinie alarmiert sofort ihre nächste Stufe, und Sie werden dazu nicht mehr alarmiert. Siehe [Eine Alarmierung eskalieren](/docs/on-call/escalation-rules#eine-alarmierung-eskalieren). Jeder Alarm an Sie steht unter **Benutzereinstellungen → Alarmierung und Anrufe → Bereitschaftsprotokolle**, wo **Zeitachse anzeigen** jede gesendete Nachricht zeigt und was aus ihr wurde, so wie ihr Benachrichtigungsprotokoll es angibt: **Zugestellt** für eine SMS, die ihr Netzbetreiber zugestellt hat, **Gelesen** für eine WhatsApp-Nachricht, die Sie geöffnet haben, und **Wird angerufen**, solange ein Anruf noch klingelt.
 
-Bei einer Alarmflut kann Ihr Projekt SMS und Anrufe zurückhalten, sobald Sie so viele bekommen haben, wie es zulässt, und Ihnen stattdessen eine Zusammenfassung senden: siehe [SMS und Anrufe bei einer Alarmflut begrenzen](/docs/on-call/policies#sms-und-anrufe-bei-einer-alarmflut-begrenzen).
+Bei einer Flut von Warnungen kann Ihr Projekt SMS und Anrufe zurückhalten, sobald Sie so viele bekommen haben, wie es zulässt, und Ihnen stattdessen eine Zusammenfassung senden: siehe [SMS und Anrufe bei einer Flut von Warnungen begrenzen](/docs/on-call/policies#sms-und-anrufe-bei-einer-flut-von-warnungen-begrenzen).
 
 ### Was ein Anruf sagt
 
