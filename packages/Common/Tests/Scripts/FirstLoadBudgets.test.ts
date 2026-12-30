@@ -712,18 +712,19 @@ describe("a page's first load", () => {
     // A module of Common as a frontend's build names it.
     const TABLE: string = "../../../Common/Types/PermissionHelper.ts";
 
-    // React is in the chunk the entry imports statically.
+    // React is in the chunk the entry imports statically: the frontend's own copy.
+    const react: string = "App/FeatureSet/Accounts/node_modules/react/index.js";
     const carried: Measured = Budgets.measurePage(
       METAFILE,
-      leaving(["node_modules/react/index.js"]),
+      leaving([react]),
       sentOf,
     );
 
-    expect(carried.leftOutLoaded).toEqual(["node_modules/react/index.js"]);
+    expect(carried.leftOutLoaded).toEqual([react]);
     expect(carried.over).toBe(false);
     expect(Budgets.report([carried]).failed).toBe(true);
     expect(Budgets.describe(carried)).toContain(
-      "It loads node_modules/react/index.js, which it leaves out (leavesOut).",
+      `It loads ${react}, which it leaves out (leavesOut).`,
     );
 
     // Common's module only in the chunk the entry loads lazily: left out.
@@ -767,6 +768,29 @@ describe("a page's first load", () => {
       "Common/Types/PermissionHelper.ts",
     ]);
     expect(Budgets.report([statically]).failed).toBe(true);
+
+    // A module of another frontend, as this one's build names it (#22197).
+    const catalog: string =
+      "App/FeatureSet/Dashboard/src/Components/Dashboard/Toolbar/WidgetCatalog.ts";
+    const ofAnotherFrontend: Measured = Budgets.measurePage(
+      {
+        outputs: {
+          ...outputs,
+          "public/dist/chunk-SHARED12.js": {
+            imports: [],
+            inputs: {
+              "../Dashboard/src/Components/Dashboard/Toolbar/WidgetCatalog.ts":
+                { bytesInOutput: 27000 },
+            },
+          },
+        },
+      },
+      leaving([catalog]),
+      sentOf,
+    );
+
+    expect(ofAnotherFrontend.leftOutLoaded).toEqual([catalog]);
+    expect(Budgets.report([ofAnotherFrontend]).failed).toBe(true);
 
     // A page that leaves nothing out carries nothing it leaves out.
     expect(
@@ -1451,7 +1475,7 @@ describe("the pages' ceilings", () => {
     expect(statusPage?.ceiling).toBe(ceiling * 1024);
     // Under that 2%, the table could come back unnoticed: the run fails on it instead.
     expect(statusPage?.leavesOut).toEqual(["Common/Types/PermissionHelper.ts"]);
-    // No other page leaves it out: each loads the permission gate, which names permissions by their titles.
+    // Only a public dashboard leaves it out too (#22197): every other page loads the permission gate, which names permissions by their titles.
     expect(
       Budgets.PAGES.filter((page: Page): boolean => {
         return (page.leavesOut || []).includes(
@@ -1460,7 +1484,55 @@ describe("the pages' ceilings", () => {
       }).map((page: Page): string => {
         return page.frontend;
       }),
-    ).toEqual(["StatusPage"]);
+    ).toEqual(["StatusPage", "PublicDashboard"]);
+  });
+
+  test("the public dashboard's says beside it what leaving out the editor, the forms and the permissions' table took off it, its ceiling lowered with it, and it leaves them out (#22197)", () => {
+    const publicDashboard: Page | undefined = Budgets.PAGES.find(
+      (page: Page): boolean => {
+        return page.frontend === "PublicDashboard";
+      },
+    );
+    const note: RegExpMatchArray | null = source.match(
+      /\/\/ 2026-12-30: ([\d,]+) bytes \([\d.]+ KiB\) in [\d,]+ files, without what only editing a board needs, the forms and the permissions' table \(#22197\): ([\d,]+) bytes and [\d,]+ files less; plain http's gzip counts [\d,]+, [\d,]+ less\. The ceiling lowered to about 2% above it\.\n((?:\s*\/\/ [^\n]*\n)*)\s*ceiling: (\d+) \* KIB,/,
+    );
+    const bytes: (written: string) => number = (written: string): number => {
+      return Number(written.replace(/,/g, ""));
+    };
+
+    expect(note).not.toBeNull();
+
+    const twoPercentAbove: number = Math.ceil((bytes(note![1]!) * 1.02) / 1024);
+    const ceiling: number = Number(note![4]);
+
+    // The table alone is some 18 KB of the page's brotli.
+    expect(bytes(note![2]!)).toBeGreaterThan(60 * 1024);
+    expect(ceiling).toBeLessThanOrEqual(twoPercentAbove);
+    // A later change's note between it and the ceiling may have lowered it further.
+    if (note![3]!.trim().length === 0) {
+      expect(ceiling).toBe(twoPercentAbove);
+    }
+    expect(publicDashboard?.ceiling).toBe(ceiling * 1024);
+    // Under that 2%, any of them but the table could come back unnoticed: the run fails on it instead.
+    expect(publicDashboard?.leavesOut).toEqual([
+      "Common/Types/PermissionHelper.ts",
+      "Common/UI/Components/Forms/BasicForm.tsx",
+      "App/FeatureSet/Dashboard/src/Components/Dashboard/Toolbar/WidgetCatalog.ts",
+      "App/FeatureSet/Dashboard/src/Components/Dashboard/Toolbar/WidgetVisualPreview.tsx",
+    ]);
+  });
+
+  test("a module a page leaves out is one the repository has, by its path from packages/: a moved or misspelled one would hold nothing", () => {
+    const packages: string = path.resolve(__dirname, "..", "..", "..");
+    const missing: Array<string> = Budgets.PAGES.flatMap(
+      (page: Page): Array<string> => {
+        return page.leavesOut || [];
+      },
+    ).filter((module: string): boolean => {
+      return !fs.existsSync(path.join(packages, module));
+    });
+
+    expect(missing).toEqual([]);
   });
 
   test("a page its entry draws has no route, one a route draws names it, and one a route of another page loads names each on the way (#12633)", () => {
