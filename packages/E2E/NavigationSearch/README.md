@@ -182,6 +182,19 @@ and a list says none. An incident's bar of buttons starts where the top bar
 ends, does not repeat the name, and shows its state and severity whole at
 800px. Screenshots are saved as `record-name-*.png`.
 
+`StickyPanels.spec.ts` (#22181) scrolls every page that keeps a panel or a
+strip in sight, on the desktop project. Its `?header=true&panels=true` pages
+(`StickyPanelsFixture.js`, a chunk no other page loads) are the Dashboard's
+frame (`DashboardFrame.js`, as `records=true` uses it too) with the
+production pages in it over made-up records (`LongPage.js`): AI Insights with
+two ticked, another person's on-call set-up, a status page's resources and
+its branding, a task of Code, a form's builder and a trace. Far down, each
+panel is whole: right under the top bar, and its foot inside the window, also
+in a short one. On the incident's page of `records=true` the side menu and a
+table's header make room for the slim bar of buttons and have it back, and
+the slim bar comes as the card with the buttons goes behind the top bar, also
+once a banner has made that taller. Screenshots are saved as `sticky-*.png`.
+
 `PaletteOnPhonesAndDesktops.spec.ts` (#7038) drives the phone menu and
 Search (Cmd/Ctrl+K) in a real browser at 390px and 1280px, light and dark,
 in German and Persian (right to left), on the desktop project. Its

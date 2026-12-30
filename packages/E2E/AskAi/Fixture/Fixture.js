@@ -192,6 +192,7 @@ import GlobalEvents from "Common/UI/Utils/GlobalEvents";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "Common/UI/Utils/Navigation";
 import { followLanguageForPage } from "Common/UI/Utils/PageLanguage";
+import { measurePageTop, PageTopPart } from "Common/UI/Utils/PageTop";
 import PermissionUtil from "Common/UI/Utils/Permission";
 import ProjectUtil from "Common/UI/Utils/Project";
 import Realtime from "Common/UI/Utils/Realtime";
@@ -2659,10 +2660,20 @@ function PageLink(props) {
  */
 function Frame(props) {
   const [isSideOverOpen, setIsSideOverOpen] = React.useState(false);
+  const topBarRef = React.useRef(null);
+
+  // As MasterPage does, whose top bar is drawn over the page (z-30) too.
+  React.useLayoutEffect(() => {
+    return measurePageTop(PageTopPart.TopBar, topBarRef.current);
+  }, []);
 
   return (
     <div className="min-h-screen bg-gray-50" data-testid="fixture-page">
-      <header className="sticky top-0 z-10 border-b border-gray-200 bg-white">
+      <header
+        ref={topBarRef}
+        data-testid="fixture-top-bar"
+        className="sticky top-0 z-30 border-b border-gray-200 bg-white"
+      >
         <div className="mx-auto flex h-16 max-w-7xl items-center gap-4 px-4 sm:px-6">
           <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-600 text-sm font-bold text-white">
             O

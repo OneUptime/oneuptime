@@ -9,6 +9,7 @@ import MoreMenuItem from "Common/UI/Components/MoreMenu/MoreMenuItem";
 import MoreMenuSection from "Common/UI/Components/MoreMenu/MoreMenuSection";
 import Pill from "Common/UI/Components/Pill/Pill";
 import Tooltip from "Common/UI/Components/Tooltip/Tooltip";
+import { PAGE_TOP_HEIGHT_VARIABLE } from "Common/UI/Utils/PageTop";
 import { PermissionGateResult } from "Common/UI/Utils/PermissionGate";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslateValue from "Common/UI/Utils/Translation";
@@ -228,35 +229,29 @@ const EventStatusPanel: FunctionComponent<ComponentProps> = (
 ): ReactElement => {
   const { translateString } = useTranslateValue();
   const translator: Translator = useTranslator();
-  const panelRef: React.RefObject<HTMLElement> = useRef<HTMLElement>(null);
+  const panelFootRef: React.RefObject<HTMLSpanElement> =
+    useRef<HTMLSpanElement>(null);
   const [isStickyBarVisible, setIsStickyBarVisible] = useState<boolean>(false);
 
   /*
-   * Observe the status panel card: once the responder scrolls past it into the
-   * timeline or telemetry below, reveal a compact sticky command bar right
-   * under the app header so key triage actions stay 1 click away.
+   * Once the responder has scrolled past this card into the timeline or the
+   * telemetry below, a slim bar right under the top bar keeps the buttons of
+   * the triage one click away. Past it means its foot has gone behind what
+   * covers the top of the window: the mark drawn at the card's foot stands
+   * that much higher (panelFootRef), so it leaves the window at that moment,
+   * and the browser says so. No height is read here - one read as the page
+   * opened was wrong as soon as a banner came or went above the page - and
+   * once the slim bar is there the mark counts it too, so the bar goes when
+   * the card would show under it again.
    */
   useEffect(() => {
     if (
       props.isStickyCommandBarDisabled ||
       typeof IntersectionObserver === "undefined" ||
-      !panelRef.current
+      !panelFootRef.current
     ) {
       setIsStickyBarVisible(false);
       return undefined;
-    }
-
-    let headerHeight: number = 0;
-
-    if (typeof window !== "undefined" && typeof document !== "undefined") {
-      const rawHeight: string = window
-        .getComputedStyle(document.documentElement)
-        .getPropertyValue("--app-header-height");
-      const parsedHeight: number = Number.parseFloat(rawHeight);
-
-      if (Number.isFinite(parsedHeight) && parsedHeight > 0) {
-        headerHeight = parsedHeight;
-      }
     }
 
     const observer: IntersectionObserver = new IntersectionObserver(
@@ -268,18 +263,14 @@ const EventStatusPanel: FunctionComponent<ComponentProps> = (
           return;
         }
 
-        const isScrolledPast: boolean =
-          !entry.isIntersecting && entry.boundingClientRect.top <= headerHeight;
-
-        setIsStickyBarVisible(isScrolledPast);
-      },
-      {
-        rootMargin: `-${headerHeight}px 0px 0px 0px`,
-        threshold: 0,
+        // Out of the window at its top, not still to come below it.
+        setIsStickyBarVisible(
+          !entry.isIntersecting && entry.boundingClientRect.top < 0,
+        );
       },
     );
 
-    observer.observe(panelRef.current);
+    observer.observe(panelFootRef.current);
 
     return () => {
       observer.disconnect();
@@ -754,7 +745,6 @@ const EventStatusPanel: FunctionComponent<ComponentProps> = (
   return (
     <>
       <section
-        ref={panelRef}
         className={EVENT_HEADER_CLASS_NAME}
         data-testid={EVENT_HEADER_TEST_IDS.header}
         data-actions-beside-from={
@@ -943,6 +933,15 @@ const EventStatusPanel: FunctionComponent<ComponentProps> = (
             {props.headerNotice}
           </div>
         )}
+
+        {/* The card's foot, as far up as the top of the window is covered. */}
+        <span
+          ref={panelFootRef}
+          aria-hidden="true"
+          data-testid={EVENT_HEADER_TEST_IDS.foot}
+          className="pointer-events-none absolute start-0 h-px w-px"
+          style={{ top: `calc(100% - var(${PAGE_TOP_HEIGHT_VARIABLE}, 0px))` }}
+        />
       </section>
 
       <EventStickyCommandBar

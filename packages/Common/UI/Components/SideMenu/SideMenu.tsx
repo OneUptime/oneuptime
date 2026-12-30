@@ -18,6 +18,7 @@ import {
   fitSideMenuCard,
   getSideMenuFadeClassName,
   revealCurrentSideMenuEntry,
+  SIDE_MENU_ROOM_IN_WINDOW,
   SIDE_MENU_SCROLL_PADDING_CLASS_NAME,
   SideMenuHiddenEdges,
 } from "./SideMenuScroll";
@@ -1307,9 +1308,7 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
            * fitted to end above the window's bottom edge (fitSideMenuCard).
            */
           ref={desktopCardRef}
-          style={{
-            maxHeight: "calc(100vh - var(--app-header-height, 0px) - 3rem)",
-          }}
+          style={{ maxHeight: SIDE_MENU_ROOM_IN_WINDOW }}
         >
           {/*
            * As wide as it will be, from the first moment of the card's

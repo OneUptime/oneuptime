@@ -572,7 +572,10 @@ export function OnBehalfOfBanner(props: {
   }
 
   return (
-    <div className="sticky top-0 z-20 mb-5 rounded-xl border border-amber-300 bg-amber-50 p-4 shadow-sm">
+    <div
+      data-testid="on-behalf-of-banner"
+      className="sticky top-[calc(var(--app-header-height,0px)+0.5rem)] z-20 mb-5 rounded-xl border border-amber-300 bg-amber-50 p-4 shadow-sm"
+    >
       <div className="flex items-start gap-2.5">
         <Icon
           icon={IconProp.Alert}

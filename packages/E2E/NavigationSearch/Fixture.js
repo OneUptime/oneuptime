@@ -101,6 +101,18 @@ const RecordPageFixture = React.lazy(() => {
   return import("./RecordPageFixture");
 });
 
+/*
+ * ?header=true&panels=true: the pages with a panel that stays in view as
+ * they scroll, under the header; a chunk of its own too
+ * (StickyPanelsFixture.js).
+ */
+const showsStickyPanels =
+  isHeaderMode &&
+  new URLSearchParams(window.location.search).get("panels") === "true";
+const StickyPanelsFixture = React.lazy(() => {
+  return import("./StickyPanelsFixture");
+});
+
 // The production catalog, filtering, keyboard handling and links run unchanged.
 // A synthetic project URL supplies route context without an account or database.
 function Fixture() {
@@ -131,6 +143,14 @@ function Fixture() {
     return (
       <Suspense fallback={null}>
         <RecordPageFixture />
+      </Suspense>
+    );
+  }
+
+  if (showsStickyPanels) {
+    return (
+      <Suspense fallback={null}>
+        <StickyPanelsFixture />
       </Suspense>
     );
   }
