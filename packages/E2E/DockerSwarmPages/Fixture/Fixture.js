@@ -584,7 +584,6 @@ const store = {
    * monitors (the coverage they ask the server for), nothing dismissed.
    */
   Monitor: [],
-  RecommendationDismissal: [],
   // The services the metrics list names beside a metric: none here.
   Service: [],
 };

@@ -1404,7 +1404,6 @@ const EMPTY_TABLES = [
    * or dismissed in this workspace.
    */
   "Monitor",
-  "RecommendationDismissal",
   /*
    * The Cloud pages open on the project's cost basis (Cloud > Settings >
    * Costs, #11092): this project has no cost settings yet, so amortized.

@@ -378,7 +378,6 @@ const store = {
    * them, which it asks the server for (POST /monitor/recommendation-coverage).
    */
   Monitor: [],
-  RecommendationDismissal: [],
 };
 
 /*

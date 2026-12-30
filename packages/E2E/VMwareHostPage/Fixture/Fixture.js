@@ -699,7 +699,6 @@ const store = {
   Alert: alerts,
   ScheduledMaintenance: [],
   Monitor: monitors,
-  RecommendationDismissal: [],
   LogSavedView: [],
   /*
    * What the Logs tab's explorer and the Metrics tab's charts look up to

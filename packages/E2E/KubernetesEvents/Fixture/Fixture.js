@@ -896,7 +896,6 @@ const store = {
    * /monitor/recommendation-coverage); and nothing dismissed.
    */
   Monitor: ALERTING === "off" ? [] : [warningEventsMonitor],
-  RecommendationDismissal: [],
   /*
    * What the cluster's Recommendations page reads to build a monitor and
    * fill its create panel: the project's statuses and severities, and no

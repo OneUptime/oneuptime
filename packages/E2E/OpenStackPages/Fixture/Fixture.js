@@ -73,6 +73,7 @@ import {
 import i18next from "i18next";
 import { initReactI18next } from "react-i18next";
 import { localeResources } from "../../SuiteHelpers/FixtureLocales";
+import { answerRecommendationDismissals } from "../../SuiteHelpers/RecommendationCoverageAnswers";
 import { answerUniqueNames } from "../../SuiteHelpers/UniqueNameAnswers";
 import { answerSharedNames } from "../../SuiteHelpers/SharedNameAnswers";
 import en from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
@@ -1150,7 +1151,6 @@ const store = {
   IncidentLabelRule: [],
   ScheduledMaintenance: scheduledMaintenances,
   Monitor: monitors,
-  RecommendationDismissal: [],
   MonitorStatus: [
     {
       _id: uuid("55000000", 1),
@@ -2336,6 +2336,11 @@ async function handleApi(method, options) {
       )
     ) {
       return answerRecommendationCoverage(body);
+    }
+    // And which of them were dismissed: none.
+    const dismissals = answerRecommendationDismissals({ method, url, body });
+    if (dismissals) {
+      return dismissals;
     }
     if (parsed.pathname.endsWith("/resource-ai-access/status")) {
       return ok(

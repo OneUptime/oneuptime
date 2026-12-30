@@ -980,7 +980,6 @@ const store = {
   Alert: [],
   ScheduledMaintenance: [],
   Monitor: [],
-  RecommendationDismissal: [],
   DatabaseServer: [],
   // What a Metrics tab's chart reads beside its series: nothing here.
   MetricType: [],
