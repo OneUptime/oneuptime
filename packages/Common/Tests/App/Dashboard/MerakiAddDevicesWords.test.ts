@@ -87,7 +87,7 @@ const SAME_IN: Record<string, Array<string>> = {
   de: ["Switches"],
   nl: ["Switches"],
   fr: ["Sites"],
-  pt: ["Sites"],
+  pt: ["Sites", "Switches"],
 };
 
 function readLocale(code: string): Record<string, unknown> {
