@@ -196,6 +196,21 @@ pub(crate) struct PrometheusRequest {
 }
 
 impl PrometheusRequest {
+    /// Whether a request holds any series, found without reading them. One that cannot be read
+    /// that far holds none.
+    pub(crate) fn holds_series(proto_bytes: &[u8], is_v2: bool) -> bool {
+        let series = if is_v2 { 5 } else { 1 };
+        let mut reader = ProtoReader::new(proto_bytes);
+        while reader.has_remaining() {
+            match reader.read_tag() {
+                Ok((field, _)) if field == series => return true,
+                Ok((_, wire_type)) if reader.skip_field(wire_type).is_ok() => {}
+                _ => return false,
+            }
+        }
+        false
+    }
+
     /// Reads the protobuf bytes of a request in version 1.0 or 2.0.
     pub(crate) fn read(proto_bytes: &[u8], is_v2: bool) -> Result<Self, WireCodecError> {
         let mut unpacked = Unpacked::default();
