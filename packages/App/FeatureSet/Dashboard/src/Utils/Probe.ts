@@ -88,9 +88,9 @@ export default class ProbeUtil {
    *
    * Who reads the list of probes - who may read, create or edit monitors, a
    * monitor's probes or network devices among them (Probe's read list) - is
-   * given what `data` selects of each. Whoever else sets up something that a
-   * probe works for, as a VMware Member does a vCenter, is given the ones
-   * they may pick (getProbesToPick), and anybody else none.
+   * given what `data` selects of each. Whoever else sees something that a
+   * probe works for, as a VMware Member does a vCenter, is told what they
+   * are called (getProbesToPick), and anybody else is told of none.
    *
    * The permission snapshot says who reads the list, once it has landed.
    * Until then - the first paint after a login or a project switch - the
@@ -178,9 +178,10 @@ export default class ProbeUtil {
   }
 
   /*
-   * The project's probes that the person may pick for something they set up:
-   * what each is called and whether it is connected, by name. The server asks
-   * for the permission to set it up, and offers nothing to who has none.
+   * The project's probes that the person may pick from, for something they
+   * set up or to filter a list by: what each is called and whether it is
+   * connected, by name. The server gives them to whoever sees something a
+   * probe works for, and none to anybody else.
    */
   private static async getProbesToPick(): Promise<Array<Probe>> {
     const list: ListResult<Probe> = await ModelAPI.getList<Probe>({

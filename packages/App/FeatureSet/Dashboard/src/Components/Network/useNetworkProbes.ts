@@ -29,9 +29,9 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 export interface NetworkProbesState {
   isLoading: boolean;
   /*
-   * Null when the project's probes could not be read - a role that is told
-   * of none. The step then says what a probe is, and claims nothing about
-   * whether there is one.
+   * Null when the project's probes could not be read - somebody who sees no
+   * device either. The step then says what a probe is, and claims nothing
+   * about whether there is one.
    */
   setup: NetworkProbeSetup | null;
   // A self-hosted server with a probe of its own.
@@ -51,8 +51,8 @@ function toFacts(probe: Probe): NetworkProbeFacts {
 
 /*
  * The project's probes, or null for a user who is told of none: who reads
- * their list knows that the project has none when it is empty, and so does
- * who may add a device, which is to pick the probe that polls it.
+ * their list, or sees the devices they poll, knows that the project has none
+ * when the answer is empty.
  */
 async function readProjectProbes(): Promise<Array<Probe> | null> {
   const probes: Array<Probe> = await ProbeUtil.getProjectProbes({
@@ -67,7 +67,7 @@ async function readProjectProbes(): Promise<Array<Probe> | null> {
   const isToldOfThem: boolean =
     probes.length > 0 ||
     PermissionGate.check(new Probe(), ModelAction.Read).isAllowed ||
-    PermissionGate.check(new NetworkDevice(), ModelAction.Create).isAllowed;
+    PermissionGate.check(new NetworkDevice(), ModelAction.Read).isAllowed;
 
   return isToldOfThem ? probes : null;
 }

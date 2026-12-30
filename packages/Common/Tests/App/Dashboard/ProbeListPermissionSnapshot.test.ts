@@ -24,9 +24,9 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  * real permission snapshot (PermissionGate.check on Probe's read list): the
  * list of probes, for the probe readers and whoever may read, create or edit
  * monitors, a monitor's probes or network devices; and for anyone else the
- * probes they may pick (POST /probe/probes-to-pick), which the server gives
- * to whoever sets up something a probe works for, such as a VMware Member,
- * and which is empty for the rest. A refusal of a list the snapshot says the
+ * probes to pick from (POST /probe/probes-to-pick), which the server gives
+ * to whoever sees something a probe works for, such as a VMware Member, and
+ * which is empty for the rest. A refusal of a list the snapshot says the
  * user may read is an error.
  */
 
@@ -208,13 +208,14 @@ describe("ProbeUtil.getAllProbes - the permission snapshot decides where the pro
    */
   test.each([
     Permission.VMwareMember,
+    Permission.NetworkViewer,
     Permission.NetworkMember,
     Permission.NetworkAdmin,
     Permission.StorageArrayMember,
     Permission.OpenStackMember,
     Permission.HostMember,
   ])(
-    "a team holding only %s is given the probes it may pick, and the global ones",
+    "a team holding only %s is given the probes to pick from, and the global ones",
     async (permission: Permission) => {
       isGivenProbesToPick = true;
       holdInProject([permission]);
@@ -233,12 +234,8 @@ describe("ProbeUtil.getAllProbes - the permission snapshot decides where the pro
     },
   );
 
-  test.each([
-    Permission.BillingAdmin,
-    Permission.ReadProjectLlm,
-    Permission.NetworkViewer,
-  ])(
-    "a team holding only %s, which sets nothing up with a probe, gets the global probes",
+  test.each([Permission.BillingAdmin, Permission.ReadProjectLlm])(
+    "a team holding only %s, which sees nothing a probe works for, gets the global probes",
     async (permission: Permission) => {
       holdInProject([permission]);
 

@@ -53,6 +53,7 @@ const createMock: MockFunction = getJestMockFunction();
 // What the viewer may do: add probes and devices, read probes, and their key.
 let mockCanCreateProbe: boolean = true;
 let mockCanReadProbes: boolean = true;
+let mockCanReadDevices: boolean = true;
 let mockCanReadProbeKey: boolean = true;
 
 jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
@@ -109,9 +110,14 @@ jest.mock("../../../UI/Utils/PermissionGate", () => {
           return { isAllowed: mockCanCreateProbe };
         }
 
-        return {
-          isAllowed: model.tableName !== "Probe" || mockCanReadProbes,
-        };
+        switch (model.tableName) {
+          case "Probe":
+            return { isAllowed: mockCanReadProbes };
+          case "NetworkDevice":
+            return { isAllowed: mockCanReadDevices };
+          default:
+            return { isAllowed: true };
+        }
       },
       hasPermissionSnapshot: (): boolean => {
         return true;
@@ -256,6 +262,7 @@ let navigateSpy: ReturnType<typeof jest.spyOn>;
 beforeEach(() => {
   mockCanCreateProbe = true;
   mockCanReadProbes = true;
+  mockCanReadDevices = true;
   mockCanReadProbeKey = true;
   for (const mock of [
     fetchNetworkOverviewMock,
@@ -909,8 +916,8 @@ describe("the probe step, done", () => {
 
 /*
  * The Network roles are not on the list of probes, which is the whole
- * project's (#22213): who adds devices is told which probes there are to pick
- * from, by a route of its own, and who only looks is told of none.
+ * project's (#22213): who sees its devices is told what the probes are called
+ * by a route of its own.
  */
 describe("the probe step, for a role that may not read the list of probes", () => {
   beforeEach(() => {
@@ -918,7 +925,7 @@ describe("the probe step, for a role that may not read the list of probes", () =
     mockCanReadProbes = false;
   });
 
-  test("a Network Member sees which probe is connected", async () => {
+  test("a Network role sees which probe is connected", async () => {
     probesToPickMock.mockResolvedValue({
       data: [
         probeRow({
@@ -940,19 +947,39 @@ describe("the probe step, for a role that may not read the list of probes", () =
     ).toBeInTheDocument();
   });
 
-  test("a Network Viewer sees what a probe is, and nothing is said of whether there is one", async () => {
+  // The note about the server's own probe stands where the project has none.
+  test("a Network role is told that the project has none", async () => {
     probesToPickMock.mockResolvedValue({ data: [], count: 0 } as never);
+    globalProbesMock.mockResolvedValue({
+      data: [probeRow({ id: RUNNING_PROBE_ID, name: "Server probe" })],
+      count: 1,
+    } as never);
     await renderOverview();
 
     expect(projectProbesMock).not.toHaveBeenCalled();
     expect(
       within(step("probe")).getByText("Put a probe on your network"),
     ).toBeInTheDocument();
-    expect(screen.queryByTestId("network-first-run-probe-status")).toBeNull();
-    expect(screen.queryByTestId("network-first-run-add-probe")).toBeNull();
     expect(
-      screen.queryByText(/could not be loaded|not authorized/i),
-    ).toBeNull();
+      screen.queryAllByTestId("network-first-run-server-probe"),
+    ).toHaveLength(BILLING_ENABLED ? 0 : 1);
+    expect(screen.queryByTestId("network-first-run-add-probe")).toBeNull();
+  });
+
+  test("who sees no device either reads what a probe is, and not that there is none", async () => {
+    mockCanReadDevices = false;
+    probesToPickMock.mockResolvedValue({ data: [], count: 0 } as never);
+    globalProbesMock.mockResolvedValue({
+      data: [probeRow({ id: RUNNING_PROBE_ID, name: "Server probe" })],
+      count: 1,
+    } as never);
+    await renderOverview();
+
+    expect(
+      within(step("probe")).getByText("Put a probe on your network"),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("network-first-run-server-probe")).toBeNull();
+    expect(screen.queryByTestId("network-first-run-probe-status")).toBeNull();
   });
 });
 

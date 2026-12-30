@@ -165,8 +165,8 @@ pub const PACKET_CAPTURE_DOWNLOAD_REFUSED_MESSAGE: &str = "You do not have permi
 /// `PROBE_PICKER_READERS` (`Models/DatabaseModels/Probe.ts`) - its readers,
 /// and whoever may pick a probe for a monitor, a network device, a
 /// discovery scan, a site or a vCenter. Probes are a table of no product,
-/// so no product level is added to it: whoever sets something up with a probe
-/// and is not on this list picks one with [`probes_to_pick`].
+/// so no product level is added to it: whoever sees something a probe works
+/// for and is not on this list picks one with [`probes_to_pick`].
 pub const PROBE_READ_PERMISSIONS: &[&str] = &[
     "ProjectOwner",
     "ProjectAdmin",

@@ -160,10 +160,10 @@ fn list_of(columns: &[&str], sort: &str) -> Value {
     })
 }
 
-/// Each role that sets up something a probe works for is told what the project's probes are
-/// called, and nobody else is: neither who only looks at it nor a member with no role.
+/// Each role that sees something a probe works for is told what the project's probes are called:
+/// who sets it up picks one for it, and who only looks filters a list by it. Nobody else is.
 #[tokio::test]
-async fn whoever_sets_something_up_with_a_probe_picks_one_by_its_name() -> Res<()> {
+async fn whoever_sees_what_a_probe_works_for_picks_one_by_its_name() -> Res<()> {
     let project = or_skip!(Project::start().await?);
     let nothing = json!({ "data": [], "count": 0, "skip": 0, "limit": 0 });
     for (role, offered) in [
@@ -171,20 +171,21 @@ async fn whoever_sets_something_up_with_a_probe_picks_one_by_its_name() -> Res<(
         ("HostMember", &project.both()),
         ("NetworkAdmin", &project.both()),
         ("NetworkMember", &project.both()),
+        ("NetworkViewer", &project.both()),
         ("OpenStackMember", &project.both()),
         ("ProjectMember", &project.both()),
         ("SecurityMember", &project.both()),
         ("StorageArrayMember", &project.both()),
         ("VMwareMember", &project.both()),
+        ("VMwareViewer", &project.both()),
         ("XcpNgMember", &project.both()),
+        ("AlertAdmin", &nothing),
         ("DataObservabilityViewer", &nothing),
-        ("NetworkViewer", &nothing),
         ("RumAdmin", &nothing),
-        ("VMwareViewer", &nothing),
     ] {
         let to_a_person = project.offered_to(vec![may(role)]).await?;
         assert_eq!(&to_a_person, offered, "{role}");
-        // A key sets up what a person with its permissions does.
+        // A key sees and sets up what a person with its permissions does.
         let to_a_key = project.offered_to_a_key(role).await?;
         assert_eq!(&to_a_key, offered, "a key: {role}");
     }

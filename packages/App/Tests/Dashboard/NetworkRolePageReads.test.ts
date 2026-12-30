@@ -81,7 +81,7 @@ const NOT_FOR_NETWORK_ROLES: Readonly<Record<string, string>> = {
   "DatabaseModels/Monitor":
     "A device's and a site's Monitors page says that it takes a role that reads monitors, a list of devices leaves their monitors out, and the server leaves the monitors out of what it says of a site.",
   "DatabaseModels/Probe":
-    "Who may add a device is told what the project's probes are called, to pick the one that polls it (ProbeUtil.getProjectProbes), who only looks is told of none, and a device's own page shows its probe with the device.",
+    "The server says what the project's probes are called, to whoever sees a device (ProbeUtil.getProjectProbes): to pick the one that polls it, and to filter the devices by it.",
   "DatabaseModels/MonitorTemplate":
     "A template is picked by who may pick one (PermissionGate.canPickRelation); an import asks for none.",
   "DatabaseModels/IncidentSeverity":
