@@ -7,9 +7,8 @@ use crate::archived_policies_pg::{
     hand_over, hear_of_shifts, on_call_in, on_call_time, told, NOBODY,
 };
 use crate::changes_tried_again_pg::in_place_of;
-use crate::joined_and_left_pg::Teams;
 use crate::on_call_world::{
-    without_links, Level, OnCallWorld, TestResult, ADA, BOB, CAT, DAN, EVE, FAY, PROJECT, TEAM,
+    without_links, Level, OnCallWorld, TestResult, ADA, BOB, CAT, DAN, FAY, PROJECT,
 };
 use crate::schedule_handoff_pg::said_of;
 use chrono::{DateTime, Duration, Utc};
@@ -24,25 +23,25 @@ use serde_json::json;
 use std::sync::Arc;
 use uuid::Uuid;
 
-const OVERRIDE: &str = "OnCallDutyPolicyUserOverride";
+pub(crate) const OVERRIDE: &str = "OnCallDutyPolicyUserOverride";
 const PAGED_SCHEDULE: &str = "OnCallDutyPolicyEscalationRuleSchedule";
-const SILENCE: [&str; 0] = [];
+pub(crate) const SILENCE: [&str; 0] = [];
 
 /// The schedule of [`Nights`], for an override of its own.
-const NIGHTS: &str = "Nights";
+pub(crate) const NIGHTS: &str = "Nights";
 
 /// The schedule Nights, in which Bob is on call until tomorrow, then Cat, then Fay. Payments and
 /// Search page whoever is on call in it.
-struct Nights {
-    w: OnCallWorld,
-    schedule: Uuid,
-    payments: Uuid,
-    search: Uuid,
-    channels: Arc<RecordedChannels>,
+pub(crate) struct Nights {
+    pub(crate) w: OnCallWorld,
+    pub(crate) schedule: Uuid,
+    pub(crate) payments: Uuid,
+    pub(crate) search: Uuid,
+    pub(crate) channels: Arc<RecordedChannels>,
 }
 
 impl Nights {
-    async fn new() -> TestResult<Option<Self>> {
+    pub(crate) async fn new() -> TestResult<Option<Self>> {
         let Some(w) = OnCallWorld::new().await? else {
             return Ok(None);
         };
@@ -71,7 +70,7 @@ impl Nights {
     /// Has `cover` take the pages of `away` over from so many hours on until so many: those of each
     /// policy in `on`, or those of the schedule, by an override of its own, or those of the whole
     /// project.
-    async fn covers(
+    pub(crate) async fn covers(
         &self,
         on: &[&str],
         [cover, away]: [Uuid; 2],
@@ -128,13 +127,13 @@ impl Nights {
     }
 
     /// Who the channels of Payments, and those of Search, heard is on call now, since the last look.
-    fn on_call_in_channels(&self) -> [Vec<String>; 2] {
+    pub(crate) fn on_call_in_channels(&self) -> [Vec<String>; 2] {
         let posted = self.channels.take();
         [self.payments, self.search].map(|policy| said_to_be_on_call(&posted, policy))
     }
 
     /// Whom what was emailed to since the first `before` emails, once all is sent.
-    async fn told_since(&self, before: usize) -> Vec<(String, String)> {
+    pub(crate) async fn told_since(&self, before: usize) -> Vec<(String, String)> {
         notices_on_their_way::finish().await;
         let mut sent = self.w.mail.sent().split_off(before);
         sent.sort();
@@ -142,7 +141,7 @@ impl Nights {
     }
 
     /// Has each of `people` reminded a day before a shift of theirs, and told of one they lose.
-    async fn remind(&self, people: &[Uuid]) -> TestResult {
+    pub(crate) async fn remind(&self, people: &[Uuid]) -> TestResult {
         for person in people {
             for event in [EVENT_BEFORE_SHIFT_STARTS, EVENT_SHIFT_REASSIGNED] {
                 sqlx::query(
@@ -168,7 +167,7 @@ impl Nights {
     }
 
     /// Reminds people of the shifts that begin a day after `now`.
-    async fn remind_at(&self, now: DateTime<Utc>) -> TestResult {
+    pub(crate) async fn remind_at(&self, now: DateTime<Utc>) -> TestResult {
         let workers = self.w.workers();
         let reminders = ShiftReminderDeps {
             pool: &self.w.pool,
@@ -184,7 +183,7 @@ impl Nights {
 
     /// Whom what was said to of the shifts ahead since the last look, with the policies each email
     /// names, but not in how many hours the shift begins.
-    async fn reminded(&self) -> Vec<String> {
+    pub(crate) async fn reminded(&self) -> Vec<String> {
         notices_on_their_way::finish().await;
         let mut said: Vec<String> = self
             .w
@@ -232,7 +231,7 @@ fn said_to_be_on_call(posted: &[WorkspaceMessage], policy: Uuid) -> Vec<String> 
 }
 
 /// What the people of Payments and of Search are told, sorted: that they are `what` on-call for it.
-fn news<const N: usize>(told_what: [([&str; 2], &str); N]) -> Vec<(String, String)> {
+pub(crate) fn news<const N: usize>(told_what: [([&str; 2], &str); N]) -> Vec<(String, String)> {
     let mut news: Vec<(String, String)> = told_what
         .into_iter()
         .flat_map(|([payments, search], what)| {
@@ -533,36 +532,6 @@ async fn a_policy_that_pages_a_schedule_from_now_on_tells_only_whom_it_pages() -
     w.delete(PAGED_SCHEDULE, row).await?;
     assert_eq!(nights.told_since(before).await, NOBODY);
     assert_eq!(on_call_time(w).await?, of_the_others);
-    Ok(())
-}
-
-/// Eve was only invited, and covers for Bob on Payments.
-#[tokio::test]
-async fn whoever_joins_while_they_cover_on_one_policy_is_on_call_for_that_one() -> TestResult {
-    let nights = ou_testkit::or_skip!(Nights::new().await?);
-    let w = &nights.w;
-    w.hear_of_policies(&[EVE]).await?;
-    let teams = Teams::of(w)?;
-    let invitation = teams.add(TEAM, EVE, false).await?;
-    let tomorrow = Utc::now() + Duration::days(1);
-    w.away_from(Some(nights.payments), BOB, Some(EVE), tomorrow)
-        .await?;
-    hand_over(w, Utc::now()).await?;
-    assert_eq!(on_call_time(w).await?, ["Search: Bob on Nights"]);
-    nights.channels.take();
-
-    teams.accept(invitation).await?;
-    assert_eq!(
-        w.told_of_policies().await?,
-        [told(
-            "eve",
-            "You have been added to the on-call policy Payments"
-        )]
-    );
-    let joined = ["Eve Curie has joined the project and"].map(str::to_string);
-    assert_eq!(nights.on_call_in_channels(), [&joined[..], &[]]);
-    let both = ["Payments: Eve on Nights", "Search: Bob on Nights"];
-    assert_eq!(on_call_time(w).await?, both);
     Ok(())
 }
 

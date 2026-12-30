@@ -36,6 +36,31 @@ const LONGEST_NAME: string =
 const INCIDENT: string = `${PROJECT_PATH}/incidents/00000000-0000-4000-8000-000000000b01`;
 const INCIDENT_NAME: string = "Checkout API returning 502s across us-east-1";
 
+// Nobody names these three: their page says what it read is called (#22183).
+interface TelemetryRecord {
+  what: string;
+  address: string;
+  name: RegExp;
+}
+
+const TELEMETRY: ReadonlyArray<TelemetryRecord> = [
+  {
+    what: "exception",
+    address: `${PROJECT_PATH}/exceptions/00000000-0000-4000-8000-000000000c01`,
+    name: /TypeError: Cannot read properties of undefined \(reading 'customerId'\) while pricing .*…/,
+  },
+  {
+    what: "trace",
+    address: `${PROJECT_PATH}/traces/view/4bf92f3577b34da6a3ce929d0e0e4736`,
+    name: /GET \/api\/v1\/orders\/{orderId}\/items · checkout-api · .*(14:31:07|۱۴:۳۱:۰۷)/,
+  },
+  {
+    what: "profile",
+    address: `${PROJECT_PATH}/profiles/view/00000000-0000-4000-8000-000000000e01`,
+    name: /CPU time · checkout-api · .*(14:31:07|۱۴:۳۱:۰۷)/,
+  },
+];
+
 const HEIGHT: number = 800;
 // Well past every title here, and past an incident's status panel.
 const FAR_DOWN: number = 1500;
@@ -183,6 +208,25 @@ async function expectNameInsideTheBar(page: Page, what: string): Promise<void> {
   expect(name!.x + name!.width, `${what}: past the window`).toBeLessThanOrEqual(
     page.viewportSize()!.width,
   );
+}
+
+// Cut short, a name loses its end and never its start, from right to left too.
+async function expectStartInSight(name: Locator, what: string): Promise<void> {
+  const outside: number = await name.evaluate((element: Element): number => {
+    const text: Node = document
+      .createTreeWalker(element, NodeFilter.SHOW_TEXT)
+      .nextNode()!;
+    const firstLetter: Range = document.createRange();
+    firstLetter.setStart(text, 0);
+    firstLetter.setEnd(text, 1);
+
+    const letter: DOMRect = firstLetter.getBoundingClientRect();
+    const box: DOMRect = element.getBoundingClientRect();
+
+    return Math.max(box.left - letter.left, letter.right - box.right);
+  });
+
+  expect(outside, `${what}: its start is cut off`).toBeLessThanOrEqual(1);
 }
 
 // Everything one can press in the header and the product bar, as drawn.
@@ -582,6 +626,38 @@ test.describe("whose page it is, in the top bar", () => {
     await settle(page);
     await expect(nameInTheBar(page)).toHaveCount(0);
   });
+
+  for (const { what, address, name } of TELEMETRY) {
+    test(`says which ${what} it is, as the trail and the browser's tab do`, async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      for (const options of [
+        { width: 1280 },
+        { width: 1280, theme: "dark" },
+        { width: 1280, lang: "fa" },
+        { width: 390 },
+        { width: 390, lang: "fa" },
+      ] as Array<OpenOptions>) {
+        await open(page, address, options);
+
+        const drawn: string = `${options.lang || "en"}-${options.theme || "light"}-${options.width}`;
+        const inTheTrail: Locator = page.getByTestId("breadcrumb-record-name");
+
+        await expect(inTheTrail).toContainText(name);
+        await expect(page).toHaveTitle(new RegExp(`^${name.source}`));
+        await expectStartInSight(inTheTrail, drawn);
+        await screenshot(page, `${what}-trail-${drawn}`);
+
+        await scrollTo(page, FAR_DOWN);
+        await expect(nameInTheBar(page)).toContainText(name);
+        await expectNameInsideTheBar(page, drawn);
+        await expectNoSidewaysScroll(page, { message: drawn });
+        await screenshot(page, `${what}-${drawn}`);
+      }
+    });
+  }
 });
 
 test.describe("an incident's bar of buttons, under it", () => {

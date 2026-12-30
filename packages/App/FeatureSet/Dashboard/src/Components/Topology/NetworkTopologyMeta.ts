@@ -11,6 +11,7 @@ import {
   getKnownSpeedInMbps,
 } from "Common/Types/Monitor/SnmpMonitor/NetworkTopology";
 import { isMonitorNotCheckedReason } from "Common/Types/Monitor/MonitorNotCheckedReason";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
 import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import { getNetworkControllerProviderShortTitle } from "Common/Types/NetworkController/NetworkControllerProvider";
 import { fillTemplate, translationKey } from "Common/Types/Translator";
@@ -297,19 +298,22 @@ export function formatMbps(value: number | undefined): string {
     return EMPTY_VALUE_MARK;
   }
   if (value >= 1000) {
-    return `${(value / 1000).toFixed(2)}\u00A0Gbps`;
+    return `${formatReaderFigure(value / 1000, { decimals: 2 })}\u00A0Gbps`;
   }
   if (value >= 10) {
-    return `${Math.round(value)}\u00A0Mbps`;
+    return `${formatReaderFigure(Math.round(value), { decimals: 0 })}\u00A0Mbps`;
   }
-  return `${value.toFixed(1)}\u00A0Mbps`;
+  return `${formatReaderFigure(value, { decimals: 1 })}\u00A0Mbps`;
 }
 
 export function formatUtilization(value: number | undefined): string {
   if (value === undefined) {
     return EMPTY_VALUE_MARK;
   }
-  return `${Math.round(value)}%`;
+  return formatReaderFigure(Math.round(value), {
+    decimals: 0,
+    isPercent: true,
+  });
 }
 
 /*
@@ -356,7 +360,10 @@ export function formatLinkSpeed(
     figure = roundToTenths(known / LINK_SPEED_UNITS[unitIndex]!.mbps);
   }
 
-  return `${figure}\u00A0${LINK_SPEED_UNITS[unitIndex]!.unit}`;
+  return `${formatReaderFigure(figure, {
+    decimals: 1,
+    dropTrailingZeros: true,
+  })}\u00A0${LINK_SPEED_UNITS[unitIndex]!.unit}`;
 }
 
 /**
@@ -699,7 +706,8 @@ export function accessibleLabelForEdge(
     stateText[state],
   ];
   if (utilization !== undefined) {
-    parts.push(`${formatUtilization(utilization)} utilization`);
+    // This sentence is English in every language, so its figure is too.
+    parts.push(`${Math.round(utilization)}% utilization`);
   }
   if (edge.protocols && edge.protocols.length > 0) {
     parts.push(`reported by ${edge.protocols.join(" and ").toUpperCase()}`);

@@ -620,7 +620,7 @@ async fn a_hand_off_tells_each_person_once_per_policy_through_their_settings_and
     for said in [
         "First line and Escalate",
         "1 and 2",
-        "You are now on-call for the policy Payments because your on-call roster on schedule Primary",
+        "You are now on-call for the policy Payments because you are now on the roster for schedule Primary.",
         link(payments).as_str(),
     ] {
         assert!(now_on_call.contains(said), "{said:?} in {now_on_call}");

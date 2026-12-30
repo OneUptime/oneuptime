@@ -304,3 +304,59 @@ describe("the same chip in English, unchanged", () => {
     expect(screen.getByText("1/1 device online")).toBeVisible();
   });
 });
+
+/*
+ * The amber chips of "Devices needing attention" drew their reason's plain
+ * value: "باتری 12٪" and "سیگنال -105 dBm", Latin digits in a Persian
+ * sentence (#22160).
+ */
+describe("why a device needs attention, in the reader's digits", () => {
+  // The marks a sentence sets around a value, and a language around its minus.
+  const DIRECTION_MARKS: RegExp = /[\u200E\u200F\u2066-\u2069]/g;
+
+  const WEAK_DEVICE: Row = {
+    externalId: "dev-w",
+    name: "soil-7",
+    isUp: true,
+    lastSeenAt: minutesAgo(1),
+    metricsUpdatedAt: minutesAgo(1),
+    latestBatteryPercent: 12.4,
+    latestSignalStrengthDbm: -105.2,
+  };
+
+  async function readReasons(): Promise<Array<string>> {
+    modelGetListMock.mockImplementation(async (args: unknown) => {
+      const isDevice: boolean =
+        (args as { modelType: { name: string } }).modelType.name ===
+        "IoTDevice";
+      return {
+        data: isDevice ? [WEAK_DEVICE] : [],
+        count: isDevice ? 1 : 0,
+        skip: 0,
+        limit: 100,
+      };
+    });
+    await renderOverview();
+
+    const chips: NodeListOf<HTMLElement> = (
+      screen.getByText("soil-7").parentElement as HTMLElement
+    ).querySelectorAll(".rounded.border");
+
+    return Array.from(chips).map((chip: HTMLElement): string => {
+      return (chip.textContent || "").replace(DIRECTION_MARKS, "");
+    });
+  }
+
+  test("a low battery and a weak signal in Persian", async () => {
+    expect(await readReasons()).toEqual(["باتری ۱۲٪", "سیگنال −۱۰۵\u00A0dBm"]);
+  });
+
+  test("the same in English, unchanged", async () => {
+    await i18next.changeLanguage("en");
+
+    expect(await readReasons()).toEqual([
+      "Battery 12%",
+      "Signal -105\u00A0dBm",
+    ]);
+  });
+});

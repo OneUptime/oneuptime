@@ -1145,7 +1145,11 @@ const MerakiConnectionsCard: FunctionComponent<ComponentProps> = (
   const now: Date = new Date();
 
   return (
-    <div id={MERAKI_CONNECTIONS_ANCHOR} ref={cardRef} className="scroll-mt-4">
+    <div
+      id={MERAKI_CONNECTIONS_ANCHOR}
+      ref={cardRef}
+      className="scroll-mt-[calc(var(--app-header-height,0px)+1.5rem)]"
+    >
       <Card
         title="Meraki"
         description="The Meraki organizations OneUptime reads traffic and device details from, through the Meraki dashboard API."

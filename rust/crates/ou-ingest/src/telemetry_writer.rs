@@ -37,6 +37,7 @@ use ou_db_ch::{
 };
 use ou_runtime::app_metrics::telemetry_ingest;
 use ou_runtime::turns::out_of_the_way;
+use ou_wire::ndjson_rows;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{json, Value};
@@ -416,12 +417,8 @@ fn read_ndjson(
     *named = Some(table.clone());
     let rows = body.get(end + 1..).unwrap_or_default();
     let (mut count, mut are_objects) = (0, true);
-    for line in rows.split(|byte| *byte == b'\n') {
-        let line = line.trim_ascii();
-        if line.is_empty() {
-            continue;
-        }
-        are_objects &= line.starts_with(b"{") && line.ends_with(b"}");
+    for row in ndjson_rows(rows) {
+        are_objects &= row.starts_with(b"{") && row.ends_with(b"}");
         count += 1;
     }
     let said = header.get("rowCount").and_then(Value::as_u64);

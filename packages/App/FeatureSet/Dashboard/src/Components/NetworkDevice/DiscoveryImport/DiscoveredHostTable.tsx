@@ -870,6 +870,7 @@ export const DiscoveredHostRow: FunctionComponent<DiscoveredHostRowProps> = (
       host: entry,
       scan: scanToReview,
       isGlobalProbe: props.isGlobalProbe,
+      translator: translator,
     });
   /*
    * `buildDeviceName`, not the unclamped display name: this row shows the
@@ -979,7 +980,7 @@ export const DiscoveredHostRow: FunctionComponent<DiscoveredHostRowProps> = (
             {unnamedHostExplanation && (
               <Fragment>
                 <span className="flex-shrink-0 text-xs text-gray-500">
-                  {translator.translateText(unnamedHostExplanation.label)}
+                  {unnamedHostExplanation.label}
                 </span>
                 <InfoTooltip
                   label={translator.translateTemplate(

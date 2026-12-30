@@ -28,6 +28,7 @@ import {
   OpenStackDomainSummary,
   fetchOpenStackDomainSummaries,
 } from "../Utils/OpenStackProjectReads";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 /*
  * Keystone's domains: who holds which projects. A domain owns nothing else itself, so
@@ -96,7 +97,7 @@ const OpenStackCloudDomains: FunctionComponent<
                 to={projectsRoute(row.externalId || "")}
                 className="text-indigo-600 hover:text-indigo-800"
               >
-                <>{count}</>
+                <>{formatReaderNumber(count)}</>
               </Link>
             );
           },

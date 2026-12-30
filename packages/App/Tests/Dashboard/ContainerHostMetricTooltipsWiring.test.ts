@@ -205,7 +205,7 @@ describe.each(RUNTIMES)("%s host overview", (runtime: string) => {
       return tile.includes('title="Processes"');
     })!;
 
-    expect(processes).toContain("value={formatInt(s.totalPids)}");
+    expect(processes).toContain("value={formatContainerCount(s.totalPids)}");
     /*
      * The pid count includes threads; the tile says so, not just the (i) -
      * in English the tile draws in the reader's words.

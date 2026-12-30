@@ -20,6 +20,9 @@ import path from "path";
  *     page and the name read;
  *   - lie over the line of the current time, which passes behind them (#22174).
  *
+ * Its hours, over them, are never cut through a time: where the day is too
+ * narrow for both, until when is on a line of its own (#22204).
+ *
  * The agenda says all of them, a day's shifts beside its date.
  *
  * Screenshots land in output/playwright/on-call-person-colors-ui/, named
@@ -49,6 +52,8 @@ const SCREENSHOTS: string = path.resolve(
 );
 
 const PHONE: { width: number; height: number } = { width: 390, height: 844 };
+// A week's days beside the side menu: about 70px of words each.
+const TABLET: { width: number; height: number } = { width: 768, height: 1024 };
 
 // Half a pixel of rounding either way is no overlap.
 const ROUNDING: number = 1;
@@ -593,8 +598,11 @@ test.describe("the line of the current time", () => {
         while (walker.nextNode()) {
           const text: Text = walker.currentNode as Text;
 
+          // As they are read: a time's own spaces are no-break ones.
+          const itsWords: string = text.data.replace(/\u00A0/g, " ").trim();
+
           // What only a screen reader is told has no line of its own.
-          if (!text.data.trim() || text.parentElement!.offsetWidth <= 1) {
+          if (!itsWords || text.parentElement!.offsetWidth <= 1) {
             continue;
           }
 
@@ -634,17 +642,17 @@ test.describe("the line of the current time", () => {
               }
             }
 
-            words.add(text.data.trim());
+            words.add(itsWords);
 
             for (let x: number = left + 1; x < right - 1; x += 2) {
               if (isLineAt(x)) {
-                hidden.add(text.data.trim());
+                hidden.add(itsWords);
               }
             }
 
             // Words written down their block have the line beside them.
             if (!isVertical && isLineAt(goesOnLeft ? left - 2 : right + 2)) {
-              touched.add(text.data.trim());
+              touched.add(itsWords);
             }
           }
         }
@@ -841,6 +849,21 @@ test.describe("the line of the current time", () => {
     await expectWordsOverTheLine(page, [MAXIMILIANA]);
   });
 
+  test("passes behind a shift's hours on either of their two lines, in a narrow day", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.setViewportSize(TABLET);
+
+    for (const at of ["2026-12-09T09:20", "2026-12-09T09:50"]) {
+      await open(page, "hours=office", new Date(`${at}:00.000Z`));
+      await expectWordsOverTheLine(page, ["09:00 – 17:00"]);
+    }
+
+    await shot(page, "line-hours-on-two-lines");
+  });
+
   test("passes behind a name in a phone's day, and one written down a block of its week", async ({
     page,
   }: {
@@ -852,6 +875,234 @@ test.describe("the line of the current time", () => {
 
     await showView(page, "week");
     await expectWordsOverTheLine(page, [MAXIMILIANA]);
+  });
+});
+
+/*
+ * A day's column narrower than its shifts' hours cut the end off them - an
+ * office day read "09:00 – 1…" - and until when was only in the details that
+ * open from the block (#22204).
+ */
+test.describe("a shift's hours", () => {
+  interface Hours {
+    // What a screen reader hears of the block: who, then when.
+    label: string;
+    // The hours shown, line by line.
+    lines: Array<string>;
+    // Whether any of a time shown is cut, by "..." or by its box.
+    isCut: boolean;
+  }
+
+  // The hours of the blocks that show them, as they are seen.
+  async function readHours(page: Page): Promise<Array<Hours>> {
+    return page
+      .locator(".rbc-day-slot .rbc-event")
+      .evaluateAll((blocks: Array<HTMLElement>): Array<Hours> => {
+        return blocks.flatMap((block: HTMLElement): Array<Hours> => {
+          const hours: HTMLElement =
+            block.querySelector<HTMLElement>(".rbc-event-label")!;
+
+          // Read out only, in a block too low or too narrow for them.
+          if (!hours || hours.offsetWidth <= 1) {
+            return [];
+          }
+
+          const box: DOMRect = hours.getBoundingClientRect();
+          // A "..." takes the place of the letters before the cut as well.
+          const hasEllipsis: boolean =
+            window.getComputedStyle(hours).textOverflow === "ellipsis";
+          const text: Text = hours.firstChild as Text;
+          const range: Range = document.createRange();
+          const lines: Array<{ top: number; text: string }> = [];
+          let isCut: boolean = false;
+
+          for (let at: number = 0; at < text.data.length; at++) {
+            range.setStart(text, at);
+            range.setEnd(text, at + 1);
+
+            const letter: DOMRect | undefined = range.getClientRects()[0];
+
+            // A line under the box's foot is not seen.
+            if (!letter || (letter.top + letter.bottom) / 2 > box.bottom) {
+              continue;
+            }
+
+            // The dash after a time is no part of it.
+            if (
+              text.data[at]!.trim() &&
+              (hasEllipsis || text.data[at] !== "–")
+            ) {
+              isCut =
+                isCut ||
+                letter.left < box.left - 1 ||
+                letter.right > box.right + 1 ||
+                letter.bottom > box.bottom + 1;
+            }
+
+            const line: { top: number; text: string } | undefined = lines.find(
+              (each: { top: number; text: string }): boolean => {
+                return Math.abs(each.top - letter.top) < 2;
+              },
+            );
+
+            if (line) {
+              line.text += text.data[at];
+            } else {
+              lines.push({ top: letter.top, text: text.data[at]! });
+            }
+          }
+
+          return [
+            {
+              label:
+                block.querySelector("button")?.getAttribute("aria-label") || "",
+              lines: lines.map((line: { text: string }): string => {
+                return line.text.replace(/\u00A0/g, " ").trim();
+              }),
+              isCut: isCut,
+            },
+          ];
+        });
+      });
+  }
+
+  function linesOf(hours: Array<Hours>, when: string): Array<Array<string>> {
+    return hours
+      .filter((each: Hours): boolean => {
+        return each.label.endsWith(when);
+      })
+      .map((each: Hours): Array<string> => {
+        return each.lines;
+      });
+  }
+
+  function everyDay(lines: Array<string>): Array<Array<string>> {
+    return Array.from({ length: 7 }, (): Array<string> => {
+      return lines;
+    });
+  }
+
+  function expectNoTimeCut(hours: Array<Hours>): void {
+    expect(hours.length).toBeGreaterThan(0);
+    expect(
+      hours.filter((each: Hours): boolean => {
+        return each.isCut;
+      }),
+    ).toEqual([]);
+  }
+
+  for (const reader of [
+    {
+      locale: "en-GB",
+      from: "09:00 –",
+      until: "17:00",
+      narrow: 768,
+      wide: 1024,
+    },
+    {
+      locale: "en-US",
+      from: "9:00 AM –",
+      until: "5:00 PM",
+      narrow: 768,
+      wide: 1280,
+    },
+    // A 12-hour clock's hours were cut in a small laptop's window as well.
+    {
+      locale: "en-US",
+      from: "9:00 AM –",
+      until: "5:00 PM",
+      narrow: 1024,
+      wide: 1280,
+    },
+  ]) {
+    test.describe(`${reader.from} ${reader.until}, on a page ${reader.narrow}px wide`, () => {
+      test.use({ locale: reader.locale });
+
+      test("say until when on a line of its own, and on one line where the day is wide enough", async ({
+        page,
+      }: {
+        page: Page;
+      }) => {
+        const when: string = `${reader.from} ${reader.until}`;
+
+        await page.setViewportSize({ width: reader.narrow, height: 1024 });
+        await open(page, "people=long&hours=office");
+
+        const hours: Array<Hours> = await readHours(page);
+
+        expect(linesOf(hours, when)).toEqual(
+          everyDay([reader.from, reader.until]),
+        );
+        expectNoTimeCut(hours);
+
+        // Whoever it is has the room that is left, to its last line.
+        const blocks: Array<Block> = await readBlocks(page);
+
+        expectWordsInTheirBlocks(blocks);
+        expectCutOnlyWhereFull(blocks);
+        await shot(page, `hours-${reader.locale}-${reader.narrow}`);
+
+        await page.setViewportSize({ width: reader.wide, height: 1024 });
+        expect(linesOf(await readHours(page), when)).toEqual(everyDay([when]));
+      });
+    });
+  }
+
+  for (const reader of [
+    { locale: "en-GB", from: "14:00 –", until: "17:00", width: 768 },
+    // Room for "10:00 AM", and not for all of the dash after it.
+    { locale: "en-US", from: "10:00 AM –", until: "12:00 PM", width: 700 },
+  ]) {
+    test.describe(`${reader.from} ${reader.until}, on a page ${reader.width}px wide`, () => {
+      test.use({ locale: reader.locale });
+
+      test("a low block has its lines for whoever it is, and says from when, whole", async ({
+        page,
+      }: {
+        page: Page;
+      }) => {
+        await page.setViewportSize({ width: reader.width, height: 1024 });
+        await open(page, "people=long&hours=short");
+
+        const hours: Array<Hours> = await readHours(page);
+
+        // The grid's own hours, beside its foot, say until when.
+        expect(linesOf(hours, `${reader.from} ${reader.until}`)).toEqual(
+          everyDay([reader.from]),
+        );
+        expectNoTimeCut(hours);
+
+        const blocks: Array<Block> = await readBlocks(page);
+
+        expectWordsInTheirBlocks(blocks);
+        expectCutOnlyWhereFull(blocks);
+        await shot(page, `hours-low-blocks-${reader.width}`);
+      });
+    });
+  }
+
+  test.describe("on a page read right to left", () => {
+    // A 12-hour clock: "۰۹:۰۰ – ۱۷:۰۰" is narrow enough for one line.
+    test.use({ locale: "en-US" });
+
+    test("break after the dash there too", async ({ page }: { page: Page }) => {
+      await page.setViewportSize(TABLET);
+      await open(page, "people=long&hours=office&lang=fa");
+
+      const hours: Array<Hours> = await readHours(page);
+
+      expect(
+        hours
+          .map((each: Hours): Array<string> => {
+            return each.lines;
+          })
+          .filter((lines: Array<string>): boolean => {
+            return lines.length > 1;
+          }),
+      ).toEqual(everyDay(["۹:۰۰ ق.ظ. –", "۵:۰۰ ب.ظ."]));
+      expectNoTimeCut(hours);
+      await shot(page, "hours-fa-768");
+    });
   });
 });
 

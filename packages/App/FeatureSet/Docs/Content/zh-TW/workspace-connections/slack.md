@@ -163,7 +163,7 @@ SLO 的規則會發布其錯誤預算策略的變化：在 SLO 進入某個級�
 
 | 更新 | 頻道收到的內容 |
 | --- | --- |
-| **目前待命人員** | 上面這一行，每次交接時發布；待命人員在其輪值期間加入專案時也會發布："📞 Ivy has joined the project and is now on call for Payments until tomorrow at 5:50 PM, then @bob." |
+| **目前待命人員** | 上面這一行，每次交接時發布；待命人員在其輪值期間加入專案時也會發布："📞 Ivy has joined the project and is now on call for Payments until tomorrow at 5:50 PM, then @bob." 當覆寫開始而代班人尚未加入專案時也會發布，因為此時不在崗的人仍在待命："📞 @ana is still on call for Payments until tomorrow at 5:50 PM. Ivy was to cover for @ana until tomorrow at 9:00 AM, but hasn't joined the project yet." |
 | **下一位待命人員** | 下次交接時由誰接手以及何時接手：附在那一行末尾，或者對於不發布目前待命人員的規則，單獨發布一行。如果下一位尚未加入專案，則無人接手，這一行會說明原因："📞 @ana is now on call for Payments until tomorrow at 5:50 PM, then nobody: Ivy is next but hasn't joined the project yet." |
 | **無人待命** | 排班中無人待命，到達它的警示不會呼叫任何人："⚠️ Nobody is on call for Payments until tomorrow at 5:50 PM, when @bob takes over." 尚未加入專案之人的輪值也是如此，因為在此人加入之前，沒有任何內容會呼叫此人："⚠️ Nobody is paged for Payments through schedule Primary until tomorrow at 5:50 PM, when @bob takes over: Ivy is on call but hasn't joined the project yet." |
 | **使用者覆寫** | 新增、變更或撤銷的覆寫：誰不在崗，誰代班。 |

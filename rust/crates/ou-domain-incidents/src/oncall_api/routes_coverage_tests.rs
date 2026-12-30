@@ -160,6 +160,7 @@ async fn oncall_api_routes_cover_current_policies_overrides_test_pages_ladders_h
                 on_call_duty_policy_schedule_id: None,
                 starts_at: now - Duration::hours(1),
                 ends_at: now + Duration::hours(3),
+                cover_is_no_member: false,
             },
         })
         .await;

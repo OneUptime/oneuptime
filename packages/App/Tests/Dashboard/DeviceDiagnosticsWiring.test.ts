@@ -403,7 +403,7 @@ describe("the pure view-model", () => {
     ]);
     /*
      * A discovery scan's Run Again refusals (#10698), with the scan's
-     * statuses they name, which import nothing.
+     * statuses they name, which import only the translation helpers.
      */
     expect(
       importsOf(
@@ -428,7 +428,7 @@ describe("the pure view-model", () => {
           "DiscoveryScanStatus.ts",
         ),
       ),
-    ).toEqual([]);
+    ).toEqual(["../../Types/Translator"]);
     /*
      * A pull request a Data Security issue cannot link (#10831): the
      * refusals it shares with a security case's links, and the issue's
@@ -467,6 +467,9 @@ describe("the pure view-model", () => {
      */
     expect(
       importsOf(readRaw(COMMON_ROOT, "UI", "Utils", "SentenceSeparator.ts")),
+    ).toEqual(["../../Utils/SentenceSeparator"]);
+    expect(
+      importsOf(readRaw(COMMON_ROOT, "Utils", "SentenceSeparator.ts")),
     ).toEqual([]);
   });
 

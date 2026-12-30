@@ -19,6 +19,7 @@ use crate::ttl_cache::{CacheClock, TtlCache};
 use crate::wal_writer::WalFlushObserver;
 use chrono::{DateTime, Utc};
 use ou_db_ch::parse_datetime_str;
+use ou_wire::ndjson_rows;
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -125,7 +126,7 @@ impl WalFlushObserver for StoredStacks {
         }
         let now = self.clock.now();
         let found_from = Some(now + SETTLED_AFTER);
-        for row in rows.split(|byte| *byte == b'\n') {
+        for row in ndjson_rows(rows) {
             let Ok(stack) = serde_json::from_slice::<ProfileStackV1>(row) else {
                 continue;
             };

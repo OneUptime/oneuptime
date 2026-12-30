@@ -68,7 +68,10 @@ import { OpenStackResourceKind } from "Common/Types/OpenStack/OpenStackResourceK
 import Route from "Common/Types/API/Route";
 import URL from "Common/Types/API/URL";
 import { joinList } from "Common/UI/Utils/ListSeparator";
-import { getReaderNumberLocale } from "Common/Types/DateLanguage";
+import {
+  formatReaderFigure,
+  getReaderNumberLocale,
+} from "Common/Types/DateLanguage";
 import {
   ReadingDirection,
   getReadingDirection,
@@ -759,10 +762,16 @@ const OvercommitTable: FunctionComponent<{
                     {formatOpenStackRatio(row.reading.allocatedRatio)}
                   </td>
                   <td className={CELL_CLASS_NAME}>
-                    {Math.round(row.reading.realPercent)}%
+                    {formatReaderFigure(row.reading.realPercent, {
+                      decimals: 0,
+                      isPercent: true,
+                    })}
                   </td>
                   <td className={WIDE_CELL_CLASS_NAME}>
-                    {Math.round(row.reading.busiestPercent)}%
+                    {formatReaderFigure(row.reading.busiestPercent, {
+                      decimals: 0,
+                      isPercent: true,
+                    })}
                   </td>
                   <td className={CELL_CLASS_NAME}>
                     {row.reading.ratioAtLine === null ? (
@@ -858,7 +867,7 @@ const AggregatesTable: FunctionComponent<{
                     />
                   </td>
                   <td className={WIDE_CELL_CLASS_NAME}>
-                    {vcpu ? formatOpenStackRatioRange(vcpu) : ""}
+                    {vcpu ? formatOpenStackRatioRange(vcpu, translator) : ""}
                   </td>
                 </tr>
               );

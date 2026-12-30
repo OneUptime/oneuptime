@@ -64,7 +64,7 @@ async function open(page: Page, address: string): Promise<void> {
 
 // Whatever the reader's language calls it.
 function menuOf(page: Page): Locator {
-  return page.locator("aside[role='navigation']");
+  return page.locator("[data-testid='side-menu']");
 }
 
 function cardOf(page: Page): Locator {
@@ -139,7 +139,7 @@ async function noteMenus(page: Page): Promise<void> {
 
     new MutationObserver((): void => {
       const menu: Element | null = document.querySelector(
-        "aside[role='navigation']",
+        "[data-testid='side-menu']",
       );
       let found: string = "";
 
@@ -215,9 +215,8 @@ test.describe("a collapsed menu", () => {
       // The button that opens it again is at its foot, as it was open.
       expect(card.y + card.height - toggle.y - toggle.height).toBeLessThan(12);
       await expectNoSidewaysScroll(page);
-      // The panel's own role is KeyboardAndLandmarks.spec.ts's known finding.
       await expectNoAxeViolations(page, {
-        include: ["aside[role='navigation'] > div"],
+        include: ["[data-testid='side-menu']"],
       });
       await screenshot(
         page,
@@ -285,7 +284,7 @@ test.describe("a collapsed menu", () => {
         await page.evaluate(
           async (): Promise<Array<{ width: number; icon: number }>> => {
             const menu: Element = document.querySelector(
-              "aside[role='navigation']",
+              "[data-testid='side-menu']",
             )!;
             const seen: Array<{ width: number; icon: number }> = [];
             const look: () => void = (): void => {

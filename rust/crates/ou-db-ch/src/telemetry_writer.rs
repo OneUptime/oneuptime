@@ -13,10 +13,11 @@
 //! releases before NDJSON read them). The answer is the writer's word that
 //! ClickHouse took the rows. Without it - the writer is busy (429), away, or
 //! could not insert them - they stay in this process's log, which posts them
-//! again; a batch whose answer was lost is then stored twice, the trade every
-//! signal accepts rather than losing rows. Rows the writer says ClickHouse
-//! refuses for what they hold ([`ROWS_REFUSED`]) are handled as ClickHouse's
-//! own such refusals are: halved to find which, and those set aside.
+//! again. ClickHouse knows a batch it has stored by its rows, so one whose
+//! answer was lost is not stored a second time (`client/shards.rs`). Rows the
+//! writer says ClickHouse refuses for what they hold ([`ROWS_REFUSED`]) are
+//! handled as ClickHouse's own such refusals are: halved to find which, and
+//! those set aside.
 
 use crate::client::{collection_name, split_ndjson_bytes, ClickHouseError};
 use flate2::write::GzEncoder;
@@ -26,6 +27,7 @@ use ou_http_kit::{InternalServiceClient, MeasuredRequestExt};
 use ou_runtime::app_metrics::http::ClientTarget;
 use ou_runtime::app_metrics::telemetry_ingest;
 use ou_runtime::turns::out_of_the_way;
+use ou_wire::ndjson_rows;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
@@ -325,7 +327,9 @@ fn refusal(status: u16, said: &str) -> ClickHouseError {
     }
 }
 
-/// A token that names these rows, the same however often they are posted.
+/// A token that names these rows, the same however often they are posted. The writers up to 18.7
+/// refuse a post without one, and take posts of this release while an upgrade rolls through. None
+/// since reads it.
 fn token_of(table: &str, rows: &[u8]) -> String {
     let mut hash = Sha256::new();
     hash.update(table.as_bytes());
@@ -334,19 +338,13 @@ fn token_of(table: &str, rows: &[u8]) -> String {
     hex::encode(hash.finalize())
 }
 
-/// The rows of NDJSON `rows`: its lines that hold anything.
-fn rows_of(rows: &[u8]) -> impl Iterator<Item = &[u8]> {
-    rows.split(|byte| *byte == b'\n')
-        .filter(|line| !line.iter().all(u8::is_ascii_whitespace))
-}
-
 /// The rows as NDJSON, after the line that names their table, a token and
 /// their count (`encodeWriterNdjsonHeader`).
 fn ndjson_body(table: &str, rows: &[u8]) -> Result<Vec<u8>, ClickHouseError> {
     let header = json!({
         "tableName": table,
         "dedupToken": token_of(table, rows),
-        "rowCount": rows_of(rows).count(),
+        "rowCount": ndjson_rows(rows).count(),
     });
     let mut body = Vec::with_capacity(rows.len() + 256);
     serde_json::to_writer(&mut body, &header)
@@ -365,7 +363,7 @@ fn envelope_body(table: &str, rows: &[u8]) -> Result<Vec<u8>, ClickHouseError> {
     body.extend_from_slice(b",\"dedupToken\":");
     serde_json::to_writer(&mut body, &token_of(table, rows)).map_err(say)?;
     body.extend_from_slice(b",\"rows\":[");
-    for (index, row) in rows_of(rows).enumerate() {
+    for (index, row) in ndjson_rows(rows).enumerate() {
         if index > 0 {
             body.push(b',');
         }

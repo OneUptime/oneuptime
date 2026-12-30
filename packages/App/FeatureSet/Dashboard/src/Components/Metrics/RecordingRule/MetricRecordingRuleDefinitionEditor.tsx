@@ -17,6 +17,7 @@ import MetricRecordingRuleSourceEditor from "./MetricRecordingRuleSourceEditor";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 export interface ComponentProps {
   value: RecordingRuleDefinition | undefined;
@@ -114,7 +115,8 @@ const MetricRecordingRuleDefinitionEditor: FunctionComponent<ComponentProps> = (
             </p>
           </div>
           <span className="text-xs font-medium text-gray-500">
-            {definition.sources.length} / {RECORDING_RULE_MAX_SOURCES}
+            {formatReaderNumber(definition.sources.length)} /{" "}
+            {formatReaderNumber(RECORDING_RULE_MAX_SOURCES)}
           </span>
         </div>
 

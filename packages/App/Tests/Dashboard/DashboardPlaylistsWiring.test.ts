@@ -71,6 +71,27 @@ function indexOfOnce(code: string, text: string): number {
   return first;
 }
 
+/*
+ * What an element without children is handed, up to the "/>" that closes it:
+ * a prop can hold an element of its own, whose "/>" comes first.
+ */
+function propsOfOnce(code: string, element: string): string {
+  const props: string = code.slice(indexOfOnce(code, `<${element} `));
+  let openBraces: number = 0;
+
+  for (let at: number = 0; at < props.length; at++) {
+    if (props[at] === "{") {
+      openBraces++;
+    } else if (props[at] === "}") {
+      openBraces--;
+    } else if (openBraces === 0 && props.startsWith("/>", at)) {
+      return props.slice(0, at);
+    }
+  }
+
+  throw new Error(`<${element}> is not closed with "/>".`);
+}
+
 describe("the API", () => {
   test("keeps playlists in the model index, baseline schema, and Rust server product record tables", () => {
     indexOfOnce(
@@ -302,11 +323,7 @@ describe("the player", () => {
     );
 
     // The board hands it to the canvas, among the canvas's props, and the canvas to every widget.
-    const boardCanvas: string = view.slice(
-      indexOfOnce(view, "<DashboardCanvas "),
-    );
-
-    expect(boardCanvas.slice(0, boardCanvas.indexOf(" />"))).toContain(
+    expect(propsOfOnce(view, "DashboardCanvas")).toContain(
       "isPlayback={isPlayback}",
     );
     expect(canvas).toContain("isPlayback?: boolean | undefined;");

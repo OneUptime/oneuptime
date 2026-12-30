@@ -4,7 +4,6 @@ import {
   OverriddenSegment,
   PolicyShiftSegment,
   ShiftBar,
-  TimelineGapFillRequest,
   TimelineShiftOverrideRequest,
 } from "./TimelineBar";
 import PersonColors from "../OnCallScheduleLayer/LayerUserColors";
@@ -88,7 +87,6 @@ export interface ComponentProps {
   onOverrideShift?:
     | ((request: TimelineShiftOverrideRequest) => void)
     | undefined;
-  onFillGap?: ((request: TimelineGapFillRequest) => void) | undefined;
 }
 
 const TimelineRow: FunctionComponent<ComponentProps> = (
@@ -319,11 +317,8 @@ const TimelineRow: FunctionComponent<ComponentProps> = (
                 widthPx={toPixels(block.positioned.width)}
                 scheduleId={schedule.id}
                 scheduleName={schedule.name}
-                scheduleTimezone={schedule.timezone}
                 timezone={props.range.timezone}
                 use12HourFormat={props.use12HourFormat}
-                canCreateOverride={props.canCreateOverride}
-                onFillGap={props.onFillGap}
               />
             );
           }

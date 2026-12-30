@@ -23,6 +23,7 @@ import AlertEpisode from "Common/Models/DatabaseModels/AlertEpisode";
 import React, { FunctionComponent, ReactElement } from "react";
 import LabelsElement from "Common/UI/Components/Label/Labels";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 const COPY: ActiveRecordsPageCopy = {
   [ActiveRecordsView.All]: {
@@ -246,7 +247,7 @@ const ActiveAlertEpisodes: FunctionComponent<CrossProjectPageProps> = (
             title: "Alerts",
             type: FieldType.Number,
             getElement: (item: AlertEpisode): ReactElement => {
-              return <>{item.alertCount || 0}</>;
+              return <>{formatReaderNumber(item.alertCount || 0)}</>;
             },
           },
           {

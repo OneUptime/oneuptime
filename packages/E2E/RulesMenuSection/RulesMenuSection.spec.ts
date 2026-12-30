@@ -154,7 +154,7 @@ function desktopMenu(
   page: Page,
   name: string = "Pages in this section",
 ): Locator {
-  return page.locator(`aside[role='navigation'][aria-label='${name}']`);
+  return page.locator(`[data-testid='side-menu'][aria-label='${name}']`);
 }
 
 function phoneMenu(page: Page): Locator {

@@ -37,6 +37,7 @@ import ProjectUtil from "Common/UI/Utils/Project";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement, useState } from "react";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 export const SECURITY_GETTING_STARTED_ID: string = "security-getting-started";
 
@@ -509,8 +510,8 @@ const SecurityGettingStarted: FunctionComponent<ComponentProps> = (
       <div className="mt-6 flex items-center gap-3">
         <span className="text-xs font-medium uppercase tracking-wide text-gray-500">
           {translator.translateTemplate("{{done}} of {{total}} done", {
-            done: doneCount,
-            total: steps.length,
+            done: formatReaderNumber(doneCount),
+            total: formatReaderNumber(steps.length),
           })}
         </span>
         <span

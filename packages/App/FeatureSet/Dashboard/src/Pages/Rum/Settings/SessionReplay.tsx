@@ -16,6 +16,7 @@ import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import SessionReplayAllowedCard from "../../../Components/SessionReplay/SessionReplayAllowedCard";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
 
 /*
  * Project-level session replay controls, under Real User Monitoring >
@@ -239,7 +240,11 @@ const RumSessionReplaySettings: FunctionComponent<
 
               return (
                 <span className="font-mono text-sm tabular-nums text-gray-900">
-                  {item.sessionReplaySamplePercentage}%
+                  {formatReaderFigure(item.sessionReplaySamplePercentage, {
+                    decimals: 2,
+                    dropTrailingZeros: true,
+                    isPercent: true,
+                  })}
                 </span>
               );
             },

@@ -729,7 +729,7 @@ Hosts Windows e Samba muitas vezes não têm agente SNMP, então, sem isto, eles
 :::
 
 :::details Quando um host não tem nome
-Um host listado pelo endereço em **Revisar resultados** mostra **No name found** e um (i) ao lado. Passe o mouse sobre o (i), ou dê foco a ele, para ver o que cada forma de dar nome a ele retornou:
+Um host listado pelo endereço em **Revisar resultados** mostra **Nenhum nome encontrado** e um (i) ao lado. Passe o mouse sobre o (i), ou dê foco a ele, para ver o que cada forma de dar nome a ele retornou:
 
 - SNMP: a varredura não verificou o SNMP, o host não respondeu, ou respondeu sem nome de sistema ou com um que não pode ser um nome, como `localhost` ou um endereço IP.
 - NetBIOS: a opção está desativada para a varredura, a varredura rodou em uma sonda global, o endereço não foi consultado (um endereço público, ou o limite de hosts ou de tempo foi atingido), ou o host não respondeu em UDP 137.

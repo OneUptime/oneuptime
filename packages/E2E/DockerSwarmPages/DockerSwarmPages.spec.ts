@@ -1442,7 +1442,7 @@ test.describe("the Swarm's side menu on a task's page", () => {
     await openTaskPage(page);
 
     const current: Locator = page.locator(
-      "aside[role='navigation'] a[aria-current]",
+      "[data-testid='side-menu'] a[aria-current]",
     );
     await expect(current).toHaveCount(1);
     await expect(current).toHaveAttribute("aria-current", "true");

@@ -235,17 +235,37 @@ The top bar is on every page, so it says only what a person has to know wherever
   which one it was, and two of them can differ by their last word (#16337). Once a page's own title has
   scrolled away, the bar with Home and the product says whose page it is, in room it has to spare, and
   stops when the title is back. `Page` tells it, so a page does nothing for it but name its record: with
-  `ModelPage`, or in its trail (`nameRecordInTrail`). No page draws a bar of its own for the name. That
-  covers what the person scrolled to, moves everything that sticks under the top bar, and is one more
-  place to look. The heading itself says the whole name, on as many lines as it needs: cut at one line,
+  `ModelPage`, or in its trail (`nameRecordInTrail`). What nobody names goes by what a person would call
+  it, in one line: an exception by its type and message, a trace or a profile by what it is of, whose it
+  is and when it started (`TelemetryRecordName`, #22183). No page draws a bar of its own for the name.
+  That covers what the person scrolled to, moves everything that sticks under the top bar, and is one
+  more place to look. The heading itself says the whole name, on as many lines as it needs: cut at one line,
   an incident's name had to be said a second time in the card under it (#22021). Enforced by
-  [RecordNameStaysInSight](../../packages/Common/Tests/App/Dashboard/RecordNameStaysInSight.test.tsx).
+  [RecordNameStaysInSight](../../packages/Common/Tests/App/Dashboard/RecordNameStaysInSight.test.tsx) and
+  [ExceptionPagesSayWhichOne](../../packages/Common/Tests/App/Dashboard/ExceptionPagesSayWhichOne.test.tsx).
+- **What stays in sight stays under it.** A panel or a strip that sticks while its page scrolls starts
+  below the top bar, and below the slim bar with an incident's buttons when that is there, from
+  `--app-header-height`, which follows both as they grow, come and go. Stuck to the window's own top,
+  the buttons for the insights a person had ticked went behind the bar altogether, and the preview of a
+  status page lost its upper part (#22181). A panel beside the page is no taller than the room under the
+  bar and scrolls inside itself, since what is past the window's edge cannot be reached: it takes
+  `PANEL_BESIDE_PAGE_FROM_LG_CLASS_NAME` from `Common/UI/Utils/PageTop`. A place a button or a link goes
+  to lands under the bar as well. Enforced by
+  [StaysUnderTheTopBarGuard](../../packages/Common/Tests/UI/StaysUnderTheTopBarGuard.test.ts) and, page
+  by page, [StickyPanels](../../packages/E2E/NavigationSearch/StickyPanels.spec.ts).
 
 ### Finding a page
 
 - **Every page has a breadcrumb trail.** The trail says where a page is and is the way back up. A new
   routed page gets one. Enforced by
   [EveryPageHasATrail](../../packages/Common/Tests/App/Dashboard/EveryPageHasATrail.test.tsx).
+- **A browser tab begins with what is open.** A row of tabs shows the first word or two of each, and every
+  one began "OneUptime | Project - …", so open pages could not be told apart. A tab says the record by
+  its name, or the page where there is no record, then the rest of the trail from its end back, the
+  project by its name and the product last: "INC-18 Checkout is slow | Owners | Incidents | Payments |
+  OneUptime". `Page` says it from the trail (`DocumentTitle`), so a page does nothing for it. A status
+  page's tab begins with the status page's own name, which is what its visitors look for. Enforced by
+  [DocumentTitle](../../packages/Common/Tests/UI/Utils/DocumentTitle.test.tsx).
 - **Search (Cmd/Ctrl+K) finds every page a menu links to,** by the menu's name for it, and says where
   it lives the way the menu does. Add a new page to `PageSearchIndex.ts`. Enforced by
   [PageSearchIndexCoversMenus](../../packages/Common/Tests/App/Dashboard/PageSearchIndexCoversMenus.test.tsx).
@@ -630,7 +650,10 @@ work out, starts from a default for everything else, and folds what most people 
 - **Show more and Show less say which way they are,** from the fold's state, and stay on screen both
   ways. Enforced by
   [DisclosureTogglesGuard](../../packages/Common/Tests/UI/DisclosureTogglesGuard.test.ts).
-- **A fold never cuts off what it holds.** No fixed height cap on an open fold. Enforced by
+- **A fold never cuts off what it holds, and keeps it to itself while folded.** No fixed height cap
+  on an open fold. A folded one says `relative max-h-0 invisible`: the keyboard does not walk through
+  fields nobody sees, and what they place absolutely does not stretch the page, as a status page's
+  branding did, which ended on an empty screen. Enforced by
   [FoldHeightCapGuard](../../packages/Common/Tests/UI/Components/FoldHeightCapGuard.test.ts).
 - **A folded line never cuts off the choice it names.** Folded on a type it holds, More monitor types
   names it after its words: "More monitor types · Selected: Kubernetes". The choice goes on the
@@ -1253,31 +1276,39 @@ what was further down.
   (`translator.formatNumber`): "۵/۸" and "۳۹ از ۴۰" on a Persian page. A status page's own i18n
   writes every count it puts into a sentence, so no page has to think of it: "همه ۱۲ سرویس"
   (#22154). Enforced by
-  [CountPairsInReadersDigitsGuard](../../packages/Common/Tests/UI/CountPairsInReadersDigitsGuard.test.ts),
-  whose list of " of " pairs still to write only shrinks, and
+  [CountPairsInReadersDigitsGuard](../../packages/Common/Tests/UI/CountPairsInReadersDigitsGuard.test.ts)
+  and
   [StatusPageCountsInLanguage](../../packages/Common/Tests/App/StatusPage/StatusPageCountsInLanguage.test.ts).
 - **A figure on its own is written in the reader's digits, decimal sign and percent sign:** a tile's
   "97.5%" is "۹۷٫۵٪" in Persian and "97,5 %" in German, with `formatReaderFigure` (toFixed's
   decimals, English exactly as toFixed writes it) or `translator.formatNumber`; a figure inside a
   sentence takes the sentence's language (`figureInSentence`, `withSentenceDigits`), and a count in
-  a list column is a count column (`isCount`). Arabic is written in Latin digits. A name, an id, a
-  port or a Kubernetes quantity ("500m") is drawn as written. A figure a helper wrote in English
+  a list column is a count column (`isCount`). React writes a number it is handed in Latin digits,
+  so a count in a chip or a tile is `{formatReaderNumber(rows.length)}`, never `{rows.length}`, a
+  percentage is `formatReaderFigure`'s, never `{share}%`, and a choice that is a number ("Rows per
+  page") is named with `formatReaderNumber` too (#22216). Arabic is written in Latin digits. A name,
+  an id, a port or a Kubernetes quantity ("500m") is drawn as written. A figure a helper wrote in English
   ("2.5k", "3.5 TiB") is put in the reader's language with `writeFigureInLanguage`, its scale letter
   and unit kept. Checked on the Host and Kubernetes pages, on a database's Runtime charts, on the
-  Storage Arrays pages (a volume read "۳٫۵ TiB" on a dashboard and "3.5 TiB" on its page, #8272) and
-  on a status page's uptime ("99.95٪ زمان کارکرد", #8292). The telemetry helpers (`formatCompact`,
+  Storage Arrays pages (a volume read "۳٫۵ TiB" on a dashboard and "3.5 TiB" on its page, #8272),
+  on a status page's uptime ("99.95٪ زمان کارکرد", #8292), and on the other infrastructure products'
+  pages, their maps and the network's traffic, links and transceivers, where a German page said
+  "24.0 MB" and "12.3 Mbps" (#22160). The telemetry helpers (`formatCompact`,
   `formatPercent`, `formatBytes`) take the reader's translator, and every Overview tile passes it: a
   service's, a function's, a site's and a cloud app's Requests, Error rate and Memory read "1.2k" in
   Latin digits beside a p95 tile in Persian (#8481). A figure's unit word is the reader's too: a
   database's and a queue's engine metric tile counts in a plural sentence of the locale, its noun
   agreeing with the number by the language's rules ("1 Verbindung", "24 Verbindungen",
   "۲۴ اتصال"), never "۲۴ connections" (#8482). Enforced by
+  [CountsInReadersDigitsGuard](../../packages/Common/Tests/UI/CountsInReadersDigitsGuard.test.ts),
   [HostOverviewFiguresInPersian](../../packages/Common/Tests/App/Dashboard/HostOverviewFiguresInPersian.test.tsx),
   [KubernetesOverviewFiguresInPersian](../../packages/Common/Tests/App/Dashboard/KubernetesOverviewFiguresInPersian.test.tsx),
   [DatabaseRuntimeChartsInReadersLanguage](../../packages/Common/Tests/App/Dashboard/DatabaseRuntimeChartsInReadersLanguage.test.tsx),
   [StorageArrayPageFiguresInReadersLanguage](../../packages/Common/Tests/App/Dashboard/StorageArrayPageFiguresInReadersLanguage.test.ts),
   [TelemetryOverviewTileFiguresInReadersLanguage](../../packages/Common/Tests/App/Dashboard/TelemetryOverviewTileFiguresInReadersLanguage.test.tsx),
   [EngineMetricTileUnitsInReadersLanguage](../../packages/Common/Tests/App/Dashboard/EngineMetricTileUnitsInReadersLanguage.test.ts),
+  [ProductFiguresInThePagesLanguage](../../packages/Common/Tests/App/Dashboard/ProductFiguresInThePagesLanguage.test.ts),
+  [ProductFiguresOnTheirPages](../../packages/Common/Tests/App/Dashboard/ProductFiguresOnTheirPages.test.tsx),
   [StatusPageUptimeFiguresInLanguage](../../packages/Common/Tests/App/StatusPage/StatusPageUptimeFiguresInLanguage.test.ts)
   and
   [UptimeDaySummaryFigure](../../packages/Common/Tests/UI/Components/Graphs/UptimeDaySummaryFigure.test.tsx).
@@ -1481,7 +1512,11 @@ what was further down.
   change's cause the same way (`StatusChangeCauseWording`, #9752), and so every note OneUptime
   writes there itself - "Changed when its episode changed state.", "Resolved because every
   incident in it is resolved." - each defined once with its older wordings, so last year's rows
-  read worded too (`StatusChangeNotes`, #9959). Enforced by
+  read worded too (`StatusChangeNotes`, #9959). So does the line under a network scan, which the
+  probe or the server writes sentence by sentence (`Common/Utils/NetworkDiscovery/DiscoveryScanMessage`,
+  #22199): one table has each sentence they write and what the page says for it, and
+  [DiscoveryScanLineOfTheProbe](../../packages/App/Tests/Dashboard/DiscoveryScanLineOfTheProbe.test.ts)
+  fails until it has a new one. Enforced by
   [ProbeMessagesInReadersLanguageGuard](../../packages/Common/Tests/UI/Monitor/ProbeMessagesInReadersLanguageGuard.test.ts)
   and
   [DatabaseCollectionIssuesInReadersLanguage](../../packages/Common/Tests/App/Dashboard/DatabaseCollectionIssuesInReadersLanguage.test.tsx).

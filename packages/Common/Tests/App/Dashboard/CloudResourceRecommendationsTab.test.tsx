@@ -20,6 +20,7 @@ import { MemoryRouter } from "react-router-dom";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 import { PROJECT_ID, goTo } from "./SideMenuHarness";
 import { serveCoverageFrom } from "./MonitorCoverageServer";
+import "./RecommendationsPageLoaded";
 
 /*
  * A cloud resource's Recommendations tab (Pages/Cloud/View/Recommendations,

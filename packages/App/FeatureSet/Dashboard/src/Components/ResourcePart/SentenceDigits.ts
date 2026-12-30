@@ -28,7 +28,8 @@ import {
  * address, Kubernetes' own word) is drawn as written. So a rule never hands
  * a version as a bare "1.29": it would read as a figure, "۱٫۲۹".
  */
-const WHOLE_NUMBER: RegExp = /^\d{1,15}$/;
+// A signal's "-105" too: a plain whole number under zero.
+const WHOLE_NUMBER: RegExp = /^-?\d{1,15}$/;
 const FIGURE: RegExp = /^\d{1,15}(?:\.(\d{1,6}))?(%?)$/;
 const STORAGE_SIZE: RegExp =
   /^\d{1,15}(?:\.\d{1,6})?\u00A0(?:B|KiB|MiB|GiB|TiB|PiB|EiB)$/;

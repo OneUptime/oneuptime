@@ -58,6 +58,7 @@ import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import Navigation from "Common/UI/Utils/Navigation";
 import API from "Common/UI/Utils/API/API";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 export interface ComponentProps {
   query?: Query<IncidentEpisode> | undefined;
@@ -482,7 +483,7 @@ const IncidentEpisodesTable: FunctionComponent<ComponentProps> = (
             title: "Incidents",
             type: FieldType.Number,
             getElement: (item: IncidentEpisode): ReactElement => {
-              return <>{item.incidentCount || 0}</>;
+              return <>{formatReaderNumber(item.incidentCount || 0)}</>;
             },
           },
           {

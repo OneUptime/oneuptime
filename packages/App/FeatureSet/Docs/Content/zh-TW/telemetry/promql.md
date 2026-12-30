@@ -116,6 +116,10 @@ OneUptime 以 OpenTelemetry 的方式儲存指標。PromQL 依照 Prometheus 本
 
 在 **HTTP headers** 底下，新增標頭 `Authorization`，值為 `Bearer`，後接一個空格和你的 API 金鑰。也可以使用基本驗證：使用者名稱任意，密碼填寫 API 金鑰。
 
+### 設定抓取間隔
+
+在 **Interval behavior** 下，把 **Scrape interval** 設為你的指標的傳送間隔：對於 OpenTelemetry 的 SDK，除非另行設定，就是 `60s`。Grafana 預設以 15 秒計算，因此那裡的 `$__rate_interval` 只有一分鐘；如果指標每分鐘傳送一次，`rate()` 在其中找到的資料點就太少。
+
 ### 儲存並測試
 
 點選 **Save & test**。Grafana 會執行一個查詢，並告訴你資料來源運作正常。

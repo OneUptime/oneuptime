@@ -642,4 +642,206 @@ describe("nothing that waits is left behind", () => {
     expect(sentBy(send)).toEqual(["inc-old", "inc-new"]);
     expect(waiting()).toEqual([]);
   });
+
+  test.each([500, 502, 503, 504, 408, 429, 401])(
+    "an answer that passes by itself, as a %s does, keeps it waiting",
+    async (status: number) => {
+      await acknowledgeWithoutNetwork("inc-1");
+      setNetworkOnline(true);
+      send.mockRejectedValue(makeAxiosServerRejection(status, "Not now."));
+
+      await flushOfflineMutationQueue();
+
+      expect(waiting()).toEqual(["inc-1"]);
+      expect(await AsyncStorage.getItem(OFFLINE_MUTATION_QUEUE_KEY)).toContain(
+        "inc-1",
+      );
+      expect(getOfflineMutationQueueSnapshot()).toMatchObject({
+        isFlushing: false,
+        waitingToRetry: true,
+        lastRejection: null,
+      });
+    },
+  );
+
+  test.each([400, 402, 403, 404, 409, 422])(
+    "an answer that does not change, as a %s, ends it and is told",
+    async (status: number) => {
+      await acknowledgeWithoutNetwork("inc-1");
+      setNetworkOnline(true);
+      send.mockRejectedValue(makeAxiosServerRejection(status, "Not ever."));
+
+      await flushOfflineMutationQueue();
+
+      expect(waiting()).toEqual([]);
+      expect(getOfflineMutationQueueSnapshot()).toMatchObject({
+        waitingToRetry: false,
+        lastRejection: { label: "Incident state change to Acknowledged" },
+      });
+    },
+  );
+
+  describe("a day after it was done", () => {
+    let clock: jest.SpyInstance;
+
+    beforeEach(async () => {
+      await acknowledgeWithoutNetwork("inc-1");
+      const oneDayOn: number = Date.now() + 24 * 60 * 60 * 1000 + 1;
+      clock = jest.spyOn(Date, "now").mockReturnValue(oneDayOn);
+      setNetworkOnline(true);
+    });
+
+    afterEach(() => {
+      clock.mockRestore();
+    });
+
+    test.each([500, 503, 408, 429])(
+      "a server that still answers with a %s ends it, and that is told",
+      async (status: number) => {
+        send.mockRejectedValue(makeAxiosServerRejection(status, "Not now."));
+
+        await flushOfflineMutationQueue();
+
+        expect(waiting()).toEqual([]);
+        expect(getOfflineMutationQueueSnapshot()).toMatchObject({
+          waitingToRetry: false,
+          lastRejection: { label: "Incident state change to Acknowledged" },
+        });
+      },
+    );
+
+    test.each([
+      ["nobody answers", makeAxiosNetworkError()],
+      [
+        "nobody answers when the session is renewed",
+        makeAxiosServerRejection(401, "Your session is over."),
+      ],
+    ])("it goes on waiting while %s", async (_why: string, err: AxiosError) => {
+      send.mockRejectedValue(err);
+
+      await flushOfflineMutationQueue();
+
+      expect(waiting()).toEqual(["inc-1"]);
+      expect(getOfflineMutationQueueSnapshot()).toMatchObject({
+        waitingToRetry: true,
+        lastRejection: null,
+      });
+    });
+  });
+
+  test("what the server chokes on holds back only what was done to the same incident", async () => {
+    await acknowledgeWithoutNetwork("inc-1");
+    await executeOrQueueMutation(
+      {
+        type: "incident-note",
+        projectId: "proj-1",
+        incidentId: "inc-1",
+        note: "Restarted the pods",
+        isPublic: false,
+      },
+      jest.fn(),
+    );
+    await acknowledgeWithoutNetwork("inc-2");
+    setNetworkOnline(true);
+    send.mockRejectedValueOnce(makeAxiosServerRejection(500, "Server Error"));
+
+    await flushOfflineMutationQueue();
+    expect(sentBy(send)).toEqual(["inc-1", "inc-2"]);
+    expect(waiting()).toEqual(["inc-1", "inc-1"]);
+
+    send.mockClear();
+    await flushOfflineMutationQueue();
+    expect(
+      send.mock.calls.map((call: unknown[]): string => {
+        return (call[0] as OfflineMutationPayload).type;
+      }),
+    ).toEqual(["incident-state-change", "incident-note"]);
+    expect(waiting()).toEqual([]);
+  });
+
+  describe("without a tap, and on the same network", () => {
+    beforeEach(() => {
+      jest.useFakeTimers();
+    });
+
+    afterEach(() => {
+      resetOfflineMutationQueueForTesting();
+      jest.useRealTimers();
+    });
+
+    test.each([
+      ["nobody answers", makeAxiosNetworkError()],
+      [
+        "the server restarts",
+        makeAxiosServerRejection(503, "Service Unavailable"),
+      ],
+    ])(
+      "it is sent again after growing pauses while %s",
+      async (_why: string, reason: AxiosError) => {
+        await acknowledgeWithoutNetwork("inc-1");
+        setNetworkOnline(true);
+        send.mockRejectedValue(reason);
+        await flushOfflineMutationQueue();
+
+        let times: number = 1;
+        for (const seconds of [10, 20, 40, 60, 60]) {
+          await jest.advanceTimersByTimeAsync(seconds * 1000 - 1);
+          expect(send).toHaveBeenCalledTimes(times);
+          times += 1;
+          await jest.advanceTimersByTimeAsync(1);
+          expect(send).toHaveBeenCalledTimes(times);
+        }
+
+        send.mockReset().mockResolvedValue(undefined);
+        await jest.advanceTimersByTimeAsync(60 * 1000);
+        expect(waiting()).toEqual([]);
+        await jest.advanceTimersByTimeAsync(10 * 60 * 1000);
+        expect(send).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    test("it is said to wait until it has gone, or somebody taps", async () => {
+      await acknowledgeWithoutNetwork("inc-1");
+      setNetworkOnline(true);
+      const again: Request = request();
+      send
+        .mockRejectedValueOnce(makeAxiosNetworkError())
+        .mockReturnValueOnce(again.promise);
+      await flushOfflineMutationQueue();
+
+      await jest.advanceTimersByTimeAsync(10 * 1000);
+      expect(getOfflineMutationQueueSnapshot()).toMatchObject({
+        isFlushing: true,
+        waitingToRetry: true,
+      });
+
+      void flushOfflineMutationQueue();
+      expect(getOfflineMutationQueueSnapshot()).toMatchObject({
+        isFlushing: true,
+        waitingToRetry: false,
+      });
+
+      again.arrives();
+      await jest.advanceTimersByTimeAsync(0);
+      expect(getOfflineMutationQueueSnapshot()).toMatchObject({
+        items: [],
+        isFlushing: false,
+        waitingToRetry: false,
+      });
+      expect(send).toHaveBeenCalledTimes(2);
+    });
+
+    test("it is not sent any more once it is discarded, or its person signed out", async () => {
+      await acknowledgeWithoutNetwork("inc-1");
+      setNetworkOnline(true);
+      send.mockRejectedValue(makeAxiosNetworkError());
+      await flushOfflineMutationQueue();
+      send.mockClear();
+
+      clearOfflineMutationQueue();
+      await jest.advanceTimersByTimeAsync(10 * 60 * 1000);
+
+      expect(send).not.toHaveBeenCalled();
+    });
+  });
 });

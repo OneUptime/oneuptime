@@ -152,7 +152,7 @@ async function openRunbook(
 
 function desktopMenu(page: Page): Locator {
   return page.locator(
-    "aside[role='navigation'][aria-label='Pages in this section']",
+    "[data-testid='side-menu'][aria-label='Pages in this section']",
   );
 }
 
@@ -268,7 +268,7 @@ test.describe("a runbook's side menu", () => {
       await page.keyboard.press("Tab");
       const stop: string | null = await page.evaluate((): string | null => {
         const focused: Element | null = document.activeElement;
-        if (!focused?.closest("aside[role='navigation']")) {
+        if (!focused?.closest("[data-testid='side-menu']")) {
           return null;
         }
         return (

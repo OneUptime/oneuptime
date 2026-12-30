@@ -16,9 +16,11 @@ import {
 } from "./TraceDetail/TracePerformanceSuggestionCopy";
 import TraceWaterfall from "./TraceDetail/TraceWaterfall";
 import ExceptionSegmentedControl from "../Exceptions/ExceptionSegmentedControl";
+import { useNameRecordInLayout } from "../../Utils/RecordNamedByItsPage";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import PageMap from "../../Utils/PageMap";
 import { isAiOfferedForSelectedProject } from "../../Utils/UseAiOffered";
+import { nameTraceOrProfile } from "../../Utils/TelemetryRecordName";
 import { PROFILE_SPAN_ID_LIMIT } from "../../Utils/TraceCorrelatedSignals";
 import {
   PodEntityKeySet,
@@ -796,6 +798,21 @@ const TraceExplorer: FunctionComponent<ComponentProps> = (
     return summarizeTrace(tree, loadState.totalSpanCount);
   }, [tree, loadState.totalSpanCount]);
 
+  /*
+   * Its trail, the browser's tab and the top bar say which trace this is: the
+   * request the header names, its service when that has a name, and when.
+   */
+  useNameRecordInLayout({
+    recordId: spans[0]?.traceId?.toString(),
+    recordName: nameTraceOrProfile({
+      what: summary.rootSpan?.name,
+      source: services.find((service: Service): boolean => {
+        return service._id?.toString() === summary.rootSpan?.serviceId;
+      })?.name,
+      startedAt: summary.startTime,
+    }),
+  });
+
   const serviceSummaries: Array<ServiceSummary> = useMemo(() => {
     return summarizeServices({
       spans: waterfallSpans,
@@ -1525,7 +1542,7 @@ const TraceExplorer: FunctionComponent<ComponentProps> = (
       {tree.spanCount > 0 && (
         <section
           ref={spansSectionRef}
-          className="scroll-mt-4 rounded-xl border border-gray-200 bg-white shadow-sm"
+          className="scroll-mt-[calc(var(--app-header-height,0px)+1.5rem)] rounded-xl border border-gray-200 bg-white shadow-sm"
           data-testid="trace-spans"
         >
           <div className="flex flex-col gap-3 border-b border-gray-200 px-4 py-3 xl:flex-row xl:items-center xl:justify-between">
@@ -1986,7 +2003,7 @@ const TraceExplorer: FunctionComponent<ComponentProps> = (
                   }}
                 />
                 <div
-                  className={`fixed inset-y-0 ${PAGE_DOCK_END_CLASS_NAME} z-50 w-full max-w-lg overflow-hidden border-l border-gray-200 bg-white shadow-xl xl:sticky xl:inset-auto xl:top-4 xl:z-auto xl:h-[min(760px,calc(100vh-2rem))] xl:w-[420px] xl:max-w-none xl:flex-none xl:rounded-lg xl:border xl:shadow-none 2xl:w-[480px]`}
+                  className={`fixed inset-y-0 ${PAGE_DOCK_END_CLASS_NAME} z-50 w-full max-w-lg overflow-hidden border-l border-gray-200 bg-white shadow-xl xl:sticky xl:inset-auto xl:top-[calc(var(--app-header-height,0px)+1.5rem)] xl:z-auto xl:h-[min(760px,calc(100vh-var(--app-header-height,0px)-3rem))] xl:w-[420px] xl:max-w-none xl:flex-none xl:rounded-lg xl:border xl:shadow-none 2xl:w-[480px]`}
                 >
                   <TraceSpanPanel
                     traceId={traceId}

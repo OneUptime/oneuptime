@@ -220,7 +220,7 @@ const UptimeBarTooltip: FunctionComponent<ComponentProps> = (
               data-testid="uptime-tooltip-incidents-count"
               {...getUptimeDayToneProps(INCIDENT_MARK_COLOR, COUNT_STYLE)}
             >
-              {props.incidents.length}
+              {formatReaderNumber(props.incidents.length)}
             </span>
           </div>
 
@@ -427,7 +427,7 @@ const UptimeBarTooltip: FunctionComponent<ComponentProps> = (
               data-testid="uptime-tooltip-maintenance-count"
               {...getUptimeDayToneProps(MAINTENANCE_MARK_COLOR, COUNT_STYLE)}
             >
-              {maintenanceEvents.length}
+              {formatReaderNumber(maintenanceEvents.length)}
             </span>
           </div>
 

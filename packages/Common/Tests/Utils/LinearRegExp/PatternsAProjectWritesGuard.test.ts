@@ -158,6 +158,12 @@ const LISTED: ReadonlyArray<ListedFile> = [
       "the note templates STATUS_CHANGE_NOTES lists, OneUptime's own: their words escaped with escapeRegExp, each value bounded (MAX_VALUE_LENGTH) or of its shape, and a value named twice matched by a back-reference, which the linear-time matcher refuses; run only on a stored note of at most MAX_NOTE_LENGTH",
   },
   {
+    file: "packages/Common/Utils/NetworkDiscovery/DiscoveryScanMessage.ts",
+    count: 1,
+    builtFrom:
+      "a probe's sentence about a scan (DISCOVERY_SCAN_SENTENCES, written in code): its English escaped, each value a pattern of this file's, to read a stored line back (#22199): no project writes them",
+  },
+  {
     file: "packages/Common/Utils/PromQL/RE2UnicodeClass.ts",
     count: 1,
     builtFrom:

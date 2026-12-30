@@ -591,10 +591,10 @@ async fn account(pool: &PgPool, project: Uuid, user: Uuid) -> TestResult<Option<
 }
 
 fn decrypted(token: &str) -> TestResult<String> {
-    Ok(ou_crypto::decrypt(
-        token,
-        &PlatformConfig::default().encryption_secret,
-    )?)
+    Ok(
+        ou_crypto::decrypt_strict(token, &PlatformConfig::default().encryption_secret)
+            .ok_or("not encrypted with this secret")?,
+    )
 }
 
 #[test]

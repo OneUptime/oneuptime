@@ -30,7 +30,9 @@ import Navbar, {
   HOME_NAV_BAR_ITEM_ID,
 } from "../../../UI/Components/Navbar/NavBar";
 import ObjectIDView from "../../../UI/Components/ObjectID/ObjectIDView";
-import SideMenu from "../../../UI/Components/SideMenu/SideMenu";
+import SideMenu, {
+  SIDE_MENU_TEST_ID,
+} from "../../../UI/Components/SideMenu/SideMenu";
 import {
   forgetSideMenuCollapsed,
   writeStoredSideMenuCollapsed,
@@ -358,7 +360,7 @@ const drawPart: (instance: i18n, part: Part) => Promise<string> = async (
       });
 
       const desktop: string =
-        document.querySelector("aside")?.getAttribute("aria-label") || "";
+        screen.getByTestId(SIDE_MENU_TEST_ID).getAttribute("aria-label") || "";
 
       // On a phone, the menu's panel is named the same way.
       cleanup();

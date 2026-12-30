@@ -98,6 +98,7 @@ import {
 } from "Common/UI/Utils/TranslateTemplate";
 import { joinList } from "Common/UI/Utils/ListSeparator";
 import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 /*
  * On-Call > Readiness.
@@ -580,7 +581,10 @@ const ChannelMeter: FunctionComponent<ChannelMeterProps> = (
       <div className="mb-1 font-semibold text-gray-900">
         {translator.translateTemplate(
           "{{verified}} of {{total}} channels verified",
-          { verified: verifiedCount, total: CHANNEL_ORDER.length },
+          {
+            verified: formatReaderNumber(verifiedCount),
+            total: formatReaderNumber(CHANNEL_ORDER.length),
+          },
         )}
       </div>
       <ul className="space-y-0.5">
@@ -669,7 +673,10 @@ const ChannelMeter: FunctionComponent<ChannelMeterProps> = (
         className="inline-flex items-center gap-0.5"
         aria-label={translator.translateTemplate(
           "{{verified}} of {{total}} notification channels verified",
-          { verified: verifiedCount, total: CHANNEL_ORDER.length },
+          {
+            verified: formatReaderNumber(verifiedCount),
+            total: formatReaderNumber(CHANNEL_ORDER.length),
+          },
         )}
       >
         {CHANNEL_ORDER.map((channel: string): ReactElement => {
@@ -1736,8 +1743,8 @@ const OnCallReadinessPage: FunctionComponent<
           <span className="whitespace-nowrap text-sm text-gray-600">
             {row.coverageCellCount > 0
               ? translator.translateTemplate("{{covered}} of {{total}}", {
-                  covered: row.coveredCount,
-                  total: row.coverageCellCount,
+                  covered: formatReaderNumber(row.coveredCount),
+                  total: formatReaderNumber(row.coverageCellCount),
                 })
               : translator.translateText("Not reported")}
           </span>

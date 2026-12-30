@@ -41,7 +41,10 @@ import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
-import { getReaderNumberLocale } from "Common/Types/DateLanguage";
+import {
+  formatReaderNumber,
+  getReaderNumberLocale,
+} from "Common/Types/DateLanguage";
 
 interface ServiceExceptionSummary {
   /*
@@ -504,7 +507,7 @@ const ExceptionsDashboard: FunctionComponent = (): ReactElement => {
               </span>
             </div>
             <p className="text-3xl font-semibold text-gray-900 mt-3 tabular-nums">
-              {resolutionRate}
+              {formatReaderNumber(resolutionRate)}
               <span className="text-base font-medium text-gray-500 ml-0.5">
                 %
               </span>
@@ -702,7 +705,9 @@ const ExceptionsDashboard: FunctionComponent = (): ReactElement => {
                               slots={{
                                 number: (
                                   <span className="text-sm font-semibold text-gray-900 tabular-nums">
-                                    {summary.unresolvedCount}
+                                    {formatReaderNumber(
+                                      summary.unresolvedCount,
+                                    )}
                                   </span>
                                 ),
                               }}

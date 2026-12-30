@@ -534,13 +534,15 @@ const FoldedSection: FunctionComponent<ComponentProps> = (
          * no padding of their own - and nothing clips them (an input's
          * focus ring reaches past its edge). Folded, they are out of sight
          * and reach (invisible: no tab stops, nothing read out) but
-         * mounted, so they keep what was typed.
+         * mounted, so they keep what was typed. What they place absolutely
+         * (words for a screen reader) stays inside the fold (relative):
+         * left to the page, it stretched the page by the fold's height.
          */}
         <div
           id={bodyId}
           className={`duration-150 ease-in-out motion-reduce:transition-none ${
             isCollapsed
-              ? "max-h-0 overflow-hidden opacity-0 invisible transition-all"
+              ? "relative max-h-0 overflow-hidden opacity-0 invisible transition-all"
               : "opacity-100 transition-opacity"
           }`}
           data-testid="folded-section-body"
@@ -712,6 +714,10 @@ const FoldedSection: FunctionComponent<ComponentProps> = (
        * once the fold has finished; opening leaves it out, so the fields can
        * be tabbed to at once (CollapsibleSection does the same).
        *
+       * And it holds what is placed absolutely in it, such as words for a
+       * screen reader (relative): left to the page, that stretched it by the
+       * fold's height, and a status page's branding ended on an empty screen.
+       *
        * Open, nothing caps its height, as the line's body: a fold can hold
        * a whole guide - the Microsoft Teams setup guide is taller than
        * 5,000 pixels on a desktop and twice that on a phone - and a cap
@@ -722,7 +728,7 @@ const FoldedSection: FunctionComponent<ComponentProps> = (
         id={bodyId}
         className={`overflow-hidden duration-200 ease-in-out motion-reduce:transition-none ${
           isCollapsed
-            ? "max-h-0 opacity-0 invisible transition-all"
+            ? "relative max-h-0 opacity-0 invisible transition-all"
             : "opacity-100 transition-opacity"
         }${
           props.isBodyFlush

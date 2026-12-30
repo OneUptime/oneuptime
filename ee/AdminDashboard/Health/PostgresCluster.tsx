@@ -43,6 +43,7 @@ import React, {
 import TableEmptyValue, {
   getValueOrQuietDash,
 } from "Common/UI/Components/Table/TableEmptyValue";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
 
 // How many standby / slot / table rows to list before truncating.
 const MAX_ROWS_TO_SHOW: number = 10;
@@ -194,12 +195,12 @@ const formatShareOfDatabase: (
 
   if (percent < 0.1) {
     return translator.translateTemplate("{{share}} of database", {
-      share: "<0.1%",
+      share: `<${formatReaderFigure(0.1, { decimals: 1, isPercent: true })}`,
     });
   }
 
   return translator.translateTemplate("{{share}} of database", {
-    share: `${percent.toFixed(1)}%`,
+    share: formatReaderFigure(percent, { decimals: 1, isPercent: true }),
   });
 };
 

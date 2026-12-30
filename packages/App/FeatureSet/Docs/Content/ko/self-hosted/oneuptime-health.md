@@ -665,13 +665,13 @@ echo "KILL MUTATION WHERE database = '<database>' AND table = '<table>' AND muta
 echo "SELECT database, table, partition, count() AS parts FROM system.parts WHERE active GROUP BY 1, 2, 3 ORDER BY parts DESC LIMIT 10;" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-OneUptime은 이미 텔레메트리 삽입을 배치로 묶습니다. 배치를 더 크게, 더 적게 만드세요. `config.env`에서 `TELEMETRY_FANIN_MAX_WAIT_MS`를 높이고 `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS`를 낮춘 다음 `npm start`를 실행하세요. 그래도 병합이 뒤처지면 서버에 CPU를 더 주세요.
+OneUptime은 이미 텔레메트리 삽입을 배치로 묶습니다. 배치를 더 크게, 더 적게 만드세요. `config.env`에서 `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS=1`로 설정한 다음 `npm start`를 실행하세요. 그러면 삽입이 하나씩 차례로 실행되고, 각 삽입은 그동안 도착한 데이터를 담으며, 새 텔레메트리는 1~2초 늦게 표시됩니다. 그래도 병합이 뒤처지면 서버에 CPU를 더 주세요.
 @tab Kubernetes
 ```bash
 echo "SELECT database, table, partition, count() AS parts FROM system.parts WHERE active GROUP BY 1, 2, 3 ORDER BY parts DESC LIMIT 10;" | kubectl exec -i my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-OneUptime은 이미 텔레메트리 삽입을 배치로 묶습니다. 배치를 더 크게, 더 적게 만드세요. `app.telemetryFanInMaxWaitMs`를 높이고 `app.telemetryFanInMaxConcurrentInserts`를 낮추세요(`worker.enabled`이면 `worker` 아래의 같은 값도). `clickhouse.resources`로 ClickHouse에 CPU를 더 주세요. 그런 다음 `helm upgrade`를 실행하세요.
+OneUptime은 이미 텔레메트리 삽입을 배치로 묶습니다. 텔레메트리를 받는 파드가 하나뿐이면 배치를 더 크게, 더 적게 만드세요. `app.telemetryFanInMaxConcurrentInserts`를 `1`로 설정하세요(`worker.enabled`이면 `worker` 아래의 같은 값도). 그러면 삽입이 하나씩 차례로 실행되고, 각 삽입은 그동안 도착한 데이터를 담으며, 새 텔레메트리는 1~2초 늦게 표시됩니다. 이런 파드가 여러 개이면 `4`로 두세요. ClickHouse가 그 삽입들을 스스로 묶으며, 값을 낮추면 파트가 오히려 늘어날 수 있습니다. `clickhouse.resources`로 ClickHouse에 CPU를 더 주세요. 그런 다음 `helm upgrade`를 실행하세요.
 :::
 
 ### ClickHouse 디스크

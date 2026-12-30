@@ -9,7 +9,11 @@ import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "../theme";
 import { radius, spacing, touchTarget } from "../theme/tokens";
 import { withAlpha } from "../utils/color";
-import { formatShiftTime, formatTimeUntil } from "../utils/duration";
+import {
+  formatShiftTime,
+  formatShiftWindow,
+  formatTimeUntil,
+} from "../utils/duration";
 import type { OnCallUserRef, ProjectOnCallScheduleItem } from "../api/types";
 import AppText from "./AppText";
 import Card from "./Card";
@@ -82,8 +86,10 @@ export default function RosterScheduleCard({
     schedule.rosterHandoffAt,
     now,
   );
-  const nextStartLabel: string | null = formatShiftTime(
+  // From when until when. A turn whose end isn't worked out says only its start.
+  const nextWindow: string | null = formatShiftWindow(
     schedule.rosterNextStartAt,
+    schedule.rosterNextHandoffAt,
     now,
   );
   const coverDirection: "cover-me" | "take-over" = isMe
@@ -257,6 +263,7 @@ export default function RosterScheduleCard({
           ) : null}
           {schedule.nextUserOnRoster ? (
             <View
+              testID={`roster-next-${schedule._id}`}
               style={{
                 flexDirection: "row",
                 alignItems: "flex-start",
@@ -269,11 +276,16 @@ export default function RosterScheduleCard({
                 color={colors.textTertiary}
                 style={{ marginTop: 1 }}
               />
-              <AppText
-                variant="footnote"
-                tone="secondary"
-                style={{ flex: 1 }}
-              >{`Next: ${displayNameForUser(schedule.nextUserOnRoster)}${nextStartLabel ? ` · ${nextStartLabel}` : ""}`}</AppText>
+              <View style={{ flex: 1, gap: spacing.xxs }}>
+                <AppText variant="footnote" tone="secondary">
+                  {`Next: ${displayNameForUser(schedule.nextUserOnRoster)}`}
+                </AppText>
+                {nextWindow ? (
+                  <AppText variant="footnote" tone="secondary">
+                    {nextWindow}
+                  </AppText>
+                ) : null}
+              </View>
             </View>
           ) : null}
         </View>

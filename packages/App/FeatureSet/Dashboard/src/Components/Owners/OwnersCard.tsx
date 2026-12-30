@@ -66,6 +66,7 @@ import React, {
   useState,
 } from "react";
 import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 /*
  * A record's Owners page: the people and teams who own it, as avatars, and
@@ -618,7 +619,7 @@ function OwnersCard<TOwnerUser extends BaseModel, TOwnerTeam extends BaseModel>(
       </DefinedTerm>
       {items.length > 0 && (
         <span className="inline-flex items-center justify-center min-w-[1.5rem] h-6 px-2 rounded-full bg-indigo-50 text-indigo-700 text-xs font-semibold ring-1 ring-inset ring-indigo-100">
-          {items.length}
+          {formatReaderNumber(items.length)}
         </span>
       )}
     </span>

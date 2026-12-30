@@ -575,7 +575,9 @@ const ProfileTable: FunctionComponent<ComponentProps> = (
             <span className="inline-flex items-center gap-2 rounded-full bg-indigo-50 px-3 py-1 text-xs font-medium text-indigo-700 ring-1 ring-indigo-200">
               {translator.translateText("Type")}
               <span>
-                {ProfileUtil.getProfileTypeDisplayName(profileTypeFilter)}
+                {translator.translateText(
+                  ProfileUtil.getProfileTypeDisplayName(profileTypeFilter),
+                )}
               </span>
               <button
                 type="button"
@@ -787,7 +789,7 @@ const ProfileTable: FunctionComponent<ComponentProps> = (
               title: "Type",
               type: FieldType.Element,
               getElement: (profile: Profile): ReactElement => {
-                const profileType: string = profile.profileType || "unknown";
+                const profileType: string = profile.profileType || "";
                 const displayName: string =
                   ProfileUtil.getProfileTypeDisplayName(profileType);
                 const badgeColor: string =
@@ -797,7 +799,7 @@ const ProfileTable: FunctionComponent<ComponentProps> = (
                   <span
                     className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${badgeColor}`}
                   >
-                    {displayName}
+                    {translator.translateText(displayName)}
                   </span>
                 );
               },

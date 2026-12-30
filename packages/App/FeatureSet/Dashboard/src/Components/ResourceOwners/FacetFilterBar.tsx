@@ -18,6 +18,7 @@ import {
   FACET_FILTER_BAR_CLASS_NAME,
   FACET_FILTER_BAR_FOLDED_CLASS_NAME,
 } from "./FilterChipStyles";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 // The toggle's name while chips hold a filter: "Filter: 2 applied".
 export const FILTERS_APPLIED: PluralTemplate = {
@@ -92,7 +93,7 @@ const FacetFilterBar: FunctionComponent<ComponentProps> = (
           className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-indigo-100 px-1 text-xs font-semibold text-indigo-700"
           data-testid="facet-filter-bar-count"
         >
-          {props.activeCount}
+          {formatReaderNumber(props.activeCount)}
         </span>
       )}
     </>

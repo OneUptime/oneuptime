@@ -541,7 +541,7 @@ async function rowTexts(page: Page): Promise<Array<string>> {
 
 // The side menu, as a desktop draws it beside the page.
 function sideMenu(page: Page): Locator {
-  return page.locator('aside[role="navigation"]');
+  return page.locator('[data-testid="side-menu"]');
 }
 
 // An entry of the side menu, by the page it names, whatever it counts.

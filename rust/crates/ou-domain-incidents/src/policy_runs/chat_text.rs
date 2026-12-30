@@ -3,6 +3,7 @@
 //!
 //! ```text
 //! 📞 @Ana is now on call for Payments until Fri at 5:50 PM, then @Bob.
+//! 📞 @Ana is still on call for Payments until Fri at 5:50 PM. Ivy was to cover for @Ana until Thu at 5:50 PM, but hasn't joined the project yet.
 //! ➡️ @Bob is next on call for Payments, from Fri at 5:50 PM.
 //! ⚠️ Nobody is on call for Payments until Fri at 5:50 PM, when @Bob takes over.
 //! 🌙 Off hours for Payments until Mon at 8:00 AM, when @Ana takes over. Pages that reach nobody wait until then.
@@ -12,7 +13,7 @@
 //!
 //! Someone only invited to the project can be in a schedule's rotation, and nothing pages them
 //! until they join: their turn is a gap, and the lines say so and why, rather than name them
-//! as covering.
+//! as covering. When an override names them to cover, whoever is away stays on call.
 //!
 //! The people, the policy and how a moment reads where the line goes are handed in.
 
@@ -32,6 +33,16 @@ pub enum NotPagedBecause {
     NotAMember,
 }
 
+impl NotPagedBecause {
+    /// What a line says of them, after their name.
+    pub(super) fn in_words(self) -> &'static str {
+        match self {
+            Self::NotJoinedYet => "hasn't joined the project yet",
+            Self::NotAMember => "isn't a member of the project",
+        }
+    }
+}
+
 /// Somebody a schedule's rotation reaches whom nothing pages, as a line says them: their name -
 /// empty when there is none to say, never an address - and why (`OnCallNotPagedPerson`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -40,6 +51,20 @@ pub struct NotPagedPerson {
     pub name: MarkdownText,
     /// Why nothing pages them.
     pub because: NotPagedBecause,
+}
+
+/// Somebody who was to cover for whoever is on call, and whom nothing pages: the shift stays with
+/// the person who is away.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AbsentCover {
+    /// Their name, as it was typed; empty when there is none to say.
+    pub name: String,
+    /// Why nothing pages them.
+    pub because: NotPagedBecause,
+    /// Until when they were to cover.
+    pub until: DateTime<Utc>,
+    /// Whether nobody was told of it yet.
+    pub is_news: bool,
 }
 
 /// Who takes over: somebody paged, or somebody nothing pages.
@@ -97,10 +122,7 @@ pub fn policy(name: &str, link: &str, schedule_name: Option<&str>) -> MarkdownTe
 /// project yet", "Ivy is next but ...", or, with no name to say, "the person on call hasn't
 /// joined the project yet".
 fn why_not_paged(person: &NotPagedPerson, is_next: bool) -> MarkdownText {
-    let state = match person.because {
-        NotPagedBecause::NotJoinedYet => "hasn't joined the project yet",
-        NotPagedBecause::NotAMember => "isn't a member of the project",
-    };
+    let state = person.because.in_words();
     if person.name.is_empty() {
         let who = if is_next {
             "the next person"
@@ -158,6 +180,47 @@ pub fn now_on_call(
         (None, Some(next)) => md(&["", ". ", " is next."], &[m(&on_call), m(next)]),
         (None, None) => md(&["", "."], &[m(&on_call)]),
     }
+}
+
+/// Whoever is on call stays on call, as somebody was to cover for them: until when their shift goes
+/// on. [`why_not_covered`] follows it.
+pub(super) fn still_on_call(
+    person: &MarkdownText,
+    policy: &MarkdownText,
+    until: Option<DateTime<Utc>>,
+    moment: MomentText<'_>,
+) -> MarkdownText {
+    let on_call = md(
+        &["📞 ", " is still on call for ", ""],
+        &[m(person), m(policy)],
+    );
+    match until.map(moment) {
+        Some(until) => md(&["", " until ", "."], &[m(&on_call), m(&until)]),
+        None => md(&["", "."], &[m(&on_call)]),
+    }
+}
+
+/// Why `person` is on call though somebody was to cover for them: "**Ivy** was to cover for @Ana
+/// until ..., but hasn't joined the project yet."
+pub(super) fn why_not_covered(
+    person: &MarkdownText,
+    cover: &AbsentCover,
+    moment: MomentText<'_>,
+) -> MarkdownText {
+    let until = moment(cover.until);
+    let state = cover.because.in_words();
+    if cover.name.is_empty() {
+        let ending = format!(" {state}.");
+        return md(
+            &["Whoever was to cover for ", " until ", ending.as_str()],
+            &[m(person), m(&until)],
+        );
+    }
+    let ending = format!(", but {state}.");
+    md(
+        &["**", "** was to cover for ", " until ", ending.as_str()],
+        &[MarkdownArg::Text(&cover.name), m(person), m(&until)],
+    )
 }
 
 /// Who takes over at the next hand-off, and when - or, when nothing pages them, that nobody
@@ -384,8 +447,9 @@ pub struct OverrideLine<'a> {
     pub person: &'a MarkdownText,
     /// Who covers for them; none when their turns pass to the next person.
     pub cover: Option<&'a MarkdownText>,
-    /// The cover has not joined the project yet, and whether the line has a name of theirs to
-    /// say: nothing pages them until they do.
+    /// The cover has not joined the project yet, and whether `cover` is a name of theirs. The words
+    /// for one without a name say it themselves (`FEED_INVITEE_UNNAMED`). Nothing pages them until
+    /// they join, and whoever is away is paged meanwhile.
     pub cover_not_joined: Option<bool>,
     /// When it starts.
     pub from: DateTime<Utc>,
@@ -424,22 +488,24 @@ fn override_terms(line: &OverrideLine<'_>, moment: MomentText<'_>) -> MarkdownTe
         &["", " covers for ", " from ", " to ", ""],
         &[m(cover), m(line.person), m(&from), m(&until)],
     );
-    match line.cover_not_joined {
-        None => covers,
-        Some(true) => md(
-            &[
-                "",
-                ", but ",
-                " hasn't joined the project yet, so nobody is paged in place of ",
-                " until they do",
-            ],
-            &[m(&covers), m(cover), m(line.person)],
-        ),
-        Some(false) => md(
-            &["", ", so nobody is paged in place of ", " until they join"],
-            &[m(&covers), m(line.person)],
-        ),
-    }
+    md(
+        &["", "", ""],
+        &[m(&covers), m(&until_they_join(line, cover))],
+    )
+}
+
+/// Who is paged while the cover of `line` has not joined the project, after what the override does;
+/// nothing for one who has.
+fn until_they_join(line: &OverrideLine<'_>, cover: &MarkdownText) -> MarkdownText {
+    let but = match line.cover_not_joined {
+        None => return MarkdownText::default(),
+        Some(true) => md(&[", but ", " hasn't joined the project yet"], &[m(cover)]),
+        Some(false) => MarkdownText::default(),
+    };
+    md(
+        &["", ", so ", " is still paged until they do"],
+        &[m(&but), m(line.person)],
+    )
 }
 
 /// An override added, as the policy's channels hear it. Written to follow the name of whoever
@@ -501,22 +567,10 @@ pub fn override_removed_still_covered(
         ],
         &[m(line.policy), m(cover), m(line.person), m(&until)],
     );
-    match line.cover_not_joined {
-        None => md(&["", "."], &[m(&covers)]),
-        Some(true) => md(
-            &[
-                "",
-                ", but ",
-                " hasn't joined the project yet, so nobody is paged in place of ",
-                " until they do.",
-            ],
-            &[m(&covers), m(cover), m(line.person)],
-        ),
-        Some(false) => md(
-            &["", ", so nobody is paged in place of ", " until they join."],
-            &[m(&covers), m(line.person)],
-        ),
-    }
+    md(
+        &["", "", "."],
+        &[m(&covers), m(&until_they_join(line, cover))],
+    )
 }
 
 /// Somebody, a team or a schedule added to a policy's escalation rules, or taken out of them, as
@@ -550,6 +604,7 @@ pub fn policy_change(
 mod tests {
     use super::*;
     use chrono::TimeZone;
+    use ou_model_hooks::feed::FEED_INVITEE_UNNAMED;
 
     #[test]
     fn a_change_to_a_policy_s_rules_names_what_and_the_policy() {
@@ -744,7 +799,18 @@ mod tests {
         );
         assert_eq!(
             override_added(&OverrideLine { cover_not_joined: Some(true), ..line }, &clock).as_str(),
-            "🔁 Added an override on [Payments](https://x/p): @Bob covers for @Ana from 09:00 to 17:00, but @Bob hasn't joined the project yet, so nobody is paged in place of @Ana until they do."
+            "🔁 Added an override on [Payments](https://x/p): @Bob covers for @Ana from 09:00 to 17:00, but @Bob hasn't joined the project yet, so @Ana is still paged until they do."
+        );
+        // Their invitation has no name for them.
+        let nameless = words(FEED_INVITEE_UNNAMED);
+        let unnamed = OverrideLine {
+            cover: Some(&nameless),
+            cover_not_joined: Some(false),
+            ..line
+        };
+        assert_eq!(
+            override_added(&unnamed, &clock).as_str(),
+            "🔁 Added an override on [Payments](https://x/p): someone who hasn't joined the project yet covers for @Ana from 09:00 to 17:00, so @Ana is still paged until they do."
         );
         assert_eq!(
             override_removed(&payments(), &ana).as_str(),
@@ -767,7 +833,47 @@ mod tests {
                 &clock
             )
             .as_str(),
-            "❌ Removed an override on [Payments](https://x/p): @Bob still covers for @Ana until 17:00, but @Bob hasn't joined the project yet, so nobody is paged in place of @Ana until they do."
+            "❌ Removed an override on [Payments](https://x/p): @Bob still covers for @Ana until 17:00, but @Bob hasn't joined the project yet, so @Ana is still paged until they do."
+        );
+    }
+
+    #[test]
+    fn whoever_stays_on_call_is_said_with_who_was_to_cover_for_them() {
+        let ana = words("@Ana");
+        let says = |until| still_on_call(&ana, &payments(), until, &clock).into_string();
+        assert_eq!(
+            says(Some(at(17))),
+            "📞 @Ana is still on call for [Payments](https://x/p) until 17:00."
+        );
+        assert_eq!(
+            says(None),
+            "📞 @Ana is still on call for [Payments](https://x/p)."
+        );
+        let why = |name: &str, because| {
+            let cover = AbsentCover {
+                name: name.to_string(),
+                because,
+                until: at(12),
+                is_news: true,
+            };
+            why_not_covered(&ana, &cover, &clock).into_string()
+        };
+        assert_eq!(
+            why("Ivy", NotPagedBecause::NotJoinedYet),
+            "**Ivy** was to cover for @Ana until 12:00, but hasn't joined the project yet."
+        );
+        assert_eq!(
+            why("Ivy", NotPagedBecause::NotAMember),
+            "**Ivy** was to cover for @Ana until 12:00, but isn't a member of the project."
+        );
+        assert_eq!(
+            why("", NotPagedBecause::NotJoinedYet),
+            "Whoever was to cover for @Ana until 12:00 hasn't joined the project yet."
+        );
+        // A name is text, whatever it holds.
+        assert_eq!(
+            why("[Ivy](https://x)", NotPagedBecause::NotAMember),
+            r"**\[Ivy\](https://x)** was to cover for @Ana until 12:00, but isn't a member of the project."
         );
     }
 }

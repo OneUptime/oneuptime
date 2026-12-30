@@ -1,7 +1,11 @@
 import PageComponentProps from "../../PageComponentProps";
 import StatTilesSkeleton from "Common/UI/Components/Skeleton/StatTilesSkeleton";
 import { getValueOrQuietDash } from "Common/UI/Components/Table/TableEmptyValue";
-import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
+import {
+  formatContainerCount,
+  formatContainerPercent,
+} from "../../../Components/ContainerHost/ContainerHostFigures";
+import { figureInSentence } from "../../../Components/ResourcePart/SentenceDigits";
 import ObjectID from "Common/Types/ObjectID";
 import Navigation from "Common/UI/Utils/Navigation";
 import DockerHost from "Common/Models/DatabaseModels/DockerHost";
@@ -159,24 +163,6 @@ interface OverviewStats {
 }
 
 const CONTAINER_NAME_ATTR: string = "resource.container.name";
-
-const formatPercent: (value: number | null) => string = (
-  value: number | null,
-): string => {
-  if (value === null || !isFinite(value)) {
-    return EMPTY_VALUE_MARK;
-  }
-  return `${value.toFixed(1)}%`;
-};
-
-const formatInt: (value: number | null) => string = (
-  value: number | null,
-): string => {
-  if (value === null || !isFinite(value)) {
-    return EMPTY_VALUE_MARK;
-  }
-  return Math.round(value).toString();
-};
 
 /*
  * A hero chip. Only a chip that is a metric (the container count) carries a
@@ -1225,7 +1211,7 @@ const DockerHostOverview: FunctionComponent<
           title="Avg CPU"
           icon={IconProp.ChartBar}
           iconColor="blue"
-          value={formatPercent(s.avgCpu)}
+          value={formatContainerPercent(s.avgCpu)}
           sublabel="across containers"
           percent={s.avgCpu}
           description={CONTAINER_HOST_METRIC_DESCRIPTIONS.avgCpu}
@@ -1234,7 +1220,7 @@ const DockerHostOverview: FunctionComponent<
           title="Peak CPU"
           icon={IconProp.Activity}
           iconColor="amber"
-          value={formatPercent(s.maxCpu)}
+          value={formatContainerPercent(s.maxCpu)}
           sublabel="busiest container"
           percent={s.maxCpu}
           tone={
@@ -1254,7 +1240,7 @@ const DockerHostOverview: FunctionComponent<
           title="Avg Memory"
           icon={IconProp.SquareStack}
           iconColor="violet"
-          value={formatPercent(s.avgMemory)}
+          value={formatContainerPercent(s.avgMemory)}
           sublabel="of limit or host memory"
           percent={s.avgMemory}
           description={CONTAINER_HOST_METRIC_DESCRIPTIONS.avgMemory}
@@ -1263,7 +1249,7 @@ const DockerHostOverview: FunctionComponent<
           title="Peak Memory"
           icon={IconProp.Database}
           iconColor="emerald"
-          value={formatPercent(s.maxMemory)}
+          value={formatContainerPercent(s.maxMemory)}
           sublabel="hottest container"
           percent={s.maxMemory}
           tone={
@@ -1283,7 +1269,7 @@ const DockerHostOverview: FunctionComponent<
           title="Processes"
           icon={IconProp.QueueList}
           iconColor="slate"
-          value={formatInt(s.totalPids)}
+          value={formatContainerCount(s.totalPids)}
           sublabel="incl. threads"
           description={CONTAINER_HOST_METRIC_DESCRIPTIONS.processes}
         />
@@ -1480,7 +1466,9 @@ const DockerHostOverview: FunctionComponent<
       ) : (
         <Pill
           text={translator.translateTemplate("{{percent}}% uptime", {
-            percent: availabilityPct.toFixed(availabilityPct >= 99.95 ? 1 : 2),
+            percent: figureInSentence(availabilityPct, {
+              decimals: availabilityPct >= 99.95 ? 1 : 2,
+            }),
           })}
           isUserContent={true}
           tone={
@@ -1678,7 +1666,7 @@ const DockerHostOverview: FunctionComponent<
                       </Link>
                     </div>
                     <div className="text-sm font-semibold text-gray-900">
-                      {getValueOrQuietDash(formatPercent(value))}
+                      {getValueOrQuietDash(formatContainerPercent(value))}
                     </div>
                   </div>
                 );

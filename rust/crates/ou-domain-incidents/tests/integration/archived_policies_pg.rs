@@ -132,7 +132,7 @@ fn named<'a>(rows: impl Iterator<Item = &'a Value>, field: &str) -> Vec<String> 
 }
 
 /// The policies that `person` is on call for, as the header and My On-Call Policies name them.
-async fn on_call_for(w: &OnCallWorld, person: Uuid) -> TestResult<Vec<String>> {
+pub(crate) async fn on_call_for(w: &OnCallWorld, person: Uuid) -> TestResult<Vec<String>> {
     let path = "/on-call-duty-policy/current-on-duty-escalation-policies";
     let answer = w.request(person, Method::GET, path).await?;
     let rules = ["User", "Team", "Schedule"].map(|by| &answer[format!("escalationRulesBy{by}")]);

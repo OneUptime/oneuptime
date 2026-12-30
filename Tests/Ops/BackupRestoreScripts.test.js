@@ -2234,7 +2234,7 @@ describe("restore.sh --with-clickhouse restores beside ClickHouse's database, th
 
     // Each block as exported: deduplicated against nothing, into any number of partitions, at once.
     expect(run.databaseCommand).toContain(
-      "--insert_deduplicate=0 --max_partitions_per_insert_block=0 --async_insert=0 --query=INSERT INTO",
+      "--deduplicate_insert=disable --max_partitions_per_insert_block=0 --async_insert=0 --query=INSERT INTO",
     );
 
     // ClickHouse switched before npm run migrate makes its Distributed tables and views.

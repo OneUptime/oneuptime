@@ -33,7 +33,7 @@ Une équipe est propriétaire d'un planning lorsqu'elle figure sur la page **Pro
 | Une barre estompée | Une permanence passée. |
 | Une barre marquée **⇄** | Un remplacement : quelqu'un assure une permanence à la place d'un autre. La fine piste en dessous nomme la personne remplacée, barrée. |
 | Une barre fine portant le nom d'une politique | Plusieurs politiques d'astreinte utilisent ce planning, et celle-ci a son propre remplacement : elle alerte cette personne, tandis que les autres alertent la personne d'astreinte sur la ligne. |
-| Un bloc orangé hachuré | Un trou de couverture : personne n'est d'astreinte. Une alerte qui escalade vers ce planning n'alerte alors personne. Un planning qui ne couvre que les heures actives de ses couches n'a de trous que pendant ces heures. |
+| Un bloc orangé hachuré | Un trou de couverture : personne n'est d'astreinte. Une alerte qui escalade vers ce planning n'alerte alors personne. Un planning qui ne couvre que les heures actives de ses couches n'a de trous que pendant ces heures. Cliquez dessus et choisissez **Modifier les couches du planning** pour le combler : un remplacement change seulement qui assure un tour, et un trou n'en a aucun. |
 | La ligne rouge | Maintenant. |
 | La ligne sous le nom d'un planning | Qui est d'astreinte en ce moment, ou **Personne d'astreinte maintenant**. Un planning en dehors de ses [heures d'astreinte](/docs/on-call/schedules#heures-dastreinte) indique **Hors astreinte**. |
 

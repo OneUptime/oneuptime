@@ -104,11 +104,14 @@ export { getTaskBaseBranch };
 /*
  * The page on a wide screen: full page width flush with the breadcrumbs, with
  * the conversation taking the primary column and the task's Details beside it,
- * as an issue tracker lays out an issue. Narrower, the conversation alone,
- * its facts in the header.
+ * as an issue tracker lays out an issue. Both columns are as tall as the
+ * longer one: Details stays in sight beside the conversation only as far as
+ * its own column goes, and one as tall as Details alone scrolled away with
+ * the first screen. Narrower, the conversation alone, its facts in the
+ * header.
  */
 export const CODE_TASK_PAGE_CLASS_NAME: string =
-  "w-full xl:grid xl:grid-cols-[minmax(0,1fr)_21rem] xl:items-start xl:gap-6 2xl:grid-cols-[minmax(0,1fr)_24rem] 2xl:gap-8";
+  "w-full xl:grid xl:grid-cols-[minmax(0,1fr)_21rem] xl:gap-6 2xl:grid-cols-[minmax(0,1fr)_24rem] 2xl:gap-8";
 
 // The header's line of facts, which Details says on a wide screen instead.
 export const CODE_TASK_HEADER_FACTS_CLASS_NAME: string =

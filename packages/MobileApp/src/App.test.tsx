@@ -293,6 +293,27 @@ describe("The app frame", () => {
       ),
     ).toBe("RootNavigatorStub");
   });
+
+  test("tells the line above the navigator whether somebody is signed in and has the app unlocked", async () => {
+    await render(<App />);
+    type Navigator = React.ReactElement<{
+      onOpenChange: (isOpen: boolean) => void;
+    }>;
+    const banner: () => { isOpen: boolean; children: Navigator } = () => {
+      return (
+        hostedChildren() as React.ReactElement<{
+          isOpen: boolean;
+          children: Navigator;
+        }>
+      ).props;
+    };
+    expect(banner().isOpen).toBe(false);
+
+    await act(async (): Promise<void> => {
+      banner().children.props.onOpenChange(true);
+    });
+    expect(banner().isOpen).toBe(true);
+  });
 });
 
 describe("The status bar and canvas follow the theme", () => {

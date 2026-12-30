@@ -33,7 +33,7 @@ Een team is eigenaar van een rooster wanneer het op de pagina **Eigenaren** van 
 | Een vervaagde balk | Een dienst in het verleden. |
 | Een balk met **⇄** | Een override: iemand neemt een dienst over. De smalle baan eronder noemt de persoon wiens dienst wordt overgenomen, doorgestreept. |
 | Een dunne balk met de naam van een beleid | Verschillende bereikbaarheidsbeleidsregels gebruiken dit rooster en dat beleid heeft een eigen override: het roept deze persoon op, terwijl de andere oproepen wie er op de rij dienst heeft. |
-| Een gearceerd amberkleurig blok | Een dekkingsgat: niemand heeft dienst. Een waarschuwing die naar dat rooster escaleert, roept dan niemand op. Een rooster dat alleen de actieve uren van zijn lagen dekt, heeft alleen binnen die uren gaten. |
+| Een gearceerd amberkleurig blok | Een dekkingsgat: niemand heeft dienst. Een waarschuwing die naar dat rooster escaleert, roept dan niemand op. Een rooster dat alleen de actieve uren van zijn lagen dekt, heeft alleen binnen die uren gaten. Klik erop en kies **Roosterlagen bewerken** om het te vullen: een overschrijving verandert alleen wie een dienst heeft, en een gat heeft er geen. |
 | De rode lijn | Nu. |
 | De regel onder de naam van een rooster | Wie er nu dienst heeft, of **Nu niemand bereikbaar**. Een rooster buiten zijn [bereikbaarheidsuren](/docs/on-call/schedules#bereikbaarheidsuren) toont **Buiten diensttijd**. |
 

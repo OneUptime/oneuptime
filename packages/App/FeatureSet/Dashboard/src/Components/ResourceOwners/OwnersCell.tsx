@@ -2,6 +2,7 @@ import React, { FunctionComponent, ReactElement } from "react";
 import Tooltip from "Common/UI/Components/Tooltip/Tooltip";
 import PeopleAvatar from "Common/UI/Components/PeoplePicker/PeopleAvatar";
 import { PeoplePickerKind } from "Common/UI/Components/PeoplePicker/PeoplePickerTypes";
+import InlineValueSkeleton from "Common/UI/Components/Skeleton/InlineValueSkeleton";
 import {
   OwnerAvatarItem,
   ResourceOwnerEntry,
@@ -11,6 +12,7 @@ import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 import { TABLE_VALUE_LOADING_ATTRIBUTE } from "Common/UI/Components/Table/TableFoldedValues";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 export interface ComponentProps {
   owners: Array<ResourceOwnerEntry> | undefined;
@@ -82,16 +84,18 @@ const OwnersCell: FunctionComponent<ComponentProps> = (
 
   if (props.isLoading && !props.owners) {
     /*
+     * As wide as one owner. A table holds each value at the width it
+     * measured, so "Loading...", wider than the column's name, kept the
+     * column too wide with the owners in it, and every column beside it
+     * moved at the next measuring (#22201).
+     *
      * Marked as on its way: folded under a row's title (TableFit), it
      * draws no line of its own until the owners are in.
      */
     return (
-      <p
-        className="text-gray-500"
-        {...{ [TABLE_VALUE_LOADING_ATTRIBUTE]: "true" }}
-      >
-        {translator.translateText("Loading...")}
-      </p>
+      <div {...{ [TABLE_VALUE_LOADING_ATTRIBUTE]: "true" }}>
+        <InlineValueSkeleton widthClassName="w-6" />
+      </div>
     );
   }
 
@@ -159,7 +163,7 @@ const OwnersCell: FunctionComponent<ComponentProps> = (
                 })
                 .join(", ")}
             >
-              +{hiddenOwners.length}
+              +{formatReaderNumber(hiddenOwners.length)}
             </div>
           </Tooltip>
         </div>

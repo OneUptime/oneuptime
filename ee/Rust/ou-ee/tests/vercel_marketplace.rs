@@ -641,7 +641,10 @@ async fn a_team_that_installs_is_kept_with_its_token_and_who_to_contact() -> Tes
     }
     let token = kept["accessToken"].as_str().ok_or("a token")?;
     assert_ne!(token, ACCESS_TOKEN, "encrypted at rest");
-    assert_eq!(ou_crypto::decrypt(token, SECRET)?, ACCESS_TOKEN);
+    assert_eq!(
+        ou_crypto::decrypt_strict(token, SECRET).ok_or("not encrypted with this secret")?,
+        ACCESS_TOKEN
+    );
 
     // Vercel brings it up to date: what it leaves out is cleared.
     let path = format!("installations/{INSTALLATION}");
@@ -651,7 +654,10 @@ async fn a_team_that_installs_is_kept_with_its_token_and_who_to_contact() -> Tes
     assert_eq!(status, StatusCode::NO_CONTENT);
     let kept = cloud.installation().await?;
     let token = kept["accessToken"].as_str().ok_or("a token")?;
-    assert_eq!(ou_crypto::decrypt(token, SECRET)?, "a-new-token");
+    assert_eq!(
+        ou_crypto::decrypt_strict(token, SECRET).ok_or("not encrypted with this secret")?,
+        "a-new-token"
+    );
     assert_eq!(kept["scopes"], json!([]));
     assert_eq!(kept["acceptedPolicies"], json!({}));
     for cleared in ["accountName", "accountUrl", "contactEmail", "contactName"] {

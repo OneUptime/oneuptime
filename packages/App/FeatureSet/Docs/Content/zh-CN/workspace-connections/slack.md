@@ -163,7 +163,7 @@ SLO 的规则会发布其错误预算策略的变化：在 SLO 进入某个级�
 
 | 更新 | 频道收到的内容 |
 | --- | --- |
-| **当前值班人员** | 上面这一行，每次交接时发布；值班人员在其轮值期间加入项目时也会发布："📞 Ivy has joined the project and is now on call for Payments until tomorrow at 5:50 PM, then @bob." |
+| **当前值班人员** | 上面这一行，每次交接时发布；值班人员在其轮值期间加入项目时也会发布："📞 Ivy has joined the project and is now on call for Payments until tomorrow at 5:50 PM, then @bob." 当覆盖开始而代班人尚未加入项目时也会发布，因为此时不在岗的人仍在值班："📞 @ana is still on call for Payments until tomorrow at 5:50 PM. Ivy was to cover for @ana until tomorrow at 9:00 AM, but hasn't joined the project yet." |
 | **下一位值班人员** | 下次交接时由谁接班以及何时接班：附在那一行末尾，或者对于不发布当前值班人员的规则，单独发布一行。如果下一位尚未加入项目，则无人接班，这一行会说明原因："📞 @ana is now on call for Payments until tomorrow at 5:50 PM, then nobody: Ivy is next but hasn't joined the project yet." |
 | **无人值班** | 排班中无人值班，到达它的警报不会呼叫任何人："⚠️ Nobody is on call for Payments until tomorrow at 5:50 PM, when @bob takes over." 尚未加入项目之人的轮值也是如此，因为在此人加入之前，没有任何内容会呼叫此人："⚠️ Nobody is paged for Payments through schedule Primary until tomorrow at 5:50 PM, when @bob takes over: Ivy is on call but hasn't joined the project yet." |
 | **用户覆盖** | 添加、更改或撤销的覆盖：谁不在岗，谁代班。 |

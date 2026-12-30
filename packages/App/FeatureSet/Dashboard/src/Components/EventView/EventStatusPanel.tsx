@@ -9,6 +9,7 @@ import MoreMenuItem from "Common/UI/Components/MoreMenu/MoreMenuItem";
 import MoreMenuSection from "Common/UI/Components/MoreMenu/MoreMenuSection";
 import Pill from "Common/UI/Components/Pill/Pill";
 import Tooltip from "Common/UI/Components/Tooltip/Tooltip";
+import { PAGE_TOP_HEIGHT_VARIABLE } from "Common/UI/Utils/PageTop";
 import { PermissionGateResult } from "Common/UI/Utils/PermissionGate";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslateValue from "Common/UI/Utils/Translation";
@@ -228,35 +229,32 @@ const EventStatusPanel: FunctionComponent<ComponentProps> = (
 ): ReactElement => {
   const { translateString } = useTranslateValue();
   const translator: Translator = useTranslator();
-  const panelRef: React.RefObject<HTMLElement> = useRef<HTMLElement>(null);
+  const panelMarkRef: React.RefObject<HTMLSpanElement> =
+    useRef<HTMLSpanElement>(null);
   const [isStickyBarVisible, setIsStickyBarVisible] = useState<boolean>(false);
 
   /*
-   * Observe the status panel card: once the responder scrolls past it into the
-   * timeline or telemetry below, reveal a compact sticky command bar right
-   * under the app header so key triage actions stay 1 click away.
+   * Once the responder has scrolled past this card into the timeline or the
+   * telemetry below, a slim bar right under the top bar keeps the buttons of
+   * the triage one click away. Past it means its foot has gone behind what
+   * covers the top of the window: the mark (panelMarkRef) is as tall as the
+   * card and stands that much higher, so it leaves the window at that moment,
+   * and the browser says so. No height is read here - one read as the page
+   * opened was wrong as soon as a banner came or went above the page - and
+   * once the slim bar is there the mark counts it too, so the bar goes when
+   * the card would show under it again. A mark at the foot alone is not
+   * enough: the browser tells what comes and goes, and on a phone, where the
+   * foot is still below the window as the page opens, a jump to the end of
+   * the page takes it past the window untold.
    */
   useEffect(() => {
     if (
       props.isStickyCommandBarDisabled ||
       typeof IntersectionObserver === "undefined" ||
-      !panelRef.current
+      !panelMarkRef.current
     ) {
       setIsStickyBarVisible(false);
       return undefined;
-    }
-
-    let headerHeight: number = 0;
-
-    if (typeof window !== "undefined" && typeof document !== "undefined") {
-      const rawHeight: string = window
-        .getComputedStyle(document.documentElement)
-        .getPropertyValue("--app-header-height");
-      const parsedHeight: number = Number.parseFloat(rawHeight);
-
-      if (Number.isFinite(parsedHeight) && parsedHeight > 0) {
-        headerHeight = parsedHeight;
-      }
     }
 
     const observer: IntersectionObserver = new IntersectionObserver(
@@ -268,18 +266,14 @@ const EventStatusPanel: FunctionComponent<ComponentProps> = (
           return;
         }
 
-        const isScrolledPast: boolean =
-          !entry.isIntersecting && entry.boundingClientRect.top <= headerHeight;
-
-        setIsStickyBarVisible(isScrolledPast);
-      },
-      {
-        rootMargin: `-${headerHeight}px 0px 0px 0px`,
-        threshold: 0,
+        // Out of the window at its top, not still to come below it.
+        setIsStickyBarVisible(
+          !entry.isIntersecting && entry.boundingClientRect.top < 0,
+        );
       },
     );
 
-    observer.observe(panelRef.current);
+    observer.observe(panelMarkRef.current);
 
     return () => {
       observer.disconnect();
@@ -754,13 +748,21 @@ const EventStatusPanel: FunctionComponent<ComponentProps> = (
   return (
     <>
       <section
-        ref={panelRef}
         className={EVENT_HEADER_CLASS_NAME}
         data-testid={EVENT_HEADER_TEST_IDS.header}
         data-actions-beside-from={
           besideWidthRem === null ? "never" : `${besideWidthRem}rem`
         }
       >
+        {/* As tall as the card, and as much higher as the window is covered. */}
+        <span
+          ref={panelMarkRef}
+          aria-hidden="true"
+          data-testid={EVENT_HEADER_TEST_IDS.scrollMark}
+          className="pointer-events-none absolute start-0 h-full w-px"
+          style={{ top: `calc(-1 * var(${PAGE_TOP_HEIGHT_VARIABLE}, 0px))` }}
+        />
+
         <div className={EVENT_HEADER_TOP_SECTION_CLASS_NAME}>
           <div className={topRow.row} data-testid={EVENT_HEADER_TEST_IDS.top}>
             <div

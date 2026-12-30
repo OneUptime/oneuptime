@@ -145,6 +145,7 @@ import {
 } from "../../../Types/Monitor/Recommendation/MonitorRecommendationTypes";
 import MonitorRecommendationCoverageApi from "../../../../App/FeatureSet/Dashboard/src/Components/Recommendations/MonitorRecommendationCoverageApi";
 import { serveCoverageFrom } from "../../App/Dashboard/MonitorCoverageServer";
+import "../../App/Dashboard/RecommendationsPageLoaded";
 import type { SpyInstance } from "jest-mock";
 
 const APP_ID: string = "0193c0de-1111-4aaa-8bbb-000000000001";

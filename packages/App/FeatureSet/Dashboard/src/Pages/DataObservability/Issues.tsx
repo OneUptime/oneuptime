@@ -115,7 +115,16 @@ enum IssuesView {
 const BULK_HEADER_CLASS_NAME: string =
   "-mx-3 flex min-h-[2.75rem] items-center gap-3 border-b border-gray-100 px-3 py-1.5";
 
-const PICKER_CLASS_NAME: string = "sm:min-w-[11rem] sm:flex-1 xl:max-w-[16rem]";
+/*
+ * The three pickers. From xl up they share the alert buttons' line, 11 to
+ * 16rem each, and go under the buttons where a language's words leave them
+ * less. Their row asks for that room: a row that may shrink to nothing always
+ * fits the line, and lay over the last button.
+ */
+const PICKERS_CLASS_NAME: string =
+  "flex min-w-0 flex-col gap-2 sm:flex-row sm:flex-wrap xl:min-w-[34rem] xl:max-w-[49rem] xl:flex-1 xl:flex-nowrap";
+
+const PICKER_CLASS_NAME: string = "sm:min-w-[11rem] sm:flex-1";
 
 // What is on screen, and what was asked for to get it.
 interface ShownIssues {
@@ -549,7 +558,7 @@ const DataObservabilityIssuesPage: FunctionComponent<
                 }}
                 className="flex-wrap xl:flex-shrink-0 xl:flex-nowrap"
               />
-              <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:flex-wrap xl:flex-1 xl:flex-nowrap xl:justify-end">
+              <div className={PICKERS_CLASS_NAME}>
                 {renderPicker({
                   options: kindOptions,
                   picked: filter.kind,

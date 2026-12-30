@@ -280,7 +280,7 @@ async function trailOf(page: Page): Promise<Array<string>> {
 
 // The desktop menu, whatever the reader's language calls it.
 function desktopMenu(page: Page): Locator {
-  return page.locator("aside[role='navigation']");
+  return page.locator("[data-testid='side-menu']");
 }
 
 function litEntry(page: Page): Locator {

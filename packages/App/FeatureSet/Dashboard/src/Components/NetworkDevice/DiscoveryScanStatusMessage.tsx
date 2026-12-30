@@ -8,6 +8,7 @@ import React, {
 } from "react";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { wordDiscoveryScanMessage } from "Common/Utils/NetworkDiscovery/DiscoveryScanMessage";
 
 /*
  * The scan's status message, beneath its identity on the Discovery Scans
@@ -89,6 +90,7 @@ export function readMessageBoxMetrics(element: HTMLElement): MessageBoxMetrics {
 }
 
 export interface ComponentProps {
+  // As the probe or the server wrote it, in English (wordDiscoveryScanMessage).
   message: string;
   /*
    * Names the scan in the toggle's accessible name. Every row has a toggle
@@ -102,6 +104,7 @@ const DiscoveryScanStatusMessage: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement | null => {
   const translator: Translator = useTranslator();
+  const message: string = wordDiscoveryScanMessage(props.message, translator);
   const messageId: string = useId();
   const messageRef: React.RefObject<HTMLParagraphElement> =
     useRef<HTMLParagraphElement>(null);
@@ -159,9 +162,9 @@ const DiscoveryScanStatusMessage: FunctionComponent<ComponentProps> = (
     return () => {
       observer.disconnect();
     };
-  }, [props.message, isExpanded]);
+  }, [message, isExpanded]);
 
-  if (!props.message.trim()) {
+  if (!message.trim()) {
     return null;
   }
 
@@ -177,8 +180,7 @@ const DiscoveryScanStatusMessage: FunctionComponent<ComponentProps> = (
         id={messageId}
         className={`break-words text-xs leading-5 text-gray-600 ${isExpanded ? "" : "line-clamp-2"}`}
       >
-        {/* What the server says itself has a translation; a probe's words have none. */}
-        {translator.translateText(props.message) || props.message}
+        {message}
       </p>
       {isTruncatable && (
         <button

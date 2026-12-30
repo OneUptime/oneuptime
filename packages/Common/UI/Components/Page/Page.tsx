@@ -14,15 +14,15 @@ import { getNumberedRecordName } from "../../../Utils/Project/RecordNumber";
 import useTranslateValue from "../../Utils/Translation";
 import GlossaryTerm from "../../../Types/Docs/GlossaryTerm";
 import DefinedTerm from "../Glossary/LazyDefinedTerm";
-import { getProductName } from "../../Utils/ProductBranding";
+import {
+  getOwnersDocumentTitleText,
+  getTrailDocumentTitle,
+  showDocumentTitle,
+} from "../../Utils/DocumentTitle";
 import { publishPageTrail } from "../../Utils/PageTrail";
 import { setRecordOnPage } from "../../Utils/RecordOnPage";
 import PageTrailEndContext from "./PageTrailEnd";
-import {
-  getCrumbTitle,
-  getRecordCrumbName,
-  getRecordOfTrail,
-} from "./RecordNameInTrail";
+import { getRecordOfTrail } from "./RecordNameInTrail";
 import { PAGE_RECORD_TITLE_SENTENCE } from "./PageRecordTitle";
 import React, {
   FunctionComponent,
@@ -122,11 +122,11 @@ export interface ComponentProps {
    */
   recordTitle?: PageRecordTitle | undefined;
   /*
-   * Whose page this is, first in the browser tab: "OneUptime | Incidents",
-   * the product's name (ProductBranding), unless the front end is someone
-   * else's. A status page is its owner's: its tab reads "Acme Status |
-   * Incidents", never OneUptime's name, and a page of it with no title of
-   * its own (its Overview) reads "Acme Status" alone (#7467).
+   * Whose page this is, where it is not the installation's own. A status
+   * page is its owner's: its tab begins with its name, "Acme Status |
+   * Incidents", and never says OneUptime's, and a page of it with no title
+   * of its own (its Overview) reads "Acme Status" alone (#7467). Every
+   * other page's tab begins with what is open (Utils/DocumentTitle).
    */
   documentTitleName?: string | undefined;
 }
@@ -274,6 +274,11 @@ const Page: FunctionComponent<ComponentProps> = (
       ? props.recordTitle
       : null;
 
+  // What that record is, in the reader's words: "Cloud Environment".
+  const recordKind: string | undefined = recordTitle?.isTitleTranslated
+    ? recordTitle.title
+    : translateString(recordTitle?.title);
+
   // A trail the page inside handed up (usePageBreadcrumbLinks), while it has one.
   const [innerBreadcrumbLinks, setInnerBreadcrumbLinks] =
     useState<Array<Link> | null>(null);
@@ -281,67 +286,51 @@ const Page: FunctionComponent<ComponentProps> = (
   const breadcrumbLinks: Array<Link> | undefined =
     innerBreadcrumbLinks || props.breadcrumbLinks;
 
+  /*
+   * One page view for a page opened. A trail is a new array whenever it is
+   * drawn anew, and once more when the record's name is read: the same page,
+   * which counted twice. Another record's page is another view, though its
+   * trail has the same titles, so the address the trail ends at counts too.
+   */
+  const pageViewed: string = (breadcrumbLinks || [])
+    .map((link: Link): string => {
+      return link.title;
+    })
+    .join(" > ");
+  const addressViewed: string | undefined =
+    breadcrumbLinks?.[breadcrumbLinks.length - 1]?.to.toString();
+
   useEffect(() => {
-    if (breadcrumbLinks && breadcrumbLinks.length > 0) {
-      Analytics.capture(
-        "Page View: " +
-          breadcrumbLinks
-            .map((link: Link) => {
-              return link.title;
-            })
-            .join(" > ")
-            .toString() || "",
-      );
+    if (pageViewed) {
+      Analytics.capture("Page View: " + pageViewed);
     }
-  }, [breadcrumbLinks]);
+  }, [pageViewed, addressViewed]);
 
   /*
-   * Give each page a unique, descriptive document title (WCAG 2.4.2 Page
-   * Titled). Without this, every page keeps the generic title set once at app
-   * startup (e.g. "OneUptime | Dashboard"), which does not describe the page.
-   * Prefer the breadcrumb trail (most specific page last) and fall back to the
-   * page title.
+   * Every page has a title of its own (WCAG 2.4.2 Page Titled), said from
+   * its trail and beginning with what is open (Utils/DocumentTitle). A page
+   * without a trail is titled by its heading, a record's by its name first.
    */
   useEffect(() => {
-    const breadcrumbTitle: string | undefined =
-      breadcrumbLinks && breadcrumbLinks.length > 0
-        ? breadcrumbLinks
-            .map((link: Link) => {
-              /*
-               * The record's name where the trail has one (Link.recordName),
-               * so a tab says which monitor it is, not "View Monitor" - and
-               * a numbered record's number before it (Link.recordNumber),
-               * so two incidents of one title are two tabs that read
-               * differently. A record's name reads as typed
-               * (Link.isRecordName), and a title in the reader's words
-               * already as given (Link.isTitleTranslated).
-               */
-              const recordCrumbName: string | undefined =
-                getRecordCrumbName(link);
+    const links: Array<Link> = breadcrumbLinks || [];
+    const ownerName: string = (props.documentTitleName || "").trim();
 
-              if (recordCrumbName) {
-                return recordCrumbName;
-              }
-
-              return getCrumbTitle(link, translateString);
-            })
-            .filter((value: string | undefined): value is string => {
-              return Boolean(value);
-            })
-            .join(" - ")
-        : undefined;
-
-    const pageTitle: string | undefined =
-      breadcrumbTitle || recordHeadingText || translatedTitle;
-
-    const documentTitleName: string = (props.documentTitleName || "").trim();
-
-    if (pageTitle) {
-      // The installation's own name when it goes by one (ProductBranding).
-      document.title = `${documentTitleName || getProductName()} | ${pageTitle}`;
-    } else if (documentTitleName) {
-      // A front end's page with no title of its own: whose page it is.
-      document.title = documentTitleName;
+    if (ownerName) {
+      document.title = getOwnersDocumentTitleText({
+        ownerName: ownerName,
+        links: links,
+        title: recordHeadingText || translatedTitle,
+        translateString: translateString,
+      });
+    } else if (links.length > 0) {
+      showDocumentTitle(getTrailDocumentTitle(links, translateString));
+    } else {
+      showDocumentTitle({
+        words: recordTitle
+          ? [recordTitle.name, recordKind || ""]
+          : [recordHeadingText || translatedTitle || ""],
+        isInProject: false,
+      });
     }
 
     // What names this page from outside it: Give Feedback's "this page (SLOs)".
@@ -366,9 +355,6 @@ const Page: FunctionComponent<ComponentProps> = (
     recordHeading || recordTitle || getRecordOfTrail(breadcrumbLinks);
   const recordName: string | undefined = record?.name;
   const recordNumber: string | undefined = record?.number;
-  const recordKind: string | undefined = recordTitle?.isTitleTranslated
-    ? recordTitle.title
-    : translateString(recordTitle?.title);
 
   useEffect(() => {
     const title: HTMLElement | null = titleRef.current || headerRef.current;

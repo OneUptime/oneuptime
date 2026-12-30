@@ -507,6 +507,9 @@ impl PgOnCallStore {
         rows.into_iter().map(ScheduleRow::into_record).collect()
     }
 
+    /// The user overrides that `filter` finds for `id`, the first to start first. Each says
+    /// whether its cover is no member of the project: only invited, or gone. Whoever has left since
+    /// an override ended did cover it, and stays its cover.
     pub(super) async fn overrides(
         &self,
         filter: &str,
@@ -517,7 +520,13 @@ impl PgOnCallStore {
                    'overrideUserId', o."overrideUserId", 'routeAlertsToUserId', o."routeAlertsToUserId",
                    'onCallDutyPolicyId', o."onCallDutyPolicyId",
                    'onCallDutyPolicyScheduleId', o."onCallDutyPolicyScheduleId",
-                   'startsAt', o."startsAt", 'endsAt', o."endsAt")
+                   'startsAt', o."startsAt", 'endsAt', o."endsAt",
+                   'coverIsNoMember', COALESCE(
+                       (SELECT NOT bool_or(COALESCE(m."hasAcceptedInvitation", FALSE))
+                        FROM "TeamMember" m
+                        WHERE m."projectId" = o."projectId" AND m."userId" = o."routeAlertsToUserId"
+                        AND m."deletedAt" IS NULL),
+                       o."routeAlertsToUserId" IS NOT NULL AND o."endsAt" > now()))
                FROM "OnCallDutyPolicyUserOverride" o WHERE {filter} AND o."deletedAt" IS NULL
                ORDER BY o."startsAt", o."createdAt", o."_id""#
         );
@@ -534,6 +543,7 @@ impl PgOnCallStore {
                     on_call_duty_policy_schedule_id: row.on_call_duty_policy_schedule_id,
                     starts_at: row.starts_at,
                     ends_at: row.ends_at,
+                    cover_is_no_member: row.cover_is_no_member,
                 },
             })
             .collect())

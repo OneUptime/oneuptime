@@ -17,6 +17,7 @@ import TraceRecordingRuleSourceEditor from "./TraceRecordingRuleSourceEditor";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 export interface ComponentProps {
   value: TraceRecordingRuleDefinition | undefined;
@@ -124,7 +125,8 @@ const TraceRecordingRuleDefinitionEditor: FunctionComponent<ComponentProps> = (
             className="shrink-0 whitespace-nowrap text-xs font-medium text-gray-500"
             data-testid="trace-recording-rule-source-count"
           >
-            {definition.sources.length} / {TRACE_RECORDING_RULE_MAX_SOURCES}
+            {formatReaderNumber(definition.sources.length)} /{" "}
+            {formatReaderNumber(TRACE_RECORDING_RULE_MAX_SOURCES)}
           </span>
         </div>
 

@@ -80,6 +80,12 @@ test("on-call roster, coverage, pages, policies and calendar stay in the selecte
   await expect(page.getByTestId("coverage-summary")).toContainText(
     "1 of 2 schedules covered",
   );
+  // Who is next, and from when until when (#22204).
+  const next = page.getByTestId("roster-next-schedule-1");
+  await expect(
+    next.getByText("Next: Priya Shah", { exact: true }),
+  ).toBeVisible();
+  await expect(next.getByText(/\d.* → .*\d/)).toBeVisible();
   await capture(page, "oncall-roster", testInfo);
   await page.getByRole("tab", { name: "Needs cover (1)", exact: true }).click();
   await expect(page.getByTestId("roster-card-schedule-2")).toBeVisible();
@@ -102,8 +108,9 @@ test("on-call roster, coverage, pages, policies and calendar stay in the selecte
   const closePicker = await page
     .getByRole("button", { name: "Close user picker", exact: true })
     .boundingBox();
-  expect(closePicker.width).toBeGreaterThanOrEqual(48);
-  expect(closePicker.height).toBeGreaterThanOrEqual(48);
+  // Whole pixels: as its sheet settles, 48 is at times 47.9999 to the browser.
+  expect(Math.round(closePicker.width)).toBeGreaterThanOrEqual(48);
+  expect(Math.round(closePicker.height)).toBeGreaterThanOrEqual(48);
   expect(closePicker.x + closePicker.width).toBeLessThanOrEqual(
     page.viewportSize().width - 12,
   );

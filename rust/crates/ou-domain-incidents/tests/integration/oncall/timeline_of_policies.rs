@@ -71,6 +71,7 @@ impl World {
             on_call_duty_policy_schedule_id: None,
             starts_at: first() + Duration::hours(from),
             ends_at: first() + Duration::hours(to),
+            cover_is_no_member: false,
         })
         .await
     }
@@ -90,6 +91,7 @@ impl World {
             on_call_duty_policy_schedule_id: Some(schedule.to_string()),
             starts_at: first() + Duration::hours(from),
             ends_at: first() + Duration::hours(to),
+            cover_is_no_member: false,
         })
         .await
     }

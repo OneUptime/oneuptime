@@ -150,7 +150,17 @@ const EVENTS_PLURAL_LABEL: string = translationKey("Events");
  * own, and between 11 and 15rem where it shares the buttons' line.
  */
 const PICKER_CLASS_NAME: string =
-  "sm:w-56 xl:w-auto xl:min-w-[11rem] xl:max-w-[15rem] xl:flex-1";
+  "sm:w-56 xl:w-auto xl:min-w-[11rem] xl:flex-1";
+
+/*
+ * The row of them asks for the room they need on that line - a device's page
+ * has one, every other two - and goes under the buttons where a language's
+ * words leave it less: a row that may shrink to nothing always fits the line,
+ * and lies over the last button.
+ */
+const ONE_PICKER_ROW_CLASS_NAME: string = "xl:min-w-[11rem] xl:max-w-[15rem]";
+const TWO_PICKERS_ROW_CLASS_NAME: string =
+  "xl:min-w-[22.5rem] xl:max-w-[30.5rem]";
 
 // A link drawn as the page's plain buttons are.
 const OPEN_LOGS_LINK_CLASS_NAME: string =
@@ -742,7 +752,13 @@ const NetworkEventsView: FunctionComponent<ComponentProps> = (
                   }}
                   className="flex-wrap xl:flex-shrink-0 xl:flex-nowrap"
                 />
-                <div className="flex min-w-0 flex-col gap-2 sm:flex-row xl:flex-1 xl:justify-end">
+                <div
+                  className={`flex min-w-0 flex-col gap-2 sm:flex-row xl:flex-1 ${
+                    isDevice
+                      ? ONE_PICKER_ROW_CLASS_NAME
+                      : TWO_PICKERS_ROW_CLASS_NAME
+                  }`}
+                >
                   <div className={PICKER_CLASS_NAME}>
                     <Dropdown
                       options={eventOptions}

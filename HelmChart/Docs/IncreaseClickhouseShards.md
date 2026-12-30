@@ -12,7 +12,7 @@ telemetry across more nodes.
 > then follow this guide.
 
 > **The one fact that drives this whole runbook:** adding a shard is **online**
-> and the app picks it up automatically — but **existing data is NOT moved onto
+> and the app picks it up within a minute — but **existing data is NOT moved onto
 > the new shard.** ClickHouse only routes _new_ inserts across the enlarged shard
 > set; historical rows stay where they are. Plan for that (see
 > [Existing data does not rebalance](#existing-data-does-not-rebalance)).

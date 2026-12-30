@@ -46,6 +46,7 @@ import React, {
   useMemo,
   useState,
 } from "react";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 /*
  * PROJECT SETTINGS > BASIC > MEMBER ONBOARDING (issue #11797).
@@ -731,8 +732,8 @@ const MemberOnboardingSettings: FunctionComponent = (): ReactElement => {
                 )}
               </span>
               <span>
-                {markdownDraft.length} /{" "}
-                {MEMBER_ONBOARDING_INSTRUCTIONS_MAX_LENGTH}
+                {formatReaderNumber(markdownDraft.length)} /{" "}
+                {formatReaderNumber(MEMBER_ONBOARDING_INSTRUCTIONS_MAX_LENGTH)}
               </span>
             </div>
           </div>

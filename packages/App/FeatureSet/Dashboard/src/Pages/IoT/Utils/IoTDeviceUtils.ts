@@ -1,4 +1,5 @@
 import IoTDeviceModel from "Common/Models/DatabaseModels/IoTDevice";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
 import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
@@ -27,12 +28,17 @@ export const METRIC_STALE_MS: number = 15 * 60 * 1000;
 
 export type IoTDeviceKind = "Device" | "Sensor" | "Gateway";
 
+/*
+ * A size and a share in the reader's digits, decimal sign and percent sign
+ * ("1,5 GiB", "۸۵٫۴٪"; #22160) with the decimals toFixed wrote, so English
+ * reads exactly as it always has.
+ */
 export function formatBytes(bytes: number | null | undefined): string {
   if (bytes === null || bytes === undefined || !Number.isFinite(bytes)) {
     return EMPTY_VALUE_MARK;
   }
   if (bytes < 1024) {
-    return `${Math.round(bytes)}\u00A0B`;
+    return `${formatReaderFigure(Math.round(bytes), { decimals: 0 })}\u00A0B`;
   }
   const units: Array<string> = ["KiB", "MiB", "GiB", "TiB", "PiB"];
   let value: number = bytes / 1024;
@@ -41,14 +47,31 @@ export function formatBytes(bytes: number | null | undefined): string {
     value /= 1024;
     idx++;
   }
-  return `${value.toFixed(value >= 100 ? 0 : 1)}\u00A0${units[idx]}`;
+  return `${formatReaderFigure(value, {
+    decimals: value >= 100 ? 0 : 1,
+  })}\u00A0${units[idx]}`;
 }
 
 export function formatPercent(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) {
     return EMPTY_VALUE_MARK;
   }
-  return `${value.toFixed(1)}%`;
+  return formatReaderFigure(value, { decimals: 1, isPercent: true });
+}
+
+// A radio's strength, a whole number: "-72 dBm".
+export function formatSignalStrength(dbm: number | null | undefined): string {
+  if (dbm === null || dbm === undefined || !Number.isFinite(dbm)) {
+    return EMPTY_VALUE_MARK;
+  }
+  return `${formatReaderFigure(dbm, { decimals: 0 })}\u00A0dBm`;
+}
+
+export function formatTemperature(celsius: number | null | undefined): string {
+  if (celsius === null || celsius === undefined || !Number.isFinite(celsius)) {
+    return EMPTY_VALUE_MARK;
+  }
+  return `${formatReaderFigure(celsius, { decimals: 1 })}\u00A0°C`;
 }
 
 /*
@@ -201,6 +224,8 @@ export default {
   METRIC_STALE_MS,
   formatBytes,
   formatPercent,
+  formatSignalStrength,
+  formatTemperature,
   formatUptime,
   formatBytesForChart,
   routeParamFromExternalId,

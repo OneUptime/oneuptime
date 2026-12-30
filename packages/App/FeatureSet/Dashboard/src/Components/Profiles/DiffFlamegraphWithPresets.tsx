@@ -16,6 +16,7 @@ import IconProp from "Common/Types/Icon/IconProp";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
 
 export interface DiffFlamegraphWithPresetsProps {
   serviceIds?: Array<ObjectID> | undefined;
@@ -486,9 +487,19 @@ const DiffFlamegraphWithPresets: FunctionComponent<
                             className="text-sm font-mono text-gray-700"
                             data-testid="profile-function-share-change"
                           >
-                            <bdi>{row.baselineSharePercent.toFixed(1)}%</bdi>{" "}
+                            <bdi>
+                              {formatReaderFigure(row.baselineSharePercent, {
+                                decimals: 1,
+                                isPercent: true,
+                              })}
+                            </bdi>{" "}
                             <DirectionArrow className="text-gray-400" />{" "}
-                            <bdi>{row.comparisonSharePercent.toFixed(1)}%</bdi>
+                            <bdi>
+                              {formatReaderFigure(row.comparisonSharePercent, {
+                                decimals: 1,
+                                isPercent: true,
+                              })}
+                            </bdi>
                           </div>
                           <div
                             className={`text-xs font-medium ${
