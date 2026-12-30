@@ -586,12 +586,14 @@ export const ONE_WORD_RULES: ReadonlyArray<SentenceRule> = [
    * 3,500 times do; the noun der Alarm goes. The verb alarmieren and its
    * Alarmierung (paging) stay, and so does a real alarm the English names
    * (an optic's alarm threshold, the phone's alarm sound, a CloudWatch alarm).
+   * A page to somebody on call is ein Alarm too, so a text about a phone's
+   * critical alerts, which is how a page rings, keeps it.
    */
   {
     language: "de",
     thing: "Alerts",
     english: /\balerts?\b/i,
-    except: /alertmanager|\balarm/i,
+    except: /alertmanager|\balarm|\bcritical alerts?/i,
     word: /Warnung/,
     dropped: /\bAlarm(?!ier)/,
   },
@@ -628,13 +630,13 @@ export const ONE_WORD_RULES: ReadonlyArray<SentenceRule> = [
    * the alert grouping strings of #13428 said (#13441). The verb alarmere
    * (alarmerer, alarmér) and its alarmering (alerting) stay, and so does a
    * real alarm the English names (the phone's alarm sound, a CloudWatch
-   * alarm).
+   * alarm), and a page, in a text about a phone's critical alerts.
    */
   {
     language: "da",
     thing: "Alerts",
     english: /\balerts?\b/i,
-    except: /alertmanager|\balarm/i,
+    except: /alertmanager|\balarm|\bcritical alerts?/i,
     word: /advars(?:el|l)/i,
     dropped: /\balarm(?!ér|er(?:e|er|ede|et|es)\b|ering)/i,
   },

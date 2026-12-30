@@ -302,6 +302,8 @@ describe("the check of the sentences", () => {
     // An English that names an alarm too keeps the German Alarm for it.
     expect(german.except!.test("Alarm sound for critical alerts")).toBe(true);
     expect(german.except!.test("Alertmanager alerts")).toBe(true);
+    // A page is ein Alarm, and a phone rings it as a critical alert.
+    expect(german.except!.test("Pages ring with critical alerts")).toBe(true);
     expect(german.except!.test("Create Alert")).toBe(false);
 
     expect(swedish.dropped.test("Nya aviseringar")).toBe(true);
@@ -345,6 +347,7 @@ describe("the check of the sentences", () => {
     expect(danish.dropped.test("Valgfri alarmering")).toBe(false);
     // An English that names a real alarm too keeps the Danish alarm for it.
     expect(danish.except!.test("Alarm sound for critical alerts")).toBe(true);
+    expect(danish.except!.test("Pages ring with critical alerts")).toBe(true);
     expect(danish.except!.test("Linked Alerts")).toBe(false);
   });
 
