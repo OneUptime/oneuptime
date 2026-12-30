@@ -16,6 +16,7 @@ import RemindersSwitchCopy, {
   REMINDERS_SWITCH_SCOPE_COPY,
   REMINDERS_SWITCH_TEST_ID,
 } from "./RemindersSwitchCopy";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 /*
  * "Reminders", on an incident's, an alert's or a scheduled maintenance
@@ -90,7 +91,9 @@ const ReminderDetails: FunctionComponent<ReminderDetailsProps> = (
           getElement: (): ReactElement => {
             return (
               <span className="tabular-nums">
-                {props.facts.reminderNotificationSentCount || 0}
+                {formatReaderNumber(
+                  props.facts.reminderNotificationSentCount || 0,
+                )}
               </span>
             );
           },

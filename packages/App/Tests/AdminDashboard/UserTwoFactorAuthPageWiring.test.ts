@@ -1022,8 +1022,8 @@ describe("User two factor auth status rendering", () => {
      * tells an operator that resetting will lock the user out until they
      * re-enrol; the label alone does not.
      */
-    expect(authenticationPageSource).toContain(
-      "{status.verifiedTwoFactorAuthMethodCount}",
+    expect(authenticationPageSource).toMatch(
+      /\{formatReaderNumber\(\s*status\.verifiedTwoFactorAuthMethodCount,?\s*\)\}/,
     );
     expect(translationKeysUsedByPage()).toContain(
       "pages.userAuthentication.twoFactorMethodCountLabel",

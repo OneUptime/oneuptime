@@ -75,6 +75,7 @@ import useInvestigationConversation, {
   UseInvestigationConversation,
 } from "./useInvestigationConversation";
 import ErrorSentence from "Common/UI/Components/ErrorMessage/ErrorSentence";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 export interface ComponentProps {
   subjectType: InvestigationConversationSubjectType;
@@ -796,7 +797,7 @@ const InvestigationConversation: FunctionComponent<ComponentProps> = (
           </div>
           {participants.length > 4 ? (
             <span className="ml-1.5 text-xs text-gray-500">
-              +{participants.length - 4}
+              +{formatReaderNumber(participants.length - 4)}
             </span>
           ) : (
             <></>

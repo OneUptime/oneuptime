@@ -38,6 +38,7 @@ import React, {
   ReactNode,
   useId,
 } from "react";
+import { formatReaderNumber } from "../../../Types/DateLanguage";
 
 /*
  * A variable's {{name}}, allowed to wrap after each dot: a long custom field
@@ -192,7 +193,7 @@ const TemplateVariablesList: FunctionComponent<TemplateVariablesListProps> = (
               data-testid="template-variables-count"
               className="rounded-full bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-600"
             >
-              {count}
+              {formatReaderNumber(count)}
             </span>
           ) : null}
         </span>

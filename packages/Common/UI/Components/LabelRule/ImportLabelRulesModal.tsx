@@ -30,6 +30,7 @@ import {
 } from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
 import { getDialogWhatFailed } from "../../Utils/DialogWhatFailed";
+import { formatReaderNumber } from "../../../Types/DateLanguage";
 
 export interface ComponentProps<TBaseModel extends BaseModel> {
   modelType: { new (): TBaseModel };
@@ -409,7 +410,10 @@ const ImportLabelRulesModal: <TBaseModel extends BaseModel>(
                   other: "{{count}} rules · Page {{page}} of {{pages}}",
                 },
                 preview.items.length,
-                { page: page + 1, pages: pageCount },
+                {
+                  page: formatReaderNumber(page + 1),
+                  pages: formatReaderNumber(pageCount),
+                },
               )}
             </span>
             {pageCount > 1 && (

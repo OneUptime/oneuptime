@@ -50,6 +50,7 @@ import Select, {
   OptionsOrGroups,
 } from "react-select";
 import CreatableSelect from "react-select/creatable";
+import { formatReaderNumber } from "../../../Types/DateLanguage";
 
 export type DropdownValue = string | number | boolean;
 
@@ -909,7 +910,7 @@ const Dropdown: FunctionComponent<ComponentProps> = (
           })}
           {hiddenLabelCount > 0 ? (
             <span className="inline-flex items-center rounded-full border border-gray-200 bg-white px-2 py-0.5 text-xs font-medium text-gray-500">
-              +{hiddenLabelCount}
+              +{formatReaderNumber(hiddenLabelCount)}
             </span>
           ) : null}
         </div>

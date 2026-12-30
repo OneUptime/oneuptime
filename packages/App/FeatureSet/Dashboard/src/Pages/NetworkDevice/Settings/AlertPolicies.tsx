@@ -86,6 +86,7 @@ import {
   translationKey,
 } from "Common/UI/Utils/TranslateTemplate";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 const networkAlertPolicyDocumentation: string = `
 An alert policy says once what a whole set of devices is alerted on: which devices, by site, role and label, and what to alert on, with a Network Device monitor template. OneUptime keeps one monitor per matching device as devices are added, moved, relabelled and removed, so the two-hundred-and-first warehouse switch is covered the moment it is discovered.
@@ -827,7 +828,7 @@ const NetworkAlertPoliciesPage: FunctionComponent<
 
               return (
                 <span className="text-sm text-gray-900">
-                  {item.coveredDeviceCount ?? 0}
+                  {formatReaderNumber(item.coveredDeviceCount ?? 0)}
                 </span>
               );
             },

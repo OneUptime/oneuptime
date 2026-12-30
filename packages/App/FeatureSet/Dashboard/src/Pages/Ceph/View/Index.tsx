@@ -53,7 +53,10 @@ import RangeStartAndEndDateTime, {
   RangeStartAndEndDateTimeUtil,
 } from "Common/Types/Time/RangeStartAndEndDateTime";
 import TimeRange from "Common/Types/Time/TimeRange";
-import { formatReaderFigure } from "Common/Types/DateLanguage";
+import {
+  formatReaderFigure,
+  formatReaderNumber,
+} from "Common/Types/DateLanguage";
 import CephResourceUtils, {
   formatPercent,
   getCephShortVersion,
@@ -492,7 +495,7 @@ export const OsdStateCellView: FunctionComponent<{
       className={`rounded-lg p-4 ring-1 ring-inset ${props.cell.className}`}
     >
       <div className="text-2xl font-semibold leading-none">
-        {props.cell.count}
+        {formatReaderNumber(props.cell.count)}
       </div>
       <div className="mt-1 flex text-sm font-medium">
         <WordsWithInfoTooltip
@@ -1397,7 +1400,10 @@ const CephClusterOverview: FunctionComponent<
         const amounts: { used: string; total: string; nearfull: string } = {
           used: CephResourceUtils.formatBytes(capacity.usedBytes),
           total: CephResourceUtils.formatBytes(capacity.totalBytes),
-          nearfull: `${CEPH_CLUSTER_NEARFULL_PERCENT}%`,
+          nearfull: formatReaderFigure(CEPH_CLUSTER_NEARFULL_PERCENT, {
+            decimals: 0,
+            isPercent: true,
+          }),
         };
         if (capacity.daysToNearfull === null) {
           return translator.translateTemplate("{{used}} of {{total}}", amounts);

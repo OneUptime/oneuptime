@@ -10,6 +10,7 @@ import ProjectUtil from "Common/UI/Utils/Project";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { handleAuthenticatedLinkClick } from "Common/UI/Utils/OpenAuthenticatedUrl";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 export interface AttachmentListProps {
   modelId?: string | null;
@@ -187,7 +188,7 @@ const AttachmentList: FunctionComponent<AttachmentListProps> = (
       <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-gray-500">
         <span>{title}</span>
         <span className="rounded-full bg-gray-100 px-2 py-0.5 text-[11px] font-semibold text-gray-600">
-          {attachmentLinks.length}
+          {formatReaderNumber(attachmentLinks.length)}
         </span>
       </div>
       <ul className="space-y-2">{attachmentLinks}</ul>

@@ -55,6 +55,7 @@ import {
 import DeviceDiagnostics from "../NetworkDevice/DeviceDiagnostics";
 import DeviceLatencyTrend from "../NetworkDevice/DeviceLatencyTrend";
 import { canRunDiagnosticsOnNode } from "../NetworkDevice/DeviceDiagnosticsViewModel";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 /*
  * Right-hand detail drawer for a topology device node. Keeps the user on
@@ -563,7 +564,8 @@ const NetworkDeviceDetailPanel: FunctionComponent<ComponentProps> = (
 
         <div>
           <h3 className="text-sm font-semibold text-gray-900">
-            {translateString("Links")} ({attachedEdges.length})
+            {translateString("Links")} (
+            {formatReaderNumber(attachedEdges.length)})
           </h3>
           {attachedEdges.length === 0 ? (
             <div className="mt-2">

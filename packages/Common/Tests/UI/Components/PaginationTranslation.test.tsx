@@ -17,6 +17,7 @@ import {
   within,
 } from "@testing-library/react";
 import i18next from "i18next";
+import { Mock } from "jest-mock";
 import { initReactI18next } from "react-i18next";
 import fs from "fs";
 import path from "path";
@@ -27,6 +28,7 @@ import Pagination, {
 import Table from "../../../UI/Components/Table/Table";
 import Columns from "../../../UI/Components/Table/Types/Columns";
 import FieldType from "../../../UI/Components/Types/FieldType";
+import { followLanguageForDates } from "../../../UI/Utils/DateDisplayLanguage";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 
 /*
@@ -89,10 +91,14 @@ beforeAll(async () => {
     resources: {
       de: { translation: readLocale("de") },
       ja: { translation: readLocale("ja") },
+      fa: { translation: readLocale("fa") },
+      ar: { translation: readLocale("ar") },
       en: { translation: readLocale("en") },
     },
     interpolation: { escapeValue: false },
   });
+  // As every frontend does: the digits of a page are its language's.
+  followLanguageForDates(i18next);
 });
 
 afterEach(async () => {
@@ -281,6 +287,76 @@ describe("the pagination control in Japanese", () => {
     expect(screen.getByTestId("pagination-page-24")).toHaveAccessibleName(
       "24 ページへ移動",
     );
+  });
+});
+
+/*
+ * The page sizes stood in Latin digits beside "۱ تا ۱۰ از ۴۳" (#22216). Arabic
+ * is written in Latin digits throughout, so its sizes stay as they are.
+ */
+describe("the digits of the page sizes", () => {
+  const sizesIn: (language: string) => Promise<{
+    chosen: string | null;
+    offered: Array<string | null>;
+  }> = async (
+    language: string,
+  ): Promise<{ chosen: string | null; offered: Array<string | null> }> => {
+    await act(async (): Promise<void> => {
+      await i18next.changeLanguage(language);
+    });
+    renderPagination({ itemsOnPageOptions: [10, 25, 1000] });
+
+    const chosen: string | null = screen.getByTestId(
+      "pagination-items-on-page-select",
+    ).textContent;
+    fireEvent.keyDown(rowsPerPage(), { key: "ArrowDown" });
+
+    return {
+      chosen: chosen,
+      offered: screen
+        .getAllByRole("option", { hidden: true })
+        .map((option: HTMLElement): string | null => {
+          return option.textContent;
+        }),
+    };
+  };
+
+  test("are Persian on a Persian page, as the counts beside them", async () => {
+    expect(await sizesIn("fa")).toEqual({
+      chosen: "۱۰",
+      offered: ["۱۰", "۲۵", "۱٬۰۰۰"],
+    });
+    expect(screen.getByTestId("pagination-summary")).toHaveTextContent(
+      "۱۱۱-۱۲۰",
+    );
+  });
+
+  test("are Latin on an Arabic page, as its counts are", async () => {
+    expect(await sizesIn("ar")).toEqual({
+      chosen: "10",
+      offered: ["10", "25", "1,000"],
+    });
+  });
+
+  test("are written as English writes a number on an English page", async () => {
+    expect(await sizesIn("en")).toEqual({
+      chosen: "10",
+      offered: ["10", "25", "1,000"],
+    });
+  });
+
+  test("choose the size, not its name", async () => {
+    const onNavigateToPage: Mock<ComponentProps["onNavigateToPage"]> =
+      jest.fn<ComponentProps["onNavigateToPage"]>();
+    await act(async (): Promise<void> => {
+      await i18next.changeLanguage("fa");
+    });
+    renderPagination({ itemsOnPageOptions: [10, 25], onNavigateToPage });
+
+    fireEvent.keyDown(rowsPerPage(), { key: "ArrowDown" });
+    fireEvent.click(screen.getByText("۲۵"));
+
+    expect(onNavigateToPage).toHaveBeenLastCalledWith(1, 25);
   });
 });
 

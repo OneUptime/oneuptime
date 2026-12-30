@@ -146,6 +146,7 @@ import SessionReplayIdentityNudge, {
   shouldShowIdentityNudge,
 } from "./SessionReplayIdentityNudge";
 import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 export {
   buildSessionReplayListFilters,
   EMPTY_ADVANCED_FILTERS,
@@ -1456,7 +1457,7 @@ function getSessionReplayCells(
                 className="ml-1 flex-none text-gray-500"
                 data-testid="session-row-routes-more"
               >
-                +{trail.hiddenCount}
+                +{formatReaderNumber(trail.hiddenCount)}
               </span>
             )}
           </div>
