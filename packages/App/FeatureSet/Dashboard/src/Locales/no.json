@@ -71020,7 +71020,7 @@
   "{{cover}} is not a member of the project, so the pages still go to {{name}}.": "{{cover}} er ikke medlem av prosjektet, så varslingene går fortsatt til {{name}}.",
   "Accepted by {{name}}.": "Godtatt av {{name}}.",
   "Error occurred while paging the people this page names.": "Det oppsto en feil under oppkallet av personene som dette oppkallet nevner.",
-  "Execution stopped because the on-call duty policy was deleted.": "Utførelse stoppet fordi vaktpolicyen ble slettet.",
+  "Execution stopped because the on-call policy was deleted.": "Utførelse stoppet fordi vaktpolicyen ble slettet.",
   "It did not answer in time.": "Det kom ikke svar i tide.",
   "It is not known whether this arrived.": "Det er ikke kjent om dette kom frem.",
   "It is not known whether this arrived. OneUptime sends it again until the page is answered.": "Det er ikke kjent om dette kom frem. OneUptime sender det på nytt til oppkallet er besvart.",

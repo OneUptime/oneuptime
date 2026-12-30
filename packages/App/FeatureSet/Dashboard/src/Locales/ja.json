@@ -71020,7 +71020,7 @@
   "{{cover}} is not a member of the project, so the pages still go to {{name}}.": "{{cover}} はプロジェクトのメンバーではないため、引き続き {{name}} が呼び出されます。",
   "Accepted by {{name}}.": "{{name}} が受け付けました。",
   "Error occurred while paging the people this page names.": "この呼び出しで指定された人を呼び出す際にエラーが発生しました。",
-  "Execution stopped because the on-call duty policy was deleted.": "オンコールポリシーが削除されたため、実行は停止しました。",
+  "Execution stopped because the on-call policy was deleted.": "オンコールポリシーが削除されたため、実行は停止しました。",
   "It did not answer in time.": "時間内に応答がありませんでした。",
   "It is not known whether this arrived.": "これが届いたかどうかは不明です。",
   "It is not known whether this arrived. OneUptime sends it again until the page is answered.": "これが届いたかどうかは不明です。OneUptime は、呼び出しに応答があるまで再送します。",

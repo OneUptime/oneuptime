@@ -71020,7 +71020,7 @@
   "{{cover}} is not a member of the project, so the pages still go to {{name}}.": "{{cover}} 님은 프로젝트 멤버가 아니므로 호출은 계속 {{name}} 님에게 갑니다.",
   "Accepted by {{name}}.": "{{name}}에서 접수했습니다.",
   "Error occurred while paging the people this page names.": "이 호출에 지정된 사람을 호출하는 중 오류가 발생했습니다.",
-  "Execution stopped because the on-call duty policy was deleted.": "온콜 정책이 삭제되어 실행이 중지되었습니다.",
+  "Execution stopped because the on-call policy was deleted.": "온콜 정책이 삭제되어 실행이 중지되었습니다.",
   "It did not answer in time.": "제시간에 응답이 없었습니다.",
   "It is not known whether this arrived.": "이것이 도착했는지 알 수 없습니다.",
   "It is not known whether this arrived. OneUptime sends it again until the page is answered.": "이것이 도착했는지 알 수 없습니다. OneUptime은 호출에 응답할 때까지 다시 보냅니다.",

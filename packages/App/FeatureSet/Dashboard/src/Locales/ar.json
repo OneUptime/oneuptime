@@ -71020,7 +71020,7 @@
   "{{cover}} is not a member of the project, so the pages still go to {{name}}.": "{{cover}} ليس عضوًا في المشروع، لذا تظل الاستدعاءات تصل إلى {{name}}.",
   "Accepted by {{name}}.": "قبِله {{name}}.",
   "Error occurred while paging the people this page names.": "حدث خطأ أثناء استدعاء الأشخاص الذين يحددهم هذا الاستدعاء.",
-  "Execution stopped because the on-call duty policy was deleted.": "توقف التنفيذ لأن سياسة المناوبة حُذفت.",
+  "Execution stopped because the on-call policy was deleted.": "توقف التنفيذ لأن سياسة المناوبة حُذفت.",
   "It did not answer in time.": "لم يصل رد في الوقت المناسب.",
   "It is not known whether this arrived.": "لا يُعرف ما إذا كان هذا قد وصل.",
   "It is not known whether this arrived. OneUptime sends it again until the page is answered.": "لا يُعرف ما إذا كان هذا قد وصل. يعيد OneUptime إرساله حتى يُجاب على الاستدعاء.",

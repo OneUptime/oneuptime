@@ -71020,7 +71020,7 @@
   "{{cover}} is not a member of the project, so the pages still go to {{name}}.": "{{cover}} is not a member of the project, so the pages still go to {{name}}.",
   "Accepted by {{name}}.": "Accepted by {{name}}.",
   "Error occurred while paging the people this page names.": "Error occurred while paging the people this page names.",
-  "Execution stopped because the on-call duty policy was deleted.": "Execution stopped because the on-call duty policy was deleted.",
+  "Execution stopped because the on-call policy was deleted.": "Execution stopped because the on-call policy was deleted.",
   "It did not answer in time.": "It did not answer in time.",
   "It is not known whether this arrived.": "It is not known whether this arrived.",
   "It is not known whether this arrived. OneUptime sends it again until the page is answered.": "It is not known whether this arrived. OneUptime sends it again until the page is answered.",

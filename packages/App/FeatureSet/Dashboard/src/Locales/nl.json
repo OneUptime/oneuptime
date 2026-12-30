@@ -71020,7 +71020,7 @@
   "{{cover}} is not a member of the project, so the pages still go to {{name}}.": "{{cover}} is geen lid van het project, dus de oproepen gaan nog naar {{name}}.",
   "Accepted by {{name}}.": "Geaccepteerd door {{name}}.",
   "Error occurred while paging the people this page names.": "Er is een fout opgetreden bij het oproepen van de personen die deze oproep noemt.",
-  "Execution stopped because the on-call duty policy was deleted.": "Uitvoering gestopt, omdat het bereikbaarheidsbeleid is verwijderd.",
+  "Execution stopped because the on-call policy was deleted.": "Uitvoering gestopt, omdat het bereikbaarheidsbeleid is verwijderd.",
   "It did not answer in time.": "Er kwam niet op tijd antwoord.",
   "It is not known whether this arrived.": "Het is niet bekend of dit is aangekomen.",
   "It is not known whether this arrived. OneUptime sends it again until the page is answered.": "Het is niet bekend of dit is aangekomen. OneUptime verstuurt het opnieuw tot de oproep is beantwoord.",
