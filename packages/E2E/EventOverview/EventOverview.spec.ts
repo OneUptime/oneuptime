@@ -3214,7 +3214,7 @@ test.describe("evidence checked", () => {
     ).toBeVisible();
     await expect(
       alerts.getByRole("link", { name: "Open in Alerts" }),
-    ).toHaveAttribute("href", `${DASHBOARD}/alerts`);
+    ).toHaveAttribute("href", `${DASHBOARD}/alerts?filters=none`);
 
     const exceptions: Locator = await expandEvidence(page, "C8");
     await expectRowsLoaded(exceptions);
