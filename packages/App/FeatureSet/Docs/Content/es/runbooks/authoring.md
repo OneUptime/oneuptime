@@ -159,7 +159,7 @@ fi
 
 Un paso se ejecuta como el usuario `node` (UID 1000) de la imagen, cuya carpeta personal es `/home/node`: monta las claves y el kubeconfig que usan tus pasos en `/home/node/.ssh` y `/home/node/.kube`, legibles para ese usuario. La imagen tiene los comandos básicos de Debian, además de `bash`, `bzip2`, `curl`, `git`, `kubectl`, `node`, `npm`, `npx`, `openssl`, `pgrep`, `pkill`, `ps`, `scp`, `sftp`, `ssh`, `ssh-keygen`, `ssh-keyscan`, `top`, `unzip`, `wget` y `xz`.
 
-Si el Runner elegido está desconectado cuando la ejecución llega a este paso, el paso espera hasta el **tiempo de espera de reclamación** (2 minutos por defecto) y luego falla por tiempo agotado. Añade un agente en **Runbooks → Agentes de runbook** antes de confiar en un paso Bash.
+Si el Runner elegido está desconectado cuando la ejecución llega a este paso, el paso espera hasta el **tiempo de espera de reclamación** (2 minutos por defecto) y luego falla por tiempo agotado. Añade un agente en **Runbooks → Runners** antes de confiar en un paso Bash.
 
 > [!TIP]
 > Mantén las contraseñas y los tokens fuera del script. Guárdalos como [variables de runbook](/docs/runbooks/variables) secretas y escribe `{{global.variables.NAME}}` donde va el valor: el Runner recibe el script con el valor insertado, y la salida del paso muestra `[REDACTED]` en su lugar.

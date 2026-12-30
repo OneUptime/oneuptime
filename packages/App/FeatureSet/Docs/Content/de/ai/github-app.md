@@ -179,7 +179,7 @@ Ein Lauf dieser Art ist in diesem Issue oder Pull Request bereits aktiv. `@oneup
 :::
 
 :::details Sie hat bestätigt und ist dann lange still geworden
-Prüfen Sie, ob der Runner, den das Repository auswählt, unter **Runbooks → Runbook-Agents** online ist. Ein Repository, das keinen auswählt, arbeitet auf einem globalen Runner, und seine Einstellungen in Code zeigen, ob einer verbunden ist. Ohne einen Runner, der online ist, schlägt der Lauf nach 30 Minuten fehl, und der Thread erfährt es.
+Prüfen Sie, ob der Runner, den das Repository auswählt, unter **Runbooks → Runner** online ist. Ein Repository, das keinen auswählt, arbeitet auf einem globalen Runner, und seine Einstellungen in Code zeigen, ob einer verbunden ist. Ohne einen Runner, der online ist, schlägt der Lauf nach 30 Minuten fehl, und der Thread erfährt es.
 :::
 
 :::details Sie sagt, der Pull Request stamme aus einem Fork
@@ -191,5 +191,5 @@ Eine Überarbeitung braucht einen Branch in diesem Repository. Bitten Sie stattd
 :::cards
 - [Code](/docs/ai/ai-agent): Derselbe Agent, in einem Repository gefragt oder aus einer Ausnahme, einem Trace oder einer Untersuchung gestartet.
 - [GitHub-Integration](/docs/self-hosted/github-integration): Die GitHub App auf einer selbst gehosteten Instanz anlegen und konfigurieren.
-- [Runbook-Agents](/docs/runbooks/agents): Der Worker, der jeden Lauf ausführt.
+- [Runner](/docs/runbooks/agents): Der Worker, der jeden Lauf ausführt.
 :::

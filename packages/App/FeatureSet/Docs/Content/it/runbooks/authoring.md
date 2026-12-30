@@ -159,7 +159,7 @@ fi
 
 Un passaggio viene eseguito come l'utente `node` (UID 1000) dell'immagine, la cui cartella home è `/home/node`: monta le chiavi e il kubeconfig usati dai tuoi passaggi in `/home/node/.ssh` e `/home/node/.kube`, leggibili da quell'utente. L'immagine ha i comandi di base di Debian, oltre a `bash`, `bzip2`, `curl`, `git`, `kubectl`, `node`, `npm`, `npx`, `openssl`, `pgrep`, `pkill`, `ps`, `scp`, `sftp`, `ssh`, `ssh-keygen`, `ssh-keyscan`, `top`, `unzip`, `wget` e `xz`.
 
-Se il Runner scelto è offline quando l'esecuzione raggiunge questo passaggio, il passaggio attende fino al **claim timeout** (2 minuti per impostazione predefinita) e poi fallisce per timeout. Aggiungi un agente in **Runbook → Agenti di runbook** prima di contare su un passaggio Bash.
+Se il Runner scelto è offline quando l'esecuzione raggiunge questo passaggio, il passaggio attende fino al **claim timeout** (2 minuti per impostazione predefinita) e poi fallisce per timeout. Aggiungi un agente in **Runbook → Runner** prima di contare su un passaggio Bash.
 
 > [!TIP]
 > Tieni password e token fuori dallo script. Salvali come [variabili di runbook](/docs/runbooks/variables) segrete e scrivi `{{global.variables.NAME}}` dove va il valore: il Runner riceve lo script con il valore inserito, e l'output del passaggio mostra `[REDACTED]` al suo posto.

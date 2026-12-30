@@ -47,7 +47,7 @@ Wat anders is:
 - **Eén image voor elke resource.** `oneuptime/resource-ai-agent` bedient alle dertien soorten resources, en `ONEUPTIME_AI_AGENT_RESOURCE_TYPE` zegt welke een agent bedient. Hij draait naast de collector van de resource als één container extra, of in het cloudaccount dat hij bedient, niet vanuit een Helm-chart.
 - **Schrijftoegang is een omgevingsvariabele.** Pas `ONEUPTIME_AI_ALLOW_WRITES=true` op de agent laat hem überhaupt fixes toepassen, en `ONEUPTIME_AI_WRITE_TARGETS` beperkt welke containers, services, VM's, OSD's, sessies of units ze mogen aanraken. Op een cluster doen de RBAC van de chart en `aiAgent.remediation.namespaces` dit.
 
-Net als de Kubernetes-AI-agent is een resource-AI-agent geen Runner. Hij verschijnt nooit onder Runbooks → Runbook-agenten en wordt nooit gebruikt als Bash- of SSH-host voor runbooks.
+Net als de Kubernetes-AI-agent is een resource-AI-agent geen Runner. Hij verschijnt nooit onder Runbooks → Runners en wordt nooit gebruikt als Bash- of SSH-host voor runbooks.
 
 ## Ondersteunde resources
 

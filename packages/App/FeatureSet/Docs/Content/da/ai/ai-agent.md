@@ -306,7 +306,7 @@ Hvert repositorie vælger den Runner, AI arbejder i det på: på dets side **Ind
 | **Global Runner** | Skriver ændringen og åbner pull requesten uden at bygge eller teste den: dit repositoriums egen CI tjekker ændringen. |
 | En af dine Runnere | Bygger og tester også ændringen, sådan som repositoriets `AGENTS.md` siger, på en vært, du styrer. |
 
-Kun den Runner, et repositorie arbejder på, får dets opgaver og et token til det. OneUptime åbner selv hver opgaves pull request, så det token, en Runner får til et GitHub-repositorie, kun når det ene repositorie og pusher til det, men åbner ingen pull request, og det, den får til et GitLab-repositorie, hvor GitLab lader OneUptime lave det, er et projektadgangstoken lavet til den opgave: det når kun det ene projekt, pusher og kalder intet API, udløber af sig selv senest ved udgangen af den følgende dag i UTC og tilbagekaldes, når opgaven slutter. Et Forgejo-, Gitea- eller Git-repositories token er forbindelsens eget. I et projekt, der slår **Brug globale Runnere** fra under **Runbooks → Runbook-agenter**, skal hvert repositorie bruge en af projektets egne Runnere: den, det vælger, eller projektets standard-Runner. En Runners side viser de repositorier, der arbejder på den.
+Kun den Runner, et repositorie arbejder på, får dets opgaver og et token til det. OneUptime åbner selv hver opgaves pull request, så det token, en Runner får til et GitHub-repositorie, kun når det ene repositorie og pusher til det, men åbner ingen pull request, og det, den får til et GitLab-repositorie, hvor GitLab lader OneUptime lave det, er et projektadgangstoken lavet til den opgave: det når kun det ene projekt, pusher og kalder intet API, udløber af sig selv senest ved udgangen af den følgende dag i UTC og tilbagekaldes, når opgaven slutter. Et Forgejo-, Gitea- eller Git-repositories token er forbindelsens eget. I et projekt, der slår **Brug globale Runnere** fra under **Runbooks → Runnere**, skal hvert repositorie bruge en af projektets egne Runnere: den, det vælger, eller projektets standard-Runner. En Runners side viser de repositorier, der arbejder på den.
 
 ### Kør din egen Runner
 
@@ -315,7 +315,7 @@ Sådan kører du en Runner et andet sted, for eksempel på en maskine tæt på d
 :::steps
 ### Opret Runneren
 
-Opret en Runner under **Runbooks → Runbook-agenter**, og klik på **Vis opsætningsvejledning** i dens række. Kommandoen indeholder Runnerens hemmelige nøgle, som kun en Projektejer, Projektadministrator eller Runbook-administrator kan læse. Den ser sådan ud:
+Opret en Runner under **Runbooks → Runnere**, og klik på **Vis opsætningsvejledning** i dens række. Kommandoen indeholder Runnerens hemmelige nøgle, som kun en Projektejer, Projektadministrator eller Runbook-administrator kan læse. Den ser sådan ud:
 
 ```bash
 docker run --name oneuptime-runner --restart unless-stopped \
@@ -331,7 +331,7 @@ På repositoriets side **Indstillinger** i Kode skal du åbne **Yderligere indst
 
 ### Kontrollér, at den forbinder
 
-Runneren vises som forbundet på siden **Runbooks → Runbook-agenter** inden for et minut eller to. Hvis den ikke gør, så læs containerens log (`docker logs oneuptime-runner`) for en fejl med legitimationsoplysninger eller netværk.
+Runneren vises som forbundet på siden **Runbooks → Runnere** inden for et minut eller to. Hvis den ikke gør, så læs containerens log (`docker logs oneuptime-runner`) for en fejl med legitimationsoplysninger eller netværk.
 :::
 
 Enhver måde at køre containeren på virker (Docker Compose, Kubernetes og så videre), så længe den har disse variabler og kan nå din OneUptime-instans over HTTPS:
@@ -393,5 +393,5 @@ Host selv OneUptime, Runneren og modellen (for eksempel med Ollama), og din kode
 :::cards
 - [GitHub App](/docs/ai/github-app): Bed om en ændring, en revision eller en gennemgang direkte fra GitHub.
 - [AI SRE](/docs/ai/ai-sre): Undersøgelserne, hvis analyser rettelsesopgaver kan forvandle til pull requests.
-- [Runbook-agenter](/docs/runbooks/agents): Workeren, der udfører hver rettelseskørsel.
+- [Runnere](/docs/runbooks/agents): Workeren, der udfører hver rettelseskørsel.
 :::

@@ -144,7 +144,7 @@ Meddelandet börjar med "This step names variables it cannot use, so it was not 
 :::
 
 :::details Ett steg misslyckades för att ingen runbook-agent tog det
-Meddelandet lyder "No runbook agent picked up this step before the wait window expired." Stegets Runner tog inte jobbet inom sin claim timeout. Kontrollera under **Runbooks → Runbook-agenter** att Runnern är **Ansluten** och att **Kör Runbooks** är påslaget. Se [Runbook-agenter](/docs/runbooks/agents#felsökning). Ett steg på en global Runner säger i stället "No global Runner picked up this step before the wait window expired.": kör runbooket igen, höj stegets claim timeout eller välj en av dina egna Runners.
+Meddelandet lyder "No runbook agent picked up this step before the wait window expired." Stegets Runner tog inte jobbet inom sin claim timeout. Kontrollera under **Runbooks → Runners** att Runnern är **Ansluten** och att **Kör Runbooks** är påslaget. Se [Runbook-agenter](/docs/runbooks/agents#felsökning). Ett steg på en global Runner säger i stället "No global Runner picked up this step before the wait window expired.": kör runbooket igen, höj stegets claim timeout eller välj en av dina egna Runners.
 :::
 
 :::details Körningen har väntat i timmar

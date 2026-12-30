@@ -144,7 +144,7 @@ Meddelelsen begynder med "This step names variables it cannot use, so it was not
 :::
 
 :::details Et trin fejlede, fordi ingen runbook-agent tog det
-Meddelelsen lyder "No runbook agent picked up this step before the wait window expired." Trinnets Runner overtog ikke jobbet inden for sin claim timeout. Kontrollér under **Runbooks → Runbook-agenter**, at Runneren er **Forbundet**, og at **Kører runbooks** er slået til. Se [Runbook-agenter](/docs/runbooks/agents#fejlfinding). Et trin på en global Runner melder i stedet "No global Runner picked up this step before the wait window expired.": Kør runbooket igen, hæv trinnets claim timeout, eller vælg en af dine egne Runnere.
+Meddelelsen lyder "No runbook agent picked up this step before the wait window expired." Trinnets Runner overtog ikke jobbet inden for sin claim timeout. Kontrollér under **Runbooks → Runnere**, at Runneren er **Forbundet**, og at **Kører runbooks** er slået til. Se [Runbook-agenter](/docs/runbooks/agents#fejlfinding). Et trin på en global Runner melder i stedet "No global Runner picked up this step before the wait window expired.": Kør runbooket igen, hæv trinnets claim timeout, eller vælg en af dine egne Runnere.
 :::
 
 :::details Kørslen har ventet i timevis

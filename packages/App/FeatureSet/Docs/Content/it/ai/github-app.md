@@ -179,7 +179,7 @@ Un'esecuzione di quel tipo è già attiva su questa issue o pull request. `@oneu
 :::
 
 :::details Ha confermato, poi è rimasta in silenzio a lungo
-Controlla che il Runner scelto dal repository sia online in **Runbook → Agenti di runbook**. Un repository che non ne sceglie nessuno lavora su un Runner globale, e le sue impostazioni in Codice dicono se ce n'è uno collegato. Senza un Runner online, l'esecuzione fallisce dopo 30 minuti e il thread viene avvisato.
+Controlla che il Runner scelto dal repository sia online in **Runbook → Runner**. Un repository che non ne sceglie nessuno lavora su un Runner globale, e le sue impostazioni in Codice dicono se ce n'è uno collegato. Senza un Runner online, l'esecuzione fallisce dopo 30 minuti e il thread viene avvisato.
 :::
 
 :::details Dice che la pull request viene da un fork
@@ -191,5 +191,5 @@ Una revisione ha bisogno di un branch in questo repository. Chiedi invece una re
 :::cards
 - [Codice](/docs/ai/ai-agent): Lo stesso agente, a cui chiedi qualcosa in un repository o avviato da un'eccezione, una traccia o un'indagine.
 - [Integrazione GitHub](/docs/self-hosted/github-integration): Crea e configura la GitHub App su un'istanza self-hosted.
-- [Agenti di runbook](/docs/runbooks/agents): Il worker che svolge ogni esecuzione.
+- [Runner](/docs/runbooks/agents): Il worker che svolge ogni esecuzione.
 :::

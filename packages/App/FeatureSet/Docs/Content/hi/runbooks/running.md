@@ -144,7 +144,7 @@ Runbook का **इस Runbook को चलाएं** स्विच उस�
 :::
 
 :::details कोई चरण इसलिए विफल हुआ क्योंकि किसी Runbook एजेंट ने उसे नहीं उठाया
-संदेश है "No runbook agent picked up this step before the wait window expired." चरण के Runner ने अपने claim timeout के भीतर जॉब क्लेम नहीं किया। **रनबुक → Runbook एजेंट** में जाँचें कि Runner **कनेक्टेड** है और **Runbook चलाता है** चालू है। [Runbook एजेंट](/docs/runbooks/agents#समस्या-निवारण) देखें। ग्लोबल Runner पर चरण इसके बजाय "No global Runner picked up this step before the wait window expired." बताता है: Runbook फिर से चलाएँ, चरण का claim timeout बढ़ाएँ, या अपना कोई Runner चुनें।
+संदेश है "No runbook agent picked up this step before the wait window expired." चरण के Runner ने अपने claim timeout के भीतर जॉब क्लेम नहीं किया। **रनबुक → Runner** में जाँचें कि Runner **कनेक्टेड** है और **Runbook चलाता है** चालू है। [Runbook एजेंट](/docs/runbooks/agents#समस्या-निवारण) देखें। ग्लोबल Runner पर चरण इसके बजाय "No global Runner picked up this step before the wait window expired." बताता है: Runbook फिर से चलाएँ, चरण का claim timeout बढ़ाएँ, या अपना कोई Runner चुनें।
 :::
 
 :::details रन घंटों से प्रतीक्षा कर रहा है

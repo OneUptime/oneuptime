@@ -56,7 +56,7 @@ Of een variabele een geheim is, kan later niet worden gewijzigd. Verwijder haar 
 
 ## Geheime waarden zijn alleen-schrijven
 
-De waarde van een geheim is versleuteld opgeslagen en de API **geeft haar nooit terug**: niet aan het dashboard, niet aan een workflow en niet aan een export. De lijst toont **Geheim** waar een gewone variabele haar waarde toont, en de kolom **Runbook-agenten** zegt welke Runners elk geheim krijgen. Om haar te wijzigen klikt u in haar rij op **Waarde vervangen**: de nieuwe waarde wordt versleuteld, de oude is voorgoed weg, en stappen krijgen de nieuwe bij hun volgende uitvoering.
+De waarde van een geheim is versleuteld opgeslagen en de API **geeft haar nooit terug**: niet aan het dashboard, niet aan een workflow en niet aan een export. De lijst toont **Geheim** waar een gewone variabele haar waarde toont, en de kolom **Runners** zegt welke Runners elk geheim krijgen. Om haar te wijzigen klikt u in haar rij op **Waarde vervangen**: de nieuwe waarde wordt versleuteld, de oude is voorgoed weg, en stappen krijgen de nieuwe bij hun volgende uitvoering.
 
 Wanneer een stap een geheim afdrukt dat hij heeft gekregen, vervangt de Runner het door `[REDACTED]` voordat de uitvoer zijn host verlaat, en OneUptime doet dat nog eens voordat het de uitvoer opslaat. Een regel van een privésleutel, of het token in een kubeconfig, wordt ook verborgen. Naar een geheim van minder dan 4 tekens wordt niet gezocht.
 

@@ -144,7 +144,7 @@ Die Meldung beginnt mit "This step names variables it cannot use, so it was not 
 :::
 
 :::details Ein Schritt ist fehlgeschlagen, weil kein Runbook-Agent ihn übernommen hat
-Die Meldung lautet "No runbook agent picked up this step before the wait window expired." Der Runner des Schritts hat den Job nicht innerhalb seines Übernahme-Timeouts übernommen. Prüfen Sie unter **Runbooks → Runbook-Agents**, dass der Runner **Verbunden** ist und **Führt Runbooks aus** an ist. Siehe [Runbook-Agents](/docs/runbooks/agents#fehlerbehebung). Ein Schritt auf einem globalen Runner meldet stattdessen "No global Runner picked up this step before the wait window expired.": Führen Sie das Runbook erneut aus, erhöhen Sie das Übernahme-Timeout des Schritts, oder wählen Sie einen Ihrer eigenen Runner.
+Die Meldung lautet "No runbook agent picked up this step before the wait window expired." Der Runner des Schritts hat den Job nicht innerhalb seines Übernahme-Timeouts übernommen. Prüfen Sie unter **Runbooks → Runner**, dass der Runner **Verbunden** ist und **Führt Runbooks aus** an ist. Siehe [Runbook-Agents](/docs/runbooks/agents#fehlerbehebung). Ein Schritt auf einem globalen Runner meldet stattdessen "No global Runner picked up this step before the wait window expired.": Führen Sie das Runbook erneut aus, erhöhen Sie das Übernahme-Timeout des Schritts, oder wählen Sie einen Ihrer eigenen Runner.
 :::
 
 :::details Der Lauf wartet seit Stunden

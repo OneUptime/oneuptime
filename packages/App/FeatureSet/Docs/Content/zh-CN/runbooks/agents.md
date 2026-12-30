@@ -53,7 +53,7 @@ Runner 只保存自己的 ID 和密钥。其余一切都随它领取的任务一
 
 ## 全局 Runner
 
-全局 Runner 是 OneUptime 为所有项目运行的 Runner。未选择自己 Runner 的 JavaScript 步骤会在其中一个上运行（除非项目有 [默认 Runner](#项目默认-runner) ），因此你可以在安装任何东西之前就编写它。 **运行手册 → Runbook 代理** 在 **全局 Runner** 下列出它们，位于你自己的 Runner 上方；JavaScript 步骤的 **Runner** 下拉列表会首先提供 **全局 Runner** ，或紧跟在项目默认 Runner 之后提供。 Bash、SSH 或 kubectl 步骤的下拉列表把它灰显在最后，并显示 **仅运行 JavaScript 步骤。** 这些步骤在你自己网络内的 Runner 上运行，绝不会在所有项目共享的 Runner 上运行。
+全局 Runner 是 OneUptime 为所有项目运行的 Runner。未选择自己 Runner 的 JavaScript 步骤会在其中一个上运行（除非项目有 [默认 Runner](#项目默认-runner) ），因此你可以在安装任何东西之前就编写它。 **运行手册 → Runner** 在 **全局 Runner** 下列出它们，位于你自己的 Runner 上方；JavaScript 步骤的 **Runner** 下拉列表会首先提供 **全局 Runner** ，或紧跟在项目默认 Runner 之后提供。 Bash、SSH 或 kubectl 步骤的下拉列表把它灰显在最后，并显示 **仅运行 JavaScript 步骤。** 这些步骤在你自己网络内的 Runner 上运行，绝不会在所有项目共享的 Runner 上运行。
 
 | | 全局 Runner | 你自己的 Runner |
 | --- | --- | --- |
@@ -77,7 +77,7 @@ Runner 只保存自己的 ID 和密钥。其余一切都随它领取的任务一
 
 主管理员可以让某个全局 Runner 完全不参与代码修复：Admin Dashboard 的 **全局 Runner** 页面上 **更多字段** 中的开关 **执行 AI 代码修复** 默认是打开的。关闭后，OneUptime 不再交给该 Runner 任何代码修复，也不交给它任何代码仓库的令牌，因此它只运行 JavaScript 步骤。在 OneUptime Cloud 上，全局 Runner 只在 GitHub 和 GitLab 代码仓库中工作，使用为每个修复创建的令牌：Forgejo、Gitea 或 Git 代码仓库要用其连接自己的令牌访问，因此它的代码修复在你自己的 Runner 上运行；当 GitLab 不允许 OneUptime 创建该令牌时，GitLab 代码仓库的代码修复也是如此。GitLab 只为具有 Maintainer 角色和 `api` 范围的用户的令牌创建这种令牌，并且仅限自管理的 GitLab 或 GitLab.com Premium 或 Ultimate。 为多个租户提供服务、且其代码必须保持隔离的自托管安装，可以用 `GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY=true` 启用同样的规则；单租户安装保持不变。
 
-对于需要访问你的网络的步骤，或者要让步骤留在你掌控的主机上，请为它选择你自己的 Runner。要让每个步骤都在你自己的 Runner 上运行，请在 **运行手册 → Runbook 代理** 底部关闭 **使用全局 Runner** 。之后，未选择 Runner 的 JavaScript 步骤会在项目默认 Runner 上运行；如果没有设置默认 Runner，它会失败并说明原因，直到它选择你的某个 Runner；选择了你的某个 Runner 的步骤无论如何都会保留它。在代码的设置中没有选择 Runner 的代码存储库同样在项目默认 Runner 上工作，没有设置默认 Runner 时在全局 Runner 上工作，而在关闭该开关时需要你的某个 Runner；参见 [代码](/docs/ai/ai-agent#选择存储库的-runner)。
+对于需要访问你的网络的步骤，或者要让步骤留在你掌控的主机上，请为它选择你自己的 Runner。要让每个步骤都在你自己的 Runner 上运行，请在 **运行手册 → Runner** 底部关闭 **使用全局 Runner** 。之后，未选择 Runner 的 JavaScript 步骤会在项目默认 Runner 上运行；如果没有设置默认 Runner，它会失败并说明原因，直到它选择你的某个 Runner；选择了你的某个 Runner 的步骤无论如何都会保留它。在代码的设置中没有选择 Runner 的代码存储库同样在项目默认 Runner 上工作，没有设置默认 Runner 时在全局 Runner 上工作，而在关闭该开关时需要你的某个 Runner；参见 [代码](/docs/ai/ai-agent#选择存储库的-runner)。
 
 ### 全局 Runner 从哪里来
 
@@ -85,7 +85,7 @@ Runner 只保存自己的 ID 和密钥。其余一切都随它领取的任务一
 
 主管理员可以添加更多全局 Runner，以便从其他主机运行步骤和代码修复：在 Admin Dashboard 中依次打开 **设置** 、 **全局 Runner** ，创建一个，然后在可以访问互联网的主机上运行其 **显示 ID 和密钥** 给出的命令。请保留该容器的默认设置：以 `no-new-privileges` 启动，或去掉了 `SETUID` 和 `SETGID` 能力的容器，无法让每个步骤以独立的用户身份运行，因此其步骤会以 Runner 自己的用户身份运行（每个步骤仍在独立的进程中），其日志也会说明这一点。
 
-要关闭内置的全局 Runner，请在 Docker Compose 的 `config.env` 中设置 `GLOBAL_RUNNER_REPLICAS=0`，或在 Helm chart 中将 `globalRunner.enabled` 设为 `false`。完全没有全局 Runner 时， **运行手册 → Runbook 代理** 只列出你自己的 Runner，每个 JavaScript 步骤和每个代码存储库都要选择其中一个。
+要关闭内置的全局 Runner，请在 Docker Compose 的 `config.env` 中设置 `GLOBAL_RUNNER_REPLICAS=0`，或在 Helm chart 中将 `globalRunner.enabled` 设为 `false`。完全没有全局 Runner 时， **运行手册 → Runner** 只列出你自己的 Runner，每个 JavaScript 步骤和每个代码存储库都要选择其中一个。
 
 ### 全局 Runner 停止发送心跳时
 
@@ -110,7 +110,7 @@ Runner 只保存自己的 ID 和密钥。其余一切都随它领取的任务一
 
 ### 1. 创建代理记录
 
-前往 **运行手册 → Runbook 代理** ，创建一个新的代理。点击 **创建Runner** ，在同一页上填写它的字段：
+前往 **运行手册 → Runner** ，创建一个新的代理。点击 **创建Runner** ，在同一页上填写它的字段：
 
 | 字段 | 位置 | 说明 |
 | --- | --- | --- |
@@ -123,9 +123,9 @@ Runner 会在下一次心跳时获取功能的变更，无需重启。AI 不是�
 
 ### 2. 复制安装命令
 
-在 Runner 所在行点击 **显示设置说明** 。 **Runbook 代理设置** 对话框会显示一条 `docker run` 命令，其中已经包含该 Runner 的 ID 和密钥。同样的命令也位于 Runner 自身页面的 **设置说明** 下。
+在 Runner 所在行点击 **显示设置说明** 。 **Runner 设置** 对话框会显示一条 `docker run` 命令，其中已经包含该 Runner 的 ID 和密钥。同样的命令也位于 Runner 自身页面的 **设置说明** 下。
 
-只有项目所有者、项目管理员或运行手册管理员能读取密钥。其他人看到的不是命令，而是“您无权查看此 Runbook 代理的密钥”。
+只有项目所有者、项目管理员或运行手册管理员能读取密钥。其他人看到的不是命令，而是“您无权查看此 Runner 的密钥”。
 
 ### 3. 在你基础设施中的主机上运行
 
@@ -154,11 +154,11 @@ ONEUPTIME_URL=https://oneuptime.yourdomain.com \
 
 ### 4. 确认代理已连接
 
-回到 **运行手册 → Runbook 代理** 。容器启动后一分钟内，Runner 的 **状态** 应显示为 **已连接** ，并有新的 **最后一次出现** 时间。在 Runner 自身的页面上， **Runbook 代理状态** 卡片会显示它的 **Runbook 代理版本** 和 **主机** 。如果一直显示 **从未连接** 或 **已断开** ，请参见 [故障排除](#故障排除)。
+回到 **运行手册 → Runner** 。容器启动后一分钟内，Runner 的 **状态** 应显示为 **已连接** ，并有新的 **最后一次出现** 时间。在 Runner 自身的页面上， **Runner 状态** 卡片会显示它的 **Runner 版本** 和 **主机** 。如果一直显示 **从未连接** 或 **已断开** ，请参见 [故障排除](#故障排除)。
 
 ### 5. 保持代理为最新版本
 
-当代理运行的版本比你的 OneUptime 旧时，其页面上的 **Runbook 代理版本** 旁会出现警告标记。选择它即可查看升级方法：拉取新镜像，删除容器，然后重新运行第 2 步中的安装命令。由 Kubernetes 代理的 Chart 安装的代理则改为通过该 Chart 升级。
+当代理运行的版本比你的 OneUptime 旧时，其页面上的 **Runner 版本** 旁会出现警告标记。选择它即可查看升级方法：拉取新镜像，删除容器，然后重新运行第 2 步中的安装命令。由 Kubernetes 代理的 Chart 安装的代理则改为通过该 Chart 升级。
 
 ```bash
 docker pull oneuptime/runner:{{RUNNER_IMAGE_TAG}}
@@ -174,7 +174,7 @@ docker rm -f oneuptime-runner
 
 ### 选择 Runner
 
-打开步骤的 **更多字段** ：其中的 **Runner** 下拉列表会列出项目中的所有 Runner 以及它们是否已连接，折叠后的那一行会显示步骤运行所在的 Runner。如果项目中还没有 Runner，步骤会提示这一点，并引导你前往 **Runbooks › Runners** 。 第一个选项就是未选择 Runner 的步骤运行所在的位置：标有 **项目默认** 的 [项目默认 Runner](#项目默认-runner) ；如果没有，对于 JavaScript 步骤则是 **全局 Runner** 。
+打开步骤的 **更多字段** ：其中的 **Runner** 下拉列表会列出项目中的所有 Runner 以及它们是否已连接，折叠后的那一行会显示步骤运行所在的 Runner。如果项目中还没有 Runner，步骤会提示这一点，并引导你前往 **运行手册 › Runner** 。 第一个选项就是未选择 Runner 的步骤运行所在的位置：标有 **项目默认** 的 [项目默认 Runner](#项目默认-runner) ；如果没有，对于 JavaScript 步骤则是 **全局 Runner** 。
 
 ### 保存步骤
 
@@ -189,7 +189,7 @@ Bash 通过 `bash -c` 运行。JavaScript 在 Runner 自己的 JavaScript 沙箱
 
 项目可以把自己的某个 Runner 设为默认，就像把某个 Twilio 配置设为默认一样。之后，所有未选择 Runner 的运行手册步骤都会在它上面运行：Bash、SSH 和 kubectl 步骤，以及原本会在全局 Runner 上运行的 JavaScript 步骤。在代码的设置中没有选择 Runner 的代码存储库，其中的 AI 也在它上面工作。
 
-要把某个 Runner 设为默认，请前往 **运行手册 → Runbook 代理** ，打开该 Runner 所在行的 **⋯** 菜单，点击 **设为项目默认** ，然后在对话框中用 **设为项目默认** 确认。也可以打开该 Runner，在它的 **项目默认值** 卡片上打开 **用作项目默认** 。列表会在默认 Runner 的名称旁标出 **项目默认** ，步骤的 **Runner** 下拉列表也会在第一个选项上这样标出。一个项目只有一个默认 Runner：把另一个 Runner 设为默认会替换它。同一菜单中的 **不再用作项目默认** ，或 Runner 页面上的开关，可以停止使用它。
+要把某个 Runner 设为默认，请前往 **运行手册 → Runner** ，打开该 Runner 所在行的 **⋯** 菜单，点击 **设为项目默认** ，然后在对话框中用 **设为项目默认** 确认。也可以打开该 Runner，在它的 **项目默认值** 卡片上打开 **用作项目默认** 。列表会在默认 Runner 的名称旁标出 **项目默认** ，步骤的 **Runner** 下拉列表也会在第一个选项上这样标出。一个项目只有一个默认 Runner：把另一个 Runner 设为默认会替换它。同一菜单中的 **不再用作项目默认** ，或 Runner 页面上的开关，可以停止使用它。
 
 未选择 Runner 的步骤在哪里运行：
 
@@ -256,7 +256,7 @@ Runner 领取作业时会获得一个短租约（默认 30 秒）。步骤运行
 
 ### 没有在线的代理
 
-如果步骤运行时所选 Runner 处于离线状态，作业会以 `Pending` 等待到 claim timeout 结束，然后步骤失败，消息为“No runbook agent picked up this step before the wait window expired.”在正式运行 Runbook 之前，可以在 **Runbook 代理** 页面上检查覆盖情况。 全局 Runner 上的步骤则会失败，消息为“No global Runner picked up this step before the wait window expired.”
+如果步骤运行时所选 Runner 处于离线状态，作业会以 `Pending` 等待到 claim timeout 结束，然后步骤失败，消息为“No runbook agent picked up this step before the wait window expired.”在正式运行 Runbook 之前，可以在 **Runner** 页面上检查覆盖情况。 全局 Runner 上的步骤则会失败，消息为“No global Runner picked up this step before the wait window expired.”
 
 为了让你在 Runbook 因此失败之前就得知，Runner 页面上列出的所有者会在它 5 分钟没有心跳而离线时收到一次通知，恢复时再收到一次。没有所有者的 Runner 会通知项目所有者。每个人可以在 **用户设置 → 通知设置** 下的 **Runner 状态已变更** 中选择接收方式：它默认通过电子邮件开启。
 
@@ -296,7 +296,7 @@ Runner 在启动时读取以下变量：
 :::steps
 ### 重置密钥
 
-从 **运行手册 → Runbook 代理** 打开 Runner，点击 **重置 Runbook 代理密钥** 并确认。在拿到新密钥之前，Runner 将无法连接。
+从 **运行手册 → Runner** 打开 Runner，点击 **重置 Runner 密钥** 并确认。在拿到新密钥之前，Runner 将无法连接。
 
 ### 用新密钥运行容器
 
@@ -308,7 +308,7 @@ docker rm -f oneuptime-runner
 
 ### 确认它重新连接
 
-在 **运行手册 → Runbook 代理** 下，Runner 的 **状态** 会在一分钟内恢复为 **已连接** 。
+在 **运行手册 → Runner** 下，Runner 的 **状态** 会在一分钟内恢复为 **已连接** 。
 :::
 
 ## 权限

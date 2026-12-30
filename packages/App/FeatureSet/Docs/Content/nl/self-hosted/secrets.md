@@ -204,7 +204,7 @@ Wat een sonde toont om zich als globale sonde te registreren. Sondes die al gere
 
 ### Sonde- en runner-sleutels
 
-De meegeleverde globale sondes en Runner tonen `GLOBAL_PROBE_1_KEY`, `GLOBAL_PROBE_2_KEY` en `GLOBAL_RUNNER_KEY`, en registreren zich daarmee opnieuw bij elke start: stel een nieuwe waarde in `config.env` in en voer `npm start` uit, zonder onderbreking van de monitoring. Een sonde of Runner die aan een project is toegevoegd, heeft een sleutel die OneUptime heeft gemaakt: de knop **Sondesleutel opnieuw instellen** op de pagina van de sonde, of de knop **Runbook-agentsleutel opnieuw instellen** op de pagina van de Runner, maakt een nieuwe, die u daarna aan de sonde of Runner geeft. Het roteren van `ENCRYPTION_SECRET` houdt al deze sleutels werkend.
+De meegeleverde globale sondes en Runner tonen `GLOBAL_PROBE_1_KEY`, `GLOBAL_PROBE_2_KEY` en `GLOBAL_RUNNER_KEY`, en registreren zich daarmee opnieuw bij elke start: stel een nieuwe waarde in `config.env` in en voer `npm start` uit, zonder onderbreking van de monitoring. Een sonde of Runner die aan een project is toegevoegd, heeft een sleutel die OneUptime heeft gemaakt: de knop **Sondesleutel opnieuw instellen** op de pagina van de sonde, of de knop **Runner-sleutel opnieuw instellen** op de pagina van de Runner, maakt een nieuwe, die u daarna aan de sonde of Runner geeft. Het roteren van `ENCRYPTION_SECRET` houdt al deze sleutels werkend.
 
 ### Wachtwoorden van datastores
 

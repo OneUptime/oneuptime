@@ -204,7 +204,7 @@ Det som en sond visar upp för att registrera sig som global sond. Sonder som re
 
 ### Sond- och Runner-nycklar
 
-De medföljande globala sonderna och Runnern visar upp `GLOBAL_PROBE_1_KEY`, `GLOBAL_PROBE_2_KEY` och `GLOBAL_RUNNER_KEY`, och registrerar sig igen med dem vid varje start: ange ett nytt värde i `config.env` och kör `npm start`, utan något avbrott i övervakningen. En sond eller Runner som har lagts till i ett projekt har en nyckel som OneUptime skapade: knappen **Återställ sondnyckel** på sondens sida, eller knappen **Återställ Runbook-agentnyckel** på Runnerns sida, skapar en ny, som du sedan ger sonden eller Runnern. En rotation av `ENCRYPTION_SECRET` håller var och en av de här nycklarna fungerande.
+De medföljande globala sonderna och Runnern visar upp `GLOBAL_PROBE_1_KEY`, `GLOBAL_PROBE_2_KEY` och `GLOBAL_RUNNER_KEY`, och registrerar sig igen med dem vid varje start: ange ett nytt värde i `config.env` och kör `npm start`, utan något avbrott i övervakningen. En sond eller Runner som har lagts till i ett projekt har en nyckel som OneUptime skapade: knappen **Återställ sondnyckel** på sondens sida, eller knappen **Återställ Runner-nyckel** på Runnerns sida, skapar en ny, som du sedan ger sonden eller Runnern. En rotation av `ENCRYPTION_SECRET` håller var och en av de här nycklarna fungerande.
 
 ### Lösenord till datalager
 

@@ -306,7 +306,7 @@ GLOBAL_LLM_PROVIDER_MODEL_NAME=llama3.1
 | **글로벌 Runner** | 변경을 빌드하거나 테스트하지 않고 작성해 풀 리퀘스트를 엽니다. 저장소 자체의 CI가 변경을 확인합니다. |
 | 내 Runner 중 하나 | 직접 관리하는 호스트에서 저장소의 `AGENTS.md` 가 말하는 대로 변경을 빌드하고 테스트하기도 합니다. |
 
-저장소의 작업과 그 저장소의 토큰은 저장소가 작업하는 Runner만 받습니다. 각 작업의 풀 리퀘스트는 OneUptime이 직접 열기 때문에, Runner가 GitHub 저장소용으로 받는 토큰은 그 하나의 저장소에만 접근해 푸시할 수 있고, 풀 리퀘스트는 열 수 없습니다. GitLab 저장소용으로 받는 토큰은 GitLab이 OneUptime에 그 생성을 허용하는 경우 그 작업을 위해 만든 프로젝트 액세스 토큰으로, 그 하나의 프로젝트에만 접근하고 푸시만 할 뿐 API는 호출하지 않으며, 늦어도 UTC 기준 다음 날이 끝날 때까지 저절로 만료되고 작업이 끝나면 취소됩니다. Forgejo, Gitea, Git 저장소의 토큰은 그 연결 자체의 것입니다. **런북 → Runbook 에이전트** 에서 **글로벌 Runner 사용** 을 끈 프로젝트에서는 모든 저장소에 프로젝트 자체의 Runner가 필요합니다. 저장소가 선택한 Runner나 프로젝트의 기본 Runner입니다. Runner 페이지에는 그 Runner에서 작업하는 저장소가 나열됩니다.
+저장소의 작업과 그 저장소의 토큰은 저장소가 작업하는 Runner만 받습니다. 각 작업의 풀 리퀘스트는 OneUptime이 직접 열기 때문에, Runner가 GitHub 저장소용으로 받는 토큰은 그 하나의 저장소에만 접근해 푸시할 수 있고, 풀 리퀘스트는 열 수 없습니다. GitLab 저장소용으로 받는 토큰은 GitLab이 OneUptime에 그 생성을 허용하는 경우 그 작업을 위해 만든 프로젝트 액세스 토큰으로, 그 하나의 프로젝트에만 접근하고 푸시만 할 뿐 API는 호출하지 않으며, 늦어도 UTC 기준 다음 날이 끝날 때까지 저절로 만료되고 작업이 끝나면 취소됩니다. Forgejo, Gitea, Git 저장소의 토큰은 그 연결 자체의 것입니다. **런북 → Runner** 에서 **글로벌 Runner 사용** 을 끈 프로젝트에서는 모든 저장소에 프로젝트 자체의 Runner가 필요합니다. 저장소가 선택한 Runner나 프로젝트의 기본 Runner입니다. Runner 페이지에는 그 Runner에서 작업하는 저장소가 나열됩니다.
 
 ### 자체 Runner 실행하기
 
@@ -315,7 +315,7 @@ Runner를 다른 곳, 예를 들어 저장소와 가까운 머신에서 실행�
 :::steps
 ### Runner 만들기
 
-**런북 → Runbook 에이전트** 에서 Runner를 만들고 해당 행의 **설정 지침 표시** 를 클릭합니다. 명령에는 Runner의 비밀 키가 들어 있으며, 이 키는 프로젝트 소유자, 프로젝트 관리자 또는 런북 관리자만 읽을 수 있습니다. 다음과 같은 형태입니다:
+**런북 → Runner** 에서 Runner를 만들고 해당 행의 **설정 지침 표시** 를 클릭합니다. 명령에는 Runner의 비밀 키가 들어 있으며, 이 키는 프로젝트 소유자, 프로젝트 관리자 또는 런북 관리자만 읽을 수 있습니다. 다음과 같은 형태입니다:
 
 ```bash
 docker run --name oneuptime-runner --restart unless-stopped \
@@ -331,7 +331,7 @@ docker run --name oneuptime-runner --restart unless-stopped \
 
 ### 연결 확인하기
 
-Runner는 1~2분 안에 **런북 → Runbook 에이전트** 페이지에 연결됨으로 표시됩니다. 그렇지 않으면 컨테이너 로그(`docker logs oneuptime-runner`)에서 자격 증명이나 네트워크 오류를 확인하세요.
+Runner는 1~2분 안에 **런북 → Runner** 페이지에 연결됨으로 표시됩니다. 그렇지 않으면 컨테이너 로그(`docker logs oneuptime-runner`)에서 자격 증명이나 네트워크 오류를 확인하세요.
 :::
 
 컨테이너를 실행하는 방법은 무엇이든 됩니다(Docker Compose, Kubernetes 등). 이 변수들이 있고 HTTPS로 OneUptime 인스턴스에 도달할 수 있으면 됩니다:
@@ -393,5 +393,5 @@ OneUptime, Runner, 모델(예: Ollama)을 모두 직접 호스팅하면 코드�
 :::cards
 - [GitHub App](/docs/ai/github-app): GitHub에서 바로 변경, 수정, 리뷰를 요청합니다.
 - [AI SRE](/docs/ai/ai-sre): 수정 작업이 그 분석을 풀 리퀘스트로 바꿀 수 있는 조사입니다.
-- [Runbook 에이전트](/docs/runbooks/agents): 모든 수정 실행을 수행하는 워커입니다.
+- [Runner](/docs/runbooks/agents): 모든 수정 실행을 수행하는 워커입니다.
 :::

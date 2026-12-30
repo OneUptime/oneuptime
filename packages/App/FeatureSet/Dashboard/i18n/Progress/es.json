@@ -433,6 +433,7 @@
     "Runbooks ({{count}})",
     "Runbooks › Runners",
     "Runner",
+    "Runners",
     "SELECT COUNT(*) FROM orders WHERE status = 'CANCELLED'",
     "SELinux",
     "SHA",
