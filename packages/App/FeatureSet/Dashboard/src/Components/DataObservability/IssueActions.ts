@@ -9,6 +9,7 @@ import {
 import { DataAttentionItem } from "Common/Types/DataObservability/DataObservabilityAttention";
 import IconProp from "Common/Types/Icon/IconProp";
 import {
+  BULK_ACTION_CONCURRENCY,
   BULK_ITEM_CHANGED,
   BulkItemOutcome,
   bulkItemUnchanged,
@@ -244,6 +245,7 @@ export function getIssuesBulkActions(
 
         await runBulkAction<DataAttentionItem>({
           actionProps: actionProps,
+          concurrency: BULK_ACTION_CONCURRENCY,
           isStoppable: false,
           step: async (
             item: DataAttentionItem,

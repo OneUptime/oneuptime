@@ -711,7 +711,10 @@ describe("one builder on a workflow", () => {
     expect(namedRevisions()).toEqual([4, 5, 6]);
     expect(mockGetItem.mock.calls.length).toBe(readsWhenOpened);
     expect(builder.dialog()).toBeNull();
-    expect(builder.saveStatus()).toHaveTextContent("Saved");
+    // The server has it a moment before its answer reaches the builder.
+    await waitFor(() => {
+      expect(builder.saveStatus()).toHaveTextContent("Saved");
+    });
   });
 
   test("the same graph saved again elsewhere moves only the count: the builder saves again quietly, asking nothing", async () => {
