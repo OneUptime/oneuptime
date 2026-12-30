@@ -17,10 +17,11 @@ use crate::data_observability::overview::read_state;
 use crate::data_observability::read_scope::{
     any_of, db, iso, query, table, DatabaseUse, ReadScope,
 };
+use crate::recommendation_dismissals::write_down;
 use crate::security_data::DATA_OBSERVABILITY_OPERATE;
 use chrono::{DateTime, Utc};
 use futures::{StreamExt, TryStreamExt};
-use ou_db_pg::{CreateBy, DbError, DeleteBy, InteractionProps, PgService};
+use ou_db_pg::{DbError, DeleteBy, InteractionProps, PgService};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -270,27 +271,26 @@ pub async fn dismiss(
         &attention.dismissed,
     )
     .await?;
-    let dismissals = table("RecommendationDismissal")?;
     // One that is over would refuse the new one its place.
     for (kind, records) in by_kind(&open) {
         let over = DeleteBy::new(
             written(scope.project_id, kind, any_of(records)),
             InteractionProps::root(),
         );
-        service.hard_delete_by(dismissals, over).await?;
+        service
+            .hard_delete_by(table("RecommendationDismissal")?, over)
+            .await?;
     }
-    let as_the_caller = scope.reader().on_behalf_of();
     let dismissed: Vec<(IssueId, Outcome)> = futures::stream::iter(open)
         .map(|issue| {
             let record = json!(issue.record.to_string());
             let mut dismissal = written(scope.project_id, issue.kind, record);
             dismissal.insert("resourceType".to_string(), json!(table_of(issue.kind)));
-            let create = CreateBy::new(dismissal, as_the_caller.clone());
             async move {
-                match service.create_with(dismissals, create).await {
-                    Ok(_) => Ok((issue, Outcome::Changed)),
+                match write_down(service, scope.reader(), dismissal).await {
+                    Ok(true) => Ok((issue, Outcome::Changed)),
                     // Somebody else dismissed it at the same moment.
-                    Err(DbError::ValueTaken { .. }) => Ok((issue, Outcome::Unchanged)),
+                    Ok(false) => Ok((issue, Outcome::Unchanged)),
                     Err(error) => Err(error),
                 }
             }
