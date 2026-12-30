@@ -44,6 +44,7 @@ const LONG_POLICY_NAME: string =
   "Payments platform critical escalation for the EU and US regions (primary on call, then secondary, then engineering managers)";
 const LONG_SCHEDULE_NAME: string =
   "TT - System - Infrastructure Team Alpha - Primary";
+const LONG_RULE_NAME: string = "Payments platform on-call engineers";
 const LONG_INCIDENT_TITLE: string =
   "Card payments fail at checkout for customers in the EU region after the 14:00 deploy";
 
@@ -1422,6 +1423,73 @@ test.describe("On-call logs: a run's own page", () => {
     expect(status.x + status.width).toBeLessThanOrEqual(button.x + 0.5);
     await expectNoSidewaysScroll(page);
   });
+
+  /*
+   * Rules named for who they page left the status less than its words: at
+   * 1280px it said "Successfully Ac...", and in a narrower window it went on
+   * under the row's button (#22174).
+   */
+  for (const { where, width } of [
+    { where: "a window of 1280px", width: 980 },
+    { where: "one of 1180px", width: 872 },
+  ]) {
+    test(`beside the side menu of ${where}, a step's rule and its status are whole`, async ({
+      page,
+      isMobile,
+    }: {
+      page: Page;
+      isMobile: boolean;
+    }) => {
+      test.skip(isMobile, "A phone draws each step as a card.");
+
+      await page.setViewportSize({ width: width, height: 1100 });
+      await openRun(page, "&run=named-rules");
+
+      for (const [person, rule, status] of [
+        ["Alex Kim", LONG_RULE_NAME, "Escalated"],
+        ["Sam Lee", "Engineering managers", "Notification Sent"],
+        ["Jane Doe", "Engineering managers", "Successfully Acknowledged"],
+      ] as Array<[string, string, string]>) {
+        const row: Locator = page
+          .locator("table tbody tr")
+          .filter({ hasText: person });
+        const cells: Locator = row.locator("td");
+        const words: Locator = row.getByText(status, { exact: true });
+
+        await expect(cells.first()).toHaveText(rule);
+        await expect(words).toBeVisible();
+
+        // Neither holds more than it shows...
+        for (const cell of [cells.first(), cells.nth(3)]) {
+          expect(
+            await cell.evaluate((element: Element): Array<string> => {
+              return Array.from(element.querySelectorAll("*"))
+                .filter((each: Element): boolean => {
+                  return (
+                    window.getComputedStyle(each).display !== "inline" &&
+                    (each.scrollWidth > each.clientWidth + 1 ||
+                      each.scrollHeight > each.clientHeight + 1)
+                  );
+                })
+                .map((each: Element): string => {
+                  return each.textContent || "";
+                });
+            }),
+          ).toEqual([]);
+        }
+
+        // ...and nothing of the status is under the row's button.
+        const [said, button] = (await boxesInOneFrame([
+          words,
+          row.getByRole("button", { name: "View Status Message" }),
+        ])) as [FrameBox, FrameBox];
+
+        expect(said.x + said.width).toBeLessThanOrEqual(button.x + 0.5);
+      }
+
+      await expectNoSidewaysScroll(page);
+    });
+  }
 
   test("on a phone each fact is under the last, and nothing scrolls sideways", async ({
     page,
