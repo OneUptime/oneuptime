@@ -5412,7 +5412,7 @@
   "Approval Step": "Paso de aprobación",
   "Approval Steps": "Pasos de aprobación",
   "Approval blocked": "Aprobación bloqueada",
-  "Approval dismissed": "Aprobación rechazada",
+  "Approval dismissed": "Solicitud de aprobación descartada",
   "Approval recorded": "Aprobación registrada",
   "Approvals": "Aprobaciones",
   "Approvals Asked": "Solicitudes de aprobación",
@@ -70933,5 +70933,6 @@
   "You do not have permission to dismiss suggestions.": "No tienes permiso para descartar sugerencias.",
   "You do not have permission to restore findings.": "No tienes permiso para restaurar hallazgos.",
   "You do not have permission to restore suggestions.": "No tienes permiso para restaurar sugerencias.",
-  "Your permissions do not reach this record.": "Tus permisos no llegan a este elemento."
+  "Your permissions do not reach this record.": "Tus permisos no llegan a este elemento.",
+  "Dismiss (turn down)": "Descartar"
 }

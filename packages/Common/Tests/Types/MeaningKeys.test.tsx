@@ -111,7 +111,7 @@ describe("the keys that name their meaning", () => {
     expect(new Set(MEANING_KEYS).size).toBe(MEANING_KEYS.length);
   });
 
-  test("hold a database's view and table, the schema change's title, a dbt test, a store's test environment, a storage array, a range's two ends, the states that agree with their page's others, an explorer's Insights tab, an SLO month's missed target, Notification Settings' phone call and push columns, a message's Read and Held, a store's free space, a mobile app's screen, a Pod Security control's Linux capabilities, a machine's model and the compliance paperwork's words, a cloud budget's period, an ONTAP aggregate, its unowned disk and its port's link, the US state of Georgia, a VMware health rule override, a cloud resource's tag, a dashboard's row heights and bold text, beside the invoice's, the issue's and the import's", () => {
+  test("hold a database's view and table, the schema change's title, a dbt test, a store's test environment, a storage array, a range's two ends, the states that agree with their page's others, an explorer's Insights tab, an SLO month's missed target, Notification Settings' phone call and push columns, a message's Read and Held, a store's free space, a mobile app's screen, a Pod Security control's Linux capabilities, a machine's model and the compliance paperwork's words, a cloud budget's period, an ONTAP aggregate, its unowned disk and its port's link, the US state of Georgia, a VMware health rule override, a cloud resource's tag, a dashboard's row heights and bold text, the no to a proposal, beside the invoice's, the issue's and the import's", () => {
     expect([...MEANING_KEYS].sort()).toEqual(
       [
         "Array (storage array)",
@@ -176,6 +176,8 @@ describe("the keys that name their meaning", () => {
         "Compact (row height)",
         // From one number to another, not a time range (#22006).
         "Range (of values)",
+        // The no to a proposal, not a notice put away (#22202).
+        "Dismiss (turn down)",
       ].sort(),
     );
     expect(getWordOfMeaningKey(VIEW)).toBe("View");
@@ -210,6 +212,9 @@ describe("the keys that name their meaning", () => {
     // #8201: a range's two ends, never a message's sender and recipient.
     expect(getWordOfMeaningKey("From (range start)")).toBe("From");
     expect(getWordOfMeaningKey("To (range end)")).toBe("To");
+    // #22202: what turns a proposal down, apart from what puts a notice away.
+    expect(getWordOfMeaningKey("Dismiss (turn down)")).toBe("Dismiss");
+    expect(getWordOfMeaningKey("Dismiss")).toBeUndefined();
     // #10952: the US state, which a translation never names as the country.
     expect(getWordOfMeaningKey("Georgia (US state)")).toBe("Georgia");
     expect(getWordOfMeaningKey("Georgia")).toBeUndefined();
