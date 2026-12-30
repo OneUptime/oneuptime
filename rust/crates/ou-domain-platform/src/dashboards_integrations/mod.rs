@@ -8,7 +8,7 @@ mod header_counts;
 mod home_overview;
 mod public_dashboard;
 #[cfg(test)]
-mod test_project;
+mod testing;
 mod video_and_ai_query;
 mod workspaces;
 mod workspaces_sign_in;

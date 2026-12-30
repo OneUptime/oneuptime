@@ -225,7 +225,7 @@ async fn count_whose(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dashboards_integrations::test_project::{InTeam, TestProject, TestResult};
+    use crate::dashboards_integrations::testing::{InTeam, TestProject, TestResult};
 
     fn written(counts: &BellCounts) -> Value {
         let mut answer = Map::new();

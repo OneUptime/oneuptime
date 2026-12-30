@@ -67,10 +67,13 @@ fn every_registered_widget_builds_a_policy_for_its_own_resource() -> TestResult 
                 built.resource_type, resource.resource_type,
                 "{component_type}"
             );
-            // A record is read by its id; a span or log by the columns its list shows,
-            // beside the `_id` every telemetry read adds.
+            // A record is read by its id, but for the monitor a widget follows: of that one the
+            // visitor learns the status alone. A span or log is read by the columns its list
+            // shows, beside the `_id` every telemetry read adds.
             if matches!(resource.store, ResourceStore::Postgres(_)) {
-                assert!(built.select.contains_key("_id"), "{component_type}");
+                let is_followed = resource.resource_type == "monitor-status";
+                let has_id = built.select.contains_key("_id");
+                assert_ne!(has_id, is_followed, "{component_type}");
             }
         }
     }

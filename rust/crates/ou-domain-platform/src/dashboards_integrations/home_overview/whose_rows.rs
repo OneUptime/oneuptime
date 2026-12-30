@@ -159,7 +159,7 @@ fn among(ids: &[Uuid]) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dashboards_integrations::test_project::{InTeam, TestProject, TestResult};
+    use crate::dashboards_integrations::testing::{InTeam, TestProject, TestResult};
 
     /// A part of Home, as `reader` gets it.
     async fn part(project: &TestProject, name: &str, reader: &Reader<'_>) -> TestResult<Value> {
