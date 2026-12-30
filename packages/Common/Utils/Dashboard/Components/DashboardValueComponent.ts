@@ -122,7 +122,7 @@ export default class DashboardValueComponentUtil extends DashboardBaseComponentU
 
     componentArguments.push({
       name: "Warning Threshold",
-      description: "Yellow background when value exceeds this",
+      description: "Yellow background from this value up",
       required: false,
       type: ComponentInputType.Number,
       id: "warningThreshold",
@@ -132,7 +132,7 @@ export default class DashboardValueComponentUtil extends DashboardBaseComponentU
 
     componentArguments.push({
       name: "Critical Threshold",
-      description: "Red background when value exceeds this",
+      description: "Red background from this value up",
       required: false,
       type: ComponentInputType.Number,
       id: "criticalThreshold",

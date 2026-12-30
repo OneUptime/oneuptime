@@ -68,6 +68,7 @@ import {
   securityEvents,
   traceGroups,
   traceSeries,
+  withFigure,
 } from "./Boards";
 
 const USER_ID = "40000000-0000-4000-8000-000000022008";
@@ -326,7 +327,7 @@ AnalyticsModelAPI.aggregate = async (request) => {
   );
 
   return {
-    data: answer.body.data.map((point) => {
+    data: withFigure(answer.body.data, options).map((point) => {
       return { ...point, timestamp: new Date(point.timestamp.value) };
     }),
   };

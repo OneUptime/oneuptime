@@ -5,13 +5,14 @@ import {
   getSloWidgetAmbiguousText,
   getSloWidgetNotFoundText,
   resolveSloWidgetSource,
+  SLO_WIDGET_AMBIGUOUS_NEXT_STEP_TEXT,
   SLO_WIDGET_MULTIPLE_SELECTION_TEXT,
   SLO_WIDGET_NAME_MATCH_LIMIT,
   SLO_WIDGET_NO_SELECTION_TEXT,
-  SLO_WIDGET_VARIABLE_MISSING_TEXT,
   SloWidgetSource,
   SloWidgetSourceState,
 } from "../../../Utils/Dashboard/SloWidgetSource";
+import { WIDGET_VARIABLE_REMOVED_TEXT } from "../../../Utils/Dashboard/WidgetVariableWords";
 import { describe, expect, test } from "@jest/globals";
 import ObjectID from "../../../Types/ObjectID";
 import { Translator } from "../../../Types/Translator";
@@ -343,15 +344,35 @@ describe("resolveSloWidgetSource", () => {
       }
 
       expect(SLO_WIDGET_MULTIPLE_SELECTION_TEXT).toContain("single");
-      expect(SLO_WIDGET_VARIABLE_MISSING_TEXT).toContain("Edit the widget");
     });
 
     test("names the SLO the reader picked in the not-found and ambiguous states", () => {
       expect(getSloWidgetNotFoundText("Checkout API")).toBe(
         "No active SLO is named “Checkout API”.",
       );
-      expect(getSloWidgetAmbiguousText("Checkout API")).toContain(
-        "More than one SLO is named “Checkout API”",
+      expect(getSloWidgetAmbiguousText("Checkout API")).toBe(
+        "More than one SLO is named “Checkout API”.",
+      );
+    });
+
+    /*
+     * A visitor of a public dashboard reads these too, and can neither edit
+     * the widget nor rename an SLO (issue #22194). What to do is a sentence
+     * of its own, which the widget draws only for who can do it.
+     */
+    test("says what is wrong without telling its reader to edit anything", () => {
+      for (const text of [
+        WIDGET_VARIABLE_REMOVED_TEXT,
+        getSloWidgetNotFoundText("Checkout API"),
+        getSloWidgetAmbiguousText("Checkout API"),
+      ]) {
+        expect(text).not.toMatch(/\b(edit|rename|pin|pick|choose|click)\b/i);
+        // One sentence.
+        expect(text.match(/[.!?](?:\s|$)/g)).toHaveLength(1);
+      }
+
+      expect(SLO_WIDGET_AMBIGUOUS_NEXT_STEP_TEXT).toBe(
+        "Rename one, or pin this widget to an SLO.",
       );
     });
 
@@ -364,7 +385,7 @@ describe("resolveSloWidgetSource", () => {
       expect(getSloWidgetNotFoundText("Latency", translator)).toBe(
         "「Latency」という名前のアクティブな SLO はありません。",
       );
-      expect(getSloWidgetAmbiguousText("Latency", translator)).toContain(
+      expect(getSloWidgetAmbiguousText("Latency", translator)).toBe(
         "「Latency」という名前の SLO が複数あります。",
       );
     });
@@ -373,9 +394,10 @@ describe("resolveSloWidgetSource", () => {
     test.each([
       SLO_WIDGET_NO_SELECTION_TEXT,
       SLO_WIDGET_MULTIPLE_SELECTION_TEXT,
-      SLO_WIDGET_VARIABLE_MISSING_TEXT,
+      WIDGET_VARIABLE_REMOVED_TEXT,
       "No active SLO is named “{{name}}”.",
-      "More than one SLO is named “{{name}}”. Rename one, or pin this widget to an SLO.",
+      "More than one SLO is named “{{name}}”.",
+      SLO_WIDGET_AMBIGUOUS_NEXT_STEP_TEXT,
     ])("%s is worded in every language", (text: string) => {
       expect(
         DASHBOARD_LANGUAGES.filter((language: string): boolean => {

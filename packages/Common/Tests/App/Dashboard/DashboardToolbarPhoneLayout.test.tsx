@@ -1,6 +1,12 @@
 import "@testing-library/jest-dom";
-import { afterEach, describe, expect, test } from "@jest/globals";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, jest, test } from "@jest/globals";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import * as React from "react";
 import { ObjectType } from "../../../Types/JSON";
 import TimeRange from "../../../Types/Time/TimeRange";
@@ -15,9 +21,11 @@ import DashboardVariable, {
 import DashboardTextComponentUtil from "../../../Utils/Dashboard/Components/DashboardTextComponent";
 import DefaultDashboardSize from "../../../Types/Dashboard/DashboardSize";
 import DashboardToolbar, {
+  DASHBOARD_TOOLBAR_COMMIT_TEST_ID,
   DASHBOARD_TOOLBAR_CONTROLS_TEST_ID,
   DASHBOARD_TOOLBAR_END_TEST_ID,
   DASHBOARD_TOOLBAR_ROW_TEST_ID,
+  DASHBOARD_TOOLBAR_SCREEN_TEST_ID,
   DASHBOARD_TOOLBAR_TEXT_CLASS_NAME,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Toolbar/DashboardToolbar";
 
@@ -38,9 +46,13 @@ import DashboardToolbar, {
  * - the rule between the variables and the time range is not drawn on a
  *   phone, where it would hang at the end of a wrapped line.
  *
+ * While editing the row has twice as much to hold and lays it out on two
+ * lines (issue #22194): see "while editing", below.
+ *
  * jsdom applies no Tailwind, so this pins the structure and the classes the
  * layout is made of; packages/E2E/DashboardTimeRange measures the real row
- * on a 390px phone and at 1280.
+ * on a 390px phone and at 1280, and packages/E2E/DashboardWidgetSizes the
+ * lines it takes while editing.
  */
 
 const RANGE: RangeStartAndEndDateTime = { range: TimeRange.PAST_ONE_HOUR };
@@ -66,13 +78,24 @@ const SERVICE: DashboardVariable = {
   selectedValue: "checkout",
 };
 
+const REGION: DashboardVariable = {
+  id: "region",
+  name: "region",
+  label: "Region",
+  type: DashboardVariableType.CustomList,
+  customListValues: "eu,us",
+  selectedValue: "eu",
+};
+
 function toolbar(options: {
   mode?: DashboardMode;
   withWidget?: boolean;
-  variables?: Array<DashboardVariable>;
+  variables?: Array<DashboardVariable> | undefined;
   isSaving?: boolean;
   name?: string;
   description?: string;
+  onSaveClick?: () => void;
+  onCancelEditClick?: () => void;
 }): React.ReactElement {
   return (
     <DashboardToolbar
@@ -89,8 +112,12 @@ function toolbar(options: {
       autoRefreshInterval={AutoRefreshInterval.OFF}
       onAutoRefreshIntervalChange={noop}
       onEditClick={noop}
-      onSaveClick={noop}
-      onCancelEditClick={noop}
+      onSaveClick={options.onSaveClick || noop}
+      onCancelEditClick={options.onCancelEditClick || noop}
+      hasUnsavedChanges={false}
+      onUndoClick={noop}
+      onRedoClick={noop}
+      onVersionHistoryClick={noop}
       onFullScreenClick={noop}
       onAddComponentClick={noop}
       variables={options.variables}
@@ -211,7 +238,16 @@ describe("the toolbar's main row at a phone's width", () => {
   test("the ⋯ menu never shrinks", () => {
     render(toolbar({}));
 
-    expect(classesOf(end().children[1]!)).toContain("shrink-0");
+    const screenButtons: HTMLElement = screen.getByTestId(
+      DASHBOARD_TOOLBAR_SCREEN_TEST_ID,
+    );
+
+    expect(
+      within(screenButtons).getByLabelText("More dashboard options"),
+    ).toBeInTheDocument();
+    expect(classesOf(screenButtons)).toContain("shrink-0");
+    // The box around it is there for editing; while viewing it is not laid out.
+    expect(classesOf(end().children[1]!)).toEqual(["contents"]);
   });
 
   test("the rule between the variables and the time range is not drawn on a phone", () => {
@@ -242,39 +278,193 @@ describe("the toolbar's main row at a phone's width", () => {
 });
 
 describe("while editing", () => {
-  test("the editing actions are the controls, wrapping from the line's start on a phone; there is no ⋯ menu", () => {
+  /*
+   * Twice as much to hold as while viewing. In one box at the row's end it
+   * took three lines of its own under the name in a 1280px window, Full
+   * Screen alone on the last (issue #22194). Two lines now, each with a job:
+   *
+   * - the name, with Cancel, Save Changes and Full Screen at its end;
+   * - the variables and the time range, with Undo, Redo and what builds the
+   *   board at its end.
+   */
+  function controls(): HTMLElement {
+    return screen.getByTestId(DASHBOARD_TOOLBAR_CONTROLS_TEST_ID);
+  }
+
+  function commit(): HTMLElement {
+    return screen.getByTestId(DASHBOARD_TOOLBAR_COMMIT_TEST_ID);
+  }
+
+  function screenButtons(): HTMLElement {
+    return screen.getByTestId(DASHBOARD_TOOLBAR_SCREEN_TEST_ID);
+  }
+
+  // The classes that apply from a window's width on: "min-[1700px]:flex".
+  function wideClassesOf(element: Element): Array<string> {
+    return classesOf(element).filter((name: string): boolean => {
+      return name.startsWith("min-[");
+    });
+  }
+
+  test("Cancel, Save Changes and Full Screen are at the end of the name's line; what builds the board has the line under it", () => {
     render(toolbar({ mode: DashboardMode.Edit }));
 
-    const controls: HTMLElement = screen.getByTestId(
-      DASHBOARD_TOOLBAR_CONTROLS_TEST_ID,
+    // The box after the name gives way: its two halves are parts of the row.
+    expect(classesOf(end())).toContain("contents");
+    expect(Array.from(end().children)[0]).toBe(controls());
+
+    const last: Element = end().children[1]!;
+
+    expect(Array.from(last.children)).toEqual([commit(), screenButtons()]);
+    expect(within(commit()).getByText("Cancel")).toBeInTheDocument();
+    expect(within(commit()).getByText("Save Changes")).toBeInTheDocument();
+    expect(
+      within(screenButtons()).getByLabelText("Full Screen"),
+    ).toBeInTheDocument();
+    expect(classesOf(last)).toEqual(
+      expect.arrayContaining(["sm:ms-auto", "sm:flex", "sm:items-center"]),
     );
 
-    expect(within(controls).getByText("Add Widget")).toBeInTheDocument();
-    expect(within(controls).getByText("Save Changes")).toBeInTheDocument();
-    expect(within(controls).getByText("Cancel")).toBeInTheDocument();
+    // After them, a whole line: the time range at its start, the tools at its end.
+    expect(classesOf(controls())).toEqual(
+      expect.arrayContaining(["order-last", "w-full", "flex", "flex-wrap"]),
+    );
+    expect(classesOf(controls())).not.toContain("justify-end");
+
+    const tools: HTMLElement = within(controls()).getByTestId(
+      "dashboard-undo-redo",
+    ).parentElement!;
+
+    expect(tools).not.toBe(controls());
+    expect(classesOf(tools)).toContain("sm:ms-auto");
+    for (const words of ["Add Widget", "Variables", "History"]) {
+      expect(within(tools).getByText(words)).toBeInTheDocument();
+    }
+    expect(within(controls()).queryByText("Save Changes")).toBeNull();
+    expect(within(controls()).queryByText("Cancel")).toBeNull();
     expect(
       screen.queryByLabelText("More dashboard options"),
     ).not.toBeInTheDocument();
-
-    const actions: Element = within(controls)
-      .getByText("Add Widget")
-      .closest(".flex-wrap")!;
-
-    expect(classesOf(actions)).toEqual(
-      expect.arrayContaining(["flex", "flex-wrap", "sm:justify-end"]),
-    );
-    expect(classesOf(actions)).not.toContain("justify-end");
   });
 
-  test("while saving, the controls hold the saving notice", () => {
+  test("on a phone Full Screen stays by the name, and Cancel and Save Changes have the last line", () => {
+    render(toolbar({ mode: DashboardMode.Edit }));
+
+    expect(classesOf(end().children[1]!)).toContain("max-sm:contents");
+    expect(classesOf(commit())).toEqual(
+      expect.arrayContaining(["max-sm:order-last", "max-sm:w-full"]),
+    );
+    expect(
+      classesOf(screenButtons()).filter((name: string): boolean => {
+        return name.includes("order-");
+      }),
+    ).toEqual([]);
+  });
+
+  test("on a phone the words of the tools fit their line: no icon beside them, nor the gap it would leave", () => {
+    render(toolbar({ mode: DashboardMode.Edit }));
+
+    const hiddenBelow: Record<string, string> = {
+      "Add Widget": "max-sm:hidden",
+      Variables: "max-[1700px]:hidden",
+      History: "max-[1700px]:hidden",
+    };
+
+    for (const words of Object.keys(hiddenBelow)) {
+      const icon: Element = within(controls())
+        .getByText(words)
+        .closest("button")!.firstElementChild!;
+
+      // Around the icon, not on it: hidden, it is no item of the button.
+      expect(icon.querySelector("svg")).not.toBeNull();
+      expect([words, classesOf(icon)]).toEqual([words, [hiddenBelow[words]]]);
+    }
+  });
+
+  test.each([
+    { variables: undefined, from: "min-[1700px]:" },
+    { variables: [], from: "min-[1700px]:" },
+    { variables: [SERVICE], from: "min-[1900px]:" },
+  ])(
+    "one line in a window wide enough for all of it, from $from",
+    ({
+      variables,
+      from,
+    }: {
+      variables: Array<DashboardVariable> | undefined;
+      from: string;
+    }) => {
+      render(toolbar({ mode: DashboardMode.Edit, variables }));
+
+      expect(wideClassesOf(end())).toEqual(
+        expect.arrayContaining([`${from}ms-auto`, `${from}flex`]),
+      );
+      expect(wideClassesOf(controls())).toEqual(
+        expect.arrayContaining([`${from}order-none`, `${from}w-auto`]),
+      );
+      for (const name of [
+        ...wideClassesOf(end()),
+        ...wideClassesOf(controls()),
+      ]) {
+        expect(name.startsWith(from)).toBe(true);
+      }
+    },
+  );
+
+  test("two lines in any window with two variables or more", () => {
+    render(toolbar({ mode: DashboardMode.Edit, variables: [SERVICE, REGION] }));
+
+    expect(wideClassesOf(end())).toEqual([]);
+    expect(wideClassesOf(controls())).toEqual([]);
+  });
+
+  test("no rule between the variables and the time range, which wrap", () => {
+    render(toolbar({ mode: DashboardMode.Edit, variables: [SERVICE] }));
+
+    expect(controls().querySelectorAll(".w-px")).toHaveLength(0);
+  });
+
+  test("while saving, the notice is where Save Changes was, and the board has no tools", () => {
     render(toolbar({ mode: DashboardMode.Edit, isSaving: true }));
 
+    expect(within(commit()).getByText("Saving...")).toBeInTheDocument();
+    expect(screen.queryByText("Save Changes")).not.toBeInTheDocument();
     expect(
-      within(screen.getByTestId(DASHBOARD_TOOLBAR_CONTROLS_TEST_ID)).getByText(
-        "Saving...",
-      ),
-    ).toBeInTheDocument();
+      screen.queryByTestId(DASHBOARD_TOOLBAR_CONTROLS_TEST_ID),
+    ).not.toBeInTheDocument();
   });
+
+  /*
+   * Cancel and Save Changes are drawn where Edit was, so the second click of
+   * a double click on Edit lands on one of them.
+   */
+  test.each(["Save Changes", "Cancel"])(
+    "the second click of a double click does not press %s; a click of its own and a key do",
+    (words: string) => {
+      const onSaveClick: jest.Mock = jest.fn();
+      const onCancelEditClick: jest.Mock = jest.fn();
+      const pressed: jest.Mock =
+        words === "Cancel" ? onCancelEditClick : onSaveClick;
+
+      render(
+        toolbar({ mode: DashboardMode.Edit, onSaveClick, onCancelEditClick }),
+      );
+
+      const button: Element = within(commit())
+        .getByText(words)
+        .closest("button")!;
+
+      fireEvent.click(button, { detail: 2 });
+      expect(pressed).not.toHaveBeenCalled();
+
+      fireEvent.click(button, { detail: 1 });
+      expect(pressed).toHaveBeenCalledTimes(1);
+
+      // Enter or Space on the button is a click without a pointer.
+      fireEvent.click(button, { detail: 0 });
+      expect(pressed).toHaveBeenCalledTimes(2);
+    },
+  );
 });
 
 describe("the toolbar's card", () => {

@@ -2,6 +2,7 @@ import React, {
   FunctionComponent,
   ReactElement,
   useEffect,
+  useId,
   useMemo,
   useState,
 } from "react";
@@ -92,6 +93,7 @@ const DataSourceQueryEditor: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  const fieldsId: string = useId();
   const [dataSources, setDataSources] = useState<Array<DataSourceModel>>([]);
   const [loadError, setLoadError] = useState<string>("");
   const [metricSearchByCard, setMetricSearchByCard] = useState<
@@ -280,10 +282,17 @@ const DataSourceQueryEditor: FunctionComponent<ComponentProps> = (
       writeConfigs(next);
     };
 
+    // Each field's own id: its label names it, and a click on that opens it.
+    const fieldId: string = `${fieldsId}-${config.id || index}`;
+
     return (
       <div
         key={config.id || index}
         className="rounded-md border border-gray-200 p-3 mb-3 bg-gray-50/50"
+        // A chart's queries have the same fields: "Query 2" says whose they are.
+        {...(isChart
+          ? { role: "group", "aria-labelledby": `${fieldId}-title` }
+          : {})}
       >
         {/*
          * The card's label, and a small way to remove the query at its other
@@ -295,7 +304,10 @@ const DataSourceQueryEditor: FunctionComponent<ComponentProps> = (
           className="flex items-center justify-between gap-3 mb-2"
           data-testid={DATA_SOURCE_QUERY_CARD_HEADER_TEST_ID}
         >
-          <p className="min-w-0 text-xs font-medium text-gray-600">
+          <p
+            id={`${fieldId}-title`}
+            className="min-w-0 text-xs font-medium text-gray-600"
+          >
             {isChart
               ? translator.translateTemplate("Query {{number}}", {
                   number: index + 1,
@@ -318,10 +330,14 @@ const DataSourceQueryEditor: FunctionComponent<ComponentProps> = (
           />
         </div>
 
-        <p className="text-xs text-gray-500 mb-1">
+        <label
+          htmlFor={`${fieldId}-source`}
+          className="block text-xs text-gray-500 mb-1"
+        >
           {translator.translateText("Data Source")}
-        </p>
+        </label>
         <Dropdown
+          inputId={`${fieldId}-source`}
           value={dropdownOptions.find((option: DropdownOption) => {
             return option.value === config.dataSourceId;
           })}
@@ -334,14 +350,18 @@ const DataSourceQueryEditor: FunctionComponent<ComponentProps> = (
           }}
         />
 
-        <p className="text-xs text-gray-500 mt-3 mb-1">
+        <label
+          htmlFor={`${fieldId}-query`}
+          className="block text-xs text-gray-500 mt-3 mb-1"
+        >
           {typeProps
             ? translator.translateTemplate("Query ({{language}})", {
                 language: typeProps.queryLanguageTitle,
               })
             : translator.translateText("Query")}
-        </p>
+        </label>
         <TextArea
+          id={`${fieldId}-query`}
           initialValue={config.query || ""}
           value={config.query || ""}
           placeholder={typeProps?.queryPlaceholder || "Enter your query"}
@@ -436,11 +456,15 @@ const DataSourceQueryEditor: FunctionComponent<ComponentProps> = (
                     data-testid="promql-metric-suggestions"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-xs font-medium text-gray-600">
+                      <span
+                        id={`${fieldId}-insert-metric`}
+                        className="text-xs font-medium text-gray-600"
+                      >
                         {translator.translateText("Insert metric")}
                       </span>
                       <div className="w-48">
                         <Input
+                          ariaLabelledby={`${fieldId}-insert-metric`}
                           value={metricFilterText}
                           placeholder="Filter metrics..."
                           isSearchOrFilter={true}
@@ -595,10 +619,14 @@ const DataSourceQueryEditor: FunctionComponent<ComponentProps> = (
 
         {!isTable && (
           <>
-            <p className="text-xs text-gray-500 mt-3 mb-1">
+            <label
+              htmlFor={`${fieldId}-legend`}
+              className="block text-xs text-gray-500 mt-3 mb-1"
+            >
               {translator.translateText("Legend (optional)")}
-            </p>
+            </label>
             <Input
+              id={`${fieldId}-legend`}
               value={config.legend || ""}
               placeholder="e.g. {{instance}} — errors"
               onChange={(value: string) => {

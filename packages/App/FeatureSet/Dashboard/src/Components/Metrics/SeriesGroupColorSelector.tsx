@@ -112,7 +112,10 @@ const SeriesGroupColorSelector: FunctionComponent<ComponentProps> = (
   return (
     <div className="space-y-3">
       <div>
-        <label className="block text-xs font-medium text-gray-500 mb-1">
+        <label
+          id={`${idPrefix}-title`}
+          className="block text-xs font-medium text-gray-500 mb-1"
+        >
           {translator.translateText("Group colors")}
         </label>
         <p className="text-xs text-gray-500">
@@ -130,7 +133,7 @@ const SeriesGroupColorSelector: FunctionComponent<ComponentProps> = (
         )}
       </div>
 
-      {props.groupByKeys.map((key: string): ReactElement => {
+      {props.groupByKeys.map((key: string, index: number): ReactElement => {
         const isLoading: boolean = props.loadingKeys.includes(key);
         const pinnedSegments: Array<string> = segmentsForKey(key);
         const pinnedValues: Set<string> = new Set<string>(
@@ -153,7 +156,10 @@ const SeriesGroupColorSelector: FunctionComponent<ComponentProps> = (
             className="rounded-lg border border-gray-200 bg-white p-3"
           >
             <div className="flex items-center gap-2 mb-2">
-              <span className="font-mono text-xs font-medium text-gray-700">
+              <span
+                id={`${idPrefix}-key-${index}`}
+                className="font-mono text-xs font-medium text-gray-700"
+              >
                 {key}
               </span>
               {isLoading && (
@@ -216,6 +222,8 @@ const SeriesGroupColorSelector: FunctionComponent<ComponentProps> = (
             <div className="flex items-center gap-2">
               <input
                 type="text"
+                // "Group colors service.name"
+                aria-labelledby={`${idPrefix}-title ${idPrefix}-key-${index}`}
                 list={datalistId}
                 value={drafts[key] || ""}
                 placeholder={translator.translateText(

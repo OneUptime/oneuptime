@@ -23,8 +23,8 @@ import path from "path";
  * DashboardTheme.ts, the Dashboard model, DashboardService), the visitor's
  * menu in the public dashboard's toolbar (ThemeMenu) and a link's own theme
  * (?theme=). Markdown is not compiled, so a guide that drifts from any of
- * them fails here. Every language's copy is held to the English one by
- * DashboardsDocsTranslations.
+ * them fails here. Every language's copy is held to the English one by npm
+ * run i18n:validate (Scripts/I18n/DocsFacts.js).
  */
 
 const REPO_ROOT: string = path.resolve(__dirname, "../../../..");
