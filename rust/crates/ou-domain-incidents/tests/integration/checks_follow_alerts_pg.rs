@@ -4,6 +4,7 @@
 use super::data_alerts_pg::row;
 use super::on_call_world::{run_sql, Kind, OnCallWorld, Severity, State, TestResult, PROJECT};
 use chrono::{DateTime, Utc};
+use ou_db_pg::data_check_health::refresh_every_check;
 use ou_db_pg::testing::ToldWorkflows;
 use ou_db_pg::{find_table, InteractionProps};
 use serde_json::{json, Value};
@@ -272,5 +273,32 @@ async fn a_check_follows_the_place_of_the_state_its_alert_is_in() -> TestResult 
     c.w.delete("AlertState", waiting).await?;
     c.assert_stand(&[(rates, PASSING), (stock, FAILING)], "deleted")
         .await?;
+    Ok(())
+}
+
+/// Servers before 19.0 left a check as it stood when somebody resolved its alert, until it next
+/// ran. An upgrade sets those right, and leaves the others alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_upgrade_sets_right_the_checks_that_did_not_follow_their_alerts() -> TestResult {
+    let c = ou_testkit::or_skip!(Checked::new().await?);
+    let (rates, _) = c.check("No empty rates").await?;
+    let (stock, of_stock) = c.check("No negative stock").await?;
+    let (prices, of_prices) = c.check("No empty prices").await?;
+    c.open(of_stock).await?;
+    c.open(of_prices).await?;
+    let swapped = format!(
+        r#"UPDATE "DataCheck" SET "health" = left_as.health, "healthRank" = left_as.rank
+           FROM (VALUES ('{rates}'::uuid, 'Failing', 0), ('{stock}', 'Passing', 2))
+             AS left_as(id, health, rank)
+           WHERE "_id" = left_as.id"#
+    );
+    run_sql(&c.w.pool, swapped).await?;
+    c.assert_stand(&[(rates, FAILING), (stock, PASSING)], "left so")
+        .await?;
+
+    assert_eq!(refresh_every_check(&c.w.pool).await?, 2);
+    let all = [(rates, PASSING), (stock, FAILING), (prices, FAILING)];
+    c.assert_stand(&all, "upgraded").await?;
+    assert_eq!(refresh_every_check(&c.w.pool).await?, 0);
     Ok(())
 }

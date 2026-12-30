@@ -351,6 +351,16 @@ pub async fn refresh_checks_of_alert_states(pool: &PgPool, state_ids: &[Uuid]) -
     refresh_checks(pool, &read_or_logged(checks), None).await
 }
 
+/// Works out again the health of every check. Until 19.0 a check whose alert somebody resolved
+/// stood as before until it next ran, and some never run again.
+pub async fn refresh_every_check(pool: &PgPool) -> Result<usize, sqlx::Error> {
+    let checks: Vec<Uuid> =
+        sqlx::query_scalar(r#"SELECT "_id" FROM "DataCheck" WHERE "deletedAt" IS NULL"#)
+            .fetch_all(pool)
+            .await?;
+    Ok(refresh_checks(pool, &checks, None).await)
+}
+
 /// The checks that alert through the monitors `monitor_ids`, for [`refresh_checks`] once an alert
 /// or a monitor is gone. None when they cannot be read, which is logged.
 pub async fn checks_of_monitors(pool: &PgPool, monitor_ids: &[Uuid]) -> Vec<Uuid> {
