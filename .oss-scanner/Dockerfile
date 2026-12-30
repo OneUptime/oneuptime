@@ -163,7 +163,7 @@ EOF
 # Chromium and Firefox where BrowserRunner looks for them.
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright-browsers
 RUN apt-get update \
-    && (cd packages/BrowserRunner && npx playwright install --with-deps chromium firefox) \
+    && (cd packages/BrowserRunner && npx playwright install --with-deps --no-shell chromium firefox) \
     && rm -rf /var/lib/apt/lists/* \
     && chmod -R a+rX /ms-playwright-browsers
 

@@ -15,14 +15,14 @@
  *   - it says it is up at /healthz, on 127.0.0.1;
  *   - it runs no check sent without its key;
  *   - a synthetic check runs in Chromium and in Firefox, with nothing of the
- *     runner's in its script's reach, and its result comes back as the
- *     probe reads it;
+ *     runner's in its script's reach, and its result and its screenshot come
+ *     back as the probe reads them;
  *   - a check goes on with its page after an address that answers 204 No
  *     Content, which one Playwright release waited for until the check's time
  *     was up;
  *   - nothing in its log says a module could not be found;
- *   - and the image has no npm, npx or corepack, which the runner starts none
- *     of (#22070).
+ *   - and the image has only what the runner starts: no npm, npx or corepack
+ *     (#22070), and no second Chromium (#22178).
  *
  * Needs Docker and the image. The Build workflow builds the image on every
  * pull request and runs this suite against it with
@@ -268,6 +268,7 @@ describeRuntime(
           script: `
           await page.setContent("<h1>OneUptime</h1><p>The browser runner image runs a synthetic check.</p>");
           console.log("set");
+          screenshots["page"] = await page.screenshot();
           return { data: {
             heading: await page.textContent("h1"),
             processType: typeof process,
@@ -284,6 +285,14 @@ describeRuntime(
           requireType: "undefined",
         });
         expect(answer.body.logMessages).toEqual(["set"]);
+
+        // A picture as large as the screen the check ran at.
+        const screenshot = Buffer.from(answer.body.screenshots.page, "base64");
+        expect(screenshot.toString("latin1", 1, 4)).toBe("PNG");
+        expect([
+          screenshot.readUInt32BE(16),
+          screenshot.readUInt32BE(20),
+        ]).toEqual([1920, 1080]);
       },
     );
 
@@ -368,6 +377,22 @@ describeRuntime(
         docker(["exec", containerName, "node", "--version"]).stdout,
       ).toMatch(/^v26\./);
       expect(npmIn(IMAGE)).toEqual([]);
+    });
+
+    // Beside Chromium, Playwright installs a second one of its own accord, its
+    // headless shell of 261 MB, which no check runs in.
+    test("has the browsers that checks run in, and no other", () => {
+      const installed = docker([
+        "exec",
+        containerName,
+        "ls",
+        "/ms-playwright-browsers",
+      ]).stdout;
+      expect(installed.replace(/-\d+$/gm, "").trim().split("\n")).toEqual([
+        "chromium",
+        "ffmpeg",
+        "firefox",
+      ]);
     });
   },
 );
