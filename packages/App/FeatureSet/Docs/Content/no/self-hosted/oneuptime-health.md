@@ -919,7 +919,7 @@ Står det `System clock synchronized: no`, slår du på tidssynkronisering, for 
 Podene til en sonde bruker klokken til noden sin. Sammenlign sondens klokke med appens:
 
 ```bash
-kubectl exec deploy/my-oneuptime-probe-one -- date -u
+kubectl exec deploy/my-oneuptime-probe-one -- oneuptime in-container date
 kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 ```
 

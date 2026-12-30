@@ -616,9 +616,9 @@ still on 17, do 17 → 18 first.
 ### Other changes in 19
 
 These change how OneUptime behaves after the upgrade. Read them if you update
-from a Node.js release with queued jobs, install with the Helm chart, send
-RFC 3164 syslog or MySQL or SQL Server connections, script the CLI or MCP
-server, or run the Kubernetes or infrastructure agent.
+from a Node.js release with queued jobs, install with the Helm chart, build on
+the probe's image, send RFC 3164 syslog or MySQL or SQL Server connections,
+script the CLI or MCP server, or run the Kubernetes or infrastructure agent.
 
 :::details Read the other changes in 19
 - **When you update from a release that ran on Node.js (up to 18.7), let it
@@ -664,6 +664,17 @@ server, or run the Kubernetes or infrastructure agent.
   something that writes into OneUptime's image. `platform.preset: none` brings
   back the pods of earlier releases. [What each container may do](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#what-each-container-may-do)
   lists every container.
+- **From 19.1.0, the probe's image has only the programs that the probe
+  starts.** It no longer has a shell, a package manager, `dig`, `nslookup`,
+  `kinit` or `klist`, so your vulnerability scanner stops listing what these
+  bring. Every check works as before, also of a SQL Server with Windows
+  Integrated Authentication. There is something to do only if you run commands
+  in the probe's container, or build an image of your own on it. [Test from
+  inside the probe](/docs/probe/custom-probe#test-from-inside-the-probe) lists
+  the commands that work there: `oneuptime lookup` takes the place of
+  `nslookup`. The Dockerfile of an image of your own can still copy files, but
+  no longer run commands: copy your certificate authority's certificate to
+  `/etc/ssl/certs/`.
 - **From 19.0.0, a syslog message whose time names no zone is stored at the
   time it arrives, when the two are more than 5 minutes apart.** That is an
   RFC 3164 message (`Feb  5 17:32:18`) posted to `/syslog/v1/logs`. Up to 18.7

@@ -522,7 +522,7 @@ kubectl exec deploy/oneuptime-probe -- ping -6 -c 1 2001:4860:4860::8888
 | त्रुटि | इसका मतलब |
 | --- | --- |
 | `Network is unreachable` | प्रोब के नेटवर्क में IPv6 रूट नहीं है: IPv6 के बिना Docker ब्रिज नेटवर्क, केवल-IPv4 Kubernetes क्लस्टर, या बिना IPv6 कनेक्टिविटी वाला होस्ट। |
-| `Cannot assign requested address` | प्रोब के नेटवर्क नेमस्पेस में IPv6 बंद है। `net.ipv6.conf.all.disable_ipv6` और `net.ipv6.conf.lo.disable_ipv6` जाँचें: प्रोब के अंदर `cat /proc/sys/net/ipv6/conf/all/disable_ipv6` बंद होने पर `1` प्रिंट करता है। होस्ट नेटवर्किंग के साथ ये होस्ट की सेटिंग हैं। |
+| `Cannot assign requested address` | प्रोब के नेटवर्क नेमस्पेस में IPv6 बंद है। `net.ipv6.conf.all.disable_ipv6` और `net.ipv6.conf.lo.disable_ipv6` जाँचें: [प्रोब का नेटवर्क साझा करने वाले कंटेनर](#प्रोब-के-अंदर-से-परीक्षण-करें) में `cat /proc/sys/net/ipv6/conf/all/disable_ipv6` बंद होने पर `1` प्रिंट करता है। होस्ट नेटवर्किंग के साथ ये होस्ट की सेटिंग हैं। |
 | `Address family not supported by protocol` | कर्नेल `ipv6.disable=1` के साथ बूट हुआ था, इसलिए मशीन पर IPv6 बिल्कुल नहीं है। इसे कर्नेल कमांड लाइन से हटाकर रीबूट करें, या प्रोब किसी दूसरी मशीन पर चलाएँ। |
 
 हर मामले में गंतव्य को कुछ नहीं भेजा गया, इसलिए प्रोब नहीं बता सकता कि वह चालू है या नहीं। जाँच फिर भी विफल होती है, पर Ping मॉनिटर की विफलता का कारण यह कहने की जगह कि गंतव्य ने जवाब नहीं दिया, प्रोब का नाम लेता है:
@@ -731,6 +731,45 @@ OneUptime सर्वर की तरफ़ भी, जिस प्रोब 
 सेल्फ़-होस्टेड OneUptime जो प्रोब चलाता है, उनके लिए Docker Compose में `config.env` में `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` सेट करें (जिस प्रोब का नाम `GLOBAL_PROBE_2_NAME` में है, उसके लिए `GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE`) और `npm start` चलाएँ, या Helm चार्ट की values में `probes.<name>.holdResultsWhenOffline: false` सेट करें और `helm upgrade` चलाएँ। `GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false` और `probes.<name>.internetAccessCheckEnabled: false` इसी तरह यह जाँच बंद करते हैं।
 
 जब एक से ज़्यादा प्रोब एक ही मॉनिटर की जाँच करते हैं, तो OneUptime उस प्रोब का नाम भी लेता है जो वह विफल करता है जो दूसरे पास करते हैं: कम से कम 10 ऐसे मॉनिटर की उसकी 80% से ज़्यादा जाँचें, जिन्हें किसी दूसरे प्रोब ने पिछले 10 मिनट में अप देखा। OneUptime स्वास्थ्य यह बताता है, और कस्टम प्रोब का पेज **दूसरे प्रोब** के अंतर्गत।
+
+### प्रोब के अंदर से परीक्षण करें
+
+हो सकता है कि प्रोब आपके कंप्यूटर से अलग पतों तक पहुँचे और अलग नाम पाए। प्रोब के कंटेनर में चलाई गई ये कमांड दिखाती हैं कि प्रोब को क्या दिखता है:
+
+| कमांड | यह क्या दिखाती है |
+| --- | --- |
+| `ping -c 3 <address>` | कोई पता ping का जवाब देता है या नहीं। |
+| `traceroute <address>` | किसी पते तक का रास्ता। |
+| `oneuptime lookup <name>` | किसी नाम के पते, जैसे प्रोब की जाँचें उन्हें पाती हैं। |
+| `oneuptime lookup <address>` | किसी पते का नाम, प्रोब के हर DNS सर्वर से। नेटवर्क स्कैन होस्ट को इसी नाम से दिखाते हैं। |
+| `oneuptime in-container fetch <URL>` | वह HTTP स्थिति जिसके साथ कोई URL जवाब देता है, या वह जवाब क्यों नहीं देता। |
+| `oneuptime in-container date` | प्रोब की घड़ी। |
+
+:::tabs
+@tab Docker
+```bash
+docker exec oneuptime-probe oneuptime lookup fileserver.example.com
+```
+@tab Kubernetes
+```bash
+kubectl exec deploy/oneuptime-probe -- oneuptime lookup fileserver.example.com
+```
+:::
+
+19.1 से पहले के प्रोब में `nslookup` है, `oneuptime lookup` नहीं।
+
+प्रोब की इमेज में न शेल है, न कोई और टूल। अपने टूल इस्तेमाल करने के लिए ऐसा कंटेनर शुरू करें जो प्रोब का नेटवर्क साझा करता हो:
+
+:::tabs
+@tab Docker
+```bash
+docker run --rm -it --network container:oneuptime-probe alpine sh
+```
+@tab Kubernetes
+```bash
+kubectl debug -it <probe-pod> --image=alpine -- sh
+```
+:::
 
 ### अन्य समस्याएँ
 

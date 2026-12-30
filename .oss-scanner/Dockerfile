@@ -39,7 +39,7 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 #   - the toolchain native npm modules build with (isolated-vm, the SQL
 #     Server ODBC binding) and the Probe's C helpers: python3 make g++
 #     pkg-config unixodbc-dev;
-#   - what the Probe's monitors run: ping, traceroute, dig, netstat;
+#   - what the Probe starts: ping, traceroute, tcpdump;
 #   - Postgres 15, the major docker-compose.base.yml runs, and Redis 7.0 in
 #     place of Valkey 9.1, which has no build for Debian 12 (Valkey is a fork
 #     of Redis 7.2 and speaks the same protocol);
@@ -48,7 +48,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         bash ca-certificates curl git procps \
         python3 make g++ pkg-config unixodbc-dev \
-        iputils-ping net-tools dnsutils traceroute \
+        iputils-ping traceroute tcpdump \
         postgresql-15 redis-server \
     && rm -rf /var/lib/apt/lists/*
 

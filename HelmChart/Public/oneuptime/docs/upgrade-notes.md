@@ -110,6 +110,13 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   names the value: Kubernetes took no pod with it. New: a probe can run in a
   namespace or a cluster of its own (`probes.<key>.oneuptimeUrl`). See
   [A probe in a namespace of its own](configuration.md#a-probe-in-a-namespace-of-its-own).
+- **Unreleased (after 19.0.0)** — **The probe's image has only the programs the
+  probe starts.** It no longer has a shell, a package manager, `dig`, `nslookup`,
+  `kinit` or `klist`, so your vulnerability scanner stops listing what these
+  bring. Every check works as before. There is something to do only if you run
+  commands in a probe's pod: `oneuptime lookup` takes the place of `nslookup`, and
+  `kubectl debug` gives you a shell. See
+  [Test from inside the probe](https://oneuptime.com/docs/probe/custom-probe#test-from-inside-the-probe).
 - **Unreleased (after 18.7.0)** — **Metrics that only Node.js has are gone.**
   OneUptime no longer runs on Node.js, so its metrics no longer include
   `process_runtime_nodejs_memory_heap_*`,

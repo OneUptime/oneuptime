@@ -522,7 +522,7 @@ kubectl exec deploy/oneuptime-probe -- ping -6 -c 1 2001:4860:4860::8888
 | 오류 | 의미 |
 | --- | --- |
 | `Network is unreachable` | 프로브의 네트워크에 IPv6 경로가 없습니다. IPv6가 없는 Docker 브리지 네트워크, IPv4 전용 Kubernetes 클러스터, 또는 IPv6 연결이 없는 호스트입니다. |
-| `Cannot assign requested address` | 프로브의 네트워크 네임스페이스에서 IPv6가 꺼져 있습니다. `net.ipv6.conf.all.disable_ipv6`와 `net.ipv6.conf.lo.disable_ipv6`를 확인하세요. 프로브 안에서 `cat /proc/sys/net/ipv6/conf/all/disable_ipv6`를 실행하면 꺼져 있을 때 `1`이 출력됩니다. 호스트 네트워킹에서는 이것이 호스트의 설정입니다. |
+| `Cannot assign requested address` | 프로브의 네트워크 네임스페이스에서 IPv6가 꺼져 있습니다. `net.ipv6.conf.all.disable_ipv6`와 `net.ipv6.conf.lo.disable_ipv6`를 확인하세요. [프로브의 네트워크를 공유하는 컨테이너](#프로브-안에서-테스트하기)에서 `cat /proc/sys/net/ipv6/conf/all/disable_ipv6`를 실행하면 꺼져 있을 때 `1`이 출력됩니다. 호스트 네트워킹에서는 이것이 호스트의 설정입니다. |
 | `Address family not supported by protocol` | 커널이 `ipv6.disable=1`로 부팅되어 머신에 IPv6가 전혀 없습니다. 커널 명령줄에서 제거하고 재부팅하거나, 다른 머신에서 프로브를 실행하세요. |
 
 어느 경우든 대상에는 아무것도 보내지지 않았으므로, 프로브는 대상이 작동 중인지 알 수 없습니다. 확인은 그래도 실패하지만, Ping 모니터의 실패 이유는 대상이 응답하지 않았다고 하는 대신 프로브를 지목합니다.
@@ -731,6 +731,45 @@ OneUptime이 프로브에 작업을 넘기지 않아 프로브가 지연될 수�
 자체 호스팅 OneUptime이 실행하는 프로브라면 Docker Compose에서는 `config.env`에 `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false`를 설정하고(`GLOBAL_PROBE_2_NAME`으로 이름을 정한 프로브는 `GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE`) `npm start`를 실행하거나, Helm 차트의 값에 `probes.<name>.holdResultsWhenOffline: false`를 설정하고 `helm upgrade`를 실행하세요. `GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false`와 `probes.<name>.internetAccessCheckEnabled: false`는 같은 방법으로 이 확인을 끕니다.
 
 여러 프로브가 같은 모니터를 검사하면, OneUptime은 다른 프로브가 통과시키는 검사에서 실패하는 프로브도 지목합니다. 지난 10분 동안 다른 프로브가 정상으로 본 모니터 10개 이상에 대한 검사 중 80% 넘게 실패하는 경우입니다. OneUptime 상태가 이를 알려 주며, 사용자 지정 프로브의 페이지는 **다른 프로브** 아래에 알려 줍니다.
+
+### 프로브 안에서 테스트하기
+
+프로브가 도달하는 주소와 찾는 이름은 사용자의 컴퓨터와 다를 수 있습니다. 프로브의 컨테이너에서 다음 명령을 실행하면 프로브에 무엇이 보이는지 알 수 있습니다.
+
+| 명령 | 보여 주는 것 |
+| --- | --- |
+| `ping -c 3 <address>` | 주소가 ping에 응답하는지 여부. |
+| `traceroute <address>` | 주소까지의 경로. |
+| `oneuptime lookup <name>` | 이름의 주소. 프로브의 확인이 찾는 것과 같습니다. |
+| `oneuptime lookup <address>` | 주소의 이름. 프로브의 DNS 서버마다 보여 줍니다. 네트워크 스캔은 이 이름으로 호스트를 표시합니다. |
+| `oneuptime in-container fetch <URL>` | URL이 응답하는 HTTP 상태 또는 응답하지 않는 이유. |
+| `oneuptime in-container date` | 프로브의 시계. |
+
+:::tabs
+@tab Docker
+```bash
+docker exec oneuptime-probe oneuptime lookup fileserver.example.com
+```
+@tab Kubernetes
+```bash
+kubectl exec deploy/oneuptime-probe -- oneuptime lookup fileserver.example.com
+```
+:::
+
+19.1 이전의 프로브에는 `nslookup`이 있고 `oneuptime lookup`은 없습니다.
+
+프로브 이미지에는 셸도 다른 도구도 없습니다. 자신의 도구를 쓰려면 프로브의 네트워크를 공유하는 컨테이너를 시작하세요.
+
+:::tabs
+@tab Docker
+```bash
+docker run --rm -it --network container:oneuptime-probe alpine sh
+```
+@tab Kubernetes
+```bash
+kubectl debug -it <probe-pod> --image=alpine -- sh
+```
+:::
 
 ### 그 밖의 문제
 

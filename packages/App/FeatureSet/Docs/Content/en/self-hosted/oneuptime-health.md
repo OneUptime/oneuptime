@@ -919,7 +919,7 @@ timedatectl status
 A probe's pods use their node's clock. Compare the probe's with the app's:
 
 ```bash
-kubectl exec deploy/my-oneuptime-probe-one -- date -u
+kubectl exec deploy/my-oneuptime-probe-one -- oneuptime in-container date
 kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 ```
 

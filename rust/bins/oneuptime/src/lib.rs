@@ -103,6 +103,12 @@ pub enum Command {
         /// The email address they sign in with.
         email: String,
     },
+    /// Look up the addresses of a name, or the name that each DNS server of this machine has for
+    /// an address, as the probe does. Its image has no nslookup.
+    Lookup {
+        /// A name, such as server.example.com, or an address, such as 10.0.0.5.
+        name_or_address: String,
+    },
     /// Generate (or `--check`) the OpenAPI spec, Terraform & Crossplane providers, MCP tool
     /// schemas and TypeScript SDK from ou-schema-ir (`ou_codegen::generate`).
     Generate(ou_codegen::GenerateArgs),
@@ -1168,6 +1174,9 @@ async fn run_args(
     let _ = format!("{cli:?}");
     if let Some(Command::Generate(ref args)) = cli.command {
         return ou_codegen::run_generate(args).map_err(|e| e.to_string());
+    }
+    if let Some(Command::Lookup { name_or_address }) = &cli.command {
+        return ou_probe::discovery::look_up(name_or_address).await;
     }
     if let Some(ref env_file) = cli.env_file {
         env.load_dotenv_file(env_file).map_err(|e| e.to_string())?;
