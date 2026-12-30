@@ -665,13 +665,13 @@ Cada inserción escribe una parte, y ClickHouse fusiona las partes en segundo pl
 echo "SELECT database, table, partition, count() AS parts FROM system.parts WHERE active GROUP BY 1, 2, 3 ORDER BY parts DESC LIMIT 10;" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-OneUptime ya agrupa en lotes las inserciones de telemetría. Haz los lotes más grandes y menos numerosos: aumenta `TELEMETRY_FANIN_MAX_WAIT_MS` y reduce `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS` en `config.env`, y luego ejecuta `npm start`. Da más CPU al servidor si las fusiones siguen yendo con retraso.
+OneUptime ya agrupa en lotes las inserciones de telemetría. Haz los lotes más grandes y menos numerosos: pon `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS=1` en `config.env`, y luego ejecuta `npm start`. Las inserciones se ejecutan entonces una tras otra, cada una con lo que llegó mientras tanto, y la telemetría nueva aparece uno o dos segundos más tarde. Da más CPU al servidor si las fusiones siguen yendo con retraso.
 @tab Kubernetes
 ```bash
 echo "SELECT database, table, partition, count() AS parts FROM system.parts WHERE active GROUP BY 1, 2, 3 ORDER BY parts DESC LIMIT 10;" | kubectl exec -i my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-OneUptime ya agrupa en lotes las inserciones de telemetría. Haz los lotes más grandes y menos numerosos: aumenta `app.telemetryFanInMaxWaitMs` y reduce `app.telemetryFanInMaxConcurrentInserts` (lo mismo bajo `worker` con `worker.enabled`). Da más CPU a ClickHouse con `clickhouse.resources`. Luego ejecuta `helm upgrade`.
+OneUptime ya agrupa en lotes las inserciones de telemetría. Haz los lotes más grandes y menos numerosos cuando solo un pod recibe telemetría: pon `app.telemetryFanInMaxConcurrentInserts` en `1` (lo mismo bajo `worker` con `worker.enabled`). Las inserciones se ejecutan entonces una tras otra, cada una con lo que llegó mientras tanto, y la telemetría nueva aparece uno o dos segundos más tarde. Con varios de estos pods, déjalo en `4`: ClickHouse une sus inserciones por sí mismo, y un número menor puede generar más partes. Da más CPU a ClickHouse con `clickhouse.resources`. Luego ejecuta `helm upgrade`.
 :::
 
 ### Disco de ClickHouse
