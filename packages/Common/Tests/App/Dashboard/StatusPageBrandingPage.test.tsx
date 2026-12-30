@@ -110,6 +110,7 @@ import StatusPageHistoryChartBarColorRule from "../../../Models/DatabaseModels/S
 import Route from "../../../Types/API/Route";
 import { Green } from "../../../Types/BrandColors";
 import Color from "../../../Types/Color";
+import { setDateDisplayLanguage } from "../../../Types/DateLanguage";
 import ObjectID from "../../../Types/ObjectID";
 import File from "../../../Models/DatabaseModels/File";
 import { SUPPORTED_STATUS_PAGE_LANGUAGES } from "../../../Types/StatusPage/StatusPageLanguage";
@@ -926,8 +927,9 @@ describe("the cards under Advanced", () => {
       ["barColor", "Then, Bar Color is", FieldType.Color, false],
     ]);
 
-    const cell: (percent: number | string) => string = (
+    const cell: (percent: number | string, exported?: string) => string = (
       percent: number | string,
+      exported?: string,
     ): string => {
       const rule: StatusPageHistoryChartBarColorRule =
         new StatusPageHistoryChartBarColorRule();
@@ -941,13 +943,21 @@ describe("the cards under Advanced", () => {
       const { container } = render(columns[0]!.getElement!(rule));
       const shown: string = container.textContent || "";
 
-      // Export CSV writes what the table shows.
-      expect(columns[0]!.getExportValue!(rule)).toBe(shown);
+      // Export CSV writes what the table shows on an English page.
+      expect(columns[0]!.getExportValue!(rule)).toBe(exported ?? shown);
 
       return shown;
     };
 
-    expect([100, 99.999, 100 * (1 - 1 / 1440), 99.65, 0].map(cell)).toEqual([
+    const cells: (percents: Array<number | string>) => Array<string> = (
+      percents: Array<number | string>,
+    ): Array<string> => {
+      return percents.map((percent: number | string): string => {
+        return cell(percent);
+      });
+    };
+
+    expect(cells([100, 99.999, 100 * (1 - 1 / 1440), 99.65, 0])).toEqual([
       "100%",
       "99.999%",
       "99.9306%",
@@ -956,9 +966,21 @@ describe("the cards under Advanced", () => {
     ]);
 
     // As servers before #4719 answered it: the decimal column's text.
-    expect(["100.00", "99.650", "99.93055555555556", "0.00"].map(cell)).toEqual(
-      ["100%", "99.65%", "99.9306%", "0%"],
-    );
+    expect(cells(["100.00", "99.650", "99.93055555555556", "0.00"])).toEqual([
+      "100%",
+      "99.65%",
+      "99.9306%",
+      "0%",
+    ]);
+
+    // In the page's language on the page, and as a spreadsheet reads it in the CSV (#22160).
+    setDateDisplayLanguage("de");
+
+    try {
+      expect(cell(100 * (1 - 1 / 1440), "99.9306%")).toBe("99,9306\u00A0%");
+    } finally {
+      setDateDisplayLanguage("en");
+    }
 
     // The preview's own names for the same rules.
     await rulesFetched(2, [ruleOf(100 * (1 - 1 / 1440), "#fde047")]);
