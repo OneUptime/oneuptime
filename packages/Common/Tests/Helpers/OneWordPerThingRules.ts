@@ -140,7 +140,8 @@ export const RUNNER_OLD_NAMES: Readonly<Record<string, RegExp>> = {
   nl: /runbook[- ]?agent/i,
   no: /runbook[- ]?agent/i,
   pt: /agentes? (?:de|dos?) runbooks?/i,
-  ru: /агент[а-яё]* (?:runbook|ранбук|сборник|сценари)/i,
+  // Not "агентные сценарии", a coding assistant's agent workflows.
+  ru: /агент(?:а|у|ом|е|ы|ов|ам|ами|ах)? (?:runbook|ранбук|сборник|сценари)/i,
   sv: /runbook[- ]?agent/i,
   "zh-CN": /(?:runbook|运行手册) ?代理/i,
   "zh-TW": /(?:runbook|運行手冊|操作手冊) ?代理/i,
@@ -154,12 +155,6 @@ const RUNNER_IN_OWN_LETTERS: Readonly<Record<string, RegExp>> = {
   ko: /러너/,
   "zh-CN": /运行器/,
 };
-
-/*
- * The French docs say the old name in some 160 lines, and take the new one
- * in a change of their own (#22161). Until then this rule reads none of them.
- */
-const NO_DOCS_LINE: RegExp = /(?!)/;
 
 // The Runner's rule in each language that has no wider one below (Russian, Traditional Chinese).
 const RUNNER_RULES: ReadonlyArray<SentenceRule> = Object.keys(RUNNER_OLD_NAMES)
@@ -179,7 +174,7 @@ const RUNNER_RULES: ReadonlyArray<SentenceRule> = Object.keys(RUNNER_OLD_NAMES)
       dropped: ownLetters
         ? new RegExp(`${oldName.source}|${ownLetters.source}`, "i")
         : oldName,
-      docsEnglish: language === "fr" ? NO_DOCS_LINE : /\bRunners?\b/,
+      docsEnglish: /\bRunners?\b/,
     };
   });
 
