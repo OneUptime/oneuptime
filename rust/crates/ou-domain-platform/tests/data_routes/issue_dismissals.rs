@@ -465,10 +465,10 @@ async fn only_who_acts_in_data_observability_dismisses_and_only_what_they_see() 
         ["Over", "Over"]
     );
 
-    // Who reads everything and acts on some tables, by their label, dismisses what they act on: of
-    // those tables, and of a database that has one. A pipeline has no labels, so whoever acts in
-    // Data Observability acts on it.
-    let [label, customers] = [(); 2].map(|()| Uuid::new_v4());
+    // Who reads everything and acts on some databases, by their label, dismisses what they act on:
+    // those databases and their tables. A pipeline has no labels, so whoever acts in Data
+    // Observability acts on it.
+    let [label, crm, customers] = [(); 3].map(|()| Uuid::new_v4());
     platform
         .run(&[
             &format!(
@@ -476,17 +476,24 @@ async fn only_who_acts_in_data_observability_dismisses_and_only_what_they_see() 
                     VALUES ('{label}', 1, '{{project}}', 'Sales', 'sales', '#111111')"##
             ),
             &format!(
+                r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind",
+                                            "connectionString", "tableHealthStatus", "tableHealthCollectedAt")
+                   SELECT '{crm}', 1, "projectId", 'CRM', 'manual:2', "kind", "connectionString",
+                          "tableHealthStatus", "tableHealthCollectedAt"
+                   FROM "DataStore" WHERE "_id" = '{}'"#,
+                of.record("Collection Failed")
+            ),
+            &format!(
+                r#"INSERT INTO "DataStoreLabel" ("dataStoreId", "labelId") VALUES ('{crm}', '{label}')"#
+            ),
+            &format!(
                 r#"INSERT INTO "DataAsset" ("_id", "version", "projectId", "dataStoreId", "dataStoreName",
                                             "assetKey", "name", "lastChangedAt", "updateIntervalInSeconds",
                                             "lateAt", "isDropped")
-                   SELECT '{customers}', 1, "projectId", "dataStoreId", "dataStoreName", 'public.customers',
-                          'customers', "lastChangedAt", "updateIntervalInSeconds", "lateAt", false
+                   SELECT '{customers}', 1, "projectId", '{crm}', 'CRM', 'public.customers', 'customers',
+                          "lastChangedAt", "updateIntervalInSeconds", "lateAt", false
                    FROM "DataAsset" WHERE "_id" = '{}'"#,
                 of.record("Table Late")
-            ),
-            &format!(
-                r#"INSERT INTO "DataAssetLabel" ("dataAssetId", "labelId")
-                   VALUES ('{customers}', '{label}')"#
             ),
         ])
         .await?;
@@ -497,7 +504,10 @@ async fn only_who_acts_in_data_observability_dismisses_and_only_what_they_see() 
             ("DataObservabilityMember", &labels),
         ])
         .await?;
-    let mut asked = vec![format!("Table Late:{customers}")];
+    let mut asked = vec![
+        format!("Collection Failed:{crm}"),
+        format!("Table Late:{customers}"),
+    ];
     asked.extend(of.ids(&[
         "Pipeline Late",
         "Collection Failed",
@@ -507,15 +517,16 @@ async fn only_who_acts_in_data_observability_dismisses_and_only_what_they_see() 
     let (changed, not) = ("Changed", "Not Permitted");
     assert_eq!(
         change(&platform, &sales, "dismiss", &asked).await?,
-        [changed, changed, changed, not, not]
+        [changed, changed, changed, not, not, not]
     );
-    // And who reads only those tables is told nothing of the others.
+    // And who reads only that database is told nothing of the others.
     let (limited, _) = platform
         .member_with(&[("DataObservabilityMember", &labels)])
         .await?;
+    let (so_already, over) = ("Unchanged", "Over");
     assert_eq!(
         change(&platform, &limited, "dismiss", &asked).await?,
-        ["Unchanged", "Unchanged", "Unchanged", "Over", "Over"]
+        [so_already, so_already, so_already, over, over, over]
     );
     assert_eq!(
         change(&platform, &limited, "restore", &asked[..3]).await?,
