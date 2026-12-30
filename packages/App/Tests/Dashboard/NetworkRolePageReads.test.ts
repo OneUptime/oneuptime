@@ -60,8 +60,8 @@ const NETWORK_DIRECTORIES: ReadonlyArray<string> = ["Pages", "Components"]
   .sort();
 
 /*
- * What every member of a project holds beside their roles: a label and the
- * project's own name are read with it.
+ * What every member of a project holds beside their roles: a label, what a
+ * monitor status is called and the project's own name are read with it.
  */
 const HELD_BY_EVERY_MEMBER: ReadonlyArray<Permission> = [
   Permission.Public,
@@ -72,12 +72,16 @@ const HELD_BY_EVERY_MEMBER: ReadonlyArray<Permission> = [
 /*
  * The records of other products that a Network page reads and a Network role
  * may not, each with what the page does without it. A record added here is a
- * decision: a page that cannot be drawn without the record needs the roles
- * on the record's read list instead, as MonitorStatus has them.
+ * decision. A page that cannot be drawn without the record asks the server
+ * for what it shows of it: with the roles on the record's own list, a team
+ * that blocks one of them would lose the record everywhere (#22213,
+ * LEVELS_ON_OTHER_TABLES in Common's ProductLevels.test.ts).
  */
 const NOT_FOR_NETWORK_ROLES: Readonly<Record<string, string>> = {
   "DatabaseModels/Monitor":
     "A device's and a site's Monitors page says that it takes a role that reads monitors, a list of devices leaves their monitors out, and the server leaves the monitors out of what it says of a site.",
+  "DatabaseModels/Probe":
+    "Who may add a device is told what the project's probes are called, to pick the one that polls it (ProbeUtil.getProjectProbes), who only looks is told of none, and a device's own page shows its probe with the device.",
   "DatabaseModels/MonitorTemplate":
     "A template is picked by who may pick one (PermissionGate.canPickRelation); an import asks for none.",
   "DatabaseModels/IncidentSeverity":
@@ -98,8 +102,10 @@ const NOT_FOR_NETWORK_ROLES: Readonly<Record<string, string>> = {
 
 // The same for a column of a record that the Network roles do read.
 const COLUMNS_NOT_FOR_NETWORK_ROLES: Readonly<Record<string, string>> = {
-  "Probe.key":
-    "Shown once to who has just added a probe, which no Network role may.",
+  "MonitorStatus.isOperationalState":
+    "Read to set up new monitors, by who may create them: an import of devices offers no monitor template to who may not.",
+  "MonitorStatus.isOfflineState":
+    "Read to set up new monitors, by who may create them: an import of devices offers no monitor template to who may not.",
 };
 
 const SOURCE_FILE: RegExp = /\.tsx?$/;
