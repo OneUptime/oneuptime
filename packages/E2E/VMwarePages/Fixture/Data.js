@@ -935,7 +935,7 @@ function busyProblems(loadedAt) {
       problem(
         "configuration-issue",
         "warning",
-        "System logs on host esx01.acme.example are stored on non-persistent storage. Consult product documentation to configure a syslog server or a scratch partition.",
+        "System logs on host esx01.acme.example are stored on non-persistent storage. Consult product documentation to configure a syslog server or a scratch partition",
         ago(94 * 24 * HOUR),
       ),
     ],
@@ -1011,7 +1011,7 @@ function busyProblems(loadedAt) {
       problem(
         "alarm",
         "warning",
-        "Thin-provisioned volume capacity threshold exceeded.",
+        "Thin-provisioned volume capacity threshold exceeded",
         ago(6 * HOUR),
         { systemName: "alarm.ThinProvisionedLunAlarm" },
       ),
@@ -1127,8 +1127,7 @@ function reportProblems(inventory, scenario, loadedAt) {
       record.criticalProblemCount = alarms.filter((entry) => {
         return entry.severity === "critical";
       }).length;
-      record.warningProblemCount =
-        alarms.length - record.criticalProblemCount;
+      record.warningProblemCount = alarms.length - record.criticalProblemCount;
     }
   }
 }
