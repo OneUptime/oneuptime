@@ -631,6 +631,10 @@ pub const METRIC_TABLE: &str = "MetricItemV3";
 /// stack once an insert into it is answered.
 const PROFILE_STACK_TABLE: &str = "ProfileStackV1";
 
+/// The table that says how many values each scrub rule changed. Its rows have no id: two requests
+/// of one second in which a rule changed as many values are two equal rows.
+const SCRUB_RULE_VALUE_COUNT_TABLE: &str = "ScrubRuleValueCountV1";
+
 impl Default for ClickHouseInsertSettings {
     fn default() -> Self {
         Self {
@@ -728,6 +732,9 @@ impl ClickHouseInsertSettings {
     /// settings, and `distributed_foreground_insert = 1` for the metric table
     /// when `TELEMETRY_METRICS_DISTRIBUTED_FOREGROUND_INSERT` asks for it. An
     /// insert of call stacks always waits: its answer says that they are stored.
+    /// An insert of what scrub rules changed is never taken for one stored
+    /// before: two equal ones both count, and so does one sent again because no
+    /// answer came.
     pub fn http_query_pairs_for(&self, table: &str) -> Vec<(String, String)> {
         let mut settings = Cow::Borrowed(self);
         if table == PROFILE_STACK_TABLE {
@@ -736,6 +743,9 @@ impl ClickHouseInsertSettings {
         let mut pairs = settings.to_http_query_pairs();
         if self.metrics_distributed_foreground_insert && table == METRIC_TABLE {
             pairs.push(("distributed_foreground_insert".to_string(), "1".to_string()));
+        }
+        if table == SCRUB_RULE_VALUE_COUNT_TABLE {
+            pairs.push(("deduplicate_insert".to_string(), "disable".to_string()));
         }
         pairs
     }
