@@ -300,12 +300,12 @@ const PAGES = [
     // 2026-12-10: 1,550,163 bytes (1513.8 KiB) in 510 files, typeorm's decorators alone, recording nothing (Common/UI/TypeOrmInBrowser.ts), not typeorm's whole browser build and the packages it brings, which no browser ran (#13475): 47,696 bytes and 2 files less; plain http's gzip counts 1,801,218, 57,054 less. The ceiling lowered to about 2% above it.
     // 2026-12-10: 1,536,263 bytes (1500.3 KiB) in 509 files, the server setup card a file of its own, which Home loads for a master admin of a self-hosted server alone, and with it the server's setup checklist, which nobody else's page draws (#13475): 13,900 bytes and 1 file less; plain http's gzip counts 1,784,530, 16,688 less. The ceiling lowered to about 2% above it.
     // 2026-12-30: 1,519,066 bytes (1483.5 KiB) in 528 files, a repository's model no longer bringing the review of its pull requests, and with it Data Security's catalog of checks and types; the words of Code's tasks no longer those of a repository's settings; and Home's link to Fleet no longer Fleet's list: 40.4 KiB less than that day's main; plain http's gzip counts 1,764,199. The ceiling lowered to about 2% above it.
-    // 2026-12-30: 1,554,740 bytes (1518.3 KiB) in 563 files, Home a file of its own, no longer in the entry that every page loads (#22229): 9,662 bytes and 16 files more, as it is cut finer where other pages share with it; plain http's gzip counts 1,800,941, 9,554 more. The ceiling raised to about 2% above it.
-    ceiling: 1549 * KIB,
+    // 2026-12-30: 1,499,973 bytes (1464.8 KiB) in 538 files, a file of its own, no longer in the entry that every page loads, and without the dialog of a test page, which an invited member's first steps load, and who may dismiss a finding, of which it says the sentence alone (#22229): 45,105 bytes and 9 files less; plain http's gzip counts 1,738,916, 52,471 less. The ceiling lowered to about 2% above it.
+    ceiling: 1495 * KIB,
     // 2026-12-10: first held to a ceiling as the Enterprise Edition, built as the Enterprise image builds it (ONEUPTIME_EDITION=enterprise, #13475): 1,547,246 bytes (1511.0 KiB) in 519 files as a browser is sent them over https, 10,931 more than the Community Edition's, the entry 95,095 of it and its <head>'s Tailwind stylesheet 31,087; plain http's gzip counts 1,797,001. The ceiling about 2% above it.
     // 2026-12-30: 1,530,510 bytes (1494.6 KiB) in 539 files, 40.1 KiB less, as the Community Edition's; plain http's gzip counts 1,777,084. The ceiling lowered to about 2% above it.
-    // 2026-12-30: 1,565,501 bytes (1528.8 KiB) in 572 files, as the Community Edition's (#22229): 9,185 bytes and 14 files more; plain http's gzip counts 1,812,788, 8,509 more. The ceiling raised to about 2% above it.
-    enterpriseCeiling: 1560 * KIB,
+    // 2026-12-30: 1,510,860 bytes (1475.4 KiB) in 547 files, as the Community Edition's (#22229): 45,456 bytes and 11 files less; plain http's gzip counts 1,750,938, 53,341 less. The ceiling lowered to about 2% above it.
+    enterpriseCeiling: 1505 * KIB,
     /*
      * The server's setup checklist, which only the server setup card
      * reads, and which Home loads with the card for a master admin of a

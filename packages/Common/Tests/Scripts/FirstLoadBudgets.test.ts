@@ -1819,21 +1819,14 @@ describe("the pages' ceilings", () => {
         (bytes(note[1]!) * 1.02) / 1024,
       );
       const ceiling: number = Number(note[4]);
-      // Later changes' notes between it and the ceiling: most took more off.
-      const later: string = note[3]!.trim();
-      const raised: RegExpMatchArray | null = later.match(RAISED_SINCE);
+      // A later change's note between it and the ceiling, which took more off.
+      const isLoweredSince: boolean = note[3]!.trim().length > 0;
 
       // The card, the checklist's loader and its checks: some 13 KiB of each page as a browser is sent it.
       expect(bytes(note[2]!)).toBeGreaterThan(10 * 1024);
-
-      if (raised) {
-        expect(ceiling).toBe(Math.ceil((bytes(raised[1]!) * 1.02) / 1024));
-        continue;
-      }
-
       // About 2% above what it measured, in whole KiB, or lower since.
       expect(ceiling).toBeLessThanOrEqual(twoPercentAbove);
-      if (later.length === 0) {
+      if (!isLoweredSince) {
         expect(ceiling).toBe(twoPercentAbove);
       }
     }
@@ -1858,7 +1851,8 @@ describe("the pages' ceilings", () => {
    * Dashboard; what reads a rule's conditions came with ModelTable, and so
    * with every list; and the rules of the server's setup came with the one
    * question /admin asks about it, on the way to Users. Each loads where it
-   * is drawn now (#22229).
+   * is drawn now, and so do a dialog and some thirty models that came with
+   * Home (#22229).
    */
   describe("say what loading Home, the reading of a rule's conditions and the setup's rules only where each is drawn took off them (#22229)", () => {
     const HOME: string = "a project's home (/dashboard/:projectId/home)";
@@ -1948,33 +1942,23 @@ describe("the pages' ceilings", () => {
       },
     );
 
-    test("the Admin Dashboard's Users, at least 20 KiB in both editions", () => {
-      for (const edition of EDITIONS) {
-        const note: Note = noteOf(ADMIN_USERS, edition);
+    // Home too, though being a file of its own costs it some 9 KiB: it is cut finer where other pages share with it.
+    test.each([HOME, ADMIN_USERS])(
+      "%s, at least 20 KiB in both editions",
+      (name: string) => {
+        for (const edition of EDITIONS) {
+          const note: Note = noteOf(name, edition);
 
-        expect([edition, note.direction, note.ceiling]).toEqual([
-          edition,
-          "less",
-          "lowered",
-        ]);
-        expect(note.moved).toBeGreaterThan(20 * 1024);
-        expectCeilingOf(ADMIN_USERS, edition, note);
-      }
-    });
-
-    test("and Home, what being a file of its own costs it: under 1% of its first load", () => {
-      for (const edition of EDITIONS) {
-        const note: Note = noteOf(HOME, edition);
-
-        expect([edition, note.direction, note.ceiling]).toEqual([
-          edition,
-          "more",
-          "raised",
-        ]);
-        expect(note.moved).toBeLessThan(note.measured / 100);
-        expectCeilingOf(HOME, edition, note);
-      }
-    });
+          expect([edition, note.direction, note.ceiling]).toEqual([
+            edition,
+            "less",
+            "lowered",
+          ]);
+          expect(note.moved).toBeGreaterThan(20 * 1024);
+          expectCeilingOf(name, edition, note);
+        }
+      },
+    );
 
     // Under a ceiling's 2%, the smaller ones could come back unnoticed: the run fails on each instead.
     test("the monitors leave out Home and the engine that reads a rule's conditions, Users the engine and the setup's rules", () => {
