@@ -67369,7 +67369,7 @@
   "{{count}} seats remaining": "Осталось мест: {{count}}",
   "{{count}} seats remaining_one": "Осталось мест: {{count}}",
   "{{count}} seconds": "{{count}} сек.",
-  "{{count}} seconds_one": "{{count}} секунда",
+  "{{count}} seconds_one": "{{count}} сек.",
   "{{count}} secrets": "Секретов: {{count}}",
   "{{count}} secrets to rotate.": "Секретов для замены: {{count}}.",
   "{{count}} secrets to rotate._one": "{{count}} секрет для замены.",

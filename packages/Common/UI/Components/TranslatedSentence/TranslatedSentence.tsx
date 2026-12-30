@@ -5,12 +5,14 @@ import {
   SentenceParts,
   TemplateValues,
   Translator,
+  wordsAfterDrawnValue,
 } from "../../Utils/TranslateTemplate";
 import { SentenceLanguageContext } from "../../Utils/SentenceLanguage";
 import useTranslator from "../../Utils/UseTranslator";
 import React, {
   Fragment,
   FunctionComponent,
+  isValidElement,
   ReactElement,
   ReactNode,
 } from "react";
@@ -49,6 +51,24 @@ export interface ComponentProps {
   renderText?: ((text: string) => ReactNode) | undefined;
 }
 
+/*
+ * The text a slot draws, read from its children: "5 мин." in a duration in
+ * bold. A component that writes its text itself has none to read here.
+ */
+const getDrawnText: (slot: ReactNode) => string = (slot: ReactNode): string => {
+  if (typeof slot === "string" || typeof slot === "number") {
+    return String(slot);
+  }
+
+  if (Array.isArray(slot)) {
+    return slot.map(getDrawnText).join("");
+  }
+
+  return isValidElement(slot)
+    ? getDrawnText((slot.props as { children?: ReactNode }).children)
+    : "";
+};
+
 const TranslatedSentence: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
@@ -70,16 +90,34 @@ const TranslatedSentence: FunctionComponent<ComponentProps> = (
     setsSlotsApart: !props.renderText,
   });
 
+  /*
+   * The sentence's words at `index`. After a slot that ends in a full stop
+   * of its own - Russian's "5 мин." in bold - they go without the
+   * sentence's: "через 5 мин.", never "через 5 мин..".
+   */
+  const getWords: (words: string, index: number) => string = (
+    words: string,
+    index: number,
+  ): string => {
+    const before: SentencePart | undefined = sentence.parts[index - 1];
+
+    return before?.kind === "slot"
+      ? wordsAfterDrawnValue(words, getDrawnText(props.slots[before.slot]))
+      : words;
+  };
+
   return (
     <SentenceLanguageContext.Provider value={sentence.language}>
       {sentence.parts.map((part: SentencePart, index: number): ReactElement => {
+        if (part.kind === "slot") {
+          return <Fragment key={index}>{props.slots[part.slot]}</Fragment>;
+        }
+
+        const words: string = getWords(part.text, index);
+
         return (
           <Fragment key={index}>
-            {part.kind === "slot"
-              ? props.slots[part.slot]
-              : props.renderText
-                ? props.renderText(part.text)
-                : part.text}
+            {words && props.renderText ? props.renderText(words) : words}
           </Fragment>
         );
       })}
