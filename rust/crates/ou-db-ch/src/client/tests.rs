@@ -533,7 +533,7 @@ async fn live_clickhouse_operations_errors_and_timeouts_record_db_metrics() {
     );
 }
 
-async fn spawn_custom_ch_server<F>(
+pub(super) async fn spawn_custom_ch_server<F>(
     responder: F,
 ) -> Result<(String, tokio::task::JoinHandle<()>), Box<dyn std::error::Error>>
 where

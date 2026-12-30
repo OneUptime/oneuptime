@@ -13,10 +13,11 @@
 //! releases before NDJSON read them). The answer is the writer's word that
 //! ClickHouse took the rows. Without it - the writer is busy (429), away, or
 //! could not insert them - they stay in this process's log, which posts them
-//! again; a batch whose answer was lost is then stored twice, the trade every
-//! signal accepts rather than losing rows. Rows the writer says ClickHouse
-//! refuses for what they hold ([`ROWS_REFUSED`]) are handled as ClickHouse's
-//! own such refusals are: halved to find which, and those set aside.
+//! again. ClickHouse knows a batch it has stored by its rows, so one whose
+//! answer was lost is not stored a second time (`client/shards.rs`). Rows the
+//! writer says ClickHouse refuses for what they hold ([`ROWS_REFUSED`]) are
+//! handled as ClickHouse's own such refusals are: halved to find which, and
+//! those set aside.
 
 use crate::client::{collection_name, split_ndjson_bytes, ClickHouseError};
 use flate2::write::GzEncoder;
@@ -325,7 +326,9 @@ fn refusal(status: u16, said: &str) -> ClickHouseError {
     }
 }
 
-/// A token that names these rows, the same however often they are posted.
+/// A token that names these rows, the same however often they are posted. The writers up to 18.7
+/// refuse a post without one, and take posts of this release while an upgrade rolls through. None
+/// since reads it.
 fn token_of(table: &str, rows: &[u8]) -> String {
     let mut hash = Sha256::new();
     hash.update(table.as_bytes());

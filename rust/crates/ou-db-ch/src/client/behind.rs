@@ -388,7 +388,8 @@ impl ClickHouseClient {
     /// ([`Self::writing_behind`]) takes them at once, and writes them about a second later
     /// together with others. Any other client writes them before this returns.
     ///
-    /// Rows written behind may be written twice when ClickHouse hung as it was sent them.
+    /// Rows written behind may be there twice when ClickHouse has several shards and hung as it
+    /// was sent them ([`super::shards`]).
     pub async fn insert_behind(&self, table: &str, ndjson: Vec<u8>) -> Result<(), ClickHouseError> {
         let Some(behind) = &self.behind else {
             return self.insert_json_each_row_bytes(table, &ndjson).await;
