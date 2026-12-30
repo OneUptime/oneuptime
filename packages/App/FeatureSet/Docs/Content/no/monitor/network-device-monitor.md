@@ -729,7 +729,7 @@ Windows- og Samba-verter har ofte ingen SNMP-agent, så uten dette vises de med 
 :::
 
 :::details Når en vert ikke har noe navn
-En vert som vises med adressen i **Se gjennom resultater**, viser **No name found** og en (i) ved siden av. Hold pekeren over (i), eller gi den fokus, for å se hva hver måte å gi den navn på ga:
+En vert som vises med adressen i **Se gjennom resultater**, viser **Fant ikke noe navn** og en (i) ved siden av. Hold pekeren over (i), eller gi den fokus, for å se hva hver måte å gi den navn på ga:
 
 - SNMP: skanningen sjekket ikke SNMP, verten svarte ikke, eller den svarte uten systemnavn eller med et som ikke kan være et navn, som `localhost` eller en IP-adresse.
 - NetBIOS: alternativet er slått av for skanningen, skanningen kjørte på en global sonde, adressen ble ikke spurt (en offentlig adresse, eller verts- eller tidsgrensen ble nådd), eller verten svarte ikke på UDP 137.

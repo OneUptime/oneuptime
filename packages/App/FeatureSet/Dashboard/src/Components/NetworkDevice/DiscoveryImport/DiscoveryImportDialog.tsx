@@ -183,8 +183,8 @@ const StepIndicator: FunctionComponent<{
         <span className="text-gray-500">
           <InlineSeparator />
           {translator.translateTemplate("Step {{step}} of {{count}}", {
-            step: currentIndex + 1,
-            count: steps.length,
+            step: translator.formatNumber(currentIndex + 1),
+            count: translator.formatNumber(steps.length),
           })}
         </span>
       </p>

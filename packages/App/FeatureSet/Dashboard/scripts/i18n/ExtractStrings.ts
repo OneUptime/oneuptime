@@ -831,6 +831,24 @@ export const SOURCE_ROOTS: Array<SourceRoot> = [
     kind: "keys",
   },
   /*
+   * Why a discovered host has no name, and the line under a scan, which the
+   * probe and the server write in English and the page reads back (issue
+   * #22199). Only the sentences the files mark are read.
+   */
+  {
+    directory:
+      "packages/Common/Utils/NetworkDiscovery/DiscoveredHostNamingDiagnosis.ts",
+    kind: "keys",
+  },
+  {
+    directory: "packages/Common/Utils/NetworkDiscovery/DiscoveryScanMessage.ts",
+    kind: "keys",
+  },
+  {
+    directory: "packages/Common/Utils/NetworkDiscovery/DiscoveryScanStatus.ts",
+    kind: "keys",
+  },
+  /*
    * Why Add or Delete is locked on the Global User Overrides page for a
    * reader whose permission to add or delete overrides covers only some
    * policies - the words the server refuses with. Only the sentences the
