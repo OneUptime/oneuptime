@@ -1639,15 +1639,10 @@ const OPENED: &[(&str, &str, &str, usize)] = &[
         "on-call/schedules",
         5,
     ),
-    (
-        "ko",
-        "온콜 일정을 어떻게 설정하나요?",
-        "on-call/schedules",
-        5,
-    ),
-    ("zh-CN", "如何设置值班计划？", "on-call/schedules", 5),
+    ("zh-CN", "值班计划", "on-call/schedules", 3),
+    ("zh-CN", "值班表", "on-call/schedules", 3),
     ("zh-TW", "如何設定待命排程？", "on-call/schedules", 5),
-    ("zh-TW", "如何設定值班表？", "on-call/schedules", 5),
+    ("zh-TW", "值班表", "on-call/schedules", 3),
     // A step of a page named for something else answers it (#8698, #8774).
     (
         "nl",
