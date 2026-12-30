@@ -14902,10 +14902,12 @@ test.describe("the feed, as a timeline", () => {
     );
     expect(await plainText(resolved)).not.toContain("✅");
 
-    // A note is hers too, her name above what she wrote.
+    // A note is hers too, said above what she wrote.
     const note: Locator = feedEntry(feed, "Rolling checkout-api back");
-    await expect(note.getByTestId("feed-entry-author")).toHaveText("Maya Chen");
-    expect(await plainText(note)).not.toContain("🔒");
+    expect(await plainText(note.getByTestId("feed-entry-lead"))).toBe(
+      "Maya Chen posted private note for this Incident #1042:",
+    );
+    expect(await plainText(note)).not.toContain("📄");
     // The rail's icon says what kind of entry it is.
     await expect(note.getByTestId("feed-entry-icon")).toBeVisible();
     await expect(note).toHaveAttribute("data-event-type", "PrivateNote");
@@ -14923,7 +14925,7 @@ test.describe("the feed, as a timeline", () => {
     const note: Locator = feedEntry(feed, "Rolling checkout-api back");
     const [time, body] = (await documentBoxes(page, [
       note.getByTestId("feed-entry-time"),
-      note.getByTestId("feed-entry-author"),
+      note.getByTestId("feed-entry-lead"),
     ])) as [Box, Box];
 
     expect(time.y + time.height).toBeLessThanOrEqual(body.y + 1);
@@ -14947,7 +14949,7 @@ test.describe("the feed, as a timeline", () => {
 
     const feed: Locator = card(page, "Incident Feed");
 
-    // Maya's note: her name above it, her words in the card.
+    // Maya's note: that she posted it above, her words in the card.
     const note: Locator = feedEntry(feed, "Rolling checkout-api back");
     const noteCard: Locator = note.getByTestId("feed-entry-body");
     await expect(noteCard).toHaveAttribute("data-note", "true");
@@ -14955,12 +14957,12 @@ test.describe("the feed, as a timeline", () => {
     await expect(noteCard).toHaveCSS("border-top-width", "1px");
     await expect(noteCard).toHaveCSS("border-top-left-radius", "8px");
     await expect(noteCard).toHaveCSS("background-color", "rgb(255, 255, 255)");
-    const [noteCardBox, authorBox] = (await documentBoxes(page, [
+    const [noteCardBox, leadBox] = (await documentBoxes(page, [
       noteCard,
-      note.getByTestId("feed-entry-author"),
+      note.getByTestId("feed-entry-lead"),
     ])) as [Box, Box];
     expect(noteCardBox.y, "the card is under her name").toBeGreaterThan(
-      authorBox.y,
+      leadBox.y,
     );
 
     // What the AI wrote is in a card too, the sentence that says so above it.
@@ -15043,7 +15045,7 @@ test.describe("the feed, as a timeline", () => {
       "Show 4 more on-call updates",
     );
     await expect(feedEntry(feed, "paged nobody")).toHaveCount(0);
-    await expect(feedEntry(feed, "Started Executing")).toHaveCount(0);
+    await expect(feedEntry(feed, "started paging")).toHaveCount(0);
 
     await showMore.focus();
     await page.keyboard.press("Enter");
@@ -15076,13 +15078,13 @@ test.describe("the feed, as a timeline", () => {
     for (const entry of run) {
       expect(entry).not.toContain("paged Sam Rivera");
     }
-    expect(run[4]).toContain("Started Executing");
+    expect(run[4]).toContain("started paging");
 
     // Show fewer ends the group, under its last entry, not after its first.
     const showFewer: Locator = feed.getByRole("button", { name: "Show fewer" });
     await expect(showFewer).toHaveCount(1);
     await expect(
-      feedEntry(feed, "Started Executing").getByRole("button", {
+      feedEntry(feed, "started paging").getByRole("button", {
         name: "Show fewer",
       }),
     ).toHaveCount(1);
@@ -15125,7 +15127,7 @@ test.describe("the feed, as a timeline", () => {
     await screenshotBetween(
       page,
       feedEntry(feed, "Sam Rivera acknowledged the page"),
-      feedEntry(feed, "Started Executing"),
+      feedEntry(feed, "started paging"),
       "incident-feed-page-under-way",
     );
 
