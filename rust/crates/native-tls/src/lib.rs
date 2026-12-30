@@ -14,6 +14,9 @@ use library::{
 use ou_connect::Tunnel;
 #[cfg(not(feature = "openssl"))]
 use ou_rustls as library;
+// Named with OpenSSL too: Cargo reads a dependency that a feature leaves out as unused, and warns.
+#[cfg(feature = "openssl")]
+use ou_rustls as _;
 #[cfg(feature = "openssl")]
 use ou_tls as library;
 use std::error;
