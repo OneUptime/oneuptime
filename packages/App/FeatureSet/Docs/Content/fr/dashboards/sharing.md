@@ -55,6 +55,7 @@ Un tableau de bord public :
 - Permet aux visiteurs de [trier ses listes et ses tableaux](/docs/dashboards/widgets#trier-les-listes-et-les-tableaux) en cliquant sur un en-tête de colonne, comme le fait votre équipe. Le navigateur de chaque visiteur se souvient de son propre tri, et OneUptime trie lui-même toute la liste, toujours selon l'une des colonnes du widget.
 - Utilise l'image de marque définie sur la page **Image de marque** du tableau de bord : titre de page, description, logo, thème, favicon.
 - Permet à chaque visiteur de passer du tableau de bord clair au sombre, et inversement, avec un bouton soleil ou lune dans sa barre d'outils ; [Thème](#thème) explique comment.
+- Parle la langue de chaque visiteur : celle de son navigateur, ou celle qu'il choisit avec le bouton globe dans sa barre d'outils et que son navigateur retient. À partir de la 19.1.0, les widgets la parlent aussi, dates et nombres compris. Ce que vous avez saisi, comme les titres, les textes et vos propres unités, se lit tel que vous l'avez écrit.
 
 Traitez le partage d'un tableau de bord comme la publication d'une page web. Chaque widget qu'il contient devient lisible par toute personne disposant du lien. Regardez ce qu'il y a sur le canevas avant de le partager.
 

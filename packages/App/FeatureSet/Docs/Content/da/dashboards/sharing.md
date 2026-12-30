@@ -55,6 +55,7 @@ Et offentligt dashboard:
 - Lader besøgende [sortere dets lister og tabeller](/docs/dashboards/widgets#sortering-af-lister-og-tabeller) ved at klikke på en kolonneoverskrift, sådan som dit team gør. Hver besøgendes browser husker deres egen sortering, og OneUptime sorterer selv hele listen, altid kun efter en af widgettens egne kolonner.
 - Bruger den branding, du angiver på dashboardets side **Branding**: sidetitel, beskrivelse, logo, tema, favicon.
 - Lader hver besøgende skifte mellem det lyse og det mørke dashboard med en sol- eller måneknap i dets værktøjslinje; [Tema](#tema) forklarer hvordan.
+- Taler hver besøgendes sprog: browserens, eller det, de vælger med globusknappen i dets værktøjslinje, og som deres browser husker. Fra 19.1.0 taler widgets det også, med datoer og tal. Det, du selv har skrevet, såsom titler, tekster og dine egne enheder, vises, som du skrev det.
 
 Behandl deling af et dashboard som udgivelse af en webside. Alle widgets på det bliver læsbare for alle med linket. Se, hvad der er på lærredet, før du deler det.
 
