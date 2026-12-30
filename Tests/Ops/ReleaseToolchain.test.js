@@ -7,6 +7,9 @@
  * every week against the newest releases. The provider's release notes name
  * its Go and GoReleaser.
  *
+ * And what scans the images (#22176): the syft that lists what is in them, and
+ * the Grype that finds the vulnerabilities, wherever they run.
+ *
  * The provider's build is reproducible for a given toolchain: its zips are the
  * same bytes when built twice
  * (Scripts/TerraformProvider/Tests/GoReleaserConfig.test.ts). With
@@ -20,6 +23,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { spawnSync } = require("child_process");
+const { isDeepStrictEqual } = require("util");
 const yaml = require("js-yaml");
 
 const {
@@ -87,11 +91,13 @@ function scratch() {
 /* ------------------------------------------------------------- the pins */
 
 describe("versions.env", () => {
-  test("pins Go, GoReleaser and syft to exact versions, and nothing to a range", () => {
+  test("pins Go, GoReleaser, syft and Grype to exact versions, and nothing to a range", () => {
     const pins = readPins();
     expect(pins.go).toMatch(/^\d+\.\d+\.\d+$/);
     expect(pins.goreleaser).toMatch(/^v2\.\d+\.\d+$/);
     expect(pins.syft).toMatch(/^v1\.\d+\.\d+$/);
+    expect(pins.imageSyft).toMatch(/^v1\.\d+\.\d+$/);
+    expect(pins.grype).toMatch(/^v0\.\d+\.\d+$/);
     expect(withoutComments(read(PINS_FILE))).not.toMatch(
       /stable|latest|~>|\^|\*/,
     );
@@ -106,10 +112,18 @@ describe("versions.env", () => {
           "GO_VERSION=1.27.4 # the newest",
           "GORELEASER_VERSION=v2.20.3",
           "SYFT_VERSION=v1.57.2",
+          "IMAGE_SYFT_VERSION=v1.42.3",
+          "GRYPE_VERSION=v0.122.1",
           "",
         ].join("\n"),
       ),
-    ).toEqual({ go: "1.27.4", goreleaser: "v2.20.3", syft: "v1.57.2" });
+    ).toEqual({
+      go: "1.27.4",
+      goreleaser: "v2.20.3",
+      syft: "v1.57.2",
+      imageSyft: "v1.42.3",
+      grype: "v0.122.1",
+    });
   });
 
   test.each([
@@ -120,6 +134,8 @@ describe("versions.env", () => {
     ["GORELEASER_VERSION=2.20.3", "GORELEASER_VERSION"],
     ["GORELEASER_VERSION=v3.0.0", "GORELEASER_VERSION"],
     ["SYFT_VERSION=latest", "SYFT_VERSION"],
+    ["IMAGE_SYFT_VERSION=v1", "IMAGE_SYFT_VERSION"],
+    ["GRYPE_VERSION=v0.124", "GRYPE_VERSION"],
   ])("refuses %s, which is not an exact version of its kind", (line, name) => {
     const text = read(PINS_FILE).replace(new RegExp(`^${name}=.*$`, "m"), line);
     expect(() => {
@@ -151,6 +167,15 @@ describe("describeToolchain: the toolchain as a release's notes name it", () => 
     [
       { go: "1.27.4", goreleaser: "v2.20.3", syft: "1.57.2" },
       "Go 1.27.4, GoReleaser v2.20.3 and syft v1.57.2",
+    ],
+    [
+      {
+        go: "1.27.4",
+        goreleaser: "v2.20.3",
+        syft: "v1.57.2",
+        grype: "v0.122.1",
+      },
+      "Go 1.27.4, GoReleaser v2.20.3, syft v1.57.2 and Grype v0.122.1",
     ],
   ])("%j is %j", (toolchain, described) => {
     expect(describeToolchain(toolchain)).toBe(described);
@@ -392,16 +417,90 @@ describe("every release build installs the pinned toolchain, and no other", () =
   });
 });
 
+/*
+ * Without a version, the actions' moving tags chose one (#22176): in December
+ * 2026 still a syft and a Grype of March. The syft they would have given next
+ * wrote lists that this Grype could not read, and the gate would have failed
+ * for every image on the day the tag moved.
+ */
+describe("every scan of ours is made with the pinned syft and Grype", () => {
+  const { stdout } = spawnSync("git", ["ls-files", "--", ".github"], {
+    cwd: REPO_ROOT,
+    encoding: "utf8",
+  });
+  const installs = stdout
+    .split("\n")
+    .filter((file) => {
+      return /\.ya?ml$/.test(file);
+    })
+    .flatMap((file) => {
+      const { jobs = {}, runs = {} } = yaml.load(read(file)) || {};
+      return [...Object.values(jobs), runs].flatMap((job) => {
+        return (job.steps || [])
+          .filter((step) => {
+            return /^anchore\//.test(step.uses || "");
+          })
+          .map((step) => {
+            return { file, uses: step.uses, with: step.with };
+          });
+      });
+    });
+
+  test("the gate's, the release's, the nightly re-scan's and the Android agent's", () => {
+    const found = new Set(
+      installs.map(({ file, uses }) => {
+        return `${file}: ${/download-(\w+)/.exec(uses)[1]}`;
+      }),
+    );
+
+    expect([...found].sort()).toEqual([
+      ".github/actions/image-sbom/action.yml: syft",
+      ".github/actions/setup-release-toolchain/action.yml: syft",
+      ".github/workflows/build.yml: grype",
+      ".github/workflows/dependency-audit.yml: grype",
+      ".github/workflows/release.yml: grype",
+      ".github/workflows/release.yml: syft",
+      ".github/workflows/vulnerability-rescan.yml: grype",
+    ]);
+  });
+
+  test("each step names the version that versions.env pins", () => {
+    const pins = readPins();
+    const pinned = {
+      "anchore/sbom-action/download-syft": { "syft-version": pins.imageSyft },
+      "anchore/scan-action/download-grype": { "grype-version": pins.grype },
+    };
+
+    expect(
+      installs.filter(({ file, uses, with: inputs }) => {
+        // The toolchain's action reads the version from versions.env itself.
+        return (
+          file !== ACTION &&
+          !isDeepStrictEqual(inputs, pinned[uses.split("@")[0]])
+        );
+      }),
+    ).toEqual([]);
+  });
+});
+
 /* ---------------------------------------------- what is behind, and why */
 
 describe("findStalePins", () => {
-  const pins = { go: "1.27.4", goreleaser: "v2.20.3", syft: "v1.57.2" };
+  const pins = {
+    go: "1.27.4",
+    goreleaser: "v2.20.3",
+    syft: "v1.57.2",
+    imageSyft: "v1.42.3",
+    grype: "v0.122.1",
+  };
   const current = {
     go: ["1.27.4", "1.26.11"],
     goreleaser: ["v2.20.3", "v2.20.2", "v2.19.0"],
     syft: ["v1.57.2", "v1.57.1"],
+    grype: ["v0.122.1", "v0.122.0"],
   };
 
+  // The images' syft is older on purpose (versions.env), and is not named.
   test("nothing, when each pin is its newest release", () => {
     expect(findStalePins(pins, current)).toEqual([]);
   });
@@ -434,12 +533,13 @@ describe("findStalePins", () => {
     ]);
   });
 
-  test("GoReleaser and syft, behind their newest release of the same major", () => {
+  test("GoReleaser, syft and Grype, behind their newest release of the same major", () => {
     expect(
       findStalePins(pins, {
         ...current,
         goreleaser: ["v2.21.0", ...current.goreleaser],
         syft: ["v1.58.0", ...current.syft],
+        grype: ["v0.124.0", ...current.grype],
       }),
     ).toEqual([
       expect.objectContaining({
@@ -454,6 +554,11 @@ describe("findStalePins", () => {
         variable: "SYFT_VERSION",
         newest: "v1.58.0",
       }),
+      expect.objectContaining({
+        name: "Grype",
+        variable: "GRYPE_VERSION",
+        newest: "v0.124.0",
+      }),
     ]);
   });
 
@@ -463,6 +568,7 @@ describe("findStalePins", () => {
         ...current,
         goreleaser: ["v3.0.0", ...current.goreleaser],
         syft: ["v2.0.0", ...current.syft],
+        grype: ["v1.0.0", ...current.grype],
       }),
     ).toEqual([]);
   });
@@ -473,6 +579,7 @@ describe("findStalePins", () => {
         go: ["1.27.3", "weekly.2026-11-20"],
         goreleaser: ["nightly", "v2.1.0"],
         syft: ["v1.0.0"],
+        grype: ["v0.110.0"],
       }),
     ).toEqual([]);
   });
@@ -511,12 +618,16 @@ describe("fetchReleases", () => {
       "https://api.github.com/repos/anchore/syft/releases?per_page=100": [
         { tag_name: "v1.57.2", prerelease: false, draft: false },
       ],
+      "https://api.github.com/repos/anchore/grype/releases?per_page=100": [
+        { tag_name: "v0.122.1", prerelease: false, draft: false },
+      ],
     });
 
     expect(await fetchReleases({ token: "t0ken", fetchImpl })).toEqual({
       go: ["1.27.4", "1.26.11"],
       goreleaser: ["v2.20.3"],
       syft: ["v1.57.2"],
+      grype: ["v0.122.1"],
     });
     // GitHub with the token, go.dev without it.
     expect(asked[0]).toEqual({
@@ -575,15 +686,18 @@ describe("the one issue that says a pin is behind", () => {
    * The agent's Go build went (#14322), and for two weeks this issue still
    * sent whoever moves a pin to its workflow, which was gone too (#21833).
    */
-  test("sends whoever moves a pin to a workflow that is there, and installs these pins", () => {
+  test("sends whoever moves a pin to workflows that are there, and install these pins", () => {
     const body = renderIssue(stale);
     // "The One workflow installs it", or "The One and Another workflows ...".
     const named = [
-      ...body.matchAll(/(?:The|and) ((?:[A-Z]\w* )+)(?=and |workflows? )/g),
+      ...body.matchAll(/(?:The|and) ((?:[A-Z][\w-]* )+)(?=and |workflows? )/g),
     ].map((match) => {
       return match[1].trim();
     });
-    expect(named).toContain("Terraform Provider Generation");
+    expect(named).toEqual([
+      "Terraform Provider Generation",
+      "Vulnerability Re-scan",
+    ]);
 
     const folder = path.join(REPO_ROOT, ".github", "workflows");
     const installing = fs
@@ -592,7 +706,9 @@ describe("the one issue that says a pin is behind", () => {
         return fs.readFileSync(path.join(folder, file), "utf8");
       })
       .filter((text) => {
-        return text.includes("uses: ./.github/actions/setup-release-toolchain");
+        return /uses: (\.\/\.github\/actions\/setup-release-toolchain|anchore\/scan-action\/download-grype@)/.test(
+          text,
+        );
       })
       .map((text) => {
         return yaml.load(text).name;
@@ -663,7 +779,7 @@ describe("the one issue that says a pin is behind", () => {
       "close",
       "9",
       "--comment",
-      "Go, GoReleaser and syft are each at their newest release again.",
+      "Go, GoReleaser, syft and Grype are each at their newest release again.",
     ]);
 
     const none = fakeGh([]);
@@ -718,6 +834,7 @@ describe("the command line", () => {
             answers[url] || [
               { tag_name: pins.goreleaser },
               { tag_name: pins.syft },
+              { tag_name: pins.grype },
             ]
           );
         },

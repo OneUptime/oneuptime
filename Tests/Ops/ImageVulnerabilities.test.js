@@ -2437,9 +2437,8 @@ describe("the nightly Vulnerability Re-scan", () => {
 /*
  * Scripts/GHA/scan_sbom_vulnerabilities.sh, which the gate, the release's
  * scan and the nightly run all scan through, run with a fake grype that
- * writes down how each run of it was started. Grype 0.110.0 (what
- * anchore/scan-action/download-grype@v7 installs) matches Go's standard
- * library by its CPE by default, and 0.122.1 does not: on 17.1.0's
+ * writes down how each run of it was started. Grype 0.110.0 matched Go's
+ * standard library by its CPE by default, and 0.122.1 does not: on 17.1.0's
  * resource-ai-agent SBOM it found none of the eight high CVE-2026-97033 to
  * CVE-2026-97043 in its go1.26.10 docker and govc (#10383), where 0.110.0
  * found all of them. So the script turns that matching on itself.

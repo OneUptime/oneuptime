@@ -150,6 +150,8 @@ jobs:
       - name: Install grype
         id: grype
         uses: anchore/scan-action/download-grype@v7
+        with:
+          grype-version: v0.124.0
 
       - name: Audit Android agent Gradle runtime dependencies
         env:
