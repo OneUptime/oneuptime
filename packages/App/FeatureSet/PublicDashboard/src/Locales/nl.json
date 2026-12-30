@@ -168,5 +168,6 @@
   "No options available": "Geen opties beschikbaar",
   "Search values": "Waarden zoeken",
   "{{count}} selected": "{{count}} geselecteerd",
-  "{{count}} selected_one": "{{count}} geselecteerd"
+  "{{count}} selected_one": "{{count}} geselecteerd",
+  "Powered by {{product}}": "Mogelijk gemaakt door {{product}}"
 }

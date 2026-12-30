@@ -168,5 +168,6 @@
   "No options available": "Нет доступных вариантов",
   "Search values": "Поиск значений",
   "{{count}} selected": "Выбрано: {{count}}",
-  "{{count}} selected_one": "Выбрано: {{count}}"
+  "{{count}} selected_one": "Выбрано: {{count}}",
+  "Powered by {{product}}": "Работает на {{product}}"
 }
