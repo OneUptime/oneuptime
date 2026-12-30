@@ -428,7 +428,7 @@ Questi strumenti scoprono che cosa è successo nel tuo progetto, a partire dalla
 
 Uno strumento legge ciò che la chiave API o la persona che ha effettuato l'accesso può leggere nella dashboard, e nulla di più. La sua risposta tralascia i segreti e, eventi di sicurezza a parte, anche i dati personali, e contiene un link alla pagina della dashboard che mostra le stesse cose. Per vedere tutti questi strumenti nell'elenco, connettiti con `?toolsets=sre`.
 
-Lo strumento **`confirm_or_dismiss_insight`** fa ciò che fanno i pulsanti **Conferma** e **Nascondi** di un insight: `verdict: "Confirmed"` dice che valeva la pena segnalarlo, e `verdict: "Dismissed"` dice che non ne valeva la pena e chiude l'insight. Confermare un insight nascosto lo riapre. Le tue risposte dicono a OneUptime quali dei suoi risultati sono utili. Lo strumento modifica l'insight, quindi una connessione in sola lettura non può usarlo; per vederlo nell'elenco, connettiti con `?toolsets=closed-loop`.
+Lo strumento **`confirm_or_dismiss_insight`** fa ciò che fanno i pulsanti **Conferma** e **Ignora** di un insight: `verdict: "Confirmed"` dice che valeva la pena segnalarlo, e `verdict: "Dismissed"` dice che non ne valeva la pena e chiude l'insight. Confermare un insight ignorato lo riapre. Le tue risposte dicono a OneUptime quali dei suoi risultati sono utili. Lo strumento modifica l'insight, quindi una connessione in sola lettura non può usarlo; per vederlo nell'elenco, connettiti con `?toolsets=closed-loop`.
 
 Lo strumento **`start_code_task`** chiede all'IA di lavorare in un repository, come fa la casella delle richieste di **Codice**: `message` dice che cosa indagare o correggere, e un `incidentId`, `alertId` o `aiInsightId` le dà ciò che stai guardando. Valgono le stesse condizioni di una richiesta in **Codice**: il piano del progetto, il permesso di modificare il repository, l'IA attiva nel progetto, la connessione del repository, un provider LLM, i limiti del giorno e un Runner online. L'attività parte dal branch principale del repository, o da `baseBranch`, e apre una pull request quando modifica il codice; `list_code_tasks` mostra come procede. Lo strumento avvia un lavoro, quindi una connessione in sola lettura non può usarlo; per vederlo nell'elenco, connettiti con `?toolsets=closed-loop`.
 
@@ -467,7 +467,7 @@ Il server ha anche [le azioni di Sicurezza dei dati di Chiedi all'IA](/docs/data
 - **`save_data_security_rule`**: una regola scritta da `draft_data_security_rule`
 - **`respond_on_data_store`**: un'azione di risposta tramite la connessione cloud dell'archivio, come **Blocca l'accesso pubblico**
 - **`fix_data_security_issue_with_ai`**: **Correggi con l'IA**, una pull request che qualcuno esamina e unisce
-- **`decide_data_security_proposal`**: **Approva** o **Nascondi** una proposta
+- **`decide_data_security_proposal`**: **Approva** o **Ignora** una proposta
 
 Chiedi all'IA chiede a una persona prima di alcune di queste in ogni modalità, su una scheda che dice cosa cambia, cosa smette di funzionare e quanto costa: rispondere su un archivio, **Non sensibile**, **Accetta il rischio**, **Non è un problema**, cambiare i proprietari di un archivio, salvare una regola, decidere una proposta, una pulizia che qualcosa legge, e **Conferma** in un progetto che avvisa qualcuno per un problema critico. Questo server non può mostrarti quella scheda, quindi le rifiuta, dice perché e nomina la pagina di OneUptime in cui apporti la modifica. Nulla viene mai eseguito senza di essa.
 

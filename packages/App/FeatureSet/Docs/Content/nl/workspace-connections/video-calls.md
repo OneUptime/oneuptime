@@ -117,9 +117,9 @@ Op de kaart **Video Call** van het incident leest **Ophalen uit Zoom**, **Ophale
 
 Binnen een à twee minuten toont de kaart **OneUptime AI** van het incident de **Voorgestelde hoofdoorzaak**, gemarkeerd als **Niet bevestigd**, met de regels uit de transcriptie waarop die berust, geciteerd met tijd en spreker. Daaronder, ingeklapt, staat de rest van wat het gesprek zei: bevindingen, verdeeld over **Bevestigd in het gesprek** en **Hypothesen**, dan wat er is geprobeerd, besluiten, vervolgacties en open vragen. Wat OneUptime AI erin heeft gelezen, wordt ook in de feed van het incident geplaatst, en van daaruit in de Slack-, Microsoft Teams-, Mattermost- en Matrix-kanalen van het incident.
 
-### Gebruik het, of wijs het af
+### Gebruik het, of negeer het
 
-**Gebruiken als hoofdoorzaak** opent het voorstel, met citaten en al, in de editor van de hoofdoorzaak. Pas aan wat nodig is en sla op: het wordt de hoofdoorzaak van het incident als uw eigen wijziging, vastgelegd in de feed. **Verbergen** legt het voorstel opzij, en **Ongedaan maken** haalt het terug.
+**Gebruiken als hoofdoorzaak** opent het voorstel, met citaten en al, in de editor van de hoofdoorzaak. Pas aan wat nodig is en sla op: het wordt de hoofdoorzaak van het incident als uw eigen wijziging, vastgelegd in de feed. **Negeren** legt het voorstel opzij, en **Ongedaan maken** haalt het terug.
 :::
 
 OneUptime AI stelt alleen een oorzaak voor als het gesprek er een noemt, met de regels die dat zeggen, en citeert die regels zoals de transcriptie ze bevat. Heeft het gesprek de oorzaak niet vastgesteld, dan zegt de kaart **Er is in het gesprek niet genoeg gezegd om een hoofdoorzaak voor te stellen** in plaats van te gokken.
@@ -148,7 +148,7 @@ Microsoft laat apps alleen de transcripties lezen van Teams-vergaderingen die in
 
 ### Wie wat mag
 
-Een transcriptie ophalen, toevoegen, vervangen en verwijderen, haar opnieuw laten lezen en een voorstel afwijzen vereisen het recht om de gesprekken van het incident te starten: **Projecteigenaar**, **Projectbeheerder**, **Projectlid**, **Incidentbeheerder** of **Incidentlid**, of **Create Incident Video Call** in een aangepaste rol. **Gebruiken als hoofdoorzaak** vereist het recht om de hoofdoorzaak van het incident te bewerken. Iedereen die het incident kan lezen, ziet de transcripties van de gesprekken en wat OneUptime AI erin heeft gelezen.
+Een transcriptie ophalen, toevoegen, vervangen en verwijderen, haar opnieuw laten lezen en een voorstel negeren vereisen het recht om de gesprekken van het incident te starten: **Projecteigenaar**, **Projectbeheerder**, **Projectlid**, **Incidentbeheerder** of **Incidentlid**, of **Create Incident Video Call** in een aangepaste rol. **Gebruiken als hoofdoorzaak** vereist het recht om de hoofdoorzaak van het incident te bewerken. Iedereen die het incident kan lezen, ziet de transcripties van de gesprekken en wat OneUptime AI erin heeft gelezen.
 
 ### Wat OneUptime AI leest
 

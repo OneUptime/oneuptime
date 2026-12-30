@@ -428,7 +428,7 @@ Ces outils permettent de savoir ce qui s'est passé dans votre projet, à partir
 
 Un outil lit ce que la clé API ou la personne connectée peut lire dans le tableau de bord, et rien de plus. Sa réponse omet les secrets et, sauf pour les événements de sécurité, les données personnelles, et renvoie à la page du tableau de bord qui montre la même chose. Pour lister tous ces outils, connectez-vous avec `?toolsets=sre`.
 
-L'outil **`confirm_or_dismiss_insight`** fait ce que font les boutons **Confirmer** et **Masquer** d'une analyse : `verdict: "Confirmed"` dit que le constat méritait d'être signalé, et `verdict: "Dismissed"` dit qu'il ne le méritait pas et ferme l'analyse. Confirmer une analyse masquée la rouvre. Vos réponses indiquent à OneUptime lesquels de ses constats sont utiles. L'outil modifie l'analyse, une connexion en lecture seule ne peut donc pas l'utiliser ; pour le lister, connectez-vous avec `?toolsets=closed-loop`.
+L'outil **`confirm_or_dismiss_insight`** fait ce que font les boutons **Confirmer** et **Ignorer** d'une analyse : `verdict: "Confirmed"` dit que le constat méritait d'être signalé, et `verdict: "Dismissed"` dit qu'il ne le méritait pas et ferme l'analyse. Confirmer une analyse ignorée la rouvre. Vos réponses indiquent à OneUptime lesquels de ses constats sont utiles. L'outil modifie l'analyse, une connexion en lecture seule ne peut donc pas l'utiliser ; pour le lister, connectez-vous avec `?toolsets=closed-loop`.
 
 L'outil **`start_code_task`** demande à l'IA de travailler dans un dépôt, comme le fait la zone de demande de **Code** : `message` dit ce qu'il faut examiner ou corriger, et un `incidentId`, `alertId` ou `aiInsightId` lui donne ce que vous êtes en train de regarder. Il est soumis aux mêmes conditions qu'une demande faite dans **Code** : le plan du projet, l'autorisation de modifier le dépôt, l'IA activée dans le projet, la connexion du dépôt, un fournisseur LLM, les limites du jour et un Runner en ligne. La tâche part de la branche principale du dépôt, ou de `baseBranch`, et ouvre une pull request quand elle modifie du code ; `list_code_tasks` montre où elle en est. L'outil lance un travail, une connexion en lecture seule ne peut donc pas l'utiliser ; pour le lister, connectez-vous avec `?toolsets=closed-loop`.
 
@@ -467,7 +467,7 @@ Le serveur dispose aussi des [actions de Sécurité des données de Demander à 
 - **`save_data_security_rule`** : une règle que `draft_data_security_rule` a rédigée
 - **`respond_on_data_store`** : une action de réponse via la connexion cloud du magasin, comme **Bloquer l'accès public**
 - **`fix_data_security_issue_with_ai`** : **Corriger avec l'IA**, une pull request que quelqu'un relit et fusionne
-- **`decide_data_security_proposal`** : **Approuver** ou **Masquer** une proposition
+- **`decide_data_security_proposal`** : **Approuver** ou **Ignorer** une proposition
 
 Demander à l'IA demande à une personne avant certaines de ces actions dans tous les modes, sur une carte qui dit ce qui change, ce qui cesse de fonctionner et ce que cela coûte : répondre sur un magasin, **Non sensible**, **Accepter le risque**, **Pas un problème**, changer les propriétaires d'un magasin, enregistrer une règle, décider d'une proposition, un nettoyage que quelque chose lit, et **Confirmer** dans un projet qui alerte quelqu'un pour un problème critique. Ce serveur ne peut pas vous montrer cette carte, il les refuse donc, dit pourquoi, et nomme la page de OneUptime où vous faites la modification. Rien n'est jamais exécuté sans elle.
 

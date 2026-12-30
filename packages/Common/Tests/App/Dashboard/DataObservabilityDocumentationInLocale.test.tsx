@@ -233,6 +233,15 @@ function boldDashboardWords(): Array<string> {
  */
 const NOT_THE_DASHBOARDS_SENSE: ReadonlyArray<string> = ["Views"];
 
+/*
+ * What a page draws with a key of its own (Common/Types/MeaningKeys): the
+ * Dismiss of an issue's row turns the issue down for everyone, where the
+ * bare word puts a notice away, "Ausblenden" in German (#22202).
+ */
+const DRAWN_BY_OWN_KEY: Readonly<Record<string, string>> = {
+  Dismiss: "Dismiss (turn down)",
+};
+
 // Product names: written as they are, in every language.
 const NAMES_KEPT_AS_HEADINGS: ReadonlyArray<string> = [
   "## dbt",
@@ -402,10 +411,12 @@ describe.each([...DASHBOARD_LANGUAGES])(
           continue;
         }
 
+        const key: string = DRAWN_BY_OWN_KEY[term] || term;
+
         expect({
           language,
           term,
-          named: text().includes(`**${words[term]}`),
+          named: text().includes(`**${words[key]}`),
         }).toEqual({ language, term, named: true });
       }
     });

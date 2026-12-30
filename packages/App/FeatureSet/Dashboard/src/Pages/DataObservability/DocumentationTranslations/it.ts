@@ -26,7 +26,7 @@ Una replica in lettura di PostgreSQL o SQL Server non muove i suoi contatori di 
 
 La **Panoramica** dice come stanno i tuoi dati adesso. Finché il progetto non è configurato, elenca i passi rimasti: avvisi su ogni database, proprietari per le tabelle, un controllo e le esecuzioni delle tue pipeline. **Da gestire** elenca ciò che ha bisogno di qualcuno, dal più grave: un database che non è stato possibile leggere, un'esecuzione di pipeline non riuscita o in ritardo, un controllo che fallisce o non è stato possibile eseguire, una riconciliazione che si è discostata, e un prodotto di dati o una tabella in ritardo. Ogni voce dice a chi appartiene e se il suo avviso è aperto, oppure che nessuno viene avvisato perché il suo database non ha avvisi attivi, e apre la pagina dove si risolve. **Database** mostra com'è andata l'ultima lettura di ogni database e se i suoi avvisi sono attivi. Il numero accanto a **Panoramica** nel menu conta ciò che ha bisogno di qualcuno, e **Problemi**, subito sotto, li elenca tutti, una pagina alla volta, filtrati per tipo, database, proprietario (o **Nessun proprietario**) e secondo se un avviso è aperto. Ogni numero della **Panoramica** apre il suo elenco: **Da gestire** apre **Problemi**, **Tabelle in ritardo** apre **Tabelle** mostrando solo quelle in ritardo, e **Controlli in errore** apre **Controlli** mostrando solo quelli in errore.
 
-Non tutti i problemi richiedono un intervento. **Nascondi**, sulla riga di un problema, lo nasconde a tutti nel progetto finché dura lo stesso problema; se viene risolto e si ripresenta, torna nell'elenco. Per nasconderne molti in una volta, spuntali in **Problemi**, oppure seleziona tutti quelli che corrispondono ai filtri, e scegli **Nascondi** in **Azioni di massa**. **Ignorato**, in alto in **Problemi**, elenca ciò che è nascosto, con chi lo ha nascosto e quando, e **Ripristina** lo riporta indietro. Un problema nascosto non conta più in **Da gestire** né accanto a **Panoramica** nel menu; il suo avviso, se ne ha uno, resta com'è.
+Non tutti i problemi richiedono un intervento. **Ignora**, sulla riga di un problema, lo nasconde a tutti nel progetto finché dura lo stesso problema; se viene risolto e si ripresenta, torna nell'elenco. Per ignorarne molti in una volta, spuntali in **Problemi**, oppure seleziona tutti quelli che corrispondono ai filtri, e scegli **Ignora** in **Azioni di massa**. **Ignorato**, in alto in **Problemi**, elenca ciò che è nascosto, con chi lo ha ignorato e quando, e **Ripristina** lo riporta indietro. Un problema ignorato non conta più in **Da gestire** né accanto a **Panoramica** nel menu; il suo avviso, se ne ha uno, resta com'è.
 
 ## Collegare un database
 
@@ -253,7 +253,7 @@ I **Controlli suggeriti**, nella stessa scheda, propongono i controlli che le co
 - Uno stato mantiene i suoi valori abituali.
 - Una tabella suddivisa per tenant viene contata per tenant.
 
-Aggiungine uno, aggiungili tutti oppure scartane uno per sempre.
+Aggiungine uno, aggiungili tutti oppure ignorane uno per sempre.
 
 **Segmenta per** esegue un controllo una volta per ogni valore di una colonna, come un tenant o una regione: una serie e un avviso ciascuno, per i 100 segmenti più grandi. Un numero di righe segmentato avvisa quando un tenant smette di inviare dati.
 
