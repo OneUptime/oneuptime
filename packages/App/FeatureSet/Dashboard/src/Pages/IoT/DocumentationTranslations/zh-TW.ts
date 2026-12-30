@@ -37,7 +37,7 @@ const TRANSLATION: SetupGuideTranslation = {
   "- **Device** — an individual device within a fleet, identified by the `device.id` attribute on each datapoint. OneUptime builds and maintains a per-fleet device inventory keyed on `device.id`.":
     "- **裝置**：裝置群中的單一裝置，由每個資料點上的 `device.id` 屬性識別。OneUptime 會以 `device.id` 為鍵，為每個裝置群建立並維護裝置清單。",
   "The attributes OneUptime reads — the optional ones refine how each device is classified and scoped in monitors:":
-    "OneUptime 讀取的屬性；選用屬性用來細分每個裝置的分類以及在監視器中的範圍：",
+    "OneUptime 讀取的屬性；選用屬性用來細分每個裝置的分類以及在監測器中的範圍：",
   "| Attribute | Set on | Required | Description |":
     "| 屬性 | 設定位置 | 必填 | 說明 |",
   "| `iot.fleet.name` | Resource | Yes | The fleet this device belongs to. Becomes the OneUptime service `iot/<fleet>` |":
@@ -47,14 +47,14 @@ const TRANSLATION: SetupGuideTranslation = {
   "| `iot.device.kind` | Each datapoint | No | The device class — for example `Device`, `Sensor`, or `Gateway`. Defaults to `Device` |":
     "| `iot.device.kind` | 每個資料點 | 否 | 裝置類別，例如 `Device`、`Sensor` 或 `Gateway`。預設為 `Device` |",
   "| `iot.device.type` | Each datapoint | No | A finer device type/model used for filtering monitors (for example `temp-sensor`) |":
-    "| `iot.device.type` | 每個資料點 | 否 | 更細的裝置類型或型號，用來篩選監視器（例如 `temp-sensor`） |",
+    "| `iot.device.type` | 每個資料點 | 否 | 更細的裝置類型或型號，用來篩選監測器（例如 `temp-sensor`） |",
   "| `iot.device.firmware` | Each datapoint | No | Firmware version reported by the device |":
     "| `iot.device.firmware` | 每個資料點 | 否 | 裝置回報的韌體版本 |",
   "OneUptime recognizes the following `iot_*` metric names. Each datapoint should carry the `device.id` label so the reading is attributed to the right device. You only need to send the metrics that make sense for your device — missing ones are simply not charted.":
     "OneUptime 可辨識下列 `iot_*` 指標名稱。每個資料點都應帶有 `device.id` 標籤，讀數才會歸到正確的裝置。你只需要傳送對你的裝置有意義的指標，缺少的指標只是不會繪製出來。",
   "| Metric Name | Meaning |": "| 指標名稱 | 意義 |",
   "| `iot_device_up` | Device availability. `1` = up/reachable, `0` = down. Drives the IoT Device monitor |":
-    "| `iot_device_up` | 裝置可用性。`1` = 上線/可連線，`0` = 離線。驅動 IoT 裝置監視器 |",
+    "| `iot_device_up` | 裝置可用性。`1` = 上線/可連線，`0` = 離線。驅動 IoT 裝置監測器 |",
   "| `iot_device_info` | Identity-only signal. Carries `device.id` / kind / type / firmware so a device appears in the inventory even before it reports readings |":
     "| `iot_device_info` | 只含身分資訊的訊號。帶有 `device.id` / 類別 / 類型 / 韌體，讓裝置在回報讀數之前就出現在清單中 |",
   "| `iot_battery_percent` | Battery charge level, `0`–`100` (%) |":
@@ -136,12 +136,12 @@ const TRANSLATION: SetupGuideTranslation = {
   "- **Device** — the `<device>` in `oneuptime/<fleet>/<device>/…`: an individual device within the fleet. It becomes the `device.id` of every reading, and OneUptime builds and maintains a per-fleet device inventory keyed on it.":
     "- **裝置**：`oneuptime/<fleet>/<device>/…` 中的 `<device>`，也就是裝置群中的單一裝置。它會成為每個讀數的 `device.id`，OneUptime 會以它為鍵，為每個裝置群建立並維護裝置清單。",
   'Optional attributes refine how each device is classified and scoped in monitors. Put them in a telemetry publish\'s `"attributes"` map — they are stamped on every datapoint of that publish:':
-    '選用屬性用來細分每個裝置的分類以及在監視器中的範圍。把它們放進遙測發布的 `"attributes"` 對應中：它們會加到該次發布的每個資料點上：',
+    '選用屬性用來細分每個裝置的分類以及在監測器中的範圍。把它們放進遙測發布的 `"attributes"` 對應中：它們會加到該次發布的每個資料點上：',
   "| Attribute | Description |": "| 屬性 | 說明 |",
   "| `iot.device.kind` | The device class — for example `Device`, `Sensor`, or `Gateway`. Defaults to `Device` |":
     "| `iot.device.kind` | 裝置類別，例如 `Device`、`Sensor` 或 `Gateway`。預設為 `Device` |",
   "| `iot.device.type` | A finer device type/model used for filtering monitors (for example `temp-sensor`) |":
-    "| `iot.device.type` | 更細的裝置類型或型號，用來篩選監視器（例如 `temp-sensor`） |",
+    "| `iot.device.type` | 更細的裝置類型或型號，用來篩選監測器（例如 `temp-sensor`） |",
   "| `iot.device.firmware` | Firmware version reported by the device |":
     "| `iot.device.firmware` | 裝置回報的韌體版本 |",
   "OneUptime recognizes the following `iot_*` metric names. Over MQTT the topic names the device, so every reading is attributed to it. You only need to send the metrics that make sense for your device — missing ones are simply not charted.":
