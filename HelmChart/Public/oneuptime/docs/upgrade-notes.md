@@ -145,6 +145,26 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
     send to that address: none of `example.com` alone for `app.example.com`, and
     none of `/api` for `/apiv2`.
   - `ariaSnapshot()` marks a required field with `[required]`.
+- **Unreleased (after 19.0.0)** — **ClickHouse moves to 26.8, a version with
+  long-term support.** The chart's own ClickHouse, the Altinity operator's and
+  ClickHouse Keeper run `26.8.80.15`, where they ran `26.7.38.18`: ClickHouse
+  fixes 26.8 for a year, and stopped fixing 26.7 in October. There is nothing
+  to set. The upgrade restarts ClickHouse once, on the volume it has, and
+  `helm rollback` takes it back to 26.7 on the same data. An image you set
+  yourself stays. **If you are moving to the Altinity operator**
+  (`clickhouseOperator.altinity.migrateFrom`), finish that move before you
+  upgrade: its last step refuses another image. Three things look different:
+  - ClickHouse lets the queries that run end before it stops, for up to three
+    quarters of its `terminationGracePeriodSeconds`, 90 of 120 seconds.
+    `shutdown_wait_unfinished` in `clickhouse.configuration`, or in
+    `clickhouseOperator.altinity.settings`, sets another time.
+  - Its own metrics for each CPU core, disk and network interface have new
+    names, in `system.asynchronous_metrics` and on its Prometheus endpoint.
+    `asynchronous_metrics_key_values_mode` set to `legacy_names` in the same
+    place keeps the old ones.
+  - Replicas may log `CHECKSUM_DOESNT_MATCH` while they run different versions:
+    one takes a merged part from the other, and nothing is lost. It ends with
+    the upgrade.
 - **19.0.0** — **Metrics that only Node.js has are gone.**
   OneUptime no longer runs on Node.js, so its metrics no longer include
   `process_runtime_nodejs_memory_heap_*`,

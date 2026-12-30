@@ -83,10 +83,10 @@
     "glob": "^14.0.9",
     "test-exclude": {
       ".": "^7.0.2",
-      "minimatch": "^11.0.12"
+      "minimatch": "^11.0.25"
     },
     "@expo/fingerprint": {
-      "minimatch": "^11.0.12"
+      "minimatch": "^11.0.25"
     },
     "css-select": {
       "css-what": "^8.1.0"

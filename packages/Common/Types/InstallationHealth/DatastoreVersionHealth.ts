@@ -31,7 +31,7 @@ import SupportedVersionsUtil, {
 export interface InstallationHealthDatastoreVersions {
   // SHOW server_version: "15.10 (Debian 15.10-1.pgdg120+1)".
   postgres?: string | null | undefined;
-  // SELECT version(): "26.7.38.18".
+  // SELECT version(): "26.8.80.15".
   clickhouse?: string | null | undefined;
   // INFO server's valkey_version: "9.1.0". None from a Redis.
   valkey?: string | null | undefined;
@@ -50,7 +50,7 @@ export interface DatastoreVersionReading {
   // As the words name it: "PostgreSQL", "ClickHouse", "Valkey".
   name: string;
   verdict: DatastoreVersionVerdict;
-  // As it compares: "15", "26.7".
+  // As it compares: "15", "26.8".
   version: string;
   minimum: string;
   newestTested: string;

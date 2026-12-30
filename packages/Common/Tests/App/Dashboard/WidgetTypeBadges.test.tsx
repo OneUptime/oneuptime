@@ -103,7 +103,10 @@ import DashboardBaseComponentElement, {
   WIDGET_TYPE_BADGE_BOX_CLASS_NAME,
   WIDGET_TYPE_BADGE_TEST_ID,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardBaseComponent";
-import { getWidgetTypeName } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Toolbar/WidgetCatalog";
+import {
+  getWidgetTypeBadgeText,
+  getWidgetTypeName,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Toolbar/WidgetCatalog";
 import DashboardComponentType from "../../../Types/Dashboard/DashboardComponentType";
 import DashboardBaseComponent from "../../../Types/Dashboard/DashboardComponents/DashboardBaseComponent";
 import DashboardViewConfig from "../../../Types/Dashboard/DashboardViewConfig";
@@ -244,6 +247,8 @@ function cardProps(
     isAnyGestureActive: false,
     onMovePointerDown: () => {},
     onResizePointerDown: () => {},
+    // As the dashboard's page hands it in, where the board is edited.
+    getWidgetTypeText: getWidgetTypeBadgeText,
     ...overrides,
   };
 }

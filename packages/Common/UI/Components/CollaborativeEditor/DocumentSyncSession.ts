@@ -145,6 +145,8 @@ export default class DocumentSyncSession {
 
   public readonly document: Y.Doc;
   public readonly awareness: awarenessProtocol.Awareness;
+  // Whose page this is, as its entry in the awareness says.
+  public readonly person: DocumentSyncPerson;
 
   private transport: DocumentSyncTransport;
   private channel: PostmortemDocumentChannel | null = null;
@@ -189,11 +191,12 @@ export default class DocumentSyncSession {
     this.transport = options.transport;
     this.document = options.document || new Y.Doc();
     this.awareness = new awarenessProtocol.Awareness(this.document);
-    this.awareness.setLocalStateField("user", {
+    this.person = {
       id: options.person.id,
       name: options.person.name,
       color: options.person.color,
-    });
+    };
+    this.awareness.setLocalStateField("user", this.person);
 
     this.document.on("update", this.onDocumentUpdate);
     this.awareness.on("update", this.onAwarenessUpdate);

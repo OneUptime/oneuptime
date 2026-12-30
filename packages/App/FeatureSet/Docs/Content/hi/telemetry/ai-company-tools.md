@@ -64,7 +64,7 @@ OneUptime Compliance API से आपके संगठन की हर claud
 :::steps
 ### Compliance API चालू करें
 
-आपके संगठन का प्राथमिक मालिक claude.ai में Organization settings, API खोलता है और Compliance API चालू करता है।
+आपके संगठन का प्राथमिक स्वामी claude.ai में Organization settings, API खोलता है और Compliance API चालू करता है।
 
 ### अनुपालन एक्सेस कुंजी बनाएँ
 

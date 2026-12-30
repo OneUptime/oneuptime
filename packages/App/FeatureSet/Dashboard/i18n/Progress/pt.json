@@ -1,7 +1,7 @@
 {
   "baseline": {
-    "keys": 70532,
-    "untranslated": 7286
+    "keys": 70883,
+    "untranslated": 6872
   },
   "sameAsEnglish": [
     "\"Error\"",
@@ -17,6 +17,7 @@
     "412 GB",
     "4xx",
     "5xx",
+    "742 Evergreen Terrace, Springfield, IL",
     "A-Z",
     "AM",
     "ANR, Hang",
@@ -104,7 +105,6 @@
     "Deadlocks",
     "Delaware",
     "Delta",
-    "Deployment",
     "DeploymentConfigs",
     "Desktop",
     "Digital",
@@ -202,6 +202,7 @@
     "LUN",
     "LUNs",
     "LXC 201 · pve3",
+    "Latitude",
     "Layout",
     "Link",
     "Link-local",
@@ -211,6 +212,7 @@
     "Local",
     "Log4Shell",
     "Logger {{name}}",
+    "Longitude",
     "Loopback",
     "MCP",
     "MITRE ATT&CK",
@@ -375,6 +377,7 @@
     "StatusPage",
     "Stripe Payments API",
     "Switch",
+    "Switches",
     "Sysctls",
     "T1110, T1190",
     "TLS",
@@ -439,6 +442,7 @@
     "Web, iOS, Android, React Native",
     "Webhook",
     "Webhooks",
+    "Widgets",
     "Wisconsin",
     "Workers",
     "Workspaces",
@@ -557,6 +561,7 @@
     "timeout|connection refused",
     "total",
     "tracing",
+    "unit-1042-*",
     "up",
     "vApp {{name}}",
     "vCPUs",

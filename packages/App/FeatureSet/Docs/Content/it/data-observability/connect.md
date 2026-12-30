@@ -19,7 +19,7 @@ Anche un database già collegato per Sicurezza dei dati viene sorvegliato, senza
 
 ## Database che potresti collegare
 
-**Database che potresti collegare**, in **Database**, elenca ciò che il tuo progetto già conosce e nessuno ha collegato: database con cui parlano i tuoi trace, database nei tuoi account cloud e database che Database Monitoring sorveglia. **Collega** avvia il modulo a partire da ciò che si sa di ciascuno, con una stringa di connessione da compilare. **Nascondi** impedisce che uno ricompaia. Non si legge nulla finché non lo colleghi.
+**Database che potresti collegare**, in **Database**, elenca ciò che il tuo progetto già conosce e nessuno ha collegato: database con cui parlano i tuoi trace, database nei tuoi account cloud e database che Database Monitoring sorveglia. **Collega** avvia il modulo a partire da ciò che si sa di ciascuno, con una stringa di connessione da compilare. **Ignora** impedisce che uno ricompaia. Non si legge nulla finché non lo colleghi.
 
 ## Tramite un Database Agent
 

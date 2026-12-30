@@ -1364,7 +1364,7 @@ OneUptime sjekker seg selv innenfra, så den kan ikke se en av sine egne contain
 
 ### Sett fra verten eller klyngen
 
-Hvert funn sier hva doctor-kjøringen fant, og løsningen. Når doctor-kjøringen ikke kunne sjekke noe, er det funnet, med årsaken og det den trenger. Kjør doctor-kommandoen for å se hvert av dem i sin helhet:
+Hvert funn sier hva doctor-kjøringen fant, og løsningen. En sjekk som ikke kunne kjøre, står under dem, med årsaken og det som må gjøres. Når doctor-kjøringen ikke kunne sjekke noe, er det funnet, med årsaken og det den trenger. Kjør doctor-kommandoen for å se hvert av dem i sin helhet:
 
 :::tabs
 @tab Docker Compose

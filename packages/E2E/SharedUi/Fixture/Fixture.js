@@ -12,8 +12,8 @@
  * DeviceDiagnostics the topology drawer draws.
  *
  * One page, /dashboard/<project>/shared-ui, steered by the query string:
- *   - section=buttons|dialogs|sections|pills|avatars|choices|rules|charts|states|skeletons|keyboard|popups|layered-popups|a11y|pickers
- *     which part to draw (all but charts, states, skeletons, keyboard, popups, layered-popups, a11y and pickers when left out)
+ *   - section=buttons|dialogs|sections|pills|avatars|choices|rules|charts|states|skeletons|keyboard|popups|layered-popups|a11y|pickers|tooltips
+ *     which part to draw (all but charts, states, skeletons, keyboard, popups, layered-popups, a11y, pickers and tooltips when left out)
  *   - read=<ms>      how long the edit dialog's record read takes (600)
  *   - lang=de|ja|fa|zh-CN|ru|fr   the Dashboard's words in that language
  *   - zoomed=1       (charts) the page is zoomed, so the hints name the way back
@@ -147,6 +147,7 @@ import EN from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
 import { localeResources } from "../../SuiteHelpers/FixtureLocales";
 import { answerUniqueNames } from "../../SuiteHelpers/UniqueNameAnswers";
 import { Pickers, readPickerRecords } from "./Pickers";
+import { Tooltips } from "./Tooltips";
 
 const PROJECT_ID = "10000000-0000-4000-8000-000000000001";
 const USER_ID = "80000000-0000-4000-8000-000000000001";
@@ -2318,6 +2319,7 @@ const SECTIONS = {
   "layered-popups": LayeredPopups,
   a11y: Accessibility,
   pickers: Pickers,
+  tooltips: Tooltips,
 };
 
 const ONLY_WHEN_ASKED_FOR = [
@@ -2329,6 +2331,7 @@ const ONLY_WHEN_ASKED_FOR = [
   "layered-popups",
   "a11y",
   "pickers",
+  "tooltips",
 ];
 
 function Gallery() {

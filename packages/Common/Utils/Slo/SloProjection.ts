@@ -12,7 +12,6 @@ import {
 } from "./SloHealth";
 import SloUtil, { CalendarMonthWindow } from "./SloUtil";
 import { SLO_NOT_EVALUATED_TEXT } from "./SloWidgetFormat";
-import { NO_BREAK_SPACE } from "../../Types/NoBreakSpaces";
 
 /**
  * "Where is this error budget heading?" — the forward-looking numbers on the
@@ -118,12 +117,6 @@ const getRollingWindowDays: GetRollingWindowDaysFunction = (
   }
 
   return days;
-};
-
-type PluralizeDaysFunction = (days: number) => string;
-
-const pluralizeDays: PluralizeDaysFunction = (days: number): string => {
-  return `${days}${NO_BREAK_SPACE}${days === 1 ? "day" : "days"}`;
 };
 
 /**
@@ -813,90 +806,6 @@ export const isBurnRateAtOrAboveThreshold: IsBurnRateAtOrAboveThresholdFunction 
 
     return burnRate >= threshold;
   };
-
-/*
- * ---------------------------------------------------------------------------
- * Allowed downtime
- * ---------------------------------------------------------------------------
- */
-
-/*
- * `1 - target / 100` is never exact in binary floating point: 99.9% of 30
- * days computes as 2591.9999999999995 seconds, and the duration formatters
- * floor, so the card read "43m 11s" for exactly 43m 12s. Rounding to the
- * microsecond removes that error without touching a genuinely fractional
- * allowance (99.999% of one day is 0.864 s).
- */
-const ALLOWED_DOWNTIME_DECIMALS: number = 6;
-
-export interface SloAllowedDowntime {
-  /** Downtime the target allows over one whole window. */
-  seconds: number;
-  /** "per rolling 30 days" / "this calendar month". */
-  periodText: string;
-}
-
-/**
- * The target restated as a duration ("43m 12s per rolling 30 days"), which
- * is how most people actually reason about 99.9%.
- *
- * Calendar months use THIS month's real length in the SLO's timezone — the
- * worker's budget denominator — so February and a DST month read their true
- * allowance. Null when the target leaves no budget, or a calendar SLO's
- * timezone is unknown.
- */
-export type GetSloAllowedDowntimeFunction = (data: {
-  targetPercentage: number | undefined | null;
-  windowType?: SloWindowType | undefined | null;
-  windowDays?: number | undefined | null;
-  timezone?: string | undefined | null;
-  now: Date;
-}) => SloAllowedDowntime | null;
-
-export const getSloAllowedDowntime: GetSloAllowedDowntimeFunction = (data: {
-  targetPercentage: number | undefined | null;
-  windowType?: SloWindowType | undefined | null;
-  windowDays?: number | undefined | null;
-  timezone?: string | undefined | null;
-  now: Date;
-}): SloAllowedDowntime | null => {
-  const allowedBadFraction: number | null = getAllowedBadFraction(
-    data.targetPercentage,
-  );
-
-  if (allowedBadFraction === null) {
-    return null;
-  }
-
-  if (data.windowType === SloWindowType.CalendarMonth) {
-    const calendarWindow: CalendarMonthWindow | null = getCalendarWindow(
-      data.timezone,
-      data.now,
-    );
-
-    if (!calendarWindow) {
-      return null;
-    }
-
-    return {
-      seconds: roundToDecimals(
-        allowedBadFraction * calendarWindow.totalSecondsInFullPeriod,
-        ALLOWED_DOWNTIME_DECIMALS,
-      ),
-      periodText: "this calendar month",
-    };
-  }
-
-  const windowDays: number = getRollingWindowDays(data.windowDays);
-
-  return {
-    seconds: roundToDecimals(
-      allowedBadFraction * windowDays * SECONDS_PER_DAY,
-      ALLOWED_DOWNTIME_DECIMALS,
-    ),
-    periodText: `per rolling ${pluralizeDays(windowDays)}`,
-  };
-};
 
 /*
  * ---------------------------------------------------------------------------

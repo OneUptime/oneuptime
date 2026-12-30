@@ -53,7 +53,7 @@ Under gitteret viser **På vagt denne uge** (**På vagt denne måned** i måneds
 ## Find en vagtplan eller en person
 
 - **Søg** finder navne på vagtplaner, navne på teams og de personer, der har vagt.
-- Teamfilteret indsnævrer visningen til ét team eller til **Mine teams**; **Tidsplaner, jeg er på** beholder kun de vagtplaner, du er en del af.
+- Teamfilteret indsnævrer visningen til ét team eller til **Mine teams**; **Vagtplaner, jeg er på** beholder kun de vagtplaner, du er en del af.
 - Klik over gitteret på **uden nogen på vagt nu** eller **med huller i dækningen denne uge** (**med huller i dækningen denne måned** i månedsvisningen) for kun at se de vagtplaner. Klik igen for at se dem alle. En vagtplan uden for vagttid tælles ikke med i nogen af dem.
 - Klik på en person under gitteret, eller på en af personens bjælker, for at fremhæve alle personens vagter. **Ryd fremhævning** fjerner det igen, og **Ryd filtre** nulstiller søgningen og filtrene.
 

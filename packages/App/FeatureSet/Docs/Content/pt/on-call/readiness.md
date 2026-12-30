@@ -30,7 +30,7 @@ Um destinatário é qualquer pessoa que uma política de plantão pode acionar: 
 
 | Status | O que significa |
 | --- | --- |
-| **Pronto** | A pessoa tem um método verificado em um canal que o projeto ligou, e uma regra que funciona para cada gravidade, em cada aba das suas regras de plantão. |
+| **Pronto** | A pessoa tem um método verificado em um canal que o projeto ligou, e uma regra que funciona para cada gravidade, em cada aba do “Como me contatar” dela. |
 | **Precisa de configuração** | A pessoa pode ser contatada, mas algumas gravidades não têm nenhuma regra que funcione, ou os últimos acionamentos enviados a um dos métodos dela não foram entregues. A linha conta as lacunas, ou diz **Não entregue**. |
 | **Inacessível** | Nada chega à pessoa: nenhum método verificado, cada método verificado está em um canal que o projeto desligou ou os últimos acionamentos dele não foram entregues, ou ela não é membro do projeto. |
 

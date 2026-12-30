@@ -14,13 +14,13 @@ O OneUptime chega até você de duas formas. Ele aciona você quando um incident
 
 ```mermaid title="Duas formas de o OneUptime chegar até você, pelos mesmos métodos"
 flowchart TB
-    page["Um incidente ou alerta<br/>aciona você no plantão"] --> rules["Suas regras de plantão"]
+    page["Um incidente ou alerta<br/>aciona você no plantão"] --> rules["Como me contatar"]
     owned["Algo acontece com<br/>um registro seu"] --> settings["Suas configurações<br/>de notificação"]
     rules --> methods["Seus métodos<br/>verificados: e-mail,<br/>telefone, push, chat"]
     settings --> methods
 ```
 
-- Uma política de plantão aciona você quando uma das regras de escalonamento dela nomeia você, uma equipe da qual você faz parte ou uma escala em que você está de plantão. Suas regras de plantão decidem então quais dos seus métodos o OneUptime tenta, e depois de quanto tempo.
+- Uma política de plantão aciona você quando uma das regras de escalonamento dela nomeia você, uma equipe da qual você faz parte ou uma escala em que você está de plantão. “Como me contatar” decide então quais dos seus métodos o OneUptime tenta, e depois de quanto tempo.
 - Quando algo acontece com um registro seu, ou com os seus turnos, suas configurações de notificação decidem por quais canais a novidade vai.
 - Em ambos os casos, o OneUptime só usa métodos que você verificou, no projeto de onde vem o acionamento ou a novidade.
 

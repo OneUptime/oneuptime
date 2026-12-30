@@ -1,4 +1,4 @@
-import { HELD } from "Common/Types/Notification/NotificationLogStatus";
+import { HELD, SKIPPED } from "Common/Types/Notification/NotificationLogStatus";
 import UserNotificationStatus from "Common/Types/UserNotification/UserNotificationStatus";
 import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
 
@@ -15,20 +15,25 @@ import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
 export const NOT_ANSWERED_STATUS_LABEL: string = "Not answered";
 
 /*
- * A status filter's options, the stored "Not Answered" labelled "Not
- * answered", and "Held" labelled as what a message is that waits for its
- * summary: the bare word is a figure's.
+ * What the lists call a status they store under another word: "Not Answered",
+ * and "Held" and "Skipped" as what a message is, one that waits for its
+ * summary and one that was never sent. The bare words are a figure's and a
+ * step's.
  */
+const LABEL_OF_STATUS: Record<string, string> = {
+  [UserNotificationStatus.NotAnswered]: NOT_ANSWERED_STATUS_LABEL,
+  [UserNotificationStatus.Held]: HELD,
+  [UserNotificationStatus.Skipped]: SKIPPED,
+};
+
+// A status filter's options, each by the word the lists draw.
 export function withNotificationStatusLabels(
   options: Array<DropdownOption>,
 ): Array<DropdownOption> {
   return options.map((option: DropdownOption): DropdownOption => {
-    if (option.value === UserNotificationStatus.NotAnswered) {
-      return { ...option, label: NOT_ANSWERED_STATUS_LABEL };
-    }
-
-    return option.value === UserNotificationStatus.Held
-      ? { ...option, label: HELD }
-      : option;
+    return {
+      ...option,
+      label: LABEL_OF_STATUS[option.value.toString()] || option.label,
+    };
   });
 }

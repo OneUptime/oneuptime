@@ -263,7 +263,7 @@ Terwijl een monitor van de SLO in een lopende onderhoudsgebeurtenis zit, geven z
 
 ## De feed van de SLO
 
-De **Feed** van de SLO publiceert elke waarschuwing die een regel geeft en elk incident dat hij meldt, met een link en de verbruikssnelheden die het verklaren, en wanneer elk wordt opgelost, automatisch of met de hand. Een record dat de regel weer oppakt omdat het nog open was, wordt niet twee keer gepubliceerd. Het aanmaken, bewerken en verwijderen van een regel wordt ook gepubliceerd, en vastgelegd in de **Auditlogboeken** van de SLO. Zie [SLO-feed en auditlogboeken](/docs/slo/feed-and-audit-logs).
+De **Feed** van de SLO publiceert elke waarschuwing die een regel geeft en elk incident dat hij meldt, met een link en de verbruikssnelheden erachter, en wanneer elk wordt opgelost, automatisch of met de hand. Een record dat de regel weer oppakt omdat het nog open was, wordt niet twee keer gepubliceerd. Het aanmaken, bewerken en verwijderen van een regel wordt ook gepubliceerd, en vastgelegd in de **Auditlogboeken** van de SLO. Zie [SLO-feed en auditlogboeken](/docs/slo/feed-and-audit-logs).
 
 ## Problemen oplossen
 

@@ -1,0 +1,46 @@
+# CodeQL Rust part: the domain crates, in which most requests end up (a
+# project's records and what is done with them), the notifications, and the
+# data classifier and security connectors these use.
+#
+# All of the Rust code in one job outgrew the runner's memory (#22122), so it
+# is split by crate. .github/workflows/codeql.yml says how the parts are cut,
+# and what that costs.
+#
+# Sets only paths and paths-ignore so the default query suite, threat model and
+# overlay analysis stay unchanged.
+
+paths:
+  # Shared: every part reads these, because a part without one of them finds
+  # less and stays green. SHARED_RUST_CRATES in
+  # Tests/Ops/CodeQlWorkflow.test.js says what CodeQL would not see.
+  - rust/crates/ou-auth
+  - rust/crates/ou-base-api
+  - rust/crates/ou-config
+  - rust/crates/ou-crypto
+  - rust/crates/ou-db-ch
+  - rust/crates/ou-db-pg
+  - rust/crates/ou-http-kit
+  - rust/crates/ou-jobs
+  - rust/crates/ou-markdown
+  - rust/crates/ou-model-hooks
+  - rust/crates/ou-runtime
+  - rust/crates/ou-security
+  - rust/crates/ou-sqlx
+  - rust/crates/ou-wire
+  # This part's own.
+  - rust/crates/ou-data-classifier
+  - rust/crates/ou-database-agent
+  - rust/crates/ou-domain-core
+  - rust/crates/ou-domain-platform
+  - rust/crates/ou-domain-security
+  - rust/crates/ou-js-regexp
+  - rust/crates/ou-notifications
+  - rust/crates/ou-security-connectors
+  - rust/crates/ou-security-rules
+
+paths-ignore:
+  - packages/Common/Static/Vendor
+  # Test code, which does not ship.
+  - rust/crates/*/tests
+  - rust/bins/*/tests
+  - ee/Rust/*/tests

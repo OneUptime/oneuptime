@@ -60,7 +60,7 @@ Gå til **Hændelser** > **Arbejdsområde** > **Mattermost**, og opret en regel.
 
 Bottens adgangstoken gemmes kun på OneUptime-serveren, krypteret sammen med projektets andre hemmeligheder, og vises aldrig igen. Serveradressen, teamene og bottens brugernavn vises for alle i projektet på Mattermost-indstillingssiden.
 
-Et projekt er forbundet med én Mattermost-server. For at flytte det til en anden server skal du først afbryde forbindelsen: **Projektindstillinger** > **Arbejdsområde** > **Mattermost**, derefter **⋯** > **Afbryd forbindelsen til Mattermost**. At afbryde forbindelsen fjerner også tilknytningen af hvert medlems egen Mattermost-konto, deres Mattermost-notifikationsmetoder og de vagtregler, der bruger dem. Dine notifikationsregler og opsummeringer bevares, til du forbinder igen.
+Et projekt er forbundet med én Mattermost-server. For at flytte det til en anden server skal du først afbryde forbindelsen: **Projektindstillinger** > **Arbejdsområde** > **Mattermost**, derefter **⋯** > **Afbryd forbindelsen til Mattermost**. At afbryde forbindelsen fjerner også tilknytningen af hvert medlems egen Mattermost-konto, deres Mattermost-notifikationsmetoder og de trin i »Sådan når man mig«, der bruger dem. Dine notifikationsregler og opsummeringer bevares, til du forbinder igen.
 
 ## Mere end ét team
 

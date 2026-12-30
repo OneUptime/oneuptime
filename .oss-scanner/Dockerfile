@@ -24,12 +24,12 @@
 # Pinned by digest, so the image is reproducible. The tags are the ones the
 # repository itself runs: node:26-bookworm-slim is the Probe image's base (the
 # one image that can run every part of OneUptime: the Probe's browsers need
-# glibc), ClickHouse 26.7.38.18 is docker-compose.base.yml's, and Go 1.25.0 is
+# glibc), ClickHouse 26.8.80.15 is docker-compose.base.yml's, and Go 1.25.0 is
 # the Infrastructure Agent's go.mod. The images built from those tags take each
 # Node.js security release when they are rebuilt; a digest does not, so this
 # one is moved by hand. It is Node.js 26.12.1, the October 2026 security
 # release (CVE-2026-111497, the Brotli decoder's out-of-bounds write).
-FROM clickhouse/clickhouse-server:26.7.38.18@sha256:503d89887bcc767ad3f00864259f57a6ee842c3ebedc53a62889f5ed6cdc1360 AS clickhouse
+FROM clickhouse/clickhouse-server:26.8.80.15@sha256:b9311b0dd27b1997969ab2dc15fc6a50fa64864905fe7b89df05ceaaa94ee9dc AS clickhouse
 FROM public.ecr.aws/docker/library/node:26-bookworm-slim@sha256:28147155d47dc31abe0a46e0d12b59b2fb3d0a2dcc5dc65fce76a074180b16fe
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -163,7 +163,7 @@ EOF
 # Chromium and Firefox where BrowserRunner looks for them.
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright-browsers
 RUN apt-get update \
-    && (cd packages/BrowserRunner && npx playwright install --with-deps chromium firefox) \
+    && (cd packages/BrowserRunner && npx playwright install --with-deps --no-shell chromium firefox) \
     && rm -rf /var/lib/apt/lists/* \
     && chmod -R a+rX /ms-playwright-browsers
 

@@ -86,7 +86,7 @@ Også kaldet: **Vagtordning**, **On-Call Duty Policy**, **Vagt**, `OnCallDutyPol
 
 Se [Eskaleringsregler](/docs/on-call/escalation-rules).
 
-### Vagttidsplan
+### Vagtplan
 
 Hvem der har vagt på et givet tidspunkt: personerne skiftes, og hver enkelt overdrager til den næste. En eskaleringsregel, der tilkalder en vagtplan, tilkalder den, der har vagt i den.
 

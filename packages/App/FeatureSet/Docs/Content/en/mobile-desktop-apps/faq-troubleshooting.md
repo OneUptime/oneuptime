@@ -50,7 +50,7 @@ The app talks to your OneUptime over HTTPS only. Your sign-in is kept in the app
 :::
 
 :::details Does the app work offline?
-No. It shows **No internet connection** at the top of the screen while it has no connection, and picks up again when it is back.
+Only partly. Without a connection it shows **No internet connection** at the top of the screen, and can load nothing new. What you do meanwhile with **Acknowledge**, **Resolve** or **Add Note** is kept on the phone and sent as soon as the connection is back.
 :::
 
 ## Desktop app questions

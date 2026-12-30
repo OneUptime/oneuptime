@@ -130,7 +130,7 @@ De waarschuwing "verloopt binnenkort" is een waarschuwing, geen incident: ze ver
 
 Criteria worden van boven naar beneden gecontroleerd, en het eerste dat overeenkomt bepaalt wat er gebeurt. Daarom staat "verloopt binnenkort" boven "is niet verlopen": een domein dat bijna verloopt, is nog niet verlopen en zou dus met beide overeenkomen.
 
-Om eerder gewaarschuwd te worden, wijzigt u de waarde van het filter **Dagen tot verloop van domein** in het criterium "verloopt binnenkort", bijvoorbeeld in `60`. Om in plaats daarvan iemand op te roepen, opent u de **Acties** van dat criterium: zet **Wanneer filters overeenkomen, verklaar een incident.** aan, of houd de waarschuwing en voeg er onder **Bereikbaarheidsbeleid** een bereikbaarheidsbeleid aan toe.
+Om eerder gewaarschuwd te worden, wijzigt u de waarde van het filter **Dagen tot verloop van domein** in het criterium "verloopt binnenkort", bijvoorbeeld in `60`. Om in plaats daarvan iemand op te roepen, opent u de **Acties** van dat criterium: zet **Wanneer filters overeenkomen, meld een incident.** aan, of houd de waarschuwing en voeg er onder **Bereikbaarheidsbeleid** een bereikbaarheidsbeleid aan toe.
 
 :::details De waarschuwing toevoegen aan een monitor die van vóór de waarschuwing is
 Monitoren die zijn gemaakt voordat OneUptime deze waarschuwing toevoegde, hebben geen criterium "verloopt binnenkort". Zo voegt u het toe:

@@ -80,6 +80,10 @@ import {
   DASHBOARD_LANGUAGES,
   readDashboardLocale,
 } from "../../Helpers/DashboardLocales";
+import {
+  SentenceRule,
+  droppedWordsIn,
+} from "../../Helpers/OneWordPerThingRules";
 
 const PAGE_FILE: string = path.resolve(
   __dirname,
@@ -232,6 +236,15 @@ function boldDashboardWords(): Array<string> {
  * the Dashboard's key is the page views of a status page or a replay.
  */
 const NOT_THE_DASHBOARDS_SENSE: ReadonlyArray<string> = ["Views"];
+
+/*
+ * What a page draws with a key of its own (Common/Types/MeaningKeys): the
+ * Dismiss of an issue's row turns the issue down for everyone, where the
+ * bare word puts a notice away, "Ausblenden" in German (#22202).
+ */
+const DRAWN_BY_OWN_KEY: Readonly<Record<string, string>> = {
+  Dismiss: "Dismiss (turn down)",
+};
 
 // Product names: written as they are, in every language.
 const NAMES_KEPT_AS_HEADINGS: ReadonlyArray<string> = [
@@ -402,12 +415,49 @@ describe.each([...DASHBOARD_LANGUAGES])(
           continue;
         }
 
+        const key: string = DRAWN_BY_OWN_KEY[term] || term;
+
         expect({
           language,
           term,
-          named: text().includes(`**${words[term]}`),
+          named: text().includes(`**${words[key]}`),
         }).toEqual({ language, term, named: true });
       }
+    });
+
+    /*
+     * One word for a thing, as the setup guides and the docs are held to:
+     * a table's owner was मालिक in the Hindi page, beside the **स्वामी** tab
+     * it is read on (#22195).
+     */
+    test("says each thing with the one word its language says for it", () => {
+      const localeWords: ReadonlySet<string> = new Set(
+        Object.values(readDashboardLocale(language)),
+      );
+      const english: Array<string> =
+        withoutCodeBlocks(DOCUMENTATION).split("\n");
+      const translated: Array<string> = withoutCodeBlocks(text()).split("\n");
+
+      // Line for line beside the English.
+      expect(translated).toHaveLength(english.length);
+
+      expect(
+        english.flatMap(
+          (
+            line: string,
+            at: number,
+          ): Array<{ line: string; thing: string }> => {
+            return droppedWordsIn(
+              line,
+              translated[at]!,
+              language,
+              localeWords,
+            ).map((rule: SentenceRule): { line: string; thing: string } => {
+              return { line, thing: rule.thing };
+            });
+          },
+        ),
+      ).toEqual([]);
     });
 
     test("a database's views are never named with the page views' word", () => {

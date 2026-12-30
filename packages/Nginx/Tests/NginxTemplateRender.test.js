@@ -539,9 +539,12 @@ test(
      * when a large feed is spooled to a temp file. The sed passes and envsubst
      * run over the source before nginx sees it, so assert on the rendered
      * output: three copies of the location (one per server block), three of
-     * each directive, and none of them anywhere else. A blocklist feed's
-     * path can hold its secret too, so the location takes those (#10345), as
-     * NginxConfig.test.js's CALENDAR_FEED_LOCATION_SPEC says.
+     * each directive, and none of them anywhere else. The error log is the
+     * exception: other locations whose URL is a credential silence it too
+     * (KeysStayOutOfTheLogs.test.js), and rendering keeps each of those. A
+     * blocklist feed's path can hold its secret too, so the location takes
+     * those (#10345), as NginxConfig.test.js's CALENDAR_FEED_LOCATION_SPEC
+     * says.
      */
     const rendered = render(baseEnvironment());
 
@@ -550,11 +553,15 @@ test(
 
     assert.equal(rendered.split(locationHeader).length - 1, 3);
     assert.equal((rendered.match(/^\s*access_log off;/gm) || []).length, 3);
-    assert.equal(
-      (rendered.match(/^\s*error_log \/dev\/null crit;/gm) || []).length,
-      3,
-    );
-    assert.equal((rendered.match(/^\s*error_log /gm) || []).length, 3);
+    for (const errorLog of [
+      /^\s*error_log \/dev\/null crit;/gm,
+      /^\s*error_log /gm,
+    ]) {
+      assert.equal(
+        rendered.match(errorLog).length,
+        template.match(errorLog).length,
+      );
+    }
     assert.equal(
       (rendered.match(/^\s*proxy_max_temp_file_size 0;/gm) || []).length,
       3,

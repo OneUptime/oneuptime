@@ -196,7 +196,7 @@ Veel dingen in OneUptime heten een regel. Elke regel neemt één beslissing voor
 | Wat erop draait | **Runbook-regels** starten runbooks, en **AI-regels** bepalen wat OneUptime AI onderzoekt en oplost |
 | Wanneer opvolgen | **SLA-regels** houden reactie- en oplostijden bij, en **Herinneringsregels** herinneren eigenaren eraan zolang het openstaat |
 
-De eigen regels van een monitor zijn zijn criteria. De bereikbaarheidsregels onder **Gebruikersinstellingen** zijn weer iets anders: ze zijn van elke persoon zelf en bepalen hoe een oproep die persoon bereikt.
+De eigen regels van een monitor zijn zijn criteria. "Hoe ik bereikbaar ben", onder **Gebruikersinstellingen**, is weer iets anders: de eigen stappen van elke persoon, die bepalen hoe een oproep die persoon bereikt.
 
 :::cards
 - [Incidentinstellingen en automatisering](/docs/incidents/settings#regels-die-draaien-als-een-incident-wordt-aangemaakt): De regels die worden uitgevoerd wanneer een incident wordt aangemaakt, op volgorde.

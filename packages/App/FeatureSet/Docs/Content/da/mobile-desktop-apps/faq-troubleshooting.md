@@ -28,7 +28,7 @@ Ja. Appen registrerer telefonen i hvert projekt, du er medlem af, så hvert proj
 :::
 
 :::details Kan jeg logge ind på mere end én telefon?
-Ja. Hver telefon eller tablet er sin egen push-enhed, med sine egne vagtregler og sin egen indstilling for kritiske advarsler.
+Ja. Hver telefon eller tablet er sin egen push-enhed, med sine egne trin i »Sådan når man mig« og sin egen indstilling for kritiske advarsler.
 :::
 
 :::details Hvad kan jeg gøre i appen?
@@ -50,7 +50,7 @@ Appen taler kun med dit OneUptime over HTTPS. Dit login gemmes i appens eget lag
 :::
 
 :::details Virker appen offline?
-Nej. Uden forbindelse viser den **No internet connection** øverst på skærmen og fortsætter, så snart forbindelsen er tilbage.
+Kun delvist. Uden forbindelse viser den **No internet connection** øverst på skærmen og kan ikke hente noget nyt. Det, du imens gør med **Acknowledge**, **Resolve** eller **Add Note**, gemmes på telefonen og sendes, så snart forbindelsen er tilbage.
 :::
 
 ## Spørgsmål om desktop-appen

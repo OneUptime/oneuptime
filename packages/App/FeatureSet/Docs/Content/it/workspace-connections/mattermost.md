@@ -60,7 +60,7 @@ Vai in **Incidenti** > **Area di lavoro** > **Mattermost** e crea una regola. Pe
 
 Il token di accesso del bot viene conservato solo sul server di OneUptime, cifrato insieme agli altri segreti del progetto, e non viene mai più mostrato. L'indirizzo del server, i team e il nome utente del bot sono visibili a tutti nel progetto, nella pagina delle impostazioni di Mattermost.
 
-Un progetto è collegato a un solo server Mattermost. Per spostarlo su un altro server, scollegalo prima: **Impostazioni del progetto** > **Area di lavoro** > **Mattermost**, poi **⋯** > **Scollega Mattermost**. Scollegarlo scollega anche l'account Mattermost di ogni membro e rimuove i suoi metodi di notifica Mattermost e le regole di reperibilità che li usano. Le tue regole di notifica e i tuoi riepiloghi vengono conservati per quando lo ricolleghi.
+Un progetto è collegato a un solo server Mattermost. Per spostarlo su un altro server, scollegalo prima: **Impostazioni del progetto** > **Area di lavoro** > **Mattermost**, poi **⋯** > **Scollega Mattermost**. Scollegarlo scollega anche l'account Mattermost di ogni membro e rimuove i suoi metodi di notifica Mattermost e i passaggi di «Come contattarmi» che li usano. Le tue regole di notifica e i tuoi riepiloghi vengono conservati per quando lo ricolleghi.
 
 ## Più di un team
 

@@ -295,7 +295,7 @@ OneUptime antwortet nur auf das, was an OneUptime gerichtet ist.
 
 ## Jemanden aus Slack alarmieren
 
-`/oneuptime page @nawaz The checkout API is throwing 500s` alarmiert Nawaz sofort. Er bekommt einen Anruf, eine SMS, eine Push-Benachrichtigung oder eine E-Mail, wie es seine eigenen Bereitschaftsregeln vorsehen, und jede davon sagt ihm, wer ihn alarmiert hat, über welches Team oder welchen Bereitschaftsplan, und Ihre Nachricht. Wo Sie den Befehl ausführen, entscheidet, worum es bei der Alarmierung geht:
+`/oneuptime page @nawaz The checkout API is throwing 500s` alarmiert Nawaz sofort. Er bekommt einen Anruf, eine SMS, eine Push-Benachrichtigung oder eine E-Mail, wie es bei ihm unter „Wie ich erreichbar bin“ steht, und jede davon sagt ihm, wer ihn alarmiert hat, über welches Team oder welchen Bereitschaftsplan, und Ihre Nachricht. Wo Sie den Befehl ausführen, entscheidet, worum es bei der Alarmierung geht:
 
 - **Im eigenen Kanal eines Vorfalls oder einer Warnung**, dem Kanal, den OneUptime dafür erstellt hat, geht es bei der Alarmierung um diesen Vorfall oder diese Warnung, und nichts Neues wird erstellt. Eine Nachricht ist dort optional: `/oneuptime page @nawaz` genügt. Die Personen, die Sie alarmieren, werden alarmiert, bis eine von ihnen antwortet, über die Alarmierung selbst oder indem sie den Vorfall oder die Warnung bestätigt; bestätigt jemand anderes, beendet das die Alarmierung nicht, ein Beheben schon.
 - **Überall sonst**, etwa in einem anderen Kanal, einer Direktnachricht, auf dem Tab **Home** der App oder im Kanal eines behobenen Vorfalls oder einer behobenen Warnung, erstellt OneUptime eine Warnung mit Ihrer Nachricht als Titel und alarmiert, bis jemand die Warnung bestätigt. Das Formular sagt das, und ebenso die Antwort, die nur Sie sehen, bevor jemand alarmiert wird.
@@ -373,7 +373,7 @@ Wenn die öffentlichen Notizen Ihres Projekts genehmigt werden müssen und Sie S
 - Wenn ein Slack-Administrator OneUptime aus dem Arbeitsbereich deinstalliert oder seinen Zugriff widerruft, wird in OneUptime nichts getrennt. Die Slack-Karte des Projekts zeigt sofort **Funktioniert nicht**, und die Projektinhaber und Projektadministratoren erhalten eine E-Mail. Klicken Sie auf der Karte auf **Erneut verbinden**, um die App erneut zu installieren: Die Benachrichtigungsregeln und Zusammenfassungen bleiben erhalten.
 
 > [!WARNING]
-> Das Deinstallieren trennt auch das eigene Slack-Konto jedes Mitglieds im Projekt und entfernt die Slack-Benachrichtigungsmethoden und die Bereitschaftsregeln, die sie nutzten. Wer in Slack alarmiert wurde, wird über seine anderen Benachrichtigungsmethoden alarmiert, bis er Slack wieder hinzufügt.
+> Das Deinstallieren trennt auch das eigene Slack-Konto jedes Mitglieds im Projekt und entfernt die Slack-Benachrichtigungsmethoden und die Schritte unter „Wie ich erreichbar bin“, die sie nutzten. Wer in Slack alarmiert wurde, wird über seine anderen Benachrichtigungsmethoden alarmiert, bis er Slack wieder hinzufügt.
 
 ## Ihre Slack-Daten
 

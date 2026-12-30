@@ -1364,7 +1364,7 @@ OneUptime tjekker sig selv indefra, så den kan ikke se en af sine egne containe
 
 ### Set fra værten eller klyngen
 
-Hvert fund angiver, hvad doctor fandt, og dets rettelse. Når doctor intet kunne tjekke, er det fundet, med årsagen og det, den mangler. Kør doctor for at se hvert af dem i sin helhed:
+Hvert fund angiver, hvad doctor fandt, og dets rettelse. Et tjek, der ikke kunne køre, står under dem, med årsagen og det, der skal gøres. Når doctor intet kunne tjekke, er det fundet, med årsagen og det, den mangler. Kør doctor for at se hvert af dem i sin helhed:
 
 :::tabs
 @tab Docker Compose

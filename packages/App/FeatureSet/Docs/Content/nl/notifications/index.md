@@ -14,13 +14,13 @@ OneUptime bereikt je op twee manieren. Het roept je op wanneer er tijdens je die
 
 ```mermaid title="Twee manieren waarop OneUptime je bereikt, via dezelfde methoden"
 flowchart TB
-    page["Een incident of<br/>waarschuwing roept je<br/>op tijdens je dienst"] --> rules["Je bereikbaarheidsregels"]
+    page["Een incident of<br/>waarschuwing roept je<br/>op tijdens je dienst"] --> rules["Hoe ik bereikbaar ben"]
     owned["Er gebeurt iets met<br/>een item van jou"] --> settings["Je meldingsinstellingen"]
     rules --> methods["Je geverifieerde<br/>methoden: e-mail,<br/>telefoon, push, chat"]
     settings --> methods
 ```
 
-- Een bereikbaarheidsbeleid roept je op wanneer een van zijn escalatieregels jou noemt, een team waar je in zit, of een rooster waarin je dienst hebt. Je bereikbaarheidsregels bepalen dan welke van je methoden OneUptime probeert, en na hoe lang.
+- Een bereikbaarheidsbeleid roept je op wanneer een van zijn escalatieregels jou noemt, een team waar je in zit, of een rooster waarin je dienst hebt. "Hoe ik bereikbaar ben" bepaalt dan welke van je methoden OneUptime probeert, en na hoe lang.
 - Wanneer er iets gebeurt met een item van jou, of met je diensten, bepalen je meldingsinstellingen via welke kanalen het nieuws gaat.
 - In beide gevallen gebruikt OneUptime alleen methoden die je hebt geverifieerd, in het project waar de oproep of het nieuws vandaan komt.
 

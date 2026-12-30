@@ -889,7 +889,8 @@ async fn can_server_send_email(state: &CoreDomainState) -> bool {
     }
 }
 
-async fn read_off_products(state: &CoreDomainState) -> HashSet<ProductKey> {
+/// The products that are off on this server; none when that cannot be read.
+pub(crate) async fn read_off_products(state: &CoreDomainState) -> HashSet<ProductKey> {
     match state.store.get_global_config().await {
         Ok(cfg) => compute_server_products_off(state, &cfg)
             .into_keys()

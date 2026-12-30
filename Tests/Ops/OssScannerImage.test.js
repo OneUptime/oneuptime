@@ -1041,7 +1041,7 @@ describe("the settings the image, its scripts, CI and the Probe image share", ()
     // With npx here; the BrowserRunner image has none and starts
     // Playwright's own command file with node.
     const browsers =
-      /playwright(?:\/cli\.js)? install --with-deps ([a-z ]+?)\s*(?:\\|&&|\))/;
+      /playwright(?:\/cli\.js)? install ([a-z -]+?)\s*(?:\\|&&|\))/;
 
     expect(browsersPath.exec(DOCKERFILE_TEXT)[1]).toBe(
       browsersPath.exec(browserRunner)[1],

@@ -568,8 +568,9 @@ describe("What was done without a network goes out", () => {
     return (
       <AuthProvider>
         <AuthProbe />
-        <RootNavigator />
-        <OfflineBanner />
+        <OfflineBanner>
+          <RootNavigator />
+        </OfflineBanner>
       </AuthProvider>
     );
   }

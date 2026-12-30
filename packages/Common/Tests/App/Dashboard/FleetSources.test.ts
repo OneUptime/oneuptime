@@ -24,14 +24,13 @@ import CloudConnection from "../../../Models/DatabaseModels/CloudConnection";
 import DatabaseServer from "../../../Models/DatabaseModels/DatabaseServer";
 import DeviceManagementConnection from "../../../Models/DatabaseModels/DeviceManagementConnection";
 import Host from "../../../Models/DatabaseModels/Host";
-import KubernetesAiAgent from "../../../Models/DatabaseModels/KubernetesAiAgent";
+import AllModelTypes from "../../../Models/DatabaseModels/Index";
 import KubernetesCluster from "../../../Models/DatabaseModels/KubernetesCluster";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
 import OpenStackCloud from "../../../Models/DatabaseModels/OpenStackCloud";
 import Probe, {
   ProbeConnectionStatus,
 } from "../../../Models/DatabaseModels/Probe";
-import ResourceAiAgent from "../../../Models/DatabaseModels/ResourceAiAgent";
 import Runner, {
   RunnerConnectionStatus,
 } from "../../../Models/DatabaseModels/Runner";
@@ -41,16 +40,28 @@ import StorageArrayConnection from "../../../Models/DatabaseModels/StorageArrayC
 import VMwareVCenter from "../../../Models/DatabaseModels/VMwareVCenter";
 import XcpNgConnection from "../../../Models/DatabaseModels/XcpNgConnection";
 import XcpNgPool from "../../../Models/DatabaseModels/XcpNgPool";
+import {
+  ProjectAiAgent,
+  ProjectAiAgentsResponse,
+  RESOURCE_AI_ACCESS_AGENTS_PATH,
+} from "../../../Types/AI/ResourceAiAccessApi";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
-import ListResult from "../../../Types/BaseDatabase/ListResult";
+import HTTPResponse from "../../../Types/API/HTTPResponse";
+import Route from "../../../Types/API/Route";
+import URL from "../../../Types/API/URL";
 import { LIMIT_PER_PROJECT } from "../../../Types/Database/LimitMax";
+import { JSONObject } from "../../../Types/JSON";
+import JSONFunctions from "../../../Types/JSONFunctions";
 import MonitorType from "../../../Types/Monitor/MonitorType";
 import ObjectID from "../../../Types/ObjectID";
 import Permission from "../../../Types/Permission";
 import ProductKey from "../../../Types/Product/ProductKey";
-import AiResourceType from "../../../Types/ResourceAiAgent/AiResourceType";
+import AiResourceType, {
+  ALL_AI_RESOURCE_TYPES,
+} from "../../../Types/ResourceAiAgent/AiResourceType";
 import StorageSystem from "../../../Types/StorageArray/StorageSystem";
-import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
+import { APP_API_URL } from "../../../UI/Config";
+import API from "../../../UI/Utils/API/API";
 import { getProjectPermissionsStorageKey } from "../../../UI/Utils/Permission";
 
 /*
@@ -67,6 +78,10 @@ import { getProjectPermissionsStorageKey } from "../../../UI/Utils/Permission";
  *
  * So every list the page asks for is held to who may read what, as the models
  * say it, for a reader of each permission that reads one of the kinds.
+ *
+ * The network alone is stood in for: a kind the server has no list of fails
+ * here as it does for a person. The page asked for two of them, the tables of
+ * AI agents, and told everybody that they could not be loaded (#22235).
  */
 
 const USER_ID: string = "20492000-0000-4000-8000-000000000001";
@@ -75,10 +90,21 @@ const OFFICE_PROBE_ID: string = "20492000-0000-4000-8000-000000000003";
 const LAB_PROBE_ID: string = "20492000-0000-4000-8000-000000000004";
 const HOST_ID: string = "20492000-0000-4000-8000-000000000005";
 
-// The page lists this many kinds of agents and connections.
-const NUMBER_OF_SOURCES: number = 25;
+// The page asks for this many lists, and for the AI agents.
+const NUMBER_OF_LISTS: number = 23;
+const NUMBER_OF_SOURCES: number = NUMBER_OF_LISTS + 1;
 
 type ModelType = { new (): BaseModel };
+
+// The model whose list each address of the API answers.
+const LISTS: ReadonlyMap<string, ModelType> = new Map(
+  AllModelTypes.flatMap((modelType: ModelType): Array<[string, ModelType]> => {
+    const path: Route | null = new modelType().getCrudApiPath();
+    return path ? [[urlOf(`${path.toString()}/get-list`), modelType]] : [];
+  }),
+);
+
+const AI_AGENTS: string = "AI Agents";
 
 interface ListRequest {
   modelType: ModelType;
@@ -92,7 +118,15 @@ interface ListRequest {
 let reader: Permission | null = null;
 let requests: Array<ListRequest> = [];
 let rows: Map<ModelType, Array<BaseModel>> = new Map();
-let failing: ModelType | "all" | null = null;
+let failing: ModelType | typeof AI_AGENTS | "all" | null = null;
+
+// The AI agents whose resource the reader may read, in parts, and what was asked for them.
+let aiAgents: Array<Array<ProjectAiAgent>> = [];
+let aiAgentRequests: Array<JSONObject> = [];
+
+function urlOf(path: string): string {
+  return URL.fromURL(APP_API_URL).addRoute(path).toString();
+}
 
 function holdInProject(permission: Permission): void {
   reader = permission;
@@ -112,6 +146,7 @@ async function load(
   offProducts: Array<ProductKey> = [],
 ): Promise<FleetLoadResult> {
   requests = [];
+  aiAgentRequests = [];
 
   return await loadProjectFleet({
     projectId: new ObjectID(PROJECT_ID),
@@ -237,37 +272,105 @@ function probe(data: {
   return row;
 }
 
-beforeEach(() => {
-  reader = null;
-  rows = new Map();
-  failing = null;
+interface NetworkRequest {
+  url: URL;
+  data: JSONObject;
+  params?: Record<string, string> | undefined;
+}
 
-  jest.spyOn(ModelAPI, "getList").mockImplementation((async (
-    request: ListRequest,
-  ): Promise<ListResult<BaseModel>> => {
-    requests.push(request);
+type NetworkAnswer = HTTPResponse<JSONObject> | HTTPErrorResponse;
 
-    if (failing === "all" || request.modelType === failing) {
-      throw new HTTPErrorResponse(400, { message: "The clocks differ." }, {});
-    }
+const refuse: (statusCode: number, message: string) => HTTPErrorResponse = (
+  statusCode: number,
+  message: string,
+): HTTPErrorResponse => {
+  return new HTTPErrorResponse(statusCode, { message: message }, {});
+};
 
-    const refusals: Array<string> = reader ? refusalsOf(request, reader) : [];
+const answerAiAgents: (asked: JSONObject) => NetworkAnswer = (
+  asked: JSONObject,
+): NetworkAnswer => {
+  aiAgentRequests.push(asked);
 
-    if (refusals.length > 0) {
-      throw new HTTPErrorResponse(422, { message: refusals.join(", ") }, {});
-    }
+  const part: number = Number(asked["cursor"] || 0);
+  const isLast: boolean = part + 1 >= aiAgents.length;
 
-    // A page of them, never more than a list may hold.
-    const all: Array<BaseModel> = rows.get(request.modelType) || [];
-    const limit: number = Math.min(request.limit, LIMIT_PER_PROJECT);
+  if (failing === "all" || (failing === AI_AGENTS && isLast)) {
+    return refuse(400, "The clocks differ.");
+  }
 
-    return {
-      data: all.slice(request.skip, request.skip + limit),
+  const answer: ProjectAiAgentsResponse = {
+    agents: aiAgents[part] || [],
+    nextCursor: isLast ? null : (part + 1).toString(),
+  };
+  return new HTTPResponse<JSONObject>(200, answer as never, {});
+};
+
+const answerList: (request: ListRequest) => NetworkAnswer = (
+  request: ListRequest,
+): NetworkAnswer => {
+  requests.push(request);
+
+  if (failing === "all" || request.modelType === failing) {
+    return refuse(400, "The clocks differ.");
+  }
+
+  const refusals: Array<string> = reader ? refusalsOf(request, reader) : [];
+
+  if (refusals.length > 0) {
+    return refuse(422, refusals.join(", "));
+  }
+
+  // A page of them, never more than a list may hold.
+  const all: Array<BaseModel> = rows.get(request.modelType) || [];
+  const limit: number = Math.min(request.limit, LIMIT_PER_PROJECT);
+
+  return new HTTPResponse<JSONObject>(
+    200,
+    {
+      data: BaseModel.toJSONArray(
+        all.slice(request.skip, request.skip + limit),
+        request.modelType,
+      ),
       count: all.length,
       skip: request.skip,
       limit: limit,
-    };
-  }) as unknown as typeof ModelAPI.getList);
+    },
+    {},
+  );
+};
+
+beforeEach(() => {
+  reader = null;
+  rows = new Map();
+  aiAgents = [];
+  failing = null;
+
+  jest.spyOn(API, "fetch").mockImplementation((async (
+    request: NetworkRequest,
+  ): Promise<NetworkAnswer> => {
+    const url: string = request.url.toString();
+    const modelType: ModelType | undefined = LISTS.get(url);
+
+    if (url === urlOf(RESOURCE_AI_ACCESS_AGENTS_PATH)) {
+      return answerAiAgents(request.data);
+    }
+
+    if (!modelType) {
+      return refuse(404, `The server has no ${url}.`);
+    }
+
+    const asked: JSONObject = JSONFunctions.deserialize(request.data);
+
+    return answerList({
+      modelType: modelType,
+      query: asked["query"] as JSONObject,
+      select: asked["select"] as JSONObject,
+      sort: asked["sort"] as JSONObject,
+      limit: Number(request.params?.["limit"]),
+      skip: Number(request.params?.["skip"]),
+    });
+  }) as never);
 });
 
 afterEach(() => {
@@ -353,9 +456,11 @@ describe("the sources of Inventory > Fleet", () => {
 
   test("ask for nothing that the reader may not read", async () => {
     holdInProject(Permission.ProjectOwner);
-    await load();
+    const everything: FleetLoadResult = await load();
 
-    expect(new Set(modelsAskedFor()).size).toBe(NUMBER_OF_SOURCES);
+    // There is a list of each of them.
+    expect(everything.failed).toEqual([]);
+    expect(new Set(modelsAskedFor()).size).toBe(NUMBER_OF_LISTS);
 
     const readers: Set<Permission> = new Set(
       modelsAskedFor().flatMap((modelType: ModelType): Array<Permission> => {
@@ -384,7 +489,7 @@ describe("the sources of Inventory > Fleet", () => {
     const fleet: FleetLoadResult = await load();
 
     expect(modelsAskedFor()).not.toContain(SecurityEventConnection);
-    expect(modelsAskedFor()).toHaveLength(NUMBER_OF_SOURCES - 1);
+    expect(modelsAskedFor()).toHaveLength(NUMBER_OF_LISTS - 1);
     expect(fleet.failed).toEqual([]);
   });
 
@@ -422,7 +527,8 @@ describe("the sources of Inventory > Fleet", () => {
   test("are all asked for while the reader's permissions are not known yet", async () => {
     await load();
 
-    expect(modelsAskedFor()).toHaveLength(NUMBER_OF_SOURCES);
+    expect(modelsAskedFor()).toHaveLength(NUMBER_OF_LISTS);
+    expect(aiAgentRequests).toHaveLength(1);
   });
 
   test("leave out the products that are off on this server", async () => {
@@ -720,45 +826,6 @@ describe("what each kind of record is", () => {
     });
   });
 
-  test("an AI agent leads to its resource, and the one in Kubernetes is named by its cluster", async () => {
-    const hostId: string = "20492000-0000-4000-8000-0000000000aa";
-    const agent: FleetItem | undefined = await rowOf(
-      record(ResourceAiAgent, {
-        resourceType: AiResourceType.Host,
-        resourceId: new ObjectID(hostId),
-        resourceIdentifier: "web-1",
-        connectionStatus: "connected",
-        agentVersion: "18.8.0",
-        lastAliveAt: SEEN,
-      }),
-    );
-    expect(agent).toMatchObject({
-      kind: FleetKind.AiAgent,
-      name: "web-1",
-      status: FleetConnectionStatus.Connected,
-      isOutdated: false,
-    });
-    expect(agent!.resourceRoute.toString()).toBe(
-      `/dashboard/${PROJECT_ID}/host/${hostId}/ai/agent`,
-    );
-
-    const cluster: KubernetesCluster = new KubernetesCluster();
-    cluster.name = "prod-eks";
-    expect(
-      await rowOf(
-        record(KubernetesAiAgent, {
-          kubernetesClusterId: new ObjectID(hostId),
-          kubernetesCluster: cluster,
-          connectionStatus: "disconnected",
-        }),
-      ),
-    ).toMatchObject({
-      kind: FleetKind.AiAgent,
-      name: "prod-eks",
-      status: FleetConnectionStatus.Disconnected,
-    });
-  });
-
   test("a Runner that never connected says no version; one that did says whether it is old", async () => {
     expect(
       await rowOf(
@@ -824,5 +891,204 @@ describe("what each kind of record is", () => {
       status: FleetConnectionStatus.Connected,
       lastSeenAt: null,
     });
+  });
+});
+
+/*
+ * Who may see an AI agent is who may see its resource, which the server looks
+ * up: it answers the agents of every kind of resource, and no others (#22235).
+ */
+describe("the AI agents", () => {
+  const RESOURCE_ID: string = "20492000-0000-4000-8000-0000000000aa";
+
+  function aiAgent(fields: Partial<ProjectAiAgent>): ProjectAiAgent {
+    return {
+      agentId: `22235000-0000-4000-8000-${(++numberOfRecords)
+        .toString()
+        .padStart(12, "0")}`,
+      resourceType: AiResourceType.Host,
+      resourceId: RESOURCE_ID,
+      resourceName: "web-1",
+      isOnline: true,
+      agentVersion: "18.8.0",
+      lastAliveAt: "2026-12-26T09:00:00.000Z",
+      ...fields,
+    };
+  }
+
+  test("are listed by the names of their resources", async () => {
+    holdInProject(Permission.ReadHost);
+    const online: ProjectAiAgent = aiAgent({});
+    aiAgents = [
+      [
+        online,
+        aiAgent({
+          resourceName: "web-2",
+          isOnline: false,
+          agentVersion: "18.7.6",
+        }),
+        aiAgent({
+          resourceName: "web-3",
+          isOnline: false,
+          agentVersion: null,
+          lastAliveAt: null,
+        }),
+      ],
+    ];
+
+    const fleet: FleetLoadResult = await load();
+
+    expect(fleet.failed).toEqual([]);
+    expect(aiAgentRequests).toEqual([{}]);
+    expect(fleet.items).toHaveLength(3);
+    expect(
+      fleet.items.find((item: FleetItem): boolean => {
+        return item.name === "web-1";
+      }),
+    ).toMatchObject({
+      id: `${FleetKind.AiAgent}:${online.agentId}`,
+      kind: FleetKind.AiAgent,
+      status: FleetConnectionStatus.Connected,
+      version: "18.8.0",
+      isOutdated: false,
+      lastSeenAt: new Date("2026-12-26T09:00:00.000Z"),
+    });
+    expect(
+      fleet.items.find((item: FleetItem): boolean => {
+        return item.name === "web-2";
+      }),
+    ).toMatchObject({
+      status: FleetConnectionStatus.Disconnected,
+      version: "18.7.6",
+      isOutdated: true,
+      latestVersion: "18.8.0",
+    });
+    expect(
+      fleet.items.find((item: FleetItem): boolean => {
+        return item.name === "web-3";
+      }),
+    ).toMatchObject({ version: null, isOutdated: false, lastSeenAt: null });
+  });
+
+  test("lead to the AI agent page of their resource, with the way to upgrade that kind", async () => {
+    holdInProject(Permission.ProjectOwner);
+    const kinds: Array<ProjectAiAgent["resourceType"]> = [
+      ...ALL_AI_RESOURCE_TYPES,
+      "KubernetesCluster",
+    ];
+    aiAgents = [
+      kinds.map((kind: ProjectAiAgent["resourceType"]): ProjectAiAgent => {
+        return aiAgent({ resourceType: kind, resourceName: kind });
+      }),
+    ];
+
+    const fleet: FleetLoadResult = await load();
+    const pages: Record<string, string> = Object.fromEntries(
+      fleet.items.map((item: FleetItem): [string, string] => {
+        return [
+          item.name,
+          item.resourceRoute
+            .toString()
+            .replace(`/dashboard/${PROJECT_ID}/`, "")
+            .replace(RESOURCE_ID, ":id"),
+        ];
+      }),
+    );
+
+    expect(pages).toEqual({
+      Host: "host/:id/ai/agent",
+      DockerHost: "docker/:id/ai/agent",
+      PodmanHost: "podman/:id/ai/agent",
+      DockerSwarmCluster: "docker-swarm/:id/ai/agent",
+      ProxmoxCluster: "proxmox/:id/ai/agent",
+      VMwareVCenter: "vmware/:id/ai/agent",
+      CephCluster: "ceph/:id/ai/agent",
+      DatabaseServer: "databases/:id/ai/agent",
+      OpenStackCloud: "openstack/:id/ai/agent",
+      XcpNgPool: "xcp-ng/:id/ai/agent",
+      AwsAccount: "cloud/accounts/:id/ai/agent",
+      AzureSubscription: "cloud/accounts/:id/ai/agent",
+      GoogleCloudProject: "cloud/accounts/:id/ai/agent",
+      KubernetesCluster: "kubernetes/:id/ai/agent",
+    });
+
+    for (const item of fleet.items) {
+      const isCluster: boolean = item.name === "KubernetesCluster";
+      // A cluster's comes with the Kubernetes agent, and is upgraded with its chart.
+      expect([item.name, item.agentKind]).toEqual([
+        item.name,
+        isCluster ? AgentKind.KubernetesAgent : AgentKind.ResourceAiAgent,
+      ]);
+      expect(item.upgradeGuideContext).toEqual(
+        isCluster ? undefined : { resourceType: item.name },
+      );
+      expect(item.setupGuideRoute?.toString()).toBe(
+        isCluster
+          ? `/dashboard/${PROJECT_ID}/kubernetes/${RESOURCE_ID}/documentation`
+          : undefined,
+      );
+    }
+  });
+
+  test("are read to the end, however many parts they come in", async () => {
+    holdInProject(Permission.ProjectOwner);
+    aiAgents = [
+      [aiAgent({ resourceName: "web-1" }), aiAgent({ resourceName: "web-2" })],
+      // Every agent of a part may be of a resource that the reader does not see.
+      [],
+      [aiAgent({ resourceName: "web-3" })],
+    ];
+
+    const fleet: FleetLoadResult = await load();
+
+    expect(
+      fleet.items.map((item: FleetItem): string => {
+        return item.name;
+      }),
+    ).toEqual(["web-1", "web-2", "web-3"]);
+    expect(aiAgentRequests).toEqual([{}, { cursor: "1" }, { cursor: "2" }]);
+  });
+
+  test("are asked for whichever products are off, and whatever the reader may read", async () => {
+    holdInProject(Permission.ReadProjectIncident);
+    aiAgents = [[aiAgent({})]];
+
+    const fleet: FleetLoadResult = await load([
+      ProductKey.Kubernetes,
+      ProductKey.Hosts,
+    ]);
+
+    expect(modelsAskedFor()).toEqual([]);
+    expect(fleet.items).toHaveLength(1);
+    expect(fleet.error).toBeNull();
+  });
+
+  test("are named when not all of them could be loaded, and the others are listed", async () => {
+    holdInProject(Permission.ProjectOwner);
+    failing = AI_AGENTS;
+    aiAgents = [[aiAgent({})], [aiAgent({})]];
+    rows.set(Host, [record(Host, { name: "web-9" })]);
+
+    const fleet: FleetLoadResult = await load();
+
+    expect(aiAgentRequests).toHaveLength(2);
+    expect(fleet.failed).toEqual([AI_AGENTS]);
+    expect(fleet.error).toBeNull();
+    expect(
+      fleet.items.map((item: FleetItem): string => {
+        return item.name;
+      }),
+    ).toEqual(["web-9"]);
+  });
+
+  test("are not taken for none when the answer holds no list of them", async () => {
+    holdInProject(Permission.ProjectOwner);
+    jest
+      .spyOn(API, "post")
+      .mockResolvedValue(
+        new HTTPResponse<JSONObject>(200, "<html></html>" as never, {}),
+      );
+
+    expect((await load()).failed).toEqual([AI_AGENTS]);
   });
 });

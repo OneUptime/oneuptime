@@ -21,6 +21,8 @@ import useLeaveGuard, { LeavePrompt } from "Common/UI/Utils/UseLeaveGuard";
 import LeaveWithoutSavingQuestion from "../UnsavedChanges/LeaveWithoutSavingQuestion";
 import { getDashboardViewConfigSignature } from "Common/Utils/Dashboard/DashboardViewConfigSignature";
 import DashboardCanvas, { getDashboardWidgetBoxId } from "./Canvas/Index";
+import BlankCanvasStarterWidgets from "./Canvas/BlankCanvasStarterWidgets";
+import { getWidgetTypeBadgeText } from "./Toolbar/WidgetCatalog";
 import { getDashboardLinkWidgetIdFromSearch } from "Common/Utils/Dashboard/DashboardWidgetLink";
 import {
   DASHBOARD_LINKED_WIDGET_MISSING,
@@ -1587,7 +1589,7 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
   };
 
   /*
-   * One-click starter widget preset from BlankCanvas: enters edit mode if
+   * One-click starter widget on the empty board: enters edit mode if
    * needed, drops the chosen widget onto the board, and opens its settings.
    */
   const startWithStarterWidget: (
@@ -1816,11 +1818,18 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
         onDashboardTimeRangeReset={timeRangeZoom.resetZoom}
         isDashboardTimeRangeZoomed={timeRangeZoom.isZoomed}
         onAddWidgetClick={canEditDashboard ? startWithFirstWidget : undefined}
-        onQuickAddWidget={canEditDashboard ? startWithStarterWidget : undefined}
+        starterWidgets={
+          canEditDashboard ? (
+            <BlankCanvasStarterWidgets
+              onQuickAddWidget={startWithStarterWidget}
+            />
+          ) : undefined
+        }
         onStartFromTemplateClick={
           canEditDashboard ? openBlankTemplatePicker : undefined
         }
         onEditWidgetClick={canEditDashboard ? editWidget : undefined}
+        getWidgetTypeText={getWidgetTypeBadgeText}
         isPlayback={isPlayback}
         landingWidgetId={linkedWidgetId || undefined}
         onLandingWidgetMissing={onLinkedWidgetMissing}

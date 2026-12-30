@@ -684,7 +684,11 @@ mod tests {
                         "title": "Restarted 4 times in the last hour",
                         "fix": "Read the app's logs: docker compose logs app.",
                     }],
-                    "skipped": [{ "id": "disk-space", "title": "df could not run." }],
+                    "skipped": [{
+                        "id": "disk-space",
+                        "title": "df could not run, so how full the disk is was not checked",
+                        "fix": "Run df -h on the server: it says why.",
+                    }],
                 },
             }))),
             at,

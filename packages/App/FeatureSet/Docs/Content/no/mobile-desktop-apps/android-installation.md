@@ -45,7 +45,7 @@ flowchart TB
     SignIn["Du logger inn: passord,<br/>Google, Microsoft,<br/>passnøkkel eller SSO"]
     Allow["Du tillater varslinger"]
     Register["Appen registrerer<br/>telefonen i hvert av<br/>prosjektene dine"]
-    Rules["Hvert prosjekt viser<br/>telefonen, med<br/>standard vaktregler"]
+    Rules["Hvert prosjekt legger<br/>telefonen til i<br/>«Slik når man meg»"]
     Cloud --> Server --> SignIn --> Allow --> Register --> Rules
 ```
 
@@ -66,7 +66,7 @@ Med tofaktorautentisering slått på skriver du inn den sekssifrede koden fra au
 ### Tillat varslinger
 Når Android spør om OneUptime On-Call kan sende varslinger, trykker du på **Tillat**. Android 13 og nyere spør; eldre versjoner tillater dem så lenge du ikke slår dem av.
 
-Appen registrerer deretter telefonen i hvert av prosjektene dine. Hvert prosjekt viser den blant push-enhetene dine med standard vaktregler, så varslene dine når den fra nå av.
+Appen registrerer deretter telefonen i hvert av prosjektene dine. Hvert prosjekt viser den blant push-enhetene dine og legger den til i «Slik når man meg», så varslene dine når den fra nå av.
 :::
 
 Appen viser ett prosjekt om gangen: trykk på prosjektets navn øverst på en skjerm for å bytte. Et prosjekt som krever single sign-on, står som **SSO Required** under **Settings → Manage Projects** til du trykker på **Authenticate with SSO** der.
@@ -117,7 +117,7 @@ Trykk på **Alarm Sound** under bryteren. I tillegg til telefonens egen lyd tilb
 Et varsel spiller lyden sin én gang. Slå på **Ring Until Answered** under alarmlyden, så fortsetter det å ringe til du åpner eller avviser det, i opptil 10 minutter.
 :::
 
-Bare vaktvarsler ringer gjennom, og bare fra vaktregler satt til **Kritisk varsel**, standarden. En regel satt til **Normal** følger telefonens innstillinger uansett hva bryteren sier, så du kan bli vekket av en kritisk hendelse og varslet stille om en mindre. Send en **Testvarsling** med telefonen gjort stille på samme måte som om natten, for å høre hva et varsel vil gjøre.
+Bare vaktvarsler ringer gjennom, og bare fra trinn i «Slik når man meg» som er satt til **Kritisk varsel**, standarden. Et trinn satt til **Normal** følger telefonens innstillinger uansett hva bryteren sier, så du kan bli vekket av en kritisk hendelse og varslet stille om en mindre. Send en **Testvarsling** med telefonen gjort stille på samme måte som om natten, for å høre hva et varsel vil gjøre.
 
 I versjoner nyere enn 1.8.0 ringer et kritisk varsel som en alarm, så du hører det også på en telefon satt til vibrering eller lydløs. Til og med 1.8.0 ringer det bare gjennom Ikke forstyrr: oppdater appen.
 
@@ -141,7 +141,7 @@ Slå på **Biometric Unlock** under **Settings** i appen, så spør appen om fin
 ## Oppdater, logg ut eller avinstaller
 
 - **Oppdater.** Google Play oppdaterer appen. For APK-en installerer du den nyeste over den. Appens versjon står nederst på skjermen **Settings**.
-- **Logg ut.** **Settings → Sign Out** logger deg ut og fjerner telefonen fra push-enhetene dine i alle prosjekter, sammen med vaktreglene. Logger du inn igjen, kommer den tilbake med standardreglene.
+- **Logg ut.** **Settings → Sign Out** logger deg ut og fjerner telefonen fra push-enhetene dine i alle prosjekter, sammen med trinnene dens i «Slik når man meg». Logger du inn igjen, kommer den tilbake med standardtrinnene.
 - **Avinstaller.** Fjern appen som enhver annen. Var du fortsatt logget inn, blir telefonen stående i listen din til et push til den mislykkes: OneUptime merker den da som **Mottar ikke varslinger**. Slett den oppføringen med **Slett**: installerer du appen igjen og logger inn, legges telefonen til som en ny oppføring med standardreglene.
 
 ## Feilsøking

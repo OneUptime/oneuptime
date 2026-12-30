@@ -4,7 +4,7 @@
   "Error details": "Detalhes do erro",
   "a11y": {
     "skipToMainContent": "Saltar para o conteúdo principal",
-    "loading": "A carregar...",
+    "loading": "Carregando...",
     "moreLinks": "Mais links",
     "navigation": "Navegação"
   },
@@ -183,25 +183,25 @@
     "report": "Relatório do evento de manutenção",
     "notFound": "Nenhum evento de manutenção encontrado para esta página de status.",
     "calendar": {
-      "subscribe": "Subscrever o calendário",
-      "subscribeTitle": "Subscrever a manutenção programada",
-      "subscribeDescription": "Receba a manutenção programada desta página na sua aplicação de calendário. Mantém-se atualizada sozinha.",
+      "subscribe": "Assinar o calendário",
+      "subscribeTitle": "Assinar a manutenção programada",
+      "subscribeDescription": "Receba a manutenção programada desta página no seu aplicativo de calendário. Ela se mantém atualizada sozinha.",
       "eventTitle": "Adicionar ao calendário",
-      "eventDescription": "Adicione este evento de manutenção à sua aplicação de calendário.",
+      "eventDescription": "Adicione este evento de manutenção ao seu aplicativo de calendário.",
       "addToCalendar": "Adicionar ao calendário",
       "addHeading": "Adicionar ao seu calendário",
       "google": "Google Agenda",
-      "googleHint": "Abre o Google Agenda num novo separador",
+      "googleHint": "Abre o Google Agenda em uma nova aba",
       "device": "Calendário da Apple / Outlook",
-      "deviceHint": "Abre a aplicação de calendário deste dispositivo",
-      "deviceFileHint": "Transfere a manutenção para a aplicação de calendário deste dispositivo",
+      "deviceHint": "Abre o aplicativo de calendário deste dispositivo",
+      "deviceFileHint": "Baixa o evento para o aplicativo de calendário deste dispositivo",
       "copyHeading": "Ou copie o link",
-      "copyHint": "Cole-o em qualquer aplicação de calendário que consiga subscrever um calendário por URL.",
+      "copyHint": "Cole-o em qualquer aplicativo de calendário que possa assinar um calendário por URL.",
       "copy": "Copiar link",
       "copied": "Copiado!",
-      "copyFailed": "O seu navegador não deixou esta página copiar o link. Está selecionado acima, para que o possa copiar.",
+      "copyFailed": "Seu navegador não deixou esta página copiar o link. Ele está selecionado acima, para que você mesmo possa copiá-lo.",
       "done": "Concluído",
-      "refreshNote": "As aplicações de calendário procuram alterações segundo o seu próprio horário, por isso uma atualização pode demorar algumas horas a aparecer."
+      "refreshNote": "Os aplicativos de calendário verificam se há alterações no próprio ritmo, então uma atualização pode levar algumas horas para aparecer."
     }
   },
   "subscribe": {
@@ -415,7 +415,7 @@
       "passwordLabel": "Senha",
       "submit": "Desbloquear página de status"
     },
-    "signingOut": "A terminar sessão..."
+    "signingOut": "Saindo..."
   },
   "errors": {
     "notFound": {
@@ -440,7 +440,7 @@
       "proxyTitle": "O seu proxy não passou este endereço",
       "proxyDescription": "Abriu {{visited}}, o endereço para o qual este OneUptime está configurado, mas o pedido chegou ao OneUptime com outro nome de host.",
       "proxyHeading": "Passe o nome de host",
-      "proxySteps": "O proxy à frente do OneUptime tem de passar o nome de host que o navegador pediu. O Caddy já o faz por predefinição. Para Nginx ou Apache, adicione esta linha:",
+      "proxySteps": "O proxy à frente do OneUptime precisa repassar o nome de host que o navegador pediu. O Caddy já faz isso por padrão. Para Nginx ou Apache, adicione esta linha:",
       "noPageTitle": "Não há página de status neste endereço",
       "noPageDescription": "{{visited}} não é o endereço de uma página de status.",
       "copy": "Copiar",
@@ -588,9 +588,9 @@
     "signedOut": "Você saiu. Entre novamente.",
     "magicLinkTurnedOff": "Os links de acesso estão desativados para esta página de status. Entre com seu e-mail e sua senha."
   },
-  "The server ran into a problem it could not explain, so this did not finish. Try again, and if it keeps failing, give this reference to your administrator or OneUptime support: {{reference}}.": "O servidor teve um problema que não conseguiu explicar, por isso a operação não terminou. Tente novamente e, se continuar a falhar, indique esta referência ao seu administrador ou ao suporte do OneUptime: {{reference}}.",
+  "The server ran into a problem it could not explain, so this did not finish. Try again, and if it keeps failing, give this reference to your administrator or OneUptime support: {{reference}}.": "O servidor teve um problema que não conseguiu explicar, por isso a operação não foi concluída. Tente novamente e, se continuar falhando, informe esta referência ao seu administrador ou ao suporte do OneUptime: {{reference}}.",
   "The server ran into a problem it could not explain, so this did not finish. Try again in a moment.": "O servidor teve um problema que não conseguiu explicar, por isso a operação não terminou. Tente novamente daqui a pouco.",
-  "OneUptime could not be reached, so this did not finish. Check your internet connection, then try again.": "Não foi possível contactar o OneUptime, por isso a operação não terminou. Verifique a sua ligação à Internet e tente novamente.",
+  "OneUptime could not be reached, so this did not finish. Check your internet connection, then try again.": "Não foi possível acessar o OneUptime, por isso a operação não terminou. Verifique sua conexão com a internet e tente novamente.",
   "This page ran into a problem, so this did not finish. Reload the page, then try again.": "Esta página teve um problema, por isso a operação não terminou. Recarregue a página e tente novamente.",
   "What was sent was too large for the server to accept, so this did not finish. Try again with less at once, such as a smaller file.": "O que foi enviado era grande demais para o servidor aceitar, por isso a operação não terminou. Tente novamente com menos de cada vez, por exemplo com um arquivo menor.",
   "What was sent is larger than the 50 MB OneUptime takes in one request, so this did not finish. Try again with less at once, such as a smaller file.": "O que foi enviado passa dos 50 MB que o OneUptime aceita em uma requisição, por isso a operação não terminou. Tente novamente com menos de cada vez, por exemplo com um arquivo menor.",
@@ -599,17 +599,17 @@
   "“{{action}}” did not finish.": "A operação \"{{action}}\" não terminou.",
   "The server ran into a problem it could not explain.": "O servidor teve um problema que não conseguiu explicar.",
   "The OneUptime server did not answer.": "O servidor do OneUptime não respondeu.",
-  "OneUptime could not be reached.": "Não foi possível contactar o OneUptime.",
+  "OneUptime could not be reached.": "Não foi possível acessar o OneUptime.",
   "This page ran into a problem.": "Esta página teve um problema.",
   "What was sent was too large for the server to accept.": "O que foi enviado era grande demais para o servidor aceitar.",
   "What was sent is larger than the 50 MB OneUptime takes in one request.": "O que foi enviado passa dos 50 MB que o OneUptime aceita em uma requisição.",
   "Try again in a moment.": "Tente novamente daqui a pouco.",
-  "It may be starting or restarting. Try again in a few minutes.": "Pode estar a iniciar ou a reiniciar. Tente novamente dentro de alguns minutos.",
-  "Check your internet connection, then try again.": "Verifique a sua ligação à Internet e tente novamente.",
+  "It may be starting or restarting. Try again in a few minutes.": "Ele pode estar iniciando ou reiniciando. Tente novamente em alguns minutos.",
+  "Check your internet connection, then try again.": "Verifique sua conexão com a internet e tente novamente.",
   "Reload the page, then try again.": "Recarregue a página e tente novamente.",
   "Try again with less at once, such as a smaller file.": "Tente novamente com menos de cada vez, por exemplo com um arquivo menor.",
   "The {{itemName}} was not created.": "Não foi criado: {{itemName}}.",
-  "The {{itemName}} was not saved.": "Não foi guardado: {{itemName}}.",
+  "The {{itemName}} was not saved.": "Não foi salvo: {{itemName}}.",
   "The {{itemName}} could not be loaded.": "Não foi possível carregar: {{itemName}}.",
   "Page Did Not Load": "A página não carregou",
   "Show password": "Mostrar senha",

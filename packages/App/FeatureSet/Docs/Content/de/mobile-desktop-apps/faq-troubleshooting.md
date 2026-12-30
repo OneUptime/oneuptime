@@ -28,7 +28,7 @@ Ja. Die App registriert das Telefon in jedem Projekt, dem Sie angehören, sodass
 :::
 
 :::details Kann ich mich auf mehr als einem Telefon anmelden?
-Ja. Jedes Telefon und jedes Tablet ist ein eigenes Push-Gerät, mit eigenen Bereitschaftsregeln und einer eigenen Einstellung für kritische Warnungen.
+Ja. Jedes Telefon und jedes Tablet ist ein eigenes Push-Gerät, mit eigenen Schritten unter „Wie ich erreichbar bin“ und einer eigenen Einstellung für kritische Warnungen.
 :::
 
 :::details Was kann ich in der App tun?
@@ -50,7 +50,7 @@ Die App spricht mit Ihrem OneUptime nur über HTTPS. Ihre Anmeldung liegt im eig
 :::
 
 :::details Funktioniert die App offline?
-Nein. Ohne Verbindung zeigt sie oben auf dem Bildschirm **No internet connection** und macht weiter, sobald die Verbindung zurück ist.
+Nur zum Teil. Ohne Verbindung zeigt sie oben auf dem Bildschirm **No internet connection** und kann nichts Neues laden. Was Sie in dieser Zeit mit **Acknowledge**, **Resolve** oder **Add Note** tun, bleibt auf dem Telefon und wird gesendet, sobald die Verbindung zurück ist.
 :::
 
 ## Fragen zur Desktop-App

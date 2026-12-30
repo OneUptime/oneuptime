@@ -19,9 +19,9 @@ import React, { FunctionComponent, ReactElement } from "react";
 import DashboardSortableColumnHeader from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardSortableColumnHeader";
 import useDashboardWidgetColumns, {
   DashboardWidgetColumns,
-  DashboardWidgetIdContext,
   getDashboardWidgetColumnWidthsKey,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardWidgetColumns";
+import { DashboardWidgetIdContext } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardWidgetId";
 import { getDashboardWidgetSortHeaderTestId } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardWidgetSortCopy";
 import { DashboardWidgetSortKind } from "../../../Types/Dashboard/DashboardWidgetSort";
 import { ColumnWidthKind } from "../../../UI/Components/Table/ColumnResize/ColumnWidths";

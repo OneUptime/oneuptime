@@ -155,7 +155,7 @@ Statussen komen alleen binnen waar de provider ze kan melden:
 
 ### Verzendtijd
 
-`notification.time_to_send` loopt van de aanleiding van een oproep tot het moment dat de provider de melding aanneemt. Hij timet alleen de meldingen die verschuldigd zijn als de oproep begint: de personen van de eerste escalatieregel, volgens hun bereikbaarheidsregels die nergens op wachten, en elk niveau waar de oproep meteen naartoe gaat omdat hij niemand bereikte. Wachttijden die de bereikbaarheidsconfiguratie vraagt, zijn geen vertraging van het platform, dus die blijven buiten beschouwing: ze staan in de [verzendvertraging](#verzendvertraging). Alleen meldingen die hun provider aannam, worden getimed; een mislukking is te zien in `notification.send.count`.
+`notification.time_to_send` loopt van de aanleiding van een oproep tot het moment dat de provider de melding aanneemt. Hij timet alleen de meldingen die verschuldigd zijn als de oproep begint: de personen van de eerste escalatieregel, volgens de stappen in hun "Hoe ik bereikbaar ben" die nergens op wachten, en elk niveau waar de oproep meteen naartoe gaat omdat hij niemand bereikte. Wachttijden die de bereikbaarheidsconfiguratie vraagt, zijn geen vertraging van het platform, dus die blijven buiten beschouwing: ze staan in de [verzendvertraging](#verzendvertraging). Alleen meldingen die hun provider aannam, worden getimed; een mislukking is te zien in `notification.send.count`.
 
 | Attribuut | Waarden |
 | --- | --- |

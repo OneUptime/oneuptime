@@ -28,7 +28,7 @@ Sì. L'app registra il telefono in ogni progetto di cui fai parte, così ogni pr
 :::
 
 :::details Posso accedere su più di un telefono?
-Sì. Ogni telefono o tablet è un dispositivo push a sé, con le sue regole di reperibilità e la sua impostazione degli avvisi critici.
+Sì. Ogni telefono o tablet è un dispositivo push a sé, con i suoi passaggi in «Come contattarmi» e la sua impostazione degli avvisi critici.
 :::
 
 :::details Cosa posso fare nell'app?
@@ -50,7 +50,7 @@ L'app parla con il tuo OneUptime solo in HTTPS. Il tuo accesso è conservato nel
 :::
 
 :::details L'app funziona offline?
-No. Senza connessione mostra **No internet connection** in cima allo schermo, e riprende appena la connessione torna.
+Solo in parte. Senza connessione mostra **No internet connection** in cima allo schermo e non può caricare nulla di nuovo. Quello che fai nel frattempo con **Acknowledge**, **Resolve** o **Add Note** resta sul telefono e viene inviato appena la connessione torna.
 :::
 
 ## Domande sull'app desktop

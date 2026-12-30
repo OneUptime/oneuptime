@@ -33,7 +33,7 @@ flowchart TB
     SignIn["Du loggar in: lösenord,<br/>Google, Microsoft,<br/>passnyckel eller SSO"]
     Allow["Du tillåter notiser"]
     Register["Appen registrerar<br/>enheten i vart och<br/>ett av dina projekt"]
-    Rules["Varje projekt visar<br/>enheten, med<br/>standardjourreglerna"]
+    Rules["Varje projekt lägger<br/>till enheten i ditt<br/>”Så når man mig”"]
     Cloud --> Server --> SignIn --> Allow --> Register --> Rules
 ```
 
@@ -54,7 +54,7 @@ Med tvåfaktorsautentisering påslagen anger du den sexsiffriga koden från din 
 ### Tillåt notiser
 När iOS frågar om OneUptime On-Call får skicka notiser till dig trycker du på **Tillåt**.
 
-Appen registrerar sedan din iPhone eller iPad i vart och ett av dina projekt. Varje projekt visar den bland dina push-enheter med standardjourreglerna, så att dina larm når den från och med nu.
+Appen registrerar sedan din iPhone eller iPad i vart och ett av dina projekt. Varje projekt visar den bland dina push-enheter och lägger till den i ditt ”Så når man mig”, så att dina larm når den från och med nu.
 :::
 
 Appen visar ett projekt i taget: tryck på projektets namn högst upp på en skärm för att byta. Ett projekt som kräver enkel inloggning står som **SSO Required** under **Settings → Manage Projects** tills du trycker på **Authenticate with SSO** där.
@@ -102,7 +102,7 @@ När iOS frågar om OneUptime On-Call får skicka kritiska larm trycker du på *
 Tryck på **Alarm Sound** under reglaget. Förutom enhetens eget ljud för kritiska larm erbjuder appen Klaxon, Siren, Digital alarm, Smoke alarm och Rising alarm, som börjar mjukt och blir starkare. Tryck på spela upp bredvid ett ljud för att höra det. Välj sedan volymen ett larm spelas med: 25 %, 50 %, 75 % eller 100 %, standardvärdet.
 :::
 
-Bara jourlarm ringer igenom, och bara från jourregler satta till **Kritiskt larm**, standardvärdet. En regel satt till **Normal** följer enhetens inställningar oavsett vad reglaget säger, så att du kan väckas av en kritisk incident och larmas tyst för en mindre. Skicka en **Testavisering** med enheten i tyst läge för att höra vad ett larm kommer att göra. Förhandslyssningen på skärmen **Alarm Sound** spelas med ringvolymen och inte alls i tyst läge; ett riktigt larm ringer igenom tyst läge med den volym du valde.
+Bara jourlarm ringer igenom, och bara från steg i ”Så når man mig” som är satta till **Kritiskt larm**, standardvärdet. Ett steg satt till **Normal** följer enhetens inställningar oavsett vad reglaget säger, så att du kan väckas av en kritisk incident och larmas tyst för en mindre. Skicka en **Testavisering** med enheten i tyst läge för att höra vad ett larm kommer att göra. Förhandslyssningen på skärmen **Alarm Sound** spelas med ringvolymen och inte alls i tyst läge; ett riktigt larm ringer igenom tyst läge med den volym du valde.
 
 > [!NOTE]
 > Kritiska larm kräver OneUptime On-Call 1.5.0 eller senare från App Store. Tidigare versioner byggdes utan Apples tillstånd för kritiska larm, så iOS erbjöd dem aldrig reglaget.
@@ -122,7 +122,7 @@ Slå på **Biometric Unlock** under **Settings** i appen, så frågar appen efte
 ## Uppdatera, logga ut eller radera appen
 
 - **Uppdatera.** App Store uppdaterar appen; du kan också uppdatera den från ditt konto i App Store. Appens version står längst ner på dess skärm **Settings**.
-- **Logga ut.** **Settings → Sign Out** loggar ut dig och tar bort enheten från dina push-enheter i alla projekt, tillsammans med dess jourregler. Loggar du in igen kommer den tillbaka med standardreglerna.
+- **Logga ut.** **Settings → Sign Out** loggar ut dig och tar bort enheten från dina push-enheter i alla projekt, tillsammans med dess steg i ”Så når man mig”. Loggar du in igen kommer den tillbaka med standardstegen.
 - **Radera.** Håll fingret på appens symbol och tryck på **Ta bort app** och sedan **Radera app**. Var du fortfarande inloggad ligger enheten kvar i din lista tills en push till den misslyckas: OneUptime markerar den då som **Tar inte emot aviseringar**. Installerar du appen igen och loggar in kommer den posten oftast tillbaka med sina regler; använder du inte enheten längre tar du bort posten med **Ta bort**.
 
 ## Felsökning

@@ -66,7 +66,7 @@ Teammedlemmer åbner **Brugerindstillinger → Notifikationsmetoder → Telegram
 
 ### Vælg hændelser og vagtregler
 
-Når kontoen er bekræftet, tilføjes standardvagtregler for den med det samme. Vagthavende kan vælge, hvilke opdateringer der sendes i Telegram under **Brugerindstillinger → Notifikationsindstillinger**, og justere deres eskaleringsrækkefølge under **Brugerindstillinger → Sådan når I mig**.
+Når kontoen er bekræftet, tilføjes standardvagtregler for den med det samme. Vagthavende kan vælge, hvilke opdateringer der sendes i Telegram under **Brugerindstillinger → Notifikationsindstillinger**, og justere deres eskaleringsrækkefølge under **Brugerindstillinger → Sådan når man mig**.
 :::
 
 ## Polling vs. webhook

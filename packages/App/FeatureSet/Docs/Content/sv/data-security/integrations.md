@@ -156,7 +156,7 @@ Fråga AI gör det som Datasäkerhetens knappar gör, var och en genom att göra
 | `save_data_security_rule` | Sparar en hemvist-, ägar- eller etikettregel skriven utifrån din mening, och tillämpar en ägar- eller etikettregel på de datalager den träffar i dag | I alla lägen |
 | `respond_on_data_store` | En responsåtgärd via datalagrets molnanslutning, som **Blockera offentlig åtkomst** | I alla lägen |
 | `fix_data_security_issue_with_ai` | **Åtgärda med AI**: en pull request som någon granskar och slår ihop. En åtgärd som redan är på väg startas inte två gånger | I **Fråga före åtgärd** |
-| `decide_data_security_proposal` | **Godkänn** eller **Dölj** för det OneUptime AI föreslår. En hittad datatyp läggs till via dess formulär i **Inställningar → Datatyper**, så här kan den bara avvisas | I alla lägen |
+| `decide_data_security_proposal` | **Godkänn** eller **Avfärda** för det OneUptime AI föreslår. En hittad datatyp läggs till via dess formulär i **Inställningar → Datatyper**, så här kan den bara avvisas | I alla lägen |
 
 Varje åtgärd visar först ett kort som med enkla ord säger vad som ändras, vad som slutar fungera och vad det kostar. I **Fråga före åtgärd** tillåter eller hoppar du över varje åtgärd. I **Kör automatiskt** väntar åtgärderna ovan som frågar i alla lägen fortfarande på dig: De ändrar vem som kan nå dina data, gör att ett fynd eller ett problem slutar räknas, ändrar vem som får veta om ett datalager eller skulle låta OneUptime AI godkänna sitt eget förslag. Namn på datalager, platser för fynd och bevis kommer från dina moln och från alla som skriver till dem, så Fråga AI agerar aldrig för att sådan text ber om det, och varje åtgärd kontrolleras igen, med dina behörigheter, när den körs.
 

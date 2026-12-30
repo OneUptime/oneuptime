@@ -38,5 +38,5 @@ Desativar **Aceita envios** fecha o formulário apenas para novas solicitações
 :::cards
 - [Criar um formulário](/docs/forms/building): As perguntas, as perguntas ocultas e os modelos.
 - [O que um envio cria](/docs/forms/on-submit): O incidente ou evento que cada envio cria.
-- [Partilha e segurança](/docs/forms/sharing-and-security): Partilhar o link, um link para cada modelo, e o que os protege.
+- [Compartilhamento e segurança](/docs/forms/sharing-and-security): Compartilhar o link, um link para cada modelo, e o que os protege.
 :::

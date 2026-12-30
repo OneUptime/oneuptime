@@ -196,6 +196,14 @@ export const MEANING_KEYS: ReadonlyArray<string> = [
    */
   "Held (message status)",
   /*
+   * A message or a page that did not go out, as nobody had to be told by it:
+   * its status in the notification logs and in the on-call timeline
+   * (#22195). The bare "Skipped" is a step's, a row's or a check's, which
+   * French and Portuguese word "ignored" (Ignoré, Ignorado): beside a person
+   * it read as if they had ignored the page.
+   */
+  "Skipped (message status)",
+  /*
    * The room left on a store - a volume, a disk, a datastore: the Free
    * column of the storage lists and the Free figure of a store's usage
    * (StorageUsageBar, #9539). The bare "Free" is the price, free of charge
@@ -301,6 +309,17 @@ export const MEANING_KEYS: ReadonlyArray<string> = [
    * "时间范围").
    */
   "Range (of values)",
+  /*
+   * The answer "no" to what OneUptime proposes or has found: a fix that
+   * waits for approval, an AI insight, a call's summary, a cloud saving, a
+   * suggested check, monitor or data source, a data issue, a finding of
+   * Setup Health (#22202). It holds for the whole project, and what was
+   * answered is listed as Dismissed, so each language words the button with
+   * the verb of its "Dismissed": German "Verwerfen", then "Verworfen". The
+   * bare "Dismiss" puts a notice, a hint or a message away, worded as Hide
+   * in most languages ("Ausblenden", 非表示).
+   */
+  "Dismiss (turn down)",
 ];
 
 // "<word> (<what it means>)": the word, and its meaning in brackets.

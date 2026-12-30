@@ -103,7 +103,8 @@ async fn each_datastores_version_is_read_and_judged_against_those_oneuptime_runs
     );
 
     // In 2031 every PostgreSQL from 15 to 18 is past the day its project
-    // stops fixing it; ClickHouse and Valkey publish no such day.
+    // stops fixing it; the ClickHouse a new install runs and Valkey have no
+    // such day here.
     let later = evaluator()
         .with_datastore_versions_read_on(NaiveDate::from_ymd_opt(2031, 1, 1).ok_or("a day")?)
         .evaluate_detailed()

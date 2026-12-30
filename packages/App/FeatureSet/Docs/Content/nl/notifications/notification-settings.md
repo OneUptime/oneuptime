@@ -1,6 +1,6 @@
 # Meldingsinstellingen
 
-Meldingsinstellingen bepalen welk nieuws je bereikt over de items die van jou zijn, zoals een incident, een monitor of een statuspagina, en over je eigen bereikbaarheidsdiensten, en via welke kanalen. Ze roepen je nooit op: oproepen is de taak van je bereikbaarheidsregels. Je stelt ze in onder **Gebruikersinstellingen → Meldingsinstellingen**, met één schakelaar per gebeurtenis en kanaal.
+Meldingsinstellingen bepalen welk nieuws je bereikt over de items die van jou zijn, zoals een incident, een monitor of een statuspagina, en over je eigen bereikbaarheidsdiensten, en via welke kanalen. Ze roepen je nooit op: oproepen is de taak van "Hoe ik bereikbaar ben". Je stelt ze in onder **Gebruikersinstellingen → Meldingsinstellingen**, met één schakelaar per gebeurtenis en kanaal.
 
 :::cards
 - [Hoe de instellingen werken](#hoe-de-instellingen-werken): Eén schakelaar per gebeurtenis en kanaal, verstuurd naar elke geverifieerde methode.

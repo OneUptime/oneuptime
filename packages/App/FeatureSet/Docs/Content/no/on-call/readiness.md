@@ -30,7 +30,7 @@ En mottaker er alle en vaktpolicy kan tilkalle: en person som er nevnt i en eska
 
 | Status | Hva den betyr |
 | --- | --- |
-| **Klar** | Personen har en verifisert metode på en kanal prosjektet har slått på, og en regel som virker for hver alvorlighetsgrad, på hver fane i vaktreglene sine. |
+| **Klar** | Personen har en verifisert metode på en kanal prosjektet har slått på, og en regel som virker for hver alvorlighetsgrad, på hver fane i sin «Slik når man meg». |
 | **Må settes opp** | Personen kan nås, men noen alvorlighetsgrader har ingen regel som virker, eller de siste tilkallingene som ble sendt til en av metodene, ble ikke levert. Raden teller hullene, eller sier **Ikke levert**. |
 | **Utilgjengelig** | Ingenting når personen: ingen verifisert metode, hver verifisert metode er på en kanal prosjektet har slått av eller de siste tilkallingene til den ble ikke levert, eller personen er ikke medlem av prosjektet. |
 

@@ -39,13 +39,13 @@ O status de cada site vem de todos os dispositivos e monitores da subárvore del
 
 ## A hierarquia
 
-Os sites formam uma árvore. Cada site tem um **Tipo de site** e, opcionalmente, um site pai. Os tipos de site são a lista do próprio projeto, em **Rede → Configurações → Tipos de site**, e um projeto novo começa com Account Type, Region, Franchisee, Market e Unit, nessa ordem de cima para baixo, mais Data Center e Other. Os tipos formam uma hierarquia própria (**Parent Site Type**), que decide quais sites podem ser pai de um site. Um tipo marcado como **Is Unit Level** é o nível folha do seu parque, a loja ou a filial individual: os sites dele contêm dispositivos e monitores, não outros sites.
+Os sites formam uma árvore. Cada site tem um **Tipo de site** e, opcionalmente, um site pai. Os tipos de site são a lista do próprio projeto, em **Rede → Configurações → Tipos de site**, e um projeto novo começa com Account Type, Region, Franchisee, Market e Unit, nessa ordem de cima para baixo, mais Data Center e Other. Os tipos formam uma hierarquia própria (**Tipo de site pai**), que decide quais sites podem ser pai de um site. Um tipo marcado como **É o nível de unidade** é o nível folha do seu parque, a loja ou a filial individual: os sites dele contêm dispositivos e monitores, não outros sites.
 
-O tipo, o nome, a descrição, o pai e a localização de um site são editados em um só lugar: o cartão **Site Settings** na página **Configurações** do site. A visão geral do site os mostra com um link **Editar nas configurações**, e a lista **Sites** adiciona sites, mas não os edita.
+O tipo, o nome, a descrição, o pai e a localização de um site são editados em um só lugar: o cartão **Configurações do site** na página **Configurações** do site. A visão geral do site os mostra com um link **Editar nas configurações**, e a lista **Sites** adiciona sites, mas não os edita.
 
 Os sites que não contêm nada saem de uma vez: **Excluir sites vazios**, no menu no topo da lista **Sites**, lista cada site sem dispositivos nem monitores (arquivados incluídos), sem sites abaixo dele e sem endpoint, link, regra ou evento de manutenção que o use. Ele nomeia os dez primeiros e, quando você confirma, exclui exatamente os sites listados: um site que recebe um dispositivo ou um monitor nesse meio-tempo é mantido. É para quem pode excluir sites.
 
-O cartão **Hierarchy** no topo da página **Sites** desenha a árvore. Ele fica recolhido até você clicar em **Mostrar a hierarquia**, e continua aberto na próxima vez se você o deixar aberto. Ele lista primeiro os sites do nível superior, cinquenta de cada vez, e os sites filhos de um site quando você o abre. **Pesquisar sites por nome** encontra um site em qualquer lugar da árvore e abre os sites acima dele, e **Ocultar os sites sem dispositivos nem monitores** deixa de fora cada site que não tem nenhum dos dois, nele ou abaixo dele.
+O cartão **Hierarquia** no topo da página **Sites** desenha a árvore. Ele fica recolhido até você clicar em **Mostrar a hierarquia**, e continua aberto na próxima vez se você o deixar aberto. Ele lista primeiro os sites do nível superior, cinquenta de cada vez, e os sites filhos de um site quando você o abre. **Pesquisar sites por nome** encontra um site em qualquer lugar da árvore e abre os sites acima dele, e **Ocultar os sites sem dispositivos nem monitores** deixa de fora cada site que não tem nenhum dos dois, nele ou abaixo dele.
 
 Um dispositivo ou um monitor está em um só site por vez. A subárvore de um site é o próprio site mais cada site abaixo dele, e os dispositivos e monitores da subárvore são de onde a saúde dele é resumida, então uma região sem nada próprio ainda tem um status, porque as unidades abaixo dela têm.
 
@@ -59,13 +59,13 @@ Um dispositivo ou um monitor está em um só site por vez. A subárvore de um si
 Acesse **Rede → Sites** e clique em **Adicionar: Site**.
 
 ### Dizer o que o site é
-Na etapa **Site Details**, escolha o **Tipo de site** (que tipo de lugar é: uma região, uma loja, um data center) e digite um **Nome**. O **Código do site**, a descrição, o endereço e a latitude e a longitude que posicionam o site no mapa ficam recolhidos em **Mais campos**: preencha agora ou depois. Um código de site é um código curto, como o número de uma loja ou de uma unidade (`1216`); as [regras de nomenclatura](/docs/monitor/network-device-monitor#nomear-dispositivos-pela-sua-convenção-de-nomenclatura) o colocam nos nomes dos dispositivos com `{site.code}`.
+Na etapa **Detalhes do site**, escolha o **Tipo de site** (que tipo de lugar é: uma região, uma loja, um data center) e digite um **Nome**. O **Código do site**, a descrição, o endereço e a latitude e a longitude que posicionam o site no mapa ficam recolhidos em **Mais campos**: preencha agora ou depois. Um código de site é um código curto, como o número de uma loja ou de uma unidade (`1216`); as [regras de nomenclatura](/docs/monitor/network-device-monitor#nomear-dispositivos-pela-sua-convenção-de-nomenclatura) o colocam nos nomes dos dispositivos com `{site.code}`.
 
 ### Posicioná-lo na árvore
-Na etapa **Hierarchy**, escolha o **Parent Site** se o site fica abaixo de outro. Deixe vazio para manter o site no nível mais alto.
+Na etapa **Hierarquia**, escolha o **Site pai** se o site fica abaixo de outro. Deixe vazio para manter o site no nível mais alto.
 
 ### Definir os padrões dele
-Na etapa **Monitoring Defaults**, escolha a [sonda e o perfil de credenciais padrão](#padrões-de-monitoramento) para os dispositivos adicionados ao site, e clique em **Adicionar: Site**.
+Na etapa **Padrões de monitoramento**, escolha a [sonda e o perfil de credenciais padrão](#padrões-de-monitoramento) para os dispositivos adicionados ao site, e clique em **Adicionar: Site**.
 :::
 
 Na página **Sites filhos** de um site, **Adicionar: Site filho** pede só o tipo e o nome, em uma única página com a localização recolhida, e coloca o novo site abaixo daquele.
@@ -136,12 +136,12 @@ Um projeto ainda sem sites também tem um mapa: o Map mostra no lugar a topologi
 
 ## Padrões de monitoramento
 
-Um site também é onde você diz, uma única vez, como os dispositivos dele são monitorados. **Editar definições** no cartão **Site Settings** tem uma etapa **Monitoring Defaults** com dois campos:
+Um site também é onde você diz, uma única vez, como os dispositivos dele são monitorados. **Editar configurações** no cartão **Configurações do site** tem uma etapa **Padrões de monitoramento** com dois campos:
 
 | Configuração | Efeito |
 | --- | --- |
-| **Default Probe** | A sonda que envia ping aos dispositivos deste site, e faz o walk SNMP deles quando têm credenciais. Um dispositivo criado no site sem sonda própria a assume, e o mesmo vale para um dispositivo movido para o site sem nenhuma. |
-| **Default SNMP Credential Profile** | O [perfil de credenciais](/docs/monitor/network-device-monitor#credenciais-snmp-e-perfis-de-credenciais) com que os dispositivos deste site passam por walk quando nem o dispositivo nem o perfil dele têm credenciais. |
+| **Sonda padrão** | A sonda que envia ping aos dispositivos deste site, e faz o walk SNMP deles quando têm credenciais. Um dispositivo criado no site sem sonda própria a assume, e o mesmo vale para um dispositivo movido para o site sem nenhuma. |
+| **Perfil de credenciais SNMP padrão** | O [perfil de credenciais](/docs/monitor/network-device-monitor#credenciais-snmp-e-perfis-de-credenciais) com que os dispositivos deste site passam por walk quando nem o dispositivo nem o perfil dele têm credenciais. |
 
 Defina os dois em um site e um dispositivo novo pode ser adicionado ali só com o endereço: ele recebe ping desde a primeira sondagem e walk desde a primeira sondagem.
 
@@ -157,7 +157,7 @@ Eles também chegam a profundidades diferentes na árvore:
 
 ## Como a saúde do pai é calculada
 
-Cada site escolhe uma de duas políticas de resumo, no cartão **Health Rollup** da página **Configurações** dele (**Rollup Policy**).
+Cada site escolhe uma de duas políticas de resumo, no cartão **Consolidação da integridade** da página **Configurações** dele (**Política de consolidação**).
 
 ### Pior status (padrão)
 
@@ -177,7 +177,7 @@ O status do site é decidido pela proporção dos dispositivos e monitores da su
 | Acima de 0%, abaixo do limite | Degraded: o status do projeto que não é nem operacional nem offline, ou Offline quando o projeto não tem nenhum |
 | No limite ou acima dele | Offline |
 
-O limite é definido por site, como **Offline Threshold (%)**, e é 50 por padrão.
+O limite é definido por site, como **Limite de offline (%)**, e é 50 por padrão.
 
 Sem nada fora do ar, o site é Operational por mais baixo que seja o limite: um limite de 0 significa "qualquer coisa fora do ar deixa isto offline", e não "uma região saudável está offline".
 
@@ -263,7 +263,7 @@ Ligar um monitor ao mesmo evento continua fazendo o que sempre fez: o monitorame
 
 ## Alertas em um site
 
-O cartão **Alerting** na página **Configurações** de um site tem **Alert When Unhealthy**: um alerta é aberto quando o resumo do site passa para um status que não é operacional, e se resolve sozinho quando o site se recupera. **Severidade do alerta** define a severidade dele; deixado em branco, é a mais grave do projeto. Os proprietários do site, na página **Proprietários** dele, são os proprietários do alerta.
+O cartão **Alertas** na página **Configurações** de um site tem **Alertar quando não estiver íntegro**: um alerta é aberto quando o resumo do site passa para um status que não é operacional, e se resolve sozinho quando o site se recupera. **Severidade do alerta** define a severidade dele; deixado em branco, é a mais grave do projeto. Os proprietários do site, na página **Proprietários** dele, são os proprietários do alerta.
 
 Ele só alerta na mudança: ativá-lo em um site que já não está saudável arma a próxima mudança em vez de alertar sobre o passado. Degraded não é operacional, então um site com a política de porcentagem alerta assim que um dos dispositivos ou monitores que informam fica fora do ar, como faz um site com a política do pior status; o alerta continua aberto, sem um segundo, enquanto o site passa entre Degraded e Offline, e o título dele indica o status a que o site chegou primeiro.
 
@@ -272,7 +272,7 @@ Quando nada em um site informa mais um status, porque a sondagem dos dispositivo
 ## Solução de problemas
 
 :::details Uma região está sempre vermelha
-O site está na política do pior status, então um único dispositivo ou monitor offline em qualquer ponto abaixo dele o deixa offline. Mude a região para **Porcentagem fora do ar** no cartão **Health Rollup** dela, com um limite que corresponda a quanto da região precisa estar fora do ar para você considerá-la fora do ar.
+O site está na política do pior status, então um único dispositivo ou monitor offline em qualquer ponto abaixo dele o deixa offline. Mude a região para **Porcentagem fora do ar** no cartão **Consolidação da integridade** dela, com um limite que corresponda a quanto da região precisa estar fora do ar para você considerá-la fora do ar.
 :::
 
 :::details Um site mostra — em vez de um tempo de atividade
@@ -292,7 +292,7 @@ Nada no site informa um status: os dispositivos dele estão com a sondagem desat
 :::
 
 :::details O alerta de um site não disparou
-**Alert When Unhealthy** dispara em uma mudança de um status operacional para qualquer outro, então um site que já não estava saudável quando você o ativou alerta na próxima mudança, depois de se recuperar. Confira também se o que está nele vota: dispositivos e monitores arquivados, dispositivos aguardando a primeira sondagem, dispositivos que ninguém consulta e monitores com o monitoramento desligado nunca votam, e nada do que está em um site em manutenção vota nos resumos acima dele.
+**Alertar quando não estiver íntegro** dispara em uma mudança de um status operacional para qualquer outro, então um site que já não estava saudável quando você o ativou alerta na próxima mudança, depois de se recuperar. Confira também se o que está nele vota: dispositivos e monitores arquivados, dispositivos aguardando a primeira sondagem, dispositivos que ninguém consulta e monitores com o monitoramento desligado nunca votam, e nada do que está em um site em manutenção vota nos resumos acima dele.
 :::
 
 ## Próximos passos

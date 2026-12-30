@@ -127,9 +127,9 @@ async function openPostmortem(
           {
             document: yDocument,
             awareness: new Awareness(yDocument),
+            person: { id: "morgan", name: "Morgan Lee", color: "#4f46e5" },
           } as unknown as DocumentSyncSession
         }
-        user={{ name: "Morgan Lee", color: "#4f46e5" }}
         isEditable={options.isEditable ?? true}
         ariaLabel="Postmortem"
         placeholder="Write the postmortem"
