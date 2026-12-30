@@ -108,8 +108,9 @@ test("on-call roster, coverage, pages, policies and calendar stay in the selecte
   const closePicker = await page
     .getByRole("button", { name: "Close user picker", exact: true })
     .boundingBox();
-  expect(closePicker.width).toBeGreaterThanOrEqual(48);
-  expect(closePicker.height).toBeGreaterThanOrEqual(48);
+  // Whole pixels: as its sheet settles, 48 is at times 47.9999 to the browser.
+  expect(Math.round(closePicker.width)).toBeGreaterThanOrEqual(48);
+  expect(Math.round(closePicker.height)).toBeGreaterThanOrEqual(48);
   expect(closePicker.x + closePicker.width).toBeLessThanOrEqual(
     page.viewportSize().width - 12,
   );
