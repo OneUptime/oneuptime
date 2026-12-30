@@ -37,9 +37,8 @@ command in the release's namespace (add `-n <namespace>` if it isn't `default`).
 OneUptime always runs the analytics schema as a **sharded + replicated cluster**:
 each model's app-facing table is a `Distributed` table over a local
 `ReplicatedMergeTree` table (`<T>Local`). The operator sets `internal_replication:
-true` on the cluster, so the `Distributed` table writes each row to **one** replica
-per shard and `ReplicatedMergeTree` fans it out to the other replicas through
-Keeper. See
+true` on the cluster, so each row is written to **one** replica per shard and
+`ReplicatedMergeTree` fans it out to the other replicas through Keeper. See
 [Clickhouse.md → Cluster-aware analytics schema](./Clickhouse.md#cluster-aware-analytics-schema).
 
 ---

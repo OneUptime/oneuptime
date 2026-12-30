@@ -1792,12 +1792,12 @@ clickhouseOperator:
     #
     # These tune ClickHouse's background Distributed-insert sender — the step that forwards
     # rows from the app-facing Distributed tables (MetricItemV3 / LogItemV3 / SpanItemV3)
-    # into the local ReplicatedMergeTree tables. They are ON BY DEFAULT because EVERY
-    # OneUptime deployment writes through that sender: the analytics schema is always a
-    # Distributed table over a local table, even on a single-node "cluster of one". Without
-    # batching, the sender ships one spooled file per insert and cannot keep up with high
-    # telemetry volume, so files pile into system.distribution_queue (multi-GiB backlogs)
-    # and dashboards only see rows hours late once the queue drains.
+    # into the local ReplicatedMergeTree tables of the other shards. OneUptime inserts into
+    # the Distributed tables once ClickHouse has a second shard, and straight into the local
+    # ones while it has one. Without batching, the sender ships one spooled file per insert
+    # and cannot keep up with high telemetry volume, so files pile into
+    # system.distribution_queue (multi-GiB backlogs) and dashboards only see rows hours
+    # late once the queue drains.
     #   - distributed_background_insert_batch: coalesce many spooled files into a single
     #     insert into the local table (far higher throughput; fewer, larger parts).
     #   - distributed_background_insert_split_batch_on_failure: if a coalesced batch fails,
