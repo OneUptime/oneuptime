@@ -729,7 +729,7 @@ Windows- en Samba-hosts hebben vaak geen SNMP-agent, dus zonder dit worden ze ge
 :::
 
 :::details Als een host geen naam heeft
-Een host die in **Resultaten bekijken** met zijn adres wordt getoond, toont **No name found** en een (i) ernaast. Beweeg de muis over de (i) of geef hem focus om te zien wat elke manier om hem een naam te geven opleverde:
+Een host die in **Resultaten bekijken** met zijn adres wordt getoond, toont **Geen naam gevonden** en een (i) ernaast. Beweeg de muis over de (i) of geef hem focus om te zien wat elke manier om hem een naam te geven opleverde:
 
 - SNMP: de scan controleerde SNMP niet, de host antwoordde niet, of antwoordde zonder systeemnaam of met een naam die geen naam kan zijn, zoals `localhost` of een IP-adres.
 - NetBIOS: de optie staat uit voor de scan, de scan draaide op een globale sonde, het adres werd niet gevraagd (een openbaar adres, of de host- of tijdslimiet was bereikt), of de host antwoordde niet op UDP 137.

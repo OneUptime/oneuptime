@@ -729,7 +729,7 @@ Les hôtes Windows et Samba n'ont souvent pas d'agent SNMP ; sans cela, ils sera
 :::
 
 :::details Quand un hôte n'a pas de nom
-Un hôte listé par son adresse dans **Examiner les résultats** affiche **No name found** et un (i) à côté. Survolez le (i) ou donnez-lui le focus pour voir ce qu'a donné chaque façon de le nommer :
+Un hôte listé par son adresse dans **Examiner les résultats** affiche **Aucun nom trouvé** et un (i) à côté. Survolez le (i) ou donnez-lui le focus pour voir ce qu'a donné chaque façon de le nommer :
 
 - SNMP : l'analyse n'a pas vérifié SNMP, l'hôte n'y a pas répondu, ou il a répondu sans nom système, ou avec un nom inutilisable, comme `localhost` ou une adresse IP.
 - NetBIOS : l'option est désactivée pour l'analyse, l'analyse a tourné sur une sonde globale, l'adresse n'a pas été interrogée (une adresse publique, ou la limite d'hôtes ou de temps était atteinte), ou l'hôte n'a pas répondu sur UDP 137.
