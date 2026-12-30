@@ -149,10 +149,19 @@ and phone summary: change the suite in the same pull request as the menu.
   open menu shows without unfolding anything, in its order, each lit on its own page, with its name
   and its count beside it on hover and on keyboard focus, and in its name for a screen reader. It was
   an empty strip with a button, so whoever wanted the width for a table gave up the menu (#22018).
-  There an icon is all that tells one entry from the next: every entry has one, and no two that start
-  in sight have the same. Active Incidents and Active Episodes did, a host's Collector and Processes,
-  and a cluster's Resource Usage and Metrics, by two names for one drawing. Enforced by
-  [SideMenuIconsGuard](../../packages/Common/Tests/App/SideMenuIconsGuard.test.tsx).
+  There an icon is all that tells one entry from the next: every entry has one, and no two of a menu
+  have the same. Active Incidents and Active Episodes did, a host's Collector and Processes, and a
+  cluster's Resource Usage and Metrics, by two names for one drawing. A folded section's entries count
+  too, as they join the rail on their own pages: half the menus had such a pair, Recommendations and
+  AI Assistants in nineteen (#22184). Enforced by
+  [SideMenuIconsGuard](../../packages/Common/Tests/App/SideMenuIconsGuard.test.tsx) and, for the
+  entries that only some records have,
+  [SideMenuIconsAudit](../../packages/App/Tests/Dashboard/SideMenuIconsAudit.test.ts).
+- **One thing has one icon.** Recommendations is a thumb up, Audit Logs a clipboard, an AI agent a
+  brain, wherever they are listed, and an icon that is taken in one menu is not given to another thing
+  there. Look at a new one at 20 pixels, light and dark: an icon nobody can read is worse than a pair.
+  Search shows a page with the icon its menu gives it. Enforced by
+  [PageSearchIndexCoversMenus](../../packages/Common/Tests/App/Dashboard/PageSearchIndexCoversMenus.test.tsx).
 - **A menu shows what the project uses.** Slack, Microsoft Teams and Mattermost entries come from
   `useWorkspaceSideMenuSection`, which lists only the workspaces the project has connected. Enforced by
   [WorkspaceConnectionsGuards](../../packages/Common/Tests/App/Dashboard/WorkspaceConnectionsGuards.test.ts).
