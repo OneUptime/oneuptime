@@ -348,15 +348,11 @@ Ouvrez **Produits → Infrastructure → OpenStack**. Le cloud apparaît sous so
 
 La **Vue d'ensemble** du cloud indique si ses données arrivent à OneUptime, ce qui demande votre attention en premier, et comment va chaque service :
 
-![Vue d'ensemble d'un cloud OpenStack : si ses données sont connectées, le nombre d'éléments qu'il rapporte, l'instance et le volume en échec qui demandent de l'attention, ainsi que ses API, hyperviseurs, vCPU, mémoire et stockage](/docs/static/images/OpenStackCloudOverview.png)
+![Le haut de la vue d'ensemble d'un cloud OpenStack : il est connecté mais défaillant, avec ses totaux et ce qui demande votre attention, le plus urgent d'abord](screen:openstack-cloud-overview)
 
-Les **Hyperviseurs** indiquent ce que Nova et Placement ont promis sur chaque hôte de calcul :
+**Hyperviseurs** liste chaque hôte de calcul avec son état, ses agrégats et sa région, et ce que Nova et Placement y ont promis : vCPU, mémoire et disque.
 
-![La page Hyperviseurs listant un hôte de calcul avec son état, les vCPU, la mémoire et le disque qui y sont alloués, ses agrégats et sa région](/docs/static/images/OpenStackHypervisors.png)
-
-**Instances** liste chaque instance avec son statut dans les mots mêmes de Nova, son projet, sa flavor et son hyperviseur :
-
-![La page Instances listant cinq instances avec leur statut, projet, flavor, hyperviseur et région, dont l'une en ERROR et une SHUTOFF](/docs/static/images/OpenStackInstances.png)
+**Instances** liste chaque instance avec son statut dans les mots mêmes de Nova, son projet, sa flavor et son hyperviseur.
 
 ## Variables d'environnement
 
@@ -737,9 +733,9 @@ La page **Topologie** d'un cloud le dessine région par région : zones de dispo
 
 Au-delà de 5 000 éléments, la carte lit ce qui a échoué et ce que cela emporte avec soi plutôt que tout, s'ouvre sur les hôtes en échec et indique ce qu'elle a laissé de côté. **Attention requise** la restreint à tout le reste. [Infrastructure](/docs/telemetry/topology) dessine le cloud à côté de vos hôtes et clusters.
 
-Avec `nova-compute` arrêté sur un hôte, l'hôte devient rouge avec ses instances en dessous, et la page compte l'incident et l'alerte ouverts :
+Avec `nova-compute` arrêté sur un hôte, **Attention requise** montre l'hôte en rouge avec ses instances, et le service qui s'est arrêté :
 
-![La page Topologie avec nova-compute arrêté : l'hôte est rouge et indique Down, ses instances sont en dessous et demandent de l'attention, et un incident et une alerte sont ouverts](/docs/static/images/OpenStackTopologyComputeDown.png)
+![La page Topologie restreinte à « Attention requise » : l'hôte est rouge et arrêté, ses instances demandent votre attention, et nova-compute est arrêté](screen:openstack-topology-compute-down)
 
 Le rayon d'impact d'un élément est ce qu'il emporte avec lui, par nombre et par projet :
 
@@ -1319,8 +1315,6 @@ workers = 1
 Le chart Nova d'OpenStack-Helm définit déjà les deux à 1 et monte en charge par pods.
 
 ### Tracer une requête
-
-![La page Traces d'un cloud : quand le dernier span est arrivé, quels services ont figuré dans une trace et lesquels non, et les commandes qui signent une requête sur ce cloud](/docs/static/images/OpenStackTraces.png)
 
 **Tracer une requête**, sur la page **Traces** de votre cloud, contient les commandes pour ce cloud. Elles demandent votre clé sans l'afficher en écho, ce qui la garde hors de l'historique de votre shell et de la liste des processus de la machine :
 

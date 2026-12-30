@@ -33,6 +33,10 @@
  *               Service by Region, of three regions and of six, with long
  *               monitor names and two resources off the grid: what its
  *               Resources screen is measured at (#7239, #7430)
+ *   - store-network   a shop's router and switch, with two registers and a
+ *               camera that only answer ping on the switch's ports, on a
+ *               map that opens on Parent-Child: the docs' shot of a
+ *               learned link (#22147)
  *
  * Also here: the API routes the journeys' pages call beyond ModelAPI, and
  * what the server does after a create that a journey's next page shows.
@@ -166,6 +170,89 @@ const INGESTION_KEYS = [
       "Made for the marketing site rollout. No origins listed yet, so nothing is accepted.",
   },
 ];
+
+/*
+ * ?seed=store-network (#22147): a shop's network, as the server's
+ * /network-device/topology answers it. The router and the switch report each
+ * other over LLDP. The registers and the camera only answer ping: the switch
+ * learned each one's MAC address on a port, so its link is an "fdb" one,
+ * with the switch above it. A device nobody walks has no ports to count.
+ */
+const STORE_SWITCH_ID = "51000000-0000-4000-8000-000000000002";
+const STORE_NETWORK = {
+  nodes: [
+    {
+      id: "51000000-0000-4000-8000-000000000001",
+      name: "store-router",
+      role: "router",
+      vendor: "Cisco",
+      ipAddress: "10.12.0.1",
+      interfacesUp: 4,
+      interfacesDown: 0,
+    },
+    {
+      id: STORE_SWITCH_ID,
+      name: "store-switch",
+      role: "switch",
+      vendor: "Cisco",
+      ipAddress: "10.12.0.2",
+      interfacesUp: 12,
+      interfacesDown: 0,
+    },
+    {
+      id: "51000000-0000-4000-8000-000000000003",
+      name: "register-01",
+      role: "host",
+      ipAddress: "10.12.20.11",
+      macAddress: "00:11:aa:22:bb:11",
+    },
+    {
+      id: "51000000-0000-4000-8000-000000000004",
+      name: "register-02",
+      role: "host",
+      ipAddress: "10.12.20.12",
+      macAddress: "00:11:aa:22:bb:12",
+    },
+    {
+      id: "51000000-0000-4000-8000-000000000005",
+      name: "door-camera",
+      role: "camera",
+      ipAddress: "10.12.30.21",
+      macAddress: "00:11:aa:22:cc:21",
+    },
+  ].map((node) => {
+    return { ...node, isManaged: true, kind: "device", status: "up" };
+  }),
+  edges: [
+    {
+      fromNodeId: "51000000-0000-4000-8000-000000000001",
+      toNodeId: STORE_SWITCH_ID,
+      fromPort: "Gi0/0",
+      toPort: "Gi0/1",
+      protocols: ["lldp"],
+    },
+    ...[
+      ["51000000-0000-4000-8000-000000000003", 4, 20],
+      ["51000000-0000-4000-8000-000000000004", 5, 20],
+      ["51000000-0000-4000-8000-000000000005", 12, 30],
+    ].map(([deviceId, port, vlanId]) => {
+      return {
+        fromNodeId: STORE_SWITCH_ID,
+        toNodeId: deviceId,
+        fromPort: `Gi0/${port}`,
+        protocols: ["fdb"],
+        vlanId,
+        fromInterface: {
+          interfaceIndex: port,
+          interfaceName: `Gi0/${port}`,
+          isOperationallyUp: true,
+        },
+        parentNodeId: STORE_SWITCH_ID,
+        learnedByNodeId: STORE_SWITCH_ID,
+      };
+    }),
+  ],
+};
 
 /*
  * ?seed=busy (#7143): a project in use. A hundred monitors, a component in
@@ -478,6 +565,10 @@ export function seedNewProject(options) {
     smsOrCallCurrentBalanceInUSDCents: options.seeds.includes("phones")
       ? 2000
       : 0,
+    // The map's default view, which a new project has not chosen.
+    defaultNetworkTopologyLayout: options.seeds.includes("store-network")
+      ? "parentChild"
+      : undefined,
   });
 
   /*
@@ -783,6 +874,10 @@ export function seedNewProject(options) {
     isBillingEnabled: Boolean(options.billing),
     // ?world=: the server state this tab shares with other devices, or null.
     world: options.world || null,
+    // ?seed=store-network: the network's map, empty for a new project.
+    networkTopology: options.seeds.includes("store-network")
+      ? STORE_NETWORK
+      : { nodes: [], edges: [] },
   };
 }
 
@@ -1394,6 +1489,14 @@ export function dashboardRoutes(project) {
           );
         }
         return ok({});
+      },
+    ],
+    [
+      // The network's map (NetworkTopologyAPI), built on the server.
+      "POST",
+      "/network-device/topology",
+      () => {
+        return ok(project.networkTopology);
       },
     ],
     [

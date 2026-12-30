@@ -126,6 +126,28 @@ export const DOCS_SCREEN_FIXTURES: Readonly<Record<string, DocsScreenFixture>> =
       projectId: "10000000-0000-4000-8000-000000000001",
       now: "2026-09-14T18:20:00.000Z",
     },
+    // A vCenter's pages, with hosts, datastores and machines that need attention.
+    VMwarePages: {
+      folder: "VMwarePages",
+      server: "VMwarePages/Fixture/server.js",
+      portVariable: "VMWARE_PAGES_FIXTURE_PORT",
+      port: 6825,
+      languageBy: "query",
+      languages: "every",
+      projectId: "10000000-0000-4000-8000-000000000001",
+      now: "2026-11-11T10:00:00.000Z",
+    },
+    // An OpenStack cloud's pages, over made-up clouds and recordings of real ones.
+    OpenStackPages: {
+      folder: "OpenStackPages",
+      server: "OpenStackPages/Fixture/server.js",
+      portVariable: "OPENSTACK_PAGES_FIXTURE_PORT",
+      port: 6826,
+      languageBy: "query",
+      languages: "every",
+      projectId: "10000000-0000-4000-8000-000000000001",
+      now: "2026-11-11T10:00:00.000Z",
+    },
   };
 
 export interface DocsScreen {
@@ -173,12 +195,20 @@ const ADDRESS: string = "https://acme-commerce.example";
 const INCIDENT_1042_ID: string = "20000000-0000-4000-8000-000000001042";
 // The journeys fixture's ?seed=on-call-policy policy, with one level.
 const ON_CALL_POLICY_ID: string = "50000000-0000-4000-8000-000000000005";
+// The vCenter and the cloud of the VMware and OpenStack pages fixtures.
+const VCENTER_ID: string = "31000000-0000-4000-8000-000000000001";
+const OPENSTACK_CLOUD_ID: string = "71000000-0000-4000-8000-000000000001";
 // The code the journeys fixture accepts in a Verify dialog.
 const VERIFICATION_CODE: string = "123456";
 
 const GUIDED_SETUP_WIDTH: number = 1280;
 // Home's question, two goals to a row: narrow enough to read in the docs' column.
 const HOME_WIDTH: number = 1000;
+/*
+ * A resource's page beside its side menu: at this width its cards are as wide
+ * as the docs' column, so their words are read at the size they have on screen.
+ */
+const RESOURCE_PAGE_WIDTH: number = 1152;
 const GUIDED_SETUP_HEIGHT: number = 1000;
 
 // The website-down guided setup (#6804), walked step by step.
@@ -266,7 +296,7 @@ export const DOCS_SCREENS: ReadonlyArray<DocsScreen> = [
   {
     name: "home-goal-website",
     shows:
-      "Home in a new project, asking what the person came to do, with Know when my website or API is down ticked",
+      "Home's question in a new project: the goal Know when my website or API is down, ticked",
     fixture: "Journeys",
     page: "HOME",
     path: "/dashboard/:projectId/home/",
@@ -276,14 +306,15 @@ export const DOCS_SCREENS: ReadonlyArray<DocsScreen> = [
       { waitFor: "welcome-question" },
       { tick: "Know when my website or API is down" },
     ],
-    crop: '[data-testid="welcome-question"]',
-    padding: 12,
-    highlight: "Continue",
+    // The goal alone: the Quickstart shows the whole question.
+    crop: '[data-testid="welcome-goal-uptime"]',
+    padding: 8,
+    highlight: "Know when my website or API is down",
   },
   {
     name: "home-goal-paging",
     shows:
-      "Home in a new project, with Page the right person when something breaks ticked",
+      "Home's question in a new project: the goal Page the right person when something breaks, ticked",
     fixture: "Journeys",
     page: "HOME",
     path: "/dashboard/:projectId/home/",
@@ -293,14 +324,15 @@ export const DOCS_SCREENS: ReadonlyArray<DocsScreen> = [
       { waitFor: "welcome-question" },
       { tick: "Page the right person when something breaks" },
     ],
-    crop: '[data-testid="welcome-question"]',
-    padding: 12,
-    highlight: "Continue",
+    // The goal alone: the Quickstart shows the whole question.
+    crop: '[data-testid="welcome-goal-on_call"]',
+    padding: 8,
+    highlight: "Page the right person when something breaks",
   },
   {
     name: "home-goal-status-page",
     shows:
-      "Home in a new project, with Tell my customers with a status page ticked",
+      "Home's question in a new project: the goal Tell my customers with a status page, ticked",
     fixture: "Journeys",
     page: "HOME",
     path: "/dashboard/:projectId/home/",
@@ -310,9 +342,10 @@ export const DOCS_SCREENS: ReadonlyArray<DocsScreen> = [
       { waitFor: "welcome-question" },
       { tick: "Tell my customers with a status page" },
     ],
-    crop: '[data-testid="welcome-question"]',
-    padding: 12,
-    highlight: "Continue",
+    // The goal alone: the Quickstart shows the whole question.
+    crop: '[data-testid="welcome-goal-status_page"]',
+    padding: 8,
+    highlight: "Tell my customers with a status page",
   },
   {
     name: "home-goals-three",
@@ -607,5 +640,79 @@ export const DOCS_SCREENS: ReadonlyArray<DocsScreen> = [
     crop: '[data-testid="event-header"]',
     padding: 0,
     highlight: "Resolve",
+  },
+  {
+    /*
+     * What the VMware and OpenStack guides come to (#22147): how the
+     * vCenter, or the cloud, is doing, and what needs someone first.
+     */
+    name: "vcenter-overview",
+    shows:
+      "The top of a vCenter's Overview: connected and Unhealthy, what it counts, and what needs attention, the most urgent first",
+    fixture: "VMwarePages",
+    page: "VMWARE_VCENTER_VIEW",
+    path: "/dashboard/:projectId/vmware/:id",
+    params: { id: VCENTER_ID },
+    width: RESOURCE_PAGE_WIDTH,
+    height: 1000,
+    state: [{ waitFor: "vmware-needs-attention" }],
+    crop: '.rounded-xl:has([data-testid="resource-hero-top-row"])',
+    cropTo: '[data-testid="vmware-needs-attention"]',
+    padding: 0,
+  },
+  {
+    name: "openstack-cloud-overview",
+    shows:
+      "The top of an OpenStack cloud's Overview: its data is connected, what it has reported, and what needs attention, the most urgent first",
+    fixture: "OpenStackPages",
+    page: "OPENSTACK_CLOUD_VIEW",
+    path: "/dashboard/:projectId/openstack/:id",
+    params: { id: OPENSTACK_CLOUD_ID },
+    width: RESOURCE_PAGE_WIDTH,
+    height: 1000,
+    state: [{ waitFor: "openstack-needs-attention" }],
+    crop: '[data-testid="openstack-overview-data-status"]',
+    cropTo: '[data-testid="openstack-needs-attention"]',
+    padding: 0,
+  },
+  {
+    /*
+     * What a real cloud's exporter answered with nova-compute stopped on its
+     * one host, narrowed to what needs attention.
+     */
+    name: "openstack-topology-compute-down",
+    shows:
+      "An OpenStack cloud's Topology with nova-compute stopped on a host, narrowed to what needs attention: the host in red, and its instances",
+    fixture: "OpenStackPages",
+    page: "OPENSTACK_CLOUD_VIEW_TOPOLOGY",
+    path: "/dashboard/:projectId/openstack/:id/topology",
+    params: { id: OPENSTACK_CLOUD_ID },
+    query: "?recording=gazpacho-ovs/compute-down",
+    width: RESOURCE_PAGE_WIDTH,
+    height: 1000,
+    state: [
+      { waitFor: "resource-topology-canvas" },
+      { press: "Needs attention", exact: false },
+    ],
+    crop: '.rounded-xl:has(> [data-testid="resource-topology-canvas"])',
+    padding: 0,
+  },
+  {
+    /*
+     * A device that only answers ping has no neighbours to report: the
+     * switch's forwarding table places it (#22147).
+     */
+    name: "network-learned-link",
+    shows:
+      "The device map's Parent-Child view: two registers and a camera beneath their switch, on dashed links the switch learned",
+    fixture: "Journeys",
+    page: "NETWORK_DEVICE_TOPOLOGY",
+    path: "/dashboard/:projectId/network-devices/topology",
+    query: "?seed=store-network",
+    width: HOME_WIDTH,
+    height: 1000,
+    state: [{ waitFor: "network-topology-graph" }],
+    crop: '[data-testid="network-topology-graph"]',
+    padding: 0,
   },
 ];

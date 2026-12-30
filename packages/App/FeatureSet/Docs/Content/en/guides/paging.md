@@ -27,7 +27,7 @@ Your server must be able to send email, text messages and calls. Its master admi
 :::steps
 ### Open the guided setup
 
-![Home asks "What do you want to do first?", with "Page the right person when something breaks" ticked](screen:home-goal-paging)
+![The goal "Page the right person when something breaks" on Home, ticked](screen:home-goal-paging)
 
 On your project's **Home**, click **Set up an on-call policy** in the **Welcome to OneUptime 👋** checklist. A new project's Home first asks **What do you want to do first?**: tick **Page the right person when something breaks** and click **Continue**. If the step is missing or already done, press `Ctrl+K` (`Cmd+K` on a Mac), type `get paged` and choose **Page the right person when something breaks**. In **On-Call**, **Guided setup** opens it too.
 

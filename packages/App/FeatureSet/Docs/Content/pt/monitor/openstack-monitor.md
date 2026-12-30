@@ -214,13 +214,9 @@ Todo template lê pelo menos três coletas do que observa e só dispara quando a
 
 ### Quando um dispara
 
-Com o `nova-compute` parado, sua linha na página **Serviços** da nuvem fica fora do ar em poucos minutos:
+Com o `nova-compute` parado, sua linha na página **Serviços** da nuvem fica fora do ar em poucos minutos.
 
-![A página Serviços com o nova-compute fora do ar em seu host há 10 minutos, e todos os outros serviços e APIs ativos](/docs/static/images/OpenStackServicesComputeDown.png)
-
-Quando isso dura toda a janela do template, **Compute Service Down** abre um incidente, que nomeia o host e é resolvido sozinho quando o serviço volta:
-
-![Um incidente do template Compute Service Down, nomeando o host, o serviço e a região, dizendo o que aconteceu, com o monitor e a nuvem em Recursos afetados](/docs/static/images/OpenStackIncidentComputeDown.png)
+Quando isso dura toda a janela do template, **Compute Service Down** abre um incidente, que nomeia o host e é resolvido sozinho quando o serviço volta.
 
 ### O que os serviços dizem
 
