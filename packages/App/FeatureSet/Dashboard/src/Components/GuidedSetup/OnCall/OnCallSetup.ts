@@ -4,6 +4,10 @@ import {
   WEBSITE_DOWN_POLICY_NAME,
 } from "../WebsiteDown/WebsiteDownSetup";
 import {
+  getDateDisplayLanguage,
+  writeFigureInLanguage,
+} from "Common/Types/DateLanguage";
+import {
   WhoIsToldBreak,
   WhoIsToldBreakKind,
   WhoIsToldFix,
@@ -755,11 +759,14 @@ export const parsePhoneNumber: (input: string) => string | null = (
   return text.startsWith("+") ? text : `+${text}`;
 };
 
-// "0.00 USD", as the balance pages show an amount.
+// "0.00 USD", as the balance pages show an amount: "0,00 USD" in German.
 export const formatUsdCents: (cents: number) => string = (
   cents: number,
 ): string => {
-  return formatProjectBalanceAmount(cents);
+  return writeFigureInLanguage(
+    formatProjectBalanceAmount(cents),
+    getDateDisplayLanguage(),
+  );
 };
 
 /*

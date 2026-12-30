@@ -1,5 +1,6 @@
 import {
   ReaderDateTimeFormat,
+  formatReaderDollars,
   getDateLocale,
   getDateTimeFormat,
 } from "Common/Types/DateLanguage";
@@ -90,11 +91,11 @@ export const getMonthTotalInUSD: (
   );
 };
 
-// "$12.34": every amount with its cents, so a column lines up.
+// "$12.34", "12,34 $" in German: every amount with its cents, so a column lines up.
 export const formatUSD: (amount: number) => string = (
   amount: number,
 ): string => {
-  return `$${(Math.round(amount * 100) / 100).toFixed(2)}`;
+  return formatReaderDollars(Math.round(amount * 100) / 100, { decimals: 2 });
 };
 
 // "October 2026", in the reader's language, for a "2026-10" month.
