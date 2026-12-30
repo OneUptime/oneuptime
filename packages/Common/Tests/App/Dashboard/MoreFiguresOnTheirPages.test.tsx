@@ -9,11 +9,19 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import i18next from "i18next";
 import * as React from "react";
 import { initReactI18next } from "react-i18next";
 import { MemoryRouter } from "react-router-dom";
+import DataObservabilityApi from "../../../../App/FeatureSet/Dashboard/src/Components/DataObservability/DataObservabilityApi";
+import WatchedTablesCost from "../../../../App/FeatureSet/Dashboard/src/Components/DataObservability/WatchedTablesCost";
 import MonitorOverviewStatBar from "../../../../App/FeatureSet/Dashboard/src/Components/Monitor/Overview/MonitorOverviewStatBar";
 import MonitorUptimeHistoryCard from "../../../../App/FeatureSet/Dashboard/src/Components/Monitor/Overview/MonitorUptimeHistoryCard";
 import { MonitorOpenWorkSide } from "../../../../App/FeatureSet/Dashboard/src/Components/Monitor/Overview/MonitorOverviewTypes";
@@ -525,5 +533,51 @@ describe("a trace's time axis, and the label of a bar", () => {
 
     expect(read(bar)).toBe(label);
     expect(bar).toHaveAttribute("dir", "auto");
+  });
+});
+
+// What the tables of Data Observability cost, and the prices that make it.
+describe("the cost of the tables a project watches", () => {
+  test.each<[Language, string, string]>([
+    [
+      "en",
+      "Tables watched: 1,275, about $1,250 a month.",
+      "The first 25 tables are free, then $1 a table a month, and $0.50 above 5,000. Views are free.",
+    ],
+    [
+      "de",
+      "Überwachte Tabellen: 1.275, etwa 1.250 $ im Monat.",
+      "Die ersten 25 Tabellen sind kostenlos, danach 1 $ pro Tabelle im Monat und 0,50 $ ab 5.000. Views sind kostenlos.",
+    ],
+    [
+      "fa",
+      "جدول‌های پایش‌شده: ۱٬۲۷۵، حدود $۱٬۲۵۰ در ماه.",
+      "۲۵ جدول نخست رایگان است، سپس $۱ برای هر جدول در ماه و بالای ۵٬۰۰۰، $۰٫۵۰. نماها رایگان هستند.",
+    ],
+  ])("in %s", async (language: Language, cost: string, prices: string) => {
+    jest.spyOn(DataObservabilityApi, "getWatchedTables").mockResolvedValue({
+      isBilled: true,
+      isCharging: true,
+      tableCount: 1275,
+      monthlyCostInUSD: 1250,
+      pricing: {
+        includedTables: 25,
+        pricePerTableInUSD: 1,
+        volumePricePerTableInUSD: 0.5,
+        volumeThresholdInTables: 5000,
+      },
+      canAddTables: true,
+    });
+    await speak(language);
+
+    const { container } = render(<WatchedTablesCost />);
+
+    await waitFor(() => {
+      expect(container.querySelectorAll("p")).toHaveLength(2);
+    });
+
+    const [total, rate] = Array.from(container.querySelectorAll("p"));
+    expect(read(total!)).toBe(cost);
+    expect(read(rate!)).toBe(prices);
   });
 });
