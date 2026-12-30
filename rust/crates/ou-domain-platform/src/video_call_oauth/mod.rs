@@ -735,7 +735,8 @@ mod tests {
         let secrets: String = sqlx::query_scalar(r#"SELECT "secrets" FROM "VideoCallConnection""#)
             .fetch_one(&pool)
             .await?;
-        let secrets = ou_crypto::decrypt(&secrets, &state.config.encryption_secret)?;
+        let secrets = ou_crypto::decrypt_strict(&secrets, &state.config.encryption_secret)
+            .ok_or("not encrypted with this secret")?;
         let secrets: Value = serde_json::from_str(&secrets)?;
         assert_eq!(secrets["refreshToken"], "new");
         Ok(())

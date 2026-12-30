@@ -109,7 +109,7 @@ const detailBasePath: () => string = (): string => {
 
 const desktopMenu: () => Locator = (): Locator => {
   return ctx.page.locator(
-    "aside[role='navigation'][aria-label='Pages in this section']",
+    "[data-testid='side-menu'][aria-label='Pages in this section']",
   );
 };
 

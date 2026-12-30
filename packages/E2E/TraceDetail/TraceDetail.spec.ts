@@ -224,7 +224,7 @@ test.describe("header", () => {
       page.getByRole("navigation", { name: "Breadcrumb" }),
     ).toContainText(name);
     await expect(page).toHaveTitle(
-      new RegExp(`^OneUptime \\| Project - Traces - ${name.source}`),
+      new RegExp(`^${name.source} \\| Traces \\| OneUptime$`),
     );
 
     const chips: Locator = page.getByTestId("trace-service-chip");
@@ -971,9 +971,7 @@ test.describe("large and unusual traces", () => {
     );
     await expect(page.getByTestId("trace-signals")).toBeVisible();
     await expect(page.getByTestId("trace-waterfall")).toHaveCount(0);
-    await expect(page).toHaveTitle(
-      "OneUptime | Project - Traces - Trace Details",
-    );
+    await expect(page).toHaveTitle("Trace Details | Traces | OneUptime");
   });
 
   test("a failed span read shows the error and retries", async ({

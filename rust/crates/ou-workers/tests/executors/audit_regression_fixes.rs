@@ -10,7 +10,7 @@ use axum::routing::post;
 use axum::Router;
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_config::EnvSource;
-use ou_crypto::{decrypt_with_rotation, encrypt, legacy_hash_bare, ENCRYPTED_VALUE_PREFIX};
+use ou_crypto::{decrypt_strict, encrypt, legacy_hash_bare, ENCRYPTED_VALUE_PREFIX};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_workers::catalog::{
@@ -1635,7 +1635,7 @@ async fn presented_keys_protect_at_rest_encrypts_hashes_and_repairs_poisoned_has
         .await?;
     assert!(probe_key.starts_with(ENCRYPTED_VALUE_PREFIX));
     assert_eq!(
-        decrypt_with_rotation(&probe_key, secret, None)?,
+        decrypt_strict(&probe_key, secret).ok_or("not encrypted with this secret")?,
         "probe-plain-key"
     );
 
@@ -1647,7 +1647,10 @@ async fn presented_keys_protect_at_rest_encrypts_hashes_and_repairs_poisoned_has
     .fetch_one(&pool)
     .await?;
     assert!(ing_ct.starts_with(ENCRYPTED_VALUE_PREFIX));
-    assert_eq!(decrypt_with_rotation(&ing_ct, secret, None)?, ingest_plain);
+    assert_eq!(
+        decrypt_strict(&ing_ct, secret).ok_or("not encrypted with this secret")?,
+        ingest_plain
+    );
     assert_eq!(
         ing_hash.as_deref(),
         Some(legacy_hash_bare(&ingest_plain.to_lowercase(), secret).as_str())
@@ -1661,7 +1664,10 @@ async fn presented_keys_protect_at_rest_encrypts_hashes_and_repairs_poisoned_has
     .fetch_one(&pool)
     .await?;
     assert!(wf_ct.starts_with(ENCRYPTED_VALUE_PREFIX));
-    assert_eq!(decrypt_with_rotation(&wf_ct, secret, None)?, wf_plain);
+    assert_eq!(
+        decrypt_strict(&wf_ct, secret).ok_or("not encrypted with this secret")?,
+        wf_plain
+    );
     assert_eq!(
         wf_hash.as_deref(),
         Some(legacy_hash_bare(wf_plain, secret).as_str())

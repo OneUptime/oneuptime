@@ -665,13 +665,13 @@ Elke insert schrijft een part, en ClickHouse voegt parts op de achtergrond samen
 echo "SELECT database, table, partition, count() AS parts FROM system.parts WHERE active GROUP BY 1, 2, 3 ORDER BY parts DESC LIMIT 10;" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-OneUptime groepeert inserts van telemetrie al. Maak de batches groter en minder talrijk: verhoog `TELEMETRY_FANIN_MAX_WAIT_MS` en verlaag `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS` in `config.env`, en voer daarna `npm start` uit. Geef de server meer CPU als de merges nog steeds achterlopen.
+OneUptime groepeert inserts van telemetrie al. Maak de batches groter en minder talrijk: zet `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS=1` in `config.env`, en voer daarna `npm start` uit. De inserts lopen dan na elkaar, elk met wat er intussen is binnengekomen, en nieuwe telemetrie verschijnt een of twee seconden later. Geef de server meer CPU als de merges nog steeds achterlopen.
 @tab Kubernetes
 ```bash
 echo "SELECT database, table, partition, count() AS parts FROM system.parts WHERE active GROUP BY 1, 2, 3 ORDER BY parts DESC LIMIT 10;" | kubectl exec -i my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-OneUptime groepeert inserts van telemetrie al. Maak de batches groter en minder talrijk: verhoog `app.telemetryFanInMaxWaitMs` en verlaag `app.telemetryFanInMaxConcurrentInserts` (hetzelfde onder `worker` met `worker.enabled`). Geef ClickHouse meer CPU met `clickhouse.resources`. Voer daarna `helm upgrade` uit.
+OneUptime groepeert inserts van telemetrie al. Maak de batches groter en minder talrijk als maar één pod telemetrie aanneemt: zet `app.telemetryFanInMaxConcurrentInserts` op `1` (hetzelfde onder `worker` met `worker.enabled`). De inserts lopen dan na elkaar, elk met wat er intussen is binnengekomen, en nieuwe telemetrie verschijnt een of twee seconden later. Laat het bij meerdere van deze pods op `4` staan: ClickHouse voegt hun inserts zelf samen, en een lager getal kan juist meer parts opleveren. Geef ClickHouse meer CPU met `clickhouse.resources`. Voer daarna `helm upgrade` uit.
 :::
 
 ### ClickHouse-schijf

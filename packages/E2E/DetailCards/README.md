@@ -50,7 +50,8 @@ The suite (`DetailCards.spec.ts`) measures in Chromium what jsdom cannot:
 - the documentation and the demo are in the card's bordered ⋯ beside Edit,
   and open in a new tab; a reader who may not edit sees Edit locked;
 - while the record loads the card shows a skeleton of its rows and keeps its
-  height when they land; a failed read says why and Refresh? reads again.
+  height when they land, on a phone too; a failed read says why and Refresh?
+  reads again.
 
 `Fixture/Fixture.js` records every single read on
 `window.__fixture.itemRequests` and every read it does not model on

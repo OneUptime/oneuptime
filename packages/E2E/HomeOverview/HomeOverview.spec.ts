@@ -1961,6 +1961,32 @@ test.describe("an invited member's first steps", () => {
     });
   }
 
+  /*
+   * The dialog is a file of its own, which Home does not wait for (#22229):
+   * it opens as before, in the reader's language.
+   */
+  for (const [query, name, title] of [
+    ["lang=en", "en", "Send me a test page"],
+    ["lang=de", "de", "Mir eine Test-Alarmierung senden"],
+  ]) {
+    test(`in ${name}: a test page's dialog opens over the card, and says who it reaches`, async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      await openReady(page, `scenario=new&role=viewer&${query}`);
+
+      await expect(page.getByTestId("send-test-page-dialog")).toHaveCount(0);
+      await page.getByTestId("member-first-steps-test_page").click();
+
+      await expect(page.getByTestId("send-test-page-dialog")).toBeVisible();
+      await expect(
+        page.getByRole("dialog", { name: title as string }),
+      ).toContainText("maya@acme-commerce.example");
+      await screenshot(page, `home-member-first-steps-test-page-${name}`);
+    });
+  }
+
   test("Hide keeps it hidden for this person, and Show brings it back", async ({
     page,
   }: {

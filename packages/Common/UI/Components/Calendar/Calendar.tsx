@@ -189,6 +189,28 @@ export const getCalendarLocalizer: (
 };
 
 /*
+ * A block's hours, "9:00 AM – 5:00 PM": without an end where the block runs
+ * on past its column, and without a start where it began before it.
+ *
+ * A narrow day's column has no room for both on one line, and cut them to
+ * "9:00 AM – 5…". They go on to a second line there (Calendar.css, #22204),
+ * after the dash: each time is in one piece, and never breaks between "9:00"
+ * and "AM".
+ */
+const SPACES: RegExp = / /g;
+const NO_BREAK_SPACE: string = "\u00A0";
+
+const formatEventHours: (start: string, end: string) => string = (
+  start: string,
+  end: string,
+): string => {
+  const from: string = start.replace(SPACES, NO_BREAK_SPACE);
+  const until: string = end.replace(SPACES, NO_BREAK_SPACE);
+
+  return `${from}${from ? NO_BREAK_SPACE : " "}– ${until}`;
+};
+
+/*
  * The label for a block that starts in this column and runs past it.
  * react-big-calendar writes "7:26 PM –", implying it continues into the next
  * day. A block that ends at the midnight closing this column does not: the
@@ -208,10 +230,10 @@ const formatTimeRangeStart: (
 
   // Whole minutes, as on the grid: a hand-off a few seconds after midnight is still one at midnight.
   if (moment(range.end).isSame(followingMidnight, "minute")) {
-    return `${formatTime(range.start)} – ${formatTime(range.end)}`;
+    return formatEventHours(formatTime(range.start), formatTime(range.end));
   }
 
-  return `${formatTime(range.start)} – `;
+  return formatEventHours(formatTime(range.start), "");
 };
 
 /*
@@ -285,7 +307,16 @@ const getCalendarTimeFormats: (time: CalendarTimeWriter) => Formats = (
     timeGutterFormat: time,
     agendaTimeFormat: time,
     agendaTimeRangeFormat: between,
-    eventTimeRangeFormat: between,
+    eventTimeRangeFormat: (
+      range: DateRange,
+      culture?: Culture,
+      local?: DateLocalizer,
+    ): string => {
+      return formatEventHours(
+        time(range.start, culture, local),
+        time(range.end, culture, local),
+      );
+    },
     selectRangeFormat: between,
     eventTimeRangeStartFormat: (
       range: DateRange,
@@ -301,7 +332,7 @@ const getCalendarTimeFormats: (time: CalendarTimeWriter) => Formats = (
       culture?: Culture,
       local?: DateLocalizer,
     ): string => {
-      return ` – ${time(range.end, culture, local)}`;
+      return formatEventHours("", time(range.end, culture, local));
     },
   };
 };

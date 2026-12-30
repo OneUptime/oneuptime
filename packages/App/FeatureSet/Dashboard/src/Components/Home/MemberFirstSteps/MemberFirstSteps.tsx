@@ -16,7 +16,6 @@ import {
   UpcomingShiftSpan,
   buildUpcomingShiftSpans,
 } from "../../OnCallPolicy/CalendarFeed/UpcomingShiftSpans";
-import SendTestPageModal from "../../OnCallTestPage/SendTestPageModal";
 import useSetupChecklist, {
   SetupChecklistState,
 } from "../../UserSettings/SetupChecklist/useSetupChecklist";
@@ -54,7 +53,9 @@ import UserUtil from "Common/UI/Utils/User";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
   FunctionComponent,
+  lazy,
   ReactElement,
+  Suspense,
   useEffect,
   useMemo,
   useState,
@@ -76,6 +77,22 @@ import React, {
  */
 
 export const MEMBER_FIRST_STEPS_TEST_ID: string = "member-first-steps";
+
+/*
+ * The test page's dialog is a file of its own: with it come the words of
+ * every line of an on-call log, some 25 KB as a browser is sent them, which
+ * came with Home for everybody (#22229). The card asks for it as it draws,
+ * which it does for an invited member alone, so it is there when they press
+ * the tile.
+ */
+const loadSendTestPageModal: () => Promise<
+  typeof import("../../OnCallTestPage/SendTestPageModal")
+> = () => {
+  return import("../../OnCallTestPage/SendTestPageModal");
+};
+const SendTestPageModal: React.LazyExoticComponent<
+  typeof import("../../OnCallTestPage/SendTestPageModal").default
+> = lazy(loadSendTestPageModal);
 
 export interface ComponentProps {
   answer: WelcomeChecklistAnswer;
@@ -155,6 +172,12 @@ const MemberFirstStepsCard: FunctionComponent<CardProps> = (
       isCurrent = false;
     };
   }, [projectIdString]);
+
+  useEffect(() => {
+    loadSendTestPageModal().catch((): void => {
+      // Asked for again when the tile is pressed, which says when it cannot load.
+    });
+  }, []);
 
   const now: Date = OneUptimeDate.getCurrentDate();
 
@@ -462,17 +485,19 @@ const MemberFirstStepsCard: FunctionComponent<CardProps> = (
         )}
       </div>
       {isTestPageOpen ? (
-        <SendTestPageModal
-          target={{ kind: "self" }}
-          onClose={() => {
-            setIsTestPageOpen(false);
-          }}
-          onResult={(result: OnCallTestPageResult) => {
-            if (result.status === OnCallTestPageStatus.Acknowledged) {
-              setIsAcknowledgedHere(true);
-            }
-          }}
-        />
+        <Suspense fallback={<></>}>
+          <SendTestPageModal
+            target={{ kind: "self" }}
+            onClose={() => {
+              setIsTestPageOpen(false);
+            }}
+            onResult={(result: OnCallTestPageResult) => {
+              if (result.status === OnCallTestPageStatus.Acknowledged) {
+                setIsAcknowledgedHere(true);
+              }
+            }}
+          />
+        </Suspense>
       ) : (
         <></>
       )}

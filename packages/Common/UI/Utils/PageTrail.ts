@@ -26,6 +26,13 @@ let published: PublishedTrail | null = null;
 // The crumb every Dashboard trail starts with, which says nothing of the page.
 const PROJECT_CRUMB: string = "Project";
 
+export const isProjectCrumb: (link: Link, index: number) => boolean = (
+  link: Link,
+  index: number,
+): boolean => {
+  return index === 0 && link.title === PROJECT_CRUMB;
+};
+
 const PATH_SEPARATOR: string = " › ";
 
 const getCurrentPathname: () => string = (): string => {
@@ -76,7 +83,7 @@ export const getPageTrailName: (
 
   const titles: Array<string> = links
     .filter((link: Link, index: number): boolean => {
-      return !(index === 0 && link.title === PROJECT_CRUMB);
+      return !isProjectCrumb(link, index);
     })
     .filter((link: Link): boolean => {
       return !link.isRecordName;

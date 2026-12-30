@@ -783,7 +783,7 @@ describe("loading the trace", () => {
 
     async function expectTab(says: string): Promise<void> {
       await waitFor(() => {
-        expect(document.title).toBe(`OneUptime | Project - Traces - ${says}`);
+        expect(document.title).toBe(`${says} | Traces | OneUptime`);
       });
     }
 

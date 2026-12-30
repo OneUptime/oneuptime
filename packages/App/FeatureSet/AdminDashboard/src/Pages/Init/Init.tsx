@@ -1,7 +1,6 @@
 import PageMap from "../../Utils/PageMap";
 import RouteMap from "../../Utils/RouteMap";
 import Route from "Common/Types/API/Route";
-import { ServerSetupChecklistAnswer } from "Common/Types/ServerSetup/ServerSetupChecklist";
 import {
   ServerHealthFindingCounts,
   ServerSendingStatusAnswer,
@@ -11,7 +10,7 @@ import Page from "Common/UI/Components/Page/Page";
 import { BILLING_ENABLED } from "Common/UI/Config";
 import Navigation from "Common/UI/Utils/Navigation";
 import ServerSendingStatusLoader from "Common/UI/Utils/ServerSending";
-import ServerSetupChecklistLoader from "Common/UI/Utils/ServerSetupChecklist";
+import { isServerSetupOpen } from "Common/UI/Utils/ServerSetupChecklistRequest";
 import React, { FunctionComponent, ReactElement, useEffect } from "react";
 
 /*
@@ -24,13 +23,13 @@ import React, { FunctionComponent, ReactElement, useEffect } from "react";
  * or when neither can be read, Users, as before.
  */
 export const getInitialPage: (
-  answer: ServerSetupChecklistAnswer | null,
+  isSetupOpen: boolean,
   health?: ServerHealthFindingCounts | null | undefined,
 ) => PageMap = (
-  answer: ServerSetupChecklistAnswer | null,
+  isSetupOpen: boolean,
   health?: ServerHealthFindingCounts | null | undefined,
 ): PageMap => {
-  if (!BILLING_ENABLED && answer && answer.openRequired.length > 0) {
+  if (!BILLING_ENABLED && isSetupOpen) {
     return PageMap.SERVER_SETUP;
   }
 
@@ -45,12 +44,10 @@ const Init: FunctionComponent = (): ReactElement => {
   useEffect(() => {
     let isCurrent: boolean = true;
 
-    const answer: Promise<ServerSetupChecklistAnswer | null> = (
-      BILLING_ENABLED
-        ? Promise.resolve(null)
-        : ServerSetupChecklistLoader.load()
-    ).catch((): null => {
-      return null;
+    const isSetupOpen: Promise<boolean> = (
+      BILLING_ENABLED ? Promise.resolve(false) : isServerSetupOpen()
+    ).catch((): boolean => {
+      return false;
     });
 
     // The read every page's banner shares (#12790): no request of its own.
@@ -59,10 +56,10 @@ const Init: FunctionComponent = (): ReactElement => {
         return null;
       });
 
-    Promise.all([answer, status])
+    Promise.all([isSetupOpen, status])
       .then(
-        ([loaded, sending]: [
-          ServerSetupChecklistAnswer | null,
+        ([isOpen, sending]: [
+          boolean,
           ServerSendingStatusAnswer | null,
         ]): void => {
           if (!isCurrent) {
@@ -70,7 +67,7 @@ const Init: FunctionComponent = (): ReactElement => {
           }
 
           Navigation.navigate(
-            RouteMap[getInitialPage(loaded, sending?.health)] as Route,
+            RouteMap[getInitialPage(isOpen, sending?.health)] as Route,
             {
               forceNavigate: true,
             },

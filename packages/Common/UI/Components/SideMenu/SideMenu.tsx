@@ -128,6 +128,9 @@ export interface ComponentProps {
  */
 const ICONS_PADDING_CLASS_NAME: string = "p-1.5 [@media(pointer:coarse)]:p-1";
 
+// The menu beside the page, as a laptop draws it.
+export const SIDE_MENU_TEST_ID: string = "side-menu";
+
 type RenderFilterFunction = () => ReactElement | null;
 
 type MapSectionFunction = (
@@ -1241,7 +1244,7 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
 
   // Desktop view
   return (
-    <aside
+    <nav
       /*
        * w-56 rather than w-52. Page.tsx lays the menu out beside a
        * `flex-1 min-w-0` content column, so this class is the only thing
@@ -1269,8 +1272,8 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
           ? "max-md:hidden md:block w-14 flex-shrink-0 mb-10"
           : "max-md:hidden md:block w-56 lg:w-64 flex-shrink-0 mb-10"
       } transition-[width] duration-200 ease-in-out motion-reduce:transition-none [overflow-anchor:none] ${props.className || ""}`}
-      role="navigation"
       aria-label={menuName}
+      data-testid={SIDE_MENU_TEST_ID}
       data-collapsed={isCollapsed ? "true" : "false"}
     >
       {/*
@@ -1346,7 +1349,7 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
                */}
               {/*
                * The list keeps its tag; role="none" leaves the menu one
-               * landmark, the aside's, never an unnamed navigation in it.
+               * landmark, its own, never an unnamed navigation in it.
                */}
               <nav
                 role="none"
@@ -1385,7 +1388,7 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
           </div>
         </div>
       </div>
-    </aside>
+    </nav>
   );
 };
 

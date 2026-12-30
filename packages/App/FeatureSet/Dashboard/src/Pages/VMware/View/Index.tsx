@@ -1,6 +1,5 @@
 import PageComponentProps from "../../PageComponentProps";
 import TableSkeleton from "Common/UI/Components/Skeleton/TableSkeleton";
-import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import ObjectID from "Common/Types/ObjectID";
 import Navigation from "Common/UI/Utils/Navigation";
 import VMwareVCenter from "Common/Models/DatabaseModels/VMwareVCenter";
@@ -107,6 +106,7 @@ import {
   fetchVMwareVirtualMachinesByCpuReady,
   fetchVMwareVirtualMachinesThatMayNeedAttention,
   formatBytes,
+  formatPercent,
   displayNameForResource,
   hasFreshMetrics,
 } from "../Utils/VMwareResourceUtils";
@@ -246,15 +246,6 @@ interface InventorySummary {
   topVmsByCpuReady: Array<TopRow>;
   health: VCenterHealth;
 }
-
-const formatPercent: (value: number | null) => string = (
-  value: number | null,
-): string => {
-  if (value === null || !isFinite(value)) {
-    return EMPTY_VALUE_MARK;
-  }
-  return `${value.toFixed(1)}%`;
-};
 
 const TILE_WINDOW_MINUTES: number = 5;
 

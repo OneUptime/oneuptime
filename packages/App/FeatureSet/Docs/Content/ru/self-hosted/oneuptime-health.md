@@ -665,13 +665,13 @@ echo "KILL MUTATION WHERE database = '<database>' AND table = '<table>' AND muta
 echo "SELECT database, table, partition, count() AS parts FROM system.parts WHERE active GROUP BY 1, 2, 3 ORDER BY parts DESC LIMIT 10;" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-OneUptime уже объединяет вставки телеметрии в пакеты. Сделайте пакеты крупнее и реже: увеличьте `TELEMETRY_FANIN_MAX_WAIT_MS` и уменьшите `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS` в `config.env`, затем выполните `npm start`. Если слияния всё ещё отстают, дайте серверу больше CPU.
+OneUptime уже объединяет вставки телеметрии в пакеты. Сделайте пакеты крупнее и реже: задайте `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS=1` в `config.env`, затем выполните `npm start`. Тогда вставки идут одна за другой, каждая с тем, что пришло за это время, и новая телеметрия появляется на одну-две секунды позже. Если слияния всё ещё отстают, дайте серверу больше CPU.
 @tab Kubernetes
 ```bash
 echo "SELECT database, table, partition, count() AS parts FROM system.parts WHERE active GROUP BY 1, 2, 3 ORDER BY parts DESC LIMIT 10;" | kubectl exec -i my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-OneUptime уже объединяет вставки телеметрии в пакеты. Сделайте пакеты крупнее и реже: увеличьте `app.telemetryFanInMaxWaitMs` и уменьшите `app.telemetryFanInMaxConcurrentInserts` (то же самое в `worker` при `worker.enabled`). Дайте ClickHouse больше CPU через `clickhouse.resources`. Затем выполните `helm upgrade`.
+OneUptime уже объединяет вставки телеметрии в пакеты. Сделайте пакеты крупнее и реже, если телеметрию принимает только один под: задайте для `app.telemetryFanInMaxConcurrentInserts` значение `1` (то же самое в `worker` при `worker.enabled`). Тогда вставки идут одна за другой, каждая с тем, что пришло за это время, и новая телеметрия появляется на одну-две секунды позже. Если таких подов несколько, оставьте `4`: ClickHouse сам объединяет их вставки, а меньшее число может дать больше частей. Дайте ClickHouse больше CPU через `clickhouse.resources`. Затем выполните `helm upgrade`.
 :::
 
 ### Диск ClickHouse

@@ -15,7 +15,7 @@ import {
   translationKey,
   Translator,
 } from "../../Types/Translator";
-import { joinSentences } from "../../UI/Utils/SentenceSeparator";
+import { joinSentences } from "../SentenceSeparator";
 import { formatCompactDuration, formatMilliseconds } from "../Milliseconds";
 import escapeRegExp from "../RegExpEscape";
 import { DISCOVERY_SCAN_HOSTED_PROBE_REFUSAL } from "./DiscoveryScanRun";

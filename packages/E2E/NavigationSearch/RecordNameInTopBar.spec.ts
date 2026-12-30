@@ -646,7 +646,7 @@ test.describe("whose page it is, in the top bar", () => {
         const inTheTrail: Locator = page.getByTestId("breadcrumb-record-name");
 
         await expect(inTheTrail).toContainText(name);
-        await expect(page).toHaveTitle(name);
+        await expect(page).toHaveTitle(new RegExp(`^${name.source}`));
         await expectStartInSight(inTheTrail, drawn);
         await screenshot(page, `${what}-trail-${drawn}`);
 

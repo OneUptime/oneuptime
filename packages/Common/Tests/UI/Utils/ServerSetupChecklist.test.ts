@@ -8,8 +8,11 @@ import {
 } from "@jest/globals";
 import ServerSetupChecklistLoader, {
   sendServerTest,
-  SERVER_SETUP_CHECKLIST_ROUTE,
 } from "../../../UI/Utils/ServerSetupChecklist";
+import {
+  isServerSetupOpen,
+  SERVER_SETUP_CHECKLIST_ROUTE,
+} from "../../../UI/Utils/ServerSetupChecklistRequest";
 import ServerSendingStatusLoader from "../../../UI/Utils/ServerSending";
 import API from "../../../UI/Utils/API/API";
 import User from "../../../UI/Utils/User";
@@ -32,12 +35,16 @@ import {
  * THE SETUP CHECKLIST, AS A MASTER ADMIN'S PAGE READS IT (#6824).
  *
  * One request per page load serves every component that draws the
- * checklist - the Admin Dashboard's landing and Server setup page, the
- * Dashboard's card - and only a master admin's page asks. A read that fails
- * draws nothing and is asked again. A choice or a hide answers the
- * checklist as it now stands, which every component then reads. A test
- * send goes to the Notification service, and makes the checklist and the
- * banner read again: how it went changes what they say.
+ * checklist - the Admin Dashboard's Server setup page, the Dashboard's
+ * card - and only a master admin's page asks. A read that fails draws
+ * nothing and is asked again. A choice or a hide answers the checklist as
+ * it now stands, which every component then reads. A test send goes to the
+ * Notification service, and makes the checklist and the banner read again:
+ * how it went changes what they say.
+ *
+ * The page /admin lands on asks the same server one thing, whether a
+ * required check is still open, and reads it from the answer without the
+ * checks (#22229).
  */
 
 const ANSWER: JSONObject = {
@@ -120,6 +127,76 @@ describe("loading the checklist", () => {
     await ServerSetupChecklistLoader.load();
 
     expect(fetch).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("whether a required check is still open, for the page /admin lands on (#22229)", () => {
+  // The server's answer, which names the required checks still open.
+  function answers(openRequired: unknown): void {
+    fetch.mockResolvedValue(
+      ok({ ...ANSWER, openRequired: openRequired } as JSONObject) as never,
+    );
+  }
+
+  test("reads what the server says of it, at the checklist's address", async () => {
+    answers(["email", "signups"]);
+    expect(await isServerSetupOpen()).toBe(true);
+    expect(String((fetch.mock.calls[0]![0] as { url: unknown }).url)).toContain(
+      SERVER_SETUP_CHECKLIST_ROUTE,
+    );
+
+    answers([]);
+    expect(await isServerSetupOpen()).toBe(false);
+  });
+
+  test("is no for an answer that does not say, a refusal and a lost connection", async () => {
+    answers(undefined);
+    expect(await isServerSetupOpen()).toBe(false);
+
+    // A list and nothing else: a count, or a page's text, opens nothing.
+    answers("email");
+    expect(await isServerSetupOpen()).toBe(false);
+
+    fetch.mockResolvedValue(
+      new HTTPErrorResponse(403, { message: "Forbidden" }, {}) as never,
+    );
+    expect(await isServerSetupOpen()).toBe(false);
+
+    fetch.mockRejectedValue(new Error("offline") as never);
+    expect(await isServerSetupOpen()).toBe(false);
+  });
+
+  test("is no, unasked, for anybody but a master admin", async () => {
+    jest.spyOn(User, "isMasterAdmin").mockReturnValue(false);
+    answers(["email"]);
+
+    expect(await isServerSetupOpen()).toBe(false);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  test("agrees with the checklist the Server setup page draws", async () => {
+    for (const [status, openRequired] of [
+      ["untested", ["email"]],
+      ["done", []],
+    ] as Array<[string, Array<string>]>) {
+      fetch.mockResolvedValue(
+        ok({
+          checks: [
+            { id: "email", status: status, tests: ["email"] },
+            { id: "https", status: "done" },
+            { id: "signups", status: "done" },
+          ],
+          openRequired: openRequired,
+          isHiddenForReader: false,
+        }) as never,
+      );
+      ServerSetupChecklistLoader.clear();
+
+      expect((await ServerSetupChecklistLoader.load())?.openRequired).toEqual(
+        openRequired,
+      );
+      expect(await isServerSetupOpen()).toBe(openRequired.length > 0);
+    }
   });
 });
 

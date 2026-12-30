@@ -369,7 +369,7 @@ describe.each(
     await renderPage(kind);
 
     expect(document.title).toBe(
-      `OneUptime | Project - ${kind.list} - ${kind.number} ${TITLE} - Owners`,
+      `${kind.number} ${TITLE} | Owners | ${kind.list} | OneUptime`,
     );
   });
 });
@@ -405,7 +405,7 @@ describe("the project's own numbering", () => {
       "#18",
     );
     expect(document.title).toBe(
-      `OneUptime | Project - Incidents - #18 ${TITLE} - Owners`,
+      `#18 ${TITLE} | Owners | Incidents | OneUptime`,
     );
   });
 
@@ -425,7 +425,7 @@ describe("the project's own numbering", () => {
 
     expect(first).toEqual({
       heading: `INC-17 ${TITLE}`,
-      tab: `OneUptime | Project - Incidents - INC-17 ${TITLE} - Owners`,
+      tab: `INC-17 ${TITLE} | Owners | Incidents | OneUptime`,
     });
     expect(textOf(heading())).toBe(`INC-18 ${TITLE}`);
     expect(document.title).not.toBe(first.tab);
@@ -445,9 +445,7 @@ describe("a record with no number reads as it always did", () => {
     ).toBeNull();
     expect(screen.queryByTestId("breadcrumb-record-number")).toBeNull();
     expect(trailText()).toEqual(["Project", "Incidents", TITLE, "Owners"]);
-    expect(document.title).toBe(
-      `OneUptime | Project - Incidents - ${TITLE} - Owners`,
-    );
+    expect(document.title).toBe(`${TITLE} | Owners | Incidents | OneUptime`);
   });
 
   test("a model that does not number its records asks for no number", async () => {
@@ -759,7 +757,7 @@ describe("in another language", () => {
       "Besitzer",
     ]);
     expect(document.title).toBe(
-      `OneUptime | Projekt - Vorfälle - INC-18 ${TITLE} - Besitzer`,
+      `INC-18 ${TITLE} | Besitzer | Vorfälle | OneUptime`,
     );
   });
 
@@ -807,7 +805,7 @@ describe("until the record is read, and when it cannot be", () => {
     expect(screen.queryByRole("heading", { level: 1 })).toBeNull();
     expect(screen.queryByTestId("breadcrumb-record-number")).toBeNull();
     expect(document.title).toBe(
-      "OneUptime | Project - Incidents - View Incident - Owners",
+      "Owners | View Incident | Incidents | OneUptime",
     );
   });
 
@@ -828,7 +826,7 @@ describe("until the record is read, and when it cannot be", () => {
     expect(getItemMock).toHaveBeenCalledTimes(2);
     expect(heading()).toHaveTextContent("INC-18 Checkout is down");
     expect(document.title).toBe(
-      "OneUptime | Project - Incidents - INC-18 Checkout is down - Owners",
+      "INC-18 Checkout is down | Owners | Incidents | OneUptime",
     );
   });
 

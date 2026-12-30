@@ -126,8 +126,8 @@ const PerformanceSettings: SettingGroupDefinition = {
         value: "5000",
         comment: [
           "Longest a buffered row waits (in ms) before its table is flushed anyway.",
-          "Rows go sooner once four fifths of TELEMETRY_CONCURRENCY in submissions",
-          "wait on them, so a busy ingest worker's jobs do not wait this long.",
+          "They go sooner as a rule, as soon as ClickHouse has answered the inserts",
+          "before them, so a longer wait does not make the inserts larger.",
         ],
       },
     },

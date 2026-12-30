@@ -2218,6 +2218,7 @@ describe("OpenStack's load balancers, floating IPs, pools and shares, in Persian
     `${LOAD_BALANCER_WITH_HAMZA}|${DISTRIBUTOR}`,
     "g",
   );
+  const A_DISTRIBUTOR: RegExp = /\bdistributors?\b/i;
 
   /*
    * What a docs page says for a load balancer outside fenced code that the
@@ -2233,7 +2234,7 @@ describe("OpenStack's load balancers, floating IPs, pools and shares, in Persian
 
     return proseLinesOf(markdown).flatMap(
       ([line, text]: [number, string]): Array<string> => {
-        const namesADistributor: boolean = /\bdistributors?\b/i.test(
+        const namesADistributor: boolean = A_DISTRIBUTOR.test(
           englishLines[line - 1] ?? "",
         );
 

@@ -236,25 +236,28 @@ describe("the heading over a site's thirty days", () => {
     ["de", "Tägliche Verfügbarkeit — letzte 30 Tage"],
     ["it", "Tempo di attività giornaliero — ultimi 30 giorni"],
     ["fa", "زمان کارکرد روزانه — ۳۰ روز گذشته"],
-  ])("%s reads %s, and so does its (i)", async (language: string, heading) => {
-    await inLanguage(language);
-    await draw(<NetworkSiteStatusTimelinePage {...PAGE_PROPS} />);
+  ])(
+    "%s reads %s, and so does its (i)",
+    async (language: string, heading: string) => {
+      await inLanguage(language);
+      await draw(<NetworkSiteStatusTimelinePage {...PAGE_PROPS} />);
 
-    // The page holds a number to the word after it with a no-break space.
-    const said: (text: string | null) => string = (
-      text: string | null,
-    ): string => {
-      return (text || "").replace(/\u00A0/g, " ");
-    };
-    const strip: HTMLElement = screen.getByTestId("site-daily-uptime-strip");
+      // The page holds a number to the word after it with a no-break space.
+      const said: (text: string | null) => string = (
+        text: string | null,
+      ): string => {
+        return (text || "").replace(/\u00A0/g, " ");
+      };
+      const strip: HTMLElement = screen.getByTestId("site-daily-uptime-strip");
 
-    expect(said(strip.parentElement!.textContent)).toContain(heading);
-    expect(
-      screen.getAllByRole("button").filter((button: HTMLElement): boolean => {
-        return said(button.getAttribute("aria-label")).includes(heading);
-      }),
-    ).toHaveLength(1);
-  });
+      expect(said(strip.parentElement!.textContent)).toContain(heading);
+      expect(
+        screen.getAllByRole("button").filter((button: HTMLElement): boolean => {
+          return said(button.getAttribute("aria-label")).includes(heading);
+        }),
+      ).toHaveLength(1);
+    },
+  );
 });
 
 describe("the tiles above a list", () => {
@@ -330,23 +333,28 @@ describe("the line beside the map's health filter", () => {
     ["en", ["Showing 5 of 120:"]],
     ["de", ["5 von 120"]],
     ["fa", ["۵", "۱۲۰"]],
-  ])("%s says how many of how many: %s", async (language: string, expected) => {
-    await inLanguage(language);
-    window.history.replaceState(null, "", "/dashboard/x/network-sites/map");
-    await draw(<NetworkSiteMap {...PAGE_PROPS} />);
+  ])(
+    "%s says how many of how many: %s",
+    async (language: string, expected: Array<string>) => {
+      await inLanguage(language);
+      window.history.replaceState(null, "", "/dashboard/x/network-sites/map");
+      await draw(<NetworkSiteMap {...PAGE_PROPS} />);
 
-    fireEvent.click(screen.getByTestId("network-map-health-filter-attention"));
+      fireEvent.click(
+        screen.getByTestId("network-map-health-filter-attention"),
+      );
 
-    const line: string =
-      screen.getByTestId("network-map-health-filter-hint").textContent || "";
+      const line: string =
+        screen.getByTestId("network-map-health-filter-hint").textContent || "";
 
-    for (const said of expected) {
-      expect(line).toContain(said);
-    }
+      for (const said of expected) {
+        expect(line).toContain(said);
+      }
 
-    if (language === "fa") {
-      // Not one letter or digit of the English line.
-      expect(line).not.toMatch(/[0-9A-Za-z]/);
-    }
-  });
+      if (language === "fa") {
+        // Not one letter or digit of the English line.
+        expect(line).not.toMatch(/[0-9A-Za-z]/);
+      }
+    },
+  );
 });

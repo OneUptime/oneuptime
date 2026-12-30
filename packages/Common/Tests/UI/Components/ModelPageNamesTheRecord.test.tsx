@@ -249,7 +249,7 @@ describe("the browser tab says which record it is", () => {
     await renderPageAt(CRITERIA_PAGE, criteriaTrail());
 
     expect(document.title).toBe(
-      "OneUptime | Project - Monitors - Website: acme.com - Criteria",
+      "Website: acme.com | Criteria | Monitors | OneUptime",
     );
   });
 
@@ -262,10 +262,8 @@ describe("the browser tab says which record it is", () => {
     getItemMock.mockResolvedValue(monitorNamed("API: payments"));
     await renderPageAt(MONITOR_PAGE, monitorTrail());
 
-    expect(first).toBe("OneUptime | Project - Monitors - Website: acme.com");
-    expect(document.title).toBe(
-      "OneUptime | Project - Monitors - API: payments",
-    );
+    expect(first).toBe("Website: acme.com | Monitors | OneUptime");
+    expect(document.title).toBe("API: payments | Monitors | OneUptime");
   });
 });
 
@@ -297,9 +295,7 @@ describe("a record's name is drawn as typed", () => {
       "Monitors",
       "Kriterien",
     ]);
-    expect(document.title).toBe(
-      "OneUptime | Projekt - Monitore - Monitors - Kriterien",
-    );
+    expect(document.title).toBe("Monitors | Kriterien | Monitore | OneUptime");
   });
 });
 
@@ -322,7 +318,7 @@ describe("until the name is known, the trail says what it always said", () => {
     await renderPageAt(CRITERIA_PAGE, criteriaTrail());
 
     expect(document.title).toBe(
-      "OneUptime | Project - Monitors - View Monitor - Criteria",
+      "Criteria | View Monitor | Monitors | OneUptime",
     );
   });
 

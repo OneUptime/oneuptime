@@ -1,4 +1,4 @@
-import React, { useEffect } from "react";
+import React, { useEffect, useState } from "react";
 import { View } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { StatusBar } from "expo-status-bar";
@@ -34,6 +34,7 @@ function onAnyTouch(): void {
 
 function AppContent(): React.JSX.Element {
   const { theme } = useTheme();
+  const [isOpen, setIsOpen] = useState<boolean>(false);
 
   return (
     <View
@@ -51,8 +52,8 @@ function AppContent(): React.JSX.Element {
        * moves the header that opened it.
        */}
       <ProjectSwitcherHost>
-        <OfflineBanner>
-          <RootNavigator />
+        <OfflineBanner isOpen={isOpen}>
+          <RootNavigator onOpenChange={setIsOpen} />
         </OfflineBanner>
       </ProjectSwitcherHost>
     </View>

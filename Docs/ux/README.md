@@ -249,6 +249,13 @@ The top bar is on every page, so it says only what a person has to know wherever
 - **Every page has a breadcrumb trail.** The trail says where a page is and is the way back up. A new
   routed page gets one. Enforced by
   [EveryPageHasATrail](../../packages/Common/Tests/App/Dashboard/EveryPageHasATrail.test.tsx).
+- **A browser tab begins with what is open.** A row of tabs shows the first word or two of each, and every
+  one began "OneUptime | Project - …", so open pages could not be told apart. A tab says the record by
+  its name, or the page where there is no record, then the rest of the trail from its end back, the
+  project by its name and the product last: "INC-18 Checkout is slow | Owners | Incidents | Payments |
+  OneUptime". `Page` says it from the trail (`DocumentTitle`), so a page does nothing for it. A status
+  page's tab begins with the status page's own name, which is what its visitors look for. Enforced by
+  [DocumentTitle](../../packages/Common/Tests/UI/Utils/DocumentTitle.test.tsx).
 - **Search (Cmd/Ctrl+K) finds every page a menu links to,** by the menu's name for it, and says where
   it lives the way the menu does. Add a new page to `PageSearchIndex.ts`. Enforced by
   [PageSearchIndexCoversMenus](../../packages/Common/Tests/App/Dashboard/PageSearchIndexCoversMenus.test.tsx).
@@ -1267,8 +1274,10 @@ what was further down.
   port or a Kubernetes quantity ("500m") is drawn as written. A figure a helper wrote in English
   ("2.5k", "3.5 TiB") is put in the reader's language with `writeFigureInLanguage`, its scale letter
   and unit kept. Checked on the Host and Kubernetes pages, on a database's Runtime charts, on the
-  Storage Arrays pages (a volume read "۳٫۵ TiB" on a dashboard and "3.5 TiB" on its page, #8272) and
-  on a status page's uptime ("99.95٪ زمان کارکرد", #8292). The telemetry helpers (`formatCompact`,
+  Storage Arrays pages (a volume read "۳٫۵ TiB" on a dashboard and "3.5 TiB" on its page, #8272),
+  on a status page's uptime ("99.95٪ زمان کارکرد", #8292), and on the other infrastructure products'
+  pages, their maps and the network's traffic, links and transceivers, where a German page said
+  "24.0 MB" and "12.3 Mbps" (#22160). The telemetry helpers (`formatCompact`,
   `formatPercent`, `formatBytes`) take the reader's translator, and every Overview tile passes it: a
   service's, a function's, a site's and a cloud app's Requests, Error rate and Memory read "1.2k" in
   Latin digits beside a p95 tile in Persian (#8481). A figure's unit word is the reader's too: a
@@ -1281,6 +1290,8 @@ what was further down.
   [StorageArrayPageFiguresInReadersLanguage](../../packages/Common/Tests/App/Dashboard/StorageArrayPageFiguresInReadersLanguage.test.ts),
   [TelemetryOverviewTileFiguresInReadersLanguage](../../packages/Common/Tests/App/Dashboard/TelemetryOverviewTileFiguresInReadersLanguage.test.tsx),
   [EngineMetricTileUnitsInReadersLanguage](../../packages/Common/Tests/App/Dashboard/EngineMetricTileUnitsInReadersLanguage.test.ts),
+  [ProductFiguresInThePagesLanguage](../../packages/Common/Tests/App/Dashboard/ProductFiguresInThePagesLanguage.test.ts),
+  [ProductFiguresOnTheirPages](../../packages/Common/Tests/App/Dashboard/ProductFiguresOnTheirPages.test.tsx),
   [StatusPageUptimeFiguresInLanguage](../../packages/Common/Tests/App/StatusPage/StatusPageUptimeFiguresInLanguage.test.ts)
   and
   [UptimeDaySummaryFigure](../../packages/Common/Tests/UI/Components/Graphs/UptimeDaySummaryFigure.test.tsx).

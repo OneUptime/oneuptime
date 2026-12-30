@@ -25,7 +25,7 @@ const ENGLISH: Translator = createTranslator(undefined, "en");
 
 describe("formatTrafficBytes", () => {
   test.each([
-    [0, "0 B"],
+    [0, "0\u00A0B"],
     [999, "999\u00A0B"],
     [1000, "1.00\u00A0kB"],
     [1234, "1.23\u00A0kB"],
@@ -42,9 +42,9 @@ describe("formatTrafficBytes", () => {
   });
 
   test.each([
-    [-5, "0 B"],
-    [Number.NaN, "0 B"],
-    [Number.POSITIVE_INFINITY, "0 B"],
+    [-5, "0\u00A0B"],
+    [Number.NaN, "0\u00A0B"],
+    [Number.POSITIVE_INFINITY, "0\u00A0B"],
   ])("%d is no traffic", (octets: number, text: string) => {
     expect(formatTrafficBytes(octets)).toBe(text);
   });
@@ -64,7 +64,7 @@ describe("formatBitsPerSecond and getBitsPerSecond", () => {
   });
 
   test.each([
-    [0, "0 bps"],
+    [0, "0\u00A0bps"],
     [133.33, "133\u00A0bps"],
     [1000, "1.00\u00A0kbps"],
     [500_000, "500\u00A0kbps"],

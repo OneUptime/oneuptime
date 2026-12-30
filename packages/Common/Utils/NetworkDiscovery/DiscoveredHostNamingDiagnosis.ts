@@ -7,7 +7,7 @@ import {
 } from "../../Types/NetworkDevice/DiscoveredHostNamingStatus";
 import { DeviceNameSource } from "../../Types/NetworkDevice/DeviceNameSource";
 import { translationKey, Translator } from "../../Types/Translator";
-import { joinSentences } from "../../UI/Utils/SentenceSeparator";
+import { joinSentences } from "../SentenceSeparator";
 import {
   chooseDeviceName,
   normalizeSystemName,

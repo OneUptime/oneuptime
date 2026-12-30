@@ -11,7 +11,7 @@ use axum::{
 use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt as _;
 use ou_cache::LocalCacheBackend;
-use ou_crypto::{decrypt, encrypt};
+use ou_crypto::{decrypt_strict, encrypt};
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::props::InteractionProps;
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
@@ -565,7 +565,10 @@ async fn an_mcp_server_saved_through_the_api_signs_in_with_its_own_token() -> Te
         .as_str()
         .ok_or("the header is kept by its name")?;
     assert!(!value.contains(&token), "{stored}");
-    assert_eq!(decrypt(value, ENCRYPTION_SECRET)?, token);
+    assert_eq!(
+        decrypt_strict(value, ENCRYPTION_SECRET).ok_or("not encrypted with this secret")?,
+        token
+    );
     // A server whose headers were saved before they were kept encrypted signs in with them.
     let legacy = Uuid::new_v4();
     sqlx::query(

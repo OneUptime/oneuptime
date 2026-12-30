@@ -127,7 +127,7 @@ async fn a_backup_holds_postgresql_clickhouse_and_a_manifest_that_says_so() -> T
     assert_eq!(clickhouse["fileCount"], json!(2));
     // What was encrypted here can be told apart from what another installation encrypted.
     let check = manifest["encryptionCheck"].as_str().ok_or("a check")?;
-    assert!(ou_crypto::decrypt(check, "acme's secret").is_ok());
+    assert!(ou_crypto::decrypt_strict(check, "acme's secret").is_some());
 
     // ClickHouse wrote it itself, on every node, without the addresses and users Security
     // Events keeps apart.

@@ -25,6 +25,7 @@ import {
 } from "../../Utils/RecordOwnershipRead";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Label from "../../../Models/DatabaseModels/Label";
+import DatabaseProperty from "../../../Types/Database/DatabaseProperty";
 import Link from "../../../Types/Link";
 import ObjectID from "../../../Types/ObjectID";
 import { JSONObject } from "../../../Types/JSON";
@@ -262,7 +263,12 @@ const ModelPage: <TBaseModel extends BaseModel>(
             columnValue || ((item as any)[labelsColumn] as Array<Label>) || [];
         }
 
-        const recordName: unknown = (item as any)[props.modelNameField];
+        // A name can be a typed value: a user goes by their Email.
+        const nameValue: unknown = (item as any)[props.modelNameField];
+        const recordName: unknown =
+          nameValue instanceof DatabaseProperty
+            ? nameValue.toString()
+            : nameValue;
 
         header = {
           ...header,

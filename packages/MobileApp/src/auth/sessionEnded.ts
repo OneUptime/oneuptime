@@ -48,6 +48,29 @@ export const SESSION_ENDED_NOTICES: Readonly<Record<SessionEndReason, string>> =
     inactive: "You were signed out after a while without use.",
   };
 
+/*
+ * What the sign-in screen says of a session the server ended: why, when the
+ * server said why, and how many changes made offline were lost with it - an
+ * acknowledgement among them must not go without a word. Null when there is
+ * nothing to say.
+ */
+export function getSessionEndedNotice(
+  reason: SessionEndReason | null,
+  unsentChanges: number,
+): string | null {
+  const why: string | null = reason ? SESSION_ENDED_NOTICES[reason] : null;
+
+  if (!unsentChanges) {
+    return why;
+  }
+
+  const changes: string = `${unsentChanges} ${unsentChanges === 1 ? "change" : "changes"}`;
+
+  return why
+    ? `${why} ${changes} could not be sent.`
+    : `You were signed out before ${changes} could be sent.`;
+}
+
 // The reason a refusal's message says a session ended for, or null for any other message.
 export function getSessionEndReason(message: unknown): SessionEndReason | null {
   for (const reason of SESSION_END_REASONS) {
