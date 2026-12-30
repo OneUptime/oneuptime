@@ -1227,7 +1227,7 @@ const AIInsightsPage: FunctionComponent<AIInsightsPageProps> = (
             aria-label={
               translator.translateText("Bulk insight actions") as string
             }
-            className="sticky top-2 z-20 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2.5 shadow-sm"
+            className="sticky top-[calc(var(--app-header-height,0px)+0.5rem)] z-20 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2.5 shadow-sm"
           >
             <div className="flex items-center gap-2 text-sm font-medium text-gray-900">
               {isBulkWorking && bulkProgress ? (

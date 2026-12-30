@@ -18,7 +18,7 @@ export interface ComponentProps {
  * while an answer is being written, and once it came in until it is read -
  * under side panels and dialogs, where nothing else of the app floats: the
  * bottom corner the new version notice leaves free, and on a phone, where
- * that notice spans the whole foot of the screen, just under the header.
+ * that notice spans the whole foot of the screen, just under the top bar.
  */
 const AskAiResumeButton: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
@@ -31,7 +31,7 @@ const AskAiResumeButton: FunctionComponent<ComponentProps> = (
   return (
     <div
       data-testid="ask-ai-resume"
-      className="ou-ai-rise fixed end-4 top-20 z-[25] flex items-center gap-0.5 rounded-full bg-white p-1 shadow-lg ring-1 ring-black/5 print:hidden sm:bottom-6 sm:end-6 sm:top-auto"
+      className="ou-ai-rise fixed end-4 top-[calc(var(--app-header-height,0px)+0.5rem)] z-[25] flex items-center gap-0.5 rounded-full bg-white p-1 shadow-lg ring-1 ring-black/5 print:hidden sm:bottom-6 sm:end-6 sm:top-auto"
     >
       <button
         type="button"

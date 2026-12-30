@@ -199,6 +199,13 @@ export const SIDE_MENU_BOTTOM_GAP_IN_PX: number = 24;
 export const SIDE_MENU_MIN_HEIGHT_IN_PX: number = 240;
 
 /*
+ * The window under what covers its top (PageTop), less the same gap above the
+ * card and below it: as tall as the card may be once it sticks there.
+ */
+export const SIDE_MENU_ROOM_IN_WINDOW: string =
+  "calc(100vh - var(--app-header-height, 0px) - 3rem)";
+
+/*
  * How tall the menu's card may be to end above the window's bottom edge:
  * the window under the card's top, less the gap.
  *
@@ -229,7 +236,12 @@ export function fitSideMenuCard(card: HTMLElement | null): void {
     cardTop: card.getBoundingClientRect().top,
     windowHeight: window.innerHeight,
   });
-  const maxHeight: string = `${height}px`;
+  /*
+   * And never more than fits under what covers the top of the window: the
+   * slim bar of an incident's page moves a card that sticks there down
+   * without a scroll that would have it fitted again.
+   */
+  const maxHeight: string = `max(${SIDE_MENU_MIN_HEIGHT_IN_PX}px, min(${height}px, ${SIDE_MENU_ROOM_IN_WINDOW}))`;
 
   if (card.style.maxHeight !== maxHeight) {
     card.style.maxHeight = maxHeight;

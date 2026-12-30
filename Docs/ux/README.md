@@ -243,6 +243,16 @@ The top bar is on every page, so it says only what a person has to know wherever
   an incident's name had to be said a second time in the card under it (#22021). Enforced by
   [RecordNameStaysInSight](../../packages/Common/Tests/App/Dashboard/RecordNameStaysInSight.test.tsx) and
   [ExceptionPagesSayWhichOne](../../packages/Common/Tests/App/Dashboard/ExceptionPagesSayWhichOne.test.tsx).
+- **What stays in sight stays under it.** A panel or a strip that sticks while its page scrolls starts
+  below the top bar, and below the slim bar with an incident's buttons when that is there, from
+  `--app-header-height`, which follows both as they grow, come and go. Stuck to the window's own top,
+  the buttons for the insights a person had ticked went behind the bar altogether, and the preview of a
+  status page lost its upper part (#22181). A panel beside the page is no taller than the room under the
+  bar and scrolls inside itself, since what is past the window's edge cannot be reached: it takes
+  `PANEL_BESIDE_PAGE_FROM_LG_CLASS_NAME` from `Common/UI/Utils/PageTop`. A place a button or a link goes
+  to lands under the bar as well. Enforced by
+  [StaysUnderTheTopBarGuard](../../packages/Common/Tests/UI/StaysUnderTheTopBarGuard.test.ts) and, page
+  by page, [StickyPanels](../../packages/E2E/NavigationSearch/StickyPanels.spec.ts).
 
 ### Finding a page
 
@@ -640,7 +650,10 @@ work out, starts from a default for everything else, and folds what most people 
 - **Show more and Show less say which way they are,** from the fold's state, and stay on screen both
   ways. Enforced by
   [DisclosureTogglesGuard](../../packages/Common/Tests/UI/DisclosureTogglesGuard.test.ts).
-- **A fold never cuts off what it holds.** No fixed height cap on an open fold. Enforced by
+- **A fold never cuts off what it holds, and keeps it to itself while folded.** No fixed height cap
+  on an open fold. A folded one says `relative max-h-0 invisible`: the keyboard does not walk through
+  fields nobody sees, and what they place absolutely does not stretch the page, as a status page's
+  branding did, which ended on an empty screen. Enforced by
   [FoldHeightCapGuard](../../packages/Common/Tests/UI/Components/FoldHeightCapGuard.test.ts).
 - **A folded line never cuts off the choice it names.** Folded on a type it holds, More monitor types
   names it after its words: "More monitor types · Selected: Kubernetes". The choice goes on the

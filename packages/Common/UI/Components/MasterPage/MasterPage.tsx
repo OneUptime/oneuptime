@@ -2,6 +2,7 @@ import PageError from "../Error/PageError";
 import PageSkeleton from "../Page/PageSkeleton";
 import OfflineScreen from "../Offline/OfflineScreen";
 import TopSection from "../TopSection/TopSection";
+import { measurePageTop, PageTopPart } from "../../Utils/PageTop";
 import { Translator } from "../../Utils/TranslateTemplate";
 import useBrowserOffline, {
   BrowserOffline,
@@ -89,54 +90,15 @@ const MasterPage: FunctionComponent<ComponentProps> = (
    * that sticks underneath it (the side menu, for example) can offset itself by
    * the real header instead of guessing and ending up tucked behind it. The
    * height is not a constant — it changes when the navbar is hidden, when the
-   * header wraps on narrow viewports and when top alerts appear — so keep it in
-   * sync rather than measuring once.
+   * header wraps on narrow viewports and when top alerts appear — so it is kept
+   * in sync rather than measured once (PageTop).
    */
   React.useLayoutEffect(() => {
-    const setHeaderHeight: (height: number) => void = (
-      height: number,
-    ): void => {
-      document.documentElement.style.setProperty(
-        "--app-header-height",
-        `${height}px`,
-      );
-    };
-
-    const element: HTMLDivElement | null = topSectionRef.current;
-
-    if (!element || props.makeTopSectionUnstick) {
-      // Nothing is overlaying the content, so no offset is needed.
-      setHeaderHeight(0);
-      return undefined;
-    }
-
-    const measure: () => void = (): void => {
-      setHeaderHeight(element.offsetHeight);
-    };
-
-    measure();
-
-    /*
-     * ResizeObserver is missing in jsdom and in older browsers, so fall back to
-     * resize events there — less precise, but the header only really changes
-     * height when the viewport does.
-     */
-    if (typeof ResizeObserver === "undefined") {
-      window.addEventListener("resize", measure);
-
-      return () => {
-        window.removeEventListener("resize", measure);
-        document.documentElement.style.removeProperty("--app-header-height");
-      };
-    }
-
-    const observer: ResizeObserver = new ResizeObserver(measure);
-    observer.observe(element);
-
-    return () => {
-      observer.disconnect();
-      document.documentElement.style.removeProperty("--app-header-height");
-    };
+    return measurePageTop(
+      PageTopPart.TopBar,
+      // One that scrolls away overlays no content, so no offset is needed.
+      props.makeTopSectionUnstick ? null : topSectionRef.current,
+    );
   }, [
     props.makeTopSectionUnstick,
     props.hideHeader,
