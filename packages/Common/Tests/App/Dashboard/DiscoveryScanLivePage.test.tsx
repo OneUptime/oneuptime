@@ -337,7 +337,7 @@ describe("Discovery page live progress wiring", () => {
     expect(
       screen.queryByRole("button", { name: "Review Results" }),
     ).not.toBeInTheDocument();
-    expect(screen.queryByText(/10 of 15360 hosts/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/10 of 15,360 hosts/)).not.toBeInTheDocument();
   });
 
   test("a claimed recurring scan hides the previous run's results until a new report arrives", async () => {
@@ -355,7 +355,7 @@ describe("Discovery page live progress wiring", () => {
     expect(
       screen.queryByRole("button", { name: "Review Results" }),
     ).not.toBeInTheDocument();
-    expect(screen.queryByText(/10 of 15360 hosts/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/10 of 15,360 hosts/)).not.toBeInTheDocument();
     await poll();
     expect(
       screen.getByRole("button", { name: "Review Results" }),
@@ -414,7 +414,7 @@ describe("Discovery page live progress wiring", () => {
     ]);
 
     // The cell the (i) explains: SNMP responders, then the ping-only line.
-    expect(screen.getByText("1 of 15360 hosts")).toBeInTheDocument();
+    expect(screen.getByText("1 of 15,360 hosts")).toBeInTheDocument();
     expect(screen.getByText("+ 1 alive without SNMP")).toBeInTheDocument();
   });
 

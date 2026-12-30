@@ -398,12 +398,12 @@ describe("Discovery status-message preview", () => {
     expect(paragraph).toMatch(/\bbreak-words\b/);
     expect(paragraph).not.toMatch(/\bwhitespace-nowrap\b|\btruncate\b/);
     expect(paragraph).toMatch(/isExpanded\s*\?\s*""\s*:\s*"line-clamp-2"/);
-    // Once, in the reader's language where the message has a translation.
-    expect(
-      STATUS_MESSAGE.match(
-        /\{translator\.translateText\(props\.message\) \|\| props\.message\}/g,
-      ),
-    ).toHaveLength(1);
+    // Once, as the reader's language words it, and never as the probe wrote it (#22199).
+    expect(STATUS_MESSAGE.match(/\{message\}/g)).toHaveLength(1);
+    expect(STATUS_MESSAGE.match(/\bprops\.message\b/g)).toHaveLength(1);
+    expect(STATUS_MESSAGE).toMatch(
+      /const message: string = wordDiscoveryScanMessage\(props\.message, translator\);/,
+    );
   });
 
   test("the toggle is rendered only when the preview cuts the message short", () => {

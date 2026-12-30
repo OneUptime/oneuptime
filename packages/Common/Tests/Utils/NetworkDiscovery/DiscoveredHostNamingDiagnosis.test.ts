@@ -3,6 +3,11 @@ import {
   DiscoveredHostNetbiosStatus,
   DiscoveredHostReverseDnsStatus,
 } from "../../../Types/NetworkDevice/DiscoveredHostNamingStatus";
+import {
+  createTranslator,
+  DEFAULT_LANGUAGE,
+  Translator,
+} from "../../../Types/Translator";
 import { getDiscoveredHostFullName } from "../../../Utils/NetworkDiscovery/DiscoveredDeviceBuilder";
 import DefaultExplainUnnamedDiscoveredHost, {
   ASK_THE_DEVICE_NETBIOS_TIP,
@@ -23,7 +28,7 @@ import DefaultExplainUnnamedDiscoveredHost, {
   SNMP_UNUSABLE_SYSNAME_SENTENCE,
   TRANSIENT_FAILURE_TIP,
   UNNAMED_HOST_LABEL,
-  explainUnnamedDiscoveredHost,
+  explainUnnamedDiscoveredHost as explainInReadersWords,
   isDiscoveredHostNamed,
 } from "../../../Utils/NetworkDiscovery/DiscoveredHostNamingDiagnosis";
 import { DiscoveryScanStatus } from "../../../Utils/NetworkDiscovery/DiscoveryScanStatus";
@@ -60,6 +65,15 @@ import { describe, expect, test } from "@jest/globals";
  * digits".
  */
 const ADDRESS: string = "10.16.42.51";
+
+const ENGLISH: Translator = createTranslator(undefined, DEFAULT_LANGUAGE);
+
+// The explanation in English: what each sentence says is tested in one language.
+function explainUnnamedDiscoveredHost(
+  data: Omit<Parameters<typeof explainInReadersWords>[0], "translator">,
+): DiscoveredHostNamingExplanation | undefined {
+  return explainInReadersWords({ ...data, translator: ENGLISH });
+}
 
 // A row with nothing on it but its address: no SNMP answer, no names, no codes.
 function bareHost(
@@ -547,9 +561,7 @@ describe("the fixed copy", () => {
   });
 
   test("the default export is the named function", () => {
-    expect(DefaultExplainUnnamedDiscoveredHost).toBe(
-      explainUnnamedDiscoveredHost,
-    );
+    expect(DefaultExplainUnnamedDiscoveredHost).toBe(explainInReadersWords);
   });
 });
 
