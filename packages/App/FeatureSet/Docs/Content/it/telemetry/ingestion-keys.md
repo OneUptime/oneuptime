@@ -123,7 +123,7 @@ La pagina di una chiave mostra il suo **Stato**, la sua **Chiave segreta** dietr
 
 | Per | Fate questo | Che cosa vedono i mittenti |
 | --- | --- | --- |
-| Fermare subito una chiave, potendo annullare in seguito | Fate clic su **Modifica: Chiave di acquisizione**, aprite **Accesso e limiti** e disattivate **Abilitato**. Lo stato indica **Disabled — telemetry refused**. | `422` finché non la riattivate. Un registratore Session Replay riceve `403` e si ferma |
+| Fermare subito una chiave, potendo annullare in seguito | Fate clic su **Modifica: Chiave di acquisizione**, aprite **Accesso e limiti** e disattivate **Abilitato**. Lo stato indica **Disabilitato: telemetria rifiutata**. | `422` finché non la riattivate. Un registratore Session Replay riceve `403` e si ferma |
 | Sostituire un segreto trapelato | Fate clic su **Reimposta la chiave segreta** e confermate. La chiave mantiene le sue impostazioni e riceve un nuovo segreto. | `401` finché non inviano il nuovo segreto |
 | Fermare una chiave per sempre | Fate clic su **Elimina: Chiave di acquisizione** in fondo alla sua pagina. | `401` |
 

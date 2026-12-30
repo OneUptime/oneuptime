@@ -2,6 +2,7 @@ import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import PageComponentProps from "../PageComponentProps";
 import Route from "Common/Types/API/Route";
+import { formatReaderCount } from "Common/Types/DateLanguage";
 import ObjectID from "Common/Types/ObjectID";
 import { Blue, Green, Purple, Red, Yellow } from "Common/Types/BrandColors";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
@@ -153,7 +154,7 @@ export function getIngestionKeyEditFormConfig(data: {
       placeholder: DEFAULT_BROWSER_KEY_REQUESTS_PER_MINUTE.toString(),
       description: data.translator.translateTemplate(
         "Requests per minute this key accepts, from every client together. Leave empty for {{limit}} on a browser or mobile key, unlimited on a server key.",
-        { limit: DEFAULT_BROWSER_KEY_REQUESTS_PER_MINUTE },
+        { limit: formatReaderCount(DEFAULT_BROWSER_KEY_REQUESTS_PER_MINUTE) },
       ),
       validation: {
         minValue: 1,
@@ -455,7 +456,11 @@ const TelemetryIngestionKeyView: FunctionComponent<PageComponentProps> = (
                     <span className="text-sm text-gray-700">
                       {translator.translateTemplate(
                         "{{limit}} requests per minute (default for a mobile key)",
-                        { limit: DEFAULT_MOBILE_KEY_REQUESTS_PER_MINUTE },
+                        {
+                          limit: formatReaderCount(
+                            DEFAULT_MOBILE_KEY_REQUESTS_PER_MINUTE,
+                          ),
+                        },
                       )}
                     </span>
                   );
@@ -465,7 +470,11 @@ const TelemetryIngestionKeyView: FunctionComponent<PageComponentProps> = (
                   <span className="text-sm text-gray-700">
                     {translator.translateTemplate(
                       "{{limit}} requests per minute (default for a browser key)",
-                      { limit: DEFAULT_BROWSER_KEY_REQUESTS_PER_MINUTE },
+                      {
+                        limit: formatReaderCount(
+                          DEFAULT_BROWSER_KEY_REQUESTS_PER_MINUTE,
+                        ),
+                      },
                     )}
                   </span>
                 ) : (

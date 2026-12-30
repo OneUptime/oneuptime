@@ -67241,7 +67241,7 @@
   "{{count}} requests got through": "{{count}} 件のリクエストが通過しました",
   "{{count}} requests got through_one": "{{count}} 件のリクエストが通過しました",
   "{{count}} requests per minute": "1 分あたり {{count}} リクエスト",
-  "{{count}} requests per minute_one": "{{count}} request per minute",
+  "{{count}} requests per minute_one": "1 分あたり {{count}} リクエスト",
   "{{count}} requests refused since {{date}}, the latest {{time}}.": "{{date}} 以降に {{count}} 件のリクエストが拒否されました。最新は {{time}}です。",
   "{{count}} requests refused since {{date}}, the latest {{time}}._one": "{{date}} 以降に {{count}} 件のリクエストが拒否されました。最新は {{time}}です。",
   "{{count}} requests were not stored.": "{{count}} 件のリクエストが保存されませんでした。",

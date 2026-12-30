@@ -123,7 +123,7 @@ En nyckels sida visar dess **Status**, dess **Hemlig nyckel** bakom **Klicka fö
 
 | För att | Gör så här | Vad avsändare ser |
 | --- | --- | --- |
-| Stoppa en nyckel direkt, och kunna ångra det senare | Klicka på **Redigera Intagningsnyckel**, öppna **Åtkomst och gränser** och stäng av **Aktiverad**. Statusen visar **Disabled — telemetry refused**. | `422` tills du slår på den igen. En Session Replay-inspelare får `403` och stoppar |
+| Stoppa en nyckel direkt, och kunna ångra det senare | Klicka på **Redigera Intagningsnyckel**, öppna **Åtkomst och gränser** och stäng av **Aktiverad**. Statusen visar **Inaktiverad — telemetri avvisas**. | `422` tills du slår på den igen. En Session Replay-inspelare får `403` och stoppar |
 | Ersätta en läckt hemlighet | Klicka på **Återställ hemlig nyckel** och bekräfta. Nyckeln behåller sina inställningar och får en ny hemlighet. | `401` tills de skickar den nya hemligheten |
 | Stoppa en nyckel för gott | Klicka på **Ta bort Intagningsnyckel** längst ned på dess sida. | `401` |
 
