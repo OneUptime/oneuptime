@@ -5026,6 +5026,13 @@
     },
     {
       "method": "POST",
+      "path": "/api/resource-ai-access/agents",
+      "callers": [
+        "packages/App/FeatureSet/Dashboard/src/Components/Fleet/ProjectAiAgentsApi.ts"
+      ]
+    },
+    {
+      "method": "POST",
       "path": "/api/resource-ai-access/insights",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/AI/ActivityInsights/AiActivityInsightsPage.tsx"

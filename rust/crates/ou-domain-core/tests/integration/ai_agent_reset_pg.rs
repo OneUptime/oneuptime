@@ -53,7 +53,7 @@ fn what_next(place: Place) -> String {
 }
 
 /// A place with an agent, connected with a key: the place's id and the agent's.
-async fn stored(pool: &PgPool, project: Uuid, place: Place) -> TestResult<(Uuid, Uuid)> {
+pub(super) async fn stored(pool: &PgPool, project: Uuid, place: Place) -> TestResult<(Uuid, Uuid)> {
     let (id, agent) = (Uuid::new_v4(), Uuid::new_v4());
     let agents = match place {
         Place::KubernetesCluster => "KubernetesAiAgent",

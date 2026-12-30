@@ -40,6 +40,7 @@ const SCREENSHOTS: string = path.resolve(
 
 interface Recorded {
   listRequests: Array<{ modelName: string; skip?: number; limit?: number }>;
+  aiAgentRequests: Array<{ cursor?: string }>;
   unhandled: Array<Record<string, unknown>>;
 }
 
@@ -77,6 +78,7 @@ async function recorded(page: Page): Promise<Recorded> {
     ).__fleetFixture;
     return {
       listRequests: fixture?.listRequests || [],
+      aiAgentRequests: fixture?.aiAgentRequests || [],
       unhandled: fixture?.unhandled || [],
     };
   });
@@ -118,6 +120,17 @@ function rowOf(page: Page, name: string): Locator {
       hasText: name,
     }),
   });
+}
+
+// Where the page's rows lead to, in order.
+async function rowPages(page: Page): Promise<Array<string>> {
+  return await page
+    .locator('[data-testid^="fleet-resource-link-"]')
+    .evaluateAll((links: Array<Element>): Array<string> => {
+      return links.map((link: Element): string => {
+        return link.getAttribute("href") || "";
+      });
+    });
 }
 
 function choice(page: Page, show: string): Locator {
@@ -321,20 +334,57 @@ test.describe("what to do about one", () => {
     page: Page;
   }) => {
     await openList(page, "fleet=small");
-    expect(
-      await page
-        .locator('[data-testid^="fleet-resource-link-"]')
-        .evaluateAll((links: Array<Element>): Array<string> => {
-          return links.map((link: Element): string => {
-            return link.getAttribute("href") || "";
-          });
-        }),
-    ).toEqual([
+    expect(await rowPages(page)).toEqual([
       `/dashboard/${PROJECT_ID}/monitors/settings/probes/26000000-0000-4000-8000-000000000001`,
       `/dashboard/${PROJECT_ID}/kubernetes/24000000-0000-4000-8000-000000000001`,
       `/dashboard/${PROJECT_ID}/host/21000000-0000-4000-8000-000000000001`,
     ]);
   });
+});
+
+/*
+ * Fleet asked for the lists of two tables that have none, so it had no AI agent
+ * and told everybody that they could not be loaded (#22235).
+ */
+test("the AI agents are there by the names of their resources, each with its own page and upgrade", async ({
+  page,
+}: {
+  page: Page;
+}) => {
+  await openList(page);
+  await expect(page.getByTestId("fleet-load-error")).toHaveCount(0);
+  await pickDropdownOption(
+    page,
+    page.locator("#fleet-kind-filter"),
+    "AI Agent",
+  );
+
+  // The one that stopped is first.
+  await expect(rows(page)).toHaveCount(3);
+  expect(await rowNames(page)).toEqual([
+    "docker-dublin-1",
+    "k8s-dublin-1",
+    "store-dublin-0001.acme-retail.example",
+  ]);
+  expect(await rowPages(page)).toEqual([
+    `/dashboard/${PROJECT_ID}/docker/22000000-0000-4000-8000-000000000001/ai/agent`,
+    `/dashboard/${PROJECT_ID}/kubernetes/24000000-0000-4000-8000-000000000001/ai/agent`,
+    `/dashboard/${PROJECT_ID}/host/21000000-0000-4000-8000-000000000001/ai/agent`,
+  ]);
+  await expect(rowOf(page, "docker-dublin-1")).toContainText("Disconnected");
+  // They came in two answers.
+  expect((await recorded(page)).aiAgentRequests).toEqual([
+    {},
+    { cursor: "2a000000-0000-4000-8000-000000000002" },
+  ]);
+  await screenshot(page, "ai-agents-1280");
+
+  // A cluster's AI agent comes with the Kubernetes agent's chart.
+  await rowOf(page, "k8s-dublin-1")
+    .getByRole("button", { name: "Upgrade", exact: true })
+    .click();
+  await expect(page.getByRole("dialog")).toContainText("helm upgrade");
+  await screenshot(page, "ai-agent-of-a-cluster-upgrade-1280");
 });
 
 test.describe("a small or an empty fleet, and one that could not be read", () => {
