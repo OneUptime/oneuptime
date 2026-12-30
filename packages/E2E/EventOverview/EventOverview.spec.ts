@@ -2783,7 +2783,11 @@ const INCIDENT_EVIDENCE: ReadonlyArray<EvidenceCase> = [
       { label: "Took", value: withUnit(412, "ms") },
       { label: "Tool", value: "search_incidents" },
     ],
-    openIn: { name: "Open in Incidents", href: `${DASHBOARD}/incidents` },
+    // The whole list: no filter its reader last set there narrows it.
+    openIn: {
+      name: "Open in Incidents",
+      href: `${DASHBOARD}/incidents?filters=none`,
+    },
     isPinned: false,
     expectRows: async (details: Locator): Promise<void> => {
       await expect(details).toContainText('Incident search "checkout latency"');
