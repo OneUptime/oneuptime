@@ -45,6 +45,7 @@ use tokio::time::Instant;
 use url::Url;
 use uuid::Uuid;
 
+use crate::another_try::DATABASE_NOT_READ;
 use crate::aws_sign_in::AwsSignIn;
 use crate::aws_sts::AwsStsClient;
 use crate::blocked_projects::{refusal, BlockedProjectCache};
@@ -218,9 +219,10 @@ pub enum EmailSendError {
     /// A template that does not render.
     #[error("{0}")]
     Render(#[from] EmailRenderError),
-    /// A read or write of Node's tables that failed.
-    #[error("{0}")]
-    Store(#[from] DbError),
+    /// A read of Node's tables that failed. The email's line does not have the database's own
+    /// words, and the server's log does ([`settings_not_read`]).
+    #[error("{}", DATABASE_NOT_READ)]
+    Store(#[source] DbError),
     /// A plain `Error`: a request Node cannot read.
     #[error("{0}")]
     Failed(String),
@@ -289,6 +291,12 @@ impl Unsent {
             asked_from: Some(from.to_owned()),
         }
     }
+}
+
+/// The database did not answer the settings an email is sent with.
+fn settings_not_read(error: DbError) -> EmailSendError {
+    tracing::error!(%error, "The settings an email is sent with could not be read");
+    EmailSendError::Store(error)
 }
 
 /// Why an email cannot be handed to its mail service, in these `words`: for good, or for now.
@@ -1201,7 +1209,8 @@ impl MailService {
         &self,
         smtp_config_id: &str,
     ) -> Result<Option<EmailServer>, EmailSendError> {
-        let Some(row) = self.store.project_smtp_config(smtp_config_id).await? else {
+        let row = self.store.project_smtp_config(smtp_config_id).await;
+        let Some(row) = row.map_err(settings_not_read)? else {
             return Ok(None);
         };
         project_smtp_config_to_email_server(&row)
@@ -1228,12 +1237,8 @@ impl MailService {
         server_log_subject: &mut String,
         dispatch: &mut DeliveryDispatch,
     ) -> Result<(), Unsent> {
-        let saved = if self.environment.is_set {
-            None
-        } else {
-            self.store.saved_server_email_settings().await?
-        };
-        let read = ServerEmailSettingsRead::new(&self.environment, saved);
+        let read = self.read_server_email_settings().await;
+        let read = read.map_err(settings_not_read)?;
         let server_type = email_server_type(&read);
         let render_settings = self.effective_render_settings().await;
         let prepared = self.prepare(&email.envelope, &render_settings).await?;

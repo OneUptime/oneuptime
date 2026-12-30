@@ -57,6 +57,8 @@ mod summaries;
 
 pub(crate) use execution::load_cover_page_record;
 use execution::process_single_user_on_call_log;
+#[cfg(test)]
+pub(crate) use send_again::every_because;
 pub use stuck_notifications::{
     run_stuck_notification_check, settle_notifications_stuck_before_the_check,
     settle_stuck_notifications, write_notification_status_while_still,

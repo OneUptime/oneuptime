@@ -811,6 +811,8 @@ interface SentenceValue {
   atSentenceStart: string;
   closesAtStart: boolean;
   closesAtEnd: boolean;
+  // A sentence, or a list, of its own: a composed value.
+  isSentence: boolean;
 }
 
 /*
@@ -847,6 +849,7 @@ const toSentenceValue: (
         : text,
     closesAtStart: isTerm || Boolean(edges?.atStart),
     closesAtEnd: isTerm || Boolean(edges?.atEnd),
+    isSentence: isComposedValue(value),
   };
 };
 
@@ -961,6 +964,8 @@ interface FilledPiece {
    */
   closesAtStart: boolean;
   closesAtEnd: boolean;
+  // A value that is a sentence of its own (SentenceValue).
+  isSentence?: boolean | undefined;
 }
 
 /*
@@ -1086,6 +1091,7 @@ const fillPieces: (
       isValue: true,
       closesAtStart: value.closesAtStart,
       closesAtEnd: value.closesAtEnd,
+      isSentence: value.isSentence,
     });
     words = "";
   }
@@ -1327,7 +1333,7 @@ const fillSettingValuesApart: (
         return piece.text;
       }
 
-      return setApartInSentence(piece.text, direction);
+      return setApartInSentence(piece.text, direction, piece.isSentence);
     })
     .join("");
 };

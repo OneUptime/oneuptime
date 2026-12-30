@@ -48,7 +48,7 @@ const SMS_HELD: &str = "SMS held, as this person had reached the project's limit
 const WAITS: &str = "It goes out in one summary soon after <then>.";
 
 /// What the last try of a message came to that found no provider ([`provider_is_known`]).
-const UNKNOWN_PROVIDER: &str = r#"Could not verify project SMS settings: error returned from database: relation "ProjectCallSMSConfig" does not exist"#;
+const UNKNOWN_PROVIDER: &str = "OneUptime could not read its database.";
 
 /// What it says once its page went out itself.
 const WENT_OUT_ITSELF: &str =

@@ -21,11 +21,8 @@ import User from "Common/Models/DatabaseModels/User";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 import NotificationLogStatusPill from "./NotificationLogStatusPill";
 import SmsErrorCode from "./SmsErrorCode";
-import { getOnCallHeldSentence } from "../OnCallPolicy/ExecutionLogs/OnCallLogLineWords";
-import {
-  OnCallHeldLine,
-  readOnCallHeldLine,
-} from "Common/Types/OnCallDutyPolicy/OnCallHeldLine";
+import LogStatusMessage from "./LogStatusMessage";
+import { OnCallPageChannel } from "Common/Types/OnCallDutyPolicy/OnCallPageChannel";
 import {
   getNotificationLogStatusFilterOptions,
   NotificationLogKind,
@@ -42,7 +39,7 @@ const SmsLogsTable: FunctionComponent<SmsLogsTableProps> = (
 ): ReactElement => {
   const translator: Translator = useTranslator();
   const [showModal, setShowModal] = useState<boolean>(false);
-  const [modalText, setModalText] = useState<string>("");
+  const [modalText, setModalText] = useState<string | ReactElement>("");
   const [modalTitle, setModalTitle] = useState<string>("");
   const defaultColumns: Columns<SmsLog> = [
     {
@@ -213,14 +210,11 @@ const SmsLogsTable: FunctionComponent<SmsLogsTableProps> = (
             buttonStyleType: ButtonStyleType.NORMAL,
             icon: IconProp.Error,
             onClick: async (item: SmsLog, onCompleteAction: VoidFunction) => {
-              const held: OnCallHeldLine | null = readOnCallHeldLine(
-                item["statusMessage"] || "",
-              );
-
               setModalText(
-                held
-                  ? getOnCallHeldSentence(translator, held)
-                  : (item["statusMessage"] as string),
+                <LogStatusMessage
+                  statusMessage={item["statusMessage"]}
+                  channel={OnCallPageChannel.SMS}
+                />,
               );
               setModalTitle("Status Message");
               setShowModal(true);
