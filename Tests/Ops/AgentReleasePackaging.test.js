@@ -417,6 +417,22 @@ describe(`${RELEASE}: native Rust oneuptime-agent build and packaging jobs`, () 
     const toolchain = stepsUsing(platforms, "dtolnay/rust-toolchain");
     expect(toolchain).toHaveLength(1);
     expect(toolchain[0].with.targets).toBe("${{ matrix.target }}");
+
+    // The static Linux programs have a C library of their own, so the agent's
+    // tests run with it too, on both of their runners (#22180).
+    const tests = platforms.steps.filter((step) => {
+      return stepCommand(step).includes("cargo test");
+    });
+    expect(tests).toHaveLength(1);
+    expect(tests[0].if).toBe("endsWith(matrix.target, '-linux-musl')");
+    expect(tests[0]["continue-on-error"]).toBeUndefined();
+    const words = stepCommand(tests[0]).split(/[\s\\]+/);
+    expect(words.join(" ")).toMatch(
+      /^cargo test --locked --no-fail-fast --target "\$TARGET" /,
+    );
+    for (const crate of ["oneuptime-agent", "ou-agent", "ou-connect"]) {
+      expect(words).toContain(crate);
+    }
   });
 
   // The packages installed, started, upgraded and removed as a service on

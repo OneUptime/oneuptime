@@ -186,7 +186,9 @@ winget show --id OneUptime.InfrastructureAgent --versions
   the agent for each target the release builds, on the runner the release
   builds it on, for every pull request that changes `rust/`, and lints the
   code only one system builds: Windows, macOS, FreeBSD, or Linux's static
-  programs. The agent depends on no server crate (`ou-kubectl-policy` holds
+  programs. It runs the agent's tests on the static programs' C library, musl,
+  too: Rust Test's other jobs run them with glibc, which no Linux package has
+  (#22180). The agent depends on no server crate (`ou-kubectl-policy` holds
   the kubectl policy it shares with the Runner, `ou-resource-policy` the
   resource command policy the resource and host AI agents enforce, and
   `ou-command-redaction` the redaction of what their commands print), so a
