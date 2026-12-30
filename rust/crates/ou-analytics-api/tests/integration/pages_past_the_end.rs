@@ -70,6 +70,9 @@ async fn a_page_past_the_end_says_how_many_rows_there_are() -> TestResult {
                     row["body"] = row["name"].take();
                 } else if table == "SpanItemV3" {
                     row["startTime"] = row["time"].take();
+                } else {
+                    // A point without a measurement is none.
+                    row["value"] = json!(n);
                 }
                 row
             })
