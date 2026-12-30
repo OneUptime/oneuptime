@@ -69,6 +69,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 export const STATUS_PAGE_OVERVIEW_HERO_TEST_ID: string =
   "status-page-overview-hero";
@@ -742,7 +743,7 @@ const StatusPageOverviewHero: FunctionComponent<ComponentProps> = (
                 {isLoading && !snapshot ? (
                   <Skeleton className="h-5 w-12" />
                 ) : (
-                  snapshot?.resourceCount ?? 0
+                  formatReaderNumber(snapshot?.resourceCount ?? 0)
                 )}
               </div>
               {resourceSubtext ? (
@@ -774,7 +775,7 @@ const StatusPageOverviewHero: FunctionComponent<ComponentProps> = (
                 {isLoading && !snapshot ? (
                   <Skeleton className="h-5 w-12" />
                 ) : (
-                  snapshot?.subscriberCount ?? 0
+                  formatReaderNumber(snapshot?.subscriberCount ?? 0)
                 )}
               </div>
               <div className="mt-0.5 truncate text-xs text-gray-500">

@@ -57,6 +57,7 @@ const Users: FunctionComponent = (): ReactElement => {
           isTitleTranslated: true,
           to: RouteUtil.populateRouteParams(
             RouteMap[PageMap.USER_VIEW] as Route,
+            { modelId: modelId },
           ),
         },
       ]}

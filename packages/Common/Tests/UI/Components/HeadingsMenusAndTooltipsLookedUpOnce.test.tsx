@@ -165,6 +165,11 @@ function heading(): string {
   return (screen.getByRole("heading", { level: 1 }).textContent || "").trim();
 }
 
+// The browser tab's words, without the signs that set apart what reads the other way.
+function tab(): string {
+  return document.title.replace(/[\u2068\u2069]/g, "");
+}
+
 // A side menu's entries, by their titles as drawn.
 function menuTitles(): Array<string> {
   return screen
@@ -261,7 +266,7 @@ describe.each(LANGUAGES)("in $code", (language: Language) => {
         );
       });
 
-      expect(document.title.endsWith(`| ${word}`)).toBe(true);
+      expect(tab()).toBe(`${word} | OneUptime`);
       expect(document.title).not.toContain(twice);
     });
 
@@ -392,7 +397,7 @@ describe.each(LANGUAGES)("in $code", (language: Language) => {
       expect(recordHeading.getAttribute("title")).toBe(
         `${word} - ${PROBE_RECORD}`,
       );
-      expect(document.title.endsWith(`| ${word} - ${PROBE_RECORD}`)).toBe(true);
+      expect(tab()).toBe(`${PROBE_RECORD} | ${word} | OneUptime`);
     });
 
     test(`a record's name, alone in the heading, reads as typed: ${english}, never ${word}`, async () => {

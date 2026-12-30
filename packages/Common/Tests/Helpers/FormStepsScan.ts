@@ -154,6 +154,10 @@ export const FORM_HOSTS: Record<FormHostName, HostSpec> = {
   BasicForm: { fields: "fields", steps: "steps", summary: "summary" },
 };
 
+const FORM_HOST_NAME: RegExp = new RegExp(
+  `\\b(?:${Object.keys(FORM_HOSTS).join("|")})\\b`,
+);
+
 /*
  * A component a custom element draws (Field.getCustomElement).
  */
@@ -501,6 +505,12 @@ export class FormStepsScanner {
     ParsedFile | null
   >();
 
+  // The file each import leads to, by the path it names: looked for once.
+  private readonly modules: Map<string, string | null> = new Map<
+    string,
+    string | null
+  >();
+
   // The English locale of each front end, read once (see readTitleTexts).
   private readonly locales: Map<string, LocaleLookup> = new Map<
     string,
@@ -513,6 +523,15 @@ export class FormStepsScanner {
   ) {}
 
   public scanFile(filePath: string): Array<FormFacts> {
+    /*
+     * A file that names no host draws no form. Eight of nine front-end files
+     * name none, and parsing them too took most of the time of every guard
+     * that reads the forms, and over a gigabyte of its memory (#22185).
+     */
+    if (!FORM_HOST_NAME.test(this.fileSystem.readFile(filePath) || "")) {
+      return [];
+    }
+
     const parsed: ParsedFile | null = this.parse(filePath);
 
     if (!parsed) {
@@ -735,6 +754,19 @@ export class FormStepsScanner {
       return null;
     }
 
+    const known: string | null | undefined = this.modules.get(base);
+
+    if (known !== undefined) {
+      return known;
+    }
+
+    const found: string | null = this.findModule(base);
+    this.modules.set(base, found);
+
+    return found;
+  }
+
+  private findModule(base: string): string | null {
     for (const candidate of [
       base + ".ts",
       base + ".tsx",

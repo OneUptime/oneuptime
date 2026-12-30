@@ -1,6 +1,7 @@
 import React, { useContext, useEffect } from "react";
 import { StyleSheet, Text, type TextStyle, type ViewStyle } from "react-native";
-import axios from "axios";
+import axios, { AxiosError, type AxiosResponse } from "axios";
+import { focusManager } from "@tanstack/react-query";
 import {
   act,
   fireEvent,
@@ -120,10 +121,14 @@ function appSees(): unknown {
   return screen.getByTestId("app").props.children;
 }
 
-function BannerWithApp(): React.JSX.Element {
+function BannerWithApp({
+  isOpen = true,
+}: {
+  isOpen?: boolean;
+}): React.JSX.Element {
   return (
     <SafeAreaInsetsContext.Provider value={INSETS}>
-      <OfflineBanner>
+      <OfflineBanner isOpen={isOpen}>
         <App />
       </OfflineBanner>
     </SafeAreaInsetsContext.Provider>
@@ -235,7 +240,7 @@ describe("The banner has a line of its own", () => {
 
   test("without a safe-area provider the app is still drawn", async () => {
     await render(
-      <OfflineBanner>
+      <OfflineBanner isOpen>
         <App />
       </OfflineBanner>,
     );
@@ -298,6 +303,17 @@ const acknowledge: OfflineMutationPayload = {
 const notReached: Error = Object.assign(new Error("Network Error"), {
   isAxiosError: true,
 });
+
+const refused: AxiosError = new AxiosError(
+  "Request failed with status code 422",
+  "ERR_BAD_REQUEST",
+  undefined,
+  undefined,
+  {
+    status: 422,
+    data: { message: "You do not have permission." },
+  } as AxiosResponse,
+);
 
 const send: jest.Mock<() => Promise<void>> = jest.fn<() => Promise<void>>();
 
@@ -441,6 +457,47 @@ describe("What waits goes out with the next network", () => {
     });
     expect(send).toHaveBeenCalledTimes(1);
   });
+
+  test("and as soon as somebody comes back to the app, on the same network", async () => {
+    send.mockRejectedValue(notReached);
+    await render(<BannerWithApp />);
+    await executeOrQueueMutation(acknowledge, send);
+    await waitFor(() => {
+      expect(screen.getByTestId("offline-retry-banner")).toBeTruthy();
+    });
+    send.mockReset().mockResolvedValue(undefined);
+
+    await act(async () => {
+      focusManager.setFocused(false);
+    });
+    expect(send).not.toHaveBeenCalled();
+    await act(async () => {
+      focusManager.setFocused(true);
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByText(/queued|Syncing/)).toBeNull();
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+    focusManager.setFocused(undefined);
+  });
+
+  test("what the server refused is told, though something else still waits", async () => {
+    setNetworkOnline(false);
+    await executeOrQueueMutation(acknowledge, send);
+    await executeOrQueueMutation({ ...acknowledge, incidentId: "inc-2" }, send);
+    send.mockRejectedValueOnce(refused).mockRejectedValueOnce(notReached);
+    await render(<BannerWithApp />);
+
+    fireEvent.press(
+      await screen.findByRole("button", {
+        name: "Dismiss sync error: Incident state change to Acknowledged",
+      }),
+    );
+    expect(
+      await screen.findByText("1 queued change · Tap to retry"),
+    ).toBeTruthy();
+  });
 });
 
 /*
@@ -478,6 +535,13 @@ describe("On a network without the internet", () => {
     expect(appSees()).toBe("47/0");
   });
 
+  test("nobody is asked before somebody is signed in, and nothing is said", async () => {
+    await render(<BannerWithApp isOpen={false} />);
+
+    expect(screen.queryByTestId("offline-banner")).toBeNull();
+    expect(askServer).not.toHaveBeenCalled();
+  });
+
   test("nothing is said before it is known", async () => {
     askServer.mockReset().mockReturnValue(new Promise<never>(() => {}));
     await render(<BannerWithApp />);
@@ -491,7 +555,7 @@ describe("On a network without the internet", () => {
   test("the banner appears where it does not", async () => {
     await render(<BannerWithApp />);
 
-    expect(await screen.findByText("No internet connection")).toBeTruthy();
+    expect(await screen.findByText("Can't reach OneUptime")).toBeTruthy();
   });
 
   test("the page a Wi-Fi shows to be signed in to is no answer", async () => {
@@ -501,7 +565,7 @@ describe("On a network without the internet", () => {
     });
     await render(<BannerWithApp />);
 
-    expect(await screen.findByText("No internet connection")).toBeTruthy();
+    expect(await screen.findByText("Can't reach OneUptime")).toBeTruthy();
   });
 
   test("an acknowledgement goes to the server at once", async () => {
@@ -521,7 +585,7 @@ describe("On a network without the internet", () => {
 
     await changeNetwork(banner, NO_INTERNET);
 
-    expect(await screen.findByText("No internet connection")).toBeTruthy();
+    expect(await screen.findByText("Can't reach OneUptime")).toBeTruthy();
     expect(send).toHaveBeenCalledTimes(1);
   });
 

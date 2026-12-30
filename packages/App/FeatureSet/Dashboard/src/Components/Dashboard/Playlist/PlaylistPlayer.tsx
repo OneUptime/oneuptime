@@ -6,9 +6,9 @@ import EmptyState from "Common/UI/Components/EmptyState/EmptyState";
 import KeyboardShortcutsModal from "Common/UI/Components/KeyboardShortcut/KeyboardShortcutsModal";
 import { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import API from "Common/UI/Utils/API/API";
+import { showDocumentTitle } from "Common/UI/Utils/DocumentTitle";
 import { hasOpenModalDialog } from "Common/UI/Utils/GlobalKeyboardShortcut";
 import { isPageRightToLeft } from "Common/UI/Utils/PageLanguage";
-import { getProductName } from "Common/UI/Utils/ProductBranding";
 import { PAGE_DOCK_END_CLASS_NAME } from "Common/UI/Utils/PageDock";
 import { usePageScrollLock } from "Common/UI/Utils/PageScrollLock";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -263,22 +263,20 @@ const PlaylistPlayer: FunctionComponent<ComponentProps> = (
     props.renderDashboard || renderPlaylistDashboard;
 
   /*
-   * The tab's title says what is on screen, as every page's does (Page,
-   * WCAG 2.4.2): the playlist, then the dashboard having its turn - in a
-   * row of tabs, or a kiosk's window list, the wall is found by it.
+   * The tab says what is on screen, as every page's does (DocumentTitle):
+   * the playlist, then the dashboard having its turn - in a row of tabs, or
+   * a kiosk's window list, the wall is found by it.
    */
-  const documentTitle: string = [
-    (round && round.name) || translator.translateText("Playlist") || "",
-    current ? current.name : "",
-  ]
-    .filter((part: string): boolean => {
-      return Boolean(part);
-    })
-    .join(" - ");
+  const playlistName: string =
+    (round && round.name) || translator.translateText("Playlist") || "";
+  const dashboardName: string = current ? current.name : "";
 
   useEffect(() => {
-    document.title = `${getProductName()} | ${documentTitle}`;
-  }, [documentTitle]);
+    showDocumentTitle({
+      words: [playlistName, dashboardName],
+      isInProject: true,
+    });
+  }, [playlistName, dashboardName]);
 
   const turn: PlaylistPlayerBarTurn | null = playback
     ? {

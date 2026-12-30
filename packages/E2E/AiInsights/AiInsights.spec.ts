@@ -836,7 +836,7 @@ test.describe("the page", () => {
     await open(page, INCIDENTS_INSIGHTS);
 
     await expect(
-      page.locator("aside[role='navigation'] [aria-current='page']"),
+      page.locator("[data-testid='side-menu'] [aria-current='page']"),
     ).toHaveText("Insights");
     const trail: Array<string> = await page
       .getByRole("navigation", { name: "Breadcrumb" })

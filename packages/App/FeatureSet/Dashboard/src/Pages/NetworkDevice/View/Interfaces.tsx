@@ -45,6 +45,7 @@ import {
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 /*
  * Full interface inventory for one device: counts up top, the optics in its
@@ -322,7 +323,9 @@ const NetworkDeviceInterfaces: FunctionComponent<
     }
 
     return (
-      <div className={`mt-1 text-3xl font-semibold ${className}`}>{count}</div>
+      <div className={`mt-1 text-3xl font-semibold ${className}`}>
+        {formatReaderNumber(count)}
+      </div>
     );
   };
 

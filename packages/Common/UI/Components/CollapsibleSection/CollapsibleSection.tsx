@@ -240,6 +240,8 @@ const CollapsibleSection: FunctionComponent<ComponentProps> = (
        * the property list of the state it goes to: folding transitions
        * visibility with the rest, so it turns invisible once the fold has
        * finished; opening leaves it out, so the fields are reachable at once.
+       * `relative` keeps what is placed absolutely in it inside the fold, off
+       * the page's own height (FoldedSection).
        *
        * Open, nothing caps its height (FoldedSection does the same): a cap of
        * 5,000 pixels cut the end of a tall section off - a long form, a guide,
@@ -249,7 +251,7 @@ const CollapsibleSection: FunctionComponent<ComponentProps> = (
         id={collapsibleBodyId}
         className={`duration-200 ease-in-out overflow-hidden ${
           isCollapsed
-            ? "max-h-0 opacity-0 invisible transition-all"
+            ? "relative max-h-0 opacity-0 invisible transition-all"
             : "opacity-100 transition-opacity"
         }`}
       >

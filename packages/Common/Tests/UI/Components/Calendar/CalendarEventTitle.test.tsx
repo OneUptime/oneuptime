@@ -355,7 +355,7 @@ describe("Calendar.css: a block's lines", () => {
 
   const STEPS: Array<Step> = Array.from(
     CSS_ON_ONE_LINE.matchAll(
-      /@container oneuptime-calendar-block \(height >= ([\d.]+)rem\)[^{]*\{ \.rbc-day-slot \.oneuptime-calendar-event-title \{[^}]*?-webkit-line-clamp: (\d+);/g,
+      /@container oneuptime-calendar-words \(height >= ([\d.]+)rem\)[^{]*\{ \.rbc-day-slot \.oneuptime-calendar-event-title \{[^}]*?-webkit-line-clamp: (\d+);/g,
     ),
   ).map((match: RegExpMatchArray): Step => {
     return { fromHeightInRem: Number(match[1]), lines: Number(match[2]) };
@@ -374,13 +374,13 @@ describe("Calendar.css: a block's lines", () => {
         "line-height",
       ),
     ).toBe(1);
-    // The block is what is measured, its lines one under another.
+    // The words measure what the time above them leaves them of their block.
     expect(ruleOf(".oneuptime-calendar .rbc-day-slot .rbc-event")).toContain(
-      "container: oneuptime-calendar-block / size;",
+      "flex-flow: column nowrap;",
     );
-    expect(ruleOf(".oneuptime-calendar .rbc-day-slot .rbc-event")).toContain(
-      "display: block;",
-    );
+    expect(
+      ruleOf(".oneuptime-calendar .rbc-day-slot .rbc-event-content"),
+    ).toContain("container: oneuptime-calendar-words / size;");
   });
 
   test("from two lines to sixteen, every number of lines has its step, in order", () => {
@@ -395,16 +395,65 @@ describe("Calendar.css: a block's lines", () => {
     );
   });
 
-  test("a step begins where the block's time and that many lines fit, to the pixel", () => {
+  test("a step begins where that many lines fit, to the pixel", () => {
     for (const step of STEPS) {
-      const needed: number = 0.875 + step.lines;
-
       expect({
         lines: step.lines,
-        fits: step.fromHeightInRem >= needed - 1 / 16,
-        early: step.fromHeightInRem <= needed,
+        fits: step.fromHeightInRem >= step.lines - 1 / 16,
+        early: step.fromHeightInRem <= step.lines,
       }).toEqual({ lines: step.lines, fits: true, early: true });
     }
+  });
+
+  /*
+   * "9:00 AM – 5:00 PM" is wider than a narrow day's column, which cut it to
+   * "9:00 AM – 5…": until when only the details said (#22204).
+   */
+  describe("the block's time", () => {
+    const LABEL: string = ".oneuptime-calendar .rbc-day-slot .rbc-event-label";
+    // The step at which the time has two lines and the words still have four.
+    const TWO_LINES_FROM: number =
+      2 * 0.875 +
+      STEPS.find((step: Step): boolean => {
+        return step.lines === 4;
+      })!.fromHeightInRem;
+
+    // The rule written for a selector in one container query on the block.
+    function ruleWhere(query: string, selector: string): string {
+      return (
+        CSS_ON_ONE_LINE.split(
+          `@container oneuptime-calendar-block ${query} { ${selector} {`,
+        )[1]?.split("}")[0] || ""
+      );
+    }
+
+    test("takes a second line where that leaves the words four", () => {
+      const rule: string = ruleWhere(
+        `(height >= ${TWO_LINES_FROM}rem) and (width >= 2.5rem)`,
+        LABEL,
+      );
+
+      expect(remOf(rule, "max-block-size")).toBe(2 * 0.875);
+      expect(rule).toContain("white-space: normal;");
+      // Japanese writes a time without a space: "午前9:00".
+      expect(rule).toContain("word-break: keep-all;");
+    });
+
+    test("has one in a lower block, for from when it is: not for a block of the day before, which says until when", () => {
+      const rule: string = ruleWhere(
+        `(height >= 1.875rem) and (height < ${TWO_LINES_FROM}rem) and (width >= 2.5rem)`,
+        ".oneuptime-calendar .rbc-day-slot .rbc-event:not(.rbc-event-continues-earlier) .rbc-event-label",
+      );
+
+      expect(remOf(rule, "max-block-size")).toBe(0.875);
+      expect(rule).toContain("white-space: normal;");
+      expect(rule).toContain("word-break: keep-all;");
+    });
+
+    test("read out alone, is on one line: broken in the pixel it has there its words run together", () => {
+      expect(ruleOf(LABEL)).not.toBe("");
+      expect(ruleOf(LABEL)).not.toContain("white-space");
+    });
   });
 
   test("one line of words, where a block has no more room, ends in an ellipsis", () => {

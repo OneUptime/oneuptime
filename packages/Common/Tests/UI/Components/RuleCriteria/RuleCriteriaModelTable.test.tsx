@@ -9,14 +9,18 @@ import FormFieldSchemaType from "../../../../UI/Components/Forms/Types/FormField
 import type { ModelField } from "../../../../UI/Components/Forms/ModelForm";
 import type Filter from "../../../../UI/Components/ModelFilter/Filter";
 import type Column from "../../../../UI/Components/ModelTable/Column";
+import ruleCriteriaTable from "../../../../UI/Components/RuleCriteria/LazyRuleCriteriaTable";
+import {
+  getRuleCriteriaTableConfiguration,
+  type RuleCriteriaTableConfiguration,
+} from "../../../../UI/Components/RuleCriteria/RuleCriteriaModelTable";
 import {
   getRuleCriteriaHelpSectionBody,
-  getRuleCriteriaTableConfiguration,
+  getRuleCriteriaTableHelpContent,
   replaceRuleCriteriaHelpMarkdown,
   RULE_CRITERIA_HELP_SECTION_BODY,
-  type RuleCriteriaTableConfiguration,
   type RuleCriteriaTableHelpContent,
-} from "../../../../UI/Components/RuleCriteria/RuleCriteriaModelTable";
+} from "../../../../UI/Components/RuleCriteria/RuleCriteriaTableHelp";
 import {
   getRuleCriteriaSummaryText,
   RULE_CRITERIA_SUMMARY_MATCHES_NOTHING,
@@ -257,12 +261,17 @@ describe("rule criteria table integration", () => {
         formFields: FORM_FIELDS as never,
         columns: COLUMNS as never,
         filters: FILTERS as never,
-        helpContent,
       });
 
     expect(configuration.columns).toBe(COLUMNS);
     expect(configuration.filters).toBe(FILTERS);
-    expect(configuration.helpContent).toBe(helpContent);
+    expect(
+      getRuleCriteriaTableHelpContent({
+        model: new Monitor(),
+        formFields: FORM_FIELDS as never,
+        helpContent,
+      }),
+    ).toBe(helpContent);
   });
 
   test("replaces only the stale match section and preserves other help sections", () => {
@@ -286,16 +295,14 @@ A rule matches only when **all** criteria pass.
 The action stays here.
 `,
     };
-    const configuration: RuleCriteriaTableConfiguration<ExampleRule> =
-      getRuleCriteriaTableConfiguration({
+    const shown: RuleCriteriaTableHelpContent | undefined =
+      getRuleCriteriaTableHelpContent({
         model: new ExampleRule(),
         formFields: FORM_FIELDS,
-        columns: COLUMNS,
-        filters: FILTERS,
         helpContent,
       });
 
-    expect(configuration.helpContent).toEqual({
+    expect(shown).toEqual({
       title: helpContent.title,
       description: helpContent.description,
       markdown: expect.stringContaining(
@@ -306,16 +313,10 @@ The action stays here.
         }),
       ),
     });
-    expect(configuration.helpContent?.markdown).toContain(
-      "The overview stays here.",
-    );
-    expect(configuration.helpContent?.markdown).toContain(
-      "### Action\n\nThe action stays here.",
-    );
-    expect(configuration.helpContent?.markdown).not.toContain(
-      "all** criteria pass",
-    );
-    expect(configuration.helpContent?.markdown).not.toContain("regex only");
+    expect(shown?.markdown).toContain("The overview stays here.");
+    expect(shown?.markdown).toContain("### Action\n\nThe action stays here.");
+    expect(shown?.markdown).not.toContain("all** criteria pass");
+    expect(shown?.markdown).not.toContain("regex only");
   });
 
   test("preserves grouping help while replacing its nested filtering section", () => {
@@ -552,31 +553,25 @@ describe("the help panel's Match Criteria section", () => {
   });
 
   test("the table names its model's records in the section", () => {
-    const configuration: RuleCriteriaTableConfiguration<HostLabelRule> =
-      getRuleCriteriaTableConfiguration({
+    const shown: RuleCriteriaTableHelpContent | undefined =
+      getRuleCriteriaTableHelpContent({
         model: new HostLabelRule(),
         formFields: FORM_FIELDS as never,
-        columns: COLUMNS as never,
-        filters: FILTERS as never,
         helpContent: {
           title: "Host label rules",
           markdown: "### Match Criteria\n\nOld text.",
         },
       });
 
-    expect(configuration.helpContent?.markdown).toContain("**All hosts**");
-    expect(configuration.helpContent?.markdown).toContain(
-      "**Only hosts that match conditions**",
-    );
+    expect(shown?.markdown).toContain("**All hosts**");
+    expect(shown?.markdown).toContain("**Only hosts that match conditions**");
   });
 
-  test("a table of several kinds of record names the ones it lists", () => {
-    const configuration: RuleCriteriaTableConfiguration<RunbookRule> =
-      getRuleCriteriaTableConfiguration({
+  test("a table of several kinds of record names the ones it lists", async () => {
+    const shown: RuleCriteriaTableHelpContent | undefined =
+      getRuleCriteriaTableHelpContent({
         model: new RunbookRule(),
         formFields: FORM_FIELDS as never,
-        columns: COLUMNS as never,
-        filters: FILTERS as never,
         subject: RuleCriteriaSubject.Alerts,
         helpContent: {
           title: "Runbook rules",
@@ -584,8 +579,16 @@ describe("the help panel's Match Criteria section", () => {
         },
       });
 
-    expect(configuration.helpContent?.markdown).toContain("**All alerts**");
+    expect(shown?.markdown).toContain("**All alerts**");
 
+    const configuration: RuleCriteriaTableConfiguration<RunbookRule> =
+      getRuleCriteriaTableConfiguration({
+        model: new RunbookRule(),
+        formFields: FORM_FIELDS as never,
+        columns: COLUMNS as never,
+        filters: FILTERS as never,
+        subject: RuleCriteriaSubject.Alerts,
+      });
     const summaryColumn: Column<RunbookRule> | undefined =
       configuration.columns.find((column: Column<RunbookRule>): boolean => {
         return column.id === "rule-criteria";
@@ -597,27 +600,25 @@ describe("the help panel's Match Criteria section", () => {
       filters: [],
     };
 
+    // What a rule's cell has loaded by the time its row can be exported.
+    await ruleCriteriaTable.load();
     expect(summaryColumn?.getExportValue?.(rule)).toBe("All alerts");
   });
 
   test("the table writes the section for its own model and fields", () => {
-    const configuration: RuleCriteriaTableConfiguration<StatusPageMonitorRule> =
-      getRuleCriteriaTableConfiguration({
+    const shown: RuleCriteriaTableHelpContent | undefined =
+      getRuleCriteriaTableHelpContent({
         model: new StatusPageMonitorRule(),
         formFields: FORM_FIELDS as never,
-        columns: COLUMNS as never,
-        filters: FILTERS as never,
         helpContent: {
           title: "Monitor rules",
           markdown: "### Match Criteria\n\nOld text.\n\n### After\n\nKept.",
         },
       });
 
-    expect(configuration.helpContent?.markdown).toContain(
-      "needs at least one condition",
-    );
-    expect(configuration.helpContent?.markdown).not.toContain("Old text.");
-    expect(configuration.helpContent?.markdown).toContain("### After\n\nKept.");
+    expect(shown?.markdown).toContain("needs at least one condition");
+    expect(shown?.markdown).not.toContain("Old text.");
+    expect(shown?.markdown).toContain("### After\n\nKept.");
   });
 });
 

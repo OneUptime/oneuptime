@@ -35,6 +35,7 @@ import {
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 export interface NoteComposerValues {
   note: string;
@@ -730,7 +731,7 @@ const NoteComposer: FunctionComponent<ComponentProps> = (
               <span>{tx("Attach")}</span>
               {props.values.attachments.length > 0 && (
                 <span className="rounded-full bg-indigo-100 px-1.5 text-xs font-semibold text-indigo-700">
-                  {props.values.attachments.length}
+                  {formatReaderNumber(props.values.attachments.length)}
                 </span>
               )}
             </button>

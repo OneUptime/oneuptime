@@ -97,6 +97,7 @@ import {
   POLL_INTERVAL_MS,
   useReadWhenShown,
 } from "./InvestigationPolling";
+import { LANDS_UNDER_SLIM_BAR_CLASS_NAME } from "Common/UI/Utils/PageTop";
 import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import useAiOffered from "../../Utils/UseAiOffered";
@@ -2172,7 +2173,7 @@ const InvestigationPanel: FunctionComponent<ComponentProps> = (
         role="region"
         aria-label={translator.translateText(AI_CARD_TITLE)}
         aria-busy={isCheckingStatus}
-        className="scroll-mt-32 space-y-6 outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-4"
+        className={`${LANDS_UNDER_SLIM_BAR_CLASS_NAME} space-y-6 outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-4`}
       >
         {/*
           The region always holds the same slots in the same order (the page

@@ -178,7 +178,7 @@ function submit(page: Page): Locator {
 
 // An entry of the Project Settings side menu (layout=page), matching its title even when it has a subtitle.
 function sideMenuLink(page: Page, title: string): Locator {
-  return page.locator("aside[role='navigation']").getByRole("link", {
+  return page.locator("[data-testid='side-menu']").getByRole("link", {
     name: new RegExp(`^${escapeRegExp(title)}(?:\\s|$)`),
   });
 }

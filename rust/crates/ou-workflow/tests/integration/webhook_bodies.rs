@@ -166,7 +166,7 @@ async fn an_objects_keys_keep_the_order_they_were_sent_in() -> TestResult {
     assert_eq!(lines_of_step(&row.logs, "say"), lines);
     // What the run is started with once more, too.
     let kept = row.trigger_values.ok_or("the kept values")?;
-    let kept = ou_crypto::decrypt(&kept, SECRET)?;
+    let kept = ou_crypto::decrypt_strict(&kept, SECRET).ok_or("not encrypted with this secret")?;
     assert!(kept.contains(&format!("\"request-body\":{sent}")), "{kept}");
     Ok(())
 }

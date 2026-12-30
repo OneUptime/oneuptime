@@ -904,8 +904,10 @@ describe("the pages the budget holds", () => {
       "Accounts src/Pages/Login.tsx",
       "Accounts src/Pages/Register.tsx",
       "StatusPage src/Pages/Overview/Overview.tsx",
-      "PublicDashboard src/Pages/AllPages.tsx",
-      "Dashboard (its entry)",
+      // The board itself, which App.tsx loads as a page of its own (#22197).
+      "PublicDashboard src/Pages/DashboardView/DashboardViewPage.tsx",
+      // Home, which the entry drew, with every page, until #22229.
+      "Dashboard src/Pages/Home/Home.tsx",
       // The list, which App.tsx loads as a page of its own (#12722).
       "Dashboard src/Pages/Monitor/Monitors.tsx",
       "Dashboard src/Routes/MonitorsRoutes.tsx -> src/Pages/Monitor/Create.tsx",
@@ -917,18 +919,23 @@ describe("the pages the budget holds", () => {
   });
 
   /*
-   * A page measured as its entry alone is drawn by it: were Home loaded
-   * lazily, the Dashboard's line would hold no page. A page measured with
-   * its route's file is loaded lazily: were it imported statically, it
-   * would have no file of its own, and the run would stop on it.
+   * A page measured with its route's file is loaded lazily: were it
+   * imported statically, it would have no file of its own, and the run
+   * would stop on it. Home was until #22229, and every page loaded it.
    */
-  test("the Dashboard's entry draws a project's home: src/App.tsx imports Home statically", () => {
+  test("the Dashboard loads a project's home, the monitors' list and the monitors' routes when each is asked for: src/App.tsx imports none of them statically", () => {
     const app = fs.readFileSync(
       path.join(FEATURE_SETS, "Dashboard", "src", "App.tsx"),
       "utf8",
     );
 
-    expect(app).toMatch(/^import Home from "\.\/Pages\/Home\/Home";$/m);
+    expect(app).not.toMatch(
+      /^import [^\n]* from "\.\/(?:Pages\/Home\/Home|Pages\/Monitor\/Monitors|Routes\/MonitorsRoutes)"/m,
+    );
+    // Home, which is fetched before it is opened, and so is no lazy() (#22229).
+    expect(app).toMatch(
+      /^const homePage: LazyLibrary<HomePage> = new LazyLibrary<HomePage>\(\n[^;]*withLocaleArea\(\n\s+"\.\/Pages\/Home\/Home",\n\s+\(\) => \{\n\s+return import\("\.\/Pages\/Home\/Home"\);/m,
+    );
     // The monitors' list, and the routes a new monitor and a monitor's tabs load, each lazily (#12722).
     expect(app).toMatch(
       /^const MonitorsList: LazyRoutes = lazy\(\(\) => \{\n\s+return withLocaleArea\("\.\/Pages\/Monitor\/Monitors", \(\) => \{\n\s+return import\("\.\/Pages\/Monitor\/Monitors"\);/m,

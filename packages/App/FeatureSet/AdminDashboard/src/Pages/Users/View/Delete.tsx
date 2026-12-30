@@ -39,6 +39,15 @@ const DeletePage: FunctionComponent = (): ReactElement => {
           isTitleTranslated: true,
           to: RouteUtil.populateRouteParams(
             RouteMap[PageMap.USER_VIEW] as Route,
+            { modelId: modelId },
+          ),
+        },
+        {
+          title: t("sideMenu.deleteUser"),
+          isTitleTranslated: true,
+          to: RouteUtil.populateRouteParams(
+            RouteMap[PageMap.USER_DELETE] as Route,
+            { modelId: modelId },
           ),
         },
       ]}

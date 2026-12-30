@@ -17,6 +17,7 @@ import {
 } from "@testing-library/react";
 import * as React from "react";
 import getJestMockFunction, { MockFunction } from "../../MockType";
+import { getPickersRowRoom } from "../../Helpers/PickersRowRoom";
 import {
   KubernetesEventFields,
   issue5179Events,
@@ -374,6 +375,23 @@ describe("a cluster's Events page opens on its warnings", () => {
       String(ISSUE_EVENTS.length),
     );
     expect(typeButton("Normal")).toHaveTextContent("40");
+  });
+
+  test("the drop-downs go under the type buttons where they have too little room beside them, never over one", async () => {
+    aBusyClusterDay();
+    await renderPage();
+
+    const filters: HTMLElement = screen.getByTestId(
+      "kubernetes-events-filters",
+    );
+
+    expect(filters).toHaveClass("xl:flex-row", "xl:flex-wrap");
+    // Three of 11rem, and the gaps between them.
+    expect(getPickersRowRoom(filters)).toEqual({
+      pickers: 3,
+      asksForInRem: 34,
+      needsInRem: 34,
+    });
   });
 
   test("the warnings are read on their own, and every read is this cluster's", async () => {

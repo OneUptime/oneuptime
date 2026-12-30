@@ -1,5 +1,4 @@
 import PageComponentProps from "../PageComponentProps";
-import { formatReaderFigure } from "Common/Types/DateLanguage";
 import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import { getFigure } from "Common/UI/Components/EmptyFigure/EmptyFigure";
 import AppLink from "../../Components/AppLink/AppLink";
@@ -32,6 +31,10 @@ import IsolatedLine from "Common/UI/Components/IsolatedText/IsolatedLine";
 import TableEmptyValue, {
   getValueOrQuietDash,
 } from "Common/UI/Components/Table/TableEmptyValue";
+import {
+  formatReaderFigure,
+  formatReaderNumber,
+} from "Common/Types/DateLanguage";
 
 /*
  * What the project's warehouses spent over the last day: Snowflake credits
@@ -345,7 +348,8 @@ const SpendPage: FunctionComponent<PageComponentProps> = (): ReactElement => {
 
               return (
                 <span className={failed > 0 ? "text-red-700" : "text-gray-700"}>
-                  {failed} / {item.runCount || 0}
+                  {formatReaderNumber(failed)} /{" "}
+                  {formatReaderNumber(item.runCount || 0)}
                 </span>
               );
             },

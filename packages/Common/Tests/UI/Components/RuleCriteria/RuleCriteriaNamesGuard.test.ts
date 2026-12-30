@@ -13,7 +13,7 @@ import {
   RULE_CRITERIA_STEP_ID,
   scanFormFiles,
 } from "../../../Helpers/FormStepsScan";
-import { replaceRuleCriteriaHelpMarkdown } from "../../../../UI/Components/RuleCriteria/RuleCriteriaModelTable";
+import { replaceRuleCriteriaHelpMarkdown } from "../../../../UI/Components/RuleCriteria/RuleCriteriaTableHelp";
 
 /*
  * "Instead of saying 'incident title pattern,' we can just say 'incident
@@ -301,7 +301,7 @@ describe("rule conditions name their criteria plainly", () => {
 
 /*
  * The help panel of a rule table rewrites its "Match Criteria" section to
- * describe the builder (RuleCriteriaModelTable), so only what lies outside
+ * describe the builder (RuleCriteriaTableHelp), so only what lies outside
  * that section is read as written. That part must not name criteria the old
  * way either.
  */

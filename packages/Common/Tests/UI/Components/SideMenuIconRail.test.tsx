@@ -31,6 +31,7 @@ import { BadgeType } from "../../../UI/Components/Badge/Badge";
 import CountModelSideMenuItem from "../../../UI/Components/SideMenu/CountModelSideMenuItem";
 import SideMenu, {
   ComponentProps as SideMenuProps,
+  SIDE_MENU_TEST_ID,
   SideMenuSectionProps,
 } from "../../../UI/Components/SideMenu/SideMenu";
 import { SIDE_MENU_ICON_MARK_TEST_ID } from "../../../UI/Components/SideMenu/SideMenuIconLink";
@@ -814,11 +815,10 @@ describe("the first frame of a page", () => {
 
     const page: HTMLElement = firstFrameOf(<SideMenu sections={ALERTS_MENU} />);
 
-    expect(page.querySelector("aside")).toHaveAttribute(
-      "data-collapsed",
-      "true",
-    );
-    expect(page.querySelector("aside")).toHaveClass("w-14");
+    const menu: HTMLElement = within(page).getByTestId(SIDE_MENU_TEST_ID);
+
+    expect(menu).toHaveAttribute("data-collapsed", "true");
+    expect(menu).toHaveClass("w-14");
   });
 
   test("has the button of a phone's menu, and no other menu, whatever was chosen on a wide screen", () => {
@@ -835,7 +835,7 @@ describe("the first frame of a page", () => {
       expect(
         within(page).getByTestId("mobile-sidemenu-toggle"),
       ).toHaveTextContent("All Alerts");
-      expect(page.querySelector("aside")).toBeNull();
+      expect(within(page).queryByTestId(SIDE_MENU_TEST_ID)).toBeNull();
       cleanup();
     }
   });

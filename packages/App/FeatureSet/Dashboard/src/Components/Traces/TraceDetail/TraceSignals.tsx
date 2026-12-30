@@ -113,6 +113,7 @@ import TraceProfilerLink from "./TraceProfilerLink";
 import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import {
   formatReaderFigure,
+  formatReaderNumber,
   getReaderNumberLocale,
 } from "Common/Types/DateLanguage";
 
@@ -1624,7 +1625,7 @@ const TraceSignals: FunctionComponent<ComponentProps> = (
                                 )}
                               </td>
                               <td className="px-3 py-2 text-right font-mono tabular-nums text-gray-600">
-                                {series.distinctSpanCount}
+                                {formatReaderNumber(series.distinctSpanCount)}
                               </td>
                             </tr>
                           );

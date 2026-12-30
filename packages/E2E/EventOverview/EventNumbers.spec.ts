@@ -268,6 +268,11 @@ async function open(
   ).toBeGreaterThan(0);
 }
 
+// The browser's tab: the event, then what holds it, the nearest first.
+function tabOf(kind: EventKind, event: string): string {
+  return [event, ...kind.trail.slice(1).reverse(), "OneUptime"].join(" | ");
+}
+
 function heading(page: Page): Locator {
   return page.getByRole("heading", { level: 1 });
 }
@@ -518,9 +523,7 @@ test.describe("each kind of event is headed by its number, then its title", () =
       await expect(crumbNumber(page)).toHaveText(kind.numbers.prefixed);
 
       // And so does the browser tab.
-      await expect(page).toHaveTitle(
-        `OneUptime | ${kind.trail.join(" - ")} - ${named}`,
-      );
+      await expect(page).toHaveTitle(tabOf(kind, named));
 
       /*
        * The header card under it says neither again: it says where the
@@ -549,9 +552,7 @@ test.describe("each kind of event is headed by its number, then its title", () =
         kind.numbers.default,
       );
       expect(await trailTexts(page), kind.name).toEqual([...kind.trail, named]);
-      await expect(page, kind.name).toHaveTitle(
-        `OneUptime | ${kind.trail.join(" - ")} - ${named}`,
-      );
+      await expect(page, kind.name).toHaveTitle(tabOf(kind, named));
     }
   });
 
@@ -622,9 +623,7 @@ test.describe("each kind of event is headed by its number, then its title", () =
         ...kind.trail,
         kind.title,
       ]);
-      await expect(page, kind.name).toHaveTitle(
-        `OneUptime | ${kind.trail.join(" - ")} - ${kind.title}`,
-      );
+      await expect(page, kind.name).toHaveTitle(tabOf(kind, kind.title));
     }
   });
 });
@@ -649,10 +648,10 @@ test.describe("two events with one title", () => {
     await expect(headingName(page)).toHaveText(INCIDENT.title);
 
     expect(first).toBe(
-      "OneUptime | Project - Incidents - INC-1042 Checkout API p95 latency above 2s",
+      "INC-1042 Checkout API p95 latency above 2s | Incidents | OneUptime",
     );
     expect(await page.title()).toBe(
-      "OneUptime | Project - Incidents - #1017 Checkout API p95 latency above 2s",
+      "#1017 Checkout API p95 latency above 2s | Incidents | OneUptime",
     );
     expect(await trailTexts(page)).toEqual([
       "Project",
@@ -1007,7 +1006,7 @@ test.describe("in the dark theme and in other languages", () => {
       "INC-1042 Checkout API p95 latency above 2s",
     ]);
     await expect(page).toHaveTitle(
-      "OneUptime | Projekt - Vorfälle - INC-1042 Checkout API p95 latency above 2s",
+      "INC-1042 Checkout API p95 latency above 2s | Vorfälle | OneUptime",
     );
 
     await screenshotHeader(page, "de-1280");
@@ -1099,7 +1098,7 @@ test.describe("in the dark theme and in other languages", () => {
       ).toBe(true);
 
       await expect(page).toHaveTitle(
-        `OneUptime | پروژه - حوادث - INC-1042 ${INCIDENT.sentenceTitle}`,
+        `INC-1042 ${INCIDENT.sentenceTitle} | \u2068حوادث\u2069 | OneUptime`,
       );
       await expectNoSidewaysScroll(page);
 

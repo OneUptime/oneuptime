@@ -52,8 +52,13 @@ import SSOAuthorizationException from "Common/Types/Exception/SsoAuthorizationEx
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import { APP_API_URL, BILLING_ENABLED } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
+import { setDocumentTitleProject } from "Common/UI/Utils/DocumentTitle";
 import GlobalEvents from "Common/UI/Utils/GlobalEvents";
-import { LazyLibrary } from "Common/UI/Utils/LazyLibrary";
+import {
+  LazyLibrary,
+  LazyLibraryLoad,
+  useLazyLibraryLoad,
+} from "Common/UI/Utils/LazyLibrary";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "Common/UI/Utils/Navigation";
 import ProjectUtil from "Common/UI/Utils/Project";
@@ -63,8 +68,11 @@ import BillingPaymentMethod from "Common/Models/DatabaseModels/BillingPaymentMet
 import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Project from "Common/Models/DatabaseModels/Project";
 import { JSONObject } from "Common/Types/JSON";
+import ObjectID from "Common/Types/ObjectID";
 import React, { useEffect, useState, Suspense, lazy } from "react";
 import {
+  matchPath,
+  PathMatch,
   Route as PageRoute,
   Routes,
   useLocation,
@@ -77,9 +85,12 @@ import ErrorBoundary from "Common/UI/Components/ErrorBoundary";
 import { CrossProjectPageProps } from "./Types/CrossProjectPageProps";
 import { RoutesProps } from "./Types/RoutesProps";
 
-// Keep the landing and recovery pages available in the initial bundle.
+/*
+ * In what every page loads first: where somebody without a project starts,
+ * and where a page that cannot be drawn leads. Each is small. Home is not,
+ * and is a file of its own (homePage, below).
+ */
 import Welcome from "./Pages/Onboarding/Welcome";
-import Home from "./Pages/Home/Home";
 import HomeLayout from "./Pages/Home/Layout";
 /*
  * Where Home's old lists were: a few lines, and everything they import is in
@@ -580,6 +591,93 @@ const commandPalette: LazyLibrary<DashboardCommandPalette> =
     },
   );
 
+/*
+ * Home, a file of its own like every other page (#22229). It was in what
+ * every page loads first, so somebody who opened a monitor from a link
+ * waited for Home's cards and the counting behind them too, 140 to 180 KB
+ * as a browser is sent them.
+ *
+ * Whoever starts at Home does not wait for the difference: it is fetched as
+ * the app starts (fetchHomeIfFirst), beside the list of projects that every
+ * page waits for. On any other page it is fetched once the page has
+ * settled, as the command palette is, so Home is drawn the moment it is
+ * opened. For that it is a LazyLibrary and not lazy(), which shows the
+ * skeleton for a moment the first time it draws a page, even one that is
+ * there already.
+ */
+type HomePage = typeof import("./Pages/Home/Home").default;
+
+const homePage: LazyLibrary<HomePage> = new LazyLibrary<HomePage>(
+  async (): Promise<HomePage> => {
+    const loaded: { default: HomePage } = await withLocaleArea(
+      "./Pages/Home/Home",
+      () => {
+        return import("./Pages/Home/Home");
+      },
+    );
+
+    return loaded.default;
+  },
+);
+
+const fetchHomeAhead: () => void = (): void => {
+  homePage.load().catch((): void => {
+    // Asked for again when Home is opened, which says when it cannot load.
+  });
+};
+
+/*
+ * Whether an address leads to Home: a project's own, with or without
+ * "home", or /dashboard, which goes on to the project last opened.
+ */
+const isAddressOfHome: (pathname: string) => boolean = (
+  pathname: string,
+): boolean => {
+  return [PageMap.INIT, PageMap.INIT_PROJECT, PageMap.HOME].some(
+    (page: PageMap): boolean => {
+      const match: PathMatch | null = matchPath(
+        RouteMap[page]?.toString() || "",
+        pathname,
+      );
+      const projectId: string | undefined = match?.params["projectId"];
+
+      // /dashboard/welcome reads as a project's too: "welcome" is no id.
+      return (
+        match !== null &&
+        (projectId === undefined || ObjectID.isValidUUID(projectId))
+      );
+    },
+  );
+};
+
+// Fetches Home when it is the first page: Index.tsx asks before App draws.
+export const fetchHomeIfFirst: (pathname: string) => void = (
+  pathname: string,
+): void => {
+  if (isAddressOfHome(pathname)) {
+    fetchHomeAhead();
+  }
+};
+
+const Home: HomePage = (
+  props: React.ComponentProps<HomePage>,
+): React.ReactElement => {
+  const home: LazyLibraryLoad<HomePage> = useLazyLibraryLoad(homePage, true);
+
+  if (home.error) {
+    // The page's error boundary says so, as for any page's code.
+    throw home.error;
+  }
+
+  if (!home.library) {
+    return <PageSkeleton />;
+  }
+
+  const Page: HomePage = home.library;
+
+  return <Page {...props} />;
+};
+
 const App: () => JSX.Element = () => {
   const location: ReturnType<typeof useLocation> = useLocation();
 
@@ -607,6 +705,11 @@ const App: () => JSX.Element = () => {
   const [projects, setProjects] = useState<Array<Project>>([]);
 
   const [selectedProject, setSelectedProject] = useState<Project | null>(null);
+
+  // Home, ahead of its being opened, once the first page has settled.
+  useEffect(() => {
+    return isLoading ? undefined : whenShellSettled(fetchHomeAhead);
+  }, [isLoading]);
 
   /*
    * Navigating client-side from a global inbox (Active Incidents, Active
@@ -637,6 +740,11 @@ const App: () => JSX.Element = () => {
       setSelectedProject(urlMatchedProject);
     }
   }, [urlMatchedProjectId]);
+
+  // Every page's tab says which project it is in, and follows its name.
+  useEffect(() => {
+    setDocumentTitleProject(effectiveSelectedProject?.name);
+  }, [effectiveSelectedProject?.name]);
 
   /*
    * Projects a request was refused for this visit because a master admin

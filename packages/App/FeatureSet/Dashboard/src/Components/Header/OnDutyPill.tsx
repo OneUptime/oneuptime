@@ -51,6 +51,8 @@ const OnDutyPill: FunctionComponent<ComponentProps> = (
     <Tooltip
       text={translator.translatePlural(ON_DUTY_FOR, props.policyCount)}
       isTextTranslated={true}
+      isShownOnFocusWithin={true}
+      isShownOnKeyboardFocusOnly={true}
       placement="bottom"
     >
       <span className="flex flex-none">

@@ -43,6 +43,7 @@ import Link from "Common/UI/Components/Link/Link";
 import { APP_API_URL } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
+import { LANDS_UNDER_SLIM_BAR_CLASS_NAME } from "Common/UI/Utils/PageTop";
 import {
   translatableTerm,
   Translator,
@@ -117,8 +118,7 @@ type EvidenceRowsState =
  * never pressed against its edge. The highlight is a pseudo-element for
  * that reason: the row, and the divider above it, never move.
  */
-export const EVIDENCE_ROW_CLASS_NAME: string =
-  "relative isolate scroll-mt-32 before:pointer-events-none before:absolute before:-inset-x-3 before:inset-y-0 before:-z-10 before:rounded-lg before:transition-colors before:duration-300 before:content-['']";
+export const EVIDENCE_ROW_CLASS_NAME: string = `relative isolate ${LANDS_UNDER_SLIM_BAR_CLASS_NAME} before:pointer-events-none before:absolute before:-inset-x-3 before:inset-y-0 before:-z-10 before:rounded-lg before:transition-colors before:duration-300 before:content-['']`;
 
 export const EVIDENCE_ROW_HIGHLIGHT_CLASS_NAME: string =
   "before:bg-indigo-50/70 before:ring-2 before:ring-inset before:ring-indigo-500";

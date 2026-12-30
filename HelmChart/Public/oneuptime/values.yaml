@@ -4324,11 +4324,12 @@ app:
   networkDevicePollFetchLimit:
   # Fan-in telemetry writer (per pod). Batches all telemetry ClickHouse inserts
   # into a handful of large INSERTs so pods can scale horizontally without
-  # exploding ClickHouse insert concurrency. Defaults match the code
-  # (Common/Server/Utils/Telemetry/TelemetryFanInWriter.ts).
+  # exploding ClickHouse insert concurrency. Defaults match the server's own.
   # Most rows one ClickHouse insert of a table carries.
   telemetryFanInMaxBatchRows: 100000
   # Longest a buffered row waits (in ms) before its table is flushed anyway.
+  # Rows go sooner as a rule, as soon as ClickHouse has answered the inserts
+  # before them, so a longer wait does not make the inserts larger.
   telemetryFanInMaxWaitMs: 5000
   # Max simultaneous ClickHouse INSERTs per pod. Fleet-wide insert concurrency
   # is replicas x this value — keep that product under ~60% of ClickHouse
@@ -4482,11 +4483,13 @@ worker:
   aiInvestigationConcurrency: 10
   # Fan-in telemetry writer (per pod). Batches all telemetry ClickHouse inserts
   # into a handful of large INSERTs so worker replicas can scale horizontally
-  # without exploding ClickHouse insert concurrency. Defaults match the code
-  # (Common/Server/Utils/Telemetry/TelemetryFanInWriter.ts).
+  # without exploding ClickHouse insert concurrency. Defaults match the
+  # server's own.
   # Most rows one ClickHouse insert of a table carries.
   telemetryFanInMaxBatchRows: 100000
   # Longest a buffered row waits (in ms) before its table is flushed anyway.
+  # Rows go sooner as a rule, as soon as ClickHouse has answered the inserts
+  # before them, so a longer wait does not make the inserts larger.
   telemetryFanInMaxWaitMs: 5000
   # Max simultaneous ClickHouse INSERTs per pod. Fleet-wide insert concurrency
   # is replicas x this value — keep that product under ~60% of ClickHouse
@@ -4721,8 +4724,8 @@ telemetryWriter:
   # resources together with this.
   maxInflightRequests: 100
   # Fan-in telemetry writer (per pod) — same knobs as worker/app, but here they
-  # define CLUSTER-WIDE ClickHouse insert behavior. Defaults match the code
-  # (Common/Server/Utils/Telemetry/TelemetryFanInWriter.ts).
+  # define CLUSTER-WIDE ClickHouse insert behavior. Defaults match the server's
+  # own.
   telemetryFanInMaxBatchRows: 100000
   telemetryFanInMaxWaitMs: 5000
   # Max simultaneous ClickHouse INSERTs per pod. Total telemetry insert

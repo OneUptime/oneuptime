@@ -13,6 +13,7 @@ import PageMap from "../../Utils/PageMap";
 import React, { FunctionComponent, ReactElement } from "react";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 /*
  * "What is actually in here?" — the category breakdown on the Inventory
@@ -107,7 +108,7 @@ const InventoryBreakdown: FunctionComponent<ComponentProps> = (
                     {translator.translateText(group.label)}
                   </h3>
                   <span className="text-sm font-medium text-gray-500">
-                    {group.total}
+                    {formatReaderNumber(group.total)}
                   </span>
                 </div>
                 <ul className="mt-3 space-y-2">
@@ -130,7 +131,7 @@ const InventoryBreakdown: FunctionComponent<ComponentProps> = (
                               </span>
                             </span>
                             <span className="ml-2 font-medium text-gray-900">
-                              {row.count}
+                              {formatReaderNumber(row.count)}
                             </span>
                           </AppLink>
                         </li>

@@ -3,6 +3,7 @@ import {
   translatePlural,
   translateTemplate,
 } from "Common/UI/Utils/TranslateTemplate";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 /*
  * The batch-create loop, with React and the API client both kept out of it.
@@ -272,7 +273,10 @@ export default class MonitorRecommendationCreateRunner {
         other: "Created {{created}} of {{count}} monitors. {{failed}} failed.",
       },
       progress.totalCount,
-      { created: progress.createdCount, failed: progress.failedCount },
+      {
+        created: formatReaderNumber(progress.createdCount),
+        failed: formatReaderNumber(progress.failedCount),
+      },
     );
   }
 }

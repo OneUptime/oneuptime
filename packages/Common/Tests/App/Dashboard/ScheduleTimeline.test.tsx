@@ -66,12 +66,15 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
   };
 });
 
+// What a test has the page say in the reader's language, by the English text.
+let mockWords: Record<string, string> = {};
+
 jest.mock("react-i18next", () => {
   return {
     useTranslation: () => {
       return {
         t: (key: string, options?: { defaultValue?: string }): string => {
-          return options?.defaultValue ?? key;
+          return mockWords[key] ?? options?.defaultValue ?? key;
         },
       };
     },
@@ -393,6 +396,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   jest.restoreAllMocks();
+  mockWords = {};
 });
 
 describe("first load", () => {
@@ -465,6 +469,21 @@ describe("first load", () => {
     ).toEqual(["Payments2", "SRE1Your team", "No owner team1"]);
 
     expect(rowIds()).toEqual(["s-pay", "s-sre", "s-sre", "s-legacy"]);
+  });
+
+  // A team's name is its own; "No owner team" is the page's (#22216).
+  test("the schedules no team owns are headed in the reader's language", async () => {
+    mockWords = { "No owner team": "Kein Eigentümer-Team", Payments: "Falsch" };
+    renderTimeline();
+    await loaded();
+
+    expect(
+      screen
+        .getAllByTestId("timeline-group-header")
+        .map((header: HTMLElement) => {
+          return header.textContent;
+        }),
+    ).toEqual(["Payments2", "SRE1Your team", "Kein Eigentümer-Team1"]);
   });
 
   test("schedule names link to the schedule's page", async () => {

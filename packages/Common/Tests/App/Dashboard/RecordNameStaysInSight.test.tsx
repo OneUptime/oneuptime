@@ -314,7 +314,7 @@ describe("scrolled down, the top bar says whose page it is", () => {
         "Priya Raman",
       ),
     ).toBeInTheDocument();
-    expect(document.title).toContain("Priya Raman");
+    expect(document.title).toBe("Priya Raman | Users | OneUptime");
   });
 
   test("a person's by their email, before they gave a name", async () => {
@@ -364,7 +364,7 @@ describe("scrolled down, the top bar says whose page it is", () => {
       await openPage(page, Layout, <PageOf recordId={OTHER_ID} name={name} />);
       scrollTo(700);
       expect(nameInBar()).toBeNull();
-      expect(document.title.endsWith(` - ${word}`)).toBe(true);
+      expect(document.title.startsWith(`${word} | `)).toBe(true);
       cleanup();
 
       await openPage(page, Layout, <PageOf recordId={RECORD_ID} name={name} />);
@@ -375,7 +375,7 @@ describe("scrolled down, the top bar says whose page it is", () => {
           screen.getByRole("navigation", { name: "Breadcrumb" }),
         ).getByText(name),
       ).toBeInTheDocument();
-      expect(document.title.endsWith(` - ${name}`)).toBe(true);
+      expect(document.title.startsWith(`${name} | `)).toBe(true);
       // The heading is the page's own word: what is under it says the rest.
       expect(
         screen.getByRole("heading", { level: 1, name: word }),

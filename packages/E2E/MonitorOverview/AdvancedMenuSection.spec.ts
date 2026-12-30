@@ -101,7 +101,7 @@ async function openMonitor(page: Page, path: string = ""): Promise<void> {
 
 function desktopMenu(page: Page): Locator {
   return page.locator(
-    "aside[role='navigation'][aria-label='Pages in this section']",
+    "[data-testid='side-menu'][aria-label='Pages in this section']",
   );
 }
 

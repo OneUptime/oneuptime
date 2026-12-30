@@ -201,64 +201,6 @@ pub fn is_plausible_text(text: &str) -> bool {
     })
 }
 
-/// Lenient `SaltedAES.decrypt` parity (crypto-js compatible unpadding).
-///
-/// Low-level primitive for `ou-crypto` internals and compatibility tests. Production readers of
-/// stored secrets must use [`read_stored_value`] or [`try_read_stored_value`].
-pub fn decrypt(ciphertext_b64: &str, secret: &str) -> Result<String, CryptoError> {
-    if ciphertext_b64.is_empty() {
-        return Ok(String::new());
-    }
-    if let Some(strict) = decrypt_strict(ciphertext_b64, secret) {
-        return Ok(strict);
-    }
-    let before_pad = ciphertext_b64.split('=').next().unwrap_or("");
-    let cleaned: String = before_pad
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '+' || c == '/' {
-                c
-            } else {
-                'A'
-            }
-        })
-        .collect();
-    let padded_len = (cleaned.len() + 3) & !3;
-    let mut padded = cleaned;
-    while padded.len() < padded_len {
-        padded.push('=');
-    }
-    let raw = STANDARD
-        .decode(&padded)
-        .map_err(|_| CryptoError::MalformedCiphertext)?;
-    if raw.len() < 8 || &raw[..8] != SALTED_HEADER {
-        return Err(CryptoError::MalformedCiphertext);
-    }
-    if raw.len() <= 16 {
-        return Ok(String::new());
-    }
-    let mut salt = [0u8; SALT_LEN];
-    salt.copy_from_slice(&raw[8..16]);
-    let mut ct = raw[16..].to_vec();
-    while !ct.len().is_multiple_of(16) {
-        ct.push(0);
-    }
-    let passphrase = passphrase_of(secret);
-    let (key, iv) = evp_bytes_to_key(&passphrase, &salt);
-    let mut dec = Aes256CbcDec::new(&key.into(), &iv.into());
-    let mut plain = ct;
-    for chunk in plain.as_chunks_mut::<16>().0 {
-        dec.decrypt_block_mut(chunk.into());
-    }
-    let pad_idx = (plain.len() - 1) | 3;
-    let pad_byte = usize::from(plain[pad_idx.min(plain.len() - 1)]);
-    if pad_byte >= plain.len() {
-        return Ok(String::new());
-    }
-    let end = plain.len() - pad_byte;
-    String::from_utf8(plain[..end].to_vec()).map_err(|_| CryptoError::MalformedCiphertext)
-}
-
 /// What a ciphertext says, read strictly ([`decrypt_strict`]) with the current secret, or else with
 /// the previous one while there is one (`KeyOfCiphertext.textOf`).
 fn decrypt_strict_with_rotation(
@@ -277,25 +219,6 @@ fn decrypt_strict_with_rotation(
     decrypt_strict(ciphertext_b64, previous_secret)
         .filter(|previous| current.is_none() || is_plausible_text(previous))
         .or(current)
-}
-
-/// Decrypts ciphertext using `current` secret with rotation fallback to `previous`
-/// (`KeyOfCiphertext.textOf` / `Encryption.decrypt`).
-///
-/// Low-level primitive for compatibility tests. Production readers of stored secrets must use
-/// [`read_stored_value`] or [`try_read_stored_value`].
-pub fn decrypt_with_rotation(
-    ciphertext_b64: &str,
-    current_secret: &str,
-    previous_secret: Option<&str>,
-) -> Result<String, CryptoError> {
-    if ciphertext_b64.is_empty() {
-        return Ok(String::new());
-    }
-    match decrypt_strict_with_rotation(ciphertext_b64, current_secret, previous_secret) {
-        Some(text) => Ok(text),
-        None => decrypt(ciphertext_b64, current_secret),
-    }
 }
 
 /// `ciphertext_b64` with the `=` at its end that base64 asks for: crypto-js reads it without.
@@ -332,8 +255,8 @@ pub fn unwrap_hashed_string_envelope(stored: &str) -> Option<String> {
 /// (it was stored before its column was kept encrypted). Legacy `HashedString` JSON envelopes
 /// stored before write-path unwrapping are unwrapped first.
 ///
-/// A ciphertext is read strictly. [`decrypt`] reads about one in 250 of another secret's as a few
-/// random letters, as crypto-js did: nobody may take those for the secret.
+/// A ciphertext is read strictly. crypto-js read about one in 250 of another secret's as a few
+/// random letters: nobody may take those for the secret.
 ///
 /// Returns the error cause when a stored ciphertext cannot be read:
 /// - [`CryptoError::MissingSecret`] when `current_secret` is empty,
@@ -686,7 +609,7 @@ mod tests {
 
     #[test]
     fn a_value_of_another_secret_is_never_read_as_a_few_random_letters() {
-        let mut read_leniently = 0;
+        // About eight of these are among those that crypto-js read as letters nobody wrote.
         for salt in 0..2_000_u64 {
             let stored = encrypt_with_salt("a-passphrase", "lost", &salt.to_be_bytes());
             for previous in [None, Some("before")] {
@@ -696,10 +619,7 @@ mod tests {
                     "{stored}"
                 );
             }
-            read_leniently += usize::from(decrypt(&stored, "now").is_ok_and(|t| !t.is_empty()));
         }
-        // What crypto-js makes of them: some do read as letters that nobody wrote.
-        assert_ne!(read_leniently, 0);
     }
 
     #[test]
@@ -773,14 +693,18 @@ mod tests {
             let ct_cur = case["ciphertextCurrent"].as_str().ok_or("ct_cur")?;
             let ct_prev = case["ciphertextPrevious"].as_str().ok_or("ct_prev")?;
 
-            assert_eq!(decrypt(ct_cur, current)?, pt);
-            assert_eq!(decrypt_with_rotation(ct_cur, current, Some(previous))?, pt);
-            assert_eq!(decrypt_with_rotation(ct_prev, current, Some(previous))?, pt);
+            for (stored, previous) in [
+                (ct_cur, None),
+                (ct_cur, Some(previous)),
+                (ct_prev, Some(previous)),
+            ] {
+                assert_eq!(try_read_stored_value(stored, current, previous)?, pt);
+            }
             if !pt.is_empty() {
                 assert!(ct_cur.starts_with(ENCRYPTED_VALUE_PREFIX));
                 let rust_ct = encrypt(pt, current);
                 assert!(rust_ct.starts_with(ENCRYPTED_VALUE_PREFIX));
-                assert_eq!(decrypt(&rust_ct, current)?, pt);
+                assert_eq!(decrypt_strict(&rust_ct, current).as_deref(), Some(pt));
             } else {
                 assert_eq!(encrypt("", current), "");
                 assert_eq!(encrypt_with_salt("", current, &[1; 8]), "");
@@ -847,44 +771,31 @@ mod tests {
             decrypt_strict(&STANDARD.encode(b"NotSalt!123456781234567890123456"), "k"),
             None
         );
-        assert!(matches!(
-            decrypt(&STANDARD.encode(b"NotSalt!"), "k"),
-            Err(CryptoError::MalformedCiphertext)
-        ));
+        assert_eq!(decrypt_strict(&STANDARD.encode(b"NotSalt!"), "k"), None);
 
-        // Header + salt with no ciphertext -> ""
-        let header_only = STANDARD.encode(b"Salted__12345678");
-        assert_eq!(decrypt(&header_only, "k")?, "");
+        // Header and salt without a ciphertext, with a part of a block, and with a block that no
+        // text was padded to.
+        for after_salt in [&[][..], &[1, 2, 3], &[0; 16]] {
+            let mut raw = Vec::from(&b"Salted__12345678"[..]);
+            raw.extend_from_slice(after_salt);
+            assert_eq!(
+                try_read_stored_value(&STANDARD.encode(&raw), "k", None),
+                Err(CryptoError::UnreadableCiphertext)
+            );
+        }
 
-        // Lenient base64 path (valid Salted__ header with unaligned ciphertext block)
-        let mut raw_short = Vec::from(&b"Salted__12345678"[..]);
-        raw_short.extend_from_slice(&[1, 2, 3]);
-        let short_b64 = format!("{}!", STANDARD.encode(&raw_short).trim_end_matches('='));
-        assert_eq!(decrypt(&short_b64, "k")?, "");
-
-        // Lenient decrypt on valid ciphertext whose trailing '=' padding was stripped
-        let stripped = encrypt("lenient-ok", "k").trim_end_matches('=').to_string();
-        assert_eq!(decrypt(&stripped, "k")?, "lenient-ok");
-
-        // Lenient decrypt with the wrong key reads "" as crypto-js does (oversized pad byte)
+        // Sealed with another key.
         let valid_other = encrypt_with_salt("hello", "key-a", b"saltsalt");
         assert_eq!(decrypt_strict(&valid_other, "key-b"), None);
-        assert_eq!(decrypt(&valid_other, "key-b")?, "");
-        let mut big_pad_raw = Vec::from(&b"Salted__12345678"[..]);
-        big_pad_raw.extend_from_slice(&[0u8; 16]);
-        assert_eq!(decrypt(&STANDARD.encode(&big_pad_raw), "k")?, "");
 
         // Non-plausible control char text falls back gracefully
         assert!(is_plausible_text("hello\tworld\r\n"));
         assert!(!is_plausible_text("bad\x00byte"));
         let ctrl_ct = encrypt("ok\x01ctrl", "cur");
         assert_eq!(
-            decrypt_with_rotation(&ctrl_ct, "cur", Some("prev"))?,
+            try_read_stored_value(&ctrl_ct, "cur", Some("prev"))?,
             "ok\x01ctrl"
         );
-        // Unparseable ciphertext falls through rotation to lenient decrypt error
-        assert!(decrypt_with_rotation("not-valid-cipher", "cur", Some("prev")).is_err());
-        assert_eq!(decrypt_with_rotation("", "cur", Some("prev"))?, "");
 
         Ok(())
     }
@@ -947,8 +858,7 @@ mod tests {
         let bad_sig = URL_SAFE_NO_PAD.encode(derive_purpose_key("k", &sig_in));
         assert!(verify_hs256_jwt::<Value>(&format!("{sig_in}.{bad_sig}"), "k").is_err());
         assert!(verify_hs256_jwt::<Value>("onlyone", "k").is_err());
-        // Malformed base64 length (len % 4 == 1) & invalid scrypt params
-        assert!(decrypt("AAAAA", "secret").is_err());
+        // Invalid scrypt params
         assert!(derive_scrypt_hex("pw", "salt", "sec", 2, 0, 1).is_err());
 
         // A well-formed scrypt hash parses into its parameters; malformed ones do not
@@ -972,13 +882,7 @@ mod tests {
         assert_eq!(tok.len(), 64);
         assert!(tok.bytes().all(|b| b.is_ascii_hexdigit()));
 
-        // Exercise decrypt_with_rotation when current_strict fails plausibility and prev misses,
         // HMAC with >64-byte key, and JWT serialization error
-        let ctrl_ct = encrypt("bad\x01ctrl", "cur-sec");
-        assert_eq!(
-            decrypt_with_rotation(&ctrl_ct, "cur-sec", Some("unrelated-prev"))?,
-            "bad\x01ctrl"
-        );
         let long_key = "k".repeat(80);
         assert_eq!(derive_purpose_key(&long_key, "lbl").len(), 32);
 
@@ -1014,33 +918,30 @@ mod tests {
 
         // KeyOfCiphertext.textOf: with nothing to tell the keys apart, the current key's text.
         assert_eq!(
-            decrypt_with_rotation(READ_BY_BOTH_KEYS, "current-secret", Some("previous-secret"))?,
+            try_read_stored_value(READ_BY_BOTH_KEYS, "current-secret", Some("previous-secret"))?,
             current
         );
         assert_eq!(
-            decrypt_with_rotation(READ_BY_BOTH_KEYS, "previous-secret", Some("current-secret"))?,
+            try_read_stored_value(READ_BY_BOTH_KEYS, "previous-secret", Some("current-secret"))?,
             previous
         );
         Ok(())
     }
 
     #[test]
-    fn rotation_without_a_distinct_previous_key_reads_leniently_with_the_current_key(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        // Stripping the "=" padding makes the value unreadable strictly; crypto-js still reads it.
-        let unpadded = encrypt_with_salt("lenient-ok", "k", b"saltsalt")
-            .trim_end_matches('=')
-            .to_string();
-        assert_eq!(decrypt_strict(&unpadded, "k"), None);
-
+    fn rotation_without_a_distinct_previous_key_reads_with_the_current_key() {
+        let stored = encrypt("a-key", "k");
         // Encryption.getPreviousSecret: unset, empty, or ENCRYPTION_SECRET itself is no previous key.
         for previous in [None, Some(""), Some("k")] {
             assert_eq!(
-                decrypt_with_rotation(&unpadded, "k", previous)?,
-                "lenient-ok"
+                try_read_stored_value(&stored, "k", previous),
+                Ok("a-key".to_string())
+            );
+            assert_eq!(
+                try_read_stored_value(&stored, "other", previous.filter(|p| *p != "k")),
+                Err(CryptoError::UnreadableCiphertext)
             );
         }
-        Ok(())
     }
 
     #[test]

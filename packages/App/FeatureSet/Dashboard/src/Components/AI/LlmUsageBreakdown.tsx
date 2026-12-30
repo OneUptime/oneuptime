@@ -15,7 +15,6 @@ import Service from "Common/Models/DatabaseModels/Service";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
 import ObjectID from "Common/Types/ObjectID";
 import OneUptimeDate from "Common/Types/Date";
-import { formatReaderFigure } from "Common/Types/DateLanguage";
 import ProjectUtil from "Common/UI/Utils/Project";
 import Icon from "Common/UI/Components/Icon/Icon";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -67,6 +66,7 @@ import {
   TelemetryServicesOnPage,
   useTelemetryServicesOnPage,
 } from "../Telemetry/TelemetryServicesOnPage";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
 
 const DEFAULT_WINDOW_DAYS: number = 7;
 

@@ -29,9 +29,9 @@ import {
  * as a composedValue's return - and so must a {{count}} that
  * translatePlural does not write itself. A value handed
  * as a slot is read inside its element. A value that names something (a
- * metric, a page, a list of steps) is no count: NOT_A_COUNT says why. The
- * pairs joined by " of " on pages this rule reached later wait in
- * LEFT_TO_WRITE, which only shrinks.
+ * metric, a page, a list of steps), or that a function writes for the reader
+ * out of this guard's sight, is no plain count: NOT_A_COUNT says why, and
+ * only shrinks.
  */
 
 const REPOSITORY_ROOT: string = path.resolve(__dirname, "..", "..", "..", "..");
@@ -57,9 +57,9 @@ const ANY_DIGIT: RegExp = /\d/;
 const WHITESPACE_RUN: RegExp = /\s+/g;
 
 /*
- * Values a " of " sentence joins that are no count: a word, a name or a
- * figure written with its unit by the page's own formatter. Keyed by
- * "<file> {{<value>}}".
+ * Values a " of " sentence joins that are no plain count: a word, a name, a
+ * figure written with its unit by the page's own formatter, or a count and
+ * its noun composed for the sentence. Keyed by "<file> {{<value>}}".
  */
 const NOT_A_COUNT: Record<string, string> = {
   "packages/App/FeatureSet/Dashboard/src/Utils/Form/Monitor/TelemetryRule/TelemetryRuleText.ts {{aggregation}}":
@@ -86,59 +86,25 @@ const NOT_A_COUNT: Record<string, string> = {
     "an amount of money, written by formatCloudMoney with the reader's translator",
   "packages/App/FeatureSet/Dashboard/src/Pages/Cloud/Budgets.tsx {{amount}}":
     "an amount of money, written by formatCloudMoney with the reader's translator",
+  "packages/App/FeatureSet/Dashboard/src/Components/OpenStack/OpenStackResourceList.tsx {{used}}":
+    "an amount with its unit, written by the column's own format function",
+  "packages/App/FeatureSet/Dashboard/src/Components/OpenStack/OpenStackResourceList.tsx {{total}}":
+    "an amount with its unit, written by the column's own format function",
+  "packages/App/FeatureSet/Dashboard/src/Components/OpenStack/Part/OpenStackHostGroups.tsx {{total}}":
+    "an amount with its unit, written by the format function the tile is handed",
+  "packages/App/FeatureSet/Dashboard/src/Pages/OpenStack/View/Index.tsx {{used}}":
+    "an amount with its unit, written by the tile that names it",
+  "packages/App/FeatureSet/Dashboard/src/Pages/OpenStack/View/Index.tsx {{total}}":
+    "an amount with its unit, written by the tile that names it",
+  "packages/App/FeatureSet/Dashboard/src/Pages/Ceph/View/Index.tsx {{used}}":
+    "an amount with its unit, written by CephResourceUtils.formatBytes",
+  "packages/App/FeatureSet/Dashboard/src/Pages/Ceph/View/Index.tsx {{total}}":
+    "an amount with its unit, written by CephResourceUtils.formatBytes",
+  "packages/App/FeatureSet/Dashboard/src/Components/Topology/HierarchyTopologyViewModel.ts {{levelSize}}":
+    "a count and its noun, composed for the sentence by childCountValue",
+  "packages/App/FeatureSet/Dashboard/src/Components/Topology/HierarchyTopologyViewModel.ts {{devices}}":
+    "a count and its noun, composed for the sentence by deviceCountValue",
 };
-
-/*
- * Pairs joined by " of " that are counts, on pages this rule reached after
- * the count chips: each still writes a value as a plain number. Fix one by
- * writing the value with translator.formatNumber (or the page's format
- * function), then delete its line here. Keyed by "<file> {{<value>}}".
- */
-const LEFT_TO_WRITE: ReadonlyArray<string> = [
-  "packages/App/FeatureSet/Dashboard/src/Components/Exceptions/ExceptionAIAssistance.tsx {{passed}}",
-  "packages/App/FeatureSet/Dashboard/src/Components/Exceptions/ExceptionAIAssistance.tsx {{total}}",
-  "packages/App/FeatureSet/Dashboard/src/Components/LlmConversations/LlmReplayBar.tsx {{position}}",
-  "packages/App/FeatureSet/Dashboard/src/Components/LlmConversations/LlmReplayBar.tsx {{total}}",
-  "packages/App/FeatureSet/Dashboard/src/Components/Logs/LogsDashboard.tsx {{reporting}}",
-  "packages/App/FeatureSet/Dashboard/src/Components/MessageQueue/Topology/MessageQueueTopologyExplorer.tsx {{to}}",
-  "packages/App/FeatureSet/Dashboard/src/Components/MessageQueue/Topology/MessageQueueTopologyExplorer.tsx {{total}}",
-  "packages/App/FeatureSet/Dashboard/src/Components/MessageQueue/Topology/MessageQueueTopologyExplorer.tsx {{shown}}",
-  "packages/App/FeatureSet/Dashboard/src/Components/Metrics/MetricCharts.tsx {{shown}}",
-  "packages/App/FeatureSet/Dashboard/src/Components/Metrics/MetricCharts.tsx {{total}}",
-  "packages/App/FeatureSet/Dashboard/src/Components/Metrics/MetricCharts.tsx {{visible}}",
-  "packages/App/FeatureSet/Dashboard/src/Components/OnCallPolicy/EscalationRule/EscalationRuleReadiness.tsx {{count}}",
-  "packages/App/FeatureSet/Dashboard/src/Components/OnCallPolicy/EscalationRule/EscalationRuleReadiness.tsx {{total}}",
-  "packages/App/FeatureSet/Dashboard/src/Components/OnCallPolicy/Readiness/ResponderReadinessCard.tsx {{count}}",
-  "packages/App/FeatureSet/Dashboard/src/Components/OnCallPolicy/Readiness/ResponderReadinessCard.tsx {{total}}",
-  "packages/App/FeatureSet/Dashboard/src/Components/OnCallPolicy/ScheduleTimeline/ScheduleTimeline.tsx {{shown}}",
-  "packages/App/FeatureSet/Dashboard/src/Components/OnCallPolicy/ScheduleTimeline/ScheduleTimeline.tsx {{total}}",
-  "packages/App/FeatureSet/Dashboard/src/Components/OpenStack/OpenStackResourceList.tsx {{used}}",
-  "packages/App/FeatureSet/Dashboard/src/Components/OpenStack/OpenStackResourceList.tsx {{total}}",
-  "packages/App/FeatureSet/Dashboard/src/Components/OnCallPolicy/ExecutionLogs/RunStatus.tsx {{number}}",
-  "packages/App/FeatureSet/Dashboard/src/Components/OnCallPolicy/ExecutionLogs/RunStatus.tsx {{max}}",
-  "packages/App/FeatureSet/Dashboard/src/Components/OpenStack/Part/OpenStackHostGroups.tsx {{total}}",
-  "packages/App/FeatureSet/Dashboard/src/Components/Recommendations/MonitorRecommendationCreateRunner.ts {{created}}",
-  "packages/App/FeatureSet/Dashboard/src/Components/SecurityEvents/DetectionRuleSummary.tsx {{count}}",
-  "packages/App/FeatureSet/Dashboard/src/Components/SecurityOverview/SecurityGettingStarted.tsx {{done}}",
-  "packages/App/FeatureSet/Dashboard/src/Components/SecurityOverview/SecurityGettingStarted.tsx {{total}}",
-  "packages/App/FeatureSet/Dashboard/src/Components/Topology/HierarchyTopologyViewModel.ts {{levelSize}}",
-  "packages/App/FeatureSet/Dashboard/src/Components/Topology/HierarchyTopologyViewModel.ts {{devices}}",
-  "packages/App/FeatureSet/Dashboard/src/Pages/Ceph/View/Index.tsx {{used}}",
-  "packages/App/FeatureSet/Dashboard/src/Pages/Ceph/View/Index.tsx {{total}}",
-  "packages/App/FeatureSet/Dashboard/src/Pages/DataSecurity/Settings/DataTypes.tsx {{on}}",
-  "packages/App/FeatureSet/Dashboard/src/Pages/DataSecurity/Settings/DataTypes.tsx {{total}}",
-  "packages/App/FeatureSet/Dashboard/src/Pages/OnCallDuty/Readiness.tsx {{verified}}",
-  "packages/App/FeatureSet/Dashboard/src/Pages/OnCallDuty/Readiness.tsx {{total}}",
-  "packages/App/FeatureSet/Dashboard/src/Pages/OnCallDuty/Readiness.tsx {{covered}}",
-  "packages/App/FeatureSet/Dashboard/src/Pages/OpenStack/View/Index.tsx {{used}}",
-  "packages/App/FeatureSet/Dashboard/src/Pages/OpenStack/View/Index.tsx {{total}}",
-  "packages/App/FeatureSet/Dashboard/src/Pages/Runbook/View/ExecutionView.tsx {{completed}}",
-  "packages/App/FeatureSet/Dashboard/src/Pages/Users/View/OnCall/Readiness.tsx {{covered}}",
-  "packages/App/FeatureSet/Dashboard/src/Pages/Users/View/OnCall/Readiness.tsx {{total}}",
-  "packages/Common/UI/Components/CSVFileUpload/CSVFileUpload.tsx {{shown}}",
-  "packages/Common/UI/Components/LabelRule/ImportLabelRulesModal.tsx {{page}}",
-  "packages/Common/UI/Components/LabelRule/ImportLabelRulesModal.tsx {{pages}}",
-];
 
 interface CountPairSite {
   file: string;
@@ -699,10 +665,7 @@ const describeSite: (site: CountPairSite) => string = (
 const isLeftAlone: (site: CountPairSite) => boolean = (
   site: CountPairSite,
 ): boolean => {
-  return (
-    NOT_A_COUNT[keyOf(site)] !== undefined ||
-    LEFT_TO_WRITE.includes(keyOf(site))
-  );
+  return NOT_A_COUNT[keyOf(site)] !== undefined;
 };
 
 const DASHBOARD: string = "packages/App/FeatureSet/Dashboard/src/";
@@ -757,39 +720,27 @@ describe("two counts side by side", () => {
     ).toEqual([]);
   });
 
-  test("each value left alone says why: a word, or a count still to write", () => {
+  test("each value left alone says why", () => {
     for (const [key, reason] of Object.entries(NOT_A_COUNT)) {
       expect({ key, reason: reason.length > 10 }).toEqual({
         key,
         reason: true,
       });
     }
-
-    // A key is in one list, not both.
-    for (const key of LEFT_TO_WRITE) {
-      expect({ key, both: NOT_A_COUNT[key] !== undefined }).toEqual({
-        key,
-        both: false,
-      });
-    }
-
-    expect(new Set<string>(LEFT_TO_WRITE).size).toBe(LEFT_TO_WRITE.length);
   });
 
-  test("the lists only shrink: each entry still names a value written as a plain number or a word", () => {
+  test("the list only shrinks: each entry still names a value the guard cannot see written", () => {
     const unwritten: Set<string> = new Set<string>(
       SITES.filter((site: CountPairSite): boolean => {
         return !site.isInReadersDigits;
       }).map(keyOf),
     );
 
-    // A value written since: delete its line from LEFT_TO_WRITE or NOT_A_COUNT.
+    // A value written since: delete its line from NOT_A_COUNT.
     expect(
-      [...LEFT_TO_WRITE, ...Object.keys(NOT_A_COUNT)].filter(
-        (key: string): boolean => {
-          return !unwritten.has(key);
-        },
-      ),
+      Object.keys(NOT_A_COUNT).filter((key: string): boolean => {
+        return !unwritten.has(key);
+      }),
     ).toEqual([]);
   });
 

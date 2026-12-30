@@ -665,13 +665,13 @@ echo "KILL MUTATION WHERE database = '<database>' AND table = '<table>' AND muta
 echo "SELECT database, table, partition, count() AS parts FROM system.parts WHERE active GROUP BY 1, 2, 3 ORDER BY parts DESC LIMIT 10;" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-OneUptime همین حالا هم درج‌های تله‌متری را دسته‌دسته انجام می‌دهد. دسته‌ها را بزرگ‌تر و کمتر کنید: `TELEMETRY_FANIN_MAX_WAIT_MS` را بالا ببرید و `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS` را پایین بیاورید، هر دو در `config.env`، سپس `npm start` را اجرا کنید. اگر ادغام‌ها باز هم عقب می‌مانند، به سرور CPU بیشتری بدهید.
+OneUptime همین حالا هم درج‌های تله‌متری را دسته‌دسته انجام می‌دهد. دسته‌ها را بزرگ‌تر و کمتر کنید: `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS=1` را در `config.env` بگذارید، سپس `npm start` را اجرا کنید. آن‌گاه درج‌ها یکی پس از دیگری اجرا می‌شوند، هر کدام با آنچه در این میان رسیده است، و تله‌متری تازه یک یا دو ثانیه دیرتر دیده می‌شود. اگر ادغام‌ها باز هم عقب می‌مانند، به سرور CPU بیشتری بدهید.
 @tab Kubernetes
 ```bash
 echo "SELECT database, table, partition, count() AS parts FROM system.parts WHERE active GROUP BY 1, 2, 3 ORDER BY parts DESC LIMIT 10;" | kubectl exec -i my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-OneUptime همین حالا هم درج‌های تله‌متری را دسته‌دسته انجام می‌دهد. دسته‌ها را بزرگ‌تر و کمتر کنید: `app.telemetryFanInMaxWaitMs` را بالا ببرید و `app.telemetryFanInMaxConcurrentInserts` را پایین بیاورید (و اگر `worker.enabled` را تنظیم کرده‌اید، همین‌ها را زیر `worker`). CPU بیشتری را با `clickhouse.resources` به ClickHouse بدهید. سپس `helm upgrade` را اجرا کنید.
+OneUptime همین حالا هم درج‌های تله‌متری را دسته‌دسته انجام می‌دهد. وقتی تنها یک پاد تله‌متری را دریافت می‌کند، دسته‌ها را بزرگ‌تر و کمتر کنید: `app.telemetryFanInMaxConcurrentInserts` را برابر `1` بگذارید (و اگر `worker.enabled` را تنظیم کرده‌اید، همین را زیر `worker`). آن‌گاه درج‌ها یکی پس از دیگری اجرا می‌شوند، هر کدام با آنچه در این میان رسیده است، و تله‌متری تازه یک یا دو ثانیه دیرتر دیده می‌شود. اگر چند پاد از این دست دارید، بگذارید روی `4` بماند: ClickHouse خودش درج‌های آن‌ها را کنار هم می‌گذارد، و عدد کمتر می‌تواند بخش‌های بیشتری بسازد. CPU بیشتری را با `clickhouse.resources` به ClickHouse بدهید. سپس `helm upgrade` را اجرا کنید.
 :::
 
 ### دیسک ClickHouse

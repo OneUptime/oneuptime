@@ -72,6 +72,7 @@ import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import ErrorSentence from "Common/UI/Components/ErrorMessage/ErrorSentence";
 import { errorInSentence } from "Common/UI/Utils/ErrorInSentence";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 const getFetchRelevantState: (data: MetricViewData) => unknown = (
   data: MetricViewData,
@@ -1162,7 +1163,7 @@ const MetricViewBody: FunctionComponent<MetricViewBodyInternalProps> = (
               <span>{translator.translateText("Queries")}</span>
               {props.data.queryConfigs.length > 1 && (
                 <span className="inline-flex h-4 min-w-[1rem] items-center justify-center rounded-full bg-gray-100 px-1 text-xs font-semibold text-gray-500">
-                  {props.data.queryConfigs.length}
+                  {formatReaderNumber(props.data.queryConfigs.length)}
                 </span>
               )}
             </div>
@@ -1574,7 +1575,7 @@ const MetricViewBody: FunctionComponent<MetricViewBodyInternalProps> = (
                    */}
                   {chartCount > 1 ? (
                     <span className="inline-flex h-4 min-w-[1rem] items-center justify-center rounded-full bg-gray-100 px-1 text-xs font-semibold text-gray-500">
-                      {chartCount}
+                      {formatReaderNumber(chartCount)}
                     </span>
                   ) : null}
                   {props.showOwnZoomReset ? (

@@ -20,7 +20,7 @@ const SERVER: { timeout: number } = { timeout: 30000 };
 
 const desktopMenu: (page: Page) => Locator = (page: Page): Locator => {
   return page.locator(
-    "aside[role='navigation'][aria-label='Pages in this section']",
+    "[data-testid='side-menu'][aria-label='Pages in this section']",
   );
 };
 

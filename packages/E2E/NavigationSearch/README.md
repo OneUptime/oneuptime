@@ -161,8 +161,9 @@ nothing over anything else and no sideways scroll; it says "On duty" from
 1280px up and is its icon alone in a narrower bar, with the same name for a
 screen reader; its text is at least 4.5:1 and the project's name keeps its
 first word, from a 390px phone up. Its tooltip counts the policies, each once,
-it opens My On-Call Policies by mouse, key and touch, and the bell has no line
-for it. Screenshots are saved as `header-on-duty-*.png`.
+for the pointer and the keyboard, it opens My On-Call Policies by mouse, key and
+touch, and the bell has no line for it. Screenshots are saved as
+`header-on-duty-*.png`.
 
 `RecordNameInTopBar.spec.ts` (#16337) covers whose page it is, once the
 page's title has scrolled away, on the desktop project. Its
@@ -183,6 +184,21 @@ their own (#22183): their layouts say what the page inside read, in the
 trail, the browser's tab and the bar. An incident's bar of buttons starts where the top bar
 ends, does not repeat the name, and shows its state and severity whole at
 800px. Screenshots are saved as `record-name-*.png`.
+
+`StickyPanels.spec.ts` (#22181) scrolls every page that keeps a panel or a
+strip in sight, on the desktop project. Its `?header=true&panels=true` pages
+(`StickyPanelsFixture.js`, a chunk no other page loads) are the Dashboard's
+frame (`DashboardFrame.js`, as `records=true` uses it too) with the
+production pages in it over made-up records (`LongPage.js`): AI Insights with
+two ticked, another person's on-call set-up, a status page's resources and
+its branding, a task of Code, a form's builder and a trace. Far down, each
+panel is whole: right under the top bar, and its foot inside the window, also
+in a short one; and the page ends where its content does. On a phone the strip
+that says whose on-call set-up is edited goes with the page. On the incident's
+page of `records=true` the side menu and a
+table's header make room for the slim bar of buttons and have it back, and
+the slim bar comes as the card with the buttons goes behind the top bar, also
+once a banner has made that taller. Screenshots are saved as `sticky-*.png`.
 
 `PaletteOnPhonesAndDesktops.spec.ts` (#7038) drives the phone menu and
 Search (Cmd/Ctrl+K) in a real browser at 390px and 1280px, light and dark,
@@ -239,7 +255,8 @@ it; that a card's pin in the menu shows when the card is pointed at, pins
 without opening the product and tells the server, and unpins; that with
 five pinned a sixth card's pin cannot be pressed and says why; that five
 pins and their names fit the bar at 1280px and are icons that still name
-their product at 1024px; that the hidden products are the menu's last row,
+their product at 1024px, under the icon, to the keyboard as to the pointer;
+that the hidden products are the menu's last row,
 More products, with the note that Search still finds them (and the link to
 choose products only for those who may), and that Search finds and opens
 one; that a card names the plan a product needs and says when one is not
@@ -249,9 +266,10 @@ Home's card for hidden products that have data: a switch for every product
 by its menu section (Users, Teams and Project Settings always shown), a
 switch that hides a product at once and says Saved, Show Every Product, the
 card's Show It, and no sideways scroll on a phone. Every page but the
-header's takes `?lang=de` or `?lang=ar` too: in German five pins still fit
-the bar at 1280px, in Arabic the pins sit after Products, to its left, and
-in the dark theme a pin is drawn as Home is. Screenshots are saved under
+header's takes `?lang=de`, `?lang=fr` or `?lang=ar` too: in German five pins
+still fit the bar at 1280px, in French a name cut short is told whole under
+its pin, in Arabic the pins sit after Products, to its left, and in the dark
+theme a pin is drawn as Home is. Screenshots are saved under
 `output/playwright/navigation-search/products`.
 
 For manual inspection, run `node NavigationSearch/server.js` and open

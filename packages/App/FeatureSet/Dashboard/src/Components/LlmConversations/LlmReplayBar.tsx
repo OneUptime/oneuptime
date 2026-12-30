@@ -25,6 +25,7 @@ import {
   buildLlmReplayMarkers,
 } from "./LlmReplayModel";
 import { formatLlmClock } from "./LlmConversationFormat";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 /*
  * The replay's transport, pinned to the bottom of the conversation while it
@@ -98,7 +99,10 @@ const LlmReplayBar: FunctionComponent<ComponentProps> = (
 
   const positionText: string = translator.translateTemplate(
     "Message {{position}} of {{total}}",
-    { position: position, total: total },
+    {
+      position: formatReaderNumber(position),
+      total: formatReaderNumber(total),
+    },
   );
 
   return (

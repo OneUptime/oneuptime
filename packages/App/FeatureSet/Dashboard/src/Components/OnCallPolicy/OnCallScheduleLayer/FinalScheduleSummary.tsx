@@ -262,7 +262,7 @@ const FinalScheduleSummary: FunctionComponent<ComponentProps> = (
         </span>
         <span className="text-gray-700">{described.coveringLabel}</span>
         <OverrideScopePill scope={described.scope} />
-        <span className="basis-full text-[11px] text-gray-500">
+        <span className="basis-full text-gray-500">
           <TranslatedSentence
             template={
               described.isSkip

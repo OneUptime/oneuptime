@@ -160,7 +160,7 @@ describe("a page drawn inside a Page", () => {
     );
 
     expect(document.title).toBe(
-      `OneUptime | ${titlesOf(RECORD_TRAIL).join(" - ")}`,
+      [...titlesOf(RECORD_TRAIL).slice(1).reverse(), "OneUptime"].join(" | "),
     );
   });
 

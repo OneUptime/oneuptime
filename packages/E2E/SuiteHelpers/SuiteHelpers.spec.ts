@@ -1935,7 +1935,7 @@ test.describe("axeViolations", () => {
 test.describe("sideMenuEntry", () => {
   // A side menu as the product draws one: a count is part of its link's name.
   const MENU: string = `<!doctype html>
-<html><body><aside role="navigation">
+<html><body><nav>
   <a href="#open" id="open">Open Cases <span>6</span></a>
   <a href="#mine" id="mine">Assigned to Me <span>1,234</span></a>
   <a href="#me" id="me">Me</a>
@@ -1943,7 +1943,7 @@ test.describe("sideMenuEntry", () => {
   <a href="#coverage" id="coverage">ATT&amp;CK Coverage (v2.0)</a>
   <a href="#settings" id="settings">Open Cases Settings</a>
   <a href="#persian" id="persian">پرونده‌های باز <span>۱٬۲۳۴</span></a>
-</aside></body></html>`;
+</nav></body></html>`;
 
   test("finds an entry by its title, with a count and without one", async ({
     page,
@@ -1951,7 +1951,7 @@ test.describe("sideMenuEntry", () => {
     page: Page;
   }) => {
     await page.setContent(MENU);
-    const menu: Locator = page.locator("aside");
+    const menu: Locator = page.locator("nav");
 
     for (const [title, id] of [
       ["Open Cases", "open"],
@@ -1972,7 +1972,7 @@ test.describe("sideMenuEntry", () => {
     page: Page;
   }) => {
     await page.setContent(MENU);
-    const menu: Locator = page.locator("aside");
+    const menu: Locator = page.locator("nav");
 
     for (const title of ["Open", "Cases", "ATT&CK Coverage", "assigned"]) {
       await expect(sideMenuEntry(menu, title)).toHaveCount(0);

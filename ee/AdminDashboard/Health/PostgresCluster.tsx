@@ -1,10 +1,6 @@
 import URL from "Common/Types/API/URL";
 import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
 import TableSkeleton from "Common/UI/Components/Skeleton/TableSkeleton";
-import {
-  formatReaderFigure,
-  formatReaderNumber,
-} from "Common/Types/DateLanguage";
 import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
@@ -47,6 +43,10 @@ import React, {
 import TableEmptyValue, {
   getValueOrQuietDash,
 } from "Common/UI/Components/Table/TableEmptyValue";
+import {
+  formatReaderFigure,
+  formatReaderNumber,
+} from "Common/Types/DateLanguage";
 
 // How many standby / slot / table rows to list before truncating.
 const MAX_ROWS_TO_SHOW: number = 10;

@@ -6734,7 +6734,8 @@ async fn r3_admin_health_capacity_logs_failed_jobs_self_monitoring_and_live_tele
     .fetch_one(&pool)
     .await?;
     assert!(stored_secret.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX));
-    let decrypted = ou_crypto::decrypt(&stored_secret, encryption_secret)?;
+    let decrypted = ou_crypto::decrypt_strict(&stored_secret, encryption_secret)
+        .ok_or("not encrypted with this secret")?;
     assert_eq!(
         stored_hash,
         ou_crypto::legacy_hash_bare(&decrypted.to_ascii_lowercase(), encryption_secret)

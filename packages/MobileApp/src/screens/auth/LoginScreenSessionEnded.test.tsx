@@ -12,6 +12,11 @@ import LoginScreen, { SESSION_ENDED_NOTICE_TEST_ID } from "./LoginScreen";
 import { AuthProvider, useAuth } from "../../hooks/useAuth";
 import { login as apiLogin, logout as apiLogout } from "../../api/auth";
 import { setOnAuthFailure, type AuthFailureListener } from "../../api/client";
+import {
+  executeOrQueueMutation,
+  resetOfflineMutationQueueForTesting,
+  setNetworkOnline,
+} from "../../api/offlineMutationQueue";
 import { getTokens } from "../../storage/keychain";
 import { hasServerUrl } from "../../storage/serverUrl";
 import {
@@ -310,6 +315,72 @@ describe("the server ended the session, and said why", () => {
 
     // Signed out elsewhere: a plain 401, no reason.
     await endSession(null);
+    await screen.findByText("Welcome back");
+
+    expect(notice()).toBeNull();
+  });
+});
+
+describe("something done offline still waited when the server ended the session", () => {
+  async function acknowledgeOffline(...incidentIds: string[]): Promise<void> {
+    setNetworkOnline(false);
+    for (const incidentId of incidentIds) {
+      await executeOrQueueMutation(
+        {
+          type: "incident-state-change",
+          projectId: "project-1",
+          incidentId,
+          incidentStateId: "state-ack",
+          stateName: "Acknowledged",
+        },
+        jest.fn<() => Promise<void>>(),
+      );
+    }
+  }
+
+  beforeEach((): void => {
+    resetOfflineMutationQueueForTesting();
+  });
+
+  test("the sign-in screen says that it was lost, until the next sign-in", async () => {
+    await openSignedIn();
+    await acknowledgeOffline("incident-1");
+    await endSession(null);
+    // Refused afterwards, when nothing waits any more.
+    await endSession(null);
+
+    expect(
+      await screen.findByText(
+        "You were signed out before 1 change could be sent.",
+      ),
+    ).toBeTruthy();
+
+    await signInAgain();
+    await endSession(null);
+    await screen.findByText("Welcome back");
+
+    expect(notice()).toBeNull();
+  });
+
+  test("beside why the session ended, when the server said why", async () => {
+    await openSignedIn();
+    await acknowledgeOffline("incident-1", "incident-2");
+    await endSession("inactive");
+
+    expect(
+      await screen.findByText(
+        "You were signed out after a while without use. 2 changes could not be sent.",
+      ),
+    ).toBeTruthy();
+  });
+
+  test("nothing is said to who signs out themselves", async () => {
+    await openSignedIn();
+    await acknowledgeOffline("incident-1");
+
+    await act(async (): Promise<void> => {
+      await currentAuth().logout();
+    });
     await screen.findByText("Welcome back");
 
     expect(notice()).toBeNull();
