@@ -1255,8 +1255,101 @@ pub(super) struct EngineQuery {
     pub(super) sid: Option<String>,
 }
 
+/// Rejects Cross-Site WebSocket Hijacking (CSWSH) on cookie-authenticated browser upgrades.
+///
+/// Browsers do not enforce CORS on WebSocket upgrades and attach `SameSite=Lax` cookies to
+/// same-site sibling-origin upgrades. When a WebSocket upgrade carries session cookies, require
+/// `Sec-Fetch-Site` (if present) to be `same-origin`/`none`, require `Origin` (if present) to
+/// match the target `Host` hostname, and reject HTTP -> HTTPS scheme downgrades.
+fn is_foreign_cookie_websocket_upgrade(headers: &HeaderMap, uri: &http::Uri) -> bool {
+    let has_cookie = headers
+        .get_all(http::header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .any(|text| {
+            text.split(';').any(|pair| {
+                pair.split_once('=').is_some_and(|(name, val)| {
+                    let name = name.trim();
+                    let val = val.trim();
+                    !val.is_empty()
+                        && (name == "user-token"
+                            || name == "user-refresh-token"
+                            || name == "global-sso-token"
+                            || name.starts_with("sso-")
+                            || name.starts_with("status-page-user-token-")
+                            || name.starts_with("public-dashboard-user-token-")
+                            || name.starts_with("form-user-token-"))
+                })
+            })
+        });
+    if !has_cookie {
+        return false;
+    }
+
+    let joined = |name: &str| -> String {
+        let mut out = String::new();
+        for val in headers.get_all(name) {
+            if !out.is_empty() {
+                out.push(',');
+            }
+            out.push_str(val.to_str().unwrap_or("<non-utf8>"));
+        }
+        out.trim().to_string()
+    };
+
+    let fetch_site = joined("sec-fetch-site").to_ascii_lowercase();
+    if !fetch_site.is_empty() && fetch_site != "same-origin" && fetch_site != "none" {
+        return true;
+    }
+
+    let origin = joined("origin");
+    if origin.is_empty() {
+        return false;
+    }
+    if origin == "null" {
+        return true;
+    }
+    let Ok(origin_uri) = origin.parse::<http::Uri>() else {
+        return true;
+    };
+    let Some(scheme) = origin_uri.scheme_str() else {
+        return true;
+    };
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return true;
+    }
+    let Some(origin_host) = origin_uri.host() else {
+        return true;
+    };
+    let forwarded_https = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(',').next())
+        .is_some_and(|proto| proto.trim().eq_ignore_ascii_case("https"));
+    if forwarded_https && scheme.eq_ignore_ascii_case("http") {
+        return true;
+    }
+
+    let target_host = headers
+        .get(http::header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|authority| format!("http://{authority}").parse::<http::Uri>().ok())
+        .and_then(|parsed| parsed.host().map(str::to_string))
+        .or_else(|| uri.host().map(str::to_string));
+
+    let Some(target_host) = target_host else {
+        return true;
+    };
+    !origin_host
+        .trim_end_matches('.')
+        .eq_ignore_ascii_case(target_host.trim_end_matches('.'))
+}
+
 pub(super) async fn handle_get(
     State(server): State<Arc<RealtimeServer>>,
+    uri: http::Uri,
     Query(query): Query<EngineQuery>,
     headers: HeaderMap,
     ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
@@ -1268,6 +1361,14 @@ pub(super) async fn handle_get(
 
     match query.transport.as_deref() {
         Some("websocket") => {
+            if is_foreign_cookie_websocket_upgrade(&headers, &uri) {
+                server.count_refusal(RealtimeConnectionErrorKind::Other);
+                return (
+                    StatusCode::FORBIDDEN,
+                    "Cross-origin WebSocket upgrade rejected",
+                )
+                    .into_response();
+            }
             // A WebSocket request without its Upgrade header - a proxy in front dropped it - is
             // answered as engine.io answers it (`Server.errors.BAD_REQUEST`): the address check
             // reads that as the proxy's doing, not OneUptime's (#15383).
@@ -1837,5 +1938,60 @@ mod tests {
         assert!(!kept.contains_key("old"));
         assert!(kept.contains_key("mid"));
         assert!(kept.contains_key("new"));
+    }
+
+    #[test]
+    fn foreign_cookie_websocket_upgrades_are_rejected_while_same_origin_and_cookieless_pass() {
+        use super::is_foreign_cookie_websocket_upgrade;
+        use http::{HeaderMap, HeaderValue, Uri};
+
+        let uri = Uri::from_static("/realtime/socket?EIO=4&transport=websocket");
+
+        // Same-site sibling subdomain (e.g. status.example.com -> app.example.com) with session cookie: rejected.
+        let mut sibling = HeaderMap::new();
+        sibling.insert("host", HeaderValue::from_static("app.example.com"));
+        sibling.insert(
+            "origin",
+            HeaderValue::from_static("https://status.example.com"),
+        );
+        sibling.insert("sec-fetch-site", HeaderValue::from_static("same-site"));
+        sibling.insert("cookie", HeaderValue::from_static("user-token=jwt-value"));
+        assert!(is_foreign_cookie_websocket_upgrade(&sibling, &uri));
+
+        // Null origin with cookie: rejected.
+        let mut null_origin = HeaderMap::new();
+        null_origin.insert("host", HeaderValue::from_static("app.example.com"));
+        null_origin.insert("origin", HeaderValue::from_static("null"));
+        null_origin.insert("cookie", HeaderValue::from_static("user-token=jwt-value"));
+        assert!(is_foreign_cookie_websocket_upgrade(&null_origin, &uri));
+
+        // HTTP -> HTTPS downgrade with cookie: rejected.
+        let mut downgrade = HeaderMap::new();
+        downgrade.insert("host", HeaderValue::from_static("app.example.com"));
+        downgrade.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+        downgrade.insert(
+            "origin",
+            HeaderValue::from_static("http://app.example.com"),
+        );
+        downgrade.insert("cookie", HeaderValue::from_static("user-token=jwt-value"));
+        assert!(is_foreign_cookie_websocket_upgrade(&downgrade, &uri));
+
+        // Same-origin HTTPS browser with cookie: allowed.
+        let mut same = HeaderMap::new();
+        same.insert("host", HeaderValue::from_static("app.example.com"));
+        same.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+        same.insert("origin", HeaderValue::from_static("https://app.example.com"));
+        same.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
+        same.insert("cookie", HeaderValue::from_static("user-token=jwt-value"));
+        assert!(!is_foreign_cookie_websocket_upgrade(&same, &uri));
+
+        // Cookie-less / non-browser client: allowed.
+        let mut cookieless = HeaderMap::new();
+        cookieless.insert("host", HeaderValue::from_static("app.example.com"));
+        cookieless.insert(
+            "origin",
+            HeaderValue::from_static("https://status.example.com"),
+        );
+        assert!(!is_foreign_cookie_websocket_upgrade(&cookieless, &uri));
     }
 }

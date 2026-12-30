@@ -3,9 +3,34 @@
 use super::*;
 use ou_config::{each_once, js_json};
 use ou_db_pg::PgRow;
+use ou_security::http_guards::SameOriginRequest;
 use ou_security::request_body::BodyRefusal;
 use ou_wire::{keys_as_written, WireError};
 use std::cell::Cell;
+
+/// Blocks cross-origin / same-site-subdomain CSRF and CORS-simple (`text/plain`,
+/// `application/x-www-form-urlencoded`, `multipart/form-data`) write requests on
+/// cookie-authenticated `BaseApiRouter` mutation handlers.
+fn check_cookie_write_csrf(headers: &HeaderMap, raw_body: &Bytes) -> Result<(), DbError> {
+    if !SameOriginRequest::is_cookie_authenticated_browser_request(headers) {
+        return Ok(());
+    }
+    let host = SameOriginRequest::request_hostname(headers, &axum::http::Uri::default());
+    if SameOriginRequest::is_foreign_page_request_to_host(headers, host.as_deref())
+        || SameOriginRequest::is_same_site_scheme_downgrade(headers)
+    {
+        return Err(DbError::NotAuthorized(
+            "Cross-origin state-changing requests authenticated by cookies are not allowed."
+                .to_string(),
+        ));
+    }
+    if !raw_body.is_empty() && SameOriginRequest::is_csrf_simple_content_type(headers) {
+        return Err(DbError::BadData(
+            "Request Content-Type must be application/json.".to_string(),
+        ));
+    }
+    Ok(())
+}
 
 // ============================================================================
 // HTTP Handlers & Wire Helpers
@@ -421,6 +446,9 @@ pub(super) async fn handle_create(
     raw_body: Bytes,
 ) -> Response {
     let req_id = extract_request_id(&headers);
+    if let Err(e) = check_cookie_write_csrf(&headers, &raw_body) {
+        return error_response(&e, req_id.as_deref());
+    }
     let body = match parse_record_body(table, &raw_body) {
         Ok(b) => b,
         Err(e) => return error_response(&e, req_id.as_deref()),
@@ -792,6 +820,9 @@ pub(super) async fn handle_update_item(
     raw_body: Bytes,
 ) -> Response {
     let req_id = extract_request_id(&headers);
+    if let Err(e) = check_cookie_write_csrf(&headers, &raw_body) {
+        return error_response(&e, req_id.as_deref());
+    }
     let id = match parse_route_id(table, &id_param) {
         Ok(u) => u,
         Err(e) => return error_response(&e, req_id.as_deref()),
@@ -883,6 +914,9 @@ pub(super) async fn handle_delete_item(
     raw_body: Bytes,
 ) -> Response {
     let req_id = extract_request_id(&headers);
+    if let Err(e) = check_cookie_write_csrf(&headers, &raw_body) {
+        return error_response(&e, req_id.as_deref());
+    }
     let id = match parse_route_id(table, &id_param) {
         Ok(u) => u,
         Err(e) => return error_response(&e, req_id.as_deref()),
@@ -1042,6 +1076,9 @@ pub(super) async fn handle_move_item(
     raw_body: Bytes,
 ) -> Response {
     let req_id = extract_request_id(&headers);
+    if let Err(e) = check_cookie_write_csrf(&headers, &raw_body) {
+        return error_response(&e, req_id.as_deref());
+    }
     let body = match parse_sanitized_body(&raw_body) {
         Ok(b) => b,
         Err(e) => return error_response(&e, req_id.as_deref()),
