@@ -1323,3 +1323,230 @@ describe("the next start is the first moment inside the hours", () => {
     }
   });
 });
+
+/*
+ * How the service hours of an SLO and of a status page are edited (#1599):
+ * rows, each the same hours on some of the days.
+ */
+describe("the hours, as rows of days and times", () => {
+  type Row = { days: Array<number>; from: string; to: string };
+
+  function keptAndReadBack(rows: Array<Row>, timezone: string): Array<Row> {
+    const hours: RestrictionTimes = WorkingHours.fromRows({ rows, timezone });
+
+    expect(WorkingHours.getProblem({ hours, timezone })).toBeNull();
+
+    return WorkingHours.toRows({ hours, timezone });
+  }
+
+  test("a shop's week is two rows: Monday to Saturday, and shorter on Sunday", () => {
+    const week: Array<Row> = [
+      { days: [0, 1, 2, 3, 4, 5], from: "08:00", to: "20:00" },
+      { days: [6], from: "09:00", to: "19:00" },
+    ];
+    const hours: RestrictionTimes = WorkingHours.fromRows({
+      rows: week,
+      timezone: LONDON,
+    });
+
+    expect(WorkingHours.toRows({ hours, timezone: LONDON })).toEqual(week);
+    // Rows the on-call rule's picker has no way to say.
+    expect(WorkingHours.toSimpleHours({ hours, timezone: LONDON })).toBeNull();
+
+    for (const [wallClock, isOpen] of [
+      ["2026-10-24 19:59:00", true],
+      ["2026-10-24 20:00:00", false],
+      ["2026-10-25 08:59:00", false],
+      ["2026-10-25 09:00:00", true],
+      ["2026-10-25 19:00:00", false],
+    ] as Array<[string, boolean]>) {
+      expect({
+        wallClock,
+        isOpen: WorkingHours.isWithin({
+          hours,
+          timezone: LONDON,
+          at: at(wallClock, LONDON),
+        }),
+      }).toEqual({ wallClock, isOpen });
+    }
+  });
+
+  test("a day can be in two rows: open in the morning and again in the afternoon", () => {
+    const week: Array<Row> = [
+      { days: [0, 1, 2, 3, 4], from: "09:00", to: "12:00" },
+      { days: [0, 1, 2, 3, 4], from: "14:00", to: "18:00" },
+    ];
+
+    expect(keptAndReadBack(week, NEW_YORK)).toEqual(week);
+  });
+
+  test("a row that does not end after it begins ends the next day", () => {
+    const week: Array<Row> = [
+      { days: [4, 5], from: "18:00", to: "02:00" },
+      { days: [6], from: "00:00", to: "00:00" },
+    ];
+    const hours: RestrictionTimes = WorkingHours.fromRows({
+      rows: week,
+      timezone: LONDON,
+    });
+
+    expect(WorkingHours.toRows({ hours, timezone: LONDON })).toEqual(week);
+    expect(WorkingHours.endsNextDay(week[0]!)).toBe(true);
+    expect(WorkingHours.endsNextDay(week[1]!)).toBe(true);
+    expect(WorkingHours.endsNextDay({ from: "09:00", to: "17:00" })).toBe(
+      false,
+    );
+    // 00:00 to 00:00 is the whole Sunday, and nothing of Monday.
+    expect(
+      ["2026-10-25 02:30:00", "2026-10-25 23:59:00", "2026-10-26 00:00:00"].map(
+        (wallClock: string): boolean => {
+          return WorkingHours.isWithin({
+            hours,
+            timezone: LONDON,
+            at: at(wallClock, LONDON),
+          });
+        },
+      ),
+    ).toEqual([true, true, false]);
+  });
+
+  test("the same hours written as several windows, or as a daily one, are one row", () => {
+    expect(
+      WorkingHours.toRows({
+        hours: workingWeek(LONDON),
+        timezone: LONDON,
+      }),
+    ).toEqual([{ days: [0, 1, 2, 3, 4], from: "09:00", to: "17:00" }]);
+    expect(
+      WorkingHours.toRows({
+        hours: daily({ from: "22:00", to: "06:00", timezone: LONDON }),
+        timezone: LONDON,
+      }),
+    ).toEqual([{ days: [0, 1, 2, 3, 4, 5, 6], from: "22:00", to: "06:00" }]);
+  });
+
+  // Hours kept through the API: open without a break for days on end.
+  const FROM_SUNDAY_TO_FRIDAY: WeeklyWindow = {
+    fromDay: DayOfWeek.Sunday,
+    from: "17:00",
+    toDay: DayOfWeek.Friday,
+    to: "17:00",
+  };
+
+  test("hours that run on for days are the days they are made of", () => {
+    expect(
+      WorkingHours.toRows({
+        hours: weekly([FROM_SUNDAY_TO_FRIDAY], NEW_YORK),
+        timezone: NEW_YORK,
+      }),
+    ).toEqual([
+      { days: [6], from: "17:00", to: "00:00" },
+      { days: [0, 1, 2, 3], from: "00:00", to: "00:00" },
+      { days: [4], from: "00:00", to: "17:00" },
+    ]);
+  });
+
+  test("a day and an hour, and an end at midnight, too", () => {
+    expect(
+      WorkingHours.toRows({
+        hours: weekly(
+          [
+            {
+              fromDay: DayOfWeek.Monday,
+              from: "08:00",
+              toDay: DayOfWeek.Tuesday,
+              to: "09:00",
+            },
+            {
+              fromDay: DayOfWeek.Friday,
+              from: "08:00",
+              toDay: DayOfWeek.Sunday,
+              to: "00:00",
+            },
+          ],
+          LONDON,
+        ),
+        timezone: LONDON,
+      }),
+    ).toEqual([
+      { days: [0, 4], from: "08:00", to: "00:00" },
+      { days: [1], from: "00:00", to: "09:00" },
+      { days: [5], from: "00:00", to: "00:00" },
+    ]);
+  });
+
+  /*
+   * Whatever windows a record keeps, saving the rows they are shown as keeps
+   * the same moments open: every half hour of two weeks, with a change of the
+   * clocks between them, is asked of both.
+   */
+  test("the rows are open exactly when the hours were", () => {
+    const random: SeededRandom = seededRandom(1599);
+    const days: Array<DayOfWeek> = Object.keys(
+      JANUARY_2026_DAY,
+    ) as Array<DayOfWeek>;
+    const clock: () => string = (): string => {
+      return `${String(random(24)).padStart(2, "0")}:${random(2) ? "30" : "00"}`;
+    };
+
+    for (let draw: number = 0; draw < 25; draw++) {
+      const timezone: string = [LONDON, NEW_YORK, "Asia/Kolkata", "UTC"][
+        random(4)
+      ]!;
+      const hours: RestrictionTimes = weekly(
+        Array.from({ length: 1 + random(3) }, (): WeeklyWindow => {
+          return {
+            fromDay: days[random(7)]!,
+            from: clock(),
+            toDay: days[random(7)]!,
+            to: clock(),
+          };
+        }),
+        timezone,
+      );
+
+      if (WorkingHours.getProblem({ hours, timezone })) {
+        continue;
+      }
+
+      const again: RestrictionTimes = WorkingHours.fromRows({
+        rows: WorkingHours.toRows({ hours, timezone }),
+        timezone,
+      });
+      const monday: moment.Moment = moment.tz("2026-10-19", timezone);
+
+      for (let half: number = 0; half < 14 * 24 * 2; half++) {
+        const when: Date = monday
+          .clone()
+          .add(half * 30, "minutes")
+          .toDate();
+
+        if (
+          WorkingHours.isWithin({ hours, timezone, at: when }) !==
+          WorkingHours.isWithin({ hours: again, timezone, at: when })
+        ) {
+          throw new Error(
+            `${JSON.stringify(hours.toJSON())}, as rows, differs at ${onClock(when, timezone)} in ${timezone}`,
+          );
+        }
+      }
+    }
+  });
+
+  test("hours that never open have no row, and a row with no day keeps nothing", () => {
+    expect(WorkingHours.toRows({ hours: null, timezone: LONDON })).toEqual([]);
+    expect(
+      WorkingHours.toRows({ hours: workingWeek(LONDON), timezone: null }),
+    ).toEqual([]);
+
+    const none: RestrictionTimes = WorkingHours.fromRows({
+      rows: [{ days: [], from: "09:00", to: "17:00" }],
+      timezone: LONDON,
+    });
+
+    expect(none.weeklyRestrictionTimes).toEqual([]);
+    expect(WorkingHours.getProblem({ hours: none, timezone: LONDON })).toBe(
+      WORKING_HOURS_NO_WEEKLY_WINDOWS_MESSAGE,
+    );
+  });
+});

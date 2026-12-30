@@ -47,6 +47,13 @@ export default interface UptimeHistoryLabels {
   dayLabelPausedForMaintenanceWithIncidents: string;
   dayLabelPausedByIncidentAndMaintenance: string;
   dayLabelPausedByIncidentAndMaintenanceWithIncidents: string;
+  /*
+   * A day with no service hours in it, on a status page measured during them
+   * (UptimeDayBucket.serviceSeconds of 0, issue #1599): a Sunday, a holiday,
+   * or today before it opens. {{date}}, and {{total}} with incidents.
+   */
+  dayLabelOutsideServiceHours: string;
+  dayLabelOutsideServiceHoursWithIncidents: string;
 
   /* Dialog + tooltip body. */
   uptime: string;
@@ -62,6 +69,11 @@ export default interface UptimeHistoryLabels {
   pausedByIncidentOnThisDay: string;
   pausedForMaintenanceOnThisDay: string;
   pausedByIncidentAndMaintenanceOnThisDay: string;
+  /*
+   * In place of noMonitoringData on a day with no service hours in it
+   * (#1599). Not "on this day": today says it too, until it opens.
+   */
+  outsideServiceHours: string;
   /*
    * Under a day's uptime when a pause left part of it out: the uptime is of
    * the rest. {{duration}}, written in the reader's language.
@@ -133,6 +145,12 @@ export const DefaultUptimeHistoryLabels: UptimeHistoryLabels = {
   dayLabelPausedByIncidentAndMaintenanceWithIncidents: translationKey(
     "{{date}}: paused by an incident and scheduled maintenance, {{total}} incidents",
   ),
+  dayLabelOutsideServiceHours: translationKey(
+    "{{date}}: outside service hours",
+  ),
+  dayLabelOutsideServiceHoursWithIncidents: translationKey(
+    "{{date}}: outside service hours, {{total}} incidents",
+  ),
   uptime: translationKey("Uptime"),
   noMonitoringData: translationKey("No monitoring data for this day"),
   monitoringOffOnThisDay: translationKey("Monitoring was off on this day"),
@@ -146,6 +164,7 @@ export const DefaultUptimeHistoryLabels: UptimeHistoryLabels = {
   pausedByIncidentAndMaintenanceOnThisDay: translationKey(
     "Monitoring was paused by an incident and scheduled maintenance on this day",
   ),
+  outsideServiceHours: translationKey("Outside service hours"),
   pausedByIncidentFor: translationKey("Paused by an incident for {{duration}}"),
   pausedForMaintenanceFor: translationKey(
     "Paused for scheduled maintenance for {{duration}}",

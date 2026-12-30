@@ -3,9 +3,13 @@ import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/Database
 import ServiceLevelObjective from "../../../Models/DatabaseModels/ServiceLevelObjective";
 import { TableColumnMetadata } from "../../../Types/Database/TableColumn";
 import MonitorType from "../../../Types/Monitor/MonitorType";
+import RestrictionTimes from "../../../Types/OnCallDutyPolicy/RestrictionTimes";
+import WorkingHours from "../../../Types/OnCallDutyPolicy/WorkingHours";
+import SloStatus from "../../../Types/ServiceLevelObjective/SloStatus";
 import { MONITOR_PAUSE_FLAGS_SELECT } from "../../../Utils/Monitor/MonitorPauseState";
 import {
   areSloMonitorsWaitingForFirstCheck,
+  isSloWaitingForServiceHours,
   SLO_MONITOR_FIRST_CHECK_SELECT,
   SloMonitorFirstCheckFields,
 } from "../../../Utils/Slo/SloMonitorsFirstCheck";
@@ -91,6 +95,59 @@ describe("areSloMonitorsWaitingForFirstCheck", () => {
         { ...NEVER_CHECKED, monitorType: MonitorType.Manual },
       ]),
     ).toBe(false);
+  });
+});
+
+/*
+ * An SLO made in the evening, measured during service hours that start in the
+ * morning (#1599): its monitors are checked, and none of it counts yet.
+ */
+describe("isSloWaitingForServiceHours", () => {
+  const serviceHours: RestrictionTimes = WorkingHours.getDefaultHours({
+    timezone: "Europe/London",
+  });
+  const waiting: {
+    sloStatus: SloStatus;
+    serviceHours: RestrictionTimes;
+    serviceHoursTimezone: string;
+    monitors: Array<SloMonitorFirstCheckFields>;
+  } = {
+    sloStatus: SloStatus.Waiting,
+    serviceHours,
+    serviceHoursTimezone: "Europe/London",
+    monitors: [CHECKED, NEVER_CHECKED],
+  };
+
+  test("says so of an SLO that waits though its monitors were checked", () => {
+    expect(isSloWaitingForServiceHours(waiting)).toBe(true);
+    // Requests and metrics have no monitors to wait for.
+    expect(isSloWaitingForServiceHours({ ...waiting, monitors: [] })).toBe(
+      true,
+    );
+  });
+
+  test("the first check comes first", () => {
+    expect(
+      isSloWaitingForServiceHours({ ...waiting, monitors: [NEVER_CHECKED] }),
+    ).toBe(false);
+  });
+
+  test("nothing else waits for service hours", () => {
+    expect(
+      isSloWaitingForServiceHours({ ...waiting, serviceHours: null }),
+    ).toBe(false);
+
+    for (const sloStatus of [
+      SloStatus.Healthy,
+      SloStatus.Paused,
+      SloStatus.Misconfigured,
+      null,
+      undefined,
+    ]) {
+      expect(isSloWaitingForServiceHours({ ...waiting, sloStatus })).toBe(
+        false,
+      );
+    }
   });
 });
 

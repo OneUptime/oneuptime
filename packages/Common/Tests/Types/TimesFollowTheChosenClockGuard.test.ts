@@ -278,6 +278,13 @@ export const ALLOWED_CLOCK_PINS: ReadonlyArray<AllowedClockPin> = [
       "The 12-hour branch of a clock its caller chose and hands it (options.use12HourFormat): the 24-hour branch returns before it.",
   },
   {
+    file: "packages/Common/UI/Utils/HoursText.ts",
+    kind: "intl",
+    detail: "hour12: true",
+    reason:
+      "The 12-hour branch of a clock its caller chose and hands it (options.use12HourFormat): the 24-hour branch returns before it.",
+  },
+  {
     file: "ee/AdminDashboard/Backups/BackupFormat.ts",
     kind: "intl",
     detail: "hour12: false",
