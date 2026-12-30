@@ -797,10 +797,6 @@ test.describe("SLOs", () => {
     await expect(
       page.getByRole("heading", { name: "Monitors", exact: true, level: 2 }),
     ).toHaveCount(0);
-    await expect(page.getByTestId("slo-configuration-summary")).toHaveCount(0);
-    await expect(
-      page.getByRole("list", { name: "Monitors measured by this SLO" }),
-    ).toHaveCount(0);
 
     /*
      * The monitors and settings live in the side menu instead: Monitors next

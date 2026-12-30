@@ -170,9 +170,12 @@ pub struct LiveNotificationDispatcher {
     twilio_base_url: Option<String>,
     /// What a test sends with through the providers besides Twilio.
     alternative_dispatcher: Option<AlternativeTelephonyDispatcher>,
-    /// The policy a test set for pages to webhooks, custom channels and browsers; `None` for
+    /// The policy a test set for pages to webhooks, custom channels and push apps; `None` for
     /// the server's own ([`Self::effective_webhook_ssrf_policy`]).
     webhook_ssrf_policy: Option<SsrfPolicy>,
+    /// Whether a page to a browser goes only where the browsers' makers run their push services,
+    /// as it does unless a test runs one itself ([`Self::with_browsers_anywhere`]).
+    enforce_web_push_allowlist: bool,
     /// The policy a test set for the links of holiday calendars; `None` for the server's own
     /// ([`Self::calendar_access`]).
     calendar_ssrf_policy: Option<SsrfPolicy>,
@@ -261,6 +264,7 @@ impl LiveNotificationDispatcher {
             twilio_base_url: None,
             alternative_dispatcher: None,
             webhook_ssrf_policy: None,
+            enforce_web_push_allowlist: true,
             calendar_ssrf_policy: None,
             billing_enabled: false,
             public_base_url: "http://localhost".to_string(),
@@ -477,7 +481,15 @@ impl LiveNotificationDispatcher {
         self
     }
 
-    /// What a page to a person's webhook, a custom channel or a browser may reach: what the
+    /// The same, with browsers whose push service a test runs itself.
+    #[cfg(any(test, feature = "testing"))]
+    #[must_use]
+    pub fn with_browsers_anywhere(mut self) -> Self {
+        self.enforce_web_push_allowlist = false;
+        self
+    }
+
+    /// What a page to a person's webhook, a custom channel or a push app may reach: what the
     /// server's settings (`env`) let every other webhook reach, as in Node, unless a
     /// test set one ([`Self::with_webhook_ssrf_policy`]).
     fn effective_webhook_ssrf_policy(&self, env: &EnvSource) -> SsrfPolicy {

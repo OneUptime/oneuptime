@@ -50,7 +50,7 @@ flowchart TB
 | `browser-runner` | `oneuptime/browser-runner` | Браузеры, в которых `probe-1` выполняет синтетические мониторы: Chromium и Firefox. Доступ к нему есть только у `probe-1`. Зонду, который вы запускаете сами, нужен собственный: см. [Запуск синтетических мониторов](/docs/probe/custom-probe#запуск-синтетических-мониторов). |
 | `global-runner` | `oneuptime/runner` | Встроенный глобальный Runner, который выполняет шаги JavaScript runbook-ов и исправления кода от OneUptime AI для всех проектов. |
 | `postgres` | `postgres:17` | Конфигурация и состояние: мониторы, инциденты, пользователи. Хранится в томе `postgres`. |
-| `clickhouse` | `clickhouse/clickhouse-server:26.7.38.18` | Телеметрия: логи, метрики, трассировки и исключения. Хранится в томе `clickhouse`. |
+| `clickhouse` | `clickhouse/clickhouse-server:26.8.80.15` | Телеметрия: логи, метрики, трассировки и исключения. Хранится в томе `clickhouse`. |
 | `valkey` | `valkey/valkey:9.1-alpine` | Кэш, который используют сообща несколько серверов OneUptime. Один `app` держит кэш в собственном процессе, поэтому этот сервис сам не запускается: его запускает профиль `ha` в `COMPOSE_PROFILES` или любой профиль оверлея масштабирования. |
 
 Новая установка запускает `postgres:17`: `npm start` задаёт `POSTGRES_VERSION=17` в `config.env` до первого запуска PostgreSQL. Установка, в `config.env` которой нет `POSTGRES_VERSION`, запускает `postgres:15`, пока `npm run upgrade-postgres` не переведёт её на PostgreSQL 17 и том `postgres-17`, как описано в разделе [Перенесите PostgreSQL на новую основную версию](#перенесите-postgresql-на-новую-основную-версию). Автономный быстрый старт запускает `postgres:15`.

@@ -38,7 +38,7 @@ const MARKDOWN_HEADING: RegExp = /^#{1,6} /;
 // As PostgreSQL 15, ClickHouse and Valkey of Docker Compose say them.
 const COMPOSE: Omit<InstallationHealthDatastoreVersions, "readOn"> = {
   postgres: "15.10 (Debian 15.10-1.pgdg120+1)",
-  clickhouse: "26.7.38.18",
+  clickhouse: "26.8.80.15",
   valkey: "9.1.0",
 };
 
@@ -153,6 +153,44 @@ describe("PostgreSQL 15's end of life (11 November 2027)", () => {
   });
 });
 
+/*
+ * ClickHouse fixes 26.7 no longer (#22080). OneUptime runs on it, so somebody
+ * who runs a ClickHouse of their own may still have it, with nothing else to
+ * tell them.
+ */
+describe("ClickHouse 26.7, which gets no fixes since 24 October 2026", () => {
+  test("is worth a warning on every install, with 26.8 to move to", () => {
+    for (const installKind of [
+      ServerInstallKind.DockerCompose,
+      ServerInstallKind.Kubernetes,
+      undefined,
+    ]) {
+      const findings: Array<InstallationHealthFinding> = findingsOn(
+        versions("2026-12-29", { clickhouse: "26.7.38.18" }),
+        installKind,
+      );
+
+      expect(findings).toHaveLength(1);
+      expect(findings[0]).toMatchObject({
+        id: `${InstallationHealthFindingId.DatastoreVersionEndOfLife}-clickhouse`,
+        level: InstallationHealthLevel.Warn,
+        sentence:
+          "ClickHouse 26.7 reached end of life on 2026-10-24, and gets no fixes, security fixes included. 26.8 is the version to move to.",
+        // Not PostgreSQL's ways to move.
+        fixSentence:
+          "Back up, then move ClickHouse as the upgrade guide describes.",
+        guidePath: DATASTORE_VERSIONS_GUIDE,
+      });
+    }
+  });
+
+  test("while 26.8, which a new install runs, is said nothing of", () => {
+    expect(
+      findingsOn(versions("2026-12-29", { clickhouse: "26.8.80.15" })),
+    ).toEqual([]);
+  });
+});
+
 describe("a version older than OneUptime runs on", () => {
   test("is something to fix, naming the version and the oldest one", () => {
     const findings: Array<InstallationHealthFinding> = findingsOn(
@@ -181,7 +219,7 @@ describe("a version older than OneUptime runs on", () => {
         return finding.sentence;
       }),
     ).toEqual([
-      "ClickHouse 25.7 is older than 26.7, the oldest version OneUptime runs on. 26.7 is the version to move to.",
+      "ClickHouse 25.7 is older than 26.7, the oldest version OneUptime runs on. 26.8 is the version to move to.",
       "Valkey 7.0 is older than 7.2, the oldest version OneUptime runs on. 9.1 is the version to move to.",
     ]);
     expect(
