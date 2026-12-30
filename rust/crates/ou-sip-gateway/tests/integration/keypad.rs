@@ -161,6 +161,21 @@ async fn a_key_counts_also_when_its_person_hangs_up_at_once() -> TestResult {
     Ok(())
 }
 
+/// The sound and the end of a call come different ways: a key that was on its way when the call
+/// ended counts as well.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_key_that_comes_in_after_the_end_of_its_call_counts() -> TestResult {
+    let paged = Paged::by(page).await?;
+    let phone = paged.system.telephone();
+    assert!(eventually(Duration::from_secs(5), || phone.has_heard_something()).await);
+    assert!(paged.system.hang_up().await);
+    paged.press("1").await?;
+    assert_eq!(paged.keys(1).await?, [("/keys".to_string(), json!("1"))]);
+    let (key, is_answered, _) = paged.end().await?;
+    assert_eq!((key, is_answered), (json!("1"), json!(true)));
+    Ok(())
+}
+
 /// The call says so in its own language, and its status tells of the key.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_key_that_oneuptime_does_not_answer_is_told_with_the_end_of_the_call() -> TestResult {
