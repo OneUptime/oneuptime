@@ -220,7 +220,12 @@ where
     I: IntoIterator<Item = T>,
     T: Into<std::ffi::OsString> + Clone,
 {
-    let cli = HomeCli::try_parse_from(args).map_err(|e| e.to_string())?;
+    let cli = match HomeCli::try_parse_from(args) {
+        Ok(cli) => cli,
+        // Its help or its version, which somebody asked for, is an answer and no error.
+        Err(asked) if !asked.use_stderr() => return Ok(asked.to_string().trim_end().to_string()),
+        Err(wrong) => return Err(wrong.to_string()),
+    };
     run_home_cli(cli, env, shutdown, install_signals).await
 }
 

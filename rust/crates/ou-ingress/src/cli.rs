@@ -12,6 +12,9 @@
 //!     your own certificate for HOST checked, or copied once before nginx
 //!     starts (`node HostCertificate.js`).
 //!
+//! With `--help` or `--version` among its words it does none of that and
+//! answers.
+//!
 //! SIGTERM and SIGINT stop it, with status 0.
 
 use std::future::Future;
@@ -25,6 +28,8 @@ use ou_config::EnvSource;
 use ou_db_pg::password_file::{follow_password_file, PasswordFileNews};
 use ou_db_pg::tls::with_tls;
 use ou_http_kit::{CertificateCheck, CHECKS_NOTHING};
+use ou_runtime::printing::print_last;
+use ou_runtime::LogStream;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{ConnectOptions, Connection};
 #[cfg(unix)]
@@ -46,6 +51,24 @@ const POSTGRES_POOL_SIZE: u32 = 4;
 /// Node's `EncryptionSecret` when `ENCRYPTION_SECRET` is unset.
 const DEFAULT_ENCRYPTION_SECRET: &str = "secret";
 
+/// What `oneuptime-ingress --help` says.
+const HELP: &str = "\
+The certificate sidecar of OneUptime's ingress, which the image starts beside nginx. Its settings
+are environment variables.
+
+Usage: oneuptime-ingress [--once | --from-database]
+       oneuptime-ingress host-certificate --check | --install [certificates folder]
+
+Commands:
+  host-certificate  Check your own certificate for HOST, or copy it to the certificates folder
+
+Options:
+      --once           Copy the certificates from the app once, not for as long as this runs
+      --from-database  Copy the certificates from PostgreSQL, not from the app
+  -h, --help           Print help
+  -V, --version        Print version
+";
+
 /// Runs `oneuptime-ingress` with `args`, as `env` sets it: its exit status.
 pub async fn run(args: &[String], env: Env) -> i32 {
     run_until(args, env, stop_signal()).await
@@ -66,6 +89,10 @@ type Wait = Pin<Box<dyn Future<Output = ()> + Send>>;
 /// [`run_until`], with its stop boxed, so the sidecar is compiled once
 /// whatever stops it.
 async fn run_stopped_by(args: &[String], env: Env, stop: Wait) -> i32 {
+    if let Some(answer) = ou_runtime::help_or_version("oneuptime-ingress", HELP, args) {
+        print_last(LogStream::Stdout, &answer);
+        return 0;
+    }
     match args.first().map(String::as_str) {
         Some("host-certificate") => {
             let mut out = std::io::stdout();

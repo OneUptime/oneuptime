@@ -87,7 +87,8 @@ else
 		else
 			check "Quarantine" pass "off the program"
 		fi
-		if "$program" help >/dev/null 2>&1; then
+		# 19.0 says its help on standard error and ends with 1 (#22168): of that version alone, the text is enough.
+		if help="$("$program" help 2>&1)" || [[ "$VERSION" == 19.0.* && "$help" == *"Usage: oneuptime-"* ]]; then
 			check "Program" pass "runs"
 		else
 			check "Program" fail "$program help failed"
