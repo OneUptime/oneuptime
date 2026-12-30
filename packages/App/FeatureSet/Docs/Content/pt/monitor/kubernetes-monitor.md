@@ -137,7 +137,7 @@ A lista de **Sobre o que alertar** traz estes modelos, agrupados por categoria. 
 | Modelo | Categoria | Dispara quando | Gravidade |
 | --- | --- | --- | --- |
 | Cluster Stopped Reporting | Disponibilidade | Nenhum dado chega do agente do cluster por 10 minutos | Crítico |
-| CrashLoopBackOff Detection | Carga de trabalho | Um contêiner reiniciou em 15 minutos e ficou pronto menos da metade desse tempo | Crítico |
+| CrashLoopBackOff Detection | Carga de trabalho | Um contêiner reiniciou mais de uma vez em 15 minutos e ficou pronto menos da metade desse tempo | Crítico |
 | Pod Stuck in Pending | Agendamento | Algum pod está na fase Pending em todas as amostras de uma janela de 15 minutos | Aviso |
 | Node Not Ready | Nó | Um nó informa NotReady ou para de informar seu status (Unknown) | Crítico |
 | Node Under Pressure | Nó | Um nó informa MemoryPressure, DiskPressure ou PIDPressure por 10 minutos | Aviso |
@@ -206,7 +206,7 @@ Os clusters se registram sozinhos a partir dos dados do agente, com o `clusterNa
 :::
 
 :::details CrashLoopBackOff Detection não disparou com um reinício
-O modelo dispara quando um contêiner reinicia em 15 minutos enquanto ficou pronto menos da metade desse tempo, então um contêiner que reiniciou uma vez e voltou logo não alerta. Ele lê `k8s.container.restarts.increase`, que um agente mais antigo não envia: [atualize o agente](/docs/monitor/kubernetes-agent#atualização). Um monitor criado a partir do modelo antes disso lê quanto `k8s.container.restarts` cresceu entre duas amostras do mesmo minuto, e deixa passar os reinícios entre as amostras de dois minutos: exclua-o e crie o modelo de novo. Se `filters.metrics.include` lista as métricas que o agente envia, adicione `k8s.container.restarts.increase`. Um monitor limitado a uma carga de trabalho também precisa dos nomes das cargas de trabalho em `k8s.container.restarts.increase`, que um agente mais antigo envia sem eles: [atualize o agente](/docs/monitor/kubernetes-agent#atualização).
+O modelo dispara quando um contêiner reinicia mais de uma vez em 15 minutos enquanto ficou pronto menos da metade desse tempo, então uma reinicialização isolada (ou um contêiner que reiniciou e voltou logo) não alerta. Ele lê `k8s.container.restarts.increase`, que um agente mais antigo não envia: [atualize o agente](/docs/monitor/kubernetes-agent#atualização). Um monitor criado a partir do modelo antes disso lê quanto `k8s.container.restarts` cresceu entre duas amostras do mesmo minuto, e deixa passar os reinícios entre as amostras de dois minutos: exclua-o e crie o modelo de novo. Se `filters.metrics.include` lista as métricas que o agente envia, adicione `k8s.container.restarts.increase`. Um monitor limitado a uma carga de trabalho também precisa dos nomes das cargas de trabalho em `k8s.container.restarts.increase`, que um agente mais antigo envia sem eles: [atualize o agente](/docs/monitor/kubernetes-agent#atualização).
 :::
 
 :::details Job Failures não disparou com um Job com falha

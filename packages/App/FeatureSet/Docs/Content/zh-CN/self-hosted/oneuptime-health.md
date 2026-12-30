@@ -864,7 +864,7 @@ kubectl logs deploy/my-oneuptime-probe-one -c browser-runner --tail=200
 chart 会在每个探测器的 pod 中运行 `browser-runner`。如果 pod 中没有这个容器，说明你的 Helm values 中 `probes.<name>.browserRunner.enabled` 为 `false`：请将其设为 `true`，然后运行 `helm upgrade`。你自己运行的探测器需要自己的：参见 [运行合成监视器](/docs/probe/custom-probe#运行合成监视器)。
 :::
 
-A probe older than 18.8 runs the browsers itself. Update it, or give it Chromium and at least 512 MiB of `/dev/shm`.
+早于 18.8 的探测器会自己运行浏览器。请更新它，或为它提供 Chromium 和至少 512 MiB 的 `/dev/shm`。
 
 ### 探测器副本健康状况
 
@@ -919,7 +919,7 @@ timedatectl status
 探测器的 Pod 使用其节点的时钟。把探测器的时钟与 app 的时钟进行比较：
 
 ```bash
-kubectl exec deploy/my-oneuptime-probe-one -- date -u
+kubectl exec deploy/my-oneuptime-probe-one -- oneuptime in-container date
 kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 ```
 
@@ -1364,7 +1364,7 @@ OneUptime 从内部检查自身，因此看不到它自己反复重启的容器�
 
 ### 从主机或集群看到
 
-每个发现都会给出 doctor 发现的问题及其修复方法。运行 doctor 可以查看每个发现的完整内容：
+每个发现都会给出 doctor 发现的问题及其修复方法。如果 doctor 什么都没能检查，这本身就是一个发现，并附上原因和它所需的条件。运行 doctor 可以查看每个发现的完整内容：
 
 :::tabs
 @tab Docker Compose
@@ -1404,6 +1404,8 @@ npm run doctor -- --report
 kubectl get cronjob,jobs -l app.kubernetes.io/component=doctor
 kubectl logs job/<job>
 ```
+
+失败的 Job 会在日志中说明原因。在安装或升级 OneUptime 期间，如果某次运行发现它尚未就绪，就会正常结束而不报错，由下一次运行再次检查。Kubernetes 会在失败的 Job 结束一天后将其删除。
 
 要停止它，请在你的 Helm 值中把 `doctor.schedule.enabled` 设为 `false`，然后运行 `helm upgrade`。在最后一次报告 7 天之后，OneUptime 健康状况会停止等待它的报告。
 :::

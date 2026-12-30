@@ -116,6 +116,6 @@ Runbook の変数は、Runbook のシークレットと、SSH や Kubernetes の
 
 :::cards
 - [Runbook の作成](/docs/runbooks/authoring): 変数を使う SSH と kubectl のステップを書きます。
-- [Runbook エージェント](/docs/runbooks/agents): シークレットが渡される Runner をインストールします。
+- [Runner](/docs/runbooks/agents): シークレットが渡される Runner をインストールします。
 - [Runbook の設定と安全性](/docs/runbooks/configuration): Runbook 全体の権限と強化。
 :::

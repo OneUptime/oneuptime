@@ -56,7 +56,7 @@ En bruger er "i" et projekt, når vedkommende er medlem af **mindst ét team** i
 4. Personen accepterer via klokken øverst til højre på **Projektinvitationer** og er derefter med i projektet.
 :::
 
-- Invitationer opretter et afventende teammedlem. Brugeren tæller først som projektmedlem — og får først nogen tilladelse — **efter at have accepteret invitationen.**
+- Invitationer opretter et afventende teammedlem. Brugeren tæller først som projektmedlem — og får først nogen tilladelse — **efter at have accepteret invitationen.** På en selvhostet server, der [tilføjer personer uden invitation](/docs/permissions/inviting-people#tilføj-personer-uden-invitation), tæller brugeren med med det samme.
 - **Inviter bruger** starter på projektets medlemsteam: det team, der har `ProjectMember` for hele projektet, altså **Members**, medmindre du har omdøbt det. Vælg et andet team for at give personen mere eller mindre adgang. Intet er valgt, når du ikke selv ville kunne invitere til det team — at invitere nogen giver dem teamets tilladelser, og du kan kun give tilladelser videre, som du selv har — eller når projektet ikke har et sådant team. Administratordashboardet starter på det samme team, overalt hvor en administrator af instansen føjer nogen til et projekt: **Inviter bruger** på et projekt, **Føj til projekt** på en bruger og på flere brugere på én gang, og de projekter, der er knyttet til en [global SSO-udbyder](/docs/identity/global-sso).
 - Fjernes en bruger fra alle teams i et projekt, mistes adgangen til projektet fra brugerens næste forespørgsel — også mens brugeren er logget ind. Kontoen og brugerens andre projekter berøres ikke. Brugeren fjernes fra projektets vagtplaner, eskaleringsregler og overrides, fra rollerne i dets åbne hændelser og episoder og fra ejerne af dets ressourcer; løste hændelser beholder oplysningen om, hvem der ejede og ledte dem.
 - På en selvhostet installation mister en person, hvis adgang som hovedadministrator fjernes i Admin Dashboard, den fra sin næste forespørgsel — også mens personen er logget ind. Personen forbliver logget ind og beholder de projekter, vedkommende er medlem af.
@@ -148,7 +148,7 @@ Et niveau når aldrig et andet produkt og heller ikke projektets indstillinger, 
 - **AI / LLM, Inventar og Formularer** har kun niveauerne Seer og Administrator, fordi et Projektmedlem ikke ændrer noget i dem.
 - **Et niveau er en tilladelse som alle andre.** Du kan begrænse det til nogle labels eller til ejede poster i tabellen med tilladelser, blokere det, lægge det i en brugerdefineret rolle eller give det til en API-nøgle. Som med alle tilladelser kan du kun give et niveau, hvis du selv har det, medmindre du er Projektejer.
 - **Et niveau læser produktets poster, ikke dets telemetri.** Et team med `HostViewer` ser projektets værter og har også brug for `TelemetryViewer` til deres diagrammer.
-- **Niveauerne for Netværk læser også navnene på projektets monitorstatusser og sonder.** En lokation og en enhed vises med deres status, og en sonde poller en enhed. Ingen af niveauerne ændrer dem.
+- **Monitorstatusser og sonder er fælles for hele projektet.** Alle medlemmer læser, hvad en status hedder, ligesom de læser labels. Den, der må sætte noget op, som en sonde arbejder for, f.eks. en netværksenhed, et vCenter eller en database, vælger en af projektets sonder til det.
 
 ### Granulære tilladelser
 

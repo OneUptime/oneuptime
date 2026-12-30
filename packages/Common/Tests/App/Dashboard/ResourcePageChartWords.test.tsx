@@ -143,6 +143,9 @@ jest.mock("../../../UI/Utils/Navigation", () => {
   return {
     __esModule: true,
     default: {
+      getFirstParam: () => {
+        return undefined;
+      },
       getLastParamAsObjectID: () => {
         const { default: ObjectIDType } = jest.requireActual(
           "../../../Types/ObjectID",

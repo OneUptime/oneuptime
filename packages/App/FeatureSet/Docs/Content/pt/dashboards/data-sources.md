@@ -117,7 +117,7 @@ sum by (app) (rate({app="api"} |= "error" [5m]))
 }
 ```
 @tab REST API
-```json title="Request"
+```json title="Pedido"
 {
   "path": "/api/stats?from=$__startTimeMs&to=$__endTimeMs",
   "method": "GET",
@@ -179,6 +179,10 @@ A consulta não começa com `SELECT`, `WITH`, `SHOW`, `EXPLAIN`, `DESCRIBE` ou `
 
 :::details "Query contains a keyword that is not allowed"
 Uma palavra que grava aparece fora de uma string, muitas vezes como nome de coluna, como `delete` ou `set`. Coloque-a entre aspas como o banco de dados faz: `"delete"` no PostgreSQL, `[delete]` no SQL Server, e entre crases no MySQL e no ClickHouse.
+:::
+
+:::details Um widget diz que não tem dados
+Em **Métricas deste projeto (PromQL)**, o widget diz por quê: uma métrica ou um rótulo que não existe, ou nada no intervalo de tempo. As configurações dele dizem isso sob a consulta, onde você pode corrigi-la: veja [Quando uma consulta não encontra nada](/docs/telemetry/promql#quando-uma-consulta-não-encontra-nada). Para um sistema externo, execute a consulta nesse sistema.
 :::
 
 :::details O gráfico fica vazio, mas a tabela mostra linhas

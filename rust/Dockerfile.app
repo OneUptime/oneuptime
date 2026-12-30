@@ -31,6 +31,8 @@
 
 ARG RUST_IMAGE=mirror.gcr.io/library/rust:1.100-bookworm
 ARG DISTROLESS_IMAGE=gcr.io/distroless/cc-debian13:nonroot
+# The Debian that distroless is made of, for its newer libraries.
+ARG DEBIAN_IMAGE=mirror.gcr.io/library/debian:trixie-slim
 ARG POSTGRES_TOOLS_IMAGE=mirror.gcr.io/library/postgres:18-bookworm
 
 # ---------------------------------------------------------------------------
@@ -202,7 +204,7 @@ ARG CARGO_BUILD_JOBS=8
 ENV CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS}
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/rust/target \
-    cargo build --release --bin oneuptime --bin oneuptime-healthcheck \
+    cargo build --release --locked --bin oneuptime --bin oneuptime-healthcheck \
     && cp target/release/oneuptime target/release/oneuptime-healthcheck /usr/local/bin/
 
 # ---------------------------------------------------------------------------
@@ -216,13 +218,30 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 # has (glibc's, libgcc's, libstdc++, OpenSSL, zlib and zstd), which stay as it
 # has them. They go into /usr/lib: distroless has /lib as a link to it, and a
 # COPY of a directory onto a link fails.
+#
+# libpq, through which they all talk to a server, is compiled here, from the
+# source of the same packages. Theirs can sign in with Kerberos and look things
+# up in LDAP as well, and loads 18 more libraries for it. A backup needs
+# neither, and a scanner finds vulnerabilities in those libraries (#22128).
 # ---------------------------------------------------------------------------
 FROM ${POSTGRES_TOOLS_IMAGE} AS postgres-tools
 
 RUN set -eu; \
+    sed 's/^deb /deb-src /' /etc/apt/sources.list.d/pgdg.list > /etc/apt/sources.list.d/pgdg-source.list; \
     apt-get update -qq; \
-    apt-get install -y -qq --no-install-recommends postgresql-client-16 postgresql-client-17; \
+    apt-get install -y -qq --no-install-recommends \
+      liblz4-1 postgresql-client-16 postgresql-client-17 "postgresql-client-$PG_MAJOR" \
+      bison build-essential flex libssl-dev; \
+    cd /usr/src; \
+    apt-get source -qq "postgresql-$PG_MAJOR"; \
     rm -rf /var/lib/apt/lists/*; \
+    cd "postgresql-$PG_MAJOR-"*/; \
+    eval "$(DEB_BUILD_MAINT_OPTIONS=hardening=+all dpkg-buildflags --export=sh)"; \
+    ./configure --quiet --with-ssl=openssl --without-icu --without-readline --without-zlib; \
+    make -s -j "$(nproc)" -C src/interfaces/libpq all; \
+    strip --strip-unneeded -o "$(readlink -f /usr/lib/*-linux-gnu/libpq.so.5)" src/interfaces/libpq/libpq.so.5
+
+RUN set -eu; \
     for major in 16 17 18; do \
       for tool in pg_dump pg_restore; do \
         bin="/usr/lib/postgresql/$major/bin/$tool"; \
@@ -241,6 +260,24 @@ RUN set -eu; \
       done; \
     done
 
+# The records of the packages those files are of, where distroless keeps its
+# own, so that a scanner knows what is in the image, and their licences. libpq
+# goes with the tools it shares its source with.
+RUN set -eu; \
+    cd /out; \
+    files="$(find usr -type f)"; \
+    records=var/lib/dpkg/status.d; \
+    mkdir -p "$records"; \
+    for file in $files; do \
+      package="$(dpkg -S "/$file")"; \
+      package="${package%%:*}"; \
+      if [ "$package" = libpq5 ]; then package="postgresql-client-$PG_MAJOR"; fi; \
+      mkdir -p "usr/share/doc/$package"; \
+      cp "/usr/share/doc/$package/copyright" "usr/share/doc/$package/copyright"; \
+      dpkg -s "$package" > "$records/$package"; \
+      md5sum "$file" >> "$records/$package.md5sums"; \
+    done
+
 # ---------------------------------------------------------------------------
 # The Enterprise server: ee/Rust's workspace, which depends on rust/'s crates
 # by path, so it builds beside the sources the Community server built from,
@@ -255,8 +292,21 @@ WORKDIR /src/ee/Rust
 ARG ENTERPRISE_BIN=oneuptime-enterprise
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/rust/target \
-    CARGO_TARGET_DIR=/src/rust/target cargo build --release --bin "${ENTERPRISE_BIN}" \
+    CARGO_TARGET_DIR=/src/rust/target cargo build --release --locked --bin "${ENTERPRISE_BIN}" \
     && cp "/src/rust/target/release/${ENTERPRISE_BIN}" /usr/local/bin/oneuptime
+
+# ---------------------------------------------------------------------------
+# The base of both editions' images, and those of its libraries that Debian has
+# a newer version of, such as OpenSSL's after a fix. Distroless itself is built
+# again now and then, so without them a fix would wait for that; with them it
+# is in the image the next time this is built (#22177).
+# ---------------------------------------------------------------------------
+FROM ${DISTROLESS_IMAGE} AS distroless
+
+FROM ${DEBIAN_IMAGE} AS newer-libraries
+COPY --from=distroless /var/lib/dpkg/status.d /distroless
+COPY ./Scripts/Docker/NewerDebianLibraries.sh /tmp/NewerDebianLibraries.sh
+RUN sh /tmp/NewerDebianLibraries.sh /distroless /newer
 
 # ---------------------------------------------------------------------------
 # What both editions' images share: the health check, and what the server
@@ -264,7 +314,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 # Dashboard and Admin Dashboard: their bundles and the pages that load them,
 # from the one stage that built both.
 # ---------------------------------------------------------------------------
-FROM ${DISTROLESS_IMAGE} AS runtime
+FROM distroless AS runtime
 
 ARG GIT_SHA
 ARG APP_VERSION
@@ -278,6 +328,7 @@ LABEL org.opencontainers.image.licenses="Apache-2.0"
 LABEL org.opencontainers.image.revision="${GIT_SHA}"
 LABEL org.opencontainers.image.version="${APP_VERSION}"
 
+COPY --from=newer-libraries /newer/ /
 COPY --from=binary /usr/local/bin/oneuptime-healthcheck /usr/local/bin/oneuptime-healthcheck
 
 # Where Docker Compose mounts the telemetry-wal volume (TELEMETRY_WAL_DIR), the

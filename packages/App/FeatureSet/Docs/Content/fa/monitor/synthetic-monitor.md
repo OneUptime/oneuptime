@@ -75,7 +75,7 @@ sequenceDiagram
 
 اسکریپت بدنه یک تابع `async` است. ‏`page` صفحه‌ای سازگار با Playwright است که از پیش باز شده است؛ آن را هدایت کنید، با `return` نتیجه‌ای برگردانید، و با `throw` (یا گذاشتن اینکه مهلت یک فراخوانی Playwright سر برسد) اجرا را شکست دهید. این نمونه وارد سیستم می‌شود و بررسی می‌کند که داشبورد بارگذاری شود:
 
-```javascript title="Synthetic monitor script"
+```javascript title="اسکریپت مانیتور سینتتیک"
 await page.goto("https://app.example.com/login");
 screenshots["login-page"] = await page.screenshot();
 

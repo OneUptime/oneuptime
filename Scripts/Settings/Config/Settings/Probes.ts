@@ -337,6 +337,26 @@ const ProbesSettings: SettingGroupDefinition = {
       },
     },
     {
+      name: "GLOBAL_PROBE_1_CERTIFICATE_REVOCATION_CHECK_ENABLED",
+      type: SettingType.Boolean,
+      // On or off, not a certificate.
+      isSecret: false,
+      defaultValue: "true",
+      readBy: [SettingReader.Probe],
+      helm: "probes.one.certificateRevocationCheckEnabled",
+      template: {
+        value: "",
+        comment: [
+          "Whether this probe asks a certificate's issuer whether it has revoked the",
+          "certificate, when a monitor checks an https address. Empty uses the probe",
+          "default (true). Set to false where the probe reaches no issuer, as on a",
+          "network that is kept off the internet: each one it cannot reach costs a",
+          "check a few seconds. Leave it on for an authority of your own inside that",
+          "network, which does answer.",
+        ],
+      },
+    },
+    {
       name: "GLOBAL_PROBE_1_SEND_RECENT_LOGS",
       type: SettingType.Boolean,
       defaultValue: "true",
@@ -610,6 +630,22 @@ const ProbesSettings: SettingGroupDefinition = {
           "and four other well-known sites. Empty uses the probe default (true). Set to",
           "false on a network that is kept off the internet: it then asks none of them,",
           "and reports every failed check as it is.",
+        ],
+      },
+    },
+    {
+      name: "GLOBAL_PROBE_2_CERTIFICATE_REVOCATION_CHECK_ENABLED",
+      type: SettingType.Boolean,
+      // On or off, not a certificate.
+      isSecret: false,
+      defaultValue: "true",
+      readBy: [SettingReader.Probe],
+      template: {
+        value: "",
+        comment: [
+          "Whether probe-2 asks a certificate's issuer whether it has revoked the",
+          "certificate. Empty uses the probe default (true). Set to false where it",
+          "reaches no issuer: each one it cannot reach costs a check a few seconds.",
         ],
       },
     },

@@ -1176,6 +1176,85 @@ async fn kubernetes_doctor_stops_when_the_cluster_cannot_be_reached() -> TestRes
     Ok(())
 }
 
+/// The report of a doctor run in a pod of its own, where kubectl has no context, and the
+/// command lines it ran kubectl with (#22198).
+async fn report_from_a_pod(
+    answers: &[(&str, i32, &str, &str)],
+) -> Result<(Value, Vec<String>), Box<dyn std::error::Error>> {
+    let mut known = vec![
+        ("version --client=true --output=json", 0, "{}", ""),
+        (
+            "config current-context",
+            1,
+            "",
+            "error: current-context is not set\n",
+        ),
+        // With a time limit, kubectl no longer reads the pod's service account.
+        (
+            "get --raw /version --request-timeout=10s",
+            1,
+            "",
+            "The connection to the server localhost:8080 was refused - did you specify the right host or port?\n",
+        ),
+    ];
+    known.extend_from_slice(answers);
+    let kubectl = FakeKubectl::new(&known)?;
+    let mut term = Terminal::default();
+    let mut console = term.console();
+    let code = run_k8s_doctor(
+        &KubernetesDoctorArgs {
+            namespace: Some("ou".to_string()),
+            release: Some("ou".to_string()),
+            json: true,
+            ..KubernetesDoctorArgs::default()
+        },
+        &mut console,
+        &kubectl.runner(),
+        noon(),
+    )
+    .await;
+    assert_eq!(code, 2);
+    Ok((serde_json::from_str(&term.said())?, kubectl.calls()))
+}
+
+#[tokio::test]
+async fn kubernetes_doctor_in_a_pod_asks_the_pods_own_cluster() -> TestResult {
+    let (report, calls) = report_from_a_pod(&[
+        ("get --raw /version", 0, "{}", ""),
+        ("auth can-i list pods -n ou", 1, "no\n", ""),
+    ])
+    .await?;
+    assert_eq!(report["target"]["context"], Value::Null);
+    // The cluster answered: what stops the run is what the pod may do there.
+    assert_eq!(ids_of(&report["skipped"]), ["access-pods-refused"]);
+    assert_eq!(
+        calls,
+        [
+            "version --client=true --output=json",
+            "config current-context",
+            "get --raw /version",
+            "auth can-i list pods -n ou",
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn kubernetes_doctor_in_a_pod_says_when_its_cluster_cannot_be_reached() -> TestResult {
+    let (report, _) = report_from_a_pod(&[(
+        "get --raw /version",
+        1,
+        "",
+        "Unable to connect to the server: dial tcp 10.96.0.1:443: i/o timeout\n",
+    )])
+    .await?;
+    assert_eq!(
+        report["skipped"][0]["title"],
+        "The cluster cannot be reached (Unable to connect to the server: dial tcp 10.96.0.1:443: i/o timeout), so nothing could be checked"
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn kubernetes_doctor_reports_what_stops_a_release_with_diagnose_sh_ids() -> TestResult {
     let pods = json!({

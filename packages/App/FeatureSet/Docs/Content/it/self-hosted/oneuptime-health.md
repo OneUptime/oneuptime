@@ -864,7 +864,7 @@ kubectl logs deploy/my-oneuptime-probe-one -c browser-runner --tail=200
 Il chart esegue `browser-runner` nel pod di ogni sonda. Quando il pod non ha quel container, `probes.<name>.browserRunner.enabled` è `false` nei tuoi valori Helm: impostalo su `true`, poi esegui `helm upgrade`. Una sonda che esegui tu ne richiede uno proprio: vedi [Eseguire i monitor sintetici](/docs/probe/custom-probe#eseguire-i-monitor-sintetici).
 :::
 
-A probe older than 18.8 runs the browsers itself. Update it, or give it Chromium and at least 512 MiB of `/dev/shm`.
+Una sonda precedente alla 18.8 esegue i browser da sé. Aggiornala, oppure dalle Chromium e almeno 512 MiB di `/dev/shm`.
 
 ### Stato repliche della sonda
 
@@ -919,7 +919,7 @@ timedatectl status
 I pod di una sonda usano l'orologio del loro nodo. Confronta quello della sonda con quello dell'app:
 
 ```bash
-kubectl exec deploy/my-oneuptime-probe-one -- date -u
+kubectl exec deploy/my-oneuptime-probe-one -- oneuptime in-container date
 kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 ```
 
@@ -1364,7 +1364,7 @@ OneUptime si controlla dall'interno, quindi non può vedere un suo container che
 
 ### Visto dall'host o dal cluster
 
-Ogni rilevazione riporta ciò che ha trovato il doctor, e la sua soluzione. Esegui il doctor per vederle per intero:
+Ogni rilevazione riporta ciò che ha trovato il doctor, e la sua soluzione. Quando il doctor non ha potuto controllare nulla, la rilevazione è questa, con il motivo e ciò che gli serve. Esegui il doctor per vederle per intero:
 
 :::tabs
 @tab Docker Compose
@@ -1404,6 +1404,8 @@ Guarda le ultime esecuzioni del CronJob, e leggi il log di una di esse:
 kubectl get cronjob,jobs -l app.kubernetes.io/component=doctor
 kubectl logs job/<job>
 ```
+
+Un Job fallito dice perché nel suo log. Mentre OneUptime viene installato o aggiornato, un'esecuzione che non lo trova ancora pronto termina senza errore, e la successiva controlla di nuovo. Kubernetes elimina un Job fallito un giorno dopo la sua fine.
 
 Per fermarlo, imposta `doctor.schedule.enabled` a `false` nei tuoi valori Helm ed esegui `helm upgrade`. Integrità di OneUptime smette di attendere i suoi rapporti 7 giorni dopo l'ultimo.
 :::

@@ -71,7 +71,7 @@ Für jede Kombination aus drei Ressourcenattributen gibt es eine Umgebung:
 
 OneUptime verbindet die drei mit `|` zum **Umgebungsschlüssel** und benennt die Umgebung nach denselben Werten, etwa _AWS ECS · us-east-1 · 123456789012_:
 
-```text title="Environment keys"
+```text title="Umgebungsschlüssel"
 aws_ecs|123456789012|us-east-1
 gcp_cloud_run|my-project|us-central1
 azure_container_apps|00000000-0000-0000-0000-000000000000|eastus

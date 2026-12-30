@@ -14,7 +14,7 @@ import {
 } from "../../../UI/Utils/TranslateTemplate";
 import { getWorkflowLintCountText } from "../../../UI/Components/Workflow/GraphLintSummary";
 import { summarizeScope } from "../../../../App/FeatureSet/Dashboard/src/Components/NetworkDevice/AlertPolicyScopeFormFields";
-import { describeDays } from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallRule/WorkingHoursText";
+import { describeDays } from "../../../UI/Utils/HoursText";
 
 /*
  * A LIST OF THE READER'S WORDS, JOINED WITH THE READER'S COMMA.

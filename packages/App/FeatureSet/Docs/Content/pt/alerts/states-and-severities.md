@@ -166,7 +166,7 @@ Um alerta está confirmado a partir do momento em que passa para o seu estado co
 
 - **O plantão deixa de acionar por ele.** Suas políticas de plantão não acionam o próximo nível.
 - **Confirmar deixa de ser oferecido**, nem no cabeçalho nem no Slack e no Microsoft Teams, onde um botão usado tarde demais diz quem foi mais rápido e quando, como "Alert ALT-7 was already acknowledged by Simon Lee at 6:07 PM." Quem responder ao seu acionamento depois disso tem o acionamento confirmado, e o alerta fica onde está.
-- **O tempo até a confirmação é fixado**, a partir da primeira mudança desse tipo: o primeiro bloco da **Visão geral** e uma medição que termina quando **O alerta é confirmado**.
+- **O tempo até a confirmação é fixado**, a partir da primeira mudança desse tipo: o que o cabeçalho diz abaixo desse estado e uma medição que termina quando **O alerta é confirmado**.
 - **A lista de alertas diz quem o confirmou**, na coluna **Confirmado por** ou, onde a lista não tem espaço para ela, abaixo do estado do alerta: quem fez essa primeira mudança, pelo painel, pelo aplicativo móvel, por um acionamento, pelo Slack ou pelo Microsoft Teams. Uma chave de API, um workflow ou o próprio OneUptime aparecem como tais. Um alerta resolvido antes que alguém o confirmasse mostra a pessoa que o resolveu, ou ninguém quando não foi uma pessoa, e um que está aberto de novo não mostra ninguém. O filtro **Confirmado por**, acima da lista, encontra os alertas que uma pessoa confirmou.
 
 ## O que resolver faz

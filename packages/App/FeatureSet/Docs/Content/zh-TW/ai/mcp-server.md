@@ -382,7 +382,7 @@ curl https://oneuptime.com/mcp/tools
 
 **`oneuptime_whoami`** 工具會傳回您的認證所屬的專案（其 ID 和名稱）。對於已登入的用戶端，它還會說明以誰的身分登入以及是否可以進行變更。這是代理程式了解自身處境的理想首次呼叫，而且由於建立工具會從認證中取得 `projectId`，代理程式永遠不必傳遞專案 ID。
 
-**`get_setup_health`** 工具會檢查專案中設定錯誤或缺少的項目（未設定值班原則的監測器、未驗證的通知方式、已中斷連線的探測器、無監測器的狀態頁），並回傳每項發現的建議修正方式。它不會更改任何內容。 It answers a client that signed in, as the Setup health page answers a member of the project, and refuses an API key.
+**`get_setup_health`** 工具會檢查專案中設定錯誤或缺少的項目（未設定值班原則的監測器、未驗證的通知方式、已中斷連線的探測器、無監測器的狀態頁），並回傳每項發現的建議修正方式。它不會更改任何內容。它會回應已登入的用戶端，就像「設定健康狀況」頁面回應專案成員一樣；使用 API 金鑰的請求則會被拒絕。
 
 **`oneuptime_call_read_tool`** 工具可執行透過 `oneuptime_list_resources` 探索到的任何專案唯讀工具（例如 `list_security_events`、`get_runbook` 或 `get_data_table_lineage`），即使它未直接列在預設的 `core` 工具集中。傳入 `tool` 與選用的 `arguments` 物件即可。它不會修改任何內容並會拒絕寫入工具；若要呼叫 `core` 之外的寫入工具，請使用 `?toolsets=all` 或對應領域工具集連線。
 
@@ -396,47 +396,47 @@ curl https://oneuptime.com/mcp/tools
 
 這些工具根據專案的遙測、基礎架構、事件和警示、監測器和 SLO，以及被呼叫的人，查明專案中發生了什麼。它們不做任何變更，因此唯讀連線也可以使用：
 
-- **`lookup_context`**: the project's services, its metric names and the attributes its telemetry carries, so the other tools are called with exact names
-- **`search_logs`** / **`log_histogram`**: the log lines that match, and how many there are of each severity over time
-- **`get_trace`** / **`query_traces`**: one trace's spans as a tree, and how long operations take and how often they fail
-- **`query_metrics`**: a metric over time, as one number or as one series for each value of an attribute
-- **`baseline_anomaly`**: whether a metric is normal for this hour of the week, judged by its earlier weeks
-- **`top_exceptions`**: the open exceptions seen most, when each was first and last seen, and where in the code it happened
-- **`get_profile_hotspots`** / **`compare_profiles`** / **`get_profile_function`**: where a profiled service spends its CPU time or memory, what took more of it after a change, and one function's part of it
-- **`recent_changes`**: deploys, changes in connected cloud accounts, new exceptions, monitors that went down or up, and maintenance, in one list, the newest first
-- **`get_change_details`**: one change from `recent_changes`, by its `changeId`: its service, version, commit and environment, and for a deploy whose commit is in a repository connected to OneUptime on GitHub, GitLab, Forgejo or Gitea that you can read, the commits it shipped since the service's previous deploy, with their pull or merge requests and the files they touched
-- **`query_feature_flag_impact`**: whether a variant of a feature flag your telemetry names (OpenTelemetry `feature_flag.*`) did worse than the flag's baseline: its span error rate, p99 latency, exceptions per span and RUM sessions with an error, the regressions first
-- **`find_code_for_exception`**: for an exception from `top_exceptions`, the repository connected to OneUptime its code is in and the files and lines its stack trace names, each with whether `read_code_file` opens it
-- **`search_code`** / **`read_code_file`**: the file paths of a repository connected to OneUptime that match a part of their name, and a file's lines, numbered, on its main branch, another branch or a commit, with values that look like secrets or personal data hidden
-- **`query_incidents`** / **`query_alerts`**: the open ones, or the latest, with their state, severity and owners; or one of them in full, by its ID
-- **`search_incidents`** / **`search_alerts`**: past ones that say what happened, in any words, the closest first
-- **`get_incident_timeline`** / **`get_alert_timeline`**: what was done about one of them, when and by whom: its state changes, notes and feed
-- **`get_ai_investigation`**: what OneUptime AI's investigation of one of them found: the root cause analysis it posted to the timeline, how its latest runs went, or why none has run yet
-- **`query_monitors`**: the monitors with their status, what is broken first, or one of them with its owners and when its status last changed
-- **`query_slos`**: the SLOs with how they did at their last evaluation, or one of them with its rules and its error budget policy
-- **`query_on_call_policies`** / **`get_on_call_status`** / **`query_on_call_pages`**: whom each on-call policy pages, who is on call now, and the pages that were sent and who acknowledged them. Who was notified is each person's own to read, so signed in you see whether you were, and an API key is refused `query_on_call_pages`
-- **`query_runbooks`**: the runbooks, or one of them with what each step does and how its latest runs went
-- **`query_rum_applications`** / **`query_rum_web_vitals`**: the applications people use and whether data comes from each, and how quickly the pages of one show, against the time before
-- **`query_ai_insights`**: the early warnings OneUptime AI found in the telemetry (new or spiking exceptions, error-log spikes, slower traces, drifting metrics), the latest first, with how each was triaged; or one of them with its evidence
-- **`list_ai_insights`**: the same insights as the closed-loop toolset lists them: by severity, type and verdict too, with the AI runs that triaged and fixed each and a link to each, or one of them with its evidence
-- **`list_auto_remediation_suggestions`**: the fixes OneUptime AI proposed for the incidents and alerts you can see, the latest first: each with its runbook or command plan, why AI proposed it, whether it ran and whether the fix held. By incident, alert, status or verification
-- **`list_code_tasks`**: what people and OneUptime asked AI to do in the code of the repositories you can read, the latest first, as **Code** lists it: each request's state, its latest reply, its pull request and the lines it changed. In one repository, by state, title or number, or the pull requests' production reviews
-- **`get_ai_outcomes`**: what OneUptime AI's work came to over the last twelve weeks, as **AI** > **Results** shows it: the pages it kept from waking people, the fixes production verified, the root causes people confirmed, what it did for Data Security and the leaks caught before they merged, week by week. With `part` and `outcome`, the records one of those numbers counts
-- **`query_telemetry_resources`** / **`query_resource_telemetry`**: the infrastructure the project watches (hosts, clusters, Docker and Podman hosts, virtualization and storage, databases, network devices, serverless functions, IoT fleets and cloud resources) and when each was last seen, and one resource's metrics, log volume or operations
-- **`query_containers`**: the containers of a Docker or Podman host: those that stopped reporting first, then the ones that use the most CPU or memory, or restart most
-- **`search_security_events`** / **`security_event_summary`**: what was done, by whom and to what, and how many events there were of each class and severity. These two name addresses and people, which every other tool's answer leaves out
+- **`lookup_context`**：專案的服務、指標名稱，以及遙測資料所帶的屬性，這樣呼叫其他工具時就能使用確切的名稱
+- **`search_logs`** / **`log_histogram`**：符合條件的日誌行，以及各嚴重程度的日誌行數隨時間的變化
+- **`get_trace`** / **`query_traces`**：以樹狀結構呈現一筆追蹤的 Span，以及各項操作需要多久、多常失敗
+- **`query_metrics`**：某個指標隨時間的變化，可以是單一數字，也可以是某個屬性的每個值各一個序列
+- **`baseline_anomaly`**：根據前幾週的資料，判斷某個指標在一週中的這個時段是否正常
+- **`top_exceptions`**：出現最多次的未解決例外、每個例外第一次和最後一次出現的時間，以及它發生在程式碼的哪個位置
+- **`get_profile_hotspots`** / **`compare_profiles`** / **`get_profile_function`**：接受效能剖析的服務把 CPU 時間或記憶體花在哪裡、變更之後哪些部分用得更多，以及某個函式在其中所占的部分
+- **`recent_changes`**：部署、已連線雲端帳戶中的變更、新的例外、停擺或恢復的監測器，以及維護，全部列在同一份清單中，最新的排在最前
+- **`get_change_details`**：`recent_changes` 中的一項變更，以其 `changeId` 指定：它的服務、版本、提交和環境；如果是部署，而且其提交位於你可以讀取、已連線到 OneUptime 的 GitHub、GitLab、Forgejo 或 Gitea 儲存庫中，還會列出自該服務上一次部署以來隨它發布的提交、這些提交的拉取請求或合併請求，以及它們更動的檔案
+- **`query_feature_flag_impact`**：你的遙測資料中提到的功能旗標（OpenTelemetry `feature_flag.*`），其某個變體的表現是否比該旗標的基準更差：Span 錯誤率、p99 延遲、每個 Span 的例外數，以及出現錯誤的 RUM 工作階段，變差的排在最前
+- **`find_code_for_exception`**：針對 `top_exceptions` 中的某個例外，列出其程式碼所在、已連線到 OneUptime 的儲存庫，以及其堆疊追蹤指出的檔案和行，並逐一說明 `read_code_file` 能否開啟
+- **`search_code`** / **`read_code_file`**：已連線到 OneUptime 的儲存庫中，與指定的部分名稱相符的檔案路徑；以及某個檔案在主分支、其他分支或某次提交中的各行內容（附行號），其中看起來像機密或個人資料的值會被隱藏
+- **`query_incidents`** / **`query_alerts`**：未解決的或最近的事件或警示，附上狀態、嚴重程度和擁有者；或以 ID 取得其中一個的完整內容
+- **`search_incidents`** / **`search_alerts`**：以任意措辭描述發生了什麼，找出內容相符的過往事件或警示，最接近的排在最前
+- **`get_incident_timeline`** / **`get_alert_timeline`**：針對其中一個事件或警示，誰在何時做了什麼：其狀態變更、備註和動態
+- **`get_ai_investigation`**：OneUptime AI 對其中一個事件或警示的調查有什麼發現：它發布到時間軸的根本原因分析、最近幾次執行的情況，或為什麼還沒有執行過任何調查
+- **`query_monitors`**：監測器及其狀態，有問題的排在最前；或其中一個監測器，附上其擁有者和狀態上次變更的時間
+- **`query_slos`**：SLO 及其上次評估時的表現；或其中一個 SLO，附上其規則和錯誤預算策略
+- **`query_on_call_policies`** / **`get_on_call_status`** / **`query_on_call_pages`**：每個待命策略會呼叫誰、目前誰在待命，以及已送出的呼叫和確認這些呼叫的人。每個人只能讀取自己是否收到了通知，因此登入後你會看到自己是否收到通知，而使用 API 金鑰時 `query_on_call_pages` 會被拒絕
+- **`query_runbooks`**：運行手冊；或其中一個，附上每個步驟的作用和最近幾次執行的情況
+- **`query_rum_applications`** / **`query_rum_web_vitals`**：人們使用的應用程式，以及每個應用程式是否有資料傳入；還有其中一個應用程式的頁面顯示得多快，並與先前的時段比較
+- **`query_ai_insights`**：OneUptime AI 在遙測資料中發現的早期警訊（新出現或激增的例外、錯誤日誌激增、變慢的追蹤、漂移的指標），最新的排在最前，並附上每則的分流結果；或其中一則，附上其依據
+- **`list_ai_insights`**：同樣的洞察，以 closed-loop 工具集的方式列出：也可依嚴重程度、類型和判定篩選，並附上對每則進行分流和修正的 AI 執行，以及每則的連結；或其中一則，附上其依據
+- **`list_auto_remediation_suggestions`**：OneUptime AI 針對你能看到的事件和警示提出的修正，最新的排在最前：每項都附上其運行手冊或指令計畫、AI 提出它的原因、是否已執行，以及修正是否生效。可依事件、警示、狀態或驗證結果篩選
+- **`list_code_tasks`**：人員和 OneUptime 請 AI 在你可以讀取的儲存庫的程式碼中做的事，最新的排在最前，與 **程式碼** 列出的相同：每個請求的狀態、最新回覆、拉取請求，以及它變更的行數。可限定於某個儲存庫，依狀態、標題或編號篩選，或列出拉取請求的正式環境審查
+- **`get_ai_outcomes`**：OneUptime AI 過去十二週的工作成效，與 **人工智慧** > **結果** 顯示的相同：由它攔下而沒有吵醒任何人的呼叫、經正式環境驗證的修正、經人確認的根本原因、它為資料安全做了什麼，以及在合併前攔下的外洩，逐週列出。使用 `part` 和 `outcome` 時，則傳回其中某個數字所計入的記錄
+- **`query_telemetry_resources`** / **`query_resource_telemetry`**：專案所監看的基礎設施（主機、叢集、Docker 和 Podman 主機、虛擬化與儲存、資料庫、網路裝置、無伺服器函式、IoT 裝置群和雲端資源）以及每一項最後一次出現的時間；還有其中一項資源的指標、日誌量或操作
+- **`query_containers`**：Docker 或 Podman 主機上的容器：先列出已停止回報的，再列出使用最多 CPU 或記憶體、或最常重新啟動的
+- **`search_security_events`** / **`security_event_summary`**：誰對什麼做了什麼，以及各類別和各嚴重程度的安全事件各有多少。這兩個工具會指出位址和人員，其他所有工具的回答都會略去這些資訊
 
-A tool reads what the API key or the person signed in may read in the dashboard, and nothing more. Its answer leaves out secrets, and personal data but for the security events', and links to the dashboard page that shows the same. To list them all, connect with `?toolsets=sre`.
+工具只會讀取 API 金鑰或已登入的人在儀表板中可以讀取的內容，僅此而已。它的回答會略去機密，也會略去安全事件以外的個人資料，並附上連結，指向儀表板中顯示相同內容的頁面。若要列出所有這些工具，請使用 `?toolsets=sre` 連線。
 
-The **`confirm_or_dismiss_insight`** tool does what the **Confirm** and **Dismiss** buttons of an insight do: `verdict: "Confirmed"` says the finding was worth raising, and `verdict: "Dismissed"` says it was not and closes the insight. Confirming a dismissed insight opens it again. Your answers tell OneUptime which of its findings help. It changes the insight, so a read-only connection cannot use it; to list it, connect with `?toolsets=closed-loop`.
+**`confirm_or_dismiss_insight`** 工具的作用與洞察的 **確認** 和 **隱藏** 按鈕相同：`verdict: "Confirmed"` 表示這項發現值得提出，`verdict: "Dismissed"` 表示不值得提出，並會關閉該洞察。確認已隱藏的洞察會重新開啟它。你的回答會讓 OneUptime 知道哪些發現有幫助。它會變更洞察，因此唯讀連線無法使用它；若要讓它出現在工具清單中，請使用 `?toolsets=closed-loop` 連線。
 
-The **`start_code_task`** tool asks AI to work in a repository, as the request box in **Code** does: `message` says what to investigate or fix, and an `incidentId`, `alertId` or `aiInsightId` gives it what you are looking at. It is held to what asking in **Code** is held to: the project's plan, permission to edit the repository, AI switched on in the project, the repository's connection, an LLM provider, the day's limits and a Runner online. The task starts from the repository's main branch, or from `baseBranch`, and opens a pull request when it changes code; `list_code_tasks` shows how it goes. It starts work, so a read-only connection cannot use it; to list it, connect with `?toolsets=closed-loop`.
+**`start_code_task`** 工具會請 AI 在儲存庫中工作，就像 **程式碼** 中的請求輸入框一樣：`message` 說明要調查或修正什麼，`incidentId`、`alertId` 或 `aiInsightId` 則把你正在查看的內容提供給它。它受到的限制與在 **程式碼** 中提出請求時相同：專案的方案、編輯該儲存庫的權限、專案已開啟 AI、儲存庫的連線、LLM 提供商、當日的限制，以及一個在線上的 Runner。任務會從儲存庫的主分支或 `baseBranch` 開始，變更程式碼時會開啟拉取請求；`list_code_tasks` 會顯示進展。它會啟動工作，因此唯讀連線無法使用它；若要讓它出現在工具清單中，請使用 `?toolsets=closed-loop` 連線。
 
-The **`watch_pull_request_in_production`** tool asks OneUptime to follow a pull request it did not open, a person's or another agent's, through its merge and deploy to a production verdict: `pullRequestUrl`, or `codeRepositoryId` and `pullRequestNumber`, names it, and `checkType` says what production must show, such as an exception that stops or a span that gets faster. The **`get_pull_request_production_verdict`** tool reads where a followed pull request stands: not started, waiting for its deploy, watching, verified, regressed or unverifiable, with what was deployed and when. Watching a pull request changes what OneUptime follows, so a read-only connection can only read verdicts.
+**`watch_pull_request_in_production`** 工具會請 OneUptime 跟進一個不是由它開啟的拉取請求（由某個人或其他代理程式開啟），從合併、部署一直到在正式環境中得出結論：`pullRequestUrl`，或 `codeRepositoryId` 加上 `pullRequestNumber`，用來指定拉取請求；`checkType` 說明正式環境必須呈現什麼，例如某個例外不再發生，或某個 Span 變快。**`get_pull_request_production_verdict`** 工具會讀取所跟進的拉取請求目前的進度：未開始、等待部署、觀察中、已驗證、回歸或無法驗證，並附上部署了什麼以及何時部署。監看拉取請求會改變 OneUptime 跟進的內容，因此唯讀連線只能讀取結論。
 
-The **`trigger_runbook`** tool starts a run of a runbook, as **Run** on its page does: `runbookId` names it, an `incidentId`, `alertId` or `scheduledMaintenanceId` links the run to what it is about, and `inputs` gives its steps their values. It is held to what starting a run in the dashboard is held to: permission to run runbooks, a grant whose labels reach the runbook, an incident, alert or maintenance event you can read, and for a private incident or alert, its owners. It starts work, so a read-only connection cannot use it; to list it, connect with `?toolsets=closed-loop` or `?toolsets=workflows`.
+**`trigger_runbook`** 工具會啟動運行手冊的一次執行，與運行手冊頁面上的 **執行** 相同：`runbookId` 指定運行手冊，`incidentId`、`alertId` 或 `scheduledMaintenanceId` 把這次執行連結到它所涉及的對象，`inputs` 則為其步驟提供值。它受到的限制與在儀表板中啟動執行時相同：需要執行運行手冊的權限、標籤涵蓋該運行手冊的授權，以及你可以讀取的事件、警示或維護事件；如果是私人事件或警示，你還必須是其擁有者。它會啟動工作，因此唯讀連線無法使用它；若要讓它出現在工具清單中，請使用 `?toolsets=closed-loop` 或 `?toolsets=workflows` 連線。
 
-The **`trigger_workflow`** tool runs a workflow, as **Run Workflow** in its Builder does: `workflowId` names it, `data` gives its trigger what to run with, `isDryRun` runs it without the steps that change things, and `failOnUnresolvedReferences` stops it on a `{{...}}` reference that resolves to nothing. A workflow whose trigger acts on a record takes the record by its number, such as `INC-8`, or by its ID. It is held to what running a workflow in the dashboard is held to: permission to run workflows, a grant whose labels reach the workflow, and the permissions the workflow runs with. A workflow that is off runs only when a person starts it, as a test run, so an API key cannot start one. It starts work, so a read-only connection cannot use it; to list it, connect with `?toolsets=closed-loop` or `?toolsets=workflows`.
+**`trigger_workflow`** 工具會執行工作流程，與其建構器中的 **執行工作流程** 相同：`workflowId` 指定工作流程，`data` 為其觸發器提供執行所需的資料，`isDryRun` 會在執行時略過會變更內容的步驟，`failOnUnresolvedReferences` 則會在遇到解析不出任何內容的 `{{...}}` 參照時停止執行。如果工作流程的觸發器針對某筆記錄執行，可以用編號（例如 `INC-8`）或 ID 指定該記錄。它受到的限制與在儀表板中執行工作流程時相同：需要執行工作流程的權限、標籤涵蓋該工作流程的授權，以及該工作流程執行時所用的權限。已關閉的工作流程只有在由人啟動時才會執行，而且是作為一次測試執行，因此 API 金鑰無法啟動它。它會啟動工作，因此唯讀連線無法使用它；若要讓它出現在工具清單中，請使用 `?toolsets=closed-loop` 或 `?toolsets=workflows` 連線。
 
 ## 用於設定的工具
 
@@ -503,7 +503,7 @@ The **`trigger_workflow`** tool runs a workflow, as **Run Workflow** in its Buil
 
 `get_` 和 `list_` 工具接受一個選用的欄位名稱陣列 `select`。根據預設，除了較重的欄位（JSON、很長的文字和 HTML 欄）之外，所有可讀取的欄位都會傳回，較重的欄位必須在 `select` 中要求。狀態和嚴重性會在 ID 旁附帶名稱一起傳回：事件的 `currentIncidentState` 傳回為 `{"_id": ..., "name": "Resolved", "isResolvedState": true}`，其 `incidentSeverity` 附帶 `name`，警示的狀態和嚴重性也是如此，監測器的 `currentMonitorStatus` 則說明它是正常運作還是離線。因此，代理程式僅憑 `list_incidents` 就能說出哪些事件仍未解決，以及每個事件有多嚴重。
 
-Secret fields, such as a workflow's `webhookSecretKey` or a monitor's `incomingRequestSecretKey`, are left out too. A tool answers one only when `select` names it, and only to a caller who may read it. `oneuptime_describe_resource` marks them `secret`.
+機密欄位，例如工作流程的 `webhookSecretKey` 或監測器的 `incomingRequestSecretKey`，也會被略去。只有在 `select` 指名某個機密欄位時，工具才會傳回它，而且只傳回給有權讀取它的呼叫者。`oneuptime_describe_resource` 會把它們標記為 `secret`。
 
 清單工具使用 `limit`（預設 10，最多 100）和 `skip` 分頁，每個清單回應都會準確說明它傳回了什麼：
 

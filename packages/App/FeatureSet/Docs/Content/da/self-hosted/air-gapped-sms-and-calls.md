@@ -134,7 +134,7 @@ Containerbilledet indeholder både **Piper ONNX** neurale TTS-binærfilen (`pipe
 
 1. Download stemmepakkeparrene på en internetforbundet klargøringsvært (hver `.onnx`-model kræver sin tilhørende `.onnx.json`-sidecarfil):
 
-```bash title="Stage multilingual Piper voices"
+```bash title="Klargør flersprogede Piper-stemmer"
 mkdir -p ./piper-voices
 # French (fr_FR), German (de_DE), and English (en_US) medium neural voices
 curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx
@@ -225,7 +225,7 @@ Når en intern SMS- eller talegateway ikke tillader statiske API-nøgler med lan
 
 Tokens gemmes i cachen for hver udbyderkonfiguration og fornyes 30 sekunder, før de udløber. Kommer der mange advarsler på én gang, deles de om én tokenanmodning, og svarer endepunktet for SMS eller opkald med HTTP `401`, kasseres det gemte token automatisk, og der prøves igen én gang. Alle tokenanmodninger følger `customCaPem` og klyngens `ssl.trustedCaBundle`, og både klienthemmeligheder og udstedte tokens fjernes fra logge og fejlmeddelelser.
 
-```json title="Keycloak OAuth 2.0 client_credentials example (providerConfig)"
+```json title="Eksempel på Keycloak OAuth 2.0 client_credentials (providerConfig)"
 {
   "url": "https://sms-api.internal.example.com/v1/messages",
   "tokenAuthMode": "oauth2-client-credentials",
@@ -237,7 +237,7 @@ Tokens gemmes i cachen for hver udbyderkonfiguration og fornyes 30 sekunder, fø
 }
 ```
 
-```json title="Wazo wazo-auth custom-login example (providerConfig)"
+```json title="Eksempel på Wazo wazo-auth custom-login (providerConfig)"
 {
   "url": "https://wazo.internal.example.com/api/chatd/1.0/sms",
   "authUsername": "oneuptime-bot",

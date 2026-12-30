@@ -157,13 +157,13 @@ OneUptime がライセンスを発行すると、ライセンスの各連絡先�
 > [!IMPORTANT]
 > **オフラインでの有効化には、OneUptime のライセンス署名鍵を信頼するリリースが必要です。** リリースにまだその鍵が含まれていない場合、有効化は「this build does not trust the key that signed this token」で失敗します。その場合はオンラインで有効化するか、鍵を含むリリースにアップグレードしてください。
 
-### Declarative GitOps offline licensing
+### GitOps による宣言的なオフラインライセンス
 
-Air-gapped deployments managed with ArgoCD, Flux, Sealed Secrets, or External Secrets Operator can supply a signed offline license token declaratively instead of pasting it in the Admin Dashboard. OneUptime verifies the token with the exact same Ed25519 signature and `instanceId` checks, takes precedence over any license stored in PostgreSQL, and disables conflicting manual updates on Settings > License.
+ArgoCD、Flux、Sealed Secrets、または External Secrets Operator で管理しているエアギャップ環境のデプロイでは、署名付きのオフラインライセンストークンを、Admin Dashboard に貼り付ける代わりに宣言的に渡せます。OneUptime は、貼り付けた場合とまったく同じ Ed25519 署名と `instanceId` の確認でトークンを検証し、PostgreSQL に保存されているライセンスよりこのトークンを優先し、設定 > ライセンス では競合する手動の更新を無効にします。
 
 :::tabs
 @tab Kubernetes
-Create a Secret holding the signed token and reference it in your `values.yaml`:
+署名付きトークンを入れた Secret を作成し、`values.yaml` で参照します:
 
 ```bash
 kubectl create secret generic oneuptime-offline-license \
@@ -179,22 +179,22 @@ enterpriseLicense:
       key: token
 ```
 
-The chart mounts the Secret read-only into runtime pods at `/etc/oneuptime/license/token` and sets `ENTERPRISE_LICENSE_TOKEN_FILE`. OneUptime re-reads the mounted file on its 60-second refresh cycle, so updating the Secret rotates or renews the license across every replica with zero downtime and no pod restarts.
+チャートは Secret をランタイムの Pod の `/etc/oneuptime/license/token` に読み取り専用でマウントし、`ENTERPRISE_LICENSE_TOKEN_FILE` を設定します。OneUptime は 60 秒の更新サイクルごとにマウントされたファイルを読み直します。そのため、Secret を更新すると、ダウンタイムも Pod の再起動もなしに、すべてのレプリカでライセンスが入れ替わるか更新されます。
 @tab Docker Compose
-Mount the signed token file into the `app` container and set `ENTERPRISE_LICENSE_TOKEN_FILE` (recommended), or pass the token via `ENTERPRISE_LICENSE_TOKEN` in `config.env`:
+署名付きトークンのファイルを `app` コンテナにマウントして `ENTERPRISE_LICENSE_TOKEN_FILE` を設定するか (推奨)、`config.env` の `ENTERPRISE_LICENSE_TOKEN` でトークンを渡します:
 
 ```bash title="config.env"
 ENTERPRISE_LICENSE_TOKEN_FILE=/run/secrets/oneuptime_license_token
 ```
 
-If both variables are set, `ENTERPRISE_LICENSE_TOKEN_FILE` takes precedence over `ENTERPRISE_LICENSE_TOKEN`. If a configured file cannot be read or contains an invalid, expired, or mismatched token, OneUptime fails closed without writing the raw token to logs or HTTP responses.
+両方の変数が設定されている場合は、`ENTERPRISE_LICENSE_TOKEN_FILE` が `ENTERPRISE_LICENSE_TOKEN` より優先されます。設定したファイルを読み取れない場合や、その中のトークンが無効、期限切れ、または別のインストールのものである場合、OneUptime はライセンスを認めません (フェイルクローズ)。トークンそのものをログや HTTP 応答に書き出すこともありません。
 :::
 
-### Non-production, DR failover, and seat counting
+### 本番以外の環境、災害復旧のフェイルオーバー、シートの数え方
 
-- Non-production environments (Dev and Staging): because every offline token is cryptographically bound to a single installation's `instanceId`, request a dedicated offline token for each air-gapped Dev or Staging installation. Tokens issued with the optional `non-production` environment claim display a non-production label on Settings > License.
-- Disaster recovery failover: an installation's `instanceId` is stored in PostgreSQL `GlobalConfig`. Restoring a PostgreSQL backup onto a replacement cluster preserves that `instanceId`, so the existing production offline token remains valid immediately after restore. A warm standby running an independent PostgreSQL database has its own `instanceId` and needs its own offline token until promoted from a production backup or replica. See [Disaster Recovery](/docs/installation/disaster-recovery#offline-enterprise-license-continuity-during-dr).
-- Seat counting: every OneUptime user account (`User`) counts as a licensed seat. Private status page readers (`StatusPagePrivateUser`) are never counted as seats.
+- 本番以外の環境 (開発とステージング): どのオフライントークンも一つのインストールの `instanceId` に暗号的に結び付けられているため、エアギャップ環境の開発またはステージングのインストールごとに、専用のオフライントークンを依頼してください。任意の環境クレーム `non-production` を付けて発行されたトークンでは、設定 > ライセンス に本番以外であることを示すラベルが表示されます。
+- 災害復旧のフェイルオーバー: インストールの `instanceId` は PostgreSQL の `GlobalConfig` に保存されています。PostgreSQL のバックアップを代わりのクラスターに復元するとその `instanceId` が保たれるため、本番の既存のオフライントークンは復元の直後も有効です。独立した PostgreSQL データベースで動くウォームスタンバイには独自の `instanceId` があり、本番のバックアップまたはレプリカから昇格するまでは、専用のオフライントークンが必要です。[災害復旧](/docs/installation/disaster-recovery#災害復旧時のオフライン-enterprise-ライセンスの継続) を参照してください。
+- シートの数え方: OneUptime のユーザーアカウント (`User`) は、すべてライセンスのシートとして数えられます。非公開のステータスページの閲覧者 (`StatusPagePrivateUser`) がシートとして数えられることはありません。
 
 ### 毎日のライセンス同期で送信されるもの
 

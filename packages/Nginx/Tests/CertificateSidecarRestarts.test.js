@@ -745,7 +745,7 @@ test("the ingress image holds oneuptime-ingress where run.sh starts it, on PATH,
   );
   assert.match(
     dockerfile,
-    /^RUN cargo build --release --bin oneuptime-ingress$/m,
+    /^RUN cargo build --release --locked --bin oneuptime-ingress$/m,
   );
   assert.match(
     dockerfile,

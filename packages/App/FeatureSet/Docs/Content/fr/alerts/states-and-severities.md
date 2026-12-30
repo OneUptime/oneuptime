@@ -166,7 +166,7 @@ Une alerte est prise en compte dès qu'elle passe dans votre état de prise en c
 
 - **L'astreinte cesse d'alerter pour elle.** Ses politiques d'astreinte n'alertent pas le niveau suivant.
 - **Prendre en compte n'est plus proposé**, ni dans l'en-tête ni dans Slack et Microsoft Teams, où un bouton utilisé trop tard dit qui a été le plus rapide et quand, comme « Alert ALT-7 was already acknowledged by Simon Lee at 6:07 PM. » Quelqu'un qui répond ensuite à son appel voit son appel pris en compte, et l'alerte reste où elle est.
-- **Le temps de prise en compte est fixé**, à partir du premier changement de ce type : la première tuile de la **Vue d'ensemble**, et une mesure qui se termine quand **L'alerte est prise en compte**.
+- **Le temps de prise en compte est fixé**, à partir du premier changement de ce type : ce que l'en-tête indique sous cet état, et une mesure qui se termine quand **L'alerte est prise en compte**.
 - **La liste des alertes dit qui l'a prise en compte**, dans sa colonne **Pris en compte par** ou, là où la liste n'a pas de place pour elle, sous l'état de l'alerte : la personne qui a fait ce premier changement, depuis le tableau de bord, l'application mobile, un appel d'astreinte, Slack ou Microsoft Teams. Une clé API, un flux de travail ou OneUptime lui-même est nommé comme tel. Une alerte résolue avant que quelqu'un ne la prenne en compte nomme la personne qui l'a résolue, ou personne si aucune personne ne l'a fait, et une alerte de nouveau ouverte ne nomme personne. Le filtre **Pris en compte par**, au-dessus de la liste, trouve les alertes qu'une personne a prises en compte.
 
 ## Ce que fait la résolution

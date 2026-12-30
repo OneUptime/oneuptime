@@ -40,7 +40,7 @@ flowchart TB
 
 ## Runner 步骤如何分发
 
-JavaScript、Bash、SSH 和 kubectl 步骤 **从不在 OneUptime Worker 上运行** 。它们作为作业分发给特定的 [Runbook 代理](/docs/runbooks/agents)：一个你安装在自己基础设施中某台主机上的小进程。 未选择 Runner 的步骤会交给 [项目默认 Runner](/docs/runbooks/agents#项目默认-runner) （如果项目有）；否则 JavaScript 步骤会交给 OneUptime 为所有项目运行的 [全局 Runner](/docs/runbooks/agents#全局-runner)。
+JavaScript、Bash、SSH 和 kubectl 步骤 **从不在 OneUptime Worker 上运行** 。它们作为作业分发给特定的 [Runner](/docs/runbooks/agents)：一个你安装在自己基础设施中某台主机上的小进程。 未选择 Runner 的步骤会交给 [项目默认 Runner](/docs/runbooks/agents#项目默认-runner) （如果项目有）；否则 JavaScript 步骤会交给 OneUptime 为所有项目运行的 [全局 Runner](/docs/runbooks/agents#全局-runner)。
 
 分发模型：
 
@@ -125,7 +125,7 @@ Runbook 变量不在 `RunbookAdmin` 的范围内，该角色只读取变量，�
 ## 后续步骤
 
 :::cards
-- [Runbook 代理](/docs/runbooks/agents): 安装、运维 Runner 并排查问题。
+- [Runner](/docs/runbooks/agents): 安装、运维 Runner 并排查问题。
 - [Runbook 变量](/docs/runbooks/variables): 步骤使用的值和机密，以及接收它们的 Runner。
 - [用户、团队与权限](/docs/permissions/index): 角色、标签和团队如何决定谁能运行什么。
 :::

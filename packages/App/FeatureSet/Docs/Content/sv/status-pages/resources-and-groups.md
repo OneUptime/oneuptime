@@ -131,6 +131,8 @@ Varje stapel är en dag. Peka på en stapel eller klicka på den (tryck på den 
 
 Varje stapel är en dag i läsarens egen tidszon, samma som sidan visar alla andra tider i, så den sista stapeln är läsarens i dag. En monitorgrupps stapel visar hur länge gruppen själv var i varje status den dagen: i varje ögonblick har gruppen den sämsta statusen bland sina monitorer, så en dags statusar summeras till den tid då minst en av dess monitorer kontrollerades, och aldrig till mer än dagen.
 
+**Servicetid.** Upptiden mäts dygnet runt om du inte ger sidan en servicetid, till exempel måndag till lördag från 08:00 till 20:00, under **Fler inställningar** → **Servicetid** på samma sida **Inställningar**. Varje procentsats och varje stapel gäller då bara den tiden, och en rad ovanför resurserna säger till besökarna vilken tid det är. Varje stapel är en dag i servicetidens tidszon, densamma för alla besökare. En dag utan servicetid, till exempel en stängd söndag eller en helgdag, har en grå stapel med texten **Utanför servicetiden**: varken uppe eller nere, och dess incidenter listas fortfarande. Kontroller, incidenter, larm och aviseringar till prenumeranter fortsätter dygnet runt. SLO:er har en egen [servicetid](/docs/slo/introduction#servicetid).
+
 ## Grupper
 
 De flesta grupper behöver bara ett namn.

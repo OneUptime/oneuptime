@@ -17,9 +17,7 @@ import DashboardWidgetTimeRangeZoom, {
   DashboardWidgetTimeRangeZoomHandlers,
 } from "../Utils/DashboardWidgetTimeRangeZoom";
 import DashboardWidgetZoomHint from "./DashboardWidgetZoomHint";
-import DashboardWidgetLine, {
-  getWidgetPageLanguage,
-} from "./DashboardWidgetLine";
+import DashboardWidgetLine from "./DashboardWidgetLine";
 import { getNumberSpacingClassName } from "./DashboardWidgetDigits";
 import SloWidgetData from "../Utils/SloWidgetData";
 import ServiceLevelObjective from "Common/Models/DatabaseModels/ServiceLevelObjective";
@@ -69,6 +67,7 @@ import API from "Common/UI/Utils/API/API";
 import ProjectUtil from "Common/UI/Utils/Project";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
+import ServiceHoursNote from "Common/UI/Components/ServiceHours/ServiceHoursNote";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import { getLineDirection } from "Common/UI/Utils/LineDirection";
 import LineChartElement from "Common/UI/Components/Charts/Line/LineChart";
@@ -177,7 +176,7 @@ const SloWidgetTitle: FunctionComponent<{
   sentence: SloWidgetTitleSentence | null;
   look: SloWidgetTitleLook;
 }): ReactElement => {
-  const language: string = getWidgetPageLanguage(useTranslator().language);
+  const language: string = useTranslator().language;
   const sentence: SloWidgetTitleSentence | null = props.sentence;
 
   if (!sentence || !getLineDirection(sentence.name, language)) {
@@ -230,6 +229,10 @@ type GetPlaceholderFunction = (data: {
   icon: IconProp;
   iconClassName: string;
   iconBackgroundClassName: string;
+  /*
+   * As it is written: the widget's own title, never looked up (#22102), or
+   * the product's words, translated by who hands them over.
+   */
   title?: string | undefined;
   // A title that holds the SLO's name, drawn as SloWidgetTitle draws it.
   titleElement?: ReactElement | undefined;
@@ -261,11 +264,9 @@ const getPlaceholder: GetPlaceholderFunction = (data: {
       ) : data.title ? (
         <DashboardWidgetLine
           as="p"
-          text={translateText(data.title) || data.title}
+          text={data.title}
           className="text-xs font-medium text-gray-500 truncate max-w-full"
-        >
-          {translateText(data.title)}
-        </DashboardWidgetLine>
+        />
       ) : (
         <></>
       )}
@@ -642,7 +643,9 @@ const DashboardSloComponentElement: FunctionComponent<ComponentProps> = (
       icon: IconProp.Percent,
       iconClassName: "text-emerald-300",
       iconBackgroundClassName: "bg-emerald-50",
-      title: props.component.arguments.widgetTitle || "SLO Widget",
+      title:
+        props.component.arguments.widgetTitle ||
+        translator.translateText("SLO Widget"),
       message: setupMessage,
       messageTestId: DASHBOARD_WIDGET_SETUP_LINE_TEST_ID,
     });
@@ -692,8 +695,8 @@ const DashboardSloComponentElement: FunctionComponent<ComponentProps> = (
       title: placeholderTitle,
       message:
         nameMatchCount !== null && nameMatchCount > 1
-          ? getSloWidgetAmbiguousText(sloName)
-          : getSloWidgetNotFoundText(sloName),
+          ? getSloWidgetAmbiguousText(sloName, translator)
+          : getSloWidgetNotFoundText(sloName, translator),
     });
   }
 
@@ -883,7 +886,10 @@ const DashboardSloComponentElement: FunctionComponent<ComponentProps> = (
             }
           />
         </div>
-        <div className="flex justify-center pt-1">{statusPill}</div>
+        <div className="flex flex-wrap items-center justify-center gap-x-2 pt-1">
+          {statusPill}
+          <ServiceHoursNote record={slo} isBrief={true} />
+        </div>
         {/*
          * The title row is centred and small, so the hint floats over the
          * top corner instead of taking a row from the tile - as on an
@@ -956,6 +962,11 @@ const DashboardSloComponentElement: FunctionComponent<ComponentProps> = (
       ) : (
         <></>
       )}
+      <ServiceHoursNote
+        record={slo}
+        isBrief={true}
+        className="max-w-full truncate text-center"
+      />
 
       {/*
        * An SLO with no status yet has not been evaluated: the line above

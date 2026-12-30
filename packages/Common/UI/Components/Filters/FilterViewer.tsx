@@ -719,9 +719,18 @@ const FilterComponent: FilterComponentFunction = <T extends GenericObject>(
       }
 
       const isMoreItems: boolean = items.length > 1;
+      /*
+       * A record has several labels, and one template: "Labels has none
+       * of: Payments", but "Template is not Web servers".
+       */
+      const hasOneValue: boolean = data.filter.type !== FieldType.EntityArray;
       let template: string;
       if (matchMode === "all") {
         template = translationKey("{{field}} has all of: {{value}}");
+      } else if (matchMode === "none" && hasOneValue) {
+        template = isMoreItems
+          ? translationKey("{{field}} is none of: {{value}}")
+          : translationKey("{{field}} is not {{value}}");
       } else if (matchMode === "none") {
         template = translationKey("{{field}} has none of: {{value}}");
       } else if (isMoreItems) {

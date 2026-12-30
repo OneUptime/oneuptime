@@ -280,11 +280,11 @@ flowchart TB
 | **Код JavaScript** | Ваш код. То, что он возвращает через `return`, становится **Значение** блока. Можно использовать `await`.                              |
 | **Аргументы**       | Объект JSON со значениями для кода, который читает их как `args`. Помещайте сюда переменные и значения из предыдущих блоков; сам код их прочитать не может. |
 
-```json title="Arguments"
+```json title="Аргументы"
 { "title": "{{local.components.incident-on-create-1.returnValues.model.title}}" }
 ```
 
-```javascript title="JavaScript Code"
+```javascript title="Код JavaScript"
 const words = args.title.split(" ");
 
 return {
@@ -308,7 +308,7 @@ return {
 | **Код JavaScript** | Ваш код. `return true` ведёт к **Да**. Чтобы ещё и передать значения, верните объект с `proceed: true`, значениями и `reason`. |
 | **Аргументы**       | JSON-объект со значениями для кода, который читает их как `args`, как в **Выполнить собственный JavaScript**. |
 
-```javascript title="JavaScript Code"
+```javascript title="Код JavaScript"
 if (args.environment !== "production") {
   return { proceed: false, reason: "Not production, so nothing was sent." };
 }
@@ -471,7 +471,7 @@ return { proceed: true, title: args.title.toUpperCase() };
 
 Добавьте **Выполнить собственный JavaScript** к его выходу **Успешно** с такими **Аргументы**:
 
-```json title="Arguments"
+```json title="Аргументы"
 {
   "subject": "{{local.components.incident-on-create-1.returnValues.model.title}}",
   "description": "{{local.components.incident-on-create-1.returnValues.model.description}}",
@@ -481,7 +481,7 @@ return { proceed: true, title: args.title.toUpperCase() };
 
 Код направляет каждый адрес изображения на его вложение (`cid:` и его `contentId`) и прикладывает изображение как встроенное с тем же ID:
 
-```javascript title="JavaScript Code"
+```javascript title="Код JavaScript"
 const escapeHtml = (text) =>
   text
     .replace(/&/g, "&amp;")
@@ -584,7 +584,7 @@ Microsoft Graph принимает в письме, отправленном т�
 
 Чтобы вложить файлы в письмо через Microsoft Graph из [примера выше](#пример-встроенные-изображения-в-письме-через-microsoft-graph), добавьте **Получить вложения из записи** после **Получить файлы из Markdown**, добавьте `"attachments": {{local.components.get-attachments-from-record-1.returnValues.files}}` в **Аргументы** кода и добавьте каждый файл с `isInline: false`:
 
-```javascript title="JavaScript Code"
+```javascript title="Код JavaScript"
 for (const file of args.attachments) {
   attachments.push({
     "@odata.type": "#microsoft.graph.fileAttachment",

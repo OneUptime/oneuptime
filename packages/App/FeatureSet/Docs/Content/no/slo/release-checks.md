@@ -46,6 +46,8 @@ Hva kontrollen leser, avhenger av hva SLO-et måler:
 - Et [målings-SLO](/docs/slo/request-slos#slo-er-ut-fra-en-måling) bedømmes ut fra hendelsene til målingen i vinduet, talt slik SLI-en teller dem, så `minimumRequestCount`, `goodRequestCount` og `totalRequestCount` er hendelser. Med `serviceVersion` teller bare punktene til målingen som har ressursattributtet `service.version` med den verdien: et OpenTelemetry-SDK setter det på målingene sine slik det gjør på spannene sine.
 - Et SLO for monitoroppetid bedømmes ut fra statustidslinjene til monitorene over vinduet. `minimumRequestCount` gjelder ikke for det, og en kontroll med `serviceVersion` avvises: monitorer har ingen versjoner.
 
+En utgivelseskontroll leser vinduet sitt døgnet rundt, uansett [servicetiden](/docs/slo/introduction#servicetid) til SLO-et: en utgivelse som går ut om natten, blir også bedømt.
+
 ## Før du begynner
 
 Du trenger et SLO som måler det utgivelsen påvirker. Et forespørsels-SLO for tjenesten du gir ut, bedømmer en canary best, fordi det leser tjenestens egne forespørsler.

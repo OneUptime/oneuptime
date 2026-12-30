@@ -15,7 +15,9 @@
  *
  * The cluster, every key optional:
  *
- *   context          the kubectl context (kind-oneuptime)
+ *   context          the kubectl context (kind-oneuptime); null: none, as in a
+ *                    pod, whose service account kubectl reads only while no
+ *                    flag, such as a time limit, changes its configuration
  *   unreachable      true: every call fails as kubectl does for a cluster
  *                    that does not answer
  *   openshift        true: the API serves security.openshift.io
@@ -293,6 +295,14 @@ const kubectl = (cluster, args) => {
     return answer(
       "",
       "The connection to the server 127.0.0.1:6443 was refused - did you specify the right host or port?",
+      1,
+    );
+  }
+
+  if (cluster.context === null && flags["--request-timeout"]) {
+    return answer(
+      "",
+      "The connection to the server localhost:8080 was refused - did you specify the right host or port?",
       1,
     );
   }

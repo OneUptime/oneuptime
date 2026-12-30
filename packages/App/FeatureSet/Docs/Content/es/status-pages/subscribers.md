@@ -363,7 +363,7 @@ Cada notificación a suscriptores tiene un estado propio, junto a aquello de lo 
 | **Notificaciones en curso de envío** | **Notificando a los suscriptores** | El trabajo está recorriendo los suscriptores. El mensaje dice cuántos se han enviado hasta ahora. |
 | **Notificaciones enviadas** | **Suscriptores notificados** | Salió. Consulta abajo lo que eso significa. |
 | **Fallido** | **La notificación falló** | No se envió a todos los suscriptores, o el envío se detuvo. El mensaje dice lo que se envió y lo que hace **Reintentar**. |
-| **Notificaciones omitidas.** | **Suscriptores no notificados** | No había nada que enviar, por ejemplo porque el incidente está oculto en las páginas de estado. El mensaje dice por qué. |
+| **Notificaciones omitidas.** | **Suscriptores no notificados** | No se envió nada, por ejemplo porque el incidente está oculto en las páginas de estado, ninguna página de estado lo muestra o ningún suscriptor coincidía. El mensaje dice por qué. |
 
 ### Cómo se cuenta un envío
 
@@ -393,7 +393,7 @@ Para un incidente limitado a páginas de estado concretas, la regla de un correo
 
 ## Informes por correo electrónico
 
-Una página de estado puede enviar por correo a sus suscriptores un informe según una programación: para cada recurso de la página, su tiempo de actividad, su tiempo de inactividad y sus incidentes durante un periodo. Un recurso para el que no se midió nada en ese tiempo, porque nada lo había comprobado todavía o su monitoreo estaba desactivado, no tiene tiempo de actividad ni de inactividad en el informe: ambos aparecen como un guion, con Aún no monitoreado o No monitoreado bajo su nombre como en la página de estado, y queda fuera del tiempo de actividad medio de su grupo y de la página. Se configura en la tarjeta **Informes por correo electrónico** en **Páginas de estado → tu página → Avanzado → Uso compartido e informes** (en la pestaña **Informes**).
+Una página de estado puede enviar por correo a sus suscriptores un informe según una programación: para cada recurso de la página, su tiempo de actividad, su tiempo de inactividad y sus incidentes durante un periodo. Un recurso para el que no se midió nada en ese tiempo, porque nada lo había comprobado todavía o su monitoreo estaba desactivado, no tiene tiempo de actividad ni de inactividad en el informe: ambos aparecen como un guion, con Aún no monitoreado o No monitoreado bajo su nombre como en la página de estado, y queda fuera del tiempo de actividad medio de su grupo y de la página. Se configura en la tarjeta **Informes por correo electrónico** en **Páginas de estado → tu página → Avanzado → Uso compartido e informes** (en la pestaña **Informes**). En una página con [horario de servicio](/docs/status-pages/resources-and-groups#porcentajes-de-tiempo-de-actividad-y-gráficos-de-historial), sus números son de ese horario, y el informe lo dice.
 
 - **Enviar informes por correo electrónico** activa y desactiva los informes, y se guarda en cuanto lo cambias. No hay nada que rellenar en ningún caso.
 - **La primera vez que se activan los informes**, la página recibe una programación: un informe el día 1 de cada mes a las 09:00, a partir del siguiente día 1 del mes, cada uno sobre todo el mes natural anterior, así que el informe enviado el 1 de noviembre cubre octubre. Las 09:00 están en la zona horaria del informe, que es UTC salvo que la cambies.

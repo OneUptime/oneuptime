@@ -14,6 +14,15 @@ enum UserNotificationStatus {
    * they did not answer it.
    */
   NotAnswered = "Not Answered",
+  /*
+   * An SMS or a call that did not go out when it was due: its person had
+   * had as many as the project lets its pages send somebody within a few
+   * minutes. One summary goes out in place of all that are held
+   * (OnCallHeldLine).
+   */
+  Held = "Held",
+  // One that was held, and that a summary told its person of.
+  SentInSummary = "Sent in Summary",
 }
 
 export default UserNotificationStatus;

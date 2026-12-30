@@ -926,14 +926,23 @@ fn owners_told_line(told: usize, owners: usize) -> String {
     match (told, owners) {
         (0, 1) => "OneUptime could not email the store's owner about this issue.".to_string(),
         (0, _) => {
-            format!("OneUptime could not email any of the store's {owners} owners about this issue.")
+            format!(
+                "OneUptime could not email any of the store's {owners} owners about this issue."
+            )
         }
         (1, 1) => "The store's owner was emailed about this issue.".to_string(),
         _ if told == owners => {
             format!("The store's {owners} owners were emailed about this issue.")
         }
-        (1, _) => format!("1 of the store's {owners} owners was emailed about this issue. OneUptime could not email the others."),
-        _ => format!("{told} of the store's {owners} owners were emailed about this issue. OneUptime could not email the others."),
+        _ => {
+            let were = if told == 1 { "was" } else { "were" };
+            let rest = if owners.saturating_sub(told) == 1 {
+                "the other"
+            } else {
+                "the others"
+            };
+            format!("{told} of the store's {owners} owners {were} emailed about this issue. OneUptime could not email {rest}.")
+        }
     }
 }
 
@@ -1048,7 +1057,8 @@ mod tests {
         for (told, owners, line) in [
             (1, 1, "The store's owner was emailed about this issue."),
             (3, 3, "The store's 3 owners were emailed about this issue."),
-            (1, 2, "1 of the store's 2 owners was emailed about this issue. OneUptime could not email the others."),
+            (1, 2, "1 of the store's 2 owners was emailed about this issue. OneUptime could not email the other."),
+            (1, 3, "1 of the store's 3 owners was emailed about this issue. OneUptime could not email the others."),
             (2, 5, "2 of the store's 5 owners were emailed about this issue. OneUptime could not email the others."),
             (0, 1, "OneUptime could not email the store's owner about this issue."),
             (0, 4, "OneUptime could not email any of the store's 4 owners about this issue."),

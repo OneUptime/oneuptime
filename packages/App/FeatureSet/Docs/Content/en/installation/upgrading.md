@@ -279,6 +279,7 @@ Going back to the release you ran before an upgrade takes OneUptime's code back,
 A release that does not know these yet handles them differently. See to them before you go back:
 
 - **Overrides on one on-call schedule** count for every policy and schedule in a release before 19.1.0: whoever covers gets all of the away person's pages, and somebody skipped with nobody to cover is not paged at all until the override ends. Delete those that have not ended under each schedule's **Overrides**, and add the ones you still need on a policy instead.
+- **SMS messages and calls that wait for a summary**, in a project that limits them under **On-Call → Settings → SMS & Call Limits**, are not sent by a release before 19.1.0, which knows of no summaries. Turn the limit off half an hour before you go back, so that none is waiting.
 
 #### Going back on Docker Compose
 
@@ -616,9 +617,9 @@ still on 17, do 17 → 18 first.
 ### Other changes in 19
 
 These change how OneUptime behaves after the upgrade. Read them if you update
-from a Node.js release with queued jobs, install with the Helm chart, send
-RFC 3164 syslog or MySQL or SQL Server connections, script the CLI or MCP
-server, or run the Kubernetes or infrastructure agent.
+from a Node.js release with queued jobs, install with the Helm chart, build on
+the probe's image, send RFC 3164 syslog or MySQL or SQL Server connections,
+script the CLI or MCP server, or run the Kubernetes or infrastructure agent.
 
 :::details Read the other changes in 19
 - **When you update from a release that ran on Node.js (up to 18.7), let it
@@ -664,6 +665,17 @@ server, or run the Kubernetes or infrastructure agent.
   something that writes into OneUptime's image. `platform.preset: none` brings
   back the pods of earlier releases. [What each container may do](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#what-each-container-may-do)
   lists every container.
+- **From 19.1.0, the probe's image has only the programs that the probe
+  starts.** It no longer has a shell, a package manager, `dig`, `nslookup`,
+  `kinit` or `klist`, so your vulnerability scanner stops listing what these
+  bring. Every check works as before, also of a SQL Server with Windows
+  Integrated Authentication. There is something to do only if you run commands
+  in the probe's container, or build an image of your own on it. [Test from
+  inside the probe](/docs/probe/custom-probe#test-from-inside-the-probe) lists
+  the commands that work there: `oneuptime lookup` takes the place of
+  `nslookup`. The Dockerfile of an image of your own can still copy files, but
+  no longer run commands: copy your certificate authority's certificate to
+  `/etc/ssl/certs/`.
 - **From 19.0.0, a syslog message whose time names no zone is stored at the
   time it arrives, when the two are more than 5 minutes apart.** That is an
   RFC 3164 message (`Feb  5 17:32:18`) posted to `/syslog/v1/logs`. Up to 18.7
@@ -725,7 +737,7 @@ server, or run the Kubernetes or infrastructure agent.
   subjectAltName. The agent writes in its log, and tells OneUptime AI, what to
   change. The `openssl` command in the steps above makes a certificate that
   passes.
-- **From the release after 18.7.0, the Kubernetes agent runs its log tailer,
+- **From 19.0.0, the Kubernetes agent runs its log tailer,
   cost agent and AI agent from the `oneuptime/agent` image.** The
   `kubernetes-log-tailer`, `kubernetes-cost-agent` and `kubernetes-ai-agent`
   images are no longer built: 18.7.0 is their last version. If your nodes pull
@@ -737,7 +749,7 @@ server, or run the Kubernetes or infrastructure agent.
   `aiAgent.image.repository`. Upgrade with `--reset-then-reuse-values`
   instead, and where you set one of those to a mirror of an old image, set it
   to your mirror of `oneuptime/agent`.
-- **From the release after 18.7.0, the infrastructure agent is no longer
+- **From 19.0.0, the infrastructure agent is no longer
   published for Arch Linux, Termux, or prebuilt OpenBSD packages.** It is
   published for Linux (`.tar.gz`, `.deb`, `.rpm`, and Alpine `.apk`), FreeBSD
   (x86-64 `.tar.gz`), macOS, and Windows, in the ways the
@@ -748,7 +760,7 @@ server, or run the Kubernetes or infrastructure agent.
   `sudo pacman -R oneuptime-infrastructure-agent`, then install it with the
   install script and run `configure` and `start` again. On Termux, keep the
   agent of 18.7.0, which goes on reporting but gets no further fixes.
-- **From the release after 18.7.6, an account's email address can't be saved
+- **From 19.0.0, an account's email address can't be saved
   empty or wrong. Give accounts that lost theirs before an address again.** On
   18.7.1 to 18.7.6, saving an empty email address through the API left the
   account without one, and nobody could sign in to it again. To find such
@@ -767,6 +779,14 @@ server, or run the Kubernetes or infrastructure agent.
   than an hour later than they did. A monitor that has to be checked at exact
   times keeps them with a cron expression that names them: see [When probes
   check](/docs/monitor/criteria-and-statuses#when-probes-check).
+- **From 19.1.0, PromQL on a dashboard finds your project's metrics by the names
+  the Metrics page gives them.** A widget did not know a metric's unit: it found
+  the metric under a name with any unit, and a pattern of names, such as
+  `{__name__=~"system_memory_.+"}`, matched the names without one. Both go by
+  the metric's own unit now, as in `system_memory_usage_bytes`, and the name
+  without its unit still finds it. A widget whose query names another unit has
+  no data after the upgrade, and says so: see [When a query finds
+  nothing](/docs/telemetry/promql#when-a-query-finds-nothing).
 :::
 
 ## Upgrading from OneUptime 17 → 18

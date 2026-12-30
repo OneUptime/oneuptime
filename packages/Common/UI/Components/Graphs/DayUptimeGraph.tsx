@@ -27,6 +27,8 @@ import {
   MONITORING_OFF_BAR_COLOR,
   NO_DATA_BAR_CLASS_NAME,
   NO_DATA_BAR_COLOR,
+  OUTSIDE_SERVICE_HOURS_BAR_CLASS_NAME,
+  OUTSIDE_SERVICE_HOURS_BAR_COLOR,
   getBarColorForUptimePercent,
 } from "../../../Utils/StatusPage/HistoryChartBarColors";
 import React, {
@@ -74,6 +76,8 @@ export interface UptimeBarDaySummary {
    */
   pausedSeconds: number;
   pausedBy: MonitorPausedBy | null;
+  // Whether the day has no service hours in it (#1599): closed, not no data.
+  isOutsideServiceHours: boolean;
 }
 
 /*
@@ -108,6 +112,11 @@ export interface DayReading {
    */
   pausedSeconds?: number | undefined;
   pausedBy?: MonitorPausedBy | null | undefined;
+  /*
+   * Seconds of the day inside the page's service hours, on a page measured
+   * during them (UptimeDayBucket.serviceSeconds, #1599). 0 is a closed day.
+   */
+  serviceSeconds?: number | undefined;
 }
 
 /*
@@ -130,6 +139,15 @@ export { NO_DATA_BAR_CLASS_NAME, NO_DATA_BAR_COLOR };
  * legend's monitoring-off swatch reads too.
  */
 export { MONITORING_OFF_BAR_CLASS_NAME, MONITORING_OFF_BAR_COLOR };
+
+/*
+ * Nor is a day with no service hours in it (issue #1599): the page counts
+ * nothing of a Sunday or a holiday, so its bar is plain and pale.
+ */
+export {
+  OUTSIDE_SERVICE_HOURS_BAR_CLASS_NAME,
+  OUTSIDE_SERVICE_HOURS_BAR_COLOR,
+};
 
 export interface ComponentProps {
   startDate: Date;
@@ -689,18 +707,26 @@ const DayUptimeGraph: FunctionComponent<ComponentProps> = (
       monitoringOffSeconds: monitoringOffSeconds,
     });
 
-    if (!hasDataForTheDay) {
-      color = isMonitoringOffDay ? MONITORING_OFF_BAR_COLOR : NO_DATA_BAR_COLOR;
-    } else if (todaysEvents.length === 0 && !readingDecidesTheDay) {
-      color = props.defaultBarColor || Green;
-    }
+    // A day the page's service hours leave out whole (#1599): closed.
+    const isOutsideServiceHours: boolean =
+      DayUptimeGraphUtil.isOutsideServiceHours({
+        hasEvents: hasDataForTheDay,
+        serviceSeconds: todaysReading?.serviceSeconds,
+      });
 
     let dayStateClassName: string = "";
 
     if (isMonitoringOffDay) {
+      color = MONITORING_OFF_BAR_COLOR;
       dayStateClassName = ` ${MONITORING_OFF_BAR_CLASS_NAME}`;
+    } else if (isOutsideServiceHours) {
+      color = OUTSIDE_SERVICE_HOURS_BAR_COLOR;
+      dayStateClassName = ` ${OUTSIDE_SERVICE_HOURS_BAR_CLASS_NAME}`;
     } else if (!hasDataForTheDay) {
+      color = NO_DATA_BAR_COLOR;
       dayStateClassName = ` ${NO_DATA_BAR_CLASS_NAME}`;
+    } else if (todaysEvents.length === 0 && !readingDecidesTheDay) {
+      color = props.defaultBarColor || Green;
     }
 
     // Get incidents for this day
@@ -782,6 +808,7 @@ const DayUptimeGraph: FunctionComponent<ComponentProps> = (
       monitoringOffSeconds: monitoringOffSeconds,
       pausedSeconds: leftOut.pausedSeconds,
       pausedBy: leftOut.pausedBy,
+      isOutsideServiceHours: isOutsideServiceHours,
     };
 
     const ariaLabel: string = DayUptimeGraphUtil.getDayAriaLabel({
@@ -796,6 +823,7 @@ const DayUptimeGraph: FunctionComponent<ComponentProps> = (
       monitoringOffSeconds: monitoringOffSeconds,
       pausedSeconds: leftOut.pausedSeconds,
       pausedBy: leftOut.pausedBy,
+      isOutsideServiceHours: isOutsideServiceHours,
       labels: props.labels,
     });
 
@@ -813,6 +841,7 @@ const DayUptimeGraph: FunctionComponent<ComponentProps> = (
             monitoringOffSeconds={monitoringOffSeconds}
             pausedSeconds={leftOut.pausedSeconds}
             pausedBy={leftOut.pausedBy}
+            isOutsideServiceHours={isOutsideServiceHours}
             incidents={dayIncidents}
             onIncidentClick={props.onIncidentClick}
             maintenanceEvents={dayMaintenance}
@@ -854,6 +883,7 @@ const DayUptimeGraph: FunctionComponent<ComponentProps> = (
           }`}
           data-has-data={hasDataForTheDay ? "true" : "false"}
           data-monitoring-off={isMonitoringOffDay ? "true" : "false"}
+          data-outside-service-hours={isOutsideServiceHours ? "true" : "false"}
           data-paused-by={
             isMonitoringOffDay && leftOut.isNamedPaused && leftOut.pausedBy
               ? leftOut.pausedBy

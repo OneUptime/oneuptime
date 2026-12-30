@@ -168,5 +168,6 @@
   "No options available": "사용 가능한 옵션 없음",
   "Search values": "값 검색",
   "{{count}} selected": "{{count}}개 선택됨",
-  "{{count}} selected_one": "{{count}}개 선택됨"
+  "{{count}} selected_one": "{{count}}개 선택됨",
+  "Powered by {{product}}": "{{product}} 제공"
 }

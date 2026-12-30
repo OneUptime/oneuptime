@@ -17,6 +17,7 @@ import MetricQueryConfigData, {
   MetricChartType,
 } from "Common/Types/Metrics/MetricQueryConfigData";
 import API from "Common/UI/Utils/API/API";
+import { ChartNoDataReasonContext } from "Common/UI/Components/Charts/ChartGroup/NoDataMessage";
 import Icon from "Common/UI/Components/Icon/Icon";
 import IconProp from "Common/Types/Icon/IconProp";
 import DashboardWidgetError from "./DashboardWidgetError";
@@ -30,6 +31,10 @@ import DataSourceQueryText from "Common/Utils/DataSource/DataSourceQueryText";
 import DashboardVariable from "Common/Types/Dashboard/DashboardVariable";
 import { isPublicDashboard } from "../Utils/PublicDashboardContext";
 import { getRunnableDataSourceQueries } from "../Utils/DataSourceWidget";
+import useWhyWidgetIsEmpty, {
+  EmptyWidgetQuery,
+  getEmptyWidgetQuery,
+} from "../Utils/UseWhyWidgetIsEmpty";
 import DataSourceWidgetPlaceholder from "./DataSourceWidgetPlaceholder";
 import JSONFunctions from "Common/Types/JSONFunctions";
 import DashboardWidgetTimeRangeZoom, {
@@ -53,6 +58,12 @@ export interface ComponentProps extends DashboardBaseComponentProps {
   component: DashboardDataSourceChartComponentType;
 }
 
+interface FetchedQuery {
+  result: AggregatedResult;
+  // The query, if it came back empty and that can be explained.
+  emptyQuery: EmptyWidgetQuery | null;
+}
+
 /*
  * Chart renderer for widgets bound to an EXTERNAL Data Source (PromQL /
  * SQL / LogQL / ES DSL / REST). Fetches through the authenticated
@@ -73,6 +84,8 @@ const DashboardDataSourceChartComponent: FunctionComponent<ComponentProps> = (
 ): ReactElement => {
   const translator: Translator = useTranslator();
   const [results, setResults] = useState<Array<AggregatedResult>>([]);
+  // Those of its queries that come back empty.
+  const [emptyQueries, setEmptyQueries] = useState<Array<EmptyWidgetQuery>>([]);
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
@@ -156,51 +169,69 @@ const DashboardDataSourceChartComponent: FunctionComponent<ComponentProps> = (
     }
 
     try {
-      const fetched: Array<AggregatedResult> = await Promise.all(
+      const fetched: Array<FetchedQuery> = await Promise.all(
         state.queryConfigs.map(
-          (
+          async (
             config: DataSourceQueryConfig,
             index: number,
-          ): Promise<AggregatedResult> => {
+          ): Promise<FetchedQuery> => {
             // A public dashboard's stored query, by this widget and its place.
             if (isPublicDashboard()) {
-              return DataSourceQueryUtil.fetchPublicTimeSeries({
-                target: {
-                  componentId: state.componentId,
-                  queryIndex: index,
-                  variables: state.variables,
-                },
-                startDate: state.startDate!,
-                endDate: state.endDate!,
-              });
+              return {
+                result: await DataSourceQueryUtil.fetchPublicTimeSeries({
+                  target: {
+                    componentId: state.componentId,
+                    queryIndex: index,
+                    variables: state.variables,
+                  },
+                  startDate: state.startDate!,
+                  endDate: state.endDate!,
+                }),
+                emptyQuery: null,
+              };
             }
 
-            const fetchWith: (query: string) => Promise<AggregatedResult> = (
-              query: string,
-            ): Promise<AggregatedResult> => {
-              return DataSourceQueryUtil.fetchTimeSeries({
-                queryConfig: { ...config, query },
-                startDate: state.startDate!,
-                endDate: state.endDate!,
-              });
-            };
-            const interpolatedQuery: string | Promise<string> =
+            const filledQuery: string | Promise<string> =
               fillDataSourceVariables({
                 queryConfig: config,
                 variables: state.variables,
               });
-
             // Sent at once unless the source's type must be read first.
-            return typeof interpolatedQuery === "string"
-              ? fetchWith(interpolatedQuery)
-              : interpolatedQuery.then(fetchWith);
+            const query: string =
+              typeof filledQuery === "string" ? filledQuery : await filledQuery;
+            const result: AggregatedResult =
+              await DataSourceQueryUtil.fetchTimeSeries({
+                queryConfig: { ...config, query },
+                startDate: state.startDate!,
+                endDate: state.endDate!,
+              });
+
+            return {
+              result,
+              emptyQuery: getEmptyWidgetQuery({
+                queryConfig: config,
+                filledQuery: query,
+                isEmpty: result.data.length === 0,
+                startDate: state.startDate!,
+                endDate: state.endDate!,
+              }),
+            };
           },
         ),
       );
       if (fetchId !== fetchSequenceRef.current) {
         return;
       }
-      setResults(fetched);
+      setResults(
+        fetched.map((query: FetchedQuery): AggregatedResult => {
+          return query.result;
+        }),
+      );
+      setEmptyQueries(
+        fetched.flatMap((query: FetchedQuery): Array<EmptyWidgetQuery> => {
+          return query.emptyQuery ? [query.emptyQuery] : [];
+        }),
+      );
       setError("");
     } catch (err: unknown) {
       if (fetchId !== fetchSequenceRef.current) {
@@ -312,6 +343,7 @@ const DashboardDataSourceChartComponent: FunctionComponent<ComponentProps> = (
     startAndEndDate,
     getMetricChartType,
     props.component.arguments.unit,
+    translator.language,
   ]);
 
   /*
@@ -328,6 +360,14 @@ const DashboardDataSourceChartComponent: FunctionComponent<ComponentProps> = (
     monitorId: props.component.arguments.statusMonitorId,
     componentId: props.componentId,
     refreshTick: props.refreshTick,
+  });
+
+  const noDataReason: string = useWhyWidgetIsEmpty({
+    emptyQueries: emptyQueries,
+    isSomethingDrawn: results.some((result: AggregatedResult): boolean => {
+      return result.data.length > 0;
+    }),
+    onEmptyQueriesChange: props.onWidgetEmptyQueriesChange,
   });
 
   // A public dashboard is served no query of it to run: nothing to draw.
@@ -403,30 +443,33 @@ const DashboardDataSourceChartComponent: FunctionComponent<ComponentProps> = (
         followedMonitor={followedMonitor}
       />
       <div className="flex flex-col flex-1 min-h-0 overflow-hidden">
-        <MetricCharts
-          metricResults={results}
-          metricTypes={[]}
-          metricViewData={chartMetricViewData}
-          hideCard={true}
-          isCompact={true}
-          widgetHeightInPx={props.dashboardComponentHeightInPx}
-          widgetWidthInPx={props.dashboardComponentWidthInPx}
-          isTitledByWidget={Boolean(props.component.arguments.chartTitle)}
-          topNOverrideScope={props.componentId.toString()}
-          /*
-           * These series come from an EXTERNAL data source through a
-           * synthetic query config — OneUptime's logs/traces/exceptions
-           * and the Metric Explorer know nothing about them, so the
-           * per-series investigate menu would only mislead (and it must
-           * never render on unauthenticated public dashboards). Nor do
-           * they have OneUptime exemplars to open a trace from.
-           */
-          enableSeriesActions={false}
-          enableExemplarActions={false}
-          chartSyncId={props.chartSyncId}
-          onTimeRangeSelect={timeRangeZoom.onTimeRangeSelect}
-          onTimeRangeReset={timeRangeZoom.onTimeRangeReset}
-        />
+        <ChartNoDataReasonContext.Provider value={noDataReason}>
+          <MetricCharts
+            metricResults={results}
+            metricTypes={[]}
+            metricViewData={chartMetricViewData}
+            hideCard={true}
+            isCompact={true}
+            widgetHeightInPx={props.dashboardComponentHeightInPx}
+            widgetWidthInPx={props.dashboardComponentWidthInPx}
+            isTitledByWidget={Boolean(props.component.arguments.chartTitle)}
+            areUnitsTyped={true}
+            topNOverrideScope={props.componentId.toString()}
+            /*
+             * These series come from an EXTERNAL data source through a
+             * synthetic query config — OneUptime's logs/traces/exceptions
+             * and the Metric Explorer know nothing about them, so the
+             * per-series investigate menu would only mislead (and it must
+             * never render on unauthenticated public dashboards). Nor do
+             * they have OneUptime exemplars to open a trace from.
+             */
+            enableSeriesActions={false}
+            enableExemplarActions={false}
+            chartSyncId={props.chartSyncId}
+            onTimeRangeSelect={timeRangeZoom.onTimeRangeSelect}
+            onTimeRangeReset={timeRangeZoom.onTimeRangeReset}
+          />
+        </ChartNoDataReasonContext.Provider>
       </div>
     </div>
   );

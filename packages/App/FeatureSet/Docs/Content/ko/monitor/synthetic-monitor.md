@@ -75,7 +75,7 @@ sequenceDiagram
 
 스크립트는 `async` 함수의 본문입니다. `page` 는 이미 열려 있는 Playwright 호환 페이지입니다. 이를 조작하고, `return` 으로 결과를 반환하고, `throw` 로(또는 Playwright 호출이 타임아웃되게 해서) 실행을 실패시킵니다. 다음 예제는 로그인한 뒤 대시보드가 로드되는지 확인합니다.
 
-```javascript title="Synthetic monitor script"
+```javascript title="합성 모니터 스크립트"
 await page.goto("https://app.example.com/login");
 screenshots["login-page"] = await page.screenshot();
 

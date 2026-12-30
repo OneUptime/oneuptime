@@ -78,6 +78,7 @@ import useDashboardWidgetColumns, {
   WIDGET_TABLE_NAME_LINE_CLASS_NAME,
 } from "./DashboardWidgetColumns";
 import { ColumnWidthKind } from "Common/UI/Components/Table/ColumnResize/ColumnWidths";
+import { getValueOrQuietDash } from "Common/UI/Components/Table/TableEmptyValue";
 import { getUnsetText } from "./DashboardWidgetFallbackWords";
 import DashboardWidgetError from "./DashboardWidgetError";
 import DashboardWidgetEmpty from "./DashboardWidgetEmpty";
@@ -604,8 +605,6 @@ const DashboardTableComponentElement: FunctionComponent<ComponentProps> = (
 
   const timestampRows: Array<{
     timestampIso: string;
-    timestampLabel: string;
-    timestampTitle: string;
     valuesByColumnKey: Map<string, number>;
   }> = useMemo(() => {
     if (isGroupedMode) {
@@ -633,21 +632,11 @@ const DashboardTableComponentElement: FunctionComponent<ComponentProps> = (
     }
     type TimestampRow = {
       timestampIso: string;
-      timestampLabel: string;
-      timestampTitle: string;
       valuesByColumnKey: Map<string, number>;
     };
     const rows: Array<TimestampRow> = [];
     for (const [iso, perColumn] of timestampToValues) {
-      // Same date + time shape every other widget's timestamp column uses.
-      const timestamp: DashboardDateTime = getDashboardDateTime(iso);
-
-      rows.push({
-        timestampIso: iso,
-        timestampLabel: timestamp.label,
-        timestampTitle: timestamp.title,
-        valuesByColumnKey: perColumn,
-      });
+      rows.push({ timestampIso: iso, valuesByColumnKey: perColumn });
     }
 
     const byTimestampAsc: (a: TimestampRow, b: TimestampRow) => number = (
@@ -1083,12 +1072,19 @@ const DashboardTableComponentElement: FunctionComponent<ComponentProps> = (
                   (
                     row: {
                       timestampIso: string;
-                      timestampLabel: string;
-                      timestampTitle: string;
                       valuesByColumnKey: Map<string, number>;
                     },
                     index: number,
                   ): ReactElement => {
+                    /*
+                     * Same date + time shape every other widget's timestamp
+                     * column uses. Worded where it is drawn, not with its
+                     * row: rows are kept while the reader's language changes.
+                     */
+                    const timestamp: DashboardDateTime = getDashboardDateTime(
+                      row.timestampIso,
+                    );
+
                     return (
                       <tr
                         key={`${row.timestampIso}-${index}`}
@@ -1096,9 +1092,11 @@ const DashboardTableComponentElement: FunctionComponent<ComponentProps> = (
                       >
                         <td
                           className="px-3 py-2 text-gray-500 text-xs whitespace-nowrap"
-                          title={row.timestampTitle}
+                          title={timestamp.title}
                         >
-                          {row.timestampLabel}
+                          {getValueOrQuietDash(timestamp.label, {
+                            isSmall: true,
+                          })}
                         </td>
                         {visibleValueColumns.map(
                           (column: ValueColumn): ReactElement => {

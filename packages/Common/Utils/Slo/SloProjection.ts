@@ -164,6 +164,7 @@ export interface SloRollingWindowFillData {
   targetPercentage?: number | undefined | null;
   errorBudgetTotalSeconds?: number | undefined | null;
   multiMonitorMode?: SloMultiMonitorMode | undefined | null;
+  hasServiceHours?: boolean | undefined;
 }
 
 /**
@@ -174,9 +175,9 @@ export interface SloRollingWindowFillData {
  * (read its comment for why): `errorBudgetTotalSeconds` is prorated to the
  * data that exists, so dividing it by the full-window budget is exactly the
  * share of the window that has filled. Calendar months (budget fixed at the
- * full period from day one) and Monitor Seconds Average (budget summed
- * across monitors, so it cannot be compared with one window) are null — a
- * missing hint beats a wrong one.
+ * full period from day one), Monitor Seconds Average (budget summed across
+ * monitors, so it cannot be compared with one window) and service hours
+ * (only they add to it) are null — a missing hint beats a wrong one.
  */
 export type GetRollingWindowFillFractionFunction = (
   data: SloRollingWindowFillData,
@@ -189,6 +190,10 @@ export const getRollingWindowFillFraction: GetRollingWindowFillFractionFunction 
     }
 
     if (data.multiMonitorMode === SloMultiMonitorMode.MonitorSecondsAverage) {
+      return null;
+    }
+
+    if (data.hasServiceHours) {
       return null;
     }
 
@@ -329,6 +334,11 @@ export interface SloBudgetRunwayData {
   multiMonitorMode?: SloMultiMonitorMode | undefined | null;
   errorBudgetRemainingSeconds?: number | undefined | null;
   currentBurnRate?: number | undefined | null;
+  /*
+   * How much of a week counts, for an SLO measured during service hours
+   * (WorkingHours.getShareOfWeek): 1, or left out, around the clock.
+   */
+  shareOfTimeCounted?: number | undefined | null;
   now: Date;
 }
 
@@ -355,6 +365,10 @@ export interface SloBudgetRunwayData {
  *   wall-clock rate would be wrong by the monitor count. Not projected, for
  *   the same "missing hint beats a wrong one" reason as the window fill.
  * - Every figure is labelled with the burn-rate lookback it came from.
+ * - Service hours (#1599): the budget is of service time, and so is the
+ *   runway - 9 hours of it can be today and tomorrow. It is compared with the
+ *   service time of the window, or of what is left of the month, as the hours
+ *   of an ordinary week share it out, and is named for what it is.
  */
 export type GetSloBudgetRunwayFunction = (
   data: SloBudgetRunwayData,
@@ -461,9 +475,14 @@ export const getSloBudgetRunway: GetSloBudgetRunwayFunction = (
   const runwaySeconds: number =
     remainingSeconds / (burnRate * allowedBadFraction);
 
+  const shareOfTimeCounted: number = data.shareOfTimeCounted || 1;
+
   const atBurnRateText: string = `at the burn rate of the last ${burnRateWindowText}`;
 
-  if (secondsUntilReset !== null && runwaySeconds >= secondsUntilReset) {
+  if (
+    secondsUntilReset !== null &&
+    runwaySeconds >= secondsUntilReset * shareOfTimeCounted
+  ) {
     return {
       kind: SloBudgetRunwayKind.LastsUntilReset,
       tone: SloProjectionTone.Good,
@@ -482,7 +501,10 @@ export const getSloBudgetRunway: GetSloBudgetRunwayFunction = (
      * window on paper — is not reported as "~29d 23h" because of the float
      * error in the allowed fraction.
      */
-    if (runwaySeconds >= windowDays * SECONDS_PER_DAY * (1 - FLOAT_TOLERANCE)) {
+    if (
+      runwaySeconds >=
+      windowDays * SECONDS_PER_DAY * shareOfTimeCounted * (1 - FLOAT_TOLERANCE)
+    ) {
       return {
         kind: SloBudgetRunwayKind.Sustainable,
         tone: SloProjectionTone.Good,
@@ -505,7 +527,9 @@ export const getSloBudgetRunway: GetSloBudgetRunwayFunction = (
       runwaySeconds < 60
         ? "Under 1m"
         : `~${formatDurationCompact(runwaySeconds)}`,
-    description: `Until exhausted, ${atBurnRateText}${resetSuffix}`,
+    description: `${
+      shareOfTimeCounted < 1 ? "Of service hours until" : "Until"
+    } exhausted, ${atBurnRateText}${resetSuffix}`,
     runwaySeconds: runwaySeconds,
     secondsUntilReset: secondsUntilReset,
   };

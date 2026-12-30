@@ -187,7 +187,7 @@ For maler med flere trinn matches det hver monitor beholder, via trinn-ID-ene. S
 
 Hvert maltrinn godtar en matrise `doNotSyncFields` i objektet `MonitorStep.value`. For en API-monitor beskytter du målet og hele samlingen av hoder med:
 
-```json title="monitorSteps (excerpt)"
+```json title="monitorSteps (utdrag)"
 {
   "_type": "MonitorSteps",
   "value": {

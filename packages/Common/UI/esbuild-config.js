@@ -11,8 +11,10 @@ const dotenv = require("dotenv");
 const { createMermaidSourcePlugin } = require("./esbuild-mermaid");
 const {
   planLocaleAreas,
+  planSpelledLocales,
   getLocaleShardFiles,
   describeLocaleAreaPlan,
+  describeSpelledPlan,
 } = require("./esbuild-locale-areas");
 const { createSingleCopyPlugin } = require("./esbuild-single-copy");
 const { createTimezoneDataPlugin } = require("./esbuild-timezone-data");
@@ -871,6 +873,21 @@ async function build(config, serviceName, options) {
       );
       // Which files the shards went to: the metafile names them.
       config.metafile = true;
+    }
+
+    /*
+     * Or it ships only the words of a language that its own code spells,
+     * where its locales plugin asks for that (the public dashboard's, which
+     * draws the Dashboard's widgets, #22102): read in the same way. So does
+     * a development build of it: its 17 languages whole would be 345 MB to
+     * write again each time a file is saved.
+     */
+    const spelledPlan = await planSpelledLocales(esbuild, config);
+
+    if (spelledPlan) {
+      console.log(
+        `🌐 ${serviceName} languages: ${describeSpelledPlan(spelledPlan)}`,
+      );
     }
 
     const result = await esbuild.build(config);

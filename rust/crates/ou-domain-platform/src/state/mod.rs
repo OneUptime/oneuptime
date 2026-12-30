@@ -729,7 +729,8 @@ impl PlatformDomainState {
     /// `env` sets, the connect flows' single-use OAuth states (Zoom, Microsoft
     /// Teams, Google Meet, Mattermost, the workspaces) kept in `oauth_states` -
     /// the cache every replica shares, Valkey where there is one, as Node
-    /// keeps them in Redis - what a subscriber's write tells told through
+    /// keeps them in Redis - as are the names of the metrics that dashboards
+    /// ask for, what a subscriber's write tells told through
     /// `emitters` (the audit log, the workflows listening for it, the pages
     /// open on it), its server product switches from
     /// `GlobalConfig.serverProducts` and `env`.
@@ -746,8 +747,11 @@ impl PlatformDomainState {
     {
         let is_billing_enabled = config.is_billing_enabled;
         let host = config.host.clone();
-        let data_source_executor =
-            Arc::new(LiveDataSourceExecutor::from_config_and_env(&config, env));
+        let data_source_executor = LiveDataSourceExecutor::from_config_and_env(&config, env)
+            .with_metric_names(
+                store.pg_pool().cloned(),
+                Arc::clone(&oauth_states) as Arc<dyn CacheBackend>,
+            );
         let oauth_provider =
             Arc::new(crate::video_call_oauth::LiveVideoCallOAuthProvider::from_env(env));
         // A subscriber's text is reported on at this server's own address.
@@ -781,7 +785,7 @@ impl PlatformDomainState {
         let mut state = Self::assemble_state(
             config,
             store.clone(),
-            data_source_executor,
+            Arc::new(data_source_executor),
             oauth_provider,
             notifier,
         )
@@ -1408,8 +1412,16 @@ mod tests {
 
         let dbg = format!("{state:?}");
         assert!(dbg.contains("PlatformDomainState"));
+        // What the server's start-up report says of a state with these parts.
         let wiring = state.wiring();
-        assert_eq!(wiring.len(), 7);
+        for said in [
+            ("has_workflow_emitter", true),
+            ("has_realtime_emitter", true),
+            ("calendar_feeds_cached_in_valkey", false),
+            ("tells_whose_open_work_is_whose", false),
+        ] {
+            assert!(wiring.contains(&said), "{said:?} is not in {wiring:?}");
+        }
         assert!(state.workspace_messaging().is_some());
 
         // Product off checks + record table checks + clear

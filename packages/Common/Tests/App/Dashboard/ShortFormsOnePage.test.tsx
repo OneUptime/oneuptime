@@ -181,6 +181,8 @@ import {
   getSloFormFields,
   SLO_CREATE_INITIAL_VALUES,
 } from "../../../../App/FeatureSet/Dashboard/src/Pages/Slo/SloFormFields";
+// Draws the SLO form's service hours, as the SLOs page has it do.
+import "../../../../App/FeatureSet/Dashboard/src/Components/ServiceHours/ServiceHoursPicker";
 import ServiceLevelObjective from "../../../Models/DatabaseModels/ServiceLevelObjective";
 import SloWindowType from "../../../Types/ServiceLevelObjective/SloWindowType";
 import {

@@ -55,7 +55,8 @@ describe("CalendarEventTitle", () => {
     expect(title).not.toHaveClass(
       CALENDAR_EVENT_TITLE_WITH_SUBTITLE_CLASS_NAME,
     );
-    expect(title.innerHTML).toBe(LONG_NAME);
+    // The words in a piece of their own, which the current time's line passes behind.
+    expect(title.innerHTML).toBe(`<span>${LONG_NAME}</span>`);
   });
 
   test("with a subtitle it is one line of text, a space between its pieces: read, copied and found as a sentence", () => {

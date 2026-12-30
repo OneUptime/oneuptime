@@ -134,7 +134,7 @@ Jedes OneUptime stellt das Installationsskript und die Dateien des Agents für s
 Wählen Sie die Ebene, die Sie gewählt haben. Jede erzeugt eine Application Credential, die eine `id` und ein `secret` ausgibt: Das Secret wird nur einmal angezeigt. Geben Sie ihr ein Ablaufdatum und nie `--unrestricted`, womit sie weitere Credentials erstellen dürfte.
 
 :::tabs
-@tab Level 1: Full view
+@tab Ebene 1: Vollansicht
 Erstellen Sie als Admin ein Projekt und ein Konto für den Agent:
 
 ```bash
@@ -198,7 +198,7 @@ Bei den Diensten, die eine Cloud möglicherweise nicht betreibt, unterscheidet s
 Keystone braucht nichts. Mit angepassten Regeln, gesetztem `service_type` und neu gestarteten APIs wurde jeder Lesezugriff mit `200` und jeder Schreibzugriff mit `401` beantwortet, auf jedem Release, das wir aufzeichnen. Der Exporter erhält, was ein Admin erhält, außer Keystones Benutzern und Gruppen, absichtlich. Das gilt auch für die Dienste, die eine Cloud möglicherweise nicht betreibt: Auf DevStack aufgezeichnet erhielt Ebene 1 von jedem vom Exporter gelesenen dieselben Serien wie die Credential eines Admins, und jeder Schreibzugriff wurde mit `401` beantwortet.
 
 Wenn Sie diese Änderung nicht vornehmen wollen, erstellen Sie dieselbe Credential ohne `--access-rules`: eine einfache Admin-Application-Credential. Sie funktioniert und kann schreiben, deshalb kennzeichnet das Diagnoseskript sie als solche.
-@tab Level 2: Infrastructure only
+@tab Ebene 2: Nur Infrastruktur
 Erstellen Sie als Admin die Rolle, ein Projekt, das nichts enthält und Quota null hat, und ein Konto:
 
 ```bash
@@ -234,7 +234,7 @@ openstack application credential create oneuptime-agent --expiration 2027-11-01T
 ```
 
 Die Rolle auf ein echtes Projekt zu legen, um dessen Volumes und Router zu sehen, lässt das Konto dort auch schreiben, auf einer Cloud, auf der Cinder `enforce_new_defaults` ausgeschaltet hat. Das Diagnoseskript warnt, wenn das Projekt der Credential etwas enthält.
-@tab Level 3: Project view
+@tab Ebene 3: Projektansicht
 Geben Sie einem Konto die einfache Rolle `reader` auf dem Projekt und erstellen Sie dann, angemeldet als dieses Konto auf diesem Projekt, die Credential:
 
 ```bash
@@ -308,7 +308,7 @@ sudo chown 65532:65532 clouds.yaml
 sudo chmod 600 clouds.yaml
 docker compose up -d
 ```
-@tab Without Docker
+@tab Ohne Docker
 Auf Linux (x86_64 oder arm64) mit systemd 235 oder neuer und glibc 2.34 oder neuer führt das Installationsskript die Upstream-Releases derselben beiden Programme als systemd-Dienste aus. RHEL 8 und seine Verwandten haben eine ältere glibc, auf der das Release des Exporters nicht laufen kann: Das Skript sagt das und ändert nichts, verwenden Sie dort also Docker.
 
 ```bash

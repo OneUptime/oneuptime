@@ -15,10 +15,10 @@
 
 ```mermaid
 flowchart TB
-    OU["OneUptime"] -->|"collect now,<br/>every 2 minutes"| P["Your probe"]
-    P -->|"HTTPS, read-only:<br/>Keystone, Nova, Placement,<br/>Neutron, Cinder, Glance"| OS["Your cloud"]
-    P -->|"metrics, as the<br/>OpenStack Agent<br/>sends them"| OU
-    OU --> V["OpenStack pages,<br/>monitors, alerts and AI"]
+    OU["OneUptime"] -->|"지금 수집,<br/>2분마다"| P["내 프로브"]
+    P -->|"HTTPS, 읽기 전용:<br/>Keystone, Nova, Placement,<br/>Neutron, Cinder, Glance"| OS["내 클라우드"]
+    P -->|"OpenStack 에이전트가<br/>보내는 것과 같은<br/>메트릭"| OU
+    OU --> V["OpenStack 페이지,<br/>모니터, 경고, AI"]
 ```
 
 프로브는 2분마다 선택한 각 리전의 각 서비스를 읽고, 찾은 내용을 OneUptime으로 보냅니다. 데이터는 OpenStack 에이전트가 보내는 것과 똑같은 형태로 도착하므로, 모든 OpenStack 페이지, [OpenStack 모니터](/docs/monitor/openstack-monitor), 경고 템플릿이 같은 방식으로 읽습니다.

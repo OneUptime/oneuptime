@@ -179,7 +179,7 @@ issue 文本、拉取请求描述、diff 和评论都会成为代理提示的一
 :::
 
 :::details 它确认后长时间没有动静
-检查存储库选择的 Runner 是否在 **运行手册 → Runbook 代理** 下在线。没有选择的存储库在全局 Runner 上工作，它是否已连接会显示在代码中存储库的设置里。没有在线的 Runner 时，运行会在 30 分钟后失败，并在讨论串中告知。
+检查存储库选择的 Runner 是否在 **运行手册 → Runner** 下在线。没有选择的存储库在全局 Runner 上工作，它是否已连接会显示在代码中存储库的设置里。没有在线的 Runner 时，运行会在 30 分钟后失败，并在讨论串中告知。
 :::
 
 :::details 它说拉取请求来自 fork
@@ -191,5 +191,5 @@ issue 文本、拉取请求描述、diff 和评论都会成为代理提示的一
 :::cards
 - [代码](/docs/ai/ai-agent): 同一个代理，在存储库中提出请求，或从异常、追踪或调查启动。
 - [GitHub 集成](/docs/self-hosted/github-integration): 在自托管实例上创建并配置 GitHub App。
-- [Runbook 代理](/docs/runbooks/agents): 执行每次运行的 worker。
+- [Runner](/docs/runbooks/agents): 执行每次运行的 worker。
 :::

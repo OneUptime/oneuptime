@@ -74,7 +74,7 @@ Use-a para o que só uma pessoa pode verificar ou fazer: "Confirmar no painel do
 
 ### JavaScript
 
-Um trecho de JavaScript, executado no sandbox de JavaScript de um [agente de runbook](/docs/runbooks/agents), não no Worker do OneUptime: em um dos seus, ou em um [Runner global](/docs/runbooks/agents#runners-globais) quando a etapa não escolhe nenhum.
+Um trecho de JavaScript, executado no sandbox de JavaScript de um [Runner](/docs/runbooks/agents), não no Worker do OneUptime: em um dos seus, ou em um [Runner global](/docs/runbooks/agents#runners-globais) quando a etapa não escolhe nenhum.
 
 | Campo | O que faz | Padrão |
 | --- | --- | --- |
@@ -135,7 +135,7 @@ config = {
 
 ### Bash
 
-Um script bash, executado com `bash -c <script>` em um [agente de runbook](/docs/runbooks/agents) na sua própria infraestrutura. Bash nunca roda no Worker do OneUptime.
+Um script bash, executado com `bash -c <script>` em um [Runner](/docs/runbooks/agents) na sua própria infraestrutura. Bash nunca roda no Worker do OneUptime.
 
 | Campo | O que faz | Padrão |
 | --- | --- | --- |
@@ -159,7 +159,7 @@ fi
 
 Uma etapa roda como o usuário `node` (UID 1000) da imagem, cuja pasta pessoal é `/home/node`: monte as chaves e o kubeconfig que suas etapas usam em `/home/node/.ssh` e `/home/node/.kube`, legíveis para esse usuário. A imagem tem os comandos básicos do Debian, além de `bash`, `bzip2`, `curl`, `git`, `kubectl`, `node`, `npm`, `npx`, `openssl`, `pgrep`, `pkill`, `ps`, `scp`, `sftp`, `ssh`, `ssh-keygen`, `ssh-keyscan`, `top`, `unzip`, `wget` e `xz`.
 
-Se o Runner escolhido estiver offline quando a execução chegar a esta etapa, a etapa espera até o **claim timeout** (2 minutos por padrão) e depois falha por tempo esgotado. Adicione um agente em **Runbooks → Agentes de runbook** antes de contar com uma etapa Bash.
+Se o Runner escolhido estiver offline quando a execução chegar a esta etapa, a etapa espera até o **claim timeout** (2 minutos por padrão) e depois falha por tempo esgotado. Adicione um Runner em **Runbooks → Runners** antes de contar com uma etapa Bash.
 
 > [!TIP]
 > Mantenha senhas e tokens fora do script. Guarde-os como [variáveis de runbook](/docs/runbooks/variables) secretas e escreva `{{global.variables.NAME}}` onde o valor deve ficar: o Runner recebe o script com o valor inserido, e a saída da etapa mostra `[REDACTED]` no lugar dele.
@@ -276,6 +276,6 @@ Quem responde vê a etapa 1 rodar, marca a etapa 2, vê a etapa 3 rodar, marca a
 :::cards
 - [Executar um runbook](/docs/runbooks/running): Iniciar uma execução e concluir, aprovar ou pular suas etapas.
 - [Regras de runbook](/docs/runbooks/rules): Iniciar este runbook automaticamente nos incidentes que corresponderem.
-- [Agentes de runbook](/docs/runbooks/agents): Instalar o Runner de que suas etapas de script precisam.
+- [Runners](/docs/runbooks/agents): Instalar o Runner de que suas etapas de script precisam.
 - [Variáveis de runbook](/docs/runbooks/variables): Manter hosts, chaves, senhas e kubeconfigs fora das suas etapas.
 :::

@@ -117,7 +117,7 @@ sum by (app) (rate({app="api"} |= "error" [5m]))
 }
 ```
 @tab REST API
-```json title="Request"
+```json title="リクエスト"
 {
   "path": "/api/stats?from=$__startTimeMs&to=$__endTimeMs",
   "method": "GET",
@@ -179,6 +179,10 @@ OneUptime が動いている場所から見た URL、またはホストとポー
 
 :::details "Query contains a keyword that is not allowed"
 書き込みを行う語が文字列の外にあります。多くの場合は `delete` や `set` のような列名です。データベースの流儀で引用符で囲んでください。PostgreSQL では `"delete"`、SQL Server では `[delete]`、MySQL と ClickHouse ではバッククォートで囲みます。
+:::
+
+:::details ウィジェットにデータがないと表示される
+**このプロジェクトのメトリクス（PromQL）** では、メトリクスやラベルが存在しないのか、時間範囲に何もないのか、その理由をウィジェットが伝えます。ウィジェットの設定では理由がクエリの下に表示され、その場でクエリを直せます。[クエリが何も見つけないとき](/docs/telemetry/promql#クエリが何も見つけないとき) を参照してください。外部のシステムの場合は、そのシステムでクエリを実行してください。
 :::
 
 :::details チャートは空のままだが、テーブルには行が表示される

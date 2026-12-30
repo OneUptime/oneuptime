@@ -363,7 +363,7 @@ Hver abonnentnotifikation har sin egen status ved siden af det, den handler om. 
 | **Notifications Being Sent** | **Giver abonnenter besked** | Jobbet arbejder sig gennem abonnenterne. Meddelelsen siger, hvor mange der er sendt indtil nu. |
 | **Notifikationer sendt** | **Abonnenter har fået besked** | Den er sendt. Se nedenfor, hvad det betyder. |
 | **Mislykkedes** | **Notifikation mislykkedes** | Ikke alle abonnenter fik den, eller afsendelsen stoppede. Beskeden siger, hvad der blev sendt, og hvad **Prøv igen** gør. |
-| **Notifications skipped.** | **Abonnenter har ikke fået besked** | Der skulle ikke sendes noget, for eksempel fordi hændelsen er skjult på statussider. Beskeden siger hvorfor. |
+| **Notifications skipped.** | **Abonnenter har ikke fået besked** | Der blev ikke sendt noget, for eksempel fordi hændelsen er skjult på statussider, ingen statusside viser den, eller ingen abonnent passede. Beskeden siger hvorfor. |
 
 ### Sådan tælles en afsendelse
 
@@ -393,7 +393,7 @@ For en hændelse, der er begrænset til bestemte statussider, gælder reglen om 
 
 ## E-mailrapporter
 
-En statusside kan sende sine abonnenter en rapport via e-mail efter en tidsplan: for hver ressource på siden dens oppetid, dens nedetid og dens hændelser over en periode. En ressource, som intet blev målt for i den tid, fordi intet havde tjekket den endnu, eller dens overvågning var slået fra, har ingen oppetid eller nedetid i rapporten: begge vises som en tankestreg med Ikke overvåget endnu eller Ikke overvåget under dens navn som på statussiden, og den holdes uden for gruppens og sidens gennemsnitlige oppetid. Det angives på kortet **E-mailrapporter** under **Statussider → din side → Avanceret → Deling og rapporter** (på fanen **Rapporter**).
+En statusside kan sende sine abonnenter en rapport via e-mail efter en tidsplan: for hver ressource på siden dens oppetid, dens nedetid og dens hændelser over en periode. En ressource, som intet blev målt for i den tid, fordi intet havde tjekket den endnu, eller dens overvågning var slået fra, har ingen oppetid eller nedetid i rapporten: begge vises som en tankestreg med Ikke overvåget endnu eller Ikke overvåget under dens navn som på statussiden, og den holdes uden for gruppens og sidens gennemsnitlige oppetid. Det angives på kortet **E-mailrapporter** under **Statussider → din side → Avanceret → Deling og rapporter** (på fanen **Rapporter**). På en side med [servicetid](/docs/status-pages/resources-and-groups#oppetidsprocenter-og-historikdiagrammer) er tallene for den tid, og det står i rapporten.
 
 - **Send e-mailrapporter** slår rapporter til og fra og gemmes, så snart du slår den om. Der er intet at udfylde i nogen af tilfældene.
 - **Første gang rapporter slås til**, får siden en tidsplan: en rapport den 1. i hver måned kl. 09:00, startende den næste 1. i måneden, hver om hele den foregående kalendermåned, så rapporten, der sendes den 1. november, dækker oktober. 09:00 er i rapportens tidszone, som er UTC, medmindre du ændrer den.

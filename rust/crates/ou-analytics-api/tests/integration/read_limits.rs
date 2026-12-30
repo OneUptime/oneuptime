@@ -30,7 +30,12 @@ enum Limit {
 }
 
 fn limit_of(statement: &str) -> Option<Limit> {
-    let has = |name: &str| statement.contains(&format!("{name} = "));
+    // ClickHouse takes 0 for no limit.
+    let has = |name: &str| {
+        statement
+            .split_once(&format!("{name} = "))
+            .is_some_and(|(_, value)| !value.starts_with('0'))
+    };
     if statement.contains("read_overflow_mode = 'break'") {
         return Some(Limit::Budget);
     }
@@ -167,6 +172,12 @@ fn reads_of_the_pages() -> Vec<(&'static str, Value, &'static [Limit])> {
         ),
         ("metrics/get-attributes", json!({}), &[Budget]),
         ("metrics/get-attribute-values", values.clone(), &[Budget]),
+        // The measurements of incidents and alerts are read whole: of a part, a value may be old.
+        (
+            "metrics/explain-empty-query",
+            json!({ "query": "http_server_duration" }),
+            &[Budget, Time],
+        ),
         ("exceptions/histogram", json!({}), &[Time]),
         ("exceptions/facets", json!({}), &[Time]),
         ("exceptions/session-count", json!({}), &[Time]),

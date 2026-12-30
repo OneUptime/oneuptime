@@ -173,6 +173,38 @@ describe("the checkbox is on every Admin Dashboard invite form", () => {
   );
 });
 
+/*
+ * Where the server's master admin has people added without an invitation
+ * (#14611, GlobalConfig.addTeamMembersWithoutInvitation) there is nothing to
+ * accept, so none of the forms asks; the bulk dialog, whose box has keys of
+ * its own, is held here with them. An unticked box would say the opposite of
+ * what happens.
+ */
+describe("the checkbox goes where people join without an invitation", () => {
+  // The box in the other arm of the one condition, with nothing in the first.
+  const BOX_ONLY_WHERE_INVITED: RegExp =
+    /\.\.\.\(joinsWithoutInvitation\s*\?\s*\[\]\s*:\s*\[\s*\{\s*field:\s*\{\s*hasAcceptedInvitation:\s*true,?\s*\}/;
+
+  test.each([
+    ...ADMIN_INVITE_FORMS,
+    {
+      name: "Users > Add to Project (several at once)",
+      path: "AdminDashboard/src/Components/User/BulkAddUsersToProjectModal.tsx",
+    },
+  ])("$name leaves it out", ({ path }: { path: string }) => {
+    const source: string = readSource(path);
+
+    expect(source).toMatch(BOX_ONLY_WHERE_INVITED);
+    expect(source).toMatch(
+      /const joinsWithoutInvitation: boolean =\s*useJoinsWithoutInvitation\(\);/,
+    );
+    // The one box, so no second one is drawn whatever the server does.
+    expect(
+      source.match(/fieldType:\s*FormFieldSchemaType\.Checkbox/g),
+    ).toHaveLength(1);
+  });
+});
+
 describe("the checkbox is not offered where the server would ignore it", () => {
   test.each(PROJECT_INVITE_FORMS)(
     "$name does not offer it",

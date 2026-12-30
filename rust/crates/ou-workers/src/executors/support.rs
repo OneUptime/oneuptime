@@ -289,6 +289,10 @@ pub struct ExecutorDeps {
     pub milestones: Arc<ProjectMilestones>,
     /// Says when the server stops: a run that takes long ends then, where the next one goes on.
     pub shutdown_begun: Option<tokio::sync::watch::Receiver<bool>>,
+    /// Whether a push to a browser goes to any address, as to a push service that a test runs
+    /// itself, and not only to those of the browsers' makers.
+    #[cfg(any(test, feature = "testkit"))]
+    pub pushes_browsers_anywhere: bool,
 }
 
 impl fmt::Debug for ExecutorDeps {
@@ -373,6 +377,8 @@ impl ExecutorDeps {
             telegram_polling_settings: Arc::new(TelegramPollingSettingsCache::new()),
             milestones,
             shutdown_begun: None,
+            #[cfg(any(test, feature = "testkit"))]
+            pushes_browsers_anywhere: false,
         }
     }
 
@@ -411,6 +417,14 @@ impl ExecutorDeps {
     #[must_use]
     pub fn with_blob_store(mut self, blob_store: BlobStore) -> Self {
         self.blob_store = Some(blob_store);
+        self
+    }
+
+    /// The same, with browsers whose push service a test runs itself.
+    #[cfg(any(test, feature = "testkit"))]
+    #[must_use]
+    pub fn with_browsers_anywhere(mut self) -> Self {
+        self.pushes_browsers_anywhere = true;
         self
     }
 

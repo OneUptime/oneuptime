@@ -16,9 +16,7 @@ import {
   computeGaugeValueFontPx,
   gaugeAngleForPercentage,
 } from "./GaugeArcData";
-import DashboardWidgetLine, {
-  getWidgetPageLanguage,
-} from "./DashboardWidgetLine";
+import DashboardWidgetLine from "./DashboardWidgetLine";
 import { getNumberSpacingClassName } from "./DashboardWidgetDigits";
 import { getLineDirection } from "Common/UI/Utils/LineDirection";
 import { ReadingDirection } from "Common/Types/ReadingDirection";
@@ -27,6 +25,7 @@ import {
   DASHBOARD_WIDGET_SETUP_LINE_TEST_ID,
   DASHBOARD_WIDGET_SETUP_NAME_CLASS_NAME,
 } from "./DashboardWidgetSetupCopy";
+import { DashboardWidgetNoDataReason } from "./DashboardWidgetEmpty";
 import DashboardWidgetError, {
   DashboardWidgetErrorLine,
   DashboardWidgetState,
@@ -108,6 +107,8 @@ export interface GaugeWidgetViewProps {
   value: number | null;
   /** Shown instead of a gauge when `value` is null. */
   noDataMessage: string;
+  // Why there is none, in the reader's words, where that is known (#22007).
+  noDataReason?: string | undefined;
 
   /*
    * False while the widget has no query yet — renders the setup prompt,
@@ -123,6 +124,8 @@ export interface GaugeWidgetViewProps {
    * tick tooltips, and the min/max footer.
    */
   rawUnit: string;
+  // A person typed it, over the metric's own: a word of theirs stays as typed.
+  isUnitTyped?: boolean | undefined;
   /*
    * Metric name, used only for ValueFormatter's name-based heuristics.
    * Empty for external data, which has no OneUptime metric behind it.
@@ -227,10 +230,13 @@ const GaugeWidgetView: FunctionComponent<GaugeWidgetViewProps> = (
    * A configured query that came back empty — or one that failed
    * server-side / in formula evaluation and surfaced a reason — previously
    * rendered as a confident "0 / Healthy" gauge, indistinguishable from a
-   * value that is genuinely zero. Show an explicit no-data state once
-   * loading settles.
+   * value that is genuinely zero. Show an explicit no-data state, and keep
+   * it through a refresh, as the Value widget does: the gauge went back to
+   * "0 / Healthy" for as long as each refresh took, and what it says of an
+   * empty query blinked away before it was read (#22007). The skeleton
+   * above has the first read.
    */
-  if (props.value === null && !props.isLoading) {
+  if (props.value === null) {
     return (
       <DashboardWidgetState icon={<GaugeStateIcon tone="gray" />}>
         {props.title ? (
@@ -250,16 +256,12 @@ const GaugeWidgetView: FunctionComponent<GaugeWidgetViewProps> = (
           error={props.noDataMessage}
           dataTestId={GAUGE_NO_DATA_TEST_ID}
         />
+        <DashboardWidgetNoDataReason reason={props.noDataReason} />
       </DashboardWidgetState>
     );
   }
 
-  /*
-   * Still loading with nothing yet (a refresh over an empty result) falls
-   * through to the arc below with a 0 value, dimmed by the loading opacity
-   * — same as the original widget did.
-   */
-  const aggregatedValue: number = props.value ?? 0;
+  const aggregatedValue: number = props.value;
   const metricName: string = props.metricName;
   const rawUnit: string = props.rawUnit;
 
@@ -311,7 +313,11 @@ const GaugeWidgetView: FunctionComponent<GaugeWidgetViewProps> = (
    * language.
    */
   const formatterOptions: ValueFormatterOptions =
-    getValueFormatterOptionsForReader(translator, metricName);
+    getValueFormatterOptionsForReader(
+      translator,
+      metricName,
+      props.isUnitTyped,
+    );
 
   /*
    * The number and its unit as two parts, so the gauge can render the big
@@ -360,7 +366,7 @@ const GaugeWidgetView: FunctionComponent<GaugeWidgetViewProps> = (
    */
   const centreDirection: ReadingDirection | undefined = getLineDirection(
     displayUnit,
-    getWidgetPageLanguage(translator.language),
+    translator.language,
   );
 
   /*

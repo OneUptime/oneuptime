@@ -47,7 +47,7 @@ flowchart TB
 | `X-OneUptime-Signature` | `sha256=` 뒤에 서명 시크릿을 키로 계산한 본문의 HMAC-SHA256이 16진수로 이어집니다 |
 | `User-Agent` | `OneUptime-CallAndSmsGateway/1.0` |
 
-```json title="An on-call page by SMS"
+```json title="SMS로 보내는 온콜 호출"
 {
   "version": 1,
   "event": "sms",
@@ -89,7 +89,7 @@ flowchart TB
 
 OneUptime을 다른 언어로 사용하는 사람에게 거는 통화에는 말이 두 번 들어 있습니다. 모든 통화와 마찬가지로 영어로 `message`에, 그리고 그 사람의 언어로 `inLanguage`에 들어 있습니다. 음성은 게이트웨이가 고르므로, OneUptime은 게이트웨이가 어떤 언어를 말하는지 알 수 없습니다. 게이트웨이에 `inLanguage.language` 언어의 음성이 있으면 그 음성으로 `inLanguage.message`를 말하세요. 없으면 대신 `message`를 영어로 말하세요. 한 언어의 말을 다른 언어의 음성에 맡기지 마세요. 알아들을 수 없습니다. `message`만 읽는 게이트웨이는 전처럼 계속 작동하며 영어로 말합니다.
 
-```json title="A call to someone who reads German"
+```json title="독일어로 읽는 사람에게 거는 통화"
 {
   "event": "call",
   "message": "This is a call from OneUptime. Your verification code is 4  8  2  9  1  3. …",
@@ -126,7 +126,7 @@ function isFromOneUptime(rawBody, signatureHeader, secret) {
 
 상대가 통화 중에 응답하거나 답장을 보내면, 게이트웨이는 `actions`의 해당 링크로 `POST` 요청을 보냅니다. 링크는 사용자 지정 채널의 링크와 똑같이 작동합니다. API 키가 필요 없고, 각 링크에는 그 호출에만 쓰이는 7일 동안 유효한 토큰이 들어 있으며, 동작은 호출을 받은 사람이 한 것으로 기록됩니다. 각 동작과 응답은 [호출에 대응하기](/docs/self-hosted/custom-notification-channels#호출에-대응하기)를 참고하세요.
 
-```bash title="Acknowledge a page"
+```bash title="호출 확인하기"
 curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page/5f2c…/acknowledge?token=…"
 ```
 

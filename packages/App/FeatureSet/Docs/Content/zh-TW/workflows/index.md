@@ -142,7 +142,7 @@ flowchart TB
 
 點選標示 **Click to set up** 的 API 區塊。在 **URL** 中填入你的端點。在 **請求內文** 中寫下要傳送的 JSON，在需要的地方用 **{ }** 插入事件的欄位，然後點選 **儲存**。
 
-```json title="Request Body"
+```json title="請求內文"
 {
   "id": "{{local.components.incident-on-create-1.returnValues.model._id}}",
   "title": "{{local.components.incident-on-create-1.returnValues.model.title}}",

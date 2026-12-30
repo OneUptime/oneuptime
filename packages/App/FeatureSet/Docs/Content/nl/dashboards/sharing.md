@@ -55,6 +55,7 @@ Een openbaar dashboard:
 - Laat bezoekers [zijn lijsten en tabellen sorteren](/docs/dashboards/widgets#lijsten-en-tabellen-sorteren) door op een kolomkop te klikken, zoals je team dat doet. De browser van elke bezoeker onthoudt zijn eigen sortering, en OneUptime sorteert zelf de hele lijst, altijd op een van de kolommen van de widget.
 - Gebruikt de huisstijl die je instelt op de pagina **Huisstijl** van het dashboard: paginatitel, beschrijving, logo, thema, favicon.
 - Laat elke bezoeker met een knop met een zon of een maan in de werkbalk wisselen tussen het lichte en het donkere dashboard; [Thema](#thema) legt uit hoe.
+- Spreekt de taal van elke bezoeker: die van de browser, of de taal die de bezoeker kiest met de knop met de wereldbol in de werkbalk en die de browser onthoudt. Vanaf 19.1.0 spreken ook de widgets die taal, met hun datums en getallen. Wat je zelf hebt getypt, zoals titels, teksten en eigen eenheden, blijft zoals je het hebt geschreven.
 
 Behandel het delen van een dashboard als het publiceren van een webpagina. Elke widget erop wordt leesbaar voor iedereen met de link. Kijk wat er op het canvas staat voordat je het deelt.
 

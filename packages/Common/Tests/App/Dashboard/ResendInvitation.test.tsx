@@ -184,6 +184,7 @@ import Email from "../../../Types/Email";
 import IconProp from "../../../Types/Icon/IconProp";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
+import { standInForGlobalConfig } from "../../Helpers/GlobalConfigStandIn";
 import Permission, { UserPermission } from "../../../Types/Permission";
 import {
   RESEND_INVITATION_REFUSALS,
@@ -274,6 +275,7 @@ beforeEach(() => {
   mockIsMasterAdmin = false;
   mockCanSendEmail = true;
   capturedTableProps = null;
+  standInForGlobalConfig();
   // A Project Admin, who may invite people.
   holding([Permission.ProjectAdmin]);
   Toast.dismissAll();

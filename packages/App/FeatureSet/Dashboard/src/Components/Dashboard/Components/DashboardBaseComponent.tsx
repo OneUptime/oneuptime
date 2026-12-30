@@ -49,6 +49,7 @@ import {
 } from "Common/UI/Utils/UseDashboardGridDnd";
 import useIsOnScreen from "Common/UI/Hooks/useIsOnScreen";
 import useWidgetRefreshTick from "../Utils/UseWidgetRefreshTick";
+import { EmptyWidgetQuery } from "../Utils/UseWhyWidgetIsEmpty";
 
 export interface DashboardBaseComponentProps {
   componentId: ObjectID;
@@ -134,6 +135,14 @@ export interface DashboardBaseComponentProps {
    */
   onWidgetTableResultChange?:
     | ((result: DataSourceTableResult) => void)
+    | undefined;
+  /*
+   * Also only the live preview's: a Data Source widget hands over those of its
+   * queries that came back empty, so the editor can say why under each (issue
+   * #22007).
+   */
+  onWidgetEmptyQueriesChange?:
+    | ((emptyQueries: ReadonlyArray<EmptyWidgetQuery>) => void)
     | undefined;
 }
 

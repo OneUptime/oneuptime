@@ -8,7 +8,7 @@ Een runbook is een herbruikbare responsprocedure: een geordende lijst van handma
 - [Een runbook uitvoeren](/docs/runbooks/running): Een uitvoering starten, de stappen voltooien en goedkeuren, de uitvoering annuleren.
 - [Runbook-triggers](/docs/runbooks/triggers): Een runbook volgens een schema uitvoeren, of vanuit een ander hulpmiddel via zijn webhook-URL.
 - [Runbook-variabelen](/docs/runbooks/variables): De hosts, sleutels, wachtwoorden en kubeconfigs die uw stappen bij naam gebruiken.
-- [Runbook-agenten](/docs/runbooks/agents): De Runner installeren die uw scripts in uw eigen infrastructuur uitvoert.
+- [Runners](/docs/runbooks/agents): De Runner installeren die uw scripts in uw eigen infrastructuur uitvoert.
 :::
 
 ## Hoe een runbook loopt
@@ -49,7 +49,7 @@ De woorden die in heel OneUptime worden gebruikt, staan in de [Woordenlijst](/do
 | **Runbook-regel** | Een regel die automatisch een of meer runbooks koppelt aan incidenten, waarschuwingen of onderhoudsgebeurtenissen die aan de voorwaarden voldoen: hun monitoren, ernst, labels, monitorlabels, titel of beschrijving. |
 | **Uitvoering** | Eén run van een runbook. Ontstaat wanneer een regel afgaat, wanneer iemand op een evenement op **Runbook uitvoeren** klikt, of wanneer iemand op het runbook zelf op **Nu uitvoeren** klikt. Bevat een momentopname van de stappen en de status en uitvoer van elke stap. |
 | **Momentopname** | De bevroren kopie van de stappen van het runbook die op elke uitvoering staat. U kunt het runbook later bewerken zonder de geschiedenis van eerdere uitvoeringen te herschrijven. |
-| **Runner** | Een kleine agent die u op een host in uw eigen infrastructuur draait. Hij voert de JavaScript-, Bash-, SSH- en kubectl-stappen uit die hem noemen. Ook wel runbook-agent genoemd. Een globale Runner, een van de Runners die OneUptime voor elk project draait, voert de JavaScript-stappen uit die er geen noemen, tenzij het project een standaard-Runner heeft. |
+| **Runner** | Een kleine agent die u op een host in uw eigen infrastructuur draait. Hij voert de JavaScript-, Bash-, SSH- en kubectl-stappen uit die hem noemen. Vroeger runbook-agent genoemd. Een globale Runner, een van de Runners die OneUptime voor elk project draait, voert de JavaScript-stappen uit die er geen noemen, tenzij het project een standaard-Runner heeft. |
 | **Variabele** | Een waarde die stappen bij naam gebruiken, zoals een host of een URL: `{{global.variables.NAME}}` voor een van het project, die elk runbook kan gebruiken, of `{{local.variables.NAME}}` voor een van het runbook zelf. |
 | **Geheim** | Een variabele waarvan de waarde versleuteld wordt opgeslagen, nooit meer wordt getoond en verborgen wordt in wat stappen afdrukken, zoals een SSH-sleutel, een wachtwoord, een kubeconfig of een API-token. Alleen overhandigd aan de Runners die het van u mogen gebruiken; globale Runners krijgen het alleen als u dat toestaat. |
 
@@ -97,7 +97,7 @@ Runbooks staat onder **Producten**, in de groep **Dashboards & automatisering**.
 | De **Eigenaren** van een runbook | De mensen en teams toevoegen die ervoor verantwoordelijk zijn. |
 | De **Instellingen** van een runbook | **Dit runbook uitvoeren** uitschakelen zonder het runbook te verwijderen. |
 | **Runbooks → Uitvoeringen** | Elke uitvoering van elk runbook in het project. |
-| **Runbooks → Runbook-agenten** | De [Runners](/docs/runbooks/agents) installeren waarop de stappen van uw runbooks draaien. |
+| **Runbooks → Runners** | De [Runners](/docs/runbooks/agents) installeren waarop de stappen van uw runbooks draaien. |
 | **Runbooks → Instellingen** | Onder **Globale variabelen** de variabelen beheren die elk runbook kan [gebruiken](/docs/runbooks/variables), en de **Eigenaarsregels** en **Labelregels** die eigenaren en labels aan nieuwe runbooks toevoegen. **Auditlogboeken van regels** toont wie die regels en de runbook-regels van elk product heeft gemaakt, gewijzigd of verwijderd, en wanneer. |
 | **Incidenten / Waarschuwingen / Gepland onderhoud → Regels → Runbook-regels** | De regels maken die runbooks automatisch starten. |
 | Een incident, waarschuwing of onderhoudsgebeurtenis → **Runbooks** | De gekoppelde uitvoeringen zien, en op **Runbook uitvoeren** klikken om er een te starten. |
@@ -173,7 +173,7 @@ De uitvoering blijft op de pagina **Runbooks** van het incident. Wanneer u de po
 
 :::cards
 - [Een runbook schrijven](/docs/runbooks/authoring): Uw eerste runbook en de stappen maken.
-- [Runbook-agenten](/docs/runbooks/agents): Een Runner installeren voordat u een Bash-, SSH- of kubectl-stap schrijft.
+- [Runners](/docs/runbooks/agents): Een Runner installeren voordat u een Bash-, SSH- of kubectl-stap schrijft.
 - [Runbook-regels](/docs/runbooks/rules): Runbooks automatisch starten wanneer incidenten ontstaan.
 - [Runbook-configuratie & veiligheid](/docs/runbooks/configuration): Limieten, time-outs, machtigingen en beveiliging.
 :::

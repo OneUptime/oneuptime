@@ -40,7 +40,7 @@ flowchart TB
 
 ## Runner 단계가 전달되는 방식
 
-JavaScript, Bash, SSH, kubectl 단계는 **OneUptime Worker에서 절대 실행되지 않습니다**. 이 단계들은 특정 [Runbook 에이전트](/docs/runbooks/agents)에 작업으로 전달됩니다. Runbook 에이전트는 자체 인프라의 호스트에 설치하는 작은 프로세스입니다. 아무것도 고르지 않은 단계는 프로젝트에 있으면 [프로젝트 기본 Runner](/docs/runbooks/agents#프로젝트-기본-runner)로 가고, 없으면 JavaScript 단계는 OneUptime이 모든 프로젝트를 위해 실행하는 [글로벌 Runner](/docs/runbooks/agents#글로벌-runner)로 갑니다.
+JavaScript, Bash, SSH, kubectl 단계는 **OneUptime Worker에서 절대 실행되지 않습니다**. 이 단계들은 특정 [Runner](/docs/runbooks/agents)에 작업으로 전달됩니다. Runner는 자체 인프라의 호스트에 설치하는 작은 프로세스입니다. 아무것도 고르지 않은 단계는 프로젝트에 있으면 [프로젝트 기본 Runner](/docs/runbooks/agents#프로젝트-기본-runner)로 가고, 없으면 JavaScript 단계는 OneUptime이 모든 프로젝트를 위해 실행하는 [글로벌 Runner](/docs/runbooks/agents#글로벌-runner)로 갑니다.
 
 전달 모델:
 
@@ -125,7 +125,7 @@ Manual 단계가 API로 체크되면 실행은 다음 단계부터 계속하기 
 ## 다음 단계
 
 :::cards
-- [Runbook 에이전트](/docs/runbooks/agents): Runner 설치, 운영, 문제 해결.
+- [Runner](/docs/runbooks/agents): Runner 설치, 운영, 문제 해결.
 - [Runbook 변수](/docs/runbooks/variables): 단계가 사용하는 값과 시크릿, 그리고 그것을 받는 Runner.
 - [사용자, 팀 및 권한](/docs/permissions/index): 역할, 레이블, 팀이 누가 무엇을 실행할지 정하는 방식.
 :::

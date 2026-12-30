@@ -268,18 +268,18 @@ Nel frattempo la dimensione del database continua a essere raccolta, perché è 
 
 ## Metriche raccolte
 
-Quarantuno serie in otto categorie. Engines elenca i motori che possono davvero produrre la serie; su qualsiasi altro motore è semplicemente assente. Group è il gruppo di raccolta a cui appartiene la serie: è ciò che attivi o disattivi e ciò che si degrada insieme.
+Quarantuno serie in otto categorie. La colonna Motori elenca quelli che possono davvero produrre la serie; su qualsiasi altro motore è semplicemente assente. La colonna Gruppo indica il gruppo di raccolta a cui appartiene la serie: è ciò che attivi o disattivi e ciò che si degrada insieme.
 
 ### Disponibilità
 
-| Metrica | Serie | Group | Engines |
+| Metrica | Serie | Gruppo | Motori |
 |---|---|---|---|
 | **Tempo di attività** (s) | `oneuptime.monitor.database.uptime.seconds` | Connessioni | PostgreSQL, MySQL, SQL Server |
 | **Gruppi di metriche non riusciti** | `oneuptime.monitor.database.metric.groups.failed` | Connessioni | PostgreSQL, MySQL, SQL Server |
 
 ### Connessioni
 
-| Metrica | Serie | Group | Engines |
+| Metrica | Serie | Gruppo | Motori |
 |---|---|---|---|
 | **Connessioni** | `oneuptime.monitor.database.connections.total` | Connessioni | PostgreSQL, MySQL, SQL Server |
 | **Connessioni attive** | `oneuptime.monitor.database.connections.active` | Connessioni | PostgreSQL, MySQL, SQL Server |
@@ -290,7 +290,7 @@ Quarantuno serie in otto categorie. Engines elenca i motori che possono davvero 
 
 ### Throughput
 
-| Metrica | Serie | Group | Engines |
+| Metrica | Serie | Gruppo | Motori |
 |---|---|---|---|
 | **Transazioni** | `oneuptime.monitor.database.transactions.total` | Throughput | PostgreSQL, SQL Server |
 | **Query** | `oneuptime.monitor.database.queries.total` | Throughput | MySQL, SQL Server |
@@ -302,7 +302,7 @@ Quarantuno serie in otto categorie. Engines elenca i motori che possono davvero 
 
 ### Lock e blocchi
 
-| Metrica | Serie | Group | Engines |
+| Metrica | Serie | Gruppo | Motori |
 |---|---|---|---|
 | **Sessioni bloccate** | `oneuptime.monitor.database.sessions.blocked` | Lock e blocchi | PostgreSQL, MySQL, SQL Server |
 | **Attese di lock** | `oneuptime.monitor.database.locks.waiting` | Lock e blocchi | PostgreSQL, MySQL, SQL Server |
@@ -313,7 +313,7 @@ MySQL standard non espone alcun contatore di deadlock, ecco perché **Deadlock**
 
 ### Cache e I/O
 
-| Metrica | Serie | Group | Engines |
+| Metrica | Serie | Gruppo | Motori |
 |---|---|---|---|
 | **Rapporto di hit della cache** (%) | `oneuptime.monitor.database.cache.hit.percent` | Throughput | PostgreSQL, MySQL, SQL Server |
 | **Letture da disco** | `oneuptime.monitor.database.disk.reads.total` | Throughput | PostgreSQL, MySQL, SQL Server |
@@ -327,7 +327,7 @@ PostgreSQL misura i tempi di lettura e scrittura di I/O solo quando `track_io_ti
 
 ### Archiviazione
 
-| Metrica | Serie | Group | Engines |
+| Metrica | Serie | Gruppo | Motori |
 |---|---|---|---|
 | **Dimensione del database** (byte) | `oneuptime.monitor.database.size.bytes` | Archiviazione | PostgreSQL, MySQL, SQL Server |
 | **Byte temporanei scritti** (byte) | `oneuptime.monitor.database.temp.bytes.total` | Archiviazione | PostgreSQL |
@@ -337,7 +337,7 @@ PostgreSQL misura i tempi di lettura e scrittura di I/O solo quando `track_io_ti
 
 ### Replica
 
-| Metrica | Serie | Group | Engines |
+| Metrica | Serie | Gruppo | Motori |
 |---|---|---|---|
 | **Repliche connesse** | `oneuptime.monitor.database.replica.count` | Replica | PostgreSQL, SQL Server |
 | **Ritardo di replica** (s) | `oneuptime.monitor.database.replication.lag.seconds` | Replica | PostgreSQL, MySQL |
@@ -351,7 +351,7 @@ Il ritardo in secondi segna zero su un primario inattivo anche quando una replic
 
 ### Manutenzione
 
-| Metrica | Serie | Group | Engines |
+| Metrica | Serie | Gruppo | Motori |
 |---|---|---|---|
 | **ID di transazione usati** (%) | `oneuptime.monitor.database.transaction.id.used.percent` | Manutenzione | PostgreSQL |
 | **Tuple morte** | `oneuptime.monitor.database.dead.tuples` | Manutenzione | PostgreSQL |

@@ -7,7 +7,9 @@ use crate::state::CoreDomainState;
 use crate::DomainError;
 use axum::Json;
 use ou_db_pg::metadata::find_table;
-use ou_db_pg::{relation_id, AggregateBy, FindBy, InteractionProps, NamedSql, PgRow, PgService};
+use ou_db_pg::{
+    relation_id, AggregateBy, FindBy, InteractionProps, NamedSql, PgRow, PgService, RbacEngine,
+};
 use ou_schema_ir::PgTableDescriptor;
 use serde::Serialize;
 use serde_json::{json, Map, Number, Value};
@@ -18,6 +20,9 @@ use uuid::Uuid;
 
 /// The most records one read takes (`LIMIT_PER_PROJECT`).
 pub(super) const LIMIT_PER_PROJECT: u32 = 10_000;
+
+/// The permission to read the project's monitor statuses.
+const READ_STATUSES: &str = "ReadProjectMonitorStatus";
 
 /// Reads the records of one project.
 pub(super) struct ProjectReads {
@@ -78,6 +83,19 @@ impl ProjectReads {
             service: Arc::clone(&self.service),
             props: InteractionProps::root(),
             project_id: self.project_id.clone(),
+        }
+    }
+
+    /// The reads of the project's monitor statuses. Whoever reads a site or a device reads the
+    /// status it is in, whether or not the statuses' own list is theirs, so the server reads them
+    /// for every page - but not for somebody whom a block keeps from reading the statuses.
+    pub(super) fn of_statuses(&self) -> Result<Self, DomainError> {
+        let held = RbacEngine::held_permissions_for(&self.props, Some(&self.project_id));
+        match held.block_clause(&[READ_STATUSES]) {
+            Some(clause) => Err(DomainError::NotAuthorized(format!(
+                "You are not authorized to read Monitor Status because {clause}."
+            ))),
+            None => Ok(self.of_server()),
         }
     }
 
@@ -185,6 +203,7 @@ impl ProjectReads {
             "isOfflineState": true,
         });
         let rows = self
+            .of_statuses()?
             .rows("MonitorStatus", Rows::of(json!({}), select))
             .await?;
         Ok(rows

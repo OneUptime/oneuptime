@@ -91,7 +91,7 @@ Abra **Plantão** pelo menu **Produtos** na barra superior. Ele abre em **Polít
 | **Avançado** | **Registros de execução** e **Políticas arquivadas** |
 | **Relatórios** | **Tempo de plantão do usuário**: quanto tempo cada pessoa ficou de plantão |
 | **Espaço de trabalho** | **Slack**, **Microsoft Teams**, **Mattermost** e **Matrix**: regras que publicam eventos de plantão em um canal |
-| **Configurações** | **Campos personalizados**, **Regras de Rótulos** e **Regras de proprietário** |
+| **Configurações** | **Campos personalizados**, **Regras de Rótulos**, **Regras de proprietário** e **Limites de SMS e chamadas**: quantos SMS e chamadas uma tempestade de alertas envia a uma pessoa |
 | **Desenvolvedores** | **Terraform**, **Crossplane**, **API**, **CLI** e **Assistentes de IA**: o plantão configurado por código |
 
 **Políticas** e **Agendamentos** ficam abertas; as outras seções começam recolhidas, e uma seção se abre sozinha quando você está em uma de suas páginas. **Espaço de trabalho** lista as ferramentas de chat que o projeto conectou, ou **Conectar um espaço de trabalho** quando não há nenhuma.

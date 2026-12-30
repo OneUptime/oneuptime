@@ -27,8 +27,8 @@ flowchart TB
 - **पाँच सिग्नल।** लॉग, ट्रेस, मेट्रिक्स, प्रोफ़ाइल और सुरक्षा इवेंट, हर एक का अपना बजट होता है। सेशन रीप्ले की अपनी अलग सीमाएँ हैं: देखें [सेशन रीप्ले](/docs/telemetry/session-replay)।
 - **वैकल्पिक संयुक्त कुल बजट।** इंस्टेंस व्यवस्थापक **डिफ़ॉल्ट कुल बजट** या **इस प्रोजेक्ट के लिए कुल बजट** पर सभी सिग्नलों के लिए एक संयुक्त दैनिक बजट और दर सीमा सेट कर सकता है (**सभी सिग्नल** पंक्ति के रूप में दिखाया जाता है और `signal` `total` के तहत प्रकाशित होता है)।
 - **प्रोजेक्ट व्यवस्थापक सिग्नल विभाजन।** प्रोजेक्ट स्वामी और प्रोजेक्ट एडमिन उपयोग पृष्ठ पर **सिग्नल बजट** के अंतर्गत प्रोजेक्ट के दैनिक बजट के भीतर अलग-अलग सिग्नलों की सीमा तय कर सकते हैं, ताकि एक शोर वाला सिग्नल पूरा बजट न खपा सके।
-- **Bytes are counted as stored.** A budget counts the rows that telemetry is stored in, before ClickHouse compresses them, as [Telemetry Usage](/docs/telemetry/usage) and billing do. In a request, the attributes of a service or a host stand once for all its records; once stored, every row repeats them. So a request can count many times its own size, and compressing it changes nothing. Until its rows are stored, it counts its own size, decompressed. A GB is 1024³ bytes, and an MB 1024² bytes.
-- **What is not stored does not count.** What a [drop filter](/docs/telemetry/drop-filters-and-scrub-rules) removes leaves the budget again once the request is processed. A rate limit counts a request as it arrives, whatever is stored of it.
+- **बाइट वैसे गिने जाते हैं जैसे वे स्टोर होते हैं।** बजट उन पंक्तियों को गिनता है जिनमें टेलीमेट्री स्टोर होती है, ClickHouse के उन्हें कंप्रेस करने से पहले, जैसे [टेलीमेट्री उपयोग](/docs/telemetry/usage) और बिलिंग गिनते हैं। किसी अनुरोध में सेवा या होस्ट के एट्रिब्यूट उसके सभी रिकॉर्ड के लिए एक ही बार होते हैं; स्टोर होने पर हर पंक्ति उन्हें दोहराती है। इसलिए कोई अनुरोध अपने आकार से कई गुना गिना जा सकता है, और उसे कंप्रेस करने से कुछ नहीं बदलता। जब तक उसकी पंक्तियाँ स्टोर नहीं होतीं, तब तक उसका अपना, डीकंप्रेस किया हुआ आकार गिना जाता है। एक GB 1024³ बाइट है, और एक MB 1024² बाइट।
+- **जो स्टोर नहीं होता, वह नहीं गिना जाता।** कोई [ड्रॉप फ़िल्टर](/docs/telemetry/drop-filters-and-scrub-rules) जो कुछ हटाता है, वह अनुरोध प्रोसेस होते ही बजट से फिर निकल जाता है। रेट लिमिट अनुरोध को वैसे गिनती है जैसे वह आता है, चाहे उसका कितना भी हिस्सा स्टोर हो।
 - **आख़िरी अनुरोध पूरा स्टोर होता है।** जो अनुरोध तब आता है जब बजट में अभी जगह बची हो, वह पूरा स्टोर होता है, इसलिए ख़त्म हो चुका बजट 100% से थोड़ा ज़्यादा दिखा सकता है।
 - **बजट सेट होने तक कुछ भी सीमित नहीं होता।** हर इंस्टॉलेशन बिना किसी बजट के शुरू होता है, और बिना बजट वाला प्रोजेक्ट बिल्कुल नहीं गिना जाता।
 - **बदलाव एक मिनट के भीतर हर सर्वर तक पहुँचते हैं।**
@@ -52,7 +52,7 @@ Admin Dashboard में, **सेटिंग्स → सर्वर → �
 
 **डिफ़ॉल्ट दैनिक बजट** कार्ड पर, **डिफ़ॉल्ट दैनिक बजट संपादित करें** पर क्लिक करें, जिस हर सिग्नल को सीमित करना है उसके लिए GB की संख्या डालें, जैसे **लॉग (GB प्रति दिन)**, और **परिवर्तन सहेजें** पर क्लिक करें। कोई सीमा न रखने के लिए सिग्नल खाली छोड़ें।
 
-To choose a number, look at a busy day of the project under [Telemetry Usage](/docs/telemetry/usage) in the Admin Dashboard: it counts the same bytes.
+संख्या चुनने के लिए, Admin Dashboard में [टेलीमेट्री उपयोग](/docs/telemetry/usage) के अंतर्गत प्रोजेक्ट का कोई व्यस्त दिन देखें: वह वही बाइट गिनता है।
 
 ### ज़रूरत हो तो रेट लिमिट सेट करें
 
@@ -215,7 +215,7 @@ This project's daily logs ingestion budget of 10 GB is used up, so OneUptime is 
 :::
 
 :::details आज का उपयोग टेलीमेट्री उपयोग पेज से ज़्यादा है
-Both count the same bytes, but not the same day. A budget counts today, from the time its day resets. The Usage page counts a day once it has ended in UTC, the day after. A request whose rows are not stored yet counts its own size.
+दोनों वही बाइट गिनते हैं, लेकिन एक ही दिन के नहीं। बजट आज को गिनता है, उस समय से जब उसका दिन रीसेट होता है। उपयोग पेज किसी दिन को UTC में उसके ख़त्म होने के बाद, यानी अगले दिन, गिनता है। जिस अनुरोध की पंक्तियाँ अभी स्टोर नहीं हुई हैं, उसका अपना आकार गिना जाता है।
 :::
 
 :::details बजट कहते हैं कि आज की गिनतियाँ पढ़ी नहीं जा सकीं

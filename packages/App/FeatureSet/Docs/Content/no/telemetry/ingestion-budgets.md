@@ -27,8 +27,8 @@ flowchart TB
 - **Fem signaler.** Logger, spor, målinger, profiler og sikkerhetshendelser har hvert sitt budsjett. Øktavspillinger har egne grenser: se [Øktavspilling](/docs/telemetry/session-replay).
 - **Valgfritt samlet budsjett.** En instansadministrator kan angi ett dagsbudsjett og én hastighetsgrense på tvers av alle signaler i **Standard samlet budsjett** eller **Samlet budsjett for dette prosjektet** (vises som raden **Alle signaler** og publiseres under `signal` `total`).
 - **Signalfordeling for prosjektadministratorer.** Prosjekteiere og Prosjektadministratorer kan begrense enkeltsignaler innenfor prosjektets dagsbudsjett under **Signalbudsjetter** på brukssiden, slik at ett støyende signal ikke bruker opp hele budsjettet.
-- **Bytes are counted as stored.** A budget counts the rows that telemetry is stored in, before ClickHouse compresses them, as [Telemetry Usage](/docs/telemetry/usage) and billing do. In a request, the attributes of a service or a host stand once for all its records; once stored, every row repeats them. So a request can count many times its own size, and compressing it changes nothing. Until its rows are stored, it counts its own size, decompressed. A GB is 1024³ bytes, and an MB 1024² bytes.
-- **What is not stored does not count.** What a [drop filter](/docs/telemetry/drop-filters-and-scrub-rules) removes leaves the budget again once the request is processed. A rate limit counts a request as it arrives, whatever is stored of it.
+- **Byte telles slik de lagres.** Et budsjett teller radene telemetrien lagres i, før ClickHouse komprimerer dem, slik [Telemetriforbruk](/docs/telemetry/usage) og faktureringen gjør. I en forespørsel står attributtene til en tjeneste eller en vert én gang for alle postene dens; når de er lagret, gjentar hver rad dem. En forespørsel kan derfor telle mange ganger sin egen størrelse, og det endrer ingenting å komprimere den. Til radene er lagret, teller den sin egen størrelse, pakket ut. En GB er 1024³ byte, og en MB er 1024² byte.
+- **Det som ikke lagres, teller ikke.** Det et [drop-filter](/docs/telemetry/drop-filters-and-scrub-rules) fjerner, teller ikke lenger med i budsjettet når forespørselen er behandlet. En hastighetsgrense teller en forespørsel slik den kommer inn, uansett hva som lagres av den.
 - **Den siste forespørselen lagres i sin helhet.** En forespørsel som kommer inn mens et budsjett fortsatt har plass, lagres fullt ut, så et oppbrukt budsjett kan vise litt over 100 %.
 - **Ingenting begrenses før et budsjett er angitt.** Alle installasjoner starter uten budsjetter, og et prosjekt uten et budsjett telles ikke i det hele tatt.
 - **Endringer når alle servere innen ett minutt.**
@@ -52,7 +52,7 @@ Gå til **Innstillinger → Server → Inntaksbudsjetter** i Admin Dashboard. **
 
 Klikk på **Rediger daglige standardbudsjetter** på kortet **Daglige standardbudsjetter**, skriv inn et antall GB for hvert signal som skal begrenses, for eksempel **Logger (GB per dag)**, og klikk på **Lagre endringer**. La et signal stå tomt for ingen grense.
 
-To choose a number, look at a busy day of the project under [Telemetry Usage](/docs/telemetry/usage) in the Admin Dashboard: it counts the same bytes.
+For å velge et tall kan du se på en travel dag for prosjektet under [Telemetriforbruk](/docs/telemetry/usage) i Admin Dashboard: der telles de samme bytene.
 
 ### Angi hastighetsgrensene, hvis du trenger dem
 
@@ -215,7 +215,7 @@ Den sender raskere enn en hastighetsgrense tillater. Den prøver på nytt etter 
 :::
 
 :::details Brukt i dag er mer enn siden Telemetriforbruk viser
-Both count the same bytes, but not the same day. A budget counts today, from the time its day resets. The Usage page counts a day once it has ended in UTC, the day after. A request whose rows are not stored yet counts its own size.
+Begge teller de samme bytene, men ikke den samme dagen. Et budsjett teller i dag, fra tidspunktet da dagen tilbakestilles. Siden Forbruk teller en dag når den er over i UTC, dagen etter. En forespørsel med rader som ennå ikke er lagret, teller sin egen størrelse.
 :::
 
 :::details Budsjettene sier at dagens tellinger ikke kunne leses

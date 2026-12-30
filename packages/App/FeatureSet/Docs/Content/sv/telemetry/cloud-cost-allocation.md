@@ -41,7 +41,7 @@ flowchart TB
 | **Efter en tagg** | En grupp för varje värde av en tagg som dina kostnader har, till exempel `team` eller `cost-center`. |
 | **Dina egna grupper** | En tom vy. Du skriver själv varje grupps regler. |
 
-OneUptime skapar grupperna i en vy efter tagg eller efter ägarteam när du sparar den, och sedan varje timme allteftersom nya taggvärden och ägare dyker upp. Du kan byta namn på de grupperna, koppla dem till ett team eller dela dem. Deras regler förblir OneUptimes. Om du vill skapa de saknade grupperna nu öppnar du vyn och klickar på **Skapa grupper nu**. Då skapas även de du har tagit bort, som OneUptime inte skapar igen av sig självt.
+OneUptime skapar grupperna i en vy efter tagg eller efter ägarteam när du sparar den. Därefter får en vy efter ägarteam en grupp för varje ny ägare inom en timme. En vy efter tagg får en för varje nytt taggvärde inom en timme efter att dina kostnader har lästs, för det är då nya värden kommer. Du kan byta namn på de grupperna, koppla dem till ett team eller dela dem. Deras regler förblir OneUptimes. Om du vill skapa de saknade grupperna nu öppnar du vyn och klickar på **Skapa grupper nu**. Då skapas även de du har tagit bort, som OneUptime inte skapar igen av sig självt.
 
 Om du vill sortera efter en annan tagg ändrar du vyns **Taggnyckel**, eller byter dess **Grupper** mellan en tagg och ägarteam. OneUptime sätter grupperna för den nya taggen, eller för teamen, i stället för dem det skapade tidigare. Grupper som du har skapat behåller sin plats och sina regler. OneUptime tar inte bort någon grupp som har ändrats sedan den skapades, eller som en budget, en post, en rapport, en instrumentpanel eller procentsatserna för en delad grupp nämner. Så länge vyn har en sådan grupp avvisas ändringen: skapa en ny vy i stället. Om du ändrar **Grupper** till **Grupper du skriver själv** blir grupperna som OneUptime har skapat kvar, och du kan ändra deras regler.
 
@@ -157,7 +157,7 @@ En kostnad behåller de taggar den hade när den lästes: etiketterna i en faktu
 :::
 
 :::details En vy efter tagg eller efter ägarteam saknar en grupp
-OneUptime skapar de saknade grupperna varje timme: en för varje taggvärde i de senaste 400 dagarnas kostnader, eller för varje team som äger molnresurser, upp till 500 grupper. Klicka på **Skapa grupper nu** på vyns sida för att skapa dem direkt.
+OneUptime skapar själv de saknade grupperna, upp till 500. En vy efter ägarteam får varje timme en för varje team som äger molnresurser. En vy efter tagg får en för varje taggvärde i de senaste 400 dagarnas kostnader, inom en timme efter att dina kostnader har lästs. Klicka på **Skapa grupper nu** på vyns sida för att skapa dem direkt.
 :::
 
 :::details Siffrorna utelämnar ett konto

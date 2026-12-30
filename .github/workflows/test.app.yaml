@@ -118,7 +118,7 @@ jobs:
     # installs, and 5 for the image's pull (Tests/Ops/PlaywrightImage).
     timeout-minutes: 40
     container:
-      image: mcr.microsoft.com/playwright:v1.63.0-noble
+      image: mcr.microsoft.com/playwright:v1.66.1-noble
       options: --user 1001 --ipc=host
     # In a container a run step with no shell of its own gets sh, not the
     # bash -e {0} a runner gives it; the steps here are written for the
@@ -258,7 +258,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 48
     container:
-      image: mcr.microsoft.com/playwright:v1.63.0-noble
+      image: mcr.microsoft.com/playwright:v1.66.1-noble
       # The runner's own user: the workspace and HOME are its, and Firefox
       # will not start as root in a home another user owns. The host's IPC
       # namespace, as Playwright's image asks, so Chromium cannot run short of
@@ -479,6 +479,7 @@ jobs:
               test-event-overview-ui
               test-navigation-search-ui
               test-dashboard-widget-sizes-ui
+              test-fleet-ui
               test-security-events-empty-states-ui
               test-website-down-guided-setup-ui
               test-llm-connect-ui
@@ -724,6 +725,8 @@ jobs:
             output/playwright/vmware-host-page-ui/test-results
             output/playwright/vmware-pages-ui/*.png
             output/playwright/vmware-pages-ui/test-results
+            output/playwright/fleet-ui/*.png
+            output/playwright/fleet-ui/test-results
             output/playwright/acknowledgement-timeout-ui/*.png
             output/playwright/acknowledgement-timeout-ui/test-results
             output/playwright/test-page-ui/*.png

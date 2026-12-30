@@ -1,6 +1,6 @@
 {
   "baseline": {
-    "keys": 70567,
+    "keys": 70537,
     "untranslated": 7331
   },
   "sameAsEnglish": [
@@ -513,7 +513,9 @@
     "Runbook: {{name}}",
     "Runbooks",
     "Runbooks ({{count}})",
+    "Runbooks › Runners",
     "Runner",
+    "Runners",
     "Runtime",
     "SELinux",
     "SHA",

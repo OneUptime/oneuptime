@@ -3,12 +3,14 @@ use crate::node_rows::{
     flag, id, number, object_id, related, row_json, rows_json, text, ContentRead, Filter, NodeRow,
     Selection, NEWEST_FIRST,
 };
+use crate::pg_store::failed;
 use crate::state::PlatformDomainState;
 use crate::status_page_uptime::{compute_uptime_history, UptimeHistoryJson, UptimeHistoryQuery};
 use crate::PlatformError;
 use axum::body::Bytes;
 use axum::http::Method;
 use chrono::{DateTime, Duration, Utc};
+use ou_model_hooks::service_hours::ServiceHours;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -241,6 +243,25 @@ pub(super) async fn load_page_resources(
     })
 }
 
+/// The hours the uptime of `page` is measured over; `None` around the clock.
+pub(super) async fn service_hours_of(
+    state: &PlatformDomainState,
+    page: &NodeRow,
+) -> Result<Option<ServiceHours>, PlatformError> {
+    let Some(pool) = state.store.pg_pool() else {
+        return Ok(None);
+    };
+    let hours = ServiceHours::load(
+        pool,
+        page.get("serviceHours"),
+        page.get("serviceHoursTimezone").and_then(Value::as_str),
+        id(page, "serviceHoursHolidayCalendarId"),
+    )
+    .await
+    .map_err(failed)?;
+    Ok(hours)
+}
+
 pub(super) fn members_by_group(groups: &[(Uuid, Vec<NodeRow>)]) -> HashMap<Uuid, &[NodeRow]> {
     groups
         .iter()
@@ -258,6 +279,8 @@ pub(super) struct UptimeInputs {
     merged_downtime_group_ids: HashSet<Uuid>,
     ranked_status_ids: Vec<Uuid>,
     downtime_status_ids: HashSet<Uuid>,
+    /// The hours the page is measured over; `None` around the clock.
+    service_hours: Option<ServiceHours>,
     start: DateTime<Utc>,
     end: DateTime<Utc>,
     read_at: DateTime<Utc>,
@@ -285,6 +308,7 @@ fn uptime_inputs(
     resources: &[NodeRow],
     group_members_map: &HashMap<Uuid, &[NodeRow]>,
     statuses: &OverviewResourceStatusSummary,
+    service_hours: Option<ServiceHours>,
     (start, end): (DateTime<Utc>, DateTime<Utc>),
     read_at: DateTime<Utc>,
 ) -> UptimeInputs {
@@ -332,6 +356,7 @@ fn uptime_inputs(
         merged_downtime_group_ids,
         ranked_status_ids: statuses.ranked_status_ids.clone(),
         downtime_status_ids: statuses.downtime_status_ids.clone(),
+        service_hours,
         start,
         end,
         read_at,
@@ -339,6 +364,11 @@ fn uptime_inputs(
 }
 
 impl UptimeInputs {
+    /// The time zone of the hours the page is measured over; `None` around the clock.
+    pub(super) fn service_hours_timezone(&self) -> Option<&'static str> {
+        self.service_hours.as_ref().map(ServiceHours::timezone)
+    }
+
     /// The history of the page's uptime, cut into the days of `timezone` (`buildUptimeHistory`).
     pub(super) async fn history(
         &self,
@@ -366,6 +396,7 @@ impl UptimeInputs {
             merged_downtime_group_ids: &self.merged_downtime_group_ids,
             ranked_status_ids: &self.ranked_status_ids,
             downtime_status_ids: &self.downtime_status_ids,
+            service_hours: self.service_hours.as_ref(),
             start: self.start,
             end: self.end,
             requested_timezone: Some(timezone),
@@ -902,10 +933,13 @@ pub(super) async fn read_overview(
     };
 
     // 2. What the uptime history is cut from, for each reader in the days of their time zone.
+    let service_hours = service_hours_of(state, &page).await?;
+    let told_of_hours = service_hours.as_ref().map(ServiceHours::told);
     let uptime = uptime_inputs(
         &resources,
         &group_members_map,
         &status_summary,
+        service_hours,
         (start_date, uptime_end),
         now,
     );
@@ -927,11 +961,16 @@ pub(super) async fn read_overview(
             Value::Array(Vec::new())
         };
 
-    // Strip internal statusPage fields (`projectId`, `onlyShowScopedIncidents`).
+    // Strip internal statusPage fields (`projectId`, `onlyShowScopedIncidents`), and say which
+    // hours the page is measured over.
     let mut status_page_json_val = row_json(&PAGE_OVERVIEW_SETTINGS, &page);
     if let Some(obj) = status_page_json_val.as_object_mut() {
         obj.remove("projectId");
         obj.remove("onlyShowScopedIncidents");
+        obj.remove("serviceHours");
+        obj.remove("serviceHoursTimezone");
+        obj.remove("serviceHoursHolidayCalendarId");
+        obj.extend(told_of_hours.unwrap_or_default());
     }
 
     let overview = json!({

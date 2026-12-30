@@ -3,9 +3,9 @@ import fs from "fs";
 import path from "path";
 
 /*
- * What the two suites of this folder share: the fixture's page (Fixture/) -
- * what it recorded, its widgets, its toolbar, its words - and whether a text
- * can be read.
+ * What the suites of this folder share: the fixture's page (Fixture/) - what
+ * it recorded, its widgets and their settings, its toolbar, its words - and
+ * whether a text can be read.
  */
 
 // How the followed monitor is read: its status, or not at all.
@@ -24,6 +24,10 @@ export interface FixtureRecord {
   aggregates?: Array<{ metricName: string }> | undefined;
   // The queries the public page's widgets ask for, by the widget's id.
   queries?: Array<{ componentId: string; sort: string | null }> | undefined;
+  // The queries that widgets of the dashboard inside OneUptime sent.
+  asked?: Array<string> | undefined;
+  // Those of them, and of the PromQL tab, whose empty result was asked about.
+  explained?: Array<string> | undefined;
   // The reads of the monitor that the second dashboard's widgets follow.
   monitorReads?: number | undefined;
   setMonitor?: ((state: MonitorState) => void) | undefined;
@@ -144,7 +148,7 @@ export const shoot: (
 export const press: (target: Locator) => Promise<void> = async (
   target: Locator,
 ): Promise<void> => {
-  await target.scrollIntoViewIfNeeded();
+  // It scrolls there itself, and looks again when the control was drawn anew.
   await target.click();
 };
 
@@ -174,6 +178,69 @@ export const enterEditMode: (
   await expect(
     page.getByRole("button", { name: word("Save Changes"), exact: true }),
   ).toBeVisible();
+};
+
+/*
+ * A widget off the screen reads again when it is seen (#12438), and on a
+ * phone, which stacks them, most are.
+ */
+export const seen: (page: Page, id: string) => Promise<void> = async (
+  page: Page,
+  id: string,
+): Promise<void> => {
+  await widgetTitled(page, id).scrollIntoViewIfNeeded();
+};
+
+// A click on a widget while its dashboard is edited opens its settings.
+export const openSettings: (
+  page: Page,
+  id: string,
+) => Promise<Locator> = async (page: Page, id: string): Promise<Locator> => {
+  await widgetTitled(page, id).scrollIntoViewIfNeeded();
+  await widgetTitled(page, id).click({ position: { x: 12, y: 40 } });
+
+  const modal: Locator = page.getByTestId("modal");
+
+  await expect(modal).toBeVisible();
+
+  return modal;
+};
+
+// Closes the settings, and saves the dashboard: the one save of its test.
+export const applyAndSave: (
+  page: Page,
+  modal: Locator,
+) => Promise<void> = async (page: Page, modal: Locator): Promise<void> => {
+  await press(modal.getByRole("button", { name: "Apply", exact: true }));
+  await expect(modal).toHaveCount(0);
+  await press(page.getByRole("button", { name: "Save Changes" }));
+  await expect
+    .poll(async (): Promise<number> => {
+      return ((await record(page)).saves || []).length;
+    })
+    .toBe(1);
+};
+
+// A widget's settings, as that save sent them.
+export const savedArgumentsOf: (
+  page: Page,
+  id: string,
+) => Promise<Record<string, unknown>> = async (
+  page: Page,
+  id: string,
+): Promise<Record<string, unknown>> => {
+  const saves: FixtureRecord["saves"] = (await record(page)).saves;
+  const components: Array<Record<string, unknown>> = saves![0]!
+    .dashboardViewConfig["components"] as Array<Record<string, unknown>>;
+  const saved: Record<string, unknown> | undefined = components.find(
+    (component: Record<string, unknown>): boolean => {
+      return JSON.stringify(component["componentId"]).includes(id);
+    },
+  );
+
+  expect(saved, `the saved widget ${id}`).toBeTruthy();
+
+  return saved!["arguments"] as Record<string, unknown>;
 };
 
 /*

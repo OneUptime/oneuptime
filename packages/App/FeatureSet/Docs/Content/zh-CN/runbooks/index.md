@@ -8,7 +8,7 @@ Runbook 是可重复使用的响应流程：一份由手动步骤和自动步骤
 - [运行 Runbook](/docs/runbooks/running): 启动一次执行，完成并批准其步骤，或取消它。
 - [Runbook 触发器](/docs/runbooks/triggers): 按计划运行 Runbook，或从其他工具通过其 Webhook URL 运行。
 - [Runbook 变量](/docs/runbooks/variables): 步骤按名称使用的主机、密钥、密码和 kubeconfig。
-- [Runbook 代理](/docs/runbooks/agents): 安装在你自己的基础设施中运行脚本的 Runner。
+- [Runner](/docs/runbooks/agents): 安装在你自己的基础设施中运行脚本的 Runner。
 :::
 
 ## Runbook 如何运行
@@ -49,7 +49,7 @@ OneUptime 各处使用的词都收录在 [术语表](/docs/introduction/glossary
 | **Runbook 规则** | 一条规则，自动将一个或多个 Runbook 关联到符合其条件（监视器、严重性、标签、监视器标签、标题或描述）的事件、警报或维护事件。 |
 | **执行** | Runbook 的一次运行。在规则触发、有人在事件上点击 **运行 Runbook** 或在 Runbook 本身上点击 **立即运行** 时创建。它保存步骤的快照以及每个步骤的状态和输出。 |
 | **快照** | 保存在每次执行中的 Runbook 步骤的冻结副本。之后编辑 Runbook 不会改写过去运行的历史。 |
-| **Runner** | 你在自己基础设施中的主机上运行的小型代理。它运行指定它的 JavaScript、Bash、SSH 和 kubectl 步骤。也称为 Runbook 代理。 全局 Runner 是 OneUptime 为所有项目运行的 Runner，除非项目有默认 Runner，它运行未指定任何 Runner 的 JavaScript 步骤。 |
+| **Runner** | 你在自己基础设施中的主机上运行的小型代理。它运行指定它的 JavaScript、Bash、SSH 和 kubectl 步骤。旧称 Runbook 代理。全局 Runner 是 OneUptime 为所有项目运行的 Runner，除非项目有默认 Runner，它运行未指定任何 Runner 的 JavaScript 步骤。 |
 | **变量** | 步骤通过名称使用的值，例如主机或 URL：`{{global.variables.NAME}}` 表示项目的变量，每个 Runbook 都可以使用；`{{local.variables.NAME}}` 表示 Runbook 自己的变量。 |
 | **机密** | 值在存储时加密、再也不会显示、并在步骤输出中被隐藏的变量，例如 SSH 密钥、密码、kubeconfig 或 API 令牌。只交给你允许使用它的 Runner；只有你允许时，全局 Runner 才会获得它。 |
 
@@ -97,7 +97,7 @@ Runbook 位于 **产品** 下的 **仪表板与自动化** 分组中。
 | Runbook 的 **所有者** | 添加对它负责的人员和团队。 |
 | Runbook 的 **设置** | 在不删除 Runbook 的情况下关闭 **运行此 Runbook** 。 |
 | **运行手册 → 执行** | 项目中所有 Runbook 的所有运行。 |
-| **运行手册 → Runbook 代理** | 安装运行手册步骤所运行的 [Runner](/docs/runbooks/agents)。 |
+| **运行手册 → Runner** | 安装运行手册步骤所运行的 [Runner](/docs/runbooks/agents)。 |
 | **运行手册 → 设置** | 管理每个 Runbook 都可以 [使用](/docs/runbooks/variables) 的 **全局变量** ，以及为新 Runbook 添加所有者和标签的 **所有者规则** 和 **标签规则** 。 **规则审计日志** 列出这些规则和每个产品的运行手册规则由谁、在何时创建、更改或删除。 |
 | **事件 / 警报 / 计划维护 → 规则 → Runbook 规则** | 创建自动启动 Runbook 的规则。 |
 | 事件、警报或维护事件 → **运行手册** | 查看与之关联的执行，并点击 **运行 Runbook** 启动新的执行。 |
@@ -173,7 +173,7 @@ Runbooks:    [DB primary failover]
 
 :::cards
 - [编写 Runbook](/docs/runbooks/authoring): 创建你的第一个 Runbook 及其步骤。
-- [Runbook 代理](/docs/runbooks/agents): 在编写 Bash、SSH 或 kubectl 步骤之前安装 Runner。
+- [Runner](/docs/runbooks/agents): 在编写 Bash、SSH 或 kubectl 步骤之前安装 Runner。
 - [Runbook 规则](/docs/runbooks/rules): 在创建事件时自动启动 Runbook。
 - [Runbook 配置与安全](/docs/runbooks/configuration): 限制、超时、权限和加固。
 :::

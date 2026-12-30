@@ -1187,6 +1187,13 @@ async fn a_project_with_no_network_counts_nothing() -> TestResult {
                     "healthy": 0,
                     "unknown": 0,
                 },
+                "ownMonitorStats": {
+                    "total": 0,
+                    "healthy": 0,
+                    "degraded": 0,
+                    "down": 0,
+                    "unknown": 0,
+                },
                 "deviceScope": { "attachedDeviceCount": 0, "unattachedDeviceCount": 0 },
                 "childrenTruncated": false,
                 "descendantCountsTruncated": false,
@@ -1228,7 +1235,7 @@ async fn a_project_with_no_network_counts_nothing() -> TestResult {
         (
             "/api/network-site/device-counts",
             json!({}),
-            json!({ "counts": [] }),
+            json!({ "counts": [], "monitorCounts": [] }),
         ),
         (
             "/api/network-site/empty-sites",

@@ -38,7 +38,7 @@ chart 刻意不設定 CPU 限制。達到限制的容器會在每十分之一秒
 - **不自行向外連線。** 使用[離線（氣隙）安裝](/docs/installation/air-gapped#從你的登錄庫安裝)中的 values 後，在有人設定整合之前，OneUptime 不會建立任何連出你網路的連線。[從你的網路向外的連線](/docs/self-hosted/architecture#從你的網路向外的連線)列出了每一個連線。
 - **網路原則。** chart 不會建立任何 `NetworkPolicy`。請自己撰寫：只允許流量進入輸入閘道，允許各服務互相連線以及連到資料庫和你的 DNS，並拒絕其他所有輸出流量。然後為你設定的每個整合放行輸出流量，例如你的郵件伺服器。
 - **私有位址。** 決定監測器、Webhook 和工作流程可以連到你網路內的哪些位址。請參閱[私有網路存取](/docs/self-hosted/private-network-access)。
-- Air-gapped malware scanning: when using bundled ClamAV (`clamav.enabled: true` or `COMPOSE_PROFILES=clamav`), set `clamav.privateMirror` (`CLAMAV_PRIVATE_MIRROR`) to an internal CVD signature mirror (with `ssl.trustedCaBundle` or `TRUSTED_CA_CERTIFICATES_FILE` for internal-CA HTTPS mirrors), or set `clamav.disableFreshclam: true` (`CLAMAV_DISABLE_FRESHCLAM=true`) with preloaded signatures in `clamav.existingSignaturesPvc` so ClamAV never connects to `database.clamav.net`.
+- 隔離網路中的惡意軟體掃描：使用內建的 ClamAV（`clamav.enabled: true` 或 `COMPOSE_PROFILES=clamav`）時，請將 `clamav.privateMirror`（`CLAMAV_PRIVATE_MIRROR`）設為內部的 CVD 病毒碼鏡像（如果 HTTPS 鏡像使用內部 CA，請搭配 `ssl.trustedCaBundle` 或 `TRUSTED_CA_CERTIFICATES_FILE`），或設定 `clamav.disableFreshclam: true`（`CLAMAV_DISABLE_FRESHCLAM=true`），並在 `clamav.existingSignaturesPvc` 中預先載入病毒碼，讓 ClamAV 絕不連線到 `database.clamav.net`。
 
 ## 加密傳輸中的流量
 
@@ -63,6 +63,7 @@ chart 刻意不設定 CPU 限制。達到限制的容器會在每十分之一秒
 - **主管理員的雙重驗證。** 在 **Admin Dashboard > 設定 > 驗證** 中開啟 **要求每位主管理員使用雙重驗證** 後，每位用密碼或電子郵件中的連結登入的主管理員也要完成第二步，之後才成為主管理員的人也一樣。開啟時，沒有第二個驗證因素的主管理員會被登出（開啟它的工作階段除外），他們每個人會在下次登入時設定驗證器應用程式或安全金鑰。開啟期間，任何主管理員都不能關閉自己的雙重驗證。帳戶由單一登入建立的主管理員不列入：他們的身分提供者會要求第二個驗證因素。只有用電子郵件中的連結登入時，他們才也要完成第二步。
 - **帳戶。** 透過 [SCIM](/docs/identity/scim)（Enterprise Edition）從你的身分提供者建立和移除帳戶，這樣離開的人會在其帳戶被移除時失去存取權。
 - **邀請建議。** 當人們輸入要邀請的地址時，OneUptime 會建議他們自己專案中的人員，而只向主管理員提供伺服器上的每個帳戶。如果伺服器託管多個組織，請在 **Admin Dashboard > 設定 > 驗證** 中保持 **建議此伺服器上的所有帳戶** 關閉：開啟後，任何可以邀請人員加入專案的人，都能看到伺服器上每個帳戶的名稱和電子郵件。
+- **無需邀請即可加入。** 被新增至團隊的人要先接受邀請。如果伺服器託管多個組織，請在 **Admin Dashboard > 設定 > 驗證** 中保持 **無需邀請即可將人員新增至團隊** 關閉：開啟後，任何可以把人新增至團隊的人，都能把伺服器上的任意帳戶拉進自己的專案，而無需詢問帳戶的主人。請參閱 [無需邀請即可新增人員](/docs/permissions/inviting-people#無需邀請即可新增人員)。
 - **工作階段。** 使用[工作階段長度](/docs/self-hosted/session-length)（Enterprise Edition）限制一次登入能持續多久，以及它可以閒置多久。
 - **最小權限。** 只給每個人、團隊和 API 金鑰它所需要的權限，並為每個 API 金鑰設定到期日。請參閱[權限](/docs/permissions/index)。
 
@@ -184,7 +185,7 @@ sh Scripts/Install/WithConfig.sh docker compose logs app | grep ENCRYPTION_SECRE
 
 請把金鑰的副本和你的備份放在一起：`npm run backup` 儲存的是資料庫，而還原後的資料庫需要同一個 `ENCRYPTION_SECRET`。
 
-To rotate a key kept in a file without putting the old key back in `config.env`, copy the old key into a second secret file, mount it for the app, and set `ENCRYPTION_SECRET_PREVIOUS_FILE` in `config.env` to its path while the rotation runs.
+若要輪替保存在檔案中的金鑰，而不把舊金鑰放回 `config.env`，請把舊金鑰複製到第二個密鑰檔案，為應用程式掛載該檔案，並在輪替執行期間將 `config.env` 中的 `ENCRYPTION_SECRET_PREVIOUS_FILE` 設為它的路徑。
 
 `VAPID_PRIVATE_KEY`、`LETS_ENCRYPT_ACCOUNT_KEY`、`GLOBAL_TWILIO_AUTH_TOKEN` 和以 `GLOBAL_EMAIL_` 開頭的密鑰也能以同樣的方式移出，只是不需要 ingress：只有應用程式會讀取它們。請把 `ONEUPTIME_SECRET`、`REGISTER_PROBE_KEY`、`CLICKHOUSE_PASSWORD` 和 `VALKEY_PASSWORD` 留在 `config.env` 中：ingress、探測器，以及 Docker Compose 執行的 ClickHouse 和 Valkey 也從那裡讀取它們。
 
@@ -213,7 +214,7 @@ extraEnv:
 
 最上層的 `extraVolumes`、`extraVolumeMounts` 和 `extraEnv` 會套用到讀取這些密鑰的每個服務，因此每個服務讀取的都是同一把金鑰。chart 仍會從它的 Secret 設定 `ENCRYPTION_SECRET`：以檔案為準，每個 Pod 啟動時，其日誌都會指出該檔案。
 
-To rotate a key mounted from your secret store without copying the old key into a Kubernetes Secret, mount the old key as a second file (such as `/mnt/secrets/encryption-secret-previous`) and set `encryptionSecretRotation.previousSecret.file` to its path. The chart sets `ENCRYPTION_SECRET_PREVIOUS_FILE` on every pod and on the rotation Job.
+若要輪替從你的密鑰儲存庫掛載的金鑰，而不把舊金鑰複製到 Kubernetes Secret 中，請把舊金鑰掛載為第二個檔案（例如 `/mnt/secrets/encryption-secret-previous`），並將 `encryptionSecretRotation.previousSecret.file` 設為它的路徑。chart 會在每個 Pod 和輪替 Job 上設定 `ENCRYPTION_SECRET_PREVIOUS_FILE`。
 
 使用 `ONEUPTIME_SECRET_FILE` 時，`helm test`、doctor CronJob 和 CloudNativePG 備份報告也從同一個檔案讀取叢集金鑰，因此 chart 也會把存放該檔案的磁碟區掛載到它們的 Pod 中。這兩個 CronJob 以各自的服務帳戶執行：`<release>-doctor` 和 `<release>-postgresql-cnpg-backup-report`。依名稱放行服務帳戶的密鑰儲存庫也必須放行它們。
 
@@ -303,7 +304,7 @@ OneUptime 的映像不是經過 FIPS 140 驗證的建置。它的服務在建置
 當 OneUptime 的 nginx 入口終止 TLS 時（用於自訂網域狀態頁，或透過 `PROVISION_SSL=true` / `SSL_CERTIFICATE_FILE` 為你的安裝位址提供 HTTPS），預設會使用 `TLSv1.2 TLSv1.3`，並將後量子混合 ML-KEM 金鑰交換群組置於傳統 ECDHE 回退之前：
 
 - **預設混合群組：** `X25519MLKEM768`、`SecP256r1MLKEM768` 與 `SecP384r1MLKEM1024`（NIST FIPS 203 ML-KEM 結合傳統 X25519 / NIST P-256 / P-384），對未宣告混合群組的用戶端自動回退至 `X25519`、`prime256v1`、`secp384r1` 與 `secp521r1`。
-- **嚴格 TLS 1.3 或自訂群組：** 設定 `NGINX_SSL_PROTOCOLS="TLSv1.3"`（Helm 中為 `nginx.sslProtocols: "TLSv1.3"`）即可停用 TLS 1.2，或覆寫 `NGINX_SSL_ECDH_CURVE`（Helm 中為 `nginx.sslEcdhCurve`）以自訂 OpenSSL 群組清單。絕不接受已棄用的通訊協定（`TLSv1`、`TLSv1.1`、`SSLv3`）。 The ingress offers only the groups the OpenSSL its nginx links knows, in your order, and its log names any it left out, such as the ML-KEM groups before OpenSSL 3.5, or a typo: with none it knows, it offers `auto`, OpenSSL's own choice.
+- **嚴格 TLS 1.3 或自訂群組：** 設定 `NGINX_SSL_PROTOCOLS="TLSv1.3"`（Helm 中為 `nginx.sslProtocols: "TLSv1.3"`）即可停用 TLS 1.2，或覆寫 `NGINX_SSL_ECDH_CURVE`（Helm 中為 `nginx.sslEcdhCurve`）以自訂 OpenSSL 群組清單。絕不接受已棄用的通訊協定（`TLSv1`、`TLSv1.1`、`SSLv3`）。入口只會依你的順序提供其 nginx 所連結的 OpenSSL 認得的群組，並在日誌中指出它略過的任何群組，例如 OpenSSL 3.5 之前的 ML-KEM 群組，或拼字錯誤：如果其中沒有任何它認得的群組，它會提供 `auto`，也就是 OpenSSL 自己的選擇。
 - **可觀測性與驗證：** 入口存取記錄中的每筆 HTTPS 記錄都會寫入 `tls_proto`、`tls_cipher` 與 `tls_group`（`$ssl_curve`），方便稽核採用混合 ML-KEM 與傳統 ECDHE 的流量比例。你也可以使用 OpenSSL 3.5+ 測試即時端點：
 
 ```bash

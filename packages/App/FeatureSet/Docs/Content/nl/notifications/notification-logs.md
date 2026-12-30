@@ -17,10 +17,10 @@ Elke status is een label waarvan de kleur zegt waar het bericht is:
 
 | Kleur | Waar het bericht is |
 | --- | --- |
-| Grijs | Overgedragen, en er is nog niets teruggekomen, zoals **Bezig met verzenden**. |
+| Grijs | Overgedragen, of vastgehouden voor een samenvatting, en er is nog niets teruggekomen, zoals **Bezig met verzenden**. |
 | Blauw | De provider heeft het, en moet nog zeggen hoe het afliep, zoals **Verzonden** bij een sms of **Bezig met bellen** bij een gesprek. |
 | Groen | Het heeft de persoon bereikt, zoals **Afgeleverd**, of dit is de laatste status die het krijgt. |
-| Geel | Het heeft de telefoon bereikt en niemand nam op, zoals **Gemiste oproep**, of het ging met een waarschuwing. |
+| Geel | Het heeft de telefoon bereikt en niemand nam op, zoals **Gemiste oproep**, het ging met een waarschuwing, of het is vastgehouden en was daarna niet meer nodig. |
 | Rood | Het heeft de persoon niet bereikt, zoals **Niet afgeleverd**, **Mislukt**, **Fout** of **Saldo te laag**. |
 
 Wijs een status aan, tik erop of ga er met de Tab-toets naartoe, en hij zegt wat hij betekent en wat er daarna komt. **Statusbericht bekijken**, in het menu van de rij, toont wat de provider antwoordde, zoals de ID van het bericht of waarom het mislukte. Het filter **Status** van elk tabblad toont elke status die het tabblad kan laten zien, in de volgorde waarin een bericht ze doorloopt. De tabbladen voor sms, telefoonoproepen, WhatsApp, Telegram en webhooks kunnen ook een kolom **Pogingen** tonen: hoeveel pogingen er nodig waren om het bericht over te dragen. Een poging die de provider nooit bereikte, omdat de naam ervan niet kon worden opgezocht of de provider de verbinding weigerde, wordt een seconde of twee later opnieuw gedaan. Een poging die de provider misschien wel heeft bereikt, wordt nooit herhaald, zodat geen enkel bericht twee keer wordt verstuurd.
@@ -47,6 +47,9 @@ flowchart TB
 | **Fout** | Hij is niet verzonden, bijvoorbeeld omdat sms uit staat voor het project, of omdat Twilio het nummer weigerde. **Statusbericht bekijken** vertelt waarom. |
 | **Saldo te laag** | Hij is niet verzonden: het saldo van het project was te laag om ervoor te betalen. |
 | **Succes** | Hij is verzonden voordat OneUptime de aflevering volgde, en Twilio heeft hem geaccepteerd. |
+| **Vastgehouden** | De persoon had de [limiet](/docs/on-call/policies#smsen-en-oproepen-beperken-bij-een-storm-aan-waarschuwingen) van het project bereikt, dus is het niet apart verstuurd. In plaats van alles wat is vastgehouden gaat er één samenvatting uit: **Statusbericht bekijken** vertelt wanneer. |
+| **Verzonden in samenvatting** | Het is vastgehouden, en één samenvatting heeft de persoon alles gemeld wat was vastgehouden. **Statusbericht bekijken** vertelt wanneer. |
+| **Overgeslagen** | Het is vastgehouden, en geen samenvatting hoefde het te melden: niemand had het nog nodig, of de oproep zelf ging in plaats daarvan uit. |
 
 Een sms die de eigen sms- en belgateway van de server heeft aangenomen, blijft op **Verzonden** staan, in het groen: de gateway meldt geen aflevering, dus dat is zijn laatste status.
 
@@ -90,6 +93,9 @@ Een code die niet van Twilio is, zoals de HTTP-status waarmee je sms- en belgate
 | **Voicemail** | De voicemail heeft een bereikbaarheidsoproep aangenomen. **Statusbericht bekijken** vertelt of er een bericht is achtergelaten. |
 | **Fout** | Het gesprek kon niet worden gestart of verbonden. |
 | **Saldo te laag** | Het is niet gestart: het saldo van het project was te laag om ervoor te betalen. |
+| **Vastgehouden** | De persoon had de [limiet](/docs/on-call/policies#smsen-en-oproepen-beperken-bij-een-storm-aan-waarschuwingen) van het project bereikt, dus is er niet apart gebeld. In plaats van alles wat is vastgehouden gaat er één samenvatting uit: **Statusbericht bekijken** vertelt wanneer. |
+| **Verzonden in samenvatting** | Het is vastgehouden, en één samenvatting heeft de persoon alles gemeld wat was vastgehouden. **Statusbericht bekijken** vertelt wanneer. |
+| **Overgeslagen** | Het is vastgehouden, en geen samenvatting hoefde het te melden: niemand had het nog nodig, of de oproep zelf ging in plaats daarvan uit. |
 
 ## WhatsApp en Telegram
 

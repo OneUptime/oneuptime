@@ -55,7 +55,7 @@ flowchart TB
 | Critical worker | Parte di `app` | `criticalWorker` (attivo dal profilo di scala medium in su) | Gli avvisi e le escalation di reperibilità, i risultati delle sonde, le valutazioni dei monitor di telemetria e il lavoro che segue ogni nuovo incidente, in pod propri, così che un'ondata di telemetria non possa rallentarli. |
 | Telemetry writer | Parte di `app` | `telemetryWriter` (disattivato per impostazione predefinita) | Un livello di dimensione fissa che esegue ogni inserimento in ClickHouse, così che gli inserimenti restino limitati per quanto scalino i worker. |
 | Sonda | `probe-1` | `probes` | Esegue i controlli dei monitor e invia indietro i risultati. Ogni sonda inclusa è una sonda globale che tutti i progetti possono usare. |
-| Browser runner | `browser-runner` | `browserRunner` of each of `probes` | The browsers a probe runs its synthetic monitors in, beside the probe. Only that probe reaches it. |
+| Browser runner | `browser-runner` | `browserRunner` di ciascuna delle `probes` | I browser in cui una sonda esegue i suoi monitor sintetici, accanto alla sonda. Solo quella sonda lo raggiunge. |
 | Runner globale | `global-runner` | `globalRunner` | Un [Runner globale](/docs/runbooks/agents#runner-globali): esegue i passaggi JavaScript di ogni progetto che non sceglie un Runner proprio, ciascuno in una sandbox che raggiunge solo internet, e le correzioni del codice di OneUptime AI in ogni repository di codice che non ne sceglie nessuno. Ha una propria chiave e nient'altro del server. I passaggi Bash, SSH e kubectl vengono eseguiti sui [Runner](/docs/runbooks/agents) che installi dove devono essere eseguiti. |
 | PostgreSQL | `postgres` | `postgresql`, oppure `postgresOperator.cnpg` | Progetti, monitor, incidenti, utenti e ogni altra impostazione e stato. Le code dei job in background. |
 | ClickHouse | `clickhouse` | `clickhouse`, oppure `clickhouseOperator.altinity` | Log, metriche, tracce, eccezioni, profili e log dei monitor. |
@@ -187,11 +187,12 @@ Tutto il resto si collega all'esterno solo quando lo attivi, e ognuno ha una pag
 | --- | --- | --- |
 | Email (SMTP, oppure l'API di SendGrid) | Notifiche e inviti | [SMTP](/docs/emails/smtp) |
 | Twilio | SMS e chiamate telefoniche | [Integrazione Twilio](/docs/self-hosted/twilio-integration) |
-| Il relay push di OneUptime, oppure Expo | Notifiche push mobili | [Notifiche push](/docs/self-hosted/push-notifications) |
+| Il relay push di OneUptime, Expo o il server push di un telefono senza Google | Notifiche push mobili | [Notifiche push](/docs/self-hosted/push-notifications) |
 | Slack e Microsoft Teams | Notifiche e azioni nello spazio di lavoro | [Integrazione Slack](/docs/self-hosted/slack-integration) |
 | Un provider di LLM, come OpenAI, Anthropic, Microsoft Foundry o un modello che esegui tu stesso | OneUptime AI | [Provider di LLM](/docs/ai/llm-provider) |
 | `oneuptime.com` | Attivare online una licenza Enterprise | [Edizione Enterprise](/docs/self-hosted/enterprise) |
 | Let's Encrypt | I certificati che OneUptime ordina da sé: per l'indirizzo della tua installazione con `PROVISION_SSL=true` (`ssl.provision` nel chart Helm) e per i domini propri delle pagine di stato | [Certificati delle pagine di stato](/docs/status-pages/branding-and-domains#certificati-ssl) |
+| L'emittente di un certificato, all'indirizzo che il certificato indica | Chiedere se ha revocato il certificato di un indirizzo `https` che uno dei tuoi monitor controlla | [Monitor certificato SSL](/docs/monitor/ssl-certificate-monitor) |
 | Aggiornamenti delle firme di ClamAV, da `database.clamav.net` | La scansione antimalware dei file inviati, quando attivi il ClamAV incluso in OneUptime | [Scansione antimalware](/docs/forms/sharing-and-security#scansione-antimalware) |
 | L'URL di heartbeat che imposti, come quello di un monitor di richieste in arrivo su OneUptime Cloud | Far sapere a qualcuno fuori da OneUptime quando OneUptime, i suoi database o i suoi worker si fermano | [Sorvegliare OneUptime dall'esterno](/docs/installation/docker-compose#sorvegliare-oneuptime-dallesterno) |
 

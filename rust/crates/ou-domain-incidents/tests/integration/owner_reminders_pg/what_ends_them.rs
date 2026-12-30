@@ -143,14 +143,18 @@ async fn before_a_maintenance_starts_its_owners_and_channels_are_told_when() -> 
     make_due(&pool, MAINTENANCE.table, event).await?;
     assert_eq!(run(&deps, MAINTENANCE_JOB).await?, 1);
     let written = cards().await?;
-    assert!(written[1].0.starts_with("🔔 **Maintenance status check-in"));
-    assert!(written[1].0.ends_with(&says), "{says}: {written:?}");
     let posted: Vec<String> = channels
         .take()
         .into_iter()
         .map(|card| card.markdown)
         .collect();
-    assert_eq!(posted, [written[0].0.clone(), written[1].0.clone()]);
+    assert_eq!(posted.len(), 2);
+    assert!(posted[1].starts_with("🔔 **Maintenance status check-in"));
+    assert!(posted[1].ends_with(&says), "{says}: {posted:?}");
+    // The feed says beside the same that no owner got it.
+    let nobody = "No owners were reminded of this maintenance event, as this notification is off in their settings.";
+    let in_the_feed = [posted[0].clone(), format!("{}\n\n{nobody}", posted[1])];
+    assert_eq!([written[0].0.clone(), written[1].0.clone()], in_the_feed);
 
     // Somebody starts it before that: it is under way since then.
     tell_by_email(&pool, ana, MAINTENANCE.event_type, true).await?;

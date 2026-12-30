@@ -9,11 +9,14 @@
  *   - .github/actions/image-sbom/action.yml and .github/workflows/release.yml
  *     (generate-sboms): wiring AddRustCrates.js and checking out the files it
  *     needs;
+ *   - the images' and the release's `cargo build`s: held to the lockfile those
+ *     crates are read from (--locked);
  *   - .github/workflows/dependency-audit.yml and .github/workflows/rust.yml:
  *     running `cargo deny --locked check advisories` on lockfile changes and
  *     daily on main for both rust/ and ee/Rust/.
  */
 
+const { spawnSync } = require("child_process");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -23,6 +26,11 @@ const RustCrates = require("../../Scripts/Security/AddRustCrates");
 const {
   PRODUCT_IMAGES,
 } = require("../../Scripts/Security/ImageVulnerabilities");
+const {
+  gitEnvironment,
+  instructions,
+  parseStages,
+} = require("./Utils/DockerfileTemplate");
 const { readBashArray } = require("./Utils/ReleaseWorkflow");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
@@ -309,6 +317,63 @@ describe("repository invariants for Rust image SBOMs", () => {
     });
 
     expect(built.sort()).toEqual(Object.keys(RustCrates.IMAGES).sort());
+  });
+
+  /*
+   * Without --locked, a build whose Cargo.toml files ask for something that the
+   * lockfile does not have writes one of its own and goes on (#22179): with
+   * crates that no test ran with, and that the SBOM does not name.
+   */
+  test("every image and package is built with the crates of the lockfile, or not at all", () => {
+    const { stdout } = spawnSync("git", ["ls-files", "--", "*Dockerfile*"], {
+      cwd: REPO_ROOT,
+      env: gitEnvironment(),
+      encoding: "utf8",
+    });
+    const steps = {
+      ".github/workflows/release.yml": read(".github/workflows/release.yml")
+        .split("\n")
+        .filter((line) => {
+          return !/^\s*#/.test(line);
+        }),
+    };
+    for (const file of stdout.split("\n")) {
+      if (/Dockerfile(\.[\w-]+)?$/.test(file)) {
+        steps[file] = parseStages(read(file)).flatMap(({ body }) => {
+          return instructions(body);
+        });
+      }
+    }
+    const builds = Object.entries(steps).flatMap(([file, lines]) => {
+      return lines
+        .flatMap((line) => {
+          return line.match(/\bcargo (?:build|install|run)\b[^&|;]*/g) || [];
+        })
+        .map((command) => {
+          return { file, command };
+        });
+    });
+
+    expect(
+      new Set(
+        builds.map(({ file }) => {
+          return file;
+        }),
+      ),
+    ).toEqual(
+      new Set([
+        ...Object.keys(RustCrates.IMAGES).map((image) => {
+          return PRODUCT_IMAGES[image];
+        }),
+        "packages/Home/Dockerfile.tpl",
+        ".github/workflows/release.yml",
+      ]),
+    );
+    expect(
+      builds.filter(({ command }) => {
+        return !/ --locked( |$)/.test(command);
+      }),
+    ).toEqual([]);
   });
 
   test("every mapped image resolves its root crate(s) in its committed lockfile", () => {

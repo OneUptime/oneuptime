@@ -832,7 +832,7 @@
       "synchronize": true
     }
   ],
-  "tableDescription": "Add teams as owners to your runbook agents.",
+  "tableDescription": "Add teams as owners to your Runners.",
   "recordsInSentence": "runner team owners",
   "fieldOrder": [
     "_id",

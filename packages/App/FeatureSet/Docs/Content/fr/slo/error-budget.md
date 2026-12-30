@@ -37,6 +37,10 @@ En mode **Moyenne des secondes des moniteurs**, le budget est compté en seconde
 
 Un SLO par mois calendaire dispose du budget de tout le mois dès le premier jour : un SLO à 99,9 % dans un mois de 31 jours a ses 44 min 38 s entières le 1er. Le budget n'est pas calculé au prorata de la part du mois écoulée, une panne d'une minute le matin du 1er consomme donc une minute du budget du mois.
 
+### Le budget des heures de service
+
+Un SLO avec des [heures de service](/docs/slo/introduction#heures-de-service) n'a que le budget de ses heures de service : `(100% − target) × service hours in the window`. Trente jours contiennent environ 170 heures de service du lundi au vendredi de 09:00 à 17:00, donc un objectif de 99,9 % y permet environ 10 minutes d'indisponibilité, et non 43. L'indisponibilité en dehors ne consomme rien. Le nombre d'heures d'une fenêtre change avec ses week-ends et ses jours fériés, c'est pourquoi les **Paramètres** donnent le budget en part : « 0,1 % des heures de service ».
+
 ## Budget restant
 
 À mesure que l'indisponibilité s'accumule, la **Vue d'ensemble** affiche le budget restant sur sa tuile **Budget d'erreur restant** :
@@ -68,7 +72,7 @@ runway = budget left ÷ (burn rate × (100% − target))
 
 Pour les SLO par mois calendaire, la tuile indique aussi quand le budget est remis à zéro.
 
-L'autonomie est une projection en ligne droite. Sur une fenêtre glissante, l'ancienne indisponibilité qui sort de la fenêtre rend du budget, ce que la projection ignore : lisez-la comme le temps minimal qu'il vous reste. Elle n'est pas affichée avant la première évaluation, ni pour les SLO en mode **Moyenne des secondes des moniteurs**, dont le budget est compté en secondes-moniteur et non en temps d'horloge.
+L'autonomie est une projection en ligne droite. Sur une fenêtre glissante, l'ancienne indisponibilité qui sort de la fenêtre rend du budget, ce que la projection ignore : lisez-la comme le temps minimal qu'il vous reste. Elle n'est pas affichée avant la première évaluation, ni pour les SLO en mode **Moyenne des secondes des moniteurs**, dont le budget est compté en secondes-moniteur et non en temps d'horloge. Pour un SLO avec des [heures de service](/docs/slo/introduction#heures-de-service), elle est comptée en heures de service : 16 heures font deux journées de 09:00 à 17:00.
 
 ## Consommation du budget d'erreur
 

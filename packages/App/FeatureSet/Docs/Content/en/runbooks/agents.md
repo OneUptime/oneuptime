@@ -108,9 +108,9 @@ The **Global Runners** page also says each one's release under its status, and w
 
 ## Install a Runner
 
-### 1. Create the agent record
+### 1. Create the Runner
 
-Go to **Runbooks → Runners** and create a new agent. Click **Create Runner** and fill in its fields, all on one page:
+Go to **Runbooks → Runners** and create a new Runner. Click **Create Runner** and fill in its fields, all on one page:
 
 | Field | Where | Notes |
 | --- | --- | --- |
@@ -152,13 +152,13 @@ ONEUPTIME_URL=https://oneuptime.yourdomain.com \
   bash install.sh
 ```
 
-### 4. Verify the agent is connected
+### 4. Verify the Runner is connected
 
 Go back to **Runbooks → Runners**. Within a minute of the container starting, the Runner's **Status** should read **Connected**, with a fresh **Last Seen**. On the Runner's own page, the **Runner Status** card shows its **Runner Version** and **Host**. If it stays **Never connected** or **Disconnected**, see [Troubleshooting](#troubleshooting).
 
-### 5. Keep the agent up to date
+### 5. Keep the Runner up to date
 
-When an agent runs an older version than your OneUptime, a warning sign appears beside its **Runner Version** on its page. Select it to see how to upgrade: pull the new image and remove the container, then run the install command from step 2 again. An agent the Kubernetes agent chart installed is upgraded with the chart instead.
+When a Runner runs an older version than your OneUptime, a warning sign appears beside its **Runner Version** on its page. Select it to see how to upgrade: pull the new image and remove the container, then run the install command from step 2 again. A Runner the Kubernetes agent chart installed is upgraded with the chart instead.
 
 ```bash
 docker pull oneuptime/runner:{{RUNNER_IMAGE_TAG}}
@@ -254,9 +254,9 @@ A runbook execution runs on one Worker from start to finish, so a deploy or a cr
 
 The one thing this cannot tell you is how far a script got before the Worker vanished. A step that was mid-run is reported as failed with a note that it may have partially run: check the target system before running the runbook again.
 
-### No agent online
+### No Runner online
 
-If the selected Runner is offline when the step runs, the job waits as `Pending` until the claim timeout elapses, and then the step fails with "No runbook agent picked up this step before the wait window expired." The **Runners** page is where you confirm coverage before running a runbook in anger. A step on a global Runner fails with "No global Runner picked up this step before the wait window expired." instead.
+If the selected Runner is offline when the step runs, the job waits as `Pending` until the claim timeout elapses, and then the step fails with "No Runner picked up this step before the wait window expired." The **Runners** page is where you confirm coverage before running a runbook in anger. A step on a global Runner fails with "No global Runner picked up this step before the wait window expired." instead.
 
 So you hear of it before a runbook does, a Runner's owners, on its page, are told once when it goes offline, after 5 minutes without a heartbeat, and once when it is back. A Runner with no owners tells the Project Owners. Each person chooses how they hear of it with **Runner status changed**, under **User Settings → Notification Settings**: it starts on by email.
 
@@ -289,7 +289,7 @@ The Runner reads these on startup:
 | `ONEUPTIME_RUNNER_ENABLE_CODE_FIXES` | no | — | Set to `false` to stop this Runner taking AI code-fix runs, even for a code repository that picks it. The repository then says this Runner takes none. |
 | `ONEUPTIME_RUNNER_ENABLE_AI_COMMANDS` | no | — | Set to `false` to stop this Runner running AI remediation commands, whatever the dashboard says. |
 
-## Rotating an agent key
+## Rotating a Runner's key
 
 If a key leaks, reset it. The old key stops working immediately.
 
@@ -313,9 +313,9 @@ On **Runbooks → Runners**, the Runner's **Status** goes back to **Connected** 
 
 ## Permissions
 
-Managing agents lives under the existing Runbooks permission group:
+Managing Runners lives under the existing Runbooks permission group:
 
-- `CreateRunner`, `EditRunner`, `DeleteRunner`, `ReadRunner` — manage agent records.
+- `CreateRunner`, `EditRunner`, `DeleteRunner`, `ReadRunner` — manage Runners.
 - `RunbookAdmin`, `RunbookMember`, `RunbookViewer` (roles) — `RunbookAdmin` builds runbooks, their rules and the Runners they run on, and runs them. `RunbookMember` opens runbooks and their runs and runs them — it starts a run, completes or skips its steps and cancels it — but creates, changes and deletes no runbook or Runner. `RunbookViewer` reads runbooks and their runs and runs nothing. `RunbookAdmin` bundles all of the granular permissions above.
 - Global Runners belong to no project: only a master admin adds, changes or removes one, in the Admin Dashboard. Everyone who can read a project's Runners sees them, and turning **Use global Runners** off takes the permission to edit the project.
 
@@ -323,7 +323,7 @@ Triggering a runbook (and so dispatching its steps to Runners) takes a role that
 
 A Runner's key is readable only by Project Owners, Project Admins and Runbook Admins.
 
-## Agent-facing API
+## The Runner's API
 
 For the curious: the Runner uses these endpoints, mounted under `/runner-ingest`. The pre-merge path `/runbook-agent-ingest` is still served for agents that have not been redeployed yet, so upgrading the server does not break them. They are authenticated by the Runner's ID and key in the JSON body (`agentId` and `agentKey`), or in the `x-agent-id` and `x-agent-key` headers.
 
@@ -335,7 +335,7 @@ For the curious: the Runner uses these endpoints, mounted under `/runner-ingest`
 | `POST /job/:jobId/result` | Submit the final outcome. Ignored if the lease has already moved on. |
 | `POST /disconnect` | Sign off on a clean shutdown. |
 
-You should not need to call these by hand: the Runner container does. They're documented here so you can build your own agent if you have a constraint that ours doesn't fit.
+You should not need to call these by hand: the Runner container does. They're documented here so you can build your own Runner if you have a constraint that ours doesn't fit.
 
 ## Troubleshooting
 
@@ -347,11 +347,11 @@ You should not need to call these by hand: the Runner container does. They're do
 **Never connected** means the Runner has never reported in. **Disconnected** means it did, but not in the last 5 minutes.
 :::
 
-:::details Steps fail with "No runbook agent picked up this step before the wait window expired."
+:::details Steps fail with "No Runner picked up this step before the wait window expired."
 The step's Runner did not claim the job within its claim timeout. Check that the Runner is **Connected**, that **Runs Runbooks** is on for it, and that it is not busy with a long step: it runs one job at a time unless you raise `ONEUPTIME_RUNNER_CONCURRENCY`. A claim timeout shorter than the poll interval fails the same way.
 :::
 
-:::details Steps fail with "The runbook agent stopped responding while this step was running."
+:::details Steps fail with "The Runner stopped responding while this step was running."
 The Runner claimed the job, then stopped renewing its lease: it crashed, restarted or lost its network. Check that it is online, then check the target system before you run the runbook again.
 :::
 
@@ -364,7 +364,7 @@ The step names a secret variable that does not let its Runner use it, so the Run
 :::
 
 :::details A kubectl step fails because its Runner is too old
-The step failed with "This kubectl step runs a script, and this Runner is too old to run one, so it was not run." A Runner older than kubectl scripts cannot run one. A Kubernetes step moved to a kubectl script when you upgraded still runs on it, as the action it was written as, until its script or kubeconfig is changed. Update the Runner, as [Keep the agent up to date](#5-keep-the-agent-up-to-date) shows, then run the runbook again.
+The step failed with "This kubectl step runs a script, and this Runner is too old to run one, so it was not run." A Runner older than kubectl scripts cannot run one. A Kubernetes step moved to a kubectl script when you upgraded still runs on it, as the action it was written as, until its script or kubeconfig is changed. Update the Runner, as [Keep the Runner up to date](#5-keep-the-runner-up-to-date) shows, then run the runbook again.
 :::
 
 ## Next steps

@@ -58,6 +58,24 @@ topk(5, system_memory_usage)
 
 Bei einer Abfrage, die nicht läuft, zeigt der Editor, was schiefgegangen ist und wo: `rate(http_requests_total)` meldet zum Beispiel, dass die Funktion einen Bereich wie `[5m]` braucht.
 
+## Wenn eine Abfrage nichts findet
+
+Prometheus antwortet auf einen falsch geschriebenen Metriknamen genauso wie auf eine ruhige Stunde: mit nichts. OneUptime sagt, was von beidem zutrifft. Der Grund steht unter der Abfrage im Tab **PromQL**, in den Einstellungen eines [Dashboard-Widgets](/docs/dashboards/data-sources) und in einer [Metriken-Überwachung](/docs/monitor/metrics-monitor), und im Widget selbst unter der Zeile, die sagt, dass es keine Daten gibt.
+
+| Meldung | Was zu tun ist |
+| --- | --- |
+| Es gibt keine Metrik namens `http_requsts_total`. Meinten Sie `http_requests_total`? | Klicken Sie auf den vorgeschlagenen Namen, und er ersetzt Ihren in der Abfrage. Wird keiner vorgeschlagen, prüfen Sie, ob die Metrik gesendet wird. |
+| `http_requests_total` hat kein Label `staus_code`. Diese Metrik hat `status_code`, `method`. | Verwenden Sie ein Label, das die Metrik hat. Die ähnlichsten stehen zuerst. |
+| `http_requests_total` hat in diesem Zeitraum Daten, aber keine mit `method="PUT"`. | Prüfen Sie den Wert: Die Metrik hat das Label, aber nie mit diesem Wert. |
+| `http_requests_total` existiert, hat aber in diesem Zeitraum keine Daten. | Sehen Sie sich einen längeren Zeitraum an, oder prüfen Sie, was die Metrik sendet. |
+| `rate()` braucht mindestens zwei Datenpunkte in seinem Bereich, und `http_requests_total` hat in `[1m]` weniger. Versuchen Sie es mit `[5m]`. | Verwenden Sie den längeren Bereich. OpenTelemetry sendet eine Metrik einmal pro Minute, sofern nichts anderes eingestellt ist; `[1m]` enthält deshalb oft nur einen einzigen Punkt. |
+| `histogram_quantile()` braucht das Label `le`, und diese Abfrage lässt es weg. | Behalten Sie das Label, wenn Sie die Buckets aggregieren: `sum by (le) (...)`. |
+| Die Metriken und Labels dieser Abfrage gibt es, aber in diesem Zeitraum liefert sie kein Ergebnis. | Die Namen stimmen. Sehen Sie sich den Rest der Abfrage an: Ein Vergleich wie `> 0.5` trifft vielleicht auf keine Reihe zu. |
+
+- **Gesagt wird nur, was Sie lesen dürfen.** Eine Metrik eines Dienstes, den Sie nicht lesen dürfen, gibt es für Sie nicht.
+- **Ein [öffentliches Dashboard](/docs/dashboards/sharing) sagt nur, dass es keine Daten gibt.** Welche Metriken und Labels Ihr Projekt hat, erfahren seine Besucher nicht.
+- **Grafana zeigt den Grund nicht an.** Die API beantwortet ein leeres Ergebnis wie Prometheus. Führen Sie die Abfrage im Tab **PromQL** aus, um den Grund zu lesen.
+
 ## Wie Metriken benannt werden
 
 OneUptime speichert Metriken im Stil von OpenTelemetry. PromQL liest sie mit den Namen, die ihnen die in Prometheus eingebaute OpenTelemetry-Unterstützung gibt, sodass eine für Prometheus geschriebene Abfrage hier funktioniert:
@@ -105,7 +123,7 @@ Klicken Sie auf **Save & test**. Grafana führt eine Abfrage aus und meldet, das
 
 Jeder andere Prometheus-Client funktioniert genauso. Mit curl:
 
-```bash title="Query OneUptime's Prometheus API"
+```bash title="Die Prometheus-API von OneUptime abfragen"
 curl -H "Authorization: Bearer $ONEUPTIME_API_KEY" \
   "https://oneuptime.com/api/prometheus/api/v1/query?query=up"
 ```

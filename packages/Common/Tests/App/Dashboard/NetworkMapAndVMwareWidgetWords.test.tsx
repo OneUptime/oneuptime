@@ -863,6 +863,21 @@ describe("the Network Map widget, drawn", () => {
     expect(screen.getByText("Kein Status")).toBeInTheDocument();
   });
 
+  test("so does the list: a site's state, and a site with no name", async () => {
+    const { container } = await drawMap("list");
+
+    expect(container).toHaveTextContent("Degraded");
+    expect(container).toHaveTextContent("Unnamed site");
+
+    await inLanguage("de");
+    expect(container).toHaveTextContent(words("de")["Degraded"]!);
+    expect(container).toHaveTextContent(words("de")["Unnamed site"]!);
+    expect(container).not.toHaveTextContent("Degraded");
+    expect(container).not.toHaveTextContent("Unnamed site");
+    expect(container).toHaveTextContent("Rotterdam edge");
+    expect(listMock).toHaveBeenCalledTimes(1);
+  });
+
   test.each(DRAWN_LANGUAGES)(
     "drawn as a list on a %s board, a site with no name or no status reads the reader's words",
     async (language: string) => {

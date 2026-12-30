@@ -50,7 +50,7 @@ Esper 콘솔에서 `oneuptime-android-agent.apk`를 **App Library**에 업로드
 
 블루프린트에서 에이전트의 **Managed Configuration**을 열고 설정을 붙여 넣습니다. Esper Agent 8.00.0764 이상이면 Esper가 각 기기에서 자리 표시자를 채웁니다.
 
-```json title="Managed configuration"
+```json title="관리형 구성"
 {
   "oneuptime_url": "https://oneuptime.com",
   "oneuptime_token": "YOUR_TELEMETRY_INGESTION_TOKEN",

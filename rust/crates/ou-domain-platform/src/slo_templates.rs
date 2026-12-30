@@ -79,6 +79,8 @@ pub struct SloTemplateContext<'a> {
     pub window_days: Option<u32>,
     /// A calendar month's time zone.
     pub timezone: Option<&'a str>,
+    /// The time zone of its service hours, when it is measured over them alone.
+    pub service_hours_timezone: Option<&'a str>,
     /// The tier of its error budget policy it is in after this evaluation.
     pub policy_tier: Option<SloTemplatePolicyTier<'a>>,
 }
@@ -216,14 +218,20 @@ impl SloTemplateVariables {
 }
 
 /// The SLO's window in words (`describeWindow`): `rolling 30-day window`, or
-/// `calendar month (Europe/Madrid)`.
+/// `calendar month (Europe/Madrid)`, and `during service hours (Europe/Madrid)` when only they
+/// count.
 fn describe_window(context: &SloTemplateContext<'_>) -> String {
-    if context.is_calendar_month {
+    let window = if context.is_calendar_month {
         let timezone = context.timezone.filter(|zone| !zone.is_empty());
-        return format!("calendar month ({})", timezone.unwrap_or("UTC"));
+        format!("calendar month ({})", timezone.unwrap_or("UTC"))
+    } else {
+        let days = context.window_days.filter(|days| *days > 0).unwrap_or(30);
+        format!("rolling {days}-day window")
+    };
+    match context.service_hours_timezone {
+        Some(timezone) => format!("{window} during service hours ({timezone})"),
+        None => window,
     }
-    let days = context.window_days.filter(|days| *days > 0).unwrap_or(30);
-    format!("rolling {days}-day window")
 }
 
 /// `template` with its `{{variables}}` filled in (`renderSloBurnRateTemplate`), or `None` for
@@ -401,6 +409,7 @@ mod tests {
             is_calendar_month: false,
             window_days: Some(30),
             timezone: None,
+            service_hours_timezone: None,
             policy_tier: Some(SloTemplatePolicyTier {
                 name: " Reliability first ",
                 threshold_percentage: 50.0,
@@ -523,6 +532,20 @@ mod tests {
             )
             .as_deref(),
             Some("-1,234 failed requests||calendar month (Europe/Madrid)|None|")
+        );
+        let window_during = |context: SloTemplateContext<'_>| {
+            describe_window(&SloTemplateContext {
+                service_hours_timezone: Some("America/Detroit"),
+                ..context
+            })
+        };
+        assert_eq!(
+            window_during(context),
+            "calendar month (Europe/Madrid) during service hours (America/Detroit)"
+        );
+        assert_eq!(
+            window_during(self::context()),
+            "rolling 30-day window during service hours (America/Detroit)"
         );
         // The template the form stored is the built-in one, which says minutes.
         let stored = format!(" {DEFAULT_SLO_BURN_RATE_DESCRIPTION_TEMPLATE}\n");

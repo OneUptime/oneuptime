@@ -33,7 +33,7 @@ the docs read and prints what it wrote and what the pictures weigh.
 | The pictures | `packages/App/FeatureSet/Docs/Static/images/screens/<language>/<shot>.webp` |
 | The manifest: each shot's size in each language it is drawn in | `packages/App/FeatureSet/Docs/Static/images/screens/manifest.json` |
 | Each picture's fingerprint | `packages/E2E/DocsScreens/Fingerprints/<language>.json` |
-| The renderer | `DocsScreens.spec.ts` (a test per language), `ScreenDriver.ts` (the steps, the fingerprint and the crop) |
+| The renderer | `DocsScreens.spec.ts` (a test per language), `ScreenDriver.ts` (the steps, the fingerprint and the crop; `ScreenDriver.spec.ts` tests when it takes a page as ready) |
 | The staleness issue | `ReportStale.js`, run by `.github/workflows/docs-screens.yml` |
 | The release's gate | The `docs-screens` job of `.github/workflows/release.yml`, which `push-release-tags` needs |
 
@@ -54,17 +54,20 @@ Put the picture on the first line under the step's heading, as the guides do. Ev
 keeps the same `screen:` address on the same line, and writes its own alt text. The docs show
 the picture in the language the page is written in, or the English one when the shot's fixture
 cannot draw that language. They also set its width and height, so the page does not jump as it
-loads (`Docs/Utils/Render.ts`).
+loads (`docs/extensions.rs` of `rust/crates/ou-frontend-host`).
+
+The text of a step says what its picture shows. When a shot is drawn again because its page
+changed, read the step beside it, in every language, before committing the picture.
 
 The docs tests hold this:
 
-- `images`: a `screen:` image names a shot that has an English picture;
-- `screenAlt`: every screenshot has alt text, and no translation copies the English;
 - `DocsScreenList.test.ts`: every shot on the list is shown by a page in every language, every
   screenshot a page shows is on the list, and every shot names a fixture and a Dashboard page
-  that exist;
-- `DocsScreenFiles.test.ts`: the pictures, the manifest and the fingerprints agree, and stay
-  within the weight below.
+  that exist; every screenshot has alt text, no translation copies the English, and a page that
+  shows one has no sentence left in English;
+- `DocsScreenFiles.test.ts`: every shot has its picture in every language it is drawn in, the
+  pictures, the manifest and the fingerprints agree, and the pictures stay within the weight
+  below.
 
 ## Adding a shot
 
@@ -84,9 +87,14 @@ line under each of its steps.
 Most shots use the journeys fixture (`Journeys/`). It builds the whole Dashboard from this
 branch over a project made a minute ago, and loads every Dashboard language through the
 Dashboard's own locale loader: the docs screens set the language where the Dashboard keeps it
-(`oneuptimeLang`). The incident shots use the event overview fixture, told by `?lang=`. A
-fixture that loads only some languages lists them in `languages`, and the rest show its English
-picture.
+(`oneuptimeLang`). The incident shots use the event overview fixture, told by `?lang=`, and by
+`?dir=auto` to draw a language that reads from right to left that way, as the Dashboard does by
+itself. A fixture that loads only some languages lists them in `languages`, and the rest show
+its English picture.
+
+A shot is taken when its page is at rest: nothing on it changed for a moment, no part of it is
+loading, and all the code it asked for has come. A part of the page whose code comes late shows
+nothing in its place, so a picture taken before it would miss a field and be called stale.
 
 ## Is a shot still current?
 

@@ -278,7 +278,7 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.Graph}
+          icon={IconProp.Heartbeat}
         />
 
         <SideMenuItem
@@ -300,7 +300,7 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.Error}
+          icon={IconProp.Bug}
         />
 
         <SideMenuItem

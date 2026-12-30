@@ -864,7 +864,7 @@ kubectl logs deploy/my-oneuptime-probe-one -c browser-runner --tail=200
 Chartet kjører `browser-runner` i poden til hver sonde. Når poden ikke har den containeren, er `probes.<name>.browserRunner.enabled` `false` i Helm-verdiene dine: Sett den til `true`, og kjør deretter `helm upgrade`. En sonde du kjører selv, trenger sin egen: se [Kjør syntetiske monitorer](/docs/probe/custom-probe#kjør-syntetiske-monitorer).
 :::
 
-A probe older than 18.8 runs the browsers itself. Update it, or give it Chromium and at least 512 MiB of `/dev/shm`.
+En sonde som er eldre enn 18.8, kjører nettleserne selv. Oppdater den, eller gi den Chromium og minst 512 MiB `/dev/shm`.
 
 ### Sondereplika-tilstand
 
@@ -919,7 +919,7 @@ Står det `System clock synchronized: no`, slår du på tidssynkronisering, for 
 Podene til en sonde bruker klokken til noden sin. Sammenlign sondens klokke med appens:
 
 ```bash
-kubectl exec deploy/my-oneuptime-probe-one -- date -u
+kubectl exec deploy/my-oneuptime-probe-one -- oneuptime in-container date
 kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 ```
 
@@ -1364,7 +1364,7 @@ OneUptime sjekker seg selv innenfra, så den kan ikke se en av sine egne contain
 
 ### Sett fra verten eller klyngen
 
-Hvert funn sier hva doctor-kjøringen fant, og løsningen. Kjør doctor-kommandoen for å se hvert av dem i sin helhet:
+Hvert funn sier hva doctor-kjøringen fant, og løsningen. Når doctor-kjøringen ikke kunne sjekke noe, er det funnet, med årsaken og det den trenger. Kjør doctor-kommandoen for å se hvert av dem i sin helhet:
 
 :::tabs
 @tab Docker Compose
@@ -1404,6 +1404,8 @@ Se de siste kjøringene til CronJob-en, og les loggen til én av dem:
 kubectl get cronjob,jobs -l app.kubernetes.io/component=doctor
 kubectl logs job/<job>
 ```
+
+En Job som mislyktes, sier hvorfor i loggen sin. Mens OneUptime installeres eller oppgraderes, avsluttes en kjøring som ikke finner den klar ennå, uten feil, og neste kjøring sjekker på nytt. Kubernetes sletter en mislykket Job et døgn etter at den ble ferdig.
 
 For å stoppe den setter du `doctor.schedule.enabled` til `false` i Helm-verdiene dine og kjører `helm upgrade`. OneUptime-tilstand slutter å vente på rapportene 7 dager etter den siste.
 :::

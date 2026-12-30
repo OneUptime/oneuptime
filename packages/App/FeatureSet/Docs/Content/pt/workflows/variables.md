@@ -225,7 +225,7 @@ Dentro de um campo de texto, você pode repetir um trecho de texto para cada ite
 
 Por exemplo, este **Texto da mensagem** lista todos os alertas que um webhook enviou:
 
-```text title="Message Text"
+```text title="Texto da mensagem"
 {{#each local.components.ci-webhook.returnValues.request-body.alerts}}
 - {{@index}}: {{name}} is {{status}}
 {{/each}}
@@ -269,7 +269,7 @@ Se a credencial for um token de acesso OAuth 2.0, você não precisa montar nada
 
 Envie `PUT /api/workflow-variable/<variable-id>` com um cabeçalho `ApiKey` e — esta é a parte em que as pessoas tropeçam — os campos que você quer alterar **dentro de um objeto `data`**:
 
-```json title="Request Body"
+```json title="Corpo da Requisição"
 {
   "data": {
     "content": "{{local.components.get-token.returnValues.response-body.access_token}}"

@@ -20,6 +20,7 @@ import { createInstance, i18n } from "i18next";
 import path from "path";
 import React, { ReactElement, ReactNode } from "react";
 import { I18nextProvider } from "react-i18next";
+import type { SpyInstance } from "jest-mock";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 import { getJestSpyOn } from "../../Spy";
 import API from "../../../UI/Utils/API/API";
@@ -27,6 +28,7 @@ import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import { JSONObject } from "../../../Types/JSON";
 import { SESSIONS_WITHOUT_SSO_ROUTE } from "../../../Types/SSO/SessionsWithoutSso";
+import GlobalConfigUtil from "../../../UI/Utils/GlobalConfig";
 
 /*
  * The admin dashboard's one-switch settings save the moment they are
@@ -40,8 +42,11 @@ import { SESSIONS_WITHOUT_SSO_ROUTE } from "../../../Types/SSO/SessionsWithoutSs
  *     sign-in page offers SSO alone while SSO is required), "Require
  *     two-factor authentication of every master admin" (on while
  *     requireTwoFactorAuthForMasterAdmins is true, asking before it turns
- *     on, #13125) and "Let users create projects" (on while
- *     disableUserProjectCreation is false);
+ *     on, #13125), "Let users create projects" (on while
+ *     disableUserProjectCreation is false) and, on a server somebody runs,
+ *     "Suggest every account on this server" (#9744) and "Add people to
+ *     teams without an invitation" (#14611), which both ask before they
+ *     turn on;
  *   - Settings > Single Sign-On: "Require SSO to Sign In" (asks, red, before
  *     it turns on), under the providers it depends on - it was the card
  *     between the two above;
@@ -168,6 +173,7 @@ jest.mock(
 import AuthenticationSettings from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Settings/Authentication/Index";
 import {
   INVITE_SUGGESTIONS_SWITCH_TEST_ID,
+  JOIN_WITHOUT_INVITATION_SWITCH_TEST_ID,
   MAGIC_LINK_SSO_REQUIRED_TEST_ID,
   MAGIC_LINK_SWITCH_TEST_ID,
   MASTER_ADMIN_TWO_FACTOR_SWITCH_TEST_ID,
@@ -175,8 +181,10 @@ import {
   SIGN_UP_SSO_REQUIRED_TEST_ID,
   SIGN_UP_SWITCH_TEST_ID,
   TURN_ON_INVITE_SUGGESTIONS_CONFIRMATION,
+  TURN_ON_JOIN_WITHOUT_INVITATION_CONFIRMATION,
   TURN_ON_MASTER_ADMIN_TWO_FACTOR_CONFIRMATION,
   getInviteSuggestionsSwitchConfirmation,
+  getJoinWithoutInvitationSwitchConfirmation,
   getMasterAdminTwoFactorSwitchConfirmation,
 } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Settings/Authentication/AuthenticationSwitchesCopy";
 import SsoSettings, {
@@ -407,7 +415,7 @@ afterEach(() => {
 });
 
 describe("Settings > Authentication", () => {
-  // On OneUptime Cloud (the default here); a fifth off it, below (#9744).
+  // On OneUptime Cloud (the default here); two more off it, below.
   test("is four switches, in order: sign up, sign-in links, master admins' two-factor authentication, project creation", async () => {
     await renderPage(<AuthenticationSettings />);
 
@@ -872,16 +880,16 @@ describe("Settings > Authentication: Two-Factor Authentication for Master Admins
 
 /*
  * #9744: "Suggest every account on this server". On a server somebody runs
- * (billing off), a fourth switch, last, off until a master admin turns it
- * on, asking first; on OneUptime Cloud the server never applies it, so the
- * page does not draw it.
+ * (billing off), a fifth switch, off until a master admin turns it on,
+ * asking first; on OneUptime Cloud the server never applies it, so the page
+ * does not draw it.
  */
 describe("Settings > Authentication: Invite Suggestions", () => {
   beforeEach(() => {
     billingEnabledForTest = false;
   });
 
-  test("on a server somebody runs, is the fifth switch, last, with its own words", async () => {
+  test("on a server somebody runs, is the fifth switch, with its own words", async () => {
     await renderPage(<AuthenticationSettings />);
 
     const switches: Array<string> = screen
@@ -896,6 +904,7 @@ describe("Settings > Authentication: Invite Suggestions", () => {
       MASTER_ADMIN_TWO_FACTOR_SWITCH_TEST_ID,
       PROJECT_CREATION_SWITCH_TEST_ID,
       INVITE_SUGGESTIONS_SWITCH_TEST_ID,
+      JOIN_WITHOUT_INVITATION_SWITCH_TEST_ID,
     ]);
 
     expect(
@@ -935,7 +944,7 @@ describe("Settings > Authentication: Invite Suggestions", () => {
     });
 
     expect(reads).toContain("suggestServerAccountsWhenInviting");
-    expect(reads).toHaveLength(5);
+    expect(reads).toHaveLength(6);
   });
 
   test("a server that never set it suggests only the project's people: the switch is off", async () => {
@@ -1067,6 +1076,207 @@ describe("Settings > Authentication: Invite Suggestions", () => {
     expect(
       itemCalls().some((call: ItemCall): boolean => {
         return Boolean(call.select["suggestServerAccountsWhenInviting"]);
+      }),
+    ).toBe(false);
+  });
+});
+
+/*
+ * #14611: "Add people to teams without an invitation". On a server somebody
+ * runs (billing off), the sixth switch, last, off until a master admin turns
+ * it on, asking first; OneUptime Cloud's server refuses it, so the page does
+ * not draw it there.
+ */
+describe("Settings > Authentication: Adding People to Teams", () => {
+  const card: (key: string) => string = (key: string): string => {
+    return en(`pages.settings.authentication.joinWithoutInvitation${key}`);
+  };
+
+  beforeEach(() => {
+    billingEnabledForTest = false;
+  });
+
+  test("is the last switch, under Invite Suggestions, with its own words", async () => {
+    await renderPage(<AuthenticationSettings />);
+
+    const switches: Array<HTMLElement> = screen.getAllByRole("switch");
+
+    expect(
+      switches.slice(-2).map((control: HTMLElement): string | null => {
+        return control.getAttribute("data-testid");
+      }),
+    ).toEqual([
+      INVITE_SUGGESTIONS_SWITCH_TEST_ID,
+      JOIN_WITHOUT_INVITATION_SWITCH_TEST_ID,
+    ]);
+    expect(screen.getByRole("switch", { name: card("SwitchTitle") })).toBe(
+      switchFor(JOIN_WITHOUT_INVITATION_SWITCH_TEST_ID),
+    );
+
+    for (const text of [card("CardTitle"), card("CardDescription")]) {
+      expect(screen.getByText(text)).toBeInTheDocument();
+    }
+  });
+
+  test("the card says what it does, whom it does not suit, and what they get either way", () => {
+    expect(card("CardDescription")).toContain("join at once");
+    expect(card("CardDescription")).toContain("more than one organization");
+    expect(card("SwitchOnDescription")).toContain("join at once");
+    expect(card("SwitchOnDescription")).toContain("email");
+    expect(card("SwitchOffDescription")).toContain("once they accept it");
+  });
+
+  test("reads addTeamMembersWithoutInvitation from the one GlobalConfig row, through the admin API", async () => {
+    await renderPage(<AuthenticationSettings />);
+
+    const reads: Array<ItemCall> = itemCalls().filter(
+      (call: ItemCall): boolean => {
+        return Boolean(call.select["addTeamMembersWithoutInvitation"]);
+      },
+    );
+
+    expect(reads).toHaveLength(1);
+    expect(reads[0]!.modelType).toBe(GlobalConfig);
+    expect(reads[0]!.id.toString()).toBe(ZERO_ID);
+    expect(Object.keys(reads[0]!.select)).toEqual([
+      "addTeamMembersWithoutInvitation",
+    ]);
+  });
+
+  test("a server that never set it invites people: the switch is off", async () => {
+    await renderPage(<AuthenticationSettings />);
+
+    expect(switchFor(JOIN_WITHOUT_INVITATION_SWITCH_TEST_ID)).toHaveAttribute(
+      "aria-checked",
+      "false",
+    );
+    expect(screen.getByText(card("SwitchOffDescription"))).toBeInTheDocument();
+  });
+
+  test("turning it on asks first, saying whose accounts it reaches, and saves only once confirmed", async () => {
+    const forgetVars: SpyInstance<typeof GlobalConfigUtil.clearCache> =
+      jest.spyOn(GlobalConfigUtil, "clearCache");
+
+    await renderPage(<AuthenticationSettings />);
+
+    const control: HTMLElement = switchFor(
+      JOIN_WITHOUT_INVITATION_SWITCH_TEST_ID,
+    );
+
+    await press(control);
+
+    expect(updateCalls()).toEqual([]);
+    expect(dialog()).toHaveAccessibleName(
+      TURN_ON_JOIN_WITHOUT_INVITATION_CONFIRMATION.title,
+    );
+    expect(
+      within(dialog()).getByTestId("confirm-modal-description"),
+    ).toHaveTextContent(
+      TURN_ON_JOIN_WITHOUT_INVITATION_CONFIRMATION.description,
+    );
+    expect(TURN_ON_JOIN_WITHOUT_INVITATION_CONFIRMATION.description).toContain(
+      "any account here without asking",
+    );
+    expect(forgetVars).not.toHaveBeenCalled();
+
+    await confirmWith(
+      TURN_ON_JOIN_WITHOUT_INVITATION_CONFIRMATION.submitButtonText,
+    );
+
+    expect(updateCalls()).toHaveLength(1);
+    expect(updateCalls()[0]!.modelType).toBe(GlobalConfig);
+    expect(updateCalls()[0]!.id.toString()).toBe(ZERO_ID);
+    expect(updateCalls()[0]!.data).toEqual({
+      addTeamMembersWithoutInvitation: true,
+    });
+    expect(control).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByText(card("SwitchOnDescription"))).toBeInTheDocument();
+    // The forms opened next ask the server again, and say that people join.
+    expect(forgetVars).toHaveBeenCalledTimes(1);
+  });
+
+  test("cancelling leaves it off, and saves nothing", async () => {
+    await renderPage(<AuthenticationSettings />);
+
+    const control: HTMLElement = switchFor(
+      JOIN_WITHOUT_INVITATION_SWITCH_TEST_ID,
+    );
+
+    await press(control);
+    await confirmWith("Cancel");
+
+    expect(updateCalls()).toEqual([]);
+    expect(control).toHaveAttribute("aria-checked", "false");
+  });
+
+  test("turning it off saves at once: people are invited again from then on", async () => {
+    stored[storedKey("GlobalConfig", ZERO_ID)] = {
+      addTeamMembersWithoutInvitation: true,
+    };
+
+    await renderPage(<AuthenticationSettings />);
+
+    const control: HTMLElement = switchFor(
+      JOIN_WITHOUT_INVITATION_SWITCH_TEST_ID,
+    );
+
+    expect(control).toHaveAttribute("aria-checked", "true");
+
+    await press(control);
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(updateCalls()[0]!.data).toEqual({
+      addTeamMembersWithoutInvitation: false,
+    });
+  });
+
+  test("the confirmation is only for turning it on", () => {
+    expect(getJoinWithoutInvitationSwitchConfirmation(false)).toBeUndefined();
+    expect(getJoinWithoutInvitationSwitchConfirmation(true)).toBe(
+      TURN_ON_JOIN_WITHOUT_INVITATION_CONFIRMATION,
+    );
+  });
+
+  test("in German: the card, the switch and its dialog", async () => {
+    await renderPage(<AuthenticationSettings />, { locale: "de" });
+
+    const germanTitle: string = nested(
+      GERMAN,
+      "pages.settings.authentication.joinWithoutInvitationSwitchTitle",
+    );
+
+    expect(germanTitle).not.toBe(card("SwitchTitle"));
+    expect(screen.getByRole("switch", { name: germanTitle })).toBe(
+      switchFor(JOIN_WITHOUT_INVITATION_SWITCH_TEST_ID),
+    );
+
+    await press(switchFor(JOIN_WITHOUT_INVITATION_SWITCH_TEST_ID));
+
+    for (const words of [
+      TURN_ON_JOIN_WITHOUT_INVITATION_CONFIRMATION.title,
+      TURN_ON_JOIN_WITHOUT_INVITATION_CONFIRMATION.description,
+      TURN_ON_JOIN_WITHOUT_INVITATION_CONFIRMATION.submitButtonText,
+    ]) {
+      const german: string = GERMAN[words] as string;
+
+      expect(german).toBeTruthy();
+      expect(german).not.toBe(words);
+      expect(dialog()).toHaveTextContent(german);
+    }
+  });
+
+  test("on OneUptime Cloud, is not drawn: the server refuses it there", async () => {
+    billingEnabledForTest = true;
+
+    await renderPage(<AuthenticationSettings />);
+
+    expect(
+      screen.queryByTestId(JOIN_WITHOUT_INVITATION_SWITCH_TEST_ID),
+    ).toBeNull();
+    expect(screen.queryByText(card("CardTitle"))).toBeNull();
+    expect(
+      itemCalls().some((call: ItemCall): boolean => {
+        return Boolean(call.select["addTeamMembersWithoutInvitation"]);
       }),
     ).toBe(false);
   });

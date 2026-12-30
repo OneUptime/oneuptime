@@ -181,12 +181,15 @@ interface LabelledValue {
   value: string;
 }
 
-interface StatCell {
-  label: string;
-  value: string;
-  // A second reading of the value, under it: "3 minutes after impact began".
-  note?: string;
-  description?: string;
+// One state of the header's strip (EventStateTrack), as it reads.
+interface StripState {
+  name: string;
+  standing: "reached" | "current" | "upcoming" | "skipped";
+  // When the record came into it, and who or what moved it there.
+  time?: string;
+  mover?: string;
+  // How long after the start, after the first page, after the impact.
+  notes?: ReadonlyArray<string>;
 }
 
 interface EventPage {
@@ -204,13 +207,12 @@ interface EventPage {
    * has its data, so assertions and screenshots never catch a loader.
    */
   readyTexts: ReadonlyArray<string>;
-  // Hero pills: current state, severity and the duration pill.
-  state: string;
+  // The header's top row: how severe it is, and for how long.
   severity?: string;
   duration: string;
+  // The strip under it: the record's way through the project's states.
+  states: ReadonlyArray<StripState>;
   facts: ReadonlyArray<LabelledValue>;
-  statBar: string;
-  stats: ReadonlyArray<StatCell>;
   // Right-hand column cards, top to bottom.
   rightColumn: ReadonlyArray<string>;
   detailsCard: string;
@@ -222,7 +224,7 @@ interface EventPage {
    * When the record was created, on that same line after the ID. Every
    * record's line says it, whether or not its card declares the time
    * (#10290): an incident's too, though when it was declared, and by whom,
-   * is the stat bar's Declared tile.
+   * stands under the first state of the header's strip.
    */
   recordCreated: string;
   // Who created it, on the line before when, where the record names them.
@@ -246,48 +248,49 @@ const INCIDENT_PAGE: EventPage = {
   readyTexts: [
     "Rolling checkout-api back to 2026.09.14-1",
     "Communications Lead",
-    "By eu-west-1 probe",
+    "eu-west-1 probe",
     "4 resources",
     // The Measurements card, which reads its own rows.
     "Time to postmortem",
   ],
-  state: "Resolved",
   severity: "SEV-2",
   duration: `Lasted ${withUnit(11, "minutes")}`,
   /*
-   * Who is on it before what it touched: the Incident Commander (the roles
-   * card's primary role) and the owners, teams first.
+   * When it was declared, how long after the impact began and by which
+   * probe, then who answered it and who resolved it, each with when and how
+   * long after the start.
+   */
+  states: [
+    {
+      name: "Created",
+      standing: "reached",
+      time: "Sep 14, 6:01 PM UTC",
+      mover: "eu-west-1 probe",
+      notes: [`${withUnit(3, "minutes")} after impact began`],
+    },
+    {
+      name: "Acknowledged",
+      standing: "reached",
+      time: "6:04 PM",
+      mover: "Sam Rivera",
+      notes: [`${withUnit(3, "minutes")} after it was declared`],
+    },
+    {
+      name: "Resolved",
+      standing: "current",
+      time: "6:12 PM",
+      mover: "Maya Chen",
+      notes: [`${withUnit(11, "minutes")} after it was declared`],
+    },
+  ],
+  /*
+   * Who is on it: the Incident Commander (the roles card's primary role)
+   * and the owners, teams first. What it touched is Affected Resources, at
+   * the top of the column beside it.
    */
   facts: [
     { label: "Incident Commander", value: "Maya Chen" },
     { label: "Owners", value: "Checkout SRE, Sam Rivera" },
-    {
-      label: "Monitors",
-      value: "Checkout API p95 latency, Orders DB connection pool",
-    },
-  ],
-  statBar: "Incident response times",
-  /*
-   * When it was declared, how long after the impact began and by whom, then
-   * the response. How long it lasted is the header's, beside its state.
-   */
-  stats: [
-    {
-      label: "Declared",
-      value: "Sep 14, 6:01 PM UTC",
-      note: "3 minutes after impact began",
-      description: "By eu-west-1 probe",
-    },
-    {
-      label: "Acknowledged in",
-      value: "3 minutes",
-      description: "Sep 14, 2026, 6:04 PM UTC",
-    },
-    {
-      label: "Resolved in",
-      value: "11 minutes",
-      description: "Sep 14, 2026, 6:12 PM UTC",
-    },
   ],
   // What it touched leads the column, then who was told about it (#7075).
   rightColumn: [
@@ -327,41 +330,41 @@ const ALERT_PAGE: EventPage = {
     "Alert #311 Created:",
     "Payments on-call",
     /*
-     * Affected Resources' one section, its one service: the monitor that
-     * raised the alert is named in its header, and the card lists it only
-     * when nothing else is linked (#13644). One section counts its own
-     * items, so the card adds up no total.
+     * Affected Resources: the monitor that raised the alert, first, and its
+     * one service.
      */
-    "Services 1",
+    "2 resources",
     // The Measurements card, which reads its own rows.
     "Time to resolve",
   ],
-  state: "Resolved",
   severity: "High",
   duration: `Lasted ${withUnit(9, "minutes")}`,
+  states: [
+    {
+      name: "Created",
+      standing: "reached",
+      time: "Sep 14, 6:06 PM UTC",
+      mover: "eu-west-1 probe",
+    },
+    {
+      name: "Acknowledged",
+      standing: "reached",
+      time: "6:08 PM",
+      mover: "Alex Kim",
+      notes: [`${withUnit(2, "minutes")} after it was created`],
+    },
+    {
+      name: "Resolved",
+      standing: "current",
+      time: "6:15 PM",
+      mover: "Alex Kim",
+      notes: [`${withUnit(9, "minutes")} after it was created`],
+    },
+  ],
   // An alert has no roles: its owners lead.
   facts: [
     { label: "Owners", value: "Payments" },
-    { label: "Monitor", value: "Payment webhook error rate" },
     { label: "Episode", value: "Payment webhook failures — Sep 14" },
-  ],
-  statBar: "Alert response times",
-  stats: [
-    {
-      label: "Created",
-      value: "Sep 14, 6:06 PM UTC",
-      description: "By eu-west-1 probe",
-    },
-    {
-      label: "Acknowledged in",
-      value: "2 minutes",
-      description: "Sep 14, 2026, 6:08 PM UTC",
-    },
-    {
-      label: "Resolved in",
-      value: "9 minutes",
-      description: "Sep 14, 2026, 6:15 PM UTC",
-    },
   ],
   rightColumn: [
     "Affected Resources",
@@ -370,13 +373,8 @@ const ALERT_PAGE: EventPage = {
     "Measurements",
   ],
   detailsCard: "Alert Details",
-  detailLabels: [
-    "Monitor",
-    "Episode",
-    "On-Call Policies",
-    "Labels",
-    "Alert Number",
-  ],
+  // Its monitor is in Affected Resources, its episode in the header.
+  detailLabels: ["On-Call Policies", "Labels", "Alert Number"],
   recordId: ALERT_ID,
   recordCreated: "Sep 14, 2026, 6:06 PM UTC",
   whatHappened: {
@@ -401,36 +399,32 @@ const SCHEDULED_MAINTENANCE_PAGE: EventPage = {
     // The Measurements card, which reads its own rows.
     "Maintenance duration",
   ],
-  state: "Scheduled",
   duration: `Starts in ${withUnit(2, "hours")}`,
+  // Who scheduled it, and when; what lies ahead of it says its name only.
+  states: [
+    {
+      name: "Scheduled",
+      standing: "current",
+      time: "Sep 10, 9:00 AM UTC",
+      mover: "Jordan Patel",
+    },
+    { name: "Ongoing", standing: "upcoming" },
+    { name: "Ended", standing: "upcoming" },
+    { name: "Completed", standing: "upcoming" },
+  ],
   /*
-   * Who owns it (teams first), where it shows - each status page a link -
-   * and who created it.
+   * When it is planned for, who owns it (teams first) and where it shows -
+   * each status page a link.
    */
   facts: [
+    {
+      label: "Maintenance window",
+      value: `Sep 14, 8:20 PM – 9:20 PM UTC ${withUnit(1, "hour")}`,
+    },
     { label: "Owners", value: "Database Reliability, Jordan Patel" },
     {
       label: "Status pages",
       value: "Acme Commerce Status, Acme Internal Status",
-    },
-    { label: "Created by", value: "Jordan Patel" },
-  ],
-  statBar: "Maintenance window",
-  stats: [
-    {
-      label: "Starts",
-      value: "Sep 14, 2026, 8:20 PM UTC",
-      description: "in 2 hours",
-    },
-    {
-      label: "Ends",
-      value: "Sep 14, 2026, 9:20 PM UTC",
-      description: "in 3 hours",
-    },
-    {
-      label: "Duration",
-      value: "1 hour",
-      description: "Planned window · times in UTC",
     },
   ],
   rightColumn: ["Maintenance Details", "Measurements", "Affected Resources"],
@@ -462,33 +456,41 @@ const INCIDENT_EPISODE_PAGE: EventPage = {
     "Incident Count",
     "Checkout synthetic check failing in eu-west-1",
   ],
-  state: "Resolved",
   severity: "SEV-2",
   duration: `Lasted ${withUnit(18, "minutes")}`,
+  states: [
+    // A grouping rule opened it: nobody to name.
+    {
+      name: "Created",
+      standing: "reached",
+      time: "Sep 14, 5:56 PM UTC",
+      mover: "Automatically",
+    },
+    {
+      name: "Acknowledged",
+      standing: "reached",
+      time: "6:04 PM",
+      mover: "Sam Rivera",
+      notes: [`${withUnit(8, "minutes")} after it was declared`],
+    },
+    {
+      name: "Resolved",
+      standing: "current",
+      time: "6:14 PM",
+      mover: "Maya Chen",
+      notes: [`${withUnit(18, "minutes")} after it was declared`],
+    },
+  ],
   facts: [
     { label: "Incident Commander", value: "Maya Chen" },
     { label: "Owners", value: "Checkout SRE, Sam Rivera" },
     { label: "Grouping", value: "Checkout incidents within 30 minutes" },
     { label: "Last incident added", value: `${withUnit(19, "minutes")} ago` },
   ],
-  statBar: "Episode timing",
-  stats: [
-    // A grouping rule opened it: nobody to name.
-    {
-      label: "Declared",
-      value: "Sep 14, 5:56 PM UTC",
-      description: "Automatically",
-    },
-    { label: "Acknowledged in", value: "8 minutes" },
-    { label: "Resolved in", value: "18 minutes" },
-    { label: "Incidents", value: "4" },
-  ],
   rightColumn: ["Episode Details", "Episode Roles"],
   detailsCard: "Episode Details",
   detailLabels: [
     "Episode Number",
-    "Current State",
-    "Episode Severity",
     "Incident Count",
     "Grouping Rule",
     "On-Call Policies",
@@ -516,31 +518,39 @@ const ALERT_EPISODE_PAGE: EventPage = {
     "Alert Count",
     "Refund callback queue backlog above 500",
   ],
-  state: "Resolved",
   severity: "High",
   duration: `Lasted ${withUnit(36, "minutes")}`,
+  states: [
+    {
+      name: "Created",
+      standing: "reached",
+      time: "Sep 14, 5:40 PM UTC",
+      mover: "Automatically",
+    },
+    {
+      name: "Acknowledged",
+      standing: "reached",
+      time: "5:55 PM",
+      mover: "Alex Kim",
+      notes: [`${withUnit(15, "minutes")} after it was created`],
+    },
+    {
+      name: "Resolved",
+      standing: "current",
+      time: "6:16 PM",
+      mover: "Alex Kim",
+      notes: [`${withUnit(36, "minutes")} after it was created`],
+    },
+  ],
   facts: [
     { label: "Owners", value: "Payments" },
     { label: "Grouping", value: "Payments webhook alerts" },
     { label: "Last alert added", value: `${withUnit(14, "minutes")} ago` },
   ],
-  statBar: "Episode timing",
-  stats: [
-    {
-      label: "Created",
-      value: "Sep 14, 5:40 PM UTC",
-      description: "Automatically",
-    },
-    { label: "Acknowledged in", value: "15 minutes" },
-    { label: "Resolved in", value: "36 minutes" },
-    { label: "Alerts", value: "5" },
-  ],
   rightColumn: ["Episode Details"],
   detailsCard: "Episode Details",
   detailLabels: [
     "Episode Number",
-    "Current State",
-    "Episode Severity",
     "Alert Count",
     "Grouping Rule",
     "On-Call Policies",
@@ -1113,9 +1123,17 @@ function hero(page: Page): Locator {
   return page.getByTestId("event-header");
 }
 
-// The number and the pills: state, severity, Private.
+// How severe it is, whether it is private, and how long it has gone on.
 function heroChips(page: Page): Locator {
   return hero(page).getByTestId("event-header-chips");
+}
+
+// The state a record is in, as its strip of states names it.
+function currentState(page: Page): Locator {
+  return hero(page)
+    .getByTestId("event-state-track")
+    .locator("[aria-current='step']")
+    .getByTestId("event-state-track-name");
 }
 
 /*
@@ -1264,98 +1282,151 @@ async function definitionPairs(scope: Locator): Promise<Array<LabelledValue>> {
     });
 }
 
+// The header's strip: the record's way through the project's states.
+function stateStrip(page: Page): Locator {
+  return hero(page).getByTestId("event-state-track");
+}
+
 /*
- * Each tile of a stat bar: its label, value, note (the value's second
- * reading, as large as body text) and description (the small print). A start
- * time keeps its date and its time whole with no-break spaces; it is read
- * here with plain ones, and the start tile's own tests check the spaces.
+ * Each state of the strip as it reads: its name, how the record stands to
+ * it, and what is said under it. A time keeps its parts whole with no-break
+ * spaces; it is read here with plain ones, and the strip's own tests check
+ * the spaces. An avatar's initials are no words of it.
  */
-async function statCells(page: Page, name: string): Promise<Array<StatCell>> {
-  return page
-    .getByRole("group", { name, exact: true })
-    .locator(":scope > div")
-    .evaluateAll((cells: Array<Element>): Array<StatCell> => {
+async function stripStates(page: Page): Promise<Array<StripState>> {
+  return stateStrip(page)
+    .getByRole("listitem")
+    .evaluateAll((steps: Array<Element>): Array<StripState> => {
       const noBreakSpace: string = String.fromCharCode(0xa0);
-      const text: (element: Element | undefined) => string = (
-        element: Element | undefined,
+      const read: (element: Element | null) => string = (
+        element: Element | null,
       ): string => {
-        return (element?.textContent || "")
-          .split(noBreakSpace)
-          .join(" ")
-          .trim();
+        const copy: Element | undefined = element?.cloneNode(true) as
+          | Element
+          | undefined;
+        for (const hidden of copy?.querySelectorAll("[aria-hidden='true']") ||
+          []) {
+          hidden.remove();
+        }
+        return (copy?.textContent || "").trim();
       };
-      return cells.map((cell: Element): StatCell => {
-        const lines: Array<Element> = Array.from(cell.children);
-        const result: StatCell = {
-          label: text(lines[0]),
-          value: text(lines[1]),
+
+      return steps.map((step: Element): StripState => {
+        const part: (name: string) => Array<Element> = (
+          name: string,
+        ): Array<Element> => {
+          return Array.from(
+            step.querySelectorAll(`[data-testid='event-state-track-${name}']`),
+          );
         };
-        for (const line of lines.slice(2)) {
-          if (line.classList.contains("text-xs")) {
-            result.description = text(line);
-          } else {
-            result.note = text(line);
-          }
+        const result: StripState = {
+          name: read(part("name")[0] || null),
+          standing: step.getAttribute(
+            "data-standing",
+          ) as StripState["standing"],
+        };
+        const time: string = read(step.querySelector("time"));
+        if (time) {
+          result.time = time.split(noBreakSpace).join(" ");
+        }
+        const mover: string = read(part("mover")[0] || null);
+        if (mover) {
+          result.mover = mover;
+        }
+        const notes: Array<string> = part("note").map(read);
+        if (notes.length > 0) {
+          result.notes = notes;
         }
         return result;
       });
     });
 }
 
+// The strip's line where the record has gone, and where it has not (gray-400, gray-200).
+const LINE_WALKED: string = "rgb(156, 163, 175)";
+const LINE_AHEAD: string = "rgb(229, 231, 235)";
+// A dot with nothing in it: a state still to come, or one that was skipped.
+const HOLLOW: string = "rgb(255, 255, 255)";
+
+// A state's dot, the line from it to the next, and how bold its name is.
+interface StripStepLook {
+  dot: string;
+  line: string | null;
+  weight: string;
+}
+
+async function stripLooks(page: Page): Promise<Array<StripStepLook>> {
+  return stateStrip(page)
+    .getByRole("listitem")
+    .evaluateAll((steps: Array<Element>): Array<StripStepLook> => {
+      return steps.map((step: Element): StripStepLook => {
+        const dot: Element = step.querySelector(
+          "[data-testid='event-state-track-dot']",
+        )!;
+        const line: Element | null = dot.nextElementSibling;
+        return {
+          dot: getComputedStyle(dot).backgroundColor,
+          line: line ? getComputedStyle(line).backgroundColor : null,
+          weight: getComputedStyle(
+            step.querySelector("[data-testid='event-state-track-name']")!,
+          ).fontWeight,
+        };
+      });
+    });
+}
+
 /*
- * The header's facts as they read, after how long (heroDuration reads that
- * one): a fact that names people - the Incident Commander, the owners -
- * lists their names, without the avatars' initials; one that names things -
- * monitors, an episode, status pages, one under another - lists them, then
- * how many more.
+ * The header's facts as they read: a fact that names people - the Incident
+ * Commander, the owners - lists their names, without the avatars' initials;
+ * one that names things - an episode, status pages, one under another -
+ * lists them, then how many more; and any other is its words.
  */
 async function heroFacts(header: Locator): Promise<Array<LabelledValue>> {
   return header
     .locator("dl > div")
     .evaluateAll((rows: Array<Element>): Array<LabelledValue> => {
-      return rows
-        .filter((row: Element): boolean => {
-          return !row.querySelector("[data-testid='event-header-duration']");
-        })
-        .map((row: Element): LabelledValue => {
-          const value: Element | null = row.querySelector("dd");
-          const names: Array<string> = Array.from(
-            value?.querySelectorAll("[data-testid='event-person-name']") || [],
-          ).map((name: Element): string => {
-            return (name.textContent || "").trim();
-          });
-          const list: Element | null =
-            value?.querySelector("[data-testid$='-links']") || null;
-          const listed: Array<string> = list
-            ? Array.from(list.children).map((child: Element): string => {
-                return (child.textContent || "").trim();
-              })
-            : [];
-          const more: Array<string> = listed.filter((text: string): boolean => {
-            return text.startsWith("+");
-          });
-          const things: string = listed
-            .filter((text: string): boolean => {
-              return !text.startsWith("+");
-            })
-            .join(", ");
-          return {
-            label: (row.querySelector("dt")?.textContent || "").trim(),
-            value:
-              names.length > 0
-                ? names.join(", ")
-                : list && listed.length > 0
-                  ? [things, ...more].join(" ")
-                  : (value?.textContent || "").trim(),
-          };
+      return rows.map((row: Element): LabelledValue => {
+        const value: HTMLElement | null = row.querySelector("dd");
+        const names: Array<string> = Array.from(
+          value?.querySelectorAll("[data-testid='event-person-name']") || [],
+        ).map((name: Element): string => {
+          return (name.textContent || "").trim();
         });
+        const list: Element | null =
+          value?.querySelector("[data-testid$='-links']") || null;
+        const listed: Array<string> = list
+          ? Array.from(list.children).map((child: Element): string => {
+              return (child.textContent || "").trim();
+            })
+          : [];
+        const more: Array<string> = listed.filter((text: string): boolean => {
+          return text.startsWith("+");
+        });
+        const things: string = listed
+          .filter((text: string): boolean => {
+            return !text.startsWith("+");
+          })
+          .join(", ");
+        return {
+          label: (row.querySelector("dt")?.textContent || "").trim(),
+          value:
+            names.length > 0
+              ? names.join(", ")
+              : list && listed.length > 0
+                ? [things, ...more].join(" ")
+                : // Lines run on; a number stays held to its unit (#8779).
+                  (value?.innerText || "")
+                    .split(/[ \t\r\n]+/)
+                    .join(" ")
+                    .trim(),
+        };
+      });
     });
 }
 
 /*
- * How long, as the header's first fact says it: its label over the
- * duration, read as "Lasted 11 minutes". The label is drawn in capitals, so
- * its words are read as written (textContent), not as drawn.
+ * How long, as the header's top row says it beside the severity: its words
+ * and the duration after them, read as "Lasted 11 minutes".
  */
 async function heroDuration(header: Locator): Promise<string> {
   const duration: Locator = header.getByTestId("event-header-duration");
@@ -1364,12 +1435,11 @@ async function heroDuration(header: Locator): Promise<string> {
     return "";
   }
 
-  return duration.evaluate((value: Element): string => {
-    const fact: Element | null = value.closest("dl > div");
-    const label: string = (fact?.querySelector("dt")?.textContent || "").trim();
-
-    return `${label} ${(value.textContent || "").trim()}`;
-  });
+  return (await duration.locator(":scope > span").allTextContents())
+    .map((words: string): string => {
+      return words.trim();
+    })
+    .join(" ");
 }
 
 async function expectHeroDuration(
@@ -1718,10 +1788,6 @@ test.describe("AI investigation report", () => {
     await expect(page.getByRole("heading", { level: 1 })).toHaveText(
       "#1029 Checkout requests timing out on orders-db",
     );
-    await expect(hero(page).getByRole("heading", { level: 2 })).toHaveText(
-      "Checkout requests timing out on orders-db",
-    );
-    await expect(hero(page)).toContainText("#1029");
     await expectHeroDuration(hero(page), `Lasted ${withUnit(51, "minutes")}`);
     await expect(
       page.getByText("Checkout requests timing out on orders-db").first(),
@@ -1921,7 +1987,7 @@ test.describe("AI investigation report", () => {
 
     const header: Locator = hero(page);
     const heading: Locator = header.getByRole("heading", {
-      level: 3,
+      level: 2,
       name: "AI root cause analysis",
     });
     const viewReport: Locator = header.getByRole("button", {
@@ -1959,7 +2025,7 @@ test.describe("AI investigation report", () => {
 
     const header: Locator = hero(page);
     const heading: Locator = header.getByRole("heading", {
-      level: 3,
+      level: 2,
       name: "AI root cause analysis",
     });
     const tldr: Locator = header.getByText(INCIDENT_LONG_TLDR, {
@@ -2157,7 +2223,7 @@ test.describe("AI investigation report", () => {
 
     const header: Locator = hero(page);
     const heading: Locator = header.getByRole("heading", {
-      level: 3,
+      level: 2,
       name: "AI root cause analysis",
     });
     const badge: Locator = header.getByText("Confirmed by a responder", {
@@ -2220,7 +2286,7 @@ test.describe("AI investigation report", () => {
 
     const header: Locator = hero(page);
     const heading: Locator = header.getByRole("heading", {
-      level: 3,
+      level: 2,
       name: "AI root cause analysis",
     });
     const badge: Locator = header.getByText("Rejected by a responder", {
@@ -2254,7 +2320,7 @@ test.describe("AI investigation report", () => {
 
     const header: Locator = hero(page);
     const heading: Locator = header.getByRole("heading", {
-      level: 3,
+      level: 2,
       name: "AI root cause analysis",
     });
     const badge: Locator = header.getByText("Rejected by a responder", {
@@ -2467,7 +2533,6 @@ test.describe("AI investigation report", () => {
     // An alert reference opens the alert.
     await reference.click();
     await expect(page).toHaveURL(new RegExp(`${alertPath(298)}$`));
-    await expect(hero(page)).toContainText("#298");
     await expect(page.getByRole("heading", { level: 1 })).toHaveText(
       "#298 Payment webhook 5xx rate above 5%",
     );
@@ -2783,7 +2848,11 @@ const INCIDENT_EVIDENCE: ReadonlyArray<EvidenceCase> = [
       { label: "Took", value: withUnit(412, "ms") },
       { label: "Tool", value: "search_incidents" },
     ],
-    openIn: { name: "Open in Incidents", href: `${DASHBOARD}/incidents` },
+    // The whole list: no filter its reader last set there narrows it.
+    openIn: {
+      name: "Open in Incidents",
+      href: `${DASHBOARD}/incidents?filters=none`,
+    },
     isPinned: false,
     expectRows: async (details: Locator): Promise<void> => {
       await expect(details).toContainText('Incident search "checkout latency"');
@@ -3144,7 +3213,9 @@ test.describe("evidence checked", () => {
       })
       .click();
     await expect(page).toHaveURL(new RegExp(`${incidentPath(1017)}$`));
-    await expect(hero(page)).toContainText("#1017");
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+      "#1017 Checkout API p95 latency above 2s",
+    );
     await expectHeroDuration(hero(page), `Lasted ${withUnit(38, "minutes")}`);
   });
 
@@ -3210,7 +3281,7 @@ test.describe("evidence checked", () => {
     ).toBeVisible();
     await expect(
       alerts.getByRole("link", { name: "Open in Alerts" }),
-    ).toHaveAttribute("href", `${DASHBOARD}/alerts`);
+    ).toHaveAttribute("href", `${DASHBOARD}/alerts?filters=none`);
 
     const exceptions: Locator = await expandEvidence(page, "C8");
     await expectRowsLoaded(exceptions);
@@ -8311,17 +8382,16 @@ test.describe("the AI card as one line when AI was off for the record (?ai=off-*
 
 async function expectHero(page: Page, eventPage: EventPage): Promise<void> {
   const header: Locator = hero(page);
-  await expect(header.getByRole("heading", { level: 2 })).toHaveText(
-    eventPage.title,
-  );
-  await expect(header.getByTitle("Number", { exact: true })).toHaveText(
-    eventPage.identifier,
-  );
-  await expectRenderedText(heroChips(page), eventPage.state);
+  // Which record it is, the page's own heading says; the header never again.
+  await expect(header.getByText(eventPage.title)).toHaveCount(0);
+  await expect(header.getByText(eventPage.identifier)).toHaveCount(0);
   if (eventPage.severity) {
     await expectRenderedText(heroChips(page), eventPage.severity);
   }
   await expectHeroDuration(header, eventPage.duration);
+  expect(await stripStates(page)).toEqual(eventPage.states);
+  // The state it is in is the strip's to say, on a header this wide.
+  await expect(header.getByTestId("event-header-state")).toBeHidden();
   expect(await heroFacts(header)).toEqual(eventPage.facts);
 }
 
@@ -8460,7 +8530,7 @@ async function expectRightColumn(
 
 test.describe("incident and alert overview", () => {
   for (const eventPage of [INCIDENT_PAGE, ALERT_PAGE]) {
-    test(`${eventPage.name} hero shows identifier, title, state, severity and facts`, async ({
+    test(`${eventPage.name} hero shows its severity, how long, its way through the states and its facts`, async ({
       page,
     }: {
       page: Page;
@@ -8487,35 +8557,39 @@ test.describe("incident and alert overview", () => {
           page.locator(`#${DECLARE_INCIDENT_BUTTON_ID}`),
         ).toHaveCount(0);
       }
-      // The state track under the title.
-      await expectRenderedText(
-        hero(page).getByTestId("event-state-track"),
-        "Created Acknowledged Resolved",
+      // The strip under the top row, and the facts under it.
+      await expectAbove(
+        heroChips(page),
+        stateStrip(page),
+        "the top row before the strip",
+      );
+      await expectAbove(
+        stateStrip(page),
+        hero(page).getByTestId("event-status-facts"),
+        "the strip before the facts",
       );
       await expectNoErrorStates(page);
     });
 
-    test(`${eventPage.name} stat bar sits under the hero with response times`, async ({
+    test(`${eventPage.name} hero stands right over what the tab shows, with no card of times between`, async ({
       page,
     }: {
       page: Page;
     }) => {
       await openReady(page, eventPage);
-      expect(await statCells(page, eventPage.statBar)).toEqual(eventPage.stats);
-      const statBar: Locator = page.getByRole("group", {
-        name: eventPage.statBar,
-      });
-      await expectAbove(hero(page), statBar, "hero before stat bar");
       await expectAbove(
-        statBar,
+        hero(page),
         whatHappenedCard(page),
-        "stat bar before What happened",
+        "hero before What happened",
       );
+      await expect(
+        page.getByRole("group", { name: /times|timing/i }),
+      ).toHaveCount(0);
       await selectOverviewTab(page, "Telemetry & AI");
       await expectAbove(
-        statBar,
+        hero(page),
         investigationCard(page),
-        "stat bar before the AI card",
+        "hero before the AI card",
       );
     });
 
@@ -8606,43 +8680,79 @@ test.describe("incident and alert overview", () => {
     );
   });
 
-  test("incident links in the hero facts open the monitors", async ({
-    page,
-  }: {
-    page: Page;
-  }) => {
-    await openReady(page, INCIDENT_PAGE);
-    const facts: Locator = hero(page).getByTestId("event-status-facts");
-    await expect(
-      facts.getByRole("link", { name: "Checkout API p95 latency" }),
-    ).toHaveAttribute("href", `${DASHBOARD}/monitors/${uuid("70000000", 1)}`);
-    await expect(
-      facts.getByRole("link", { name: "Orders DB connection pool" }),
-    ).toHaveAttribute("href", `${DASHBOARD}/monitors/${uuid("70000000", 2)}`);
-    await expect(
-      card(page, "Incident Roles").getByText("Maya Chen").first(),
-    ).toBeVisible();
-  });
+  /*
+   * Which monitors it is about is said once (#22021): by Affected Resources,
+   * at the top of the column beside the feed. A window with no room for that
+   * column has it under the whole feed, and the header names them there.
+   */
+  for (const { eventPage, label, monitors } of [
+    {
+      eventPage: INCIDENT_PAGE,
+      label: "Monitors",
+      monitors: [
+        { name: "Checkout API p95 latency", id: uuid("70000000", 1) },
+        { name: "Orders DB connection pool", id: uuid("70000000", 2) },
+      ],
+    },
+    {
+      eventPage: ALERT_PAGE,
+      label: "Monitor",
+      monitors: [
+        { name: "Payment webhook error rate", id: uuid("70000000", 3) },
+      ],
+    },
+  ]) {
+    test(`${eventPage.name} names what it is about once: beside the feed, or in the header of a window with one column`, async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      await openReady(page, eventPage);
+      const inTheHeader: Locator = hero(page).getByTestId("event-status-facts");
+      const inTheColumn: Locator = card(page, "Affected Resources");
 
-  test("alert hero links its monitor and episode", async ({
-    page,
-  }: {
-    page: Page;
-  }) => {
-    await openReady(page, ALERT_PAGE);
-    const facts: Locator = hero(page).getByTestId("event-status-facts");
-    await expect(
-      facts.getByRole("link", { name: "Payment webhook error rate" }),
-    ).toHaveAttribute("href", `${DASHBOARD}/monitors/${uuid("70000000", 3)}`);
-    const episode: Locator = facts.getByRole("link", {
-      name: "Payment webhook failures — Sep 14",
+      for (const monitor of monitors) {
+        await expect(
+          inTheHeader.getByRole("link", { name: monitor.name }),
+        ).toHaveCount(0);
+        await expect(
+          inTheColumn.getByRole("link", { name: monitor.name }),
+        ).toHaveAttribute("href", `${DASHBOARD}/monitors/${monitor.id}`);
+      }
+
+      await page.setViewportSize({ width: 1279, height: 900 });
+      for (const monitor of monitors) {
+        await expect(
+          inTheHeader.getByRole("link", { name: monitor.name }),
+        ).toHaveAttribute("href", `${DASHBOARD}/monitors/${monitor.id}`);
+      }
+      expect(await heroFacts(hero(page))).toContainEqual({
+        label,
+        value: monitors
+          .map((monitor: { name: string }): string => {
+            return monitor.name;
+          })
+          .join(", "),
+      });
+      // The column really is under the feed there.
+      await expectAbove(
+        card(page, eventPage.feed),
+        inTheColumn,
+        "the feed before Affected Resources",
+      );
     });
+  }
+
+  test("alert hero links its episode", async ({ page }: { page: Page }) => {
+    await openReady(page, ALERT_PAGE);
+    const episode: Locator = hero(page)
+      .getByTestId("event-status-facts")
+      .getByRole("link", { name: "Payment webhook failures — Sep 14" });
     await expect(episode).toHaveAttribute("href", ALERT_EPISODE_PATH);
     await episode.click();
     await expect(page.getByRole("heading", { level: 1 })).toHaveText(
       ALERT_EPISODE_PAGE.pageTitle,
     );
-    await expect(hero(page)).toContainText("#7");
   });
 
   test("?state=ongoing: Resolve from the hero refreshes the incident in place", async ({
@@ -8657,16 +8767,16 @@ test.describe("incident and alert overview", () => {
       "Resolve",
       "Post Update",
     ]);
-    await expectRenderedText(heroChips(page), "Acknowledged SEV-2");
+    await expectRenderedText(heroChips(page), "SEV-2");
     await expectHeroDuration(
       hero(page),
       `Ongoing for ${withUnit(19, "minutes")}`,
     );
-    // How long it has run is the header's, beside its state.
-    expect(await statCells(page, INCIDENT_PAGE.statBar)).toEqual([
-      INCIDENT_PAGE.stats[0],
-      INCIDENT_PAGE.stats[1],
-      { label: "Resolved in", value: "Not yet resolved" },
+    // The state ahead of it is a name, and nothing is said of it yet.
+    expect(await stripStates(page)).toEqual([
+      INCIDENT_PAGE.states[0],
+      { ...INCIDENT_PAGE.states[1], standing: "current" },
+      { name: "Resolved", standing: "upcoming" },
     ]);
 
     const incidentReadsBefore: number = (await fixture(page)).getItemRequests
@@ -8703,8 +8813,17 @@ test.describe("incident and alert overview", () => {
     await expect(dialog).toHaveCount(0);
 
     await expect(actions.getByRole("button")).toHaveText(["Post Update"]);
-    await expectRenderedText(heroChips(page), "Resolved SEV-2");
     await expectHeroDuration(hero(page), `Lasted ${withUnit(19, "minutes")}`);
+    // The strip has gone on with it.
+    expect(
+      (await stripStates(page)).map((state: StripState): string => {
+        return `${state.name}: ${state.standing}`;
+      }),
+    ).toEqual([
+      "Created: reached",
+      "Acknowledged: reached",
+      "Resolved: current",
+    ]);
     await expect
       .poll(async (): Promise<number> => {
         return (await fixture(page)).getItemRequests.length;
@@ -8744,10 +8863,10 @@ test.describe("incident and alert overview", () => {
       DECLARE_INCIDENT,
       "Add Note",
     ]);
-    expect(await statCells(page, ALERT_PAGE.statBar)).toEqual([
-      ALERT_PAGE.stats[0],
-      { label: "Acknowledged in", value: "Not yet acknowledged" },
-      { label: "Resolved in", value: "Not yet resolved" },
+    expect(await stripStates(page)).toEqual([
+      { ...ALERT_PAGE.states[0], standing: "current" },
+      { name: "Acknowledged", standing: "upcoming" },
+      { name: "Resolved", standing: "upcoming" },
     ]);
 
     await watchForSkeleton(page);
@@ -8768,7 +8887,8 @@ test.describe("incident and alert overview", () => {
       DECLARE_INCIDENT,
       "Add Note",
     ]);
-    await expectRenderedText(heroChips(page), "Acknowledged High");
+    await expectRenderedText(heroChips(page), "High");
+    await expect(currentState(page)).toHaveText("Acknowledged");
     await expectHeroDuration(
       hero(page),
       `Ongoing for ${withUnit(14, "minutes")}`,
@@ -8890,7 +9010,8 @@ test.describe("incident and alert overview", () => {
       modelName: "Incident",
       id: INCIDENT_ID,
     });
-    await expect(hero(page)).toContainText(INCIDENT_PAGE.title);
+    // The page stands as it did.
+    await expect(currentState(page)).toHaveText("Resolved");
   });
 
   test("Retry with every status page ticked resends to all pages, through the server's request", async ({
@@ -8987,9 +9108,9 @@ test.describe("incident and alert overview", () => {
 
 // The hero actions' Tailwind colours (EventStatusPanel).
 const PRIMARY_ACTION_BACKGROUND: string = "rgb(79, 70, 229)"; // indigo-600
-const NEUTRAL_ACTION_BACKGROUND: string = "rgb(255, 255, 255)"; // white
-const NEUTRAL_ACTION_BORDER: string = "rgb(209, 213, 219)"; // gray-300
-const NEUTRAL_ACTION_TEXT: string = "rgb(55, 65, 81)"; // gray-700
+// What does not move the record: no fill of its own, and gray words.
+const QUIET_BACKGROUND: string = "rgba(0, 0, 0, 0)";
+const QUIET_ACTION_TEXT: string = "rgb(75, 85, 99)"; // gray-600
 // focus-visible:ring-indigo-500, drawn as a box-shadow.
 const FOCUS_RING: RegExp = /rgb\(99, 102, 241\) 0px 0px 0px 4px/;
 
@@ -9030,8 +9151,8 @@ const ALERT_HERO_STATES: ReadonlyArray<AlertHeroState> = [
   RESOLVED_ALERT,
 ];
 
-// Phone, tablet beside the side menu, small laptop, laptop.
-const HERO_WIDTHS: ReadonlyArray<number> = [390, 768, 1024, 1280];
+// Phone, tablet beside the side menu, small laptop, laptop, desktop.
+const HERO_WIDTHS: ReadonlyArray<number> = [390, 768, 1024, 1280, 1440];
 
 function declareIncidentButton(page: Page): Locator {
   return heroActions(page).locator(`#${DECLARE_INCIDENT_BUTTON_ID}`);
@@ -9145,7 +9266,7 @@ async function expectDeclaringFromAlert(page: Page): Promise<void> {
 
 test.describe("declare an incident from the alert hero", () => {
   for (const alertState of ALERT_HERO_STATES) {
-    test(`${alertState.name} alert: Declare Incident follows the state actions as an outline button and opens the create page`, async ({
+    test(`${alertState.name} alert: Declare Incident follows the state actions, quieter than they are, and opens the create page`, async ({
       page,
     }: {
       page: Page;
@@ -9173,17 +9294,23 @@ test.describe("declare an incident from the alert hero", () => {
       // Allowed: a plain button, with no disabled-reason wrapper around it.
       await expect(declareIncidentWrapper(page)).toHaveCount(0);
 
-      // Neutral outline, the same size as the state actions.
-      await expect(declare).toHaveCSS(
-        "background-color",
-        NEUTRAL_ACTION_BACKGROUND,
-      );
-      await expect(declare).toHaveCSS(
-        "border-top-color",
-        NEUTRAL_ACTION_BORDER,
-      );
-      await expect(declare).toHaveCSS("color", NEUTRAL_ACTION_TEXT);
-      await expect(declare).toHaveCSS("height", "36px");
+      /*
+       * Only what moves the alert is a button (#22021): what else a reader
+       * can do is words after an icon, with no fill and no border, as tall
+       * to press as the buttons before it.
+       */
+      for (const quiet of [declare, heroActionButton(page, "Add Note")]) {
+        await expect(quiet).toHaveCSS("background-color", QUIET_BACKGROUND);
+        await expect(quiet).toHaveCSS("border-top-width", "0px");
+        await expect(quiet).toHaveCSS("color", QUIET_ACTION_TEXT);
+        await expect(quiet).toHaveCSS("height", "36px");
+      }
+      for (const label of alertState.stateActions) {
+        await expect(heroActionButton(page, label)).toHaveCSS(
+          "border-top-width",
+          "1px",
+        );
+      }
 
       // The state action stays the only primary (indigo) button.
       const backgrounds: Array<string> = await actions
@@ -9325,10 +9452,7 @@ test.describe("declare an incident from the alert hero", () => {
     await expect(declare).toHaveAttribute("aria-disabled", "true");
     expect(await declare.getAttribute("title")).toBeNull();
     await expect(declare).toHaveCSS("opacity", "0.5");
-    await expect(declare).toHaveCSS(
-      "background-color",
-      NEUTRAL_ACTION_BACKGROUND,
-    );
+    await expect(declare).toHaveCSS("background-color", QUIET_BACKGROUND);
     await expect(wrapper).toHaveAttribute("tabindex", "0");
     await expect(wrapper.locator(`#${DECLARE_INCIDENT_BUTTON_ID}`)).toHaveCount(
       1,
@@ -9384,8 +9508,8 @@ test.describe("declare an incident from the alert hero", () => {
     await expect(
       hero(page).getByTestId("event-header-split-button"),
     ).toHaveCount(0);
-    await expect(heroTitle(page)).toHaveText(ALERT_PAGE.title);
-    await expectRenderedText(heroChips(page), "Created High");
+    await expectRenderedText(heroChips(page), "High");
+    await expect(currentState(page)).toHaveText("Created");
     await expect(hero(page)).toHaveAttribute(
       "data-actions-beside-from",
       "never",
@@ -9413,26 +9537,28 @@ test.describe("declare an incident from the alert hero", () => {
  * The header, by its own width
  * ---------------------------------------------------------------------------
  * The header sits beside the record's side menu, so it lays itself out by
- * its own width (container queries), never the window's: the number and the
- * pills, then the title on a line of its own across the whole header - a
- * long title takes another line, never cut short or squeezed beside the
- * buttons - and the actions beside the pills from the width they need, or
- * on a row of their own under the title, at the right, below it. The header
- * works that width out from its buttons' words in the reader's language and
- * says it (data-actions-beside-from). The ⋯ (the other states) keeps the
- * top corner at every width.
+ * its own width (container queries), never the window's: how severe the
+ * record is and for how long, with the actions beside that from the width
+ * they need, or on rows of their own under it below that; then the strip of
+ * states, side by side where the longest word of each fits, or a list; then
+ * the facts. The header works the widths out from its words in the reader's
+ * language, and says the first of them (data-actions-beside-from). The
+ * record's name is the page's own heading over it, whole at every width.
  *
  * Production ships Inter (views/index.ejs), and the header's widths are
  * worked out for it; the fixture serves it the way production declares it,
  * and these tests measure once it has loaded.
  */
 
-// gap-y-2: between the pills, the title and the actions' own row.
+// gap-y-2: between the pills and the actions' own rows.
 const TOP_ROW_GAP_Y: number = 8;
 // gap-x-4: between the pills and the actions beside them.
 const TOP_ROW_GAP_X: number = 16;
 // A button's height, and so the line of pills beside the buttons (min-h-9).
 const ACTION_HEIGHT: number = 36;
+// A state button of more than one line of words: its lines, its padding, its border.
+const ACTION_LINE_HEIGHT: number = 20;
+const ACTION_LINES_PADDING: number = 10;
 const PX_PER_REM: number = 16;
 
 /*
@@ -9458,26 +9584,25 @@ function heroActionsGroup(page: Page): Locator {
   return hero(page).getByTestId("event-header-actions");
 }
 
-function heroTitle(page: Page): Locator {
-  return hero(page).getByRole("heading", { level: 2 });
+// The page's own heading: the record's number and its name, said there alone.
+function recordHeading(page: Page): Locator {
+  return page.getByRole("heading", { level: 1 });
 }
 
 interface HeroTopRowBoxes {
-  // The number and pills, the title and the actions, inside the padding.
+  // The pills with how long, and the actions, inside the padding.
   row: Box;
   chips: Box;
-  title: Box;
   actions: Box;
 }
 
 async function heroTopRowBoxes(page: Page): Promise<HeroTopRowBoxes> {
-  const [row, chips, title, actions] = (await documentBoxes(page, [
+  const [row, chips, actions] = (await documentBoxes(page, [
     heroTopRow(page),
     heroChips(page),
-    heroTitle(page),
     heroActionsGroup(page),
-  ])) as [Box, Box, Box, Box];
-  return { row, chips, title, actions };
+  ])) as [Box, Box, Box];
+  return { row, chips, actions };
 }
 
 // The width the header's container queries read: the card's, inside its border.
@@ -9506,25 +9631,19 @@ async function isHeroBeside(page: Page): Promise<boolean> {
 }
 
 /*
- * Narrower than its actions need: the pills, the title one gap under them,
- * then the actions one gap under the title, on a row as wide as the header.
+ * Narrower than its actions need: the pills, then the actions one gap under
+ * them, on rows as wide as the header.
  */
-function expectActionsUnderTitle(boxes: HeroTopRowBoxes, at: string): void {
+function expectActionsUnderPills(boxes: HeroTopRowBoxes, at: string): void {
   expect(
     Math.abs(boxes.chips.y - boxes.row.y),
     `${at}: the pills lead the header`,
   ).toBeLessThanOrEqual(1);
   expect(
     Math.abs(
-      boxes.title.y - (boxes.chips.y + boxes.chips.height) - TOP_ROW_GAP_Y,
+      boxes.actions.y - (boxes.chips.y + boxes.chips.height) - TOP_ROW_GAP_Y,
     ),
-    `${at}: the title starts one gap under the pills`,
-  ).toBeLessThanOrEqual(1);
-  expect(
-    Math.abs(
-      boxes.actions.y - (boxes.title.y + boxes.title.height) - TOP_ROW_GAP_Y,
-    ),
-    `${at}: the actions start one gap under the title`,
+    `${at}: the actions start one gap under the pills`,
   ).toBeLessThanOrEqual(1);
   expect(
     Math.abs(boxes.actions.x - boxes.row.x),
@@ -9538,8 +9657,7 @@ function expectActionsUnderTitle(boxes: HeroTopRowBoxes, at: string): void {
 
 /*
  * As wide as its actions need, or wider: the pills at the start of the
- * first line and the actions on one row at its end, level with them, and the
- * title one gap under both.
+ * first line and the actions on one row at its end, level with them.
  */
 function expectActionsBesidePills(boxes: HeroTopRowBoxes, at: string): void {
   expect(
@@ -9570,40 +9688,33 @@ function expectActionsBesidePills(boxes: HeroTopRowBoxes, at: string): void {
     Math.abs(boxes.actions.height - ACTION_HEIGHT),
     `${at}: the buttons keep one row`,
   ).toBeLessThanOrEqual(1);
-  expect(
-    Math.abs(boxes.title.y - (boxes.row.y + ACTION_HEIGHT) - TOP_ROW_GAP_Y),
-    `${at}: the title starts one gap under them`,
-  ).toBeLessThanOrEqual(1);
 }
 
 /*
- * The title is never cut short or squeezed beside the buttons: it has the
- * whole width of the header and shows whole, in as many lines as it needs.
+ * The record's name is whole in the page's heading, in as many lines as it
+ * needs: nothing under it says the name again, so nothing of it may be
+ * hidden behind an ellipsis.
  */
-async function expectTitleWhole(
-  page: Page,
-  boxes: { row: Box; title: Box },
-  at: string,
-): Promise<void> {
+async function expectRecordNameWhole(page: Page, at: string): Promise<void> {
   expect(
-    Math.abs(boxes.title.x - boxes.row.x),
-    `${at}: the title starts where the header does`,
-  ).toBeLessThanOrEqual(1);
-  expect(
-    Math.abs(boxes.title.width - boxes.row.width),
-    `${at}: the title spans the header`,
-  ).toBeLessThanOrEqual(1);
-  expect(await isOverflowing(heroTitle(page)), `${at}: the title is cut`).toBe(
-    false,
-  );
+    await isOverflowing(recordHeading(page)),
+    `${at}: the record's name is cut`,
+  ).toBe(false);
+  await expect(
+    hero(page).getByRole("heading", { level: 1 }),
+    `${at}: the header names the record again`,
+  ).toHaveCount(0);
 }
 
 interface HeroButtonLook {
   label: string;
   box: Box;
   isCut: boolean;
-  // A long state name goes on to a second line.
-  isOnTwoLines: boolean;
+  /*
+   * A long state name goes on to a second line, and on a phone to a third.
+   * None for the chevron of the other states, which has no words.
+   */
+  lineCount: number;
 }
 
 async function heroHeaderAndButtons(page: Page): Promise<{
@@ -9640,7 +9751,7 @@ async function heroHeaderAndButtons(page: Page): Promise<{
           looks: buttons.map((button: Element): HeroButtonLook => {
             const rect: DOMRect = button.getBoundingClientRect();
             const label: Element | null = button.querySelector(
-              "span.truncate, span.line-clamp-2",
+              "span.truncate, span.line-clamp-3",
             );
             const lineHeight: number = label
               ? parseFloat(window.getComputedStyle(label).lineHeight)
@@ -9660,9 +9771,9 @@ async function heroHeaderAndButtons(page: Page): Promise<{
                 ? label.scrollWidth > label.clientWidth + 1 ||
                   label.scrollHeight > label.clientHeight + 2
                 : false,
-              isOnTwoLines: label
-                ? label.clientHeight > lineHeight * 1.5
-                : false,
+              lineCount: label
+                ? Math.round(label.clientHeight / lineHeight)
+                : 0,
             };
           }),
         };
@@ -9684,37 +9795,31 @@ async function heroHeaderAndButtons(page: Page): Promise<{
 
 /*
  * Every button the header offers - the chevron of the other states too -
- * inside the card, its words whole, as tall as the others: only a name that
- * goes on to a second line makes its button, and its chevron, taller.
+ * inside the card, its words whole, and as tall as its words: 36px on one
+ * line, and only a long state name goes on to more.
  */
 async function expectHeroButtonsWhole(page: Page, at: string): Promise<void> {
   const { header, looks } = await heroHeaderAndButtons(page);
 
-  const twoLinesHigh: number | undefined = looks.find(
-    (look: HeroButtonLook): boolean => {
-      return look.isOnTwoLines;
-    },
-  )?.box.height;
-
   expect(looks.length, `${at}: buttons`).toBeGreaterThan(0);
   for (const look of looks) {
-    const isChevronOfTwoLines: boolean =
-      twoLinesHigh !== undefined && look.box.width < ACTION_HEIGHT * 1.5;
     expect({ at, button: look.label, cut: look.isCut }).toEqual({
       at,
       button: look.label,
       cut: false,
     });
-    if (look.isOnTwoLines || isChevronOfTwoLines) {
+    // The chevron is as tall as the button it is joined to.
+    if (look.lineCount > 0) {
       expect(
         look.box.height,
-        `${at}: ${look.label} is as tall as its two lines`,
-      ).toBeCloseTo(twoLinesHigh!, 0);
-    } else {
-      expect(
-        Math.abs(look.box.height - ACTION_HEIGHT),
-        `${at}: ${look.label} is 36px tall`,
-      ).toBeLessThanOrEqual(0.5);
+        `${at}: ${look.label} is as tall as its ${look.lineCount} lines`,
+      ).toBeCloseTo(
+        Math.max(
+          ACTION_HEIGHT,
+          look.lineCount * ACTION_LINE_HEIGHT + ACTION_LINES_PADDING,
+        ),
+        0,
+      );
     }
     expect(
       look.box.x,
@@ -9729,6 +9834,8 @@ async function expectHeroButtonsWhole(page: Page, at: string): Promise<void> {
       `${at}: ${look.label} ends inside the header`,
     ).toBeLessThanOrEqual(header.y + header.height);
   }
+
+  await expectSplitButtonJoined(page, at);
 }
 
 /*
@@ -9772,24 +9879,119 @@ async function expectSplitButtonJoined(page: Page, at: string): Promise<void> {
   ).toBeLessThanOrEqual(1.5);
 }
 
-/*
- * The track's current state - the name the reader most needs - is never
- * cut: its share grows to hold it ("زمان‌بندی‌شده", Scheduled, is wider
- * than a quarter of a phone's header).
- */
-async function expectCurrentStateWhole(page: Page, at: string): Promise<void> {
-  const current: Locator = hero(page)
-    .getByTestId("event-state-track")
-    .locator("li[aria-current='step'] span[title]");
+interface StripLook {
+  // The states stand side by side; otherwise each is under the one before.
+  isAcross: boolean;
+  // The top row says the state in a pill too.
+  hasPill: boolean;
+  // Names that lose a letter, or are broken inside a word.
+  broken: Array<string>;
+  // Steps that run into the next one, or out of the header.
+  misplaced: Array<string>;
+  // How far apart the dots are from one line: 0 where they are on one.
+  dotsOff: number;
+}
 
-  if ((await current.count()) === 0) {
+/*
+ * The strip of states: side by side, or a list where the header has no room
+ * for the longest word of each - never in between. Every name is whole, none
+ * is broken inside a word, the dots are on one line, and the state is said
+ * once: in the top row too only where the strip is a list under the buttons.
+ */
+async function expectStripTidy(page: Page, at: string): Promise<void> {
+  const strip: Locator = stateStrip(page);
+
+  if ((await strip.count()) === 0) {
     return;
   }
 
-  expect(
-    await isOverflowing(current),
-    `${at}: the current state's name is cut`,
-  ).toBe(false);
+  const look: StripLook = await strip.evaluate((list: Element): StripLook => {
+    const header: Element = list.closest("[data-testid='event-header']")!;
+    const edge: DOMRect = header.getBoundingClientRect();
+    const steps: Array<Element> = Array.from(list.children);
+    const boxes: Array<DOMRect> = steps.map((step: Element): DOMRect => {
+      return step.getBoundingClientRect();
+    });
+    const isAcross: boolean =
+      boxes.length > 1 && Math.abs(boxes[0]!.top - boxes[1]!.top) <= 1;
+    const isRightToLeft: boolean = getComputedStyle(list).direction === "rtl";
+    const broken: Array<string> = [];
+    const misplaced: Array<string> = [];
+
+    steps.forEach((step: Element, index: number): void => {
+      const name: HTMLElement = step.querySelector(
+        "[data-testid='event-state-track-name']",
+      )!;
+      const text: string = (name.textContent || "").trim();
+      if (name.scrollWidth > name.clientWidth + 1) {
+        broken.push(`${text}: cut`);
+      }
+      // Each word on one line: a word that is not has two boxes or more.
+      const walker: TreeWalker = document.createTreeWalker(
+        name,
+        NodeFilter.SHOW_TEXT,
+      );
+      let node: Node | null = walker.nextNode();
+      while (node) {
+        const words: string = node.textContent || "";
+        for (const word of words.matchAll(/[^\s\u00ad-]+/gu)) {
+          const range: Range = document.createRange();
+          range.setStart(node, word.index!);
+          range.setEnd(node, word.index! + word[0].length);
+          const tops: Set<number> = new Set(
+            Array.from(range.getClientRects()).map((rect: DOMRect): number => {
+              return Math.round(rect.top);
+            }),
+          );
+          if (tops.size > 1) {
+            broken.push(`${text}: broken inside "${word[0]}"`);
+          }
+        }
+        node = walker.nextNode();
+      }
+
+      const box: DOMRect = boxes[index]!;
+      const next: DOMRect | undefined = boxes[index + 1];
+      if (box.left < edge.left - 0.5 || box.right > edge.right + 0.5) {
+        misplaced.push(`${text}: out of the header`);
+      }
+      if (next) {
+        const isAfter: boolean = !isAcross
+          ? next.top >= box.bottom - 0.5 && Math.abs(next.left - box.left) <= 1
+          : isRightToLeft
+            ? next.right <= box.left + 0.5
+            : next.left >= box.right - 0.5;
+        if (!isAfter) {
+          misplaced.push(`${text}: runs into the next`);
+        }
+      }
+    });
+
+    const dots: Array<number> = steps.map((step: Element): number => {
+      const dot: DOMRect = step
+        .querySelector("[data-testid='event-state-track-dot']")!
+        .getBoundingClientRect();
+      return isAcross ? dot.top + dot.height / 2 : dot.left + dot.width / 2;
+    });
+    const pill: HTMLElement | null = header.querySelector(
+      "[data-testid='event-header-state']",
+    );
+
+    return {
+      isAcross,
+      hasPill: Boolean(pill && pill.getClientRects().length > 0),
+      broken,
+      misplaced,
+      dotsOff: Math.max(...dots) - Math.min(...dots),
+    };
+  });
+
+  expect({ at, broken: look.broken }).toEqual({ at, broken: [] });
+  expect({ at, misplaced: look.misplaced }).toEqual({ at, misplaced: [] });
+  expect(look.dotsOff, `${at}: the dots are on one line`).toBeLessThanOrEqual(
+    0.5,
+  );
+  expect({ at, pill: look.hasPill }).toEqual({ at, pill: !look.isAcross });
 }
 
 interface NoticeControlLook {
@@ -9940,9 +10142,9 @@ async function expectFactsOnTheirGrid(page: Page, at: string): Promise<void> {
 
 /*
  * The header at the width it has: its actions beside the pills from the
- * width it says they need and under the title below it, the title whole,
- * every button whole and inside the card, the chevron joined to its button,
- * the facts on their grid, and nothing wider than the page.
+ * width it says they need and under them below it, every button whole and
+ * inside the card, the chevron joined to its button, the strip of states
+ * whole, the facts on their grid, and nothing wider than the page.
  */
 async function expectHeaderAtItsWidth(page: Page, at: string): Promise<void> {
   if ((await heroActionsGroup(page).count()) > 0) {
@@ -9950,23 +10152,19 @@ async function expectHeaderAtItsWidth(page: Page, at: string): Promise<void> {
     if (await isHeroBeside(page)) {
       expectActionsBesidePills(boxes, at);
     } else {
-      expectActionsUnderTitle(boxes, at);
+      expectActionsUnderPills(boxes, at);
     }
-    await expectTitleWhole(page, boxes, at);
     await expectHeroButtonsWhole(page, at);
-    await expectSplitButtonJoined(page, at);
-  } else {
-    const [row, title] = (await documentBoxes(page, [
-      heroTopRow(page),
-      heroTitle(page),
-    ])) as [Box, Box];
-    await expectTitleWhole(page, { row, title }, at);
   }
-  await expectCurrentStateWhole(page, at);
+  await expectRecordNameWhole(page, at);
+  await expectStripTidy(page, at);
   await expectFactsOnTheirGrid(page, at);
   await expectNoticeTidy(page, at);
   await expectNoSidewaysScroll(page, { tolerance: 1 });
 }
+
+// The buttons of a header that move the record, as the cases here name them.
+const STATE_ACTIONS: ReadonlyArray<string> = ["Acknowledge", "Resolve"];
 
 interface HeroLayoutCase {
   // Test title.
@@ -10002,13 +10200,13 @@ const LONG_TITLE_ALERT_PAGE: EventPage = {
 
 /*
  * The header is 324px wide inside its border on a 390px phone, 414px beside
- * the side menu at 768px, 618px at 1024px and 874px at 1280px. With Post
- * Update / Add Note in the hero (#11674), a created alert's four buttons
- * need 58rem (928px) beside its pills, and a created alert episode's - the
- * same four since #13428, beside a shorter number - 56rem (896px), so both
- * stay under the title up to 1280px; a resolved alert's two buttons and a
- * created incident's three buttons move beside the pills once their
- * computed besideFrom fits.
+ * the side menu at 768px, 618px at 1024px, 874px at 1280px and 1034px at
+ * 1440px. A created alert's four actions, and a created alert episode's,
+ * need 60rem (960px) beside its severity and how long, so they have a row of
+ * their own up to a laptop; a resolved alert's two and a created incident's
+ * three go beside them as soon as the header is as wide as they say. On a
+ * phone's header - the tablet's beside the side menu is one - what moves the
+ * record keeps its own rows, and what does not is one row under them.
  */
 const HERO_LAYOUT_CASES: ReadonlyArray<HeroLayoutCase> = [
   {
@@ -10017,41 +10215,48 @@ const HERO_LAYOUT_CASES: ReadonlyArray<HeroLayoutCase> = [
     eventPage: ALERT_PAGE,
     query: CREATED_ALERT.query,
     labels: ALL_CREATED_ALERT_ACTIONS,
-    besideFrom: "58rem",
+    besideFrom: "60rem",
     rows: {
-      390: [["Acknowledge", "Resolve"], [DECLARE_INCIDENT], ["Add Note"]],
+      390: [
+        ["Acknowledge", "Resolve"],
+        [DECLARE_INCIDENT, "Add Note"],
+      ],
       768: [
         ["Acknowledge", "Resolve"],
         [DECLARE_INCIDENT, "Add Note"],
       ],
       1024: [ALL_CREATED_ALERT_ACTIONS],
       1280: [ALL_CREATED_ALERT_ACTIONS],
+      1440: [ALL_CREATED_ALERT_ACTIONS],
     },
-    besideAt: [],
+    besideAt: [1440],
   },
   {
     /*
      * An alert episode's header offers what an alert's does since #13428 -
      * Declare Incident escalates every alert in it into one incident - and
-     * its four buttons wrap as an alert's four do.
+     * its four actions are laid out as an alert's four are.
      */
     title: "created alert episode",
     screenshot: "alert-episode-hero-created",
     eventPage: ALERT_EPISODE_PAGE,
     query: "state=created",
     labels: ALL_CREATED_ALERT_ACTIONS,
-    // Less than the alert's 58rem: its number, #7, is shorter than #311.
-    besideFrom: "56rem",
+    besideFrom: "60rem",
     rows: {
-      390: [["Acknowledge", "Resolve"], [DECLARE_INCIDENT], ["Add Note"]],
+      390: [
+        ["Acknowledge", "Resolve"],
+        [DECLARE_INCIDENT, "Add Note"],
+      ],
       768: [
         ["Acknowledge", "Resolve"],
         [DECLARE_INCIDENT, "Add Note"],
       ],
       1024: [ALL_CREATED_ALERT_ACTIONS],
       1280: [ALL_CREATED_ALERT_ACTIONS],
+      1440: [ALL_CREATED_ALERT_ACTIONS],
     },
-    besideAt: [],
+    besideAt: [1440],
   },
   {
     title: "resolved alert",
@@ -10061,12 +10266,13 @@ const HERO_LAYOUT_CASES: ReadonlyArray<HeroLayoutCase> = [
     labels: [DECLARE_INCIDENT, "Add Note"],
     besideFrom: "40rem",
     rows: {
-      390: [[DECLARE_INCIDENT], ["Add Note"]],
+      390: [[DECLARE_INCIDENT, "Add Note"]],
       768: [[DECLARE_INCIDENT, "Add Note"]],
       1024: [[DECLARE_INCIDENT, "Add Note"]],
       1280: [[DECLARE_INCIDENT, "Add Note"]],
+      1440: [[DECLARE_INCIDENT, "Add Note"]],
     },
-    besideAt: [1280],
+    besideAt: [1280, 1440],
   },
   {
     title: "created incident",
@@ -10074,23 +10280,27 @@ const HERO_LAYOUT_CASES: ReadonlyArray<HeroLayoutCase> = [
     eventPage: INCIDENT_PAGE,
     query: "state=created",
     labels: ["Acknowledge", "Resolve", "Post Update"],
-    besideFrom: "48rem",
+    besideFrom: "50rem",
     rows: {
       390: [["Acknowledge", "Resolve"], ["Post Update"]],
       768: [["Acknowledge", "Resolve"], ["Post Update"]],
       1024: [["Acknowledge", "Resolve", "Post Update"]],
       1280: [["Acknowledge", "Resolve", "Post Update"]],
+      1440: [["Acknowledge", "Resolve", "Post Update"]],
     },
-    besideAt: [1280],
+    besideAt: [1280, 1440],
   },
 ];
+
+// EventHeaderLayout's EVENT_HEADER_PHONE_WIDTH_REM: narrower is a phone's header.
+const PHONE_HEADER_WIDTH_REM: number = 36;
 
 test.describe("the header's top row, by its own width", () => {
   for (const layoutCase of HERO_LAYOUT_CASES) {
     for (const width of HERO_WIDTHS) {
       const isBeside: boolean = layoutCase.besideAt.includes(width);
       test(`${layoutCase.title} header at ${width}px: the actions sit ${
-        isBeside ? "beside the pills" : "under the title"
+        isBeside ? "beside the pills" : "under them"
       }, whole and inside the header`, async ({ page }: { page: Page }) => {
         await page.setViewportSize({ width, height: 900 });
         await openReady(page, layoutCase.eventPage, layoutCase.query);
@@ -10098,7 +10308,6 @@ test.describe("the header's top row, by its own width", () => {
 
         const labels: Array<string> = [...layoutCase.labels];
         await expect(heroActions(page).getByRole("button")).toHaveText(labels);
-        await expect(heroTitle(page)).toHaveText(layoutCase.eventPage.title);
         await expect(hero(page)).toHaveAttribute(
           "data-actions-beside-from",
           layoutCase.besideFrom,
@@ -10119,29 +10328,43 @@ test.describe("the header's top row, by its own width", () => {
           ),
         ).toEqual(labels);
 
-        // Every row ends at the end of the actions.
-        const [actions, ...rowLastBoxes] = await documentBoxes(page, [
-          heroActions(page),
-          ...rows.map((row: Array<string>): Locator => {
-            return heroActionButton(page, row[row.length - 1]!);
-          }),
-        ]);
-        for (let rowIndex: number = 0; rowIndex < rows.length; rowIndex++) {
-          const row: Array<string> = rows[rowIndex]!;
-          const last: Box = rowLastBoxes[rowIndex]!;
-          expect(
-            Math.abs(last.x + last.width - (actions!.x + actions!.width)),
-            `row "${row.join(", ")}" is right-aligned`,
-          ).toBeLessThanOrEqual(1);
-        }
+        /*
+         * Every row ends at the end of the actions, but the quiet one of a
+         * phone's header: there the first of them starts under the buttons,
+         * its icon at their edge.
+         */
+        const isPhoneHeader: boolean =
+          (await heroQueryWidth(page)) < PHONE_HEADER_WIDTH_REM * PX_PER_REM;
+        for (const row of rows) {
+          const [actions, first, last, firstIcon] = (await documentBoxes(page, [
+            heroActions(page),
+            heroActionButton(page, row[0]!),
+            heroActionButton(page, row[row.length - 1]!),
+            heroActionButton(page, row[0]!).locator("svg").first(),
+          ])) as [Box, Box, Box, Box];
+          const isOfButtons: boolean = STATE_ACTIONS.includes(row[0]!);
+          const at: string = `row "${row.join(", ")}" at ${width}px`;
 
-        if (width === 390 && rows[rows.length - 1]!.length === 1) {
-          // On a phone a button alone on its row fills it.
-          const lastBox: Box = rowLastBoxes[rows.length - 1]!;
-          expect(Math.abs(lastBox.x - actions!.x)).toBeLessThanOrEqual(1);
-          expect(Math.abs(lastBox.width - actions!.width)).toBeLessThanOrEqual(
-            1,
-          );
+          if (isPhoneHeader && !isOfButtons) {
+            expect(
+              Math.abs(firstIcon.x - actions.x),
+              `${at} starts under the buttons`,
+            ).toBeLessThanOrEqual(1);
+            continue;
+          }
+
+          expect(
+            Math.abs(last.x + last.width - (actions.x + actions.width)),
+            `${at} ends where the actions do`,
+          ).toBeLessThanOrEqual(1);
+
+          if (isPhoneHeader) {
+            // The buttons share the whole row, one alone on it all of it.
+            expect(
+              Math.abs(first.x - actions.x),
+              `${at} fills it`,
+            ).toBeLessThanOrEqual(1);
+          }
         }
 
         await page.mouse.move(0, 0);
@@ -10163,13 +10386,13 @@ test.describe("the header's top row, by its own width", () => {
     await waitForProductionFont(page);
     await expect(hero(page)).toHaveAttribute(
       "data-actions-beside-from",
-      "58rem",
+      "60rem",
     );
-    const switchAt: number = 58 * PX_PER_REM;
+    const switchAt: number = 60 * PX_PER_REM;
     // How much of the window is not the header: the side menu and the margins.
     const around: number = 1280 - (await heroQueryWidth(page));
 
-    // One pixel short: the widest header that keeps them under the title.
+    // One pixel short: the widest header that keeps them under the pills.
     await page.setViewportSize({ width: around + switchAt - 1, height: 900 });
     await expect
       .poll(async (): Promise<number> => {
@@ -10177,7 +10400,7 @@ test.describe("the header's top row, by its own width", () => {
       })
       .toBe(switchAt - 1);
     const under: HeroTopRowBoxes = await heroTopRowBoxes(page);
-    expectActionsUnderTitle(under, `${switchAt - 1}px`);
+    expectActionsUnderPills(under, `${switchAt - 1}px`);
     expect(await heroActionRows(page)).toEqual([ALL_CREATED_ALERT_ACTIONS]);
     const underHeight: number = (await documentBox(hero(page))).height;
 
@@ -10199,8 +10422,17 @@ test.describe("the header's top row, by its own width", () => {
     ).toBeLessThan(underHeight - TOP_ROW_GAP_Y);
   });
 
-  for (const width of [390, 1024, 1280]) {
-    test(`a long alert title at ${width}px reads whole across the header, in as many lines as it needs, and the actions keep their rows`, async ({
+  /*
+   * The page's heading is the one place that names the record: a long name
+   * takes the lines it needs there, and the header under it is laid out as
+   * it is for any other.
+   */
+  for (const { width, lines } of [
+    { width: 390, lines: 3 },
+    { width: 1024, lines: 1 },
+    { width: 1280, lines: 1 },
+  ]) {
+    test(`a long alert title at ${width}px reads whole over the header, in as many lines as it needs, and the actions keep their rows`, async ({
       page,
     }: {
       page: Page;
@@ -10212,29 +10444,26 @@ test.describe("the header's top row, by its own width", () => {
         `${CREATED_ALERT.query}&title=long`,
       );
       await waitForProductionFont(page);
-      await expect(heroTitle(page)).toHaveText(ALERT_LONG_TITLE);
       await expect(heroActions(page).getByRole("button")).toHaveText([
         ...ALL_CREATED_ALERT_ACTIONS,
       ]);
 
       await expectHeaderAtItsWidth(page, `${width}px`);
-      // Never truncated: no tooltip is needed to read it.
-      await expect(heroTitle(page)).not.toHaveClass(/\btruncate\b/);
-      const lineHeight: number = await heroTitle(page).evaluate(
-        (title: Element): number => {
-          return parseFloat(window.getComputedStyle(title).lineHeight);
-        },
-      );
-      const lines: number = Math.round(
-        (await documentBox(heroTitle(page))).height / lineHeight,
-      );
-      // Wider than a phone's header and a laptop's, not a desktop's.
-      expect(lines, "the title's lines").toBe(
-        width === 1280 ? 1 : width === 1024 ? 2 : 3,
-      );
+      expect(
+        await recordHeading(page).evaluate((heading: Element): number => {
+          return Math.round(
+            heading.getBoundingClientRect().height /
+              parseFloat(window.getComputedStyle(heading).lineHeight),
+          );
+        }),
+        "the heading's lines",
+      ).toBe(lines);
       expect(await heroActionRows(page)).toEqual(
         width === 390
-          ? [["Acknowledge", "Resolve"], [DECLARE_INCIDENT], ["Add Note"]]
+          ? [
+              ["Acknowledge", "Resolve"],
+              [DECLARE_INCIDENT, "Add Note"],
+            ]
           : [ALL_CREATED_ALERT_ACTIONS],
       );
       await page.mouse.move(0, 0);
@@ -10248,8 +10477,8 @@ test.describe("the header's top row, by its own width", () => {
     page: Page;
   }) => {
     /*
-     * Phone buttons grow from their own width (flex-auto) rather than
-     * splitting the row evenly, which would cut "Declare Incident" short.
+     * The quiet actions are each as wide as their words: sharing their row
+     * evenly would cut "Declare Incident" short.
      */
     await page.setViewportSize({ width: 390, height: 900 });
     await openReady(page, ALERT_PAGE, ACKNOWLEDGED_ALERT.query);
@@ -10363,7 +10592,7 @@ async function openHeader(
   } else {
     // The page's own words are another language's: wait for its records.
     await open(page, kind.eventPage.path, query);
-    await expect(heroTitle(page)).toHaveText(kind.eventPage.title, {
+    await expect(recordHeading(page)).toHaveText(kind.eventPage.pageTitle, {
       timeout: 30000,
     });
     if (kind.eventPage.whatHappened) {
@@ -10385,10 +10614,10 @@ async function openHeader(
       "Event actions",
     );
   }
-  // How long, then every fact the page names.
+  // Every fact the page names.
   await expect(
     hero(page).getByTestId("event-status-facts").locator(":scope > div"),
-  ).toHaveCount(kind.eventPage.facts.length + 1, { timeout: 30000 });
+  ).toHaveCount(kind.eventPage.facts.length, { timeout: 30000 });
   await waitForProductionFont(page);
 }
 
@@ -10575,8 +10804,8 @@ test.describe("the header, by its own width", () => {
   /*
    * Each kind of header, in each language, at five widths: whatever the
    * words, the actions are beside the pills exactly from the width the
-   * header says they need and under the title below it, never wrapped
-   * beside the pills, never cut - and every word reads.
+   * header says they need and under them below it, never wrapped beside the
+   * pills, never cut - and every word reads.
    */
   for (const kind of HEADER_KINDS) {
     for (const language of HEADER_LANGUAGES) {
@@ -10691,7 +10920,7 @@ test.describe("the header, by its own width", () => {
             const box: DOMRect = range.getBoundingClientRect();
             return box.top + box.height / 2;
           };
-          const label: Element = element.querySelector("h3")!;
+          const label: Element = element.querySelector("h2")!;
           const report: Element = Array.from(
             element.querySelectorAll("button"),
           ).find((button: Element): boolean => {
@@ -11106,7 +11335,7 @@ test.describe("the header, by its own width", () => {
    * row's label line taller for all of them, every value of the row starts
    * on one line and each label sits right above its value. On a phone
    * "INCIDENT COMMANDER" wraps, and the commander's name sat a line lower
-   * than "19 minutes" beside it.
+   * than the owners beside it.
    */
   for (const language of ["en", "de"]) {
     test(`the facts of a row start on one line even where a label wraps (${language}, 390px)`, async ({
@@ -11123,14 +11352,12 @@ test.describe("the header, by its own width", () => {
       await expect(
         commanderFact(page).getByTestId("event-person-name"),
       ).toHaveText(["Maya Chen"], { timeout: 30000 });
-      await expect(
-        hero(page).getByTestId("event-header-duration"),
-      ).toBeVisible();
+      await expect(ownersFact(page)).toBeVisible();
       await waitForProductionFont(page);
 
       const commander: Locator = commanderFact(page);
-      const [duration, tops] = (await factTextTopsInOneFrame([
-        hero(page).getByTestId("event-header-duration"),
+      const [owners, tops] = (await factTextTopsInOneFrame([
+        ownersFact(page),
         commander,
       ])) as [
         {
@@ -11149,16 +11376,16 @@ test.describe("the header, by its own width", () => {
         },
       ];
 
-      // The commander's label takes two lines; how long's, one.
-      expect(tops.labelHeight).toBeGreaterThan(duration.labelHeight + 8);
+      // The commander's label takes two lines; the owners', one.
+      expect(tops.labelHeight).toBeGreaterThan(owners.labelHeight + 8);
       // Each label right above its value, at the foot of the shared row.
       expect(
-        Math.abs(duration.labelBottom - tops.labelBottom),
+        Math.abs(owners.labelBottom - tops.labelBottom),
       ).toBeLessThanOrEqual(0.5);
       // And the values on one line.
       expect(
-        Math.abs(tops.value - duration.value),
-        "the name is level with how long",
+        Math.abs(tops.value - owners.value),
+        "the commander's name is level with the first owner's",
       ).toBeLessThanOrEqual(0.5);
       await page.mouse.move(0, 0);
       await screenshotElement(
@@ -11256,23 +11483,20 @@ test.describe("the header, by its own width", () => {
     });
   }
 
-  test("the state track is a 4px line under the states' names", async ({
+  test("the strip's line is walked as far as the record has come, and only the state it is in has a colour", async ({
     page,
   }: {
     page: Page;
   }) => {
     await page.setViewportSize({ width: 1280, height: 900 });
-    await openReady(page, INCIDENT_PAGE, "state=created");
+    await openReady(page, INCIDENT_PAGE, "state=ongoing");
 
-    const heights: Array<number> = await hero(page)
-      .getByTestId("event-state-track-segment")
-      .evaluateAll((segments: Array<Element>): Array<number> => {
-        return segments.map((segment: Element): number => {
-          return segment.getBoundingClientRect().height;
-        });
-      });
-
-    expect(heights).toEqual([4, 4, 4]);
+    // Created: left. Acknowledged: here, in its own colour. Resolved: ahead.
+    expect(await stripLooks(page)).toEqual([
+      { dot: LINE_WALKED, line: LINE_WALKED, weight: "500" },
+      { dot: "rgb(245, 158, 11)", line: LINE_AHEAD, weight: "600" },
+      { dot: HOLLOW, line: null, weight: "400" },
+    ]);
   });
 });
 
@@ -11283,7 +11507,7 @@ test.describe("the header, by its own width", () => {
  *
  * #16340: a project can put states of its own between Acknowledged and
  * Resolved. The header's main button is then the state that comes next in
- * that order - the one its track shows next - with Resolve on a button of
+ * that order - the one its strip shows next - with Resolve on a button of
  * its own beside it, and every other state under the main button's chevron.
  * It used to offer Resolve alone, one state too far, and keep the project's
  * own state in the ⋯ menu.
@@ -11453,7 +11677,7 @@ async function openNextStateCase(
   nextState: Pick<NextStateCase, "eventPage" | "query">,
 ): Promise<void> {
   await open(page, nextState.eventPage.path, nextState.query);
-  await expect(heroTitle(page)).toHaveText(nextState.eventPage.title, {
+  await expect(recordHeading(page)).toHaveText(nextState.eventPage.pageTitle, {
     timeout: 30000,
   });
   await expect(heroActions(page)).toBeVisible({ timeout: 30000 });
@@ -11561,7 +11785,7 @@ test.describe("a record's next state is its header's main button", () => {
     });
   }
 
-  test("the main button is the state its track shows next, and pressing it moves the incident there, then on to Resolve", async ({
+  test("the main button is the state its strip shows next, and pressing it moves the incident there, then on to Resolve", async ({
     page,
   }: {
     page: Page;
@@ -11591,7 +11815,7 @@ test.describe("a record's next state is its header's main button", () => {
       .click();
     await expect(dialog).toHaveCount(0);
 
-    await expectRenderedText(heroChips(page), "Stable");
+    await expect(currentState(page)).toHaveText("Stable");
     await expect
       .poll((): Promise<Array<string>> => {
         return heroButtonNames(page);
@@ -11608,7 +11832,7 @@ test.describe("a record's next state is its header's main button", () => {
   /*
    * #13775: which states a record walks down follows its labels, as they are
    * now: a label given to it on the page brings the states that are for it
-   * into the track and the buttons at once, and taking it off again takes
+   * into the strip and the buttons at once, and taking it off again takes
    * them away - all but the state the record is in, which it keeps.
    */
   test("the states for a label come and go with the record's labels, and it keeps the one it is in", async ({
@@ -11621,19 +11845,19 @@ test.describe("a record's next state is its header's main button", () => {
       eventPage: ALERT_PAGE,
       query: "states=certificates&state=ongoing",
     });
-    const track: Locator = hero(page)
-      .getByTestId("event-state-track")
-      .getByRole("listitem");
+    const names: Locator = stateStrip(page).getByTestId(
+      "event-state-track-name",
+    );
     const barsNextState: Locator = page
       .getByTestId("event-sticky-command-bar")
       .getByRole("button", { name: "Mark as CSR sent to customer" });
 
-    await expect(track).toHaveText(["Created", "Acknowledged", "Resolved"]);
+    await expect(names).toHaveText(["Created", "Acknowledged", "Resolved"]);
 
     await editAlertLabels(page, { add: "certificate" });
     await expect(barsNextState).toBeVisible();
     await scrollToHeader(page);
-    await expect(track).toHaveText([
+    await expect(names).toHaveText([
       "Created",
       "Acknowledged",
       "CSR sent to customer",
@@ -11664,11 +11888,11 @@ test.describe("a record's next state is its header's main button", () => {
       .getByRole("button", { name: "Mark as CSR sent to customer" })
       .click();
     await expect(dialog).toHaveCount(0);
-    await expectRenderedText(heroChips(page), "CSR sent to customer");
+    await expect(currentState(page)).toHaveText("CSR sent to customer");
 
     await editAlertLabels(page, { remove: "certificate" });
     await scrollToHeader(page);
-    await expect(track).toHaveText([
+    await expect(names).toHaveText([
       "Created",
       "Acknowledged",
       "CSR sent to customer",
@@ -11790,19 +12014,50 @@ test.describe("a record's next state is its header's main button", () => {
 
 interface MaintenancePhase {
   sm: string;
-  state: string;
   duration: string;
   actions: ReadonlyArray<string>;
-  starts: StatCell;
-  ends: StatCell;
+  states: ReadonlyArray<StripState>;
+  // The header's Maintenance window: when, and how long or how far it is.
+  window: string;
   readyText: string;
   overdueNotice?: string | undefined;
 }
 
+// Its way through the states, up to the one it is in.
+const maintenanceStates: (
+  ongoing?: string,
+  ended?: string,
+) => ReadonlyArray<StripState> = (
+  ongoing?: string,
+  ended?: string,
+): ReadonlyArray<StripState> => {
+  const mover: string = "Jordan Patel";
+
+  return [
+    {
+      name: "Scheduled",
+      standing: ongoing ? "reached" : "current",
+      time: "Sep 10, 9:00 AM UTC",
+      mover,
+    },
+    ongoing
+      ? {
+          name: "Ongoing",
+          standing: ended ? "reached" : "current",
+          time: ongoing,
+          mover,
+        }
+      : { name: "Ongoing", standing: "upcoming" },
+    ended
+      ? { name: "Ended", standing: "current", time: ended, mover }
+      : { name: "Ended", standing: "upcoming" },
+    { name: "Completed", standing: "upcoming" },
+  ];
+};
+
 const MAINTENANCE_PHASES: ReadonlyArray<MaintenancePhase> = [
   {
     sm: "scheduled",
-    state: "Scheduled",
     duration: `Starts in ${withUnit(2, "hours")}`,
     actions: [
       "Mark as Ongoing",
@@ -11810,55 +12065,29 @@ const MAINTENANCE_PHASES: ReadonlyArray<MaintenancePhase> = [
       "Mark as Ended",
       "Post Update",
     ],
-    starts: {
-      label: "Starts",
-      value: "Sep 14, 2026, 8:20 PM UTC",
-      description: "in 2 hours",
-    },
-    ends: {
-      label: "Ends",
-      value: "Sep 14, 2026, 9:20 PM UTC",
-      description: "in 3 hours",
-    },
+    states: maintenanceStates(),
+    window: `Sep 14, 8:20 PM – 9:20 PM UTC ${withUnit(1, "hour")}`,
     readyText: "Next reminder: Sep 14, 2026, 7:20 PM UTC",
   },
   {
     sm: "ongoing",
-    state: "Ongoing",
     duration: `In progress for ${withUnit(15, "minutes")}`,
     actions: ["Mark as Ended", "Change State", "Post Update"],
-    starts: {
-      label: "Starts",
-      value: "Sep 14, 2026, 6:05 PM UTC",
-      description: "15 minutes ago",
-    },
-    ends: {
-      label: "Ends",
-      value: "Sep 14, 2026, 7:05 PM UTC",
-      description: "in 45 minutes",
-    },
+    // A day is said again only when it is another one.
+    states: maintenanceStates("Sep 14, 6:05 PM"),
+    window: `Sep 14, 6:05 PM – 7:05 PM UTC ${withUnit(15, "min")} of ${withUnit(1, "h")} elapsed 25% · ${withUnit(45, "min")} remaining`,
     readyText: "Failover started.",
   },
   {
     sm: "ended",
-    state: "Ended",
     duration: `Completed in ${withUnit(1, "hour")}, ${withUnit(2, "minutes")}`,
     actions: ["Mark as Completed", "Post Update"],
-    starts: {
-      label: "Starts",
-      value: "Sep 14, 2026, 4:00 PM UTC",
-      description: "2 hours ago",
-    },
-    ends: {
-      label: "Ends",
-      value: "Sep 14, 2026, 5:00 PM UTC",
-      description: "1 hour ago",
-    },
+    states: maintenanceStates("Sep 14, 4:00 PM", "5:02 PM"),
+    window: `Sep 14, 4:00 PM – 5:00 PM UTC ${withUnit(1, "hour")}`,
     readyText: "Failover started.",
   },
   {
     sm: "overdue",
-    state: "Scheduled",
     duration: `Start overdue by ${withUnit(20, "minutes")}`,
     actions: [
       "Mark as Ongoing",
@@ -11866,34 +12095,18 @@ const MAINTENANCE_PHASES: ReadonlyArray<MaintenancePhase> = [
       "Mark as Ended",
       "Post Update",
     ],
-    starts: {
-      label: "Starts",
-      value: "Sep 14, 2026, 6:00 PM UTC",
-      description: "20 minutes ago",
-    },
-    ends: {
-      label: "Ends",
-      value: "Sep 14, 2026, 7:00 PM UTC",
-      description: "in 40 minutes",
-    },
+    states: maintenanceStates(),
+    window: `Sep 14, 6:00 PM – 7:00 PM UTC ${withUnit(1, "hour")}`,
     readyText: "No upcoming reminders",
     overdueNotice: "Start overdue",
   },
   {
     sm: "overrun",
-    state: "Ongoing",
     duration: `Overrunning by ${withUnit(30, "minutes")}`,
     actions: ["Mark as Ended", "Change State", "Post Update"],
-    starts: {
-      label: "Starts",
-      value: "Sep 14, 2026, 4:50 PM UTC",
-      description: "2 hours ago",
-    },
-    ends: {
-      label: "Ends",
-      value: "Sep 14, 2026, 5:50 PM UTC",
-      description: "30 minutes ago",
-    },
+    states: maintenanceStates("Sep 14, 4:50 PM"),
+    // By how much it overran stands beside the clock; the bar is full, and red.
+    window: `Sep 14, 4:50 PM – 5:50 PM UTC ${withUnit(1, "h")} ${withUnit(30, "min")} of ${withUnit(1, "h")} elapsed`,
     readyText: "Failover started.",
     overdueNotice: "Overrunning",
   },
@@ -11901,15 +12114,13 @@ const MAINTENANCE_PHASES: ReadonlyArray<MaintenancePhase> = [
 
 test.describe("alert affected resources", () => {
   /*
-   * An alert names its monitor under Resources Affected in its "created"
-   * feed item. The Affected Resources card used to hide monitors, so an
-   * alert raised on one read "No resources affected." beside that feed item.
-   * Since #13644 the card lists that monitor only when nothing else is
-   * linked (EventOverviewPages' unit tests hold an alert on a monitor alone
-   * to listing it): an alert about a service lists the service, and its
-   * header names the monitor, so the page never names it twice.
+   * The card is where the page says what an alert is about, the monitor that
+   * raised it before anything else (#22021). Until then the header named the
+   * monitor, and the card left it out when something else was linked
+   * (#13644): the one thing every alert has was not in the list of what it
+   * affects.
    */
-  test("the card lists the service the alert is about, and the header the monitor it was raised on", async ({
+  test("the card lists the monitor the alert was raised on, then the service it is about", async ({
     page,
   }: {
     page: Page;
@@ -11917,24 +12128,21 @@ test.describe("alert affected resources", () => {
     await openReady(page, ALERT_PAGE);
 
     const resources: Locator = card(page, "Affected Resources");
+    expect(await resourceHeadings(page)).toEqual(["Monitors 1", "Services 1"]);
     await expect(
-      resources.getByText("Services", { exact: true }),
+      resources.getByText("Payment webhook error rate", { exact: true }),
     ).toBeVisible();
     await expect(
       resources.getByText("payments-webhooks", { exact: true }),
     ).toBeVisible();
-    await expect(resources.getByText("Monitors", { exact: true })).toHaveCount(
-      0,
-    );
-    await expect(
-      resources.getByText("Payment webhook error rate", { exact: true }),
-    ).toHaveCount(0);
     await expect(resources.getByText("No resources affected.")).toHaveCount(0);
 
-    expect(await heroFacts(hero(page))).toContainEqual({
-      label: "Monitor",
-      value: "Payment webhook error rate",
-    });
+    // And only there: neither the header nor the details say it again.
+    for (const elsewhere of [hero(page), card(page, ALERT_PAGE.detailsCard)]) {
+      await expect(
+        elsewhere.getByText("Payment webhook error rate", { exact: true }),
+      ).toHaveCount(0);
+    }
   });
 });
 
@@ -11954,8 +12162,7 @@ test.describe("alert affected resources", () => {
 interface ResourcesCase {
   eventPage: EventPage;
   headings: ReadonlyArray<string>;
-  // Null where one section counts its own items: the card adds up no total.
-  summary: string | null;
+  summary: string;
   rows: number;
 }
 
@@ -11967,15 +12174,11 @@ const RESOURCES_CASES: ReadonlyArray<ResourcesCase> = [
     rows: 4,
   },
   {
-    /*
-     * Its service alone: the monitor that raised the alert is listed only
-     * when nothing else is linked, so an alert about one service does not
-     * name it twice (#13644).
-     */
+    // The monitor that raised it, then its service.
     eventPage: ALERT_PAGE,
-    headings: ["Services 1"],
-    summary: null,
-    rows: 1,
+    headings: ["Monitors 1", "Services 1"],
+    summary: "2 resources across 2 categories",
+    rows: 2,
   },
   {
     eventPage: SCHEDULED_MAINTENANCE_PAGE,
@@ -12126,11 +12329,7 @@ test.describe("affected resources card", () => {
         "affected-resources-summary",
       );
       expect(await resourceHeadings(page)).toEqual(resourcesCase.headings);
-      if (resourcesCase.summary === null) {
-        await expect(summary).toHaveCount(0);
-      } else {
-        await expect(summary).toHaveText(resourcesCase.summary);
-      }
+      await expect(summary).toHaveText(resourcesCase.summary);
       await expect(resourceRows(page)).toHaveCount(resourcesCase.rows);
 
       // Nothing inside the card is boxed: no shadow, border or white fill.
@@ -12155,15 +12354,8 @@ test.describe("affected resources card", () => {
         surfaceBox.x + surfaceBox.width - (gridBox.x + gridBox.width);
       expect(Math.abs(leftInset - rightInset)).toBeLessThanOrEqual(1);
 
-      /*
-       * Hovering the body washes nothing between it and the card in grey:
-       * over its total, or the one section's heading where it has none.
-       */
-      await (
-        resourcesCase.summary === null
-          ? resources.getByRole("heading", { level: 3 }).first()
-          : summary
-      ).hover();
+      // Hovering the body washes nothing between it and the card in grey.
+      await summary.hover();
       expect(
         await resourcesBody(page).evaluate(
           (element: Element): Array<string> => {
@@ -12189,12 +12381,10 @@ test.describe("affected resources card", () => {
       const sections: Locator = resourceSections(page);
       await expect(sections).toHaveCount(resourcesCase.headings.length);
       expect(await computed(sections.nth(0), "border-top-width")).toBe("0px");
-      if (resourcesCase.headings.length > 1) {
-        expect(await computed(sections.nth(1), "border-top-width")).toBe("1px");
-        expect(await computed(sections.nth(1), "border-top-color")).toBe(
-          "rgb(243, 244, 246)",
-        );
-      }
+      expect(await computed(sections.nth(1), "border-top-width")).toBe("1px");
+      expect(await computed(sections.nth(1), "border-top-color")).toBe(
+        "rgb(243, 244, 246)",
+      );
       for (const section of await sections.all()) {
         expect(await computed(section, "background-color")).toBe(
           "rgba(0, 0, 0, 0)",
@@ -12438,16 +12628,15 @@ test.describe("affected resources card", () => {
     await expect(resources.getByText("Cart API p99 latency")).toHaveCount(0);
 
     /*
-     * A name wider than the sidebar ends in an ellipsis, whole in its title.
-     * The element's own flex name span is what truncates: the row turns it
-     * into a truncating block.
+     * A name wider than the sidebar goes on to a second line, whole, and the
+     * row that holds it grows by that line and no more (#22021).
      */
     const longItem: Locator = resources.getByTitle(LONG_MONITOR_NAME);
     await expect(longItem).toBeVisible();
-    const longName: Locator = longItem.locator("span.flex");
-    expect(await isOverflowing(longName)).toBe(true);
-    expect(await computed(longName, "text-overflow")).toBe("ellipsis");
-    expect(await computed(longName, "white-space")).toBe("nowrap");
+    expect(await isOverflowing(longItem)).toBe(false);
+    const shortItem: Locator = resources.getByTitle("Checkout API p95 latency");
+    const nameLine: number = (await documentBox(shortItem)).height;
+    expect((await documentBox(longItem)).height).toBeCloseTo(nameLine * 2, 0);
 
     const hostsBefore: Box = await documentBox(
       resources.getByRole("list", { name: "Hosts 2" }),
@@ -12533,12 +12722,13 @@ test.describe("affected resources card", () => {
         cardBox!.x + cardBox!.width,
       );
     }
-    // The long name is cut with an ellipsis rather than widening the card.
-    const longName: Locator = resources
-      .getByTitle(LONG_MONITOR_NAME)
-      .locator("span.flex");
-    expect(await isOverflowing(longName)).toBe(true);
-    expect(await computed(longName, "text-overflow")).toBe("ellipsis");
+    // The long name goes on to a second line, whole, and widens nothing.
+    const longItem: Locator = resources.getByTitle(LONG_MONITOR_NAME);
+    expect(await isOverflowing(longItem)).toBe(false);
+    const nameLine: number = (
+      await documentBox(resources.getByTitle("Checkout API p95 latency"))
+    ).height;
+    expect((await documentBox(longItem)).height).toBeCloseTo(nameLine * 2, 0);
     await page.mouse.move(0, 0);
     await screenshotElement(resources, "incident-affected-resources-mobile");
   });
@@ -12689,15 +12879,12 @@ test.describe("scheduled maintenance overview", () => {
       ]);
 
       const header: Locator = hero(page);
-      await expect(header.getByRole("heading", { level: 2 })).toHaveText(
-        SCHEDULED_MAINTENANCE_PAGE.title,
-      );
-      await expect(header.getByTitle("Number", { exact: true })).toHaveText(
-        "#58",
-      );
-      await expectRenderedText(heroChips(page), phase.state);
       await expectHeroDuration(header, phase.duration);
-      expect(await heroFacts(header)).toEqual(SCHEDULED_MAINTENANCE_PAGE.facts);
+      expect(await stripStates(page)).toEqual(phase.states);
+      expect(await heroFacts(header)).toEqual([
+        { label: "Maintenance window", value: phase.window },
+        ...SCHEDULED_MAINTENANCE_PAGE.facts.slice(1),
+      ]);
 
       const actions: Locator = page.getByRole("group", {
         name: "Event actions",
@@ -12726,15 +12913,6 @@ test.describe("scheduled maintenance overview", () => {
         await expect(notice).toHaveCount(0);
       }
 
-      expect(await statCells(page, "Maintenance window")).toEqual([
-        phase.starts,
-        phase.ends,
-        {
-          label: "Duration",
-          value: "1 hour",
-          description: "Planned window · times in UTC",
-        },
-      ]);
       await expect(card(page, "Scheduled Maintenance Feed")).toBeVisible();
       await expectNoErrorStates(page);
     });
@@ -12762,11 +12940,7 @@ test.describe("scheduled maintenance overview", () => {
     const feed: Locator = card(page, "Scheduled Maintenance Feed");
     await expect(feed.getByRole("listitem")).toHaveCount(3);
     await expect(feed).toContainText("Public note");
-    await expectAbove(
-      page.getByRole("group", { name: "Maintenance window" }),
-      feed,
-      "stat bar before the feed",
-    );
+    await expectAbove(hero(page), feed, "the header before the feed");
   });
 
   test("Mark as Ongoing refreshes the event in place", async ({
@@ -12796,7 +12970,7 @@ test.describe("scheduled maintenance overview", () => {
       .click();
     await expect(dialog).toHaveCount(0);
 
-    await expectRenderedText(heroChips(page), "Ongoing");
+    await expect(currentState(page)).toHaveText("Ongoing");
     await expect
       .poll(async (): Promise<string> => {
         return heroDuration(hero(page));
@@ -12984,7 +13158,7 @@ test.describe("episode overviews", () => {
     const declareIncident: Array<string> =
       eventPage === ALERT_EPISODE_PAGE ? [DECLARE_INCIDENT] : [];
 
-    test(`${eventPage.name} hero and stat bar`, async ({
+    test(`${eventPage.name} hero: its way through the states, its actions and its facts`, async ({
       page,
     }: {
       page: Page;
@@ -12994,11 +13168,10 @@ test.describe("episode overviews", () => {
       await expect(
         page.getByRole("group", { name: "Event actions" }).getByRole("button"),
       ).toHaveText([...declareIncident, postUpdateAction]);
-      expect(await statCells(page, eventPage.statBar)).toEqual(eventPage.stats);
       await expectAbove(
         hero(page),
-        page.getByRole("group", { name: eventPage.statBar }),
-        "hero before stat bar",
+        whatHappenedCard(page),
+        "hero before What happened",
       );
     });
 
@@ -13160,10 +13333,8 @@ test.describe("episode overviews", () => {
         postUpdateAction,
       ]);
       await expect(page.locator("#episode-resolve-btn")).toBeVisible();
-      await expectRenderedText(
-        heroChips(page),
-        `Acknowledged ${eventPage.severity || ""}`,
-      );
+      await expect(currentState(page)).toHaveText("Acknowledged");
+      await expectRenderedText(heroChips(page), eventPage.severity || "");
 
       await watchForSkeleton(page);
       await actions.getByRole("button", { name: "Resolve" }).click();
@@ -13181,10 +13352,8 @@ test.describe("episode overviews", () => {
         ...declareIncident,
         postUpdateAction,
       ]);
-      await expectRenderedText(
-        heroChips(page),
-        `Resolved ${eventPage.severity || ""}`,
-      );
+      await expect(currentState(page)).toHaveText("Resolved");
+      await expectRenderedText(heroChips(page), eventPage.severity || "");
       expect(await skeletonWasSeen(page)).toBe(false);
       await expect(
         card(page, new RegExp(`^${episode.membersCard}`)).getByTestId(
@@ -13259,7 +13428,6 @@ test.describe("episode overviews", () => {
     await expect(page.getByRole("heading", { level: 1 })).toHaveText(
       "#1040 Orders DB connection pool saturated",
     );
-    await expect(hero(page)).toContainText("#1040");
   });
 });
 
@@ -13983,9 +14151,9 @@ test.describe("navigation", () => {
     await expect(page.getByRole("heading", { level: 1 })).toHaveText(
       "#1017 Checkout API p95 latency above 2s",
     );
-    await expect(hero(page).getByTitle("Number", { exact: true })).toHaveText(
-      "#1017",
-    );
+    // Said once: the card under the heading does not repeat it.
+    await expect(stateStrip(page)).toBeVisible();
+    await expect(hero(page)).not.toContainText("#1017");
     await expect(card(page, "Incident Feed")).toBeVisible();
     await expectNoErrorStates(page);
   });
@@ -14024,15 +14192,19 @@ test.describe("responsive", () => {
       await openReady(page, eventPage);
       await expect(card(page, eventPage.feed)).toBeVisible();
       await expectNoSidewaysScroll(page, { tolerance: 1 });
-      // The stat bar stacks into one column.
-      const cells: Locator = page
-        .getByRole("group", { name: eventPage.statBar })
-        .locator(":scope > div");
+      // The strip is a list there: each state under the one before it.
+      const steps: Locator = stateStrip(page).getByRole("listitem");
       const [first, second] = (await documentBoxes(page, [
-        cells.nth(0),
-        cells.nth(1),
+        steps.nth(0),
+        steps.nth(1),
       ])) as [Box, Box];
-      expect(second.y).toBeGreaterThanOrEqual(first.y + first.height);
+      expect(second.y).toBeGreaterThanOrEqual(first.y + first.height - 1);
+      // Under the buttons, so the state is said in the top row too.
+      await expect(hero(page).getByTestId("event-header-state")).toHaveText(
+        eventPage.states.find((state: StripState): boolean => {
+          return state.standing === "current";
+        })!.name,
+      );
       await screenshot(page, `${eventPage.name}-mobile`, { fullPage: false });
     });
   }
@@ -14367,11 +14539,11 @@ test.describe("measurements", () => {
       card(page, "Incident Roles"),
       "measurements before roles",
     );
-    // Out of the hero and the stat bar.
+    // Out of the header.
     await expectAbove(
-      page.getByRole("group", { name: INCIDENT_PAGE.statBar }),
+      hero(page),
       measurementsCard(page),
-      "stat bar before measurements",
+      "the header before measurements",
     );
     await expectNoErrorStates(page);
   });
@@ -14902,10 +15074,12 @@ test.describe("the feed, as a timeline", () => {
     );
     expect(await plainText(resolved)).not.toContain("✅");
 
-    // A note is hers too, her name above what she wrote.
+    // A note is hers too, said above what she wrote.
     const note: Locator = feedEntry(feed, "Rolling checkout-api back");
-    await expect(note.getByTestId("feed-entry-author")).toHaveText("Maya Chen");
-    expect(await plainText(note)).not.toContain("🔒");
+    expect(await plainText(note.getByTestId("feed-entry-lead"))).toBe(
+      "Maya Chen posted private note for this Incident #1042:",
+    );
+    expect(await plainText(note)).not.toContain("📄");
     // The rail's icon says what kind of entry it is.
     await expect(note.getByTestId("feed-entry-icon")).toBeVisible();
     await expect(note).toHaveAttribute("data-event-type", "PrivateNote");
@@ -14923,7 +15097,7 @@ test.describe("the feed, as a timeline", () => {
     const note: Locator = feedEntry(feed, "Rolling checkout-api back");
     const [time, body] = (await documentBoxes(page, [
       note.getByTestId("feed-entry-time"),
-      note.getByTestId("feed-entry-author"),
+      note.getByTestId("feed-entry-lead"),
     ])) as [Box, Box];
 
     expect(time.y + time.height).toBeLessThanOrEqual(body.y + 1);
@@ -14947,7 +15121,7 @@ test.describe("the feed, as a timeline", () => {
 
     const feed: Locator = card(page, "Incident Feed");
 
-    // Maya's note: her name above it, her words in the card.
+    // Maya's note: that she posted it above, her words in the card.
     const note: Locator = feedEntry(feed, "Rolling checkout-api back");
     const noteCard: Locator = note.getByTestId("feed-entry-body");
     await expect(noteCard).toHaveAttribute("data-note", "true");
@@ -14955,12 +15129,12 @@ test.describe("the feed, as a timeline", () => {
     await expect(noteCard).toHaveCSS("border-top-width", "1px");
     await expect(noteCard).toHaveCSS("border-top-left-radius", "8px");
     await expect(noteCard).toHaveCSS("background-color", "rgb(255, 255, 255)");
-    const [noteCardBox, authorBox] = (await documentBoxes(page, [
+    const [noteCardBox, leadBox] = (await documentBoxes(page, [
       noteCard,
-      note.getByTestId("feed-entry-author"),
+      note.getByTestId("feed-entry-lead"),
     ])) as [Box, Box];
     expect(noteCardBox.y, "the card is under her name").toBeGreaterThan(
-      authorBox.y,
+      leadBox.y,
     );
 
     // What the AI wrote is in a card too, the sentence that says so above it.
@@ -15043,7 +15217,7 @@ test.describe("the feed, as a timeline", () => {
       "Show 4 more on-call updates",
     );
     await expect(feedEntry(feed, "paged nobody")).toHaveCount(0);
-    await expect(feedEntry(feed, "Started Executing")).toHaveCount(0);
+    await expect(feedEntry(feed, "started paging")).toHaveCount(0);
 
     await showMore.focus();
     await page.keyboard.press("Enter");
@@ -15076,13 +15250,13 @@ test.describe("the feed, as a timeline", () => {
     for (const entry of run) {
       expect(entry).not.toContain("paged Sam Rivera");
     }
-    expect(run[4]).toContain("Started Executing");
+    expect(run[4]).toContain("started paging");
 
     // Show fewer ends the group, under its last entry, not after its first.
     const showFewer: Locator = feed.getByRole("button", { name: "Show fewer" });
     await expect(showFewer).toHaveCount(1);
     await expect(
-      feedEntry(feed, "Started Executing").getByRole("button", {
+      feedEntry(feed, "started paging").getByRole("button", {
         name: "Show fewer",
       }),
     ).toHaveCount(1);
@@ -15125,7 +15299,7 @@ test.describe("the feed, as a timeline", () => {
     await screenshotBetween(
       page,
       feedEntry(feed, "Sam Rivera acknowledged the page"),
-      feedEntry(feed, "Started Executing"),
+      feedEntry(feed, "started paging"),
       "incident-feed-page-under-way",
     );
 
@@ -15145,6 +15319,58 @@ test.describe("the feed, as a timeline", () => {
       "who-was-told-notification: Sent",
       "who-was-told-notification: Failed",
     ]);
+  });
+});
+
+/*
+ * ---------------------------------------------------------------------------
+ * Whom an owner notification reached
+ * ---------------------------------------------------------------------------
+ *
+ * The feed said that owners were notified, and named owners who had turned
+ * the notification off (#21996). ?feed=owners-told adds two entries to
+ * incident #1042's feed, in the server's words: one that reached Maya and
+ * nobody else, and one that reached nobody.
+ */
+test.describe("whom an owner notification reached", () => {
+  test("the feed names the owners it reached, and says why it did not reach the others", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openReady(page, INCIDENT_PAGE, "feed=owners-told");
+
+    const feed: Locator = card(page, "Incident Feed");
+    const told: Locator = feedEntry(
+      feed,
+      "Owners were notified that this incident was created.",
+    );
+    const nobody: Locator = feedEntry(
+      feed,
+      "No owners were notified that this incident is now Acknowledged, as this notification is off in their settings.",
+    );
+    await expect(told).toHaveCount(1);
+    await expect(nobody).toHaveCount(1);
+    await expect(told).not.toContainText("Jordan Patel");
+
+    await told.getByRole("button", { name: "Show owners" }).click();
+    await expect(told.getByRole("listitem")).toHaveText(["Maya Chen"]);
+    await expect(told).toContainText(
+      "Not notified again, as the on-call page reached them: Sam Rivera.",
+    );
+    await expect(told).toContainText(
+      "Not notified, as this notification is off in their settings: Alex Kim, Jordan Patel.",
+    );
+
+    await nobody.getByRole("button", { name: "Show owners" }).click();
+    await expect(nobody.getByRole("listitem")).toHaveCount(0);
+    await expect(nobody).toContainText(
+      "Not notified, as this notification is off in their settings: Alex Kim, Jordan Patel, Maya Chen, Sam Rivera.",
+    );
+    await expect(
+      nobody.getByRole("button", { name: "Hide details" }),
+    ).toHaveAttribute("aria-expanded", "true");
+    await expectNoSidewaysScroll(page, { tolerance: 1 });
   });
 });
 
@@ -15465,6 +15691,26 @@ const SLACK_CHANNEL_URL: string =
 const MATTERMOST_CHANNEL_URL: string =
   "https://chat.acme-commerce.example/acme/channels/incident-1042-checkout-latency";
 
+/*
+ * The chat products' own websites, answered here: a channel opens in a new
+ * tab, and a test of the button that opens it does not depend on another
+ * company's website, nor on a way out to the internet.
+ */
+const CHAT_WEBSITES: RegExp =
+  /^https:\/\/(?:[a-z0-9-]+\.)*(?:slack\.com|teams\.microsoft\.com|chat\.acme-commerce\.example)\//;
+
+async function answerChatWebsites(page: Page): Promise<void> {
+  await page
+    .context()
+    .route(CHAT_WEBSITES, async (route: PlaywrightRoute): Promise<void> => {
+      await route.fulfill({
+        status: 200,
+        contentType: "text/plain",
+        body: "The channel",
+      });
+    });
+}
+
 test.describe("Open in Slack / Microsoft Teams / Mattermost", () => {
   test("no channel, no button", async ({ page }: { page: Page }) => {
     await openReady(page, INCIDENT_PAGE);
@@ -15579,18 +15825,7 @@ test.describe("Open in Slack / Microsoft Teams / Mattermost", () => {
   }: {
     page: Page;
   }) => {
-    await page
-      .context()
-      .route(
-        "https://chat.acme-commerce.example/**",
-        async (route: PlaywrightRoute) => {
-          await route.fulfill({
-            status: 200,
-            contentType: "text/plain",
-            body: "Mattermost",
-          });
-        },
-      );
+    await answerChatWebsites(page);
     await openReady(page, INCIDENT_PAGE, "channels=mattermost,slack");
 
     await expect(heroActions(page).getByRole("link")).toHaveCount(0);
@@ -15632,15 +15867,16 @@ test.describe("Open in Slack / Microsoft Teams / Mattermost", () => {
   });
 
   /*
-   * Two buttons as wide as "Open in Slack" and "Open in Microsoft Teams"
-   * beside Acknowledge and Resolve left the title "Checko..." at 1280px.
-   * Channels in both products share one Open channel menu instead.
+   * "Open in Slack" and "Open in Microsoft Teams" beside Acknowledge and
+   * Resolve are more than the header's one row holds at 1280px. Channels in
+   * both products share one Open channel menu instead.
    */
-  test("channels in Slack and Teams: one Open channel that lists them all, and the title keeps its room", async ({
+  test("channels in Slack and Teams: one Open channel that lists them all, and the actions keep one row", async ({
     page,
   }: {
     page: Page;
   }) => {
+    await answerChatWebsites(page);
     await page.setViewportSize({ width: 1280, height: 1000 });
     await openReady(page, INCIDENT_PAGE, "channels=slack,teams&state=created");
 
@@ -15651,10 +15887,10 @@ test.describe("Open in Slack / Microsoft Teams / Mattermost", () => {
     });
     await expect(button).toHaveAttribute("aria-haspopup", "menu");
 
-    const title: Box = await documentBox(
-      hero(page).getByRole("heading", { level: 2 }),
-    );
-    expect(title.width).toBeGreaterThanOrEqual(250);
+    await waitForProductionFont(page);
+    expect(await heroActionRows(page)).toEqual([
+      ["Acknowledge", "Resolve", "Post Update", "Open channel"],
+    ]);
 
     await page.mouse.move(0, 0);
     await screenshotElement(hero(page), "incident-hero-open-channel");
@@ -15674,7 +15910,7 @@ test.describe("Open in Slack / Microsoft Teams / Mattermost", () => {
       })
       .click();
     const tab: Page = await opened;
-    expect(new URL(tab.url()).host).toBe("teams.microsoft.com");
+    await expect(tab).toHaveURL(/^https:\/\/teams\.microsoft\.com\//);
     await tab.close();
   });
 
@@ -15683,6 +15919,7 @@ test.describe("Open in Slack / Microsoft Teams / Mattermost", () => {
   }: {
     page: Page;
   }) => {
+    await answerChatWebsites(page);
     await openReady(page, INCIDENT_PAGE, "channels=slack,slack2");
 
     const button: Locator = heroActions(page).getByRole("button", {
@@ -15700,7 +15937,7 @@ test.describe("Open in Slack / Microsoft Teams / Mattermost", () => {
     const opened: Promise<Page> = page.context().waitForEvent("page");
     await menu.getByRole("menuitem", { name: "#sre-war-room" }).click();
     const tab: Page = await opened;
-    expect(tab.url()).toContain("C0ACME0002");
+    await expect(tab).toHaveURL(/C0ACME0002/);
     await tab.close();
   });
 
@@ -16129,7 +16366,7 @@ test.describe("Escalate", () => {
       "Resolve",
       "Post Update",
     ]);
-    await expectRenderedText(heroChips(page), "Acknowledged SEV-2");
+    await expect(currentState(page)).toHaveText("Acknowledged");
   });
 
   test("a failed request keeps the question open, with an error", async ({
@@ -19547,51 +19784,13 @@ test.describe("an incident call's transcript (?calls=)", () => {
  * ---------------------------------------------------------------------------
  * Time to acknowledge after paging
  * ---------------------------------------------------------------------------
- * "Acknowledged in" counts from when the record began. For a record
- * somebody was paged about (First Paged At), the tile keeps that number and
- * adds one short, quieter line: how long after the first page it was
- * acknowledged. Nothing changes for a record nobody was paged about.
- * ?paged=paged pages incident #1042 at 18:02 and alert #311 at 18:07, a
- * minute after each began; ?paged=never adds the measurement and pages
- * nobody (Fixture.js).
+ * How long an answer took counts from when the record began. For a record
+ * somebody was paged about (First Paged At), the strip says it once more
+ * under the state, counted from the first page. Nothing changes for a record
+ * nobody was paged about. ?paged=paged pages incident #1042 at 18:02 and
+ * alert #311 at 18:07, a minute after each began; ?paged=never adds the
+ * measurement and pages nobody (Fixture.js).
  */
-
-interface StatTileLine {
-  text: string;
-  fontSize: number;
-  color: string;
-  lines: number;
-}
-
-/*
- * "Acknowledged in" is the second tile, after when the record began
- * (Declared on an incident, Created on an alert).
- */
-const ACKNOWLEDGED_TILE: number = 1;
-
-// Each line of one tile of a stat bar: label, value, note, date.
-async function statTileLines(
-  page: Page,
-  name: string,
-  index: number,
-): Promise<Array<StatTileLine>> {
-  return page
-    .getByRole("group", { name, exact: true })
-    .locator(":scope > div")
-    .nth(index)
-    .evaluate((cell: Element): Array<StatTileLine> => {
-      return Array.from(cell.children).map((child: Element): StatTileLine => {
-        const style: CSSStyleDeclaration = getComputedStyle(child);
-        const lineHeight: number = parseFloat(style.lineHeight);
-        return {
-          text: (child.textContent || "").trim(),
-          fontSize: parseFloat(style.fontSize),
-          color: style.color,
-          lines: Math.round(child.getBoundingClientRect().height / lineHeight),
-        };
-      });
-    });
-}
 
 const AFTER_PAGING_INCIDENT_MEASUREMENTS: Array<MeasurementRow> = [
   INCIDENT_MEASUREMENTS[0]!,
@@ -19605,41 +19804,25 @@ const AFTER_PAGING_INCIDENT_MEASUREMENTS: Array<MeasurementRow> = [
 ];
 
 test.describe("time to acknowledge after paging", () => {
-  test("incident-overview: Acknowledged in keeps its number and adds the time after paging, quieter than it", async ({
+  test("incident-overview: under Acknowledged, the time after paging follows the time since it was declared", async ({
     page,
   }: {
     page: Page;
   }) => {
     await openReady(page, INCIDENT_PAGE, "paged=paged");
 
-    const lines: Array<StatTileLine> = await statTileLines(
-      page,
-      INCIDENT_PAGE.statBar,
-      ACKNOWLEDGED_TILE,
-    );
     // Read as written: each number held to its unit (#8669).
-    expect(
-      lines.map((line: StatTileLine): string => {
-        return line.text;
-      }),
-    ).toEqual([
-      "Acknowledged in",
-      withUnit(3, "minutes"),
-      `${withUnit(2, "minutes")} after paging`,
-      "Sep 14, 2026, 6:04 PM UTC",
-    ]);
-    const [, value, note, date] = lines;
-    // Smaller and lighter than the value, larger than the date: value, note, date.
-    expect(note!.fontSize).toBeLessThan(value!.fontSize);
-    expect(note!.fontSize).toBeGreaterThan(date!.fontSize);
-    expect(note!.color).not.toBe(value!.color);
-    expect(note!.lines).toBe(1);
-
-    // The other tiles are as they were.
-    const cells: Array<StatCell> = await statCells(page, INCIDENT_PAGE.statBar);
-    expect([cells[0], cells[2]]).toEqual([
-      INCIDENT_PAGE.stats[0],
-      INCIDENT_PAGE.stats[2],
+    expect(await stripStates(page)).toEqual([
+      INCIDENT_PAGE.states[0],
+      {
+        ...INCIDENT_PAGE.states[1],
+        notes: [
+          `${withUnit(3, "minutes")} after it was declared`,
+          `${withUnit(2, "minutes")} after paging`,
+        ],
+      },
+      // Nobody is paged to resolve: that stays counted from the start.
+      INCIDENT_PAGE.states[2],
     ]);
 
     // The measurement sits next to Time to acknowledge.
@@ -19656,17 +19839,9 @@ test.describe("time to acknowledge after paging", () => {
   }) => {
     await openReady(page, ALERT_PAGE, "paged=paged");
 
-    expect(
-      (await statTileLines(page, ALERT_PAGE.statBar, ACKNOWLEDGED_TILE)).map(
-        (line: StatTileLine): string => {
-          return line.text;
-        },
-      ),
-    ).toEqual([
-      "Acknowledged in",
-      withUnit(2, "minutes"),
+    expect((await stripStates(page))[1]!.notes).toEqual([
+      `${withUnit(2, "minutes")} after it was created`,
       `${withUnit(1, "minute")} after paging`,
-      "Sep 14, 2026, 6:08 PM UTC",
     ]);
     await expect(measurementsCard(page)).toBeVisible();
     expect(await measurementRows(page)).toEqual([
@@ -19691,16 +19866,14 @@ test.describe("time to acknowledge after paging", () => {
     ]);
   });
 
-  test("?paged=never: nothing extra on the tile, and the measurement was never reached", async ({
+  test("?paged=never: nothing extra under the state, and the measurement was never reached", async ({
     page,
   }: {
     page: Page;
   }) => {
     await openReady(page, INCIDENT_PAGE, "paged=never");
 
-    expect(await statCells(page, INCIDENT_PAGE.statBar)).toEqual(
-      INCIDENT_PAGE.stats,
-    );
+    expect(await stripStates(page)).toEqual(INCIDENT_PAGE.states);
     await expect(measurementsCard(page)).toBeVisible();
     expect((await measurementRows(page))[1]).toEqual({
       name: "Time to acknowledge after paging",
@@ -19710,20 +19883,17 @@ test.describe("time to acknowledge after paging", () => {
     });
   });
 
-  test("?state=created: paged and not yet acknowledged, the tile says only that, and the clock runs from the page", async ({
+  test("?state=created: paged and not yet acknowledged, the strip says nothing of it yet, and the clock runs from the page", async ({
     page,
   }: {
     page: Page;
   }) => {
     await openReady(page, INCIDENT_PAGE, "paged=paged&state=created");
 
-    expect(
-      (await statTileLines(page, INCIDENT_PAGE.statBar, ACKNOWLEDGED_TILE)).map(
-        (line: StatTileLine): string => {
-          return line.text;
-        },
-      ),
-    ).toEqual(["Acknowledged in", "Not yet acknowledged"]);
+    expect((await stripStates(page))[1]).toEqual({
+      name: "Acknowledged",
+      standing: "upcoming",
+    });
     await expect(measurementsCard(page)).toBeVisible();
     expect((await measurementRows(page))[1]).toEqual({
       name: "Time to acknowledge after paging",
@@ -19748,20 +19918,29 @@ test.describe("time to acknowledge after paging", () => {
           theme === "dark" ? "paged=paged&theme=dark" : "paged=paged",
         );
 
-        const [, value, note, date] = await statTileLines(
-          page,
-          INCIDENT_PAGE.statBar,
-          ACKNOWLEDGED_TILE,
+        const acknowledged: Locator = stateStrip(page)
+          .getByRole("listitem")
+          .nth(1);
+        const note: Locator = acknowledged
+          .getByTestId("event-state-track-note")
+          .last();
+        await expect(note).toHaveText(`${withUnit(2, "minutes")} after paging`);
+        // Quieter than the name of the state it is said of, in both themes.
+        expect(await computed(note, "color")).not.toBe(
+          await computed(
+            acknowledged.getByTestId("event-state-track-name"),
+            "color",
+          ),
         );
-        expect(note!.text).toBe(`${withUnit(2, "minutes")} after paging`);
-        // Its own colour in both themes: quieter than the value, not the date's.
-        expect(note!.color).not.toBe(value!.color);
-        expect(note!.color).not.toBe(date!.color);
-        /*
-         * One line where the cell has room; in the narrowest three-column
-         * bar (640px) two even lines, never a word left on its own.
-         */
-        expect(note!.lines).toBe(width === 640 ? 2 : 1);
+        // One line, on a phone's list as side by side.
+        expect(
+          await note.evaluate((element: Element): number => {
+            return Math.round(
+              element.getBoundingClientRect().height /
+                parseFloat(getComputedStyle(element).lineHeight),
+            );
+          }),
+        ).toBe(1);
         await expectNoSidewaysScroll(page, { tolerance: 1 });
       });
     }
@@ -19776,9 +19955,9 @@ test.describe("time to acknowledge after paging", () => {
  * Team(s)." The header names who commands the response - the roles card's
  * primary role - and who owns it, teams first; What happened (the record's
  * description and root cause) opens the left column and Affected Resources
- * the right one; and the stat bar opens with when it was declared, how long
- * after the impact began, and by whom. Each is said once. ?owners=,
- * ?commander= and ?what= pick what there is to show (Fixture.js).
+ * the right one; and the strip in the header opens with when it was
+ * declared, how long after the impact began, and by whom. Each is said once.
+ * ?owners=, ?commander= and ?what= pick what there is to show (Fixture.js).
  */
 
 /*
@@ -19906,6 +20085,15 @@ function ownersFact(page: Page): Locator {
   return hero(page).getByTestId("event-owners");
 }
 
+// The value of a fact that is words alone, by its label.
+function wordsFact(page: Page, label: string): Locator {
+  return hero(page)
+    .getByTestId("event-status-facts")
+    .locator(":scope > div")
+    .filter({ has: page.locator("dt", { hasText: label }) })
+    .locator("dd");
+}
+
 // The project's teams (Fixture.js ownerTeams), as an owner row names them.
 const PAYMENTS_TEAM_ID: string = uuid("81000000", 2);
 const PLATFORM_TEAM_ID: string = uuid("81000000", 3);
@@ -20003,60 +20191,6 @@ async function personKinds(fact: Locator): Promise<Array<string | null>> {
     .evaluateAll((people: Array<Element>): Array<string | null> => {
       return people.map((person: Element): string | null => {
         return person.getAttribute("data-kind");
-      });
-    });
-}
-
-/*
- * The lines a stat tile's value is drawn on, read character by character
- * from where each one lands, with no-break spaces read as plain ones.
- */
-async function tileValueLines(
-  page: Page,
-  statBar: string,
-  index: number,
-): Promise<Array<string>> {
-  return page
-    .getByRole("group", { name: statBar, exact: true })
-    .locator(":scope > div")
-    .nth(index)
-    .locator(":scope > div")
-    .nth(1)
-    .evaluate((element: Element): Array<string> => {
-      /*
-       * In reading order, a character starts a new line when it lies wholly
-       * under the line before: the smaller zone sits lower on the same line
-       * as the time, so lines are not told apart by their tops alone.
-       */
-      const lines: Array<{ bottom: number; text: string }> = [];
-      const walker: TreeWalker = document.createTreeWalker(
-        element,
-        NodeFilter.SHOW_TEXT,
-      );
-      let node: Node | null = walker.nextNode();
-      while (node) {
-        const content: string = node.textContent || "";
-        for (let offset: number = 0; offset < content.length; offset++) {
-          const range: Range = document.createRange();
-          range.setStart(node, offset);
-          range.setEnd(node, offset + 1);
-          const rect: DOMRect = range.getBoundingClientRect();
-          if (rect.width === 0 && rect.height === 0) {
-            continue;
-          }
-          const last: { bottom: number; text: string } | undefined =
-            lines[lines.length - 1];
-          if (!last || rect.top >= last.bottom - 1) {
-            lines.push({ bottom: rect.bottom, text: content[offset] || "" });
-          } else {
-            last.text += content[offset] || "";
-            last.bottom = Math.max(last.bottom, rect.bottom);
-          }
-        }
-        node = walker.nextNode();
-      }
-      return lines.map((line: { bottom: number; text: string }): string => {
-        return line.text.split(String.fromCharCode(0xa0)).join(" ").trim();
       });
     });
 }
@@ -20379,12 +20513,12 @@ test.describe("at a glance: who is on it", () => {
       "state=ongoing&commander=none&owners=none",
     ]) {
       await page.setViewportSize({ width: 1280, height: 900 });
-      await openReady(page, INCIDENT_PAGE, query);
+      await openReady(page, INCIDENT_EPISODE_PAGE, query);
       await waitForProductionFont(page);
 
-      // How long: a fact of words, first in the same row.
+      // The rule that groups it: a fact of words, in the same row.
       const [words, ...otherFactTops] = await factTextTopsInOneFrame([
-        hero(page).getByTestId("event-header-duration"),
+        wordsFact(page, "Grouping"),
         commanderFact(page),
         ownersFact(page),
       ]);
@@ -20806,8 +20940,11 @@ test.describe("at a glance: who is on it", () => {
               return {
                 text: input.placeholder,
                 width: context.measureText(input.placeholder).width,
+                // Not from clientWidth: Firefox and, from 161, Chromium count an input's without its padding.
                 room:
-                  input.clientWidth -
+                  input.offsetWidth -
+                  parseFloat(style.borderLeftWidth) -
+                  parseFloat(style.borderRightWidth) -
                   parseFloat(style.paddingLeft) -
                   parseFloat(style.paddingRight),
               };
@@ -20821,6 +20958,61 @@ test.describe("at a glance: who is on it", () => {
         );
         await page.keyboard.press("Escape");
         await expect(page.getByTestId("people-search-popup")).toHaveCount(0);
+      }
+    }
+  });
+
+  /*
+   * A control a few pixels narrower than its words breaks them wherever a
+   * line may break: between the two words of Swedish's Add, and between any
+   * two characters of Japanese and Chinese.
+   */
+  test("Assign and Add keep their words on one line where they could break: Norwegian, Swedish, Japanese and Chinese", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    test.setTimeout(90000);
+
+    for (const language of ["no", "sv", "ja", "zh-CN", "zh-TW"]) {
+      for (const [query, controls] of [
+        [
+          "owners=none&commander=none&state=ongoing",
+          ["event-commander-assign", "event-owners-add"],
+        ],
+        ["state=ongoing", ["event-owners-add-more"]],
+      ] as Array<[string, Array<string>]>) {
+        await open(page, INCIDENT_PATH, `${query}&lang=${language}`);
+
+        for (const control of controls) {
+          const words: Locator = hero(page)
+            .getByTestId(control)
+            .locator("span:not(.sr-only)")
+            .last();
+          await expect(words).toBeVisible({ timeout: 30000 });
+          await waitForProductionFont(page);
+
+          const drawn: { text: string; lines: number } = await words.evaluate(
+            (element: Element): { text: string; lines: number } => {
+              const range: Range = document.createRange();
+              range.selectNodeContents(element);
+              return {
+                text: element.textContent || "",
+                lines: new Set(
+                  Array.from(range.getClientRects()).map(
+                    (line: DOMRect): number => {
+                      return Math.round(line.top);
+                    },
+                  ),
+                ).size,
+              };
+            },
+          );
+
+          // Translated, not the English words.
+          expect(drawn.text).not.toMatch(/^(Assign|Add)$/);
+          expect(drawn.lines, `${language}: "${drawn.text}"`).toBe(1);
+        }
       }
     }
   });
@@ -21097,11 +21289,11 @@ test.describe("at a glance: what happened", () => {
       whatHappened.getByRole("button", { name: "Show more" }),
     ).toHaveCount(0);
 
-    // Under the stat bar, leading the Overview & Timeline column above the feed.
+    // Under the header, leading the Overview & Timeline column above the feed.
     await expectAbove(
-      page.getByRole("group", { name: INCIDENT_PAGE.statBar }),
+      hero(page),
       whatHappened,
-      "stat bar before What happened",
+      "the header before What happened",
     );
     await expectAbove(
       whatHappened,
@@ -21280,9 +21472,9 @@ test.describe("at a glance: what happened", () => {
         whatHappened.getByTestId("what-happened-root-cause-empty"),
       ).toHaveText("Not identified yet.");
       await expectAbove(
-        page.getByRole("group", { name: eventPage.statBar }),
+        hero(page),
         whatHappened,
-        "stat bar before What happened",
+        "the header before What happened",
       );
 
       /*
@@ -21321,47 +21513,181 @@ test.describe("at a glance: what happened", () => {
   }
 });
 
+/*
+ * A way through the states that was not one step after another (#22021): a
+ * state the record went past without stopping must not look as if it had
+ * been in it, and an episode that OneUptime opened again keeps when it first
+ * answered beside when it answered this time.
+ */
+test.describe("at a glance: a state skipped, a record opened again, many states", () => {
+  for (const eventPage of [INCIDENT_PAGE, ALERT_PAGE]) {
+    test(`${eventPage.name}: a state it went past is a hollow dot and its name, read out as skipped`, async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      await page.setViewportSize({ width: 1280, height: 900 });
+      await openReady(page, eventPage, "skipped=acknowledged");
+
+      expect(await stripStates(page)).toEqual([
+        eventPage.states[0],
+        // No time, nobody and nothing it is waiting for.
+        { name: "Acknowledged Skipped", standing: "skipped" },
+        eventPage.states[2],
+      ]);
+      // The word is for a screen reader: the hollow dot says it to the eye.
+      const word: Box = await documentBox(
+        stateStrip(page).getByText("Skipped"),
+      );
+      expect(word.width).toBeLessThanOrEqual(1);
+      expect(word.height).toBeLessThanOrEqual(1);
+
+      const [created, acknowledged, resolved] = await stripLooks(page);
+      expect(created!.line, "the line goes on past it").toBe(LINE_WALKED);
+      expect(acknowledged).toEqual({
+        dot: HOLLOW,
+        line: LINE_WALKED,
+        weight: "400",
+      });
+      // Resolved, where it stands, in its own colour.
+      expect(resolved).toEqual({
+        dot: "rgb(16, 185, 129)",
+        line: null,
+        weight: "600",
+      });
+      await expect(hero(page)).not.toContainText("Not yet");
+      await screenshotElement(hero(page), `${eventPage.name}-skipped`);
+    });
+  }
+
+  test("alert-episode-overview opened again once: its first state says when, and each later one when it first came", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openReady(page, ALERT_EPISODE_PAGE, "state=ongoing&reopened=once");
+
+    expect(await stripStates(page)).toEqual([
+      {
+        name: "Created",
+        standing: "reached",
+        time: "Sep 14, 5:40 PM UTC",
+        mover: "Automatically",
+        notes: [`Reopened 5:52${NO_BREAK_SPACE}PM`],
+      },
+      {
+        name: "Acknowledged",
+        standing: "current",
+        time: "5:55 PM",
+        mover: "Alex Kim",
+        notes: [`First reached ${withUnit(3, "minutes")} after it was created`],
+      },
+      // Resolved before, and not in this run: ahead, with when it first was.
+      {
+        name: "Resolved",
+        standing: "upcoming",
+        notes: [`First reached ${withUnit(9, "minutes")} after it was created`],
+      },
+    ]);
+    // Everything is said of the run it is in: it is not resolved.
+    expect((await stripLooks(page))[2]).toEqual({
+      dot: HOLLOW,
+      line: null,
+      weight: "400",
+    });
+    await screenshotElement(hero(page), "alert-episode-reopened");
+  });
+
+  test("incident-episode-overview opened again twice: how often, and when last", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openReady(page, INCIDENT_EPISODE_PAGE, "reopened=twice");
+
+    const [created, acknowledged, resolved] = await stripStates(page);
+    expect(created).toEqual({
+      name: "Created",
+      standing: "reached",
+      time: "Sep 14, 5:56 PM UTC",
+      mover: "Automatically",
+      notes: [`Reopened 2 times, last 6:01${NO_BREAK_SPACE}PM`],
+    });
+    expect(acknowledged?.time).toBe("6:04 PM");
+    expect(resolved?.standing).toBe("current");
+    expect(resolved?.time).toBe("6:14 PM");
+    for (const state of [acknowledged, resolved]) {
+      expect(state?.notes).toEqual([
+        `First reached ${withUnit(1, "minute")} after it was declared`,
+      ]);
+    }
+    await screenshotElement(hero(page), "incident-episode-reopened");
+  });
+
+  /*
+   * A header with more states than it has room for draws them as a list:
+   * never a name cut to its first letters, as seven states on a phone were
+   * ("Cr...", "Ac..."), and never a word broken inside, as a long German one
+   * is quick to be.
+   */
+  for (const eventPage of [
+    INCIDENT_PAGE,
+    ALERT_PAGE,
+    INCIDENT_EPISODE_PAGE,
+    ALERT_EPISODE_PAGE,
+    SCHEDULED_MAINTENANCE_PAGE,
+  ]) {
+    test(`${eventPage.name}: a project's many states, and a German team's long ones, are whole at every width`, async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      for (const query of [
+        "states=many&state=ongoing",
+        "states=german&state=ongoing&lang=de",
+      ]) {
+        await open(page, eventPage.path, `${query}&sm=ongoing`);
+        await expect(stateStrip(page)).toBeVisible({ timeout: 30000 });
+        await expect(heroActionsGroup(page)).toBeVisible({ timeout: 30000 });
+        await waitForProductionFont(page);
+
+        for (const width of HERO_WIDTHS) {
+          await page.setViewportSize({ width, height: 900 });
+          await expectHeaderAtItsWidth(page, `${query} at ${width}px`);
+        }
+      }
+    });
+  }
+});
+
 test.describe("at a glance: when, and what it touched", () => {
-  test("the stat bar opens with when it was declared, how long after the impact began, and by whom - and nothing else says it", async ({
+  test("the strip opens with when it was declared, how long after the impact began, and by whom - and nothing else says it", async ({
     page,
   }: {
     page: Page;
   }) => {
     await openReady(page, INCIDENT_PAGE);
 
-    const statBar: Locator = page.getByRole("group", {
-      name: INCIDENT_PAGE.statBar,
-    });
-    expect((await statCells(page, INCIDENT_PAGE.statBar))[0]).toEqual(
-      INCIDENT_PAGE.stats[0],
-    );
+    expect((await stripStates(page))[0]).toEqual(INCIDENT_PAGE.states[0]);
     /*
-     * The date and the time each hold together; the zone follows, smaller,
-     * after a space a narrow tile may break at. A 12-hour clock writes no
+     * The date and the time each hold together. A 12-hour clock writes no
      * zero before the hour (#7652).
      */
-    expect(
-      await statBar
-        .getByTestId("event-start-tile-value")
-        .evaluate((value: Element): string => {
-          return value.textContent || "";
-        }),
-    ).toBe(`Sep${NO_BREAK_SPACE}14, 6:01${NO_BREAK_SPACE}PM UTC`);
-    const zone: Locator = statBar.getByTestId("event-start-tile-zone");
-    await expect(zone).toHaveText("UTC");
-    const valueSize: number = await statBar
-      .getByTestId("event-start-tile-value")
-      .evaluate((value: Element): number => {
-        return parseFloat(getComputedStyle(value).fontSize);
-      });
-    const zoneSize: number = await zone.evaluate((element: Element): number => {
-      return parseFloat(getComputedStyle(element).fontSize);
-    });
-    expect(zoneSize).toBeLessThan(valueSize);
-    // How long it lasted is the header's alone.
-    await expect(statBar.getByText("Duration", { exact: true })).toHaveCount(0);
+    const times: Locator = stateStrip(page).locator("time");
+    expect(await times.allTextContents()).toEqual([
+      `Sep${NO_BREAK_SPACE}14, 6:01${NO_BREAK_SPACE}PM UTC`,
+      // The same day in the same zone: only the time is new.
+      `6:04${NO_BREAK_SPACE}PM`,
+      `6:12${NO_BREAK_SPACE}PM`,
+    ]);
+    // Each says its day, its year and its zone all the same, on hover.
+    await expect(times.nth(1)).toHaveAttribute(
+      "title",
+      "Sep 14, 2026, 6:04 PM UTC",
+    );
+    // How long it lasted stands beside the severity, once.
     await expectHeroDuration(hero(page), `Lasted ${withUnit(11, "minutes")}`);
-    // And when and by whom it was declared is the tile's alone.
+    // And when and by whom it was declared is the strip's alone.
     const detailsLabels: Array<string> = await detailLabels(
       card(page, INCIDENT_PAGE.detailsCard),
     );
@@ -21374,61 +21700,33 @@ test.describe("at a glance: when, and what it touched", () => {
     ).not.toContain("Declared");
   });
 
-  for (const width of [1024, 640, 390]) {
-    test(`the Declared tile keeps its date and its time whole at ${width}px`, async ({
-      page,
-    }: {
-      page: Page;
-    }) => {
-      await page.setViewportSize({ width, height: 900 });
-      await openReady(page, INCIDENT_PAGE);
-
-      const lines: Array<string> = await tileValueLines(
+  for (const eventPage of [INCIDENT_PAGE, INCIDENT_EPISODE_PAGE]) {
+    for (const width of [1280, 1024, 640, 390]) {
+      test(`${eventPage.name}: each time on the strip is on one line at ${width}px`, async ({
         page,
-        INCIDENT_PAGE.statBar,
-        0,
-      );
-      /*
-       * However many lines it takes, each is whole parts: the date, the
-       * time, the zone - never "UT" over "C".
-       */
-      expect(lines.join(" ")).toBe("Sep 14, 6:01 PM UTC");
-      for (const line of lines) {
-        expect([
-          "Sep 14, 6:01 PM UTC",
-          "Sep 14, 6:01 PM",
-          "6:01 PM UTC",
-          "Sep 14,",
-          "6:01 PM",
-          "UTC",
-        ]).toContain(line);
-      }
-      // Where the tile is wide enough, one line.
-      if (width === 390) {
-        expect(lines).toEqual(["Sep 14, 6:01 PM UTC"]);
-      }
-      await expectNoSidewaysScroll(page, { tolerance: 1 });
-    });
+      }: {
+        page: Page;
+      }) => {
+        await page.setViewportSize({ width, height: 900 });
+        await openReady(page, eventPage);
+
+        const times: Locator = stateStrip(page).locator("time");
+        await expect(times).toHaveCount(3);
+        for (let index: number = 0; index < 3; index++) {
+          expect(
+            await times.nth(index).evaluate((element: Element): number => {
+              return Math.round(
+                element.getBoundingClientRect().height /
+                  parseFloat(getComputedStyle(element).lineHeight),
+              );
+            }),
+            `${await times.nth(index).textContent()} is on one line`,
+          ).toBe(1);
+        }
+        await expectNoSidewaysScroll(page, { tolerance: 1 });
+      });
+    }
   }
-
-  test("an episode's Declared tile, four to a row at 1280px, breaks after the date rather than leaving the zone on its own", async ({
-    page,
-  }: {
-    page: Page;
-  }) => {
-    await page.setViewportSize({ width: 1280, height: 900 });
-    await openReady(page, INCIDENT_EPISODE_PAGE);
-
-    const lines: Array<string> = await tileValueLines(
-      page,
-      INCIDENT_EPISODE_PAGE.statBar,
-      0,
-    );
-    expect(lines.join(" ")).toBe("Sep 14, 5:56 PM UTC");
-    // Balanced lines: the date over the time and its zone, never a lone zone.
-    expect(lines).not.toContain("UTC");
-    await expectNoSidewaysScroll(page, { tolerance: 1 });
-  });
 
   test("Affected Resources leads the right column, with the monitor status the incident sets", async ({
     page,
@@ -21484,13 +21782,13 @@ test.describe("at a glance: layout", () => {
         ).toBe(false);
       }
 
-      // Header, stat bar, then What happened, with the rest after it.
-      const statBar: Locator = page.getByRole("group", {
-        name: eventPage.statBar,
-      });
+      // Header, then What happened, with the rest after it.
       const whatHappened: Locator = whatHappenedCard(page);
-      await expectAbove(hero(page), statBar, "header before stat bar");
-      await expectAbove(statBar, whatHappened, "stat bar before What happened");
+      await expectAbove(
+        hero(page),
+        whatHappened,
+        "the header before What happened",
+      );
       const headings: Array<string> = [
         eventPage.feed,
         ...eventPage.rightColumn,
@@ -21531,9 +21829,9 @@ test.describe("at a glance: layout", () => {
   }
 
   /*
-   * ?lang=de: the people row's labels, the start tile and What happened in
-   * the reader's language. The fixture loads the Dashboard's own German
-   * strings (src/Locales/de.json).
+   * ?lang=de: the people row's labels, the strip and What happened in the
+   * reader's language. The fixture loads the Dashboard's own German strings
+   * (src/Locales/de.json).
    */
   for (const width of [1280, 390]) {
     test(`reads in German at ${width}px`, async ({ page }: { page: Page }) => {
@@ -21554,11 +21852,15 @@ test.describe("at a glance: layout", () => {
         { label: "Eigentümer", value: "Checkout SRE, Sam Rivera" },
       ]);
 
-      const [declared] = await statCells(page, "Reaktionszeiten bei Vorfällen");
-      // German calls the declared time Gemeldet (#5287).
-      expect(declared?.label).toBe("Gemeldet");
-      expect(declared?.note).toBe("3 Minuten nach Beginn der Auswirkung");
-      expect(declared?.description).toBe("Von eu-west-1 probe");
+      const [created, acknowledged, resolved] = await stripStates(page);
+      // A name of the project's own reads as it was given.
+      expect(created?.name).toBe("Created");
+      expect(created?.mover).toBe("eu-west-1 probe");
+      expect(created?.notes).toEqual([
+        `${withUnit(3, "Minuten")} nach Beginn der Auswirkung`,
+      ]);
+      expect(acknowledged?.name).toBe("Bestätigt");
+      expect(resolved?.name).toBe("Behoben");
 
       const whatHappened: Locator = card(page, "Hergang");
       await expect(whatHappened).toBeVisible();
@@ -23227,11 +23529,11 @@ test.describe("the AI card in two steps: Investigation, then Remediation (block 
       0,
     );
 
-    // Up there: leading Telemetry & AI right under the stat bar, and no card of its own.
+    // Up there: leading Telemetry & AI right under the header, and no card of its own.
     await expectAbove(
-      page.getByRole("group", { name: INCIDENT_PAGE.statBar }),
+      hero(page),
       aiCard,
-      "AI card leads Telemetry & AI under the stat bar",
+      "AI card leads Telemetry & AI under the header",
     );
     await expect(card(page, "Remediation")).toHaveCount(0);
     expect(await panelsInsideTheCard(page)).toEqual([]);

@@ -179,7 +179,7 @@ Er is al een run van die soort actief op dit issue of deze pull request. `@oneup
 :::
 
 :::details Hij bevestigde en bleef daarna lang stil
-Controleer of de Runner die de repository kiest online is onder **Runbooks → Runbook-agenten**. Een repository die er geen kiest, werkt op een globale Runner, en zijn instellingen in Code laten zien of er een verbonden is. Zonder Runner die online is, mislukt de run na 30 minuten en krijgt de thread dat te horen.
+Controleer of de Runner die de repository kiest online is onder **Runbooks → Runners**. Een repository die er geen kiest, werkt op een globale Runner, en zijn instellingen in Code laten zien of er een verbonden is. Zonder Runner die online is, mislukt de run na 30 minuten en krijgt de thread dat te horen.
 :::
 
 :::details Hij zegt dat de pull request uit een fork komt
@@ -191,5 +191,5 @@ Een herziening heeft een branch in deze repository nodig. Vraag in plaats daarva
 :::cards
 - [Code](/docs/ai/ai-agent): Dezelfde agent, gevraagd in een repository of gestart vanuit een uitzondering, een trace of een onderzoek.
 - [GitHub-integratie](/docs/self-hosted/github-integration): Maak en configureer de GitHub App op een zelf gehoste instantie.
-- [Runbook-agenten](/docs/runbooks/agents): De worker die elke run uitvoert.
+- [Runners](/docs/runbooks/agents): De worker die elke run uitvoert.
 :::

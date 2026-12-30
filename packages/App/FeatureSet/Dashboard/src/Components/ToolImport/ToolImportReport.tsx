@@ -65,6 +65,7 @@ import Dropdown, {
   DropdownValue,
 } from "Common/UI/Components/Dropdown/Dropdown";
 import Icon from "Common/UI/Components/Icon/Icon";
+import { useJoinsWithoutInvitation } from "Common/UI/Components/InvitationLink/JoinWithoutInvitation";
 import Link from "Common/UI/Components/Link/Link";
 import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
 import { STATUS_PAGE_URL } from "Common/UI/Config";
@@ -581,6 +582,30 @@ function getMonitoringFinishSteps(data: {
   return steps;
 }
 
+// What the people it added do before a page can reach them.
+function getWaysToBePagedSentence(data: {
+  isMobileAppOffered: boolean;
+  joinsWithoutInvitation: boolean;
+}): string {
+  if (data.joinsWithoutInvitation) {
+    return data.isMobileAppOffered
+      ? translationKey(
+          "Everyone who joined adds a phone number, an email address or the mobile app to be paged on.",
+        )
+      : translationKey(
+          "Everyone who joined adds a phone number or an email address to be paged on.",
+        );
+  }
+
+  return data.isMobileAppOffered
+    ? translationKey(
+        "People you invited accept their invitation, then add a phone number, an email address or the mobile app to be paged on.",
+      )
+    : translationKey(
+        "People you invited accept their invitation, then add a phone number or an email address to be paged on.",
+      );
+}
+
 /*
  * What is left to do once an on-call tool's import is done: check the
  * schedules, make sure everyone can be paged, send a test page to a policy
@@ -598,6 +623,8 @@ function getOnCallFinishSteps(data: {
    * a way to be paged.
    */
   isMobileAppOffered: boolean;
+  // Whether the people it added joined at once, with nothing to accept (#14611).
+  joinsWithoutInvitation: boolean;
 }): Array<FinishStep> {
   const translator: Translator = data.translator;
   const toolValues: { tool: string } = { tool: data.toolTitle };
@@ -614,13 +641,7 @@ function getOnCallFinishSteps(data: {
     },
     {
       title: translator.translateTemplate("Make sure everyone can be paged"),
-      description: data.isMobileAppOffered
-        ? translator.translateTemplate(
-            "People you invited accept their invitation, then add a phone number, an email address or the mobile app to be paged on.",
-          )
-        : translator.translateTemplate(
-            "People you invited accept their invitation, then add a phone number or an email address to be paged on.",
-          ),
+      description: translator.translateTemplate(getWaysToBePagedSentence(data)),
       link: {
         title: translator.translateTemplate("Open On-Call Readiness"),
         route: RouteUtil.populateRouteParams(
@@ -715,6 +736,7 @@ const FinishTheSwitch: FunctionComponent<{
   const toolValues: { tool: string } = { tool: props.toolTitle };
   const isMobileAppOffered: boolean =
     getMobileAppOffer(useHelpAndSupport()) !== null;
+  const joinsWithoutInvitation: boolean = useJoinsWithoutInvitation();
 
   const steps: Array<FinishStep> =
     props.category === ToolImportCategory.Monitoring
@@ -737,6 +759,7 @@ const FinishTheSwitch: FunctionComponent<{
           ),
           canTestPolicies: getTestPolicyGate().isAllowed,
           isMobileAppOffered: isMobileAppOffered,
+          joinsWithoutInvitation: joinsWithoutInvitation,
         });
 
   return (

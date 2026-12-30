@@ -58,6 +58,24 @@ topk(5, system_memory_usage)
 
 実行できないクエリについては、何が問題でどこにあるのかをエディターが示します。たとえば `rate(http_requests_total)` では、この関数には `[5m]` のような範囲が必要だと表示されます。
 
+## クエリが何も見つけないとき
+
+Prometheus は、メトリクス名の打ち間違いにも、静かな時間帯にも、同じように空の結果を返します。OneUptime は、そのどちらなのかを伝えます。理由は、**PromQL** タブ、[ダッシュボードウィジェット](/docs/dashboards/data-sources) の設定、[メトリクス モニター](/docs/monitor/metrics-monitor) ではクエリの下に、ウィジェットそのものではデータがないことを伝える行の下に表示されます。
+
+| 表示される内容 | 対処方法 |
+| --- | --- |
+| `http_requsts_total` というメトリクスはありません。`http_requests_total` のことでしょうか？ | 候補の名前をクリックすると、クエリに書いた名前がその名前に置き換わります。候補がない場合は、そのメトリクスが送信されているかを確認してください。 |
+| `http_requests_total` にラベル `staus_code` はありません。このメトリクスには `status_code`, `method` があります。 | メトリクスにあるラベルを使ってください。書いたラベルに近いものから順に並びます。 |
+| `http_requests_total` にはこの時間範囲にデータがありますが、`method="PUT"` に一致するものはありません。 | 値を確認してください。メトリクスにこのラベルはありますが、この値になることはありません。 |
+| `http_requests_total` は存在しますが、この時間範囲にはデータがありません。 | もっと長い時間範囲で見るか、何がそのメトリクスを送信しているかを確認してください。 |
+| `rate()` には範囲内に少なくとも 2 つのデータポイントが必要ですが、`[1m]` にある `http_requests_total` のデータポイントはそれより少なくなっています。`[5m]` を試してください。 | 長いほうの範囲を使ってください。OpenTelemetry は、特に指定がなければメトリクスを毎分 1 回送信するため、`[1m]` に入る点は 1 つだけのことがよくあります。 |
+| `histogram_quantile()` にはラベル `le` が必要ですが、このクエリでは省かれています。 | バケットを集計するときは、このラベルを残してください: `sum by (le) (...)`。 |
+| このクエリのメトリクスとラベルは存在しますが、この時間範囲には結果がありません。 | 名前は合っています。クエリの残りの部分を確認してください。`> 0.5` のような比較に当てはまる系列がないのかもしれません。 |
+
+- **伝えるのは、あなたが読み取れるものだけです。** 読み取れないサービスのメトリクスは、あなたにとっては存在しないものになります。
+- **[公開ダッシュボード](/docs/dashboards/sharing) が伝えるのは、データがないことだけです。** プロジェクトにどのメトリクスやラベルがあるかは、訪問者には伝えません。
+- **Grafana には理由が表示されません。** API は、空の結果に Prometheus と同じように応答します。理由を読むには、**PromQL** タブでクエリを実行してください。
+
 ## メトリクスの命名規則
 
 OneUptime はメトリクスを OpenTelemetry の方式で保存します。PromQL は、Prometheus 自身の OpenTelemetry サポートが付けるのと同じ名前でメトリクスを読み取るため、Prometheus 向けに書いたクエリがここでもそのまま動きます。
@@ -105,7 +123,7 @@ Grafana で **Connections → Data sources → Add data source** を開き、**P
 
 ほかの Prometheus クライアントも同じように使えます。curl の場合は次のとおりです。
 
-```bash title="Query OneUptime's Prometheus API"
+```bash title="OneUptime の Prometheus API にクエリする"
 curl -H "Authorization: Bearer $ONEUPTIME_API_KEY" \
   "https://oneuptime.com/api/prometheus/api/v1/query?query=up"
 ```

@@ -249,7 +249,7 @@ OpenStack-Helm은 Prometheus, Alertmanager, 익스포터용 차트를 제공하�
 
 prometheus-alertmanager 차트를 실행한다면 차트 값의 `conf.alertmanager` 아래에 리시버를 추가하고 라우트가 그곳으로 가도록 하세요.
 
-```yaml title="prometheus-alertmanager values"
+```yaml title="prometheus-alertmanager의 값"
 conf:
   alertmanager: |
     global:
@@ -270,7 +270,7 @@ conf:
 
 이 서비스들의 로그도 이 클라우드의 **로그** 페이지에서 보고 스택 트레이스를 레코드 하나로 묶으려면, 에이전트의 값에 클라우드 이름과 서비스가 실행되는 네임스페이스를 지정합니다.
 
-```yaml title="Kubernetes agent values"
+```yaml title="Kubernetes 에이전트의 값"
 logs:
   openStack:
     cloudName: prod-eu
@@ -282,7 +282,7 @@ logs:
 
 Keystone의 감사 기록과 각 API의 감사 필터를 [보안 이벤트](/docs/telemetry/openstack#누가-무엇을-했는가)로 보냅니다. 각각 서비스 자체의 로그에 기록되며 버스에는 소비자가 없습니다. **로그에서 보안 이벤트 찾기**를 켜면 OneUptime이 **보안 이벤트 → 연결**에서 그곳의 로그를 읽습니다. Kubernetes 에이전트는 값에 지정한 클라우드의 파드 로그에서 둘 다 읽습니다.
 
-```yaml title="keystone's values.yaml"
+```yaml title="keystone의 values.yaml"
 conf:
   keystone:
     DEFAULT:
@@ -296,7 +296,7 @@ conf:
 
 차트의 `logging.conf`는 루트 로거를 `WARNING`으로 유지하고 로그 드라이버는 자체 로거 아래에 기록하므로, 그 로거가 없으면 아무것도 기록되지 않습니다. values의 리스트는 차트의 리스트를 대체하므로, `keys`에는 차트에 있는 항목에 다음을 더해 넣습니다.
 
-```yaml title="keystone's values.yaml"
+```yaml title="keystone의 values.yaml"
 conf:
   logging:
     loggers:
@@ -314,7 +314,7 @@ conf:
 
 Nova, Neutron, Cinder를 통한 작업 내역은 차트의 `conf.paste`에 이미 각 파이프라인의 감사 필터가 있으므로 어디에 기록할지만 알려 주면 됩니다. 각각 `conf.logging`에 같은 로거가 필요합니다. Glance의 차트에는 맵은 있지만 필터도, 파이프라인에서 필터가 들어갈 자리도 없습니다. 둘 다 `conf.paste`에 추가하세요.
 
-```yaml title="nova's values.yaml"
+```yaml title="nova의 values.yaml"
 conf:
   nova:
     audit_middleware_notifications:
@@ -329,7 +329,7 @@ Atmosphere는 자체 경고 규칙이 있는 kube-prometheus-stack을 실행하�
 
 Atmosphere는 실제 사람을 호출해 본 경고 규칙을 제공하므로 첫 한 시간부터 작동합니다. 이미 사용 중인 리시버 옆에 Atmosphere 설정에 리시버를 추가하고 배포하세요.
 
-```yaml title="Atmosphere configuration"
+```yaml title="Atmosphere 설정"
 kube_prometheus_stack_helm_values:
   alertmanager:
     config:
@@ -348,7 +348,7 @@ kube_prometheus_stack_helm_values:
 
 이 서비스들의 로그도 이 클라우드의 **로그** 페이지에서 보고 스택 트레이스를 레코드 하나로 묶으려면, 에이전트의 값에 클라우드 이름과 서비스가 실행되는 네임스페이스를 지정합니다.
 
-```yaml title="Kubernetes agent values"
+```yaml title="Kubernetes 에이전트의 값"
 logs:
   openStack:
     cloudName: prod-eu
@@ -360,7 +360,7 @@ logs:
 
 Keystone의 감사 기록과 각 API의 감사 필터를 [보안 이벤트](/docs/telemetry/openstack#누가-무엇을-했는가)로 보냅니다. 각각 서비스 자체의 로그에 기록되며 버스에는 소비자가 없습니다. **로그에서 보안 이벤트 찾기**를 켜면 OneUptime이 **보안 이벤트 → 연결**에서 그곳의 로그를 읽습니다. Kubernetes 에이전트는 값에 지정한 클라우드의 파드 로그에서 둘 다 읽습니다.
 
-```yaml title="your inventory's variables"
+```yaml title="인벤토리의 변수"
 keystone_helm_values:
   conf:
     keystone:
@@ -375,7 +375,7 @@ keystone_helm_values:
 
 Nova, Neutron, Cinder를 통한 작업 내역은 Atmosphere가 배포하는 차트에 이미 각 파이프라인의 감사 필터가 있으므로, `nova_helm_values`, `neutron_helm_values`, `cinder_helm_values`에서 어디에 기록할지만 알려 주면 됩니다. Glance의 차트에는 필터도, 파이프라인에서 필터가 들어갈 자리도 없습니다. 둘 다 `glance_helm_values`의 `conf.paste`에 추가하세요.
 
-```yaml title="your inventory's variables"
+```yaml title="인벤토리의 변수"
 nova_helm_values:
   conf:
     nova:
@@ -458,7 +458,7 @@ spec:
 
 이 서비스들의 로그도 이 클라우드의 **로그** 페이지에서 보고 스택 트레이스를 레코드 하나로 묶으려면, 에이전트의 값에 클라우드 이름과 서비스가 실행되는 네임스페이스를 지정합니다.
 
-```yaml title="Kubernetes agent values"
+```yaml title="Kubernetes 에이전트의 값"
 logs:
   openStack:
     cloudName: prod-eu
@@ -474,7 +474,7 @@ logs:
 
 Keystone의 감사 기록과 각 API의 감사 필터를 [보안 이벤트](/docs/telemetry/openstack#누가-무엇을-했는가)로 보냅니다. 각각 서비스 자체의 로그에 기록되며 버스에는 소비자가 없습니다. **로그에서 보안 이벤트 찾기**를 켜면 OneUptime이 **보안 이벤트 → 연결**에서 그곳의 로그를 읽습니다. Kubernetes 에이전트는 값에 지정한 클라우드의 파드 로그에서 둘 다 읽습니다.
 
-```yaml title="your OpenStackControlPlane"
+```yaml title="사용 중인 OpenStackControlPlane 리소스"
 spec:
   keystone:
     template:
@@ -491,7 +491,7 @@ spec:
 
 Nova와 Neutron을 통한 작업 내역은 각각 `customServiceConfig`에 필터의 설정을, `defaultConfigOverwrite`에 paste 파일을 넣습니다. Cinder와 Glance의 오퍼레이터는 paste 파일을 받지 않으므로 여기서는 이들에게 아무것도 도달하지 않습니다.
 
-```yaml title="your OpenStackControlPlane"
+```yaml title="사용 중인 OpenStackControlPlane 리소스"
 spec:
   nova:
     template:
@@ -509,7 +509,7 @@ StackLight는 이미 자체 경고 규칙으로 OpenStack 서비스, MariaDB, Me
 
 StackLight는 경고 규칙을 제공하므로 첫 한 시간부터 작동합니다. StackLight values에 리시버와 라우트를 추가하세요. Mirantis의 문서는 웹훅이 아니라 다른 리시버를 보여 주며, 이 설정은 MOSK에서 실행해 보지 않았습니다.
 
-```yaml title="StackLight values"
+```yaml title="StackLight의 값"
 alertmanagerSimpleConfig:
   genericReceivers:
     - name: oneuptime
@@ -533,7 +533,7 @@ alertmanagerSimpleConfig:
 
 Nova, Neutron, Cinder, Glance를 통한 작업 내역에는 MOSK 고유의 설정이 있으며 감사 필터가 이미 적용되어 있습니다. 로그 드라이버를 사용하면 각 서비스가 표준 출력에 기록하고, Kubernetes 에이전트는 값에 지정한 클라우드의 파드 로그에서 이를 읽습니다. 각각 서비스 자체의 로그에 기록되며 버스에는 소비자가 없습니다. **로그에서 보안 이벤트 찾기**를 켜면 OneUptime이 **보안 이벤트 → 연결**에서 그곳의 로그를 읽습니다.
 
-```yaml title="your OpenStackDeployment"
+```yaml title="사용 중인 OpenStackDeployment 리소스"
 spec:
   features:
     logging:
@@ -544,7 +544,7 @@ spec:
 
 이 설정은 Keystone에는 적용되지 않습니다. Keystone의 감사 기록은 `spec:services`로 설정하며, Mirantis는 이를 검증하지 않고 책임지지도 않으므로 지원 계약을 고려해 판단하세요.
 
-```yaml title="your OpenStackDeployment"
+```yaml title="사용 중인 OpenStackDeployment 리소스"
 spec:
   services:
     identity:

@@ -56,7 +56,7 @@ Ob eine Variable ein Geheimnis ist, lässt sich später nicht ändern. Löschen 
 
 ## Geheime Werte sind nur schreibbar
 
-Der Wert eines Geheimnisses ist im Ruhezustand verschlüsselt, und die API **gibt ihn nie zurück**: weder an das Dashboard noch an einen Workflow oder einen Export. Die Liste zeigt **Geheimnis**, wo eine einfache Variable ihren Wert zeigt, und ihre Spalte **Runbook-Agents** sagt, welche Runner jedes Geheimnis erhalten. Um ihn zu ändern, klicken Sie in seiner Zeile auf **Wert ersetzen**: Der neue Wert wird verschlüsselt, der alte ist endgültig weg, und Schritte erhalten beim nächsten Lauf den neuen.
+Der Wert eines Geheimnisses ist im Ruhezustand verschlüsselt, und die API **gibt ihn nie zurück**: weder an das Dashboard noch an einen Workflow oder einen Export. Die Liste zeigt **Geheimnis**, wo eine einfache Variable ihren Wert zeigt, und ihre Spalte **Runner** sagt, welche Runner jedes Geheimnis erhalten. Um ihn zu ändern, klicken Sie in seiner Zeile auf **Wert ersetzen**: Der neue Wert wird verschlüsselt, der alte ist endgültig weg, und Schritte erhalten beim nächsten Lauf den neuen.
 
 Wenn ein Schritt ein Geheimnis ausgibt, das er erhalten hat, ersetzt der Runner es durch `[REDACTED]`, bevor die Ausgabe seinen Host verlässt, und OneUptime tut es noch einmal, bevor es die Ausgabe speichert. Eine Zeile eines privaten Schlüssels oder das Token in einer kubeconfig wird ebenfalls verborgen. Nach einem Geheimnis, das kürzer als 4 Zeichen ist, wird nicht gesucht.
 
@@ -116,6 +116,6 @@ Runbook-Anmeldedaten wurden inzwischen entfernt, und ein Schritt, der noch welch
 
 :::cards
 - [Ein Runbook erstellen](/docs/runbooks/authoring): Die SSH- und kubectl-Schritte schreiben, die eine Variable verwenden.
-- [Runbook-Agents](/docs/runbooks/agents): Den Runner installieren, dem ein Geheimnis übergeben wird.
+- [Runner](/docs/runbooks/agents): Den Runner installieren, dem ein Geheimnis übergeben wird.
 - [Runbook-Konfiguration und Sicherheit](/docs/runbooks/configuration): Berechtigungen und Härtung für den gesamten Runbook-Stack.
 :::

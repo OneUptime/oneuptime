@@ -156,12 +156,12 @@ L'essentiel de OneUptime ne nécessite aucune installation. Vous n'installez que
 
 - Une sonde personnalisée exécute les vérifications des moniteurs dans votre réseau, avec son propre ID de sonde et sa propre clé.
 - L'**OpenTelemetry Collector**, l'agent Kubernetes et l'agent Docker envoient la télémétrie avec une **clé d'ingestion**. L'agent d'infrastructure derrière un moniteur Serveur / VM envoie avec la clé secrète de ce moniteur.
-- Un **Agent Runbook** exécute les étapes de runbook dans votre infrastructure, avec son propre ID d'agent Runbook et sa propre clé.
+- Un **Runner** exécute les étapes de runbook dans votre infrastructure, avec son propre ID de Runner et sa propre clé.
 
 Une clé d'ingestion ne fait qu'envoyer de la télémétrie. Une **clé API** est l'autre type : elle permet à un script, à la CLI, à Terraform ou à un assistant IA de lire et de modifier votre projet, avec les autorisations que vous lui donnez. Aucune ne fonctionne à la place de l'autre.
 
 :::cards
-- [Lequel choisir ?](/docs/introduction/which-one#sonde-agent-collecteur-ou-agent-runbook): Quoi installer, et la clé que chacun utilise.
+- [Lequel choisir ?](/docs/introduction/which-one#sonde-agent-collecteur-ou-runner): Quoi installer, et la clé que chacun utilise.
 - [Clés d'ingestion](/docs/telemetry/ingestion-keys): Créer, restreindre et renouveler les clés qui envoient la télémétrie.
 :::
 

@@ -75,7 +75,7 @@ sequenceDiagram
 
 स्क्रिप्ट एक `async` फ़ंक्शन की body है। `page` एक Playwright-संगत पेज है जो पहले से खुला है; उसे चलाएँ, `return` से परिणाम लौटाएँ, और रन को विफल करने के लिए `throw` करें (या किसी Playwright कॉल का समय समाप्त होने दें)। यह उदाहरण साइन इन करता है और जाँचता है कि डैशबोर्ड लोड होता है:
 
-```javascript title="Synthetic monitor script"
+```javascript title="सिंथेटिक मॉनिटर की स्क्रिप्ट"
 await page.goto("https://app.example.com/login");
 screenshots["login-page"] = await page.screenshot();
 

@@ -1694,6 +1694,10 @@ describe("the project's forms", () => {
       "windowType",
       "windowDays",
       "timezone",
+      // Around the clock, or the hours that count, their zone and holidays.
+      "serviceHours",
+      "serviceHoursTimezone",
+      "serviceHoursHolidayCalendar",
       "labels",
     ]);
     // One section between them.

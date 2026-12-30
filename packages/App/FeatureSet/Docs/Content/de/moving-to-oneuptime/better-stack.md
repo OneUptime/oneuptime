@@ -78,7 +78,7 @@ Jeder Monitor wird von den Sonden Ihres Projekts geprüft, so wie einer, den Sie
 
 ## Grenzen
 
-Ein Import erstellt höchstens 2.000 Datensätze: höchstens 1.000 Monitore und 50 Statusseiten. Abonnenten zählen nicht dazu: Ein Import übernimmt höchstens 5.000 Abonnenten. Alles über einer Grenze wird als nicht übernommen angezeigt. Führen Sie den Import erneut aus, um den Rest zu übernehmen.
+Ein Import erstellt höchstens 2.000 Datensätze: höchstens 1.000 Monitore und 50 Statusseiten. Abonnenten zählen nicht dazu: Ein Import übernimmt höchstens 5.000 Abonnenten und überspringt die, die frühere Importe schon übernommen haben, ohne sie noch einmal aufzulisten. Alles über einer Grenze wird als nicht übernommen angezeigt. Führen Sie den Import erneut aus, um den Rest zu übernehmen.
 
 In OneUptime Cloud brauchen Monitore, die Prüfungen ausführen, eine Zahlungsmethode, und alles, wofür Ihr Tarif keinen Platz hat, wird als nicht übernommen angezeigt, mit dem, was es braucht.
 

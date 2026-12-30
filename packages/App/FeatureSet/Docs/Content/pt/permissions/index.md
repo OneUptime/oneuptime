@@ -56,7 +56,7 @@ Um usuário está «em» um projeto quando é membro de **pelo menos uma equipe*
 4. A pessoa aceita pelo sino no canto superior direito, em **Convites do projeto**, e a partir daí faz parte do projeto.
 :::
 
-- Convites criam um membro de equipe pendente. O usuário só conta como membro do projeto — e só ganha qualquer permissão — **depois de aceitar o convite.**
+- Convites criam um membro de equipe pendente. O usuário só conta como membro do projeto — e só ganha qualquer permissão — **depois de aceitar o convite.** Em um servidor auto-hospedado que [adiciona pessoas sem convite](/docs/permissions/inviting-people#adicionar-pessoas-sem-convite), ele conta como tal na hora.
 - **Convidar Usuário** começa na equipe de membros do projeto: a equipe que tem `ProjectMember` para o projeto inteiro, que é **Members** a menos que você a tenha renomeado. Escolha outra equipe para dar à pessoa mais ou menos acesso. Nada vem escolhido quando você mesmo não poderia convidar para essa equipe — convidar alguém repassa as permissões da equipe, e você só pode repassar permissões que tem — ou quando o projeto não tem uma equipe assim. O painel de administração começa na mesma equipe sempre que um administrador da instância adiciona alguém a um projeto: **Convidar Usuário** em um projeto, **Adicionar ao projeto** em um usuário e em vários usuários de uma vez, e os projetos ligados a um [provedor de SSO global](/docs/identity/global-sso).
 - Remover um usuário de todas as equipes de um projeto retira o acesso dele a esse projeto, a partir da próxima requisição dele — inclusive enquanto ele está conectado. A conta e os outros projetos dele não são afetados. Ele sai das escalas de plantão, das regras de escalonamento e das substituições do projeto, dos papéis dos incidentes e episódios abertos e dos proprietários dos recursos; os incidentes resolvidos guardam o registro de quem foi proprietário deles e os conduziu.
 - Em uma instalação auto-hospedada, remover o acesso de administrador principal de alguém no Admin Dashboard o retira a partir da próxima requisição dessa pessoa — inclusive enquanto ela está conectada. Ela continua conectada e mantém os projetos dos quais é membro.
@@ -148,7 +148,7 @@ Um nível nunca alcança outro produto, nem as configurações, as equipes, os m
 - **IA / LLM, Inventário e Formulários** têm só um nível Visualizador e um nível Administrador, porque um Membro do projeto não altera nada neles.
 - **Um nível é uma permissão como qualquer outra.** Você pode limitá-lo a alguns rótulos ou aos registros próprios na tabela de permissões, bloqueá-lo, colocá-lo em uma função personalizada ou dá-lo a uma chave de API. Como com toda permissão, você só pode dar um nível se você mesmo o tiver, a menos que seja Proprietário do projeto.
 - **Um nível lê os registros do produto, não a sua telemetria.** Uma equipe com `HostViewer` vê os hosts do projeto, e precisa também de `TelemetryViewer` para os gráficos deles.
-- **Os níveis de Rede também leem os nomes dos status dos monitores e das sondas do projeto.** Um site e um dispositivo são mostrados com o seu status, e uma sonda consulta o dispositivo. Nenhum desses níveis os altera.
+- **Os status dos monitores e as sondas são de todo o projeto.** Cada membro lê como um status se chama, assim como lê os rótulos. Quem pode configurar algo para o qual uma sonda trabalha, como um dispositivo de rede, um vCenter ou um banco de dados, escolhe para isso uma das sondas do projeto.
 
 ### Permissões granulares
 

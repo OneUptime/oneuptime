@@ -117,7 +117,7 @@ sum by (app) (rate({app="api"} |= "error" [5m]))
 }
 ```
 @tab REST API
-```json title="Request"
+```json title="Anfrage"
 {
   "path": "/api/stats?from=$__startTimeMs&to=$__endTimeMs",
   "method": "GET",
@@ -179,6 +179,10 @@ Die Abfrage beginnt nicht mit `SELECT`, `WITH`, `SHOW`, `EXPLAIN`, `DESCRIBE` od
 
 :::details "Query contains a keyword that is not allowed"
 Ein Wort, das schreibt, steht außerhalb einer Zeichenkette, oft als Spaltenname, etwa `delete` oder `set`. Setzen Sie es so in Anführungszeichen, wie die Datenbank es tut: `"delete"` in PostgreSQL, `[delete]` in SQL Server und in Backticks in MySQL und ClickHouse.
+:::
+
+:::details Ein Widget sagt, dass es keine Daten hat
+Bei **Metriken dieses Projekts (PromQL)** sagt das Widget, warum: eine Metrik oder ein Label, das es nicht gibt, oder nichts im Zeitraum. In seinen Einstellungen steht der Grund unter der Abfrage, wo Sie sie berichtigen können: siehe [Wenn eine Abfrage nichts findet](/docs/telemetry/promql#wenn-eine-abfrage-nichts-findet). Bei einem externen System führen Sie die Abfrage in diesem System aus.
 :::
 
 :::details Das Diagramm bleibt leer, aber die Tabelle zeigt Zeilen

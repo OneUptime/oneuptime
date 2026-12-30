@@ -363,7 +363,7 @@ Toda notificação a assinantes tem um status próprio, ao lado daquilo de que e
 | **Notifications Being Sent** | **Notificando os assinantes** | O job está percorrendo os assinantes. A mensagem diz quantas foram enviadas até agora. |
 | **Notificações enviadas** | **Assinantes notificados** | Saiu. Veja abaixo o que isso significa. |
 | **Falhou** | **Falha na notificação** | Nem todo assinante a recebeu, ou o envio parou. A mensagem diz o que foi enviado e o que **Tentar novamente** faz. |
-| **Notifications skipped.** | **Assinantes não notificados** | Não havia nada para enviar, por exemplo porque o incidente está oculto das páginas de status. A mensagem diz por quê. |
+| **Notifications skipped.** | **Assinantes não notificados** | Nada foi enviado, por exemplo porque o incidente está oculto das páginas de status, nenhuma página de status o lista ou nenhum assinante correspondeu. A mensagem diz por quê. |
 
 ### Como um envio é contado
 
@@ -393,7 +393,7 @@ Para um incidente limitado a páginas de status específicas, a regra de um e-ma
 
 ## Relatórios por e-mail
 
-Uma página de status pode enviar por e-mail aos assinantes um relatório em um agendamento: para cada recurso da página, o tempo de atividade, a indisponibilidade e os incidentes dele em um período. Um recurso para o qual nada foi medido nesse período, porque nada o tinha verificado ainda ou o monitoramento dele estava desligado, não tem tempo de atividade nem indisponibilidade no relatório: os dois aparecem como um travessão, com Ainda não monitorado ou Não monitorado sob o nome dele como na página de status, e ele fica de fora do tempo de atividade médio do grupo e da página. Isso é definido no cartão **Relatórios por e-mail** em **Páginas de status → sua página → Avançado → Compartilhamento e relatórios** (na aba **Relatórios**).
+Uma página de status pode enviar por e-mail aos assinantes um relatório em um agendamento: para cada recurso da página, o tempo de atividade, a indisponibilidade e os incidentes dele em um período. Um recurso para o qual nada foi medido nesse período, porque nada o tinha verificado ainda ou o monitoramento dele estava desligado, não tem tempo de atividade nem indisponibilidade no relatório: os dois aparecem como um travessão, com Ainda não monitorado ou Não monitorado sob o nome dele como na página de status, e ele fica de fora do tempo de atividade médio do grupo e da página. Isso é definido no cartão **Relatórios por e-mail** em **Páginas de status → sua página → Avançado → Compartilhamento e relatórios** (na aba **Relatórios**). Em uma página com [horário de serviço](/docs/status-pages/resources-and-groups#porcentagens-de-tempo-de-atividade-e-gráficos-de-histórico), seus números são desse horário, e o relatório diz isso.
 
 - **Enviar relatórios por e-mail** liga e desliga os relatórios, e é salvo assim que você o muda. Não há nada para preencher em nenhum dos casos.
 - **Na primeira vez que os relatórios são ligados**, a página ganha um agendamento: um relatório no dia 1º de cada mês às 09:00, a partir do próximo dia 1º, cada um cobrindo o mês de calendário inteiro anterior, então o relatório enviado em 1º de novembro cobre outubro. As 09:00 ficam no fuso horário do relatório, que é UTC a menos que você o mude.

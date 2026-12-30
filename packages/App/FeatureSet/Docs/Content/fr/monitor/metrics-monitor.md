@@ -154,8 +154,8 @@ Un nouveau moniteur de métriques créé via l'API ou Terraform n'a que les crit
 
 | Critère | Condition | Effet |
 | --- | --- | --- |
-| Check if … is offline | **Égal à** `0` | Passe le moniteur hors ligne et déclare un incident, résolu automatiquement |
-| Check if … is online | **Supérieur à** `0` | Passe le moniteur en ligne |
+| Vérifier si … est hors ligne | **Égal à** `0` | Passe le moniteur hors ligne et déclare un incident, résolu automatiquement |
+| Vérifier si … est en ligne | **Supérieur à** `0` | Passe le moniteur en ligne |
 
 > [!NOTE]
 > Le critère hors ligne se déclenche sur une valeur rapportée de 0, pas sur le silence. Pour alerter quand une métrique cesse d'arriver, réglez son **En l'absence de données** sur **Déclencheur**.
@@ -247,7 +247,7 @@ Dans **Métrique à surveiller**, cliquez sur **PromQL**. **Générateur de requ
 
 ### Écrire l'expression
 
-Saisissez-la, par exemple `sum by (job) (rate(http_requests_total{status=~"5.."}[5m]))`, ou partez de **Ajouter un nom de métrique**. Le graphique en dessous trace chaque série sur la fenêtre de temps et indique ce qui ne va pas dans une expression qui ne s'exécute pas.
+Saisissez-la, par exemple `sum by (job) (rate(http_requests_total{status=~"5.."}[5m]))`, ou partez de **Ajouter un nom de métrique**. Le graphique en dessous trace chaque série sur la fenêtre de temps et indique ce qui ne va pas dans une expression qui ne s'exécute pas, et [pourquoi une expression ne trouve rien](/docs/telemetry/promql#quand-une-requête-ne-trouve-rien).
 
 ### Définir la règle
 

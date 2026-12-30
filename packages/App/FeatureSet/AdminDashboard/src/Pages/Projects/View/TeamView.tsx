@@ -34,10 +34,14 @@ import Pill from "Common/UI/Components/Pill/Pill";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import Navigation from "Common/UI/Utils/Navigation";
 import { useServerCanSendEmail } from "Common/UI/Utils/ServerSending";
+import { INVITATION_LINK_COPY } from "Common/UI/Components/InvitationLink/InvitationLinkCopy";
 import InvitationLinkModal, {
-  INVITATION_LINK_COPY,
   getInvitationLinkRowAction,
 } from "Common/UI/Components/InvitationLink/InvitationLinkModal";
+import {
+  getAddToTeamDescription,
+  useJoinsWithoutInvitation,
+} from "Common/UI/Components/InvitationLink/JoinWithoutInvitation";
 import {
   MembersNotSignedUp,
   useMembersNotSignedUp,
@@ -68,6 +72,8 @@ const ProjectTeamView: FunctionComponent = (): ReactElement => {
    * whenever they like, from a pending member's row (#7168).
    */
   const cannotSendEmail: boolean = useServerCanSendEmail() === false;
+  // Whether people join at once here, with no invitation to accept (#14611).
+  const joinsWithoutInvitation: boolean = useJoinsWithoutInvitation();
 
   /*
    * A member whose invitation was accepted for them before they had an
@@ -223,6 +229,7 @@ const ProjectTeamView: FunctionComponent = (): ReactElement => {
           }}
           name="Admin > Project > Team > Members"
           createVerb="Invite"
+          createdVerb={joinsWithoutInvitation ? "Add" : undefined}
           isCreateable={true}
           isViewable={false}
           // Whose invitation email a pending row asks about, and in which project (#9518).
@@ -296,9 +303,13 @@ const ProjectTeamView: FunctionComponent = (): ReactElement => {
                 user: true,
               },
               title: "Email",
-              description: cannotSendEmail
-                ? INVITATION_LINK_COPY.inviteDescriptionForAdmin
-                : "Enter the email of the user you would like to invite. We will send them an email letting them know they have been invited to this team.",
+              description: getAddToTeamDescription({
+                joinsWithoutInvitation: joinsWithoutInvitation,
+                cannotSendEmail: cannotSendEmail,
+                isMasterAdmin: true,
+                inviteDescription:
+                  "Enter the email of the user you would like to invite. We will send them an email letting them know they have been invited to this team.",
+              }),
               /*
                * The form's text box, which suggests people as it is typed
                * in, as the Dashboard's team members form does, each with
@@ -348,17 +359,22 @@ const ProjectTeamView: FunctionComponent = (): ReactElement => {
                 });
               },
             },
-            {
-              field: {
-                hasAcceptedInvitation: true,
-              },
-              title: "Accept the invitation automatically",
-              description:
-                "Add this user as a member now, without waiting for them to accept.",
-              fieldType: FormFieldSchemaType.Checkbox,
-              required: false,
-              defaultValue: false,
-            },
+            // Nothing to accept where people join at once.
+            ...(joinsWithoutInvitation
+              ? []
+              : [
+                  {
+                    field: {
+                      hasAcceptedInvitation: true,
+                    },
+                    title: "Accept the invitation automatically",
+                    description:
+                      "Add this user as a member now, without waiting for them to accept.",
+                    fieldType: FormFieldSchemaType.Checkbox,
+                    required: false,
+                    defaultValue: false,
+                  },
+                ]),
           ]}
           showRefreshButton={true}
           deleteButtonText="Remove Member"

@@ -12,7 +12,8 @@
  *                         is about an incident with a very long title.
  *                         &rows=workflows lists only the pages a workflow
  *                         started: no row is left that holds the name
- *                         column open
+ *                         column open. &width=1280 gives the card the width
+ *                         it has beside the side menu in a window of 1280px
  * ?page=on-call-timeline  one run's timeline: the REAL table
  *                         (ExecutionLogsTimelineTable) of a direct page -
  *                         two people paged, a schedule with nobody on call,
@@ -30,12 +31,18 @@
  *                         Escalate dialog: Level 2, Platform leads, got the
  *                         line a level skipped that way gets, and Level 3
  *                         paged Alex
+ *                         &run=held-messages is a policy's run in an alert
+ *                         storm: Alex's SMS is held for a summary, Sam's
+ *                         call was told of by one, and Jane's SMS went out
  * ?page=on-call-run       one run's own page (RunView): what triggered it,
  *                         which policy ran and how it stands, over its
  *                         timeline - of an incident with a very long title
  *                         and a policy with a very long name (#16336)
  *                         &run=deleted is a run whose incident and policy
  *                         were deleted since: it keeps their ids alone
+ *                         &run=named-rules is a run whose escalation rules
+ *                         have names of their own, longer than "Level 1",
+ *                         with the statuses that take the most room
  *
  * Nothing of the tables is faked: the columns, the cells' wrapping, the
  * phone layout and the card are the Dashboard's own. Only the API is stood
@@ -64,6 +71,10 @@ import {
   ON_CALL_LEVEL_HAS_NO_RESPONDERS_TIMELINE_MESSAGE,
   ON_CALL_LEVEL_PAGED_NOBODY_TIMELINE_MESSAGE,
 } from "Common/Types/OnCallDutyPolicy/OnCallEmptyLevel";
+import {
+  getOnCallHeldLine,
+  OnCallHeldOutcome,
+} from "Common/Types/OnCallDutyPolicy/OnCallHeldLine";
 import {
   ON_CALL_LEVEL_SKIPPED_BY_ESCALATION_TIMELINE_MESSAGE,
   ON_CALL_PAGE_PASSED_ON_STATUS_MESSAGE,
@@ -106,6 +117,9 @@ export const LONG_POLICY_NAME =
 // And a schedule: its team, its rotation, and which of them it is.
 export const LONG_SCHEDULE_NAME =
   "TT - System - Infrastructure Team Alpha - Primary";
+
+// An escalation rule, named for who it pages.
+export const LONG_RULE_NAME = "Payments platform on-call engineers";
 
 // A title as long as people write them: it wraps, in a column of its own.
 export const LONG_INCIDENT_TITLE =
@@ -276,9 +290,14 @@ function shownRun() {
   return shown;
 }
 
+// The twelve characters an id ends with, of a line's short one.
+function lastPartOfId(id) {
+  return String(id).padStart(12, "0");
+}
+
 function step(data) {
   const model = new OnCallDutyPolicyExecutionLogTimeline();
-  model._id = `71e10000-0000-4000-8000-00000000000${data.id}`;
+  model._id = `71e10000-0000-4000-8000-${lastPartOfId(data.id)}`;
   model.projectId = new ObjectID(ON_CALL_LOGS_PROJECT_ID);
 
   if (data.user) {
@@ -296,7 +315,7 @@ function step(data) {
   // An escalation rule of a policy's run, by name.
   if (data.ruleName) {
     const rule = new OnCallDutyPolicyEscalationRule();
-    rule._id = `e5ca0000-0000-4000-8000-00000000000${data.id}`;
+    rule._id = `e5ca0000-0000-4000-8000-${lastPartOfId(data.id)}`;
     rule.name = data.ruleName;
     rule.onCallDutyPolicyId = new ObjectID(NEXT_IN_ROTATION_POLICY_ID);
     model.onCallDutyPolicyEscalationRule = rule;
@@ -491,16 +510,95 @@ const SHOWN_RUN_TIMELINE = [
 ];
 
 /*
+ * A run whose escalation rules are named for who they page, as most are, with
+ * the statuses that take the most room (?page=on-call-run&run=named-rules).
+ */
+const NAMED_RULES_TIMELINE = [
+  step({
+    id: 20,
+    ruleName: LONG_RULE_NAME,
+    user: ALEX,
+    scheduleName: LONG_SCHEDULE_NAME,
+    channels: [OnCallPageChannel.Push, OnCallPageChannel.SMS],
+    status: OnCallDutyExecutionLogTimelineStatus.PassedOn,
+    statusMessage: ON_CALL_PAGE_PASSED_ON_STATUS_MESSAGE,
+  }),
+  step({
+    id: 21,
+    ruleName: "Engineering managers",
+    user: SAM,
+    channels: [OnCallPageChannel.Email],
+    status: OnCallDutyExecutionLogTimelineStatus.NotificationSent,
+    statusMessage: "Notification sent by email.",
+  }),
+  step({
+    id: 22,
+    ruleName: "Engineering managers",
+    user: JANE,
+    channels: [OnCallPageChannel.Email, OnCallPageChannel.Call],
+    status: OnCallDutyExecutionLogTimelineStatus.SuccessfullyAcknowledged,
+    statusMessage: "Successfully acknowledged.",
+    acknowledged: true,
+  }),
+];
+
+/*
+ * A policy's run in an alert storm, in a project that limits how many SMS
+ * messages and calls one person gets (OnCallHeldLine): Alex had reached the
+ * limit, so their SMS waits for the summary; Sam's call was held too, and
+ * the summary told them of it; Jane was under the limit.
+ */
+const HELD_MESSAGES_TIMELINE = [
+  step({
+    id: 10,
+    ruleName: "Level 1",
+    user: ALEX,
+    channels: [OnCallPageChannel.Push, OnCallPageChannel.Email],
+    status: OnCallDutyExecutionLogTimelineStatus.NotificationSent,
+    statusMessage: getOnCallHeldLine({
+      channel: OnCallPageChannel.SMS,
+      limit: 10,
+      minutes: 5,
+      outcome: OnCallHeldOutcome.Waiting,
+      at: new Date(NOW + 2 * 60000),
+    }),
+  }),
+  step({
+    id: 11,
+    ruleName: "Level 1",
+    user: SAM,
+    channels: [OnCallPageChannel.Email, OnCallPageChannel.Call],
+    status: OnCallDutyExecutionLogTimelineStatus.NotificationSent,
+    statusMessage: getOnCallHeldLine({
+      channel: OnCallPageChannel.Call,
+      limit: 5,
+      minutes: 5,
+      outcome: OnCallHeldOutcome.SentInSummary,
+      at: new Date(NOW),
+      pages: 12,
+    }),
+  }),
+  step({
+    id: 12,
+    ruleName: "Level 1",
+    user: JANE,
+    channels: [OnCallPageChannel.Email, OnCallPageChannel.SMS],
+    status: OnCallDutyExecutionLogTimelineStatus.NotificationSent,
+    statusMessage: "Notification sent by email and SMS.",
+  }),
+];
+
+/*
  * The run the timeline is of: a direct page, &run=next-in-rotation,
- * &run=empty-levels or &run=escalated-past - or, on a run's own page, the
- * run it is about.
+ * &run=empty-levels, &run=escalated-past or &run=held-messages - or, on a
+ * run's own page, the run it is about.
  */
 function shownTimeline() {
   const params = new URLSearchParams(window.location.search);
   const shown = params.get("run");
 
   if (params.get("page") === "on-call-run") {
-    return SHOWN_RUN_TIMELINE;
+    return shown === "named-rules" ? NAMED_RULES_TIMELINE : SHOWN_RUN_TIMELINE;
   }
 
   if (shown === "next-in-rotation") {
@@ -513,6 +611,10 @@ function shownTimeline() {
 
   if (shown === "escalated-past") {
     return ESCALATED_PAST_TIMELINE;
+  }
+
+  if (shown === "held-messages") {
+    return HELD_MESSAGES_TIMELINE;
   }
 
   return TIMELINE;
@@ -634,10 +736,10 @@ function Shell(props) {
 const CARD_WIDTH = "55rem";
 
 /*
- * And on a run's own page at 1280px, beside On-Call's side menu: its cards
- * are 940px wide, in the frame's 16px on either side.
+ * And in a window of 1280px, beside On-Call's side menu: a page's cards are
+ * 940px wide, in the frame's 16px on either side.
  */
-const RUN_PAGE_WIDTH = "972px";
+const WIDTH_AT_1280PX = "972px";
 
 /*
  * Navigates as the Dashboard does (its src/Index.tsx): each navigation renders
@@ -659,8 +761,11 @@ function Frame(props) {
 }
 
 export function OnCallLogsPage() {
+  const isAt1280px =
+    new URLSearchParams(window.location.search).get("width") === "1280";
+
   return (
-    <Frame>
+    <Frame width={isAt1280px ? WIDTH_AT_1280PX : undefined}>
       <ExecutionLogsTable />
     </Frame>
   );
@@ -678,7 +783,7 @@ export function OnCallTimelinePage() {
 
 export function OnCallRunPage() {
   return (
-    <Frame width={RUN_PAGE_WIDTH}>
+    <Frame width={WIDTH_AT_1280PX}>
       <RunView executionLogId={new ObjectID(DIRECT_PAGE_RUN_ID)} />
     </Frame>
   );

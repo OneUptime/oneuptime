@@ -29,4 +29,6 @@ dependencies {
   // Runs Android's own notification code in the tests; it fetches that code (200 MB) the first time. The version
   // expo-modules-core itself is tested with.
   testImplementation 'org.robolectric:robolectric:4.16.1'
+  // Whether the app is open, as expo-notifications reads it (its android/build.gradle).
+  testImplementation 'androidx.lifecycle:lifecycle-process:2.9.3'
 }

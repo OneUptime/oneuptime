@@ -24,7 +24,7 @@ RUN apk add --no-cache musl-dev gcc g++ cmake make perl linux-headers
 WORKDIR /src
 COPY ./rust /src/rust
 WORKDIR /src/rust
-RUN cargo build --release --bin oneuptime-ingress
+RUN cargo build --release --locked --bin oneuptime-ingress
 
 # Node 26 donor stage, for the test stage below: packages/Nginx's tests run on
 # Node.js (node:test), in the image's own base. Alpine's apk nodejs package

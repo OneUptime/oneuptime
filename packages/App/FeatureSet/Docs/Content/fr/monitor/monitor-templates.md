@@ -187,7 +187,7 @@ Pour les modèles à plusieurs étapes, ce que chaque moniteur garde est associ�
 
 Chaque étape de modèle accepte un tableau `doNotSyncFields` dans son objet `MonitorStep.value`. Pour un moniteur d'API, protégez sa destination et toute sa collection d'en-têtes avec :
 
-```json title="monitorSteps (excerpt)"
+```json title="monitorSteps (extrait)"
 {
   "_type": "MonitorSteps",
   "value": {

@@ -12,8 +12,8 @@ Vous écrivez un runbook sous forme de liste ordonnée d'étapes, sur sa page **
 ## Avant de commencer
 
 - **Un rôle qui rédige des runbooks.** Propriétaire du projet, Administrateur du projet et Administrateur des runbooks créent des runbooks et enregistrent leurs étapes. Avec des autorisations granulaires, il vous faut **Create Runbook** et **Edit Runbook**. Voir [Autorisations](/docs/runbooks/configuration#autorisations).
-- **Un agent Runbook, pour les étapes Bash, SSH et kubectl.** Ces étapes s'exécutent sur un [agent Runbook](/docs/runbooks/agents) dans votre propre infrastructure, jamais sur le Worker OneUptime. Installez-en un d'abord. Une étape qui ne choisit aucun agent s'exécute sur l'[agent Runbook par défaut du projet](/docs/runbooks/agents#lagent-runbook-par-défaut-du-projet), si vous en avez défini un ; une étape JavaScript s'exécute sinon sur un [agent Runbook global](/docs/runbooks/agents#agents-runbook-globaux).
-- **Une variable secrète, pour les étapes SSH et kubectl.** La clé, le mot de passe ou le kubeconfig avec lequel une étape se connecte est une [variable de runbook](/docs/runbooks/variables) secrète. Propriétaire du projet et Administrateur du projet créent les variables, et Administrateur des runbooks les choisit dans les étapes qu'il écrit. Une étape kubectl peut utiliser à la place l'accès propre de l'agent Runbook.
+- **Un Runner, pour les étapes Bash, SSH et kubectl.** Ces étapes s'exécutent sur un [Runner](/docs/runbooks/agents) dans votre propre infrastructure, jamais sur le Worker OneUptime. Installez-en un d'abord. Une étape qui ne choisit aucun Runner s'exécute sur le [Runner par défaut du projet](/docs/runbooks/agents#le-runner-par-défaut-du-projet), si vous en avez défini un ; une étape JavaScript s'exécute sinon sur un [Runner global](/docs/runbooks/agents#runners-globaux).
+- **Une variable secrète, pour les étapes SSH et kubectl.** La clé, le mot de passe ou le kubeconfig avec lequel une étape se connecte est une [variable de runbook](/docs/runbooks/variables) secrète. Propriétaire du projet et Administrateur du projet créent les variables, et Administrateur des runbooks les choisit dans les étapes qu'il écrit. Une étape kubectl peut utiliser à la place l'accès propre du Runner.
 - **Un fournisseur LLM, pour les étapes IA.** Voir [Fournisseurs LLM](/docs/ai/llm-provider).
 
 ## Créer un runbook
@@ -50,21 +50,21 @@ Chaque étape comporte ces champs. Une étape automatisée affiche son **Titre**
 | **Description** | Contexte facultatif pour la personne qui intervient, en Markdown, sous **Plus de champs**. Pour une étape Manual, ce sont les **Instructions** qu'elle lit et suit, affichées sous le titre. |
 | **Continuer en cas d'échec** | Étapes automatisées uniquement. Si activé, une étape en échec n'arrête pas l'exécution : l'étape suivante s'exécute quand même. |
 | **Exiger une approbation** | Étapes automatisées uniquement. Si activé, l'exécution s'arrête avant cette étape jusqu'à ce que quelqu'un l'approuve, et seulement alors l'exécute. L'interrupteur s'intitule **Exiger une approbation avant d'exécuter cette étape**, et l'en-tête de l'étape indique **Approbation requise**. |
-| Réglages propres au type | Le script, l'URL, l'agent Runbook, une variable secrète ou le prompt. Voir [Types d'étapes](#types-détapes). |
+| Réglages propres au type | Le script, l'URL, le Runner, une variable secrète ou le prompt. Voir [Types d'étapes](#types-détapes). |
 
 ## Types d'étapes
 
 | Type | S'exécute sur | Nécessite |
 | --- | --- | --- |
 | [Manual](#manual) | Une personne | Rien |
-| [JavaScript](#javascript) | Un agent Runbook | Un agent Runbook |
+| [JavaScript](#javascript) | Un Runner | Un Runner |
 | [HTTP request](#http-request) | Le Worker OneUptime | Rien |
-| [Bash](#bash) | Un agent Runbook | Un agent Runbook |
-| [SSH](#ssh) | Un agent Runbook | Un agent Runbook et une variable secrète pour se connecter |
-| [kubectl](#kubectl) | Un agent Runbook | Un agent Runbook, et une variable kubeconfig ou l'accès propre de l'agent Runbook |
+| [Bash](#bash) | Un Runner | Un Runner |
+| [SSH](#ssh) | Un Runner | Un Runner et une variable secrète pour se connecter |
+| [kubectl](#kubectl) | Un Runner | Un Runner, et une variable kubeconfig ou l'accès propre du Runner |
 | [AI](#ai) | Le Worker OneUptime | Un fournisseur LLM |
 
-Dans chaque étape automatisée ci-dessous, **Plus de champs** de l'étape contient d'abord son **Agent Runbook**, pour une étape qui s'exécute sur un agent, puis **Exiger une approbation** et **Continuer en cas d'échec**, puis les réglages propres à l'étape - les en-têtes et les réglages de certificat d'un appel HTTP, le port, la phrase secrète de la clé et la clé d'hôte d'une étape SSH, le fournisseur et les interrupteurs de contexte d'une étape d'IA - et enfin la **Description** et les délais. Replié, il nomme l'agent de l'étape, pour que vous voyiez où une étape s'exécute sans l'ouvrir.
+Dans chaque étape automatisée ci-dessous, **Plus de champs** de l'étape contient d'abord son **Runner**, pour une étape qui s'exécute sur un Runner, puis **Exiger une approbation** et **Continuer en cas d'échec**, puis les réglages propres à l'étape - les en-têtes et les réglages de certificat d'un appel HTTP, le port, la phrase secrète de la clé et la clé d'hôte d'une étape SSH, le fournisseur et les interrupteurs de contexte d'une étape d'IA - et enfin la **Description** et les délais. Replié, il nomme le Runner de l'étape, pour que vous voyiez où une étape s'exécute sans l'ouvrir.
 
 ### Manual
 
@@ -74,14 +74,14 @@ Utilisez-la pour ce que seul un humain peut vérifier ou faire : « Confirmer da
 
 ### JavaScript
 
-Un extrait de JavaScript, exécuté dans le bac à sable JavaScript d'un [agent Runbook](/docs/runbooks/agents), pas sur le Worker OneUptime : sur l'un des vôtres, ou sur un [agent Runbook global](/docs/runbooks/agents#agents-runbook-globaux) quand l'étape n'en choisit aucun.
+Un extrait de JavaScript, exécuté dans le bac à sable JavaScript d'un [Runner](/docs/runbooks/agents), pas sur le Worker OneUptime : sur l'un des vôtres, ou sur un [Runner global](/docs/runbooks/agents#runners-globaux) quand l'étape n'en choisit aucun.
 
 | Champ | Ce qu'il fait | Valeur par défaut |
 | --- | --- | --- |
-| **Agent Runbook** | Sous **Plus de champs**. L'agent Runbook qui exécute l'étape : **Agent Runbook global**, ou l'un des vôtres. Seul l'agent que vous choisissez peut prendre en charge la tâche ; n'importe quel agent global peut prendre en charge une étape sur **Agent Runbook global**. | L'[agent Runbook par défaut du projet](/docs/runbooks/agents#lagent-runbook-par-défaut-du-projet), si vous en avez défini un ; sinon **Agent Runbook global**, s'il y en a un |
+| **Runner** | Sous **Plus de champs**. Le Runner qui exécute l'étape : **Runner global**, ou l'un des vôtres. Seul le Runner que vous choisissez peut prendre en charge la tâche ; n'importe quel Runner global peut prendre en charge une étape sur **Runner global**. | Le [Runner par défaut du projet](/docs/runbooks/agents#le-runner-par-défaut-du-projet), si vous en avez défini un ; sinon **Runner global**, s'il y en a un |
 | **Script** | Le JavaScript à exécuter. Renvoyez une valeur avec `return` pour la capturer ; chaque ligne de `console.log` est capturée aussi. Lever une erreur fait échouer l'étape. | — |
-| **Délai d'exécution** | Combien de temps l'agent Runbook laisse tourner l'extrait avant de détruire le bac à sable. Un agent Runbook global le laisse tourner 5 minutes au plus. | 30 secondes |
-| **Délai de prise en charge** | Combien de temps le Worker attend que l'agent Runbook prenne la tâche en charge. | 2 minutes |
+| **Délai d'exécution** | Combien de temps le Runner laisse tourner l'extrait avant de détruire le bac à sable. Un Runner global le laisse tourner 5 minutes au plus. | 30 secondes |
+| **Délai de prise en charge** | Combien de temps le Worker attend que le Runner prenne la tâche en charge. | 2 minutes |
 
 ```javascript
 const start = Date.now();
@@ -90,11 +90,11 @@ console.log("replica lag checked");
 return { durationMs: Date.now() - start };
 ```
 
-Le bac à sable dispose de 128 Mo de mémoire et n'a accès ni au système de fichiers ni aux processus. Il peut faire des requêtes HTTP avec `axios`, mais seulement vers des adresses publiques : une requête vers un réseau privé, vers l'hôte même de l'agent Runbook ou vers un point de métadonnées cloud est refusée. Pour joindre un service de votre réseau, utilisez une étape [Bash](#bash) avec `curl`.
+Le bac à sable dispose de 128 Mo de mémoire et n'a accès ni au système de fichiers ni aux processus. Il peut faire des requêtes HTTP avec `axios`, mais seulement vers des adresses publiques : une requête vers un réseau privé, vers l'hôte même du Runner ou vers un point de métadonnées cloud est refusée. Pour joindre un service de votre réseau, utilisez une étape [Bash](#bash) avec `curl`.
 
 ### HTTP request
 
-Un appel HTTP sortant, fait par le Worker OneUptime. Aucun agent Runbook n'est nécessaire.
+Un appel HTTP sortant, fait par le Worker OneUptime. Aucun Runner n'est nécessaire.
 
 | Champ | Ce qu'il fait | Valeur par défaut |
 | --- | --- | --- |
@@ -135,16 +135,16 @@ config = {
 
 ### Bash
 
-Un script bash, exécuté avec `bash -c <script>` sur un [agent Runbook](/docs/runbooks/agents) dans votre propre infrastructure. Bash ne s'exécute jamais sur le Worker OneUptime.
+Un script bash, exécuté avec `bash -c <script>` sur un [Runner](/docs/runbooks/agents) dans votre propre infrastructure. Bash ne s'exécute jamais sur le Worker OneUptime.
 
 | Champ | Ce qu'il fait | Valeur par défaut |
 | --- | --- | --- |
-| **Agent Runbook** | Sous **Plus de champs**. L'agent Runbook qui exécute l'étape. Seul cet agent peut prendre en charge la tâche. Les agents Runbook globaux n'exécutent que les étapes JavaScript. | L'agent Runbook par défaut du projet, si vous en avez défini un |
-| **Script Bash** | Le script. La sortie (stdout et stderr) est capturée jusqu'à 50 Ko, et un code de sortie non nul fait échouer l'étape. Il s'exécute avec l'environnement de l'agent, sans les paramètres `ONEUPTIME_RUNNER_` propres à l'agent, sa clé comprise ; une clé qu'un script affiche malgré tout est enregistrée sous la forme `[REDACTED]`. | — |
-| **Délai d'exécution** | Combien de temps l'agent Runbook laisse tourner le script avant de le tuer avec `SIGKILL`. Augmentez-le pour les étapes qui prennent légitimement des minutes. | 30 secondes |
-| **Délai de prise en charge** | Combien de temps le Worker attend que l'agent Runbook prenne la tâche en charge. | 2 minutes |
+| **Runner** | Sous **Plus de champs**. Le Runner qui exécute l'étape. Seul ce Runner peut prendre en charge la tâche. Les Runners globaux n'exécutent que les étapes JavaScript. | Le Runner par défaut du projet, si vous en avez défini un |
+| **Script Bash** | Le script. La sortie (stdout et stderr) est capturée jusqu'à 50 Ko, et un code de sortie non nul fait échouer l'étape. Il s'exécute avec l'environnement du Runner, sans les paramètres `ONEUPTIME_RUNNER_` propres au Runner, sa clé comprise ; une clé qu'un script affiche malgré tout est enregistrée sous la forme `[REDACTED]`. | — |
+| **Délai d'exécution** | Combien de temps le Runner laisse tourner le script avant de le tuer avec `SIGKILL`. Augmentez-le pour les étapes qui prennent légitimement des minutes. | 30 secondes |
+| **Délai de prise en charge** | Combien de temps le Worker attend que le Runner prenne la tâche en charge. | 2 minutes |
 
-Le script s'exécute dans le conteneur de l'agent Runbook, avec l'accès réseau de l'hôte sur lequel il tourne. Par exemple, pour vérifier un service que seul votre réseau peut joindre :
+Le script s'exécute dans le conteneur du Runner, avec l'accès réseau de l'hôte sur lequel il tourne. Par exemple, pour vérifier un service que seul votre réseau peut joindre :
 
 ```bash
 set -euo pipefail
@@ -159,26 +159,26 @@ fi
 
 Une étape s'exécute sous l'utilisateur `node` (UID 1000) de l'image, dont le dossier personnel est `/home/node` : montez les clés et le kubeconfig qu'utilisent vos étapes dans `/home/node/.ssh` et `/home/node/.kube`, lisibles par cet utilisateur. L'image contient les commandes de base de Debian, ainsi que `bash`, `bzip2`, `curl`, `git`, `kubectl`, `node`, `npm`, `npx`, `openssl`, `pgrep`, `pkill`, `ps`, `scp`, `sftp`, `ssh`, `ssh-keygen`, `ssh-keyscan`, `top`, `unzip`, `wget` et `xz`.
 
-Si l'agent Runbook choisi est hors ligne quand l'exécution atteint cette étape, l'étape attend jusqu'au **délai de prise en charge** (2 minutes par défaut) puis échoue pour dépassement de délai. Ajoutez un agent sous **Runbooks → Agents de runbook** avant de compter sur une étape Bash.
+Si le Runner choisi est hors ligne quand l'exécution atteint cette étape, l'étape attend jusqu'au **délai de prise en charge** (2 minutes par défaut) puis échoue pour dépassement de délai. Ajoutez un Runner sous **Runbooks → Runners** avant de compter sur une étape Bash.
 
 > [!TIP]
-> Gardez les mots de passe et les jetons hors du script. Stockez-les comme [variables de runbook](/docs/runbooks/variables) secrètes et écrivez `{{global.variables.NAME}}` là où va la valeur : l'agent Runbook reçoit le script avec la valeur insérée, et la sortie de l'étape affiche `[REDACTED]` à sa place.
+> Gardez les mots de passe et les jetons hors du script. Stockez-les comme [variables de runbook](/docs/runbooks/variables) secrètes et écrivez `{{global.variables.NAME}}` là où va la valeur : le Runner reçoit le script avec la valeur insérée, et la sortie de l'étape affiche `[REDACTED]` à sa place.
 
 ### SSH
 
-Se connecter à une machine en SSH et y exécuter un script bash. L'agent Runbook ouvre la connexion, donc la machine doit seulement être joignable depuis l'agent Runbook, et la clé ou le mot de passe avec lequel l'étape se connecte est une [variable de runbook](/docs/runbooks/variables) secrète, jamais écrite dans l'étape.
+Se connecter à une machine en SSH et y exécuter un script bash. Le Runner ouvre la connexion, donc la machine doit seulement être joignable depuis le Runner, et la clé ou le mot de passe avec lequel l'étape se connecte est une [variable de runbook](/docs/runbooks/variables) secrète, jamais écrite dans l'étape.
 
 | Champ | Ce qu'il fait |
 | --- | --- |
-| **Agent Runbook** | Sous **Plus de champs**. L'agent Runbook qui ouvre la connexion. Il doit pouvoir joindre la machine sur le réseau. Une étape qui n'en choisit aucun s'exécute sur l'agent Runbook par défaut du projet. |
+| **Runner** | Sous **Plus de champs**. Le Runner qui ouvre la connexion. Il doit pouvoir joindre la machine sur le réseau. Une étape qui n'en choisit aucun s'exécute sur le Runner par défaut du projet. |
 | **SSH vers** | L'utilisateur et la machine, comme vous les écririez après `ssh` : `deploy@10.0.4.21`. |
-| **Se connecter avec** | La variable secrète qui contient la clé privée ou le mot de passe ; la valeur indique de quoi il s'agit. Seules les variables secrètes sont proposées, et l'étape signale quand son agent Runbook n'a pas le droit d'utiliser celle choisie. |
+| **Se connecter avec** | La variable secrète qui contient la clé privée ou le mot de passe ; la valeur indique de quoi il s'agit. Seules les variables secrètes sont proposées, et l'étape signale quand son Runner n'a pas le droit d'utiliser celle choisie. |
 | **Script Bash** | S'exécute avec `bash` sur la machine, sous l'utilisateur avec lequel l'étape se connecte. La sortie est capturée jusqu'à 50 Ko, et un code de sortie non nul fait échouer l'étape. |
 | **Port** | Sous **Plus de champs**. 22 s'il est laissé vide. |
 | **Phrase secrète de la clé** | Sous **Plus de champs**. La variable secrète qui contient la phrase secrète d'une clé qui en a une. |
 | **Clé d'hôte** | Sous **Plus de champs**. L'empreinte SHA256 de la machine, ou sa clé publique telle que `ssh-keyscan` l'affiche, une par ligne. L'étape ne se connecte que si la machine présente l'une d'elles. Laissée vide, toute clé est acceptée, et la sortie de l'étape nomme celle que la machine a présentée. |
 | **Délai d'exécution** | Couvre ensemble la connexion, l'authentification et l'exécution du script, de sorte qu'un script bloqué ne peut pas maintenir l'étape ouverte. 30 secondes par défaut. |
-| **Délai de prise en charge** | Combien de temps le Worker attend que l'agent Runbook prenne la tâche en charge. 2 minutes par défaut. |
+| **Délai de prise en charge** | Combien de temps le Worker attend que le Runner prenne la tâche en charge. 2 minutes par défaut. |
 
 Par exemple, pour redémarrer un service et montrer qu'il est revenu :
 
@@ -187,19 +187,19 @@ sudo systemctl restart nginx
 systemctl status nginx --no-pager
 ```
 
-Indiquez la clé d'hôte de la machine pour que l'étape se connecte à cette machine et à aucune autre : `ssh-keyscan 10.0.4.21` affiche ses clés publiques, et `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` sur la machine elle-même son empreinte. Une étape qui en indique une échoue sur un agent Runbook trop ancien pour la vérifier, en disant de mettre à jour l'agent.
+Indiquez la clé d'hôte de la machine pour que l'étape se connecte à cette machine et à aucune autre : `ssh-keyscan 10.0.4.21` affiche ses clés publiques, et `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` sur la machine elle-même son empreinte. Une étape qui en indique une échoue sur un Runner trop ancien pour la vérifier, en disant de mettre à jour le Runner.
 
 ### kubectl
 
-Exécuter des commandes kubectl sur un cluster. Le script s'exécute avec bash sur l'agent Runbook, qui embarque `kubectl`, avec `KUBECONFIG` pointant vers le cluster : n'importe quelle commande kubectl fonctionne, ainsi que n'importe quel bash autour.
+Exécuter des commandes kubectl sur un cluster. Le script s'exécute avec bash sur le Runner, qui embarque `kubectl`, avec `KUBECONFIG` pointant vers le cluster : n'importe quelle commande kubectl fonctionne, ainsi que n'importe quel bash autour.
 
 | Champ | Ce qu'il fait |
 | --- | --- |
-| **Agent Runbook** | Sous **Plus de champs**. L'agent Runbook qui exécute kubectl. Il doit pouvoir joindre le serveur d'API du cluster. Une étape qui n'en choisit aucun s'exécute sur l'agent Runbook par défaut du projet. |
-| **Kubeconfig** | La variable secrète qui contient le kubeconfig du cluster, ou **L'accès propre de l'agent Runbook** : le kubeconfig propre de l'agent Runbook, ou son compte de service quand il s'exécute dans le cluster. L'agent Runbook écrit un kubeconfig dans un fichier que lui seul peut lire, et le supprime quand le script se termine. |
-| **Script** | Les commandes kubectl. La sortie est capturée jusqu'à 50 Ko, et un code de sortie non nul fait échouer l'étape. Comme le script d'une étape Bash, il s'exécute sans les paramètres `ONEUPTIME_RUNNER_` propres à l'agent. |
-| **Délai d'exécution** | Le temps pendant lequel l'agent Runbook laisse le script s'exécuter avant de l'arrêter avec `SIGKILL`. 30 secondes par défaut. |
-| **Délai de prise en charge** | Combien de temps le Worker attend que l'agent Runbook prenne la tâche en charge. 2 minutes par défaut. |
+| **Runner** | Sous **Plus de champs**. Le Runner qui exécute kubectl. Il doit pouvoir joindre le serveur d'API du cluster. Une étape qui n'en choisit aucun s'exécute sur le Runner par défaut du projet. |
+| **Kubeconfig** | La variable secrète qui contient le kubeconfig du cluster, ou **L'accès propre du Runner** : le kubeconfig propre du Runner, ou son compte de service quand il s'exécute dans le cluster. Le Runner écrit un kubeconfig dans un fichier que lui seul peut lire, et le supprime quand le script se termine. |
+| **Script** | Les commandes kubectl. La sortie est capturée jusqu'à 50 Ko, et un code de sortie non nul fait échouer l'étape. Comme le script d'une étape Bash, il s'exécute sans les paramètres `ONEUPTIME_RUNNER_` propres au Runner. |
+| **Délai d'exécution** | Le temps pendant lequel le Runner laisse le script s'exécuter avant de l'arrêter avec `SIGKILL`. 30 secondes par défaut. |
+| **Délai de prise en charge** | Combien de temps le Worker attend que le Runner prenne la tâche en charge. 2 minutes par défaut. |
 
 Par exemple, pour redémarrer un deployment et attendre que ses nouveaux pods soient prêts :
 
@@ -212,7 +212,7 @@ kubectl rollout status deployment/checkout-api --namespace checkout --timeout=12
 
 ### AI
 
-Demandez à l'IA d'analyser, de résumer ou de décider quelque chose en cours d'exécution. La réponse devient la sortie de l'étape sur l'exécution. Les étapes IA s'exécutent sur le Worker OneUptime ; aucun agent Runbook n'est nécessaire.
+Demandez à l'IA d'analyser, de résumer ou de décider quelque chose en cours d'exécution. La réponse devient la sortie de l'étape sur l'exécution. Les étapes IA s'exécutent sur le Worker OneUptime ; aucun Runner n'est nécessaire.
 
 | Champ | Ce qu'il fait |
 | --- | --- |
@@ -276,6 +276,6 @@ La personne qui intervient regarde l'étape 1 s'exécuter, coche l'étape 2, reg
 :::cards
 - [Exécuter un runbook](/docs/runbooks/running): Lancer une exécution, et terminer, approuver ou ignorer ses étapes.
 - [Règles de runbook](/docs/runbooks/rules): Lancer ce runbook automatiquement sur les incidents correspondants.
-- [Agents de runbook](/docs/runbooks/agents): Installer l'agent Runbook dont vos étapes de script ont besoin.
+- [Runners](/docs/runbooks/agents): Installer le Runner dont vos étapes de script ont besoin.
 - [Variables de runbook](/docs/runbooks/variables): Garder les hôtes, clés, mots de passe et kubeconfigs hors de vos étapes.
 :::

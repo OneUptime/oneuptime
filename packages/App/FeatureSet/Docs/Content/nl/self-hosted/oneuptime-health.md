@@ -864,7 +864,7 @@ kubectl logs deploy/my-oneuptime-probe-one -c browser-runner --tail=200
 De chart draait `browser-runner` in de pod van elke sonde. Heeft de pod die container niet, dan staat `probes.<name>.browserRunner.enabled` op `false` in uw Helm-waarden: zet het op `true` en voer daarna `helm upgrade` uit. Een sonde die u zelf draait, heeft een eigen nodig: zie [Synthetische monitors uitvoeren](/docs/probe/custom-probe#synthetische-monitors-uitvoeren).
 :::
 
-A probe older than 18.8 runs the browsers itself. Update it, or give it Chromium and at least 512 MiB of `/dev/shm`.
+Een sonde ouder dan 18.8 draait de browsers zelf. Werk haar bij, of geef haar Chromium en minstens 512 MiB aan `/dev/shm`.
 
 ### Status van sondereplica's
 
@@ -919,7 +919,7 @@ timedatectl status
 De pods van een sonde gebruiken de klok van hun node. Vergelijk die van de sonde met die van de app:
 
 ```bash
-kubectl exec deploy/my-oneuptime-probe-one -- date -u
+kubectl exec deploy/my-oneuptime-probe-one -- oneuptime in-container date
 kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 ```
 
@@ -1364,7 +1364,7 @@ OneUptime controleert zichzelf van binnenuit, dus het kan niet zien dat een eige
 
 ### Gezien vanaf de host of vanuit het cluster
 
-Elke bevinding geeft wat de doctor vond, en de oplossing. Voer de doctor uit om elk ervan volledig te zien:
+Elke bevinding geeft wat de doctor vond, en de oplossing. Kon de doctor niets controleren, dan is dat de bevinding, met de reden en wat hij nodig heeft. Voer de doctor uit om elk ervan volledig te zien:
 
 :::tabs
 @tab Docker Compose
@@ -1404,6 +1404,8 @@ Bekijk de laatste runs van de CronJob, en lees het log van een ervan:
 kubectl get cronjob,jobs -l app.kubernetes.io/component=doctor
 kubectl logs job/<job>
 ```
+
+Een mislukte Job zegt waarom in zijn log. Terwijl OneUptime wordt geïnstalleerd of bijgewerkt, eindigt een run die het nog niet gereed aantreft zonder fout, en de volgende run controleert opnieuw. Kubernetes verwijdert een mislukte Job een dag nadat hij is geëindigd.
 
 Om hem te stoppen, stelt u `doctor.schedule.enabled` in op `false` in uw Helm-waarden en voert u `helm upgrade` uit. OneUptime-gezondheid wacht 7 dagen na het laatste rapport niet langer op zijn rapporten.
 :::

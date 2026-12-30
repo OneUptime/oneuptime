@@ -40,7 +40,7 @@ flowchart TB
 
 ## Cómo se envían los pasos de Runner
 
-Los pasos JavaScript, Bash, SSH y kubectl **nunca se ejecutan en el Worker de OneUptime**. Se envían como trabajos a un [agente de runbook](/docs/runbooks/agents) concreto: un pequeño proceso que instalas en un host de tu propia infraestructura. Un paso que no elige ninguno va al [Runner predeterminado del proyecto](/docs/runbooks/agents#el-runner-predeterminado-del-proyecto), si tiene uno; si no, un paso JavaScript va a los [Runners globales](/docs/runbooks/agents#runners-globales) que OneUptime ejecuta para todos los proyectos.
+Los pasos JavaScript, Bash, SSH y kubectl **nunca se ejecutan en el Worker de OneUptime**. Se envían como trabajos a un [Runner](/docs/runbooks/agents) concreto: un pequeño proceso que instalas en un host de tu propia infraestructura. Un paso que no elige ninguno va al [Runner predeterminado del proyecto](/docs/runbooks/agents#el-runner-predeterminado-del-proyecto), si tiene uno; si no, un paso JavaScript va a los [Runners globales](/docs/runbooks/agents#runners-globales) que OneUptime ejecuta para todos los proyectos.
 
 El modelo de envío:
 
@@ -125,7 +125,7 @@ El trabajo de una ejecución en cola puede perderse antes de que un Worker lo to
 ## Siguientes pasos
 
 :::cards
-- [Agentes de runbook](/docs/runbooks/agents): Instalar, operar y solucionar problemas de los Runners.
+- [Runners](/docs/runbooks/agents): Instalar, operar y solucionar problemas de los Runners.
 - [Variables de runbook](/docs/runbooks/variables): Los valores y secretos que usan los pasos, y los Runners que los reciben.
 - [Usuarios, equipos y permisos](/docs/permissions/index): Cómo deciden los roles, las etiquetas y los equipos quién ejecuta qué.
 :::

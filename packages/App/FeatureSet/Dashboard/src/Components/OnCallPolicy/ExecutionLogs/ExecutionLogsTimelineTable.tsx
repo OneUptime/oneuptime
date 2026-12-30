@@ -2,6 +2,7 @@ import UserElement from "../../User/User";
 import EscalationRule from "../EscalationRule/EscalationRule";
 import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import { Green, Red, Yellow } from "Common/Types/BrandColors";
+import Color from "Common/Types/Color";
 import { ErrorFunction, VoidFunction } from "Common/Types/FunctionTypes";
 import ObjectID from "Common/Types/ObjectID";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -11,6 +12,12 @@ import {
   OnCallEmptyLevelLine,
   readOnCallEmptyLevelLine,
 } from "Common/Types/OnCallDutyPolicy/OnCallEmptyLevel";
+import {
+  OnCallHeldChannel,
+  OnCallHeldLine,
+  readOnCallHeldLine,
+} from "Common/Types/OnCallDutyPolicy/OnCallHeldLine";
+import { OnCallPageChannel } from "Common/Types/OnCallDutyPolicy/OnCallPageChannel";
 import { isOnCallLevelSkippedByEscalationMessage } from "Common/Types/OnCallDutyPolicy/OnCallPagePassOn";
 import { isOnCallLevelNotDeliveredMessage } from "Common/Types/OnCallDutyPolicy/OnCallUndeliveredLevel";
 import {
@@ -48,6 +55,7 @@ import {
   getOnCallLogStepWords,
   ON_CALL_LOG_DIALOG_LINE_CLASS_NAME,
 } from "./OnCallLogLineWords";
+import { ON_CALL_LOGS_NAME_COLUMN_MAX_WIDTH_CLASS_NAME } from "./ExecutionLogsTable";
 
 /*
  * The card of one run's steps. It is the timeline of an on-call policy's
@@ -115,6 +123,18 @@ export const LEVEL_NOT_DELIVERED_LABEL: string = translationKey(
 export const LEVEL_SKIPPED_BY_ESCALATION_LABEL: string = translationKey(
   "The page was escalated past this level",
 );
+
+/*
+ * Under the status of a person whose SMS or call was held, as they had as
+ * many as the project lets its pages send somebody within a few minutes
+ * (OnCallHeldLine): the step's status message says when the summary that
+ * tells them of it goes out, and what became of it.
+ */
+export const MESSAGE_HELD_LABELS: Readonly<Record<OnCallHeldChannel, string>> =
+  {
+    [OnCallPageChannel.SMS]: translationKey("SMS held"),
+    [OnCallPageChannel.Call]: translationKey("Call held"),
+  };
 
 /*
  * A line whose escalation rule was deleted after it was written (issue
@@ -196,6 +216,53 @@ const getMovedOnAtOnceNote: (translator: Translator) => ReactElement = (
       />
       {translator.translateText(MOVED_ON_AT_ONCE_LABEL)}
     </span>
+  );
+};
+
+/*
+ * A step's status: green when its page reached the person, amber while it is
+ * under way or went by them, red when it failed.
+ */
+const STATUS_COLORS: Readonly<
+  Record<OnCallDutyExecutionLogTimelineStatus, Color>
+> = {
+  [OnCallDutyExecutionLogTimelineStatus.NotificationSent]: Green,
+  [OnCallDutyExecutionLogTimelineStatus.SuccessfullyAcknowledged]: Green,
+  /*
+   * Another policy is paging them already, and its page stands for this one
+   * (OnCallPageMerge): reached, as a page sent is.
+   */
+  [OnCallDutyExecutionLogTimelineStatus.AlreadyPaged]: Green,
+  [OnCallDutyExecutionLogTimelineStatus.Started]: Yellow,
+  [OnCallDutyExecutionLogTimelineStatus.Executing]: Yellow,
+  [OnCallDutyExecutionLogTimelineStatus.Skipped]: Yellow,
+  // They could not take it, and escalated it (stored "Passed On").
+  [OnCallDutyExecutionLogTimelineStatus.PassedOn]: Yellow,
+  [OnCallDutyExecutionLogTimelineStatus.Error]: Red,
+};
+
+/*
+ * Its pill. Where the column is narrow the words go on to a second line and
+ * are never cut, as a run's are in the list (RunStatus, #22174): whether
+ * anybody acknowledged is what the timeline is read for.
+ */
+const getStatusPill: (
+  status: OnCallDutyExecutionLogTimelineStatus | undefined,
+) => ReactElement = (
+  status: OnCallDutyExecutionLogTimelineStatus | undefined,
+): ReactElement => {
+  const known: OnCallDutyExecutionLogTimelineStatus =
+    status && STATUS_COLORS[status]
+      ? status
+      : OnCallDutyExecutionLogTimelineStatus.Error;
+
+  return (
+    <Pill
+      color={STATUS_COLORS[known]}
+      text={ON_CALL_TIMELINE_STATUS_LABELS[known]}
+      isWrapping={true}
+      isKeepingWordsWhole={true}
+    />
   );
 };
 
@@ -356,6 +423,15 @@ const ExecutionLogTimelineTable: FunctionComponent<ComponentProps> = (
             },
             title: "Escalation Rule",
             type: FieldType.Element,
+            /*
+             * A long name wraps inside the column rather than widening the
+             * table. It has no floor, unlike other columns that wrap: "Level
+             * 1" needs none, and what it leaves is the status's.
+             */
+            wrapContent: true,
+            wrapMaxWidthClassName:
+              ON_CALL_LOGS_NAME_COLUMN_MAX_WIDTH_CLASS_NAME,
+            contentClassName: "min-w-0",
             getElement: (
               item: OnCallDutyPolicyExecutionLogTimeline,
             ): ReactElement => {
@@ -684,135 +760,36 @@ const ExecutionLogTimelineTable: FunctionComponent<ComponentProps> = (
             },
             title: "Status",
             type: FieldType.Element,
-
             getElement: (
               item: OnCallDutyPolicyExecutionLogTimeline,
             ): ReactElement => {
-              if (
+              const pill: ReactElement = getStatusPill(item["status"]);
+              const held: OnCallHeldLine | null =
                 item["status"] ===
                 OnCallDutyExecutionLogTimelineStatus.NotificationSent
-              ) {
-                return (
-                  <Pill
-                    color={Green}
-                    text={
-                      ON_CALL_TIMELINE_STATUS_LABELS[
-                        OnCallDutyExecutionLogTimelineStatus.NotificationSent
-                      ]
-                    }
-                  />
-                );
-              } else if (
-                item["status"] ===
-                OnCallDutyExecutionLogTimelineStatus.SuccessfullyAcknowledged
-              ) {
-                return (
-                  <Pill
-                    color={Green}
-                    text={
-                      ON_CALL_TIMELINE_STATUS_LABELS[
-                        OnCallDutyExecutionLogTimelineStatus
-                          .SuccessfullyAcknowledged
-                      ]
-                    }
-                  />
-                );
-              } else if (
-                item["status"] === OnCallDutyExecutionLogTimelineStatus.Error
-              ) {
-                return (
-                  <Pill
-                    color={Red}
-                    text={
-                      ON_CALL_TIMELINE_STATUS_LABELS[
-                        OnCallDutyExecutionLogTimelineStatus.Error
-                      ]
-                    }
-                  />
-                );
-              } else if (
-                item["status"] === OnCallDutyExecutionLogTimelineStatus.Skipped
-              ) {
-                return (
-                  <Pill
-                    color={Yellow}
-                    text={
-                      ON_CALL_TIMELINE_STATUS_LABELS[
-                        OnCallDutyExecutionLogTimelineStatus.Skipped
-                      ]
-                    }
-                  />
-                );
-              } else if (
-                item["status"] ===
-                OnCallDutyExecutionLogTimelineStatus.Executing
-              ) {
-                return (
-                  <Pill
-                    color={Yellow}
-                    text={
-                      ON_CALL_TIMELINE_STATUS_LABELS[
-                        OnCallDutyExecutionLogTimelineStatus.Executing
-                      ]
-                    }
-                  />
-                );
-              } else if (
-                item["status"] === OnCallDutyExecutionLogTimelineStatus.Started
-              ) {
-                return (
-                  <Pill
-                    color={Yellow}
-                    text={
-                      ON_CALL_TIMELINE_STATUS_LABELS[
-                        OnCallDutyExecutionLogTimelineStatus.Started
-                      ]
-                    }
-                  />
-                );
-              } else if (
-                // They could not take it, and escalated it (stored "Passed On").
-                item["status"] === OnCallDutyExecutionLogTimelineStatus.PassedOn
-              ) {
-                return (
-                  <Pill
-                    color={Yellow}
-                    text={
-                      ON_CALL_TIMELINE_STATUS_LABELS[
-                        OnCallDutyExecutionLogTimelineStatus.PassedOn
-                      ]
-                    }
-                  />
-                );
-              } else if (
-                /*
-                 * Another policy is paging them already, and its page stands
-                 * for this one (OnCallPageMerge): reached, as a page sent is.
-                 */
-                item["status"] ===
-                OnCallDutyExecutionLogTimelineStatus.AlreadyPaged
-              ) {
-                return (
-                  <Pill
-                    color={Green}
-                    text={
-                      ON_CALL_TIMELINE_STATUS_LABELS[
-                        OnCallDutyExecutionLogTimelineStatus.AlreadyPaged
-                      ]
-                    }
-                  />
-                );
+                  ? readOnCallHeldLine(item["statusMessage"] || "")
+                  : null;
+
+              if (!held) {
+                return pill;
               }
 
               return (
-                <Pill
-                  color={Red}
-                  text={
-                    ON_CALL_TIMELINE_STATUS_LABELS[
-                      OnCallDutyExecutionLogTimelineStatus.Error
-                    ]
-                  }
-                />
+                <span className="flex min-w-0 flex-col items-start gap-1">
+                  {pill}
+                  <span
+                    data-testid="on-call-timeline-message-held"
+                    className="inline-flex items-center gap-1 text-xs text-gray-500"
+                  >
+                    <Icon
+                      icon={IconProp.Clock}
+                      className="h-3 w-3 flex-shrink-0 text-gray-400"
+                    />
+                    {translator.translateText(
+                      MESSAGE_HELD_LABELS[held.channel],
+                    )}
+                  </span>
+                </span>
               );
             },
           },

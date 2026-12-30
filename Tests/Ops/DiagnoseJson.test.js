@@ -375,15 +375,23 @@ describe("diagnose.sh --json (#12821)", () => {
       const calls = Array.from(
         SOURCE.matchAll(/\badd_finding "([^"]*)" "([^"]*)"/g),
       );
+      // The reasons for which a run can check nothing (stop_unchecked).
+      const stops = Array.from(SOURCE.matchAll(/\bstop_unchecked "([^"]*)"/g));
       const written = calls
         .map((call) => {
           return call[2];
         })
         .filter((id) => {
           return !id.startsWith("$");
-        });
+        })
+        .concat(
+          stops.map((call) => {
+            return call[1];
+          }),
+        );
 
       expect(calls.length).toBeGreaterThan(80);
+      expect(stops.length).toBeGreaterThan(7);
       expect(
         written.filter((id) => {
           return !ID.test(id);
@@ -400,6 +408,8 @@ describe("diagnose.sh --json (#12821)", () => {
           .sort(),
       ).toEqual([
         "$1",
+        "$1",
+        // stop_unchecked's own, whose callers name it (#22198).
         "$1",
         "$id",
         "$id",

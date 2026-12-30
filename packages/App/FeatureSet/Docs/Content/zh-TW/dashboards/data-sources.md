@@ -117,7 +117,7 @@ sum by (app) (rate({app="api"} |= "error" [5m]))
 }
 ```
 @tab REST API
-```json title="Request"
+```json title="要求"
 {
   "path": "/api/stats?from=$__startTimeMs&to=$__endTimeMs",
   "method": "GET",
@@ -179,6 +179,10 @@ Prometheus 和 Loki 的範圍查詢會在整個時間範圍內要求大約 250 �
 
 :::details "Query contains a keyword that is not allowed"
 一個會寫入的字詞出現在字串之外，通常是欄名，例如 `delete` 或 `set` 。請依資料庫的方式為它加上引號：PostgreSQL 中用 `"delete"` ，SQL Server 中用 `[delete]` ，MySQL 和 ClickHouse 中用反引號。
+:::
+
+:::details 小工具提示沒有資料
+使用 **此專案的指標（PromQL）** 時，小工具會說明原因：某個指標或標籤不存在，或者該時間範圍內什麼也沒有。它的設定會在查詢下方顯示原因，你可以就地更正查詢：請參閱 [查詢什麼也沒找到時](/docs/telemetry/promql#查詢什麼也沒找到時)。如果是外部系統，請在該系統中執行查詢。
 :::
 
 :::details 圖表一直是空的，但表格顯示了列

@@ -197,7 +197,7 @@ OneUptime 会自动为每条日志添加以下属性：
 | `syslog.structured.raw` | 按原样保存的 RFC 5424 结构化数据 | `[env@32473 host="web-01"]` |
 | `syslog.structured.*` | 结构化数据的每个参数，展开后保存 | `syslog.structured.env_32473.host` = `web-01` |
 | `syslog.raw` | 原始消息，便于追溯 | 整行 |
-| `syslog.deviceTime` | The device's own time, when the log is not stored at it | — |
+| `syslog.deviceTime` | 设备自身的时间（日志未按该时间存储时） | — |
 
 这些属性可以在 **产品 → 日志** 浏览器中搜索，例如 `@syslog.severity.name:error` 或 `@syslog.hostname:web-01`。参见[搜索语法](/docs/telemetry/search-syntax)。
 
@@ -216,7 +216,7 @@ OneUptime 会自动为每条日志添加以下属性：
 
 没有时间戳的消息会以 OneUptime 收到它的时间保存。
 
-An RFC 5424 time names its zone, and the log keeps it however late the message arrives. An RFC 3164 time, such as `Feb  5 17:32:18`, names neither a year nor a zone. OneUptime reads it as UTC, in the year that puts it nearest to when the message arrived. If the two are more than 5 minutes apart, as with a device that is set to its local time, the log is stored at the time the message arrived, and the device's time is kept in `syslog.deviceTime`. So let a relay that holds messages back send them as RFC 5424, as the rsyslog templates above do.
+RFC 5424 的时间会指明时区，无论消息多晚到达，日志都会保留这个时间。RFC 3164 的时间，例如 `Feb  5 17:32:18`，既不指明年份，也不指明时区。OneUptime 把它按 UTC 读取，并采用使其最接近消息到达时间的年份。如果两者相差超过 5 分钟，例如设备设置为本地时间时，日志会按消息到达的时间存储，设备的时间则保存在 `syslog.deviceTime` 中。因此，请让会暂存消息的中继以 RFC 5424 格式转发消息，就像上面的 rsyslog 模板那样。
 
 ### 服务
 

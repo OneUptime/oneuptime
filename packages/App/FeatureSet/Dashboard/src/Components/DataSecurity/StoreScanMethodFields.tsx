@@ -1,5 +1,5 @@
 import DataStore from "Common/Models/DatabaseModels/DataStore";
-import Probe from "Common/Models/DatabaseModels/Probe";
+import ProbeUtil from "../../Utils/Probe";
 import {
   DataStoreKind,
   isSearchEngineDataStoreKind,
@@ -150,11 +150,7 @@ export function getStoreScanMethodFields(data: {
       description:
         "Scan from one of your probes, inside your network. Leave it empty to scan from OneUptime's workers with a connection string.",
       fieldType: FormFieldSchemaType.Dropdown,
-      dropdownModal: {
-        type: Probe,
-        labelField: "name",
-        valueField: "_id",
-      },
+      ...ProbeUtil.getProjectProbeDropdown(),
       required: false,
       placeholder: "Scan from OneUptime's workers",
       showIf: (values: FormValues<DataStore>): boolean => {

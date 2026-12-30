@@ -1074,6 +1074,7 @@ export const AI_TOOL_CITATIONS: {
   addedToOnCallPolicy: string;
   savedHowToReachMe: string;
   invitedPeople: string;
+  addedPeople: string;
   workflowComponents: string;
   workflowDraft: string;
   createdWorkflow: string;
@@ -1293,12 +1294,13 @@ export const AI_TOOL_CITATIONS: {
   ),
   /*
    * People added to a policy the project has (#7244), the person's ladder
-   * saved (#7454), people invited to the project (#7242): the record each
-   * chip opens.
+   * saved (#7454), people invited to the project (#7242), or added to it
+   * at once (#14611): the record each chip opens.
    */
   addedToOnCallPolicy: translationKey('Added to on-call policy "{{name}}"'),
   savedHowToReachMe: translationKey("Saved How to Reach Me"),
   invitedPeople: translationKey("Invited to the {{team}} team"),
+  addedPeople: translationKey("Added to the {{team}} team"),
   workflowComponents: translationKey("Workflow components"),
   workflowDraft: translationKey("Workflow draft"),
   createdWorkflow: translationKey('Created workflow "{{name}}"'),

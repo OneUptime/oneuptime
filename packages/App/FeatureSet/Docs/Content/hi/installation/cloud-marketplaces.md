@@ -102,7 +102,7 @@ OneUptime सबसे पहले अपने डेटाबेस को �
 kubectl get service --namespace <namespace>
 ```
 
-जिस सेवा का नाम `-nginx` पर ख़त्म होता है, उसका एक `EXTERNAL-IP` होता है: अपने डोमेन नाम के लिए एक DNS रिकॉर्ड बनाएँ जो उसकी ओर इशारा करे। नए इंस्टॉलेशन का पहला खाता उसका मास्टर एडमिन बनता है, जो `/admin` पर एडमिन डैशबोर्ड खोल सकता है। Only the sign-up link that holds the installation's setup token can create it. This prints the link, with the name you gave the installation in place of `<name>`:
+जिस सेवा का नाम `-nginx` पर ख़त्म होता है, उसका एक `EXTERNAL-IP` होता है: अपने डोमेन नाम के लिए एक DNS रिकॉर्ड बनाएँ जो उसकी ओर इशारा करे। नए इंस्टॉलेशन का पहला खाता उसका मास्टर एडमिन बनता है, जो `/admin` पर एडमिन डैशबोर्ड खोल सकता है। यह खाता केवल उसी साइन-अप लिंक से बन सकता है जिसमें इंस्टॉलेशन का सेटअप टोकन है। यह कमांड वह लिंक प्रिंट करती है; `<name>` की जगह वह नाम रखें जो आपने इंस्टॉलेशन को दिया था:
 
 ```bash
 echo "https://<domain name>/accounts/register?setup=$(kubectl get secret <name>-secrets --namespace <namespace> -o jsonpath='{.data.setup-token}' | base64 -d)"

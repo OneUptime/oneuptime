@@ -61,7 +61,7 @@ Uma regra nova precisa adicionar algo: pelo menos um rótulo (ou proprietário) 
 
 ### Seja qual for a forma de criar a regra
 
-O mesmo vale para uma regra criada pela API, pelo Terraform, por um workflow ou por uma [importação de regras de rótulos](/docs/configuration/label-rule-import-export): o OneUptime recusa uma regra nova que não adiciona nada, com uma mensagem que indica os campos a preencher. Essas mensagens estão em inglês em todos os idiomas.
+O mesmo vale para uma regra criada pela API, pelo Terraform, por um workflow ou por uma [importação de regras de rótulos](/docs/configuration/label-rule-import-export): o OneUptime recusa uma regra nova que não adiciona nada, com uma mensagem que indica os campos a preencher.
 
 | Regra | Mensagem |
 | --- | --- |

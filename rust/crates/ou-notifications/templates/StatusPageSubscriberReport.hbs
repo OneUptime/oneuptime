@@ -31,8 +31,13 @@
   downtime, as the status page reads its uptime, and under its name the
   words the page shows for its row: Not monitored yet, or Not monitored
   (report.rows' notMonitoredText, in the reader's language).
+
+  A page measured over its service hours says so under the dates, with
+  their time zone (serviceHoursTimezone). A period with no service hours in
+  it, such as a day the shop is closed, has no uptime: its preview says
+  why, and so does every resource.
 --}}
-<div style="display: none; max-height: 0; overflow: hidden; opacity: 0; mso-hide: all;">{{#ifCond hasResources "true"}}{{#ifCond hasUptime "false"}}{{tt "{{statusPageName}} uptime report for {{period}}: none of its resources were monitored." statusPageName=statusPageName period=report.reportPeriodName}}{{else}}{{tt "{{statusPageName}} uptime report — {{uptime}} average uptime for {{period}}." statusPageName=statusPageName uptime=report.averageUptimePercent period=report.reportPeriodName}}{{/ifCond}}{{else}}{{t "No resources have been added to this status page yet, so there is nothing to report this period."}}{{/ifCond}}</div>
+<div style="display: none; max-height: 0; overflow: hidden; opacity: 0; mso-hide: all;">{{#ifCond hasResources "true"}}{{#ifCond hasUptime "false"}}{{#if report.serviceHoursTimezone}}{{tt "{{statusPageName}} uptime report for {{period}}: nothing was measured during service hours." statusPageName=statusPageName period=report.reportPeriodName}}{{else}}{{tt "{{statusPageName}} uptime report for {{period}}: none of its resources were monitored." statusPageName=statusPageName period=report.reportPeriodName}}{{/if}}{{else}}{{tt "{{statusPageName}} uptime report — {{uptime}} average uptime for {{period}}." statusPageName=statusPageName uptime=report.averageUptimePercent period=report.reportPeriodName}}{{/ifCond}}{{else}}{{t "No resources have been added to this status page yet, so there is nothing to report this period."}}{{/ifCond}}</div>
 
 {{> CustomLogo this}}
 
@@ -54,6 +59,9 @@
                 <p class="st-Stat-label" style="Margin:0 0 6px 0;font-size:11px;font-weight:600;letter-spacing:0.6px;text-transform:uppercase;color:#64748b;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Ubuntu,sans-serif;">{{t "Average Uptime"}}</p>
                 <p class="st-ReportFigure" style="Margin:0;font-size:44px;line-height:52px;letter-spacing:-1.2px;font-weight:700;color:#0f172a;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Ubuntu,sans-serif;">{{report.averageUptimePercent}}</p>
                 <p class="st-ReportNote" style="Margin:10px 0 0 0;font-size:13px;line-height:18px;color:#64748b;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Ubuntu,sans-serif;">{{report.reportStartDate}} &ndash; {{report.reportEndDate}} ({{#if @root.isEmailRightToLeft}}<span dir="ltr">{{report.reportTimezone}}</span>{{else}}{{report.reportTimezone}}{{/if}})</p>
+                {{#if report.serviceHoursTimezone}}
+                <p class="st-ReportNote" style="Margin:2px 0 0 0;font-size:13px;line-height:18px;color:#64748b;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Ubuntu,sans-serif;">{{tt "Measured during service hours ({{timezone}})" timezone=report.serviceHoursTimezone}}</p>
+                {{/if}}
               </td>
             </tr>
           </tbody>

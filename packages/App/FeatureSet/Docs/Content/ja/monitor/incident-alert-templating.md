@@ -55,13 +55,13 @@ flowchart TB
 
 プレースホルダーは、二重の波かっこで囲んだ変数名です。インシデントが作成されると、OneUptime はそれを変数の値に置き換え、周りのテキストは書いたとおりに残します。
 
-```text title="Title template"
+```text title="タイトルテンプレート"
 {{monitorName}} returned {{responseStatusCode}} in {{responseTimeInMs}} ms
 ```
 
 モニターの名前が `Checkout API`、レスポンスのステータスコードが `502`、レスポンスにかかった時間が `842` ミリ秒なら、インシデントのタイトルは次のようになります。
 
-```text title="Title as created"
+```text title="作成されたタイトル"
 Checkout API returned 502 in 842 ms
 ```
 
@@ -103,7 +103,7 @@ Checkout API returned 502 in 842 ms
 
 `{{#each path}}` は、`{{/each}}` までのテキストを、`path` にあるリストの要素ごとに 1 回ずつ繰り返します。
 
-```text title="Loop syntax"
+```text title="ループの構文"
 {{#each arrayPath}}
   ...text with {{field}} placeholders for each item...
 {{/each}}
@@ -119,7 +119,7 @@ Checkout API returned 502 in 842 ms
 
 たとえば、次のアラート通知を受け取る [受信リクエスト モニター](/docs/monitor/incoming-request-monitor) が、
 
-```json title="Request body"
+```json title="リクエストボディ"
 {
   "receiver": "payments",
   "alerts": [
@@ -131,7 +131,7 @@ Checkout API returned 502 in 842 ms
 
 次の説明テンプレートを持っていると、
 
-```text title="Description template"
+```text title="説明テンプレート"
 Alerts for {{requestBody.receiver}}:
 {{#each requestBody.alerts}}
 - {{@index}}: {{labels.alertname}} ({{status}})
@@ -140,7 +140,7 @@ Alerts for {{requestBody.receiver}}:
 
 作成されるインシデントの説明は次のようになります。各要素は前後の改行を保つため、要素の間には空行が入りますが、説明は 1 つのリストとして表示されます。
 
-```text title="Description as created"
+```text title="作成された説明"
 Alerts for payments:
 
 - 0: HighLatency (firing)
@@ -355,7 +355,7 @@ Alerts for payments:
 
 `screenshots` の各エントリは、スクリプトが撮ったスクリーンショットで、スクリプトが付けた名前 (`screenshots["login-page"] = await page.screenshot()`) の下に base64 テキストとして入っています。インシデントやアラートの説明や修復メモに表示するには、それを画像で囲みます。
 
-```text title="Description template"
+```text title="説明テンプレート"
 {{syntheticResponses[0].scriptError}}
 
 ![Login page](data:image/png;base64,{{syntheticResponses[0].screenshots.login-page}})
@@ -373,7 +373,7 @@ Alerts for payments:
 
 失敗したすべての実行のスクリーンショットを表示するには、画像をループの中に入れます。ここでは、スクリプトが各スクリーンショットを `screenshots["failure"]` として保存しています。
 
-```text title="Description template"
+```text title="説明テンプレート"
 ### What the page looked like
 {{#each syntheticResponses}}
 **{{browserType}} / {{screenSizeType}}**: {{scriptError}}
@@ -495,11 +495,11 @@ Logs、Traces、セキュリティイベント、AI / LLM、SQL クエリ の各
 
 ### 遅い API
 
-```text title="Title"
+```text title="タイトル"
 {{monitorName}} is slow: {{responseTimeInMs}} ms
 ```
 
-```text title="Description"
+```text title="説明"
 ### API error
 Status: **{{responseStatusCode}}**
 Latency: **{{responseTimeInMs}} ms**
@@ -508,13 +508,13 @@ Message: `{{responseBody.error.message}}`
 
 ### 期限切れが近い証明書
 
-```text title="Title"
+```text title="タイトル"
 Certificate for {{commonName}} expires {{expiresAt}}
 ```
 
 ### 容量が不足しつつあるサーバー
 
-```text title="Description"
+```text title="説明"
 ### {{hostname}}
 CPU: **{{cpuUsagePercent}}%**
 Memory: **{{memoryUsagePercent}}%**
@@ -532,7 +532,7 @@ Memory: **{{memoryUsagePercent}}%**
 
 ### 失敗した Ping、IP、ポートのチェック
 
-```text title="Description"
+```text title="説明"
 {{monitorName}} could not be reached: {{failureCause}}
 Timed out: {{isTimeout}}
 Response time: {{responseTimeInMs}} ms
@@ -540,7 +540,7 @@ Response time: {{responseTimeInMs}} ms
 
 ### 合成モニターのすべての実行
 
-```text title="Description"
+```text title="説明"
 ### Synthetic monitor results
 {{#each syntheticResponses}}
 - **{{browserType}} / {{screenSizeType}}**: {{result}} in {{executionTimeInMs}} ms
@@ -551,7 +551,7 @@ Response time: {{responseTimeInMs}} ms
 
 ### カスタム コード チェック
 
-```text title="Description"
+```text title="説明"
 The script ran for {{executionTimeInMs}} ms and returned {{result}}.
 Last log line: {{logMessages[last]}}
 ```
@@ -560,11 +560,11 @@ Last log line: {{logMessages[last]}}
 
 これらはデバイスに SNMP の認証情報があることを前提としています。ping だけのデバイスでは、`{{isOnline}}` 以外はすべて書いたまま残ります。
 
-```text title="Title"
+```text title="タイトル"
 {{sysName}}: {{interfacesDown}} interfaces down
 ```
 
-```text title="Description"
+```text title="説明"
 ### {{sysName}} ({{sysLocation}})
 Online: {{isOnline}}
 SNMP walk: {{responseTimeInMs}} ms
@@ -576,11 +576,11 @@ SNMP walk: {{responseTimeInMs}} ms
 
 ### サービスの例外
 
-```text title="Title"
+```text title="タイトル"
 {{exceptions[0].type}} in {{exceptions[0].serviceName}}: {{exceptions[0].message}}
 ```
 
-```text title="Description"
+```text title="説明"
 {{exceptionCount}} exceptions in the window. The most frequent:
 {{#each exceptions}}
 - {{type}} in {{serviceName}} ({{environment}}), {{occurrenceCount}} times: {{message}} [Open in OneUptime]({{url}})
@@ -589,11 +589,11 @@ SNMP walk: {{responseTimeInMs}} ms
 
 ### Alertmanager または Grafana のアラート
 
-```text title="Title"
+```text title="タイトル"
 [{{requestBody.status}}] {{requestBody.receiver}}
 ```
 
-```text title="Description"
+```text title="説明"
 ### Alerts from {{requestBody.receiver}}
 {{#each requestBody.alerts}}
 **Alert {{@index}}**: {{labels.alertname}}

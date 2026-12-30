@@ -41,7 +41,7 @@ flowchart TB
 | **Nach einem Tag** | Eine Gruppe für jeden Wert eines Tags, das Ihre Kosten tragen, etwa `team` oder `cost-center`. |
 | **Eigene Gruppen** | Eine leere Ansicht. Sie schreiben die Regeln jeder Gruppe. |
 
-OneUptime erstellt die Gruppen einer Ansicht nach Tag oder nach Eigentümer-Team beim Speichern und danach stündlich, sobald neue Tag-Werte und Eigentümer auftauchen. Sie können diese Gruppen umbenennen, mit einem Team verknüpfen oder gemeinsam machen. Ihre Regeln bleiben die von OneUptime. Um fehlende Gruppen sofort zu erstellen, öffnen Sie die Ansicht und klicken Sie auf **Gruppen jetzt erstellen**. Damit werden auch die erstellt, die Sie gelöscht haben; von selbst erstellt OneUptime sie nicht erneut.
+OneUptime erstellt die Gruppen einer Ansicht nach Tag oder nach Eigentümer-Team, wenn Sie sie speichern. Danach bekommt eine Ansicht nach Eigentümer-Team für jeden neuen Eigentümer innerhalb einer Stunde eine Gruppe. Eine Ansicht nach Tag bekommt für jeden neuen Tag-Wert eine, innerhalb einer Stunde, nachdem Ihre Kosten gelesen wurden, denn dann kommen neue Werte an. Sie können diese Gruppen umbenennen, mit einem Team verknüpfen oder gemeinsam machen. Ihre Regeln bleiben die von OneUptime. Um fehlende Gruppen sofort zu erstellen, öffnen Sie die Ansicht und klicken Sie auf **Gruppen jetzt erstellen**. Damit werden auch die erstellt, die Sie gelöscht haben; von selbst erstellt OneUptime sie nicht erneut.
 
 Um nach einem anderen Tag zu sortieren, ändern Sie den **Tag-Schlüssel** der Ansicht oder stellen ihre **Gruppen** zwischen einem Tag und Eigentümer-Teams um. OneUptime setzt die Gruppen des neuen Tags oder der Teams an die Stelle derer, die es vorher erstellt hat. Gruppen, die Sie erstellt haben, behalten ihren Platz und ihre Regeln. OneUptime entfernt keine Gruppe, die seit ihrer Erstellung geändert wurde oder die ein Budget, eine Position, ein Bericht, ein Dashboard oder die Prozentsätze einer gemeinsamen Gruppe nennen. Solange die Ansicht eine solche Gruppe hat, wird die Änderung abgelehnt: Erstellen Sie stattdessen eine neue Ansicht. Stellen Sie **Gruppen** auf **Selbst geschriebene Gruppen** um, bleiben die von OneUptime erstellten Gruppen, und Sie können ihre Regeln ändern.
 
@@ -157,7 +157,7 @@ Ein Kostenposten behält die Tags, die er beim Lesen hatte: die Labels eines Goo
 :::
 
 :::details Einer Ansicht nach Tag oder nach Eigentümer-Team fehlt eine Gruppe
-OneUptime erstellt fehlende Gruppen stündlich: eine für jeden Tag-Wert der Kosten der letzten 400 Tage oder für jedes Team, dem Cloud-Ressourcen gehören, bis zu 500 Gruppen. Klicken Sie auf der Seite der Ansicht auf **Gruppen jetzt erstellen**, um sie sofort zu erstellen.
+OneUptime erstellt fehlende Gruppen von selbst, bis zu 500. Eine Ansicht nach Eigentümer-Team bekommt jede Stunde eine für jedes Team, dem Cloud-Ressourcen gehören. Eine Ansicht nach Tag bekommt eine für jeden Tag-Wert der Kosten der letzten 400 Tage, innerhalb einer Stunde, nachdem Ihre Kosten gelesen wurden. Klicken Sie auf der Seite der Ansicht auf **Gruppen jetzt erstellen**, um sie sofort zu erstellen.
 :::
 
 :::details Die Zahlen lassen ein Konto aus

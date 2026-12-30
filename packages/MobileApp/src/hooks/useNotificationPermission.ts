@@ -3,6 +3,7 @@ import { AppState, AppStateStatus, Linking, Platform } from "react-native";
 import * as Notifications from "expo-notifications";
 import * as Device from "expo-device";
 import { NotificationPermissionState } from "../onboarding/getReady";
+import { isPushAppMissing } from "../notifications/unifiedPush";
 import { requestPushRegistration } from "./usePushNotifications";
 import logger from "../utils/logger";
 
@@ -17,6 +18,9 @@ import logger from "../utils/logger";
  * this app's page in the phone's settings instead. A phone just allowed
  * registers for pushes at once (requestPushRegistration), so a test page
  * reaches it without restarting the app.
+ *
+ * On a phone without Google's push service that is not all: a push app
+ * delivers the notifications there, and the state says when there is none.
  */
 
 export interface NotificationPermission {
@@ -46,6 +50,20 @@ export function toNotificationPermissionState(
 
   return NotificationPermissionState.NotAsked;
 }
+
+const readState: (
+  response: PermissionResponse,
+) => Promise<NotificationPermissionState> = async (
+  response: PermissionResponse,
+): Promise<NotificationPermissionState> => {
+  const state: NotificationPermissionState =
+    toNotificationPermissionState(response);
+
+  return state === NotificationPermissionState.Granted &&
+    (await isPushAppMissing())
+    ? NotificationPermissionState.NoPushApp
+    : state;
+};
 
 const isAvailable: () => boolean = (): boolean => {
   return (
@@ -78,11 +96,9 @@ export function useNotificationPermission(): NotificationPermission {
     }
 
     try {
-      const response: PermissionResponse =
-        await Notifications.getPermissionsAsync();
-
-      const next: NotificationPermissionState =
-        toNotificationPermissionState(response);
+      const next: NotificationPermissionState = await readState(
+        await Notifications.getPermissionsAsync(),
+      );
       const wasGranted: boolean =
         previousStateRef.current === NotificationPermissionState.Granted;
       const hadSettledBefore: boolean =
@@ -90,9 +106,9 @@ export function useNotificationPermission(): NotificationPermission {
       previousStateRef.current = next;
 
       /*
-       * Returning from the phone's OS Settings after turning notifications on
-       * must register for push immediately so a test page or real page reaches
-       * this handset without restarting the app.
+       * Returning from the phone's OS Settings after turning notifications on,
+       * or from installing a push app, must register for push immediately so a
+       * test page or real page reaches this handset without restarting the app.
        */
       if (
         next === NotificationPermissionState.Granted &&
@@ -159,8 +175,7 @@ export function useNotificationPermission(): NotificationPermission {
           },
         });
 
-      const next: NotificationPermissionState =
-        toNotificationPermissionState(response);
+      const next: NotificationPermissionState = await readState(response);
       previousStateRef.current = next;
 
       if (next === NotificationPermissionState.Granted) {

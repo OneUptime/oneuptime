@@ -1846,7 +1846,8 @@ from syft, so `Scripts/Security/AddRustCrates.js` walks `rust/Cargo.lock` (and
 `ee/Rust/Cargo.lock` for `app-enterprise`) from each image's built workspace
 package(s) and appends every reachable external crate as a CycloneDX `pkg:cargo`
 component. The suite holds `AddRustCrates.js` to every product image whose
-Dockerfile runs `cargo build`, verifies `.github/actions/image-sbom/action.yml`
+Dockerfile runs `cargo build`, and each of those builds to the lockfile
+(`--locked`, #22179), verifies `.github/actions/image-sbom/action.yml`
 and `.github/workflows/release.yml` (`generate-sboms`) wire and check out the
 files it needs, and verifies `.github/workflows/dependency-audit.yml` and
 `.github/workflows/rust.yml` run `cargo deny --locked check advisories` for both
@@ -2177,6 +2178,17 @@ What keeps the images free of the rest of what scanners reported, for every
 - the collector version is the same everywhere the container agents run it or
   it is validated.
 
+### `NewestPackagesInImages.test.js`
+
+An image that a release ships has its distribution's newest packages each time
+it is built, so a fix that Debian or Alpine publishes needs no change of ours:
+running the release's workflow again brings it, as the Vulnerability gate says
+(#22177). The suite holds each image the gate reads to one of the ways: it
+upgrades its packages, or it stands on distroless and takes the libraries that
+Debian has newer from Debian, or it has no packages. The second is
+`Scripts/Docker/NewerDebianLibraries.sh`, which runs here with stand-ins for apt
+and dpkg.
+
 ### `AppImageRuntime.test.js`
 
 Opt-in (`RUN_APP_IMAGE_RUNTIME_TESTS=1`, `APP_IMAGE_TAG=<tag>`): starts
@@ -2290,6 +2302,18 @@ workflow that checks only the pull requests touching certain paths may run on
 pushes touching them, and must filter those pushes by path too. A workflow
 whose `pull_request` trigger is limited to `closed` checks nothing of the pull
 request (Cancel Closed PR Runs), so the suite leaves it out.
+
+### `PackageTestsRunInCi.test.js`
+
+Every package that has tests has them run by a workflow. The browser runner's
+34 test files were run by the workflow of the Node.js probe they came from; it
+went away with that probe, and for two weeks nothing ran them, which nobody
+noticed, as tests that never run never fail (#22166). The suite takes every
+`package.json` in git with a `test` script and test files of its own, and holds
+the workflows to running that script, all of it (a shard counts, a run of some
+files does not), on a pull request that changes the package: the workflow runs
+on every one, or its `paths` name the package's whole folder. `packages/E2E` is
+listed with its reason: its `test` is the live suite the e2e image runs.
 
 ### `JobsAfterToleratedFailures.test.js`
 
@@ -2479,15 +2503,15 @@ The browser jobs run in `mcr.microsoft.com/playwright`, the image Playwright
 publishes for each version, rather than installing their browsers' system
 packages and fonts from the runner's Ubuntu mirror, which some runners served
 at a few dozen kB/s (20 minutes for one install, an `apt-get update` that hung
-for three hours). The suite holds every job that runs a browser to the image,
-or to an install under `BrowserInstallLimits.test.js` (the Probe's job, whose
-suite needs `strace` and `gcc` from apt as well); every job that runs
-packages/E2E's suites on the runner to that list; the image's tag to the one
-Playwright version every lockfile pins (the image has the browser builds of
-its own version only); a job in the image to installing no browser and nothing
-with apt, to running as the runner's user (`--user 1001`: Firefox will not
-start as root in a home another user owns) with the host's IPC namespace;
-its limits: every step after its npm installs has one, and the job's holds
+for three hours). The suite holds every job that runs a browser to the image
+(the browser runner's tests need `strace` and `gcc` too, so they run in its own
+image, the `test` stage of `packages/BrowserRunner/Dockerfile.tpl`); every job
+that runs packages/E2E's suites on the runner to that list; the image's tag to
+the one Playwright version every lockfile pins (the image has the browser
+builds of its own version only); a job in the image to installing no browser
+and nothing with apt, to running as the runner's user (`--user 1001`: Firefox
+will not start as root in a home another user owns) with the host's IPC
+namespace; its limits: every step after its npm installs has one, and the job's holds
 them, 7 minutes of setup and 5 for the pull; and the runner's fonts. The image
 lacks DejaVu, which an ubuntu runner has and fontconfig answers for
 sans-serif, serif and monospace there, so a page with no web font of its own
@@ -2498,23 +2522,6 @@ the eight faces of Ubuntu 24.04's fonts-dejavu-core and fonts-dejavu-mono and
 their licence; and its `install.sh`, run here with stand-ins for `fc-cache`
 and `fc-match`, copies them into the user's fonts, builds their cache, and
 fails unless fontconfig answers DejaVu for each family.
-
-### `ProbeAptCache.test.js`
-
-The Probe's suite runs Chromium and Firefox, under strace too, and compiles a
-shim with gcc, so its job cannot run in the Playwright image: the browsers'
-system packages and fonts and strace come from apt, and the runner's Ubuntu
-mirror serves some runners at a few dozen kB/s. `Scripts/GHA/apt_archive_cache.sh`
-keeps what apt fetched in the Actions cache, keyed on the runner image, the
-Probe's lockfile and the workflow, and the next run on that image installs it
-with no package source at all (its own tests:
-`Scripts/GHA/Tests/apt_archive_cache_test.sh`). The suite holds the job to the
-wiring: the image named and the cache restored before anything installs; the
-cache's packages installed only on a hit, without failing the job when that
-install does not work; every install from the mirror run when it did not, after
-apt is told to keep its downloads; on a miss, what apt kept copied out and saved
-under the restore's key; on a hit, the browsers alone, without `--with-deps`;
-the suite last, either way; and a job limit that holds every step's.
 
 ### `RunUiSuites.test.js`
 
@@ -3086,6 +3093,11 @@ images whose release tags `push-release-tags` moves (`releaseTagImages`) and
 whether a job retags an image (`retagsImage`), and a bash array out of a
 script. `KubernetesAiAgentRelease.test.js` keeps its own
 copies of these helpers as written; new image release tests use this module.
+
+`Utils/CiScripts.js` reads what the workflows run of the repository's npm
+scripts: each step's, with the folder it runs in (its own, a `cd`'s, or the one
+a container works in when the checkout is mounted into it), what a script runs
+in turn, and the jest command lines.
 
 `Utils/WorkflowExpression.js` evaluates a workflow's `${{ }}` expressions for
 one run. `evaluateExpressions` writes out a string, for the suites that work

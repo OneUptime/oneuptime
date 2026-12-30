@@ -553,7 +553,8 @@ const PAGES: Array<MoreSettingsPage> = [
       return <StatusPageSettings {...PAGE_PROPS} />;
     },
     sectionTestId: STATUS_PAGE_SETTINGS_MORE_TEST_ID,
-    sectionTitles: ["Powered by OneUptime"],
+    // The hours its uptime is measured over (#1599), then the footer's line.
+    sectionTitles: ["Service Hours", "Powered by OneUptime"],
     namesSectionsByTitle: true,
     tableCount: 0,
   },

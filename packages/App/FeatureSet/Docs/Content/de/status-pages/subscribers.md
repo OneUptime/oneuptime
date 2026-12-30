@@ -363,7 +363,7 @@ Jede Abonnentenbenachrichtigung hat einen eigenen Status neben dem, worum es geh
 | **Benachrichtigungen werden gesendet** | **Abonnenten werden benachrichtigt** | Der Job arbeitet die Abonnenten ab. Die Meldung sagt, wie viele bisher gesendet wurden. |
 | **Gesendete Benachrichtigungen** | **Abonnenten benachrichtigt** | Sie ist rausgegangen. Was das heißt, steht unten. |
 | **Fehlgeschlagen** | **Benachrichtigung fehlgeschlagen** | Nicht jeder Abonnent hat sie bekommen, oder der Versand hat aufgehört. Die Meldung sagt, was verschickt wurde und was **Wiederholen** tut. |
-| **Benachrichtigungen übersprungen.** | **Abonnenten nicht benachrichtigt** | Es sollte nichts verschickt werden, zum Beispiel weil der Vorfall auf Statusseiten ausgeblendet ist. Die Meldung sagt, warum. |
+| **Benachrichtigungen übersprungen.** | **Abonnenten nicht benachrichtigt** | Es wurde nichts verschickt, zum Beispiel weil der Vorfall auf Statusseiten ausgeblendet ist, keine Statusseite ihn aufführt oder kein Abonnent passte. Die Meldung sagt, warum. |
 
 ### Wie ein Versand gezählt wird
 
@@ -393,7 +393,7 @@ Bei einem Vorfall, der auf bestimmte Statusseiten beschränkt ist, gilt eine E-M
 
 ## E-Mail-Berichte
 
-Eine Statusseite kann ihren Abonnenten nach Zeitplan einen Bericht mailen: für jede Ressource auf der Seite ihre Verfügbarkeit, ihre Ausfallzeit und ihre Vorfälle über einen Zeitraum. Eine Ressource, für die in dieser Zeit nichts gemessen wurde, weil sie noch nicht geprüft worden war oder ihre Überwachung ausgeschaltet war, hat im Bericht keine Verfügbarkeit und keine Ausfallzeit: Beide stehen als Gedankenstrich da, mit Noch nicht überwacht oder Nicht überwacht unter ihrem Namen wie auf der Statusseite, und sie bleibt bei der durchschnittlichen Verfügbarkeit ihrer Gruppe und der Seite außen vor. Das legen Sie in der Karte **E-Mail-Berichte** unter **Statusseiten → Ihre Seite → Erweitert → Freigabe & Berichte** (auf dem Tab **Berichte**) fest.
+Eine Statusseite kann ihren Abonnenten nach Zeitplan einen Bericht mailen: für jede Ressource auf der Seite ihre Verfügbarkeit, ihre Ausfallzeit und ihre Vorfälle über einen Zeitraum. Eine Ressource, für die in dieser Zeit nichts gemessen wurde, weil sie noch nicht geprüft worden war oder ihre Überwachung ausgeschaltet war, hat im Bericht keine Verfügbarkeit und keine Ausfallzeit: Beide stehen als Gedankenstrich da, mit Noch nicht überwacht oder Nicht überwacht unter ihrem Namen wie auf der Statusseite, und sie bleibt bei der durchschnittlichen Verfügbarkeit ihrer Gruppe und der Seite außen vor. Das legen Sie in der Karte **E-Mail-Berichte** unter **Statusseiten → Ihre Seite → Erweitert → Freigabe & Berichte** (auf dem Tab **Berichte**) fest. Auf einer Seite mit [Servicezeiten](/docs/status-pages/resources-and-groups#verfügbarkeitsprozente-und-verlaufsdiagramme) gelten seine Zahlen für diese Zeiten, und der Bericht sagt das dazu.
 
 - **E-Mail-Berichte senden** schaltet Berichte ein und aus und speichert, sobald Sie ihn umlegen. Auszufüllen gibt es dabei so oder so nichts.
 - **Beim ersten Einschalten der Berichte** bekommt die Seite einen Zeitplan: einen Bericht am 1. jedes Monats um 09:00, beginnend am nächsten Monatsersten, jeder über den ganzen Kalendermonat davor, sodass der Bericht vom 1. November den Oktober abdeckt. 09:00 gilt in der Berichtszeitzone, die UTC ist, solange Sie sie nicht ändern.

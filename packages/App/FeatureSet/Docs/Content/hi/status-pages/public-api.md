@@ -33,16 +33,16 @@ flowchart TB
 
 सही फ़ॉर्मैट वाली कोई ID जो किसी स्थिति पृष्ठ की नहीं है, निजी पृष्ठ वाले रास्ते से ही गुज़रती है और उसे `401` मिलता है। अगर कोई सार्वजनिक पृष्ठ `401` लौटाता है, तो ID जांचें।
 
-### Reading a private status page with an API key
+### API कुंजी से निजी स्थिति पृष्ठ पढ़ना
 
-Server-side integrations and backend proxies can read a private status page by sending a project API key in the `ApiKey` header. The key must belong to the status page's project and have permission to read status pages (such as **Status Page Viewer**, **Viewer**, **Project Member**, **Project Admin**, **Project Owner**, or **Read Project Status Page**), including any label-scoped allow or block rules on the key. See [OneUptime API Reference](/docs/api-reference/api-reference).
+सर्वर-साइड इंटीग्रेशन और बैकएंड प्रॉक्सी `ApiKey` हेडर में प्रोजेक्ट API कुंजी भेजकर निजी स्थिति पृष्ठ पढ़ सकते हैं। कुंजी स्थिति पृष्ठ के प्रोजेक्ट की होनी चाहिए और उसके पास स्थिति पृष्ठ पढ़ने की अनुमति होनी चाहिए (जैसे **स्थिति पृष्ठ दर्शक**, **दर्शक**, **प्रोजेक्ट सदस्य**, **प्रोजेक्ट एडमिन**, **प्रोजेक्ट स्वामी** या **Read Project Status Page**); इसमें कुंजी के वे अनुमति या अवरोध नियम भी गिने जाते हैं जो लेबल तक सीमित हैं। देखें [OneUptime API संदर्भ](/docs/api-reference/api-reference)।
 
 ```bash
 curl -H "ApiKey: $ONEUPTIME_API_KEY" \
   https://oneuptime.com/status-page-api/summary/YOUR_STATUS_PAGE_ID
 ```
 
-Keep your API key on the server and never embed a project API key in client-side browser code. Private status page responses always carry `Cache-Control: no-store`.
+अपनी API कुंजी सर्वर पर ही रखें और प्रोजेक्ट API कुंजी को कभी ब्राउज़र में चलने वाले क्लाइंट-साइड कोड में न डालें। निजी स्थिति पृष्ठ के जवाबों में हमेशा `Cache-Control: no-store` होता है।
 
 ## शुरू करने से पहले
 
@@ -87,7 +87,7 @@ Keep your API key on the server and never embed a project API key in client-side
 
 अवलोकन पूरे पृष्ठ के लिए एक रिक्वेस्ट है। यह वही डेटा है जिसे स्थिति पृष्ठ बनाता है, और यह ज़्यादा से ज़्यादा 15 सेकंड पुराना होता है।
 
-अपटाइम बार के दिन UTC दिन होते हैं, जब तक आप कोई टाइम ज़ोन न बताएँ: किसी `GET` में `?timezone=Asia/Shanghai` जोड़ें, या किसी `POST` की बॉडी के रूप में `{"timezone": "Asia/Shanghai"}` भेजें, तो `uptimeDailyAggregate` और `monitorGroupUptimeDailyAggregate` उस ज़ोन के दिनों में बाँटे जाते हैं, जैसे स्थिति पृष्ठ हर आगंतुक के लिए माँगता है। जिस ज़ोन को सर्वर नहीं जानता वह UTC माना जाता है, और दोनों अपने `timezone` में बताते हैं कि उन्हें किस ज़ोन में बाँटा गया।
+अपटाइम बार के दिन UTC दिन होते हैं, जब तक आप कोई टाइम ज़ोन न बताएँ: किसी `GET` में `?timezone=Asia/Shanghai` जोड़ें, या किसी `POST` की बॉडी के रूप में `{"timezone": "Asia/Shanghai"}` भेजें, तो `uptimeDailyAggregate` और `monitorGroupUptimeDailyAggregate` उस ज़ोन के दिनों में बाँटे जाते हैं, जैसे स्थिति पृष्ठ हर आगंतुक के लिए माँगता है। जिस ज़ोन को सर्वर नहीं जानता वह UTC माना जाता है, और दोनों अपने `timezone` में बताते हैं कि उन्हें किस ज़ोन में बाँटा गया। [सेवा समय](/docs/status-pages/resources-and-groups#अपटाइम-प्रतिशत-और-इतिहास-चार्ट) वाले पृष्ठ पर ये हमेशा सेवा समय के टाइम ज़ोन के दिन होते हैं।
 
 `monitorStatusTimelines` में अपटाइम बार की अवधि के दौरान पृष्ठ के मॉनिटरों के स्थिति बदलाव होते हैं, सबसे नए पहले, ज़्यादा से ज़्यादा 10,000: जिस पृष्ठ के मॉनिटरों की स्थिति बार-बार बदलती है, उस पर यह जवाब का अधिकांश हिस्सा होता है। स्थिति पृष्ठ इनसे कुछ नहीं बनाता और इनके बिना अवलोकन माँगता है, और आप भी ऐसा कर सकते हैं: किसी `GET` में `?monitorStatusTimelines=false` जोड़ें, या किसी `POST` की बॉडी के रूप में `{"monitorStatusTimelines": false}` भेजें। बार और अपटाइम प्रतिशत `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate` और `monitorGroupMergedDowntime` से पढ़े जाते हैं, जिन्हें सर्वर हर स्थिति बदलाव से मापता है।
 
@@ -145,14 +145,14 @@ print((overview.get("overallStatus") or {}).get("name"))  # Operational
 | कुंजी | इसमें क्या होता है |
 | --- | ------------- |
 | `overallStatus` | पृष्ठ की समग्र स्थिति, ऊपर जैसी एक मॉनिटर स्थिति। जिस पृष्ठ पर कुछ नहीं होता, उसे प्रोजेक्ट की सबसे कम प्राथमिकता वाली स्थिति मिलती है, और जिस पृष्ठ के सभी संसाधन **निगरानी नहीं** हैं, उसे `null` मिलता है। |
-| `statusPage` | पृष्ठ की सार्वजनिक सेटिंग्स: उसका शीर्षक, विवरण, ब्रांडिंग और वह क्या दिखाता है। |
+| `statusPage` | पृष्ठ की सार्वजनिक सेटिंग्स: उसका शीर्षक, विवरण, ब्रांडिंग और वह क्या दिखाता है। [सेवा समय](/docs/status-pages/resources-and-groups#अपटाइम-प्रतिशत-और-इतिहास-चार्ट) वाले पृष्ठ पर `serviceHours` और `serviceHoursTimezone` भी, और छुट्टियाँ छोड़े जाने पर `serviceHoursExceptHolidays`। |
 | `statusPageResources` | हर संसाधन: उसका डिस्प्ले नाम, विवरण, समूह, मॉनिटर या मॉनिटर समूह, और डिस्प्ले विकल्प। |
 | `resourceGroups` | समूह, नेस्टेड समूहों के लिए `parentStatusPageGroupId` के साथ। |
 | `monitorStatuses` | प्रोजेक्ट की हर मॉनिटर स्थिति, सबसे कम प्राथमिकता से सबसे ऊंची तक। |
 | `monitorGroupCurrentStatuses`, `monitorsInGroup` | पृष्ठ पर हर मॉनिटर समूह की मौजूदा स्थिति, और उसमें शामिल मॉनिटर। |
 | `notMonitoredResourceIds` | उन संसाधनों की ID जिन्हें पृष्ठ **निगरानी नहीं** के रूप में दिखाता है: ऐसा मॉनिटर जिसकी निगरानी बंद है, या ऐसा मॉनिटर समूह जिसके सभी मॉनिटरों की निगरानी बंद है। इसमें `notMonitoredYetResourceIds` के संसाधन भी शामिल हैं। ये कोई स्थिति तय नहीं करते, और ऐसे समूह की `monitorGroupCurrentStatuses` में कोई प्रविष्टि नहीं होती। |
 | `notMonitoredYetResourceIds` | उन संसाधनों की ID जिन्हें पृष्ठ **अभी तक निगरानी नहीं** के रूप में दिखाता है: ऐसा मॉनिटर जिसकी अभी तक कोई जांच नहीं हुई और जो अब भी उसी चालू स्थिति में है जिसमें हर मॉनिटर शुरू होता है, या ऐसा मॉनिटर समूह जिसके किसी भी मॉनिटर की अभी तक जांच नहीं हुई। |
-| `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | वह डेटा जिससे अपटाइम बार बनते हैं, और पृष्ठ के बार रंग नियम। |
+| `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | वह डेटा जिससे अपटाइम बार बनते हैं, और पृष्ठ के बार रंग नियम। सेवा समय वाले पृष्ठ पर हर दिन `serviceSeconds` में बताता है कि उसके कितने सेकंड सेवा समय में आते हैं: बंद दिन पर `0`। |
 | `monitorStatusTimelines` | अपटाइम बार की अवधि के दौरान पृष्ठ के मॉनिटरों के स्थिति बदलाव, सबसे नए पहले, ज़्यादा से ज़्यादा 10,000। इनके बिना अवलोकन माँगने पर ये नहीं आते। |
 | `activeIncidents`, `incidentPublicNotes`, `incidentStateTimelines`, `incidentStates` | पृष्ठ पर दिखने वाली अनसुलझी घटनाएं, उनके सार्वजनिक नोट और स्थिति बदलाव, और प्रोजेक्ट की घटना स्थितियां। |
 | `timelineIncidents` | अपटाइम बार की अवधि की घटनाएं, सुलझी हुई भी, बार के टूलटिप के लिए। |
@@ -353,7 +353,7 @@ for group in uptime["groupUptimes"]:
 | `currentStatus` | `null`, जब संसाधन या समूह अपनी मौजूदा स्थिति नहीं दिखाता। |
 | `isMonitored` | `false`, जब पृष्ठ संसाधन को **निगरानी नहीं** के रूप में दिखाता है, और किसी समूह के लिए तब, जब उसके नीचे का हर संसाधन ऐसा हो। तब उसका `currentStatus` `null` होता है। |
 
-समय डाउनटाइम के रूप में तब गिना जाता है जब उसकी मॉनिटर स्थिति पृष्ठ की **डाउनटाइम के रूप में गिना जाता है** स्थितियों में से एक हो।
+समय डाउनटाइम के रूप में तब गिना जाता है जब उसकी मॉनिटर स्थिति पृष्ठ की **डाउनटाइम के रूप में गिना जाता है** स्थितियों में से एक हो। सेवा समय वाले पृष्ठ पर केवल उसके भीतर का समय गिना जाता है, और उत्तर उसे उन्हीं कुंजियों से बताता है जिनसे अवलोकन का `statusPage` बताता है।
 
 ## घटनाएं, एपिसोड, रखरखाव और घोषणाएं
 
@@ -420,10 +420,10 @@ for incident in incidents:
 | ------ | ---- |
 | `400` | रिक्वेस्ट कुछ ऐसा मांगती है जो पृष्ठ नहीं दिखाता, जैसे कोई बंद सूची, अपटाइम की सीमा 90 दिन से लंबी है या शुरू होने से पहले खत्म होती है, या `ApiKey` हेडर अमान्य, समाप्त या अक्षम है। |
 | `401` | पृष्ठ निजी है, और रिक्वेस्ट के पास उसके लिए न कोई साइन-इन सेशन है, न पासवर्ड और न ही `ApiKey` हेडर। सही फ़ॉर्मैट वाली कोई ID जो किसी स्थिति पृष्ठ की नहीं है, उसे भी `401` मिलता है। |
-| `402` | The `ApiKey` header belongs to a project whose plan does not include API keys. |
+| `402` | `ApiKey` हेडर ऐसे प्रोजेक्ट का है जिसके प्लान में API कुंजियां शामिल नहीं हैं। |
 | `403` | पृष्ठ की IP अनुमति सूची में कॉलर का पता नहीं है। |
 | `404` | ID सही फ़ॉर्मैट की नहीं है, कोई सत्यापित कस्टम डोमेन मेल नहीं खाता, पृष्ठ आर्काइव है, या `ApiKey` हेडर किसी अन्य प्रोजेक्ट का है। जिस एपिसोड की कोई घटना पृष्ठ पर नहीं है, उसे भी `404` मिलता है। |
-| `422` | The `ApiKey` header belongs to the page's project, but does not have permission to read this status page (or is excluded by label-scoped permissions or a block rule). |
+| `422` | `ApiKey` हेडर पृष्ठ के प्रोजेक्ट का है, लेकिन उसके पास यह स्थिति पृष्ठ पढ़ने की अनुमति नहीं है (या लेबल तक सीमित अनुमतियां या कोई अवरोध नियम उसे बाहर रखते हैं)। |
 
 ## स्थिति पृष्ठ पढ़ने के दूसरे तरीके
 

@@ -33,6 +33,14 @@ export interface GlobalConfigVars {
    * no page offers a choice the server would refuse.
    */
   canProjectsChooseCallVoice: boolean;
+  /*
+   * Whether people added to a team join at once, without an invitation to
+   * accept (#14611, UI/Components/InvitationLink/JoinWithoutInvitation):
+   * once the server's master admin has it so, and never on OneUptime Cloud.
+   * Read as false from an answer that does not say true. Optional, as
+   * canSendSmsOrCall is.
+   */
+  addTeamMembersWithoutInvitation?: boolean | undefined;
 }
 
 export default class GlobalConfigUtil {
@@ -83,6 +91,8 @@ export default class GlobalConfigUtil {
       canSendEmail: data?.["canSendEmail"] !== false,
       canSendSmsOrCall: data?.["canSendSmsOrCall"] === true,
       canProjectsChooseCallVoice: data?.["canProjectsChooseCallVoice"] === true,
+      addTeamMembersWithoutInvitation:
+        data?.["addTeamMembersWithoutInvitation"] === true,
     };
   }
 

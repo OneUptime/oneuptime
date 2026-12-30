@@ -522,7 +522,7 @@ kubectl exec deploy/oneuptime-probe -- ping -6 -c 1 2001:4860:4860::8888
 | Fout | Wat hij betekent |
 | --- | --- |
 | `Network is unreachable` | Het netwerk van de sonde heeft geen IPv6-route: een Docker-bridgenetwerk zonder IPv6, een IPv4-only-Kubernetes-cluster of een host zonder IPv6-connectiviteit. |
-| `Cannot assign requested address` | IPv6 staat uit in de netwerknamespace van de sonde. Controleer `net.ipv6.conf.all.disable_ipv6` en `net.ipv6.conf.lo.disable_ipv6`: `cat /proc/sys/net/ipv6/conf/all/disable_ipv6` in de sonde geeft `1` als het uit staat. Met hostnetwerk zijn dit de instellingen van de host. |
+| `Cannot assign requested address` | IPv6 staat uit in de netwerknamespace van de sonde. Controleer `net.ipv6.conf.all.disable_ipv6` en `net.ipv6.conf.lo.disable_ipv6`: in [een container die het netwerk van de sonde deelt](#testen-vanuit-de-sonde) geeft `cat /proc/sys/net/ipv6/conf/all/disable_ipv6` `1` als het uit staat. Met hostnetwerk zijn dit de instellingen van de host. |
 | `Address family not supported by protocol` | De kernel is gestart met `ipv6.disable=1`, dus de machine heeft helemaal geen IPv6. Haal het uit de kernelopdrachtregel en start opnieuw op, of draai de sonde op een andere machine. |
 
 In elk van deze gevallen is er niets naar de bestemming gestuurd, dus de sonde kan niet zeggen of die werkt. De controle mislukt toch, maar de foutreden van een Ping-monitor noemt de sonde in plaats van te zeggen dat de bestemming niet antwoordde:
@@ -731,6 +731,45 @@ Stel in een netwerk dat van het internet wordt afgehouden `PROBE_INTERNET_ACCESS
 Voor de sondes die een zelf gehoste OneUptime draait, stelt u met Docker Compose `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` in (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` voor de sonde met de naam uit `GLOBAL_PROBE_2_NAME`) en voert u `npm start` uit, of u stelt `probes.<name>.holdResultsWhenOffline: false` in de waarden van de Helm-chart in en voert `helm upgrade` uit. `GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false` en `probes.<name>.internetAccessCheckEnabled: false` zetten de controle op dezelfde manier uit.
 
 Wanneer meer dan één sonde dezelfde monitoren controleert, noemt OneUptime ook een sonde die laat mislukken wat de andere laten slagen: meer dan 80% van haar controles van minstens 10 monitoren die een andere sonde in de afgelopen 10 minuten online zag. OneUptime-gezondheid zegt dat, en de pagina van een aangepaste sonde onder **Andere sondes**.
+
+### Testen vanuit de sonde
+
+Een sonde kan andere adressen bereiken en andere namen vinden dan je computer. Deze opdrachten, uitgevoerd in de container van de sonde, laten zien wat de sonde ziet:
+
+| Opdracht | Wat die laat zien |
+| --- | --- |
+| `ping -c 3 <address>` | Of een adres op een ping antwoordt. |
+| `traceroute <address>` | De route naar een adres. |
+| `oneuptime lookup <name>` | De adressen van een naam, zoals de controles van de sonde ze vinden. |
+| `oneuptime lookup <address>` | De naam van een adres, volgens elk van de DNS-servers van de sonde. Netwerkscans noemen hosts naar deze naam. |
+| `oneuptime in-container fetch <URL>` | De HTTP-status waarmee een URL antwoordt, of waarom die niet antwoordt. |
+| `oneuptime in-container date` | De klok van de sonde. |
+
+:::tabs
+@tab Docker
+```bash
+docker exec oneuptime-probe oneuptime lookup fileserver.example.com
+```
+@tab Kubernetes
+```bash
+kubectl exec deploy/oneuptime-probe -- oneuptime lookup fileserver.example.com
+```
+:::
+
+Sondes van vóór 19.1 hebben `nslookup` in plaats van `oneuptime lookup`.
+
+De image van de sonde heeft geen shell en geen andere hulpmiddelen. Start om je eigen te gebruiken een container die het netwerk van de sonde deelt:
+
+:::tabs
+@tab Docker
+```bash
+docker run --rm -it --network container:oneuptime-probe alpine sh
+```
+@tab Kubernetes
+```bash
+kubectl debug -it <probe-pod> --image=alpine -- sh
+```
+:::
 
 ### Andere problemen
 

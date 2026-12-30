@@ -113,6 +113,83 @@ export function toPromQLLabelName(attributeKey: string): string {
     .replace(/^([0-9])/, "_$1");
 }
 
+// A letter of a metric's name, as a query writes it.
+const METRIC_NAME_LETTER_PATTERN: RegExp = /[a-zA-Z0-9_:]/;
+
+// The end of a query up to the value of its __name__: `{__name__=`.
+const NAME_MATCHER_PATTERN: RegExp = /(^|[^a-zA-Z0-9_])__name__\s*=\s*$/;
+
+/*
+ * The query with another metric in the place of `metric`, wherever it asks for
+ * that one: by its name, or as `{__name__="..."}`. A longer name that only
+ * holds it, a label and any other text of the query stay as they are.
+ */
+export function replaceMetricInQuery(data: {
+  query: string;
+  metric: string;
+  replacement: string;
+}): string {
+  const { query, metric, replacement } = data;
+
+  if (!metric) {
+    return query;
+  }
+
+  let replaced: string = "";
+  let quote: string | null = null;
+  let isInBraces: boolean = false;
+  let position: number = 0;
+
+  while (position < query.length) {
+    const character: string = query[position]!;
+    const isMetric: boolean = query.startsWith(metric, position);
+    const after: string = query.charAt(position + metric.length);
+
+    if (quote) {
+      const isNameAskedFor: boolean =
+        isMetric &&
+        after === quote &&
+        query.charAt(position - 1) === quote &&
+        NAME_MATCHER_PATTERN.test(query.slice(0, position - 1));
+
+      if (isNameAskedFor) {
+        replaced += replacement;
+        position += metric.length;
+        continue;
+      }
+
+      // A quote or a backslash after one is a letter of the text.
+      if (character === "\\" && quote !== "`") {
+        replaced += query.slice(position, position + 2);
+        position += 2;
+        continue;
+      }
+
+      if (character === quote) {
+        quote = null;
+      }
+    } else if (character === '"' || character === "'" || character === "`") {
+      quote = character;
+    } else if (character === "{" || character === "}") {
+      isInBraces = character === "{";
+    } else if (
+      isMetric &&
+      !isInBraces &&
+      !METRIC_NAME_LETTER_PATTERN.test(query.charAt(position - 1)) &&
+      !METRIC_NAME_LETTER_PATTERN.test(after)
+    ) {
+      replaced += replacement;
+      position += metric.length;
+      continue;
+    }
+
+    replaced += character;
+    position += 1;
+  }
+
+  return replaced;
+}
+
 export function filterMetricSuggestions(
   metricNames: ReadonlyArray<string>,
   filterText: string,

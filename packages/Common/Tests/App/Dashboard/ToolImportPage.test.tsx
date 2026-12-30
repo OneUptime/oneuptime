@@ -57,6 +57,7 @@ import API from "../../../UI/Utils/API/API";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import ProductEvents from "../../../UI/Utils/ProductEvents";
 import { ProductEventName } from "../../../Types/Analytics/ProductEvent";
+import { standInForGlobalConfig } from "../../Helpers/GlobalConfigStandIn";
 import { goTo, PROJECT_ID } from "./SideMenuHarness";
 
 /*
@@ -205,6 +206,7 @@ function details(run: ToolImportRunView, extra: JSONObject = {}): JSONObject {
 }
 
 beforeEach(() => {
+  standInForGlobalConfig();
   server = {
     runs: [],
     runAnswers: new Map(),
@@ -924,6 +926,40 @@ describe("a run from read to report", () => {
       screen.queryByTestId(`tool-import-left-out-${PLATFORM.key}`),
     ).not.toBeInTheDocument();
   });
+
+  // Where the server's master admin has it so (#14611), nobody is invited.
+  test.each([
+    {
+      joins: false,
+      says: "Matched by email address. Anyone who is not in this project yet is invited to it.",
+    },
+    {
+      joins: true,
+      says: "Matched by email address. Anyone who is not in this project yet joins it at once.",
+    },
+  ])(
+    "people join without an invitation: $joins - the preview says '$says'",
+    async ({ joins, says }: { joins: boolean; says: string }) => {
+      standInForGlobalConfig({ addTeamMembersWithoutInvitation: joins });
+      server.runs = [runView({ status: ToolImportRunStatus.ReadyToReview })];
+      answerRun(
+        RUN_ID,
+        details(runView({ status: ToolImportRunStatus.ReadyToReview }), {
+          plan: PLAN as unknown as JSONObject,
+        }),
+      );
+
+      await renderPage();
+
+      const people: HTMLElement = await screen.findByTestId(
+        `tool-import-section-${ToolImportResourceKind.Person}`,
+        {},
+        WAIT,
+      );
+
+      expect(await within(people).findByText(says)).toBeInTheDocument();
+    },
+  );
 
   test("with nobody new ticked, nobody is invited and no team is asked for", async () => {
     server.runs = [runView({ status: ToolImportRunStatus.ReadyToReview })];

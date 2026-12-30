@@ -81,6 +81,7 @@ Fälten under **Fler fält**:
 | **Fönstertyp** | **Rullande**: de senaste N dagarna, som återhämtar sig när gammalt driftstopp faller ur fönstret. **Kalendermånad**: varje månad för sig, nollställd den 1:a. | **Rullande** |
 | **Fönster (dagar)** | Bara rullande fönster: hur många dagar bakåt som räknas, från 1 till 366. Vanligt är 28 eller 30. | 30 |
 | **Tidszon** | Bara kalendermånader: tidszonen där varje månad börjar och slutar. | UTC |
+| **Servicetid** | Vilka timmar som räknas: **Dygnet runt** eller **Endast under servicetiden**, till exempel måndag till fredag från 09:00 till 17:00. Se [Servicetid](#servicetid). | **Dygnet runt** |
 | **Etiketter** | Etiketter för att organisera och filtrera SLO:er. | Inga |
 
 Allt som avgör hur SLO:et mäter börjar med ett standardvärde som du ändrar senare:
@@ -101,6 +102,7 @@ Allt som avgör hur SLO:et mäter börjar med ett standardvärde som du ändrar 
 | Monitorer eller tjänster | Var SLI:n kommer ifrån: monitorer, kopplade för hand eller med monitorregler (se [Monitorer och monitorregler](/docs/slo/monitor-rules)), eller de tjänster vars begäranden ett SLO för begäranden räknar. |
 | Mål | Den andel bra tid som SLO:et lovar, större än 0 och högst 99,999. |
 | Efterlevnadsfönster | Perioden som SLI:n och budgeten mäts över: ett rullande fönster på 1 till 366 dagar, eller en kalendermånad. |
+| Servicetid | Vilka timmar av den perioden som räknas: alla, eller bara de timmar då ni betjänar era kunder. |
 | Tröskel för riskzon | Den andel av den återstående budgeten där SLO:et går över till **I riskzonen**. |
 | Driftstoppsstatusar | Vilka monitorstatusar som räknas som driftstopp. |
 | Läge för flera monitorer | Hur driftstopp från flera monitorer kombineras. |
@@ -118,6 +120,21 @@ Varje SLO har en egen lista över monitorstatusar som räknas som driftstopp. Et
 | --- | --- |
 | **Rullande** | Tittar ett fast antal dagar bakåt från nu. Gammalt driftstopp faller ur fönstret, så budgeten kommer tillbaka gradvis. |
 | **Kalendermånad** | Mäter från den första i månaden, i SLO:ets tidszon (UTC som standard). Hela budgeten kommer tillbaka i början av varje månad. |
+
+### Servicetid
+
+Ett SLO räknar varje timme varje dag om du inte ger det en servicetid: de timmar då du lovar dina kunder att tjänsten fungerar, till exempel måndag till lördag från 08:00 till 20:00 och söndag från 09:00 till 19:00. Ett avbrott på natten kostar då ingenting av felbudgeten, och en lugn natt väger inte upp ett avbrott mitt på dagen.
+
+Välj **Endast under servicetiden** under **Servicetid**, i **Fler fält** när du skapar SLO:et, eller senare under **Inställningar** → **Servicetid**. Tiden börjar som måndag till fredag från 09:00 till 17:00 i din egen tidszon. Ändra dagarna och klockslagen, klicka på **Lägg till fler tider** för dagar med andra klockslag, och välj en helgdagskalender under **Helgdagar** så att dess helgdagar inte räknas: se [Helgdagar](/docs/on-call/schedules#helgdagar).
+
+- **Servicetiden mäter, den tystar aldrig.** Kontroller, incidenter, larm och jour fortsätter dygnet runt.
+- **Varje siffra gäller servicetiden**: SLI:n, felbudgeten, förbrukningstakten, diagrammen och [Månadsrapport](#månadsrapporten). En rad bredvid säger vilken tid de gäller.
+- **Fönstret behåller sin längd.** Ett rullande fönster på 30 dagar är fortfarande de senaste 30 dagarna, och budgeten är en andel av servicetiden i det: se [Servicetidens budget](/docs/slo/error-budget#servicetidens-budget).
+- **Utanför servicetiden står SLO:et still.** Dess siffror, dess status och dess öppna larm om förbrukningstakt förblir som de var när servicetiden tog slut, och går vidare med nästa.
+- **Du kan ändra den när som helst.** SLO:et och dess rapport mäts om över den nya tiden. Punkter som redan finns i dess historikdiagram blir kvar.
+- **En [releasekontroll](/docs/slo/release-checks) bortser från den**, eftersom en release kan gå fel även på natten.
+
+Via API:et eller Terraform är tiden `serviceHours`, i samma form som en jourregels arbetstid, med `serviceHoursTimezone` och `serviceHoursHolidayCalendarId`: se [Värden som skrivs som JSON](/docs/api-reference/api-reference#värden-som-skrivs-som-json).
 
 ### Flera monitorer i ett SLO
 
@@ -139,7 +156,7 @@ OneUptime ger varje utvärderat SLO en status:
 | **Felfri** | Mer budget finns kvar än tröskeln för riskzon. |
 | **I riskzonen** | Den återstående budgeten har sjunkit till tröskeln för riskzon eller lägre: 20 % som standard. |
 | **Budget förbrukad** | Budgeten är helt förbrukad, eller överskriden. |
-| **Väntar** | Inget har kontrollerat dess monitorer ännu: en monitor som skapades för en minut sedan, eller en egenhostad sond som inte är ansluten. Det mäts från deras första kontroll. |
+| **Väntar** | Inget har kontrollerat dess monitorer ännu: en monitor som skapades för en minut sedan, eller en egenhostad sond som inte är ansluten. Det mäts från deras första kontroll. Ett SLO som bara har mätts utanför sin [servicetid](#servicetid) väntar på nästa. |
 | **Felkonfigurerad** | SLO:et kan inte mätas: det har inga monitorer, dess monitorer finns inte längre eller har ännu inte registrerat någon status i fönstret, eller dess mål ligger utanför intervallet. Ett SLO för begäranden är felkonfigurerat utan tjänster, utan latensgräns eller innan dess tjänster har besvarat en begäran i fönstret. |
 | **Pausad** | Alla monitorer som det mäter är arkiverade eller har aktiv övervakning avstängd, för hand, av en manuell incident eller av schemalagt underhåll. Det fortsätter av sig självt så snart någon av dem övervakas igen. |
 
@@ -172,7 +189,7 @@ Sidan **SLOs** visar varje SLO som inte är arkiverat, med status, SLI, återst�
 | **Förbrukningstaktsregler** | Reglerna som utlöser larm och deklarerar incidenter när budgeten förbrukas för snabbt. |
 | **Felbudgetpolicy** | Vad teamet har kommit överens om att göra medan felbudgeten tar slut, och de larm och incidenter som varje nivå i policyn utlöser. Se [Felbudgetpolicy](/docs/slo/error-budget-policy). |
 | **Ägare** | De användare och team som får höra om dess statusändringar. |
-| **Inställningar** | Vad det mäter, målet, efterlevnadsperioden, beräkningen av driftstopp, utvärderingsreglaget och arkivkortet. |
+| **Inställningar** | Vad det mäter, målet, efterlevnadsperioden, servicetiden, beräkningen av driftstopp, utvärderingsreglaget och arkivkortet. |
 | **Granskningsloggar** | Vem som ändrade SLO:et, dess regler och dess ägare, och när. |
 | **Ta bort SLO** | Raderar SLO:et permanent och löser de larm och incidenter för förbrukningstakt som det hade öppna. |
 
@@ -209,11 +226,12 @@ Sidan **Inställningar** samlar hur ett SLO mäter, med ett kort för varje sak:
 | **Vad den mäter** | **Vad den mäter**, **Tjänster**, **Latensgräns (ms)**, **Begäransfilter** och **Mätvärde**, med **Redigera vad den mäter**. | Ett SLO för begäranden räknar om sina begäranden från början efter en ändring. |
 | **Mål** | **Mål (%)** och **Tröskel för riskzon (%)**, med **Redigera mål**. | Visar det driftstopp som målet tillåter, till exempel ”43 min 12 s driftstopp per fönster på 30 dagar”. |
 | **Efterlevnadsperiod** | **Fönstertyp**, **Fönster (dagar)** och **Tidszon**, med **Redigera period**. | Regler för förbrukningstakt behåller sina trösklar när fönstret ändras, så gå igenom dem efteråt. |
+| **Servicetid** | Vilka timmar som räknas, **Servicetidens tidszon** och de **Helgdagar** som inte räknas, med **Redigera servicetid**. | Dygnet runt tills du ändrar det. Se [Servicetid](#servicetid). |
 | **Beräkning av driftstopp** | **Läge för flera monitorer** och **Monitorstatusar för driftstopp**, med **Redigera beräkning av driftstopp**. | Bara SLO:er för monitorernas drifttid. Utan statusar räknas alla icke-operativa statusar, även de som läggs till senare. |
 | **Utvärdering** | Reglaget **Utvärdera det här SLO:et**, som sparar så snart du slår om det. | Att stänga av det kräver bekräftelse, eftersom det också löser SLO:ets öppna larm och incidenter för förbrukningstakt. |
 | **Arkivera SLO** | **Arkivera** eller **Avarkivera**. | Se [Arkivera ett SLO](#arkivera-ett-slo). |
 
-Efter en ändring av vad det mäter, målet, perioden eller beräkningen av driftstopp utvärderar OneUptime SLO:et igen vid nästa körning.
+Efter en ändring av vad det mäter, målet, perioden, servicetiden eller beräkningen av driftstopp utvärderar OneUptime SLO:et igen vid nästa körning.
 
 ### Månadsrapporten
 
@@ -229,7 +247,7 @@ Efter en ändring av vad det mäter, målet, perioden eller beräkningen av drif
 
 Raden **Totalt** mäter hela perioden som en. Ett SLO med flera monitorer får också en tabell **Per monitor**: varje monitors egen SLI i varje månad, med den monitor som kostade SLO:et mest först. **Ladda ner CSV** sparar rapporten som en fil för ett kalkylblad.
 
-Inget extra sparas för rapporten. Varje månad beräknas från monitorernas statushistorik när du öppnar den, med SLO:ets monitorer, driftstoppsstatusar och mål som de är nu, så den sträcker sig tillbaka till innan SLO:et skapades. Ett begärande-SLO:s månader kommer från de begäranden som OneUptime räknade för det, och ett mätvärdes-SLO:s från händelserna i dess mätvärde, som OneUptime sparar i 400 dagar. Månaderna följer SLO:ets tidszon, eller UTC när det inte har någon.
+Inget extra sparas för rapporten. Varje månad beräknas från monitorernas statushistorik när du öppnar den, med SLO:ets monitorer, driftstoppsstatusar och mål som de är nu, så den sträcker sig tillbaka till innan SLO:et skapades. Ett begärande-SLO:s månader kommer från de begäranden som OneUptime räknade för det, och ett mätvärdes-SLO:s från händelserna i dess mätvärde, som OneUptime sparar i 400 dagar. Månaderna följer SLO:ets tidszon, eller UTC när det inte har någon. För ett SLO med [servicetid](#servicetid) räknas bara den i varje månad, och sidan och filen säger vilken tid det är.
 
 API:et svarar med samma rapport:
 
@@ -238,7 +256,7 @@ curl -sS "https://oneuptime.com/api/service-level-objective/<slo-id>/monthly-rep
   -H "ApiKey: $ONEUPTIME_API_KEY"
 ```
 
-Be med `months` om 1 till 24 månader som slutar med den aktuella månaden, eller om ett kalenderår med `year`, till exempel `year=2025`.
+Be med `months` om 1 till 24 månader som slutar med den aktuella månaden, eller om ett kalenderår med `year`, till exempel `year=2025`. För ett SLO med servicetid säger svaret det också, med `serviceHours` och `serviceHoursTimezone`, och `serviceHoursExceptHolidays` när helgdagar är undantagna.
 
 ## Arkivera ett SLO
 
@@ -277,7 +295,7 @@ En monitors sidomeny har också en sida **SLOs**: de SLO:er som mäter den monit
 
 Ett SLO med rullande fönster som är yngre än sitt fönster mäts över de data som finns hittills: ett SLO på 30 dagar som skapades i går har en dags data. Dess felbudget börjar liten och växer när fönstret fylls, så dess första siffror svänger mer än de kommer att göra senare.
 
-Så länge det är så säger **Översikt** det: sammanfattningen visar en indikator **Fönstret är 23 % fyllt** (**Fönstret är under 1 % fyllt** den första dagen), och rutan **Felbudget kvar** upprepar det under sin siffra. Båda försvinner när fönstret är fullt. SLO:er med kalendermånad visar dem aldrig, eftersom deras budget täcker hela månaden från första dagen, och det gör inte heller SLO:er i läget **Genomsnitt av monitorsekunder**, vars budget räknas över alla monitorer. Ett SLO för begäranden visar dem medan OneUptime fortfarande räknar dess tjänsters äldre begäranden: se [SLO:er för begäranden och latens](/docs/slo/request-slos#så-räknas-begäranden).
+Så länge det är så säger **Översikt** det: sammanfattningen visar en indikator **Fönstret är 23 % fyllt** (**Fönstret är under 1 % fyllt** den första dagen), och rutan **Felbudget kvar** upprepar det under sin siffra. Båda försvinner när fönstret är fullt. SLO:er med kalendermånad visar dem aldrig, eftersom deras budget täcker hela månaden från första dagen, och det gör inte heller SLO:er i läget **Genomsnitt av monitorsekunder**, vars budget räknas över alla monitorer. Ett SLO för begäranden visar dem medan OneUptime fortfarande räknar dess tjänsters äldre begäranden: se [SLO:er för begäranden och latens](/docs/slo/request-slos#så-räknas-begäranden). Ett SLO med [servicetid](#servicetid) visar ingetdera.
 
 ## Felsökning
 
@@ -288,6 +306,7 @@ En banner högst upp på SLO:ets sidor talar om vad som hindrar det från att m�
 | **Inga monitorer kopplade** | SLO:et har inga monitorer, så det finns inget att mäta. | Koppla monitorer eller skapa en monitorregel. |
 | **Väntar på SLO-utvärdering** | Monitorer är kopplade, men den senaste utvärderingen hade inga statusdata från dem. | Kontrollera att monitorerna kontrolleras. Siffrorna visas efter nästa utvärdering med data. |
 | **Väntar på första kontrollen** | Monitorer är kopplade, men inget har kontrollerat dem ännu: en monitor som skapades för en minut sedan, eller en egenhostad sond som inte är ansluten. | Inget: SLO:et mäts från deras första kontroll. Kommer den inte, öppna monitorerna för att se varför. |
+| **Väntar på servicetiden** | Ingenting har mätts under SLO:ets [servicetid](#servicetid) ännu: det skapades till exempel efter att den tagit slut för dagen. | Ingenting: SLO:et mäts från nästa. |
 | **Mätningen är pausad** | Alla monitorer som det mäter är arkiverade eller har aktiv övervakning avstängd. | Slå på övervakningen igen för minst en monitor, eller vänta tills underhållet är klart. |
 | **Målet ligger utanför det tillåtna intervallet** | Målet är inte större än 0 och mindre än 100. | Ange ett mål som 99,9 under **Inställningar** → **Mål**. |
 | **Denna SLO är inaktiverad** | Utvärderingen är avstängd. | Klicka på **Slå på utvärdering**. |

@@ -1,5 +1,6 @@
 import VMwareResource from "Common/Models/DatabaseModels/VMwareResource";
 import Route from "Common/Types/API/Route";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
 import IconProp from "Common/Types/Icon/IconProp";
 import { JSONObject } from "Common/Types/JSON";
 import { VMwareResourceKind } from "Common/Types/Monitor/MonitorStepVMwareMonitor";
@@ -675,15 +676,23 @@ export function getVMwareDatastorePercent(
   return (used / total) * 100;
 }
 
+/*
+ * The figures of a reason, in the reader's digits (formatReaderFigure): each
+ * goes into a sentence of the reader's language.
+ */
+
 // "91%": a share as a reason says it, rounded to a whole percent.
 export function formatVMwareReasonPercent(percent: number): string {
-  return `${Math.round(percent)}%`;
+  return formatReaderFigure(Math.round(percent), {
+    decimals: 0,
+    isPercent: true,
+  });
 }
 
 // "1.5 GiB": an amount of memory as a reason says it.
 export function formatVMwareReasonBytes(bytes: number): string {
   if (bytes < 1024) {
-    return `${Math.round(bytes)}\u00A0B`;
+    return `${formatReaderFigure(Math.round(bytes), { decimals: 0 })}\u00A0B`;
   }
   const units: Array<string> = ["KiB", "MiB", "GiB", "TiB", "PiB"];
   let value: number = bytes / 1024;
@@ -692,7 +701,9 @@ export function formatVMwareReasonBytes(bytes: number): string {
     value /= 1024;
     index++;
   }
-  return `${value.toFixed(value >= 100 ? 0 : 1)}\u00A0${units[index]}`;
+  return `${formatReaderFigure(value, {
+    decimals: value >= 100 ? 0 : 1,
+  })}\u00A0${units[index]}`;
 }
 
 // "3.1 MiB/s": a rate of memory moved, as a reason says it.

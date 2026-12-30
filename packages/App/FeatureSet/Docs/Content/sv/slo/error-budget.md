@@ -37,6 +37,10 @@ I läget **Genomsnitt av monitorsekunder** räknas budgeten i monitorsekunder, s
 
 Ett SLO med kalendermånad har hela månadens budget från första dagen: ett SLO på 99,9 % i en månad med 31 dagar har alla sina 44 min 38 s den 1:a. Budgeten fördelas inte efter hur stor del av månaden som har gått, så ett avbrott på en minut på morgonen den 1:a förbrukar en minut av månadens budget.
 
+### Servicetidens budget
+
+Ett SLO med [servicetid](/docs/slo/introduction#servicetid) har bara en budget för sin servicetid: `(100% − target) × service hours in the window`. Trettio dagar rymmer ungefär 170 timmars servicetid måndag till fredag från 09:00 till 17:00, så ett mål på 99,9 % tillåter ungefär 10 minuters driftstopp i dem, inte 43. Driftstopp utanför dem kostar ingenting. Hur många timmar ett fönster rymmer ändras med dess veckoslut och helgdagar, så **Inställningar** anger budgeten som en andel: ”0,1 % av servicetiden”.
+
 ## Återstående budget
 
 Allteftersom driftstoppet ökar visar **Översikt** den återstående budgeten i rutan **Felbudget kvar**:
@@ -68,7 +72,7 @@ runway = budget left ÷ (burn rate × (100% − target))
 
 För SLO:er med kalendermånad säger rutan också när budgeten nollställs.
 
-Räckvidden är en rak framskrivning. I ett rullande fönster ger gammalt driftstopp som faller ur fönstret tillbaka budget, vilket framskrivningen bortser från: läs den som den kortaste tid du har kvar. Den visas inte före den första utvärderingen, och inte heller för SLO:er i läget **Genomsnitt av monitorsekunder**, vars budget räknas i monitorsekunder och inte i klocktid.
+Räckvidden är en rak framskrivning. I ett rullande fönster ger gammalt driftstopp som faller ur fönstret tillbaka budget, vilket framskrivningen bortser från: läs den som den kortaste tid du har kvar. Den visas inte före den första utvärderingen, och inte heller för SLO:er i läget **Genomsnitt av monitorsekunder**, vars budget räknas i monitorsekunder och inte i klocktid. För ett SLO med [servicetid](/docs/slo/introduction#servicetid) räknas den i servicetid: 16 timmar är två dagar från 09:00 till 17:00.
 
 ## Felbudgetens förbrukning
 

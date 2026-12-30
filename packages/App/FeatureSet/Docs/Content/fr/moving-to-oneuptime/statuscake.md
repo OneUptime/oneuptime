@@ -54,7 +54,7 @@ Le rapport compte ce qui a été créé et non importé, et liste chaque éléme
 
 | Dans StatusCake | Dans OneUptime | Comment |
 | --- | --- | --- |
-| Uptime, SSL and heartbeat checks | Moniteurs | Chaque vérification devient un moniteur du même type, avec la même adresse, le même intervalle, le même délai d'attente et le texte qu'une page doit, ou ne doit pas, contenir. |
+| Vérifications de disponibilité, SSL et heartbeat | Moniteurs | Chaque vérification devient un moniteur du même type, avec la même adresse, le même intervalle, le même délai d'attente et le texte qu'une page doit, ou ne doit pas, contenir. |
 
 - **Les vérifications HTTP et HEAD** deviennent des moniteurs de site web, ou des moniteurs d'API quand elles envoient des données ou des en-têtes. StatusCake liste les codes de statut qui déclenchent une alerte : tout autre code compte aussi comme disponible dans OneUptime.
 - **Les vérifications ping et TCP** deviennent des moniteurs ping et de port. **Les vérifications SMTP et SSH** deviennent des moniteurs de port sur leur port : OneUptime vérifie que le port répond, pas l'échange qui s'y déroule.

@@ -44,6 +44,7 @@ const LONG_POLICY_NAME: string =
   "Payments platform critical escalation for the EU and US regions (primary on call, then secondary, then engineering managers)";
 const LONG_SCHEDULE_NAME: string =
   "TT - System - Infrastructure Team Alpha - Primary";
+const LONG_RULE_NAME: string = "Payments platform on-call engineers";
 const LONG_INCIDENT_TITLE: string =
   "Card payments fail at checkout for customers in the EU region after the 14:00 deploy";
 
@@ -493,17 +494,18 @@ test.describe("On-call logs: direct pages among a policy's runs", () => {
       TITLE_COLUMN_FLOOR_IN_PX - 0.5,
     );
 
-    // When each run was triggered and how it stands begin inside the card.
-    const headers: Locator = page.locator("table thead th");
-    const [card, ...checkedHeaders] = (await boxesInOneFrame([
+    /*
+     * When it was triggered is under the title, where the logs do not fit
+     * their card, and how it stands begins inside the card.
+     */
+    const [card, status, when] = (await boxesInOneFrame([
       page.getByTestId("card"),
-      headers.filter({ hasText: "Triggered at" }),
-      headers.filter({ hasText: "Status" }),
-    ])) as [FrameBox, ...Array<FrameBox>];
+      page.locator("table thead th").filter({ hasText: "Status" }),
+      cell.locator("time"),
+    ])) as [FrameBox, FrameBox, FrameBox];
 
-    for (const header of checkedHeaders) {
-      expect(header.x).toBeLessThan(card.x + card.width);
-    }
+    expect(when.y).toBeGreaterThanOrEqual(titleBox.y + titleBox.height - 0.5);
+    expect(status.x).toBeLessThan(card.x + card.width);
 
     // On one line the title alone is wider than its column may be.
     const widthOnOneLine: number = await title.evaluate(
@@ -525,6 +527,65 @@ test.describe("On-call logs: direct pages among a policy's runs", () => {
 
     expect(widthOnOneLine).toBeGreaterThan(TITLE_COLUMN_CAP_IN_PX);
   });
+
+  /*
+   * How a run ended is what the list is read for. With the time in a column
+   * of its own the status had what was left: in a window of 1280px its pill
+   * said "Execution Co...", and in a narrower card it ran under the row's
+   * View Timeline (#22174).
+   */
+  for (const { where, url } of [
+    {
+      where: "beside the side menu at 1280px",
+      url: "/?page=on-call-logs&width=1280",
+    },
+    { where: "in a narrower card", url: "/?page=on-call-logs" },
+  ]) {
+    test(`${where}, how each run ended is whole and clear of the row's buttons`, async ({
+      page,
+      isMobile,
+    }: {
+      page: Page;
+      isMobile: boolean;
+    }) => {
+      test.skip(isMobile, "A phone draws each run as a card, not a table row.");
+
+      await page.goto(url);
+      await expect(page.locator("table tbody tr")).toHaveCount(6);
+      await expect(page.locator("table thead th")).toHaveText([
+        "Policy Name",
+        "Triggered By",
+        "Status",
+        "Actions",
+      ]);
+
+      const rows: Array<Locator> = await page.locator("table tbody tr").all();
+
+      for (const row of rows) {
+        const words: Locator = row
+          .getByText(/^(Executing|Execution Completed|Error)/)
+          .first();
+        const [status, button] = (await boxesInOneFrame([
+          words,
+          row.getByRole("button", { name: "View Timeline" }),
+        ])) as [FrameBox, FrameBox];
+
+        // Nothing of it is cut...
+        expect(
+          await words.evaluate((element: Element): number => {
+            return element.scrollWidth - element.clientWidth;
+          }),
+        ).toBeLessThanOrEqual(0);
+
+        // ...and nothing of it is under the buttons.
+        expect(status.x + status.width).toBeLessThanOrEqual(button.x + 0.5);
+      }
+
+      await expect(
+        page.getByText("Execution Completed - No One Notified"),
+      ).toBeVisible();
+    });
+  }
 
   /*
    * Every row here is a label with a workflow's name under it: nothing
@@ -1363,6 +1424,73 @@ test.describe("On-call logs: a run's own page", () => {
     await expectNoSidewaysScroll(page);
   });
 
+  /*
+   * Rules named for who they page left the status less than its words: at
+   * 1280px it said "Successfully Ac...", and in a narrower window it went on
+   * under the row's button (#22174).
+   */
+  for (const { where, width } of [
+    { where: "a window of 1280px", width: 980 },
+    { where: "one of 1180px", width: 872 },
+  ]) {
+    test(`beside the side menu of ${where}, a step's rule and its status are whole`, async ({
+      page,
+      isMobile,
+    }: {
+      page: Page;
+      isMobile: boolean;
+    }) => {
+      test.skip(isMobile, "A phone draws each step as a card.");
+
+      await page.setViewportSize({ width: width, height: 1100 });
+      await openRun(page, "&run=named-rules");
+
+      for (const [person, rule, status] of [
+        ["Alex Kim", LONG_RULE_NAME, "Escalated"],
+        ["Sam Lee", "Engineering managers", "Notification Sent"],
+        ["Jane Doe", "Engineering managers", "Successfully Acknowledged"],
+      ] as Array<[string, string, string]>) {
+        const row: Locator = page
+          .locator("table tbody tr")
+          .filter({ hasText: person });
+        const cells: Locator = row.locator("td");
+        const words: Locator = row.getByText(status, { exact: true });
+
+        await expect(cells.first()).toHaveText(rule);
+        await expect(words).toBeVisible();
+
+        // Neither holds more than it shows...
+        for (const cell of [cells.first(), cells.nth(3)]) {
+          expect(
+            await cell.evaluate((element: Element): Array<string> => {
+              return Array.from(element.querySelectorAll("*"))
+                .filter((each: Element): boolean => {
+                  return (
+                    window.getComputedStyle(each).display !== "inline" &&
+                    (each.scrollWidth > each.clientWidth + 1 ||
+                      each.scrollHeight > each.clientHeight + 1)
+                  );
+                })
+                .map((each: Element): string => {
+                  return each.textContent || "";
+                });
+            }),
+          ).toEqual([]);
+        }
+
+        // ...and nothing of the status is under the row's button.
+        const [said, button] = (await boxesInOneFrame([
+          words,
+          row.getByRole("button", { name: "View Status Message" }),
+        ])) as [FrameBox, FrameBox];
+
+        expect(said.x + said.width).toBeLessThanOrEqual(button.x + 0.5);
+      }
+
+      await expectNoSidewaysScroll(page);
+    });
+  }
+
   test("on a phone each fact is under the last, and nothing scrolls sideways", async ({
     page,
     isMobile,
@@ -1411,6 +1539,76 @@ test.describe("On-call logs: a run's own page", () => {
       await expect(field(page, "Triggered By").getByRole("link")).toHaveCount(
         0,
       );
+    }
+  });
+});
+
+/*
+ * In an alert storm a project can hold the SMS messages and calls past what
+ * one person may get, and send one summary in their place (#14381). The
+ * person was paged all the same - by push, email and chat - so their line
+ * stays Notification Sent, and says under it, in small grey words and never
+ * as a warning, which of their messages was held. What it says is unit
+ * tested in packages/Common (OnCallHeldMessages); here, that it is drawn
+ * whole and readable in the phone's cards, in both themes.
+ *
+ * On the phone only: the words are the same element in the laptop's row.
+ */
+test.describe("On-call logs: a run in an alert storm, whose SMS and call were held", () => {
+  let pageErrors: Array<string> = [];
+
+  test.beforeEach(async ({ page }: { page: Page }) => {
+    pageErrors = [];
+    page.on("pageerror", (error: Error) => {
+      pageErrors.push(error.message);
+    });
+  });
+
+  test.afterEach(() => {
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("each says what was held under Notification Sent, in one quiet line that reads in both themes", async ({
+    page,
+    isMobile,
+  }: {
+    page: Page;
+    isMobile: boolean;
+  }) => {
+    test.skip(!isMobile, "Its laptop half's group is at its budget.");
+
+    for (const theme of ["light", "dark"]) {
+      await page.goto(
+        `/?page=on-call-timeline&run=held-messages&theme=${theme}`,
+      );
+
+      const held: Locator = page.getByTestId("on-call-timeline-message-held");
+
+      await expect(held).toHaveText(["SMS held", "Call held"]);
+      // All three were paged; the one whose messages went out says no more.
+      await expect(
+        page.getByTestId("pill").filter({ hasText: "Notification Sent" }),
+      ).toHaveCount(3);
+
+      for (const words of [held.first(), held.last()]) {
+        const text: string = (await colorsOf(words)).text;
+        const box: Box = await boxOf(words);
+
+        expect({
+          theme,
+          readable: contrastOf(text, await backgroundBehind(words)) >= 4.5,
+          isNearGrey: saturationOf(text) <= 40,
+          // One line of small words, not two.
+          isOneLine: box.height < 24,
+        }).toEqual({
+          theme,
+          readable: true,
+          isNearGrey: true,
+          isOneLine: true,
+        });
+      }
+
+      await expectNoSidewaysScroll(page);
     }
   });
 });

@@ -6,6 +6,7 @@ use crate::escalation::{
     minutes_waited, EscalationEngine, ON_CALL_PAGE_SENT_STATUS_MESSAGE, PAGE_SCHEDULED_MESSAGE,
     TEST_PAGE_RULES_RAN_MESSAGE,
 };
+use crate::live_notifications::Held;
 use crate::paging_feed::run_text::PAGE_NAMES_NO_RECORD_MESSAGE;
 use crate::policy_runs::page_endings::deleted_reason;
 use crate::policy_runs::retries::FailedTries;
@@ -344,6 +345,7 @@ async fn run_due_rules(
     let minutes_since_start = minutes_waited(ctx.created_at, ctx.now);
     let mut is_all_executed = true;
     let mut dispatched_any = false;
+    let mut held = Held::default();
     let mut failed = None;
     let log_id_str = ctx.log_id.to_string();
     let mut rules_checked_at_loaded: Option<Option<DateTime<Utc>>> = None;
@@ -429,9 +431,10 @@ async fn run_due_rules(
         )
         .await
         {
-            Ok(is_run_now) => {
+            Ok(run_now) => {
                 executed_keys.insert(claim_key);
-                dispatched_any |= is_run_now;
+                dispatched_any |= run_now.is_some();
+                held.add(run_now.unwrap_or_default());
             }
             Err(error) => {
                 tracing::error!(log_id = %ctx.log_id, %rule_id, %error, "Could not run a notification rule of a page; it is tried again");
@@ -461,13 +464,15 @@ async fn run_due_rules(
             is_rule_fully_executed(executed_keys, &r.0.to_string(), repeat_every)
         });
 
+    let message = held.line().or(once_sent(ctx));
     if all_done_now && !ctx.waits_for_claim_in_flight {
-        complete_pending_log(deps, ctx, once_sent(ctx), report).await?;
+        complete_pending_log(deps, ctx, message, report).await?;
     } else if !dispatched_any {
         report.skipped = report.skipped.saturating_add(1);
-    } else if let Some(message) = once_sent(ctx) {
+    } else if let Some(message) = message {
         update_user_on_call_log_message(deps, ctx.log_id, message).await?;
     }
+    held.catch_up(deps.pool).await;
     Ok(())
 }
 

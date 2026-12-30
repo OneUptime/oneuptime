@@ -40,7 +40,7 @@ flowchart TB
 
 ## Runner のステップが送られる仕組み
 
-JavaScript、Bash、SSH、kubectl のステップは **OneUptime Worker では決して実行されません** 。これらはジョブとして特定の [Runbook エージェント](/docs/runbooks/agents) に送られます。これは自社インフラのホストにインストールする小さなプロセスです。 Runner を選ばないステップは、プロジェクトにあれば [プロジェクトのデフォルト Runner](/docs/runbooks/agents#プロジェクトのデフォルト-runner) に送られます。なければ JavaScript のステップは、OneUptime がすべてのプロジェクトのために動かす [グローバル Runner](/docs/runbooks/agents#グローバル-runner) に送られます。
+JavaScript、Bash、SSH、kubectl のステップは **OneUptime Worker では決して実行されません** 。これらはジョブとして特定の [Runner](/docs/runbooks/agents) に送られます。これは自社インフラのホストにインストールする小さなプロセスです。 Runner を選ばないステップは、プロジェクトにあれば [プロジェクトのデフォルト Runner](/docs/runbooks/agents#プロジェクトのデフォルト-runner) に送られます。なければ JavaScript のステップは、OneUptime がすべてのプロジェクトのために動かす [グローバル Runner](/docs/runbooks/agents#グローバル-runner) に送られます。
 
 送信のモデル:
 
@@ -125,7 +125,7 @@ Manual ステップが API でチェックされると、実行は次のステ�
 ## 次のステップ
 
 :::cards
-- [Runbook エージェント](/docs/runbooks/agents): Runner のインストール、運用、トラブルシューティング。
+- [Runner](/docs/runbooks/agents): Runner のインストール、運用、トラブルシューティング。
 - [Runbook の変数](/docs/runbooks/variables): ステップが使う値とシークレット、そしてそれを受け取る Runner。
 - [ユーザー、チーム、権限](/docs/permissions/index): ロール、ラベル、チームが誰が何を実行するかをどう決めるか。
 :::

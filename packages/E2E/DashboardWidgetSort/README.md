@@ -20,11 +20,11 @@ spec all read it).
 The dashboard (`Fixture/Boards.js`) has a widget of each way a list or a table sorts: a
 monitor list (a status by its priority, with one monitor whose monitoring is off and one
 archived monitor among its rows), a pod list (a phase read rank by rank), an
-incident list (a severity by the project's order), the security events list
-(ClickHouse), a trace table (groups the server ranks) and a metric table (rows the
-widget sorts itself). Its public copy shows the monitor and pod lists. Every list read
-is answered as the database answers it - filtered by the conditions it names, ordered
-by the order it asks for (nested fields, `nulls: "LAST"` and Postgres's own null
+incident list (a new project's own severities, by the project's order), the security
+events list (ClickHouse), a trace table (groups the server ranks) and a metric table
+(rows the widget sorts itself). Its public copy shows the monitor and pod lists. Every
+list read is answered as the database answers it - filtered by the conditions it names,
+ordered by the order it asks for (nested fields, `nulls: "LAST"` and Postgres's own null
 placement), cut to its limit - and recorded, so a test reads both what the widget
 asked for and the rows it drew. The public fixture orders a list the way the public
 route does: from the stored widget and the visitor's `widgetSort`, through the same

@@ -17,12 +17,22 @@
  *   ?state=  resolved (default) | ongoing | created
  *            Incident #1042, Alert #311 and both episodes. "ongoing" stops
  *            them at Acknowledged, "created" before it.
- *   ?states= default | one | many
+ *   ?skipped= acknowledged
+ *            Nobody acknowledged those four: with ?state=resolved they went
+ *            from Created straight to Resolved (#22021).
+ *   ?reopened= once | twice
+ *            Both episodes were resolved before and OneUptime opened them
+ *            again, once or twice, when their grouping rule found one more
+ *            incident or alert for them (#22021).
+ *   ?states= default | one | many | certificates | german
  *            The project's own states among the built-in ones (#16340).
  *            "one": Stable between Acknowledged and Resolved, for incidents
  *            and alerts, and Verifying between Ongoing and Ended. "many":
  *            Identified, Stable and "Waiting for customer confirmation"
  *            there, Closed after Resolved, and Preparing before Ongoing.
+ *            "certificates": the steps of a certificate's renewal, for the
+ *            records with one label alone (#13775). "german": a German
+ *            team's own, whose words are long (#22021).
  *   ?ai=     report (default) | none | queued | running | failed
  *            | failed-viewer | retrying | pending | legacy | waiting
  *            | waiting-viewer
@@ -567,6 +577,7 @@ import NotEqual from "Common/Types/BaseDatabase/NotEqual";
 import Search from "Common/Types/BaseDatabase/Search";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import Color from "Common/Types/Color";
+import RecordActorType from "Common/Types/Database/RecordActor";
 import Email from "Common/Types/Email";
 import EventInterval from "Common/Types/Events/EventInterval";
 import Recurring from "Common/Types/Events/Recurring";
@@ -662,7 +673,7 @@ const stateMode = ["ongoing", "created"].includes(params.get("state"))
   ? params.get("state")
   : "resolved";
 // ?states=: states of the project's own among the built-in ones (#16340, #13775).
-const ownStatesMode = ["one", "many", "certificates"].includes(
+const ownStatesMode = ["one", "many", "certificates", "german"].includes(
   params.get("states"),
 )
   ? params.get("states")
@@ -754,9 +765,9 @@ const stallMode = STALL_MODES.includes(params.get("stall"))
  * ?paged=: whether somebody was paged about incident #1042 and alert #311
  * (First Paged At), and the project's "Time to acknowledge after paging"
  * measurement. Absent: neither, as before. `paged`: each was paged a minute
- * after it began, and the overview's "Acknowledged in" tile adds how long
- * after the page it was acknowledged. `never`: the measurement exists, and
- * nobody was paged about either.
+ * after it began, and its header says under Acknowledged how long after the
+ * page that was. `never`: the measurement exists, and nobody was paged about
+ * either.
  */
 const pagedMode = ["paged", "never"].includes(params.get("paged"))
   ? params.get("paged")
@@ -1020,8 +1031,11 @@ const isAiHoldMode = params.get("hold") === "1";
  * Slack message, with the quote and the file the message carried, a
  * callout, links to another incident and to the docs, and the note's
  * attachment (see "Links and quotes in a note" below).
+ * ?feed=owners-told: two notifications to incident #1042's owners, as the
+ * server writes their entries (owner_words.rs) - one that did not reach
+ * each of them, and one that reached nobody (#21996).
  */
-const FEED_MODES = ["oncall-run", "links-and-quotes"];
+const FEED_MODES = ["oncall-run", "links-and-quotes", "owners-told"];
 const feedMode = FEED_MODES.includes(params.get("feed"))
   ? params.get("feed")
   : "default";
@@ -1088,7 +1102,11 @@ const transcriptFetchMode = TRANSCRIPT_FETCH_MODES.includes(
   ? params.get("transcriptFetch")
   : "found";
 const isResolved = stateMode === "resolved";
-const isAcknowledged = stateMode !== "created";
+// ?skipped=acknowledged: resolved, and never acknowledged.
+const isAcknowledged =
+  stateMode !== "created" && params.get("skipped") !== "acknowledged";
+// ?reopened=: how many times both episodes were opened again.
+const reopenCount = { once: 1, twice: 2 }[params.get("reopened")] || 0;
 // Both a current report and a legacy one post the AI root-cause feed item.
 const hasReport = aiMode === "report" || aiMode === "legacy";
 
@@ -1654,6 +1672,19 @@ const OWN_EVENT_STATES = {
       onlyForLabels: [labels.certificate],
     },
   ],
+  german: [
+    { after: "acknowledged", name: "Ursache eingegrenzt", color: "#f97316" },
+    {
+      after: "acknowledged",
+      name: "Wiederherstellungsüberprüfung",
+      color: "#14b8a6",
+    },
+    {
+      after: "acknowledged",
+      name: "Kundenbestätigung ausstehend",
+      color: "#6366f1",
+    },
+  ],
 }[ownStatesMode];
 
 const OWN_MAINTENANCE_STATES = {
@@ -1665,6 +1696,13 @@ const OWN_MAINTENANCE_STATES = {
   ],
   // An event's states are for every event.
   certificates: [],
+  german: [
+    {
+      after: "ongoing",
+      name: "Wiederherstellungsüberprüfung",
+      color: "#14b8a6",
+    },
+  ],
 }[ownStatesMode];
 
 function insertStates(modelType, prefixId, builtInStates, ownStates) {
@@ -1876,6 +1914,18 @@ function stateChangeFeed(kind, number, state, when, byUser) {
  * Adds an incident, its state timeline and a baseline feed. `ackAt` and
  * `resolvedAt` are optional; the current state follows the last one given.
  */
+/*
+ * Who or what made a row of a state timeline, as the server keeps it
+ * (Common/Types/Database/RecordActor): the person, or OneUptime itself.
+ */
+function madeBy(user) {
+  return {
+    createdByUser: user,
+    createdByUserId: user?.id,
+    createdByActorType: user ? RecordActorType.User : RecordActorType.System,
+  };
+}
+
 function defineIncident(spec) {
   const incidentId = new ObjectID(ID.incident(spec.number));
   const currentState = spec.resolvedAt
@@ -1960,8 +2010,7 @@ function defineIncident(spec) {
       startsAt: when,
       endsAt: next ? next[1] : undefined,
       createdAt: when,
-      createdByUser: byUser,
-      createdByUserId: byUser?.id,
+      ...madeBy(byUser),
     });
   });
 
@@ -2473,16 +2522,22 @@ const mainIncident = defineIncident({
   rootCause: MAIN_INCIDENT_ROOT_CAUSE,
   evaluationDetails: incidentEvaluationDetails(),
 });
+/*
+ * The feed's entries say what the server writes into a feed: a run's start
+ * as rust/crates/ou-domain-incidents/src/paging_feed/run_text.rs writes it,
+ * a note as rust/crates/ou-model-hooks/src/note_entries.rs does. The docs'
+ * quickstart shows this feed (App/FeatureSet/Docs/Screens).
+ */
+const checkoutPolicy = `[${policies.checkout.name}](${dashboard}/on-call-duty/policies/${policies.checkout._id})`;
 insert(IncidentFeed, {
   incidentId: mainIncident.id,
   incidentFeedEventType: IncidentFeedEventType.OnCallPolicy,
-  feedInfoInMarkdown: `**📞 On Call Policy Started Executing:** On Call Policy **${policies.checkout.name}** started executing for [Incident #${INCIDENT_NUMBER}](${incidentLink(INCIDENT_NUMBER)}). Users on call on this policy will now be notified.`,
+  feedInfoInMarkdown: `On-call policy **${checkoutPolicy}** started paging.`,
   displayColor: new Color("#6366f1"),
   postedAt: at("18:01", 10),
   createdAt: at("18:01", 10),
 });
 if (feedMode === "oncall-run") {
-  const checkoutPolicy = `[${policies.checkout.name}](${dashboard}/on-call-duty/policies/${policies.checkout._id})`;
   const sam = `[${people.sam.name.toString()}](${dashboard}/users/${people.sam._id})`;
   const runStep = (seconds, markdown, color) => {
     insert(IncidentFeed, {
@@ -2524,6 +2579,31 @@ if (feedMode === "oncall-run") {
     "#22c55e",
   );
 }
+if (feedMode === "owners-told") {
+  const ownersTold = (time, color, headline, details) => {
+    insert(IncidentFeed, {
+      incidentId: mainIncident.id,
+      incidentFeedEventType: IncidentFeedEventType.OwnerNotificationSent,
+      feedInfoInMarkdown: headline,
+      moreInformationInMarkdown: details,
+      displayColor: new Color(color),
+      postedAt: at(time),
+      createdAt: at(time),
+    });
+  };
+  ownersTold(
+    "18:02",
+    "#ffbf53",
+    "Owners were notified that this incident was created.",
+    `- ${people.maya.name.toString()}\n\nNot notified again, as the on-call page reached them: ${people.sam.name.toString()}.\n\nNot notified, as this notification is off in their settings: ${people.alex.name.toString()}, ${people.jordan.name.toString()}.\n`,
+  );
+  ownersTold(
+    "18:06",
+    "#3b82f6",
+    "No owners were notified that this incident is now **Acknowledged**, as this notification is off in their settings.",
+    `Not notified, as this notification is off in their settings: ${people.alex.name.toString()}, ${people.jordan.name.toString()}, ${people.maya.name.toString()}, ${people.sam.name.toString()}.\n`,
+  );
+}
 insert(IncidentFeed, {
   incidentId: mainIncident.id,
   incidentFeedEventType: IncidentFeedEventType.IncidentMemberAdded,
@@ -2537,8 +2617,11 @@ insert(IncidentFeed, {
 insert(IncidentFeed, {
   incidentId: mainIncident.id,
   incidentFeedEventType: IncidentFeedEventType.PrivateNote,
-  feedInfoInMarkdown:
-    "🔒 **Private note**: Rolling checkout-api back to 2026.09.14-1 to restore `DB_POOL_MAX=40`. Watching p95 on the checkout dashboard.",
+  feedInfoInMarkdown: [
+    `📄 posted **private note** for this [Incident #${INCIDENT_NUMBER}](${incidentLink(INCIDENT_NUMBER)}):`,
+    "",
+    "Rolling checkout-api back to 2026.09.14-1 to restore `DB_POOL_MAX=40`. Watching p95 on the checkout dashboard.",
+  ].join("\n"),
   displayColor: new Color("#64748b"),
   postedAt: at("18:09"),
   createdAt: at("18:09"),
@@ -2671,8 +2754,7 @@ function defineAlert(spec) {
       startsAt: when,
       endsAt: next ? next[1] : undefined,
       createdAt: when,
-      createdByUser: byUser,
-      createdByUserId: byUser?.id,
+      ...madeBy(byUser),
     });
   });
 
@@ -3536,8 +3618,7 @@ smTimeline.forEach(([state, when, byUser], index) => {
     startsAt: when,
     endsAt: next ? next[1] : undefined,
     createdAt: when,
-    createdByUser: byUser,
-    createdByUserId: byUser?.id,
+    ...madeBy(byUser),
   });
 });
 
@@ -3694,6 +3775,14 @@ insert(IncidentEpisodeMember, {
 });
 const incidentEpisodeTimeline = [
   [incidentStates.created, at("17:56"), undefined],
+  // Resolved before, and opened again when #1040 and then #1042 joined it.
+  ...[
+    [incidentStates.acknowledged, at("17:57"), people.sam],
+    [incidentStates.resolved, at("17:57", 40), people.sam],
+    [incidentStates.created, at("17:58"), undefined],
+    [incidentStates.resolved, at("18:00"), people.sam],
+    [incidentStates.created, at("18:01"), undefined],
+  ].slice(0, [0, 3, 5][reopenCount]),
 ];
 if (isAcknowledged) {
   incidentEpisodeTimeline.push([
@@ -3718,8 +3807,7 @@ incidentEpisodeTimeline.forEach(([state, when, byUser], index) => {
     startsAt: when,
     endsAt: next ? next[1] : undefined,
     createdAt: when,
-    createdByUser: byUser,
-    createdByUserId: byUser?.id,
+    ...madeBy(byUser),
   });
 });
 const incidentEpisodeFeed = [
@@ -3731,7 +3819,7 @@ const incidentEpisodeFeed = [
   ],
   [
     IncidentEpisodeFeedEventType.OnCallPolicy,
-    `#### On-Call Policy Executed\n\n**${policies.checkout.name}** started executing for this episode.`,
+    `On-call policy **${checkoutPolicy}** started paging.`,
     "#6366f1",
     at("17:56", 20),
   ],
@@ -3834,6 +3922,7 @@ table(AlertEpisode).push({
   alertSeverityId: alertSeverities.high.id,
   alertCount: 5,
   lastAlertAddedAt: at("18:06"),
+  reopenCount,
   createdAt: at("17:40"),
   resolvedAt: isResolved ? at("18:16") : undefined,
   allAlertsResolvedAt: isResolved ? at("18:15") : undefined,
@@ -3879,7 +3968,17 @@ insert(AlertEpisodeMember, {
   addedAt: at("18:07"),
   addedBy: "manual",
 });
-const alertEpisodeTimeline = [[alertStates.created, at("17:40"), undefined]];
+const alertEpisodeTimeline = [
+  [alertStates.created, at("17:40"), undefined],
+  // Resolved before, and opened again when #307 and then #309 joined it.
+  ...[
+    [alertStates.acknowledged, at("17:43"), people.jordan],
+    [alertStates.resolved, at("17:49"), people.jordan],
+    [alertStates.created, at("17:52"), undefined],
+    [alertStates.resolved, at("17:53"), people.jordan],
+    [alertStates.created, at("17:54"), undefined],
+  ].slice(0, [0, 3, 5][reopenCount]),
+];
 if (isAcknowledged) {
   alertEpisodeTimeline.push([
     alertStates.acknowledged,
@@ -3899,8 +3998,7 @@ alertEpisodeTimeline.forEach(([state, when, byUser], index) => {
     startsAt: when,
     endsAt: next ? next[1] : undefined,
     createdAt: when,
-    createdByUser: byUser,
-    createdByUserId: byUser?.id,
+    ...madeBy(byUser),
   });
 });
 const alertEpisodeFeed = [
@@ -8094,8 +8192,7 @@ function applyStateChange(modelName, record) {
   }
   record.startsAt = record.startsAt || NOW;
   record[model.stateRelation] = state;
-  record.createdByUser = people.maya;
-  record.createdByUserId = people.maya.id;
+  Object.assign(record, madeBy(people.maya));
   const parent = table(model.parent).find((item) => {
     return String(item._id) === parentId;
   });
@@ -10644,8 +10741,7 @@ function acknowledgeMeanwhile(recordType, recordId) {
     incidentState: acknowledged,
     startsAt: NOW,
     createdAt: NOW,
-    createdByUser: people.sam,
-    createdByUserId: people.sam.id,
+    ...madeBy(people.sam),
   });
   mainIncident.record.currentIncidentState = acknowledged;
   mainIncident.record.currentIncidentStateId = acknowledged.id;

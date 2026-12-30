@@ -27,6 +27,8 @@ flowchart TB
 
 La maggior parte dei messaggi può riconoscere la chiamata: e-mail, SMS e messaggi WhatsApp, Telegram, Slack, Microsoft Teams e Mattermost contengono un link per riconoscerla, e una telefonata vi chiede di premere 1. Se non potete gestire una chiamata, gli stessi messaggi vi permettono di escalarla, e una telefonata vi chiede di premere 2: la policy avvisa subito il livello successivo, e non venite più avvisati al riguardo. Vedi [Escalare un avviso](/docs/on-call/escalation-rules#escalare-un-avviso). Ogni chiamata ricevuta compare in **Impostazioni utente → Reperibilità e chiamate → Log di reperibilità**, dove **Visualizza cronologia** mostra ogni messaggio inviato e che cosa ne è stato, come lo dice il suo log di notifica: **Consegnati** per un SMS che il suo operatore ha consegnato, **Letto** per un messaggio WhatsApp che avete aperto, e **In chiamata** finché una telefonata squilla ancora.
 
+In una tempesta di avvisi, il progetto può trattenere SMS e chiamate quando ne avete ricevuti quanti ne consente, e inviarvi al loro posto un unico riepilogo: vedete [Limitare SMS e chiamate in una tempesta di avvisi](/docs/on-call/policies#limitare-sms-e-chiamate-in-una-tempesta-di-avvisi).
+
 ### Cosa dice una telefonata
 
 Una telefonata dice da chi arriva, cosa è successo, quanto è grave e il suo numero, poi cosa fa ogni tasto e infine il titolo. Potete premere un tasto in qualsiasi momento, anche mentre la telefonata sta ancora parlando. Se non premete nulla, la telefonata ripete un'altra volta i dettagli e i tasti, aspetta 10 secondi e riaggancia, e la chiamata resta non riconosciuta:

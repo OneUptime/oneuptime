@@ -39,7 +39,7 @@ npm run config -- check --kubernetes --namespace oneuptime
 
 ## बदलाव के लिए क्या चाहिए
 
-| A change needs | क्या करें |
+| बदलाव के लिए ज़रूरी | क्या करें |
 | --- | --- |
 | npm start / helm upgrade | इसे बदलें, फिर Docker Compose पर `npm start`, या Kubernetes पर `helm upgrade` चलाएँ। इसे पढ़ने वाला हर कंटेनर या पॉड नई वैल्यू के साथ फिर से शुरू होता है। |
 | applies live | यह एक शुरुआती वैल्यू है। Admin Dashboard में इसका पेज एक बार सहेजे जाने के बाद, इसे वहीं बदलें: तब से पेज इसे रखता है। |
@@ -432,6 +432,7 @@ Kubernetes पर, OneUptime के अलग-अलग हिस्सों �
 | `GLOBAL_PROBE_1_PROXY_URL` |  | text |  | `probes.one.proxy.httpProxyUrl`, `probes.one.proxy.httpsProxyUrl` | npm start / helm upgrade |
 | `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE` | Whether this probe holds the results of failed checks of public addresses while it has lost the internet access it had. | true or false | `true` | `probes.one.holdResultsWhenOffline` | npm start / helm upgrade |
 | `GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED` | Whether this probe checks that it reaches the internet. | true or false | `true` | `probes.one.internetAccessCheckEnabled` | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_CERTIFICATE_REVOCATION_CHECK_ENABLED` | Whether this probe asks a certificate's issuer whether it has revoked the certificate, when a monitor checks an https address. | true or false | `true` | `probes.one.certificateRevocationCheckEnabled` | npm start / helm upgrade |
 | `GLOBAL_PROBE_1_SEND_RECENT_LOGS` | Whether this probe sends its recent warnings, errors, connection failures and startup settings with its check-ins, for the Admin Dashboard to show. | true or false | `true` | `probes.one.sendRecentLogs` | npm start / helm upgrade |
 | `GLOBAL_PROBE_2_NAME` | A second global probe. | text |  |  | npm start / helm upgrade |
 | `GLOBAL_PROBE_2_DESCRIPTION` |  | text |  |  | npm start / helm upgrade |
@@ -459,6 +460,7 @@ Kubernetes पर, OneUptime के अलग-अलग हिस्सों �
 | `GLOBAL_PROBE_2_PROXY_URL` |  | text |  |  | npm start / helm upgrade |
 | `GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` | Whether probe-2 holds the results of failed checks of public addresses while it has lost the internet access it had. | true or false | `true` |  | npm start / helm upgrade |
 | `GLOBAL_PROBE_2_INTERNET_ACCESS_CHECK_ENABLED` | Whether probe-2 checks that it reaches the internet, by asking google.com and four other well-known sites. | true or false | `true` |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_2_CERTIFICATE_REVOCATION_CHECK_ENABLED` | Whether probe-2 asks a certificate's issuer whether it has revoked the certificate. | true or false | `true` |  | npm start / helm upgrade |
 | `GLOBAL_PROBE_2_SEND_RECENT_LOGS` | Whether probe-2 sends its recent warnings, errors, connection failures and startup settings with its check-ins. | true or false | `true` |  | npm start / helm upgrade |
 | `GLOBAL_RUNNER_KEY` | The bundled global Runner (the global-runner service). | a secret |  | `globalRunner.key` | npm start / helm upgrade |
 | `GLOBAL_RUNNER_REPLICAS` |  | a whole number |  | `globalRunner.replicaCount` | npm start / helm upgrade |

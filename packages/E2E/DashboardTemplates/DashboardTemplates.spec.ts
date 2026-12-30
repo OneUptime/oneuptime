@@ -300,8 +300,11 @@ async function promptFit(search: Locator): Promise<PromptFit> {
     return {
       prompt: input.placeholder,
       promptWidth: context.measureText(input.placeholder).width,
+      // Not from clientWidth: Firefox and, from 161, Chromium count an input's without its padding.
       room:
-        input.clientWidth -
+        input.offsetWidth -
+        parseFloat(style.borderLeftWidth) -
+        parseFloat(style.borderRightWidth) -
         parseFloat(style.paddingLeft) -
         parseFloat(style.paddingRight),
     };

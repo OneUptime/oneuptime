@@ -102,6 +102,7 @@ OneUptime cuenta las solicitudes buenas y totales de cada SLO en pasos de 5 minu
 - Un SLO nuevo empieza con las últimas 6 horas. Cada evaluación posterior cuenta hasta un día de solicitudes más antiguas, de las más recientes hacia atrás, hasta cubrir la ventana.
 - Solo se pueden contar las solicitudes que siguen dentro de tu [retención de telemetría](/docs/telemetry/data-retention#cuánto-tiempo-se-conserva-la-telemetría). Los pasos contados se conservan 400 días, más que cualquier ventana de cumplimiento, así que una ventana más larga que la retención se va llenando a medida que el SLO envejece.
 - Cambiar lo que mide el SLO, sus servicios, su umbral de latencia o su filtro de solicitudes vuelve a contar sus solicitudes desde el principio. Una ventana de cumplimiento más larga se llena contando más hacia atrás.
+- En un SLO con [horario de servicio](/docs/slo/introduction#horario-de-servicio) se siguen contando todas las solicitudes, y se mide con los pasos que empiezan dentro de su horario de servicio. Por eso cambiarlo no exige un nuevo recuento.
 
 Mientras los recuentos cubren solo una parte de la ventana de cumplimiento, la **Vista general** lo indica con un indicador **Ventana llena al 23 %**, y el mosaico **Presupuesto de errores restante** lo repite bajo su cifra. Ambos desaparecen cuando los recuentos cubren toda la ventana.
 

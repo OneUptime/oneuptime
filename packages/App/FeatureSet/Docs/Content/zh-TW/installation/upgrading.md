@@ -57,7 +57,7 @@ curl http://localhost/version
 git checkout release
 npm run update
 ```
-`npm run update` 會把新設定加入您的 `config.env`，而不變更您已有的設定，每個新設定都位於 `config.example.env` 中說明它的註解之下，並印出它們的名稱。它會拉取新的映像檔並啟動新版本。在新版本就緒之前，正在執行的版本會繼續提供服務。在確認目前執行的版本之後，它也會更新此資料夾中的檔案：當更新會跳過某個主要版本時，它會在變更任何內容之前停止，並依序印出每個主要版本的指令。拉取失敗時，它會在 Docker 的錯誤下方說明這一點：原本執行的版本仍在執行，而此資料夾中的檔案和 `config.env` 已經是新版本的了。等 Docker 能夠拉取映像檔後，再次執行 `npm run update`。 On releases before 18.1.0, `npm run update` did not check for skipped major versions (and before 14.0.89 it ran `git pull` and started the newest release without merging `config.env`), so run `git pull` first to use the new release's check and upgrade one major version at a time.
+`npm run update` 會把新設定加入您的 `config.env`，而不變更您已有的設定，每個新設定都位於 `config.example.env` 中說明它的註解之下，並印出它們的名稱。它會拉取新的映像檔並啟動新版本。在新版本就緒之前，正在執行的版本會繼續提供服務。在確認目前執行的版本之後，它也會更新此資料夾中的檔案：當更新會跳過某個主要版本時，它會在變更任何內容之前停止，並依序印出每個主要版本的指令。拉取失敗時，它會在 Docker 的錯誤下方說明這一點：原本執行的版本仍在執行，而此資料夾中的檔案和 `config.env` 已經是新版本的了。等 Docker 能夠拉取映像檔後，再次執行 `npm run update`。在 18.1.0 之前的版本中，`npm run update` 不會檢查是否跳過了主要版本（在 14.0.89 之前，它還會執行 `git pull` 並啟動最新版本，而不合併 `config.env`），因此請先執行 `git pull`，以使用新版本的檢查，並且一次只升級一個主要版本。
 @tab Kubernetes
 ```bash
 helm repo update
@@ -279,6 +279,7 @@ OneUptime 經常發布新版本，而次要版本也可能包含不相容的變�
 還不認識以下內容的版本會以不同的方式處理它們。請在回到舊版本之前先處理好：
 
 - **只針對一個待命排程的覆寫**，在 19.1.0 之前的版本中會適用於所有策略和所有待命排程：代班的人會收到不在崗者的全部呼叫，而被略過且無人代班的人在覆寫結束前完全不會被呼叫。請在每個待命排程的 **覆寫** 中刪除尚未結束的覆寫，仍然需要的請改為新增到策略上。
+- **等待摘要的簡訊和電話** ：在透過 **待命 → 設定 → 簡訊和電話上限** 限制它們的專案中，19.1.0 之前的版本不會傳送它們，因為那樣的版本不認識摘要。請在回到舊版本前半小時關閉該限制，這樣就不會有內容仍在等待。
 
 #### 在 Docker Compose 上復原
 
@@ -391,7 +392,7 @@ Enterprise Edition 現在會檢查自己的授權：
 
 ## 從 OneUptime 18 → 19 升級
 
-OneUptime 19 runs the server, probe, Runner, CLI and agents on Rust instead of Node.js, keeps background jobs in PostgreSQL, and runs synthetic monitor browsers in their own `browser-runner` container. Upgrade from 18 — if you are still on 17, do 17 → 18 first.
+OneUptime 19 以 Rust 而非 Node.js 執行伺服器、探測器、Runner、CLI 和代理程式，把背景工作保存在 PostgreSQL 中，並在專屬的 `browser-runner` 容器中執行合成監測器的瀏覽器。請從 18 升級；如果您仍在使用 17，請先完成 17 → 18。
 
 ### 您需要為 19 做什麼
 
@@ -425,12 +426,13 @@ OneUptime 19 runs the server, probe, Runner, CLI and agents on Rust instead of N
 
 ### 19 中的其他變更
 
-這些變更會改變升級後 OneUptime 的行為。如果您從佇列中仍有工作的 Node.js 版本更新、使用 Helm chart 安裝、傳送 RFC 3164 syslog 或使用 MySQL 或 SQL Server 連線、在指令碼中使用 CLI 或 MCP 伺服器，或者執行 Kubernetes 代理程式或基礎架構代理程式，請閱讀它們。
+這些變更會改變升級後 OneUptime 的行為。如果您從佇列中仍有工作的 Node.js 版本更新、使用 Helm chart 安裝、以探測器的映像檔為基礎建置自己的映像檔、傳送 RFC 3164 syslog 或使用 MySQL 或 SQL Server 連線、在指令碼中使用 CLI 或 MCP 伺服器，或者執行 Kubernetes 代理程式或基礎架構代理程式，請閱讀它們。
 
 :::details 閱讀 19 中的其他變更
 - **從在 Node.js 上執行的版本（18.7 及之前）更新時，請先讓它完成佇列中的工作。** 那些版本把背景工作存放在 Valkey（BullMQ）中；OneUptime 現在把它們存放在 PostgreSQL 中。在 Docker Compose 上，`npm run update` 和 `npm run upgrade` 最多等待兩分鐘讓舊版本清空佇列，說明還剩下什麼，並且在終端機中會先詢問再繼續。對於前一天的事件、警示、片段和維護，尚未完成的工作（例如呼叫待命人員）由新版本自行完成。它還會繼續處理仍在舊 Valkey 中排隊的遙測資料和工作流程執行：即 `VALKEY_HOST` 所指明的那個，或在 Docker Compose 上由舊版本保持執行的那個。留在其他任何佇列中的工作不會執行。當那個 Valkey 中沒有剩餘內容時，`npm start` 會移除其容器。對於獨立快速開始，需要您自己移除它：請參閱[更新快速開始](/docs/installation/docker-compose#更新快速開始)。在 Kubernetes 上，[該 chart 的升級說明](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/upgrade-notes.md#upgrade-notes)中有顯示佇列是否為空的指令。佇列清空後，執行 `helm upgrade`。在逐一取代 Pod 的過程中，新伺服器會把排程工作留給舊伺服器，直到舊伺服器停止，因此不會有工作執行兩次。只有當佇列在 chart 之外有自己的 Valkey（`externalValkey.queue.host`）時，才需要為該次升級加上 `deployment.updateStrategy.type: Recreate`：在那種情況下，新伺服器看不到舊伺服器。
 - **從 19.0.0 起，應用程式會把接收到的遙測資料保留在磁碟上，直到 ClickHouse 將其儲存。** Docker Compose 為此提供一個磁碟區；在 Helm 上，`telemetryWal.volume` 決定每個 Pod 把資料保留在哪裡：預設為 `disk`（節點磁碟上的 `emptyDir`，容器重新啟動後仍會保留），也可以是 `memory`、`claim` 或 `""`（Pod 的 `/tmp`）。如果您自行在唯讀根檔案系統上執行應用程式容器，請在 `TELEMETRY_WAL_DIR` 指定的目錄掛載一個磁碟區。沒有磁碟區時，應用程式最多在記憶體中保留 24 MiB，並在記錄中說明這一點；容器停止時，ClickHouse 尚未儲存的資料會遺失。
 - **從 19.1.0 起，Helm chart 會拿走其容器不需要的權限。** 容器以自己的使用者而不是 root 執行，不會取得更多權限，只保留所使用的能力，在 `RuntimeDefault` seccomp 設定檔下、在唯讀根檔案系統上執行，而且不持有 Kubernetes API 的權杖。PostgreSQL 和 ClickHouse 仍以 root 啟動，以便把您既有的資料交給它們自己的使用者：升級會將資料庫重新啟動一次，不會移動任何資料。您自己設定的內容保持不變。只有在您向這些 Pod 新增過內容時才需要處理：為使用 Kubernetes API 的容器設定 `automountServiceAccountToken: true`，為寫入 OneUptime 映像檔的內容設定 `<service>.containerSecurityContext.readOnlyRootFilesystem: false`。設定 `platform.preset: none` 可恢復到先前版本的 Pod。[每個容器能做什麼](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#what-each-container-may-do)列出了所有容器。
+- **從 19.1.0 起，探測器的映像檔只包含探測器會啟動的程式。** 它不再有 shell、套件管理員、`dig`、`nslookup`、`kinit` 或 `klist`，因此您的漏洞掃描器不再列出它們帶來的內容。所有檢查都像以前一樣運作，包括對使用 Windows 整合式驗證的 SQL Server 的檢查。只有當您在探測器的容器中執行命令，或以它的映像檔為基礎建置自己的映像檔時，才需要處理。[從探測器內部測試](/docs/probe/custom-probe#從探測器內部測試)列出了在那裡可用的命令：`oneuptime lookup` 取代了 `nslookup`。您自己映像檔的 Dockerfile 仍然可以複製檔案，但不能再執行命令：請把您的憑證授權單位的憑證複製到 `/etc/ssl/certs/`。
 - **從 19.0.0 起，如果 syslog 訊息的時間沒有指明時區，並且與到達時間相差超過 5 分鐘，則以到達時間儲存。** 這指的是傳送到 `/syslog/v1/logs` 的 RFC 3164 訊息（`Feb  5 17:32:18`）。在 18.7 及之前，其時間以 UTC 讀取，因此設定為本地時間的裝置，其日誌儲存的時間會偏差數小時。裝置的時間保留在 `syslog.deviceTime` 中。如果您自己的轉送器在訊息寫出 5 分鐘之後才傳送，請讓它傳送 RFC 5424，其時間會指明時區並被保留。
 - **如果您執行過 2026 年 12 月的 `enterprise-test` 映像檔並開啟了稽核日誌匯出，請更換工作流程中的金鑰和權杖。** 從 2026 年 12 月 14 日起，該映像檔會把工作流程的步驟依輸入的原樣寫入稽核日誌，包括標頭、本文、位址和指令碼，還會寫入 Runbook 步驟輸出的內容。匯出會把這些全部傳送出去。沒有任何正式版本這樣做過。稽核日誌現在只說明哪些步驟發生了變化，絕不說明其中輸入了什麼，該映像檔寫入的項目在傳送時也不包含這些內容。請更換輸入到步驟中的每個金鑰、權杖和密碼，把新的保存在機密的[工作流程變數](/docs/workflows/variables)中，並刪除您的目的地中那段時間的資料。
 - **2026 年 12 月的 `enterprise-test` 映像檔為稽核日誌匯出寫入的檔案使用其他名稱。** 該映像檔將它們命名為 `audit-<first entry id>-<16 characters>.ndjson`，不進行壓縮，並依日期存放，沒有依小時的資料夾。沒有任何正式版本這樣做過。檔案依照[稽核日誌匯出](/docs/configuration/audit-log-export)所述命名和壓縮，匯出會從它傳送的最後一個項目之後繼續。如果某個工作依名稱載入檔案，請讓它依那段時間檔案自己的名稱再載入一次。
@@ -439,11 +441,12 @@ OneUptime 19 runs the server, probe, Runner, CLI and agents on Rust instead of N
 - **從 19.0.0 起，`oneuptime` CLI 在 JSON 和 YAML 中把日期輸出為物件，與 API 傳送的一致。** 在 18.7 及之前，它是文字。記錄的 `"createdAt": "2026-10-14T09:12:44.000Z"` 現在是 `"createdAt": {"_type": "DateTime", "value": "2026-10-14T09:12:44.000Z"}`，因此請讓您的指令碼讀取 `.createdAt.value`：`oneuptime incident list -o json | jq -r '.[].createdAt.value'`。使用 `jq -r '.[] | .createdAt.value? // .createdAt'`，指令碼可以讀取兩種 CLI 的日期。
 - **從 19.0.0 起，`oneuptime` CLI 的 `list` 和 `get` 會省略機密欄位。** 在 18.7 及之前，它們會輸出這些欄位：擷取金鑰的 `secretKey`、LLM 提供者的 `apiKey`、單一登入的 `clientSecret`。讀取此類欄位的指令碼需要指明其名稱：`oneuptime llm-provider list --fields name,apiKey -o json`。
 - **代理程式和 `oneuptime` 指令會說明它們所拒絕的憑證有什麼問題。** 當它們信任簽署憑證的單位或憑證本身時，會接受今天有效並且指明了所連線位址的憑證。它們信任所在機器或容器所信任的內容，以及 `NODE_EXTRA_CA_CERTS` 所指明的 PEM 檔案中的內容。在您設定了 `ONEUPTIME_AI_DATABASE_CA_FILE` 的地方，資料庫的 AI 代理程式只信任該檔案。僅出現在 Common Name 中的名稱也有效，X.509 版本 1 的憑證也有效。只有 XCP-ng 的憑證必須在其 subjectAltName 中列出位址。代理程式會把需要變更的內容寫入記錄，並告訴 OneUptime AI。上面步驟中的 `openssl` 指令會產生一個會被接受的憑證。
-- **從 18.7.0 之後的版本起，Kubernetes 代理程式從 `oneuptime/agent` 映像檔執行其日誌讀取器、成本代理程式和 AI 代理程式。** `kubernetes-log-tailer`、`kubernetes-cost-agent` 和 `kubernetes-ai-agent` 映像檔不再建置：18.7.0 是它們的最後一個版本。如果您的節點透過鏡像站或映像檔允許清單提取，請在升級 chart 之前把 `oneuptime/agent` 加入其中。如果某次升級仍會執行其中一個舊映像檔，例如 `helm upgrade --reuse-values` 使用已安裝 chart 的值時，它會在變更任何內容之前停止，並給出指明相應設定的訊息：`logs.api.image.repository`、`cost.agent.image.repository` 或 `aiAgent.image.repository`。請改用 `--reset-then-reuse-values` 進行升級；如果您曾把其中一個設定為舊映像檔的鏡像站，請把它設定為 `oneuptime/agent` 的鏡像站。
-- **從 18.7.0 之後的版本起，基礎設施代理程式不再針對 Arch Linux、Termux 發布，也不再以預先建置的 OpenBSD 套件發布。** 它針對 Linux（`.tar.gz`、`.deb`、`.rpm` 和 Alpine `.apk`）、FreeBSD（x86-64 `.tar.gz`）、macOS 和 Windows 發布，安裝方式見[伺服器 / 虛擬機器監控](/docs/monitor/server-monitor)頁面，並會自動選擇 systemd、OpenRC（Alpine/Gentoo/Artix）、SysV init、FreeBSD `rc.d` 或 OpenBSD `rc.d`/`rcctl`（從原始碼建置時）。在 Arch Linux 上，執行代理程式的 `stop` 和 `uninstall`，用 `sudo pacman -R oneuptime-infrastructure-agent` 移除其套件，然後用安裝指令碼安裝它，並再次執行 `configure` 和 `start`。在 Termux 上，請保留 18.7.0 的代理程式，它會繼續回報，但不會再得到修正。
-- **從 18.7.6 之後的版本起，帳戶的電子郵件地址不能再儲存為空白或錯誤的地址。請為先前失去地址的帳戶重新填寫地址。** 在 18.7.1 至 18.7.6 中，透過 API 儲存空白的電子郵件地址會讓帳戶失去地址，此後再也沒有人能登入該帳戶。若要找出這類帳戶，請將 **管理員儀表板 → 使用者** 下的清單依 **電子郵件** 排序：它們排在最前面，沒有地址。逐一開啟，選擇 **編輯使用者**，然後重新輸入其地址。
+- **從 19.0.0 起，Kubernetes 代理程式從 `oneuptime/agent` 映像檔執行其日誌讀取器、成本代理程式和 AI 代理程式。** `kubernetes-log-tailer`、`kubernetes-cost-agent` 和 `kubernetes-ai-agent` 映像檔不再建置：18.7.0 是它們的最後一個版本。如果您的節點透過鏡像站或映像檔允許清單提取，請在升級 chart 之前把 `oneuptime/agent` 加入其中。如果某次升級仍會執行其中一個舊映像檔，例如 `helm upgrade --reuse-values` 使用已安裝 chart 的值時，它會在變更任何內容之前停止，並給出指明相應設定的訊息：`logs.api.image.repository`、`cost.agent.image.repository` 或 `aiAgent.image.repository`。請改用 `--reset-then-reuse-values` 進行升級；如果您曾把其中一個設定為舊映像檔的鏡像站，請把它設定為 `oneuptime/agent` 的鏡像站。
+- **從 19.0.0 起，基礎設施代理程式不再針對 Arch Linux、Termux 發布，也不再以預先建置的 OpenBSD 套件發布。** 它針對 Linux（`.tar.gz`、`.deb`、`.rpm` 和 Alpine `.apk`）、FreeBSD（x86-64 `.tar.gz`）、macOS 和 Windows 發布，安裝方式見[伺服器 / 虛擬機器監控](/docs/monitor/server-monitor)頁面，並會自動選擇 systemd、OpenRC（Alpine/Gentoo/Artix）、SysV init、FreeBSD `rc.d` 或 OpenBSD `rc.d`/`rcctl`（從原始碼建置時）。在 Arch Linux 上，執行代理程式的 `stop` 和 `uninstall`，用 `sudo pacman -R oneuptime-infrastructure-agent` 移除其套件，然後用安裝指令碼安裝它，並再次執行 `configure` 和 `start`。在 Termux 上，請保留 18.7.0 的代理程式，它會繼續回報，但不會再得到修正。
+- **從 19.0.0 起，帳戶的電子郵件地址不能再儲存為空白或錯誤的地址。請為先前失去地址的帳戶重新填寫地址。** 在 18.7.1 至 18.7.6 中，透過 API 儲存空白的電子郵件地址會讓帳戶失去地址，此後再也沒有人能登入該帳戶。若要找出這類帳戶，請將 **管理員儀表板 → 使用者** 下的清單依 **電子郵件** 排序：它們排在最前面，沒有地址。逐一開啟，選擇 **編輯使用者**，然後重新輸入其地址。
 - **從 19.0.0 起，MCP 伺服器的 `get_` 和 `list_` 工具會省略機密欄位。** 在 18.7 及之前，它們會在回答中包含這些欄位：工作流程的 `webhookSecretKey`、監測器的 `incomingRequestSecretKey`、狀態頁面的 `embeddedOverallStatusToken`。需要此類欄位的代理程式在 `select` 中指明其名稱。
 - **從 19.1.0 起，每個監測器都在其間隔內自己的分鐘檢查。** 以前，所有每 15 分鐘檢查一次的監測器都在 :00、:15、:30 和 :45 到期，因此探測器每小時要四次同時檢查它們全部。現在檢查會分散在整個間隔內：檢查之間的間隔完全不變，執行時間比以前晚不到一小時。必須在精確時間檢查的監測器，可以用寫明這些時間的 cron 運算式保留它們：請參閱 [探測器何時檢查](/docs/monitor/criteria-and-statuses#探測器何時檢查)。
+- **從 19.1.0 起，儀表板上的 PromQL 依指標頁面給出的名稱尋找你的專案的指標。** 以前，小工具不知道指標的單位：名稱帶上任何單位都能找到指標，而 `{__name__=~"system_memory_.+"}` 這樣的名稱模式比對的是不帶單位的名稱。現在兩者都以指標自己的單位為準，例如 `system_memory_usage_bytes`，不帶單位的名稱仍然能找到它。如果小工具的查詢寫的是別的單位，升級後它就沒有資料，並且會說明這一點：請參閱 [查詢什麼也沒找到時](/docs/telemetry/promql#查詢什麼也沒找到時)。
 :::
 
 ## 從 OneUptime 17 → 18 升級

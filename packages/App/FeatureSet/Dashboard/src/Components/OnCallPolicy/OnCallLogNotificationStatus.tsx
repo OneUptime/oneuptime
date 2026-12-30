@@ -9,6 +9,10 @@ import {
   readPageNotificationLogStatus,
 } from "../NotificationLogs/NotificationLogStatus";
 import NotificationLogStatusPill from "../NotificationLogs/NotificationLogStatusPill";
+import {
+  HELD,
+  SENT_IN_SUMMARY,
+} from "Common/Types/Notification/NotificationLogStatus";
 import UserNotificationStatus from "Common/Types/UserNotification/UserNotificationStatus";
 import Pill from "Common/UI/Components/Pill/Pill";
 import { PillTone } from "Common/UI/Components/Pill/PillTone";
@@ -46,7 +50,13 @@ export const PAGE_NOTIFICATION_STATUS_CHIPS: Readonly<
   Record<UserNotificationStatus, { text: string; tone: PillTone }>
 > = {
   [UserNotificationStatus.Sending]: { text: "Sending", tone: PillTone.Neutral },
+  // Held in an alert storm, and then told of by one summary of all that were.
+  [UserNotificationStatus.Held]: { text: HELD, tone: PillTone.Neutral },
   [UserNotificationStatus.Sent]: { text: "Sent", tone: PillTone.Info },
+  [UserNotificationStatus.SentInSummary]: {
+    text: SENT_IN_SUMMARY,
+    tone: PillTone.Info,
+  },
   [UserNotificationStatus.Acknowledged]: {
     text: "Acknowledged",
     tone: PillTone.Success,

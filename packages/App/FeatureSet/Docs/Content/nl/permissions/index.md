@@ -56,7 +56,7 @@ Een gebruiker zit "in" een project als hij lid is van **minstens één team** da
 4. De persoon accepteert via de bel rechtsboven, op **Projectuitnodigingen**, en hoort vanaf dan bij het project.
 :::
 
-- Uitnodigingen maken een openstaand teamlid aan. De gebruiker telt pas als projectlid — en krijgt pas enige machtiging — **nadat hij de uitnodiging heeft geaccepteerd.**
+- Uitnodigingen maken een openstaand teamlid aan. De gebruiker telt pas als projectlid — en krijgt pas enige machtiging — **nadat hij de uitnodiging heeft geaccepteerd.** Op een zelfgehoste server die [mensen zonder uitnodiging toevoegt](/docs/permissions/inviting-people#mensen-zonder-uitnodiging-toevoegen), telt hij meteen mee.
 - **Gebruiker uitnodigen** begint bij het ledenteam van het project: het team dat `ProjectMember` voor het hele project heeft, dus **Members** tenzij u het hebt hernoemd. Kies een ander team om de persoon meer of minder toegang te geven. Er is niets gekozen wanneer u zelf niet voor dat team zou mogen uitnodigen — wie iemand uitnodigt, geeft de machtigingen van het team door, en u kunt alleen machtigingen doorgeven die u zelf hebt — of wanneer het project zo'n team niet heeft. Het beheerdersdashboard begint bij hetzelfde team waar een beheerder van de instantie iemand aan een project toevoegt: **Gebruiker uitnodigen** bij een project, **Aan project toevoegen** bij een gebruiker en bij meerdere gebruikers tegelijk, en de projecten die aan een [globale SSO-provider](/docs/identity/global-sso) zijn gekoppeld.
 - Een gebruiker uit alle teams van een project verwijderen ontneemt hem de toegang tot dat project, vanaf zijn volgende verzoek — ook terwijl hij is aangemeld. Zijn account en zijn andere projecten blijven ongemoeid. Hij wordt van de pikettroosters, escalatieregels en overrides van het project gehaald, uit de rollen van de open incidenten en episodes en uit de eigenaren van de resources; opgeloste incidenten houden vast wie ze bezat en leidde.
 - Op een zelf-gehoste installatie ontneemt het intrekken van iemands hoofdbeheerderstoegang in het Admin Dashboard hem die toegang vanaf zijn volgende verzoek — ook terwijl hij is aangemeld. Hij blijft aangemeld en houdt de projecten waarvan hij lid is.
@@ -148,7 +148,7 @@ Een niveau reikt nooit tot een ander product, en ook niet tot de instellingen, t
 - **AI / LLM, Inventaris en Formulieren** hebben alleen de niveaus Kijker en Beheerder, omdat een Projectlid daar niets wijzigt.
 - **Een niveau is een machtiging zoals elke andere.** U kunt het in de tabel met machtigingen beperken tot enkele labels of tot eigen records, het blokkeren, het in een aangepaste rol opnemen of het aan een API-sleutel geven. Zoals bij elke machtiging kunt u een niveau alleen geven als u het zelf hebt, tenzij u Projecteigenaar bent.
 - **Een niveau leest de records van het product, niet de telemetrie ervan.** Een team met `HostViewer` ziet de hosts van het project, en heeft voor hun grafieken ook `TelemetryViewer` nodig.
-- **De niveaus van Netwerk lezen ook de namen van de monitorstatussen en sondes van het project.** Een locatie en een apparaat worden met hun status getoond, en een sonde pollt een apparaat. Geen van deze niveaus wijzigt ze.
+- **Monitorstatussen en sondes zijn van het hele project.** Elk lid leest hoe een status heet, net zoals het labels leest. Wie iets mag instellen waarvoor een sonde werkt, zoals een netwerkapparaat, een vCenter of een database, kiest daarvoor een van de sondes van het project.
 
 ### Granulaire machtigingen
 

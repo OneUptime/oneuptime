@@ -318,14 +318,13 @@ describe("Resolve on an incident", () => {
       <ChangeIncidentState
         incidentId={new ObjectID(EVENT_ID)}
         eventNumber="INC-42"
-        title={TITLE}
         eventStartsAt={START}
         onActionComplete={jest.fn<() => void>()}
         notifyStatusPageSubscribersByDefault={notifyByDefault}
       />,
     );
 
-    await screen.findByRole("heading", { level: 2, name: TITLE });
+    await screen.findByTestId("event-header");
     fireEvent.click(document.getElementById("incident-resolve-btn")!);
 
     const dialog: HTMLElement = await dialogNamed("Resolve Incident");
@@ -486,13 +485,12 @@ describe("Resolve on an alert", () => {
       <ChangeAlertState
         alertId={new ObjectID(EVENT_ID)}
         eventNumber="ALT-7"
-        title={TITLE}
         eventStartsAt={START}
         onActionComplete={jest.fn<() => void>()}
       />,
     );
 
-    await screen.findByRole("heading", { level: 2, name: TITLE });
+    await screen.findByTestId("event-header");
     fireEvent.click(document.getElementById("alert-resolve-btn")!);
 
     const dialog: HTMLElement = await dialogNamed("Resolve Alert");
@@ -597,14 +595,13 @@ describe("Mark as Ongoing on a scheduled maintenance event", () => {
       <ChangeScheduledMaintenanceState
         scheduledMaintenanceId={new ObjectID(EVENT_ID)}
         eventNumber="#58"
-        title={TITLE}
         eventStartsAt={new Date(Date.now() + 60 * 60 * 1000)}
         eventEndsAt={new Date(Date.now() + 2 * 60 * 60 * 1000)}
         onActionComplete={jest.fn()}
       />,
     );
 
-    await screen.findByRole("heading", { level: 2, name: TITLE });
+    await screen.findByTestId("event-header");
 
     const markAsOngoing: HTMLElement = document.getElementById(
       "sm-mark-ongoing-btn",
@@ -681,7 +678,7 @@ describe("Resolve on an incident episode", () => {
       />,
     );
 
-    await screen.findByRole("heading", { level: 2, name: TITLE });
+    await screen.findByTestId("event-header");
     fireEvent.click(document.getElementById("episode-resolve-btn")!);
 
     const dialog: HTMLElement = await dialogNamed("Resolve Episode");

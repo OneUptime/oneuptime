@@ -27,7 +27,7 @@ use ou_workers::executors::runner_status::{
 };
 use ou_workers::owner_words::PUSH_TAG_VAR;
 use ou_workers::user_notifications::{
-    ChannelDispatcher, NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
+    NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
     UserNotificationService, EVENT_INCIDENT_CREATED_OWNER, EVENT_INCOMING_CALL_MISSED,
     EVENT_MONITOR_STATUS_CHANGED,
 };
@@ -66,8 +66,8 @@ struct World {
 }
 
 impl World {
-    /// Its person has a device of `kind`, and is told of `events` there.
-    async fn new(pool: &PgPool, kind: &str, events: &[&str]) -> Result<Self, AnyError> {
+    /// Its person has a browser, and is told of `events` there.
+    async fn new(pool: &PgPool, events: &[&str]) -> Result<Self, AnyError> {
         let pushed = Pushed::default();
         let app = Router::new().fallback(keep).with_state(Arc::clone(&pushed));
         let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -80,11 +80,11 @@ impl World {
             ("HOST", "status.example.com"),
             ("HTTP_PROTOCOL", "https"),
             ("ENCRYPTION_SECRET", "an encryption secret"),
-            ("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST", "127.0.0.1"),
             ("VAPID_PUBLIC_KEY", vapid.public_key.as_str()),
             ("VAPID_PRIVATE_KEY", vapid.private_key.as_str()),
         ]);
         let deps = deps(pool, Vec::new()).0.with_env(env);
+        let deps = deps.with_browsers_anywhere();
         has_been_up(&deps).await?;
         PgJobQueue::new(pool.clone()).ensure_schema().await?;
         let project: Uuid = sqlx::query_scalar(
@@ -101,12 +101,11 @@ impl World {
         });
         sqlx::query(
             r#"INSERT INTO "UserPush" (version, "projectId", "userId", "deviceToken", "deviceType", "deviceName", "isVerified")
-               VALUES (1, $1, $2, $3, $4, 'Device', TRUE)"#,
+               VALUES (1, $1, $2, $3, 'Web', 'Browser', TRUE)"#,
         )
         .bind(project)
         .bind(user)
         .bind(device.to_string())
-        .bind(kind)
         .execute(pool)
         .await?;
         for event in events {
@@ -240,10 +239,8 @@ impl World {
 async fn a_notice_takes_only_the_place_of_its_own_kind_in_a_browser() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let kinds = [PROBE_STATUS_CHANGED, EVENT_RUNNER_STATUS_CHANGED_OWNER];
-    let world = World::new(&pool, "Web", &kinds).await?;
-    let to_any_address =
-        ChannelDispatcher::from_executor_deps(&world.deps).with_web_push_allowlist_enforced(false);
-    let notices = UserNotificationService::new(to_any_address);
+    let world = World::new(&pool, &kinds).await?;
+    let notices = UserNotificationService::from_executor_deps(&world.deps);
     let [probes, runners] = kinds;
     for (kind, title, tag) in [
         (probes, "A probe is gone", None),
@@ -291,7 +288,7 @@ async fn a_notice_takes_only_the_place_of_its_own_kind_in_a_browser() -> TestRes
     Ok(())
 }
 
-/// Two of each. A phone that is told through UnifiedPush is sent what a browser is.
+/// Two of each.
 #[tokio::test]
 async fn news_of_probes_agents_and_runners_stand_side_by_side() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
@@ -300,7 +297,7 @@ async fn news_of_probes_agents_and_runners_stand_side_by_side() -> TestResult {
         EVENT_RUNNER_STATUS_CHANGED_OWNER,
         EVENT_AI_AGENT_STATUS_CHANGED_OWNER,
     ];
-    let world = World::new(&pool, "UnifiedPush", &kinds).await?;
+    let world = World::new(&pool, &kinds).await?;
     let (project, user) = (world.project, world.user);
 
     let mut probes = Vec::new();
@@ -389,7 +386,7 @@ async fn news_of_probes_agents_and_runners_stand_side_by_side() -> TestResult {
 async fn news_of_a_record_takes_no_place_of_another_records() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let events = [EVENT_INCIDENT_CREATED_OWNER, EVENT_MONITOR_STATUS_CHANGED];
-    let world = World::new(&pool, "UnifiedPush", &events).await?;
+    let world = World::new(&pool, &events).await?;
     let state = json!({
         "name": "Open", "slug": "open", "color": "#ff0000", "order": 1, "isCreatedState": true,
     });
@@ -451,7 +448,7 @@ async fn news_of_a_record_takes_no_place_of_another_records() -> TestResult {
 #[tokio::test]
 async fn two_missed_calls_are_two_notifications() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let world = World::new(&pool, "UnifiedPush", &[EVENT_INCOMING_CALL_MISSED]).await?;
+    let world = World::new(&pool, &[EVENT_INCOMING_CALL_MISSED]).await?;
     let hotline = json!({
         "name": "Hotline", "slug": "hotline", "routingPhoneNumber": "+14155550102",
         "isEnabled": true,
@@ -483,7 +480,7 @@ async fn two_missed_calls_are_two_notifications() -> TestResult {
 #[tokio::test]
 async fn what_a_probe_means_for_the_monitors_of_each_project_is_said_apart() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let world = World::new(&pool, "UnifiedPush", &[MONITORS_OF_A_PROBE]).await?;
+    let world = World::new(&pool, &[MONITORS_OF_A_PROBE]).await?;
     let user = world.user;
     let globex: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "Project" (version, name, slug) VALUES (1, 'Globex', 'globex') RETURNING _id"#,

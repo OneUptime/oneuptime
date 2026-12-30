@@ -31,7 +31,7 @@ pub(crate) const NOT_KNOWN_YET: &str = "It is not known whether this arrived. On
 const LONGEST_LINE: usize = 500;
 
 /// The waits before what became of a notification is written again when the database fails.
-const WAITS_FOR_THE_DATABASE: [Duration; 3] = [
+pub(super) const WAITS_FOR_THE_DATABASE: [Duration; 3] = [
     Duration::from_secs(1),
     Duration::from_secs(5),
     Duration::from_secs(20),
@@ -88,12 +88,16 @@ fn line_while_waiting(not_sent: &NotSent) -> Option<String> {
         AnotherTry::Soon => NOT_SENT_YET,
         AnotherTry::Seldom => NOT_KNOWN_YET,
     };
-    // Who reads it has nothing to try: OneUptime does.
-    let last_try = not_sent
+    Some(format!("{start}{}", last_try(not_sent)))
+}
+
+/// What a try came to, for a line that says that another one follows: who reads it has nothing to
+/// try, OneUptime does.
+pub(super) fn last_try(not_sent: &NotSent) -> String {
+    not_sent
         .why
         .replace(" Try again in a few minutes.", "")
-        .replace(", then try again in a few minutes.", ".");
-    Some(format!("{start}{last_try}"))
+        .replace(", then try again in a few minutes.", ".")
 }
 
 /// Whether a notification did not go out so far, and is tried again.

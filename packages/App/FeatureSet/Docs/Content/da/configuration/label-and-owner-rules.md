@@ -61,7 +61,7 @@ En ny regel skal tilføje noget: mindst én etiket (eller ejer) eller, i en rege
 
 ### Uanset hvordan reglen oprettes
 
-Det samme gælder for en regel, der oprettes via API'et, Terraform, en arbejdsgang eller en [import af etiketregler](/docs/configuration/label-rule-import-export): OneUptime afviser en ny regel, der ikke tilføjer noget, med én besked, der nævner de felter, der skal udfyldes. Beskederne er på engelsk på alle sprog.
+Det samme gælder for en regel, der oprettes via API'et, Terraform, en arbejdsgang eller en [import af etiketregler](/docs/configuration/label-rule-import-export): OneUptime afviser en ny regel, der ikke tilføjer noget, med én besked, der nævner de felter, der skal udfyldes.
 
 | Regel | Besked |
 | --- | --- |

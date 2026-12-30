@@ -12,17 +12,17 @@ OneUptime enregistre comment il se porte pendant qu'il tourne : les requêtes au
 
 ## Fonctionnement
 
-```mermaid title="Two ways out"
+```mermaid title="Deux voies de sortie"
 flowchart TB
-    oneuptime["OneUptime's services:<br/>app, worker, probes, runner"]
-    otlp["OTLP over HTTP:<br/>traces, metrics, logs"]
-    scrape["/metrics on a port<br/>of each service"]
-    backend["A OneUptime project,<br/>a collector, Datadog,<br/>Prometheus"]
-    prometheus["Prometheus,<br/>then Grafana"]
-    oneuptime -->|"sends"| otlp
+    oneuptime["Les services de OneUptime :<br/>app, worker, sondes, runner"]
+    otlp["OTLP sur HTTP :<br/>traces, métriques, journaux"]
+    scrape["/metrics sur un port<br/>de chaque service"]
+    backend["Un projet OneUptime,<br/>un collecteur, Datadog,<br/>Prometheus"]
+    prometheus["Prometheus,<br/>puis Grafana"]
+    oneuptime -->|"envoie"| otlp
     otlp --> backend
-    oneuptime -->|"serves"| scrape
-    prometheus -->|"scrapes"| scrape
+    oneuptime -->|"sert"| scrape
+    prometheus -->|"collecte"| scrape
 ```
 
 OneUptime envoie ses traces, ses métriques et ses journaux par OTLP au point de terminaison que vous définissez, et peut aussi servir les mêmes métriques au format de Prometheus, pour qu'un Prometheus les collecte. Utilisez l'un ou l'autre, ou les deux : ils lisent les mêmes métriques.
@@ -42,7 +42,7 @@ Sur une installation OneUptime auto-hébergée, un seul interrupteur envoie sa t
 - Un tableau de bord, **OneUptime** : les requêtes et les réponses 5xx par route, les tâches en attente dans chaque file, les connexions de la base de données, ce que l'ingestion a accepté et refusé, la boucle d'événements et la mémoire de chaque service, et les notifications envoyées et en échec.
 - Un [moniteur de métriques](/docs/monitor/metrics-monitor) pour chacune des [alertes ci-dessous](#des-alertes-pour-commencer), sauf `OneUptimeMetricsDown`, qui lit une série que seul Prometheus enregistre. Chacun ouvre une alerte.
 
-En moins d'une minute, chaque processus serveur de OneUptime commence à y envoyer ses métriques, ses traces et ses journaux, sous le nom de service `api`, et chaque sonde globale en fait autant à son prochain signalement, sous le nom `probe`. La page liste chaque service à mesure qu'il arrive, avec la dernière fois qu'il a donné signe de vie. Les sondes d'un projet, l'agent Runbook et l'ingress n'y envoient rien.
+En moins d'une minute, chaque processus serveur de OneUptime commence à y envoyer ses métriques, ses traces et ses journaux, sous le nom de service `api`, et chaque sonde globale en fait autant à son prochain signalement, sous le nom `probe`. La page liste chaque service à mesure qu'il arrive, avec la dernière fois qu'il a donné signe de vie. Les sondes d'un projet, le Runner et l'ingress n'y envoient rien.
 
 Tant qu'il est activé :
 
@@ -65,7 +65,7 @@ openTelemetryExporter:
   endpoint: https://oneuptime.example.com/otlp
   headers: x-oneuptime-token=YOUR_INGESTION_KEY
 ```
-Chaque pod qui exécute le code de OneUptime envoie sa télémétrie : `app`, `worker`, les sondes, `nginx`, l'agent Runbook global et les autres. Une charge de travail dont le `disableTelemetryCollection` vaut `true` n'envoie rien ; chacun vaut `false` par défaut.
+Chaque pod qui exécute le code de OneUptime envoie sa télémétrie : `app`, `worker`, les sondes, `nginx`, le Runner global et les autres. Une charge de travail dont le `disableTelemetryCollection` vaut `true` n'envoie rien ; chacun vaut `false` par défaut.
 @tab Docker Compose
 ```bash
 OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT=https://oneuptime.example.com/otlp
@@ -132,7 +132,7 @@ Prometheus lit les métriques de OneUptime de l'une de ces deux façons :
 - **Il les collecte.** Chaque service de OneUptime sert ses métriques au format de Prometheus sur `/metrics`, au port que nomme `OPENTELEMETRY_PROMETHEUS_PORT` (`metrics.prometheus` dans le chart Helm). Le chart peut ajouter un ServiceMonitor, les alertes ci-dessous et un tableau de bord Grafana. Cela ne demande aucun point de terminaison OTLP.
 - **OneUptime les envoie.** Démarrez Prometheus 3 avec `--web.enable-otlp-receiver`, puis définissez le point de terminaison de OneUptime sur `http://prometheus:9090/api/v1/otlp`, ses en-têtes sur `none`, et laissez la temporalité des métriques vide. Prometheus ajoute alors l'unité de chaque métrique à son nom, `http_server_request_duration_milliseconds_bucket` pour `http.server.request.duration`, et une jauge en `1` se termine par `_ratio`. Son étiquette `job` est le nom du service. Les alertes et le tableau de bord ci-dessous lisent les noms collectés : ajoutez l'unité à chaque nom pour les lire de cette façon.
 
-Les noms collectés sont les noms des métriques, avec `_` à la place de chaque `.`. Un compteur se termine par `_total`, un histogramme donne `_bucket`, `_sum` et `_count`, et l'unité ne figure pas dans le nom : `worker.job.count` devient `worker_job_count_total`, et `http.server.request.duration` devient `http_server_request_duration_bucket`. Les attributs de chaque métrique sont ses étiquettes, avec `_` à la place de `.` là aussi. `target_info` contient les attributs propres du service, comme `service_name`. Les compteurs et les histogrammes sont des totaux cumulés, quoi que dise la temporalité des métriques. Chaque métrique garde au plus 5 000 séries dans chaque service, comme le fait l'export OTLP. What comes after them is counted in one more, `otel_metric_overflow="true"` (`otel.metric.overflow` over OTLP), so the totals stay right. A service keeps them in memory until it restarts, with or without an exporter.
+Les noms collectés sont les noms des métriques, avec `_` à la place de chaque `.`. Un compteur se termine par `_total`, un histogramme donne `_bucket`, `_sum` et `_count`, et l'unité ne figure pas dans le nom : `worker.job.count` devient `worker_job_count_total`, et `http.server.request.duration` devient `http_server_request_duration_bucket`. Les attributs de chaque métrique sont ses étiquettes, avec `_` à la place de `.` là aussi. `target_info` contient les attributs propres du service, comme `service_name`. Les compteurs et les histogrammes sont des totaux cumulés, quoi que dise la temporalité des métriques. Chaque métrique garde au plus 5 000 séries dans chaque service, comme le fait l'export OTLP. Au-delà, tout est compté dans une série de plus, `otel_metric_overflow="true"` (`otel.metric.overflow` en OTLP), si bien que les totaux restent justes. Un service garde ces séries en mémoire jusqu'à son redémarrage, avec ou sans exportateur.
 
 Le port n'est jamais public. Le chart Helm le sert par un Service ClusterIP propre à chaque charge de travail, `<release>-<workload>-metrics`, qu'aucun ingress, aucune route Gateway ni aucun LoadBalancer n'expose. Docker Compose ne publie aucun port pour lui.
 
@@ -343,7 +343,7 @@ Cette version les enregistre toutes, sauf celles qu'écarte la note au-dessus d'
 
 ### Requêtes HTTP
 
-Chaque requête à laquelle répond un serveur OneUptime, et chaque requête qu'il fait à un autre serveur. `http.route` est le modèle de la route, comme `/api/monitor/:id`, ou `unmatched` pour une requête qu'aucune route n'a prise : jamais l'adresse elle-même. `http.request.method` is one of HTTP's methods, or `_OTHER`.
+Chaque requête à laquelle répond un serveur OneUptime, et chaque requête qu'il fait à un autre serveur. `http.route` est le modèle de la route, comme `/api/monitor/:id`, ou `unmatched` pour une requête qu'aucune route n'a prise : jamais l'adresse elle-même. `http.request.method` est l'une des méthodes de HTTP, ou `_OTHER`.
 
 | Métrique | Type | Unité | Attributs | Ce qu'elle mesure |
 | --- | --- | --- | --- | --- |
@@ -572,7 +572,7 @@ Cette version enregistre les pages connectées et ce qu'elles suivent, les deman
 | `oneuptime.realtime.before_write.decision.duration` | Histogramme | `ms` | `oneuptime.realtime.table`, `oneuptime.realtime.event_type`, `oneuptime.realtime.outcome` | Le temps qu'une modification a attendu pour savoir qui peut lire les enregistrements qu'elle touche |
 | `oneuptime.realtime.before_write.decision.skipped.count` | Compteur | `1` | `oneuptime.realtime.table`, `oneuptime.realtime.event_type` | Modifications pour lesquelles aucun droit de lecture n'a eu besoin d'être vérifié |
 
-### Flux de travail, runbooks, l'agent Runbook et l'IA
+### Flux de travail, runbooks, le Runner et l'IA
 
 | Métrique | Type | Unité | Attributs | Ce qu'elle mesure |
 | --- | --- | --- | --- | --- |
@@ -584,9 +584,9 @@ Cette version enregistre les pages connectées et ce qu'elles suivent, les deman
 | `oneuptime.runbook.execution.duration` | Histogramme | `ms` | `outcome` | La durée de chacune |
 | `oneuptime.runbook.step.count` | Compteur | `1` | `runbook.step.type`, `outcome` | Étapes de runbook exécutées, par `runbook.step.type` et `outcome` |
 | `oneuptime.runbook.step.duration` | Histogramme | `ms` | `runbook.step.type`, `outcome` | La durée de chaque étape |
-| `oneuptime.runner.job.count` | Compteur | `1` | `job.kind`, `job.subtype`, `outcome` | Tâches qu'un agent Runbook a exécutées, par `job.kind` (`runbook` ou `code_fix`) et `outcome` |
+| `oneuptime.runner.job.count` | Compteur | `1` | `job.kind`, `job.subtype`, `outcome` | Tâches qu'un Runner a exécutées, par `job.kind` (`runbook` ou `code_fix`) et `outcome` |
 | `oneuptime.runner.job.duration` | Histogramme | `ms` | `job.kind`, `job.subtype`, `outcome` | La durée de chaque tâche |
-| `oneuptime.runner.job.active` | Compteur bidirectionnel | `1` | `job.kind` | Tâches en cours sur un agent Runbook |
+| `oneuptime.runner.job.active` | Compteur bidirectionnel | `1` | `job.kind` | Tâches en cours sur un Runner |
 | `gen_ai.client.operation.count` | Compteur | `1` | `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.operation.name`, `outcome` | Appels à un modèle d'IA, par fournisseur, modèle et `outcome` |
 | `gen_ai.client.operation.duration` | Histogramme | `ms` | `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.operation.name`, `outcome` | La durée de chaque appel |
 | `gen_ai.client.token.usage` | Compteur | `1` | `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.token.type` | Jetons utilisés, par fournisseur, modèle et `gen_ai.token.type` |

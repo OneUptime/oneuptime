@@ -565,10 +565,9 @@ describe.each(READERS)(
       expect(chips).toHaveLength(1);
       const chip: HTMLElement = chips[0]!;
       fireEvent.click(chip);
-      const dialog: HTMLElement = chip
-        .closest('[data-testid="filter-chip"]')!
-        .parentElement!.querySelector('[role="dialog"]') as HTMLElement;
-      expect(dialog).not.toBeNull();
+      const dialog: HTMLElement = screen.getByRole("dialog", {
+        name: word(reader, "Type"),
+      });
       return within(dialog).getByRole("listbox");
     }
 

@@ -8,6 +8,7 @@ OneUptime вызывает людей на телефоне через моби�
 - [Звонок сквозь беззвучный режим](#критические-вызовы-дежурных-в-обход-беззвучного-режима): Пусть вызовы дежурных звучат на телефоне без звука.
 - [Исправьте push-уведомления, которые не доходят](#устранение-неполадок): Что означает каждая ошибка Expo.
 - [Отключите push](#отключение-push-уведомлений-на-всём-сервере): Ничего не отправляйте через Expo, ретранслятор или браузеры.
+- [Вызовы на телефоны без Google](#push-уведомления-в-изолированной-сети-через-unifiedpush): Через push-приложение, например ntfy, в вашей собственной сети.
 :::
 
 ## Как это работает
@@ -101,8 +102,9 @@ vapid:
 | OneUptime → Expo | `https://exp.host/--/api/v2/push/send`, `https://exp.host/--/api/v2/push/getReceipts` | HTTPS / TCP 443 | Прямой мобильный push, когда `EXPO_ACCESS_TOKEN` задан. |
 | OneUptime → push-сервис браузера | Эндпоинт HTTPS, сохранённый в push-подписке браузера | HTTPS / обычно TCP 443 | Web Push. |
 | Мобильное приложение или браузер → OneUptime | Ваше имя хоста OneUptime | HTTPS / TCP 443 | Вход, регистрация устройства и открытие ссылок из уведомлений. |
+| OneUptime и телефоны → ваш push-сервер для UnifiedPush | Адрес push-сервера, который вы запускаете | HTTPS или HTTP / порт push-сервера | Push на телефоны Android через UnifiedPush. |
 
-Если вы меняете `PUSH_NOTIFICATION_RELAY_URL`, разрешите его целевое имя хоста и настроенный порт. Собственный ретранслятор должен реализовывать API ретранслятора OneUptime. Эти значения по умолчанию и переключение между ретранслятором и прямой доставкой определены в [конфигурации OneUptime](https://github.com/OneUptime/oneuptime/blob/main/config.example.env) и в [push-сервисе](https://github.com/OneUptime/oneuptime/blob/main/packages/Common/Server/Services/PushNotificationService.ts). Прямые запросы к Expo используют эндпоинт, описанный в [руководстве Expo по отправке](https://docs.expo.dev/push-notifications/sending-notifications/). OneUptime читает квитанции о доставке у ретранслятора по тому же адресу, с `/receipts` вместо `/send`. Ретранслятор без этого маршрута всё равно доставляет push-уведомления; устройство, с которого удалили приложение, тогда обнаруживается только тогда, когда следующее push-уведомление на него отклоняется.
+Если вы меняете `PUSH_NOTIFICATION_RELAY_URL`, разрешите его целевое имя хоста и настроенный порт. Собственный ретранслятор должен реализовывать API ретранслятора OneUptime. Эти значения по умолчанию и переключение между ретранслятором и прямой доставкой определены в [конфигурации OneUptime](https://github.com/OneUptime/oneuptime/blob/main/config.example.env) и в [push-сервисе](https://github.com/OneUptime/oneuptime/blob/main/rust/crates/ou-notifications/src/push_support.rs). Прямые запросы к Expo используют эндпоинт, описанный в [руководстве Expo по отправке](https://docs.expo.dev/push-notifications/sending-notifications/). OneUptime читает квитанции о доставке у ретранслятора по тому же адресу, с `/receipts` вместо `/send`. Ретранслятор без этого маршрута всё равно доставляет push-уведомления; устройство, с которого удалили приложение, тогда обнаруживается только тогда, когда следующее push-уведомление на него отклоняется.
 
 Самостоятельно размещённый сервер OneUptime ретранслирует push-уведомления других серверов только с `PUSH_NOTIFICATION_RELAY_SERVER_ENABLED=true` и собственным `EXPO_ACCESS_TOKEN`; без этой настройки он отвечает по этому адресу кодом 404. Включайте её только на сервере, через который отправляют ваши другие серверы OneUptime, и открывайте этот адрес только для этих серверов.
 
@@ -130,12 +132,12 @@ vapid:
 
 Пока push-уведомления отключены:
 
-- Ни в одном проекте ничего не отправляется на телефоны и в браузеры.
+- Ни в одном проекте ничего не отправляется на телефоны и в браузеры. Это касается и телефонов, которые получают вызовы через [UnifiedPush](#push-уведомления-в-изолированной-сети-через-unifiedpush).
 - Ни одно устройство нельзя зарегистрировать. Вкладка **Push-уведомления** каждого пользователя в разделе **Настройки пользователя > Методы уведомлений** сообщает, что push-уведомления отключены, а правила дежурства не предлагают push-устройств.
 - Вызов через push-правило не отправляется. В журнале дежурств этого человека указано `Push notification not sent: Push notifications are turned off on this server.`
 - Готовность к дежурству считает push-устройства непригодными, а резервная доставка их пропускает. Тот, у кого единственный подтверждённый метод — push-устройство, отображается как недоступный.
 
-Чтобы и дальше связываться с людьми на телефоне, добавьте [пользовательский канал](/docs/self-hosted/custom-notification-channels) для собственного приложения или шлюза. Каждый сервер OneUptime перечитывает переключатель в течение 10 секунд после изменения. Когда push-уведомления снова включаются, устройства регистрируются заново из мобильного приложения при его следующем запуске или из браузера. Enterprise custom channels support both HTTP webhooks and native [MQTT brokers](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport) for air-gapped mobile push delivery.
+Чтобы и дальше связываться с людьми на телефоне, добавьте [пользовательский канал](/docs/self-hosted/custom-notification-channels) для собственного приложения или шлюза. Каждый сервер OneUptime перечитывает переключатель в течение 10 секунд после изменения. Когда push-уведомления снова включаются, устройства регистрируются заново из мобильного приложения при его следующем запуске или из браузера. Пользовательские каналы Enterprise поддерживают и HTTP-вебхуки, и напрямую [MQTT-брокеры](/docs/self-hosted/custom-notification-channels#транспорт-через-mqtt-брокер), чтобы доставлять мобильные push-уведомления в изолированной сети.
 
 ## Критические вызовы дежурных (в обход беззвучного режима)
 
@@ -272,18 +274,28 @@ Expo сообщает `DeviceNotRegistered`, когда мобильное пр�
 
 Admin Dashboard сообщает, что push-уведомления не отправляются, когда собственные push-уведомления сервера перестали уходить: push-ретранслятор, Expo Push или Web Push отклонили их или оказались недоступны. Он сообщает об этом и тогда, когда квитанция о доставке говорит, что Apple или Google отклонили push-учётные данные, хотя Expo продолжает принимать push-уведомления. Он показывает, с какого времени, и что было отвечено или что делать. Push-уведомление, которое отклонило одно устройство, например отправленное в удалённое приложение, не учитывается. Как только push-уведомление снова уходит, push-уведомления считаются работающими; после отклонённых учётных данных — только когда квитанция подтвердит, что push-уведомление на телефон такого типа, iPhone или Android, доставлено, примерно через 15 минут после отправки. Отправьте тестовое push-уведомление, чтобы проверить.
 
-## Air-Gapped Push with UnifiedPush
+## Push-уведомления в изолированной сети через UnifiedPush
 
-Browser Web Push (VAPID) still delivers through browser vendor cloud push servers (`fcm.googleapis.com`, `push.services.mozilla.com`, `web.push.apple.com`, and `notify.windows.com`), so browser Web Push is not air-gapped.
+Web Push в браузере (VAPID) по-прежнему доставляется через облачные push-серверы разработчиков браузеров (`fcm.googleapis.com`, `push.services.mozilla.com`, `web.push.apple.com` и `notify.windows.com`), поэтому для изолированной сети он не подходит.
 
-For 100% air-gapped and de-Googled Android deployments without Google Play Services or outbound internet access, OneUptime supports UnifiedPush (`deviceType: "unifiedpush"`), backed by self-hosted distributors such as ntfy, NextPush, or an internal MQTT-to-UnifiedPush bridge:
+Телефон Android без Google Play Services или в сети без выхода в интернет может получать вызовы через [UnifiedPush](https://unifiedpush.org). Push-приложение на телефоне, например [ntfy](https://docs.ntfy.sh), выполняет работу push-сервиса Google: оно держит связь с push-сервером, который вы запускаете сами, а OneUptime отправляет вызовы на этот сервер. На телефоне нужна версия OneUptime On-Call новее 1.8.0.
 
-1. Deploy an internal UnifiedPush distributor (for example, self-hosted `ntfy`) inside your private network and install its distributor app on managed Android handsets.
-2. Enable private-network webhook egress (`webhooks.allowPrivateNetwork: true` in Helm or `ALLOW_PRIVATE_NETWORK_WEBHOOKS=true` in Docker Compose) and configure `ssl.trustedCaBundle` / `TRUSTED_CA_CERTIFICATES_FILE` if your distributor uses an internal PKI certificate authority.
-3. Build and distribute the de-Googled Android variant of `OneUptime On-Call` (`EXPO_ANDROID_DEGOOGLED=true`, see `packages/MobileApp/RELEASING.md`). When Google Play Services / FCM is unavailable (or UnifiedPush is preferred), the mobile app discovers the installed UnifiedPush distributor, registers its endpoint with OneUptime, and encrypts payloads end-to-end with RFC 8291 (`aes128gcm`) so the distributor cannot read alert text in transit.
-4. Incoming decrypted UnifiedPush pages trigger the same local Android critical notification channels and Acknowledge / Escalate actions as Expo Push. If a distributor returns HTTP `404` or `410`, OneUptime automatically marks the stale device as not receiving notifications while keeping its on-call rules intact.
+:::steps
+1. Запустите push-сервер, например собственный `ntfy`, доступный и для OneUptime, и для телефонов. Укажите свой сервер OneUptime в `visitor-request-limit-exempt-hosts`, чтобы push-сервер принимал много вызовов сразу.
+2. Если доступ к вашему серверу `ntfy` ограничен, разрешите всем писать в темы, которые он использует для UnifiedPush: `ntfy access '*' 'up*' write-only`. Добавьте для телефонов пользователя, который может их читать: `ntfy user add phones` и `ntfy access phones 'up*' read-only`.
+3. Если у push-сервера частный адрес, разрешите OneUptime отправлять на него: `webhooks.allowPrivateNetwork: true` в Helm или `ALLOW_PRIVATE_NETWORK_WEBHOOKS=true` в Docker Compose. Если его сертификат подписан вашим собственным центром сертификации, задайте также `ssl.trustedCaBundle` или `TRUSTED_CA_CERTIFICATES_FILE`.
+4. Установите на каждый телефон приложение `ntfy` и откройте его один раз. В его настройках сделайте свой сервер сервером по умолчанию и добавьте пользователя, если доступ ограничен. Отключите для приложения оптимизацию батареи.
+5. Установите OneUptime On-Call, войдите и разрешите уведомления. На телефоне без push-сервиса Google приложение само регистрируется в push-приложении. Телефону, у которого push-сервис Google есть, но недоступен, нужно приложение, собранное без Google: `EXPO_ANDROID_DEGOOGLED=true`, см. `packages/MobileApp/RELEASING.md`.
+6. Закройте приложение и отправьте на телефон тест кнопкой **Тестовое уведомление** в разделе **Настройки пользователя > Методы уведомлений > Push-уведомления**.
+:::
 
-For environments that prohibit cross-platform mobile runtimes altogether, pair Enterprise [Custom Notification Channels](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport) over MQTT with the pure-Kotlin [Android MQTT On-Call Companion template](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion), or use an internal [SMS and Call Gateway](/docs/self-hosted/sms-and-call-gateway).
+Вызовы выглядят и звонят так же, как через Google: с критическими оповещениями и с кнопками подтверждения и эскалации. Сервер OneUptime до 19.0.0 включительно отправляет их как обычные уведомления без этих кнопок. После перезагрузки телефон не получает вызовов, пока его не разблокируют один раз.
+
+Каждый вызов зашифрован для телефона, которому он предназначен (RFC 8291, `aes128gcm`), поэтому ни push-сервер, ни push-приложение не могут его прочитать. OneUptime не отправляет ключ VAPID, и push-сервер, который его требует, использовать нельзя.
+
+Если push-сервер отвечает HTTP `404` или `410`, OneUptime помечает устройство как не получающее уведомления и сохраняет его правила дежурства. Если push-приложение удалено или завершило регистрацию телефона, телефон показывает уведомление о том, что вызовы на него больше не приходят, и о том, что нужно сделать.
+
+Если кроссплатформенные мобильные среды выполнения в вашем окружении запрещены полностью, используйте [пользовательские каналы уведомлений](/docs/self-hosted/custom-notification-channels#транспорт-через-mqtt-брокер) Enterprise по MQTT вместе с [шаблоном Android MQTT On-Call Companion](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion), написанным целиком на Kotlin, или внутренний [шлюз SMS и звонков](/docs/self-hosted/sms-and-call-gateway).
 
 ## Дальнейшие шаги
 

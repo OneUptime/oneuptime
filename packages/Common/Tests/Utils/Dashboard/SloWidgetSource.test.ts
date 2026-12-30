@@ -14,6 +14,12 @@ import {
 } from "../../../Utils/Dashboard/SloWidgetSource";
 import { describe, expect, test } from "@jest/globals";
 import ObjectID from "../../../Types/ObjectID";
+import { Translator } from "../../../Types/Translator";
+import {
+  DASHBOARD_LANGUAGES,
+  dashboardTranslator,
+  isWordedInDashboardLocale,
+} from "../../Helpers/DashboardLocales";
 
 /*
  * resolveSloWidgetSource is the ONE decision about which objective a dashboard
@@ -347,6 +353,35 @@ describe("resolveSloWidgetSource", () => {
       expect(getSloWidgetAmbiguousText("Checkout API")).toContain(
         "More than one SLO is named “Checkout API”",
       );
+    });
+
+    // The widget hands its reader's translator over (#22102).
+    test("names it in the reader's language, the name as it is written", () => {
+      const translator: Translator = dashboardTranslator("ja");
+
+      // "Latency" is a word of the Dashboard too: a name is never looked up.
+      expect(isWordedInDashboardLocale("Latency", "ja")).toBe(true);
+      expect(getSloWidgetNotFoundText("Latency", translator)).toBe(
+        "「Latency」という名前のアクティブな SLO はありません。",
+      );
+      expect(getSloWidgetAmbiguousText("Latency", translator)).toContain(
+        "「Latency」という名前の SLO が複数あります。",
+      );
+    });
+
+    // Each is in every language's file: the renderer looks it up there.
+    test.each([
+      SLO_WIDGET_NO_SELECTION_TEXT,
+      SLO_WIDGET_MULTIPLE_SELECTION_TEXT,
+      SLO_WIDGET_VARIABLE_MISSING_TEXT,
+      "No active SLO is named “{{name}}”.",
+      "More than one SLO is named “{{name}}”. Rename one, or pin this widget to an SLO.",
+    ])("%s is worded in every language", (text: string) => {
+      expect(
+        DASHBOARD_LANGUAGES.filter((language: string): boolean => {
+          return !isWordedInDashboardLocale(text, language);
+        }),
+      ).toEqual([]);
     });
   });
 });

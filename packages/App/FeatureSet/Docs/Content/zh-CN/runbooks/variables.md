@@ -56,7 +56,7 @@ Bash、JavaScript、SSH、kubectl 和 HTTP 请求步骤会使用变量。AI 步�
 
 ## 机密值只能写入
 
-机密的值在存储时加密，API **从不返回它** ：不会返回给仪表板、工作流或导出。列表中普通变量显示值的位置会显示 **密钥** ，其 **Runbook 代理** 列会显示每个机密交给哪些 Runner。要修改它，请点击其所在行的 **替换值** ：新值会被加密，旧值永久消失，步骤会在下次运行时得到新值。
+机密的值在存储时加密，API **从不返回它** ：不会返回给仪表板、工作流或导出。列表中普通变量显示值的位置会显示 **密钥** ，其 **Runner** 列会显示每个机密交给哪些 Runner。要修改它，请点击其所在行的 **替换值** ：新值会被加密，旧值永久消失，步骤会在下次运行时得到新值。
 
 当步骤打印出它收到的机密时，Runner 会在输出离开其主机之前把它替换为 `[REDACTED]`，OneUptime 在保存输出之前还会再替换一次。私钥的某一行或 kubeconfig 中的令牌也会被隐藏。少于 4 个字符的机密不会被查找。
 
@@ -116,6 +116,6 @@ Runbook 变量取代了 Runbook 机密，以及 SSH 和 Kubernetes 步骤引用�
 
 :::cards
 - [编写 Runbook](/docs/runbooks/authoring): 编写使用变量的 SSH 和 kubectl 步骤。
-- [Runbook 代理](/docs/runbooks/agents): 安装接收机密的 Runner。
+- [Runner](/docs/runbooks/agents): 安装接收机密的 Runner。
 - [Runbook 配置与安全](/docs/runbooks/configuration): 整个 Runbook 体系的权限和加固。
 :::

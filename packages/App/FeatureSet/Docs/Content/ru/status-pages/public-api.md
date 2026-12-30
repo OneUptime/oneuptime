@@ -33,16 +33,16 @@ flowchart TB
 
 Корректный по форме ID, которому не соответствует ни одна страница статуса, проходит тот же путь, что и приватная страница, и получает ответ `401`. Если публичная страница отвечает `401`, проверьте ID.
 
-### Reading a private status page with an API key
+### Чтение приватной страницы статуса с API-ключом
 
-Server-side integrations and backend proxies can read a private status page by sending a project API key in the `ApiKey` header. The key must belong to the status page's project and have permission to read status pages (such as **Status Page Viewer**, **Viewer**, **Project Member**, **Project Admin**, **Project Owner**, or **Read Project Status Page**), including any label-scoped allow or block rules on the key. See [OneUptime API Reference](/docs/api-reference/api-reference).
+Серверные интеграции и прокси бэкенда могут читать приватную страницу статуса, отправляя API-ключ проекта в заголовке `ApiKey`. Ключ должен принадлежать проекту этой страницы статуса и иметь разрешение читать страницы статуса (например, **Зритель страниц статуса**, **Зритель**, **Участник проекта**, **Администратор проекта**, **Владелец проекта** или **Read Project Status Page**), с учётом всех разрешающих и блокирующих правил ключа, ограниченных метками. См. [Справочник API OneUptime](/docs/api-reference/api-reference).
 
 ```bash
 curl -H "ApiKey: $ONEUPTIME_API_KEY" \
   https://oneuptime.com/status-page-api/summary/YOUR_STATUS_PAGE_ID
 ```
 
-Keep your API key on the server and never embed a project API key in client-side browser code. Private status page responses always carry `Cache-Control: no-store`.
+Храните API-ключ на сервере и никогда не встраивайте API-ключ проекта в клиентский код браузера. Ответы приватных страниц статуса всегда содержат `Cache-Control: no-store`.
 
 ## Перед началом
 
@@ -87,7 +87,7 @@ Keep your API key on the server and never embed a project API key in client-side
 
 Обзор — это один запрос на всю страницу. Это те же данные, которые рисует страница статуса, и им не больше 15 секунд.
 
-Дни полос времени работы — это дни по UTC, если вы не укажете часовой пояс: добавьте `?timezone=Asia/Shanghai` к `GET` или отправьте `{"timezone": "Asia/Shanghai"}` в теле `POST`, и `uptimeDailyAggregate` и `monitorGroupUptimeDailyAggregate` будут разбиты на дни этого пояса, как страница статуса запрашивает для каждого посетителя. Неизвестный серверу пояс считается UTC, и оба в своём `timezone` сообщают, в каком поясе они разбиты.
+Дни полос времени работы — это дни по UTC, если вы не укажете часовой пояс: добавьте `?timezone=Asia/Shanghai` к `GET` или отправьте `{"timezone": "Asia/Shanghai"}` в теле `POST`, и `uptimeDailyAggregate` и `monitorGroupUptimeDailyAggregate` будут разбиты на дни этого пояса, как страница статуса запрашивает для каждого посетителя. Неизвестный серверу пояс считается UTC, и оба в своём `timezone` сообщают, в каком поясе они разбиты. На странице с [часами обслуживания](/docs/status-pages/resources-and-groups#процент-аптайма-и-графики-истории) это всегда дни в часовом поясе часов обслуживания.
 
 `monitorStatusTimelines` содержит смены статуса мониторов страницы за период полос времени работы, сначала самые новые, не больше 10 000: на странице, чьи мониторы то и дело меняют статус, это большая часть ответа. Страница статуса ничего по ним не рисует и запрашивает обзор без них, и вы тоже можете: добавьте `?monitorStatusTimelines=false` к `GET` или отправьте `{"monitorStatusTimelines": false}` в теле `POST`. Полосы и проценты времени работы читаются из `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate` и `monitorGroupMergedDowntime`, которые сервер измеряет по каждой смене статуса.
 
@@ -145,14 +145,14 @@ print((overview.get("overallStatus") or {}).get("name"))  # Operational
 | Ключ | Что содержит |
 | --- | ------------- |
 | `overallStatus` | Общий статус страницы — статус монитора, как выше. Страница, на которой ничего нет, получает статус проекта с низшим приоритетом, а страница, все ресурсы которой показаны как **Не отслеживается**, получает `null`. |
-| `statusPage` | Публичные настройки страницы: заголовок, описание, оформление и то, что она показывает. |
+| `statusPage` | Публичные настройки страницы: заголовок, описание, оформление и то, что она показывает. На странице с [часами обслуживания](/docs/status-pages/resources-and-groups#процент-аптайма-и-графики-истории) также `serviceHours` и `serviceHoursTimezone`, а `serviceHoursExceptHolidays` — когда праздники исключены. |
 | `statusPageResources` | Каждый ресурс: отображаемое имя, описание, группа, монитор или группа мониторов и параметры отображения. |
 | `resourceGroups` | Группы, с `parentStatusPageGroupId` для вложенных групп. |
 | `monitorStatuses` | Все статусы мониторов проекта, от низшего приоритета к высшему. |
 | `monitorGroupCurrentStatuses`, `monitorsInGroup` | Текущий статус каждой группы мониторов на странице и мониторы в ней. |
 | `notMonitoredResourceIds` | ID ресурсов, которые страница показывает как **Не отслеживается**: монитор с выключенным мониторингом или группа мониторов, у всех мониторов которой он выключен. В этот список входят и ресурсы из `notMonitoredYetResourceIds`. Они не определяют никакой статус, а у такой группы нет записи в `monitorGroupCurrentStatuses`. |
 | `notMonitoredYetResourceIds` | ID ресурсов, которые страница показывает как **Ещё не отслеживается**: монитор, который ещё ничто не проверило и который всё ещё в рабочем статусе, с которого начинает каждый монитор, или группа мониторов, ни один монитор которой ещё не был проверен. |
-| `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | Данные, по которым рисуются полосы времени работы, и правила цвета полос на странице. |
+| `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | Данные, по которым рисуются полосы времени работы, и правила цвета полос на странице. На странице с часами обслуживания каждый день говорит в `serviceSeconds`, сколько его секунд они охватывают: `0` в закрытый день. |
 | `monitorStatusTimelines` | Смены статуса мониторов страницы за период полос времени работы, сначала самые новые, не больше 10 000. Не входят в обзор, запрошенный без них. |
 | `activeIncidents`, `incidentPublicNotes`, `incidentStateTimelines`, `incidentStates` | Нерешённые инциденты, которые показывает страница, их публичные заметки и смены состояний, а также состояния инцидентов проекта. |
 | `timelineIncidents` | Инциденты в окне полос времени работы, включая решённые, — для всплывающих подсказок полос. |
@@ -353,7 +353,7 @@ for group in uptime["groupUptimes"]:
 | `currentStatus` | `null`, если ресурс или группа не показывает текущий статус. |
 | `isMonitored` | `false`, когда страница показывает ресурс как **Не отслеживается**, а у группы — когда так показан каждый ресурс под ней. Тогда его `currentStatus` равен `null`. |
 
-Время считается простоем, когда статус монитора входит в статусы страницы из настройки **Считается простоем**.
+Время считается простоем, когда статус монитора входит в статусы страницы из настройки **Считается простоем**. На странице с часами обслуживания учитывается только время в них, а ответ называет их теми же ключами, что и `statusPage` в обзоре.
 
 ## Инциденты, эпизоды, обслуживание и объявления
 
@@ -420,10 +420,10 @@ for incident in incidents:
 | ------ | ---- |
 | `400` | Запрос просит то, чего страница не показывает, например отключённый список, период времени работы длиннее 90 дней либо заканчивается раньше, чем начинается, или заголовок `ApiKey` недействителен, истёк или отключён. |
 | `401` | Страница приватная, а у запроса нет ни сессии с выполненным входом, ни пароля, ни заголовка `ApiKey` для неё. Корректный по форме ID, которому не соответствует ни одна страница статуса, тоже получает `401`. |
-| `402` | The `ApiKey` header belongs to a project whose plan does not include API keys. |
+| `402` | Заголовок `ApiKey` принадлежит проекту, тариф которого не включает API-ключи. |
 | `403` | Список разрешённых IP страницы не содержит адрес клиента. |
 | `404` | ID некорректен по форме, не подошёл ни один проверенный собственный домен, страница в архиве или заголовок `ApiKey` принадлежит другому проекту. Эпизод, ни одного инцидента которого нет на странице, тоже получает `404`. |
-| `422` | The `ApiKey` header belongs to the page's project, but does not have permission to read this status page (or is excluded by label-scoped permissions or a block rule). |
+| `422` | Заголовок `ApiKey` принадлежит проекту страницы, но не имеет разрешения читать эту страницу статуса (или его исключают разрешения, ограниченные метками, либо блокирующее правило). |
 
 ## Другие способы читать страницу статуса
 

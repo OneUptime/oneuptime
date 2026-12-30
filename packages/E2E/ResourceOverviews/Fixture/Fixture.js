@@ -626,7 +626,6 @@ const store = {
    * asks the server for), nothing dismissed.
    */
   Monitor: [],
-  RecommendationDismissal: [],
   // The service's notes for OneUptime AI (#7672): the team wrote none yet.
   ServiceAINote: [],
 };

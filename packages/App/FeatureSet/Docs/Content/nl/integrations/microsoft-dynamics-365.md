@@ -152,7 +152,7 @@ De sjablonen van Dynamics 365 → OneUptime, drie voor incidenten en drie voor w
 Elk sjabloon hoeft alleen te weten welke rij is gewijzigd. Het leest die rij opnieuw uit Dynamics 365 voordat het iets doet, dus het neemt nooit de titel, de status of de koppeling van een case uit het verzoek over, en het maakt niet uit welke van de twee het verstuurt.
 
 :::tabs
-@tab Power Automate flow
+@tab Power Automate-flow
 Maak in [Power Automate](https://make.powerautomate.com) een **Automated cloud flow** met de **Microsoft Dataverse**-trigger **When a row is added, modified or deleted**, ingesteld zoals hieronder, met **Scope** op **Organization**. Voeg de ingebouwde actie **HTTP** toe: **Method** `POST`, **URI** de URL van de workflow, een `Content-Type: application/json`-header en de body hieronder, met de ID van de rij gekozen uit de dynamische inhoud van de trigger.
 
 | Sjabloon | Change type | Table name | Select columns | Body |
@@ -162,7 +162,7 @@ Maak in [Power Automate](https://make.powerautomate.com) een **Automated cloud f
 | Casenotities als privénotities aan het incident / de waarschuwing toevoegen | Added | Notes | | `{"PrimaryEntityId": "<Note>"}` |
 
 Om alleen sommige cases te sturen, gebruik je **Filter rows** van de trigger, zoals `prioritycode eq 1` voor cases met hoge prioriteit. De body noemt de rij als `PrimaryEntityId`, zoals een Dataverse-webhook doet: de sjablonen lezen de rij zelf terug uit Dynamics 365.
-@tab Dataverse webhook
+@tab Dataverse-webhook
 Registreer de URL met de [Plug-in Registration Tool](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/register-web-hook): **Register New WebHook**, met **HttpHeader**-authenticatie en een eigen header; de URL zelf is het geheim. Registreer daarna een stap erop voor elke gebeurtenis hieronder, met **Event Pipeline Stage of Execution** op **PostOperation** en **Execution Mode** op **Asynchronous**.
 
 | Sjabloon | Message | Primary Entity | Filtering Attributes |
@@ -369,14 +369,14 @@ Bouw eerst de ontvangende workflow:
 Zet hem aan en laat Dynamics 365 hem daarna aanroepen:
 
 :::tabs
-@tab Power Automate flow
+@tab Power Automate-flow
 1. Maak in [Power Automate](https://make.powerautomate.com) een **Automated cloud flow** met de **Microsoft Dataverse**-trigger **When a row is added, modified or deleted**: **Change type** `Modified`, **Table name** `Cases`, **Scope** `Organization` en **Select columns** `statecode,statuscode`, zodat hij alleen bij statuswijzigingen afgaat.
 2. Voeg **Get a row by ID** toe op `Cases`, met de ID van de rij uit de trigger: een update bevat alleen de kolommen die zijn gewijzigd.
 3. Voeg de ingebouwde actie **HTTP** toe: **Method** `POST`, **URI** de URL van de workflow, de headers `Content-Type: application/json` en `X-OneUptime-Secret: <your secret>`, en een body die uit de rij is opgebouwd: `oneuptimeIncidentId` is de koppelingskolom zonder `oneuptime-incident-`, zoals `replace(<link column>, 'oneuptime-incident-', '')`, naast `ticketnumber` en `statecode`.
 4. Sla de flow op en zet hem aan.
 
 De Microsoft Dataverse-connector is premium: de eigenaar van de flow heeft de licentie nodig, en de flow stopt als die verloopt. Bezorging duurt meestal enkele seconden.
-@tab Dataverse webhook
+@tab Dataverse-webhook
 1. Registreer de URL van de workflow met de [Plug-in Registration Tool](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/register-web-hook): **Register New WebHook**, met **HttpHeader**-authenticatie en de header `X-OneUptime-Secret`.
 2. Registreer een stap voor het bericht **Update** op `incident`, met **Filtering Attributes** beperkt tot de kolommen die je nodig hebt, **PostOperation** en **Asynchronous**.
 3. Lees in de workflow de payload: dat is de uitvoeringscontext van de plug-in, waarin `InputParameters` een lijst van `{key, value}`-paren is en de gewijzigde rij onder `Target` staat. Een **Eigen JavaScript uitvoeren**-blok is de eenvoudigste manier om hem te lezen.

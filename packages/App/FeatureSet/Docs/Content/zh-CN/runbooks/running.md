@@ -143,8 +143,8 @@ Runbook 的 **运行此 Runbook** 开关在其 **设置** 页面上被关闭了�
 消息以 "This step names variables it cannot use, so it was not run:" 开头，并逐个说明每个变量的问题以及在哪里修复：没有这个名称的变量、机密没有值，或者步骤的 Runner 不能使用它。创建该变量或修正步骤中的名称，或者让 Runner 可以使用该机密，然后再次运行 Runbook。参见 [Runbook 变量](/docs/runbooks/variables)。
 :::
 
-:::details 步骤因没有 Runbook 代理领取而失败
-消息是“No runbook agent picked up this step before the wait window expired.”该步骤的 Runner 没有在其 claim timeout 内领取作业。在 **运行手册 → Runbook 代理** 中检查 Runner 是否为 **已连接** ，以及 **执行运行手册** 是否已开启。参见 [Runbook 代理](/docs/runbooks/agents#故障排除)。 全局 Runner 上的步骤则会提示“No global Runner picked up this step before the wait window expired.”：请再次运行 Runbook、调高该步骤的 claim timeout，或者选择你自己的某个 Runner。
+:::details 步骤因没有 Runner 领取而失败
+消息是“No Runner picked up this step before the wait window expired.”该步骤的 Runner 没有在其 claim timeout 内领取作业。在 **运行手册 → Runner** 中检查 Runner 是否为 **已连接** ，以及 **执行运行手册** 是否已开启。参见 [Runner](/docs/runbooks/agents#故障排除)。 全局 Runner 上的步骤则会提示“No global Runner picked up this step before the wait window expired.”：请再次运行 Runbook、调高该步骤的 claim timeout，或者选择你自己的某个 Runner。
 :::
 
 :::details 执行已经等待了好几个小时
@@ -160,5 +160,5 @@ Runbook 的 **运行此 Runbook** 开关在其 **设置** 页面上被关闭了�
 :::cards
 - [编写 Runbook](/docs/runbooks/authoring): 在需要人来决定的地方添加 Manual 步骤和审批。
 - [Runbook 规则](/docs/runbooks/rules): 在新事件上自动启动执行。
-- [Runbook 代理](/docs/runbooks/agents): 让你的步骤所需的 Runner 保持在线。
+- [Runner](/docs/runbooks/agents): 让你的步骤所需的 Runner 保持在线。
 :::

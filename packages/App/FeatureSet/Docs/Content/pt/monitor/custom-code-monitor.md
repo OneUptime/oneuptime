@@ -61,7 +61,7 @@ Selecione as **Sondas** que alcançam seus endpoints e um **Intervalo de monitor
 
 O script é o corpo de uma função `async`: você pode usar `await` no nível mais alto, retornar um resultado com `return` e fazer a verificação falhar com `throw`. Este exemplo faz login, chama um endpoint com o token obtido e falha se a resposta não for a esperada:
 
-```javascript title="Custom code monitor script"
+```javascript title="Script de um monitor de código personalizado"
 // 1. Log in. axios rejects a 4xx or 5xx response, which fails the check.
 const login = await axios.post("https://api.example.com/v1/login", {
   username: "monitoring@example.com",

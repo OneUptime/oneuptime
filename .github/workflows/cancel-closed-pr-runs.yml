@@ -54,6 +54,7 @@ jobs:
           - Android Agent Test
           - App Test
           - Browser Recorder Test
+          - Browser Runner Test
           - Build
           - CLI Test
           - CodeQL Advanced

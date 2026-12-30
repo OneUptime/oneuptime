@@ -61,6 +61,7 @@ Disse destinationer er omfattet, fordi målet er en URL, som et godkendt medlem 
 - HTTP-forespørgsler fra arbejdsgangskomponenten **Custom JavaScript**
 - Projektets webhook-notifikationer (hændelser, advarsler, monitorer, vagt, planlagt vedligeholdelse, hændelser på statussider)
 - **Bruger-webhooks** til vagt
+- Push-servere for telefoner, der får deres alarmer gennem [UnifiedPush](/docs/self-hosted/push-notifications#air-gapped-push-med-unifiedpush)
 - Webhook-abonnenter på statussider, som dit team tilføjer, fra dashboardet, med en API-nøgle eller af en arbejdsgang
 - Form **On Submit** webhooks
 

@@ -13,7 +13,7 @@ import {
   getRepositoryRoute,
   getRepositorySettingsRoute,
 } from "../../../Components/Code/CodePaths";
-import { CodeRepositorySetting } from "../../../Components/Code/CodeRepositorySettingsCopy";
+import { CodeRepositorySetting } from "Common/Types/CodeRepository/CodeRepositorySetting";
 import {
   CODE_TASK_START_FOOTER_BRANCH_ONLY,
   getRecipeLabel,

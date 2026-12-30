@@ -270,7 +270,7 @@ val serialNumber = restrictions.getString("device_serial").orEmpty()
 
 Después pasa `token` a `baseHeaders` en lugar de `BuildConfig.ONEUPTIME_TOKEN`, y `deviceName` y `serialNumber` al recurso de arriba. En Esper, pega la configuración de abajo en la **Managed Configuration** de la aplicación, dentro de un blueprint. Esper rellena los marcadores de posición en cada dispositivo, con Esper Agent 8.00.0764 o posterior:
 
-```json title="Managed configuration"
+```json title="Configuración gestionada"
 {
   "oneuptime_token": "YOUR_TELEMETRY_INGESTION_TOKEN",
   "device_name": "${esper.deviceName}",

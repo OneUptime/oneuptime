@@ -8,10 +8,15 @@ use crate::router_support::{
 use crate::support::{Answer, FakeServer};
 use axum::http::StatusCode;
 use axum::Router;
+use ou_cache::testing::ValkeyAway;
+use ou_cache::{AtomicCacheBackend, LocalCacheBackend};
 use ou_db_pg::testing::ToldWorkflows;
 use ou_db_pg::{InteractionProps, PgRow, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_delivery_ledger::{DeliveryChannel, DeliveryConfig};
 use ou_notifications::router::NotificationRouterState;
+use ou_notifications::test_send_limit::{
+    count_tests_sent_before, MOST_TESTS_AN_HOUR, TESTS_CANNOT_BE_COUNTED,
+};
 use ou_schema_ir::find_pg_table;
 use ou_testkit::TestPgDatabase;
 use serde_json::{json, Value};
@@ -38,6 +43,14 @@ struct Project {
 impl Project {
     /// A project with SMS and calls turned on, whose Twilio is `script`.
     async fn start(script: Vec<Answer>) -> Result<Option<Self>, BoxError> {
+        Self::start_counting(script, Arc::new(LocalCacheBackend::new(64))).await
+    }
+
+    /// One on a server that counts the tests a person sends in `test_send_counts`.
+    async fn start_counting(
+        script: Vec<Answer>,
+        test_send_counts: Arc<dyn AtomicCacheBackend>,
+    ) -> Result<Option<Self>, BoxError> {
         let Some((database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(None);
         };
@@ -50,6 +63,7 @@ impl Project {
         let state = NotificationRouterState {
             twilio_public_base_url: "https://oneuptime.example.com".to_owned(),
             twilio_api_base_url_override: Some(twilio.base.clone()),
+            test_send_counts,
             ..NotificationRouterState::default()
         }
         .with_auth_resolver(auth.resolver.clone())
@@ -336,6 +350,63 @@ async fn a_test_is_sent_by_who_could_add_the_configuration() -> TestResult {
     let nobody = project.test_as(Vec::new(), "sms", body()).await?;
     assert_eq!(nobody.0, StatusCode::UNAUTHORIZED);
     assert_eq!(project.twilio.hits(), 0);
+    Ok(())
+}
+
+/// One person may send only so many tests in an hour, SMS and calls together (#14381). One that
+/// goes nowhere is none of them. The next one is refused before the project's log or Twilio hears
+/// of it, while somebody else's still goes out.
+#[tokio::test]
+async fn one_person_sends_only_so_many_tests_in_an_hour() -> TestResult {
+    let counts = Arc::new(LocalCacheBackend::new(64));
+    let started = Project::start_counting(vec![taken()], counts.clone()).await?;
+    let project = ou_testkit::or_skip!(started);
+    let config = project.config(json!({})).await?;
+    let owner = &project.auth.owner_user_id;
+    count_tests_sent_before(counts.as_ref(), owner, MOST_TESTS_AN_HOUR - 1).await?;
+
+    for (sms_is_on, status) in [(false, StatusCode::BAD_REQUEST), (true, StatusCode::OK)] {
+        sqlx::query(r#"UPDATE "Project" SET "enableSmsNotifications" = $1"#)
+            .bind(sms_is_on)
+            .execute(&project.pool)
+            .await?;
+        let answer = project.test("sms", &config, US).await?;
+        assert_eq!(answer.0, status, "{}", answer.1);
+    }
+    for channel in ["sms", "call"] {
+        let (status, refused) = project.test(channel, &config, US).await?;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{refused}");
+        let why = refused["error"].as_str().unwrap_or_default();
+        assert!(why.starts_with("One person may send up to 20 tests an hour: test pages, fire drills, test SMS messages and test calls. Try again in "), "{why}");
+    }
+    assert_eq!(
+        (project.twilio.hits(), project.sms_log().await?.len()),
+        (1, 1)
+    );
+
+    let body = json!({ "callSMSConfigId": config, "toPhone": US });
+    let admin = project.auth.master_admin_headers();
+    assert_eq!(project.test_as(admin, "sms", body).await?.0, StatusCode::OK);
+    Ok(())
+}
+
+/// A test that nobody can count does not go out: it is no alert, and may ring any phone.
+#[tokio::test]
+async fn a_test_that_cannot_be_counted_does_not_go_out() -> TestResult {
+    let started = Project::start_counting(vec![taken()], Arc::new(ValkeyAway)).await?;
+    let project = ou_testkit::or_skip!(started);
+    let config = project.config(json!({})).await?;
+    assert_eq!(
+        project.test("sms", &config, US).await?,
+        (
+            StatusCode::TOO_MANY_REQUESTS,
+            json!({ "error": TESTS_CANNOT_BE_COUNTED })
+        )
+    );
+    assert_eq!(
+        (project.twilio.hits(), project.sms_log().await?.len()),
+        (0, 0)
+    );
     Ok(())
 }
 

@@ -1,5 +1,6 @@
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
+import { FLEET_UPDATE_AVAILABLE_QUERY } from "../Fleet/FleetShow";
 import {
   getChannelName,
   OWNER_FIX_WORDS,
@@ -372,12 +373,16 @@ const FIX_PLACES: Readonly<Partial<Record<SetupHealthFix, string>>> = {
   [SetupHealthFix.ProjectSmtpConfigs]: CUSTOM_SMTP_CONFIGS_PLACE,
 };
 
-// The tab of its page a fix opens, where the page keeps two kinds of rules.
+/*
+ * What of its page a fix opens: the tab, where the page keeps two kinds of
+ * rules, and of the fleet what runs an older version.
+ */
 const FIX_QUERIES: Readonly<
   Partial<Record<SetupHealthFix, Dictionary<string>>>
 > = {
   [SetupHealthFix.IncidentEpisodeOwnerRules]: EPISODE_RULES_TAB_QUERY,
   [SetupHealthFix.AlertEpisodeOwnerRules]: EPISODE_RULES_TAB_QUERY,
+  [SetupHealthFix.Fleet]: FLEET_UPDATE_AVAILABLE_QUERY,
 };
 
 const WORKSPACE_RULE_PAGES: Readonly<Record<WorkspaceType, PageMap>> = {

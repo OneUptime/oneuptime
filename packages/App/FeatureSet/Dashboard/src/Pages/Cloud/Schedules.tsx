@@ -29,6 +29,7 @@ import Pill from "Common/UI/Components/Pill/Pill";
 import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import { drawsItsOwnLines } from "Common/UI/Components/Table/ColumnLineText";
 import FieldType from "Common/UI/Components/Types/FieldType";
+import { WORKING_HOURS_DAY_SHORT_NAMES } from "Common/UI/Utils/HoursText";
 import TimezoneUtil from "Common/UI/Utils/Timezone";
 import {
   PluralTemplate,
@@ -38,7 +39,6 @@ import {
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement, useState } from "react";
 import { writeStandAloneDayName } from "Common/Types/DateLanguage";
-import { WORKING_HOURS_DAY_SHORT_NAMES } from "../../Components/OnCallRule/WorkingHoursText";
 
 /*
  * Cloud > Schedules (#11010): stop non-production instances and databases

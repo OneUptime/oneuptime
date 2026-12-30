@@ -133,8 +133,8 @@ Un monitor de registros creado mediante la API o Terraform solo tiene los criter
 
 | Criterio | Filtro | Efecto |
 | --- | --- | --- |
-| Check if … is offline | **Recuento de registros** **Igual a** `0` | Pone el monitor fuera de línea y declara un incidente que se resuelve solo |
-| Check if … is online | **Recuento de registros** **Mayor que** `0` | Pone el monitor en línea |
+| Comprobar si … está sin conexión | **Recuento de registros** **Igual a** `0` | Pone el monitor fuera de línea y declara un incidente que se resuelve solo |
+| Comprobar si … está en línea | **Recuento de registros** **Mayor que** `0` | Pone el monitor en línea |
 
 ## Ejemplo práctico: un pico de errores
 

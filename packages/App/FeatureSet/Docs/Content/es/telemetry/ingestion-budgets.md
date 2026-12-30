@@ -27,8 +27,8 @@ flowchart TB
 - **Cinco señales.** Los registros, las trazas, las métricas, los perfiles y los eventos de seguridad tienen cada uno su propio presupuesto. Las reproducciones de sesiones tienen sus propios límites: consulte [Reproducción de sesiones](/docs/telemetry/session-replay).
 - **Presupuesto total combinado opcional.** Un administrador de instancia puede establecer un presupuesto diario y un límite de tasa para todas las señales juntas en **Presupuesto total predeterminado** o **Presupuesto total para este proyecto** (mostrado como la fila **Todas las señales** y publicado bajo `signal` `total`).
 - **División por señal para administradores de proyecto.** Los Propietarios del proyecto y los Administradores del proyecto pueden limitar señales individuales dentro del presupuesto diario del proyecto en **Presupuestos por señal** en la página de uso, para que una señal ruidosa no consuma todo el presupuesto.
-- **Bytes are counted as stored.** A budget counts the rows that telemetry is stored in, before ClickHouse compresses them, as [Telemetry Usage](/docs/telemetry/usage) and billing do. In a request, the attributes of a service or a host stand once for all its records; once stored, every row repeats them. So a request can count many times its own size, and compressing it changes nothing. Until its rows are stored, it counts its own size, decompressed. A GB is 1024³ bytes, and an MB 1024² bytes.
-- **What is not stored does not count.** What a [drop filter](/docs/telemetry/drop-filters-and-scrub-rules) removes leaves the budget again once the request is processed. A rate limit counts a request as it arrives, whatever is stored of it.
+- **Los bytes se cuentan tal como se almacenan.** Un presupuesto cuenta las filas en las que se almacena la telemetría, antes de que ClickHouse las comprima, igual que [Uso de telemetría](/docs/telemetry/usage) y la facturación. En una solicitud, los atributos de un servicio o de un host aparecen una sola vez para todos sus registros; una vez almacenados, cada fila los repite. Así que una solicitud puede contar muchas veces su propio tamaño, y comprimirla no cambia nada. Hasta que se almacenan sus filas, cuenta su propio tamaño, descomprimida. Un GB son 1024³ bytes, y un MB, 1024² bytes.
+- **Lo que no se almacena no cuenta.** Lo que quita un [filtro de descarte](/docs/telemetry/drop-filters-and-scrub-rules) vuelve a salir del presupuesto una vez procesada la solicitud. Un límite de frecuencia cuenta una solicitud cuando llega, se almacene lo que se almacene de ella.
 - **La última solicitud se almacena entera.** Una solicitud que llega mientras un presupuesto aún tiene margen se almacena completa, así que un presupuesto agotado puede indicar algo más del 100 %.
 - **Nada se limita hasta que se fija un presupuesto.** Toda instalación empieza sin presupuestos, y un proyecto sin presupuesto no se cuenta en absoluto.
 - **Los cambios llegan a todos los servidores en un minuto.**
@@ -52,7 +52,7 @@ En el Admin Dashboard, vaya a **Ajustes → Servidor → Presupuestos de ingesta
 
 En la tarjeta **Presupuestos diarios predeterminados**, haga clic en **Editar presupuestos diarios predeterminados**, escriba un número de GB para cada señal que quiera limitar, por ejemplo **Registros (GB por día)**, y haga clic en **Guardar cambios**. Deje una señal vacía para no tener límite.
 
-To choose a number, look at a busy day of the project under [Telemetry Usage](/docs/telemetry/usage) in the Admin Dashboard: it counts the same bytes.
+Para elegir un número, mire un día de mucha actividad del proyecto en [Uso de telemetría](/docs/telemetry/usage), en el Admin Dashboard: cuenta los mismos bytes.
 
 ### Fijar los límites de frecuencia, si los necesita
 
@@ -215,7 +215,7 @@ Envía más rápido de lo que permite un límite de frecuencia. Reintenta tras e
 :::
 
 :::details «Usado hoy» es mayor que lo que muestra la página Uso de telemetría
-Both count the same bytes, but not the same day. A budget counts today, from the time its day resets. The Usage page counts a day once it has ended in UTC, the day after. A request whose rows are not stored yet counts its own size.
+Los dos cuentan los mismos bytes, pero no el mismo día. Un presupuesto cuenta el día de hoy, desde la hora a la que se reinicia su día. La página Uso cuenta un día una vez que ha terminado en UTC, al día siguiente. Una solicitud cuyas filas aún no se han almacenado cuenta su propio tamaño.
 :::
 
 :::details Los presupuestos dicen que no se pudieron leer los recuentos de hoy

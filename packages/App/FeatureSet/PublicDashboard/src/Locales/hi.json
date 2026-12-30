@@ -168,5 +168,6 @@
   "No options available": "कोई विकल्प उपलब्ध नहीं",
   "Search values": "मान खोजें",
   "{{count}} selected": "{{count}} चयनित",
-  "{{count}} selected_one": "{{count}} चयनित"
+  "{{count}} selected_one": "{{count}} चयनित",
+  "Powered by {{product}}": "{{product}} द्वारा संचालित"
 }

@@ -31,7 +31,7 @@ flowchart TB
 - 專案中有一個 伺服器 / 虛擬機器 監測器。
 - 編輯監測器的權限。密鑰以及包含密鑰的設定指令，只會顯示給可以編輯監測器的人。
 - 伺服器上的 root 權限（Linux、macOS）或系統管理員權限（Windows）。代理程式會把自己安裝成系統服務。
-- Linux (systemd, OpenRC, or SysV init), FreeBSD (x86-64), macOS, or Windows on the server, on x86-64 or ARM64 ([Supported systems](#supported-systems)).
+- 伺服器執行 Linux（systemd、OpenRC 或 SysV init）、FreeBSD（x86-64）、macOS 或 Windows，處理器架構為 x86-64 或 ARM64（[支援的系統](#支援的系統)）。
 - 伺服器能透過 HTTPS 對外連線到你的 OneUptime URL，可以直接連線，也可以透過 HTTP Proxy。
 
 ## 連接代理程式
@@ -153,11 +153,11 @@ oneuptime-infrastructure-agent start
 
 ## 代理程式參考
 
-### Supported systems
+### 支援的系統
 
-The agent runs as a service on Linux (systemd, OpenRC on Alpine/Gentoo/Artix, or SysV init), FreeBSD (`rc.d`), OpenBSD (`rc.d`/`rcctl` when built from source), macOS (`launchd`), and Windows (Windows service), on x86-64 and ARM64 (x86-64 for FreeBSD prebuilt archives). Releases also publish `.apk` packages for Alpine Linux alongside `.deb` and `.rpm`. On any other system (such as Termux/Android or a container without an init system), the install script stops before it downloads anything, and `configure` before it saves anything, each saying why the agent does not run there.
+代理程式會在以下系統上以服務的形式執行：Linux（systemd、Alpine/Gentoo/Artix 上的 OpenRC，或 SysV init）、FreeBSD（`rc.d`）、OpenBSD（從原始碼建置時為 `rc.d`/`rcctl`）、macOS（`launchd`）和 Windows（Windows 服務），處理器架構為 x86-64 和 ARM64（FreeBSD 的預先建置封存檔僅提供 x86-64）。每個版本除了 `.deb` 和 `.rpm` 之外，也會提供適用於 Alpine Linux 的 `.apk` 套件。在任何其他系統上（例如 Termux/Android，或沒有 init 系統的容器），安裝指令碼會在下載任何內容之前停止，`configure` 會在儲存任何內容之前停止，兩者都會說明代理程式為何無法在那裡執行。
 
-Prebuilt archives are published for Linux (x86-64 and ARM64, static musl binaries plus `.deb`, `.rpm`, and `.apk`), FreeBSD (x86-64), macOS (x86-64 and ARM64), and Windows (x86-64 and ARM64). OpenBSD hosts can build `oneuptime-agent` from source and manage it natively with `rcctl`, while Termux/Android hosts can keep the agent of 18.7.0 (which gets no further fixes): see [Upgrading](/docs/installation/upgrading).
+以下系統提供預先建置的封存檔：Linux（x86-64 和 ARM64，靜態 musl 二進位檔，以及 `.deb`、`.rpm` 和 `.apk`）、FreeBSD（x86-64）、macOS（x86-64 和 ARM64）和 Windows（x86-64 和 ARM64）。OpenBSD 主機可以從原始碼建置 `oneuptime-agent`，並以系統原生的 `rcctl` 管理它；Termux/Android 主機則可以保留 18.7.0 的代理程式（不會再有任何修正）：請參閱 [升級](/docs/installation/upgrading)。
 
 ### 指令
 

@@ -61,7 +61,7 @@ sequenceDiagram
 
 スクリプトは `async` 関数の本体です。トップレベルで `await` を使い、`return` で結果を返し、`throw` でチェックを失敗させられます。次の例はログインし、受け取ったトークンでエンドポイントを呼び出し、レスポンスが想定どおりでなければ失敗します。
 
-```javascript title="Custom code monitor script"
+```javascript title="カスタム コード モニターのスクリプト"
 // 1. Log in. axios rejects a 4xx or 5xx response, which fails the check.
 const login = await axios.post("https://api.example.com/v1/login", {
   username: "monitoring@example.com",

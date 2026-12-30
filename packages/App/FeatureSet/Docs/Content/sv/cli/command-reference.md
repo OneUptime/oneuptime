@@ -488,7 +488,7 @@ oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--s
 
 ### `oneuptime completion`
 
-Genererar ett skalkompletteringsskript för `bash`, `zsh`, `fish` eller `powershell`. The script completes the commands, a resource's subcommands, each command's flags, the formats `-o` takes and the shells. After `--context`, `context use` and `context delete` it offers the contexts saved in `~/.oneuptime/config.json`, read as you complete with `jq`, or with `node` where there is no `jq`, so a context saved after you loaded the script is offered too.
+Genererar ett skalkompletteringsskript för `bash`, `zsh`, `fish` eller `powershell`. Skriptet kompletterar kommandona, en resurs underkommandon, varje kommandos flaggor, formaten som `-o` tar och skalen. Efter `--context`, `context use` och `context delete` erbjuder det kontexterna som är sparade i `~/.oneuptime/config.json`. De läses medan du kompletterar, med `jq`, eller med `node` där `jq` saknas, så att även en kontext som sparades efter att du läste in skriptet erbjuds.
 
 ```bash
 oneuptime completion <shell>
@@ -498,9 +498,9 @@ oneuptime completion <shell>
 | --- | --- | --- |
 | `<shell>` | Ja | Målskal: `bash`, `zsh`, `fish` eller `powershell` |
 
-Load the script in your shell's startup file:
+Läs in skriptet i ditt skals startfil:
 
-| Shell | Line to add |
+| Shell | Rad att lägga till |
 | --- | --- |
 | bash (`~/.bashrc`) | `eval "$(oneuptime completion bash)"` |
 | zsh (`~/.zshrc`) | `eval "$(oneuptime completion zsh)"` |

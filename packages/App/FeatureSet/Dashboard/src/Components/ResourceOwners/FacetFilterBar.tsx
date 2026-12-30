@@ -9,7 +9,9 @@ import React, {
   FunctionComponent,
   ReactElement,
   ReactNode,
+  RefObject,
   useId,
+  useRef,
   useState,
 } from "react";
 import {
@@ -77,6 +79,7 @@ const FacetFilterBar: FunctionComponent<ComponentProps> = (
   const isPhone: boolean = useIsBelowWidth(PHONE_BELOW_WIDTH_IN_PX);
   const [isOpenOnPhone, setIsOpenOnPhone] = useState<boolean>(false);
   const barId: string = `${useId()}-filter-bar`;
+  const barRef: RefObject<HTMLDivElement> = useRef<HTMLDivElement>(null);
   const isFolded: boolean = isPhone && !isOpenOnPhone;
   const filterText: string = translator.translateText("Filter") || "Filter";
 
@@ -124,11 +127,21 @@ const FacetFilterBar: FunctionComponent<ComponentProps> = (
     </button>
   );
 
-  // Empties every chip, once one holds a value.
+  /*
+   * Empties every chip, once one holds a value, and goes as it does. Pressed
+   * with a key (which has no clicks to count), the focus is at the start of
+   * the row then: on the first chip, or on a phone on "Filter".
+   */
   const clearAll: ReactElement | null = props.onClearAll ? (
     <button
       type="button"
-      onClick={props.onClearAll}
+      onClick={(event: React.MouseEvent) => {
+        props.onClearAll?.();
+
+        if (event.detail === 0) {
+          barRef.current?.querySelector("button")?.focus();
+        }
+      }}
       data-testid="facet-filter-bar-clear-all"
       className="ml-auto inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs font-medium text-gray-500 transition-colors hover:bg-gray-200/60 hover:text-gray-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
     >
@@ -139,6 +152,7 @@ const FacetFilterBar: FunctionComponent<ComponentProps> = (
 
   return (
     <div
+      ref={barRef}
       id={barId}
       className={
         isFolded
@@ -153,22 +167,22 @@ const FacetFilterBar: FunctionComponent<ComponentProps> = (
       }
     >
       {isPhone ? (
-        props.onClearAll ? (
-          /*
-           * "Clear all" beside "Filter" on a phone, on a line of their own:
-           * at the end of the row it wrapped onto a line by itself under a
-           * chip a filter had made wide, a third line for one filter.
-           */
-          <div
-            className="flex w-full items-center gap-2"
-            data-testid="facet-filter-bar-phone-line"
-          >
-            {toggle}
-            {clearAll}
-          </div>
-        ) : (
-          toggle
-        )
+        /*
+         * "Clear all" beside "Filter" on a phone, on a line of their own: at
+         * the end of the row it wrapped onto a line by itself under a chip a
+         * filter had made wide, a third line for one filter. With nothing to
+         * clear "Filter" is in the row itself, and the same button still: one
+         * made anew would lose the focus.
+         */
+        <div
+          className={
+            props.onClearAll ? "flex w-full items-center gap-2" : "contents"
+          }
+          data-testid="facet-filter-bar-phone-line"
+        >
+          {toggle}
+          {clearAll}
+        </div>
       ) : (
         <span className={LABEL_CLASS_NAME} data-testid="facet-filter-bar-label">
           {label}

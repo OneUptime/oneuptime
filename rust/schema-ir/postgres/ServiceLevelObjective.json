@@ -1711,6 +1711,157 @@
       "title": "Request Filter"
     },
     {
+      "name": "serviceHours",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateServiceLevelObjective",
+          "SloAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadServiceLevelObjective",
+          "SloAdmin",
+          "SloMember",
+          "SloViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditServiceLevelObjective",
+          "SloAdmin"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "When the service this objective is about is promised to work: daily or weekly windows, in the same form as an on-call schedule layer's restriction times, read in the time zone of the service hours. Only this time counts for the SLI, the error budget, the burn rates and the monthly report: an outage outside it costs nothing, and a night without one earns nothing. Checks, incidents and alerts go on around the clock. Empty: around the clock.",
+      "title": "Service Hours"
+    },
+    {
+      "name": "serviceHoursHolidayCalendarId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateServiceLevelObjective",
+          "SloAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadServiceLevelObjective",
+          "SloAdmin",
+          "SloMember",
+          "SloViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditServiceLevelObjective",
+          "SloAdmin"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "The ID of a holiday calendar whose holidays are outside the service hours: nothing on them counts. Empty: the service hours of every day count.",
+      "title": "Service Hours Holiday Calendar ID"
+    },
+    {
+      "name": "serviceHoursTimezone",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateServiceLevelObjective",
+          "SloAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadServiceLevelObjective",
+          "SloAdmin",
+          "SloMember",
+          "SloViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditServiceLevelObjective",
+          "SloAdmin"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "The IANA time zone the service hours are in: Europe/London. Written without the service hours, a new zone keeps them on its clock: 09:00 to 17:00 stays 09:00 to 17:00, on the same days.",
+      "title": "Service Hours Timezone",
+      "example": "Europe/London"
+    },
+    {
       "name": "sliType",
       "sqlType": "varchar",
       "columnType": "Text",
@@ -2475,6 +2626,42 @@
       }
     },
     {
+      "propertyName": "serviceHoursHolidayCalendar",
+      "relationType": "many-to-one",
+      "targetTable": "HolidayCalendar",
+      "joinColumn": "serviceHoursHolidayCalendarId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "SET NULL",
+      "description": "The holiday calendar whose holidays are outside the service hours.",
+      "title": "Service Hours Holiday Calendar",
+      "manyToOneRelationColumn": "serviceHoursHolidayCalendarId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateServiceLevelObjective",
+          "SloAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadServiceLevelObjective",
+          "SloAdmin",
+          "SloMember",
+          "SloViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditServiceLevelObjective",
+          "SloAdmin"
+        ]
+      }
+    },
+    {
       "propertyName": "services",
       "relationType": "many-to-many",
       "targetTable": "Service",
@@ -2608,6 +2795,10 @@
     "windowType",
     "windowDays",
     "timezone",
+    "serviceHours",
+    "serviceHoursTimezone",
+    "serviceHoursHolidayCalendar",
+    "serviceHoursHolidayCalendarId",
     "atRiskThresholdPercentage",
     "currentSliPercentage",
     "errorBudgetRemainingPercentage",

@@ -313,11 +313,11 @@ describe("SyntheticBrowser slow-storage harness", () => {
     /*
      * Locally a missing strace skips the suite below, with the reason in its
      * title. On CI it must not: a regression guard that quietly skips is no
-     * guard, so the workflow installs strace and this fails if it did not.
+     * guard, so there this fails.
      */
     if (isCi()) {
       throw new Error(
-        `The slow-storage regression tests need strace and must not be skipped on CI: ${STRACE_UNAVAILABLE_REASON}. Install strace on the runner (see .github/workflows/test.probe.yaml).`,
+        `The slow-storage regression tests need strace and must not be skipped on CI: ${STRACE_UNAVAILABLE_REASON}. The test stage of packages/BrowserRunner/Dockerfile.tpl has it.`,
       );
     }
   });

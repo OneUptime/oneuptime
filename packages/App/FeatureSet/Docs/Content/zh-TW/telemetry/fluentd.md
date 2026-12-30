@@ -190,7 +190,7 @@ Fluentd 本身的預設設定也可以：不設定 `content_type` 和 `json_arra
 
 使用 `bind 0.0.0.0` 而沒有 `<security>` 區段時，任何能連到連接埠 `24224` 的人都可以用你的擷取金鑰向 OneUptime 傳送日誌。若要接收其他主機上 Fluentd 或 Fluent Bit 的記錄，請在所有位址上監聽，要求每個傳送端提供共用金鑰，並使用 TLS。把完整範例的 `<source>` 區段替換為：
 
-```text title="fluentd.conf on this host"
+```text title="此主機上的 fluentd.conf"
 <source>
   @type forward
   port 24224
@@ -208,7 +208,7 @@ Fluentd 本身的預設設定也可以：不設定 `content_type` 和 `json_arra
 
 `cert_path` 和 `private_key_path` 是本主機名稱（這裡是 `fluentd.example.com`）的憑證及其私密金鑰，Fluentd 的使用者必須能讀取它們。私密金鑰沒有密碼短語時 Fluentd 會發出警告；`private_key_passphrase` 用來設定密碼短語。把 `YOUR_SHARED_KEY` 換成一個很長的隨機密鑰，例如用 `openssl rand -base64 32` 產生的，並給每個傳送端設定同一個：
 
-```text title="fluentd.conf on each sender"
+```text title="每個傳送端上的 fluentd.conf"
 <match **>
   @type forward
   transport tls

@@ -152,7 +152,7 @@ OneUptime이 찾은 내용 옆의 **근거**를 열면 나머지가 보입니다
 - 완료된 단계가 더 이상 유지되지 않으면 계획 맨 위에 그렇게 표시되고, 케이스의 **타임라인**에 OneUptime이 본 내용이 남으며, 케이스 담당자에게 알림이 갑니다. [알림](#알림)을 참조하세요.
 - 앱이 OneUptime에 트레이스나 로그를 보내지 않거나, 트레이스에 각 요청이 어느 주소에서 왔는지 없거나, 트레이스에 방문자 대신 앱 앞의 Cloudflare나 로드 밸런서 주소가 기록되면 OneUptime은 주소의 요청을 볼 수 없습니다. 앱의 서버 스팬에 연결 자체의 주소와 `X-Forwarded-For` 헤더를 기록하고, 앱 앞의 프록시를 보안 이벤트가 신뢰하는지 확인하세요. [이벤트가 가리키는 주소](/docs/telemetry/security-events#이벤트가-가리키는-주소) 를 참고하세요.
 - OneUptime은 계정과 호스트를 가진 제품에 대한 프로젝트의 연결을 통해 이를 읽습니다. [OneUptime으로 대응하기](#oneuptime으로-대응하기)가 쓰는 연결과 같습니다. 연결이 없으면 알 수 없습니다.
-- 응답하지 않는 제품이나 실패한 읽기는 절대 완료되지 않은 단계로 세지 않습니다. 단계에는 OneUptime이 지금은 확인할 수 없었다고 표시되고, OneUptime은 몇 분 후에 다시 시도합니다.
+- 응답하지 않는 제품이나 실패한 읽기는 절대 완료되지 않은 단계로 세지 않습니다. 단계에는 OneUptime이 지금은 확인할 수 없었다고 표시되고, OneUptime은 몇 분 후에 다시 시도합니다. 그래도 안 되면 매번 두 배 더 기다렸다가 다시 시도하고, 적어도 한 시간에 한 번은 시도합니다. 한 주소에서 앱으로 온 요청은 15분 단위로, 그 15분이 한 시간 지났을 때 한 번만 셉니다. 그래서 앱이 얼마나 많이 보내든 각 확인은 트레이스와 로그의 최근 한 시간 정도만 읽습니다. 요청 후 한 시간이 넘어서 OneUptime에 도착한 트레이스나 로그 줄은 세지 않습니다. 업그레이드 전에 열려 있던 케이스처럼 요청을 아직 세지 않은 케이스는 한 번에 한 시간 분량의 요청씩 세고, 1분마다 다시 확인합니다. 다 셀 때까지 그 단계에는 OneUptime이 지금은 앱의 요청을 읽을 수 없었다고 표시됩니다.
 - 라우트의 수정은 공격 자체가 거부되어야 확인됩니다. 배포만으로는 수정이 아닙니다. OneUptime은 수정이 배포된 이후 거부된 공격이 충분히 쌓일 때까지 기다립니다. 충분하다는 것은, 이전에 통과하던 비율이라면 아무것도 바뀌지 않았을 때 거의 확실히(95%) 하나는 통과했을 만큼이며, 3개보다 적지 않습니다. 단계는 몇 개를 기다리는지 알려 주고, 수정이 배포된 뒤 7일 동안 라우트를 지켜봅니다. 예를 들면 "11월 27일까지 /api/search을(를) 지켜보는 중"입니다. 이전에 거의 통과하지 않았다면 공격으로는 수정이 효과가 있었는지 보여 줄 수 없으므로, 단계는 **완료된 것으로 보임** 상태로 남고 직접 확인합니다.
 - OneUptime은 서비스의 배포를 볼 때 수정이 배포된 것을 압니다. 배포를 OneUptime으로 보내거나, 앱의 텔레메트리에서 `service.version`을 보고하세요([배포 및 변경 사항](/docs/telemetry/change-events) 참조). **Fix the code with AI**가 연 풀 리퀘스트는 케이스에 보관되고, 그 배포는 커밋으로 맞춰 봅니다. Cloudflare 같은 엣지에서 차단된 요청은 앱에 도달하지 않았으므로 수정에 대해 아무것도 알려 주지 않습니다.
 - 직접 만든 풀 리퀘스트로 라우트를 수정했나요? 라우트의 수정 단계에 있는 **풀 리퀘스트 연결**에 그 주소를 넣으세요. OneUptime은 자신이 연 풀 리퀘스트처럼 그것을 추적합니다. 병합되는 시점을 읽고, 병합 커밋이 포함된 배포를 찾아 맞춰 봅니다. 그러면 단계에 "v2.4.1이 배포된 이후..."라고 표시되며, 풀 리퀘스트는 클릭 한 번으로 열 수 있습니다. OneUptime이 읽을 수 있도록 저장소가 코드에서 연결되어 있어야 합니다(GitHub, GitLab, Forgejo 또는 Gitea). 다른 곳의 풀 리퀘스트는 이유와 함께 거부되며, 서비스의 배포가 기록되면 수정은 여전히 인정됩니다. 풀 리퀘스트를 연결하려면 케이스의 작업을 처리할 수 있는 역할이 필요합니다. 케이스를 볼 수 있는 사람은 모두 연결을 볼 수 있고, 연결의 추가나 해제, 병합, 그것을 배포한 디플로이도 일어나는 즉시 새로 고침 없이 봅니다. 케이스의 **타임라인**에는 누가 연결했는지, 언제 배포되었는지, 누가 연결을 해제했는지가 남습니다.
@@ -364,45 +364,45 @@ OneUptime은 케이스가 시작해야 할 것을 케이스와 함께 보관합�
 
 | 범주 | 단계 | 하는 일 |
 | --- | --- | --- |
-| 케이스 | Assign the case | 케이스를 사람, 팀, 또는 둘 다에게 지정 |
-| 케이스 | Set the priority | 케이스의 우선순위를 올리거나 내림 |
-| 케이스 | Set the status | 케이스를 프로젝트의 다른 상태로 옮기며, 그 상태가 케이스를 닫으면 선택한 판정을 붙임 |
-| 케이스 | Add a note | 분석가를 위한 배경 정보 같은 노트를 케이스에 작성 |
-| 케이스 | Add labels | 케이스에 레이블을 붙임 |
-| 케이스 | Add tasks | 케이스의 체크리스트에 작업을 추가. 담당자에게 맡기거나 케이스를 처리하는 사람에게 남김 |
-| 조사 | Check entities against threat intel | 각 엔티티를 위협 인텔리전스에서 조회하고, 일치하면 우선순위를 올릴 수 있음 |
-| 조사 | Look up entity activity | 각 엔티티의 최근 기간 보안 이벤트를 세어 케이스에 기록 |
-| 조사 | Preserve the evidence | 케이스 탐지의 근거가 된 이벤트와 그 요청의 세션 리플레이를 보존하고, 그 트레이스와 예외를 케이스에 기록 |
-| 알림 | Email people | 케이스 요약을 케이스 링크와 함께 사용자와 팀에 이메일로 보냄 |
-| 알림 | Notify data store owners | 케이스가 다루는 각 데이터 저장소의 소유자에게 케이스 링크를 이메일로 보냄 |
-| 알림 | Post to Slack | 케이스 요약을 Slack 채널에 게시 |
-| 알림 | Post to Microsoft Teams | 케이스 요약을 Microsoft Teams 채널에 게시 |
-| 알림 | Post a status page announcement | 작성한 공지를 선택한 상태 페이지에 게시 |
-| 에스컬레이션 | Page on-call | 온콜 정책을 실행 |
-| 에스컬레이션 | Declare an incident | 케이스와 연결된 OneUptime 인시던트를 엶 |
-| 봉쇄 | Suspend the user in Okta | 케이스가 다루는 사용자를 Okta에서 일시 중지 |
-| 봉쇄 | End the user's Okta sessions | 케이스가 다루는 사용자를 Okta에서 로그아웃시키고 토큰을 폐기 |
-| 봉쇄 | Contain the host in CrowdStrike | 케이스가 다루는 호스트를 CrowdStrike Falcon으로 네트워크에서 봉쇄 |
-| 봉쇄 | Isolate the device in Microsoft Defender | 케이스가 다루는 호스트를 Microsoft Defender for Endpoint로 격리 |
-| 봉쇄 | Quarantine the container in NeuVector | 케이스가 다루는 컨테이너 또는 Kubernetes 파드를 NeuVector에서 격리해 모든 네트워크 트래픽을 차단 |
-| 봉쇄 | Disable the user in Microsoft Entra ID | 케이스가 다루는 사용자의 계정을 Microsoft Entra ID에서 비활성화 |
-| 봉쇄 | Sign the user out of Microsoft Entra ID | 케이스가 다루는 사용자를 모든 곳에서 Microsoft Entra ID 로그아웃시키고 새로 고침 토큰을 취소 |
-| 봉쇄 | Suspend the user in Google Workspace | 케이스가 다루는 사용자를 Google Workspace에서 정지 |
-| 봉쇄 | Sign the user out of Google Workspace | 케이스가 다루는 사용자를 모든 브라우저와 기기에서 Google Workspace 로그아웃 |
-| 봉쇄 | Unsuspend the user in Okta | 케이스가 다루는 사용자의 Okta 일시 중지를 해제 |
-| 봉쇄 | Lift containment in CrowdStrike | 케이스가 다루는 호스트에 대한 CrowdStrike Falcon의 네트워크 봉쇄를 해제 |
-| 봉쇄 | Release the device in Microsoft Defender | 케이스가 다루는 호스트를 Microsoft Defender for Endpoint의 격리에서 해제 |
-| 봉쇄 | Release the container in NeuVector | 케이스가 다루는 컨테이너 또는 Kubernetes 파드를 NeuVector 격리에서 해제 |
-| 봉쇄 | Enable the user in Microsoft Entra ID | 케이스가 다루는 사용자의 계정을 Microsoft Entra ID에서 다시 활성화 |
-| 봉쇄 | Unsuspend the user in Google Workspace | 케이스가 다루는 사용자의 정지를 Google Workspace에서 해제 |
+| 케이스 | 케이스 할당 | 케이스를 사람, 팀, 또는 둘 다에게 지정 |
+| 케이스 | 우선순위 설정 | 케이스의 우선순위를 올리거나 내림 |
+| 케이스 | 상태 설정 | 케이스를 프로젝트의 다른 상태로 옮기며, 그 상태가 케이스를 닫으면 선택한 판정을 붙임 |
+| 케이스 | 노트 추가 | 분석가를 위한 배경 정보 같은 노트를 케이스에 작성 |
+| 케이스 | 레이블 추가 | 케이스에 레이블을 붙임 |
+| 케이스 | 작업 추가 | 케이스의 체크리스트에 작업을 추가. 담당자에게 맡기거나 케이스를 처리하는 사람에게 남김 |
+| 조사 | 위협 인텔리전스로 엔티티 확인 | 각 엔티티를 위협 인텔리전스에서 조회하고, 일치하면 우선순위를 올릴 수 있음 |
+| 조사 | 엔티티 활동 조회 | 각 엔티티의 최근 기간 보안 이벤트를 세어 케이스에 기록 |
+| 조사 | 증거 보존 | 케이스 탐지의 근거가 된 이벤트와 그 요청의 세션 리플레이를 보존하고, 그 트레이스와 예외를 케이스에 기록 |
+| 알림 | 사람들에게 이메일 보내기 | 케이스 요약을 케이스 링크와 함께 사용자와 팀에 이메일로 보냄 |
+| 알림 | 데이터 저장소 소유자에게 알림 | 케이스가 다루는 각 데이터 저장소의 소유자에게 케이스 링크를 이메일로 보냄 |
+| 알림 | Slack에 게시 | 케이스 요약을 Slack 채널에 게시 |
+| 알림 | Microsoft Teams에 게시 | 케이스 요약을 Microsoft Teams 채널에 게시 |
+| 알림 | 상태 페이지에 공지 게시 | 작성한 공지를 선택한 상태 페이지에 게시 |
+| 에스컬레이션 | 온콜 호출 | 온콜 정책을 실행 |
+| 에스컬레이션 | 인시던트 선언 | 케이스와 연결된 OneUptime 인시던트를 엶 |
+| 봉쇄 | Okta에서 사용자 정지 | 케이스가 다루는 사용자를 Okta에서 일시 중지 |
+| 봉쇄 | 사용자의 Okta 세션 종료 | 케이스가 다루는 사용자를 Okta에서 로그아웃시키고 토큰을 폐기 |
+| 봉쇄 | CrowdStrike에서 호스트 봉쇄 | 케이스가 다루는 호스트를 CrowdStrike Falcon으로 네트워크에서 봉쇄 |
+| 봉쇄 | Microsoft Defender에서 기기 격리 | 케이스가 다루는 호스트를 Microsoft Defender for Endpoint로 격리 |
+| 봉쇄 | NeuVector에서 컨테이너 격리 | 케이스가 다루는 컨테이너 또는 Kubernetes 파드를 NeuVector에서 격리해 모든 네트워크 트래픽을 차단 |
+| 봉쇄 | Microsoft Entra ID에서 사용자 비활성화 | 케이스가 다루는 사용자의 계정을 Microsoft Entra ID에서 비활성화 |
+| 봉쇄 | Microsoft Entra ID에서 사용자 로그아웃 | 케이스가 다루는 사용자를 모든 곳에서 Microsoft Entra ID 로그아웃시키고 새로 고침 토큰을 취소 |
+| 봉쇄 | Google Workspace에서 사용자 정지 | 케이스가 다루는 사용자를 Google Workspace에서 정지 |
+| 봉쇄 | Google Workspace에서 사용자 로그아웃 | 케이스가 다루는 사용자를 모든 브라우저와 기기에서 Google Workspace 로그아웃 |
+| 봉쇄 | Okta에서 사용자 정지 해제 | 케이스가 다루는 사용자의 Okta 일시 중지를 해제 |
+| 봉쇄 | CrowdStrike에서 봉쇄 해제 | 케이스가 다루는 호스트에 대한 CrowdStrike Falcon의 네트워크 봉쇄를 해제 |
+| 봉쇄 | Microsoft Defender에서 기기 격리 해제 | 케이스가 다루는 호스트를 Microsoft Defender for Endpoint의 격리에서 해제 |
+| 봉쇄 | NeuVector에서 컨테이너 격리 해제 | 케이스가 다루는 컨테이너 또는 Kubernetes 파드를 NeuVector 격리에서 해제 |
+| 봉쇄 | Microsoft Entra ID에서 사용자 활성화 | 케이스가 다루는 사용자의 계정을 Microsoft Entra ID에서 다시 활성화 |
+| 봉쇄 | Google Workspace에서 사용자 정지 해제 | 케이스가 다루는 사용자의 정지를 Google Workspace에서 해제 |
 | 봉쇄 | 데이터 저장소에 대한 공개 액세스 차단 | 케이스가 다루는 각 버킷이나 스토리지 계정에 대한 공개 액세스를 해당 클라우드 연결을 통해 차단 |
 | 봉쇄 | 데이터 저장소 공유 취소 | 케이스가 다루는 각 데이터베이스의 스냅샷을 내 계정 밖과 공유하는 것을 해당 클라우드 연결을 통해 중지 |
 | 봉쇄 | 주소 차단 | 케이스가 다루는 주소를 차단 목록을 적용하는 모든 대상에서 차단하거나 챌린지 적용 |
 | 봉쇄 | 주소 차단 해제 | 케이스가 다루는 주소의 차단을 해제 |
-| 자동화 | Send a webhook | 케이스를 JSON으로 URL에 POST |
-| 자동화 | Run a workflow | 케이스를 입력으로 OneUptime 워크플로를 시작 |
-| 자동화 | Run a runbook | 케이스를 입력으로 OneUptime 런북 중 하나를 시작 |
-| 자동화 | Fix the code with AI | 케이스의 요청이 일으킨 예외를 고치는 풀 리퀘스트를 OneUptime AI에 요청 |
+| 자동화 | 웹훅 보내기 | 케이스를 JSON으로 URL에 POST |
+| 자동화 | 워크플로 실행 | 케이스를 입력으로 OneUptime 워크플로를 시작 |
+| 자동화 | 런북 실행 | 케이스를 입력으로 OneUptime 런북 중 하나를 시작 |
+| 자동화 | AI로 코드 수정 | 케이스의 요청이 일으킨 예외를 고치는 풀 리퀘스트를 OneUptime AI에 요청 |
 | 흐름 제어 | 실행 중지 | 그 자리에서 실행을 완료로 끝냄. 이후 단계는 실행되지 않음 |
 
 플레이북에는 단계를 최대 25개까지 둘 수 있습니다. 단계는 순서대로, 앞 단계가 끝날 때마다 하나씩 실행됩니다. 모든 단계에서 다음도 설정할 수 있습니다.
@@ -442,7 +442,7 @@ OneUptime은 케이스가 시작해야 할 것을 케이스와 함께 보관합�
 - **Run a runbook**은 케이스를 입력으로 [런북](/docs/runbooks/index) 중 하나를 시작하며, Bash 단계는 이 입력을 환경 변수로 읽습니다([웹훅 호출](/docs/runbooks/triggers#웹훅-호출) 참고). `ONEUPTIME_INPUT_IP`, `ONEUPTIME_INPUT_USER`, `ONEUPTIME_INPUT_HOST`는 봉쇄 단계와 같은 규칙으로 고른, 케이스가 다루는 주소, 사용자, 호스트이며, 해당하는 것이 없으면 비어 있습니다. `ONEUPTIME_INPUT_IPS`, `ONEUPTIME_INPUT_USERS`, `ONEUPTIME_INPUT_HOSTS`는 케이스에 이름이 나오는 모든 것을 JSON으로 나열하고, `ONEUPTIME_INPUT_CASE_NUMBER`, `ONEUPTIME_INPUT_CASE_TITLE`, `ONEUPTIME_INPUT_CASE_URL`은 어떤 케이스인지 알려 줍니다. 보호된 사용자나 호스트는 절대 포함되지 않습니다. 런북 실행에는 케이스를 위해 **Security playbook**이 시작했다고 표시됩니다.
 - **Preserve the evidence**는 케이스 각 탐지의 최신 이벤트를 최대 100개까지 지금 모습 그대로 케이스의 **증거** 페이지에 보관하고, 케이스 뒤에 있는 요청의 세션 리플레이를 보존 기간이 지나도 보관하며, 각 요청의 트레이스, 각 리플레이, 각 예외로 연결되는 메모를 케이스에 남깁니다. 로그와 트레이스는 프로젝트가 텔레메트리를 보관하는 기간보다 오래 보관할 수 없으므로, 필요한 것은 그 전에 내보내세요.
 - **Post a status page announcement**는 작성한 내용을 작성한 그대로, 선택한 상태 페이지에 게시합니다. 케이스의 내용은 아무것도 추가되지 않습니다. 상태 페이지 구독자에게는 **구독자에게 알림**이 켜져 있을 때만 알립니다.
-- **Fix the code with AI**는 케이스의 요청이 일으킨 예외마다, 최대 세 개까지, 그 예외를 고치는 풀 리퀘스트를 OneUptime AI에 요청합니다. OneUptime AI가 켜져 있어야 하고, 코드가 있는 저장소가 GitHub App으로 연결되어 있어야 하며, 러너가 필요합니다. 없으면 단계를 건너뛰고 무엇이 부족한지 알려 줍니다. 각 풀 리퀘스트는 케이스에 보관되며, 대응 계획의 수정 단계는 그것이 배포되어 공격을 거부하는지 읽습니다. [OneUptime이 단계를 확인하는 방법](#oneuptime이-단계를-확인하는-방법)을 참조하세요. 데이터 보안 케이스에서는 대신 케이스의 이슈를 코드에서 수정하며, 각각 **AI로 수정** 과 같은 방식으로 요청합니다. 하나의 실수로 생긴 이슈에는 그 원인을 수정하는 하나의 풀 리퀘스트를, 나머지 각 이슈에는 최대 5개까지 그 저장소를 선언하는 코드가 있는 리포지토리에서 별도의 풀 리퀘스트를 요청합니다. 서비스 텔레메트리의 유출에는 그 서비스의 유출을 한 번에 수정하는 하나의 풀 리퀘스트를 유출이 기록되는 리포지토리에서 요청합니다. 콘솔에서 만든 데이터 저장소는 수정할 코드가 없으므로 단계는 이를 사람에게 맡기고 그 이유를 알려 줍니다. 클라우드 연결을 통해 저장소를 변경하는 일은 없습니다([원인이 하나인 이슈](/docs/data-security/checks-and-issues#원인이-하나인-이슈) 참조).
+- **Fix the code with AI**는 케이스의 요청이 일으킨 예외마다, 최대 세 개까지, 그 예외를 고치는 풀 리퀘스트를 OneUptime AI에 요청합니다. OneUptime AI가 켜져 있어야 하고, 코드가 있는 저장소가 GitHub App으로 연결되어 있어야 하며, Runner가 필요합니다. 없으면 단계를 건너뛰고 무엇이 부족한지 알려 줍니다. 각 풀 리퀘스트는 케이스에 보관되며, 대응 계획의 수정 단계는 그것이 배포되어 공격을 거부하는지 읽습니다. [OneUptime이 단계를 확인하는 방법](#oneuptime이-단계를-확인하는-방법)을 참조하세요. 데이터 보안 케이스에서는 대신 케이스의 이슈를 코드에서 수정하며, 각각 **AI로 수정** 과 같은 방식으로 요청합니다. 하나의 실수로 생긴 이슈에는 그 원인을 수정하는 하나의 풀 리퀘스트를, 나머지 각 이슈에는 최대 5개까지 그 저장소를 선언하는 코드가 있는 리포지토리에서 별도의 풀 리퀘스트를 요청합니다. 서비스 텔레메트리의 유출에는 그 서비스의 유출을 한 번에 수정하는 하나의 풀 리퀘스트를 유출이 기록되는 리포지토리에서 요청합니다. 콘솔에서 만든 데이터 저장소는 수정할 코드가 없으므로 단계는 이를 사람에게 맡기고 그 이유를 알려 줍니다. 클라우드 연결을 통해 저장소를 변경하는 일은 없습니다([원인이 하나인 이슈](/docs/data-security/checks-and-issues#원인이-하나인-이슈) 참조).
 
 ### 봉쇄
 
@@ -450,12 +450,12 @@ OneUptime은 케이스가 시작해야 할 것을 케이스와 함께 보관합�
 
 | 단계 | 연결 | 필요한 것 |
 | --- | --- | --- |
-| Suspend the user in Okta, End the user's Okta sessions, Unsuspend the user in Okta | Okta System Log | 사용자 관리가 허용된 API 토큰 |
-| Contain the host in CrowdStrike, Lift containment in CrowdStrike | CrowdStrike Falcon | Hosts 쓰기 범위가 있는 API 클라이언트 |
-| Isolate the device in Microsoft Defender, Release the device in Microsoft Defender | Microsoft Defender XDR | Machine.Isolate 권한이 있는 앱 |
-| Quarantine the container in NeuVector, Release the container in NeuVector | NeuVector | 컨트롤러 URL과 워크로드 조회 및 격리 권한이 있는 API 키 또는 사용자 계정 |
-| Disable the user in Microsoft Entra ID, Sign the user out of Microsoft Entra ID, Enable the user in Microsoft Entra ID | Microsoft Entra ID | User.Read.All, User.EnableDisableAccount.All, User.RevokeSessions.All 애플리케이션 권한이 있는 앱 |
-| Suspend the user in Google Workspace, Sign the user out of Google Workspace, Unsuspend the user in Google Workspace | Google Workspace | admin.directory.user 및 admin.directory.user.security 범위가 있는 도메인 전체 위임. 그 사용자를 관리하는 관리자로 동작 |
+| Okta에서 사용자 정지, 사용자의 Okta 세션 종료, Okta에서 사용자 정지 해제 | Okta System Log | 사용자 관리가 허용된 API 토큰 |
+| CrowdStrike에서 호스트 봉쇄, CrowdStrike에서 봉쇄 해제 | CrowdStrike Falcon | Hosts 쓰기 범위가 있는 API 클라이언트 |
+| Microsoft Defender에서 기기 격리, Microsoft Defender에서 기기 격리 해제 | Microsoft Defender XDR | Machine.Isolate 권한이 있는 앱 |
+| NeuVector에서 컨테이너 격리, NeuVector에서 컨테이너 격리 해제 | NeuVector | 컨트롤러 URL과 워크로드 조회 및 격리 권한이 있는 API 키 또는 사용자 계정 |
+| Microsoft Entra ID에서 사용자 비활성화, Microsoft Entra ID에서 사용자 로그아웃, Microsoft Entra ID에서 사용자 활성화 | Microsoft Entra ID | User.Read.All, User.EnableDisableAccount.All, User.RevokeSessions.All 애플리케이션 권한이 있는 앱 |
+| Google Workspace에서 사용자 정지, Google Workspace에서 사용자 로그아웃, Google Workspace에서 사용자 정지 해제 | Google Workspace | admin.directory.user 및 admin.directory.user.security 범위가 있는 도메인 전체 위임. 그 사용자를 관리하는 관리자로 동작 |
 | 데이터 저장소에 대한 공개 액세스 차단, 데이터 저장소 공유 취소 | 저장소의 클라우드 연결 | **데이터 보안 대응** 을 켜고 설정 명령을 다시 실행 |
 
 사용자나 호스트에 대한 단계는 케이스에 이름이 나오는 모든 사용자나 호스트가 아니라, 케이스가 다루는 다음 사용자나 호스트에 대해서만 동작합니다.

@@ -59,7 +59,7 @@ En synkronisering skal bruge en API-nøgle, der må læse inventaret. I OneUptim
 
 ### Giv den kun det, den skal bruge
 
-En skrivebeskyttet eksport skal bruge én tilladelse, **Read Inventory Item**: inventaret deler telemetritilladelserne i stedet for at have sine egne. Klik på **Tilføj tilladelse** på nøglens side, og vælg den. For at skrive værdier tilbage tilføjer du også **Edit Inventory Item**.
+En skrivebeskyttet eksport skal bruge én tilladelse, **Read Inventory Item**. Klik på **Tilføj tilladelse** på nøglens side, og vælg den. For at skrive værdier tilbage tilføjer du også **Edit Inventory Item**.
 
 ### Kopiér nøglen
 

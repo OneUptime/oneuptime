@@ -181,6 +181,7 @@ export const SLO_OVERVIEW_FIXED_TEXTS: ReadonlyArray<string> = [
   translationKey("Archived — not being measured"),
   translationKey("Disabled — not being measured"),
   translationKey("Waiting for the first check"),
+  translationKey("Waiting for service hours"),
   translationKey("Cannot be evaluated"),
   translationKey("Measurement paused"),
   translationKey("Waiting for the first evaluation"),
@@ -491,6 +492,8 @@ export interface SloBudgetRunwayTextData {
   runway: SloBudgetRunway;
   errorBudgetRemainingSeconds: number | undefined | null;
   windowDays: number | undefined | null;
+  // The SLO is measured during service hours (#1599), and the runway is of them.
+  hasServiceHours?: boolean | undefined;
 }
 
 /*
@@ -610,7 +613,9 @@ export const getSloBudgetRunwayTextInLanguage: (
             : `~${formatDurationCompactInLanguage(seconds, translator.language)}`,
         description: withReset(
           translator.translateTemplate(
-            "Until exhausted, at the burn rate of the last {{window}}",
+            data.hasServiceHours
+              ? "Of service hours until exhausted, at the burn rate of the last {{window}}"
+              : "Until exhausted, at the burn rate of the last {{window}}",
             { window: lookbackValue },
             options,
           ),

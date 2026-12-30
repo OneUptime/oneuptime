@@ -146,7 +146,7 @@ Ative **Habilitado** no topo do **Construtor**.
 
 Os **Cabeçalhos da Requisição** do bloco de API:
 
-```json title="Request Headers"
+```json title="Cabeçalhos da Requisição"
 {
   "Authorization": "Bearer {{global.variables.AGENT_KILL_TOKEN}}",
   "Content-Type": "application/json"
@@ -155,7 +155,7 @@ Os **Cabeçalhos da Requisição** do bloco de API:
 
 O seu **Corpo da Requisição**:
 
-```json title="Request Body"
+```json title="Corpo da Requisição"
 {
   "source": "oneuptime-circuit-breaker",
   "alertId": "{{local.components.alert-on-create-1.returnValues.model._id}}",

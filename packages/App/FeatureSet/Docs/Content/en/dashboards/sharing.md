@@ -55,6 +55,7 @@ A public dashboard:
 - Lets visitors [sort its lists and tables](/docs/dashboards/widgets#sorting-lists-and-tables) by clicking a column header, as your team does. Each visitor's browser remembers their own sort, and OneUptime sorts the whole list itself, only ever by one of the widget's own columns.
 - Uses the branding you set on the dashboard's **Branding** page: page title, description, logo, theme, favicon.
 - Lets each visitor switch between the light and the dark dashboard, with a sun or moon button in its toolbar; [Theme](#theme) says how.
+- Speaks each visitor's language: their browser's, or the one they pick with the globe button in its toolbar, which their browser remembers. From 19.1.0, the widgets speak it too, their dates and numbers included. What you typed, such as titles, texts and units of your own, reads as you wrote it.
 
 Treat sharing a dashboard like publishing a webpage. Every widget on it becomes readable by anyone with the link. Look at what's on the canvas before you share it.
 

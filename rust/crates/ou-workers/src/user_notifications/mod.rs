@@ -655,7 +655,7 @@ impl ChannelDispatcher {
     pub fn from_executor_deps(deps: &ExecutorDeps) -> Self {
         let env = deps.env.as_ref();
         let mail = deps.effective_mail_service();
-        Self::for_server(
+        let dispatcher = Self::for_server(
             deps.pool.clone(),
             Some(mail),
             env,
@@ -664,7 +664,11 @@ impl ChannelDispatcher {
             Arc::clone(&deps.milestones),
         )
         .with_cache(Arc::clone(&deps.cache))
-        .with_enterprise_features(Arc::clone(&deps.enterprise_features))
+        .with_enterprise_features(Arc::clone(&deps.enterprise_features));
+        #[cfg(any(test, feature = "testkit"))]
+        let dispatcher =
+            dispatcher.with_web_push_allowlist_enforced(!deps.pushes_browsers_anywhere);
+        dispatcher
     }
 
     /// Constructs a production [`ChannelDispatcher`] with explicit pool, optional mail service,

@@ -396,6 +396,7 @@ async fn transport_unreachable_drops_offline_checks_but_keeps_online_and_restart
 
     // 2. HTTP 503 restart: OneUptime IS reachable over the network, so failed checks wait and
     //    are delivered once OneUptime finishes restarting.
+    let (logs, _guard) = capture_logs();
     let oneuptime = OneUptime::that(is_restarting);
     let restart_batcher = oneuptime.batcher(quick_config()).await?;
     let mut private_down = response("private-down");
@@ -407,7 +408,9 @@ async fn transport_unreachable_drops_offline_checks_but_keeps_online_and_restart
     assert_eq!(restart_batcher.dropped_count(), 0);
 
     oneuptime.now(takes_all);
-    wait_until(&|| oneuptime.taken() == ["private-down"]).await?;
+    // OneUptime has the result before the probe has its answer, and until then the next one waits.
+    wait_for_line(&logs, BACK).await?;
+    assert_eq!(oneuptime.taken(), ["private-down"]);
     assert_eq!(restart_batcher.pending_count(), 0);
     assert_eq!(restart_batcher.dropped_count(), 0);
 

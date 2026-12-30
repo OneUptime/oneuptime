@@ -33,16 +33,16 @@ Eine private Seite antwortet einem Browser, der sich bei ihr angemeldet oder sie
 
 Eine gültig geformte ID, zu der es keine Statusseite gibt, nimmt denselben Weg wie eine private Seite und wird mit `401` beantwortet. Antwortet eine öffentliche Seite mit `401`, prüfen Sie die ID.
 
-### Reading a private status page with an API key
+### Eine private Statusseite mit einem API-Schlüssel lesen
 
-Server-side integrations and backend proxies can read a private status page by sending a project API key in the `ApiKey` header. The key must belong to the status page's project and have permission to read status pages (such as **Status Page Viewer**, **Viewer**, **Project Member**, **Project Admin**, **Project Owner**, or **Read Project Status Page**), including any label-scoped allow or block rules on the key. See [OneUptime API Reference](/docs/api-reference/api-reference).
+Serverseitige Integrationen und Backend-Proxys können eine private Statusseite lesen, indem sie einen Projekt-API-Schlüssel im `ApiKey`-Header senden. Der Schlüssel muss zum Projekt der Statusseite gehören und Statusseiten lesen dürfen (etwa mit **Statusseiten-Betrachter**, **Betrachter**, **Projektmitglied**, **Projektadministrator**, **Projektinhaber** oder **Read Project Status Page**). Auch auf Labels beschränkte Erlaubnis- oder Sperrregeln des Schlüssels gelten dabei. Siehe [OneUptime-API-Referenz](/docs/api-reference/api-reference).
 
 ```bash
 curl -H "ApiKey: $ONEUPTIME_API_KEY" \
   https://oneuptime.com/status-page-api/summary/YOUR_STATUS_PAGE_ID
 ```
 
-Keep your API key on the server and never embed a project API key in client-side browser code. Private status page responses always carry `Cache-Control: no-store`.
+Behalten Sie Ihren API-Schlüssel auf dem Server, und betten Sie einen Projekt-API-Schlüssel nie in Code ein, der im Browser läuft. Antworten einer privaten Statusseite tragen immer `Cache-Control: no-store`.
 
 ## Bevor Sie beginnen
 
@@ -87,7 +87,7 @@ Die Endpunkte folgen den eigenen Einstellungen der Seite in der Karte **Was Ihre
 
 Die Übersicht ist eine Anfrage für die ganze Seite. Es sind dieselben Daten, die die Statusseite zeichnet, und sie sind höchstens 15 Sekunden alt.
 
-Die Tage der Verfügbarkeitsbalken sind UTC-Tage, solange Sie keine Zeitzone angeben: Hängen Sie `?timezone=Asia/Shanghai` an ein `GET` an oder senden Sie `{"timezone": "Asia/Shanghai"}` als Body eines `POST`, dann werden `uptimeDailyAggregate` und `monitorGroupUptimeDailyAggregate` in die Tage dieser Zone geschnitten, so wie die Statusseite es für jeden Besucher anfragt. Eine Zone, die der Server nicht kennt, ist UTC, und beide sagen in ihrem `timezone`, in welcher Zone sie geschnitten wurden.
+Die Tage der Verfügbarkeitsbalken sind UTC-Tage, solange Sie keine Zeitzone angeben: Hängen Sie `?timezone=Asia/Shanghai` an ein `GET` an oder senden Sie `{"timezone": "Asia/Shanghai"}` als Body eines `POST`, dann werden `uptimeDailyAggregate` und `monitorGroupUptimeDailyAggregate` in die Tage dieser Zone geschnitten, so wie die Statusseite es für jeden Besucher anfragt. Eine Zone, die der Server nicht kennt, ist UTC, und beide sagen in ihrem `timezone`, in welcher Zone sie geschnitten wurden. Auf einer Seite mit [Servicezeiten](/docs/status-pages/resources-and-groups#verfügbarkeitsprozente-und-verlaufsdiagramme) sind es immer die Tage in der Zeitzone der Servicezeiten.
 
 `monitorStatusTimelines` enthält die Statuswechsel der Monitore der Seite im Zeitraum der Verfügbarkeitsbalken, die neuesten zuerst, höchstens 10.000: auf einer Seite, deren Monitore flattern, den größten Teil der Antwort. Die Statusseite zeichnet nichts daraus und fragt die Übersicht ohne sie an, und das können Sie auch: Hängen Sie `?monitorStatusTimelines=false` an ein `GET` an oder senden Sie `{"monitorStatusTimelines": false}` als Body eines `POST`. Die Balken und Verfügbarkeitsprozente werden aus `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate` und `monitorGroupMergedDowntime` gelesen, die der Server aus jedem Statuswechsel misst.
 
@@ -145,14 +145,14 @@ Der Gesamtstatus ist der schlechteste aktuelle Status der Monitore und Monitorgr
 | Schlüssel | Was er enthält |
 | --- | ------------- |
 | `overallStatus` | Den Gesamtstatus der Seite, einen Monitorstatus wie oben. Eine Seite, auf der nichts steht, erhält den Status des Projekts mit der niedrigsten Priorität, und eine Seite, deren Ressourcen alle **Nicht überwacht** sind, erhält `null`. |
-| `statusPage` | Die öffentlichen Einstellungen der Seite: Titel, Beschreibung, Branding und was sie zeigt. |
+| `statusPage` | Die öffentlichen Einstellungen der Seite: Titel, Beschreibung, Branding und was sie zeigt. Auf einer Seite mit [Servicezeiten](/docs/status-pages/resources-and-groups#verfügbarkeitsprozente-und-verlaufsdiagramme) auch `serviceHours` und `serviceHoursTimezone` sowie `serviceHoursExceptHolidays`, wenn Feiertage ausgenommen sind. |
 | `statusPageResources` | Jede Ressource: ihren Anzeigenamen, ihre Beschreibung, Gruppe, ihren Monitor oder ihre Monitorgruppe und ihre Anzeigeoptionen. |
 | `resourceGroups` | Die Gruppen, mit `parentStatusPageGroupId` für verschachtelte Gruppen. |
 | `monitorStatuses` | Jeden Monitorstatus des Projekts, von der niedrigsten Priorität bis zur höchsten. |
 | `monitorGroupCurrentStatuses`, `monitorsInGroup` | Den aktuellen Status jeder Monitorgruppe auf der Seite und die Monitore darin. |
 | `notMonitoredResourceIds` | Die IDs der Ressourcen, die die Seite als **Nicht überwacht** zeigt: ein Monitor mit ausgeschalteter Überwachung oder eine Monitorgruppe, deren Monitore sie alle ausgeschaltet haben. Die Liste enthält auch die Ressourcen in `notMonitoredYetResourceIds`. Sie entscheiden keinen Status, und eine solche Gruppe hat keinen Eintrag in `monitorGroupCurrentStatuses`. |
 | `notMonitoredYetResourceIds` | Die IDs der Ressourcen, die die Seite als **Noch nicht überwacht** zeigt: ein Monitor, den noch nichts geprüft hat und der noch im betriebsbereiten Status ist, in dem jeder Monitor beginnt, oder eine Monitorgruppe, von deren Monitoren noch keiner geprüft wurde. |
-| `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | Woraus die Verfügbarkeitsbalken gezeichnet werden, und die Balkenfarbregeln der Seite. |
+| `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | Woraus die Verfügbarkeitsbalken gezeichnet werden, und die Balkenfarbregeln der Seite. Auf einer Seite mit Servicezeiten sagt jeder Tag in `serviceSeconds`, wie viele seiner Sekunden sie abdecken: `0` an einem geschlossenen Tag. |
 | `monitorStatusTimelines` | Die Statuswechsel der Monitore der Seite im Zeitraum der Verfügbarkeitsbalken, die neuesten zuerst, höchstens 10.000. Fehlen, wenn Sie die Übersicht ohne sie anfragen. |
 | `activeIncidents`, `incidentPublicNotes`, `incidentStateTimelines`, `incidentStates` | Die nicht behobenen Vorfälle, die die Seite zeigt, ihre öffentlichen Notizen und Statuswechsel sowie die Vorfallstatus des Projekts. |
 | `timelineIncidents` | Die Vorfälle im Zeitfenster der Verfügbarkeitsbalken, behobene eingeschlossen, für die Tooltips der Balken. |
@@ -353,7 +353,7 @@ Die Antwort:
 | `currentStatus` | `null`, wenn die Ressource oder Gruppe ihren aktuellen Status nicht zeigt. |
 | `isMonitored` | `false`, wenn die Seite die Ressource als **Nicht überwacht** zeigt, und bei einer Gruppe, wenn das für jede Ressource darunter gilt. Ihr `currentStatus` ist dann `null`. |
 
-Zeit zählt als Ausfallzeit, wenn ihr Monitorstatus einer der Status unter **Zählt als Ausfallzeit** der Seite ist.
+Zeit zählt als Ausfallzeit, wenn ihr Monitorstatus einer der Status unter **Zählt als Ausfallzeit** der Seite ist. Auf einer Seite mit Servicezeiten zählt nur die Zeit darin, und die Antwort nennt sie mit denselben Schlüsseln wie `statusPage` in der Übersicht.
 
 ## Vorfälle, Episoden, Wartung und Ankündigungen
 
@@ -420,10 +420,10 @@ Ein Fehler antwortet mit einem Statuscode und einem JSON-Inhalt, der den Grund n
 | ------ | ---- |
 | `400` | Die Anfrage fragt nach etwas, das die Seite nicht zeigt, etwa einer ausgeschalteten Liste, der Verfügbarkeitszeitraum ist länger als 90 Tage oder endet, bevor er beginnt, oder der `ApiKey`-Header ist ungültig, abgelaufen oder deaktiviert. |
 | `401` | Die Seite ist privat, und die Anfrage hat weder eine angemeldete Sitzung noch das Passwort oder einen `ApiKey`-Header dafür. Auch eine gültig geformte ID, zu der es keine Statusseite gibt, wird mit `401` beantwortet. |
-| `402` | The `ApiKey` header belongs to a project whose plan does not include API keys. |
+| `402` | Der `ApiKey`-Header gehört zu einem Projekt, dessen Tarif keine API-Schlüssel enthält. |
 | `403` | Die IP-Freigabeliste der Seite enthält die Adresse des Aufrufers nicht. |
 | `404` | Die ID ist nicht gültig geformt, keine verifizierte eigene Domain passt, die Seite ist archiviert, oder der `ApiKey`-Header gehört zu einem anderen Projekt. Auch eine Episode, von der kein Vorfall auf der Seite ist, wird mit `404` beantwortet. |
-| `422` | The `ApiKey` header belongs to the page's project, but does not have permission to read this status page (or is excluded by label-scoped permissions or a block rule). |
+| `422` | Der `ApiKey`-Header gehört zum Projekt der Seite, hat aber keine Berechtigung, diese Statusseite zu lesen (oder ist durch auf Labels beschränkte Berechtigungen oder eine Sperrregel ausgeschlossen). |
 
 ## Andere Wege, eine Statusseite zu lesen
 

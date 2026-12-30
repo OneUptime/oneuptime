@@ -47,7 +47,7 @@ Vad som skiljer:
 - **En image för alla resurser.** `oneuptime/resource-ai-agent` betjänar alla tretton sorters resurser, och `ONEUPTIME_AI_AGENT_RESOURCE_TYPE` anger vilken en agent betjänar. Den körs bredvid resursens collector som ytterligare en container, eller i molnkontot som den betjänar, inte från ett Helm-chart.
 - **Skrivåtkomst är en miljövariabel.** Först `ONEUPTIME_AI_ALLOW_WRITES=true` på agenten låter den tillämpa åtgärder över huvud taget, och `ONEUPTIME_AI_WRITE_TARGETS` begränsar vilka containrar, tjänster, VM:ar, OSD:er, sessioner eller units de får röra. I ett kluster sköter chartets RBAC och `aiAgent.remediation.namespaces` det.
 
-Precis som Kubernetes-AI-agenten är en resurs-AI-agent inte en Runner. Den visas aldrig under Runbooks → Runbook-agenter, och den används aldrig som Bash- eller SSH-värd för runbooks.
+Precis som Kubernetes-AI-agenten är en resurs-AI-agent inte en Runner. Den visas aldrig under Runbooks → Runners, och den används aldrig som Bash- eller SSH-värd för runbooks.
 
 ## Resurser som stöds
 

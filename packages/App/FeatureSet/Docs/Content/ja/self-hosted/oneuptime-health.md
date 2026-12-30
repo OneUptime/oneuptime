@@ -864,7 +864,7 @@ kubectl logs deploy/my-oneuptime-probe-one -c browser-runner --tail=200
 チャートは各プローブの Pod で `browser-runner` を動かします。Pod にこのコンテナーがない場合、Helm の values で `probes.<name>.browserRunner.enabled` が `false` になっています。`true` に設定してから `helm upgrade` を実行します。自分で動かしているプローブには、それ専用のものが必要です。[合成モニターを実行する](/docs/probe/custom-probe#合成モニターを実行する) を参照してください。
 :::
 
-A probe older than 18.8 runs the browsers itself. Update it, or give it Chromium and at least 512 MiB of `/dev/shm`.
+18.8 より古いプローブは、自分でブラウザーを実行します。プローブを更新するか、Chromium と 512 MiB 以上の `/dev/shm` を用意してください。
 
 ### プローブレプリカのヘルス
 
@@ -919,7 +919,7 @@ timedatectl status
 プローブのポッドはそのノードの時計を使います。プローブの時計をアプリの時計と比べます:
 
 ```bash
-kubectl exec deploy/my-oneuptime-probe-one -- date -u
+kubectl exec deploy/my-oneuptime-probe-one -- oneuptime in-container date
 kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 ```
 
@@ -1364,7 +1364,7 @@ OneUptime は自身を内側から確認するため、再起動を繰り返す�
 
 ### ホストまたはクラスターから見たもの
 
-各検出結果は、doctor が見つけたものとその直し方を示します。それぞれを詳しく見るには doctor を実行します:
+各検出結果は、doctor が見つけたものとその直し方を示します。doctor が何も確認できなかったときは、それ自体が検出結果になり、理由と必要なものを示します。それぞれを詳しく見るには doctor を実行します:
 
 :::tabs
 @tab Docker Compose
@@ -1404,6 +1404,8 @@ CronJob の直近の実行を確認し、そのログを読みます:
 kubectl get cronjob,jobs -l app.kubernetes.io/component=doctor
 kubectl logs job/<job>
 ```
+
+失敗した Job は、その理由をログに書きます。OneUptime のインストール中やアップグレード中に、まだ準備ができていないと分かった実行はエラーなしで終わり、次の実行がもう一度確認します。Kubernetes は、失敗した Job を終了から 1 日後に削除します。
 
 止めるには、Helm の values で `doctor.schedule.enabled` を `false` に設定して `helm upgrade` を実行します。OneUptime のヘルスは、最後のレポートから 7 日後に、そのレポートを待つのをやめます。
 :::

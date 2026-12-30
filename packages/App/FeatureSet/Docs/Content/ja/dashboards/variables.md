@@ -105,7 +105,7 @@ Custom List は、カンマ区切りで入力した値を提示します。Text 
 
 ページのリンクは各変数の選択を `?var-<name>=<value>` の形で持ち、複数の値はカンマで区切られます。そのため、コピーしたリンクは明示的な **すべて** も含めて同じ選択で開きます。次のようなリンクは payments サービスで開きます。
 
-```text title="A dashboard link with a variable"
+```text title="変数付きのダッシュボードのリンク"
 https://oneuptime.com/dashboard/<project-id>/dashboards/<dashboard-id>?var-service=payments
 ```
 

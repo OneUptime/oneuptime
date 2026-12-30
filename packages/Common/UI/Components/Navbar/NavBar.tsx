@@ -25,6 +25,7 @@ import Button, { ButtonStyleType } from "../Button/Button";
 import Navigation from "../../Utils/Navigation";
 import useComponentOutsideClick from "../../Types/UseComponentOutsideClick";
 import useTranslateValue from "../../Utils/Translation";
+import useIsBelowWidth from "../../Utils/UseIsBelowWidth";
 import Icon, { ThickProp } from "../Icon/Icon";
 
 /*
@@ -318,7 +319,8 @@ const Navbar: FunctionComponent<ComponentProps> = (
    * says after it (WAI-ARIA's landmark naming).
    */
   const mainMenuName: string = translateString("Main menu") || "Main menu";
-  const [isMobile, setIsMobile] = useState<boolean>(false);
+  // Known as the page is first drawn: a phone's has its bar at once.
+  const isMobile: boolean = useIsBelowWidth(PHONE_MENU_BELOW_WIDTH_IN_PX);
   const [isMobileMenuVisible, setIsMobileMenuVisible] =
     useState<boolean>(false);
   const [isMoreMenuVisible, setIsMoreMenuVisible] = useState<boolean>(false);
@@ -396,20 +398,6 @@ const Navbar: FunctionComponent<ComponentProps> = (
       onMenuOpenRef.current?.();
     }
   }, [isMobileMenuOpen]);
-
-  // Check if we're on mobile
-  useEffect(() => {
-    const checkMobile: () => void = (): void => {
-      setIsMobile(window.innerWidth < PHONE_MENU_BELOW_WIDTH_IN_PX);
-    };
-
-    checkMobile();
-    window.addEventListener("resize", checkMobile);
-
-    return () => {
-      return window.removeEventListener("resize", checkMobile);
-    };
-  }, []);
 
   /*
    * The mobile menu is absolutely positioned inside a `sticky top-0` header, so

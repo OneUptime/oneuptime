@@ -40,17 +40,17 @@ export interface ComponentProps {
 }
 
 // The sentence, and the ways it links to: exactly the ones it holds.
-function getSentence(props: ComponentProps): {
+function getSentence(source: Omit<ComponentProps, "vcenterId">): {
   template: string;
   ways: Array<"upgrade" | "probe">;
 } {
-  if (props.isProbe) {
+  if (source.isProbe) {
     return {
-      template: props.isUpToDate ? VSPHERE_CLIENT : UPGRADE_PROBE,
+      template: source.isUpToDate ? VSPHERE_CLIENT : UPGRADE_PROBE,
       ways: [],
     };
   }
-  return props.isToldToAgent && !props.isUpToDate
+  return source.isToldToAgent && !source.isUpToDate
     ? { template: UPGRADE_AGENT_OR_PROBE, ways: ["upgrade", "probe"] }
     : { template: PROBE, ways: ["probe"] };
 }
@@ -61,7 +61,11 @@ const VMwareWaysToSeeProblems: FunctionComponent<ComponentProps> = (
   const translator: Translator = useTranslator();
   const routes: VMwarePartRoutes = getVMwarePartRoutes(props.vcenterId);
   const sentence: { template: string; ways: Array<"upgrade" | "probe"> } =
-    getSentence(props);
+    getSentence({
+      isProbe: props.isProbe,
+      isUpToDate: props.isUpToDate,
+      isToldToAgent: props.isToldToAgent,
+    });
 
   const tx: (text: string) => string = (text: string): string => {
     return translator.translateText(text) || text;

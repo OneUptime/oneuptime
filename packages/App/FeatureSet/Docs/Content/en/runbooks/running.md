@@ -143,8 +143,8 @@ The message reads, for example, "This Bash step has no Runner. Bash steps run on
 The message starts "This step names variables it cannot use, so it was not run:" and says, for each variable, what is wrong and where to fix it: there is no variable of that name, the secret has no value, or the step's Runner may not use it. Create the variable or correct its name in the step, or let the Runner use the secret, then run the runbook again. See [Runbook Variables](/docs/runbooks/variables).
 :::
 
-:::details A step failed because no runbook agent picked it up
-The message reads "No runbook agent picked up this step before the wait window expired." The step's Runner did not claim the job within its claim timeout. Check on **Runbooks → Runners** that the Runner is **Connected** and that **Runs Runbooks** is on. See [Runbook Agents](/docs/runbooks/agents#troubleshooting). A step on a global Runner reads "No global Runner picked up this step before the wait window expired." instead: run the runbook again, raise the step's claim timeout, or pick one of your own Runners.
+:::details A step failed because no Runner picked it up
+The message reads "No Runner picked up this step before the wait window expired." The step's Runner did not claim the job within its claim timeout. Check on **Runbooks → Runners** that the Runner is **Connected** and that **Runs Runbooks** is on. See [Runners](/docs/runbooks/agents#troubleshooting). A step on a global Runner reads "No global Runner picked up this step before the wait window expired." instead: run the runbook again, raise the step's claim timeout, or pick one of your own Runners.
 :::
 
 :::details The run has been waiting for hours
@@ -160,5 +160,5 @@ The OneUptime Worker running the step restarted or stopped responding, and the r
 :::cards
 - [Authoring a Runbook](/docs/runbooks/authoring): Add Manual steps and approvals where a person should decide.
 - [Runbook Rules](/docs/runbooks/rules): Start runs automatically on new incidents.
-- [Runbook Agents](/docs/runbooks/agents): Keep the Runners your steps need online.
+- [Runners](/docs/runbooks/agents): Keep the Runners your steps need online.
 :::

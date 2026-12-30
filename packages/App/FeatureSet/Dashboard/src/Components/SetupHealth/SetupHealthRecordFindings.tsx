@@ -2,7 +2,7 @@ import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import SetupHealthApi from "./SetupHealthApi";
 import {
-  DISMISS_CLASS_NAME,
+  FindingDismiss,
   FindingFix,
   FindingIcon,
   FindingSentence,
@@ -14,8 +14,6 @@ import {
   getSetupHealthFindingIcon,
 } from "./SetupHealthLook";
 import SetupHealthQuickFixButton from "./SetupHealthQuickFixButton";
-import { SETUP_HEALTH_WORDS_PAGE } from "./SetupHealthWords";
-import RecommendationDismissal from "Common/Models/DatabaseModels/RecommendationDismissal";
 import Route from "Common/Types/API/Route";
 import ObjectID from "Common/Types/ObjectID";
 import {
@@ -24,7 +22,6 @@ import {
   SetupHealthRecordKind,
 } from "Common/Types/SetupHealth/SetupHealth";
 import Link from "Common/UI/Components/Link/Link";
-import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
@@ -85,12 +82,6 @@ const SetupHealthRecordFindings: FunctionComponent<ComponentProps> = (
   );
   const requestRef: React.MutableRefObject<number> = useRef<number>(0);
   const recordId: string = props.recordId.toString();
-
-  // As the dismissals' table allows; not offered while permissions load.
-  const canDismiss: boolean = PermissionGate.check(
-    new RecommendationDismissal(),
-    ModelAction.Create,
-  ).isAllowed;
 
   /*
    * The record's findings; worked out again (`refresh`) after a fix made
@@ -170,20 +161,10 @@ const SetupHealthRecordFindings: FunctionComponent<ComponentProps> = (
                   }}
                 />
                 <FindingFix finding={finding} />
-                {canDismiss ? (
-                  <button
-                    type="button"
-                    className={DISMISS_CLASS_NAME}
-                    data-testid="setup-health-dismiss"
-                    onClick={() => {
-                      setDismissTarget(finding);
-                    }}
-                  >
-                    {translator.translateText(SETUP_HEALTH_WORDS_PAGE.dismiss)}
-                  </button>
-                ) : (
-                  <></>
-                )}
+                <FindingDismiss
+                  finding={finding}
+                  onDismiss={setDismissTarget}
+                />
                 <Link
                   to={getSetupHealthPageRoute()}
                   className="ms-auto rounded text-sm text-gray-500 hover:text-gray-900 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"

@@ -27,7 +27,9 @@
  * "Målinger" (#8691). Russian and Traditional Chinese named the runbook
  * Runner three ways, two of them with the runbook word they dropped
  * (агент сценария, 操作手冊代理程式), where 200 of their strings say
- * "Runner" (#8706).
+ * "Runner" (#8706). Twelve more languages still said "runbook agent", the
+ * Runner's name before release 12, in the menu and on the page it opens,
+ * French nearly everywhere (#22161).
  * Norwegian called two-factor authentication "totrinnsbekreftelse" on
  * the docs page that turns it on, and "totrinnsautentisering" in three
  * Dashboard strings, where the Dashboard's page and 12 strings say
@@ -113,6 +115,68 @@ const INGESTION_KEY: RegExp = /\bingestion[ -]keys?\b/i;
 
 // A Runner's English that names another agent, AWS's App Runner or the migrations' runner.
 const NOT_THE_RUNNER: RegExp = /\bagent|app runner|proxy|migration/i;
+
+/*
+ * THE RUNNER'S OLD NAME, "RUNBOOK AGENT", IN EACH LANGUAGE (#22161).
+ *
+ * Release 12 renamed the Runbook Agent to Runner, and every sentence written
+ * since says "Runner" in every language, in the form its sentence gives it:
+ * Runnere, Runnern, Runner-ы, Runner를. The older sentences kept the old
+ * name, so a German reader opened "Runbook-Agents" in the menu and picked a
+ * "Runner" in a step. No text of any app says it now, whatever its English
+ * says (RunnersLiveUnderRunbooks). Arabic is not here: it translates the
+ * Runner (المشغّل) and has no other name for it.
+ */
+export const RUNNER_OLD_NAMES: Readonly<Record<string, RegExp>> = {
+  da: /runbook[- ]?agent/i,
+  de: /runbook[- ]?agent/i,
+  es: /agentes? de (?:los )?runbooks?/i,
+  fa: /عامل(?:‌?های?)? رانبوک/,
+  fr: /agents? (?:de |des )?runbooks?/i,
+  hi: /(?:runbook|रनबुक) एजेंट/i,
+  it: /agent[ei] (?:di |dei )?runbook/i,
+  ja: /(?:runbook|ランブック) ?エージェント/i,
+  ko: /(?:runbook|런북) ?에이전트/i,
+  nl: /runbook[- ]?agent/i,
+  no: /runbook[- ]?agent/i,
+  pt: /agentes? (?:de|dos?) runbooks?/i,
+  // Not "агентные сценарии", a coding assistant's agent workflows.
+  ru: /агент(?:а|у|ом|е|ы|ов|ам|ами|ах)? (?:runbook|ранбук|сборник|сценари)/i,
+  sv: /runbook[- ]?agent/i,
+  "zh-CN": /(?:runbook|运行手册) ?代理/i,
+  "zh-TW": /(?:runbook|運行手冊|操作手冊) ?代理/i,
+};
+
+// "Runner" in a language's own letters, which its docs keep for a workflow's or a CI's runner.
+const RUNNER_IN_OWN_LETTERS: Readonly<Record<string, RegExp>> = {
+  fa: /اجراکننده/,
+  hi: /रनर/,
+  ja: /ランナー/,
+  ko: /러너/,
+  "zh-CN": /运行器/,
+};
+
+// The Runner's rule in each language that has no wider one below (Russian, Traditional Chinese).
+const RUNNER_RULES: ReadonlyArray<SentenceRule> = Object.keys(RUNNER_OLD_NAMES)
+  .filter((language: string): boolean => {
+    return !["ru", "zh-TW"].includes(language);
+  })
+  .map((language: string): SentenceRule => {
+    const oldName: RegExp = RUNNER_OLD_NAMES[language]!;
+    const ownLetters: RegExp | undefined = RUNNER_IN_OWN_LETTERS[language];
+
+    return {
+      language,
+      thing: "Runners",
+      english: /\brunners?\b/i,
+      except: NOT_THE_RUNNER,
+      word: /Runner/,
+      dropped: ownLetters
+        ? new RegExp(`${oldName.source}|${ownLetters.source}`, "i")
+        : oldName,
+      docsEnglish: /\bRunners?\b/,
+    };
+  });
 
 export const ONE_WORD_RULES: ReadonlyArray<SentenceRule> = [
   {
@@ -400,6 +464,8 @@ export const ONE_WORD_RULES: ReadonlyArray<SentenceRule> = [
     dropped: /(?<!AI )代理|執行器/,
     docsEnglish: /\bRunners?\b/,
   },
+  // The other languages' Runner, whose old name was "runbook agent" (#22161).
+  ...RUNNER_RULES,
   /*
    * A node or a host that stopped reporting is Offline, and a cluster or an
    * agent whose connection dropped is Disconnected: two states the Proxmox

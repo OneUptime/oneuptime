@@ -1,5 +1,6 @@
 import OneUptimeDate from "../../../Types/Date";
 import Color from "../../../Types/Color";
+import { formatReaderFigure } from "../../../Types/DateLanguage";
 import UptimeHistoryLabels, {
   DefaultUptimeHistoryLabels,
 } from "../../../Types/Monitor/UptimeHistoryLabels";
@@ -35,6 +36,27 @@ const PauseIcon: FunctionComponent<{ size: number; color: string }> = (props: {
       <circle cx="12" cy="12" r="10" />
       <line x1="10" y1="9" x2="10" y2="15" />
       <line x1="14" y1="9" x2="14" y2="15" />
+    </svg>
+  );
+};
+
+// A clock for a day outside service hours, drawn the way the pause is.
+const ClockIcon: FunctionComponent = (): ReactElement => {
+  return (
+    <svg
+      aria-hidden="true"
+      width="18"
+      height="18"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="var(--ou-text-subtle, #9ca3af)"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      style={{ margin: "0 auto 6px" }}
+    >
+      <circle cx="12" cy="12" r="10" />
+      <polyline points="12 7 12 12 15.5 14" />
     </svg>
   );
 };
@@ -102,6 +124,12 @@ export interface ComponentProps {
    */
   pausedSeconds?: number | undefined;
   pausedBy?: MonitorPausedBy | null | undefined;
+  /*
+   * Whether the day has no service hours in it, on a page measured during
+   * them (#1599): a closed day, which says so in place of "No monitoring
+   * data".
+   */
+  isOutsideServiceHours?: boolean | undefined;
   /* Defaults to English. The status page passes translated strings. */
   labels?: UptimeHistoryLabels | undefined;
 }
@@ -132,6 +160,46 @@ const LeftOutLine: FunctionComponent<{
         {props.text}
       </span>
     </div>
+  );
+};
+
+// A percent sign with the space its language sets before it: "%", " %", "٪".
+const PERCENT_SIGN: RegExp = /\s*[%\u066a]/;
+
+/*
+ * A day's uptime as its reader writes it, the sign smaller than the figure:
+ * "99.95%", "99,95 %", "۹۹٫۹۵٪". One text rather than two boxes side by
+ * side, so that a page read from the right keeps the sign on the side of the
+ * figure where its language writes it.
+ */
+const UptimeFigure: FunctionComponent<{
+  percent: number;
+  color: string;
+}> = (props: { percent: number; color: string }): ReactElement => {
+  const figure: string = formatReaderFigure(Math.min(props.percent, 100), {
+    decimals: props.percent >= 100 ? 0 : 2,
+    isPercent: true,
+  });
+  const signAt: number = figure.search(PERCENT_SIGN);
+
+  return (
+    <span
+      data-testid="uptime-day-figure"
+      {...getStatusTextProps(props.color, {
+        fontSize: "14px",
+        fontWeight: 600,
+        fontVariantNumeric: "tabular-nums",
+        lineHeight: 1,
+        letterSpacing: "-0.03em",
+      })}
+    >
+      {figure.slice(0, signAt)}
+      <span
+        style={{ fontSize: "11px", marginInlineStart: "1px", opacity: 0.7 }}
+      >
+        {figure.slice(signAt)}
+      </span>
+    </span>
   );
 };
 
@@ -191,6 +259,12 @@ const UptimeDaySummary: FunctionComponent<ComponentProps> = (
     hasEvents: props.hasEvents,
     monitoringOffSeconds: monitoringOffSeconds,
   });
+
+  // Nothing of the day counts: it has no service hours in it.
+  const isClosedDay: boolean =
+    !props.hasEvents &&
+    !isMonitoringOffDay &&
+    Boolean(props.isOutsideServiceHours);
 
   // Checked for part of the day: the uptime is of that part.
   const isMonitoringOffForPart: boolean =
@@ -282,31 +356,7 @@ const UptimeDaySummary: FunctionComponent<ComponentProps> = (
             >
               {labels.uptime}
             </span>
-            <div style={{ display: "flex", alignItems: "baseline" }}>
-              <span
-                {...getStatusTextProps(uptimeColor, {
-                  fontSize: "14px",
-                  fontWeight: 600,
-                  fontVariantNumeric: "tabular-nums",
-                  lineHeight: 1,
-                  letterSpacing: "-0.03em",
-                })}
-              >
-                {props.uptimePercent >= 100
-                  ? "100"
-                  : props.uptimePercent.toFixed(2)}
-              </span>
-              <span
-                {...getStatusTextProps(uptimeColor, {
-                  fontSize: "11px",
-                  fontWeight: 600,
-                  marginInlineStart: "1px",
-                  opacity: 0.7,
-                })}
-              >
-                %
-              </span>
-            </div>
+            <UptimeFigure percent={props.uptimePercent} color={uptimeColor} />
           </div>
           {/* Segmented bar */}
           {totalSeconds > 0 && sortedDurations.length > 1 ? (
@@ -412,8 +462,19 @@ const UptimeDaySummary: FunctionComponent<ComponentProps> = (
         </div>
       )}
 
+      {/* ── Outside service hours (issue #1599) ── */}
+      {isClosedDay && (
+        <div
+          data-testid="uptime-day-outside-service-hours"
+          style={NO_READING_BLOCK_STYLE}
+        >
+          <ClockIcon />
+          <div style={NO_READING_TEXT_STYLE}>{labels.outsideServiceHours}</div>
+        </div>
+      )}
+
       {/* ── No data ── */}
-      {!props.hasEvents && !isMonitoringOffDay && (
+      {!props.hasEvents && !isMonitoringOffDay && !isClosedDay && (
         <div data-testid="uptime-day-no-data" style={NO_READING_BLOCK_STYLE}>
           <svg
             width="18"

@@ -152,6 +152,11 @@ export const TOOL_IMPORT_KIND_DESCRIPTIONS: Record<
   ),
 };
 
+// The same of people, on a server that adds them without an invitation (#14611).
+export const TOOL_IMPORT_PEOPLE_JOIN_DESCRIPTION: string = translationKey(
+  "Matched by email address. Anyone who is not in this project yet joins it at once.",
+);
+
 // What each monitor type an import creates is called.
 export const TOOL_IMPORT_MONITOR_TYPE_LABELS: Partial<
   Record<MonitorType, string>

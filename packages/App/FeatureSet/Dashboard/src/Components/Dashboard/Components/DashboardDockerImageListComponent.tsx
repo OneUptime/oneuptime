@@ -34,6 +34,8 @@ import ProjectUtil from "Common/UI/Utils/Project";
 import DashboardModelQueryInterpolation, {
   AttributeToColumnMap,
 } from "Common/Utils/Dashboard/ModelQueryVariableInterpolation";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import useTranslator from "Common/UI/Utils/UseTranslator";
 import { getUnnamedText } from "./DashboardWidgetFallbackWords";
 
 const ATTRIBUTE_TO_COLUMN: AttributeToColumnMap = {
@@ -56,6 +58,7 @@ const DashboardDockerImageListComponentElement: FunctionComponent<
   const [images, setImages] = useState<Array<DockerResource>>([]);
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const translator: Translator = useTranslator();
   const widgetSort: DashboardListWidgetSort = useDashboardListWidgetSort(
     props,
     DashboardComponentType.DockerImageList,
@@ -170,7 +173,7 @@ const DashboardDockerImageListComponentElement: FunctionComponent<
   const honeycombTiles: Array<HoneycombTile> = images.map(
     (img: DockerResource): HoneycombTile => {
       const id: string = (img._id as string) || "";
-      const name: string = (img.name as string) || getUnnamedText();
+      const name: string = (img.name as string) || getUnnamedText(translator);
       const imageId: string | undefined = img.containerId as string;
       const hostName: string | undefined = img.dockerHost?.name as string;
 
@@ -191,7 +194,7 @@ const DashboardDockerImageListComponentElement: FunctionComponent<
 
   const rows: Array<ReactElement> = images.map((img: DockerResource) => {
     const id: string = (img._id as string) || "";
-    const name: string = (img.name as string) || getUnnamedText();
+    const name: string = (img.name as string) || getUnnamedText(translator);
     const imageId: string | undefined = img.containerId as string;
     const hostName: string | undefined = img.dockerHost?.name as string;
 

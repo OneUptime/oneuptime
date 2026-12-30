@@ -130,13 +130,13 @@ import ObjectID from "../../../Types/ObjectID";
 import Navigation from "../../../UI/Utils/Navigation";
 
 /*
- * Both episode headers used to be a bare legacy stepper: no number, title,
- * severity, privacy, duration or primary actions, and a 208px-margin page
- * loader while they fetched. They now render EventStatusPanel like the
- * incident header: Acknowledge, the next state and Resolve as real buttons,
- * the other forward states under the main button's chevron, context facts,
- * and a same-size skeleton while loading. These tests drive both real
- * components against a fake API.
+ * Both episode headers used to be a bare legacy stepper: no severity,
+ * privacy, duration or primary actions, and a 208px-margin page loader while
+ * they fetched. They now render EventStatusPanel like the incident header:
+ * Acknowledge, the next state and Resolve as real buttons, the other forward
+ * states under the main button's chevron, the strip of states with when the
+ * episode came into each, context facts, and a same-size skeleton while
+ * loading. These tests drive both real components against a fake API.
  */
 
 const PROJECT_ID: string = "22222222-2222-4222-8222-222222222222";
@@ -167,6 +167,13 @@ interface EpisodeSpec {
   withLastMemberAddedAt?: boolean | undefined;
   isPrivate?: boolean | undefined;
   currentStateId?: string | undefined;
+  // "Critical" in red unless a test says otherwise; null for none at all.
+  severity?:
+    | { name?: string | undefined; color?: string | undefined }
+    | null
+    | undefined;
+  // The column's default is false: a grouping rule opened it.
+  isManuallyCreated?: boolean | undefined;
 }
 
 interface EpisodeCase {
@@ -211,6 +218,27 @@ const buildCreator: BuildCreatorFunction = (): User => {
   return user;
 };
 
+// The severity's name and colour, each only when the test gives it one.
+function withSeverity<T extends IncidentSeverity | AlertSeverity>(
+  severity: T,
+  spec: EpisodeSpec,
+): T {
+  const { name, color } = spec.severity || {
+    name: "Critical",
+    color: "#ef4444",
+  };
+
+  if (name) {
+    severity.name = name;
+  }
+
+  if (color) {
+    severity.color = new Color(color);
+  }
+
+  return severity;
+}
+
 const INCIDENT_CASE: EpisodeCase = {
   noun: "incident",
   episodeModel: IncidentEpisode,
@@ -236,10 +264,13 @@ const INCIDENT_CASE: EpisodeCase = {
     episode.episodeNumberWithPrefix = "EP-7";
     episode.isPrivate = spec.isPrivate === true;
 
-    const severity: IncidentSeverity = new IncidentSeverity();
-    severity.name = "Critical";
-    severity.color = new Color("#ef4444");
-    episode.incidentSeverity = severity;
+    if (spec.severity !== null) {
+      episode.incidentSeverity = withSeverity(new IncidentSeverity(), spec);
+    }
+
+    if (spec.isManuallyCreated !== undefined) {
+      episode.isManuallyCreated = spec.isManuallyCreated;
+    }
 
     if (spec.withGroupingRule) {
       const rule: IncidentGroupingRule = new IncidentGroupingRule();
@@ -288,10 +319,13 @@ const ALERT_CASE: EpisodeCase = {
     episode.episodeNumberWithPrefix = "EP-7";
     episode.isPrivate = spec.isPrivate === true;
 
-    const severity: AlertSeverity = new AlertSeverity();
-    severity.name = "Critical";
-    severity.color = new Color("#ef4444");
-    episode.alertSeverity = severity;
+    if (spec.severity !== null) {
+      episode.alertSeverity = withSeverity(new AlertSeverity(), spec);
+    }
+
+    if (spec.isManuallyCreated !== undefined) {
+      episode.isManuallyCreated = spec.isManuallyCreated;
+    }
 
     if (spec.withGroupingRule) {
       const rule: AlertGroupingRule = new AlertGroupingRule();
@@ -509,7 +543,7 @@ const renderLoaded: RenderLoadedFunction = async (
     episodeCase.renderHeader({ onActionComplete, ...(props || {}) }),
   );
 
-  await screen.findByRole("heading", { level: 2 });
+  await screen.findByTestId("event-header");
 
   return { view, onActionComplete };
 };
@@ -536,37 +570,49 @@ const actionButtons: ActionButtonsFunction = (): Array<HTMLElement> => {
 
 type FactPairsFunction = () => Array<[string, string]>;
 
-/*
- * The facts the page and the episode name, after how long (the header's
- * first fact, read on its own by durationFact).
- */
+// The facts the page and the episode name.
 const factPairs: FactPairsFunction = (): Array<[string, string]> => {
-  return Array.from(screen.getByTestId("event-status-facts").children)
-    .filter((group: Element): boolean => {
-      return !group.querySelector("[data-testid='event-header-duration']");
-    })
-    .map((group: Element): [string, string] => {
+  return Array.from(screen.getByTestId("event-status-facts").children).map(
+    (group: Element): [string, string] => {
       return [
         group.querySelector("dt")?.textContent?.trim() || "",
         group.querySelector("dd")?.textContent?.trim() || "",
       ];
-    });
+    },
+  );
 };
 
-type DurationFactFunction = () => [string, string] | null;
+type HowLongFunction = () => HTMLElement;
 
-const durationFact: DurationFactFunction = (): [string, string] | null => {
-  const first: Element | null =
-    screen.getByTestId("event-status-facts").firstElementChild;
+// How long it has been going on, beside the severity.
+const howLong: HowLongFunction = (): HTMLElement => {
+  return screen.getByTestId("event-header-duration");
+};
 
-  if (!first?.querySelector("[data-testid='event-header-duration']")) {
-    return null;
-  }
+type StepOfFunction = (stateName: string) => HTMLElement;
 
-  return [
-    first.querySelector("dt")?.textContent?.trim() || "",
-    first.querySelector("dd")?.textContent?.trim() || "",
-  ];
+// A state on the strip: its name, when the episode came into it, and more.
+const stepOf: StepOfFunction = (stateName: string): HTMLElement => {
+  const name: HTMLElement | undefined = screen
+    .getAllByTestId("event-state-track-name")
+    .find((element: HTMLElement): boolean => {
+      return element.textContent === stateName;
+    });
+
+  return name!.closest("li") as HTMLElement;
+};
+
+// A number keeps to its unit: "30" and "minutes" have a no-break space between.
+const ANY_SPACES: RegExp = /\s+/g;
+
+type NotesOfFunction = (stateName: string) => Array<string>;
+
+const notesOf: NotesOfFunction = (stateName: string): Array<string> => {
+  return within(stepOf(stateName))
+    .queryAllByTestId("event-state-track-note")
+    .map((note: HTMLElement): string => {
+      return (note.textContent || "").replace(ANY_SPACES, " ");
+    });
 };
 
 type MenuChoicesFunction = () => Array<string>;
@@ -670,15 +716,14 @@ describe.each(CASES)("$noun episode header", (episodeCase: EpisodeCase) => {
     ).toBe(EPISODE_ID);
   });
 
-  test("shows the number, title, state, severity and private pill", async () => {
+  test("shows the state, the severity and the private pill, and leaves the number and the title to the page's heading", async () => {
     installFakeServer(episodeCase, { episode: { isPrivate: true } });
 
-    await renderLoaded(episodeCase);
+    const { view } = await renderLoaded(episodeCase);
 
-    expect(screen.getByTitle("Number")).toHaveTextContent("EP-7");
-    expect(
-      screen.getByRole("heading", { level: 2, name: "Checkout outage" }),
-    ).toBeInTheDocument();
+    expect(view.container).not.toHaveTextContent("EP-7");
+    expect(view.container).not.toHaveTextContent("Checkout outage");
+    expect(screen.queryByRole("heading")).toBeNull();
 
     const pills: Array<string> = screen
       .getAllByTestId("pill")
@@ -691,6 +736,58 @@ describe.each(CASES)("$noun episode header", (episodeCase: EpisodeCase) => {
     );
   });
 
+  /*
+   * Issue #3374: the severity is a nullable column, and the REST API makes
+   * an episode from a title alone. Drawn only when there is one: a missing
+   * one used to throw, and the whole page went with it.
+   */
+  test("an episode made without a severity is drawn without one, and everything else stands", async () => {
+    installFakeServer(episodeCase, {
+      stage: "acknowledged",
+      episode: { severity: null },
+    });
+
+    await renderLoaded(episodeCase);
+
+    expect(
+      screen.getAllByTestId("pill").map((pill: HTMLElement): string => {
+        return pill.textContent?.trim() || "";
+      }),
+    ).toEqual(["Acknowledged"]);
+    expect(howLong()).toHaveTextContent(/^Ongoing for/);
+    expect(stepOf("Acknowledged")).toHaveAttribute("aria-current", "step");
+    expect(actionButtons()[0]).toHaveTextContent("Mark as Investigating");
+  });
+
+  test("a severity with no name is Unknown, and one with no colour is drawn in black", async () => {
+    const severityPill: () => HTMLElement = (): HTMLElement => {
+      return screen.getAllByTestId("pill")[1]!;
+    };
+    const dotColor: () => string = (): string => {
+      return severityPill().querySelector<HTMLElement>(
+        '[data-testid="pill-dot"]',
+      )!.style.backgroundColor;
+    };
+
+    installFakeServer(episodeCase, {
+      episode: { severity: { color: "#ef4444" } },
+    });
+    const nameless: { view: ReturnType<typeof render> } =
+      await renderLoaded(episodeCase);
+
+    expect(severityPill()).toHaveTextContent("Unknown");
+    expect(dotColor()).toBe("rgb(239, 68, 68)");
+    nameless.view.unmount();
+
+    installFakeServer(episodeCase, {
+      episode: { severity: { name: "Critical" } },
+    });
+    await renderLoaded(episodeCase);
+
+    expect(severityPill()).toHaveTextContent("Critical");
+    expect(dotColor()).toBe("rgb(0, 0, 0)");
+  });
+
   test("leaves the private pill out for a visible episode", async () => {
     installFakeServer(episodeCase, { episode: { isPrivate: false } });
 
@@ -699,25 +796,27 @@ describe.each(CASES)("$noun episode header", (episodeCase: EpisodeCase) => {
     expect(screen.queryByText("Private")).toBeNull();
   });
 
-  test("says how long first: Ongoing for while it is open, Lasted once it is resolved", async () => {
+  test("says how long beside the severity: Ongoing for while it is open, Lasted once it is resolved", async () => {
     installFakeServer(episodeCase, { stage: "acknowledged" });
 
     const open: { view: ReturnType<typeof render> } =
       await renderLoaded(episodeCase);
 
-    expect(durationFact()?.[0]).toBe("Ongoing for");
-    expect(durationFact()?.[1]).not.toBe("");
+    expect(howLong()).toHaveTextContent(/^Ongoing for.*3 days/);
+    expect(screen.getByTestId("event-header-chips")).toContainElement(
+      howLong(),
+    );
     open.view.unmount();
 
     installFakeServer(episodeCase, { stage: "resolved" });
 
     await renderLoaded(episodeCase);
 
-    expect(durationFact()?.[0]).toBe("Lasted");
+    expect(howLong()).toHaveTextContent(/^Lasted.*2 hours/);
     expect(screen.queryByText("Ongoing for")).toBeNull();
   });
 
-  test("shows the grouping and when the last member joined; who opened it is the stat bar's", async () => {
+  test("shows the grouping and when the last member joined; who opened it stands under its first state", async () => {
     installFakeServer(episodeCase, {
       episode: {
         withGroupingRule: true,
@@ -736,12 +835,67 @@ describe.each(CASES)("$noun episode header", (episodeCase: EpisodeCase) => {
       OneUptimeDate.fromNow(new Date(Date.now() - 5 * MINUTE)),
     );
     expect(pairs).toHaveLength(2);
-    // Said once, under when it started, in the page's stat bar.
+    // Said once, under when it started, on the strip of states.
     expect(screen.queryByText("Created by")).toBeNull();
-    expect(screen.queryByText("Ada Lovelace")).toBeNull();
+    expect(screen.getAllByText("Ada Lovelace")).toHaveLength(1);
+    expect(stepOf("Created")).toHaveTextContent("Ada Lovelace");
     expect(
       screen.getByTestId("event-status-facts").querySelector("time"),
     ).toHaveAttribute("title");
+  });
+
+  /*
+   * An incident episode is declared and an alert episode created, and each
+   * says so. The strip starts with the episode's own start: its first row
+   * was written ten minutes later.
+   */
+  test("says under each state when it came into it, and how long after its start", async () => {
+    const startedAt: Date = new Date("2026-09-14T10:00:00.000Z");
+
+    installFakeServer(episodeCase, { stage: "investigating", startedAt });
+
+    await renderLoaded(episodeCase);
+
+    const after: (words: string) => string = (words: string): string => {
+      return `${words} after it was ${
+        episodeCase.noun === "incident" ? "declared" : "created"
+      }`;
+    };
+
+    expect(stepOf("Created").querySelector("time")).toHaveAttribute(
+      "datetime",
+      "2026-09-14T10:00:00.000Z",
+    );
+    expect(notesOf("Created")).toEqual([]);
+    expect(stepOf("Acknowledged").querySelector("time")).toHaveAttribute(
+      "datetime",
+      "2026-09-14T10:30:00.000Z",
+    );
+    expect(notesOf("Acknowledged")).toEqual([after("30 minutes")]);
+    expect(stepOf("Investigating")).toHaveAttribute("aria-current", "step");
+    expect(notesOf("Investigating")).toEqual([after("1 hour")]);
+    expect(stepOf("Resolved").querySelector("time")).toBeNull();
+    expect(notesOf("Resolved")).toEqual([]);
+  });
+
+  test("an episode a grouping rule opened says so under its first state; one made by hand by nobody on record says nothing", async () => {
+    installFakeServer(episodeCase, { episode: { isManuallyCreated: false } });
+
+    const byRule: { view: ReturnType<typeof render> } =
+      await renderLoaded(episodeCase);
+
+    expect(
+      within(stepOf("Created")).getByTestId("event-state-track-mover"),
+    ).toHaveTextContent("Automatically");
+    byRule.view.unmount();
+
+    installFakeServer(episodeCase, { episode: { isManuallyCreated: true } });
+
+    await renderLoaded(episodeCase);
+
+    expect(
+      within(stepOf("Created")).queryByTestId("event-state-track-mover"),
+    ).toBeNull();
   });
 
   test("falls back to a manual episode and skips the unknown", async () => {
@@ -981,12 +1135,11 @@ describe.each(CASES)("$noun episode header", (episodeCase: EpisodeCase) => {
   });
 
   /*
-   * The overview's stat bar says "Resolved in" for the time to the FIRST
-   * resolution. The header's pill runs to the CURRENT one. Under the same
-   * label, a reopened episode showed "Resolved in 3 hours" in the header and
-   * "Resolved in 10 minutes" right below it.
+   * How long it lasted runs to the CURRENT resolution. When it was first
+   * resolved is said as well, under Resolved, in words of its own: under one
+   * label the two read as "Resolved in 3 hours" and "Resolved in 10 minutes".
    */
-  test("a reopened and resolved-again episode says how long it lasted, not a second 'Resolved in'", async () => {
+  test("a reopened and resolved-again episode says how long it lasted, when it was reopened and how long it first took", async () => {
     const startedAt: Date = new Date("2026-09-14T10:00:00.000Z");
 
     installFakeServer(episodeCase, { stage: "resolved", startedAt });
@@ -1031,8 +1184,26 @@ describe.each(CASES)("$noun episode header", (episodeCase: EpisodeCase) => {
     expect(screen.getAllByTestId("pill")[0]).toHaveTextContent("Resolved");
     expect(view.container).toHaveTextContent("Lasted");
     // 10:00 -> the current resolution at 13:00.
-    expect(view.container).toHaveTextContent("3 hours");
+    expect(howLong()).toHaveTextContent(/^Lasted.*3 hours/);
     expect(view.container).not.toHaveTextContent("Resolved in");
+
+    // Opened at 10:00, whatever became of it since.
+    expect(stepOf("Created").querySelector("time")).toHaveAttribute(
+      "datetime",
+      "2026-09-14T10:00:00.000Z",
+    );
+    expect(notesOf("Created")).toEqual([
+      expect.stringMatching(/^Reopened .*11:00/),
+    ]);
+    expect(stepOf("Resolved").querySelector("time")).toHaveAttribute(
+      "datetime",
+      "2026-09-14T13:00:00.000Z",
+    );
+    expect(notesOf("Resolved")).toEqual([
+      `First reached 10 minutes after it was ${
+        episodeCase.noun === "incident" ? "declared" : "created"
+      }`,
+    ]);
   });
 
   test("Acknowledge transitions immediately in 1 click without opening a modal", async () => {
@@ -1234,20 +1405,20 @@ describe.each(CASES)("$noun episode header", (episodeCase: EpisodeCase) => {
 
     fireEvent.click(screen.getByTestId("refresh-button"));
 
-    expect(
-      await screen.findByRole("heading", { level: 2, name: "Checkout outage" }),
-    ).toBeInTheDocument();
+    expect(await screen.findByTestId("event-header")).toBeInTheDocument();
     expect(screen.queryByTestId("episode-header-error")).toBeNull();
   });
 
   test("a new refreshToken reloads in place", async () => {
-    installFakeServer(episodeCase, { episode: { title: "Before edit" } });
+    installFakeServer(episodeCase);
 
     const { view, onActionComplete } = await renderLoaded(episodeCase, {
       refreshToken: 0,
     });
 
-    installFakeServer(episodeCase, { episode: { title: "After edit" } });
+    expect(factPairs()).toEqual([["Grouping", "Manual episode"]]);
+
+    installFakeServer(episodeCase, { episode: { withGroupingRule: true } });
 
     view.rerender(
       episodeCase.renderHeader({ onActionComplete, refreshToken: 1 }),
@@ -1256,9 +1427,7 @@ describe.each(CASES)("$noun episode header", (episodeCase: EpisodeCase) => {
     // No skeleton flash while it reloads.
     expect(screen.queryByTestId("episode-header-skeleton")).toBeNull();
 
-    expect(
-      await screen.findByRole("heading", { level: 2, name: "After edit" }),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("Checkout 5xx")).toBeInTheDocument();
   });
 
   test("a failed refresh keeps the header and offers to try again", async () => {
@@ -1279,9 +1448,8 @@ describe.each(CASES)("$noun episode header", (episodeCase: EpisodeCase) => {
     expect(alert).toHaveTextContent(
       "Couldn't refresh this episode: Gateway timeout",
     );
-    expect(
-      screen.getByRole("heading", { level: 2, name: "Checkout outage" }),
-    ).toBeInTheDocument();
+    expect(screen.getByTestId("event-header")).toContainElement(alert);
+    expect(stepOf("Created")).toHaveAttribute("aria-current", "step");
 
     fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
 

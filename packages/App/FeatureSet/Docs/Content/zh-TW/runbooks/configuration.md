@@ -40,7 +40,7 @@ flowchart TB
 
 ## Runner 步驟如何分派
 
-JavaScript、Bash、SSH 和 kubectl 步驟 **絕不在 OneUptime Worker 上執行** 。它們會以工作的形式分派給特定的 [Runbook 代理程式](/docs/runbooks/agents)：一個您安裝在自己基礎架構中某台主機上的小型處理程序。 未選擇 Runner 的步驟會交給 [專案預設 Runner](/docs/runbooks/agents#專案預設-runner) （如果專案有）；否則 JavaScript 步驟會交給 OneUptime 為所有專案執行的 [全域 Runner](/docs/runbooks/agents#全域-runner)。
+JavaScript、Bash、SSH 和 kubectl 步驟 **絕不在 OneUptime Worker 上執行** 。它們會以工作的形式分派給特定的 [Runner](/docs/runbooks/agents)：一個您安裝在自己基礎架構中某台主機上的小型處理程序。 未選擇 Runner 的步驟會交給 [專案預設 Runner](/docs/runbooks/agents#專案預設-runner) （如果專案有）；否則 JavaScript 步驟會交給 OneUptime 為所有專案執行的 [全域 Runner](/docs/runbooks/agents#全域-runner)。
 
 分派模型：
 
@@ -125,7 +125,7 @@ Runbook 變數不在 `RunbookAdmin` 的範圍內，該角色只讀取變數，�
 ## 後續步驟
 
 :::cards
-- [Runbook 代理程式](/docs/runbooks/agents): 安裝、維運 Runner 並排解問題。
+- [Runner](/docs/runbooks/agents): 安裝、維運 Runner 並排解問題。
 - [Runbook 變數](/docs/runbooks/variables): 步驟使用的值和機密，以及接收它們的 Runner。
 - [使用者、團隊與權限](/docs/permissions/index): 角色、標籤和團隊如何決定誰能執行什麼。
 :::

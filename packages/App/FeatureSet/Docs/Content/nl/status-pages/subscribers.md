@@ -363,7 +363,7 @@ Elke abonneemelding heeft een eigen status, naast datgene waarover ze gaat. Voor
 | **Notifications Being Sent** | **Abonnees krijgen een melding** | De taak werkt de abonnees af. Het bericht zegt hoeveel er tot nu toe zijn verstuurd. |
 | **Verzonden meldingen** | **Abonnees een melding gestuurd** | Ze is verzonden. Zie hieronder wat dat betekent. |
 | **Mislukt** | **Melding mislukt** | Niet elke abonnee heeft haar gekregen, of de verzending is gestopt. Het bericht zegt wat er is verzonden en wat **Opnieuw proberen** doet. |
-| **Notifications skipped.** | **Abonnees geen melding gestuurd** | Er hoefde niets te worden verzonden, bijvoorbeeld omdat het incident verborgen is op statuspagina's. Het bericht zegt waarom. |
+| **Notifications skipped.** | **Abonnees geen melding gestuurd** | Er is niets verzonden, bijvoorbeeld omdat het incident verborgen is op statuspagina's, geen statuspagina het toont of geen abonnee overeenkwam. Het bericht zegt waarom. |
 
 ### Hoe een verzending wordt geteld
 
@@ -393,7 +393,7 @@ Voor een incident dat tot specifieke statuspagina's is beperkt, geldt de regel v
 
 ## E-mailrapporten
 
-Een statuspagina kan haar abonnees volgens een schema een rapport mailen: voor elke resource op de pagina de uptime, de downtime en de incidenten over een bepaalde periode. Een resource waarvoor in die tijd niets is gemeten, omdat nog niets hem had gecontroleerd of zijn bewaking uit stond, heeft in het rapport geen uptime en geen downtime: beide staan er als een streepje, met Nog niet bewaakt of Niet bewaakt onder zijn naam zoals op de statuspagina, en hij telt niet mee voor de gemiddelde uptime van zijn groep en van de pagina. Dat stelt u in op de kaart **E-mailrapporten** onder **Statuspagina's → uw pagina → Geavanceerd → Delen & rapporten** (op het tabblad **Rapporten**).
+Een statuspagina kan haar abonnees volgens een schema een rapport mailen: voor elke resource op de pagina de uptime, de downtime en de incidenten over een bepaalde periode. Een resource waarvoor in die tijd niets is gemeten, omdat nog niets hem had gecontroleerd of zijn bewaking uit stond, heeft in het rapport geen uptime en geen downtime: beide staan er als een streepje, met Nog niet bewaakt of Niet bewaakt onder zijn naam zoals op de statuspagina, en hij telt niet mee voor de gemiddelde uptime van zijn groep en van de pagina. Dat stelt u in op de kaart **E-mailrapporten** onder **Statuspagina's → uw pagina → Geavanceerd → Delen & rapporten** (op het tabblad **Rapporten**). Op een pagina met [servicetijden](/docs/status-pages/resources-and-groups#uptimepercentages-en-geschiedenisgrafieken) gaan de cijfers over die tijden, en dat staat in het rapport.
 
 - **E-mailrapporten versturen** zet rapporten aan en uit, en wordt opgeslagen zodra u het omzet. Er hoeft in geen van beide gevallen iets te worden ingevuld.
 - **De eerste keer dat rapporten worden aangezet**, krijgt de pagina een schema: een rapport op de 1e van elke maand om 09:00, vanaf de eerstvolgende 1e van de maand, elk over de hele voorgaande kalendermaand, dus het rapport van 1 november dekt oktober. 09:00 is in de tijdzone van het rapport, die UTC is tenzij u haar wijzigt.

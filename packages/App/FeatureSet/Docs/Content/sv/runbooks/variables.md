@@ -56,7 +56,7 @@ Om en variabel är en hemlighet kan inte ändras senare. Ta i stället bort den 
 
 ## Hemliga värden kan bara skrivas
 
-En hemlighets värde är krypterat i vila och API:t **returnerar det aldrig**: varken till instrumentpanelen, till ett arbetsflöde eller till en export. Listan visar **Hemlighet** där en vanlig variabel visar sitt värde, och dess kolumn **Runbook-agenter** visar vilka Runners som får varje hemlighet. För att ändra den klickar du på **Ersätt värde** på dess rad: det nya värdet krypteras, det gamla är borta för gott och stegen får det nya nästa gång de körs.
+En hemlighets värde är krypterat i vila och API:t **returnerar det aldrig**: varken till instrumentpanelen, till ett arbetsflöde eller till en export. Listan visar **Hemlighet** där en vanlig variabel visar sitt värde, och dess kolumn **Runners** visar vilka Runners som får varje hemlighet. För att ändra den klickar du på **Ersätt värde** på dess rad: det nya värdet krypteras, det gamla är borta för gott och stegen får det nya nästa gång de körs.
 
 När ett steg skriver ut en hemlighet som det har fått ersätter Runnern den med `[REDACTED]` innan utdata lämnar dess värd, och OneUptime gör det igen innan utdata lagras. En rad i en privat nyckel, eller token i en kubeconfig, döljs också. En hemlighet som är kortare än 4 tecken letas inte efter.
 
@@ -116,6 +116,6 @@ Runbook-autentiseringsuppgifter har sedan tagits bort, och ett steg som fortfara
 
 :::cards
 - [Skriv en runbook](/docs/runbooks/authoring): Skriv de SSH- och kubectl-steg som använder en variabel.
-- [Runbook-agenter](/docs/runbooks/agents): Installera den Runner som en hemlighet lämnas till.
+- [Runners](/docs/runbooks/agents): Installera den Runner som en hemlighet lämnas till.
 - [Runbook-konfiguration och säkerhet](/docs/runbooks/configuration): Behörigheter och härdning för hela runbook-stacken.
 :::

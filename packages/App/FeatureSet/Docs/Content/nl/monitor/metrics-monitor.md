@@ -154,8 +154,8 @@ Een nieuwe metrics-monitor die via de API of Terraform is aangemaakt, heeft alle
 
 | Criterium | Voorwaarde | Effect |
 | --- | --- | --- |
-| Check if … is offline | **Gelijk aan** `0` | Zet de monitor offline en meldt een incident, dat automatisch wordt opgelost |
-| Check if … is online | **Groter dan** `0` | Zet de monitor online |
+| Controleer of … offline is | **Gelijk aan** `0` | Zet de monitor offline en meldt een incident, dat automatisch wordt opgelost |
+| Controleer of … online is | **Groter dan** `0` | Zet de monitor online |
 
 > [!NOTE]
 > Het offline-criterium gaat af op een gerapporteerde waarde van 0, niet op stilte. Om gewaarschuwd te worden wanneer een metriek niet meer binnenkomt, zet u de **Als geen gegevens** ervan op **Trigger**.
@@ -247,7 +247,7 @@ Klik in **Te bewaken metriek** op **PromQL**. **Querybouwer** brengt u terug naa
 
 ### De expressie schrijven
 
-Typ haar, bijvoorbeeld `sum by (job) (rate(http_requests_total{status=~"5.."}[5m]))`, of begin bij **Een metriekenaam toevoegen**. De grafiek eronder tekent elke reeks over het tijdvenster en zegt wat er mis is met een expressie die niet draait.
+Typ haar, bijvoorbeeld `sum by (job) (rate(http_requests_total{status=~"5.."}[5m]))`, of begin bij **Een metriekenaam toevoegen**. De grafiek eronder tekent elke reeks over het tijdvenster en zegt wat er mis is met een expressie die niet draait, en [waarom een expressie niets vindt](/docs/telemetry/promql#wanneer-een-query-niets-vindt).
 
 ### De regel instellen
 

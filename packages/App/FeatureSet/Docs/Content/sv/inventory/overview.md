@@ -5,6 +5,7 @@ Inventariet är en enda lista över allt OneUptime vet om din miljö: tjänster,
 :::cards
 - [Så hamnar objekt i inventariet](#så-hamnar-objekt-i-inventariet): Upptäckta, speglade eller tillagda av dig.
 - [Hitta rätt](#hitta-rätt): Inventariets sidor och varje objekts egna sidor.
+- [Se alla agenter i en lista](#se-alla-agenter-i-en-lista): Vad som har slutat skicka data, vad som är föråldrat och hur du får veta det.
 - [Importera enheter från Esper](#importera-enheter-från-esper): Varje Android- och Apple-enhet som din Esper-tenant registrerar, alltid aktuell.
 - [Importera enheter från Microsoft Intune](#importera-enheter-från-microsoft-intune): Varje Windows-dator, Mac, iPhone, iPad och Android-enhet som Intune hanterar, alltid aktuell.
 - [Importera enheter från Workspace ONE UEM](#importera-enheter-från-workspace-one-uem): Varje telefon, surfplatta och dator som Workspace ONE hanterar, alltid aktuell.
@@ -19,10 +20,10 @@ OneUptime bevakar redan din miljö för att övervaka den, så katalogen byggs u
 
 ```mermaid title="Tre vägar in i en lista"
 flowchart TB
-    T["Din<br/>telemetri"] -->|"Discovered"| I["Inventarie: ett objekt<br/>per sak, med en<br/>stabil identitetsnyckel"]
+    T["Din<br/>telemetri"] -->|"Upptäckt"| I["Inventarie: ett objekt<br/>per sak, med en<br/>stabil identitetsnyckel"]
     R["OneUptimes<br/>pollare"] -->|"Speglat var<br/>15:e minut"| I
     Y["Saker utan<br/>telemetri"] -->|"Tillagt av dig"| I
-    I --> L["All Items, Topologi<br/>och objektsidorna"]
+    I --> L["Alla objekt, Topologi<br/>och objektsidorna"]
     I --> X["Anpassade fält,<br/>CSV-exporten och API:t"]
 ```
 
@@ -62,7 +63,7 @@ En relation som OneUptime har upptäckt tas bort när den inte har setts igen p�
 | --- | --- |
 | **Översikt** | Hur många objekt du har, vad de är, hur många som har tystnat och vad som lades till senast. |
 | **Alla objekt** | Alla objekt. Sök på namn, beskrivning eller identitetsnyckel, avgränsa listan efter typ, källa, status, var ett objekt finns eller anpassat fält, och lägg till ett objekt manuellt. |
-| **Flotta** | Varje ansluten agent, insamlare, anpassad sond, Runner samt moln-, säkerhets- eller dataanslutning i en vy, med hälsa, versionsstatus och snabb vägledning för uppgradering eller felsökning. |
+| **Flotta** | Varje agent, insamlare, anpassad sond, Runner och anslutning som du har satt upp, med status och version: [Se alla agenter i en lista](#se-alla-agenter-i-en-lista). |
 | **Hanterade enheter** | Dina MDM-anslutningar – Esper, Microsoft Intune, Workspace ONE UEM och SOTI MobiControl – och varje enhet som de importerar, med dess status, grupp, modell och operativsystem. |
 | **Topologi** | Hur objekten hänger ihop: tjänster, vad de anropar, och de värdar, poddar och enheter de körs på. |
 | **Tystnat** | De objekt som inget har hörts från på mer än ett dygn: upptäckta objekt som inte har skickat någon telemetri och enheter som har slutat checka in hos sin MDM. |
@@ -104,6 +105,35 @@ Samma uppgifter är kolumner i listan **Alla objekt**, dolda tills du slår på 
 ### Anslutningar
 
 Ett objekts sida **Anslutningar** listar dess grannar i båda riktningarna, grupperade i **Anrop**, **Anropad av**, **Körs på** och **Relaterat**. Varje grupp visar sin totalsumma (en grupp med fler än 100 000 anslutningar visar ”100 000+”), och **Visa mer** bläddrar igenom resten, så att ett upptaget kluster, en upptagen namnrymd eller nod visar varje anslutning i stället för bara de första. Sidan är inte begränsad till ett tidsintervall: den tar med relationer som har lagts till manuellt via API:t och grannar som har arkiverats. En granne som inte längre finns i inventariet visas med sin nyckel.
+
+## Se alla agenter i en lista
+
+**Flotta** visar allt du har installerat eller anslutit för att data ska nå OneUptime: agenter och insamlare, det en sond läser utan agent, anpassade sonder, Runners samt moln-, säkerhets- och dataanslutningar. Det som kräver åtgärd står först: det som har slutat skicka data och det som rapporterar ett fel. En server med två agenter, till exempel värdens insamlare och Docker-agenten, har en rad för var och en, eftersom var och en kan stanna för sig.
+
+- **Hitta en bland tusentals.** Begränsa listan efter status och typ, eller sök på namn, typ eller version. Sidans adress behåller det du valde, så du kan spara den som bokmärke eller skicka den till någon.
+- **Håll versionerna aktuella.** **Uppdatering tillgänglig** visar det som kör en äldre version än den nyaste som OneUptime känner till. **Uppgradera** visar stegen, och du utför dem där agenten körs.
+- **Ta reda på varför en är tyst.** **Felsök** visar när den senast sågs, dess senaste fel och vad du ska kontrollera.
+
+### Få veta när en agent slutar skicka data
+
+En monitor räcker för alla agenter av ett slag. För dina värdar:
+
+1. Öppna en värd, vilken som helst, under **Produkter → Infrastruktur → Värdar** och gå till **Rekommendationer**.
+2. Välj **Flottövergripande (Alla värdar)**, så att en monitor täcker varje värd, även dem du lägger till senare.
+3. Välj **Host Stopped Reporting**, välj vem som ska larmas och skapa den.
+
+Varje värd som inte skickar något på 10 minuter öppnar då en egen incident eller ett eget larm, som löses när dess data är tillbaka. Samma sak fungerar för Kubernetes-, Proxmox-, Ceph- och Docker Swarm-kluster, Docker- och Podman-värdar, vCenter, OpenStack-moln, lagringsarrayer, XCP-ng-pooler (**Pool Disconnected**) och databaser (**Engine Metrics Stopped**).
+
+Resten övervakas på andra sätt:
+
+| Vad som har stannat | Vem som får veta det |
+| --- | --- |
+| En anpassad sond | Dess ägare, efter ungefär 3 minuter, och igen när den är tillbaka. För att larmas lägger du till en [sondstatusmonitor](/docs/monitor/probe-status-monitor). |
+| En Runner | Dess ägare, efter 5 minuter, och igen när den är tillbaka. |
+| Infrastrukturagenten | Den som dess [server- / VM-monitor](/docs/monitor/server-monitor) larmar, efter 3 minuter. |
+| En moln-, säkerhets- eller dataanslutning | Ingen. Flotta visar den först, och [Inställningarnas hälsa](/docs/introduction/home#inställningarnas-hälsa) har den i sin lista. |
+
+En sond eller en Runner utan ägare meddelar Projektägarna.
 
 ## Importera enheter från Esper
 

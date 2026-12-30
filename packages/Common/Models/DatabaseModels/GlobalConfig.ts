@@ -202,6 +202,30 @@ export default class GlobalConfig extends GlobalConfigModel {
   public suggestServerAccountsWhenInviting?: boolean = undefined;
 
   /*
+   * Whether people added to a team - by a project's admin, an API key,
+   * Terraform, an import or OneUptime AI - join at once, and are told so by
+   * email, instead of accepting an invitation first (#14611). False until a
+   * master admin turns it on in Admin Dashboard > Settings > Authentication,
+   * which takes a session that confirmed it is them: whoever may add people
+   * to a team can then bring any account of the server into their project
+   * without asking its owner. The server reads it anew for each person
+   * added, and never applies it on OneUptime Cloud.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Boolean,
+    title: "Add Team Members Without an Invitation",
+    description:
+      "When enabled, people added to a team of any project join at once instead of accepting an invitation, and get an email that says so. Only for self-hosted servers: never applies on OneUptime Cloud.",
+    defaultValue: false,
+  })
+  public addTeamMembersWithoutInvitation?: boolean = undefined;
+
+  /*
    * How long a sign-in lasts (Types/UserSession/SessionLength.ts): the
    * session length ("Sign people out after", in whole minutes from the
    * sign-in, however active the person is; empty for no limit) and the idle

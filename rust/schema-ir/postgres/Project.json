@@ -5611,6 +5611,50 @@
       "documentedDefault": "false"
     },
     {
+      "name": "limitOnCallSmsAndCalls",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadProject",
+          "ProjectApiKey",
+          "ProjectUser"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Whether an alert storm may send one person only so many on-call SMS messages and calls. When on, a person gets at most On-Call SMS Limit SMS messages, and On-Call Phone Call Limit calls, within On-Call Limit Window. Further ones are held, and one summary goes out in their place once the window is over. Escalation, acknowledgement, push notifications, email and chat messages are not affected. Off by default.",
+      "title": "Limit On-Call SMS and Calls",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
       "name": "logsDailyIngestionBudgetInGB",
       "sqlType": "decimal",
       "columnType": "Number",
@@ -6238,6 +6282,180 @@
       "hideColumnInDocumentation": true,
       "defaultOnCreate": true,
       "documentedDefault": "false"
+    },
+    {
+      "name": "onCallLimitExemptSeverityIds",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadProject",
+          "ProjectApiKey",
+          "ProjectUser"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "The ids of the incident severities and alert severities whose pages Limit On-Call SMS and Calls never holds. Not set (the default) is the project's most severe incident severity and alert severity. An empty list lets none through.",
+      "title": "Severities the On-Call Limit Lets Through"
+    },
+    {
+      "name": "onCallLimitMinutes",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "5",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadProject",
+          "ProjectApiKey",
+          "ProjectUser"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Within how many minutes the SMS messages and calls of one person are counted while Limit On-Call SMS and Calls is on, and how long one that is held waits for its summary at most: a whole number from 1 to 30, 5 unless changed.",
+      "title": "On-Call Limit Window (Minutes)",
+      "defaultOnCreate": true,
+      "documentedDefault": "5"
+    },
+    {
+      "name": "onCallPhoneCallLimit",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "5",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadProject",
+          "ProjectApiKey",
+          "ProjectUser"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "The most on-call calls one person gets within On-Call Limit Window while Limit On-Call SMS and Calls is on: a whole number from 1 to 100, 5 unless changed.",
+      "title": "On-Call Phone Call Limit",
+      "defaultOnCreate": true,
+      "documentedDefault": "5"
+    },
+    {
+      "name": "onCallSmsLimit",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "10",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadProject",
+          "ProjectApiKey",
+          "ProjectUser"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "The most on-call SMS messages one person gets within On-Call Limit Window while Limit On-Call SMS and Calls is on: a whole number from 1 to 100, 10 unless changed.",
+      "title": "On-Call SMS Limit",
+      "defaultOnCreate": true,
+      "documentedDefault": "10"
     },
     {
       "name": "paymentFailedDate",
@@ -10417,6 +10635,11 @@
     "notifyStatusPageSubscribersOfNewIncidentsByDefault",
     "startIncidentsDeclaredByHandAcknowledged",
     "requireOnCallPolicyWhenDeclaringIncident",
+    "limitOnCallSmsAndCalls",
+    "onCallSmsLimit",
+    "onCallPhoneCallLimit",
+    "onCallLimitMinutes",
+    "onCallLimitExemptSeverityIds",
     "defaultNetworkTopologyLayout",
     "discoveredDeviceRetentionInDays",
     "incidentRetentionInDays",

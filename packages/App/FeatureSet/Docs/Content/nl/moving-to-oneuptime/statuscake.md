@@ -54,7 +54,7 @@ Het rapport telt wat is aangemaakt en niet overgenomen, en toont elk item met ee
 
 | In StatusCake | In OneUptime | Hoe |
 | --- | --- | --- |
-| Uptime, SSL and heartbeat checks | Monitoren | Elke controle wordt een monitor van hetzelfde soort, met hetzelfde adres, interval, dezelfde time-out en de tekst die een pagina wel, of niet, moet bevatten. |
+| Beschikbaarheids-, SSL- en heartbeatcontroles | Monitoren | Elke controle wordt een monitor van hetzelfde soort, met hetzelfde adres, interval, dezelfde time-out en de tekst die een pagina wel, of niet, moet bevatten. |
 
 - **HTTP- en HEAD-controles** worden websitemonitoren, of API-monitoren als ze gegevens posten of headers sturen. StatusCake noemt de statuscodes die een waarschuwing geven: elke andere code telt ook in OneUptime als beschikbaar.
 - **Ping- en TCP-controles** worden ping- en poortmonitoren. **SMTP- en SSH-controles** worden poortmonitoren op hun poort: OneUptime controleert of de poort antwoordt, niet het gesprek erop.

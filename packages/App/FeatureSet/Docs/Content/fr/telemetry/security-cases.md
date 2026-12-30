@@ -152,7 +152,7 @@ Une coche dit que quelqu'un a fait une étape. OneUptime vérifie aussi lui-mêm
 - Quand une étape faite ne tient plus, le plan le dit tout en haut, la **Chronologie** du dossier dit ce que OneUptime a vu, et les personnes qui s'occupent du dossier sont prévenues : voir [Notifications](#notifications).
 - OneUptime ne peut pas voir les requêtes d'une adresse quand votre application ne lui envoie ni traces ni journaux, quand ses traces n'indiquent pas de quelle adresse vient chaque requête, ou quand elles portent les adresses de Cloudflare ou d'un équilibreur de charge placé devant votre application au lieu de celles de vos visiteurs. Enregistrez l'adresse propre de la connexion et l'en-tête `X-Forwarded-For` sur les spans serveur de votre application, et assurez-vous que le proxy placé devant est un proxy auquel les Événements de sécurité font confiance : voir [Quelle adresse un événement désigne](/docs/telemetry/security-events#quelle-adresse-un-événement-désigne).
 - OneUptime lit les comptes et les hôtes au moyen des connexions du projet aux produits qui les détiennent, celles qu'utilise [Répondre avec OneUptime](#répondre-avec-oneuptime). Sans connexion, il ne peut pas le dire.
-- Un produit qui ne répond pas, ou une lecture qui échoue, ne compte jamais comme une étape non faite : l'étape dit que OneUptime n'a pas pu la vérifier pour le moment, et OneUptime réessaie dans quelques minutes.
+- Un produit qui ne répond pas, ou une lecture qui échoue, ne compte jamais comme une étape non faite : l'étape dit que OneUptime n'a pas pu la vérifier pour le moment, et OneUptime réessaie dans quelques minutes, puis après une attente deux fois plus longue chaque fois qu'il n'y parvient toujours pas, et au moins une fois par heure. Les requêtes d'une adresse vers votre application ne sont comptées qu'une fois, un quart d'heure à la fois, quand ce quart d'heure date d'une heure. Chaque vérification ne lit donc qu'environ la dernière heure de vos traces et journaux, quelle que soit la quantité que votre application envoie : une trace ou une ligne de journal qui arrive à OneUptime plus d'une heure après sa requête n'est pas comptée. Un dossier dont les requêtes ne sont pas encore comptées, par exemple s'il était ouvert avant votre mise à niveau, est compté une heure de requêtes à la fois, avec une nouvelle vérification chaque minute. D'ici là, ses étapes disent que OneUptime n'a pas pu lire les requêtes de votre application pour le moment.
 - Le correctif d'une route n'est vérifié qu'une fois l'attaque elle-même refusée : un déploiement seul n'est pas un correctif. OneUptime attend qu'assez d'attaques aient été refusées depuis la mise en production du correctif, et jamais moins de 3 : au rythme où elles passaient auparavant, au moins l'une d'elles serait presque sûrement (95 %) passée si rien n'avait changé. L'étape indique combien elle en attend, et surveille la route pendant 7 jours après la mise en production du correctif, comme dans « Surveillance de /api/search jusqu'au 27 nov. ». Quand presque aucune ne passait auparavant, les attaques ne peuvent pas montrer qu'un correctif a fonctionné, et l'étape reste **Semble faite** pour que vous la confirmiez.
 - OneUptime voit qu'un correctif est mis en production quand il voit les déploiements du service : envoyez-les à OneUptime, ou indiquez `service.version` dans la télémétrie de votre application (voir [Déploiements et changements](/docs/telemetry/change-events)). Une pull request ouverte par **Fix the code with AI** est conservée dans le dossier, et son déploiement est rattaché à son commit. Les requêtes arrêtées en périphérie de votre réseau, par Cloudflare par exemple, n'ont jamais atteint votre application : elles ne disent donc rien du correctif.
 - Vous avez corrigé la route dans votre propre pull request ? **Lier une pull request**, sur l'étape de correction de la route, prend son adresse. OneUptime la suit comme il suit les siennes : il lit le moment où elle est fusionnée, rattache son commit de fusion au déploiement qui l'a mise en production, et l'étape indique alors « Depuis la mise en production de v2.4.1… », avec la pull request à un clic. Son dépôt doit être connecté dans Code (GitHub, GitLab, Forgejo ou Gitea), pour que OneUptime puisse la lire ; une pull request hébergée ailleurs est refusée, en indiquant pourquoi, et le correctif compte quand même dès qu'un déploiement du service est enregistré. Lier une pull request demande un rôle qui peut traiter les tâches du dossier ; toute personne qui peut voir le dossier voit les liens et, au moment où ils se produisent, sans recharger, un lien ajouté ou retiré, sa fusion et le déploiement qui l'a mis en production. La **Chronologie** du dossier dit qui en a lié une, quand elle a été mise en production, et qui en a retiré une.
@@ -364,45 +364,45 @@ OneUptime garde avec le dossier ce que celui-ci doit lancer. Si la base de donn�
 
 | Catégorie | Étape | Ce qu'elle fait |
 | --- | --- | --- |
-| Dossier | Assign the case | Confie le dossier à une personne, à une équipe, ou aux deux |
-| Dossier | Set the priority | Relève ou abaisse la priorité du dossier |
-| Dossier | Set the status | Fait passer le dossier à un autre statut du projet, avec le verdict de votre choix quand ce statut le ferme |
-| Dossier | Add a note | Écrit une note sur le dossier, comme du contexte pour l'analyste |
-| Dossier | Add labels | Applique des étiquettes au dossier |
-| Dossier | Add tasks | Ajoute des tâches à la liste de contrôle du dossier, pour une personne ou pour qui traite le dossier |
-| Investigation | Check entities against threat intel | Recherche chaque entité dans votre renseignement sur les menaces, et peut relever la priorité en cas de correspondance |
-| Investigation | Look up entity activity | Compte les événements de sécurité de chaque entité sur une fenêtre récente, et consigne le résultat sur le dossier |
-| Investigation | Preserve the evidence | Conserve les événements derrière les détections du dossier et les enregistrements de session de ses requêtes, et consigne leurs traces et exceptions sur le dossier |
-| Notification | Email people | Envoie par e-mail à des utilisateurs et des équipes un résumé du dossier, avec un lien vers celui-ci |
-| Notification | Notify data store owners | Envoie par e-mail aux propriétaires de chaque magasin de données concerné par le dossier un lien vers celui-ci |
-| Notification | Post to Slack | Publie un résumé du dossier dans un canal Slack |
-| Notification | Post to Microsoft Teams | Publie un résumé du dossier dans un canal Microsoft Teams |
-| Notification | Post a status page announcement | Publie une annonce que vous avez rédigée sur les pages de statut de votre choix |
-| Escalade | Page on-call | Exécute une politique d'astreinte |
+| Dossier | Attribuer le dossier | Confie le dossier à une personne, à une équipe, ou aux deux |
+| Dossier | Définir la priorité | Relève ou abaisse la priorité du dossier |
+| Dossier | Définir le statut | Fait passer le dossier à un autre statut du projet, avec le verdict de votre choix quand ce statut le ferme |
+| Dossier | Ajouter une note | Écrit une note sur le dossier, comme du contexte pour l'analyste |
+| Dossier | Ajouter des étiquettes | Applique des étiquettes au dossier |
+| Dossier | Ajouter des tâches | Ajoute des tâches à la liste de contrôle du dossier, pour une personne ou pour qui traite le dossier |
+| Investigation | Vérifier les entités dans le renseignement sur les menaces | Recherche chaque entité dans votre renseignement sur les menaces, et peut relever la priorité en cas de correspondance |
+| Investigation | Rechercher l'activité des entités | Compte les événements de sécurité de chaque entité sur une fenêtre récente, et consigne le résultat sur le dossier |
+| Investigation | Préserver les preuves | Conserve les événements derrière les détections du dossier et les enregistrements de session de ses requêtes, et consigne leurs traces et exceptions sur le dossier |
+| Notification | Envoyer un e-mail aux personnes | Envoie par e-mail à des utilisateurs et des équipes un résumé du dossier, avec un lien vers celui-ci |
+| Notification | Notifier les propriétaires des magasins de données | Envoie par e-mail aux propriétaires de chaque magasin de données concerné par le dossier un lien vers celui-ci |
+| Notification | Publier dans Slack | Publie un résumé du dossier dans un canal Slack |
+| Notification | Publier dans Microsoft Teams | Publie un résumé du dossier dans un canal Microsoft Teams |
+| Notification | Publier une annonce sur la page de statut | Publie une annonce que vous avez rédigée sur les pages de statut de votre choix |
+| Escalade | Alerter l'astreinte | Exécute une politique d'astreinte |
 | Escalade | Déclarer un incident | Ouvre un incident OneUptime lié au dossier |
-| Confinement | Suspend the user in Okta | Suspend dans Okta l'utilisateur sur lequel porte le dossier |
-| Confinement | End the user's Okta sessions | Déconnecte d'Okta l'utilisateur sur lequel porte le dossier et révoque ses jetons |
-| Confinement | Contain the host in CrowdStrike | Applique le confinement réseau à l'hôte sur lequel porte le dossier avec CrowdStrike Falcon |
-| Confinement | Isolate the device in Microsoft Defender | Isole l'hôte sur lequel porte le dossier avec Microsoft Defender for Endpoint |
-| Confinement | Quarantine the container in NeuVector | Met en quarantaine dans NeuVector le conteneur ou le pod Kubernetes sur lequel porte le dossier, en bloquant tout trafic réseau |
-| Confinement | Disable the user in Microsoft Entra ID | Désactive dans Microsoft Entra ID le compte de l'utilisateur sur lequel porte le dossier |
-| Confinement | Sign the user out of Microsoft Entra ID | Déconnecte partout de Microsoft Entra ID l'utilisateur sur lequel porte le dossier et révoque ses jetons d'actualisation |
-| Confinement | Suspend the user in Google Workspace | Suspend dans Google Workspace l'utilisateur sur lequel porte le dossier |
-| Confinement | Sign the user out of Google Workspace | Déconnecte de Google Workspace l'utilisateur sur lequel porte le dossier, sur chaque navigateur et appareil |
-| Confinement | Unsuspend the user in Okta | Lève dans Okta la suspension de l'utilisateur sur lequel porte le dossier |
-| Confinement | Lift containment in CrowdStrike | Lève le confinement réseau appliqué par CrowdStrike Falcon à l'hôte sur lequel porte le dossier |
-| Confinement | Release the device in Microsoft Defender | Libère de l'isolement dans Microsoft Defender for Endpoint l'hôte sur lequel porte le dossier |
-| Confinement | Release the container in NeuVector | Libère de la quarantaine NeuVector le conteneur ou le pod Kubernetes sur lequel porte le dossier |
-| Confinement | Enable the user in Microsoft Entra ID | Réactive dans Microsoft Entra ID le compte de l'utilisateur sur lequel porte le dossier |
-| Confinement | Unsuspend the user in Google Workspace | Lève dans Google Workspace la suspension de l'utilisateur sur lequel porte le dossier |
+| Confinement | Suspendre l'utilisateur dans Okta | Suspend dans Okta l'utilisateur sur lequel porte le dossier |
+| Confinement | Mettre fin aux sessions Okta de l'utilisateur | Déconnecte d'Okta l'utilisateur sur lequel porte le dossier et révoque ses jetons |
+| Confinement | Confiner l'hôte dans CrowdStrike | Applique le confinement réseau à l'hôte sur lequel porte le dossier avec CrowdStrike Falcon |
+| Confinement | Isoler l'appareil dans Microsoft Defender | Isole l'hôte sur lequel porte le dossier avec Microsoft Defender for Endpoint |
+| Confinement | Mettre le conteneur en quarantaine dans NeuVector | Met en quarantaine dans NeuVector le conteneur ou le pod Kubernetes sur lequel porte le dossier, en bloquant tout trafic réseau |
+| Confinement | Désactiver l'utilisateur dans Microsoft Entra ID | Désactive dans Microsoft Entra ID le compte de l'utilisateur sur lequel porte le dossier |
+| Confinement | Déconnecter l'utilisateur de Microsoft Entra ID | Déconnecte partout de Microsoft Entra ID l'utilisateur sur lequel porte le dossier et révoque ses jetons d'actualisation |
+| Confinement | Suspendre l'utilisateur dans Google Workspace | Suspend dans Google Workspace l'utilisateur sur lequel porte le dossier |
+| Confinement | Déconnecter l'utilisateur de Google Workspace | Déconnecte de Google Workspace l'utilisateur sur lequel porte le dossier, sur chaque navigateur et appareil |
+| Confinement | Réactiver l'utilisateur dans Okta | Lève dans Okta la suspension de l'utilisateur sur lequel porte le dossier |
+| Confinement | Lever le confinement dans CrowdStrike | Lève le confinement réseau appliqué par CrowdStrike Falcon à l'hôte sur lequel porte le dossier |
+| Confinement | Libérer l'appareil dans Microsoft Defender | Libère de l'isolement dans Microsoft Defender for Endpoint l'hôte sur lequel porte le dossier |
+| Confinement | Libérer le conteneur dans NeuVector | Libère de la quarantaine NeuVector le conteneur ou le pod Kubernetes sur lequel porte le dossier |
+| Confinement | Activer l'utilisateur dans Microsoft Entra ID | Réactive dans Microsoft Entra ID le compte de l'utilisateur sur lequel porte le dossier |
+| Confinement | Réactiver l'utilisateur dans Google Workspace | Lève dans Google Workspace la suspension de l'utilisateur sur lequel porte le dossier |
 | Confinement | Bloquer l'accès public aux magasins de données | Bloque l'accès public à chaque bucket ou compte de stockage sur lequel porte le dossier, via sa connexion cloud |
 | Confinement | Révoquer le partage des magasins de données | Cesse de partager hors de vos comptes les instantanés de chaque base de données sur laquelle porte le dossier, via sa connexion cloud |
 | Confinement | Bloquer l'adresse | Bloque l'adresse sur laquelle porte le dossier, ou la soumet à un défi, sur chaque destination qui applique votre liste de blocage |
 | Confinement | Lever le blocage de l'adresse | Lève le blocage de l'adresse sur laquelle porte le dossier |
-| Automatisation | Send a webhook | Envoie le dossier en JSON à une URL |
-| Automatisation | Run a workflow | Lance un flux de travail OneUptime avec le dossier en entrée |
-| Automatisation | Run a runbook | Lance l'un de vos runbooks OneUptime avec le dossier en entrée |
-| Automatisation | Fix the code with AI | Demande à OneUptime AI une pull request qui corrige les exceptions levées par les requêtes du dossier |
+| Automatisation | Envoyer un webhook | Envoie le dossier en JSON à une URL |
+| Automatisation | Exécuter un flux de travail | Lance un flux de travail OneUptime avec le dossier en entrée |
+| Automatisation | Exécuter un runbook | Lance l'un de vos runbooks OneUptime avec le dossier en entrée |
+| Automatisation | Corriger le code avec l'IA | Demande à OneUptime AI une pull request qui corrige les exceptions levées par les requêtes du dossier |
 | Contrôle du déroulement | Arrêter l'exécution | Met fin à l'exécution à cet endroit, comme réussie : les étapes suivantes ne s'exécutent pas |
 
 Un playbook compte au plus 25 étapes. Elles s'exécutent dans l'ordre, chacune une fois la précédente terminée. Chaque étape peut aussi :
@@ -442,7 +442,7 @@ Quatre étapes agissent par le reste de OneUptime plutôt que par un produit con
 - **Run a runbook** lance l'un de vos [runbooks](/docs/runbooks/index) avec le dossier en entrée, qu'une étape Bash lit sous forme de variables d'environnement (voir [Appeler le webhook](/docs/runbooks/triggers#appeler-le-webhook)). `ONEUPTIME_INPUT_IP`, `ONEUPTIME_INPUT_USER` et `ONEUPTIME_INPUT_HOST` sont l'adresse, l'utilisateur et l'hôte sur lesquels porte le dossier, choisis selon la même règle qu'une étape de confinement, et vides lorsqu'il n'en concerne aucun. `ONEUPTIME_INPUT_IPS`, `ONEUPTIME_INPUT_USERS` et `ONEUPTIME_INPUT_HOSTS` listent en JSON tous ceux que le dossier nomme, et `ONEUPTIME_INPUT_CASE_NUMBER`, `ONEUPTIME_INPUT_CASE_TITLE` et `ONEUPTIME_INPUT_CASE_URL` indiquent de quel dossier il s'agit. Un utilisateur ou un hôte protégé n'en fait jamais partie. L'exécution du runbook indique qu'elle a été lancée par **Security playbook**, pour le dossier.
 - **Preserve the evidence** conserve sur la page **Preuves** du dossier le dernier événement de chacune de ses détections, jusqu'à 100, tel qu'il est maintenant, conserve les enregistrements de session des requêtes derrière le dossier au-delà de leur rétention, et écrit sur le dossier une note qui renvoie à la trace de chaque requête, à chaque enregistrement et à chaque exception. Les journaux et les traces ne peuvent pas être conservés plus longtemps que le projet ne garde la télémétrie : exportez donc avant ce dont vous avez besoin.
 - **Post a status page announcement** publie ce que vous avez écrit, tel que vous l'avez écrit, sur les pages de statut de votre choix. Rien du dossier n'y est ajouté. Leurs abonnés ne sont prévenus que si **Notifier les abonnés** est activé.
-- **Fix the code with AI** demande à OneUptime AI, pour chaque exception levée par les requêtes du dossier, jusqu'à trois, une pull request qui la corrige. L'étape nécessite OneUptime AI activé, un dépôt contenant le code connecté via la GitHub App, et un runner. Sans eux, l'étape est ignorée et indique ce qui manque. Chaque pull request est conservée dans le dossier, et l'étape de correction du Plan de réponse vérifie si elle a été mise en production et si l'attaque est refusée depuis : voir [Comment OneUptime vérifie une étape](#comment-oneuptime-vérifie-une-étape). Sur un dossier de sécurité des données, elle corrige plutôt les problèmes du dossier dans le code, chacun demandé comme **Corriger avec l'IA** le demande : l'unique pull request qui corrige la cause des problèmes venus d'une même erreur, et pour chaque autre problème, jusqu'à cinq, une pull request à part dans le dépôt où se trouve le code qui déclare son magasin de données, ou, pour une fuite dans la télémétrie d'un service, l'unique pull request du service pour ses fuites, dans le dépôt où elles sont écrites. Un magasin créé dans la console n'a pas de code à corriger : l'étape le laisse à une personne, et dit pourquoi. Elle ne modifie jamais un magasin via sa connexion cloud (voir [Problèmes d'une même cause](/docs/data-security/checks-and-issues#problèmes-dune-même-cause)).
+- **Fix the code with AI** demande à OneUptime AI, pour chaque exception levée par les requêtes du dossier, jusqu'à trois, une pull request qui la corrige. L'étape nécessite OneUptime AI activé, un dépôt contenant le code connecté via la GitHub App, et un Runner. Sans eux, l'étape est ignorée et indique ce qui manque. Chaque pull request est conservée dans le dossier, et l'étape de correction du Plan de réponse vérifie si elle a été mise en production et si l'attaque est refusée depuis : voir [Comment OneUptime vérifie une étape](#comment-oneuptime-vérifie-une-étape). Sur un dossier de sécurité des données, elle corrige plutôt les problèmes du dossier dans le code, chacun demandé comme **Corriger avec l'IA** le demande : l'unique pull request qui corrige la cause des problèmes venus d'une même erreur, et pour chaque autre problème, jusqu'à cinq, une pull request à part dans le dépôt où se trouve le code qui déclare son magasin de données, ou, pour une fuite dans la télémétrie d'un service, l'unique pull request du service pour ses fuites, dans le dépôt où elles sont écrites. Un magasin créé dans la console n'a pas de code à corriger : l'étape le laisse à une personne, et dit pourquoi. Elle ne modifie jamais un magasin via sa connexion cloud (voir [Problèmes d'une même cause](/docs/data-security/checks-and-issues#problèmes-dune-même-cause)).
 
 ### Confinement
 
@@ -450,12 +450,12 @@ Les étapes de confinement agissent via une connexion qui a besoin de plus qu'un
 
 | Étape | Connexion | Ce qu'il faut |
 | --- | --- | --- |
-| Suspend the user in Okta, End the user's Okta sessions, Unsuspend the user in Okta | Okta System Log | Un jeton d'API autorisé à gérer les utilisateurs |
-| Contain the host in CrowdStrike, Lift containment in CrowdStrike | CrowdStrike Falcon | Un client API avec le scope Hosts en écriture |
-| Isolate the device in Microsoft Defender, Release the device in Microsoft Defender | Microsoft Defender XDR | Une application avec l'autorisation Machine.Isolate |
-| Quarantine the container in NeuVector, Release the container in NeuVector | NeuVector | Une URL de contrôleur et une clé API ou un compte utilisateur autorisé à consulter et mettre en quarantaine les workloads |
-| Disable the user in Microsoft Entra ID, Sign the user out of Microsoft Entra ID, Enable the user in Microsoft Entra ID | Microsoft Entra ID | Une application avec les autorisations d'application User.Read.All, User.EnableDisableAccount.All et User.RevokeSessions.All |
-| Suspend the user in Google Workspace, Sign the user out of Google Workspace, Unsuspend the user in Google Workspace | Google Workspace | Une délégation au niveau du domaine avec les champs d'application admin.directory.user et admin.directory.user.security, pour un administrateur qui gère l'utilisateur |
+| Suspendre l'utilisateur dans Okta, Mettre fin aux sessions Okta de l'utilisateur, Réactiver l'utilisateur dans Okta | Okta System Log | Un jeton d'API autorisé à gérer les utilisateurs |
+| Confiner l'hôte dans CrowdStrike, Lever le confinement dans CrowdStrike | CrowdStrike Falcon | Un client API avec le scope Hosts en écriture |
+| Isoler l'appareil dans Microsoft Defender, Libérer l'appareil dans Microsoft Defender | Microsoft Defender XDR | Une application avec l'autorisation Machine.Isolate |
+| Mettre le conteneur en quarantaine dans NeuVector, Libérer le conteneur dans NeuVector | NeuVector | Une URL de contrôleur et une clé API ou un compte utilisateur autorisé à consulter et mettre en quarantaine les workloads |
+| Désactiver l'utilisateur dans Microsoft Entra ID, Déconnecter l'utilisateur de Microsoft Entra ID, Activer l'utilisateur dans Microsoft Entra ID | Microsoft Entra ID | Une application avec les autorisations d'application User.Read.All, User.EnableDisableAccount.All et User.RevokeSessions.All |
+| Suspendre l'utilisateur dans Google Workspace, Déconnecter l'utilisateur de Google Workspace, Réactiver l'utilisateur dans Google Workspace | Google Workspace | Une délégation au niveau du domaine avec les champs d'application admin.directory.user et admin.directory.user.security, pour un administrateur qui gère l'utilisateur |
 | Bloquer l'accès public aux magasins de données, Révoquer le partage des magasins de données | La connexion cloud du magasin de données | **Réponse de sécurité des données** activé, et sa commande de configuration exécutée à nouveau |
 
 Une étape portant sur un utilisateur ou un hôte n'agit que sur les utilisateurs ou hôtes sur lesquels porte le dossier, jamais sur tous ceux que le dossier nomme :

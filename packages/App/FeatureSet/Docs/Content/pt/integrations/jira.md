@@ -445,7 +445,7 @@ Primeiro monte o workflow que recebe:
 Ative-o e depois faça o Jira chamá-lo, a partir de uma regra de automação ou de um webhook:
 
 :::tabs
-@tab Automation rule
+@tab Regra de automação
 1. No Jira, abra a automação do projeto: **Space settings → Automation**, ou **Project settings → Automation** nos sites mais antigos. Para vários projetos, use **Settings → System → Global automation**.
 2. Crie uma regra com o gatilho **Work item transitioned** (**Issue transitioned** nos sites mais antigos), configurada para rodar quando o status passar para **Done**. O gatilho **Work item updated** deixa as mudanças de status de fora.
 3. Adicione a ação **Send web request**: **Web request URL** a URL do workflow, **HTTP method** `POST`, um cabeçalho `Content-Type: application/json` e um corpo **Custom data**:
@@ -465,7 +465,7 @@ Ative-o e depois faça o Jira chamá-lo, a partir de uma regra de automação ou
 Para ter certeza de que uma requisição vem da sua regra, adicione um segundo cabeçalho, `X-OneUptime-Secret`, com um valor que você inventar, e use nele a opção **Hide** da ação. No workflow, coloque um bloco **Se / Senão** antes da atualização: **Valor a verificar** `{{local.components.webhook-1.returnValues.request-headers.x-oneuptime-secret}}`, **Comparação** **é igual a** e **Comparar com** o mesmo valor, guardado em uma variável global secreta.
 
 Send web request só chama as portas 80, 8080, 443, 6017, 8443, 8444, 7990, 8090, 8085, 8060, 8900 e 9900. O Jira Cloud conta as execuções de regras contra uma cota mensal que depende do seu plano, então uma regra em toda transição de um projeto movimentado vai somando.
-@tab Jira webhook
+@tab Webhook do Jira
 1. Como administrador do Jira, vá para **Settings → System → WebHooks** (em **Advanced**) e clique em **Create a WebHook**.
 2. Cole a URL do workflow, marque **Issue updated** e informe um filtro JQL, como `project = OPS AND labels = oneuptime`.
 3. No workflow, leia o payload próprio do Jira: `issue` contém o item, e `changelog.items` contém cada campo alterado, antes e depois. Para uma mudança de status, pegue o elemento cujo `field` é `status`. Um bloco **Executar JavaScript personalizado** é a forma mais fácil de lê-lo.

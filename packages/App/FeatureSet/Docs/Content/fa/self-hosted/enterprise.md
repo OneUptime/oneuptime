@@ -157,13 +157,13 @@ OneUptime Enterprise که از AWS Marketplace، Microsoft Marketplace یا Goog
 > [!IMPORTANT]
 > **فعال‌سازی آفلاین به انتشاری نیاز دارد که به کلید امضای پروانهٔ OneUptime اعتماد کند.** اگر انتشار شما هنوز آن کلید را ندارد، فعال‌سازی با «this build does not trust the key that signed this token» شکست می‌خورد. در این صورت آنلاین فعال کنید، یا به انتشاری ارتقا دهید که این کلید را دارد.
 
-### Declarative GitOps offline licensing
+### پروانهٔ آفلاین اعلانی با GitOps
 
-Air-gapped deployments managed with ArgoCD, Flux, Sealed Secrets, or External Secrets Operator can supply a signed offline license token declaratively instead of pasting it in the Admin Dashboard. OneUptime verifies the token with the exact same Ed25519 signature and `instanceId` checks, takes precedence over any license stored in PostgreSQL, and disables conflicting manual updates on Settings > License.
+استقرارهای جدا از شبکه که با ArgoCD، Flux، Sealed Secrets یا External Secrets Operator مدیریت می‌شوند می‌توانند یک توکن پروانهٔ آفلاین امضاشده را، به‌جای چسباندن آن در Admin Dashboard، به‌صورت اعلانی (declarative) بدهند. ‏OneUptime توکن را با دقیقاً همان بررسی‌های امضای Ed25519 و `instanceId` راستی‌آزمایی می‌کند، آن را بر هر پروانه‌ای که در PostgreSQL ذخیره شده است مقدم می‌دارد، و به‌روزرسانی‌های دستی ناسازگار را در تنظیمات > پروانه غیرفعال می‌کند.
 
 :::tabs
 @tab Kubernetes
-Create a Secret holding the signed token and reference it in your `values.yaml`:
+یک Secret بسازید که توکن امضاشده را در خود دارد و در `values.yaml` خود به آن ارجاع دهید:
 
 ```bash
 kubectl create secret generic oneuptime-offline-license \
@@ -179,22 +179,22 @@ enterpriseLicense:
       key: token
 ```
 
-The chart mounts the Secret read-only into runtime pods at `/etc/oneuptime/license/token` and sets `ENTERPRISE_LICENSE_TOKEN_FILE`. OneUptime re-reads the mounted file on its 60-second refresh cycle, so updating the Secret rotates or renews the license across every replica with zero downtime and no pod restarts.
+چارت این Secret را به‌صورت فقط‌خواندنی، در `/etc/oneuptime/license/token`، در پادهایی که برنامه را اجرا می‌کنند سوار می‌کند و `ENTERPRISE_LICENSE_TOKEN_FILE` را تنظیم می‌کند. ‏OneUptime فایل سوارشده را در چرخهٔ تازه‌سازی 60 ثانیه‌ای خود دوباره می‌خواند، پس به‌روزرسانی این Secret، پروانه را در همهٔ رونوشت‌ها، بدون قطعی و بدون راه‌اندازی دوبارهٔ پادها، عوض یا تمدید می‌کند.
 @tab Docker Compose
-Mount the signed token file into the `app` container and set `ENTERPRISE_LICENSE_TOKEN_FILE` (recommended), or pass the token via `ENTERPRISE_LICENSE_TOKEN` in `config.env`:
+فایل توکن امضاشده را در کانتینر `app` سوار کنید و `ENTERPRISE_LICENSE_TOKEN_FILE` را تنظیم کنید (توصیه می‌شود)، یا توکن را با `ENTERPRISE_LICENSE_TOKEN` در `config.env` بدهید:
 
 ```bash title="config.env"
 ENTERPRISE_LICENSE_TOKEN_FILE=/run/secrets/oneuptime_license_token
 ```
 
-If both variables are set, `ENTERPRISE_LICENSE_TOKEN_FILE` takes precedence over `ENTERPRISE_LICENSE_TOKEN`. If a configured file cannot be read or contains an invalid, expired, or mismatched token, OneUptime fails closed without writing the raw token to logs or HTTP responses.
+اگر هر دو متغیر تنظیم شده باشند، `ENTERPRISE_LICENSE_TOKEN_FILE` بر `ENTERPRISE_LICENSE_TOKEN` مقدم است. اگر فایل پیکربندی‌شده خوانده نشود یا توکنی نامعتبر، منقضی یا متعلق به نصبی دیگر در آن باشد، OneUptime هیچ پروانه‌ای را نمی‌پذیرد (fail closed) و خود توکن را در لاگ‌ها یا پاسخ‌های HTTP نمی‌نویسد.
 :::
 
-### Non-production, DR failover, and seat counting
+### محیط‌های غیرتولیدی، failover در بازیابی از فاجعه و شمارش صندلی‌ها
 
-- Non-production environments (Dev and Staging): because every offline token is cryptographically bound to a single installation's `instanceId`, request a dedicated offline token for each air-gapped Dev or Staging installation. Tokens issued with the optional `non-production` environment claim display a non-production label on Settings > License.
-- Disaster recovery failover: an installation's `instanceId` is stored in PostgreSQL `GlobalConfig`. Restoring a PostgreSQL backup onto a replacement cluster preserves that `instanceId`, so the existing production offline token remains valid immediately after restore. A warm standby running an independent PostgreSQL database has its own `instanceId` and needs its own offline token until promoted from a production backup or replica. See [Disaster Recovery](/docs/installation/disaster-recovery#offline-enterprise-license-continuity-during-dr).
-- Seat counting: every OneUptime user account (`User`) counts as a licensed seat. Private status page readers (`StatusPagePrivateUser`) are never counted as seats.
+- محیط‌های غیرتولیدی (Dev و Staging): چون هر توکن آفلاین با رمزنگاری به `instanceId` یک نصب واحد وابسته است، برای هر نصب Dev یا Staging جدا از شبکه یک توکن آفلاین جداگانه درخواست کنید. توکن‌هایی که با claim اختیاری محیط `non-production` صادر شده‌اند، در تنظیمات > پروانه برچسب غیرتولیدی نشان می‌دهند.
+- جابه‌جایی (failover) در بازیابی از فاجعه: `instanceId` یک نصب در `GlobalConfig` در PostgreSQL ذخیره می‌شود. بازیابی یک پشتیبان PostgreSQL روی یک خوشهٔ جایگزین همان `instanceId` را نگه می‌دارد، پس توکن آفلاین موجودِ محیط تولیدی بی‌درنگ پس از بازیابی همچنان معتبر است. یک نمونهٔ آماده‌به‌کار گرم که پایگاه دادهٔ PostgreSQL مستقلی را اجرا می‌کند `instanceId` خودش را دارد و تا وقتی از یک پشتیبان یا رونوشت محیط تولیدی به نمونهٔ اصلی تبدیل نشود، به توکن آفلاین خودش نیاز دارد. [بازیابی از فاجعه](/docs/installation/disaster-recovery#تداوم-پروانه-آفلاین-enterprise-هنگام-بازیابی-از-فاجعه) را ببینید.
+- شمارش صندلی‌ها: هر حساب کاربری OneUptime ‏(`User`) یک صندلی پروانه‌دار به شمار می‌آید. خوانندگان صفحهٔ وضعیت خصوصی (`StatusPagePrivateUser`) هرگز صندلی به شمار نمی‌آیند.
 
 ### همگام‌سازی روزانهٔ پروانه چه می‌فرستد
 

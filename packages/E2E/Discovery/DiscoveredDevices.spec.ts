@@ -895,10 +895,10 @@ test("the list at 1280, 1024, 768 and 390 pixels, dark, German and Persian, neve
       });
     }
 
-    // Drawn in the shot's own language, with its counts read.
+    // Drawn in the shot's own language, with its counts read, in its digits.
     const choices: Locator = show(page, SHOW_NAMES[shot.query]!);
     await expect(choices.getByRole("radio", { checked: true })).toHaveText(
-      /20$/,
+      shot.query === "?lang=fa" ? /۲۰$/ : /20$/,
     );
     await expect(
       page.getByTestId(`discovered-device-state-${CAMERA}`),

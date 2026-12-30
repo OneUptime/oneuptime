@@ -145,6 +145,14 @@ and phone summary: change the suite in the same pull request as the menu.
   [RarelyUsedMenuSectionsCollapsed](../../packages/Common/Tests/App/RarelyUsedMenuSectionsCollapsed.test.tsx)
   and
   [AdvancedMenuSectionsCollapsed](../../packages/Common/Tests/App/AdvancedMenuSectionsCollapsed.test.tsx).
+- **A collapsed side menu still shows its pages.** Collapsed, it is a rail of icons: the entries the
+  open menu shows without unfolding anything, in its order, each lit on its own page, with its name
+  and its count beside it on hover and on keyboard focus, and in its name for a screen reader. It was
+  an empty strip with a button, so whoever wanted the width for a table gave up the menu (#22018).
+  There an icon is all that tells one entry from the next: every entry has one, and no two that start
+  in sight have the same. Active Incidents and Active Episodes did, a host's Collector and Processes,
+  and a cluster's Resource Usage and Metrics, by two names for one drawing. Enforced by
+  [SideMenuIconsGuard](../../packages/Common/Tests/App/SideMenuIconsGuard.test.tsx).
 - **A menu shows what the project uses.** Slack, Microsoft Teams and Mattermost entries come from
   `useWorkspaceSideMenuSection`, which lists only the workspaces the project has connected. Enforced by
   [WorkspaceConnectionsGuards](../../packages/Common/Tests/App/Dashboard/WorkspaceConnectionsGuards.test.ts).
@@ -220,7 +228,8 @@ The top bar is on every page, so it says only what a person has to know wherever
   stops when the title is back. `Page` tells it, so a page does nothing for it but name its record: with
   `ModelPage`, or in its trail (`nameRecordInTrail`). No page draws a bar of its own for the name. That
   covers what the person scrolled to, moves everything that sticks under the top bar, and is one more
-  place to look. Enforced by
+  place to look. The heading itself says the whole name, on as many lines as it needs: cut at one line,
+  an incident's name had to be said a second time in the card under it (#22021). Enforced by
   [RecordNameStaysInSight](../../packages/Common/Tests/App/Dashboard/RecordNameStaysInSight.test.tsx).
 
 ### Finding a page
@@ -299,8 +308,22 @@ next, and how to change it last.
   outline button beside it, and every other state is under the chevron joined to the main button,
   in order, never in a ⋯ menu. With a state of the project's own between Acknowledged and Resolved,
   the button said Resolve while the track beside it showed that state as next (#16340). Every header
-  takes its buttons from `getEventHeaderStateActions`, and its keys press the same buttons. Enforced
-  by [EventActionControls](../../packages/App/Tests/Dashboard/EventActionControls.test.ts).
+  takes its buttons from `getEventHeaderStateActions`, and its keys press the same buttons. Only a move
+  of the state is drawn as a button. What else the header offers (Declare Incident, Add Note, Post
+  Update, the record's chat and its call) is gray words after an icon, beside the buttons or in a row
+  under them, so five things to press never look like five equal answers to "what now?" (#22021).
+  Enforced by [EventActionControls](../../packages/App/Tests/Dashboard/EventActionControls.test.ts) and
+  [EventStatusPanel](../../packages/Common/Tests/App/Dashboard/EventStatusPanel.test.tsx).
+- **Times stand under the states they belong to.** The header of an incident, an alert, an episode or a
+  scheduled maintenance event draws its states on one line, and under each state the record came into
+  when that was, who or what moved it there and how long after the start. A pill, a progress bar and a
+  card of tiles told the state three times, "Not yet acknowledged" and "Not yet resolved" among them,
+  and kept the times away from it (#22021). Only the state it is in has its colour. One still to come,
+  or one it went past without stopping, is a hollow dot and its name, the latter read out as skipped: it
+  must never look reached. How long the whole thing lasts stands beside its severity, and the state's
+  pill there only while the states are a list under the buttons, on a phone or when there are more of
+  them than fit side by side. Enforced by
+  [EventStateTrack](../../packages/Common/Tests/App/Dashboard/EventStateTrack.test.tsx).
 - **A state is offered where it fits.** A state of the project's own can be only for the alerts or
   incidents with certain labels: the steps of a certificate's renewal were buttons on a full disk's
   alert too (#13775). Every place that moves a record, or picks the state of a new one, offers the
@@ -491,11 +514,13 @@ work out, starts from a default for everything else, and folds what most people 
   and scrolling, where neither side has it all, and slid along inside the window's sides. A busy
   day's "+N more" list opened past a short window's top until it was drawn there too (#9911). Tab
   goes through a popup as if it sat after its control, Escape closes it and is spent there, and a
-  press outside closes it. A field's popup, such as a search's suggestions, is drawn there with
-  `isFieldPopup`, which leaves Tab, Escape and a press to the field. The popup's own classes are
-  its look only, never a place: no `absolute`, `top-full` or margin under its control. The popups
-  still drawn in place are listed with why each is not cut off today, and the list only shrinks
-  (#10162). Enforced by
+  press outside closes it. A list's filters, drawn in place, opened with the keyboard and did not
+  close with it (#22133). A popup opened from a control in another one, such as the calendar in a
+  date filter, is part of that one, and Escape closes the one on top first. A field's popup, such
+  as a search's suggestions, is drawn there with `isFieldPopup`, which leaves Tab, Escape and a
+  press to the field. The popup's own classes are its look only, never a place: no `absolute`,
+  `top-full` or margin under its control. The popups still drawn in place are listed with why each
+  is not cut off today, and the list only shrinks (#10162). Enforced by
   [HandRolledPopupsGuard](../../packages/Common/Tests/UI/Components/HandRolledPopupsGuard.test.ts).
 - **Nothing is pressed with a mouse alone.** Anything that does something on a click is a
   `<button type="button">` or a link, which Tab reaches, Enter and Space press, and which shows the
@@ -741,6 +766,16 @@ work out, starts from a default for everything else, and folds what most people 
   others (`foldsFirst`), so the list keeps every column it had: who acknowledged an alert goes under
   its state while its severity, duration, labels and owners stay side by side (#21627). Enforced by
   [TableFoldIntoGuard](../../packages/App/Tests/Dashboard/TableFoldIntoGuard.test.ts).
+- **Every list of records can say who created each one, and when** (#22020). The shared table offers
+  Created By and Created in the column picker, switched off, and a Created By filter in the Filter
+  dialog, so a page declares none of them. A list that names the creator in a cell of its own keeps
+  that one, and a list whose rows are not its records says so (`disableRecordCreator`). Switched on,
+  the two never make a list scroll sideways: where there is no room they are one small line under the
+  record's name, "Created Oct 14 by Ada Lovelace". Who created a record is for whoever may read the
+  record. Enforced by
+  [BaseModelTableRecordCreator](../../packages/Common/Tests/UI/Components/ModelTable/BaseModelTableRecordCreator.test.tsx)
+  and
+  [CreatorsReadLikeTheirRecords](../../packages/Common/Tests/Models/DatabaseModels/CreatorsReadLikeTheirRecords.test.ts).
 - **A phone's card keeps what the list is read for.** A phone draws each row as a card and leaves
   out the columns marked `hideOnMobile`: labels, owners, a second date. Never the fact people open
   the list for: an incident's card had no severity, beside an alert's that has one, and a maintenance
@@ -843,6 +878,18 @@ work out, starts from a default for everything else, and folds what most people 
   column headers draws a no-data row in the same gray (`DASHBOARD_WIDGET_EMPTY_ROW_CLASS_NAME`).
   Enforced by
   [WidgetEmptyLineGuard](../../packages/Common/Tests/App/Dashboard/WidgetEmptyLineGuard.test.ts).
+- **A PromQL query over the project's metrics that finds nothing says why.** A metric's name typed
+  wrong, a label the metric does not have and a quiet hour all read "No data", and a monitor on a
+  name that does not exist looked like one with nothing to alert on (#22007). In a widget the reason
+  stands under the line that says there is no data: one, the most serious, in the same gray, as
+  nothing failed. A tile with no room for both says the reason alone, in all of its room, so that it
+  is not cut in a language longer than English. Where the query is written - a widget's settings, the
+  Metrics page, a monitor's form - every reason stands under it (`EmptyPromQLReasons`), and a metric
+  it suggests is a button that puts the name into the query. The server is asked only about a query
+  that came back empty, and never by a public dashboard: which metrics and labels a project has is
+  for its people. Enforced by
+  [WhyAWidgetIsEmpty](../../packages/Common/Tests/App/Dashboard/WhyAWidgetIsEmpty.test.tsx) and
+  [EmptyPromQLReasons](../../packages/Common/Tests/App/Dashboard/EmptyPromQLReasons.test.tsx).
 - **A suggestion shows only when it applies,** decided by one helper per kind in
   `Common/Utils/Suggestions`, never in a page. Enforced by
   [SuggestionRulesGuard](../../packages/Common/Tests/App/Dashboard/SuggestionRulesGuard.test.ts).
@@ -1042,6 +1089,13 @@ what was further down.
   the quiet empty-value dash. The guard reads every app, and a class held in a const of the same
   file (#9192). Enforced by
   [ReadableTextContrastGuard](../../packages/Common/Tests/UI/ReadableTextContrastGuard.test.ts).
+- **A colour made for a dot is not for words.** A status, a state and a severity have a colour someone
+  picked, made for a dot, a tile or a bar: a new project's yellow is 1.6:1 on a white card and its
+  green 2.6:1. So a list on a dashboard draws the dot in that colour and the name beside it in gray,
+  and a severity as the `Pill` its own page draws. "Degraded" and "Minor Incident" were written in
+  the yellow, 10px small (#22104). A state the product itself names, as a pod's phase, may take the
+  theme's shade for text (`var(--ou-success-text)`), which reads on both themes. Enforced by
+  [DashboardListWidgetStates](../../packages/Common/Tests/App/Dashboard/DashboardListWidgetStates.test.tsx).
 - **Banners are for exceptions the person must act on,** never for the default state. Enforced by
   [NoAlwaysOnInfoBannersGuard](../../packages/App/Tests/Dashboard/NoAlwaysOnInfoBannersGuard.test.ts).
 - **A button that cannot be pressed looks it,** the same way everywhere: faded, with the not-allowed
@@ -1178,9 +1232,12 @@ what was further down.
 
 - **A count goes through the plural forms of the reader's language** (`translatePlural`), and a
   second count beside it, joined by "/", " of " or ":", is written in the reader's digits too
-  (`translator.formatNumber`): "۵/۸" and "۳۹ از ۴۰" on a Persian page. Enforced by
+  (`translator.formatNumber`): "۵/۸" and "۳۹ از ۴۰" on a Persian page. A status page's own i18n
+  writes every count it puts into a sentence, so no page has to think of it: "همه ۱۲ سرویس"
+  (#22154). Enforced by
   [CountPairsInReadersDigitsGuard](../../packages/Common/Tests/UI/CountPairsInReadersDigitsGuard.test.ts),
-  whose list of " of " pairs still to write only shrinks.
+  whose list of " of " pairs still to write only shrinks, and
+  [StatusPageCountsInLanguage](../../packages/Common/Tests/App/StatusPage/StatusPageCountsInLanguage.test.ts).
 - **A figure on its own is written in the reader's digits, decimal sign and percent sign:** a tile's
   "97.5%" is "۹۷٫۵٪" in Persian and "97,5 %" in German, with `formatReaderFigure` (toFixed's
   decimals, English exactly as toFixed writes it) or `translator.formatNumber`; a figure inside a
@@ -1202,9 +1259,10 @@ what was further down.
   [DatabaseRuntimeChartsInReadersLanguage](../../packages/Common/Tests/App/Dashboard/DatabaseRuntimeChartsInReadersLanguage.test.tsx),
   [StorageArrayPageFiguresInReadersLanguage](../../packages/Common/Tests/App/Dashboard/StorageArrayPageFiguresInReadersLanguage.test.ts),
   [TelemetryOverviewTileFiguresInReadersLanguage](../../packages/Common/Tests/App/Dashboard/TelemetryOverviewTileFiguresInReadersLanguage.test.tsx),
-  [EngineMetricTileUnitsInReadersLanguage](../../packages/Common/Tests/App/Dashboard/EngineMetricTileUnitsInReadersLanguage.test.ts)
+  [EngineMetricTileUnitsInReadersLanguage](../../packages/Common/Tests/App/Dashboard/EngineMetricTileUnitsInReadersLanguage.test.ts),
+  [StatusPageUptimeFiguresInLanguage](../../packages/Common/Tests/App/StatusPage/StatusPageUptimeFiguresInLanguage.test.ts)
   and
-  [StatusPageUptimeFiguresInLanguage](../../packages/Common/Tests/App/StatusPage/StatusPageUptimeFiguresInLanguage.test.ts).
+  [UptimeDaySummaryFigure](../../packages/Common/Tests/UI/Components/Graphs/UptimeDaySummaryFigure.test.tsx).
 - **A chart's value axis, its legend and its tooltip write a figure as the tiles beside it do:** in
   the reader's digits, decimal sign and percent sign, as its time axis always has. A duration in
   milliseconds is `formatMilliseconds` with the reader's translator and a longer or shorter one
@@ -1555,6 +1613,33 @@ then `npm run i18n:validate` from the root.
   [MonitorStoredMetricDescriptionsInLocales](../../packages/App/Tests/Dashboard/MonitorStoredMetricDescriptionsInLocales.test.ts)
   and
   [ExplorerChartDescriptionInReadersLanguage](../../packages/Common/Tests/App/Dashboard/ExplorerChartDescriptionInReadersLanguage.test.tsx).
+- **A public dashboard speaks its visitor's language, all of it.** It is often on a wall or on a
+  customer's screen. Its toolbar, its widgets, their dates and their figures are in one language from
+  the first frame on: the browser's, or the one its visitor picked in the toolbar. A German browser
+  drew a German toolbar over "No incidents found" (#22102). The page loads the widgets' words from
+  the Dashboard's locales, in that one language and only those its code spells, so spell a widget's
+  sentence whole. Enforced by
+  [PublicDashboardLanguage](../../packages/E2E/PublicDashboardTheme/PublicDashboardLanguage.spec.ts),
+  [PublicDashboardWidgetWords](../../packages/Common/Tests/App/PublicDashboard/PublicDashboardWidgetWords.test.ts)
+  and
+  [PublicDashboardWidgetLocales](../../packages/Common/Tests/UI/PublicDashboardWidgetLocales.test.ts).
+- **A widget follows a language picked while its board is open.** A widget draws again only for what
+  changed, and a board on a wall is not loaded again. So a widget asks for the reader's translator as
+  it draws (`useTranslator`), and what it works out once for several draws (`useMemo`) names the
+  language, `translator.language`, beside its data. A table's times, the "Query 1" of a chart whose
+  query has no name and a log chart's axis kept the old language until new data came (#22102).
+  Enforced by
+  [WidgetWordsFollowTheLanguage](../../packages/Common/Tests/App/Dashboard/WidgetWordsFollowTheLanguage.test.tsx).
+- **What a person typed on a dashboard reads as they typed it.** A widget's title, its text, a
+  column's name, a legend and a unit of one's own are never looked up, even where OneUptime has the
+  same word: a gauge of tickets whose unit is "Open" said "12 Öffnen" in German, the button's word
+  (#22102). A unit of measure is still the reader's ("1,5 Stunden"), because the figure is scaled in
+  it. Enforced by
+  [MetricChartTypedUnitInLocale](../../packages/Common/Tests/App/Dashboard/MetricChartTypedUnitInLocale.test.tsx)
+  and
+  [GaugeAndValueWidgetUnitsInLocale](../../packages/Common/Tests/App/Dashboard/GaugeAndValueWidgetUnitsInLocale.test.tsx),
+  and in a browser by
+  [PublicDashboardLanguage](../../packages/E2E/PublicDashboardTheme/PublicDashboardLanguage.spec.ts).
 - **A product's Help > Documentation page reads in the reader's language, its code as written.** A
   page that is one Markdown text holds a text per language (`DocumentationInReadersLanguage`, as Data
   Observability's does, #7531). A page that is a setup guide holds each language's words for every
@@ -1572,7 +1657,8 @@ then `npm run i18n:validate` from the root.
   [PhoneNumberTextGuard](../../packages/Common/Tests/UI/PhoneNumberTextGuard.test.ts).
 - **A right-to-left page reads right to left.** Use start and end, never an inline left or right; a
   canvas's panels are mirrored once, by the page; a name in a table reads the way its words do; a
-  sentence in a flex row is one item of it. Enforced by
+  sentence in a flex row is one item of it; a key or a code, which reads from the left on every
+  page, keeps its gap on the side of the words it stands beside. Enforced by
   [ReadingDirectionGuard](../../packages/Common/Tests/UI/ReadingDirectionGuard.test.ts),
   [CanvasPanelsMirroredOnceGuard](../../packages/Common/Tests/UI/CanvasPanelsMirroredOnceGuard.test.ts),
   [TableNameColumnsLineTextGuard](../../packages/Common/Tests/UI/Components/Table/TableNameColumnsLineTextGuard.test.ts),

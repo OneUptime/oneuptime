@@ -117,7 +117,7 @@ sum by (app) (rate({app="api"} |= "error" [5m]))
 }
 ```
 @tab REST API
-```json title="Request"
+```json title="Demande"
 {
   "path": "/api/stats?from=$__startTimeMs&to=$__endTimeMs",
   "method": "GET",
@@ -179,6 +179,10 @@ La requête ne commence pas par `SELECT`, `WITH`, `SHOW`, `EXPLAIN`, `DESCRIBE` 
 
 :::details "Query contains a keyword that is not allowed"
 Un mot qui écrit apparaît hors d'une chaîne, souvent comme nom de colonne, comme `delete` ou `set`. Mettez-le entre guillemets comme le fait la base de données : `"delete"` en PostgreSQL, `[delete]` en SQL Server, et entre accents graves en MySQL et ClickHouse.
+:::
+
+:::details Un widget dit qu'il n'a pas de données
+Avec **Métriques de ce projet (PromQL)**, le widget dit pourquoi : une métrique ou une étiquette qui n'existe pas, ou rien sur la période. Ses paramètres le disent sous la requête, là où vous pouvez la corriger : voir [Quand une requête ne trouve rien](/docs/telemetry/promql#quand-une-requête-ne-trouve-rien). Pour un système externe, exécutez la requête dans ce système.
 :::
 
 :::details Le graphique reste vide, mais le tableau affiche des lignes

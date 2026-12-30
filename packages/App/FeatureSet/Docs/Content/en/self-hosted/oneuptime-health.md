@@ -919,7 +919,7 @@ timedatectl status
 A probe's pods use their node's clock. Compare the probe's with the app's:
 
 ```bash
-kubectl exec deploy/my-oneuptime-probe-one -- date -u
+kubectl exec deploy/my-oneuptime-probe-one -- oneuptime in-container date
 kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 ```
 
@@ -1364,7 +1364,7 @@ OneUptime checks itself from inside, so it cannot see a container of its own tha
 
 ### Seen from the host or the cluster
 
-Each finding gives what the doctor found, and its fix. Run the doctor to see each in full:
+Each finding gives what the doctor found, and its fix. When the doctor could check nothing, that is the finding, with the reason and what it needs. Run the doctor to see each in full:
 
 :::tabs
 @tab Docker Compose
@@ -1404,6 +1404,8 @@ See the CronJob's last runs, and read one's log:
 kubectl get cronjob,jobs -l app.kubernetes.io/component=doctor
 kubectl logs job/<job>
 ```
+
+A Job that failed says why in its log. While OneUptime is being installed or upgraded, a run that finds it not ready yet ends without an error, and the next run checks again. Kubernetes deletes a failed Job a day after it ended.
 
 To stop it, set `doctor.schedule.enabled` to `false` in your Helm values and run `helm upgrade`. OneUptime Health stops waiting for its reports 7 days after the last one.
 :::

@@ -28,7 +28,9 @@ use sqlx::PgPool;
 use tokio::sync::Notify;
 use uuid::Uuid;
 
-use crate::support::{composition, logged, on_a_stack_of_its_own, Services, TestResult, LIMIT};
+use crate::support::{
+    composition, logged, on_a_stack_of_its_own, queue_without_a_clock, Services, TestResult, LIMIT,
+};
 
 mod changes;
 
@@ -194,7 +196,7 @@ async fn what_the_servers_jobs_change_starts_the_workflows_that_wait_for_it() ->
         waiting.push((job, listen(&pool, project, trigger, columns).await?));
     }
 
-    workers::ensure_queue(&pool).await?;
+    queue_without_a_clock(&pool).await?;
     let jobs = workers::start(&comp).await?;
     for (job, workflow) in waiting {
         assert_eq!(runs_of(&pool, workflow).await?, 0, "{job}");
@@ -203,15 +205,7 @@ async fn what_the_servers_jobs_change_starts_the_workflows_that_wait_for_it() ->
             let run = WorkerJobContext::new(job, QueueName::Worker, json!({}), JobDeadline::none());
             handler.run(run).await?;
         }
-        // The server's own schedule may have taken the first of them: it ends in a moment.
-        let started = tokio::time::timeout(LIMIT, async {
-            while runs_of(&pool, workflow).await? == 0 {
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            }
-            runs_of(&pool, workflow).await
-        });
-        let runs = (started.await).map_err(|_| format!("{job} started no workflow"))??;
-        assert_eq!(runs, 1, "{job}");
+        assert_eq!(runs_of(&pool, workflow).await?, 1, "{job}");
     }
     comp.gate.begin_shutdown();
     let _report = tokio::time::timeout(LIMIT, jobs.driver).await???;
@@ -418,7 +412,7 @@ fn a_new_record_starts_its_workflow_once_whatever_its_create_meets() -> TestResu
         };
         let comp = composition(&services, &[]).await?;
         let pool = comp.datastores.postgres.clone();
-        workers::ensure_queue(&pool).await?;
+        queue_without_a_clock(&pool).await?;
         let project = seed_project(&pool).await?;
         let severity = seed_states_and_severity(&pool, project).await?;
         let jobs = workers::start(&comp).await?;

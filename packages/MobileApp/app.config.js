@@ -68,7 +68,7 @@ function isDeGoogledAndroidEnabled(env) {
 /*
  * De-Googled MDM Android build variant: removes google-services.json so the
  * offline Gradle build does not require Firebase/Google Play Services, and
- * defaults Android push transport to UnifiedPush (ntfy / NextPush / MQTT bridge).
+ * has a push app such as ntfy deliver the pages (src/notifications/unifiedPush.ts).
  */
 function withAndroidDeGoogledVariant(config, env) {
   if (!isDeGoogledAndroidEnabled(env)) {

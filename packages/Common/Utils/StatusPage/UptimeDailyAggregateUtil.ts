@@ -100,6 +100,11 @@ export default class UptimeDailyAggregateUtil {
         json["pausedBy"] = bucket.pausedBy;
       }
 
+      // On a page measured during service hours (#1599): 0 is a closed day.
+      if (bucket.serviceSeconds !== undefined) {
+        json["serviceSeconds"] = bucket.serviceSeconds;
+      }
+
       return json;
     });
   }
@@ -183,6 +188,13 @@ export default class UptimeDailyAggregateUtil {
           parsed.pausedSeconds = pausedSeconds;
           parsed.pausedBy = pausedBy;
         }
+      }
+
+      // A closed day says 0, and a page measured around the clock nothing.
+      const serviceSeconds: unknown = bucket["serviceSeconds"];
+
+      if (typeof serviceSeconds === "number" && serviceSeconds >= 0) {
+        parsed.serviceSeconds = serviceSeconds;
       }
 
       buckets.push(parsed);

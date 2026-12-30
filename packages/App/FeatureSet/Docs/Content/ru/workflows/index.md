@@ -142,7 +142,7 @@ flowchart TB
 
 Нажмите на блок API, на котором написано **Click to set up**. Укажите свою конечную точку в **URL**. В **Тело запроса** напишите JSON для отправки, используя **{ }**, чтобы вставить поля инцидента там, где они нужны, и нажмите **Сохранить**.
 
-```json title="Request Body"
+```json title="Тело запроса"
 {
   "id": "{{local.components.incident-on-create-1.returnValues.model._id}}",
   "title": "{{local.components.incident-on-create-1.returnValues.model.title}}",

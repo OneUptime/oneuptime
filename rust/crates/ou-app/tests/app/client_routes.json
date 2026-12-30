@@ -4664,6 +4664,13 @@
       ]
     },
     {
+      "method": "ANY",
+      "path": "/api/probe/probes-to-pick",
+      "callers": [
+        "packages/App/FeatureSet/Dashboard/src/Utils/Probe.ts"
+      ]
+    },
+    {
       "method": "GET",
       "path": "/api/probe/set-by-environment",
       "callers": [
@@ -4987,6 +4994,27 @@
       "path": "/api/receiving-gaps",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Utils/ReceivingGaps.ts"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/recommendation-dismissal/dismiss",
+      "callers": [
+        "packages/App/FeatureSet/Dashboard/src/Components/Recommendations/RecommendationDismissalUtil.ts"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/recommendation-dismissal/read",
+      "callers": [
+        "packages/App/FeatureSet/Dashboard/src/Components/Recommendations/RecommendationDismissalUtil.ts"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/recommendation-dismissal/restore",
+      "callers": [
+        "packages/App/FeatureSet/Dashboard/src/Components/Recommendations/RecommendationDismissalUtil.ts"
       ]
     },
     {
@@ -6391,6 +6419,13 @@
       "path": "/api/telemetry/message-queues/topology",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/MessageQueue/Topology/MessageQueueTopologyApi.ts"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/telemetry/metrics/explain-empty-query",
+      "callers": [
+        "packages/App/FeatureSet/Dashboard/src/Utils/EmptyPromQLQuery.ts"
       ]
     },
     {

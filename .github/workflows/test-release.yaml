@@ -1402,7 +1402,9 @@ jobs:
           grep -n "EXPOSE_VERIFICATION_CODE_IN_API_RESPONSE_FOR_E2E" config.env || echo "  (not in config.env)"
           echo "runner env flag: [${EXPOSE_VERIFICATION_CODE_IN_API_RESPONSE_FOR_E2E:-UNSET}]"
           echo "app container flag:"
-          docker compose -f docker-compose.yml exec -T app sh -lc 'echo "  APP_FLAG=[${EXPOSE_VERIFICATION_CODE_IN_API_RESPONSE_FOR_E2E:-UNSET}]"' || echo "  (exec into app failed)"
+          # From Docker, not from a shell in the container: the image has none.
+          docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$(docker compose -f docker-compose.yml ps -q app)" \
+            | sed -n 's/^\(EXPOSE_VERIFICATION_CODE_IN_API_RESPONSE_FOR_E2E=.*\)/  \1/p' | grep . || echo "  (not set)"
       # docker-compose.base.yml hands E2E_SHARD to the e2e container, whose
       # playwright.config.ts narrows the suite to this shard's spec files and
       # prints them first.

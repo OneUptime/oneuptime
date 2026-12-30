@@ -230,18 +230,29 @@ const kept: (page: Page, key: string) => Promise<string | null> = async (
   }, key);
 };
 
+/*
+ * A picture of the whole page, of one part of it, or of its "window" alone. The
+ * last is for a test that goes on with the pointer: for the whole page a
+ * phone's window grows for a moment, and Chromium then no longer knows what the
+ * pointer is on, so nothing there hears that it leaves.
+ */
 const shoot: (
   page: Page,
   testInfo: TestInfo,
   name: string,
-  target?: Locator,
+  target?: Locator | "window",
 ) => Promise<void> = async (
   page: Page,
   testInfo: TestInfo,
   name: string,
-  target?: Locator,
+  target?: Locator | "window",
 ): Promise<void> => {
   const path: string = `${SCREENSHOTS}/${testInfo.project.name}-${name}.png`;
+
+  if (target === "window") {
+    await page.screenshot({ path });
+    return;
+  }
 
   if (target) {
     await target.screenshot({ path });
@@ -699,7 +710,9 @@ test.describe("a list on the dashboard inside OneUptime", () => {
    * the last column (Declared), was out of sight. A title gives way now,
    * ending in "...", down to 6rem (DashboardResourceListBase). Units 70px
    * wide (atLaptopWidth): beside the side menu at 1280 they are 60px, and
-   * the list scrolls its last column inside its widget there.
+   * the list scrolls its last column inside its widget there. The severities
+   * are a new project's own, two words each: on one line their chips took 12
+   * pixels more than the widget has, so they take two (DashboardSeverityPill).
    */
   test("at 6 units, an incident list with a long title fits its widget: the title ends in ... and the sort's arrow is in sight", async ({
     page,
@@ -1164,12 +1177,11 @@ test.describe("a honeycomb tile's tooltip", () => {
       : place.box.top - tile.bottom;
 
     /*
-     * 8px from the tile, as it is placed. It measures its own height once,
-     * when it opens, so a line that settles after that can move its far
-     * edge by a pixel or two - never by the card's distance from the window.
+     * 8px from the tile, as it is placed: a line that settles after the
+     * tooltip opened moves its far edge, never the one at the tile.
      */
-    expect(gap).toBeGreaterThanOrEqual(-1);
-    expect(gap).toBeLessThanOrEqual(16);
+    expect(gap).toBeGreaterThanOrEqual(7);
+    expect(gap).toBeLessThanOrEqual(9);
     expect(place.box.left).toBeLessThan(tile.right);
     expect(place.box.right).toBeGreaterThan(tile.left);
   };
@@ -1196,7 +1208,7 @@ test.describe("a honeycomb tile's tooltip", () => {
     expect(place.parent).toBe("body");
     expectBesideItsTile(place, tileBox);
 
-    await shoot(page, testInfo, "honeycomb-tooltip", undefined);
+    await shoot(page, testInfo, "honeycomb-tooltip", "window");
 
     // Off the board, and the tooltip goes with the pointer.
     await page.mouse.move(1, 1);
@@ -2413,6 +2425,10 @@ test.describe("a list on a public dashboard", () => {
   }: {
     page: Page;
   }, testInfo: TestInfo) => {
+    // Its frames are counted after the tap (waitForFrames), so recorded.
+    await recordDrawnBoxes(page, {
+      selector: `[data-testid="dashboard-honeycomb-tooltip"]`,
+    });
     await page.goto(`${PUBLIC_PATH}?view=honeycomb`);
 
     const tiles: Locator = page.getByTestId("dashboard-honeycomb-tile");

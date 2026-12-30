@@ -117,7 +117,7 @@ sum by (app) (rate({app="api"} |= "error" [5m]))
 }
 ```
 @tab REST API
-```json title="Request"
+```json title="Förfrågan"
 {
   "path": "/api/stats?from=$__startTimeMs&to=$__endTimeMs",
   "method": "GET",
@@ -179,6 +179,10 @@ Frågan börjar inte med `SELECT`, `WITH`, `SHOW`, `EXPLAIN`, `DESCRIBE` eller `
 
 :::details "Query contains a keyword that is not allowed"
 Ett ord som skriver förekommer utanför en sträng, ofta som kolumnnamn, till exempel `delete` eller `set`. Citera det som databasen gör: `"delete"` i PostgreSQL, `[delete]` i SQL Server, och inom bakåtfnuttar i MySQL och ClickHouse.
+:::
+
+:::details En widget säger att den inte har några data
+Med **Det här projektets mätvärden (PromQL)** säger widgeten varför: ett mätvärde eller en etikett som inte finns, eller ingenting i tidsintervallet. I dess inställningar står orsaken under frågan, där du kan rätta den: se [När en fråga inte hittar något](/docs/telemetry/promql#när-en-fråga-inte-hittar-något). Gäller det ett externt system kör du frågan i det systemet.
 :::
 
 :::details Diagrammet förblir tomt, men tabellen visar rader

@@ -31,7 +31,7 @@ flowchart TB
 - یک مانیتور سرور / VM در پروژه شما.
 - مجوز ویرایش مانیتورها. کلید محرمانه، و فرمان‌های راه‌اندازی که آن را در خود دارند، فقط به کسانی نشان داده می‌شوند که می‌توانند مانیتورها را ویرایش کنند.
 - دسترسی root (Linux، macOS) یا Administrator (Windows) روی سرور. عامل خودش را به‌عنوان یک سرویس سیستمی نصب می‌کند.
-- Linux (systemd, OpenRC, or SysV init), FreeBSD (x86-64), macOS, or Windows on the server, on x86-64 or ARM64 ([Supported systems](#supported-systems)).
+- روی سرور، Linux (systemd، OpenRC یا SysV init)، FreeBSD (x86-64)، macOS یا Windows، روی x86-64 یا ARM64 ([سیستم‌های پشتیبانی‌شده](#سیستمهای-پشتیبانیشده)).
 - اتصال HTTPS خروجی از سرور به نشانی OneUptime شما، مستقیم یا از راه یک پراکسی HTTP.
 
 ## اتصال عامل
@@ -153,11 +153,11 @@ oneuptime-infrastructure-agent start
 
 ## مرجع عامل
 
-### Supported systems
+### سیستم‌های پشتیبانی‌شده
 
-The agent runs as a service on Linux (systemd, OpenRC on Alpine/Gentoo/Artix, or SysV init), FreeBSD (`rc.d`), OpenBSD (`rc.d`/`rcctl` when built from source), macOS (`launchd`), and Windows (Windows service), on x86-64 and ARM64 (x86-64 for FreeBSD prebuilt archives). Releases also publish `.apk` packages for Alpine Linux alongside `.deb` and `.rpm`. On any other system (such as Termux/Android or a container without an init system), the install script stops before it downloads anything, and `configure` before it saves anything, each saying why the agent does not run there.
+عامل به‌عنوان یک سرویس روی Linux (systemd، OpenRC در Alpine/Gentoo/Artix، یا SysV init)، FreeBSD (`rc.d`)، OpenBSD (`rc.d`/`rcctl` وقتی از کد منبع ساخته شود)، macOS (`launchd`) و Windows (سرویس Windows) اجرا می‌شود، روی x86-64 و ARM64 (x86-64 برای آرشیوهای از پیش ساخته‌شده FreeBSD). نسخه‌ها در کنار `.deb` و `.rpm`، بسته‌های `.apk` را هم برای Alpine Linux منتشر می‌کنند. روی هر سیستم دیگری (مانند Termux/Android یا کانتینری بدون سیستم init)، اسکریپت نصب پیش از آنکه چیزی دانلود کند متوقف می‌شود، و `configure` پیش از آنکه چیزی ذخیره کند، و هر کدام می‌گوید چرا عامل آنجا اجرا نمی‌شود.
 
-Prebuilt archives are published for Linux (x86-64 and ARM64, static musl binaries plus `.deb`, `.rpm`, and `.apk`), FreeBSD (x86-64), macOS (x86-64 and ARM64), and Windows (x86-64 and ARM64). OpenBSD hosts can build `oneuptime-agent` from source and manage it natively with `rcctl`, while Termux/Android hosts can keep the agent of 18.7.0 (which gets no further fixes): see [Upgrading](/docs/installation/upgrading).
+آرشیوهای از پیش ساخته‌شده برای Linux (x86-64 و ARM64، باینری‌های ایستای musl به‌همراه `.deb`، `.rpm` و `.apk`)، FreeBSD (x86-64)، macOS (x86-64 و ARM64) و Windows (x86-64 و ARM64) منتشر می‌شوند. میزبان‌های OpenBSD می‌توانند `oneuptime-agent` را از کد منبع بسازند و آن را به‌صورت بومی با `rcctl` مدیریت کنند، و میزبان‌های Termux/Android می‌توانند عامل 18.7.0 را نگه دارند (که دیگر اصلاحی نمی‌گیرد): [ارتقا](/docs/installation/upgrading) را ببینید.
 
 ### فرمان‌ها
 

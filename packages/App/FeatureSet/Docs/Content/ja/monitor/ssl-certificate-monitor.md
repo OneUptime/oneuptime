@@ -157,7 +157,7 @@ OneUptime がこの警告を追加する前に作成されたモニターには�
 :::details 証明書の失効ステータスを確認できなかった
 プローブが証明書の発行者から署名付きの応答を得られないとき、モニターの概要には **失効ステータス** が **確認できませんでした** と表示され、**詳細をさらに表示** の下の **失効確認の問題** にその理由が示されます。証明書に OCSP レスポンダーも CRL も記載されていない、発行者が時間内に応答しなかった、または応答を検証できなかった、のいずれかです。ブラウザーと同じく、そのような証明書は失効したものとして扱われず、プローブは 5 分後にもう一度問い合わせます。
 
-インターネットにアクセスできない [カスタムプローブ](/docs/probe/custom-probe) は、どの発行者にも到達できません。それでも証明書のチェックは続けます。到達できないレスポンダーごとに数秒待ちますが、それはおよそ 5 分に 1 回です。問い合わせをやめさせるには、プローブで `PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED` を `false` に設定して再起動します。
+インターネットにアクセスできない [カスタムプローブ](/docs/probe/custom-probe) は、どの発行者にも到達できません。それでも証明書のチェックは続けます。到達できないレスポンダーごとに数秒待ちますが、それはおよそ 5 分に 1 回です。問い合わせをやめさせるには、プローブで `PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED` を `false` に設定して再起動します。セルフホストの OneUptime が動かすプローブでは、Docker Compose なら `config.env` に `GLOBAL_PROBE_1_CERTIFICATE_REVOCATION_CHECK_ENABLED=false` を設定して `npm start` を実行し、Helm チャートなら値に `probes.<name>.certificateRevocationCheckEnabled: false` を設定して `helm upgrade` を実行します。
 :::
 
 ## 次のステップ

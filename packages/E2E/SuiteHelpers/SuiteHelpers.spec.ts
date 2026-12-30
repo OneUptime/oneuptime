@@ -40,6 +40,7 @@ import {
   QUIET_DASH,
 } from "./QuietDash";
 import { expectNoSidewaysScroll, sidewaysScrollOf } from "./PageFit";
+import { sideMenuEntry } from "./SideMenuEntry";
 import {
   AxeViolation,
   axeViolations,
@@ -1928,5 +1929,53 @@ test.describe("axeViolations", () => {
     expect(failure).toContain("the planted page");
     expect(failure).toContain("link-name");
     expect(failure).toContain("#nameless");
+  });
+});
+
+test.describe("sideMenuEntry", () => {
+  // A side menu as the product draws one: a count is part of its link's name.
+  const MENU: string = `<!doctype html>
+<html><body><aside role="navigation">
+  <a href="#open" id="open">Open Cases <span>6</span></a>
+  <a href="#mine" id="mine">Assigned to Me <span>1,234</span></a>
+  <a href="#me" id="me">Me</a>
+  <a href="#unassigned" id="unassigned">Unassigned</a>
+  <a href="#coverage" id="coverage">ATT&amp;CK Coverage (v2.0)</a>
+  <a href="#settings" id="settings">Open Cases Settings</a>
+  <a href="#persian" id="persian">پرونده‌های باز <span>۱٬۲۳۴</span></a>
+</aside></body></html>`;
+
+  test("finds an entry by its title, with a count and without one", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.setContent(MENU);
+    const menu: Locator = page.locator("aside");
+
+    for (const [title, id] of [
+      ["Open Cases", "open"],
+      ["Assigned to Me", "mine"],
+      ["Me", "me"],
+      ["Unassigned", "unassigned"],
+      ["ATT&CK Coverage (v2.0)", "coverage"],
+      ["پرونده‌های باز", "persian"],
+    ] as Array<[string, string]>) {
+      // One link, no other whose name holds the title.
+      await expect(sideMenuEntry(menu, title)).toHaveAttribute("id", id);
+    }
+  });
+
+  test("finds nothing by a part of a title", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.setContent(MENU);
+    const menu: Locator = page.locator("aside");
+
+    for (const title of ["Open", "Cases", "ATT&CK Coverage", "assigned"]) {
+      await expect(sideMenuEntry(menu, title)).toHaveCount(0);
+    }
   });
 });

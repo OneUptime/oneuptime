@@ -484,7 +484,7 @@ That is the point. `Declared At` records when OneUptime found out, which for a m
 
 OneUptime records that moment on the incident, and on the alert, as `First Paged At`, once, and never moves it. Only a page that went out counts: on the **Execution Timeline** of an on-call policy or a direct page, a person whose page was sent, acknowledged or escalated. A step that was **Skipped** or ended in **Error** does not count, and neither does a policy that started but paged nobody, such as one whose schedule had nobody on call. Incidents paged before `First Paged At` existed get theirs from their on-call runs.
 
-An incident nobody was paged about has no value: **Not started yet** while it is open, and **Not reached** once it is resolved. The chart can be split by severity, so you can see how fast each severity is answered once someone is paged. The incident's page says it too: under its time to acknowledge it adds how long after the first page it was acknowledged, such as **4 minutes after paging**. The time to acknowledge metric and the MTTA in Slack and Microsoft Teams summaries still count from when the incident was declared.
+An incident nobody was paged about has no value: **Not started yet** while it is open, and **Not reached** once it is resolved. The chart can be split by severity, so you can see how fast each severity is answered once someone is paged. The incident's page says it too: under the state that acknowledged it, its header adds how long after the first page that was, such as **4 minutes after paging**. The time to acknowledge metric and the MTTA in Slack and Microsoft Teams summaries still count from when the incident was declared.
 
 ### Correcting a wrong timestamp
 

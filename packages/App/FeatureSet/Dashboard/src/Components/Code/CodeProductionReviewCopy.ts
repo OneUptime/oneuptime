@@ -21,12 +21,12 @@ import {
   ProductionReviewDataChange,
   ProductionReviewOperationMatch,
   ProductionReviewPosting,
-  ProductionReviewPullRequestContent,
   ProductionReviewReport,
   ProductionReviewSection,
   ProductionReviewSummaryJSON,
   ProductionReviewWhere,
 } from "Common/Types/CodeRepository/ProductionReview";
+import ProductionReviewPullRequestContent from "Common/Types/CodeRepository/ProductionReviewPullRequestContent";
 import { SensitiveDataAiNoteCode } from "Common/Types/CodeRepository/ProductionReviewSensitiveData";
 import { DataStoreExposure } from "Common/Types/DataSecurity/DataStorePosture";
 import {

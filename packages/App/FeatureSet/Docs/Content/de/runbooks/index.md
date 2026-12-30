@@ -8,7 +8,7 @@ Ein Runbook ist ein wiederverwendbares Reaktionsverfahren: eine geordnete Liste 
 - [Ein Runbook ausführen](/docs/runbooks/running): Einen Lauf starten, seine Schritte abschließen und genehmigen, ihn abbrechen.
 - [Runbook-Auslöser](/docs/runbooks/triggers): Ein Runbook nach einem Zeitplan ausführen oder aus einem anderen Tool über seine Webhook-URL.
 - [Runbook-Variablen](/docs/runbooks/variables): Die Hosts, Schlüssel, Passwörter und kubeconfigs, die Ihre Schritte über ihren Namen verwenden.
-- [Runbook-Agents](/docs/runbooks/agents): Den Runner installieren, der Ihre Skripte in Ihrer eigenen Infrastruktur ausführt.
+- [Runner](/docs/runbooks/agents): Den Runner installieren, der Ihre Skripte in Ihrer eigenen Infrastruktur ausführt.
 :::
 
 ## Wie ein Runbook läuft
@@ -49,7 +49,7 @@ Die Wörter, die in ganz OneUptime verwendet werden, stehen im [Glossar](/docs/i
 | **Runbook-Regel** | Eine Regel, die ein oder mehrere Runbooks automatisch an Vorfälle, Warnungen oder Wartungsereignisse hängt, die ihren Bedingungen entsprechen: ihren Monitoren, ihrem Schweregrad, ihren Beschriftungen, den Beschriftungen ihrer Monitore, ihrem Titel oder ihrer Beschreibung. |
 | **Ausführung** | Ein Lauf eines Runbooks. Sie entsteht, wenn eine Regel greift, wenn jemand an einem Ereignis auf **Runbook ausführen** klickt oder wenn jemand am Runbook selbst auf **Jetzt ausführen** klickt. Sie enthält eine Momentaufnahme der Schritte sowie Status und Ausgabe jedes Schritts. |
 | **Momentaufnahme** | Die eingefrorene Kopie der Runbook-Schritte, die auf jeder Ausführung liegt. Sie können das Runbook später bearbeiten, ohne die Geschichte früherer Läufe umzuschreiben. |
-| **Runner** | Ein kleiner Agent, den Sie auf einem Host in Ihrer eigenen Infrastruktur betreiben. Er führt die JavaScript-, Bash-, SSH- und kubectl-Schritte aus, die ihn benennen. Auch Runbook-Agent genannt. Ein globaler Runner, einer, den OneUptime für jedes Projekt betreibt, führt die JavaScript-Schritte aus, die keinen nennen, sofern das Projekt keinen Standard-Runner hat. |
+| **Runner** | Ein kleiner Agent, den Sie auf einem Host in Ihrer eigenen Infrastruktur betreiben. Er führt die JavaScript-, Bash-, SSH- und kubectl-Schritte aus, die ihn benennen. Früher Runbook-Agent genannt. Ein globaler Runner, einer, den OneUptime für jedes Projekt betreibt, führt die JavaScript-Schritte aus, die keinen nennen, sofern das Projekt keinen Standard-Runner hat. |
 | **Variable** | Ein Wert, den Schritte über seinen Namen verwenden, etwa ein Host oder eine URL: `{{global.variables.NAME}}` für einen des Projekts, den jedes Runbook verwenden kann, oder `{{local.variables.NAME}}` für einen des Runbooks selbst. |
 | **Geheimnis** | Eine Variable, deren Wert im Ruhezustand verschlüsselt ist, nie wieder angezeigt und in dem verborgen wird, was Schritte ausgeben, etwa ein SSH-Schlüssel, ein Passwort, eine kubeconfig oder ein API-Token. Nur an die Runner übergeben, denen Sie die Nutzung erlauben; globale Runner erhalten es nur, wenn Sie es ihnen erlauben. |
 
@@ -97,7 +97,7 @@ Runbooks finden Sie unter **Produkte**, in der Gruppe **Dashboards & Automatisie
 | **Eigentümer** eines Runbooks | Die Personen und Teams hinzufügen, die dafür verantwortlich sind. |
 | **Einstellungen** eines Runbooks | **Dieses Runbook ausführen** ausschalten, ohne das Runbook zu löschen. |
 | **Runbooks → Ausführungen** | Jeder Lauf jedes Runbooks im Projekt. |
-| **Runbooks → Runbook-Agents** | Die [Runner](/docs/runbooks/agents) installieren, auf denen Ihre Runbook-Schritte laufen. |
+| **Runbooks → Runner** | Die [Runner](/docs/runbooks/agents) installieren, auf denen Ihre Runbook-Schritte laufen. |
 | **Runbooks → Einstellungen** | Unter **Globale Variablen** die Variablen verwalten, die jedes Runbook [verwenden](/docs/runbooks/variables) kann, dazu die **Eigentümerregeln** und **Beschriftungsregeln**, die neuen Runbooks Eigentümer und Beschriftungen geben. **Audit-Protokolle der Regeln** listet, wer diese Regeln und die Runbook-Regeln jedes Produkts erstellt, geändert oder gelöscht hat und wann. |
 | **Vorfälle / Warnungen / Geplante Wartung → Regeln → Runbook-Regeln** | Die Regeln anlegen, die Runbooks automatisch starten. |
 | Ein Vorfall, eine Warnung oder ein Wartungsereignis → **Runbooks** | Die angehängten Läufe sehen und mit **Runbook ausführen** einen starten. |
@@ -173,7 +173,7 @@ Die Ausführung bleibt auf der Seite **Runbooks** des Vorfalls. Wenn Sie das Pos
 
 :::cards
 - [Ein Runbook verfassen](/docs/runbooks/authoring): Ihr erstes Runbook und seine Schritte erstellen.
-- [Runbook-Agents](/docs/runbooks/agents): Einen Runner installieren, bevor Sie einen Bash-, SSH- oder kubectl-Schritt schreiben.
+- [Runner](/docs/runbooks/agents): Einen Runner installieren, bevor Sie einen Bash-, SSH- oder kubectl-Schritt schreiben.
 - [Runbook-Regeln](/docs/runbooks/rules): Runbooks automatisch starten, wenn Vorfälle entstehen.
 - [Runbook-Konfiguration & Sicherheit](/docs/runbooks/configuration): Limits, Timeouts, Berechtigungen und Härtung.
 :::

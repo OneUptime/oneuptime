@@ -71,6 +71,7 @@ import Route from "../../../Types/API/Route";
 import IconProp from "../../../Types/Icon/IconProp";
 import ObjectID from "../../../Types/ObjectID";
 import { OnCallPageChannel } from "../../../Types/OnCallDutyPolicy/OnCallPageChannel";
+import Permission from "../../../Types/Permission";
 import RecommendationType from "../../../Types/Recommendation/RecommendationType";
 import {
   SETUP_HEALTH_WORDS,
@@ -94,6 +95,7 @@ import {
 } from "../../../Types/SetupHealth/SetupHealth";
 import WorkspaceType from "../../../Types/Workspace/WorkspaceType";
 import { WhoIsToldServerChannel } from "../../../Types/Monitor/WhoIsTold";
+import PermissionUtil from "../../../UI/Utils/Permission";
 import PermissionGate from "../../../UI/Utils/PermissionGate";
 import ProductEvents from "../../../UI/Utils/ProductEvents";
 import {
@@ -688,6 +690,25 @@ describe("a finding, in the reader's words, with where to fix it", () => {
       });
     },
   );
+
+  test("an old agent or Runner opens Fleet on what runs an older version (#11262)", () => {
+    const link: ReturnType<typeof getSetupHealthFixLink> =
+      getSetupHealthFixLink({
+        finding: {
+          ...POLICY_FINDING,
+          fix: SetupHealthFix.Fleet,
+          fixRecordId: "",
+        },
+        translator: translator,
+      });
+
+    expect(link).toEqual({
+      route: new Route(
+        `${RouteUtil.populateRouteParams(RouteMap[PageMap.INVENTORY_FLEET] as Route).toString()}?show=update-available`,
+      ),
+      text: "Open Fleet",
+    });
+  });
 
   test.each([
     [WorkspaceType.Slack, PageMap.INCIDENTS_WORKSPACE_CONNECTION_SLACK],
@@ -1619,7 +1640,7 @@ describe("SetupHealthView", () => {
     );
   });
 
-  test("somebody who may not dismiss is not offered Dismiss", async () => {
+  test("while the reader's permissions are on their way, no Dismiss is drawn", async () => {
     jest.spyOn(PermissionGate, "check").mockReturnValue({ isAllowed: false });
     getAnswer.mockResolvedValue(answer([monitorFinding(1)]));
     renderView();
@@ -1627,6 +1648,131 @@ describe("SetupHealthView", () => {
     await screen.findByTestId("setup-health-finding");
 
     expect(screen.queryByTestId("setup-health-dismiss")).toBeNull();
+  });
+
+  /*
+   * Who may dismiss a finding, by their own permissions (#22148): whoever
+   * may change the record it is about, as its fix does, and whoever the
+   * dismissals' own list lets in. For everybody else Dismiss and Restore
+   * are locked, and name what they take.
+   */
+  describe("to somebody who holds", () => {
+    const DISMISSED_MONITOR: Partial<SetupHealthAnswer> = {
+      dismissed: [
+        {
+          finding: monitorFinding(2),
+          dismissal: {
+            id: DISMISSAL,
+            recommendationId: "monitor_pages_nobody:incident",
+            resourceType: SetupHealthRecordKind.Monitor,
+            resourceId: monitorFinding(2).record.id,
+            reason: "",
+            dismissedByName: "Ana Lopez",
+            dismissedAt: null,
+          },
+        },
+      ],
+    };
+
+    // The page as somebody with these permissions sees it, Dismissed opened.
+    async function renderAs(permissions: Array<Permission>): Promise<void> {
+      (
+        PermissionGate.check as unknown as SpyInstance<
+          typeof PermissionGate.check
+        >
+      ).mockRestore();
+      jest
+        .spyOn(PermissionUtil, "getAllPermissions")
+        .mockReturnValue([...permissions, Permission.ProjectUser]);
+      getAnswer.mockResolvedValue(
+        answer([POLICY_FINDING, monitorFinding(1)], DISMISSED_MONITOR),
+      );
+      renderView();
+
+      fireEvent.click(
+        await screen.findByTestId("setup-health-dismissed-toggle"),
+      );
+    }
+
+    // Dismiss of the policy's finding, Dismiss of the monitor's, and Restore.
+    function getButtons(): Array<HTMLElement> {
+      return [
+        ...screen.getAllByTestId("setup-health-dismiss"),
+        screen.getByTestId("setup-health-restore"),
+      ];
+    }
+
+    // Why each is locked, or that it is not.
+    function getLocks(): Array<string> {
+      return getButtons().map((button: HTMLElement): string => {
+        const holder: HTMLElement | null =
+          button.closest<HTMLElement>('[tabindex="0"]');
+
+        expect(button.hasAttribute("disabled")).toBe(Boolean(holder));
+
+        return (
+          document.getElementById(
+            holder?.getAttribute("aria-describedby") || "not locked",
+          )?.textContent || "not locked"
+        );
+      });
+    }
+
+    const NO_DISMISS: string =
+      "You do not have permission to dismiss findings. You need this permission:";
+    const NO_RESTORE: string =
+      "You do not have permission to restore findings. You need this permission:";
+
+    test("only a role that looks: why each is locked, and what it takes", async () => {
+      await renderAs([Permission.Viewer]);
+
+      expect(getLocks()).toEqual([
+        `${NO_DISMISS} Edit On-Call Policy.`,
+        `${NO_DISMISS} Edit Monitor.`,
+        `${NO_RESTORE} Edit Monitor.`,
+      ]);
+
+      fireEvent.click(getButtons()[0]!);
+
+      expect(screen.queryByTestId("setup-health-dismiss-reason")).toBeNull();
+    });
+
+    test("On-Call Admin: a policy's finding is theirs to dismiss, a monitor's is not", async () => {
+      await renderAs([Permission.OnCallAdmin]);
+
+      expect(getLocks()).toEqual([
+        "not locked",
+        `${NO_DISMISS} Edit Monitor.`,
+        `${NO_RESTORE} Edit Monitor.`,
+      ]);
+    });
+
+    test("Monitor Member: the monitors', to dismiss and to bring back", async () => {
+      await renderAs([Permission.MonitorMember]);
+
+      expect(getLocks()).toEqual([
+        `${NO_DISMISS} Edit On-Call Policy.`,
+        "not locked",
+        "not locked",
+      ]);
+    });
+
+    test.each([
+      [[Permission.ProjectMember]],
+      [
+        [
+          Permission.CreateRecommendationDismissal,
+          Permission.DeleteRecommendationDismissal,
+        ],
+      ],
+    ])(
+      "%j: whoever could dismiss before still can",
+      async (permissions: Array<Permission>) => {
+        await renderAs(permissions);
+
+        expect(getLocks()).toEqual(["not locked", "not locked", "not locked"]);
+      },
+    );
   });
 
   test("Dismissed is folded, says who hid each and why, and Restore brings one back", async () => {

@@ -292,15 +292,15 @@ async fn a_site_under_maintenance_holds_its_monitors_back_from_the_sites_above()
 
 /// How a monitor comes to stand for a network device.
 #[derive(Debug, Clone, Copy)]
-enum StandsFor {
+enum TiedBy {
     /// The device has its status from it, or a policy made it: `NetworkDevice.monitorId`.
-    ItsStatus,
+    Status,
     /// A Ping or IP monitor added for it: `Monitor.networkDeviceId`.
-    ItsAddress,
+    Address,
     /// One a discovery policy made for it: `Monitor.autoProvisionedNetworkDeviceId`.
-    ItsPolicy,
+    Policy,
     /// A Network Device monitor that names it in its steps: `MonitorNetworkDevice`.
-    ItsSteps,
+    Steps,
 }
 
 /// One outage is one vote: the device's, whose own monitor is at the site too. Told by a share,
@@ -319,32 +319,32 @@ async fn a_monitor_that_stands_for_a_device_is_not_counted_beside_it() -> TestRe
         )
         .await?;
     // Counted twice, two of three would be down.
-    for (kind, stands_for, expected) in [
-        ("Network Device", StandsFor::ItsStatus, degraded),
-        ("Port", StandsFor::ItsStatus, degraded),
-        ("Ping", StandsFor::ItsAddress, degraded),
-        ("IP", StandsFor::ItsPolicy, degraded),
-        ("Network Device", StandsFor::ItsSteps, degraded),
+    for (kind, tied_by, expected) in [
+        ("Network Device", TiedBy::Status, degraded),
+        ("Port", TiedBy::Status, degraded),
+        ("Ping", TiedBy::Address, degraded),
+        ("IP", TiedBy::Policy, degraded),
+        ("Network Device", TiedBy::Steps, degraded),
         // The device can answer while its port does not: two things to know.
-        ("Port", StandsFor::ItsAddress, offline),
-        ("Website", StandsFor::ItsPolicy, offline),
+        ("Port", TiedBy::Address, offline),
+        ("Website", TiedBy::Policy, offline),
     ] {
         let monitor = world.monitor(kind, world.estate.offline).await?;
         let of_device = format!("'{device}'");
-        match stands_for {
-            StandsFor::ItsStatus => {
+        match tied_by {
+            TiedBy::Status => {
                 let values = format!(r#""monitorId" = '{monitor}'"#);
                 world.set("NetworkDevice", Some(device), &values).await?;
             }
-            StandsFor::ItsAddress => {
+            TiedBy::Address => {
                 let values = format!(r#""networkDeviceId" = {of_device}"#);
                 world.set("Monitor", Some(monitor), &values).await?;
             }
-            StandsFor::ItsPolicy => {
+            TiedBy::Policy => {
                 let values = format!(r#""autoProvisionedNetworkDeviceId" = {of_device}"#);
                 world.set("Monitor", Some(monitor), &values).await?;
             }
-            StandsFor::ItsSteps => {
+            TiedBy::Steps => {
                 sqlx::query(
                     r#"INSERT INTO "MonitorNetworkDevice" ("projectId", "monitorId",
                          "networkDeviceId", "version") VALUES ($1, $2, $3, 1)"#,
@@ -356,11 +356,7 @@ async fn a_monitor_that_stands_for_a_device_is_not_counted_beside_it() -> TestRe
                 .await?;
             }
         }
-        assert_eq!(
-            world.statuses().await?,
-            [expected; 2],
-            "{kind} {stands_for:?}"
-        );
+        assert_eq!(world.statuses().await?, [expected; 2], "{kind} {tied_by:?}");
         world
             .set("NetworkDevice", Some(device), r#""monitorId" = NULL"#)
             .await?;

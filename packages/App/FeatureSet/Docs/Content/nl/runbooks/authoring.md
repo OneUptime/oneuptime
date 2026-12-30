@@ -74,7 +74,7 @@ Gebruik dit voor wat alleen een mens kan controleren of doen: "Bevestig in het d
 
 ### JavaScript
 
-Een stukje JavaScript, uitgevoerd in de JavaScript-sandbox van een [runbook-agent](/docs/runbooks/agents), niet op de OneUptime Worker: op een van uw eigen, of op een [globale Runner](/docs/runbooks/agents#globale-runners) als de stap er geen kiest.
+Een stukje JavaScript, uitgevoerd in de JavaScript-sandbox van een [Runner](/docs/runbooks/agents), niet op de OneUptime Worker: op een van uw eigen, of op een [globale Runner](/docs/runbooks/agents#globale-runners) als de stap er geen kiest.
 
 | Veld | Wat het doet | Standaard |
 | --- | --- | --- |
@@ -135,7 +135,7 @@ config = {
 
 ### Bash
 
-Een bashscript, uitgevoerd met `bash -c <script>` op een [runbook-agent](/docs/runbooks/agents) in uw eigen infrastructuur. Bash loopt nooit op de OneUptime Worker.
+Een bashscript, uitgevoerd met `bash -c <script>` op een [Runner](/docs/runbooks/agents) in uw eigen infrastructuur. Bash loopt nooit op de OneUptime Worker.
 
 | Veld | Wat het doet | Standaard |
 | --- | --- | --- |
@@ -159,7 +159,7 @@ fi
 
 Een stap loopt als de gebruiker `node` (UID 1000) van de image, met `/home/node` als thuismap: koppel de sleutels en de kubeconfig die uw stappen gebruiken aan op `/home/node/.ssh` en `/home/node/.kube`, leesbaar voor die gebruiker. De image heeft de basisopdrachten van Debian, en `bash`, `bzip2`, `curl`, `git`, `kubectl`, `node`, `npm`, `npx`, `openssl`, `pgrep`, `pkill`, `ps`, `scp`, `sftp`, `ssh`, `ssh-keygen`, `ssh-keyscan`, `top`, `unzip`, `wget` en `xz`.
 
-Is de gekozen Runner offline wanneer de uitvoering deze stap bereikt, dan wacht de stap tot de **claim timeout** (standaard 2 minuten) en mislukt dan door een time-out. Voeg een agent toe onder **Runbooks → Runbook-agenten** voordat u op een Bash-stap vertrouwt.
+Is de gekozen Runner offline wanneer de uitvoering deze stap bereikt, dan wacht de stap tot de **claim timeout** (standaard 2 minuten) en mislukt dan door een time-out. Voeg een Runner toe onder **Runbooks → Runners** voordat u op een Bash-stap vertrouwt.
 
 > [!TIP]
 > Houd wachtwoorden en tokens uit het script. Sla ze op als geheime [runbookvariabelen](/docs/runbooks/variables) en schrijf `{{global.variables.NAME}}` waar de waarde moet komen: de Runner krijgt het script met de waarde ingevuld, en de uitvoer van de stap toont `[REDACTED]` op die plek.
@@ -276,6 +276,6 @@ Wie reageert, ziet stap 1 lopen, vinkt stap 2 af, ziet stap 3 lopen, vinkt stap 
 :::cards
 - [Een runbook uitvoeren](/docs/runbooks/running): Een uitvoering starten, en de stappen voltooien, goedkeuren of overslaan.
 - [Runbook-regels](/docs/runbooks/rules): Dit runbook automatisch starten bij overeenkomende incidenten.
-- [Runbook-agenten](/docs/runbooks/agents): De Runner installeren die uw scriptstappen nodig hebben.
+- [Runners](/docs/runbooks/agents): De Runner installeren die uw scriptstappen nodig hebben.
 - [Runbook-variabelen](/docs/runbooks/variables): Hosts, sleutels, wachtwoorden en kubeconfigs uit uw stappen houden.
 :::

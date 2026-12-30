@@ -5,6 +5,7 @@ mod global_probe_follow_up;
 mod global_probes;
 mod groups_probes_captures;
 mod monitors_templates;
+mod probes_to_pick;
 mod service_and_k8s_queries;
 #[cfg(test)]
 mod tests;
@@ -17,6 +18,7 @@ pub(crate) use global_probe_follow_up::{
 use global_probes::list_global_probes;
 pub use groups_probes_captures::*;
 use monitors_templates::*;
+use probes_to_pick::list_probes_to_pick;
 use service_and_k8s_queries::{
     find_kubernetes_warning_events_monitors, find_monitors_watching_host_service,
     parse_host_service_monitors_request, parse_kubernetes_warning_events_request,
@@ -163,8 +165,8 @@ pub const PACKET_CAPTURE_DOWNLOAD_REFUSED_MESSAGE: &str = "You do not have permi
 /// `PROBE_PICKER_READERS` (`Models/DatabaseModels/Probe.ts`) - its readers,
 /// and whoever may pick a probe for a monitor, a network device, a
 /// discovery scan, a site or a vCenter. Probes are a table of no product,
-/// so no product level is added to it but Network's, whose devices a probe
-/// polls (#22103).
+/// so no product level is added to it: whoever sees something a probe works
+/// for and is not on this list picks one with [`probes_to_pick`].
 pub const PROBE_READ_PERMISSIONS: &[&str] = &[
     "ProjectOwner",
     "ProjectAdmin",
@@ -195,9 +197,6 @@ pub const PROBE_READ_PERMISSIONS: &[&str] = &[
     "CreateNetworkSite",
     "EditNetworkSite",
     "ReadNetworkSite",
-    "NetworkAdmin",
-    "NetworkMember",
-    "NetworkViewer",
     "CreateVMwareVCenter",
     "EditVMwareVCenter",
     "ReadVMwareVCenter",
@@ -474,6 +473,7 @@ pub(crate) fn routes() -> Router<Arc<CoreDomainState>> {
         )
         // ProbeAPI & RunnerAPI
         .route("/probe/global-probes", post(list_global_probes))
+        .route("/probe/probes-to-pick", post(list_probes_to_pick))
         .route("/runner/global-runners", post(list_global_runners))
         .route("/probe/work-status", get(probe_work_status))
         .route(

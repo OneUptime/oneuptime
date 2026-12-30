@@ -280,11 +280,11 @@ flowchart TB
 | **JavaScript 코드** | 여러분의 코드. `return` 으로 반환한 것이 블록의 **값**이 됩니다. `await` 를 쓸 수 있습니다.                                      |
 | **인수**       | 코드에 넘기는 값의 JSON 객체로, 코드는 이를 `args` 로 읽습니다. 변수와 앞선 블록의 값은 여기에 넣으세요. 코드 자체는 그것들을 읽을 수 없습니다. |
 
-```json title="Arguments"
+```json title="인수"
 { "title": "{{local.components.incident-on-create-1.returnValues.model.title}}" }
 ```
 
-```javascript title="JavaScript Code"
+```javascript title="JavaScript 코드"
 const words = args.title.split(" ");
 
 return {
@@ -308,7 +308,7 @@ return {
 | **JavaScript 코드** | 여러분의 코드입니다. `return true`는 **예**로 갑니다. 값도 넘기려면 `proceed: true`, 값, `reason`을 담은 객체를 반환하세요. |
 | **인수**       | 코드에 넘길 값의 JSON 객체로, 코드는 이를 `args`로 읽습니다. **사용자 지정 JavaScript 실행**과 같습니다. |
 
-```javascript title="JavaScript Code"
+```javascript title="JavaScript 코드"
 if (args.environment !== "production") {
   return { proceed: false, reason: "Not production, so nothing was sent." };
 }
@@ -471,7 +471,7 @@ Microsoft Entra ID에 애플리케이션을 등록하고, 애플리케이션 권
 
 그 **성공** 출력에 **사용자 지정 JavaScript 실행**을 추가하고, **인수**를 다음과 같이 씁니다.
 
-```json title="Arguments"
+```json title="인수"
 {
   "subject": "{{local.components.incident-on-create-1.returnValues.model.title}}",
   "description": "{{local.components.incident-on-create-1.returnValues.model.description}}",
@@ -481,7 +481,7 @@ Microsoft Entra ID에 애플리케이션을 등록하고, 애플리케이션 권
 
 코드는 이미지의 모든 주소가 첨부 파일(`cid:`와 이미지의 `contentId`)을 가리키게 하고, 이미지를 같은 ID로 인라인 첨부합니다.
 
-```javascript title="JavaScript Code"
+```javascript title="JavaScript 코드"
 const escapeHtml = (text) =>
   text
     .replace(/&/g, "&amp;")
@@ -584,7 +584,7 @@ Microsoft Graph는 `202 Accepted`로 응답하고, 블록은 **성공**으로 �
 
 [위 예](#예-microsoft-graph로-보내는-이메일의-인라인-이미지)의 Microsoft Graph 이메일에 파일을 첨부하려면 **Markdown에서 파일 가져오기** 다음에 **레코드에서 첨부 파일 가져오기**를 추가하고, 코드의 **인수**에 `"attachments": {{local.components.get-attachments-from-record-1.returnValues.files}}`를 더한 뒤, 각 파일을 다음과 같이 `isInline: false`로 넣습니다.
 
-```javascript title="JavaScript Code"
+```javascript title="JavaScript 코드"
 for (const file of args.attachments) {
   attachments.push({
     "@odata.type": "#microsoft.graph.fileAttachment",

@@ -31,30 +31,48 @@ export default function OfflineBanner(): React.JSX.Element | null {
     new Animated.Value(offscreenOffset),
   ).current;
 
-  const isOffline: boolean = !isConnected || isInternetReachable === false;
   const isWaitingToRetry: boolean =
-    !isOffline &&
+    isConnected &&
     !queue.isFlushing &&
     queue.queuedCount > 0 &&
     queue.waitingToRetry;
   const isSyncing: boolean =
-    !isOffline &&
+    isConnected &&
     !isWaitingToRetry &&
     (queue.isFlushing || queue.queuedCount > 0);
   const hasRejection: boolean =
-    !isOffline &&
+    isConnected &&
     !isSyncing &&
     !isWaitingToRetry &&
     Boolean(queue.lastRejection);
+  const hasInternet: boolean = isConnected && isInternetReachable !== false;
+  const isOffline: boolean = !hasInternet && !isSyncing;
   const isVisible: boolean =
     isOffline || isSyncing || isWaitingToRetry || hasRejection;
 
+  /*
+   * What a person does is sent whenever a network is connected, and waits in
+   * the queue only if it did not arrive. Whether there is internet is not
+   * asked: a OneUptime server on a network without it answers all the same
+   * (api/queryManagers.ts), and an acknowledgement kept back there would never
+   * be sent.
+   */
   useEffect(() => {
-    setNetworkOnline(!isOffline);
-    if (!isOffline && queue.queuedCount > 0 && !queue.waitingToRetry) {
+    setNetworkOnline(isConnected);
+    if (isConnected && queue.queuedCount > 0 && !queue.waitingToRetry) {
       void flushOfflineMutationQueue({ queryClient });
     }
-  }, [isOffline, queue.queuedCount, queue.waitingToRetry]);
+  }, [isConnected, queue.queuedCount, queue.waitingToRetry]);
+
+  // The internet is back, as after signing in to a Wi-Fi: try once more.
+  const hadInternet: React.MutableRefObject<boolean> = useRef(hasInternet);
+  useEffect(() => {
+    const isBack: boolean = hasInternet && !hadInternet.current;
+    hadInternet.current = hasInternet;
+    if (isBack) {
+      void flushOfflineMutationQueue({ queryClient });
+    }
+  }, [hasInternet]);
 
   useEffect(() => {
     if (reduceMotion) {

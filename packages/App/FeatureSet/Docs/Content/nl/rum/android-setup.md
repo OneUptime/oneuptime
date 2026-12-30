@@ -270,7 +270,7 @@ val serialNumber = restrictions.getString("device_serial").orEmpty()
 
 Geef daarna `token` door aan `baseHeaders` in plaats van `BuildConfig.ONEUPTIME_TOKEN`, en `deviceName` en `serialNumber` aan de resource hierboven. Plak in Esper de configuratie hieronder bij **Managed Configuration** van de app in een blueprint. Esper vult de placeholders op elk apparaat in, met Esper Agent 8.00.0764 of later:
 
-```json title="Managed configuration"
+```json title="Beheerde configuratie"
 {
   "oneuptime_token": "YOUR_TELEMETRY_INGESTION_TOKEN",
   "device_name": "${esper.deviceName}",

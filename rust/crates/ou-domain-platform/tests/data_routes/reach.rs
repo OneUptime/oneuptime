@@ -739,6 +739,64 @@ async fn each_list_names_what_its_reader_reaches() -> TestResult {
     Ok(())
 }
 
+/// A pipeline has no labels, so a role limited to one is told of each that needs someone, and a role
+/// limited to what its holder owns of theirs. No role reads why a breaker stopped a pipeline, since
+/// that names tables: it is told to each of them, about the tables they reach.
+#[tokio::test]
+async fn a_limited_role_is_told_of_the_pipelines_it_reaches() -> TestResult {
+    let Some(platform) = Platform::start(None).await? else {
+        return Ok(());
+    };
+    let sides = two_sides(&platform).await?;
+    let viewer = async |limit| member(&platform, &[("DataObservabilityViewer", limit)]).await;
+    let (by_owner, owner) = viewer(Limit::Owned).await?;
+    let stopped = Uuid::new_v4();
+    let reasons = json!([
+        { "kind": "Table Late", "table": "other.orders", "dataAssetId": sides.other.table,
+          "lateBySeconds": 7_200 },
+        { "kind": "Table Late", "table": "reached.orders", "dataAssetId": sides.reached.table,
+          "lateBySeconds": 7_200 },
+    ]);
+    platform
+        .run(&[
+            &format!(
+                r#"INSERT INTO "DataPipeline" ("_id", "version", "projectId", "jobNamespace", "jobName",
+                                               "pipelineKey", "lastRunState", "lastRunStartedAt",
+                                               "circuitBreakerStoppedAt", "circuitBreakerReasons")
+                   VALUES ('{stopped}', 1, '{{project}}', 'airflow', 'load_orders', 'airflow/load_orders',
+                           'COMPLETE', now() - interval '3 hours', now() - interval '2 hours', '{reasons}'),
+                          (gen_random_uuid(), 1, '{{project}}', 'airflow', 'load_refunds', 'airflow/load_refunds',
+                           'FAIL', now() - interval '1 hour', NULL, NULL)"#
+            ),
+            &format!(
+                r#"INSERT INTO "DataPipelineOwnerUser" ("version", "projectId", "userId", "dataPipelineId")
+                   VALUES (1, '{{project}}', '{owner}', '{stopped}')"#
+            ),
+            &format!(
+                r#"INSERT INTO "DataAssetOwnerUser" ("version", "projectId", "userId", "dataAssetId")
+                   VALUES (1, '{{project}}', '{owner}', '{}')"#,
+                sides.reached.table
+            ),
+        ])
+        .await?;
+    let every = "other.orders is late by 2\u{a0}hours. 1 more reason.";
+    let reached = "reached.orders is late by 2\u{a0}hours.";
+    let (everything, _) = viewer(Limit::Project).await?;
+    let (by_label, _) = viewer(Limit::Label(sides.label)).await?;
+    let both = ["load_orders", "load_refunds"];
+    for (limit, caller, pipelines, why) in [
+        ("nothing", everything, &both[..], every),
+        ("a label", by_label, &both, reached),
+        ("what they own", by_owner, &both[..1], reached),
+    ] {
+        let issues = platform.ask(&caller, "/issues", json!({})).await?;
+        let items = &issues["items"];
+        assert_eq!(texts(items, "name"), pipelines, "limited to {limit}");
+        assert_eq!(texts(items, "message"), [why], "limited to {limit}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_limited_role_changes_only_the_databases_it_reaches() -> TestResult {
     let Some((_database, clickhouse)) = ou_db_ch::testing::fresh_clickhouse().await? else {

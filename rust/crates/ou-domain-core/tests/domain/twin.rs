@@ -601,14 +601,23 @@ async fn clear(pool: &PgPool, settings: &Value) -> Result<(), sqlx::Error> {
     sqlx::query(r#"DELETE FROM "GlobalConfig""#)
         .execute(&mut *tx)
         .await?;
-    // As `oneuptime migrate` writes it into a new database.
-    sqlx::query(
-        r#"INSERT INTO "GlobalConfig"
-           SELECT * FROM jsonb_populate_record(NULL::"GlobalConfig",
+    // As `oneuptime migrate` writes it into a new database, where a column that a migration adds
+    // after it has its default.
+    let columns = settings
+        .as_object()
+        .into_iter()
+        .flat_map(|row| row.keys().map(String::as_str))
+        .chain(["instanceId", "createdAt", "updatedAt"])
+        .map(|column| format!("\"{column}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "GlobalConfig" ({columns})
+           SELECT {columns} FROM jsonb_populate_record(NULL::"GlobalConfig",
                $1::jsonb || jsonb_build_object('instanceId', COALESCE($2, gen_random_uuid()),
                                                'createdAt', now(),
-                                               'updatedAt', now()))"#,
-    )
+                                               'updatedAt', now()))"#
+    )))
     .bind(settings)
     .bind(instance)
     .execute(&mut *tx)
@@ -1848,7 +1857,8 @@ async fn a_kept_database_forgets_the_server_settings_a_test_wrote(
                "securityAdvisories" = '[{"ghsaId": "GHSA-aaaa-bbbb-cccc"}]',
                "updateCheckLastFailure" = 'rate-limited',
                "smtpHost" = 'smtp.example.com',
-               "disableSignup" = TRUE
+               "disableSignup" = TRUE,
+               "addTeamMembersWithoutInvitation" = TRUE
            WHERE "_id" = $1"#,
     )
     .bind(Uuid::nil())
@@ -1864,13 +1874,28 @@ async fn a_kept_database_forgets_the_server_settings_a_test_wrote(
     .fetch_one(pool)
     .await?;
     // A column this release's own migrations add after the baseline (such as
-    // `blockedEmailDomains`) is not in the baseline's row: a new installation
-    // has it null, and so does a kept database once cleared.
+    // `addTeamMembersWithoutInvitation`) is not in the baseline's row: a new
+    // installation has its default there, and so does a kept database once
+    // cleared.
     let mut expected = baseline_settings()?.clone();
-    if let (Some(expected), Some(columns)) = (expected.as_object_mut(), row.as_object()) {
-        for column in columns.keys() {
-            expected.entry(column.clone()).or_insert(Value::Null);
+    let defaults: Vec<(String, Option<String>)> = sqlx::query_as(
+        r#"SELECT a.attname::text, pg_get_expr(d.adbin, d.adrelid)
+           FROM pg_attribute a
+           LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+           WHERE a.attrelid = '"GlobalConfig"'::regclass AND a.attnum > 0 AND NOT a.attisdropped"#,
+    )
+    .fetch_all(pool)
+    .await?;
+    for (column, default) in defaults {
+        if row.get(&column).is_none() || expected.get(&column).is_some() {
+            continue;
         }
+        let default = default.as_deref().unwrap_or("NULL::text");
+        let value: Option<Value> =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT to_jsonb({default})")))
+                .fetch_one(pool)
+                .await?;
+        expected[&column] = value.unwrap_or(Value::Null);
     }
     assert_eq!(row, expected);
     let after: Option<Uuid> = sqlx::query_scalar(installation)

@@ -785,8 +785,144 @@ function getAreaLocaleModule(options) {
   ].join("\n");
 }
 
+/*
+ * ONLY THE WORDS A FRONTEND SPELLS (#22102).
+ *
+ * A public dashboard draws the Dashboard's widgets, so it needs their words
+ * in its visitor's language out of the Dashboard's locale files: 7 to 12 MB
+ * each, one sentence in twenty of which a widget can draw. With onlySpelled
+ * build() ships of each language only the words this frontend's own code
+ * spells: read, as the areas are, from a first build of the bundle
+ * (esbuild-locale-areas.js), with each locale and each module of `except`
+ * empty. Those modules are in the bundle, but the page never draws what
+ * they say (the public dashboard's: a widget's settings, which only edit
+ * mode opens), so their words, and those of the code only they load, stay
+ * out. The plan names:
+ *
+ *   sentences - every sentence the fallback holds (getLocaleSentences);
+ *   spelled   - the words the code spells: sentences, and the paths it
+ *               reads nested entries by;
+ *   digest    - what tells two plans apart.
+ *
+ * A word no code spells - one put together while the page runs, or one that
+ * only a server's answer names - reads in the fallback's language. That is
+ * what sets this apart from the areas, which load every such word first:
+ * for a frontend that draws little, those are most of a language.
+ */
+
+/**
+ * The paths code reads a fallback locale's nested entries by:
+ * "navbar.items.formsTitle".
+ * @param {Object} fallback - The parsed fallback locale file
+ * @returns {Set<string>}
+ */
+function getNestedPaths(fallback) {
+  const paths = new Set();
+  const addPathsOf = (tree, parent) => {
+    for (const key of Object.keys(tree)) {
+      if (isLocaleTree(tree[key])) {
+        addPathsOf(tree[key], `${parent}${key}.`);
+      } else if (parent) {
+        paths.add(`${parent}${key}`);
+      }
+    }
+  };
+
+  addPathsOf(fallback, "");
+
+  return paths;
+}
+
+/**
+ * A shipped locale with only the words a plan says the code spells: a
+ * sentence's entry, with its plural forms and their marks
+ * (getSentenceOfKey), and a nested entry by its path. In the locale's order.
+ * @param {Object} locale - The locale as it ships
+ * @param {Object} plan - { sentences, spelled }
+ * @param {string} [parent] - The path of `locale` in the whole one, with its dot
+ * @returns {Object} A new object; the input is not changed
+ */
+function getSpelledLocale(locale, plan, parent = "") {
+  const result = {};
+
+  for (const key of Object.keys(locale)) {
+    const value = locale[key];
+
+    if (isLocaleTree(value)) {
+      const nested = getSpelledLocale(value, plan, `${parent}${key}.`);
+
+      if (Object.keys(nested).length > 0) {
+        result[key] = nested;
+      }
+
+      continue;
+    }
+
+    const word = parent
+      ? `${parent}${key}`
+      : getSentenceOfKey(key, plan.sentences);
+
+    if (plan.spelled.has(word)) {
+      result[key] = value;
+    }
+  }
+
+  return result;
+}
+
+// What a module of onlySpelled.except is while the build reads what code spells.
+const EMPTY_MODULE = "module.exports = {};\n";
+
+/**
+ * Whether a file is one of `places`, or in one that is a directory.
+ * @param {string} file - An absolute path
+ * @param {Array<string>} places - Absolute paths
+ * @returns {boolean}
+ */
+function isIn(file, places) {
+  return places.some((place) => {
+    return file === place || file.startsWith(place + path.sep);
+  });
+}
+
 // Each plugin made with the areas option, to its handle (getLocaleAreasHandle).
 const localeAreaHandles = new WeakMap();
+
+// Each one made with the onlySpelled option, to its own (getSpelledLocalesHandle).
+const spelledLocalesHandles = new WeakMap();
+
+function assertOptionalOnlySpelled(onlySpelled, others) {
+  if (onlySpelled === undefined) {
+    return;
+  }
+
+  if (typeof onlySpelled !== "object" || onlySpelled === null) {
+    throw new Error(
+      'createRuntimeLocalesPlugin: "onlySpelled" must be an object when given.',
+    );
+  }
+
+  if (others.areas !== undefined || others.shipsWholeLocales) {
+    throw new Error(
+      'createRuntimeLocalesPlugin: "onlySpelled" ships a part of each language, so it takes neither "areas" nor "shipsWholeLocales" beside it.',
+    );
+  }
+
+  if (onlySpelled.except === undefined) {
+    return;
+  }
+
+  if (!Array.isArray(onlySpelled.except)) {
+    throw new Error(
+      'createRuntimeLocalesPlugin: "onlySpelled.except" must be a list of paths when given.',
+    );
+  }
+
+  for (const file of onlySpelled.except) {
+    assertNonEmptyString(file, "onlySpelled.except");
+    assertAbsolutePath(file, "onlySpelled.except");
+  }
+}
 
 function assertOptionalAreas(areas) {
   if (areas === undefined) {
@@ -852,6 +988,10 @@ function assertOptionalAreas(areas) {
  * development build and watch mode do. While the build reads which code
  * spells which sentence (handle.analyze()), each locale is an empty module.
  *
+ * With onlySpelled, the plugin can ship of each language but the fallback
+ * only the words this build's own code spells (getSpelledLocale): by the
+ * plan build() hands over, and whole until then, as watch mode does.
+ *
  * With setsNoBreakSpaces, every language but the fallback ships with its
  * words set as the language sets a line, against the fallback as it ships
  * (getNoBreakSpacesSetter), its parts too, and its module says so
@@ -864,6 +1004,7 @@ function assertOptionalAreas(areas) {
  * @param {string} [options.progressDirectory] - Absolute path of the directory holding each language's <code>.json progress file, whose "sameAsEnglish" array lists the texts that language holds as they are
  * @param {boolean} [options.shipsWholeLocales] - Ship every locale whole, adding only the marks (getMarkedLocale), rather than without what the fallback reads the same (getRuntimeLocale)
  * @param {Object} [options.areas] - Ship each language in parts by area: { importer, minimumSharedBytes, dataSources }, importer the absolute path of the module whose dynamic imports load the areas, dataSources ({ directories, except }) the code that can hand a page a sentence as data, whose every sentence loads first
+ * @param {Object} [options.onlySpelled] - Ship of each language only the words the bundle's code spells: { except }, the absolute paths of modules, or directories of them, whose words the page never draws
  * @param {boolean} [options.setsNoBreakSpaces] - Ship each language but the fallback with its words set as it sets a line, and say so in its module
  * @returns {{ name: string, setup: Function }}
  */
@@ -875,6 +1016,7 @@ function createRuntimeLocalesPlugin(options) {
     progressDirectory,
     shipsWholeLocales,
     areas,
+    onlySpelled,
     setsNoBreakSpaces,
   } = options || {};
 
@@ -885,6 +1027,7 @@ function createRuntimeLocalesPlugin(options) {
   assertOptionalAbsolutePath(progressDirectory, "progressDirectory");
   assertOptionalBoolean(shipsWholeLocales, "shipsWholeLocales");
   assertOptionalAreas(areas);
+  assertOptionalOnlySpelled(onlySpelled, { areas, shipsWholeLocales });
   assertOptionalBoolean(setsNoBreakSpaces, "setsNoBreakSpaces");
 
   const shipLocale = shipsWholeLocales ? getMarkedLocale : getRuntimeLocale;
@@ -908,8 +1051,9 @@ function createRuntimeLocalesPlugin(options) {
 
   /*
    * How the locales ship: "whole", "analysis" (empty, while the build reads
-   * which code spells which sentence) or "split" by the plan. And each
-   * language's parts, which its shards' modules are made from.
+   * which code spells which sentence), "split" by the plan of areas or
+   * "spelled" by the plan of onlySpelled. And each language's parts, which
+   * its shards' modules are made from.
    */
   const shipping = { mode: "whole", plan: undefined };
   const splits = new Map();
@@ -947,6 +1091,7 @@ function createRuntimeLocalesPlugin(options) {
         const language = path.basename(args.path, ".json");
         const isFallback = language === fallbackLanguage;
         const splitsLanguage = shipping.mode === "split" && !isFallback;
+        const keepsSpelled = shipping.mode === "spelled" && !isFallback;
         const text = fs.readFileSync(args.path, "utf8");
         const fallbackText = isFallback
           ? ""
@@ -982,7 +1127,7 @@ function createRuntimeLocalesPlugin(options) {
           fallbackDigest,
           readsSameAsEnglish ? sameAsEnglishDigest : "",
           readsProgress ? digestOf(progressText) : "",
-          splitsLanguage ? shipping.plan.digest : "",
+          splitsLanguage || keepsSpelled ? shipping.plan.digest : "",
           setter ? setter.digest : "",
         ].join(" ");
         const cached = results.get(args.path);
@@ -1059,6 +1204,9 @@ function createRuntimeLocalesPlugin(options) {
           fallback: isFallback ? undefined : parsedFallback.tree,
           sameAsEnglish: sameAsEnglish,
         });
+        const kept = keepsSpelled
+          ? getSpelledLocale(trimmed, shipping.plan)
+          : trimmed;
         /*
          * Its words as the page draws them, set once here (#12409), before
          * a split: each entry is set against its own English, so the core
@@ -1066,11 +1214,11 @@ function createRuntimeLocalesPlugin(options) {
          */
         const shipped = setter
           ? setter.withNoBreakSpacesInLocale({
-              locale: trimmed,
+              locale: kept,
               language: language,
               english: parsedFallback.shipped,
             })
-          : trimmed;
+          : kept;
         const split = splitsLanguage
           ? splitLocaleByPlan(shipped, shipping.plan)
           : undefined;
@@ -1099,6 +1247,23 @@ function createRuntimeLocalesPlugin(options) {
 
         return result;
       });
+
+      /*
+       * Empty while the build reads what code spells: a module whose words
+       * the page never draws. One that is not there fails the build, so a
+       * file that moved never brings its words back unseen.
+       */
+      if (onlySpelled && onlySpelled.except && onlySpelled.except.length > 0) {
+        const except = onlySpelled.except.map((file) => {
+          return fs.realpathSync(file);
+        });
+
+        build.onLoad({ filter: /./, namespace: "file" }, (args) => {
+          return shipping.mode === "analysis" && isIn(args.path, except)
+            ? { contents: EMPTY_MODULE, loader: "js" }
+            : undefined;
+        });
+      }
 
       if (!areas) {
         return;
@@ -1152,40 +1317,54 @@ function createRuntimeLocalesPlugin(options) {
     },
   };
 
+  /*
+   * What build() hands the plugin (planLocaleAreas and planSpelledLocales,
+   * esbuild-locale-areas.js): read which code spells which sentence, then
+   * ship by the plan made of it. whole() takes the plugin back to shipping
+   * each language whole. Kept beside the plugin, since esbuild takes a
+   * plugin with nothing but its name and setup.
+   */
+  const handle = {
+    readFallback: () => {
+      const fallbackPath = path.join(
+        localesDirectory,
+        `${fallbackLanguage}.json`,
+      );
+
+      return parseLocaleText(
+        fs.readFileSync(fallbackPath, "utf8"),
+        fallbackPath,
+      );
+    },
+    analyze: () => {
+      shipping.mode = "analysis";
+      shipping.plan = undefined;
+    },
+    whole: () => {
+      shipping.mode = "whole";
+      shipping.plan = undefined;
+    },
+  };
+
   if (areas) {
-    /*
-     * What build() hands the plugin (planLocaleAreas, esbuild-locale-areas.js):
-     * read which code spells which sentence, then ship by the plan made of
-     * it. whole() takes the plugin back to shipping each language whole.
-     * Kept beside the plugin, since esbuild takes a plugin with nothing but
-     * its name and setup.
-     */
     localeAreaHandles.set(plugin, {
+      ...handle,
       importer: areas.importer,
       minimumSharedBytes: areas.minimumSharedBytes,
       dataSources: areas.dataSources,
-      readFallback: () => {
-        const fallbackPath = path.join(
-          localesDirectory,
-          `${fallbackLanguage}.json`,
-        );
-
-        return parseLocaleText(
-          fs.readFileSync(fallbackPath, "utf8"),
-          fallbackPath,
-        );
-      },
-      analyze: () => {
-        shipping.mode = "analysis";
-        shipping.plan = undefined;
-      },
       split: (plan) => {
         shipping.mode = "split";
         shipping.plan = plan;
       },
-      whole: () => {
-        shipping.mode = "whole";
-        shipping.plan = undefined;
+    });
+  }
+
+  if (onlySpelled) {
+    spelledLocalesHandles.set(plugin, {
+      ...handle,
+      keepSpelled: (plan) => {
+        shipping.mode = "spelled";
+        shipping.plan = plan;
       },
     });
   }
@@ -1202,6 +1381,18 @@ function createRuntimeLocalesPlugin(options) {
 function getLocaleAreasHandle(plugin) {
   return plugin && typeof plugin === "object"
     ? localeAreaHandles.get(plugin)
+    : undefined;
+}
+
+/**
+ * The same for a plugin made with the onlySpelled option; undefined for any
+ * other.
+ * @param {Object} plugin
+ * @returns {Object|undefined}
+ */
+function getSpelledLocalesHandle(plugin) {
+  return plugin && typeof plugin === "object"
+    ? spelledLocalesHandles.get(plugin)
     : undefined;
 }
 
@@ -1222,10 +1413,13 @@ module.exports = {
   getLocaleModule,
   getSentenceOfKey,
   getLocaleSentences,
+  getNestedPaths,
+  getSpelledLocale,
   splitLocaleByPlan,
   AREA_SHARDS_EXPORT,
   LOCALE_SHARD_NAMESPACE,
   getAreaLocaleModule,
   createRuntimeLocalesPlugin,
   getLocaleAreasHandle,
+  getSpelledLocalesHandle,
 };

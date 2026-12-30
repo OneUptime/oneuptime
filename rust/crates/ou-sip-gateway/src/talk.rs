@@ -11,7 +11,7 @@ use tokio::time::{timeout, Instant};
 use crate::callbacks::{post_signed, read_bounded_response_text, MAX_WEBHOOK_RESPONSE_BYTES};
 use crate::client::SipCallInput;
 use crate::js;
-use crate::leg::Leg;
+use crate::leg::{Leg, LAST_SOUND_ARRIVES_WITHIN};
 use crate::rtp::RtpSession;
 use crate::tts::{Speech, Spoken, TtsEngine};
 use crate::GatewayError;
@@ -125,6 +125,14 @@ impl Keys {
         self.last.map(|(key, _)| key)
     }
 
+    /// The key that is still on its way from somebody who hung up.
+    async fn last_on_its_way(&mut self) -> Option<char> {
+        timeout(LAST_SOUND_ARRIVES_WITHIN, self.next())
+            .await
+            .ok()
+            .flatten()
+    }
+
     async fn next(&mut self) -> Option<char> {
         while let Some((key, at)) = self.pressed.recv().await {
             let is_told_again = self
@@ -210,7 +218,7 @@ impl Talk<'_> {
         tokio::select! {
             biased;
             key = keys.next() => Ok(key),
-            () = self.leg.hung_up() => Ok(None),
+            () = self.leg.hung_up() => Ok(keys.last_on_its_way().await),
             nobody_pressed = speech => nobody_pressed,
         }
     }

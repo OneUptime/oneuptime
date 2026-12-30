@@ -166,7 +166,7 @@ Ett larm är bekräftat från det ögonblick det flyttas till ditt bekräftade t
 
 - **Jouren slutar larma för det.** Dess jourpolicyer larmar inte nästa nivå.
 - **Bekräfta erbjuds inte längre**, varken i sidhuvudet eller i Slack och Microsoft Teams, där en knapp som trycks in för sent säger vem som kom först och när, till exempel "Alert ALT-7 was already acknowledged by Simon Lee at 6:07 PM." Den som svarar på sitt larmanrop efter det får larmanropet bekräftat, och larmet stannar där det är.
-- **Tiden till bekräftelse sätts**, från det första sådana bytet: den första rutan i **Översikt**, och en mätning som slutar när **Larmet bekräftas**.
+- **Tiden till bekräftelse sätts**, från det första sådana bytet: det sidhuvudet säger under det tillståndet, och en mätning som slutar när **Larmet bekräftas**.
 - **Larmlistan säger vem som bekräftade det**, i kolumnen **Bekräftad av** eller, där listan inte har plats för den, under larmets tillstånd: den som gjorde det första bytet, från instrumentpanelen, mobilappen, ett larmanrop, Slack eller Microsoft Teams. En API-nyckel, ett arbetsflöde eller OneUptime självt nämns som just det. Ett larm som löstes innan någon bekräftade det nämner personen som löste det, eller ingen när det inte var en person, och ett som är öppet igen nämner ingen. Filtret **Bekräftad av** ovanför listan hittar de larm som en person har bekräftat.
 
 ## Vad lösning gör

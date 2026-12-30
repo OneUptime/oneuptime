@@ -47,7 +47,7 @@ flowchart TB
 | `X-OneUptime-Signature` | `sha256=` و پس از آن HMAC-SHA256 بدنه به‌صورت hex، با رمز امضا به‌عنوان کلید |
 | `User-Agent` | `OneUptime-CallAndSmsGateway/1.0` |
 
-```json title="An on-call page by SMS"
+```json title="یک فراخوان آنکال با پیامک"
 {
   "version": 1,
   "event": "sms",
@@ -89,7 +89,7 @@ flowchart TB
 
 تماس با کسی که OneUptime را به زبان دیگری به کار می‌برد واژه‌هایش را دو بار با خود دارد: به انگلیسی، در `message`، مانند هر تماسی، و به زبان آن فرد، در `inLanguage`. صدا را درگاه شما انتخاب می‌کند، پس OneUptime نمی‌تواند بداند درگاه به چه زبان‌هایی صحبت می‌کند. وقتی درگاه شما صدایی از زبان `inLanguage.language` دارد، `inLanguage.message` را با همان صدا بگویید. وقتی چنین صدایی ندارد، به‌جای آن `message` را به انگلیسی بگویید. هرگز واژه‌های یک زبان را به صدای زبانی دیگر ندهید: فهمیده نمی‌شوند. درگاهی که فقط `message` را می‌خواند مانند گذشته کار می‌کند و انگلیسی صحبت می‌کند.
 
-```json title="A call to someone who reads German"
+```json title="تماس با کسی که آلمانی می‌خواند"
 {
   "event": "call",
   "message": "This is a call from OneUptime. Your verification code is 4  8  2  9  1  3. …",
@@ -126,7 +126,7 @@ function isFromOneUptime(rawBody, signatureHeader, secret) {
 
 وقتی فرد در یک تماس یا با یک پاسخ واکنش نشان می‌دهد، درگاه شما یک درخواست `POST` به پیوند متناظر در `actions` می‌فرستد. پیوندها همان‌طور کار می‌کنند که پیوندهای یک کانال سفارشی: به کلید API نیازی ندارند، هر کدام توکنی فقط برای همان فراخوان دارد که 7 روز معتبر است، و اقدام به نام فردی ثبت می‌شود که فراخوانده شده بود. برای هر اقدام و پاسخ آن، [اقدام روی یک فراخوان](/docs/self-hosted/custom-notification-channels#اقدام-روی-یک-فراخوان) را ببینید.
 
-```bash title="Acknowledge a page"
+```bash title="تأیید یک فراخوان"
 curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page/5f2c…/acknowledge?token=…"
 ```
 

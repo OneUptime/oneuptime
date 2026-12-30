@@ -30,6 +30,8 @@ import Query from "Common/Types/BaseDatabase/Query";
 import Includes from "Common/Types/BaseDatabase/Includes";
 import JSONFunctions from "Common/Types/JSONFunctions";
 import ProjectUtil from "Common/UI/Utils/Project";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import useTranslator from "Common/UI/Utils/UseTranslator";
 import { getUnnamedText } from "./DashboardWidgetFallbackWords";
 
 export interface ComponentProps extends DashboardBaseComponentProps {
@@ -48,6 +50,7 @@ const DashboardDockerVolumeListComponentElement: FunctionComponent<
   const [volumes, setVolumes] = useState<Array<DockerResource>>([]);
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const translator: Translator = useTranslator();
   const widgetSort: DashboardListWidgetSort = useDashboardListWidgetSort(
     props,
     DashboardComponentType.DockerVolumeList,
@@ -150,7 +153,7 @@ const DashboardDockerVolumeListComponentElement: FunctionComponent<
   const honeycombTiles: Array<HoneycombTile> = volumes.map(
     (v: DockerResource): HoneycombTile => {
       const id: string = (v._id as string) || "";
-      const name: string = (v.name as string) || getUnnamedText();
+      const name: string = (v.name as string) || getUnnamedText(translator);
       const driverScope: string | undefined = v.state as string;
       const hostName: string | undefined = v.dockerHost?.name as string;
 
@@ -171,7 +174,7 @@ const DashboardDockerVolumeListComponentElement: FunctionComponent<
 
   const rows: Array<ReactElement> = volumes.map((v: DockerResource) => {
     const id: string = (v._id as string) || "";
-    const name: string = (v.name as string) || getUnnamedText();
+    const name: string = (v.name as string) || getUnnamedText(translator);
     const driverScope: string | undefined = v.state as string;
     const hostName: string | undefined = v.dockerHost?.name as string;
 

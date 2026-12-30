@@ -1,13 +1,10 @@
+import ProbeUtil from "../../Utils/Probe";
 import DataObservabilityApi from "./DataObservabilityApi";
 import { getDatabaseAgentOptions } from "./DatabaseConnectionFields";
 import Probe from "Common/Models/DatabaseModels/Probe";
-import ListResult from "Common/Types/BaseDatabase/ListResult";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { DataObservabilityDatabaseAgent } from "Common/Types/DataObservability/DataObservabilityApiTypes";
-import ObjectID from "Common/Types/ObjectID";
 import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
-import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
-import ProjectUtil from "Common/UI/Utils/Project";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { useEffect, useMemo, useState } from "react";
@@ -34,34 +31,15 @@ export default function useDatabaseConnectionChoices(): DatabaseConnectionChoice
 
   useEffect(() => {
     let isCurrent: boolean = true;
-    const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
 
-    const readProbes: Promise<void> = ModelAPI.getList<Probe>({
-      modelType: Probe,
-      query: projectId ? { projectId: projectId } : {},
+    const readProbes: Promise<void> = ProbeUtil.getProjectProbes({
       select: { _id: true, name: true },
-      limit: 100,
-      skip: 0,
       sort: { name: SortOrder.Ascending },
     })
-      .then((result: ListResult<Probe>): void => {
-        if (!isCurrent) {
-          return;
+      .then((probes: Array<Probe>): void => {
+        if (isCurrent) {
+          setProbeOptions(ProbeUtil.toDropdownOptions(probes));
         }
-
-        setProbeOptions(
-          result.data
-            .filter((probe: Probe): boolean => {
-              return Boolean(probe.id);
-            })
-            .map((probe: Probe): DropdownOption => {
-              return {
-                value: probe.id!.toString(),
-                label: probe.name || probe.id!.toString(),
-                isUserContent: true,
-              };
-            }),
-        );
       })
       .catch((): void => {
         // Without probes, the other ways in remain.

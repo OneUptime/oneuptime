@@ -55,7 +55,7 @@ flowchart TB
 | Critical worker | En del av `app` | `criticalWorker` (på från skalningsprofilen medium och uppåt) | Jourutlarmningar och eskaleringar, sondernas resultat, telemetrimonitorernas utvärderingar och nya incidenters uppföljningar, i egna poddar, så att en flod av telemetri inte kan sakta ned dem. |
 | Telemetry writer | En del av `app` | `telemetryWriter` (av som standard) | En nivå med fast storlek som gör varje ClickHouse-insättning, så att insättningarna håller sig begränsade hur långt workers än skalar. |
 | Sond | `probe-1` | `probes` | Kör monitorkontroller och skickar tillbaka resultaten. Varje medföljande sond är en global sond som alla projekt kan använda. |
-| Browser runner | `browser-runner` | `browserRunner` of each of `probes` | The browsers a probe runs its synthetic monitors in, beside the probe. Only that probe reaches it. |
+| Browser runner | `browser-runner` | `browserRunner` för var och en av `probes` | Webbläsarna som en sond kör sina syntetiska monitorer i, bredvid sonden. Bara den sonden når den. |
 | Global Runner | `global-runner` | `globalRunner` | En [global Runner](/docs/runbooks/agents#globala-runners): den kör JavaScript-stegen i alla projekt som inte väljer en egen Runner, vart och ett i en sandlåda som bara når internet, och OneUptime AI:s kodkorrigeringar i varje kodrepository som inte väljer någon. Den har sin egen nyckel och inget annat från servern. Bash-, SSH- och kubectl-steg körs på [Runners](/docs/runbooks/agents) som du installerar där de ska köras. |
 | PostgreSQL | `postgres` | `postgresql`, eller `postgresOperator.cnpg` | Projekt, monitorer, incidenter, användare och alla andra inställningar och tillstånd. Bakgrundsjobbens köer. |
 | ClickHouse | `clickhouse` | `clickhouse`, eller `clickhouseOperator.altinity` | Loggar, mätvärden, spår, undantag, profiler och monitorloggar. |
@@ -187,11 +187,12 @@ Allt annat ansluter bara utåt när du slår på det, och var och en har en sida
 | --- | --- | --- |
 | E-post (SMTP, eller SendGrids API) | Aviseringar och inbjudningar | [SMTP](/docs/emails/smtp) |
 | Twilio | SMS och telefonsamtal | [Twilio-integration](/docs/self-hosted/twilio-integration) |
-| OneUptimes push-relä, eller Expo | Mobila push-aviseringar | [Push-aviseringar](/docs/self-hosted/push-notifications) |
+| OneUptimes push-relä, Expo eller push-servern för en telefon utan Google | Mobila push-aviseringar | [Push-aviseringar](/docs/self-hosted/push-notifications) |
 | Slack och Microsoft Teams | Aviseringar och åtgärder i arbetsytan | [Slack-integration](/docs/self-hosted/slack-integration) |
 | En LLM-leverantör, som OpenAI, Anthropic, Microsoft Foundry eller en modell du kör själv | OneUptime AI | [LLM-leverantörer](/docs/ai/llm-provider) |
 | `oneuptime.com` | Aktivera en Enterprise-licens online | [Enterprise Edition](/docs/self-hosted/enterprise) |
 | Let's Encrypt | Certifikat som OneUptime själv beställer: för installationens adress med `PROVISION_SSL=true` (`ssl.provision` i Helm-chartet) och för statussidors egna domäner | [Statussidors certifikat](/docs/status-pages/branding-and-domains#ssl-certifikat) |
+| Utfärdaren av ett certifikat, på adressen som certifikatet anger | Fråga om den har återkallat certifikatet för en `https`-adress som en av dina monitorer kontrollerar | [Övervakning av SSL-certifikat](/docs/monitor/ssl-certificate-monitor) |
 | ClamAV:s signaturuppdateringar, från `database.clamav.net` | Skanning efter skadlig kod i filer som skickas, när du slår på den ClamAV som följer med OneUptime | [Skanning efter skadlig kod](/docs/forms/sharing-and-security#skanning-efter-skadlig-kod) |
 | Heartbeat-URL:en som du anger, till exempel den för en monitor för inkommande förfrågningar på OneUptime Cloud | Meddela någon utanför OneUptime när det, dess databaser eller dess arbetare stannar | [Övervaka OneUptime utifrån](/docs/installation/docker-compose#övervaka-oneuptime-utifrån) |
 

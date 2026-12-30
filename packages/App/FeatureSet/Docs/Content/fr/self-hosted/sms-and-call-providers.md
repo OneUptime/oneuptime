@@ -107,9 +107,9 @@ Valeurs valides pour `GLOBAL_CALL_PROVIDER` : `twilio`, `gateway`, `http-templat
 > [!NOTE]
 > Dans le chart Helm, les valeurs intégrées `smsProvider.secretsJson` et `callProvider.secretsJson` sont stockées dans le Secret `<release>-integrations` et injectées via `secretKeyRef` plutôt que sous forme de simples variables d'environnement de pod. Pour les clusters de production, transmettez un Secret géré en externe via `existingSecret.name`.
 
-### OAuth 2.0 and Token-Exchange Authentication for HTTP Templates
+### Authentification OAuth 2.0 et par échange de jetons pour les modèles HTTP
 
-For sovereign or regulated REST SMS and voice gateways that require short-lived tokens (such as **Keycloak** OAuth 2.0 `client_credentials` or **Wazo `wazo-auth`** login tokens), configure `tokenAuthMode` (`oauth2-client-credentials` or `custom-login`), `tokenUrl`, `oauth2ClientId` / `oauth2ClientSecret`, `tokenResponseJsonPath`, and `tokenHeaderName` under **Advanced** on the **HTTP Template** provider. See [Air-Gapped SMS and Voice Calls](/docs/self-hosted/air-gapped-sms-and-calls#oauth2-and-token-exchange-authentication-http-template) for complete JSON examples.
+Pour les passerelles REST de SMS et de voix souveraines ou réglementées qui exigent des jetons de courte durée (comme `client_credentials` d'OAuth 2.0 avec **Keycloak**, ou les jetons de connexion de **Wazo `wazo-auth`**), configurez `tokenAuthMode` (`oauth2-client-credentials` ou `custom-login`), `tokenUrl`, `oauth2ClientId` / `oauth2ClientSecret`, `tokenResponseJsonPath` et `tokenHeaderName` sous **Avancé** dans le fournisseur **Modèle HTTP**. Voir [SMS et appels en réseau isolé](/docs/self-hosted/air-gapped-sms-and-calls#authentification-par-oauth2-et-échange-de-jetons-modèle-http) pour des exemples JSON complets.
 
 ## Rappels de livraison
 
@@ -126,7 +126,7 @@ Les fournisseurs cloud et locaux renvoient de manière asynchrone le statut de l
 | Sinch | `/notification/sms/sinch-status-callback/<id>/<token>` | `/notification/call/sinch-voice-callback` |
 | SIP Voice Gateway | Non applicable | `/notification/call/sip-status-callback/<id>/<token>` |
 
-For **AWS End User Messaging / SNS** and **Azure Communication Services**, OneUptime generates the delivery report secret (`<token>`) automatically when you save the provider (or you can set a custom **Delivery Report Secret** under **Advanced**). Open the saved provider's settings to copy the finished callback URL, or pass `webhookVerifyToken` (AWS) / `webhookSecret` (Azure) in `GLOBAL_SMS_PROVIDER_SECRETS_JSON`.
+Pour **AWS End User Messaging / SNS** et **Azure Communication Services**, OneUptime génère automatiquement le secret de rapport de remise (`<token>`) quand vous enregistrez le fournisseur (vous pouvez aussi définir votre propre **Secret de rapport de remise** sous **Avancé**). Ouvrez les paramètres du fournisseur enregistré pour copier l'URL de rappel complète, ou passez `webhookVerifyToken` (AWS) / `webhookSecret` (Azure) dans `GLOBAL_SMS_PROVIDER_SECRETS_JSON`.
 
 L'Admin Dashboard lit ces rapports pour le fournisseur propre au serveur. Quand cinq SMS en moins d'une heure, vers trois numéros ou plus, n'ont pas été livrés alors que le fournisseur les avait acceptés, il indique que les SMS échouent, jusqu'à ce qu'un SMS du même numéro soit livré. Les appels qui n'ont pas pu être établis comptent de la même façon. Pour Twilio, le code d'erreur compte aussi : voir [Tester séparément la livraison et les callbacks](/docs/self-hosted/twilio-integration#4-tester-séparément-la-livraison-et-les-callbacks).
 

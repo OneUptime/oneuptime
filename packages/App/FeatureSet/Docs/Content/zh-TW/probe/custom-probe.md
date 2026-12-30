@@ -522,7 +522,7 @@ kubectl exec deploy/oneuptime-probe -- ping -6 -c 1 2001:4860:4860::8888
 | 錯誤 | 意義 |
 | --- | --- |
 | `Network is unreachable` | 探測器的網路沒有 IPv6 路由：沒有 IPv6 的 Docker 橋接網路、僅 IPv4 的 Kubernetes 叢集，或沒有 IPv6 連線的主機。 |
-| `Cannot assign requested address` | 探測器的網路命名空間中關閉了 IPv6。請檢查 `net.ipv6.conf.all.disable_ipv6` 和 `net.ipv6.conf.lo.disable_ipv6`：在探測器內執行 `cat /proc/sys/net/ipv6/conf/all/disable_ipv6`，關閉時會輸出 `1`。使用主機網路時，這些是主機的設定。 |
+| `Cannot assign requested address` | 探測器的網路命名空間中關閉了 IPv6。請檢查 `net.ipv6.conf.all.disable_ipv6` 和 `net.ipv6.conf.lo.disable_ipv6`：在[與探測器共用網路的容器](#從探測器內部測試)中執行 `cat /proc/sys/net/ipv6/conf/all/disable_ipv6`，關閉時會輸出 `1`。使用主機網路時，這些是主機的設定。 |
 | `Address family not supported by protocol` | 核心以 `ipv6.disable=1` 開機，因此這台機器完全沒有 IPv6。請從核心命令列中移除它並重新開機，或在另一台機器上執行探測器。 |
 
 在每種情況下都沒有傳送任何內容到目標，因此探測器無法判斷它是否正常。檢查仍會失敗，但 Ping 監測器的失敗原因會指出是探測器的問題，而不是說目標沒有回應：
@@ -731,6 +731,45 @@ Syslog 接收器每分鐘最多轉送 `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` 則�
 對於自行託管的 OneUptime 執行的探測器，在 Docker Compose 中請於 `config.env` 設定 `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false`（名稱由 `GLOBAL_PROBE_2_NAME` 設定的探測器則是 `GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE`）並執行 `npm start`，或在 Helm chart 的值中設定 `probes.<name>.holdResultsWhenOffline: false` 並執行 `helm upgrade`。`GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false` 和 `probes.<name>.internetAccessCheckEnabled: false` 以同樣的方式關閉這項檢查。
 
 當有多個探測器檢查相同的監測器時，OneUptime 也會指出在其他探測器通過的檢查上失敗的探測器：在至少 10 個、過去 10 分鐘內有其他探測器看到為正常的監測器上，其檢查有超過 80% 失敗。OneUptime 健康狀態會說明這一點，自訂探測器的頁面也會在 **其他探測器** 下說明。
+
+### 從探測器內部測試
+
+探測器能連線的位址和能找到的名稱可能與你的電腦不同。在探測器的容器中執行以下命令，可以查看探測器看到的情況：
+
+| 命令 | 顯示的內容 |
+| --- | --- |
+| `ping -c 3 <address>` | 某個位址是否回應 ping。 |
+| `traceroute <address>` | 到某個位址的路由。 |
+| `oneuptime lookup <name>` | 某個名稱的位址，與探測器的檢查所找到的相同。 |
+| `oneuptime lookup <address>` | 某個位址的名稱，由探測器的每個 DNS 伺服器分別給出。網路掃描用它來命名主機。 |
+| `oneuptime in-container fetch <URL>` | 某個 URL 傳回的 HTTP 狀態，或者它沒有回應的原因。 |
+| `oneuptime in-container date` | 探測器的時鐘。 |
+
+:::tabs
+@tab Docker
+```bash
+docker exec oneuptime-probe oneuptime lookup fileserver.example.com
+```
+@tab Kubernetes
+```bash
+kubectl exec deploy/oneuptime-probe -- oneuptime lookup fileserver.example.com
+```
+:::
+
+19.1 之前的探測器有 `nslookup`，而沒有 `oneuptime lookup`。
+
+探測器的映像檔中沒有 shell，也沒有其他工具。若要使用自己的工具，請啟動一個與探測器共用網路的容器：
+
+:::tabs
+@tab Docker
+```bash
+docker run --rm -it --network container:oneuptime-probe alpine sh
+```
+@tab Kubernetes
+```bash
+kubectl debug -it <probe-pod> --image=alpine -- sh
+```
+:::
 
 ### 其他問題
 

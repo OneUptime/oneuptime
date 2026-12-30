@@ -138,6 +138,9 @@ pub(super) static PAGE_OVERVIEW_SETTINGS: Selection = Selection {
         "showScheduledMaintenanceEventsOnStatusPage",
         "showUptimeHistoryInDays",
         "onlyShowScopedIncidents",
+        "serviceHours",
+        "serviceHoursTimezone",
+        "serviceHoursHolidayCalendarId",
     ],
     related: &[Related::Many {
         name: "downtimeMonitorStatuses",

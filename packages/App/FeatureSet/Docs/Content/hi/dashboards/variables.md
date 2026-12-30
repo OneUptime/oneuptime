@@ -105,7 +105,7 @@ Custom List आपके टाइप किए मान पेश करती
 
 पेज का लिंक हर वेरिएबल का चयन `?var-<name>=<value>` के रूप में साथ रखता है, कई मान कॉमा से अलग, इसलिए आपका कॉपी किया लिंक उसी चयन के साथ खुलता है, स्पष्ट **सभी** समेत। इस तरह का लिंक payments सेवा पर खुलता है:
 
-```text title="A dashboard link with a variable"
+```text title="वेरिएबल वाला डैशबोर्ड लिंक"
 https://oneuptime.com/dashboard/<project-id>/dashboards/<dashboard-id>?var-service=payments
 ```
 

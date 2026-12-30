@@ -123,7 +123,7 @@ flowchart TB
 فراخوانی یک درخواست JSON از نوع `POST` مانند نمونهٔ زیر است. ظرف ۱۰ ثانیه با هر وضعیت `2xx` پاسخ دهید؛ تغییر مسیرها دنبال نمی‌شوند.
 :::
 
-```json title="A page, as your endpoint receives it"
+```json title="یک فراخوانی، همان‌طور که endpoint شما دریافت می‌کند"
 {
   "eventType": "on-call.incident.created",
   "timestamp": "2026-10-15T09:30:00.000Z",
@@ -179,7 +179,7 @@ function isFromOneUptime(rawBody, signatureHeader, secret) {
 
 ## حذف یک روش
 
-روی ردیف روش **حذف** را بزنید. حذف یک روش هر قاعدهٔ آنکالی را که از آن استفاده می‌کند هم حذف می‌کند، پس پنجره نخست آن قواعد را می‌شمارد و هر شدتی را که این حذف بی هیچ قاعده‌ای می‌گذارد نام می‌برد. It also says when no page would reach you any more: because no verified method is left, or because what is left is on channels that are switched off, or its last pages were not delivered.
+روی ردیف روش **حذف** را بزنید. حذف یک روش هر قاعدهٔ آنکالی را که از آن استفاده می‌کند هم حذف می‌کند، پس پنجره نخست آن قواعد را می‌شمارد و هر شدتی را که این حذف بی هیچ قاعده‌ای می‌گذارد نام می‌برد. اگر دیگر هیچ فراخوانی به شما نرسد، این را هم می‌گوید: چون هیچ روش تأییدشده‌ای نمی‌ماند، یا چون آنچه می‌ماند روی کانال‌هایی است که خاموش‌اند، یا آخرین فراخوان‌هایش تحویل نشده‌اند.
 
 ## عیب‌یابی
 

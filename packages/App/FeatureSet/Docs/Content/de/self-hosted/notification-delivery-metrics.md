@@ -29,7 +29,7 @@ Jede Nachricht zählt in `notification.send.count`, auf jedem Kanal, nicht nur B
 
 ## Metriken aktivieren
 
-Nothing is sent until OneUptime has an OpenTelemetry exporter: without one, each service only keeps the metrics' totals in memory until it restarts, at most 5,000 series a metric. Richten Sie ihn auf ein OneUptime-Projekt, mit einem [Ingestion-Schlüssel](/docs/telemetry/ingestion-keys) dieses Projekts vom Typ Server, oder auf ein beliebiges Backend, das OTLP über HTTP annimmt. Mit oder ohne ihn zählt die Seite Zustellung unter OneUptime-Zustand im Admin-Dashboard die Nachrichten jedes Projekts vom letzten Tag und warum sie fehlschlugen.
+Nichts wird gesendet, bis OneUptime einen OpenTelemetry-Exporter hat: Ohne ihn behält jeder Dienst nur die Summen der Metriken im Speicher, bis er neu startet, höchstens 5.000 Serien pro Metrik. Richten Sie ihn auf ein OneUptime-Projekt, mit einem [Ingestion-Schlüssel](/docs/telemetry/ingestion-keys) dieses Projekts vom Typ Server, oder auf ein beliebiges Backend, das OTLP über HTTP annimmt. Mit oder ohne ihn zählt die Seite Zustellung unter OneUptime-Zustand im Admin-Dashboard die Nachrichten jedes Projekts vom letzten Tag und warum sie fehlschlugen.
 
 :::tabs
 @tab Kubernetes

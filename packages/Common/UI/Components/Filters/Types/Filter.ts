@@ -1,5 +1,6 @@
 import { DropdownOption } from "../../Dropdown/Dropdown";
 import FieldType from "../../Types/FieldType";
+import FilterOperator from "./FilterOperator";
 import GenericObject from "../../../../Types/GenericObject";
 import BaseModel from "../../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import ModelAPI from "../../../Utils/ModelAPI/ModelAPI";
@@ -22,6 +23,11 @@ export interface EntityFilterSearch {
   // The column the picker names a record by, and the one it filters by.
   labelField: string;
   valueField: string;
+  /*
+   * A column drawn small beside each name, which tells two of one name
+   * apart: a person's email (EntityDropdown's descriptionField).
+   */
+  descriptionField?: string | undefined;
   // Only the records that match this: the filter's own query.
   query?: Record<string, unknown> | undefined;
   // The API the searches go through: the list's own.
@@ -45,6 +51,17 @@ export default interface Filter<T extends GenericObject> {
    */
   filterDropdownOptions?: Array<DropdownOption> | undefined;
   entitySearch?: EntityFilterSearch | undefined;
+  /*
+   * An Entity filter that takes several values, though a record has one: who
+   * created it (#22020). "Is" finds the records of any of them, "is not"
+   * the records of none. Unset, one value.
+   */
+  isMultiSelect?: boolean | undefined;
+  /*
+   * The operators an Entity filter offers. Unset, every one: is, is not, is
+   * empty, is not empty.
+   */
+  operators?: Array<FilterOperator> | undefined;
   key: keyof T;
   type: FieldType;
   jsonKeys?: Array<string> | undefined;

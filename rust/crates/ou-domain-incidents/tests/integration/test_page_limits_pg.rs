@@ -1,6 +1,7 @@
 //! How often test pages may go out (#16604): twenty of a project an hour, which the servers of an
 //! installation count together, one of a person every two minutes and one of a policy every five.
-//! What is refused uses up nothing of that.
+//! What is refused uses up nothing of that. Whoever sends them may send twenty tests an hour,
+//! whatever they test (#14381).
 
 use crate::on_call_world::{Kind, OnCallWorld, Severity, TestResult, ADA, BOB, PROJECT};
 use crate::test_page_messages_pg::{watched_by, FAILURE};
@@ -8,9 +9,11 @@ use axum::http::{Method, StatusCode};
 use chrono::Utc;
 use ou_cache::{AtomicCacheBackend, CacheBackend, LocalCacheBackend};
 use ou_domain_incidents::state::IncidentsDomainState;
+use ou_notifications::test_send_limit::{count_tests_sent_before, MOST_TESTS_AN_HOUR};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::Duration;
+use uuid::Uuid;
 
 const HOUR: Duration = Duration::from_secs(3_600);
 
@@ -33,12 +36,23 @@ async fn send(
     w: &OnCallWorld,
     server: &Arc<IncidentsDomainState>,
     path: &str,
+    test: Value,
+) -> TestResult<(StatusCode, Value)> {
+    send_as(w, server, ADA, path, test).await
+}
+
+/// What it answers `sender`.
+async fn send_as(
+    w: &OnCallWorld,
+    server: &Arc<IncidentsDomainState>,
+    sender: Uuid,
+    path: &str,
     mut test: Value,
 ) -> TestResult<(StatusCode, Value)> {
     test["recordKind"] = json!("Incident");
     test["severityId"] = json!(Kind::Incident.severity(Severity::Critical));
     let path = format!("/on-call-test-page/{path}");
-    w.send_to(Arc::clone(server), ADA, Method::POST, &path, Some(&test))
+    w.send_to(Arc::clone(server), sender, Method::POST, &path, Some(&test))
         .await
 }
 
@@ -68,6 +82,45 @@ async fn a_fire_drill_that_is_refused_uses_up_none_of_the_hour_s_test_pages() ->
     }
     let sent = StatusCode::OK;
     assert_eq!(answers, [sent, sent, StatusCode::TOO_MANY_REQUESTS]);
+    Ok(())
+}
+
+/// Ada sent as many tests as one person may in an hour, whatever they tested. The next test page and
+/// the next fire drill are refused, and use up neither the two minutes of the person nor the
+/// project's hour: Bob can send one to that person at once.
+#[tokio::test]
+async fn one_person_s_test_pages_are_counted_with_all_they_test() -> TestResult {
+    let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    let policy = w.policy("Primary", &[(&[BOB], 5)]).await?;
+    let monitor = watched_by(&w, &[policy]).await?;
+    let (server, cache) = server(&w);
+    let ada = ADA.to_string();
+    count_tests_sent_before(cache.as_ref(), &ada, MOST_TESTS_AN_HOUR).await?;
+
+    let test = json!({ "userId": BOB });
+    for (path, test) in [
+        ("page-person", test.clone()),
+        ("page-policy", json!({ "policyId": policy })),
+        (
+            "fire-drill/start",
+            json!({ "monitorId": monitor, "eventKey": FAILURE }),
+        ),
+    ] {
+        let (status, refused) = send(&w, &server, path, test).await?;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{path}: {refused}");
+        let why = refused["message"].as_str().unwrap_or_default();
+        assert!(why.starts_with("One person may send up to 20 tests an hour: test pages, fire drills, test SMS messages and test calls. Try again in "), "{path}: {why}");
+    }
+    for hour in hours() {
+        assert_eq!(cache.get(&hour).await?, None);
+    }
+    w.settle().await;
+    assert_eq!(w.letters_to("bob").len(), 0);
+
+    let (status, sent) = send_as(&w, &server, BOB, "page-person", test).await?;
+    assert_eq!(status, StatusCode::OK, "{sent}");
+    w.settle().await;
+    assert_eq!(w.letters_to("bob").len(), 1);
     Ok(())
 }
 

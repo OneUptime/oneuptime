@@ -117,7 +117,7 @@ sum by (app) (rate({app="api"} |= "error" [5m]))
 }
 ```
 @tab REST API
-```json title="Request"
+```json title="요청"
 {
   "path": "/api/stats?from=$__startTimeMs&to=$__endTimeMs",
   "method": "GET",
@@ -179,6 +179,10 @@ OneUptime이 실행되는 곳에서 본 URL, 또는 호스트와 포트를 확�
 
 :::details "Query contains a keyword that is not allowed"
 쓰기를 하는 단어가 문자열 밖에 있습니다. 흔히 `delete`나 `set` 같은 열 이름입니다. 데이터베이스의 방식대로 따옴표로 묶으세요. PostgreSQL에서는 `"delete"`, SQL Server에서는 `[delete]`, MySQL과 ClickHouse에서는 백틱으로 묶습니다.
+:::
+
+:::details 위젯에 데이터가 없다고 표시될 때
+**이 프로젝트의 메트릭(PromQL)** 소스에서는 메트릭이나 레이블이 없는지, 시간 범위에 아무것도 없는지 위젯이 그 이유를 알려 줍니다. 위젯 설정에서는 쿼리 아래에 이유가 표시되어 그 자리에서 쿼리를 고칠 수 있습니다. [쿼리가 아무것도 찾지 못할 때](/docs/telemetry/promql#쿼리가-아무것도-찾지-못할-때)를 참고하세요. 외부 시스템이라면 그 시스템에서 쿼리를 실행하세요.
 :::
 
 :::details 차트는 비어 있는데 테이블에는 행이 보일 때

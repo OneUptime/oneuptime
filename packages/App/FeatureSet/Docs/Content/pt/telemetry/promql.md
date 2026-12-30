@@ -58,6 +58,24 @@ topk(5, system_memory_usage)
 
 O editor mostra o que deu errado em uma consulta que não é executada, e onde: com `rate(http_requests_total)`, por exemplo, ele diz que a função precisa de um intervalo como `[5m]`.
 
+## Quando uma consulta não encontra nada
+
+O Prometheus responde da mesma forma a um nome de métrica escrito errado e a uma hora calma: com nada. O OneUptime diz qual dos dois é o caso. O motivo aparece sob a consulta na aba **PromQL**, nas configurações de um [widget de painel](/docs/dashboards/data-sources) e em um [monitor de métricas](/docs/monitor/metrics-monitor), e no próprio widget, sob a linha que diz que não há dados.
+
+| O que diz | O que fazer |
+| --- | --- |
+| Não há nenhuma métrica chamada `http_requsts_total`. Você quis dizer `http_requests_total`? | Clique no nome sugerido, e ele toma o lugar do seu na consulta. Se nenhum for sugerido, verifique se a métrica está sendo enviada. |
+| `http_requests_total` não tem o rótulo `staus_code`. Esta métrica tem `status_code`, `method`. | Use um rótulo que a métrica tem. Os mais parecidos com o seu vêm primeiro. |
+| `http_requests_total` tem dados neste intervalo de tempo, mas nenhum com `method="PUT"`. | Verifique o valor: a métrica tem o rótulo, mas nunca com este valor. |
+| `http_requests_total` existe, mas não tem dados neste intervalo de tempo. | Veja um intervalo de tempo maior ou verifique o que envia a métrica. |
+| `rate()` precisa de pelo menos dois pontos de dados no seu intervalo, e `http_requests_total` tem menos em `[1m]`. Tente `[5m]`. | Use o intervalo maior. O OpenTelemetry envia uma métrica uma vez por minuto, a menos que se indique outra coisa, por isso `[1m]` costuma conter um único ponto. |
+| `histogram_quantile()` precisa do rótulo `le`, e esta consulta o deixa de fora. | Mantenha o rótulo ao agregar os buckets: `sum by (le) (...)`. |
+| As métricas e os rótulos desta consulta existem, mas ela não traz nenhum resultado neste intervalo de tempo. | Os nomes estão certos. Veja o resto da consulta: uma comparação como `> 0.5` pode não valer para nenhuma série. |
+
+- **Só é dito o que você pode ler.** Uma métrica de um serviço que você não pode ler não existe para você.
+- **Um [painel público](/docs/dashboards/sharing) diz apenas que não há dados.** Os visitantes não ficam sabendo quais métricas e rótulos o seu projeto tem.
+- **O Grafana não mostra o motivo.** A API responde a um resultado vazio como o Prometheus faz. Execute a consulta na aba **PromQL** para ler o motivo.
+
 ## Como as métricas são nomeadas
 
 O OneUptime armazena as métricas do jeito do OpenTelemetry. O PromQL as lê com os nomes que o próprio suporte a OpenTelemetry do Prometheus dá a elas, então uma consulta escrita para o Prometheus funciona aqui:
@@ -105,7 +123,7 @@ Clique em **Save & test**. O Grafana executa uma consulta e diz que a fonte de d
 
 Qualquer outro cliente do Prometheus funciona do mesmo jeito. Com o curl:
 
-```bash title="Query OneUptime's Prometheus API"
+```bash title="Consultar a API Prometheus do OneUptime"
 curl -H "Authorization: Bearer $ONEUPTIME_API_KEY" \
   "https://oneuptime.com/api/prometheus/api/v1/query?query=up"
 ```

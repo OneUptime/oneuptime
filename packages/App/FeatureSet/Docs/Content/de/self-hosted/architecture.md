@@ -55,7 +55,7 @@ flowchart TB
 | Kritischer Worker | Teil von `app` | `criticalWorker` (ab dem mittleren Skalierungsprofil an) | Bereitschaftsalarmierungen und Eskalationen, die Ergebnisse der Sonden, die Auswertungen der Telemetrie-Monitore und die Folgeschritte neuer Vorfälle, in eigenen Pods, damit eine Flut von Telemetrie sie nicht verlangsamen kann. |
 | Telemetrie-Writer | Teil von `app` | `telemetryWriter` (standardmäßig aus) | Eine Stufe fester Größe, die jeden ClickHouse-Insert ausführt, damit die Inserts begrenzt bleiben, wie weit die Worker auch skalieren. |
 | Sonde | `probe-1` | `probes` | Führt Monitorprüfungen aus und sendet die Ergebnisse zurück. Jede mitgelieferte Sonde ist eine globale Sonde, die alle Projekte nutzen können. |
-| Browser runner | `browser-runner` | `browserRunner` of each of `probes` | The browsers a probe runs its synthetic monitors in, beside the probe. Only that probe reaches it. |
+| Browser-Runner | `browser-runner` | `browserRunner` jeder Sonde unter `probes` | Die Browser, in denen eine Sonde ihre synthetischen Monitore ausführt, neben der Sonde. Nur diese Sonde erreicht ihn. |
 | Globaler Runner | `global-runner` | `globalRunner` | Ein [globaler Runner](/docs/runbooks/agents#globale-runner): Er führt die JavaScript-Schritte jedes Projekts aus, das keinen eigenen Runner wählt, jeden in einer Sandbox, die nur das Internet erreicht, und die Codekorrekturen von OneUptime AI in jedem Code-Repository, das keinen wählt. Er hat seinen eigenen Schlüssel und sonst nichts vom Server. Bash-, SSH- und kubectl-Schritte laufen auf [Runnern](/docs/runbooks/agents), die Sie dort installieren, wo sie laufen sollen. |
 | PostgreSQL | `postgres` | `postgresql` oder `postgresOperator.cnpg` | Projekte, Monitore, Incidents, Benutzer und alle anderen Einstellungen und Zustände. Die Warteschlangen der Hintergrundjobs. |
 | ClickHouse | `clickhouse` | `clickhouse` oder `clickhouseOperator.altinity` | Logs, Metriken, Traces, Ausnahmen, Profile und Monitor-Logs. |
@@ -187,11 +187,12 @@ Alles andere baut nur dann Verbindungen nach außen auf, wenn Sie es einschalten
 | --- | --- | --- |
 | E-Mail (SMTP oder die API von SendGrid) | Benachrichtigungen und Einladungen | [SMTP](/docs/emails/smtp) |
 | Twilio | SMS und Telefonanrufe | [Twilio-Integration](/docs/self-hosted/twilio-integration) |
-| Das Push-Relay von OneUptime oder Expo | Mobile Push-Benachrichtigungen | [Push-Benachrichtigungen](/docs/self-hosted/push-notifications) |
+| Das Push-Relay von OneUptime, Expo oder der Push-Server eines Telefons ohne Google | Mobile Push-Benachrichtigungen | [Push-Benachrichtigungen](/docs/self-hosted/push-notifications) |
 | Slack und Microsoft Teams | Benachrichtigungen und Aktionen im Workspace | [Slack-Integration](/docs/self-hosted/slack-integration) |
 | Ein LLM-Anbieter, etwa OpenAI, Anthropic, Microsoft Foundry oder ein Modell, das Sie selbst betreiben | OneUptime AI | [LLM-Anbieter](/docs/ai/llm-provider) |
 | `oneuptime.com` | Eine Enterprise-Lizenz online aktivieren | [Enterprise Edition](/docs/self-hosted/enterprise) |
 | Let's Encrypt | Zertifikate, die OneUptime selbst bestellt: für die Adresse Ihrer Installation mit `PROVISION_SSL=true` (`ssl.provision` im Helm-Chart) und für eigene Domains von Statusseiten | [Zertifikate für Statusseiten](/docs/status-pages/branding-and-domains#ssl-zertifikate) |
+| Die ausstellende Stelle eines Zertifikats, unter der Adresse, die das Zertifikat nennt | Fragen, ob sie das Zertifikat einer `https`-Adresse widerrufen hat, die einer Ihrer Monitore prüft | [SSL-Zertifikat-Überwachung](/docs/monitor/ssl-certificate-monitor) |
 | Signatur-Updates von ClamAV, von `database.clamav.net` | Malware-Prüfung der Dateien, die Personen senden, sobald Sie das mit OneUptime gelieferte ClamAV einschalten | [Malware-Prüfung](/docs/forms/sharing-and-security#malware-prüfung) |
 | Die Heartbeat-URL, die Sie festlegen, etwa die eines Monitors vom Typ Eingehende Anfrage auf OneUptime Cloud | Jemandem außerhalb von OneUptime Bescheid geben, wenn OneUptime, seine Datenbanken oder seine Worker stoppen | [OneUptime von außen überwachen](/docs/installation/docker-compose#oneuptime-von-außen-überwachen) |
 

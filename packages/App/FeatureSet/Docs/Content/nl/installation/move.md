@@ -1,6 +1,6 @@
 # OneUptime verhuizen
 
-Verhuis een zelf gehoste OneUptime, met zijn gebruikers, monitors, incidenten, opgeslagen inloggegevens en sondes, naar een nieuwe Docker Compose-server, van Docker Compose naar Kubernetes, naar een nieuw Kubernetes-cluster, of van de meegeleverde PostgreSQL naar een PostgreSQL die uw cloudprovider draait. Each path on this page was run end to end on OneUptime 19.0.0, its scripts and its Helm chart.
+Verhuis een zelf gehoste OneUptime, met zijn gebruikers, monitors, incidenten, opgeslagen inloggegevens en sondes, naar een nieuwe Docker Compose-server, van Docker Compose naar Kubernetes, naar een nieuw Kubernetes-cluster, of van de meegeleverde PostgreSQL naar een PostgreSQL die uw cloudprovider draait. Elke verhuizing op deze pagina is van begin tot eind uitgevoerd op OneUptime 19.0.0, met de scripts en de Helm-chart ervan.
 
 :::cards
 - [Voordat u verhuist](#voordat-u-verhuist): De volgorde die elke verhuizing aanhoudt, en waarom.

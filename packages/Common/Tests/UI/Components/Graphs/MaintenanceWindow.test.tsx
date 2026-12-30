@@ -106,6 +106,40 @@ describe("MaintenanceWindow", () => {
     expect(ends[1]!.textContent!.endsWith("CET")).toBe(true);
   });
 
+  /*
+   * An event's own page names the year of a window that is not this year's:
+   * "Oct 21" alone read as the one that is coming (#22021).
+   */
+  test("says the year of each day it writes when asked to, and none unasked", () => {
+    const window: { startsAt: Date; endsAt: Date } = {
+      startsAt: new Date("2026-10-21T16:00:00.000Z"),
+      endsAt: new Date("2026-10-21T18:00:00.000Z"),
+    };
+
+    render(
+      <>
+        <MaintenanceWindow dataTestId="unasked" {...window} />
+        <MaintenanceWindow dataTestId="one-day" showYear={true} {...window} />
+        <MaintenanceWindow
+          dataTestId="over-new-year"
+          showYear={true}
+          startsAt={new Date("2026-12-31T22:00:00.000Z")}
+          endsAt={new Date("2027-01-01T02:00:00.000Z")}
+        />
+      </>,
+    );
+
+    expect(screen.getByTestId("unasked")).toHaveTextContent(
+      "Oct 21, 18:00 – 20:00 CEST",
+    );
+    expect(screen.getByTestId("one-day")).toHaveTextContent(
+      "Oct 21, 2026, 18:00 – 20:00 CEST",
+    );
+    expect(screen.getByTestId("over-new-year")).toHaveTextContent(
+      "Dec 31, 2026, 23:00 – Jan 1, 2027, 03:00 CET",
+    );
+  });
+
   test("passes its style through", () => {
     render(
       <MaintenanceWindow

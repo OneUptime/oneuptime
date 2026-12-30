@@ -33,16 +33,16 @@ Una página privada responde a un navegador que ha iniciado sesión en ella o qu
 
 Un ID bien formado que no pertenece a ninguna página de estado sigue el mismo camino que una página privada, y recibe `401`. Si una página pública responde `401`, revisa el ID.
 
-### Reading a private status page with an API key
+### Leer una página de estado privada con una clave API
 
-Server-side integrations and backend proxies can read a private status page by sending a project API key in the `ApiKey` header. The key must belong to the status page's project and have permission to read status pages (such as **Status Page Viewer**, **Viewer**, **Project Member**, **Project Admin**, **Project Owner**, or **Read Project Status Page**), including any label-scoped allow or block rules on the key. See [OneUptime API Reference](/docs/api-reference/api-reference).
+Las integraciones del lado del servidor y los proxies de backend pueden leer una página de estado privada enviando una clave API de proyecto en el encabezado `ApiKey`. La clave debe pertenecer al proyecto de la página de estado y tener permiso para leer páginas de estado (como **Visor de páginas de estado**, **Visor**, **Miembro del proyecto**, **Administrador del proyecto**, **Propietario del proyecto** o **Read Project Status Page**), y también se aplican las reglas de permiso o de bloqueo limitadas a etiquetas que tenga la clave. Consulta la [Referencia de la API de OneUptime](/docs/api-reference/api-reference).
 
 ```bash
 curl -H "ApiKey: $ONEUPTIME_API_KEY" \
   https://oneuptime.com/status-page-api/summary/YOUR_STATUS_PAGE_ID
 ```
 
-Keep your API key on the server and never embed a project API key in client-side browser code. Private status page responses always carry `Cache-Control: no-store`.
+Guarda tu clave API en el servidor y nunca incluyas una clave API de proyecto en código que se ejecute en el navegador. Las respuestas de una página de estado privada llevan siempre `Cache-Control: no-store`.
 
 ## Antes de empezar
 
@@ -87,7 +87,7 @@ Los endpoints siguen los propios ajustes de la página, en la tarjeta **Lo que m
 
 La vista general es una sola solicitud para toda la página. Son los mismos datos que dibuja la página de estado, y tienen como mucho 15 segundos de antigüedad.
 
-Los días de las barras de disponibilidad son días UTC salvo que indique una zona horaria: añada `?timezone=Asia/Shanghai` a un `GET`, o envíe `{"timezone": "Asia/Shanghai"}` como cuerpo de un `POST`, y `uptimeDailyAggregate` y `monitorGroupUptimeDailyAggregate` se dividen en los días de esa zona, como pide la página de estado para cada visitante. Una zona que el servidor no conoce es UTC, y ambos dicen en su `timezone` en qué zona se dividieron.
+Los días de las barras de disponibilidad son días UTC salvo que indique una zona horaria: añada `?timezone=Asia/Shanghai` a un `GET`, o envíe `{"timezone": "Asia/Shanghai"}` como cuerpo de un `POST`, y `uptimeDailyAggregate` y `monitorGroupUptimeDailyAggregate` se dividen en los días de esa zona, como pide la página de estado para cada visitante. Una zona que el servidor no conoce es UTC, y ambos dicen en su `timezone` en qué zona se dividieron. En una página con [horario de servicio](/docs/status-pages/resources-and-groups#porcentajes-de-tiempo-de-actividad-y-gráficos-de-historial) son siempre los días de la zona horaria de ese horario.
 
 `monitorStatusTimelines` contiene los cambios de estado de los monitores de la página en el periodo de las barras de disponibilidad, los más recientes primero, 10.000 como mucho: en una página cuyos monitores fluctúan, la mayor parte de la respuesta. La página de estado no dibuja nada a partir de ellos y pide la vista general sin ellos, y usted también puede: añada `?monitorStatusTimelines=false` a un `GET`, o envíe `{"monitorStatusTimelines": false}` como cuerpo de un `POST`. Las barras y los porcentajes de disponibilidad se leen de `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate` y `monitorGroupMergedDowntime`, que el servidor mide a partir de cada cambio de estado.
 
@@ -145,14 +145,14 @@ El estado global es el peor estado actual de los monitores y grupos de monitores
 | Clave | Qué contiene |
 | --- | ------------- |
 | `overallStatus` | El estado global de la página, un estado de monitor como el de arriba. Una página sin nada recibe el estado del proyecto con la prioridad más baja, y una página que muestra todos sus recursos como **No monitoreado** recibe `null`. |
-| `statusPage` | Los ajustes públicos de la página: su título, descripción, marca y lo que muestra. |
+| `statusPage` | Los ajustes públicos de la página: su título, descripción, marca y lo que muestra. En una página con [horario de servicio](/docs/status-pages/resources-and-groups#porcentajes-de-tiempo-de-actividad-y-gráficos-de-historial), también `serviceHours` y `serviceHoursTimezone`, y `serviceHoursExceptHolidays` cuando los festivos quedan fuera. |
 | `statusPageResources` | Cada recurso: su nombre visible, descripción, grupo, monitor o grupo de monitores, y opciones de visualización. |
 | `resourceGroups` | Los grupos, con `parentStatusPageGroupId` para los grupos anidados. |
 | `monitorStatuses` | Cada estado de monitor del proyecto, de la prioridad más baja a la más alta. |
 | `monitorGroupCurrentStatuses`, `monitorsInGroup` | El estado actual de cada grupo de monitores de la página y los monitores que contiene. |
 | `notMonitoredResourceIds` | Los ID de los recursos que la página muestra como **No monitoreado**: un monitor con el monitoreo desactivado, o un grupo de monitores cuyos monitores lo tienen todos desactivado. También incluye los recursos de `notMonitoredYetResourceIds`. No deciden ningún estado, y un grupo así no tiene entrada en `monitorGroupCurrentStatuses`. |
 | `notMonitoredYetResourceIds` | Los ID de los recursos que la página muestra como **Aún no monitoreado**: un monitor que nada ha comprobado todavía, aún en el estado operativo en el que empieza todo monitor, o un grupo de monitores en el que todavía no se ha comprobado ningún monitor. |
-| `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | A partir de qué se dibujan las barras de disponibilidad, y las reglas de color de las barras de la página. |
+| `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | A partir de qué se dibujan las barras de disponibilidad, y las reglas de color de las barras de la página. En una página con horario de servicio, cada día dice en `serviceSeconds` cuántos de sus segundos abarca: `0` en un día cerrado. |
 | `monitorStatusTimelines` | Los cambios de estado de los monitores de la página en el periodo de las barras de disponibilidad, los más recientes primero, 10.000 como mucho. Se omiten cuando pide la vista general sin ellos. |
 | `activeIncidents`, `incidentPublicNotes`, `incidentStateTimelines`, `incidentStates` | Los incidentes sin resolver que muestra la página, sus notas públicas y cambios de estado, y los estados de incidente del proyecto. |
 | `timelineIncidents` | Los incidentes dentro de la ventana de las barras de disponibilidad, incluidos los resueltos, para las descripciones emergentes de las barras. |
@@ -353,7 +353,7 @@ La respuesta:
 | `currentStatus` | `null` cuando el recurso o el grupo no muestra su estado actual. |
 | `isMonitored` | `false` cuando la página muestra el recurso como **No monitoreado**, y para un grupo cuando ocurre con todos los recursos que tiene debajo. Su `currentStatus` es entonces `null`. |
 
-El tiempo cuenta como inactividad cuando su estado de monitor es uno de los estados de **Cuenta como tiempo de inactividad** de la página.
+El tiempo cuenta como inactividad cuando su estado de monitor es uno de los estados de **Cuenta como tiempo de inactividad** de la página. En una página con horario de servicio solo cuenta el tiempo dentro de él, y la respuesta lo indica con las mismas claves que el `statusPage` del resumen.
 
 ## Incidentes, episodios, mantenimiento y anuncios
 
@@ -420,10 +420,10 @@ Un error responde con un código de estado y un cuerpo JSON que explica el motiv
 | ------ | ---- |
 | `400` | La solicitud pide algo que la página no muestra, como una lista desactivada, el intervalo de disponibilidad supera los 90 días o termina antes de empezar, o el encabezado `ApiKey` no es válido, ha caducado o está desactivado. |
 | `401` | La página es privada y la solicitud no tiene sesión iniciada, contraseña ni encabezado `ApiKey` para ella. Un ID bien formado que no pertenece a ninguna página de estado también recibe `401`. |
-| `402` | The `ApiKey` header belongs to a project whose plan does not include API keys. |
+| `402` | El encabezado `ApiKey` pertenece a un proyecto cuyo plan no incluye claves API. |
 | `403` | La lista de IP permitidas de la página no incluye la dirección del cliente. |
 | `404` | El ID no está bien formado, ningún dominio personalizado verificado coincide, la página está archivada o el encabezado `ApiKey` pertenece a un proyecto diferente. Un episodio del que ningún incidente está en la página también recibe `404`. |
-| `422` | The `ApiKey` header belongs to the page's project, but does not have permission to read this status page (or is excluded by label-scoped permissions or a block rule). |
+| `422` | El encabezado `ApiKey` pertenece al proyecto de la página, pero no tiene permiso para leer esta página de estado (o lo excluyen permisos limitados a etiquetas o una regla de bloqueo). |
 
 ## Otras formas de leer una página de estado
 

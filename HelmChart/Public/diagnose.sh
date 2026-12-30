@@ -221,6 +221,15 @@ if [ "$BUNDLE" = "1" ] && [ "$REPORT_MODE" != "text" ]; then
   exit 2
 fi
 
+# Whom what this says of access is about: the person who runs it, or the
+# chart's doctor, whose findings OneUptime Health lists.
+WHO="you"
+WHOSE="your"
+if [ "$SCHEDULED" = "1" ]; then
+  WHO="the doctor"
+  WHOSE="the doctor's"
+fi
+
 # --scheduled makes the chart's doctor CronJob's checks alone (#12820), and
 # --bundle's archive holds what a whole run says: refused together.
 if [ "$BUNDLE" = "1" ] && [ "$SCHEDULED" = "1" ]; then
@@ -267,6 +276,25 @@ add_finding() {
   FINDING_SOURCES+=("${6:-host}")
 }
 
+# Ends a run that could check nothing, and says why: $1=id  $2=component
+# $3=message  $4=action  [$5=action for the chart's doctor, when it is not
+# about what its pod may reach and read].
+#
+# The chart's doctor (--scheduled) says it as something to fix, by one id
+# whatever the reason, and its Job fails by that id (#22198). As a check that
+# could not run, OneUptime Health only named it, above "Nothing to fix or to
+# look at", and nobody saw that the doctor saw nothing.
+stop_unchecked() {
+  local action="${5:-}"
+  if [ "$SCHEDULED" = 1 ]; then
+    [ -n "$action" ] || action="The doctor's pod needs a way to the Kubernetes API server, which a NetworkPolicy or a service mesh may block, and the token of the ServiceAccount ${RELEASE}-doctor with its Role and RoleBinding, which helm upgrade puts back."
+    add_finding "CRIT" "nothing-checked" "" "$3" "$action"
+  else
+    add_finding "SKIP" "$1" "$2" "$3" "$4"
+  fi
+  finish 2
+}
+
 # ---------------------------------------------------------------------------
 # Output helpers
 # ---------------------------------------------------------------------------
@@ -304,19 +332,22 @@ trap 'report_saved' EXIT
 # kubectl helpers
 # ---------------------------------------------------------------------------
 
+# For the chart's doctor: its own image, the Runner's, has kubectl.
+DOCTOR_IMAGE_ACTION="The doctor runs on the Runner's image, which has kubectl. Add kubectl to the image your values put in its place (image.overrides.runner), or take that out of them."
+
 require_kubectl() {
   if ! command -v kubectl >/dev/null 2>&1; then
     echo "ERROR: kubectl not found on PATH" >&2
-    add_finding "SKIP" "kubectl-missing" "kubectl" "kubectl is not on PATH, so nothing could be checked" \
-      "Install kubectl, with access to the cluster OneUptime runs in, then run this again."
-    finish 2
+    stop_unchecked "kubectl-missing" "kubectl" "kubectl is not on PATH, so nothing could be checked" \
+      "Install kubectl, with access to the cluster OneUptime runs in, then run this again." \
+      "$DOCTOR_IMAGE_ACTION"
   fi
   if ! kube version --client=true --output=json >/dev/null 2>&1 && \
      ! kube version --client >/dev/null 2>&1; then
     echo "ERROR: kubectl is not working" >&2
-    add_finding "SKIP" "kubectl-not-working" "kubectl" "kubectl does not run (kubectl version --client failed), so nothing could be checked" \
-      "Run kubectl version --client and fix what it says, then run this again."
-    finish 2
+    stop_unchecked "kubectl-not-working" "kubectl" "kubectl does not run (kubectl version --client failed), so nothing could be checked" \
+      "Run kubectl version --client and fix what it says, then run this again." \
+      "$DOCTOR_IMAGE_ACTION"
   fi
 }
 
@@ -523,9 +554,18 @@ b64decode() {
 # Whether the cluster answers at all, before anything is asked of it: a VPN
 # that is down, an expired token or a context kubectl does not have would
 # otherwise read as no OneUptime there. $1 = the context, as printed.
+#
+# Within ten seconds, when kubectl has a context. Without one it is in a pod,
+# as the chart's doctor is (#22198), and reads the pod's service account - but
+# not when a flag such as --request-timeout changes its configuration: it then
+# asks localhost, and nothing is ever checked.
 require_cluster() {
-  local ctx="$1" said
-  if kube get --raw /version --request-timeout=10s >/dev/null 2>"$KUBE_ERR_FILE"; then
+  local ctx="$1" said limit="--request-timeout=10s" cluster="cluster of context $1"
+  if [ "$ctx" = "unknown" ]; then
+    limit=""
+    cluster="cluster"
+  fi
+  if kube get --raw /version ${limit:+"$limit"} >/dev/null 2>"$KUBE_ERR_FILE"; then
     return 0
   fi
   said=$(kube_error)
@@ -534,23 +574,22 @@ require_cluster() {
     *"context \""*"\" does not exist"*)
       echo "ERROR: kubectl has no context named ${KUBE_CONTEXT}: $said" >&2
       echo "kubectl config get-contexts lists the ones it has." >&2
-      add_finding "SKIP" "kube-context-missing" "cluster" "kubectl has no context named ${KUBE_CONTEXT} ($said), so nothing could be checked" \
+      stop_unchecked "kube-context-missing" "cluster" "kubectl has no context named ${KUBE_CONTEXT} ($said), so nothing could be checked" \
         "kubectl config get-contexts lists the ones it has: pass one with --context."
       ;;
     *Unauthorized*|*"must be logged in"*|*"getting credentials"*|"error: EOF")
-      echo "ERROR: the cluster of context $ctx did not accept your credentials: $said" >&2
+      echo "ERROR: the $cluster did not accept your credentials: $said" >&2
       echo "Sign in to it again, or renew the token your kubeconfig holds, and run this again." >&2
-      add_finding "SKIP" "cluster-credentials-refused" "cluster" "The cluster of context $ctx did not accept your credentials ($said), so nothing could be checked" \
+      stop_unchecked "cluster-credentials-refused" "cluster" "The $cluster did not accept $WHOSE credentials ($said), so nothing could be checked" \
         "Sign in to it again, or renew the token your kubeconfig holds, and run this again."
       ;;
     *)
-      echo "ERROR: the cluster of context $ctx cannot be reached: $said" >&2
+      echo "ERROR: the $cluster cannot be reached: $said" >&2
       echo "Check that its address is right and reachable from here (a VPN, a bastion), and run this again." >&2
-      add_finding "SKIP" "cluster-unreachable" "cluster" "The cluster of context $ctx cannot be reached ($said), so nothing could be checked" \
+      stop_unchecked "cluster-unreachable" "cluster" "The $cluster cannot be reached ($said), so nothing could be checked" \
         "Check that its address is right and reachable from here (a VPN, a bastion), and run this again."
       ;;
   esac
-  finish 2
 }
 
 # The namespace OneUptime runs in, when -n named none: the one whose pods
@@ -580,10 +619,9 @@ find_namespace() {
     echo "ERROR: OneUptime runs in more than one namespace:" >&2
     printf '%s\n' "$found" | sed 's/^/  /' >&2
     echo "Pass the one to check: ./diagnose.sh --namespace <name>" >&2
-    add_finding "SKIP" "namespace-ambiguous" "cluster" \
+    stop_unchecked "namespace-ambiguous" "cluster" \
       "OneUptime runs in more than one namespace ($(printf '%s\n' "$found" | tr '\n' ' ' | sed 's/ *$//; s/ /, /g')), so nothing was checked" \
       "Pass the one to check: ./diagnose.sh --namespace <name>"
-    finish 2
   fi
   NAMESPACE="$found"
   if [ -z "$NAMESPACE" ]; then
@@ -592,10 +630,9 @@ find_namespace() {
       echo "Kubernetes did not let you list pods in every namespace ($why), and the context's namespace, $own, runs none of OneUptime's." >&2
     fi
     echo "Pass --namespace <name>." >&2
-    add_finding "SKIP" "namespace-not-found" "cluster" \
+    stop_unchecked "namespace-not-found" "cluster" \
       "Could not find the namespace OneUptime runs in${why:+: Kubernetes did not let you list pods in every namespace ($why), and the context's namespace, $own, runs none of OneUptime's}, so nothing was checked" \
       "Pass --namespace <name>."
-    finish 2
   fi
 }
 
@@ -610,10 +647,9 @@ check_access() {
   if [ "$(can_i list pods)" = "no" ]; then
     echo "ERROR: Kubernetes does not let you list pods in namespace $NAMESPACE, so nothing here can be checked." >&2
     echo "Ask your cluster's admin for the Role in the chart's docs/troubleshooting.md, which gives all this script needs. To see what you may do: $(kubectl_words) auth can-i --list -n $NAMESPACE" >&2
-    add_finding "SKIP" "access-pods-refused" "access" \
-      "Kubernetes does not let you list pods in namespace $NAMESPACE, so nothing could be checked" \
+    stop_unchecked "access-pods-refused" "access" \
+      "Kubernetes does not let $WHO list pods in namespace $NAMESPACE, so nothing could be checked" \
       "Ask your cluster's admin for the Role in the chart's docs/troubleshooting.md, which gives all this script needs. To see what you may do: $(kubectl_words) auth can-i --list -n $NAMESPACE"
-    finish 2
   fi
   ACCESS_EXEC=$(can_i create pods --subresource=exec)
   ACCESS_LOGS=$(can_i get pods --subresource=log)
@@ -819,6 +855,11 @@ check_pod_health() {
     why=$(kube_error)
     why="${why:-kubectl gave no reason}"
     skipped "Could not list the pods: $why"
+    # The pods are what the chart's doctor is there to see (#22198).
+    if [ "$SCHEDULED" = 1 ]; then
+      stop_unchecked "pods-unchecked" "cluster" \
+        "OneUptime's pods in namespace $NAMESPACE could not be listed ($why), so nothing was checked" ""
+    fi
     add_finding "SKIP" "pods-unchecked" "cluster" \
       "Could not list OneUptime's pods in namespace $NAMESPACE ($why), so their health was not checked" \
       "Run '$(kubectl_words) -n $NAMESPACE get pods' and fix what it says, then run this again."

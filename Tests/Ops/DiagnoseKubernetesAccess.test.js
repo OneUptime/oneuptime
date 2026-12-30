@@ -331,6 +331,48 @@ describe("diagnose.sh, when the cluster does not answer", () => {
     },
   );
 
+  /*
+   * #22198: kubectl reads a pod's service account only while no flag changes
+   * its configuration. With the time limit above it asked localhost, so the
+   * chart's scheduled doctor never checked anything.
+   */
+  test("in a pod, with no context, asks the pod's own cluster: without the time limit, which keeps kubectl from it", () => {
+    const cluster = healthyCluster();
+
+    cluster.inPod = true;
+
+    const result = runDiagnose(cluster, ["-n", "oneuptime"]);
+
+    expect({ status: result.status, findings: result.findings }).toEqual({
+      status: 0,
+      findings: [],
+    });
+    expect(result.report).toContain("kube context : unknown\n");
+    expect(callsOf(result).slice(0, 4)).toEqual([
+      "version --client=true --output=json",
+      "config current-context",
+      "get --raw /version",
+      expect.stringMatching(/^-n oneuptime /),
+    ]);
+    expect(result.calls).not.toContain("--request-timeout");
+  });
+
+  test("in a pod whose cluster does not answer, says so and stops with 2", () => {
+    const cluster = healthyCluster();
+    const error =
+      "Unable to connect to the server: dial tcp 10.96.0.1:443: i/o timeout";
+
+    cluster.inPod = true;
+    cluster.unreachable = error;
+
+    const result = runDiagnose(cluster, ["-n", "oneuptime"]);
+
+    expect(result.status).toBe(2);
+    expect(result.stdout).toContain(
+      `ERROR: the cluster cannot be reached: ${error}\n`,
+    );
+  });
+
   test("says so when kubectl has no context of the name --context gives", () => {
     const result = runDiagnose(healthyCluster(), ["--context", "nosuch"]);
 

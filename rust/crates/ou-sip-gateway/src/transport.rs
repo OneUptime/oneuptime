@@ -10,7 +10,6 @@ use std::time::Duration;
 use axum::serve::Listener;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::CertificateDer;
-use socket2::SockRef;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::tcp::OwnedWriteHalf;
 use tokio::net::{TcpListener, TcpSocket, UdpSocket};
@@ -18,7 +17,7 @@ use tokio::sync::{broadcast, Mutex};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
 
-use ou_http_kit::{connect_to_one_of, CertificateCheck, TrustRoots};
+use ou_http_kit::{connect_from_a_port_of_its_own, CertificateCheck, TrustRoots};
 
 use crate::js;
 use crate::sip_message::{
@@ -604,11 +603,10 @@ pub async fn open_sip_transport(
                 "getaddrinfo ENOTFOUND {host}"
             )));
         }
-        let tcp = connect_to_one_of(&addresses)
+        // The gateway listens there as well.
+        let tcp = connect_from_a_port_of_its_own(&addresses)
             .await
             .map_err(|error| connect_error(&error, &host, port))?;
-        // The port may also be listened at.
-        SockRef::from(&tcp).set_reuse_address(true)?;
         let (local, peer) = (tcp.local_addr()?, tcp.peer_addr()?);
         let stream: Box<dyn Stream> = if config.transport == SipTransportKind::Tls {
             let check = if config.reject_unauthorized == Some(false) {

@@ -15,7 +15,8 @@
  *                  made, orders-db's Low Free Storage dismissed)
  *                  | all (every recommended monitor of the account made)
  *   ?role=         owner (default) | viewer (may read, may not create a
- *                  monitor)
+ *                  monitor) | cloud (Cloud Admin and nothing else: every
+ *                  cloud page, and no monitor to see)
  *   ?maintenance=  none (default) | held (an event in progress holds
  *                  orders-db, another is scheduled for next week)
  *   ?fail=         monitors: the read of what covers a recommendation
@@ -104,7 +105,14 @@ const params = new URLSearchParams(window.location.search);
 const COVERAGE = ["some", "all"].includes(params.get("coverage"))
   ? params.get("coverage")
   : "fresh";
-const ROLE = params.get("role") === "viewer" ? "viewer" : "owner";
+const ROLES = {
+  owner: Permission.ProjectOwner,
+  viewer: Permission.Viewer,
+  cloud: Permission.CloudAdmin,
+};
+const ROLE = Object.keys(ROLES).includes(params.get("role"))
+  ? params.get("role")
+  : "owner";
 const MAINTENANCE = params.get("maintenance") === "held" ? "held" : "none";
 const FAIL = ["monitors", "create"].includes(params.get("fail"))
   ? params.get("fail")
@@ -118,10 +126,7 @@ const GLOBAL_PERMISSIONS = [
   Permission.User,
   Permission.CurrentUser,
 ];
-const rolePermissions = [
-  ...GLOBAL_PERMISSIONS,
-  ROLE === "viewer" ? Permission.Viewer : Permission.ProjectOwner,
-];
+const rolePermissions = [...GLOBAL_PERMISSIONS, ROLES[ROLE]];
 
 /*
  * ---------------------------------------------------------------------------
@@ -468,7 +473,6 @@ const store = {
   CloudConnection: [connection],
   CloudResource: resources,
   Monitor: initialMonitors(),
-  RecommendationDismissal: dismissals,
   MonitorStatus: [
     {
       _id: uuid("55000000", 1),
@@ -808,8 +812,9 @@ async function handleApi(method, options) {
   /*
    * Which monitor covers each recommendation asked about, for the account's
    * and a resource's Recommendations and their menu counts (#11074):
-   * answered from the project's monitors, those the page made included -
-   * both of the fixture's roles may read them. ?fail=monitors answers 500.
+   * answered from the project's monitors, those the page made included, to
+   * whoever may read them. ?fail=monitors answers 500. And what was
+   * dismissed on the resources.
    */
   if (FAIL === "monitors" && isRecommendationCoverageRequest(method, url)) {
     return new HTTPErrorResponse(500, { message: SERVER_ERROR }, {});
@@ -819,6 +824,8 @@ async function handleApi(method, options) {
     url,
     body,
     monitors: store.Monitor,
+    mayReadMonitors: ROLE !== "cloud",
+    dismissals,
   });
   if (coverage) {
     return coverage;

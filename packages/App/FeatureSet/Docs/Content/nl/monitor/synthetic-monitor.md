@@ -75,7 +75,7 @@ Selecteer de **Sondes** en een **Bewakingsinterval** (synthetische monitoren kri
 
 Het script is de body van een `async`-functie. `page` is een Playwright-compatibele pagina die al open is; bestuur hem, geef met `return` een resultaat terug en laat de uitvoering mislukken met `throw` (of door een Playwright-aanroep in een time-out te laten lopen). Dit voorbeeld meldt zich aan en controleert dat het dashboard laadt:
 
-```javascript title="Synthetic monitor script"
+```javascript title="Script van een synthetische monitor"
 await page.goto("https://app.example.com/login");
 screenshots["login-page"] = await page.screenshot();
 

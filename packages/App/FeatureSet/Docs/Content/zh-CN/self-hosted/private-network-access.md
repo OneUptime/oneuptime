@@ -61,6 +61,7 @@ Ping、Port、SSL 证书、DNS、DNSSEC、SNMP / 网络设备、SQL 查询、数
 - 工作流 **Custom JavaScript** 组件发出的 HTTP 请求
 - 项目 Webhook 通知（事件、警报、监视器、值班、计划维护、状态页事件）
 - 值班**用户 Webhook**
+- 通过 [UnifiedPush](/docs/self-hosted/push-notifications#使用-unifiedpush-的离线隔离推送) 接收呼叫的手机所用的推送服务器
 - 你的团队从仪表板、用 API 密钥或由工作流添加的状态页 Webhook 订阅者
 - Form **On Submit** webhooks
 

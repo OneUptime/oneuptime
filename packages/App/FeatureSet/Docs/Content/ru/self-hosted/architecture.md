@@ -55,7 +55,7 @@ flowchart TB
 | Critical worker | Часть `app` | `criticalWorker` (включён начиная со среднего профиля масштабирования) | Вызовы дежурных и эскалации, результаты зондов, вычисления мониторов телеметрии и последующая обработка новых инцидентов — в собственных подах, чтобы поток телеметрии не мог их замедлить. |
 | Telemetry writer | Часть `app` | `telemetryWriter` (по умолчанию выключен) | Слой фиксированного размера, который выполняет каждую вставку в ClickHouse, чтобы число вставок оставалось ограниченным, как бы ни масштабировались воркеры. |
 | Зонд | `probe-1` | `probes` | Выполняет проверки мониторов и отправляет результаты обратно. Каждый встроенный зонд — глобальный зонд, которым могут пользоваться все проекты. |
-| Browser runner | `browser-runner` | `browserRunner` of each of `probes` | The browsers a probe runs its synthetic monitors in, beside the probe. Only that probe reaches it. |
+| Browser runner | `browser-runner` | `browserRunner` у каждого зонда из `probes` | Браузеры, в которых зонд выполняет свои синтетические мониторы, рядом с зондом. Они доступны только этому зонду. |
 | Глобальный Runner | `global-runner` | `globalRunner` | [Глобальный Runner](/docs/runbooks/agents#глобальные-runner-ы): выполняет шаги JavaScript всех проектов, которые не выбирают собственный Runner, каждый в песочнице с доступом только в интернет, и исправления кода от OneUptime AI в каждом репозитории кода, который не выбирает Runner. У него собственный ключ и больше ничего от сервера. Шаги Bash, SSH и kubectl выполняются на [Runner'ах](/docs/runbooks/agents), которые вы устанавливаете там, где они должны работать. |
 | PostgreSQL | `postgres` | `postgresql` или `postgresOperator.cnpg` | Проекты, мониторы, инциденты, пользователи и все прочие настройки и состояния. Очереди фоновых заданий. |
 | ClickHouse | `clickhouse` | `clickhouse` или `clickhouseOperator.altinity` | Логи, метрики, трассировки, исключения, профили и логи мониторов. |
@@ -187,11 +187,12 @@ OneUptime выполняет в этих очередях около 240 зап�
 | --- | --- | --- |
 | Почта (SMTP или API SendGrid) | Уведомления и приглашения | [SMTP](/docs/emails/smtp) |
 | Twilio | SMS и телефонные звонки | [Интеграция с Twilio](/docs/self-hosted/twilio-integration) |
-| Push-ретранслятор OneUptime или Expo | Мобильные push-уведомления | [Push-уведомления](/docs/self-hosted/push-notifications) |
+| Push-ретранслятор OneUptime, Expo или push-сервер телефона без Google | Мобильные push-уведомления | [Push-уведомления](/docs/self-hosted/push-notifications) |
 | Slack и Microsoft Teams | Уведомления и действия в рабочем пространстве | [Интеграция со Slack](/docs/self-hosted/slack-integration) |
 | Поставщик LLM, например OpenAI, Anthropic, Microsoft Foundry или модель, которую вы запускаете сами | OneUptime AI | [Поставщики LLM](/docs/ai/llm-provider) |
 | `oneuptime.com` | Онлайн-активация лицензии Enterprise | [Редакция Enterprise](/docs/self-hosted/enterprise) |
 | Let's Encrypt | Сертификаты, которые OneUptime заказывает сам: для адреса вашей установки при `PROVISION_SSL=true` (`ssl.provision` в чарте Helm) и для собственных доменов страниц статуса | [Сертификаты страниц статуса](/docs/status-pages/branding-and-domains#ssl-сертификаты) |
+| Издатель сертификата, по адресу, указанному в сертификате | Узнать, не отозвал ли он сертификат адреса `https`, который проверяет один из ваших мониторов | [Мониторинг SSL-сертификатов](/docs/monitor/ssl-certificate-monitor) |
 | Обновления сигнатур ClamAV с `database.clamav.net` | Проверка присланных файлов на вредоносные программы, когда вы включите ClamAV, поставляемый с OneUptime | [Проверка на вредоносные программы](/docs/forms/sharing-and-security#проверка-на-вредоносные-программы) |
 | Заданный вами URL сигнала доступности, например URL монитора входящих запросов в OneUptime Cloud | Сообщить кому-то вне OneUptime, когда останавливаются он сам, его базы данных или его воркеры | [Наблюдение за OneUptime извне](/docs/installation/docker-compose#наблюдение-за-oneuptime-извне) |
 

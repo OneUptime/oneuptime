@@ -3,6 +3,7 @@ import MonitorType, {
   MonitorTypeHelper,
 } from "Common/Types/Monitor/MonitorType";
 import MonitorCheckScheduleUtil from "Common/Utils/Monitor/MonitorCheckScheduleUtil";
+import MonitoringIntervalUtil from "Common/Utils/Monitor/MonitoringIntervalUtil";
 import MonitoringInterval, {
   getMonitoringIntervalLabel,
   getMonitoringIntervalOptions,
@@ -347,6 +348,20 @@ describe("getMonitoringIntervalLabel", () => {
 
   test("reads an old spelling as the option it means", () => {
     expect(getMonitoringIntervalLabel("5m")).toBe("Every 5 Minutes");
+  });
+
+  /*
+   * Common keeps the labels too, for an interval someone wrote in words
+   * ("Every 5 Minutes" sent to the API): it must mean what the dropdown means.
+   */
+  test("is read back as the interval it stands for, for every option", () => {
+    expect(MonitoringInterval).toHaveLength(ALL_VALUES.length);
+
+    for (const option of MonitoringInterval) {
+      expect(MonitoringIntervalUtil.toCronOrNull(option.label)).toBe(
+        option.value,
+      );
+    }
   });
 
   test("is undefined for no interval", () => {

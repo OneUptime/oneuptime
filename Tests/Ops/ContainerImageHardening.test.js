@@ -653,8 +653,31 @@ describe("an image that starts no npm ships none", () => {
 });
 
 describe(".dockerignore", () => {
-  test("lets the npm update script into every build context", () => {
-    expect(dockerignored("Scripts/Docker/UpdateNpmCli.js")).toBe(false);
+  test("lets each of Scripts/ that an image copies into its build context", () => {
+    const dockerfiles = spawnSync("git", ["ls-files", "--", "*Dockerfile*"], {
+      cwd: REPO_ROOT,
+      encoding: "utf8",
+    })
+      .stdout.trim()
+      .split("\n");
+    const copied = dockerfiles.flatMap((file) => {
+      return [
+        ...read(file).matchAll(/^COPY (?:--\S+ )*(?:\.\/)?(Scripts\/\S+) /gm),
+      ].map(([, script]) => {
+        return { file, script, leftOut: dockerignored(script) };
+      });
+    });
+
+    expect(copied).toContainEqual({
+      file: "rust/Dockerfile.app",
+      script: "Scripts/Docker/UpdateNpmCli.js",
+      leftOut: false,
+    });
+    expect(
+      copied.filter(({ leftOut }) => {
+        return leftOut;
+      }),
+    ).toEqual([]);
   });
 
   test("still keeps the rest of Scripts/ out of it", () => {
@@ -1032,10 +1055,14 @@ describe("tini is started from where the image's package manager installs it", (
 describe("Browser runner", () => {
   const TEMPLATE = "packages/BrowserRunner/Dockerfile.tpl";
   const stages = stagesOf(TEMPLATE, "production");
-  const final = stages[stages.length - 1];
-  const build = stages.find((stage) => {
-    return stage.name === "build";
-  });
+  const stageNamed = (name) => {
+    return stages.find((stage) => {
+      return stage.name === name;
+    });
+  };
+  const build = stageNamed("build");
+  // What ships: the last stage is this one, as it is.
+  const final = stageNamed("runner");
 
   const INSTALL =
     "RUN --mount=type=cache,target=/tmp/npm npm ci --prefer-offline";
@@ -1061,15 +1088,33 @@ describe("Browser runner", () => {
   }
 
   test("has a build stage of Node.js's image, and an image of the Debian that is built on", () => {
-    expect(build).toBeDefined();
-    expect(stages).toHaveLength(2);
+    expect(
+      stages.map(({ name }) => {
+        return name;
+      }),
+    ).toEqual(["build", "runner", "test", null]);
     expect(build.from).toBe(
       "public.ecr.aws/docker/library/node:26-bookworm-slim",
     );
     expect(final.from).toBe(
       "public.ecr.aws/docker/library/debian:bookworm-slim",
     );
-    expect(final.name).toBeNull();
+  });
+
+  test("ships the runner as it is, without the tools its tests are given in a stage of their own (#22166)", () => {
+    const last = stages[stages.length - 1];
+    const tests = stageNamed("test");
+
+    expect(last.from).toBe("runner");
+    expect(last.instructions).toEqual([]);
+    expect(tests.from).toBe("runner");
+    expect(tests.instructions.flatMap(installedPackagesIn)).toEqual([
+      "gcc",
+      "libc6-dev",
+      "strace",
+    ]);
+    // On CI a test that lacks its tool fails, and is not skipped.
+    expect(tests.instructions).toContain("ENV CI=true");
   });
 
   test("the toolchain is installed in the build stage only, before its first npm install", () => {
@@ -1431,7 +1476,8 @@ describe("App (rust/Dockerfile.app)", () => {
   });
 
   test("the distroless runtime ships neither Node.js, npm, compilers, nor frontend sources", () => {
-    expect(runtime.from).toBe("${distroless_image}");
+    expect(runtime.from).toBe("distroless");
+    expect(byName("distroless").from).toBe("${distroless_image}");
     expect(
       runtime.instructions.filter((line) => {
         return NPM_INSTALLS.test(line);
@@ -1627,7 +1673,7 @@ describe("Nginx", () => {
     test("the rust-build stage compiles oneuptime-ingress in release mode, and .dockerignore keeps rust/target out of the context", () => {
       expect(rustBuild.instructions).toContain("COPY ./rust /src/rust");
       expect(rustBuild.instructions).toContain(
-        "RUN cargo build --release --bin oneuptime-ingress",
+        "RUN cargo build --release --locked --bin oneuptime-ingress",
       );
       expect(dockerignored("rust/Cargo.toml")).toBe(false);
       expect(dockerignored("rust/bins/oneuptime-ingress/src/main.rs")).toBe(
@@ -1792,7 +1838,7 @@ describe("Home", () => {
     test("the rust-build stage compiles oneuptime-home in release mode and .dockerignore keeps rust/target out of the context", () => {
       expect(rustBuild.instructions).toContain("COPY ./rust /src/rust");
       expect(rustBuild.instructions).toContain(
-        "RUN cargo build --release --bin oneuptime-home",
+        "RUN cargo build --release --locked --bin oneuptime-home",
       );
       expect(dockerignored("rust/Cargo.toml")).toBe(false);
       expect(dockerignored("rust/bins/oneuptime-home/src/main.rs")).toBe(false);

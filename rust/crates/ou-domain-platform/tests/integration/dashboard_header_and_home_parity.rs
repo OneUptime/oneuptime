@@ -920,7 +920,7 @@ async fn home_overview_live_pg_full_columns_relations_signals_and_privacy() -> T
     let owner_of = |part: &str, row: Uuid| body[part]["whose"][row.to_string()]["owners"].clone();
     let owners = owner_of("activeIncidents", inc_pub_id);
     assert_eq!(owners[0]["kind"], "user");
-    assert_eq!(owners[0]["user"]["name"], "Owner");
+    assert_eq!(owners[0]["user"]["name"]["value"], "Owner");
     assert_eq!(owner_of("notOperationalMonitors", mon_api), json!([]));
 
     assert_eq!(body["notOperationalMonitors"]["count"], 1);

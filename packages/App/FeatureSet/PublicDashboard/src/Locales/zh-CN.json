@@ -168,5 +168,6 @@
   "No options available": "没有可用选项",
   "Search values": "搜索值",
   "{{count}} selected": "已选择 {{count}} 项",
-  "{{count}} selected_one": "已选择 {{count}} 项"
+  "{{count}} selected_one": "已选择 {{count}} 项",
+  "Powered by {{product}}": "由 {{product}} 提供"
 }

@@ -46,7 +46,7 @@ Em **Quem deve ser avisado?**, o que você vê depende do projeto:
 
 - Se ainda não há nenhuma política de plantão nem regra de plantão, você já está em **Quem é acionado**. Clique em **Adicionar membros da equipe** para incluir pessoas que já estão no projeto e depois em **Salvar e continuar**. Isso cria a **Política de plantão padrão**, que aciona todos vocês a cada novo incidente e a cada novo alerta do projeto. Cada pessoa é acionada como diz o seu **Como me contatar**: o link abre o seu em uma nova aba.
 - Se já há uma política ou regra de plantão, as próprias regras do projeto decidem quem é acionado: clique em **Continuar**.
-- As a member, who may not set up paging, you own the monitor. **Monitor status changed** email starts off by default: if it is off for you, the step says so and offers to turn it on there before you click **Continue**; if you keep it off, you are not emailed when the monitor changes status.
+- Como membro, você não pode configurar acionamentos, mas o monitor é seu. O e-mail de **Status do monitor alterado** vem desativado por padrão: se estiver desativado para você, o passo avisa e oferece ativá-lo ali mesmo, antes de você clicar em **Continuar**; se você o deixar desativado, não recebe e-mail quando o status do monitor muda.
 
 ### Enviar um teste para você mesmo
 

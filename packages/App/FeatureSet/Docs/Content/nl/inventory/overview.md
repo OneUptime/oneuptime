@@ -5,6 +5,7 @@ De inventaris is één lijst van alles wat OneUptime over je omgeving weet: serv
 :::cards
 - [Hoe items in de inventaris komen](#hoe-items-in-de-inventaris-komen): Ontdekt, gespiegeld of door jou toegevoegd.
 - [Je weg vinden](#je-weg-vinden): De pagina's van de inventaris en de eigen pagina's van elk item.
+- [Elke agent in één lijst zien](#elke-agent-in-één-lijst-zien): Wat niets meer meldt, wat verouderd is en hoe je het hoort.
 - [Apparaten uit Esper importeren](#apparaten-uit-esper-importeren): Elk Android- en Apple-apparaat dat je Esper-tenant inschrijft, actueel gehouden.
 - [Apparaten uit Microsoft Intune importeren](#apparaten-uit-microsoft-intune-importeren): Elke Windows-pc, Mac, iPhone, iPad en elk Android-apparaat dat Intune beheert, actueel gehouden.
 - [Apparaten uit Workspace ONE UEM importeren](#apparaten-uit-workspace-one-uem-importeren): Elke telefoon, tablet en computer die Workspace ONE beheert, actueel gehouden.
@@ -19,10 +20,10 @@ OneUptime bekijkt je omgeving al om die te monitoren, dus de catalogus wordt opg
 
 ```mermaid title="Drie wegen naar één lijst"
 flowchart TB
-    T["Je<br/>telemetrie"] -->|"Discovered"| I["Inventaris: één item<br/>per ding, met een<br/>stabiele<br/>identiteitssleutel"]
+    T["Je<br/>telemetrie"] -->|"Ontdekt"| I["Inventaris: één item<br/>per ding, met een<br/>stabiele<br/>identiteitssleutel"]
     R["De pollers<br/>van OneUptime"] -->|"Elke 15 minuten<br/>gespiegeld"| I
     Y["Dingen zonder<br/>telemetrie"] -->|"Door jou toegevoegd"| I
-    I --> L["All Items, Topologie<br/>en de itempagina's"]
+    I --> L["Alle items, Topologie<br/>en de itempagina's"]
     I --> X["Aangepaste velden,<br/>de CSV-export en de API"]
 ```
 
@@ -62,7 +63,7 @@ Open **Producten → Bronnen → Inventaris**. Het zijmenu heeft deze pagina's. 
 | --- | --- |
 | **Overzicht** | Hoeveel items je hebt, wat ze zijn, hoeveel er stil zijn geworden en wat het laatst is toegevoegd. |
 | **Alle items** | Elk item. Zoek op naam, beschrijving of identiteitssleutel, beperk de lijst op type, bron, status, plek of aangepast veld, en voeg handmatig een item toe. |
-| **Vloot** | Elke verbonden agent, collector, aangepaste sonde, Runner en cloud-, beveiligings- of gegevensverbinding in één overzicht, met gezondheid, versiestatus en snelle hulp bij upgraden of problemen oplossen. |
+| **Vloot** | Elke agent, collector, aangepaste sonde, Runner en verbinding die je hebt ingesteld, met status en versie: [Elke agent in één lijst zien](#elke-agent-in-één-lijst-zien). |
 | **Beheerde apparaten** | Je MDM-koppelingen – Esper, Microsoft Intune, Workspace ONE UEM en SOTI MobiControl – en elk apparaat dat ze importeren, met zijn status, groep, model en besturingssysteem. |
 | **Topologie** | Hoe de items met elkaar verbonden zijn: services, wat ze aanroepen, en de hosts, pods en apparaten waarop ze draaien. |
 | **Stilgevallen** | De items waarvan al meer dan een dag niets is vernomen: ontdekte items die geen telemetrie hebben gestuurd, en apparaten die niet meer bij hun MDM inchecken. |
@@ -104,6 +105,35 @@ Dezelfde gegevens zijn kolommen van de lijst **Alle items**, verborgen tot je ze
 ### Verbindingen
 
 De pagina **Verbindingen** van een item toont zijn buren in beide richtingen, gegroepeerd in **Aanroepen**, **Aangeroepen door**, **Draait op** en **Gerelateerd**. Elke groep toont haar totaal (een groep met meer dan 100.000 verbindingen toont "100.000+"), en **Meer tonen** bladert door de rest, zodat een druk cluster, een drukke namespace of node elke verbinding toont in plaats van alleen de eerste. De pagina is niet beperkt tot een tijdsbereik: hij bevat relaties die handmatig via de API zijn toegevoegd, en buren die zijn gearchiveerd. Een buur die niet meer in de inventaris staat, wordt met zijn sleutel getoond.
+
+## Elke agent in één lijst zien
+
+**Vloot** toont alles wat je hebt geïnstalleerd of verbonden zodat er gegevens bij OneUptime aankomen: agents en collectors, wat een sonde zonder agent uitleest, aangepaste sondes, Runners, en cloud-, beveiligings- en gegevensverbindingen. Wat aandacht nodig heeft, staat vooraan: wat niets meer meldt en wat een fout meldt. Een server met twee agents, zoals de host-collector en de Docker-agent, heeft voor elk een rij, want elk kan op zichzelf stoppen.
+
+- **Er één vinden tussen duizenden.** Beperk de lijst op status en op type, of zoek op naam, type of versie. Het adres van de pagina bewaart wat je koos, zodat je het als bladwijzer kunt opslaan of naar iemand kunt sturen.
+- **Versies bijhouden.** **Update beschikbaar** toont wat een oudere versie draait dan de nieuwste die OneUptime kent. **Upgraden** toont de stappen, en je voert ze uit waar de agent draait.
+- **Uitzoeken waarom er één stil is.** **Problemen oplossen** toont wanneer hij voor het laatst is gezien, zijn laatste fout en wat je moet controleren.
+
+### Het horen wanneer een agent niets meer meldt
+
+Eén monitor is genoeg voor alle agents van een soort. Voor je hosts:
+
+1. Open een willekeurige host onder **Producten → Infrastructuur → Hosts** en ga naar **Aanbevelingen**.
+2. Kies **Vlootbreed (Alle hosts)**, zodat één monitor elke host dekt, ook de hosts die je later toevoegt.
+3. Selecteer **Host Stopped Reporting**, kies wie wordt opgeroepen en maak hem aan.
+
+Elke host die 10 minuten niets stuurt, opent dan een eigen incident of waarschuwing, die wordt opgelost zodra zijn gegevens terug zijn. Hetzelfde werkt voor Kubernetes-, Proxmox-, Ceph- en Docker Swarm-clusters, Docker- en Podman-hosts, vCenters, OpenStack-clouds, opslagarrays, XCP-ng-pools (**Pool Disconnected**) en databases (**Engine Metrics Stopped**).
+
+De rest wordt op andere manieren bewaakt:
+
+| Wat is gestopt | Wie het hoort |
+| --- | --- |
+| Een aangepaste sonde | Zijn eigenaren, na ongeveer 3 minuten, en nog eens wanneer hij terug is. Om opgeroepen te worden voeg je een [sondestatusmonitor](/docs/monitor/probe-status-monitor) toe. |
+| Een Runner | Zijn eigenaren, na 5 minuten, en nog eens wanneer hij terug is. |
+| De infrastructuuragent | Wie door zijn [server- / VM-monitor](/docs/monitor/server-monitor) wordt opgeroepen, na 3 minuten. |
+| Een cloud-, beveiligings- of gegevensverbinding | Niemand. Vloot zet die vooraan, en [Inrichtingsstatus](/docs/introduction/home#inrichtingsstatus) noemt die ook. |
+
+Een sonde of een Runner zonder eigenaren waarschuwt de Projecteigenaren.
 
 ## Apparaten uit Esper importeren
 

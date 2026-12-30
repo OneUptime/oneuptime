@@ -280,11 +280,11 @@ Voer een paar regels JavaScript uit als de andere blokken niet kunnen wat je nod
 | **JavaScript-code** | Je code. Wat die met `return` teruggeeft, wordt de **Waarde** van het blok. Ze kan `await` gebruiken.                                |
 | **Argumenten**       | Een JSON-object met waarden voor de code, die ze leest als `args`. Zet hier variabelen en waarden uit eerdere blokken in; de code zelf kan ze niet lezen. |
 
-```json title="Arguments"
+```json title="Argumenten"
 { "title": "{{local.components.incident-on-create-1.returnValues.model.title}}" }
 ```
 
-```javascript title="JavaScript Code"
+```javascript title="JavaScript-code"
 const words = args.title.split(" ");
 
 return {
@@ -308,7 +308,7 @@ Voer een paar regels JavaScript uit en neem dan **Ja** of **Nee**, afhankelijk v
 | **JavaScript-code** | Je code. `return true` neemt **Ja**. Om ook waarden door te geven, geef je een object terug met `proceed: true`, de waarden en een `reason`. |
 | **Argumenten**       | Een JSON-object met waarden voor de code, die ze leest als `args`, zoals bij **Eigen JavaScript uitvoeren**. |
 
-```javascript title="JavaScript Code"
+```javascript title="JavaScript-code"
 if (args.environment !== "production") {
   return { proceed: false, reason: "Not production, so nothing was sent." };
 }
@@ -471,7 +471,7 @@ Voeg **Bestanden uit Markdown ophalen** toe na de trigger. Zet **Recordtype** op
 
 Voeg **Eigen JavaScript uitvoeren** toe aan zijn uitgang **Succes**, met deze **Argumenten**:
 
-```json title="Arguments"
+```json title="Argumenten"
 {
   "subject": "{{local.components.incident-on-create-1.returnValues.model.title}}",
   "description": "{{local.components.incident-on-create-1.returnValues.model.description}}",
@@ -481,7 +481,7 @@ Voeg **Eigen JavaScript uitvoeren** toe aan zijn uitgang **Succes**, met deze **
 
 De code laat elk adres van een afbeelding naar haar bijlage wijzen (`cid:` en haar `contentId`) en voegt de afbeelding ingesloten toe onder hetzelfde ID:
 
-```javascript title="JavaScript Code"
+```javascript title="JavaScript-code"
 const escapeHtml = (text) =>
   text
     .replace(/&/g, "&amp;")
@@ -584,7 +584,7 @@ Het kan geen bestanden opsommen en er geen via het ID lezen: het leest alleen wa
 
 Om de bestanden toe te voegen aan de e-mail via Microsoft Graph uit het [voorbeeld hierboven](#voorbeeld-ingesloten-afbeeldingen-in-een-e-mail-via-microsoft-graph), voegt u **Bijlagen uit record ophalen** toe na **Bestanden uit Markdown ophalen**, voegt u `"attachments": {{local.components.get-attachments-from-record-1.returnValues.files}}` toe aan de **Argumenten** van de code en voegt u elk bestand toe met `isInline: false`:
 
-```javascript title="JavaScript Code"
+```javascript title="JavaScript-code"
 for (const file of args.attachments) {
   attachments.push({
     "@odata.type": "#microsoft.graph.fileAttachment",

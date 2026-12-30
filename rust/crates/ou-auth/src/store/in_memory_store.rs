@@ -307,17 +307,6 @@ impl IdentityStore for InMemoryIdentityStore {
         }))
     }
 
-    async fn has_pending_team_invitation(&self, user_id: &str) -> Result<bool, AuthError> {
-        let inner = self.inner.read();
-        let Some(user) = inner.users.get(user_id) else {
-            return Ok(false);
-        };
-        Ok(inner
-            .invitations
-            .values()
-            .any(|inv| inv.email.eq_ignore_ascii_case(&user.email) && !inv.accepted))
-    }
-
     async fn upgrade_password_hash(
         &self,
         user_id: &str,

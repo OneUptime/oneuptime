@@ -202,7 +202,6 @@ import Monitor from "Common/Models/DatabaseModels/Monitor";
 import PodmanHost from "Common/Models/DatabaseModels/PodmanHost";
 import PodmanResource from "Common/Models/DatabaseModels/PodmanResource";
 import Project from "Common/Models/DatabaseModels/Project";
-import RecommendationDismissal from "Common/Models/DatabaseModels/RecommendationDismissal";
 import ScheduledMaintenance from "Common/Models/DatabaseModels/ScheduledMaintenance";
 import ScheduledMaintenanceState from "Common/Models/DatabaseModels/ScheduledMaintenanceState";
 import ProjectMilestone from "Common/Models/DatabaseModels/ProjectMilestone";
@@ -705,7 +704,6 @@ table(Incident);
 table(Alert);
 table(ScheduledMaintenance);
 table(Monitor);
-table(RecommendationDismissal);
 
 [
   ["Created", false],

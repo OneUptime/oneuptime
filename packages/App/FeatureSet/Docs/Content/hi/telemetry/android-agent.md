@@ -50,7 +50,7 @@ Esper कंसोल में `oneuptime-android-agent.apk` को **App Libra
 
 blueprint में एजेंट का **Managed Configuration** खोलें और उसकी सेटिंग्स पेस्ट करें। Esper Agent 8.00.0764 या उसके बाद के संस्करण के साथ, Esper हर डिवाइस पर प्लेसहोल्डर भर देता है:
 
-```json title="Managed configuration"
+```json title="मैनेज्ड कॉन्फ़िगरेशन"
 {
   "oneuptime_url": "https://oneuptime.com",
   "oneuptime_token": "YOUR_TELEMETRY_INGESTION_TOKEN",

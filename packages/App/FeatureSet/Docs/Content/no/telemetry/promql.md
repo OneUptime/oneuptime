@@ -58,6 +58,24 @@ topk(5, system_memory_usage)
 
 Redigeringsverktøyet viser hva som gikk galt med en spørring som ikke kan kjøres, og hvor: for `rate(http_requests_total)` sier det for eksempel at funksjonen trenger et intervall som `[5m]`.
 
+## Når en spørring ikke finner noe
+
+Prometheus svarer likt på et feilskrevet målingsnavn og på en stille time: med ingenting. OneUptime sier hvilken av de to det er. Årsaken står under spørringen i fanen **PromQL**, i innstillingene for en [dashbordwidget](/docs/dashboards/data-sources) og i en [målingsmonitor](/docs/monitor/metrics-monitor), og i selve widgeten, under linjen som sier at det ikke finnes data.
+
+| Hva det står | Hva du kan gjøre |
+| --- | --- |
+| Det finnes ingen måling som heter `http_requsts_total`. Mente du `http_requests_total`? | Klikk på det foreslåtte navnet, så tar det plassen til ditt i spørringen. Hvis det ikke blir foreslått noe, sjekker du at målingen blir sendt. |
+| `http_requests_total` har ikke etiketten `staus_code`. Målingen har `status_code`, `method`. | Bruk en etikett som målingen har. De som ligner mest på din, står først. |
+| `http_requests_total` har data i dette tidsrommet, men ingen med `method="PUT"`. | Sjekk verdien: Målingen har etiketten, men aldri med denne verdien. |
+| `http_requests_total` finnes, men har ingen data i dette tidsrommet. | Se på et lengre tidsrom, eller sjekk hva som sender målingen. |
+| `rate()` trenger minst to datapunkter i intervallet sitt, og `http_requests_total` har færre i `[1m]`. Prøv `[5m]`. | Bruk det lengre intervallet. OpenTelemetry sender en måling én gang i minuttet med mindre noe annet er angitt, så `[1m]` inneholder ofte bare ett enkelt punkt. |
+| `histogram_quantile()` trenger etiketten `le`, og denne spørringen utelater den. | Behold etiketten når du aggregerer bøttene: `sum by (le) (...)`. |
+| Målingene og etikettene i denne spørringen finnes, men den gir ikke noe resultat i dette tidsrommet. | Navnene er riktige. Se på resten av spørringen: En sammenligning som `> 0.5` gjelder kanskje ikke for noen serie. |
+
+- **Bare det du har lov til å lese, blir sagt.** En måling fra en tjeneste du ikke har lov til å lese, finnes ikke for deg.
+- **Et [offentlig dashbord](/docs/dashboards/sharing) sier bare at det ikke finnes data.** De besøkende får ikke vite hvilke målinger og etiketter prosjektet ditt har.
+- **Grafana viser ikke årsaken.** API-et besvarer et tomt resultat slik Prometheus gjør. Kjør spørringen i fanen **PromQL** for å lese årsaken.
+
 ## Slik navngis målinger
 
 OneUptime lagrer målinger på OpenTelemetry-måten. PromQL leser dem med navnene som Prometheus' egen OpenTelemetry-støtte gir dem, så en spørring skrevet for Prometheus fungerer her:
@@ -105,7 +123,7 @@ Klikk på **Save & test**. Grafana kjører en spørring og sier at datakilden fu
 
 Alle andre Prometheus-klienter fungerer på samme måte. Med curl:
 
-```bash title="Query OneUptime's Prometheus API"
+```bash title="Spør Prometheus-API-et til OneUptime"
 curl -H "Authorization: Bearer $ONEUPTIME_API_KEY" \
   "https://oneuptime.com/api/prometheus/api/v1/query?query=up"
 ```

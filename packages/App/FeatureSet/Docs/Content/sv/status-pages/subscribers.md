@@ -363,7 +363,7 @@ Varje prenumerantavisering har en egen status, bredvid det den handlar om. För 
 | **Notifications Being Sent** | **Aviserar prenumeranter** | Jobbet arbetar sig igenom prenumeranterna. Meddelandet säger hur många som har skickats hittills. |
 | **Aviseringar skickade** | **Prenumeranterna har aviserats** | Den har skickats. Se nedan vad det betyder. |
 | **Misslyckades** | **Aviseringen misslyckades** | Inte alla prenumeranter fick den, eller så stoppades utskicket. Meddelandet säger vad som skickades och vad **Försök igen** gör. |
-| **Notifications skipped.** | **Prenumeranterna har inte aviserats** | Inget skulle skickas, till exempel för att incidenten är dold på statussidor. Meddelandet säger varför. |
+| **Notifications skipped.** | **Prenumeranterna har inte aviserats** | Inget skickades, till exempel för att incidenten är dold på statussidor, ingen statussida listar den eller ingen prenumerant matchade. Meddelandet säger varför. |
 
 ### Så räknas ett utskick
 
@@ -393,7 +393,7 @@ För en incident som är begränsad till vissa statussidor gäller regeln om ett
 
 ## E-postrapporter
 
-En statussida kan skicka sina prenumeranter en rapport via e-post enligt ett schema: för varje resurs på sidan dess upptid, dess driftstopp och dess incidenter under en period. En resurs som ingenting mättes för under den tiden, eftersom ingenting hade kontrollerat den än eller dess övervakning var avstängd, har ingen upptid och inget driftstopp i rapporten: båda visas som ett tankstreck, med Inte övervakad än eller Inte övervakad under dess namn som på statussidan, och den räknas inte in i gruppens och sidans genomsnittliga upptid. Det anges på kortet **E-postrapporter** under **Statussidor → din sida → Avancerad → Delning och rapporter** (på fliken **Rapporter**).
+En statussida kan skicka sina prenumeranter en rapport via e-post enligt ett schema: för varje resurs på sidan dess upptid, dess driftstopp och dess incidenter under en period. En resurs som ingenting mättes för under den tiden, eftersom ingenting hade kontrollerat den än eller dess övervakning var avstängd, har ingen upptid och inget driftstopp i rapporten: båda visas som ett tankstreck, med Inte övervakad än eller Inte övervakad under dess namn som på statussidan, och den räknas inte in i gruppens och sidans genomsnittliga upptid. Det anges på kortet **E-postrapporter** under **Statussidor → din sida → Avancerad → Delning och rapporter** (på fliken **Rapporter**). På en sida med [servicetid](/docs/status-pages/resources-and-groups#upptidsprocent-och-historikdiagram) gäller dess siffror den tiden, och det står i rapporten.
 
 - **Skicka e-postrapporter** slår på och av rapporter och sparas så fort du slår om det. Det finns inget att fylla i i något av fallen.
 - **Första gången rapporter slås på** får sidan ett schema: en rapport den 1:a varje månad kl. 09:00, med start nästa 1:a i månaden, var och en om hela den föregående kalendermånaden, så rapporten som skickas den 1 november täcker oktober. 09:00 är i rapportens tidszon, som är UTC om du inte ändrar den.

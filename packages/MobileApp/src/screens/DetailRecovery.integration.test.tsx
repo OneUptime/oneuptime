@@ -27,6 +27,7 @@ import {
   makeIncidentState,
   makeMonitor,
   makeNote,
+  makeServerRefusal,
 } from "../__tests__/testSupport";
 import type {
   IncidentState,
@@ -155,6 +156,8 @@ const notificationMock: jest.Mock =
 let client: QueryClient;
 let rows: Map<string, unknown[]>;
 let failures: Set<string>;
+// What the server refuses to do, by the endpoint, with the reason it gives.
+let refusals: Map<string, string>;
 let gates: Map<string, Promise<void>>;
 let activeCase: DetailCase;
 
@@ -166,6 +169,7 @@ beforeEach(() => {
   client = createTestQueryClient();
   rows = new Map();
   failures = new Set();
+  refusals = new Map();
   gates = new Map();
   notificationMock.mockReset().mockResolvedValue(undefined);
   jest.spyOn(Alert, "alert").mockImplementation(() => {
@@ -178,6 +182,9 @@ beforeEach(() => {
       await gates.get(endpoint);
       if (failures.has(endpoint)) {
         throw new Error("Connection lost");
+      }
+      if (body.data && refusals.has(endpoint)) {
+        throw makeServerRefusal(refusals.get(endpoint)!);
       }
       if (body.data && endpoint.endsWith("-state-timeline")) {
         const stateId: string | undefined =
@@ -351,6 +358,57 @@ describe.each(responseCases)(
       );
     });
 
+    /*
+     * The server says why it refuses: a state the project's rules leave no
+     * way to, a permission that is missing. "Failed to change state" alone
+     * left the person to try again, and to be refused again.
+     */
+    test("a refused change of state says why, in the server's words", async () => {
+      const reason: string =
+        "Resolved can only be reached from Acknowledged. Change the state to Acknowledged first.";
+
+      await renderDetail(detail);
+      await screen.findByRole("button", { name: `Resolve ${detail.label}` });
+      refusals.set(`${detail.kind}-state-timeline`, reason);
+
+      await fireEvent.press(
+        screen.getByRole("button", { name: `Resolve ${detail.label}` }),
+      );
+
+      await waitFor(() => {
+        expect(Alert.alert).toHaveBeenCalledWith(
+          "Could not change the state to Resolved",
+          reason,
+        );
+      });
+      expect(Alert.alert).toHaveBeenCalledTimes(1);
+      // Nothing changed, and it can be tried again.
+      expect(
+        screen.getByRole("button", { name: `Resolve ${detail.label}` }),
+      ).toBeEnabled();
+    });
+
+    test("a refused note says why, and keeps the words that were typed", async () => {
+      const reason: string =
+        "You do not have permission to add notes in this project.";
+      const words: string = "Restarted the log rotation job.";
+
+      await renderDetail(detail);
+      refusals.set(`${detail.kind}-internal-note`, reason);
+
+      await fireEvent.press(screen.getByText("Add Note"));
+      await fireEvent.changeText(screen.getByPlaceholderText(/note/i), words);
+      await fireEvent.press(screen.getByRole("button", { name: "Submit" }));
+
+      await waitFor(() => {
+        expect(Alert.alert).toHaveBeenCalledWith(
+          "Could not add the note",
+          reason,
+        );
+      });
+      expect(screen.getByPlaceholderText(/note/i).props.value).toBe(words);
+    });
+
     test("a rejected response still shows its error when error feedback fails too", async () => {
       await renderDetail(detail);
       await screen.findByRole("button", { name: `Resolve ${detail.label}` });
@@ -362,8 +420,8 @@ describe.each(responseCases)(
       );
 
       expect(Alert.alert).toHaveBeenCalledWith(
-        "Error",
-        "Failed to change state to Resolved.",
+        "Could not change the state to Resolved",
+        "Connection lost",
       );
       expect(
         screen.getByRole("button", { name: `Resolve ${detail.label}` }),

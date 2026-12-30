@@ -538,7 +538,7 @@ test.describe("on a 390px phone", () => {
  * ships it (SuiteHelpers/FixtureLocalesBuild.js).
  */
 describePageLanguages({
-  languages: ["de"],
+  languages: ["de", "fa"],
   address: (language: string): string => {
     return language === "en" ? PAGE_PATH : `${PAGE_PATH}?lang=${language}`;
   },

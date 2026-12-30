@@ -60,9 +60,7 @@
       "MonitorMember",
       "MonitorViewer",
       "ReadProjectMonitorStatus",
-      "NetworkAdmin",
-      "NetworkMember",
-      "NetworkViewer"
+      "ProjectUser"
     ],
     "update": [
       "ProjectOwner",
@@ -152,10 +150,7 @@
           "MonitorAdmin",
           "MonitorMember",
           "MonitorViewer",
-          "ReadProjectMonitorStatus",
-          "NetworkAdmin",
-          "NetworkMember",
-          "NetworkViewer"
+          "ReadProjectMonitorStatus"
         ],
         "update": []
       },
@@ -197,10 +192,7 @@
           "MonitorAdmin",
           "MonitorMember",
           "MonitorViewer",
-          "ReadProjectMonitorStatus",
-          "NetworkAdmin",
-          "NetworkMember",
-          "NetworkViewer"
+          "ReadProjectMonitorStatus"
         ],
         "update": []
       },
@@ -248,9 +240,7 @@
           "MonitorMember",
           "MonitorViewer",
           "ReadProjectMonitorStatus",
-          "NetworkAdmin",
-          "NetworkMember",
-          "NetworkViewer"
+          "ProjectUser"
         ],
         "update": [
           "ProjectOwner",
@@ -531,9 +521,7 @@
           "MonitorMember",
           "MonitorViewer",
           "ReadProjectMonitorStatus",
-          "NetworkAdmin",
-          "NetworkMember",
-          "NetworkViewer"
+          "ProjectUser"
         ],
         "update": [
           "ProjectOwner",
@@ -587,10 +575,7 @@
           "MonitorAdmin",
           "MonitorMember",
           "MonitorViewer",
-          "ReadProjectMonitorStatus",
-          "NetworkAdmin",
-          "NetworkMember",
-          "NetworkViewer"
+          "ReadProjectMonitorStatus"
         ],
         "update": [
           "ProjectOwner",
@@ -644,10 +629,7 @@
           "MonitorAdmin",
           "MonitorMember",
           "MonitorViewer",
-          "ReadProjectMonitorStatus",
-          "NetworkAdmin",
-          "NetworkMember",
-          "NetworkViewer"
+          "ReadProjectMonitorStatus"
         ],
         "update": [
           "ProjectOwner",
@@ -843,9 +825,7 @@
           "MonitorMember",
           "MonitorViewer",
           "ReadProjectMonitorStatus",
-          "NetworkAdmin",
-          "NetworkMember",
-          "NetworkViewer"
+          "ProjectUser"
         ],
         "update": [
           "ProjectOwner",
@@ -899,9 +879,7 @@
           "MonitorMember",
           "MonitorViewer",
           "ReadProjectMonitorStatus",
-          "NetworkAdmin",
-          "NetworkMember",
-          "NetworkViewer"
+          "ProjectUser"
         ],
         "update": [
           "ProjectOwner",
@@ -954,9 +932,7 @@
           "MonitorMember",
           "MonitorViewer",
           "ReadProjectMonitorStatus",
-          "NetworkAdmin",
-          "NetworkMember",
-          "NetworkViewer"
+          "ProjectUser"
         ],
         "update": []
       },
@@ -1089,10 +1065,7 @@
           "MonitorAdmin",
           "MonitorMember",
           "MonitorViewer",
-          "ReadProjectMonitorStatus",
-          "NetworkAdmin",
-          "NetworkMember",
-          "NetworkViewer"
+          "ReadProjectMonitorStatus"
         ],
         "update": []
       }

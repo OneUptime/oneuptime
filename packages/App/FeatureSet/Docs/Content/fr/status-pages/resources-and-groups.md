@@ -131,6 +131,8 @@ Chaque barre correspond à un jour. Survolez une barre ou cliquez dessus (touche
 
 Chaque barre est une journée dans le fuseau horaire du lecteur, celui dans lequel la page affiche toutes les autres heures, si bien que la dernière barre est son aujourd'hui. La barre d'un groupe de moniteurs montre combien de temps le groupe lui-même est resté dans chaque statut ce jour-là : à chaque instant, le groupe a le pire statut parmi ses moniteurs, si bien que les statuts d'une journée totalisent le temps pendant lequel au moins un de ses moniteurs était vérifié, et jamais plus que la journée.
 
+**Heures de service.** La disponibilité est mesurée 24 h/24, sauf si vous donnez à la page des heures de service, par exemple du lundi au samedi de 08:00 à 20:00, dans **Plus de paramètres** → **Heures de service** sur la même page **Paramètres**. Chaque pourcentage et chaque barre portent alors uniquement sur ces heures, et une ligne au-dessus des ressources dit aux visiteurs lesquelles. Chaque barre est une journée dans le fuseau horaire des heures de service, la même pour chaque visiteur. Un jour qui n'en a aucune, comme un dimanche fermé ou un jour férié, a une barre grise qui indique **En dehors des heures de service** : ni disponible ni en panne, et ses incidents restent listés. Les vérifications, les incidents, les alertes et les notifications aux abonnés continuent 24 h/24. Les SLO ont leurs propres [heures de service](/docs/slo/introduction#heures-de-service).
+
 ## Groupes
 
 La plupart des groupes n'ont besoin que d'un nom.

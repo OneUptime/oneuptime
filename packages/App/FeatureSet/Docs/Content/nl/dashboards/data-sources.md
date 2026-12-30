@@ -117,7 +117,7 @@ sum by (app) (rate({app="api"} |= "error" [5m]))
 }
 ```
 @tab REST API
-```json title="Request"
+```json title="Verzoek"
 {
   "path": "/api/stats?from=$__startTimeMs&to=$__endTimeMs",
   "method": "GET",
@@ -179,6 +179,10 @@ De query begint niet met `SELECT`, `WITH`, `SHOW`, `EXPLAIN`, `DESCRIBE` of `DES
 
 :::details "Query contains a keyword that is not allowed"
 Een woord dat schrijft, staat buiten een string, vaak als kolomnaam, zoals `delete` of `set`. Zet het tussen aanhalingstekens zoals de database dat doet: `"delete"` in PostgreSQL, `[delete]` in SQL Server, en tussen backticks in MySQL en ClickHouse.
+:::
+
+:::details Een widget zegt dat er geen gegevens zijn
+Bij **Metrieken van dit project (PromQL)** zegt de widget waarom: een metriek of een label dat niet bestaat, of niets in het tijdsbereik. In de instellingen staat het onder de query, waar u hem kunt verbeteren: zie [Wanneer een query niets vindt](/docs/telemetry/promql#wanneer-een-query-niets-vindt). Voer bij een extern systeem de query in dat systeem uit.
 :::
 
 :::details De grafiek blijft leeg, maar de tabel toont rijen

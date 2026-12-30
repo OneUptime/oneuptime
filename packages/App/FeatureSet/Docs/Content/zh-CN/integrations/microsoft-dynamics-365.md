@@ -152,7 +152,7 @@ Dynamics 365 → OneUptime 模板（3 个事件模板和 3 个警报模板）从
 每个模板只需要知道哪一行发生了变化。它在做任何事之前都会从 Dynamics 365 重新读取那一行，因此从不从请求中获取案例的标题、状态或关联，也不在乎是两者中的哪一个发送的。
 
 :::tabs
-@tab Power Automate flow
+@tab Power Automate 流
 在 [Power Automate](https://make.powerautomate.com) 中，创建一个使用 **Microsoft Dataverse** 触发器 **When a row is added, modified or deleted** 的 **Automated cloud flow**，按下表设置，并把 **Scope** 设为 **Organization**。添加内置的 **HTTP** 操作：**Method** 为 `POST`，**URI** 为工作流的 URL，一个 `Content-Type: application/json` 请求头，以及下面的主体，其中行的 ID 从触发器的动态内容中选取。
 
 | 模板 | Change type | Table name | Select columns | Body |
@@ -162,7 +162,7 @@ Dynamics 365 → OneUptime 模板（3 个事件模板和 3 个警报模板）从
 | 把案例备注作为私密备注添加到事件 / 警报 | Added | Notes | | `{"PrimaryEntityId": "<Note>"}` |
 
 如果只想发送部分案例，请使用触发器的 **Filter rows**，例如对高优先级案例使用 `prioritycode eq 1`。正文用 `PrimaryEntityId` 指明这一行，与 Dataverse webhook 的做法相同：模板会从 Dynamics 365 重新读取这一行本身。
-@tab Dataverse webhook
+@tab Dataverse Webhook
 用 [Plug-in Registration Tool](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/register-web-hook) 注册该 URL：选择 **Register New WebHook**，使用 **HttpHeader** 身份验证和你自己定义的请求头；URL 本身就是密钥。然后为下面的每个事件在它上面注册一个步骤，把 **Event Pipeline Stage of Execution** 设为 **PostOperation**，**Execution Mode** 设为 **Asynchronous**。
 
 | 模板 | Message | Primary Entity | Filtering Attributes |
@@ -226,15 +226,15 @@ More than one Dynamics 365 case holds the link oneuptime-incident-<id> (CAS-0100
 
 | 常量 | 模板和块 | 控制的内容 |
 | --- | --- | --- |
-| `SEVERITY_TO_PRIORITY`, `DEFAULT_PRIORITY` | Create a Dynamics 365 case — `prepare-case-1` | 项目的严重程度按顺序分配到案例优先级上：最高的严重程度创建 High 案例（`1`），最低的创建 Low 案例（`3`），介于两者之间的创建 Normal 案例（`2`）。要自己选择优先级，请用小写名称列出严重程度，例如 `{ 'major incident': 1 }`。`DEFAULT_PRIORITY`（`2`）用于项目列表中没有的严重程度，或只有一种严重程度的项目。 |
-| `CASE_ORIGIN`, `CASE_TYPE` | Create a Dynamics 365 case — `prepare-case-1` | 新案例的 `caseorigincode`（`3`，Web）和 `casetypecode`（`2`，Problem）。要设置其他任何列，请按逻辑名称把它添加到同一脚本的 `CASE` 中。 |
-| `MAX_TITLE_LENGTH`, `MAX_DESCRIPTION_LENGTH` | Create a Dynamics 365 case — `prepare-case-1` | Case 表自身的限制，200 和 2000 个字符。无论截掉多少，描述都会保留链接回 OneUptime 的关联。如果你的 Case 表允许更多，可以调高它们。 |
-| `CONFIGURATION_ITEM_PRECEDENCE`, `MAX_CONFIGURATION_ITEM_LENGTH` | Create a Dynamics 365 case — `prepare-case-1` | 决定配置项列写入哪个受影响的资源：列表中记录所关联的第一种类型里，按名称排在第一的那个。列表沿用仪表板的顺序，主机在前，监视器被移到末尾，因此监视某个 Kubernetes 集群的监视器的案例会写入该集群。它在案例打开时选定一次，最多 100 个字符。无论如何，案例的描述都会列出所有受影响的资源。 |
-| `RESOLVED_CASE_STATUS` | Resolve the Dynamics 365 case — `plan-case-1` | 已解决的记录关闭其案例时使用的状态：`5` 是 Problem Solved，`1000` 是 Information Provided。 |
-| `STATE_TO_CASE_STATUS` | Resolve the Dynamics 365 case — `plan-case-1` | 在你自己的已解决状态下，按状态名称以另一个已解决状态关闭案例：`{ Closed: 1000 }` 会以 Information Provided 关闭它。只有记录被解决时才会更改它的案例：不会设置 Researching 之类的活动状态。 |
-| `PRIORITY_RANK` | Create from a Dynamics 365 case — `prepare-incident-1`、`prepare-alert-1` | 把案例优先级（`1` High、`2` Normal、`3` Low）映射到 `0`（最高的严重程度）、`1` 或 `2`（最低的严重程度）。未列出的优先级落在中间。对于新项目的两种警报严重程度，除非你把 `2: 1` 改为 `2: 0`，否则 Normal 会变成 Low。 |
-| `ONLY_PRIORITIES` | Create from a Dynamics 365 case — `prepare-incident-1`、`prepare-alert-1` | 为空时接受流或 Webhook 发送的每个案例。`[1]` 只为高优先级案例创建记录。 |
-| `CASE_STATUS_TO_STATE`, `CASE_STATE_TO_STATE_FLAG` | Resolve when the Dynamics 365 case is resolved — `decide-state-1` | 按名称把案例状态原因映射到 OneUptime 状态，例如 `{ Researching: 'Acknowledged' }`。否则由案例的状态决定：Resolved 会解决记录。添加 `2: 'isResolvedState'` 可以在案例被取消时也解决记录。 |
+| `SEVERITY_TO_PRIORITY`, `DEFAULT_PRIORITY` | 创建 Dynamics 365 案例 — `prepare-case-1` | 项目的严重程度按顺序分配到案例优先级上：最高的严重程度创建 High 案例（`1`），最低的创建 Low 案例（`3`），介于两者之间的创建 Normal 案例（`2`）。要自己选择优先级，请用小写名称列出严重程度，例如 `{ 'major incident': 1 }`。`DEFAULT_PRIORITY`（`2`）用于项目列表中没有的严重程度，或只有一种严重程度的项目。 |
+| `CASE_ORIGIN`, `CASE_TYPE` | 创建 Dynamics 365 案例 — `prepare-case-1` | 新案例的 `caseorigincode`（`3`，Web）和 `casetypecode`（`2`，Problem）。要设置其他任何列，请按逻辑名称把它添加到同一脚本的 `CASE` 中。 |
+| `MAX_TITLE_LENGTH`, `MAX_DESCRIPTION_LENGTH` | 创建 Dynamics 365 案例 — `prepare-case-1` | Case 表自身的限制，200 和 2000 个字符。无论截掉多少，描述都会保留链接回 OneUptime 的关联。如果你的 Case 表允许更多，可以调高它们。 |
+| `CONFIGURATION_ITEM_PRECEDENCE`, `MAX_CONFIGURATION_ITEM_LENGTH` | 创建 Dynamics 365 案例 — `prepare-case-1` | 决定配置项列写入哪个受影响的资源：列表中记录所关联的第一种类型里，按名称排在第一的那个。列表沿用仪表板的顺序，主机在前，监视器被移到末尾，因此监视某个 Kubernetes 集群的监视器的案例会写入该集群。它在案例打开时选定一次，最多 100 个字符。无论如何，案例的描述都会列出所有受影响的资源。 |
+| `RESOLVED_CASE_STATUS` | 解决 Dynamics 365 案例 — `plan-case-1` | 已解决的记录关闭其案例时使用的状态：`5` 是 Problem Solved，`1000` 是 Information Provided。 |
+| `STATE_TO_CASE_STATUS` | 解决 Dynamics 365 案例 — `plan-case-1` | 在你自己的已解决状态下，按状态名称以另一个已解决状态关闭案例：`{ Closed: 1000 }` 会以 Information Provided 关闭它。只有记录被解决时才会更改它的案例：不会设置 Researching 之类的活动状态。 |
+| `PRIORITY_RANK` | 从 Dynamics 365 案例创建 — `prepare-incident-1`、`prepare-alert-1` | 把案例优先级（`1` High、`2` Normal、`3` Low）映射到 `0`（最高的严重程度）、`1` 或 `2`（最低的严重程度）。未列出的优先级落在中间。对于新项目的两种警报严重程度，除非你把 `2: 1` 改为 `2: 0`，否则 Normal 会变成 Low。 |
+| `ONLY_PRIORITIES` | 从 Dynamics 365 案例创建 — `prepare-incident-1`、`prepare-alert-1` | 为空时接受流或 Webhook 发送的每个案例。`[1]` 只为高优先级案例创建记录。 |
+| `CASE_STATUS_TO_STATE`, `CASE_STATE_TO_STATE_FLAG` | 在 Dynamics 365 案例解决时解决 — `decide-state-1` | 按名称把案例状态原因映射到 OneUptime 状态，例如 `{ Researching: 'Acknowledged' }`。否则由案例的状态决定：Resolved 会解决记录。添加 `2: 'isResolvedState'` 可以在案例被取消时也解决记录。 |
 | `MESSAGES` | 每个 Dynamics 365 → OneUptime 模板 — `read-event-1`，或 `prepare-incident-1` 和 `prepare-alert-1` | 模板会处理的事件。把 `'Update'` 添加到备注模板的列表中，可以同时复制编辑过的备注：每次编辑都会成为一条新备注。 |
 | `MAX_NOTE_LENGTH` | 备注模板 — `build-note-1`、`read-note-1` | 每个模板写入的最长备注：写入 Dynamics 365 的为 100,000 个字符，这是备注本身的限制；写入 OneUptime 的为 30,000 个字符。 |
 
@@ -369,14 +369,14 @@ URL 会按原样发送，因此 `$filter` 中的空格要写成 `%20`。查询�
 启用它，然后让 Dynamics 365 调用它：
 
 :::tabs
-@tab Power Automate flow
+@tab Power Automate 流
 1. 在 [Power Automate](https://make.powerautomate.com) 中，创建一个使用 **Microsoft Dataverse** 触发器 **When a row is added, modified or deleted** 的 **Automated cloud flow**：**Change type** 为 `Modified`，**Table name** 为 `Cases`，**Scope** 为 `Organization`，**Select columns** 为 `statecode,statuscode`，使它只在状态变化时触发。
 2. 添加针对 `Cases` 的 **Get a row by ID**，行的 ID 取自触发器：更新只携带发生变化的列。
 3. 添加内置的 **HTTP** 操作：**Method** 为 `POST`，**URI** 为工作流的 URL，请求头 `Content-Type: application/json` 和 `X-OneUptime-Secret: <your secret>`，以及根据该行构建的主体：`oneuptimeIncidentId` 是去掉 `oneuptime-incident-` 之后的关联列，例如 `replace(<link column>, 'oneuptime-incident-', '')`，与 `ticketnumber` 和 `statecode` 一起发送。
 4. 保存流并启用它。
 
 Microsoft Dataverse 连接器是高级连接器：流的所有者需要相应的许可证，许可证失效时流会停止。投递通常只需几秒。
-@tab Dataverse webhook
+@tab Dataverse Webhook
 1. 用 [Plug-in Registration Tool](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/register-web-hook) 注册工作流的 URL：选择 **Register New WebHook**，使用 **HttpHeader** 身份验证和请求头 `X-OneUptime-Secret`。
 2. 为 `incident` 上的 **Update** 消息注册一个步骤，把 **Filtering Attributes** 限制为你需要的列，并使用 **PostOperation** 和 **Asynchronous**。
 3. 在工作流中读取负载：它是插件执行上下文，其中 `InputParameters` 是一个 `{key, value}` 对的列表，变化的行位于 `Target` 下。读取它最简单的方式是用 **运行自定义 JavaScript** 块。

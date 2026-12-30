@@ -11,7 +11,7 @@ När en databas går ner kan tjugo monitorer utlösa tjugo larm inom några minu
 
 ## Hur gruppering fungerar
 
-Grupperingen körs en gång för varje nytt larm, direkt efter att dess jourpolicyer har körts. Larmet kontrolleras mot dina aktiverade grupperingsregler, uppifrån och ned i listan, och den första regeln som matchar det avgör dess episod. Ett larm som ingen regel matchar förblir ensamt.
+Grupperingen körs en gång för varje nytt larm, direkt innan dess jourpolicyer körs. Larmet kontrolleras mot dina aktiverade grupperingsregler, uppifrån och ned i listan, och den första regeln som matchar det avgör dess episod. Ett larm som ingen regel matchar förblir ensamt.
 
 ```mermaid title="Vart ett nytt larm tar vägen"
 flowchart TB
@@ -188,7 +188,7 @@ En episod som du skapar har ingen grupperingsregel, så listan visar dess **Grup
 | **Utvecklare** | **Terraform**, **Crossplane**, **API**, **CLI**, **AI-assistenter** |
 | **Avancerad** | **Granskningsloggar**, **Ta bort episod** |
 
-**Utvecklare** och **Avancerad** börjar hopfällda. På **Översikt** nämner sidhuvudet episodens **Ägare**, team först, och den första rutan, **Skapad**, säger när episoden skapades — **Automatiskt**, när en grupperingsregel öppnade den. Kortet **Vad som hände** står överst på sidan — episodens beskrivning och dess **Rotorsak** — sedan **Larm i den här episoden** och **Episodflöde**, bredvid kortet **Episoddetaljer**: dess nummer, tillstånd, allvarlighetsgrad, antal larm, grupperingsregel och jourpolicyer. Dess sidhuvud har **Bekräfta** och **Lös**, och **Markera som {{state}}** för dina egna tillstånd, precis som ett larms.
+**Utvecklare** och **Avancerad** börjar hopfällda. På **Översikt** nämner sidhuvudet episodens **Ägare**, team först, och säger under vart och ett av dina tillstånd när episoden kom i det och vem som flyttade den dit — **Automatiskt** under det första, när en grupperingsregel öppnade den. Kortet **Vad som hände** står överst på sidan — episodens beskrivning och dess **Rotorsak** — sedan **Larm i den här episoden** och **Episodflöde**, bredvid kortet **Episoddetaljer**: dess nummer, antal larm, grupperingsregel och jourpolicyer. Dess sidhuvud har **Bekräfta** och **Lös**, och **Markera som {{state}}** för dina egna tillstånd, precis som ett larms.
 
 Sidan **Rotorsak** visar mätvärdena bakom episoden bredvid dess rotorsak: dem från dess första larm, det som skapades först, så som telemetrikortet på dess **Översikt** visar dem, kring när episoden började och med dess ögonblick markerade, så att du kan läsa dem över vilket intervall som helst kring den medan du skriver ner varför den inträffade. När det larmet inte har sparat någon ögonblicksbild av en mätvärdeskontroll (ett som skapats för hand på en mätvärdesmonitor, till exempel), visar sidan den monitorns mätvärden så som monitorn läser dem nu, och säger det.
 

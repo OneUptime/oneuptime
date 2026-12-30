@@ -60,6 +60,13 @@ const sorted: (permissions: Array<Permission> | undefined) => Array<string> = (
   return [...(permissions || [])].map(String).sort();
 };
 
+/*
+ * Every member of a project reads whether a monitor status is archived, with
+ * its name, because a picker leaves an archived one out (#22213). Who
+ * archived it and when stay with the people who read the rest of it.
+ */
+const SWITCH_READ_BY_EVERY_MEMBER: Array<string> = ["MonitorStatus"];
+
 test("the models are the registry's eleven values, by table", () => {
   expect(
     MODELS.map(({ modelType }: { modelType: ModelType }): string => {
@@ -128,6 +135,13 @@ describe.each(MODELS)("$name", ({ modelType }: { modelType: ModelType }) => {
   test("who archived it and when are read like the switch, and written by OneUptime alone", () => {
     const archived: ColumnAccessControl | null =
       model.getColumnAccessControlFor(ARCHIVED_COLUMN);
+    const readers: Array<Permission> = SWITCH_READ_BY_EVERY_MEMBER.includes(
+      model.tableName!,
+    )
+      ? archived!.read.filter((permission: Permission): boolean => {
+          return permission !== Permission.ProjectUser;
+        })
+      : archived!.read;
 
     for (const column of [
       ARCHIVED_AT_COLUMN,
@@ -137,7 +151,7 @@ describe.each(MODELS)("$name", ({ modelType }: { modelType: ModelType }) => {
       const access: ColumnAccessControl | null =
         model.getColumnAccessControlFor(column);
 
-      expect(sorted(access?.read)).toEqual(sorted(archived!.read));
+      expect(sorted(access?.read)).toEqual(sorted(readers));
       expect(access?.create || []).toEqual([]);
       expect(access?.update || []).toEqual([]);
       expect(UserAttribution.getColumns(model)).toContain(column);

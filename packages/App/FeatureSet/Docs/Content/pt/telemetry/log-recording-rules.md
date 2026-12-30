@@ -73,7 +73,7 @@ A linha no fim do editor diz o que a regra vai gravar, por exemplo `avg(latency)
 
 Uma regra pode filtrar no máximo 10 atributos e 100 serviços de telemetria.
 
-Two recording rules of a project cannot have the same output metric name, also when the other one reads metrics or traces: the name is refused where a rule is saved or turned on, with the rule that has it. Rules that shared a name before this was checked keep running, and their numbers mix in every chart. A notice above the rules list names them, so that you can give each one a name of its own.
+Duas regras de gravação de um projeto não podem ter o mesmo nome da métrica de saída, nem mesmo quando a outra lê métricas ou traços: o nome é recusado quando uma regra é salva ou ativada, indicando a regra que já o tem. As regras que compartilhavam um nome antes dessa verificação continuam rodando, e os números delas se misturam em todos os gráficos. Um aviso acima da lista de regras as nomeia, para que você possa dar a cada uma um nome só dela.
 
 ### Agregações
 

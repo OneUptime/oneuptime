@@ -1026,6 +1026,66 @@ describe("the gate's summary", () => {
     );
   });
 
+  describe("what clears it (#22177)", () => {
+    // OpenSSL's library of Debian, which rust/Dockerfile.app pins nowhere.
+    const openssl = report("app.grype.json", [
+      match({
+        id: "CVE-2026-0009",
+        name: "libssl3t64",
+        upstream: "openssl",
+        version: "3.5.10-1~deb13u1",
+        versions: ["3.5.10-1~deb13u2"],
+        type: "deb",
+      }),
+    ]);
+    // The nginx that packages/Nginx/Dockerfile.tpl names.
+    const [, pinned] = /^FROM nginx:(\d+\.\d+\.\d+)-/m.exec(
+      read("packages/Nginx/Dockerfile.tpl"),
+    );
+    const nginx = report("nginx.grype.json", [
+      match({ version: `${pinned}-r1` }),
+    ]);
+
+    function adviceFor(failing) {
+      const result = V.gate({
+        reports: failing,
+        exceptions: [],
+        today: TODAY,
+      });
+      return V.renderGate(result, { today: TODAY, runId: "123" }).split(
+        "### How to clear it",
+      )[1];
+    }
+
+    test("a package that no line pins: running the workflow again, with nothing changed", () => {
+      const advice = adviceFor([openssl]);
+
+      expect(advice).toContain(
+        "Run this workflow again, all of it, once this run has ended: `gh run rerun 123`. Nothing has to be changed:",
+      );
+      expect(advice).toContain(
+        "Fix what is still listed after that in the release branch",
+      );
+    });
+
+    test("one that a line pins: upgrading it, and nothing about running again", () => {
+      const advice = adviceFor([nginx]);
+
+      expect(advice).toContain("Fix it in the release branch");
+      expect(advice).not.toMatch(/gh run rerun|next build/);
+    });
+
+    test("both: upgrading the one, and the build of that brings the other", () => {
+      const advice = adviceFor([nginx, openssl]);
+
+      expect(advice).toContain(
+        "The next build brings the fix of `openssl`, with nothing to change:",
+      );
+      expect(advice).toContain("Fix the others in the release branch");
+      expect(advice).not.toContain("gh run rerun");
+    });
+  });
+
   test("fails on an exceptions file it cannot trust, and on a missing image", () => {
     const result = V.gate({
       reports,
@@ -1815,10 +1875,10 @@ describe("the command line", () => {
     fs.rmSync(directory, { recursive: true, force: true });
   });
 
-  function run(args) {
+  function run(args, env = {}) {
     return childProcess.spawnSync(process.execPath, [SCRIPT, ...args], {
       encoding: "utf8",
-      env: { PATH: process.env.PATH },
+      env: { PATH: process.env.PATH, ...env },
     });
   }
 
@@ -1831,6 +1891,27 @@ describe("the command line", () => {
     );
     return file;
   }
+
+  test("gate names the workflow run it is in where running that again is enough", () => {
+    write("reports/app.grype.json", {
+      matches: [
+        match({ name: "libssl3t64", version: "3.5.10-1", type: "deb" }),
+      ],
+    });
+    const failing = run(
+      [
+        "gate",
+        "--reports",
+        path.join(directory, "reports"),
+        "--exceptions",
+        write("none.json", { exceptions: [] }),
+      ],
+      { GITHUB_RUN_ID: "20599012345" },
+    );
+
+    expect(failing.status).toBe(1);
+    expect(failing.stdout).toContain("`gh run rerun 20599012345`");
+  });
 
   test("gate exits 1 on what fails it, 0 once it is accepted, 1 on an invalid exceptions file", () => {
     write("reports/nginx.grype.json", { matches: [match()] });
@@ -2356,9 +2437,8 @@ describe("the nightly Vulnerability Re-scan", () => {
 /*
  * Scripts/GHA/scan_sbom_vulnerabilities.sh, which the gate, the release's
  * scan and the nightly run all scan through, run with a fake grype that
- * writes down how each run of it was started. Grype 0.110.0 (what
- * anchore/scan-action/download-grype@v7 installs) matches Go's standard
- * library by its CPE by default, and 0.122.1 does not: on 17.1.0's
+ * writes down how each run of it was started. Grype 0.110.0 matched Go's
+ * standard library by its CPE by default, and 0.122.1 does not: on 17.1.0's
  * resource-ai-agent SBOM it found none of the eight high CVE-2026-97033 to
  * CVE-2026-97043 in its go1.26.10 docker and govc (#10383), where 0.110.0
  * found all of them. So the script turns that matching on itself.

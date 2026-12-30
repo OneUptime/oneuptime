@@ -154,8 +154,8 @@ En ny metrikmonitor som skapats via API:et eller Terraform har bara de kriterier
 
 | Kriterium | Villkor | Effekt |
 | --- | --- | --- |
-| Check if … is offline | **Lika med** `0` | Markerar monitorn som offline och deklarerar en incident, som löses automatiskt |
-| Check if … is online | **Större än** `0` | Markerar monitorn som online |
+| Kontrollera om … är offline | **Lika med** `0` | Markerar monitorn som offline och deklarerar en incident, som löses automatiskt |
+| Kontrollera om … är online | **Större än** `0` | Markerar monitorn som online |
 
 > [!NOTE]
 > Offline-kriteriet utlöses av ett rapporterat värde på 0, inte av tystnad. För att varnas när ett mätvärde slutar komma ställer du in dess **Om ingen data** på **Utlösare**.
@@ -247,7 +247,7 @@ I **Mätvärde att bevaka** klickar du på **PromQL**. **Frågebyggare** tar dig
 
 ### Skriv uttrycket
 
-Skriv det, till exempel `sum by (job) (rate(http_requests_total{status=~"5.."}[5m]))`, eller börja från **Lägg till ett mätvärdesnamn**. Diagrammet under ritar varje serie över tidsfönstret och säger vad som är fel med ett uttryck som inte körs.
+Skriv det, till exempel `sum by (job) (rate(http_requests_total{status=~"5.."}[5m]))`, eller börja från **Lägg till ett mätvärdesnamn**. Diagrammet under ritar varje serie över tidsfönstret och säger vad som är fel med ett uttryck som inte körs, och [varför ett uttryck inte hittar något](/docs/telemetry/promql#när-en-fråga-inte-hittar-något).
 
 ### Bestäm regeln
 

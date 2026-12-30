@@ -23,7 +23,9 @@ no logo, named in its header), `allOperational=1` (every resource operational an
 incident, maintenance event or announcement under way: the page most visitors see),
 `reports=1` (a page that emails an uptime report every month; `reports=off`, one that
 starts new subscribers without it), `choices=1` (its subscribers pick their resources
-and event types) and
+and event types), `serviceHours=1` (its uptime is measured during a shop's service hours,
+`Fixture/ServiceHours.js`: Monday to Saturday from 08:00 to 20:00 in Detroit, closed on
+Labor Day) and
 `lang` (the page's default language: its HTML is sent
 in it, with the `<html lang dir>` the page servers write, and the app shows it to a
 visitor who never chose another - `lang=ar` is an Arabic page, right to left). The server's `/hold` and `/release` hold Tailwind and the
@@ -101,6 +103,15 @@ subscribes to everything else; on a page that starts new subscribers without it
 (`reports=off`) it is off until they turn it on, here from the keyboard; a subscriber
 stops the report alone; and a page that sends none offers none (#12474). Its screenshots
 are `report-*.png`.
+
+`StatusPageServiceHours.spec.ts` opens the page with `serviceHours=1`, in English, German
+and Persian, light and dark, at 390 and 1280 pixels: one line over the resources says
+which hours the uptime is of. Sundays and Labor Day are drawn closed, unlike a good day, a
+bad one or one without data; a closed day says so in its name, in its tooltip and in its
+dialog; three hours down on a Sunday cost nothing, and three on a Monday are three of its
+twelve. A visitor in Auckland sees the shop's days, not their own, and a page without
+service hours has no such line and closes no day (#1599). Its screenshots are
+`service-hours-*.png`.
 
 This checks real browser rendering and the app's theme handling; the API, the
 database and the deployed app's routing are outside this fixture.

@@ -1,4 +1,5 @@
 import PageMap from "../../Utils/PageMap";
+import ProbeUtil from "../../Utils/Probe";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import PageComponentProps from "../PageComponentProps";
 import {
@@ -64,7 +65,6 @@ import NetworkSite from "Common/Models/DatabaseModels/NetworkSite";
 import NetworkSiteOwnerTeam from "Common/Models/DatabaseModels/NetworkSiteOwnerTeam";
 import NetworkSiteOwnerUser from "Common/Models/DatabaseModels/NetworkSiteOwnerUser";
 import NetworkSnmpCredentialProfile from "Common/Models/DatabaseModels/NetworkSnmpCredentialProfile";
-import Probe from "Common/Models/DatabaseModels/Probe";
 import NetworkSiteType from "Common/Models/DatabaseModels/NetworkSiteType";
 import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
@@ -791,11 +791,7 @@ const NetworkSites: FunctionComponent<
             description:
               "A device added here without a probe inherits it. A probe on the public internet cannot reach a private network.",
             fieldType: FormFieldSchemaType.Dropdown,
-            dropdownModal: {
-              type: Probe,
-              labelField: "name",
-              valueField: "_id",
-            },
+            ...ProbeUtil.getProjectProbeDropdown(),
             required: false,
             placeholder: "No default probe",
           },

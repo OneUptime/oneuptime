@@ -152,7 +152,7 @@ docker compose -f compose.quickstart.yml up -d
 
 初回起動時に `init-secrets` がランダムな 256 ビットのシークレットを永続的な Docker ボリュームへ生成するため、再起動後も自動的に再利用されます。ClickHouse の設定も Compose ファイル内に直接組み込まれています。`browser-runner` サービスは合成モニターのブラウザーをフルインストールと同じように制限して実行し、その seccomp プロファイルは `compose.quickstart.seccomp.json` にあります。このファイルは同じフォルダーに置いてください。ない場合、起動は何も変更する前に止まります。
 
-独自の `HOST`、HTTPS、ポート、メール、またはシークレットを設定するには、`compose.quickstart.yml` と同じディレクトリに標準の `.env` ファイルを置き、`docker compose -f compose.quickstart.yml up -d` をもう一度実行します。[`config.example.env`](https://github.com/OneUptime/oneuptime/blob/release/config.example.env) にあるアプリ、イングレス、プローブ、ランナーの設定はすべてそこで使え、デフォルト値もフルインストールと同じです。`$` や `#` を含む値は、`GLOBAL_EMAIL_SMTP_PASSWORD='p@ss$word #1'` のように一重引用符で囲んでください。囲まないと、Compose は `$` を変数の始まり、`#` をコメントの始まりとして読みます。
+独自の `HOST`、HTTPS、ポート、メール、またはシークレットを設定するには、`compose.quickstart.yml` と同じディレクトリに標準の `.env` ファイルを置き、`docker compose -f compose.quickstart.yml up -d` をもう一度実行します。[`config.example.env`](https://github.com/OneUptime/oneuptime/blob/release/config.example.env) にあるアプリ、イングレス、プローブ、Runner の設定はすべてそこで使え、デフォルト値もフルインストールと同じです。`$` や `#` を含む値は、`GLOBAL_EMAIL_SMTP_PASSWORD='p@ss$word #1'` のように一重引用符で囲んでください。囲まないと、Compose は `$` を変数の始まり、`#` をコメントの始まりとして読みます。
 
 次に、起動後にアプリがログに書き出すサインアップリンクで管理者アカウントを作成します: サーバーのセットアップトークンを含むそのリンクだけが、最初のアカウントを作成できます。次のコマンドでリンクを見つけられます:
 
@@ -263,7 +263,7 @@ cp config.example.env config.env
   ! PORT in config.env is not a setting OneUptime reads, so it does nothing. Did you mean ONEUPTIME_HTTP_PORT?
 ```
 
-これは警告にすぎず、OneUptime は起動します。`npm run doctor` も直し方とともに同じことを伝えます。Docker Compose が起動するプローブとランナーは、独自の `GLOBAL_PROBE_1_...`、`GLOBAL_PROBE_2_...`、`GLOBAL_RUNNER_...` の設定を読み取ります。それらのどれかに別の設定を渡すには、`docker-compose.override.yml` でそのサービスの `environment` に追加します。
+これは警告にすぎず、OneUptime は起動します。`npm run doctor` も直し方とともに同じことを伝えます。Docker Compose が起動するプローブと Runner は、独自の `GLOBAL_PROBE_1_...`、`GLOBAL_PROBE_2_...`、`GLOBAL_RUNNER_...` の設定を読み取ります。それらのどれかに別の設定を渡すには、`docker-compose.override.yml` でそのサービスの `environment` に追加します。
 
 ### ホスト名を設定する
 
@@ -1273,7 +1273,7 @@ PostgreSQL を復元するには、PostgreSQL を動かしたまま、`config.en
 - **プリセット** は、ワンクリックですべてのスイッチを設定します。 **監視とステータスページ** はモニター、インシデント、オンコール、ステータスページ、定期メンテナンスを残し、 **インシデント対応** はアラート、SLO、ワークフロー、Runbook を加え、 **すべて** はすべての製品を残します。 **製品を個別に選ぶ** では製品を一つずつ切り替えます。ユーザー、チーム、プロジェクト設定は常にオンです。
 - オフになった製品は、各プロジェクトの **製品** メニュー、ホーム、検索から消え、 **プロジェクト設定 > 製品** ではオフとして表示されます。その製品のページへのリンクを開くと、この製品がこのサーバーでオフになっていることと、誰がオンにできるかが表示されます。
 - API、ワークフロー、Slack・Microsoft Teams・Mattermost・Matrix のアプリはその製品のレコードの作成、変更、削除を拒否し、AI に質問はその製品を対象から外します。オンのままの製品がほかの製品のレコードを表示するため、読み取りは引き続き機能します。たとえば、インシデントにはそのモニターの名前が表示されます。
-- OneUptime AI はその製品に対して作業を始めません。調査、ポストモーテムの下書き、修正、コード修正、インサイトのいずれも行いません。Runbook がオフの間も、Runbook は自身のスケジュール、Webhook、ルールでは実行されますが、それ以外は何も Runbook を開始しません。人、自動修復、OneUptime AI、セキュリティプレイブックのいずれもです。
+- OneUptime AI はその製品に対して作業を始めません。調査、ポストモーテムの下書き、修正、コード修正、インサイトのいずれも行いません。Runbook がオフの間も、Runbook は自身のスケジュール、Webhook、ルールでは実行されますが、それ以外は何も Runbook を開始しません。人、自動修復、OneUptime AI、セキュリティプレイブック、ワークフローのいずれもです。
 - 何も削除されず、すでに動いているものは動き続けます。モニターはチェックを続け、公開済みのステータスページは公開されたままで、取り込みも停止しない限りテレメトリは届き続けます。もう一度オンにした製品は、元の状態のまま戻ります。
 
 製品をコードとして設定するには、`config.env` の `SERVER_PRODUCTS` (Helm では `products.onThisServer`) を、`everything`、`monitoring-and-status-pages`、`incident-response`、またはオンのままにする製品のキー (例: `monitors,incidents,on-call,status-pages`) に設定します。これは初期値です。管理者が **設定 > 製品** を保存すると、保存した内容が適用されます。
@@ -1690,7 +1690,7 @@ OneUptime の準備ができていないとき、doctor はアプリのコンテ
 
 今動いているサービスも、夜の間に止まってもう一度起動したかもしれません。コンテナーが過去 24 時間に再起動していた場合、doctor は何回再起動したか、最後にいつ起動したか、直前の実行がどう終わったかを、その前の一分間に出力した行とともに示します。メモリ不足で強制終了された場合は、そのメモリのサイズを決める `config.env` の設定を示します。コンテナーのメモリ上限の 90% より多くを使っているサービスも、強制終了される前に確認する価値があります。
 
-OneUptime 自身のサービス (アプリ、プローブ、ランナー、ingress) は、すべて一つのリリースを実行しているはずです。`npm run pull` より前のイメージのまま残ったプローブや、一つのサービスに独自のイメージを与える `docker-compose.override.yml` のように、そうなっていない場合、doctor は各サービスが実行しているイメージ、リリース、イメージ ID を一覧にし、`npm start` で直るかどうかを示します。Docker Compose がそのどれかを、今実行しているものとは別のイメージで起動することになる場合も、そう伝えます: 起動後に取得されたイメージや、`config.env` の別の `APP_TAG` です。
+OneUptime 自身のサービス (アプリ、プローブ、Runner、ingress) は、すべて一つのリリースを実行しているはずです。`npm run pull` より前のイメージのまま残ったプローブや、一つのサービスに独自のイメージを与える `docker-compose.override.yml` のように、そうなっていない場合、doctor は各サービスが実行しているイメージ、リリース、イメージ ID を一覧にし、`npm start` で直るかどうかを示します。Docker Compose がそのどれかを、今実行しているものとは別のイメージで起動することになる場合も、そう伝えます: 起動後に取得されたイメージや、`config.env` の別の `APP_TAG` です。
 
 各サービスの最近のエラーもサービス名付きで表示するには、次を実行します:
 

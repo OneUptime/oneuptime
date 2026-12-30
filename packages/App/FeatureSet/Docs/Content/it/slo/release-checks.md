@@ -46,6 +46,8 @@ Cosa legge il controllo dipende da cosa misura lo SLO:
 - Uno [SLO di metrica](/docs/slo/request-slos#slo-basati-su-una-metrica) viene giudicato dagli eventi della sua metrica nella finestra, contati come li conta il suo SLI, quindi `minimumRequestCount`, `goodRequestCount` e `totalRequestCount` sono eventi. Con `serviceVersion` contano solo i punti della metrica il cui attributo di risorsa `service.version` ha quel valore: un SDK di OpenTelemetry lo imposta sulle sue metriche come sui suoi span.
 - Uno SLO di disponibilità dei monitor viene giudicato dalle cronologie di stato dei suoi monitor nella finestra. `minimumRequestCount` non vale per questi SLO, e un controllo con `serviceVersion` viene rifiutato: i monitor non hanno versioni.
 
+Un controllo dei rilasci legge la sua finestra 24 ore su 24, qualunque sia l'[orario di servizio](/docs/slo/introduction#orario-di-servizio) dello SLO: anche un rilascio che parte di notte viene giudicato.
+
 ## Prima di iniziare
 
 Ti serve uno SLO che misuri ciò su cui il rilascio incide. Uno SLO di richieste del servizio che rilasci è quello che giudica meglio un canary, perché legge le richieste di quel servizio.

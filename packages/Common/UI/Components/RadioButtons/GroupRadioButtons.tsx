@@ -85,10 +85,11 @@ const RadioButtons: FunctionComponent<ComponentProps> = (
 
               /*
                * The keyboard's place is drawn round the card it is on, as
-               * a picked card's ring: the radio itself is out of sight.
+               * a picked card's ring: the radio itself is out of sight. The
+               * frame names its color, for the dark theme to draw it.
                */
               let className: string =
-                "relative block cursor-pointer rounded-lg border bg-white px-6 py-4 shadow-sm focus:outline-none has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-indigo-500 has-[:focus-visible]:ring-offset-2 sm:flex sm:justify-between";
+                "relative block cursor-pointer rounded-lg border border-gray-200 bg-white px-6 py-4 shadow-sm focus:outline-none has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-indigo-500 has-[:focus-visible]:ring-offset-2 sm:flex sm:justify-between";
 
               if (isPicked) {
                 className =
@@ -151,7 +152,7 @@ const RadioButtons: FunctionComponent<ComponentProps> = (
                   </span>
 
                   <span
-                    className="pointer-events-none absolute -inset-px rounded-lg border-2"
+                    className="pointer-events-none absolute -inset-px rounded-lg border-2 border-gray-200"
                     aria-hidden="true"
                   ></span>
                 </label>

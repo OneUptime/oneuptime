@@ -56,7 +56,7 @@ En användare är "i" ett projekt när hen är medlem i **minst ett team** i det
 4. Personen accepterar via klockan uppe till höger, på **Projektinbjudningar**, och är med i projektet från och med då.
 :::
 
-- Inbjudningar skapar en väntande teammedlem. Användaren räknas som projektmedlem — och får någon behörighet alls — **först efter att ha accepterat inbjudan.**
+- Inbjudningar skapar en väntande teammedlem. Användaren räknas som projektmedlem — och får någon behörighet alls — **först efter att ha accepterat inbjudan.** På en självhostad server som [lägger till personer utan inbjudan](/docs/permissions/inviting-people#lägg-till-personer-utan-inbjudan) räknas användaren som det direkt.
 - **Bjud in användare** börjar på projektets medlemsteam: teamet som har `ProjectMember` för hela projektet, alltså **Members** om du inte har döpt om det. Välj ett annat team för att ge personen mer eller mindre åtkomst. Inget är valt när du själv inte skulle få bjuda in till det teamet — att bjuda in någon lämnar vidare teamets behörigheter, och du kan bara lämna vidare behörigheter som du själv har — eller när projektet inte har något sådant team. Administratörspanelen börjar på samma team överallt där en administratör av instansen lägger till någon i ett projekt: **Bjud in användare** på ett projekt, **Lägg till i projekt** på en användare och på flera användare samtidigt, och projekten som är kopplade till en [global SSO-leverantör](/docs/identity/global-sso).
 - Tar du bort en användare från alla team i ett projekt förlorar hen åtkomsten till projektet från sin nästa begäran — även medan hen är inloggad. Kontot och hens andra projekt påverkas inte. Hen tas bort från projektets jourscheman, eskaleringsregler och åsidosättningar, från rollerna i dess öppna incidenter och episoder och från ägarna av dess resurser; lösta incidenter behåller uppgiften om vem som ägde och ledde dem.
 - Tar du bort någons åtkomst som huvudadministratör i Admin Dashboard på en självhostad installation förlorar hen den från sin nästa begäran — även medan hen är inloggad. Hen förblir inloggad och behåller de projekt hen är medlem i.
@@ -148,7 +148,7 @@ En nivå når aldrig en annan produkt, och inte heller projektets inställningar
 - **AI / LLM, Inventarie och Formulär** har bara nivåerna Tittare och Administratör, eftersom en Projektmedlem inte ändrar något i dem.
 - **En nivå är en behörighet som alla andra.** Du kan begränsa den till några etiketter eller till ägda poster i tabellen med behörigheter, blockera den, lägga den i en anpassad roll eller ge den till en API-nyckel. Som med alla behörigheter kan du bara ge en nivå om du själv har den, om du inte är Projektägare.
 - **En nivå läser produktens poster, inte dess telemetri.** Ett team med `HostViewer` ser projektets värdar och behöver även `TelemetryViewer` för deras diagram.
-- **Nivåerna för Nätverk läser också namnen på projektets monitorstatusar och sonder.** En plats och en enhet visas med sin status, och en sond avsöker en enhet. Ingen av nivåerna ändrar dem.
+- **Monitorstatusar och sonder är gemensamma för hela projektet.** Varje medlem läser vad en status heter, precis som de läser etiketter. Den som får konfigurera något som en sond arbetar för, till exempel en nätverksenhet, ett vCenter eller en databas, väljer en av projektets sonder till det.
 
 ### Granulära behörigheter
 

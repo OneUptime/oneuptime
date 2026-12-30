@@ -18,6 +18,8 @@ import {
 } from "./SideMenuEntryState";
 import HyphenatedWords from "../HyphenatedWords/HyphenatedWords";
 import SideMenuRowListContext, { isRowListLink } from "./SideMenuRowPage";
+import SideMenuIconLink from "./SideMenuIconLink";
+import SideMenuIconsOnlyContext from "./SideMenuIconsOnly";
 import { getCrumbTitle, getCrumbTitleEnglish } from "../Page/RecordNameInTrail";
 
 export interface ComponentProps {
@@ -30,9 +32,8 @@ export interface ComponentProps {
   badgeType?: BadgeType | undefined;
   /*
    * What the badge's count means, for a screen reader, in the reader's
-   * language already ("23 need attention"): the count itself is drawn for
-   * the eye only (Badge is aria-hidden), so without it the entry is read as
-   * its title alone.
+   * language already ("23 need attention"). Without it the count is read
+   * as it stands, after the title.
    */
   badgeLabel?: undefined | string;
   icon?: undefined | IconProp;
@@ -95,6 +96,7 @@ const SideMenuItem: FunctionComponent<ComponentProps> = (
 ) => {
   const { translateString, language } = useTranslateValue();
   const rowList: Route | null = useContext(SideMenuRowListContext);
+  const isIconsOnly: boolean = useContext(SideMenuIconsOnlyContext);
   const mainCurrent: LinkAriaCurrent | undefined =
     getSideMenuEntryCurrent({
       link: props.link,
@@ -131,6 +133,36 @@ const SideMenuItem: FunctionComponent<ComponentProps> = (
     drawn: translatedSubItemTitle,
     language: language,
   });
+
+  if (isIconsOnly) {
+    return (
+      <>
+        <SideMenuIconLink
+          link={props.link}
+          title={translatedTitle}
+          titleLanguage={titleLanguage}
+          icon={props.icon}
+          ariaCurrent={mainCurrent}
+          className={props.className}
+          badge={props.badge}
+          badgeType={props.badgeType}
+          badgeLabel={props.badgeLabel}
+          showAlert={props.showAlert}
+          showWarning={props.showWarning}
+        />
+        {props.subItemLink && translatedSubItemTitle && (
+          <SideMenuIconLink
+            link={props.subItemLink}
+            title={translatedSubItemTitle}
+            titleLanguage={subItemTitleLanguage}
+            icon={props.subItemIcon}
+            ariaCurrent={subItemCurrent}
+            className={props.className}
+          />
+        )}
+      </>
+    );
+  }
 
   const translatedGroupLabel: string | undefined = props.groupLabel
     ? translateString(props.groupLabel) || props.groupLabel
@@ -256,12 +288,11 @@ const SideMenuItem: FunctionComponent<ComponentProps> = (
             data-testid={SIDE_MENU_ITEM_BADGES_TEST_ID}
           >
             {props.badge !== undefined && (
-              <Badge badgeCount={props.badge} badgeType={props.badgeType} />
-            )}
-            {props.badge && props.badgeLabel ? (
-              <span className="sr-only">{props.badgeLabel}</span>
-            ) : (
-              <></>
+              <Badge
+                badgeCount={props.badge}
+                badgeType={props.badgeType}
+                label={props.badgeLabel}
+              />
             )}
             {props.showAlert && (
               <Icon icon={IconProp.Error} className="text-red-500 h-4 w-4" />

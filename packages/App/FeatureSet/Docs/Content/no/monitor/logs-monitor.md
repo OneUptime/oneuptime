@@ -133,8 +133,8 @@ En loggmonitor som er opprettet via API-et eller Terraform, har bare kriteriene 
 
 | Kriterium | Filter | Virkning |
 | --- | --- | --- |
-| Check if … is offline | **Antall logger** **Lik** `0` | Setter monitoren som offline og erklærer en hendelse som løses automatisk |
-| Check if … is online | **Antall logger** **Større enn** `0` | Setter monitoren som tilkoblet |
+| Sjekk om … er offline | **Antall logger** **Lik** `0` | Setter monitoren som offline og erklærer en hendelse som løses automatisk |
+| Sjekk om … er tilkoblet | **Antall logger** **Større enn** `0` | Setter monitoren som tilkoblet |
 
 ## Gjennomgått eksempel: en økning i feil
 

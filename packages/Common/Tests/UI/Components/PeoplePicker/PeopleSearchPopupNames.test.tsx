@@ -8,6 +8,7 @@ import {
 } from "@jest/globals";
 import "@testing-library/jest-dom";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -62,6 +63,7 @@ import Email from "../../../../Types/Email";
 import Name from "../../../../Types/Name";
 import PeoplePicker from "../../../../UI/Components/PeoplePicker/PeoplePicker";
 import {
+  PEOPLE_SEARCH_POPUP_IN_FORM_WIDTH_PX,
   PEOPLE_SEARCH_POPUP_MAX_WIDTH_PX,
   PEOPLE_SEARCH_POPUP_WIDTH_PX,
 } from "../../../../UI/Components/PeoplePicker/PeopleSearchPopup";
@@ -388,10 +390,58 @@ describe("moving through the list", () => {
   });
 });
 
+/*
+ * A LIST OPENED FROM A FIELD IS NARROW, AND WIDE ONLY FOR A NAME THAT NEEDS
+ * IT.
+ *
+ * It stays open after a pick. As wide as its field, it lay over the whole
+ * foot of a small dialog: whoever had picked a responder had to close the
+ * list before "Create On-Call Policy" could be pressed.
+ */
 describe("the list's width", () => {
-  const openIn: (fieldWidth: number) => Promise<string> = async (
+  const LINE_HEIGHT_PX: number = 20;
+  // What a letter takes, and what a row keeps for its picture and its icon.
+  const LETTER_WIDTH_PX: number = 7.5;
+  const BESIDE_THE_NAME_PX: number = 112;
+  // Two lines in the narrow list, and as many in the wide one.
+  const TWO_LINES: string = "Alpha Service - Team X - Business Hours - Primary";
+  // 100 characters, the most a schedule's name can have.
+  const LONGEST: string =
+    "Customer payments platform (EMEA, APAC) - Follow the sun, weekends and bank holidays - Escalation 02";
+  const FIELD_IN_A_DIALOG_PX: number = 462;
+
+  const offsetHeight: PropertyDescriptor | undefined =
+    Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
+  let observers: Array<() => void> = [];
+  let styles: HTMLStyleElement | null = null;
+
+  const giveNamesTheirStyles: () => void = (): void => {
+    styles = document.createElement("style");
+    styles.textContent = `[data-testid="people-search-name"] { line-height: ${LINE_HEIGHT_PX}px; }`;
+    document.head.appendChild(styles);
+  };
+
+  const nameSchedules: (names: Array<string>) => void = (
+    names: Array<string>,
+  ): void => {
+    ROWS[OnCallDutyPolicySchedule.name] = names.map(
+      (name: string, index: number): OnCallDutyPolicySchedule => {
+        const schedule: OnCallDutyPolicySchedule =
+          new OnCallDutyPolicySchedule();
+        schedule._id = `s${index + 1}`;
+        schedule.name = name;
+        return schedule;
+      },
+    );
+  };
+
+  /*
+   * jsdom lays nothing out: the field is as wide as the test says, and a
+   * name goes on to as many lines as its letters need in the list it is in.
+   */
+  const layOutFieldOf: (fieldWidth: number) => void = (
     fieldWidth: number,
-  ): Promise<string> => {
+  ): void => {
     jest
       .spyOn(HTMLElement.prototype, "getBoundingClientRect")
       .mockImplementation(function (this: HTMLElement): DOMRect {
@@ -415,21 +465,185 @@ describe("the list's width", () => {
         } as DOMRect;
       });
 
-    render(<Harness />);
+    Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
+      configurable: true,
+      get(this: HTMLElement): number {
+        const list: HTMLElement | null = this.closest('[role="dialog"]');
 
-    return (await openList()).style.width;
+        if (!list) {
+          return 0;
+        }
+
+        const room: number = parseFloat(list.style.width) - BESIDE_THE_NAME_PX;
+        const letters: number = (this.textContent || "").length;
+
+        return Math.ceil((letters * LETTER_WIDTH_PX) / room) * LINE_HEIGHT_PX;
+      },
+    });
   };
 
-  test("is the field's, not that of the button that opens it", async () => {
-    expect(await openIn(520)).toBe("520px");
+  // The browser has drawn the rows, and says that their size changed.
+  const drawRows: () => void = (): void => {
+    act(() => {
+      for (const observer of [...observers]) {
+        observer();
+      }
+    });
+  };
+
+  // The list's width once its rows are drawn.
+  const openIn: (fieldWidth: number) => Promise<HTMLElement> = async (
+    fieldWidth: number,
+  ): Promise<HTMLElement> => {
+    layOutFieldOf(fieldWidth);
+    render(<Harness />);
+
+    const list: HTMLElement = await openList();
+    drawRows();
+
+    return list;
+  };
+
+  const narrow: string = `${PEOPLE_SEARCH_POPUP_IN_FORM_WIDTH_PX}px`;
+
+  beforeEach(() => {
+    observers = [];
+    giveNamesTheirStyles();
+
+    // jsdom has no ResizeObserver; a browser has.
+    (window as unknown as Record<string, unknown>)["ResizeObserver"] = class {
+      private readonly callback: () => void;
+
+      public constructor(callback: () => void) {
+        this.callback = callback;
+      }
+
+      public observe(): void {
+        observers.push(this.callback);
+      }
+
+      public unobserve(): void {}
+
+      public disconnect(): void {
+        observers = observers.filter((observer: () => void): boolean => {
+          return observer !== this.callback;
+        });
+      }
+    };
   });
 
-  test("stops at a line that still reads well", async () => {
-    expect(await openIn(900)).toBe(`${PEOPLE_SEARCH_POPUP_MAX_WIDTH_PX}px`);
+  afterEach(() => {
+    styles?.remove();
+    delete (window as unknown as Record<string, unknown>)["ResizeObserver"];
+
+    if (offsetHeight) {
+      Object.defineProperty(
+        HTMLElement.prototype,
+        "offsetHeight",
+        offsetHeight,
+      );
+    } else {
+      delete (HTMLElement.prototype as unknown as Record<string, unknown>)[
+        "offsetHeight"
+      ];
+    }
   });
 
-  test("is its own in a small field", async () => {
-    expect(await openIn(200)).toBe(`${PEOPLE_SEARCH_POPUP_WIDTH_PX}px`);
+  test("leaves room beside it in a dialog's field, while names fit on two lines", async () => {
+    nameSchedules([PRIMARY, SECONDARY, TWO_LINES]);
+
+    expect((await openIn(FIELD_IN_A_DIALOG_PX)).style.width).toBe(narrow);
+    // The dialog's own button is as far to the end as the field goes.
+    expect(PEOPLE_SEARCH_POPUP_IN_FORM_WIDTH_PX).toBeLessThan(
+      FIELD_IN_A_DIALOG_PX * 0.75,
+    );
+  });
+
+  test("is the field's once a name needs a third line", async () => {
+    nameSchedules([PRIMARY, LONGEST]);
+
+    expect((await openIn(FIELD_IN_A_DIALOG_PX)).style.width).toBe(
+      `${FIELD_IN_A_DIALOG_PX}px`,
+    );
+  });
+
+  test("stops at a line that still reads well, in a field as wide as the page", async () => {
+    nameSchedules([PRIMARY, LONGEST]);
+
+    expect((await openIn(900)).style.width).toBe(
+      `${PEOPLE_SEARCH_POPUP_MAX_WIDTH_PX}px`,
+    );
+  });
+
+  test("gives a long name the list's own width in a smaller field, on a phone say", async () => {
+    nameSchedules([PRIMARY, LONGEST]);
+
+    expect((await openIn(200)).style.width).toBe(
+      `${PEOPLE_SEARCH_POPUP_WIDTH_PX}px`,
+    );
+  });
+
+  test("grows when a search brings a long name, and stays as wide until the list closes", async () => {
+    const wide: string = `${FIELD_IN_A_DIALOG_PX}px`;
+
+    nameSchedules([PRIMARY, SECONDARY]);
+    const list: HTMLElement = await openIn(FIELD_IN_A_DIALOG_PX);
+    expect(list.style.width).toBe(narrow);
+
+    const search: (text: string, finds: string) => Promise<void> = async (
+      text: string,
+      finds: string,
+    ): Promise<void> => {
+      nameSchedules([finds]);
+      fireEvent.change(screen.getByRole("combobox"), {
+        target: { value: text },
+      });
+      await waitFor(() => {
+        expect(rowsOf(PeoplePickerKind.OnCallSchedule).map(seenText)).toEqual([
+          finds,
+        ]);
+      });
+      drawRows();
+    };
+
+    await search("customer", LONGEST);
+    expect(list.style.width).toBe(wide);
+
+    // Nothing in it needs the room any more: it does not jump back.
+    await search("alpha", PRIMARY);
+    expect(list.style.width).toBe(wide);
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    const again: HTMLElement = await openList();
+    drawRows();
+    expect(again.style.width).toBe(narrow);
+  });
+
+  test("counts a name's lines once the name has its styles, a moment after it is on the page", async () => {
+    styles?.remove();
+    nameSchedules([LONGEST]);
+
+    const list: HTMLElement = await openIn(FIELD_IN_A_DIALOG_PX);
+    expect(list.style.width).toBe(narrow);
+
+    giveNamesTheirStyles();
+    drawRows();
+    expect(list.style.width).toBe(`${FIELD_IN_A_DIALOG_PX}px`);
+  });
+
+  test("watches nothing once the list is closed", async () => {
+    nameSchedules([PRIMARY]);
+    await openIn(FIELD_IN_A_DIALOG_PX);
+    expect(observers).toHaveLength(1);
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => {
+      expect(observers).toHaveLength(0);
+    });
   });
 });
 

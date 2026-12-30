@@ -40,7 +40,7 @@ GRANT USAGE ON SCHEMA public TO oneuptime_reader;
 ```
 
 Requiere PostgreSQL 10 o posterior. La cadena de conexión: `postgres://oneuptime_reader:...@orders-db.internal:5432/orders?sslmode=require`. OneUptime lee `pg_class`, `pg_stat_user_tables` y `pg_attribute`: una tabla cambió cuando se movieron sus contadores de inserciones, actualizaciones o eliminaciones, y se leyó cuando se movieron sus contadores de escaneos.
-@tab MySQL and MariaDB
+@tab MySQL y MariaDB
 ```sql
 CREATE USER 'oneuptime_reader'@'%' IDENTIFIED BY '...';
 GRANT SHOW VIEW, REFERENCES ON orders.* TO 'oneuptime_reader'@'%';

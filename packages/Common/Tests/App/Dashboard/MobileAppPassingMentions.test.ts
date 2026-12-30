@@ -141,6 +141,14 @@ const PAIRS: ReadonlyArray<Pair> = [
     where: "An on-call tool's import report: Make sure everyone can be paged",
   },
   {
+    withApp:
+      "Everyone who joined adds a phone number, an email address or the mobile app to be paged on.",
+    withoutApp:
+      "Everyone who joined adds a phone number or an email address to be paged on.",
+    where:
+      "The same, on a server that adds people without an invitation (#14611)",
+  },
+  {
     withApp: WELCOME_MORE_COPY.phoneDescription,
     withoutApp: WELCOME_MORE_COPY.phoneDescriptionWithoutApp,
     where: "Home's welcome card: Get paged by SMS or phone call",

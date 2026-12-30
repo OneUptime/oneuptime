@@ -181,6 +181,10 @@ The query does not start with `SELECT`, `WITH`, `SHOW`, `EXPLAIN`, `DESCRIBE` or
 A word that writes appears outside a string, often as a column name, such as `delete` or `set`. Quote it as the database does: `"delete"` in PostgreSQL, `[delete]` in SQL Server, and in backticks in MySQL and ClickHouse.
 :::
 
+:::details A widget says that it has no data
+On **This project's metrics (PromQL)** the widget says why: a metric or a label that does not exist, or nothing in the time range. Its settings say it under the query, where you can correct it: see [When a query finds nothing](/docs/telemetry/promql#when-a-query-finds-nothing). For an outside system, run the query in that system.
+:::
+
 :::details The chart stays empty, but the table shows rows
 The query returns rows, but no time series. Name the time column `time` and the number `value` in SQL, add a `date_histogram` aggregation in Elasticsearch, or turn a Loki log query into a metric query with `rate()` or `count_over_time()`.
 :::

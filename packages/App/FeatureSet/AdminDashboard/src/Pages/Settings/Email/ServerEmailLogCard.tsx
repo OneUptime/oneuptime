@@ -18,8 +18,8 @@ import Button, {
   ButtonSize,
   ButtonStyleType,
 } from "Common/UI/Components/Button/Button";
+import { INVITATION_LINK_COPY } from "Common/UI/Components/InvitationLink/InvitationLinkCopy";
 import InvitationLinkModal, {
-  INVITATION_LINK_COPY,
   InvitationLinkInvitee,
 } from "Common/UI/Components/InvitationLink/InvitationLinkModal";
 import EmailTemplateType from "Common/Types/Email/EmailTemplateType";

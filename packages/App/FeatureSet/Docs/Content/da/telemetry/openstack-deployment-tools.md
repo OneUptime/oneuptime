@@ -249,7 +249,7 @@ OpenStack-Helm tilbyder charts til Prometheus, Alertmanager og eksportører, og 
 
 Hvis du kører dets prometheus-alertmanager-chart, så tilføj modtageren under `conf.alertmanager` i chartets værdier, og send din rute til den:
 
-```yaml title="prometheus-alertmanager values"
+```yaml title="Værdier for prometheus-alertmanager"
 conf:
   alertmanager: |
     global:
@@ -270,7 +270,7 @@ conf:
 
 For også at få de tjenesters logs på denne clouds side **Protokoller**, hver stack trace som én post, skal du navngive clouden i agentens værdier, med de namespaces, dens tjenester kører i:
 
-```yaml title="Kubernetes agent values"
+```yaml title="Værdier for Kubernetes-agenten"
 logs:
   openStack:
     cloudName: prod-eu
@@ -282,7 +282,7 @@ logs:
 
 Keystones revisionsspor og revisionsfilteret på hvert API, ind i [Sikkerhedshændelser](/docs/telemetry/openstack#hvem-gjorde-hvad). Hver skriver til tjenestens eget log, uden nogen forbruger på bussen. OneUptime læser dem derfra, når **Find sikkerhedshændelser i dine logs** er slået til, under **Sikkerhedshændelser → Forbindelser**. Kubernetes-agenten læser begge fra pod'ernes logs, med clouden navngivet i dens værdier.
 
-```yaml title="keystone's values.yaml"
+```yaml title="values.yaml for keystone"
 conf:
   keystone:
     DEFAULT:
@@ -296,7 +296,7 @@ Dette sender en linje for hvert login, som **OpenStack-admin-legitimation brugt 
 
 Et charts `logging.conf` holder rodloggeren på `WARNING`, og log-driveren skriver under en logger for sig, så uden en til den skrives intet. En liste i values erstatter chartets, så `keys` rummer det, chartets har, plus dette:
 
-```yaml title="keystone's values.yaml"
+```yaml title="values.yaml for keystone"
 conf:
   logging:
     loggers:
@@ -314,7 +314,7 @@ conf:
 
 For hvem der gjorde hvad gennem Nova, Neutron og Cinder har deres charts' `conf.paste` allerede revisionsfilteret i hver pipeline, og det skal have at vide, hvor det skal skrive. Hver skal bruge den samme logger i `conf.logging`. Glances chart har map'et og hverken filteret eller en plads til det i sine pipelines: tilføj begge til dens `conf.paste`.
 
-```yaml title="nova's values.yaml"
+```yaml title="values.yaml for nova"
 conf:
   nova:
     audit_middleware_notifications:
@@ -329,7 +329,7 @@ Atmosphere kører kube-prometheus-stack med sine egne advarselsregler og Loki me
 
 Atmosphere leverer advarselsregler, der har tilkaldt rigtige mennesker, så dette virker fra den første time. Tilføj modtageren til din Atmosphere-konfiguration ved siden af de modtagere, du allerede har, og udrul den:
 
-```yaml title="Atmosphere configuration"
+```yaml title="Atmosphere-konfiguration"
 kube_prometheus_stack_helm_values:
   alertmanager:
     config:
@@ -348,7 +348,7 @@ kube_prometheus_stack_helm_values:
 
 For også at få de tjenesters logs på denne clouds side **Protokoller**, hver stack trace som én post, skal du navngive clouden i agentens værdier, med de namespaces, dens tjenester kører i:
 
-```yaml title="Kubernetes agent values"
+```yaml title="Værdier for Kubernetes-agenten"
 logs:
   openStack:
     cloudName: prod-eu
@@ -360,7 +360,7 @@ logs:
 
 Keystones revisionsspor og revisionsfilteret på hvert API, ind i [Sikkerhedshændelser](/docs/telemetry/openstack#hvem-gjorde-hvad). Hver skriver til tjenestens eget log, uden nogen forbruger på bussen. OneUptime læser dem derfra, når **Find sikkerhedshændelser i dine logs** er slået til, under **Sikkerhedshændelser → Forbindelser**. Kubernetes-agenten læser begge fra pod'ernes logs, med clouden navngivet i dens værdier.
 
-```yaml title="your inventory's variables"
+```yaml title="Variabler i dit inventory"
 keystone_helm_values:
   conf:
     keystone:
@@ -375,7 +375,7 @@ Dette sender en linje for hvert login, som **OpenStack-admin-legitimation brugt 
 
 For hvem der gjorde hvad gennem Nova, Neutron og Cinder har de charts, Atmosphere udruller, allerede revisionsfilteret i hver pipeline, og det skal have at vide, hvor det skal skrive, i `nova_helm_values`, `neutron_helm_values` og `cinder_helm_values`. Glances chart har hverken filteret eller en plads til det i sine pipelines: tilføj begge til dens `conf.paste`, i `glance_helm_values`.
 
-```yaml title="your inventory's variables"
+```yaml title="Variabler i dit inventory"
 nova_helm_values:
   conf:
     nova:
@@ -458,7 +458,7 @@ spec:
 
 For også at få de tjenesters logs på denne clouds side **Protokoller**, hver stack trace som én post, skal du navngive clouden i agentens værdier, med de namespaces, dens tjenester kører i:
 
-```yaml title="Kubernetes agent values"
+```yaml title="Værdier for Kubernetes-agenten"
 logs:
   openStack:
     cloudName: prod-eu
@@ -474,7 +474,7 @@ En sonde siger, hvad der er allokeret, ikke hvad der er optaget. For at læse de
 
 Keystones revisionsspor og revisionsfilteret på hvert API, ind i [Sikkerhedshændelser](/docs/telemetry/openstack#hvem-gjorde-hvad). Hver skriver til tjenestens eget log, uden nogen forbruger på bussen. OneUptime læser dem derfra, når **Find sikkerhedshændelser i dine logs** er slået til, under **Sikkerhedshændelser → Forbindelser**. Kubernetes-agenten læser begge fra pod'ernes logs, med clouden navngivet i dens værdier.
 
-```yaml title="your OpenStackControlPlane"
+```yaml title="Din ressource OpenStackControlPlane"
 spec:
   keystone:
     template:
@@ -491,7 +491,7 @@ Dette sender en linje for hvert login, som **OpenStack-admin-legitimation brugt 
 
 For hvem der gjorde hvad gennem Nova og Neutron tager hver filterets indstilling i sin `customServiceConfig` og sin paste-fil i `defaultConfigOverwrite`. Cinders og Glances operatorer tager ingen paste-fil, så intet her når dem.
 
-```yaml title="your OpenStackControlPlane"
+```yaml title="Din ressource OpenStackControlPlane"
 spec:
   nova:
     template:
@@ -509,7 +509,7 @@ StackLight overvåger allerede OpenStacks tjenester, MariaDB, Memcached, RabbitM
 
 StackLight leverer advarselsregler, så dette virker fra den første time. Tilføj modtageren og dens rute til dine StackLight-værdier. Mirantis' dokumentation viser andre modtagere frem for en webhook, og dette er ikke kørt på MOSK:
 
-```yaml title="StackLight values"
+```yaml title="Værdier for StackLight"
 alertmanagerSimpleConfig:
   genericReceivers:
     - name: oneuptime
@@ -533,7 +533,7 @@ alertmanagerSimpleConfig:
 
 For hvem der gjorde hvad gennem Nova, Neutron, Cinder og Glance har MOSK en indstilling for sig, med revisionsfilteret allerede på plads. Med log-driveren skriver hver tjeneste til sin standardoutput, og Kubernetes-agenten læser det fra pod'ernes logs, med clouden navngivet i dens værdier. Hver skriver til tjenestens eget log, uden nogen forbruger på bussen. OneUptime læser dem derfra, når **Find sikkerhedshændelser i dine logs** er slået til, under **Sikkerhedshændelser → Forbindelser**.
 
-```yaml title="your OpenStackDeployment"
+```yaml title="Din ressource OpenStackDeployment"
 spec:
   features:
     logging:
@@ -544,7 +544,7 @@ spec:
 
 Den indstilling dækker ikke Keystone. Dens eget revisionsspor tager `spec:services`, som Mirantis ikke validerer og ikke påtager sig ansvar for, så afvej dette mod din supportaftale:
 
-```yaml title="your OpenStackDeployment"
+```yaml title="Din ressource OpenStackDeployment"
 spec:
   services:
     identity:

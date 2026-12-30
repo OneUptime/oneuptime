@@ -17,10 +17,10 @@ Varje status är en etikett vars färg visar var meddelandet är:
 
 | Färg | Var meddelandet är |
 | --- | --- |
-| Grå | Överlämnat, och inget har kommit tillbaka ännu, som **Skickar**. |
+| Grå | Överlämnat, eller hålls inne för en sammanfattning, och inget har kommit tillbaka ännu, som **Skickar**. |
 | Blå | Leverantören har det och har ännu inte sagt hur det slutade, som **Skickat** för ett sms eller **Ringer** för ett samtal. |
 | Grön | Det nådde personen, som **Levererade**, eller så är detta den sista status det får. |
-| Gul | Det nådde telefonen och ingen svarade, som **Missat samtal**, eller så gick det ut med en varning. |
+| Gul | Det nådde telefonen och ingen svarade, som **Missat samtal**, det gick ut med en varning, eller så hölls det inne och behövdes sedan inte. |
 | Röd | Det nådde inte personen, som **Inte levererat**, **Misslyckades**, **Fel** eller **För lågt saldo**. |
 
 Peka på en status, tryck på den eller gå till den med Tabb-tangenten, så säger den vad den betyder och vad som kommer sedan. **Visa statusmeddelande** i radens meny visar vad leverantören svarade, som meddelandets ID eller varför det misslyckades. Filtret **Status** på varje flik listar varje status som fliken kan visa, i den ordning ett meddelande går igenom dem. Flikarna för sms, samtal, WhatsApp, Telegram och webhooks kan också visa en kolumn **Försök**: hur många försök det tog att lämna över meddelandet. Ett försök som aldrig nådde leverantören, för att dess namn inte gick att slå upp eller för att den nekade anslutningen, görs igen en eller två sekunder senare. Ett försök som kan ha nått den görs aldrig igen, så inget meddelande skickas två gånger.
@@ -47,6 +47,9 @@ flowchart TB
 | **Fel** | Det skickades inte, till exempel för att sms är avstängt för projektet eller för att Twilio avvisade numret. **Visa statusmeddelande** visar varför. |
 | **För lågt saldo** | Det skickades inte: projektets saldo var för lågt för att betala för det. |
 | **Framgång** | Det skickades innan OneUptime följde leveransen, och Twilio tog emot det. |
+| **Hålls inne** | Personen hade nått projektets [gräns](/docs/on-call/policies#begränsa-sms-och-samtal-i-en-larmstorm), så det skickades inte för sig. En enda sammanfattning skickas i stället för alla som hålls inne: **Visa statusmeddelande** visar när. |
+| **Skickat i sammanfattning** | Det hölls inne, och en enda sammanfattning berättade för personen om alla som hölls inne. **Visa statusmeddelande** visar när. |
+| **Hoppade över** | Det hölls inne, och ingen sammanfattning behövde berätta om det: ingen behövde det längre, eller så skickades själva larmet i stället. |
 
 Ett sms som serverns egen sms- och samtalsgateway tog emot blir kvar på **Skickat**, i grönt: gatewayen rapporterar inte leverans, så det är dess sista status.
 
@@ -90,6 +93,9 @@ En kod som inte är Twilios, som HTTP-statusen som din sms- och samtalsgateway s
 | **Röstbrevlåda** | Röstbrevlådan svarade på ett joursamtal. **Visa statusmeddelande** visar om ett meddelande lämnades. |
 | **Fel** | Samtalet kunde inte ringas eller kopplas. |
 | **För lågt saldo** | Det ringdes inte: projektets saldo var för lågt för att betala för det. |
+| **Hålls inne** | Personen hade nått projektets [gräns](/docs/on-call/policies#begränsa-sms-och-samtal-i-en-larmstorm), så samtalet ringdes inte för sig. En enda sammanfattning skickas i stället för alla som hålls inne: **Visa statusmeddelande** visar när. |
+| **Skickat i sammanfattning** | Det hölls inne, och en enda sammanfattning berättade för personen om alla som hölls inne. **Visa statusmeddelande** visar när. |
+| **Hoppade över** | Det hölls inne, och ingen sammanfattning behövde berätta om det: ingen behövde det längre, eller så skickades själva larmet i stället. |
 
 ## WhatsApp och Telegram
 

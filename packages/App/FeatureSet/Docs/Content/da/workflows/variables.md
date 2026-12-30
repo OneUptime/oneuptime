@@ -225,7 +225,7 @@ I et tekstfelt kan du gentage et stykke tekst for hvert element i en liste med `
 
 For eksempel viser denne **Beskedtekst** hver advarsel, som en webhook sendte:
 
-```text title="Message Text"
+```text title="Beskedtekst"
 {{#each local.components.ci-webhook.returnValues.request-body.alerts}}
 - {{@index}}: {{name}} is {{status}}
 {{/each}}
@@ -269,7 +269,7 @@ Er loginoplysningen et OAuth 2.0-adgangstoken, behøver du ikke selv at bygge de
 
 Send `PUT /api/workflow-variable/<variable-id>` med en `ApiKey`-header og — det er her, folk falder i — de felter, du vil ændre, **pakket ind i et `data`-objekt**:
 
-```json title="Request Body"
+```json title="Anmodningsbrødtekst"
 {
   "data": {
     "content": "{{local.components.get-token.returnValues.response-body.access_token}}"

@@ -29,6 +29,10 @@ import DataSourceWidgetPlaceholder from "./DataSourceWidgetPlaceholder";
 import { isPublicDashboard } from "../Utils/PublicDashboardContext";
 import IconProp from "Common/Types/Icon/IconProp";
 import { getRunnableDataSourceQueries } from "../Utils/DataSourceWidget";
+import useWhyWidgetIsEmpty, {
+  EmptyWidgetQuery,
+  getEmptyWidgetQuery,
+} from "../Utils/UseWhyWidgetIsEmpty";
 
 export interface ComponentProps extends DashboardBaseComponentProps {
   component: DashboardDataSourceGaugeComponentType;
@@ -48,6 +52,8 @@ const DashboardDataSourceGaugeComponentElement: FunctionComponent<
   ComponentProps
 > = (props: ComponentProps): ReactElement => {
   const [results, setResults] = useState<Array<AggregatedResult>>([]);
+  // Its query, while that comes back empty.
+  const [emptyQueries, setEmptyQueries] = useState<Array<EmptyWidgetQuery>>([]);
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
@@ -116,6 +122,9 @@ const DashboardDataSourceGaugeComponentElement: FunctionComponent<
             queryConfig: state.queryConfig,
             variables: state.variables,
           });
+      // Sent at once unless the source's type must be read first.
+      const query: string =
+        typeof filledQuery === "string" ? filledQuery : await filledQuery;
 
       // A public dashboard's stored query, by this widget.
       const result: AggregatedResult = isPublicDashboard()
@@ -129,21 +138,22 @@ const DashboardDataSourceGaugeComponentElement: FunctionComponent<
             endDate: state.endDate,
           })
         : await DataSourceQueryUtil.fetchTimeSeries({
-            queryConfig: {
-              ...state.queryConfig,
-              // Sent at once unless the source's type must be read first.
-              query:
-                typeof filledQuery === "string"
-                  ? filledQuery
-                  : await filledQuery,
-            },
+            queryConfig: { ...state.queryConfig, query },
             startDate: state.startDate,
             endDate: state.endDate,
           });
+      const emptyQuery: EmptyWidgetQuery | null = getEmptyWidgetQuery({
+        queryConfig: state.queryConfig,
+        filledQuery: query,
+        isEmpty: result.data.length === 0,
+        startDate: state.startDate,
+        endDate: state.endDate,
+      });
       if (fetchId !== fetchSequenceRef.current) {
         return;
       }
       setResults([result]);
+      setEmptyQueries(emptyQuery ? [emptyQuery] : []);
       setError("");
     } catch (err: unknown) {
       if (fetchId !== fetchSequenceRef.current) {
@@ -180,6 +190,12 @@ const DashboardDataSourceGaugeComponentElement: FunctionComponent<
     useDashboardWidgetPlace(props.isEditMode),
   );
 
+  const noDataReason: string = useWhyWidgetIsEmpty({
+    emptyQueries: emptyQueries,
+    isSomethingDrawn: false,
+    onEmptyQueriesChange: props.onWidgetEmptyQueriesChange,
+  });
+
   // A public dashboard is served no query of it to run: nothing to draw.
   if (isPublicDashboard() && !isConfigured) {
     return <DataSourceWidgetPlaceholder icon={IconProp.Gauge} />;
@@ -199,11 +215,13 @@ const DashboardDataSourceGaugeComponentElement: FunctionComponent<
         DataSourceValueReducer.getResultsErrorMessage(results) ||
         translationKey("No data for the selected time range")
       }
+      noDataReason={noDataReason}
       isConfigured={isConfigured}
       setupTitle={translationKey("Data Source Gauge")}
       setupMessage={setupMessage}
       title={props.component.arguments.gaugeTitle}
       rawUnit={props.component.arguments.unit || ""}
+      isUnitTyped={true}
       /*
        * External data has no OneUptime metric behind it, so there is no
        * name for ValueFormatter's name-based heuristics (fraction rescale,

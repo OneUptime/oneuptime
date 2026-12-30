@@ -483,9 +483,16 @@ const HoneycombTooltip: FunctionComponent<{
     const placement: "above" | "below" =
       spaceAbove < tooltipHeight + TOOLTIP_OFFSET + 8 ? "below" : "above";
 
+    /*
+     * Above its tile, the tooltip hangs from its lower edge (translateY):
+     * the page's styles are made in the browser as their classes first
+     * appear, so the first tooltip of a page grows by some pixels after it
+     * is measured here, and one placed by its upper edge then covered the
+     * top of its tile.
+     */
     const top: number =
       placement === "above"
-        ? Math.max(8, state.rect.top - tooltipHeight - TOOLTIP_OFFSET)
+        ? state.rect.top - TOOLTIP_OFFSET
         : Math.min(
             viewportHeight - tooltipHeight - 8,
             state.rect.top + state.rect.height + TOOLTIP_OFFSET,
@@ -513,6 +520,8 @@ const HoneycombTooltip: FunctionComponent<{
       style={{
         left: `${position.left}px`,
         top: `${position.top}px`,
+        transform:
+          position.placement === "above" ? "translateY(-100%)" : undefined,
         width: `${TOOLTIP_WIDTH}px`,
       }}
     >

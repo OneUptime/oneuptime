@@ -37,7 +37,7 @@ flowchart TB
     WebPush -->|"通知"| Desktop
 ```
 
-移动应用登录你的 OneUptime，并在你所属的每个项目中注册这部手机。此后，OneUptime 通过 Expo 推送服务发送手机的推送通知（包括值班呼叫），Expo 再把它们交给 Apple 或 Google 投递。自托管的 OneUptime 默认通过 OneUptime 推送中继发送，因此不需要自己的 Apple、Google 或 Expo 账号：参见 [推送通知](/docs/self-hosted/push-notifications)。
+移动应用登录你的 OneUptime，并在你所属的每个项目中注册这部手机。此后，OneUptime 通过 Expo 推送服务发送手机的推送通知（包括值班呼叫），Expo 再把它们交给 Apple 或 Google 投递。自托管的 OneUptime 默认通过 OneUptime 推送中继发送，因此不需要自己的 Apple、Google 或 Expo 账号：参见 [推送通知](/docs/self-hosted/push-notifications)。没有 Google 推送服务的 Android 手机则通过推送应用接收这些通知：参见 [呼叫没有 Google 的手机](/docs/self-hosted/push-notifications#使用-unifiedpush-的离线隔离推送)。
 
 桌面应用就是在自己窗口中的仪表板本身。为推送通知注册它的浏览器之后，它就会显示通知：Windows、macOS 和 Linux 的页面会说明如何注册。
 

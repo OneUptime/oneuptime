@@ -186,8 +186,8 @@ Regardez le compteur **Abandonné** et la date du **Dernier abandon** de chaque 
 Son modèle est vide, elle ne masque donc rien. Modifiez la règle et donnez-lui un modèle qui correspond à au moins un caractère.
 :::
 
-:::details A custom scrub rule says Hides whole values
-Its pattern is not a valid regular expression, or cannot run, such as one with a back-reference like `\1`. The rule then hides every value it reads whole, so that nothing it was made for is stored. Edit the rule and give it a pattern that can run, or delete it. Values it has already hidden can't be brought back.
+:::details Une règle de masquage personnalisée indique Masque des valeurs entières
+Son modèle n'est pas une expression régulière valide, ou ne peut pas s'exécuter, comme un modèle avec une référence arrière telle que `\1`. La règle masque alors en entier chaque valeur qu'elle lit, pour que rien de ce qu'elle devait masquer ne soit stocké. Modifiez la règle et donnez-lui un modèle qui peut s'exécuter, ou supprimez-la. Les valeurs qu'elle a déjà masquées ne peuvent pas être récupérées.
 :::
 
 :::details D'anciens enregistrements montrent encore les données qu'une nouvelle règle masque

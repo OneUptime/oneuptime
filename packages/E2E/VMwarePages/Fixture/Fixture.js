@@ -497,7 +497,6 @@ const store = {
   VMwareHealthSetting: [],
   VMwareHealthRuleOverride: [],
   Monitor: monitors,
-  RecommendationDismissal: [],
   MonitorStatus: [
     {
       _id: uuid("55000000", 1),

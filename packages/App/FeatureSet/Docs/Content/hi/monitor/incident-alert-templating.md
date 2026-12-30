@@ -55,13 +55,13 @@ flowchart TB
 
 प्लेसहोल्डर दोहरे कर्ली ब्रेसेस में किसी वेरिएबल का नाम है। घटना बनते समय OneUptime उसे वेरिएबल के मान से बदल देता है, और आसपास का पाठ वैसा ही छोड़ता है जैसा आपने लिखा।
 
-```text title="Title template"
+```text title="शीर्षक टेम्पलेट"
 {{monitorName}} returned {{responseStatusCode}} in {{responseTimeInMs}} ms
 ```
 
 अगर मॉनिटर का नाम `Checkout API` है, रिस्पॉन्स स्टेटस कोड `502` है और रिस्पॉन्स में `842` मिलीसेकंड लगे, तो घटना का शीर्षक होगा:
 
-```text title="Title as created"
+```text title="इससे बना शीर्षक"
 Checkout API returned 502 in 842 ms
 ```
 
@@ -103,7 +103,7 @@ Checkout API returned 502 in 842 ms
 
 `{{#each path}}` `{{/each}}` तक के पाठ को `path` पर मौजूद सूची के हर आइटम के लिए एक बार दोहराता है:
 
-```text title="Loop syntax"
+```text title="लूप का सिंटैक्स"
 {{#each arrayPath}}
   ...text with {{field}} placeholders for each item...
 {{/each}}
@@ -119,7 +119,7 @@ Checkout API returned 502 in 842 ms
 
 उदाहरण के लिए, एक [आने वाले अनुरोध मॉनिटर](/docs/monitor/incoming-request-monitor) को यह अलर्ट सूचना मिलती है:
 
-```json title="Request body"
+```json title="अनुरोध बॉडी"
 {
   "receiver": "payments",
   "alerts": [
@@ -131,7 +131,7 @@ Checkout API returned 502 in 842 ms
 
 और उसका विवरण टेम्पलेट यह है:
 
-```text title="Description template"
+```text title="विवरण टेम्पलेट"
 Alerts for {{requestBody.receiver}}:
 {{#each requestBody.alerts}}
 - {{@index}}: {{labels.alertname}} ({{status}})
@@ -140,7 +140,7 @@ Alerts for {{requestBody.receiver}}:
 
 तो वह ऐसी घटना बनाता है जिसका विवरण नीचे जैसा है। हर आइटम अपने आसपास के लाइन ब्रेक रखता है, इसलिए आइटमों के बीच एक खाली पंक्ति होती है, और विवरण फिर भी एक ही सूची दिखाता है:
 
-```text title="Description as created"
+```text title="इससे बना विवरण"
 Alerts for payments:
 
 - 0: HighLatency (firing)
@@ -355,7 +355,7 @@ Alerts for payments:
 
 `screenshots` की हर प्रविष्टि स्क्रिप्ट द्वारा लिया गया एक स्क्रीनशॉट है, उस नाम के तहत जो स्क्रिप्ट ने उसे दिया (`screenshots["login-page"] = await page.screenshot()`), base64 पाठ के रूप में। उसे घटना या अलर्ट के विवरण या सुधार नोट में दिखाने के लिए, उसके चारों ओर एक इमेज लिखें:
 
-```text title="Description template"
+```text title="विवरण टेम्पलेट"
 {{syntheticResponses[0].scriptError}}
 
 ![Login page](data:image/png;base64,{{syntheticResponses[0].screenshots.login-page}})
@@ -373,7 +373,7 @@ Alerts for payments:
 
 हर विफल रन का स्क्रीनशॉट दिखाने के लिए, इमेज को लूप में रखें। यहाँ स्क्रिप्ट हर स्क्रीनशॉट को `screenshots["failure"]` के रूप में सहेजती है:
 
-```text title="Description template"
+```text title="विवरण टेम्पलेट"
 ### What the page looked like
 {{#each syntheticResponses}}
 **{{browserType}} / {{screenSizeType}}**: {{scriptError}}
@@ -495,11 +495,11 @@ Logs, Traces, सुरक्षा इवेंट, AI / LLM और SQL क्�
 
 ### धीमा API
 
-```text title="Title"
+```text title="शीर्षक"
 {{monitorName}} is slow: {{responseTimeInMs}} ms
 ```
 
-```text title="Description"
+```text title="विवरण"
 ### API error
 Status: **{{responseStatusCode}}**
 Latency: **{{responseTimeInMs}} ms**
@@ -508,13 +508,13 @@ Message: `{{responseBody.error.message}}`
 
 ### जल्द समाप्त होने वाला प्रमाणपत्र
 
-```text title="Title"
+```text title="शीर्षक"
 Certificate for {{commonName}} expires {{expiresAt}}
 ```
 
 ### जगह खत्म होता सर्वर
 
-```text title="Description"
+```text title="विवरण"
 ### {{hostname}}
 CPU: **{{cpuUsagePercent}}%**
 Memory: **{{memoryUsagePercent}}%**
@@ -532,7 +532,7 @@ Memory: **{{memoryUsagePercent}}%**
 
 ### विफल Ping, IP या पोर्ट जाँच
 
-```text title="Description"
+```text title="विवरण"
 {{monitorName}} could not be reached: {{failureCause}}
 Timed out: {{isTimeout}}
 Response time: {{responseTimeInMs}} ms
@@ -540,7 +540,7 @@ Response time: {{responseTimeInMs}} ms
 
 ### सिंथेटिक मॉनिटर का हर रन
 
-```text title="Description"
+```text title="विवरण"
 ### Synthetic monitor results
 {{#each syntheticResponses}}
 - **{{browserType}} / {{screenSizeType}}**: {{result}} in {{executionTimeInMs}} ms
@@ -551,7 +551,7 @@ Response time: {{responseTimeInMs}} ms
 
 ### कस्टम कोड जाँच
 
-```text title="Description"
+```text title="विवरण"
 The script ran for {{executionTimeInMs}} ms and returned {{result}}.
 Last log line: {{logMessages[last]}}
 ```
@@ -560,11 +560,11 @@ Last log line: {{logMessages[last]}}
 
 ये मानते हैं कि डिवाइस के पास SNMP क्रेडेंशियल हैं: केवल-ping वाले डिवाइस पर, `{{isOnline}}` को छोड़कर सब कुछ जैसा लिखा था वैसा रह जाता है।
 
-```text title="Title"
+```text title="शीर्षक"
 {{sysName}}: {{interfacesDown}} interfaces down
 ```
 
-```text title="Description"
+```text title="विवरण"
 ### {{sysName}} ({{sysLocation}})
 Online: {{isOnline}}
 SNMP walk: {{responseTimeInMs}} ms
@@ -576,11 +576,11 @@ SNMP walk: {{responseTimeInMs}} ms
 
 ### किसी सेवा में अपवाद
 
-```text title="Title"
+```text title="शीर्षक"
 {{exceptions[0].type}} in {{exceptions[0].serviceName}}: {{exceptions[0].message}}
 ```
 
-```text title="Description"
+```text title="विवरण"
 {{exceptionCount}} exceptions in the window. The most frequent:
 {{#each exceptions}}
 - {{type}} in {{serviceName}} ({{environment}}), {{occurrenceCount}} times: {{message}} [Open in OneUptime]({{url}})
@@ -589,11 +589,11 @@ SNMP walk: {{responseTimeInMs}} ms
 
 ### Alertmanager या Grafana अलर्ट
 
-```text title="Title"
+```text title="शीर्षक"
 [{{requestBody.status}}] {{requestBody.receiver}}
 ```
 
-```text title="Description"
+```text title="विवरण"
 ### Alerts from {{requestBody.receiver}}
 {{#each requestBody.alerts}}
 **Alert {{@index}}**: {{labels.alertname}}

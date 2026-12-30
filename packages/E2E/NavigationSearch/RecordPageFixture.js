@@ -200,7 +200,6 @@ function LongPage() {
 }
 
 function IncidentPage() {
-  const { id } = useParams();
   const [startedAt] = useState(() => {
     return new Date(Date.now() - 10 * 60 * 1000);
   });
@@ -209,7 +208,6 @@ function IncidentPage() {
     <div className="space-y-5">
       <EventStatusPanel
         identifier="INC-1042"
-        title={NAMES[id]}
         stateList={StateListType.IncidentState}
         states={[
           { id: "identified", name: "Identified", color: Red, order: 1 },

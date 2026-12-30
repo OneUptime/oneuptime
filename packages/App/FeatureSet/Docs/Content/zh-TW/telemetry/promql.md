@@ -58,6 +58,24 @@ topk(5, system_memory_usage)
 
 對於無法執行的查詢，編輯器會指出哪裡出了問題、問題出在什麼位置：比如對於 `rate(http_requests_total)`，編輯器會提示該函式需要 `[5m]` 這樣的範圍。
 
+## 查詢什麼也沒找到時
+
+無論是指標名稱寫錯，還是那段時間本來就很平靜，Prometheus 的回答都一樣：什麼也沒有。OneUptime 會說明是哪一種情況。在 **PromQL** 分頁、[儀表板小工具](/docs/dashboards/data-sources) 的設定和 [指標監控](/docs/monitor/metrics-monitor) 中，原因顯示在查詢下方；在小工具本身中，原因顯示在提示沒有資料的那一行下方。
+
+| 顯示的內容 | 該怎麼做 |
+| --- | --- |
+| 沒有名為 `http_requsts_total` 的指標。是不是要找 `http_requests_total`？ | 點選建議的名稱，它就會取代你在查詢中寫的名稱。如果沒有建議，請檢查該指標是否正在傳送。 |
+| `http_requests_total` 沒有標籤 `staus_code`。該指標有 `status_code`, `method`。 | 使用該指標具有的標籤。與你所寫的標籤最相近的排在最前面。 |
+| `http_requests_total` 在此時間範圍內有資料，但沒有符合 `method="PUT"` 的資料。 | 檢查這個值：該指標有這個標籤，但從來沒有這個值。 |
+| `http_requests_total` 存在，但在此時間範圍內沒有資料。 | 檢視更長的時間範圍，或檢查是什麼在傳送該指標。 |
+| `rate()` 的範圍內至少需要兩個資料點，而 `http_requests_total` 在 `[1m]` 內不足兩個。請嘗試 `[5m]`。 | 使用更長的範圍。除非另行設定，OpenTelemetry 每分鐘傳送一次指標，因此 `[1m]` 內往往只有一個資料點。 |
+| `histogram_quantile()` 需要標籤 `le`，而此查詢沒有保留它。 | 彙總桶時保留這個標籤：`sum by (le) (...)`。 |
+| 此查詢中的指標和標籤都存在，但在此時間範圍內沒有結果。 | 名稱都沒有問題。請檢查查詢的其餘部分：可能沒有任何序列滿足 `> 0.5` 這樣的比較。 |
+
+- **只會告訴你有權讀取的內容。** 對你來說，無權讀取的服務的指標就是不存在的。
+- **[公開儀表板](/docs/dashboards/sharing) 只說明沒有資料。** 不會告訴訪客你的專案有哪些指標和標籤。
+- **Grafana 不顯示原因。** API 對空結果的回應與 Prometheus 相同。要檢視原因，請在 **PromQL** 分頁中執行該查詢。
+
 ## 指標的命名方式
 
 OneUptime 以 OpenTelemetry 的方式儲存指標。PromQL 依照 Prometheus 本身的 OpenTelemetry 支援給它們取的名稱來讀取它們，因此為 Prometheus 撰寫的查詢在這裡同樣可用：
@@ -105,7 +123,7 @@ OneUptime 以 OpenTelemetry 的方式儲存指標。PromQL 依照 Prometheus 本
 
 其他任何 Prometheus 用戶端的用法都相同。使用 curl：
 
-```bash title="Query OneUptime's Prometheus API"
+```bash title="查詢 OneUptime 的 Prometheus API"
 curl -H "Authorization: Bearer $ONEUPTIME_API_KEY" \
   "https://oneuptime.com/api/prometheus/api/v1/query?query=up"
 ```

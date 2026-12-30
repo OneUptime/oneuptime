@@ -61,6 +61,7 @@ Queste destinazioni sono coperte, perché la destinazione è un URL scritto da u
 - Le richieste HTTP effettuate dal componente del flusso di lavoro **Custom JavaScript**
 - Le notifiche webhook del progetto (incidenti, avvisi, monitor, reperibilità, manutenzione programmata, eventi delle pagine di stato)
 - I **webhook utente** della reperibilità
+- I server push dei telefoni che ricevono i loro avvisi tramite [UnifiedPush](/docs/self-hosted/push-notifications#push-nelle-reti-isolate-con-unifiedpush)
 - Gli iscritti webhook delle pagine di stato aggiunti dal tuo team, dalla dashboard, con una chiave API o tramite un flusso di lavoro
 - Form **On Submit** webhooks
 

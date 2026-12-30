@@ -54,7 +54,7 @@ El informe cuenta lo que se creó y no se trajo, y muestra cada elemento con un 
 
 | En StatusCake | En OneUptime | Cómo |
 | --- | --- | --- |
-| Uptime, SSL and heartbeat checks | Monitores | Cada comprobación se convierte en un monitor del mismo tipo, con la misma dirección, intervalo, tiempo de espera y el texto que una página debe, o no debe, contener. |
+| Comprobaciones de disponibilidad, SSL y latido | Monitores | Cada comprobación se convierte en un monitor del mismo tipo, con la misma dirección, intervalo, tiempo de espera y el texto que una página debe, o no debe, contener. |
 
 - **Las comprobaciones HTTP y HEAD** se convierten en monitores de sitio web, o en monitores de API cuando envían datos o encabezados. StatusCake indica los códigos de estado que generan una alerta: cualquier otro código cuenta como disponible también en OneUptime.
 - **Las comprobaciones de ping y TCP** se convierten en monitores de ping y de puerto. **Las comprobaciones SMTP y SSH** se convierten en monitores de puerto en su puerto: OneUptime comprueba que el puerto responde, no la conversación en él.

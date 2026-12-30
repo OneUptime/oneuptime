@@ -21,7 +21,7 @@ flowchart TB
 ```
 
 - **Het team bepaalt wat iemand mag.** Niemand heeft eigen machtigingen: iemand mag wat de teams waarin hij of zij zit toestaan. Zie [Gebruikers, teams en machtigingen](/docs/permissions/index).
-- **Niets wordt toegekend tot de uitnodiging is geaccepteerd.** Een openstaande uitnodiging staat als **Uitnodiging verzonden** en geeft geen toegang tot het project.
+- **Niets wordt toegekend tot de uitnodiging is geaccepteerd.** Een openstaande uitnodiging staat als **Uitnodiging verzonden** en geeft geen toegang tot het project. Op een zelfgehoste server kan een hoofdbeheerder [mensen zonder uitnodiging lid laten worden](#mensen-zonder-uitnodiging-toevoegen).
 - **Eén acceptatie geldt voor het hele project.** Wie één uitnodiging accepteert, accepteert alle andere uitnodigingen voor hetzelfde project. Een lid dat u later aan een ander team toevoegt, zit er meteen in, zonder iets te accepteren.
 
 ## Voordat u begint
@@ -75,6 +75,30 @@ Wie inlogt, of zich op een andere manier registreert, accepteert op een van twee
 | Al in een ander project | De openstaande uitnodiging bij de bel rechtsboven, die **Projectuitnodigingen** opent | **Accepteren**, of **Afwijzen** |
 
 Na het accepteren zit de persoon meteen in het project, met de machtigingen van het team en de meldingsinstellingen waarmee elk lid begint: zie [Waarmee u begint](/docs/notifications/index#waarmee-je-begint). Weigeren verwijdert de uitnodiging, dus later toetreden vraagt een nieuwe.
+
+## Mensen zonder uitnodiging toevoegen
+
+Op een zelfgehoste server die maar één organisatie gebruikt, kan een hoofdbeheerder iedereen meteen lid laten worden: wie aan een team wordt toegevoegd, zit er direct in, in elk project, zonder uitnodiging om te accepteren. Dit staat uit tot een hoofdbeheerder het aanzet, en OneUptime Cloud heeft het niet.
+
+:::steps
+### De aanmeldinstellingen openen
+
+Ga in het Admin Dashboard naar **Instellingen → Authenticatie**.
+
+### De instelling aanzetten
+
+Zet **Mensen zonder uitnodiging aan teams toevoegen** aan en klik op **Toevoegen zonder uitnodiging**. OneUptime vraagt u eerst [te bevestigen dat u het bent](/docs/introduction/your-account#bevestigen-dat-u-het-bent): geen enkele API-sleutel kan dit aanzetten.
+:::
+
+Vanaf dat moment geldt het voor iedereen die aan een team wordt toegevoegd, in het dashboard, via de API, met Terraform of door AI vragen:
+
+- **Ze zijn meteen lid.** Ze staan er als **Lid**, en een e-mail vertelt hun aan welk project ze zijn toegevoegd. Wie binnen een uur aan meerdere teams van een project wordt toegevoegd, krijgt één e-mail.
+- **Ze hebben nog geen account nodig.** OneUptime maakt er een aan voor het adres en mailt het de link om het af te ronden, ook als registreren uit staat. Alleen wie de e-mail van dat adres kan lezen, kan het account gebruiken.
+- **Al het andere blijft gelden.** U kunt mensen alleen toevoegen aan een team waarvan u zelf de machtigingen hebt, en een project dat SSO vereist, vraagt daar nog steeds om voordat het hen binnenlaat.
+- **Eerder verstuurde uitnodigingen blijven wachten.** De persoon accepteert ze zoals voorheen. Ze zijn ook geaccepteerd zodra u die persoon aan een ander team van het project toevoegt.
+
+> [!WARNING]
+> Laat dit uit als de server meer dan één organisatie host. Anders kan iedereen die mensen aan een team mag toevoegen, elk account op de server in zijn project halen zonder de eigenaar ervan te vragen. Het project ziet de naam en foto van die persoon, en zijn regels voor aanmelden, zoals verplichte SSO, gelden voor die persoon.
 
 ## Zien wie in het project zit
 

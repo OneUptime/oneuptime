@@ -55,7 +55,7 @@ flowchart TB
 | Critical worker | `app` का हिस्सा | `criticalWorker` (medium स्केल प्रोफ़ाइल और उससे ऊपर चालू) | ऑन-कॉल पेजिंग और एस्केलेशन, प्रोब के नतीजे, टेलीमेट्री मॉनिटर के मूल्यांकन और नई घटनाओं के फ़ॉलो-अप, अपने अलग पॉड में, ताकि टेलीमेट्री की बाढ़ उन्हें धीमा न कर सके। |
 | Telemetry writer | `app` का हिस्सा | `telemetryWriter` (डिफ़ॉल्ट रूप से बंद) | एक निश्चित आकार की परत जो ClickHouse में हर इन्सर्ट करती है, ताकि worker चाहे जितने स्केल हों, इन्सर्ट सीमा में रहें। |
 | प्रोब | `probe-1` | `probes` | मॉनिटर जाँचें चलाता है और नतीजे वापस भेजता है। हर साथ आने वाला प्रोब एक वैश्विक प्रोब है जिसे सभी प्रोजेक्ट उपयोग कर सकते हैं। |
-| Browser runner | `browser-runner` | `browserRunner` of each of `probes` | The browsers a probe runs its synthetic monitors in, beside the probe. Only that probe reaches it. |
+| Browser runner | `browser-runner` | `probes` में से हर एक का `browserRunner` | वे ब्राउज़र जिनमें प्रोब अपने सिंथेटिक मॉनिटर चलाता है, प्रोब के बगल में। केवल वही प्रोब उस तक पहुँचता है। |
 | ग्लोबल Runner | `global-runner` | `globalRunner` | एक [ग्लोबल Runner](/docs/runbooks/agents#ग्लोबल-runner): यह हर उस प्रोजेक्ट के JavaScript चरण चलाता है जो अपना कोई Runner नहीं चुनता, हर एक ऐसे सैंडबॉक्स में जो केवल इंटरनेट तक पहुँचता है, और हर उस कोड रिपॉजिटरी में OneUptime AI के कोड सुधार जो कोई Runner नहीं चुनती। इसके पास अपनी कुंजी होती है और सर्वर का और कुछ नहीं। Bash, SSH और kubectl चरण उन [Runners](/docs/runbooks/agents) पर चलते हैं जिन्हें आप वहाँ इंस्टॉल करते हैं जहाँ उन्हें चलना चाहिए। |
 | PostgreSQL | `postgres` | `postgresql`, या `postgresOperator.cnpg` | प्रोजेक्ट, मॉनिटर, घटनाएँ, उपयोगकर्ता और बाकी हर सेटिंग और स्थिति। बैकग्राउंड जॉब की क्यू। |
 | ClickHouse | `clickhouse` | `clickhouse`, या `clickhouseOperator.altinity` | लॉग, मेट्रिक्स, ट्रेस, अपवाद, प्रोफ़ाइल और मॉनिटर लॉग। |
@@ -187,11 +187,12 @@ Valkey बंद होने पर, पेज प्रक्रियाओ�
 | --- | --- | --- |
 | ईमेल (SMTP, या SendGrid का API) | सूचनाएँ और आमंत्रण | [SMTP](/docs/emails/smtp) |
 | Twilio | SMS और फ़ोन कॉल | [Twilio इंटीग्रेशन](/docs/self-hosted/twilio-integration) |
-| OneUptime का पुश रिले, या Expo | मोबाइल पुश सूचनाएँ | [पुश सूचनाएँ](/docs/self-hosted/push-notifications) |
+| OneUptime का पुश रिले, Expo, या बिना Google वाले फ़ोन का पुश सर्वर | मोबाइल पुश सूचनाएँ | [पुश सूचनाएँ](/docs/self-hosted/push-notifications) |
 | Slack और Microsoft Teams | वर्कस्पेस सूचनाएँ और कार्रवाइयाँ | [Slack इंटीग्रेशन](/docs/self-hosted/slack-integration) |
 | कोई LLM प्रदाता, जैसे OpenAI, Anthropic, Microsoft Foundry, या कोई मॉडल जिसे आप स्वयं चलाते हैं | OneUptime AI | [LLM प्रदाता](/docs/ai/llm-provider) |
 | `oneuptime.com` | Enterprise लाइसेंस को ऑनलाइन सक्रिय करना | [एंटरप्राइज़ संस्करण](/docs/self-hosted/enterprise) |
 | Let's Encrypt | वे प्रमाणपत्र जो OneUptime खुद मँगाता है: आपके इंस्टॉलेशन के पते के लिए `PROVISION_SSL=true` के साथ (Helm चार्ट में `ssl.provision`), और स्थिति पृष्ठों के अपने डोमेन के लिए | [स्थिति पृष्ठ प्रमाणपत्र](/docs/status-pages/branding-and-domains#ssl-प्रमाणपत्र) |
+| प्रमाणपत्र का जारीकर्ता, प्रमाणपत्र में दिए पते पर | यह पूछना कि क्या उसने किसी ऐसे `https` पते का प्रमाणपत्र रद्द कर दिया है जिसे आपका कोई मॉनिटर जाँचता है | [SSL प्रमाणपत्र मॉनिटर](/docs/monitor/ssl-certificate-monitor) |
 | ClamAV के सिग्नेचर अपडेट, `database.clamav.net` से | लोगों की भेजी फ़ाइलों का मैलवेयर स्कैन, जब आप OneUptime के साथ आने वाला ClamAV चालू करते हैं | [मैलवेयर स्कैन](/docs/forms/sharing-and-security#मैलवेयर-स्कैन) |
 | आपका सेट किया हार्टबीट URL, जैसे OneUptime Cloud पर किसी आने वाले अनुरोध मॉनिटर का | OneUptime के बाहर किसी को बताना कि कब वह, उसके डेटाबेस या उसके वर्कर रुक जाते हैं | [OneUptime पर बाहर से नज़र रखें](/docs/installation/docker-compose#oneuptime-पर-बाहर-से-नज़र-रखें) |
 

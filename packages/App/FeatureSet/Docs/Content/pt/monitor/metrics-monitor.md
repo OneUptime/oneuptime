@@ -154,8 +154,8 @@ Um novo monitor de métricas criado pela API ou pelo Terraform tem só os crité
 
 | Critério | Condição | Efeito |
 | --- | --- | --- |
-| Check if … is offline | **Igual a** `0` | Coloca o monitor offline e declara um incidente, resolvido automaticamente |
-| Check if … is online | **Maior que** `0` | Coloca o monitor online |
+| Verificar se … está offline | **Igual a** `0` | Coloca o monitor offline e declara um incidente, resolvido automaticamente |
+| Verificar se … está online | **Maior que** `0` | Coloca o monitor online |
 
 > [!NOTE]
 > O critério offline dispara com um valor informado de 0, não com o silêncio. Para receber um alerta quando uma métrica para de chegar, defina o **Se não houver dados** dela como **Gatilho**.
@@ -247,7 +247,7 @@ Em **Métrica a observar**, clique em **PromQL**. **Construtor de consultas** vo
 
 ### Escrever a expressão
 
-Digite-a, por exemplo `sum by (job) (rate(http_requests_total{status=~"5.."}[5m]))`, ou comece por **Adicionar um nome de métrica**. O gráfico abaixo desenha cada série na janela de tempo e diz o que há de errado com uma expressão que não roda.
+Digite-a, por exemplo `sum by (job) (rate(http_requests_total{status=~"5.."}[5m]))`, ou comece por **Adicionar um nome de métrica**. O gráfico abaixo desenha cada série na janela de tempo e diz o que há de errado com uma expressão que não roda e [por que uma não encontra nada](/docs/telemetry/promql#quando-uma-consulta-não-encontra-nada).
 
 ### Definir a regra
 

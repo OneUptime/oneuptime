@@ -190,7 +190,7 @@ Esta configuración recibe registros por el protocolo forward de Fluentd en el p
 
 Con `bind 0.0.0.0` y sin sección `<security>`, cualquiera que llegue al puerto `24224` puede enviar logs a OneUptime con tu clave de ingesta. Para recibir registros de Fluentd o Fluent Bit en otros hosts, escucha en todas las direcciones, pide a cada emisor una clave compartida y usa TLS. Sustituye la sección `<source>` del ejemplo completo por:
 
-```text title="fluentd.conf on this host"
+```text title="fluentd.conf en este host"
 <source>
   @type forward
   port 24224
@@ -208,7 +208,7 @@ Con `bind 0.0.0.0` y sin sección `<security>`, cualquiera que llegue al puerto 
 
 `cert_path` y `private_key_path` son un certificado para el nombre de este host, aquí `fluentd.example.com`, y su clave, que el usuario de Fluentd debe poder leer. Fluentd avisa cuando la clave no tiene frase de contraseña; `private_key_passphrase` la establece. Sustituye `YOUR_SHARED_KEY` por un secreto largo y aleatorio, como uno de `openssl rand -base64 32`, y da el mismo a cada emisor:
 
-```text title="fluentd.conf on each sender"
+```text title="fluentd.conf en cada emisor"
 <match **>
   @type forward
   transport tls

@@ -1235,6 +1235,8 @@ impl PgOnCallStore {
                              AND t."createdAt" >= now() - interval '30 days'
                              AND t."status" IN ('Sent', 'Error', 'Not Answered', 'Acknowledged',
                                                 'Passed On', 'Success')
+                             -- One message told of all that were held.
+                             AND NOT starts_with(COALESCE(t."statusMessage", ''), 'SMS held, ')
                        ) sent
                        WHERE sent.place <= $3
                        ORDER BY sent.method_id, sent.place"#

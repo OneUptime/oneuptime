@@ -47,7 +47,7 @@ Hver SMS og hvert opkald er én `POST`-anmodning med en JSON-body og disse heade
 | `X-OneUptime-Signature` | `sha256=` efterfulgt af HMAC-SHA256 af bodyen i hex, med signeringshemmeligheden som nøgle |
 | `User-Agent` | `OneUptime-CallAndSmsGateway/1.0` |
 
-```json title="An on-call page by SMS"
+```json title="Et vagttilkald på SMS"
 {
   "version": 1,
   "event": "sms",
@@ -89,7 +89,7 @@ Et opkald beskrives i stedet for at blive skrevet som et manuskript: `message` e
 
 Et opkald til en, der bruger OneUptime på et andet sprog, har sine ord med to gange: på engelsk i `message`, som alle opkald har, og på personens sprog i `inLanguage`. Din gateway vælger stemmen, så OneUptime kan ikke vide, hvilke sprog den taler. Når din gateway har en stemme på `inLanguage.language`, så lad den stemme sige `inLanguage.message`. Når den ingen har, så sig `message` på engelsk i stedet. Giv aldrig ét sprogs ord til et andet sprogs stemme: de ville ikke blive forstået. En gateway, der kun læser `message`, virker fortsat som før og taler engelsk.
 
-```json title="A call to someone who reads German"
+```json title="Et opkald til en, der læser tysk"
 {
   "event": "call",
   "message": "This is a call from OneUptime. Your verification code is 4  8  2  9  1  3. …",
@@ -126,7 +126,7 @@ function isFromOneUptime(rawBody, signatureHeader, secret) {
 
 Når personen svarer under et opkald eller med et svar, sender din gateway en `POST`-anmodning til det tilsvarende link i `actions`. Linkene fungerer som en brugerdefineret kanals links: De kræver ingen API-nøgle, hvert link bærer et token, der kun gælder netop det tilkald og er gyldigt i 7 dage, og handlingen registreres som udført af den person, der blev tilkaldt. Se [Reager på et tilkald](/docs/self-hosted/custom-notification-channels#reager-på-et-tilkald) for hver handling og svaret.
 
-```bash title="Acknowledge a page"
+```bash title="Bekræft et tilkald"
 curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page/5f2c…/acknowledge?token=…"
 ```
 

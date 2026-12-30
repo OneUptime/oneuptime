@@ -390,15 +390,15 @@ describe("the status page footer", () => {
 });
 
 describe("the public dashboard footer", () => {
-  // "Powered by" and the name sit side by side, a margin apart.
+  /*
+   * One sentence, which each language orders its own way (#22102): glued
+   * from two pieces a margin apart, it read "Powered byOneUptime" out loud
+   * and "OneUptime Powered by" on a page read right to left.
+   */
   const expectPoweredBy: (name: string) => void = (name: string): void => {
-    const footer: HTMLElement = screen.getByTestId(
-      "public-dashboard-powered-by",
+    expect(screen.getByTestId("public-dashboard-powered-by").textContent).toBe(
+      `Powered by ${name}`,
     );
-
-    expect(footer.textContent).toBe(`Powered by${name}`);
-    expect(screen.getByText("Powered by")).toBeInTheDocument();
-    expect(screen.getByText(name)).toHaveClass("ml-1");
   };
 
   test("says Powered by OneUptime, linking to oneuptime.com, by default", () => {

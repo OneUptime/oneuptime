@@ -307,7 +307,7 @@
         ]
       },
       "billingAccessControl": null,
-      "description": "Whether the person has joined: false while their invitation waits, true once they accept it. Someone in the project already joins at once.",
+      "description": "Whether the person has joined: false while their invitation waits, true once they accept it. Someone in the project already joins at once, and so does everyone on a server whose master admin has people added without an invitation.",
       "title": "Has Accepted Invitation",
       "defaultOnCreate": true,
       "documentedDefault": "false"

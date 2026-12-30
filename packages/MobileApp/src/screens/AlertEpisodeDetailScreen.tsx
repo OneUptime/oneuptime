@@ -52,6 +52,7 @@ import Banner from "../components/Banner";
 import { rgbToHex } from "../utils/color";
 import { formatDateTime } from "../utils/date";
 import { getFriendlyErrorMessage } from "../utils/error";
+import { alertError } from "../utils/errorAlert";
 import { toPlainText } from "../utils/text";
 import { openRecordInWeb, shareRecord } from "../utils/webRecordLink";
 import {
@@ -303,10 +304,10 @@ export default function AlertEpisodeDetailScreen({
             tone: "warning",
           });
         }
-      } catch {
+      } catch (err: unknown) {
         queryClient.setQueryData(queryKey, previousData);
         await errorFeedback();
-        Alert.alert("Error", `Failed to change state to ${stateName}.`);
+        alertError(`Could not change the state to ${stateName}`, err);
       } finally {
         setChangingState(false);
         setBusyActionKey(null);
@@ -433,11 +434,11 @@ export default function AlertEpisodeDetailScreen({
           });
         }
         setNoteModalVisible(false);
-      } catch {
+      } catch (err: unknown) {
         await errorFeedback();
-        Alert.alert(
-          "Error",
-          editingNote ? "Failed to update note." : "Failed to add note.",
+        alertError(
+          editingNote ? "Could not save the note" : "Could not add the note",
+          err,
         );
       } finally {
         setSubmittingNote(false);

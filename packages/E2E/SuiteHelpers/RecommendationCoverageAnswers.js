@@ -1,6 +1,6 @@
 /*
- * WHICH RECOMMENDED MONITORS A RESOURCE HAS ALREADY, AS AN OFFLINE
- * FIXTURE'S SERVER ANSWERS IT (#11074).
+ * WHICH RECOMMENDED MONITORS A RESOURCE HAS ALREADY, AND WHICH WERE
+ * DISMISSED, AS AN OFFLINE FIXTURE'S SERVER ANSWERS IT (#11074, #22148).
  *
  * A resource's alerts card, a resource part's alerts card
  * (Components/ResourcePart/ResourcePartAlertCoverage), a Recommendations tab
@@ -16,9 +16,13 @@
  * it cannot read (readCoverageQuestions: a BadDataException, 400), saying
  * why, as the server's error handler writes them.
  *
- * A fixture answers the route with answerRecommendationCoverage, beside the
- * other routes it models, handing it the monitors its project holds and
- * whether its reader may read them:
+ * Each of them asks, in the same breath, what was dismissed on the resource
+ * (POST /recommendation-dismissal/read, RecommendationDismissalUtil), which
+ * whoever opens the resource may read.
+ *
+ * A fixture answers both routes with answerRecommendationCoverage, beside
+ * the other routes it models, handing it the monitors its project holds and
+ * whether its reader may read them, and what was dismissed, when anything:
  *
  *   const coverage = answerRecommendationCoverage({
  *     method,
@@ -26,6 +30,7 @@
  *     body,
  *     monitors: store.Monitor,
  *     mayReadMonitors: ALERTS !== "denied",
+ *     dismissals,
  *   });
  *   if (coverage) {
  *     return coverage;
@@ -44,16 +49,59 @@ import MonitorRecommendationCreateUtil from "Common/Types/Monitor/Recommendation
 // The route, under the monitors' own (/monitor), as MonitorAPI serves it.
 const COVERAGE_ROUTE = `/monitor${MONITOR_RECOMMENDATION_COVERAGE_PATH}`;
 
+// What was dismissed, under the dismissals' own.
+const DISMISSALS_ROUTE = "/recommendation-dismissal/read";
+
 // MonitorAPI's refusal of a role that may not read monitors.
 export const RECOMMENDATION_COVERAGE_REFUSAL =
   "You do not have permission to read this project's monitors.";
 
-// Whether <method> <url> - a URL, or text, absolute or a path - is the route.
-export function isRecommendationCoverageRequest(method, url) {
+// Whether <method> <url> - a URL, or text, absolute or a path - posts to `route`.
+function isPostTo(route, method, url) {
   const pathname = new URL(String(url), "http://fixture.invalid").pathname;
   return (
     String(method).toUpperCase() === "POST" &&
-    pathname.replace(/^\/api(?=\/)/, "") === COVERAGE_ROUTE
+    pathname.replace(/^\/api(?=\/)/, "") === route
+  );
+}
+
+export function isRecommendationCoverageRequest(method, url) {
+  return isPostTo(COVERAGE_ROUTE, method, url);
+}
+
+/*
+ * The answer to <method> <url> with <body>, or null when it does not ask
+ * what was dismissed: those of `dismissals` (plain records) that are about
+ * the resources asked about, as the server words them; none, for a fixture
+ * whose project dismissed nothing.
+ */
+export function answerRecommendationDismissals(data) {
+  if (!isPostTo(DISMISSALS_ROUTE, data.method, data.url)) {
+    return null;
+  }
+
+  const asked = data.body || {};
+  return new HTTPResponse(
+    200,
+    {
+      dismissals: (data.dismissals || [])
+        .filter((dismissal) => {
+          return (
+            dismissal.recommendationType === asked.recommendationType &&
+            dismissal.resourceType === asked.resourceType &&
+            (asked.resourceIds || []).includes(String(dismissal.resourceId))
+          );
+        })
+        .map((dismissal) => {
+          return {
+            _id: dismissal._id,
+            recommendationId: dismissal.recommendationId,
+            resourceId: dismissal.resourceId,
+            dismissalReason: dismissal.dismissalReason,
+          };
+        }),
+    },
+    {},
   );
 }
 
@@ -74,16 +122,17 @@ function stepsOf(monitor) {
 }
 
 /*
- * The answer to <method> <url> with <body>, or null when it is not the
+ * The answer to <method> <url> with <body>, or null when it is neither
  * route: { covered: { <question's key>: <monitor id> } }, from `monitors`
  * (the project's, plain records or models, each with its `_id`, `name`,
  * `monitorType` and `monitorSteps`), read by type and by name, as the server
  * reads them - or the server's refusal, when `mayReadMonitors` is false or
- * the questions are not ones it reads.
+ * the questions are not ones it reads. What was dismissed is answered from
+ * `dismissals` (answerRecommendationDismissals).
  */
 export function answerRecommendationCoverage(data) {
   if (!isRecommendationCoverageRequest(data.method, data.url)) {
-    return null;
+    return answerRecommendationDismissals(data);
   }
 
   if (data.mayReadMonitors === false) {

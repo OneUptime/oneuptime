@@ -131,6 +131,8 @@ Jeder Balken ist ein Tag. Zeigen Sie auf einen Balken oder klicken Sie ihn an (a
 
 Jeder Balken ist ein Tag in der eigenen Zeitzone des Lesers, derselben, in der die Seite alle anderen Zeiten anzeigt, sodass der letzte Balken sein heutiger Tag ist. Der Balken einer Monitor-Gruppe zeigt, wie lange die Gruppe selbst an diesem Tag in jedem Status war: In jedem Moment hat die Gruppe den schlechtesten Status ihrer Monitore, sodass sich die Status eines Tages zu der Zeit addieren, in der mindestens einer ihrer Monitore geprüft wurde, und nie zu mehr als dem Tag.
 
+**Servicezeiten.** Die Verfügbarkeit wird rund um die Uhr gemessen, sofern Sie der Seite keine Servicezeiten geben, etwa Montag bis Samstag von 08:00 bis 20:00, unter **Weitere Einstellungen** → **Servicezeiten** auf derselben Seite **Einstellungen**. Jeder Prozentsatz und jeder Balken gilt dann nur für diese Zeiten, und eine Zeile über den Ressourcen sagt den Besuchern, welche das sind. Jeder Balken ist ein Tag in der Zeitzone der Servicezeiten, für jeden Besucher derselbe. Ein Tag ohne sie, etwa ein geschlossener Sonntag oder ein Feiertag, hat einen grauen Balken mit dem Text **Außerhalb der Servicezeiten**: weder verfügbar noch ausgefallen, und seine Vorfälle stehen weiterhin da. Prüfungen, Vorfälle, Warnungen und Benachrichtigungen an Abonnenten laufen rund um die Uhr weiter. SLOs haben eigene [Servicezeiten](/docs/slo/introduction#servicezeiten).
+
 ## Gruppen
 
 Die meisten Gruppen brauchen nur einen Namen.

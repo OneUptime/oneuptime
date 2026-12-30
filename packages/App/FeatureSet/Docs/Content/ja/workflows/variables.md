@@ -225,7 +225,7 @@ JSON の欄 — レコードのコンポーネントの **データ (JSON オブ
 
 たとえば次の **メッセージのテキスト** は、Webhook が送ってきた各アラートを一覧にします。
 
-```text title="Message Text"
+```text title="メッセージのテキスト"
 {{#each local.components.ci-webhook.returnValues.request-body.alerts}}
 - {{@index}}: {{name}} is {{status}}
 {{/each}}
@@ -269,7 +269,7 @@ PagerDuty を呼び出すワークフロー:
 
 `ApiKey` ヘッダーを付けて `PUT /api/workflow-variable/<variable-id>` を送り、変更したいフィールドを — ここでつまずく人が多いのですが — **`data` オブジェクトで包んで** 送ります。
 
-```json title="Request Body"
+```json title="リクエストボディ"
 {
   "data": {
     "content": "{{local.components.get-token.returnValues.response-body.access_token}}"

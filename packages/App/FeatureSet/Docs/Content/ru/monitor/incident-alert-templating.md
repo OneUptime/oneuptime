@@ -55,13 +55,13 @@ flowchart TB
 
 Заполнитель — это имя переменной в двойных фигурных скобках. При создании инцидента OneUptime заменяет его значением переменной, а текст вокруг оставляет таким, как вы его написали.
 
-```text title="Title template"
+```text title="Шаблон заголовка"
 {{monitorName}} returned {{responseStatusCode}} in {{responseTimeInMs}} ms
 ```
 
 Если монитор называется `Checkout API`, код статуса ответа — `502`, а ответ занял `842` миллисекунды, инцидент получит заголовок:
 
-```text title="Title as created"
+```text title="Получившийся заголовок"
 Checkout API returned 502 in 842 ms
 ```
 
@@ -103,7 +103,7 @@ Checkout API returned 502 in 842 ms
 
 `{{#each path}}` повторяет текст до `{{/each}}` по одному разу для каждого элемента списка по пути `path`:
 
-```text title="Loop syntax"
+```text title="Синтаксис цикла"
 {{#each arrayPath}}
   ...text with {{field}} placeholders for each item...
 {{/each}}
@@ -119,7 +119,7 @@ Checkout API returned 502 in 842 ms
 
 Например, [монитор входящих запросов](/docs/monitor/incoming-request-monitor), который получает это уведомление об оповещениях:
 
-```json title="Request body"
+```json title="Тело запроса"
 {
   "receiver": "payments",
   "alerts": [
@@ -131,7 +131,7 @@ Checkout API returned 502 in 842 ms
 
 и имеет такой шаблон описания:
 
-```text title="Description template"
+```text title="Шаблон описания"
 Alerts for {{requestBody.receiver}}:
 {{#each requestBody.alerts}}
 - {{@index}}: {{labels.alertname}} ({{status}})
@@ -140,7 +140,7 @@ Alerts for {{requestBody.receiver}}:
 
 создаёт инцидент с описанием, показанным ниже. Каждый элемент сохраняет переводы строк вокруг себя, поэтому элементы разделяет пустая строка, а описание всё равно показывает один список:
 
-```text title="Description as created"
+```text title="Получившееся описание"
 Alerts for payments:
 
 - 0: HighLatency (firing)
@@ -355,7 +355,7 @@ Alerts for payments:
 
 Каждая запись `screenshots` — это снимок экрана, сделанный скриптом, под именем, которое ему дал скрипт (`screenshots["login-page"] = await page.screenshot()`), в виде текста base64. Чтобы показать его в описании или заметках об исправлении инцидента или оповещения, оберните его в изображение:
 
-```text title="Description template"
+```text title="Шаблон описания"
 {{syntheticResponses[0].scriptError}}
 
 ![Login page](data:image/png;base64,{{syntheticResponses[0].screenshots.login-page}})
@@ -373,7 +373,7 @@ Alerts for payments:
 
 Чтобы показать снимок экрана каждого проваленного запуска, поместите изображение в цикл. Здесь скрипт сохраняет каждый снимок как `screenshots["failure"]`:
 
-```text title="Description template"
+```text title="Шаблон описания"
 ### What the page looked like
 {{#each syntheticResponses}}
 **{{browserType}} / {{screenSizeType}}**: {{scriptError}}
@@ -495,11 +495,11 @@ Alerts for payments:
 
 ### Медленный API
 
-```text title="Title"
+```text title="Заголовок"
 {{monitorName}} is slow: {{responseTimeInMs}} ms
 ```
 
-```text title="Description"
+```text title="Описание"
 ### API error
 Status: **{{responseStatusCode}}**
 Latency: **{{responseTimeInMs}} ms**
@@ -508,13 +508,13 @@ Message: `{{responseBody.error.message}}`
 
 ### Сертификат, срок которого скоро истечёт
 
-```text title="Title"
+```text title="Заголовок"
 Certificate for {{commonName}} expires {{expiresAt}}
 ```
 
 ### Сервер, у которого заканчивается место
 
-```text title="Description"
+```text title="Описание"
 ### {{hostname}}
 CPU: **{{cpuUsagePercent}}%**
 Memory: **{{memoryUsagePercent}}%**
@@ -532,7 +532,7 @@ Memory: **{{memoryUsagePercent}}%**
 
 ### Неудачная проверка Ping, IP или порта
 
-```text title="Description"
+```text title="Описание"
 {{monitorName}} could not be reached: {{failureCause}}
 Timed out: {{isTimeout}}
 Response time: {{responseTimeInMs}} ms
@@ -540,7 +540,7 @@ Response time: {{responseTimeInMs}} ms
 
 ### Каждый запуск синтетического монитора
 
-```text title="Description"
+```text title="Описание"
 ### Synthetic monitor results
 {{#each syntheticResponses}}
 - **{{browserType}} / {{screenSizeType}}**: {{result}} in {{executionTimeInMs}} ms
@@ -551,7 +551,7 @@ Response time: {{responseTimeInMs}} ms
 
 ### Проверка пользовательским кодом
 
-```text title="Description"
+```text title="Описание"
 The script ran for {{executionTimeInMs}} ms and returned {{result}}.
 Last log line: {{logMessages[last]}}
 ```
@@ -560,11 +560,11 @@ Last log line: {{logMessages[last]}}
 
 Здесь предполагается, что у устройства есть учётные данные SNMP: на устройстве только с ping всё, кроме `{{isOnline}}`, остаётся таким, как написано.
 
-```text title="Title"
+```text title="Заголовок"
 {{sysName}}: {{interfacesDown}} interfaces down
 ```
 
-```text title="Description"
+```text title="Описание"
 ### {{sysName}} ({{sysLocation}})
 Online: {{isOnline}}
 SNMP walk: {{responseTimeInMs}} ms
@@ -576,11 +576,11 @@ SNMP walk: {{responseTimeInMs}} ms
 
 ### Исключения в сервисе
 
-```text title="Title"
+```text title="Заголовок"
 {{exceptions[0].type}} in {{exceptions[0].serviceName}}: {{exceptions[0].message}}
 ```
 
-```text title="Description"
+```text title="Описание"
 {{exceptionCount}} exceptions in the window. The most frequent:
 {{#each exceptions}}
 - {{type}} in {{serviceName}} ({{environment}}), {{occurrenceCount}} times: {{message}} [Open in OneUptime]({{url}})
@@ -589,11 +589,11 @@ SNMP walk: {{responseTimeInMs}} ms
 
 ### Оповещения Alertmanager или Grafana
 
-```text title="Title"
+```text title="Заголовок"
 [{{requestBody.status}}] {{requestBody.receiver}}
 ```
 
-```text title="Description"
+```text title="Описание"
 ### Alerts from {{requestBody.receiver}}
 {{#each requestBody.alerts}}
 **Alert {{@index}}**: {{labels.alertname}}

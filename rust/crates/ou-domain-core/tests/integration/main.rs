@@ -2,6 +2,7 @@
 
 mod a4_w2_domain_pg;
 mod account_emails_pg;
+mod added_without_invitation_pg;
 mod admin_notification_methods_pg;
 mod ai_agent_reset_pg;
 mod ai_insights_of_a_resource_pg;

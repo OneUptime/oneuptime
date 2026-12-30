@@ -143,8 +143,8 @@ De melding luidt bijvoorbeeld "This Bash step has no Runner. Bash steps run on a
 De melding begint met "This step names variables it cannot use, so it was not run:" en zegt per variabele wat er mis is en waar u het oplost: er is geen variabele met die naam, het geheim heeft geen waarde, of de Runner van de stap mag het niet gebruiken. Maak de variabele aan of verbeter haar naam in de stap, of laat de Runner het geheim gebruiken, en voer het runbook dan opnieuw uit. Zie [Runbook-variabelen](/docs/runbooks/variables).
 :::
 
-:::details Een stap is mislukt omdat geen runbook-agent hem oppakte
-De melding luidt "No runbook agent picked up this step before the wait window expired." De Runner van de stap pakte de taak niet op binnen zijn claim timeout. Controleer onder **Runbooks → Runbook-agenten** of de Runner **Verbonden** is en of **Voert Runbooks uit** aan staat. Zie [Runbook-agenten](/docs/runbooks/agents#problemen-oplossen). Een stap op een globale Runner meldt in plaats daarvan "No global Runner picked up this step before the wait window expired.": voer het runbook opnieuw uit, verhoog de claim timeout van de stap, of kies een van uw eigen Runners.
+:::details Een stap is mislukt omdat geen Runner hem oppakte
+De melding luidt "No Runner picked up this step before the wait window expired." De Runner van de stap pakte de taak niet op binnen zijn claim timeout. Controleer onder **Runbooks → Runners** of de Runner **Verbonden** is en of **Voert Runbooks uit** aan staat. Zie [Runners](/docs/runbooks/agents#problemen-oplossen). Een stap op een globale Runner meldt in plaats daarvan "No global Runner picked up this step before the wait window expired.": voer het runbook opnieuw uit, verhoog de claim timeout van de stap, of kies een van uw eigen Runners.
 :::
 
 :::details De uitvoering wacht al uren
@@ -160,5 +160,5 @@ De OneUptime Worker die de stap uitvoerde, is herstart of reageerde niet meer, e
 :::cards
 - [Een runbook schrijven](/docs/runbooks/authoring): Manual-stappen en goedkeuringen toevoegen waar een persoon moet beslissen.
 - [Runbook-regels](/docs/runbooks/rules): Uitvoeringen automatisch starten bij nieuwe incidenten.
-- [Runbook-agenten](/docs/runbooks/agents): De Runners online houden die uw stappen nodig hebben.
+- [Runners](/docs/runbooks/agents): De Runners online houden die uw stappen nodig hebben.
 :::

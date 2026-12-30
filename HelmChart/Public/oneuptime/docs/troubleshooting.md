@@ -66,6 +66,17 @@ may change. So it leaves out what needs those (the databases, how full their
 volumes are, the logs), which OneUptime checks itself, and no finding it
 reports quotes what a container wrote.
 
+A run that could not do its work ends as `Failed`, and its log says why. When
+the doctor could not ask Kubernetes about OneUptime's pods, it checked nothing,
+and OneUptime Health lists that under "Seen from the cluster" as something to
+fix: its pod needs a way to the Kubernetes API server, which a NetworkPolicy or
+a service mesh may block, and its ServiceAccount, Role and RoleBinding, which
+`helm upgrade` puts back. When OneUptime did not answer, nobody could be told,
+so only the Job shows it. While OneUptime is being installed or upgraded, a run
+that finds it not ready yet ends without an error, and the next run checks
+again; an upgrade that stands still for ten minutes is a failure once more. A
+failed Job goes by itself a day later.
+
 ```yaml
 doctor:
   schedule:

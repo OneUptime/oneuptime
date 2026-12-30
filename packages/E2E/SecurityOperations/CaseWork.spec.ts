@@ -10,6 +10,7 @@ import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 import { withUnit } from "../SuiteHelpers/NoBreakSpaces";
 import { boxesInOneFrame } from "../SuiteHelpers/Frames";
+import { sideMenuEntry } from "../SuiteHelpers/SideMenuEntry";
 
 /*
  * A security case's response targets, tasks and evidence on the Security
@@ -216,7 +217,7 @@ function sideMenu(page: Page): Locator {
 }
 
 function menuEntry(page: Page, title: string): Locator {
-  return sideMenu(page).getByRole("link", { name: title, exact: true });
+  return sideMenuEntry(sideMenu(page), title);
 }
 
 // The entries of the menu marked as the page you are on.

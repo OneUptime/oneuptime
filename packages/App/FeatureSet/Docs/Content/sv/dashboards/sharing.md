@@ -55,6 +55,7 @@ En offentlig instrumentpanel:
 - Låter besökare [sortera dess listor och tabeller](/docs/dashboards/widgets#sortera-listor-och-tabeller) genom att klicka på en kolumnrubrik, så som ditt team gör. Varje besökares webbläsare kommer ihåg deras egen sortering, och OneUptime sorterar själv hela listan, alltid bara efter en av widgetens egna kolumner.
 - Använder varumärket som du anger på instrumentpanelens sida **Varumärke**: sidtitel, beskrivning, logotyp, tema, favicon.
 - Låter varje besökare växla mellan den ljusa och den mörka instrumentpanelen med en sol- eller månknapp i dess verktygsfält; [Tema](#tema) förklarar hur.
+- Talar varje besökares språk: webbläsarens, eller det som besökaren väljer med jordglobsknappen i dess verktygsfält och som webbläsaren kommer ihåg. Från 19.1.0 talar även widgetarna det, med sina datum och tal. Det som du själv har skrivit, som titlar, texter och egna enheter, visas som du skrev det.
 
 Behandla delning av en instrumentpanel som publicering av en webbsida. Varje widget på den blir läsbar för alla med länken. Titta på vad som finns på arbetsytan innan du delar den.
 

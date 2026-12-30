@@ -186,7 +186,7 @@ describe("A submit that fails", () => {
     /*
      * This is the regression. `onSubmit` used to be followed immediately by a
      * clear, so by the time the POST came back with an error the responder was
-     * looking at a "Failed to add note" alert over an empty box, with nothing
+     * looking at a "Could not add the note" alert over an empty box, with nothing
      * to retry from and no copy of what they had typed anywhere.
      */
     const onSubmit: jest.Mock = jest.fn();
