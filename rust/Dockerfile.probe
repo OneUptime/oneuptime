@@ -4,9 +4,14 @@
 # programs that the probe starts, ping, fping, traceroute and tcpdump, and no
 # shell, package manager or other program. Runs as numeric nonroot 65532:65532
 # for Kubernetes Pod Security `restricted` (`runAsNonRoot: true`).
+#
+# The probe and fping are compiled on Debian 12, though they run on Debian 13's
+# distroless: IronBank/Probe puts the same files on Debian 12, whose glibc is
+# older.
 ARG RUST_IMAGE=mirror.gcr.io/library/rust:1.100-bookworm
-ARG DEBIAN_IMAGE=mirror.gcr.io/library/debian:bookworm-slim
-ARG DISTROLESS_IMAGE=gcr.io/distroless/cc-debian12:nonroot
+# The Debian that distroless is made of, for the programs.
+ARG DEBIAN_IMAGE=mirror.gcr.io/library/debian:trixie-slim
+ARG DISTROLESS_IMAGE=gcr.io/distroless/cc-debian13:nonroot
 
 FROM ${RUST_IMAGE} AS builder
 WORKDIR /src
@@ -87,7 +92,7 @@ RUN set -eu; \
     mkdir -p "$records"; \
     apt-get update -qq; \
     cd /tmp; \
-    for record in /distroless/lib*.md5sums /distroless/gcc-*.md5sums; do \
+    for record in /distroless/*lib*.md5sums /distroless/gcc-*.md5sums; do \
       package="$(basename "$record" .md5sums)"; \
       has="$(sed -n 's/^Version: //p' "/distroless/$package")"; \
       newest="$(apt-cache show --no-all-versions "$package" | sed -n 's/^Version: //p')"; \
@@ -99,19 +104,20 @@ RUN set -eu; \
     done; \
     rm -rf /var/lib/apt/lists/*
 # The programs, each with the libraries it loads (Kerberos opens spake.so
-# itself) that are not distroless's. Their packages' records go to where
-# distroless keeps its own, with the files that each has in the image, so that
-# a scanner knows what is in it, and their licences go along. tcpdump has a
-# user of its own, which it changes to when root starts it.
+# itself) that are not distroless's. They go into /usr/lib: distroless has /lib
+# as a link to it, and a COPY of a directory onto a link fails. Their packages'
+# records go to where distroless keeps its own, with the files that each has in
+# the image, so that a scanner knows what is in it, and their licences go along.
+# tcpdump has a user of its own, which it changes to when root starts it.
 RUN set -eu; \
     libraries="/usr/lib/$(uname -m)-linux-gnu"; \
     records=/programs/var/lib/dpkg/status.d; \
     for program in /usr/bin/ping /usr/bin/traceroute /usr/bin/tcpdump \
         "$libraries/libgssapi_krb5.so.2" "$libraries/krb5/plugins/preauth/spake.so"; do \
       for file in "$program" $(ldd "$program" | awk '$3 ~ /^\// { print $3 }'); do \
-        real="$(readlink -f "$file")"; \
-        package="$(dpkg -S "$real" 2>/dev/null || dpkg -S "${real#/usr}")"; \
+        package="$(dpkg -S "$(readlink -f "$file")")"; \
         package="${package%%:*}"; \
+        file="$(realpath "$(dirname "$file")")/$(basename "$file")"; \
         if [ -e "/distroless/$package" ] || [ -e "/programs$file" ]; then continue; fi; \
         mkdir -p "/programs$(dirname "$file")" "/programs/usr/share/doc/$package"; \
         cp -L --preserve=xattr "$file" "/programs$file"; \

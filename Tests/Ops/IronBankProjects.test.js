@@ -11,6 +11,7 @@
  *   - the folders, PinRelease.js's PROJECTS and the Iron Bank Preflight
  *     workflow's matrix name the same projects, the same release images, and
  *     the same two that run as root;
+ *   - the programs it copies are compiled on the Debian of its base image;
  *   - its files are in git; its base image is the one its manifest's args
  *     name; it pins one release everywhere, as PinRelease.js moves it, and the
  *     Helm values (IronBank/values.yaml) run that release under the name Iron
@@ -195,6 +196,28 @@ describe("the Iron Bank projects", () => {
       }),
     );
   });
+
+  // A program does not start with an older glibc than the one it was compiled
+  // with. A release's own base image may well be a newer Debian: the App's and
+  // the probe's are.
+  test.each(RUST_PROJECTS)(
+    "%s's release compiles its programs on the Debian of Iron Bank's base image",
+    (name) => {
+      const debian = { "12-slim": "bookworm", "13-slim": "trixie" }[
+        projects[name].manifest.args.BASE_TAG
+      ];
+      const compiledOn = [
+        ...read(`rust/Dockerfile.${name.toLowerCase()}`).matchAll(
+          /^ARG (RUST_IMAGE|POSTGRES_TOOLS_IMAGE)=\S+-(\w+)$/gm,
+        ),
+      ].map((match) => {
+        return match[2];
+      });
+
+      expect(compiledOn.length).toBeGreaterThan(0);
+      expect(new Set(compiledOn)).toEqual(new Set([debian]));
+    },
+  );
 });
 
 describe.each(NAMES)("IronBank/%s follows Iron Bank's rules", (name) => {

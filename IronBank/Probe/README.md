@@ -27,8 +27,9 @@ The Dockerfile copies these out of the release's image, which
 - Data Security's names-and-addresses model, `/usr/src/DataSecurityModel`;
 - the CA certificates the release trusts, `/usr/local/share/ca-certificates`.
 
-These go onto Iron Bank's Debian 12 image, the Debian the release is built on.
-The Dockerfile then installs the Debian packages with what the release starts and loads:
+These go onto Iron Bank's Debian 12 image. The release compiles the probe and
+`fping` on Debian 12, so they run unchanged. The Dockerfile then installs the
+Debian packages with what the release starts and loads:
 - `iputils-ping` and `traceroute`, for the network checks;
 - `tcpdump`, for the packet captures started from the dashboard;
 - `libgssapi-krb5-2`, which SQL Server monitors use to sign in with Windows

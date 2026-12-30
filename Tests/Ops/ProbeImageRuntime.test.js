@@ -1215,7 +1215,7 @@ describeRuntime("the probe image, what is in it", () => {
         "libcap2",
         "libgssapi-krb5-2",
         "libkrb5-3",
-        "libssl3",
+        "libssl3t64",
         "tcpdump",
         "traceroute",
       ]),
