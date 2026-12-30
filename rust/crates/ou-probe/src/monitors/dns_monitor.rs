@@ -769,7 +769,7 @@ mod tests {
     async fn an_error_answer_is_final_and_a_silent_or_closed_server_hands_over() -> TestResult {
         let failing = FakeDns::start(|query| Some(dns_reply(query, 2, &[]))).await?;
         let silent = FakeDns::start(|_| None).await?;
-        let closed = std::net::UdpSocket::bind("127.0.0.1:0")?.local_addr()?;
+        let closed = ou_runtime::testing::address_of_its_own()?;
         let answering = FakeDns::start(zone).await?;
         let wait = Duration::from_millis(250);
         let a = question("a.test", DnsRecordType::A);
@@ -1008,7 +1008,7 @@ mod tests {
     async fn a_probe_that_is_offline_reports_nothing() -> TestResult {
         let server = FakeDns::start(zone).await?;
         let servers = [server.address];
-        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let closed = ou_runtime::testing::address_of_its_own()?;
         let online_check = OnlineCheck::asking(vec![format!("http://{closed}/")]);
         assert!(query_dns(
             question("nx.test", DnsRecordType::A),

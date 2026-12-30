@@ -64,12 +64,6 @@ pub fn inbound_config(webhook: String, people: &People, voice: &Voice) -> SipInb
     }
 }
 
-/// A port nobody listens on.
-pub async fn closed_port() -> Result<u16, TestError> {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    Ok(listener.local_addr()?.port())
-}
-
 /// A voice that writes down what it says.
 pub struct Voice {
     pub tts: Arc<TtsEngine>,

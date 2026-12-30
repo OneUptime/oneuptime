@@ -309,9 +309,7 @@ async fn pure_helpers_links_refusals_health_delivery_twiml_and_speech_fallback()
     srv.abort();
 
     // 9. whatsapp_setup::WhatsAppClient connection refused (failure_words ECONNREFUSED)
-    let dead = TcpListener::bind("127.0.0.1:0").await?;
-    let dead_port = dead.local_addr()?.port();
-    drop(dead);
+    let dead_port = ou_runtime::testing::port_of_its_own()?;
     let wa_client = WhatsAppClient::new(format!("http://127.0.0.1:{dead_port}"));
     let wa_err = wa_client
         .verify_credentials(META_TOKEN, "123456789012345")
@@ -1187,9 +1185,7 @@ async fn telegram_polling_busy_conflict_webhook_removal_and_confirm_refusal() ->
 #[tokio::test]
 async fn wave_g_mqtt_exhaustion_bot_posts_org_images_and_user_groups_errors() -> TestResult {
     // 1. custom_channel MQTT 3-attempt connection-refused exhaustion
-    let dead = TcpListener::bind("127.0.0.1:0").await?;
-    let dead_port = dead.local_addr()?.port();
-    drop(dead);
+    let dead_port = ou_runtime::testing::port_of_its_own()?;
     let ssrf = SsrfPolicy {
         allow_private_networks: true,
         allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
@@ -1946,9 +1942,7 @@ async fn wave_h_members_withheld_debug_redaction_whatsapp_templates_teams_errors
     assert_eq!(mm_add_res.channel_state, Some(ChannelState::NotConnected));
 
     // Mattermost closed-port refusal (mattermost_matrix.rs L76-81)
-    let dead = TcpListener::bind("127.0.0.1:0").await?;
-    let dead_port = dead.local_addr()?.port();
-    drop(dead);
+    let dead_port = ou_runtime::testing::port_of_its_own()?;
     sqlx::query(
         r#"UPDATE "WorkspaceProjectAuthToken"
            SET "miscData" = $1
@@ -2516,9 +2510,7 @@ async fn wave_i_account_mailer_colors_mailgun_sip_bot_posts_teams_matrix_and_man
     let _synced = engine.sync_now(grp_id).await;
 
     // 3f. Teams post to connected chat whose serviceUrl points at dead port (teams.rs post_cards_in_teams_chat Err mapping)
-    let dead_teams = TcpListener::bind("127.0.0.1:0").await?;
-    let dead_teams_port = dead_teams.local_addr()?.port();
-    drop(dead_teams);
+    let dead_teams_port = ou_runtime::testing::port_of_its_own()?;
     sqlx::query(
         r#"UPDATE "WorkspaceProjectAuthToken"
            SET "miscData" = $1
@@ -2878,9 +2870,7 @@ async fn wave_j_cards_table_credentials_checks_ssrf_empty_ips_and_no_store_route
         .is_some_and(|r| r.contains("HTTP 500")));
     ssrv.abort();
 
-    let dead = TcpListener::bind("127.0.0.1:0").await?;
-    let dead_port = dead.local_addr()?.port();
-    drop(dead);
+    let dead_port = ou_runtime::testing::port_of_its_own()?;
     let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(16));
     let graph_oauth_fail = MicrosoftGraphTransport {
         access_token: String::new(),

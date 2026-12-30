@@ -90,10 +90,7 @@ async fn fixes_found(router: &axum::Router, host: &str) -> TestResult<Vec<String
 /// What a Prometheus scrapes of the server with `routes`, on the port
 /// `OPENTELEMETRY_PROMETHEUS_PORT` names.
 async fn scraped(routes: &Routes) -> TestResult<String> {
-    let port = std::net::TcpListener::bind("127.0.0.1:0")?
-        .local_addr()?
-        .port()
-        .to_string();
+    let port = ou_runtime::testing::port_of_its_own()?.to_string();
     let env = EnvSource::from_pairs([("OPENTELEMETRY_PROMETHEUS_PORT", port.as_str())]);
     let runtime = RuntimeState::new("app", "OneUptime", "1.0.0", "abc");
     let (_routes, mounted) = watch::channel(Some(routes.clone()));

@@ -247,10 +247,8 @@ async fn a_job_heartbeat_the_server_refuses_means_the_job_is_gone() -> TestResul
 }
 
 /// An address nothing listens on.
-async fn unreachable() -> Result<String, Box<dyn std::error::Error>> {
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let address = listener.local_addr()?;
-    drop(listener);
+fn unreachable() -> Result<String, Box<dyn std::error::Error>> {
+    let address = ou_runtime::testing::address_of_its_own()?;
     Ok(format!("http://{address}"))
 }
 
@@ -266,7 +264,7 @@ async fn a_heartbeat_without_a_version_leaves_agent_version_out() -> TestResult 
 
 #[tokio::test]
 async fn every_call_to_a_server_that_does_not_answer_fails() -> TestResult {
-    let client = RunnerIngestClient::new(&unreachable().await?, Uuid::new_v4(), "key")?
+    let client = RunnerIngestClient::new(&unreachable()?, Uuid::new_v4(), "key")?
         .with_result_backoff_ms(1, 2);
     assert!(client
         .heartbeat("1.0.0", json!({}), false, None)
@@ -338,7 +336,7 @@ async fn a_refused_heartbeat_says_why() -> TestResult {
 /// Whoever reads the Runner's log learns why OneUptime cannot be reached, whatever was asked.
 #[tokio::test]
 async fn a_oneuptime_that_does_not_answer_is_told_of_with_the_reason() -> TestResult {
-    let gone = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
+    let gone = ou_runtime::testing::address_of_its_own()?;
     let client = RunnerIngestClient::new(&format!("http://{gone}"), Uuid::new_v4(), "key")?;
     let heartbeat = client.heartbeat("1.0.0", json!({}), false, None).await;
     let heartbeat = heartbeat.err().ok_or("nothing listens there")?;

@@ -380,6 +380,7 @@ async fn run_runner() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_runtime::testing::port_of_its_own;
 
     #[tokio::test]
     async fn runner_cli_check_config_and_verify_sandbox() -> Result<(), Box<dyn std::error::Error>>
@@ -476,17 +477,10 @@ mod tests {
         Ok((url, calls))
     }
 
-    /// A port nothing listens on now, for a Runner's own server (`PORT`): Node's
-    /// Runner reads `PORT=0` as no port and keeps its default, 3875.
-    fn free_port() -> Result<String, Box<dyn std::error::Error>> {
-        let listener = std::net::TcpListener::bind("0.0.0.0:0")?;
-        let address = listener.local_addr()?;
-        Ok(address.port().to_string())
-    }
-
     /// A runner's settings, with `temp` its temporary directory: a runner empties its steps'
-    /// directories there when it starts and stops.
-    fn runner_env(oneuptime_url: &str, port: &str, temp: &tempfile::TempDir) -> EnvSource {
+    /// directories there when it starts and stops. `port` is its own server's: a runner reads
+    /// `PORT=0` as no port, and keeps its default, 3875.
+    fn runner_env(oneuptime_url: &str, port: u16, temp: &tempfile::TempDir) -> EnvSource {
         EnvSource::from_pairs([
             ("ONEUPTIME_URL", oneuptime_url),
             (
@@ -494,7 +488,7 @@ mod tests {
                 "11111111-1111-1111-1111-111111111111",
             ),
             ("ONEUPTIME_RUNNER_KEY", "test-key-12345678"),
-            ("PORT", port),
+            ("PORT", &port.to_string()),
             ("TMPDIR", &temp.path().display().to_string()),
         ])
     }
@@ -516,7 +510,7 @@ mod tests {
     async fn runs_until_asked_to_stop(is_global: &str) -> Result<(), Box<dyn std::error::Error>> {
         let (url, mut calls) = fake_oneuptime().await?;
         let temp = tempfile::TempDir::new()?;
-        let mut env = runner_env(&url, &free_port()?, &temp);
+        let mut env = runner_env(&url, port_of_its_own()?, &temp);
         env.set("ONEUPTIME_RUNNER_IS_GLOBAL", is_global);
         let (tx, rx) = watch::channel(false);
         // Stop once the runner is talking to OneUptime.
@@ -571,8 +565,8 @@ mod tests {
         let url = format!("http://{}", listener.local_addr()?);
         tokio::spawn(axum::serve(listener, app).into_future());
         let temp = tempfile::TempDir::new()?;
-        let port = free_port()?;
-        let mut env = runner_env(&url, &port, &temp);
+        let port = port_of_its_own()?;
+        let mut env = runner_env(&url, port, &temp);
         // Node's least: a smaller value is raised to it.
         env.set("GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS", "1000");
         let (tx, rx) = watch::channel(false);
@@ -610,10 +604,10 @@ mod tests {
     #[tokio::test]
     async fn a_metrics_port_in_use_stops_the_runner() -> Result<(), Box<dyn std::error::Error>> {
         let occupied = tokio::net::TcpListener::bind("0.0.0.0:0").await?;
-        let port = occupied.local_addr()?.port().to_string();
+        let port = occupied.local_addr()?.port();
         let (_tx, rx) = watch::channel(false);
         let temp = tempfile::TempDir::new()?;
-        let env = runner_env("http://127.0.0.1:9", &port, &temp);
+        let env = runner_env("http://127.0.0.1:9", port, &temp);
         let err = run_runner_cli_async(["oneuptime-runner"], &env, rx)
             .await
             .err()
@@ -630,7 +624,7 @@ mod tests {
         let temp = tempfile::TempDir::new()?;
         let out = run_runner_cli_async(
             ["oneuptime-runner"],
-            &runner_env(&url, &free_port()?, &temp),
+            &runner_env(&url, port_of_its_own()?, &temp),
             rx,
         )
         .await?;
@@ -809,7 +803,7 @@ mod tests {
         });
 
         let temp = tempfile::TempDir::new()?;
-        let port = free_port()?;
+        let port = port_of_its_own()?.to_string();
         let tmp_dir = temp.path().display().to_string();
         let env = EnvSource::from_pairs([
             ("ONEUPTIME_URL", url.as_str()),
@@ -866,7 +860,7 @@ mod tests {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let (url, mut calls) = fake_oneuptime().await?;
         let temp = tempfile::TempDir::new()?;
-        let mut env = runner_env(&url, &free_port()?, &temp);
+        let mut env = runner_env(&url, port_of_its_own()?, &temp);
         env.set("OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT", &url);
         env.set(
             "OPENTELEMETRY_EXPORTER_OTLP_HEADERS",

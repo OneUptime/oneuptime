@@ -1122,7 +1122,7 @@ mod tests {
             let fails = server_saying(code, None).await?;
             assert_eq!(looked_up_at([fails, has_it]).await, found, "code {code}");
         }
-        let gone = UdpSocket::bind("127.0.0.1:0").await?.local_addr()?;
+        let gone = ou_runtime::testing::address_of_its_own()?;
         assert_eq!(looked_up_at([gone, has_it]).await, found);
 
         // "No such name" and "no such record" are answers, and nobody else is asked.

@@ -1401,7 +1401,7 @@ async fn a_token_url_on_this_machine_is_never_sent_credentials_by_a_server() -> 
 /// A provider that gives no answer is told in a run's error, which never shows its URL.
 #[tokio::test]
 async fn a_token_endpoint_that_gives_no_answer_is_told_without_its_url() -> TestResult {
-    let closed = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
+    let closed = ou_runtime::testing::address_of_its_own()?;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let provider = listener.local_addr()?;
     // It hangs up on the first request, and leaves the next waiting.

@@ -608,9 +608,7 @@ async fn a_link_is_followed_to_its_calendar() -> TestResult {
 /// A link to nowhere, and one to an address no link may read, as any server reads them.
 #[tokio::test]
 async fn a_link_that_cannot_be_read_says_why() -> TestResult {
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let closed = listener.local_addr()?;
-    drop(listener);
+    let closed = ou_runtime::testing::address_of_its_own()?;
     assert_eq!(
         fetch_calendar(&format!("http://{closed}/a.ics"), &local_access()).await,
         failure(CalendarReadError::Unreachable, None)

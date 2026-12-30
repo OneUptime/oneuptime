@@ -10,6 +10,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
+use ou_runtime::testing::{port_of_its_own, run_unread};
 use ou_sip_gateway::sip_message::{
     parse_sip_message, serialize_sip_request, serialize_sip_response, SipMessage,
 };
@@ -25,21 +26,6 @@ fn command_with_clean_env() -> Command {
         command.env("LLVM_PROFILE_FILE", profile_file);
     }
     command
-}
-
-fn free_port() -> Result<u16, Box<dyn std::error::Error>> {
-    Ok(TcpListener::bind("127.0.0.1:0")?.local_addr()?.port())
-}
-
-fn free_udp_and_tcp_port() -> Result<u16, Box<dyn std::error::Error>> {
-    for _ in 0..50 {
-        let tcp = TcpListener::bind("127.0.0.1:0")?;
-        let port = tcp.local_addr()?.port();
-        if UdpSocket::bind(("127.0.0.1", port)).is_ok() {
-            return Ok(port);
-        }
-    }
-    Err("no port free for both UDP and TCP".into())
 }
 
 /// The program, its stdout read line by line.
@@ -218,8 +204,8 @@ fn starts_answers_its_health_check_registers_and_stops_on_sigterm() -> TestResul
         }
     });
 
-    let port = free_port()?;
-    let sip_listen_port = free_udp_and_tcp_port()?;
+    let port = port_of_its_own()?;
+    let sip_listen_port = port_of_its_own()?;
     let mut gateway = Gateway::start(&[
         ("PORT", port.to_string()),
         ("BIND_HOST", "127.0.0.1".to_string()),
@@ -353,9 +339,9 @@ fn a_call_in_progress_is_not_cut_by_sigterm_and_no_new_one_is_taken() -> TestRes
         }
     });
 
-    let sip_port = free_udp_and_tcp_port()?;
+    let sip_port = port_of_its_own()?;
     let mut gateway = Gateway::start(&[
-        ("PORT", free_port()?.to_string()),
+        ("PORT", port_of_its_own()?.to_string()),
         ("BIND_HOST", "127.0.0.1".to_string()),
         ("GATEWAY_SECRET", "process-secret".to_string()),
         ("TTS_ENGINE", "synthetic".to_string()),
@@ -413,14 +399,14 @@ fn a_call_in_progress_is_not_cut_by_sigterm_and_no_new_one_is_taken() -> TestRes
 /// check nor the end waits for that (#18362).
 #[test]
 fn it_answers_and_stops_while_nobody_reads_its_log() -> TestResult {
-    let port = free_port()?;
+    let port = port_of_its_own()?;
     let mut gateway = command_with_clean_env();
     gateway
         .env("PORT", port.to_string())
         .env("BIND_HOST", "127.0.0.1")
         .env("GATEWAY_SECRET", "process-secret")
         .env("TTS_ENGINE", "synthetic");
-    let ended = ou_runtime::testing::run_unread(gateway, port, "/healthz")?;
+    let ended = run_unread(gateway, port, "/healthz")?;
     assert!(ended.success(), "{ended}");
     Ok(())
 }

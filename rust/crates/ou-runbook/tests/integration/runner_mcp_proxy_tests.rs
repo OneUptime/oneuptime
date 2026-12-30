@@ -1773,8 +1773,8 @@ async fn a_server_or_token_url_that_answers_badly_is_described_as_node_does() ->
     };
     // A server that answers the InitializeRequest's POST, then is gone
     // before the GET that looks for an event stream.
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let port = listener.local_addr()?.port();
+    let port = ou_runtime::testing::port_of_its_own()?;
+    let listener = TcpListener::bind(("127.0.0.1", port)).await?;
     tokio::spawn(async move {
         use tokio::io::AsyncWriteExt as _;
         if let Ok((mut socket, _)) = listener.accept().await {

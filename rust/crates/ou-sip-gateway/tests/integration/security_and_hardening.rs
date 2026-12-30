@@ -275,7 +275,7 @@ async fn control_server_rejects_crlf_invalid_callback_urls_redirects_and_returns
     });
 
     // Pick a closed TCP port so the async call fails fast and fires `statusCallbackUrl`.
-    let closed_pbx = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
+    let closed_pbx = ou_runtime::testing::address_of_its_own()?;
     let cb_resp = http
         .post(format!("{base}/call"))
         .json(&json!({
@@ -744,9 +744,7 @@ async fn bridge_leg_handles_407_sha256_auth_refusals_timeouts_abort_and_srtp_mis
     silent_task.abort();
 
     // Transport open failure (closed TCP port).
-    let closed = TcpListener::bind("127.0.0.1:0").await?;
-    let closed_port = closed.local_addr()?.port();
-    drop(closed);
+    let closed_port = ou_runtime::testing::port_of_its_own()?;
     let closed_client = SipClient::new(
         SipEndpointConfig {
             pbx_host: "127.0.0.1".to_string(),
@@ -776,9 +774,7 @@ async fn bridge_leg_handles_407_sha256_auth_refusals_timeouts_abort_and_srtp_mis
 async fn registrar_accessors_start_idempotency_and_inbound_options_and_unknown_bye() -> TestResult {
     // Registrar without password failing on closed TCP port -> exercises sanitize_error without password,
     // call_id(), last_cseq(), start() idempotency, and register_once() after stop().
-    let closed = TcpListener::bind("127.0.0.1:0").await?;
-    let closed_port = closed.local_addr()?.port();
-    drop(closed);
+    let closed_port = ou_runtime::testing::port_of_its_own()?;
     let registrar = SipRegistrar::new(SipRegistrarConfig {
         sip: SipEndpointConfig {
             pbx_host: "127.0.0.1".to_string(),
@@ -1115,9 +1111,7 @@ async fn inbound_webhook_errors_oversized_body_and_dial_without_outbound_sip_sen
     });
 
     // Helper: start an inbound server pointing at `webhook_url`, send INVITE, assert 100 -> 200 -> BYE.
-    let dead_listener = TcpListener::bind("127.0.0.1:0").await?;
-    let dead_port = dead_listener.local_addr()?.port();
-    drop(dead_listener);
+    let dead_port = ou_runtime::testing::port_of_its_own()?;
 
     for (tag, url) in [
         ("err500", format!("http://{wh_addr}/err500")),

@@ -6,6 +6,8 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use ou_runtime::testing::{port_of_its_own, run_unread};
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const BIN: &str = env!("CARGO_BIN_EXE_oneuptime-ingress");
@@ -22,10 +24,6 @@ impl Drop for Sidecar {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
-}
-
-fn free_port() -> std::io::Result<u16> {
-    Ok(TcpListener::bind("127.0.0.1:0")?.local_addr()?.port())
 }
 
 /// The sidecar, with nothing of this process's environment but `PATH`, and
@@ -79,7 +77,7 @@ fn anything_but_check_or_install_is_a_usage_error() -> TestResult {
 #[test]
 fn a_shipped_oneuptime_secret_hands_the_certificates_to_the_database_sidecar_with_78() -> TestResult
 {
-    let port = free_port()?.to_string();
+    let port = port_of_its_own()?.to_string();
     let out = sidecar(
         &[],
         &[("PORT", &port), ("ONEUPTIME_SECRET", "please-change-this")],
@@ -98,7 +96,7 @@ fn a_shipped_oneuptime_secret_hands_the_certificates_to_the_database_sidecar_wit
 /// An installation on which no certificate is checked is told so at each start (#17957).
 #[test]
 fn it_says_that_it_checks_no_certificate() -> TestResult {
-    let port = free_port()?.to_string();
+    let port = port_of_its_own()?.to_string();
     let env = [
         ("PORT", port.as_str()),
         ("ONEUPTIME_SECRET", "please-change-this"),
@@ -159,7 +157,7 @@ fn status_line(port: u16, route: &str) -> std::io::Result<String> {
 /// printed.
 fn ready_until_signalled(signal: &str) -> Result<(ExitStatus, String), Box<dyn std::error::Error>> {
     let app_port = app()?.to_string();
-    let status_port = free_port()?;
+    let status_port = port_of_its_own()?;
     let pid_file = std::env::temp_dir().join(format!(
         "oneuptime-ingress-{}-{signal}.pid",
         std::process::id()
@@ -249,7 +247,7 @@ fn sigint_stops_it_with_0_too() -> TestResult {
 /// check nor the end waits for that (#18362).
 #[test]
 fn it_answers_and_stops_while_nobody_reads_its_log() -> TestResult {
-    let port = free_port()?;
+    let port = port_of_its_own()?;
     let app_port = app()?.to_string();
     let key = ["Ab+c/d=e@f&g%h", "3b9f1c7e5a2d"].join("-");
     // Nothing runs under this process id: no nginx is told of a certificate.
@@ -264,7 +262,7 @@ fn it_answers_and_stops_while_nobody_reads_its_log() -> TestResult {
             ("NGINX_PID_FILE", &pid_file.display().to_string()),
         ],
     );
-    let ended = ou_runtime::testing::run_unread(sidecar, port, "/status/live")?;
+    let ended = run_unread(sidecar, port, "/status/live")?;
     assert!(ended.success(), "{ended}");
     Ok(())
 }

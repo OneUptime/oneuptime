@@ -645,9 +645,7 @@ pub(crate) mod tests {
         }
 
         // One nothing listens on.
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let port = listener.local_addr()?.port();
-        drop(listener);
+        let port = ou_runtime::testing::port_of_its_own()?;
         let nowhere = Url::parse(&format!("http://127.0.0.1:{port}"))?;
         let error = open_tunnel(&nowhere, "example.com:443", &[])
             .await

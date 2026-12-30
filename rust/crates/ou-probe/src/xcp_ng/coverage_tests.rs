@@ -2065,9 +2065,7 @@ async fn xcp_ng_errors_http_openmetrics_and_mod_helpers_cover_all_variants() -> 
         resolve_xcp_ng_addresses("no-such-host.invalid", 443, "XO").await,
         Err(XcpNgTransportError::AddressNotFound(_))
     ));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let port = listener.local_addr()?.port();
-    drop(listener);
+    let port = ou_runtime::testing::port_of_its_own()?;
     let http_tx = XcpNgHttpTransport::new(
         "127.0.0.1".to_string(),
         port,

@@ -755,7 +755,7 @@ mod tests {
         }
 
         // Nobody listens.
-        let nobody = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
+        let nobody = ou_runtime::testing::address_of_its_own()?;
         let answer = test_at(&format!("http://{nobody}"), "").await?;
         assert_eq!(answer["failureKind"], "unavailable", "{answer}");
         assert_eq!(answer["remediation"], OPEN_THE_WAY_TO_MERAKI);

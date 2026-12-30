@@ -1671,9 +1671,7 @@ mod tests {
         );
 
         // 3. All addresses refused across multiple IPs -> Unanswered::Refused.
-        let closed_listener = TcpListener::bind("127.0.0.1:0").await?;
-        let closed_port = closed_listener.local_addr()?.port();
-        drop(closed_listener);
+        let closed_port = ou_runtime::testing::port_of_its_own()?;
         let closed_url = format!("http://multi.test:{closed_port}/");
         let all_refused = send_pinned(
             &policy,

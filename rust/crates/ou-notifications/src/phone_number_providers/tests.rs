@@ -783,7 +783,7 @@ async fn a_busy_or_failing_provider_is_asked_three_times() -> TestResult {
     assert_eq!(api.asked().len(), 3);
 
     // One nobody listens at: neither its address nor what the network said is told.
-    let unused = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
+    let unused = ou_runtime::testing::address_of_its_own()?;
     let telnyx = provider(&telnyx_account(), Some(&format!("http://{unused}")))?;
     assert_eq!(
         refusal(telnyx.owned().await),

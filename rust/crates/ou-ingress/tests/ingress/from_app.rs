@@ -15,11 +15,12 @@ use ou_ingress::{
     custom_domains_every, Env, LogLevel, MemoryLog, FALL_BACK_EXIT_STATUS, FIRST_COPY_GRACE,
     FIRST_COPY_RETRY, PRIMARY_HOST_EVERY,
 };
+use ou_runtime::testing::port_of_its_own;
 use serde_json::json;
 
 use crate::support::{
-    certificate_of, certificates_answer, encoded_key, end_line, env_of, failed, free_port, head,
-    inode_of, json_answer, key, key_of, line_of, mode_of, response, status_of, unchanged_answer,
+    certificate_of, certificates_answer, encoded_key, end_line, env_of, failed, head, inode_of,
+    json_answer, key, key_of, line_of, mode_of, response, status_of, unchanged_answer,
     until_stopped, with, App, FakeClock, Ingress, Made, Part, TestResult, BOUND, NDJSON,
 };
 
@@ -646,7 +647,7 @@ async fn an_app_that_cannot_be_reached_is_said_as_nodes_fetch_says_it() -> TestR
     let ingress = Ingress::new()?;
     let env = env_of(&[
         ("SERVER_APP_HOSTNAME", "127.0.0.1"),
-        ("APP_PORT", &free_port()?.to_string()),
+        ("APP_PORT", &port_of_its_own()?.to_string()),
         ("ONEUPTIME_SECRET", &key()),
     ]);
     assert_eq!(

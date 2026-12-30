@@ -1253,9 +1253,7 @@ async fn a_phone_nobody_picks_up_is_a_no_answer_a_silent_pbx_a_failure_and_an_un
 
     // Nothing listens: the connection is refused before the call starts, as
     // Node let the error answer the request.
-    let closed = std::net::TcpListener::bind("127.0.0.1:0")?
-        .local_addr()?
-        .port();
+    let closed = ou_runtime::testing::port_of_its_own()?;
     let (status, answer) = post_json(
         &format!("{url}/call"),
         &json!({
@@ -1436,9 +1434,7 @@ async fn an_async_call_whose_pbx_cannot_be_reached_reports_failed_to_its_callbac
     .await?;
 
     // Nothing listens there.
-    let closed = std::net::TcpListener::bind("127.0.0.1:0")?
-        .local_addr()?
-        .port();
+    let closed = ou_runtime::testing::port_of_its_own()?;
 
     // A TLS PBX whose certificate a CA the gateway does not trust signed.
     let ca = ou_http_kit::testing::TestCa::new("Untrusted PBX CA")?;

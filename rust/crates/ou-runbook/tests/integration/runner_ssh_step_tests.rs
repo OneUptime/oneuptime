@@ -858,9 +858,7 @@ async fn start_sshd(dir: &Path, client: &Path) -> Result<Option<Sshd>, Box<dyn s
         PathBuf::from(format!("{}.pub", client.display())),
         dir.join("authorized_keys"),
     )?;
-    let port = std::net::TcpListener::bind("127.0.0.1:0")?
-        .local_addr()?
-        .port();
+    let port = ou_runtime::testing::port_of_its_own()?;
     let config = dir.join("sshd_config");
     std::fs::write(
         &config,
@@ -1164,9 +1162,7 @@ async fn start_sshd_with_options(
         key_type: Some(key_type_name.to_string()),
     };
     std::fs::copy(client_pub, dir.join("authorized_keys"))?;
-    let port = std::net::TcpListener::bind("127.0.0.1:0")?
-        .local_addr()?
-        .port();
+    let port = ou_runtime::testing::port_of_its_own()?;
     let config = dir.join("sshd_config");
     std::fs::write(
         &config,

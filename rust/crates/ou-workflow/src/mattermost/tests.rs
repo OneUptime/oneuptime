@@ -741,8 +741,8 @@ async fn a_message_nothing_answered_takes_error_and_says_why() -> TestResult {
     let mut harness = StepHarness::new();
     let message = |url: String| json!({ "webhook-url": url, "text": "Deploy finished" });
 
-    // Its port is free again once the listener is gone.
-    let closed = TcpListener::bind("127.0.0.1:0").await?.local_addr()?.port();
+    // Nothing listens on this port.
+    let closed = ou_runtime::testing::port_of_its_own()?;
     assert_eq!(
         failure(
             &mut harness,

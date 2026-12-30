@@ -577,8 +577,8 @@ async fn an_address_that_is_not_this_one_uptime_or_answers_nothing_is_not_checke
         );
     }
 
-    // Nothing: a port nothing listens on any more.
-    let closed = TcpListener::bind("127.0.0.1:0").await?.local_addr()?.port();
+    // Nothing: a port nothing listens on.
+    let closed = ou_runtime::testing::port_of_its_own()?;
     let result = run(&options_for(closed, false)).await;
     let reach = step_of(&result, AddressCheckStep::Reach);
     assert_eq!(reach.outcome, AddressCheckOutcome::NotChecked);

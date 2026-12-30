@@ -62,7 +62,7 @@ async fn public_server() -> std::io::Result<FakeDns> {
 
 /// An address on which no DNS server listens.
 fn closed_port() -> std::io::Result<SocketAddr> {
-    std::net::UdpSocket::bind("127.0.0.1:0")?.local_addr()
+    ou_runtime::testing::address_of_its_own()
 }
 
 fn name_of(address: &str) -> String {

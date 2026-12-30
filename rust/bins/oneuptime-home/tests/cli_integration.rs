@@ -81,9 +81,7 @@ fn check_config_reads_the_env_file() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(unix)]
 #[test]
 fn it_answers_and_stops_while_nobody_reads_its_log() -> Result<(), Box<dyn std::error::Error>> {
-    let port = std::net::TcpListener::bind("127.0.0.1:0")?
-        .local_addr()?
-        .port();
+    let port = ou_runtime::testing::port_of_its_own()?;
     let mut server = std::process::Command::new(env!("CARGO_BIN_EXE_oneuptime-home"));
     server
         .args(["--port", &port.to_string(), "--disable-background-jobs"])
@@ -116,9 +114,7 @@ fn serve_until_signalled(
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
-    let port = std::net::TcpListener::bind("127.0.0.1:0")?
-        .local_addr()?
-        .port();
+    let port = ou_runtime::testing::port_of_its_own()?;
     let mut server = Server(
         Command::new(env!("CARGO_BIN_EXE_oneuptime-home"))
             .args(["--port", &port.to_string(), "--disable-background-jobs"])

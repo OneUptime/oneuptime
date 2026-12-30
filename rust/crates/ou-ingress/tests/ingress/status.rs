@@ -7,9 +7,10 @@ use async_trait::async_trait;
 use ou_ingress::readiness::nginx_problem;
 use ou_ingress::status::{listen, port_of, serve, Readiness};
 use ou_ingress::DEFAULT_STATUS_PORT;
+use ou_runtime::testing::port_of_its_own;
 use serde_json::json;
 
-use crate::support::{env_of, free_port, status_of, TestResult, BOUND};
+use crate::support::{env_of, status_of, TestResult, BOUND};
 
 #[test]
 fn the_port_is_port_or_7851_as_number_or_7851_reads_it() {
@@ -79,7 +80,7 @@ async fn liveness_asks_nothing_and_readiness_says_why_not() -> TestResult {
 
 #[tokio::test]
 async fn listens_on_every_address_and_fails_when_the_port_is_taken() -> TestResult {
-    let port = free_port()?;
+    let port = port_of_its_own()?;
     let listener = listen(port).await?;
     assert_eq!(listener.local_addr()?.port(), port);
     drop(listener);

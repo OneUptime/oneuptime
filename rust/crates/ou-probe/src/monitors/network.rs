@@ -1464,7 +1464,7 @@ mod tests {
     /// The connection stands in for a ping (#17751).
     #[tokio::test]
     async fn a_host_that_refuses_the_connection_answers_what_a_ping_asks() -> TestResult {
-        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let closed = ou_runtime::testing::address_of_its_own()?;
         let check = async |resolver: &FakeResolver, port: u16, wanted: PortAnswer<'_>| {
             let timeout = Duration::from_secs(1);
             check_port_with_resolver(resolver, "router.example.com", port, timeout, 1, wanted).await
@@ -1934,7 +1934,7 @@ mod tests {
     async fn a_probe_that_cannot_connect_anywhere_reports_no_ntp_result() -> TestResult {
         let silent = UdpSocket::bind("127.0.0.1:0").await?;
         let addr = silent.local_addr()?;
-        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let closed = ou_runtime::testing::address_of_its_own()?;
         let offline = OnlineCheck::asking(Vec::new())
             .connecting(vec![("127.0.0.1".to_string(), closed.port())]);
         let ntp_res = query_ntp(

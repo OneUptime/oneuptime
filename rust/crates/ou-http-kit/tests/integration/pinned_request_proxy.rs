@@ -239,9 +239,7 @@ async fn a_request_says_that_the_proxy_was_not_reached() -> TestResult {
         }
         return Ok(());
     }
-    let closed = TcpListener::bind("127.0.0.1:0").await?;
-    let refuses = format!("http://{}", closed.local_addr()?);
-    drop(closed);
+    let refuses = format!("http://{}", ou_runtime::testing::address_of_its_own()?);
     for proxy in [refuses.as_str(), "http://nowhere.invalid:3128"] {
         let mut set = vec![(CHILD_TARGET_PORT, "8443".into())];
         set.extend(PROXY_VARIABLES.map(|variable| (variable, proxy.into())));

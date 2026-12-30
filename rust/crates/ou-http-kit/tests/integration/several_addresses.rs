@@ -20,9 +20,7 @@ struct Dead {
 
 impl Dead {
     async fn server() -> Result<Self, TestError> {
-        let closed = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-        let refusing = closed.local_addr()?;
-        drop(closed);
+        let refusing = ou_runtime::testing::address_of_its_own()?;
         let silent = SilentAddress::on(refusing.port()).await?;
         Ok(Self { silent, refusing })
     }

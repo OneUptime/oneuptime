@@ -95,10 +95,8 @@ async fn answer(State(fake): State<FakeIdentity>, request: Request) -> Response 
 }
 
 /// A base URL nothing listens on.
-async fn closed_base() -> Result<String, Box<dyn std::error::Error>> {
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let addr = listener.local_addr()?;
-    drop(listener);
+fn closed_base() -> Result<String, Box<dyn std::error::Error>> {
+    let addr = ou_runtime::testing::address_of_its_own()?;
     Ok(format!("http://{addr}"))
 }
 
@@ -614,7 +612,7 @@ async fn unreachable_openid_metadata_is_a_transport_error() -> TestResult {
     let verifier = BotFrameworkTokenVerifier::new(
         MicrosoftTeamsCloud::Commercial,
         APP_ID,
-        Some(format!("{}/openid", closed_base().await?)),
+        Some(format!("{}/openid", closed_base()?)),
     );
     let verified = verifier
         .verify_request(&signer.bearer(&claims())?, "msteams", NOW)
@@ -661,7 +659,7 @@ async fn unreachable_jwks_is_a_transport_error() -> TestResult {
     let (fake, signer) = published().await?;
     *fake.openid.lock() = (
         StatusCode::OK,
-        json!({ "jwks_uri": format!("{}/jwks", closed_base().await?) }).to_string(),
+        json!({ "jwks_uri": format!("{}/jwks", closed_base()?) }).to_string(),
     );
     let verified = fake
         .verifier()

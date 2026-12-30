@@ -24,6 +24,7 @@ use ou_runbook::{
     RunnerConnectionStatus, RunnerJobOrigin, RunnerJobStatus, RunnerRuntime, ServerSecurityConfig,
     StepRunnerResolution, DATA_OBSERVABILITY_NOT_SERVED_MESSAGE, RUNBOOK_QUEUE_NAME,
 };
+use ou_runtime::testing::port_of_its_own;
 use ou_security::{CacheRateLimitStore, RateLimitStore};
 use ou_workers::owner_dispatch::{InMemoryOwnerProbeRunner, OwnerNotificationDispatcher};
 use ou_workers::queues::QueueName;
@@ -45,12 +46,6 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 /// What the ingestion keys of these tests are protected with.
 const KEYS_SECRET: &str = "runbook-ingestion-keys-secret";
-
-fn free_port() -> Result<u16, Box<dyn std::error::Error>> {
-    Ok(std::net::TcpListener::bind("127.0.0.1:0")?
-        .local_addr()?
-        .port())
-}
 
 async fn send_json(
     router: &Router,
@@ -912,7 +907,7 @@ async fn runner_runtime_polls_and_executes_code_fix_task_end_to_end() -> TestRes
         let _ = axum::serve(mock_listener, mock_router).await;
     });
 
-    let metrics_port = free_port()?;
+    let metrics_port = port_of_its_own()?;
     let temp_dir = TempDir::new()?;
     let mut env = EnvSource::new();
     env.set("ONEUPTIME_URL", format!("http://{mock_addr}"));
