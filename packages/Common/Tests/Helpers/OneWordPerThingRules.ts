@@ -50,7 +50,8 @@
  * locale folder (LOCALE_FOLDERS: the Admin Dashboard, the status pages, the
  * sign-in pages, the public dashboards, the API reference and the server's
  * emails and messages) are held to these rules (OneWordInSentencesPerThing),
- * and so is every setup guide's words (SetupGuideDocumentationInLocale):
+ * and so is every setup guide's words (SetupGuideDocumentationInLocale) and
+ * the Data Observability guide's (DataObservabilityDocumentationInLocale):
  * one list, so a rename reaches them all.
  */
 
@@ -886,6 +887,50 @@ export const ONE_WORD_RULES: ReadonlyArray<SentenceRule> = [
     dropped: /अनुसूच(?:ी|ि(?!त))/,
   },
 ];
+
+const CODE_SPAN: RegExp = /`[^`\n]+`/g;
+
+/*
+ * What a guide's words quote rather than say: code, a link (its text is the
+ * title of the page it opens), a quote, an address and a placeholder - as
+ * the docs check reads a docs line (OneWordInSentencesPerThing). Its bold
+ * runs are its words: a Dashboard word among them is held to the locale by
+ * the guide's own test.
+ */
+const QUOTED: RegExp =
+  /`[^`]*`|\[[^\]]*\]\([^)]*\)|«[^»]*»|“[^”]*”|„[^“”]*[“”]|「[^」]*」|『[^』]*』|"[^"]*"|https?:\/\/\S+|\{\{[^}]*\}\}/g;
+
+/*
+ * The rules of `language` a piece of a guide in the Dashboard breaks (a
+ * setup guide's step, a line of the Data Observability documentation): its
+ * English names the thing (in its words, not its code) and its words still
+ * say the word the language dropped for it. A bold run that is the locale's
+ * word for something the Dashboard draws (`localeWords`) names that thing,
+ * as the locale words it - the Device Registry is Italian's Registro dei
+ * dispositivi - and is held to the locale by its own check.
+ */
+export function droppedWordsIn(
+  english: string,
+  translated: string,
+  language: string,
+  localeWords: ReadonlySet<string>,
+): Array<SentenceRule> {
+  const named: string = english.replace(CODE_SPAN, " ");
+  const said: string = translated
+    .replace(/\*\*([^*]+)\*\*/g, (run: string, words: string): string => {
+      return localeWords.has(words) ? " " : run;
+    })
+    .replace(QUOTED, " ");
+
+  return ONE_WORD_RULES.filter((rule: SentenceRule): boolean => {
+    return (
+      rule.language === language &&
+      rule.english.test(named) &&
+      !(rule.except && rule.except.test(named)) &&
+      rule.dropped.test(said)
+    );
+  });
+}
 
 /*
  * Each language's word for an ingestion key, in all 17: every Dashboard and

@@ -29,6 +29,10 @@ import {
 
 const PACKAGES: string = path.resolve(__dirname, "../../..");
 const DOCS: string = path.join(PACKAGES, "App/FeatureSet/Docs");
+const DASHBOARD_PAGES: string = path.join(
+  PACKAGES,
+  "App/FeatureSet/Dashboard/src/Pages",
+);
 
 interface Said {
   // Where a text stands: its place in a locale file, or a page's line.
@@ -89,6 +93,27 @@ function pagesOf(language: string): Array<string> {
     .map(String)
     .filter((page: string): boolean => {
       return page.endsWith(".md");
+    });
+}
+
+// The Dashboard's setup guides, whose words are modules beside their pages.
+function guidesOf(language: string): Array<string> {
+  return fs
+    .readdirSync(DASHBOARD_PAGES)
+    .map((product: string): string => {
+      return `${product}/DocumentationTranslations/${language}.ts`;
+    })
+    .filter((guide: string): boolean => {
+      return fs.existsSync(path.join(DASHBOARD_PAGES, guide));
+    });
+}
+
+function linesOfGuide(guide: string): Array<Said> {
+  return fs
+    .readFileSync(path.join(DASHBOARD_PAGES, guide), "utf8")
+    .split("\n")
+    .map((text: string, index: number): Said => {
+      return { place: `${guide}:${index + 1}`, text: text.replace(CODE, " ") };
     });
 }
 
@@ -162,6 +187,15 @@ describe("OneUptime's Portuguese", () => {
 
     expect(texts.length).toBeGreaterThan(20);
     expect(placesSaying(ONLY_IN_PORTUGAL, texts)).toEqual([]);
+  });
+
+  test("is Brazil's in the Dashboard's setup guides", () => {
+    const guides: Array<string> = guidesOf("pt");
+
+    expect(guides.length).toBeGreaterThan(12);
+    expect(
+      placesSaying(ONLY_IN_PORTUGAL, guides.flatMap(linesOfGuide)),
+    ).toEqual([]);
   });
 
   test("is Brazil's in the docs and their menu", () => {
