@@ -33,14 +33,14 @@ När en jourpolicy larmar någon och personens jourregel använder kanalen skick
 
 1. Öppna **Inställningar** i Admin Dashboard, sedan **Notifieringar > Anpassade kanaler** i sidomenyn (**Notifieringar** är hopfällt från början), och välj **Add**.
 2. Fyll i steget **Channel**:
-   - **Namn**: det som personer ser i sina aviseringsmetoder och jourregler, till exempel `CorpoApp`.
+   - **Namn**: det som personer ser i sina aviseringsmetoder och i ”Så når man mig”, till exempel `CorpoApp`.
    - **Webhook URL**: dit OneUptime skickar varje larm. Den kan ligga i ditt privata nätverk.
    - **Signeringshemlighet**: OneUptime skapar en åt dig. Kopiera den till din tjänst, som kontrollerar varje begäran med den. Du kan se den igen genom att redigera kanalen.
 3. Spara i steget **Delivery** och välj sedan **Skicka test** för att skicka en [testbegäran](#testbegäranden) till din tjänst.
 
-I steget **Delivery** är **Page everyone through this channel** påslaget. OneUptime lägger då till kanalen i allas jourregler i varje projekt, och i reglerna för alla som går med i ett projekt senare, och använder den för att nå en jourhavande som saknar regel för det som utlöstes. Stäng av det för att låta personer lägga till kanalen i sina regler själva.
+I steget **Delivery** är **Page everyone through this channel** påslaget. OneUptime lägger då till kanalen i allas ”Så når man mig” i varje projekt, även för alla som går med i ett projekt senare, och använder den för att nå en jourhavande som saknar steg för det som utlöstes. Stäng av det för att låta personer lägga till kanalen i sitt ”Så når man mig” själva.
 
-Personer ser kanalen under **Användarinställningar**, sedan **Aviseringsmetoder**, sedan **Anpassade kanaler**, med knappen **Skicka test**, och väljer den i sina jourregler som `Custom Channel: CorpoApp`. De ställer inte in något: din tjänst får veta vem varje larm gäller.
+Personer ser kanalen under **Användarinställningar**, sedan **Aviseringsmetoder**, sedan **Anpassade kanaler**, med knappen **Skicka test**, och väljer den i ”Så når man mig” som `Custom Channel: CorpoApp`. De ställer inte in något: din tjänst får veta vem varje larm gäller.
 
 För att sluta skicka utan att ändra någons regler väljer du **Inaktivera** i kanalens ⋯-meny, eller redigerar kanalen och stänger av **På**; **Aktivera** i samma meny slår på den igen. Larm som skulle ha gått till den registreras i jourloggen som inte skickade. När du aktiverar den igen får personer som gick med i ett projekt medan den var avstängd kanalen, om **Page everyone through this channel** är påslaget; alla andras regler förblir som de är. Tar du bort en kanal tas alla jourregler som använder den bort.
 

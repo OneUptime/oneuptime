@@ -31,6 +31,6 @@ OneUptime Cloud पर ऑन-कॉल SMS और फ़ोन कॉल नी
 
 :::cards
 - [एस्केलेशन नियम](/docs/on-call/escalation-rules): कोई स्तर जिन लोगों को पेज करता है, उन तक कैसे और किस क्रम में पहुँचा जाता है।
-- [ऑन-कॉल अनुसूची](/docs/on-call/schedules): तय करें कि कौन, कब ऑन-कॉल है।
+- [ऑन-कॉल शेड्यूल](/docs/on-call/schedules): तय करें कि कौन, कब ऑन-कॉल है।
 - [Twilio SMS और वॉइस इंटीग्रेशन](/docs/self-hosted/twilio-integration): सेल्फ़-होस्टेड इंस्टॉलेशन पर अपना Twilio खाता और नंबर इस्तेमाल करें।
 :::

@@ -133,7 +133,7 @@ Darf nichts Ihr Netzwerk über Expo, das Push-Relay oder den Push-Dienst eines B
 Solange Push ausgeschaltet ist:
 
 - In keinem Projekt wird etwas an Telefone oder Browser gepusht. Das gilt auch für Telefone, die ihre Alarme über [UnifiedPush](#push-ohne-internetzugang-mit-unifiedpush) bekommen.
-- Kein Gerät kann registriert werden. Der Tab **Push-Benachrichtigungen** unter **Benutzereinstellungen > Benachrichtigungsmethoden** zeigt jeder Person an, dass Push ausgeschaltet ist, und Bereitschaftsregeln bieten keine Push-Geräte an.
+- Kein Gerät kann registriert werden. Der Tab **Push-Benachrichtigungen** unter **Benutzereinstellungen > Benachrichtigungsmethoden** zeigt jeder Person an, dass Push ausgeschaltet ist, und „Wie ich erreichbar bin“ bietet keine Push-Geräte an.
 - Ein Alarm über eine Push-Regel wird nicht gesendet. Im Bereitschaftsprotokoll der Person steht `Push notification not sent: Push notifications are turned off on this server.`
 - Die Einsatzbereitschaft zählt Push-Geräte als unbrauchbar, und der Rückfall überspringt sie. Wer als einzige verifizierte Methode ein Push-Gerät hat, erscheint als nicht erreichbar.
 

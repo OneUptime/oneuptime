@@ -33,7 +33,7 @@ flowchart TB
     SignIn["Vous vous connectez :<br/>mot de passe, Google,<br/>Microsoft, clé d'accès<br/>ou SSO"]
     Allow["Vous autorisez<br/>les notifications"]
     Register["L'application<br/>enregistre l'appareil<br/>dans chaque projet"]
-    Rules["Chaque projet liste<br/>l'appareil, avec les règles<br/>d'astreinte par défaut"]
+    Rules["Chaque projet ajoute<br/>l'appareil à votre<br/>« Comment me joindre »"]
     Cloud --> Server --> SignIn --> Allow --> Register --> Rules
 ```
 
@@ -54,7 +54,7 @@ Si l'authentification à deux facteurs est activée, saisissez le code à six ch
 ### Autoriser les notifications
 Quand iOS demande si OneUptime On-Call peut vous envoyer des notifications, touchez **Autoriser**.
 
-L'application enregistre ensuite l'iPhone ou l'iPad dans chacun de vos projets. Chaque projet le liste parmi vos appareils push, avec les règles d'astreinte par défaut, pour que vos alertes lui parviennent désormais.
+L'application enregistre ensuite l'iPhone ou l'iPad dans chacun de vos projets. Chaque projet le liste parmi vos appareils push et l'ajoute à votre « Comment me joindre », pour que vos alertes lui parviennent désormais.
 :::
 
 L'application affiche un projet à la fois : touchez le nom du projet en haut d'un écran pour en changer. Un projet qui exige l'authentification unique est marqué **SSO Required** sous **Settings → Manage Projects** jusqu'à ce que vous y touchiez **Authenticate with SSO**.
@@ -102,7 +102,7 @@ Quand iOS demande si OneUptime On-Call peut envoyer des alertes critiques, touch
 Touchez **Alarm Sound** sous l'interrupteur. En plus du son d'alerte critique de l'appareil, elle propose Klaxon, Siren, Digital alarm, Smoke alarm et Rising alarm, qui commence doucement et monte. Touchez lecture à côté d'un son pour l'écouter. Choisissez ensuite le volume auquel une alerte sonne : 25 %, 50 %, 75 % ou 100 %, la valeur par défaut.
 :::
 
-Seules les alertes d'astreinte sonnent malgré tout, et seulement celles des règles d'astreinte réglées sur **Alerte critique**, la valeur par défaut. Une règle sur **Standard** suit les réglages de l'appareil quoi qu'indique l'interrupteur : vous pouvez ainsi être réveillé pour un incident critique et alerté discrètement pour un incident mineur. Envoyez une **Notification de test** appareil en silencieux pour entendre ce que fera une alerte. L'aperçu de l'écran **Alarm Sound** joue au volume de la sonnerie, et pas du tout en silencieux ; une vraie alerte sonne malgré le mode silencieux au volume que vous avez choisi.
+Seules les alertes d'astreinte sonnent malgré tout, et seulement celles des étapes de « Comment me joindre » réglées sur **Alerte critique**, la valeur par défaut. Une étape sur **Standard** suit les réglages de l'appareil quoi qu'indique l'interrupteur : vous pouvez ainsi être réveillé pour un incident critique et alerté discrètement pour un incident mineur. Envoyez une **Notification de test** appareil en silencieux pour entendre ce que fera une alerte. L'aperçu de l'écran **Alarm Sound** joue au volume de la sonnerie, et pas du tout en silencieux ; une vraie alerte sonne malgré le mode silencieux au volume que vous avez choisi.
 
 > [!NOTE]
 > Les alertes critiques demandent OneUptime On-Call 1.5.0 ou version ultérieure depuis l'App Store. Les versions antérieures ont été compilées sans l'autorisation d'Apple pour les alertes critiques : iOS ne leur a donc jamais proposé l'interrupteur.
@@ -122,7 +122,7 @@ Activez **Biometric Unlock** sous **Settings** dans l'application, et elle vous 
 ## Mettre à jour, se déconnecter ou supprimer l'application
 
 - **Mettre à jour.** L'App Store met l'application à jour ; vous pouvez aussi la mettre à jour depuis votre compte dans l'App Store. La version de l'application figure en bas de son écran **Settings**.
-- **Se déconnecter.** **Settings → Sign Out** vous déconnecte et retire l'appareil de vos appareils push dans chaque projet, avec ses règles d'astreinte. Si vous vous reconnectez, il revient avec les règles par défaut.
+- **Se déconnecter.** **Settings → Sign Out** vous déconnecte et retire l'appareil de vos appareils push dans chaque projet, avec ses étapes dans « Comment me joindre ». Si vous vous reconnectez, il revient avec les étapes par défaut.
 - **Supprimer.** Maintenez le doigt sur l'icône de l'application, puis touchez **Supprimer l'app** et confirmez avec **Supprimer**. Si vous étiez encore connecté, l'appareil reste dans votre liste jusqu'à ce qu'un push vers lui échoue : OneUptime le marque alors **Ne reçoit pas de notifications**. Si vous réinstallez l'application et vous connectez, cette entrée revient généralement, avec ses règles ; si vous n'utilisez plus l'appareil, supprimez l'entrée avec **Supprimer**.
 
 ## Dépannage

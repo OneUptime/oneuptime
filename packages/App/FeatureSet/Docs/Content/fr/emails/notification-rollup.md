@@ -64,7 +64,7 @@ Jamais retardé, et jamais décompté :
 | Alertes d'astreinte | Chaque appel d'une politique d'escalade et chaque demande d'acquittement |
 | Horaires d'astreinte | « Vous êtes d'astreinte maintenant », « vous êtes le prochain d'astreinte », « votre garde commence bientôt », « votre garde a été réattribuée » |
 | Sécurité du compte | Réinitialisation du mot de passe, vérification de l'e-mail, mot de passe modifié, code de secours à deux facteurs utilisé ou régénéré |
-| Avis administratifs sur votre compte | Un administrateur a modifié vos méthodes de notification ou vos règles d'astreinte |
+| Avis administratifs sur votre compte | Un administrateur a modifié vos méthodes de notification ou votre « Comment me joindre » |
 | Facturation et solde | Factures, abonnement impayé, « nous n'avons pu alerter personne car la carte a été refusée » |
 | Santé de l'instance | Avertissements Postgres, Valkey et ClickHouse envoyés aux administrateurs de l'instance |
 | Abonnés des pages de statut | Chaque e-mail que votre page de statut envoie à vos propres abonnés |

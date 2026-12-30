@@ -103,6 +103,7 @@ mod own_telephony_pg;
 mod probe_page_permissions_pg;
 mod probe_valkey;
 mod product_feedback_pg;
+mod project_ai_agents_pg;
 mod project_list_pg;
 mod project_sms_default_pg;
 mod projects_users_archivable_pg;

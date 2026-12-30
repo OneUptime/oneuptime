@@ -18,6 +18,11 @@
  * So are a table's headings, a diagram's labels and the caption of a diagram
  * or a code sample. These are short: a heading of one word ("Shell") cannot be
  * told from a name, and is not found.
+ *
+ * A line of names with a word or two between them, "- Form **On Submit**
+ * webhooks" or "`ApiId` (without `ApiName`)", is as short. It is found when the
+ * whole line is still the English one (#22195): around names that nobody
+ * translated, the words were not translated either.
  */
 
 const {
@@ -119,6 +124,8 @@ const ITALICS =
   /(?<![\p{L}\p{N}_*])([_*])(?![\s_*])(.+?)(?<![\s_*])\1(?![\p{L}\p{N}_*])/gu;
 const QUOTED =
   /"[^"]*"|“[^“”]*”|„[^„“”]*[“”]|”[^”]*”|«[^«»]*»|»[^«»]*«|「[^「」]*」|『[^『』]*』|‘[^‘’]*’/g;
+// A field with what to put in it: "**Bot handle:** oneuptime-bot".
+const FIELD = /(\*\*[^*]+[:：]\s*\*\*)\s*/g;
 // The lead of a paragraph in bold is a sentence of its own: "**Bytes are counted as stored.** A budget …".
 const ENDS_A_SENTENCE = /[.!?。！？।؟]$/;
 
@@ -148,10 +155,14 @@ const COMMON_WORDS = new Set(
   ),
 );
 
+// The words that join names in English and in no language of the docs: "is" does so in Dutch as well, "for" in Danish.
+const JOINING_WORDS = new Set("and from or the when with without".split(" "));
+
 // A line's sentences, with "…" for each name in them.
 function sentencesOf(line) {
   return line
     .replace(LINE_START, "")
+    .replace(FIELD, "$1: ")
     .replace(CODE, NAMED)
     .replace(LINK_ELSEWHERE, NAMED)
     .replace(LINK, "$1")
@@ -200,6 +211,13 @@ function wordsIn(text) {
     ordinary: words.filter((word) => {
       return LOWERCASE.test(word) && !isCommon(word);
     }).length,
+    joining: words.filter((word) => {
+      return JOINING_WORDS.has(word);
+    }).length,
+    // A program's name may be in lower case, "prometheus-nats-exporter".
+    plain: words.filter((word) => {
+      return LOWERCASE.test(word) && !isCommon(word) && !word.includes("-");
+    }).length,
   };
 }
 
@@ -212,6 +230,17 @@ const PROSE = {
   textsOf: sentencesOf,
   isEnglish: ({ all, common, ordinary }) => {
     return all >= 4 && common >= 2 && ordinary >= 1;
+  },
+};
+// In a line that is the English one as a whole, the few words around a name too.
+const UNCHANGED = {
+  textsOf: sentencesOf,
+  isEnglish: (words, text) => {
+    return (
+      PROSE.isEnglish(words) ||
+      (text.includes(NAMED) &&
+        (words.joining >= 1 || (words.all >= 2 && words.plain >= 1)))
+    );
   },
 };
 const LABELS = {
@@ -240,7 +269,7 @@ const CAPTIONS = {
  * apart. A line is kept for its other translations.
  */
 const englishLines = new Map(
-  [PROSE, LABELS, HEADINGS, CAPTIONS].map((kind) => {
+  [PROSE, UNCHANGED, LABELS, HEADINGS, CAPTIONS].map((kind) => {
     return [kind, new Map()];
   }),
 );
@@ -250,7 +279,7 @@ function englishTextsOf(kind, line) {
     const texts = kind
       .textsOf(line)
       .filter((text) => {
-        return kind.isEnglish(wordsIn(text));
+        return kind.isEnglish(wordsIn(text), text);
       })
       .map((text) => {
         const longestWord = text.match(WORD).reduce((longest, word) => {
@@ -280,6 +309,12 @@ function textsInBoth(kind, english, translated) {
     });
 }
 
+function isUnchanged({ english, text }) {
+  return (
+    english.trim().replace(SPACES, " ") === text.trim().replace(SPACES, " ")
+  );
+}
+
 /*
  * The sentences of a translated page that its English page has word for word,
  * each with its line. `generatedFrom` is the line below which a generator
@@ -307,6 +342,8 @@ function sentencesLeftInEnglish(english, translated, generatedFrom = 0) {
       }
     } else if (UNDER_HEADINGS.test(pairs[index + 1]?.text ?? "")) {
       kind = HEADINGS;
+    } else if (isUnchanged(pair)) {
+      kind = UNCHANGED;
     }
     for (const sentence of textsInBoth(kind, pair.english, pair.text)) {
       left.push({ line, sentence });

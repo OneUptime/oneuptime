@@ -355,8 +355,8 @@ describe("one meaning per key", () => {
 
   /*
    * #7097: an import's results mark a row "Created" with the outcome's own
-   * key; the bare "Created" is a date column's title (Arabic تاريخ الإنشاء,
-   * "creation date"), so no import screen looks it up.
+   * key; the bare "Created" is a date column's title (Japanese 作成), so no
+   * import screen looks it up.
    */
   test("an import's Created is the outcome's own key, and no import screen looks up the date column's", () => {
     expect(filesLookingUp("Created (import result)")).toEqual([
@@ -1040,6 +1040,98 @@ describe("one meaning per key", () => {
   });
 
   /*
+   * #22195: whether a virtual machine is on or off stood under the bare
+   * "Power", which most languages word as electricity or its supply (German
+   * Stromversorgung, French Alimentation, Spanish Energía). Such a column is
+   * the Power State; Power is what a machine draws, in watts.
+   */
+  test("a list of machines says Power State for on and off, and Power is electric power alone", () => {
+    expect(filesLookingUp("Power")).toEqual([
+      "Components/Form/Monitor/AlertTemplatePicker/AlertTemplateCategories.ts",
+      "Components/XcpNg/Part/XcpNgHostOverview.tsx",
+      "Components/XcpNg/XcpNgPartCharts.ts",
+      "Components/XcpNg/XcpNgResourceColumns.ts",
+      "packages/Common/Types/Monitor/IotMetricCatalog.ts",
+    ]);
+
+    const powerState: Array<string> = filesLookingUp("Power State");
+
+    for (const file of [
+      "Components/Dashboard/Components/DashboardVMwareVirtualMachineListComponent.tsx",
+      "Components/OpenStack/OpenStackLists.tsx",
+    ]) {
+      expect({ file, saysPowerState: powerState.includes(file) }).toEqual({
+        file,
+        saysPowerState: true,
+      });
+    }
+
+    // No language words the state as the watts.
+    for (const language of LANGUAGES) {
+      const locale: Record<string, string> = readLocale(language);
+
+      expect({
+        language,
+        sameAsTheWatts: locale["Power State"] === locale["Power"],
+      }).toEqual({ language, sameAsTheWatts: false });
+    }
+  });
+
+  /*
+   * #22195: a message or a page that did not go out was marked with the bare
+   * "Skipped", which French and Portuguese word "ignored" (Ignoré, Ignorado)
+   * and Persian did (نادیده‌گرفته‌شده): beside a person it read as if they had
+   * ignored the page. The logs and the on-call timeline look up a key of
+   * their own, which says that it was not sent; a step, a row or a check that
+   * was skipped keeps the bare word.
+   */
+  test("a message's Skipped is its own key in the notification logs and the on-call timeline", () => {
+    const WORDS: string =
+      "packages/Common/Types/Notification/NotificationLogStatus.ts";
+
+    expect(filesLookingUp("Skipped (message status)")).toEqual([WORDS]);
+    expect(MEANING_KEYS).toContain("Skipped (message status)");
+
+    const bare: Array<string> = filesLookingUp("Skipped");
+
+    for (const file of [
+      WORDS,
+      "Components/OnCallPolicy/ExecutionLogs/OnCallLogStatusLabels.ts",
+      "Components/OnCallPolicy/OnCallLogNotificationStatus.tsx",
+    ]) {
+      expect({ file, looksUpTheBareWord: bare.includes(file) }).toEqual({
+        file,
+        looksUpTheBareWord: false,
+      });
+    }
+
+    expect(readLocale("fr")["Skipped (message status)"]).toBe("Non envoyé");
+    expect(readLocale("pt")["Skipped (message status)"]).toBe("Não enviado");
+    expect(readLocale("fa")["Skipped (message status)"]).toBe("ارسال نشد");
+
+    // And no sentence of an on-call page says that a person was ignored.
+    const IGNORED: RegExp = /ignor(é|ad|ou)|نادیده/i;
+
+    for (const language of ["fr", "pt", "fa"]) {
+      const locale: Record<string, string> = readLocale(language);
+
+      for (const key of [
+        "Notifications skipped.",
+        "Skipped because there was nobody to page.",
+        "Skipped because they escalated this page.",
+        "Skipped: the page was escalated past this level.",
+        "Who was paged, when, and whether they acknowledged. If someone was skipped or a page failed, its status message says why.",
+      ]) {
+        expect({ language, key, text: locale[key] }).toEqual({
+          language,
+          key,
+          text: expect.not.stringMatching(IGNORED),
+        });
+      }
+    }
+  });
+
+  /*
    * #11418: the Notification Logs' Call and Push tabs looked up the bare
    * "Call" and "Push" - a function call in Chinese (调用), Korean (호출) and
    * Russian (Вызов), a payment in Arabic (الدفع) - and so did Team
@@ -1313,10 +1405,17 @@ describe("the locales word each meaning as its own", () => {
     }
 
     // Where the column's word is a date's heading, the outcome's is not.
-    expect(readLocale("ar")["Created"]).toBe("تاريخ الإنشاء");
-    expect(readLocale("ar")["Created (import result)"]).toBe("تم الإنشاء");
     expect(readLocale("ja")["Created"]).toBe("作成");
     expect(readLocale("ja")["Created (import result)"]).toBe("作成済み");
+
+    /*
+     * #22195: Arabic's bare "Created" was تاريخ الإنشاء, "creation date",
+     * also where it is a state (a container's, a guided setup's). It says
+     * "was created" now, and Created At alone is the date.
+     */
+    expect(readLocale("ar")["Created"]).toBe("تم الإنشاء");
+    expect(readLocale("ar")["Created (import result)"]).toBe("تم الإنشاء");
+    expect(readLocale("ar")["Created At"]).toBe("تاريخ الإنشاء");
   });
 
   test("the bare Open is the verb, and a tab's state is never worded with it", () => {

@@ -63,7 +63,7 @@ Dessa mål omfattas, eftersom målet är en URL som en autentiserad medlem i dit
 - **Användarwebhooks** för jour
 - Push-servrar för telefoner som får sina larm via [UnifiedPush](/docs/self-hosted/push-notifications#air-gapped-push-med-unifiedpush)
 - Webhook-prenumeranter på statussidor som ditt team lägger till, från instrumentpanelen, med en API-nyckel eller via ett arbetsflöde
-- Form **On Submit** webhooks
+- Webhooks på ett formulärs sida **Vid inlämning**
 
 **Inte** omfattade, och det kommer de aldrig att bli: **webhook-prenumeranter som registrerar sig på en statussida**. Vilken besökare som helst på en publik statussida kan registrera en, så att lätta på det målet skulle låta vem som helst på internet få din server att POSTa in i ditt privata nätverk. Deras webhooks når bara publika adresser, även efter att någon i ditt team har redigerat en. Det går inte att konfigurera.
 

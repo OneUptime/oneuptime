@@ -69,6 +69,7 @@ pub(super) fn routes() -> Router<Arc<CoreDomainState>> {
             get(cloud_app_service_site_activity),
         )
         // ResourceAiAccessAPI
+        .route("/resource-ai-access/agents", post(project_ai_agents::list))
         .route(
             "/resource-ai-access/status",
             post(ai_access::resource_ai_status),

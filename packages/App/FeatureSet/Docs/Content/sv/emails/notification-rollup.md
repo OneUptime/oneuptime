@@ -64,7 +64,7 @@ Aldrig fördröjt och aldrig medräknat:
 | Jourlarm | Varje larm från en eskaleringspolicy och varje begäran om kvittering |
 | Jourtider | ”Du har jour nu”, ”du har jour härnäst”, ”ditt pass börjar snart”, ”ditt pass har tilldelats om” |
 | Kontosäkerhet | Återställning av lösenord, verifiering av e-post, lösenord ändrat, reservkod för tvåfaktor använd eller återskapad |
-| Administrativa meddelanden om ditt konto | En administratör har ändrat dina aviseringsmetoder eller dina jourregler |
+| Administrativa meddelanden om ditt konto | En administratör har ändrat dina aviseringsmetoder eller ”Så når man mig” |
 | Fakturering och saldo | Fakturor, förfallen prenumeration, ”vi kunde inte larma någon eftersom kortet nekades” |
 | Instansens hälsa | Varningar om Postgres, Valkey och ClickHouse till instansens administratörer |
 | Prenumeranter på statussidor | Varje mejl som din statussida skickar till dina egna prenumeranter |

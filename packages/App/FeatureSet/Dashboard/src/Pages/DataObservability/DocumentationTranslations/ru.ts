@@ -295,7 +295,7 @@ Microsoft Dataverse: одна среда — это одна база данны
 
 ## Пайплайны и происхождение из OpenLineage
 
-Airflow, Dagster, Spark, dbt и Flink описывают каждый запуск задания событиями [OpenLineage](https://openlineage.io). Отправляйте их в OneUptime без изменений с ключом приёма телеметрии (Настройки проекта > Телеметрия и APM > Ключи приема):
+Airflow, Dagster, Spark, dbt и Flink описывают каждый запуск задания событиями [OpenLineage](https://openlineage.io). Отправляйте их в OneUptime без изменений с ключом приёма телеметрии (Настройки проекта > Телеметрия и APM > Ключи приёма):
 
 - **URL:** \`https://oneuptime.com/telemetry/openlineage\` (для самостоятельно размещённого OneUptime — ваш собственный адрес)
 - **Эндпоинт:** \`api/v1/lineage\`, значение OpenLineage по умолчанию

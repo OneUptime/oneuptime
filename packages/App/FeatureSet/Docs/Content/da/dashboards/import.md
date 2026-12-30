@@ -33,11 +33,11 @@ flowchart TB
 :::steps
 ### Åbn dashboardimporten
 
-Åbn **Produkter → Dashboards**, og derefter **Flere indstillinger → Import from Grafana or Datadog**.
+Åbn **Produkter → Dashboards**, og derefter **Flere indstillinger → Importér fra Grafana eller Datadog**.
 
 ### Indsæt dashboardet
 
-Kopiér JSON-modellen fra dashboardets indstillinger i Grafana. Eksportér dashboardets JSON i Datadog. Indsæt det, eller vælg **Upload a File**, og vælg derefter **Forhåndsvisning**.
+Kopiér JSON-modellen fra dashboardets indstillinger i Grafana. Eksportér dashboardets JSON i Datadog. Indsæt det, eller vælg **Upload en fil**, og vælg derefter **Forhåndsvisning**.
 
 ### Opret dashboardet
 
@@ -51,7 +51,7 @@ Grafanas PromQL beholdes, som det er skrevet: OneUptime udfylder `$__interval`, 
 :::steps
 ### Åbn advarselsimporten
 
-Åbn **Produkter → Monitorer**, og derefter **Flere indstillinger → Import Alerts**.
+Åbn **Produkter → Monitorer**, og derefter **Flere indstillinger → Importér advarsler**.
 
 ### Indsæt reglerne
 
@@ -59,7 +59,7 @@ Indsæt en Prometheus-regelfil eller en PrometheusRule-ressource, Grafanas ekspo
 
 ### Opret monitorerne
 
-Fjern fluebenet ved de regler, du ikke vil have, vælg under **When a rule fires**, hvad en udløst regel åbner, og vælg **Opret monitorer**.
+Fjern fluebenet ved de regler, du ikke vil have, vælg under **Når en regel udløses**, hvad en udløst regel åbner, og vælg **Opret monitorer**.
 :::
 
 Hver regel bliver til en Metrics-monitor med én PromQL-forespørgsel, reglens betingelse og dens tidsvindue. Den åbner en advarsel, eller en hændelse, for hver serie, der overskrider grænsen, og løser den, når serien kommer sig. Titel og beskrivelse kommer fra reglens resumé eller besked, med seriens etiketter udfyldt.
@@ -70,15 +70,15 @@ En anomali- eller prognosemonitor fra Datadog bliver til en Metrics-monitor med 
 
 | Status | Hvad den betyder |
 | --- | --- |
-| **Converted exactly** | Det læser de samme data og viser dem på samme måde. |
-| **Converted approximately** | Det oprettes, og dets noter siger, hvad der er anderledes. |
-| **Not converted** | Der oprettes intet for det, og dets noter siger hvorfor. |
+| **Omdannet præcist** | Det læser de samme data og viser dem på samme måde. |
+| **Omdannet omtrentligt** | Det oprettes, og dets noter siger, hvad der er anderledes. |
+| **Ikke omdannet** | Der oprettes intet for det, og dets noter siger hvorfor. |
 
 Optageregler, advarselsregler fra Prometheus og Grafana over logs, Datadog-widgets, der læser traces eller hændelser, Datadogs afviger- og ændringsmonitorer og dens monitorer for alt andet end metrikker og logs omdannes ikke.
 
 ## Omdan en forespørgsel med OneUptime AI
 
-En forespørgsel, som ingen regel omdanner, viser **Convert with OneUptime AI**, som kræver, at AI er slået til for projektet. Kun den forespørgsel, med navnene på dashboardets variabler, sendes til dit projekts [LLM-udbyder](/docs/ai/llm-provider). Svaret kontrolleres som enhver forespørgsel og vises for dig: vælg **Use This Query** for at bruge det. Intet oprettes, før du opretter dashboardet eller monitorerne.
+En forespørgsel, som ingen regel omdanner, viser **Omdan med OneUptime AI**, som kræver, at AI er slået til for projektet. Kun den forespørgsel, med navnene på dashboardets variabler, sendes til dit projekts [LLM-udbyder](/docs/ai/llm-provider). Svaret kontrolleres som enhver forespørgsel og vises for dig: vælg **Brug denne forespørgsel** for at bruge det. Intet oprettes, før du opretter dashboardet eller monitorerne.
 
 ## Næste skridt
 

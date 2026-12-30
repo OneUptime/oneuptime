@@ -60,7 +60,7 @@ Gehen Sie zu **Vorfälle** > **Arbeitsbereich** > **Mattermost** und legen Sie e
 
 Das Zugriffstoken des Bots wird nur auf dem OneUptime-Server aufbewahrt, verschlüsselt zusammen mit den übrigen Geheimnissen des Projekts, und nie wieder angezeigt. Die Serveradresse, die Teams und der Benutzername des Bots werden allen im Projekt angezeigt, auf der Mattermost-Einstellungsseite.
 
-Ein Projekt ist mit einem einzigen Mattermost-Server verbunden. Um es auf einen anderen Server zu verlegen, trennen Sie es zuerst: **Projekteinstellungen** > **Arbeitsbereich** > **Mattermost**, dann **⋯** > **Mattermost trennen**. Das Trennen trennt auch das eigene Mattermost-Konto jedes Mitglieds und entfernt dessen Mattermost-Benachrichtigungsmethoden und die Bereitschaftsregeln, die sie verwenden. Ihre Benachrichtigungsregeln und Zusammenfassungen bleiben für eine spätere neue Verbindung erhalten.
+Ein Projekt ist mit einem einzigen Mattermost-Server verbunden. Um es auf einen anderen Server zu verlegen, trennen Sie es zuerst: **Projekteinstellungen** > **Arbeitsbereich** > **Mattermost**, dann **⋯** > **Mattermost trennen**. Das Trennen trennt auch das eigene Mattermost-Konto jedes Mitglieds und entfernt dessen Mattermost-Benachrichtigungsmethoden und die Schritte unter „Wie ich erreichbar bin“, die sie verwenden. Ihre Benachrichtigungsregeln und Zusammenfassungen bleiben für eine spätere neue Verbindung erhalten.
 
 ## Mehr als ein Team
 

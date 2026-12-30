@@ -233,7 +233,7 @@ Når appen legges til i et team, sier boten hei der: hvordan man stiller den et 
 
 ## Tilkall noen fra Microsoft Teams
 
-I en kanal eller en gruppechat tilkaller `@OneUptime page @Nawaz Dhandala The checkout API is throwing 500s` Nawaz med en gang. Han får en telefonsamtale, en SMS, en pushvarsling eller en e-post, slik hans egne vaktregler sier, og hver av dem forteller ham hvem som tilkalte ham, gjennom hvilket team eller hvilken vaktplan, og meldingen din. Hvor du sender kommandoen, avgjør hva tilkallingen gjelder:
+I en kanal eller en gruppechat tilkaller `@OneUptime page @Nawaz Dhandala The checkout API is throwing 500s` Nawaz med en gang. Han får en telefonsamtale, en SMS, en pushvarsling eller en e-post, slik hans «Slik når man meg» sier, og hver av dem forteller ham hvem som tilkalte ham, gjennom hvilket team eller hvilken vaktplan, og meldingen din. Hvor du sender kommandoen, avgjør hva tilkallingen gjelder:
 
 - **I en hendelses eller et varsels egen kanal**, den OneUptime opprettet for den, gjelder tilkallingen den hendelsen eller det varselet, og ingenting nytt opprettes. En melding er valgfri der: `@OneUptime page @Nawaz Dhandala` er nok. Personene du tilkaller, tilkalles til en av dem svarer, fra tilkallingen eller ved å bekrefte hendelsen eller varselet; bekrefter noen andre, stopper ikke tilkallingen, men løses den, stopper den.
 - **Alle andre steder**, for eksempel i en annen kanal, en gruppechat, en personlig chat med boten eller kanalen til en løst hendelse eller et løst varsel, oppretter OneUptime et varsel med meldingen din som tittel og tilkaller til noen bekrefter varselet. Kortet sier det, og tilkallingen som vises i samtalen, nevner varselet.
@@ -309,7 +309,7 @@ Når prosjektets offentlige notater må godkjennes og du slår på Microsoft Tea
 - **Uninstall OneUptime from Microsoft Teams**, på **Prosjektinnstillinger** > **Arbeidsområde** > **Microsoft Teams**, kobler fra prosjektet. OneUptime slutter å publisere i Microsoft Teams, og menyene **Arbeidsområde** slutter å vise det. Varslingsreglene og sammendragene beholdes til du kobler til igjen.
 
 > [!WARNING]
-> Å avinstallere kobler også fra hvert medlems egen Microsoft Teams-konto i prosjektet, og fjerner Microsoft Teams-varslingsmetodene og vaktreglene som brukte dem. Et prosjekt er koblet til én Microsoft 365-organisasjon: for å flytte det til en annen velger du i stedet **Connect a Different Organization** i samme meny. Det avinstallerer OneUptime på samme måte og ber deretter en Microsoft 365-administrator i den andre organisasjonen om samtykke.
+> Å avinstallere kobler også fra hvert medlems egen Microsoft Teams-konto i prosjektet, og fjerner Microsoft Teams-varslingsmetodene og trinnene i «Slik når man meg» som brukte dem. Et prosjekt er koblet til én Microsoft 365-organisasjon: for å flytte det til en annen velger du i stedet **Connect a Different Organization** i samme meny. Det avinstallerer OneUptime på samme måte og ber deretter en Microsoft 365-administrator i den andre organisasjonen om samtykke.
 
 ## Feilsøking
 

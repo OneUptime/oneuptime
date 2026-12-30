@@ -75,7 +75,7 @@ Abra um painel, e o menu lateral dele tem estas páginas. Toda seção, exceto *
 2. **Adicione widgets** — escolha um widget no catálogo, defina nas configurações dele o que ele lê, depois arraste-o para o lugar e redimensione-o.
 3. **Adicione variáveis, se precisar** — uma variável `service`, por exemplo, permite que um só painel mostre qualquer serviço.
 4. **Salve** — clique em **Salvar alterações**. Nada do que você muda durante a edição é mantido até você fazer isso.
-5. **(Opcional) Compartilhe publicamente** — escolha **⋯ → Partilhar** no painel e decida quem pode vê-lo: qualquer pessoa com o link, ou qualquer pessoa com o link e uma senha.
+5. **(Opcional) Compartilhe publicamente** — escolha **⋯ → Compartilhar** no painel e decida quem pode vê-lo: qualquer pessoa com o link, ou qualquer pessoa com o link e uma senha.
 :::
 
 [Criar um painel](/docs/dashboards/authoring) mostra cada passo em detalhe.

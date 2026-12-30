@@ -196,6 +196,14 @@ export const MEANING_KEYS: ReadonlyArray<string> = [
    */
   "Held (message status)",
   /*
+   * A message or a page that did not go out, as nobody had to be told by it:
+   * its status in the notification logs and in the on-call timeline
+   * (#22195). The bare "Skipped" is a step's, a row's or a check's, which
+   * French and Portuguese word "ignored" (Ignoré, Ignorado): beside a person
+   * it read as if they had ignored the page.
+   */
+  "Skipped (message status)",
+  /*
    * The room left on a store - a volume, a disk, a datastore: the Free
    * column of the storage lists and the Free figure of a store's usage
    * (StorageUsageBar, #9539). The bare "Free" is the price, free of charge

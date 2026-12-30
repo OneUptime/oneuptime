@@ -9,7 +9,8 @@ import { CloudWritePathProblem } from "../../Utils/AiRemediation/Resource/CloudO
  * else on those pages is ordinary CRUD on the resource model (the
  * investigation switch, the remediation mode, the command allowlist).
  *
- * Every route is POST under /api and takes a ResourceAiAccessRequest body.
+ * Every route is POST under /api and takes a ResourceAiAccessRequest body,
+ * but for the list of a project's AI agents (RESOURCE_AI_ACCESS_AGENTS_PATH).
  */
 export const RESOURCE_AI_ACCESS_STATUS_PATH: string =
   "/resource-ai-access/status";
@@ -26,11 +27,42 @@ export const RESOURCE_AI_ACCESS_INSIGHTS_PATH: string =
  */
 export const RESOURCE_AI_ACCESS_AGENT_KEY_PATH: string =
   "/resource-ai-access/agent-key";
+/*
+ * Every AI agent of the project whose resource the caller may read, for
+ * Inventory > Fleet: takes a ProjectAiAgentsRequest.
+ */
+export const RESOURCE_AI_ACCESS_AGENTS_PATH: string =
+  "/resource-ai-access/agents";
 
 export interface ResourceAiAccessRequest {
   // An AiResourceType value (an agent alias such as "docker" is accepted too).
   resourceType: AiResourceType | string;
   resourceId: string;
+}
+
+export interface ProjectAiAgentsRequest {
+  // The nextCursor of the answer to go on from; none for the first.
+  cursor?: string | undefined;
+}
+
+// An AI agent, and the resource it gives OneUptime AI access to.
+export interface ProjectAiAgent {
+  agentId: string;
+  // A Kubernetes cluster's AI agent is one of its own: no AiResourceType.
+  resourceType: AiResourceType | "KubernetesCluster";
+  resourceId: string;
+  resourceName: string;
+  // Connected, and heard of lately.
+  isOnline: boolean;
+  agentVersion: string | null;
+  // An ISO date.
+  lastAliveAt: string | null;
+}
+
+export interface ProjectAiAgentsResponse {
+  agents: Array<ProjectAiAgent>;
+  // Set while there may be more of them, which the next request asks for.
+  nextCursor: string | null;
 }
 
 /*

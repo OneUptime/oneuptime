@@ -4,6 +4,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import DashboardChartType from "Common/Types/Dashboard/Chart/ChartType";
 import IconProp from "Common/Types/Icon/IconProp";
 import {
   ImportAiCandidate,
@@ -12,7 +13,11 @@ import {
   ImportNoteKind,
   ImportStatusUtil,
 } from "Common/Types/ObservabilityImport/ObservabilityImport";
+import RollingTime from "Common/Types/RollingTime/RollingTime";
+import RollingTimeUtil from "Common/Types/RollingTime/RollingTimeUtil";
+import TimeRange from "Common/Types/Time/TimeRange";
 import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
+import { getTimeRangeLabel } from "Common/UI/Components/Date/TimeRangeLabel";
 import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
 import FieldLabelElement from "Common/UI/Components/Forms/Fields/FieldLabel";
 import Icon from "Common/UI/Components/Icon/Icon";
@@ -22,6 +27,7 @@ import TextArea from "Common/UI/Components/TextArea/TextArea";
 import API from "Common/UI/Utils/API/API";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { formatDuration } from "../../Utils/Form/Monitor/TelemetryRule/TelemetryRuleText";
 import {
   ImportAiAnswer,
   ImportAiTarget,
@@ -123,6 +129,52 @@ const NOTE_ICON_CLASSES: Readonly<Record<ImportNoteKind, string>> = {
   [ImportNoteKind.Reason]: "text-red-600",
 };
 
+/*
+ * The charts a panel is drawn as where Grafana names another, by the names a
+ * chart widget's settings give them.
+ */
+const CHART_NAMES: Readonly<Partial<Record<DashboardChartType, string>>> = {
+  [DashboardChartType.Bar]: translationKey("Bar Chart"),
+  [DashboardChartType.Pie]: translationKey("Pie Chart"),
+};
+
+/*
+ * A note in the reader's language, with what the file says as written and
+ * what OneUptime chose as the Dashboard words it: a window as a length of
+ * time ("10 minutes"), a range by its name in the time range picker, a chart
+ * by its name in a widget's settings.
+ */
+export function getImportNoteText(
+  note: ImportNote,
+  translator: Translator,
+): string {
+  const values: Record<string, string> = { ...(note.values || {}) };
+  const window: RollingTime | undefined = note.chose?.window;
+  const range: TimeRange | undefined = note.chose?.range;
+  const chart: DashboardChartType | undefined = note.chose?.chart;
+
+  if (window) {
+    values["window"] = formatDuration(
+      RollingTimeUtil.getWindowInMs(window) / 1000,
+      translator,
+    );
+  }
+
+  if (range) {
+    const label: string = getTimeRangeLabel(range);
+
+    values["range"] = translator.translateText(label) || label;
+  }
+
+  if (chart) {
+    const name: string = CHART_NAMES[chart] || chart;
+
+    values["chart"] = translator.translateText(name) || name;
+  }
+
+  return translator.translateTemplate(note.text, values);
+}
+
 // What is said about an item, each line in the reader's language.
 export const ImportNoteList: FunctionComponent<{
   notes: ReadonlyArray<ImportNote>;
@@ -149,7 +201,7 @@ export const ImportNoteList: FunctionComponent<{
               <Icon icon={NOTE_ICONS[note.kind]} className="h-3.5 w-3.5" />
             </span>
             <span className="min-w-0 break-words">
-              {translator.translateTemplate(note.text, note.values || {})}
+              {getImportNoteText(note, translator)}
             </span>
           </li>
         );

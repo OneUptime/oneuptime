@@ -80,6 +80,10 @@ import {
   DASHBOARD_LANGUAGES,
   readDashboardLocale,
 } from "../../Helpers/DashboardLocales";
+import {
+  SentenceRule,
+  droppedWordsIn,
+} from "../../Helpers/OneWordPerThingRules";
 
 const PAGE_FILE: string = path.resolve(
   __dirname,
@@ -419,6 +423,41 @@ describe.each([...DASHBOARD_LANGUAGES])(
           named: text().includes(`**${words[key]}`),
         }).toEqual({ language, term, named: true });
       }
+    });
+
+    /*
+     * One word for a thing, as the setup guides and the docs are held to:
+     * a table's owner was मालिक in the Hindi page, beside the **स्वामी** tab
+     * it is read on (#22195).
+     */
+    test("says each thing with the one word its language says for it", () => {
+      const localeWords: ReadonlySet<string> = new Set(
+        Object.values(readDashboardLocale(language)),
+      );
+      const english: Array<string> =
+        withoutCodeBlocks(DOCUMENTATION).split("\n");
+      const translated: Array<string> = withoutCodeBlocks(text()).split("\n");
+
+      // Line for line beside the English.
+      expect(translated).toHaveLength(english.length);
+
+      expect(
+        english.flatMap(
+          (
+            line: string,
+            at: number,
+          ): Array<{ line: string; thing: string }> => {
+            return droppedWordsIn(
+              line,
+              translated[at]!,
+              language,
+              localeWords,
+            ).map((rule: SentenceRule): { line: string; thing: string } => {
+              return { line, thing: rule.thing };
+            });
+          },
+        ),
+      ).toEqual([]);
     });
 
     test("a database's views are never named with the page views' word", () => {

@@ -27,9 +27,9 @@ flowchart TB
     private --> feed
 ```
 
-**公开备注** 会发布到你的状态页，并且可以通知订阅者。**私人备注**（`IncidentInternalNote` 模型）留在仪表板之内。两者之下是 **事件信息流**——一条只增不改的时间线，记录事件上发生的一切——以及 **所有者** 列表，它决定谁会得到通知。
+**公开备注** 会发布到你的状态页，并且可以通知订阅者。**私密备注**（`IncidentInternalNote` 模型）留在仪表板之内。两者之下是 **事件信息流**——一条只增不改的时间线，记录事件上发生的一切——以及 **所有者** 列表，它决定谁会得到通知。
 
-这一切都挂在事件的侧边菜单上：**备注 → 公开备注**、**备注 → 私人备注** 和 **团队 → 所有者**。信息流位于事件的 **概览** 页面。
+这一切都挂在事件的侧边菜单上：**备注 → 公开备注**、**备注 → 私密备注** 和 **团队 → 所有者**。信息流位于事件的 **概览** 页面。
 
 ## 公开备注与私密备注
 
@@ -101,7 +101,7 @@ flowchart TB
 
 ## 发布私密备注
 
-**备注 → 私人备注** 被有意设计得更简单。它是同一个编辑器，显示 **私有 · 只有能查看此事件的人才能阅读**，带有备注正文、**模板**、**AI 起草**，以及 **添加附件**，附加的文件只有能阅读这条备注的人才能打开。事件信息流顶部的 **写一条私有备注…** 一行会就地打开它。通过 API，私密备注对应 `/api/incident-internal-note`。
+**备注 → 私密备注** 被有意设计得更简单。它是同一个编辑器，显示 **私有 · 只有能查看此事件的人才能阅读**，带有备注正文、**模板**、**AI 起草**，以及 **添加附件**，附加的文件只有能阅读这条备注的人才能打开。事件信息流顶部的 **写一条私密备注…** 一行会就地打开它。通过 API，私密备注对应 `/api/incident-internal-note`。
 
 没有发布时间，没有订阅者复选框——备注在创建时打上时间戳。
 
@@ -111,7 +111,7 @@ flowchart TB
 
 私密事件不会出现在任何状态页上，也不会通知任何订阅者（参见[让事件不出现在状态页上](/docs/incidents/states-and-severities#让事件不出现在状态页上)），因此在它上面发布公开备注不会送达任何预期的读者。OneUptime 不提供公开备注：
 
-- **它的公开备注页面**在原先编辑器的位置显示“此事件为私密事件，因此无法添加公开备注。请使用私密备注。”，并提供一个打开其私密备注的 **添加私密注释** 按钮。在其信息流顶部的编辑器中，**公开** 被锁定，并给出相同的原因。
+- **它的公开备注页面**在原先编辑器的位置显示“此事件为私密事件，因此无法添加公开备注。请使用私密备注。”，并提供一个打开其私密备注的 **添加私密备注** 按钮。在其信息流顶部的编辑器中，**公开** 被锁定，并给出相同的原因。
 - **更改它的状态时**，对话框在 **添加私密备注** 下折叠一条私密备注来代替公开备注，并且不询问订阅者。批量操作 **更改状态** 会把它的备注作为私密备注添加到它移动的每个私密事件上，并且不就这些事件通知任何人。
 - **在 Slack 和 Microsoft Teams 中**，对其频道中某条消息添加 📣 或 📢 会把该消息保存为私密备注，确认消息会说明原因。
 - **通过 API、工作流和 OneUptime AI**，为它添加公开备注会以同一句话被拒绝，随公开备注发送的状态更改会被整体拒绝，因此状态不会改变。SLA 规则的公开备注提醒会等到它再次公开；它的私密提醒照常发布。
@@ -147,7 +147,7 @@ flowchart TB
 | 对话框                             | 撰写内容                                                             | 模板                                                              |
 | ---------------------------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------- |
 | **用 AI 生成公开备注**   | 面向客户的备注，基于对事件数据的分析。                               | **Status Update**、**Resolution Notice**、**Maintenance Update**  |
-| **用 AI 生成私有备注**  | 内部技术备注。                                                       | **Investigation Update**、**Technical Analysis**、**Shift Handoff** |
+| **用 AI 生成私密备注**  | 内部技术备注。                                                       | **Investigation Update**、**Technical Analysis**、**Shift Handoff** |
 
 在按钮背后，仪表板会带着所选模板以及 `public` 或 `internal` 的备注类型，向 `/incident/generate-note-from-ai/{incidentId}` 发送请求。
 
@@ -280,7 +280,7 @@ flowchart TB
 
 备注就写在卡片顶部，使用与备注页面相同的编辑器，写的时候事件和它的时间线始终在眼前：
 
-- **写一条私有备注…** —— 点击写有这句话的一行，打开 **私人备注** 页面的编辑器：写好备注，然后点击 **添加备注**。
+- **写一条私密备注…** —— 点击写有这句话的一行，打开 **私密备注** 页面的编辑器：写好备注，然后点击 **添加备注**。
 - **添加公开备注** —— 在该行旁边，或通过页面顶部的 **发布更新**，打开 **公开备注** 页面的编辑器：写好备注，然后点击 **发布更新**。模板、**AI 起草**、附件、附带触达对象的 **通知状态页订阅者** 和 **预览** 一应俱全。备注以现在的时间发布；要补录，请选择 **刚刚发布**。
 
 打开的编辑器始终会说明你写的是哪一种备注。其中的 **私有** 和 **公开** 会把你写的内容变成另一种备注；如果你已经开始写另一种，则会切换到那份草稿，你写的文字留在原处。只能写其中一种的人会看到那一种。对于两种都不能写的人，**发布更新** 会被锁定，并指出缺少的权限。备注发布后，编辑器会收起，信息流会显示它。
@@ -311,7 +311,7 @@ flowchart TB
 - **自动化** —— `LabelRuleExecuted`、`OwnerRuleExecuted`、`PrivacyRuleExecuted`、`OnCallRuleExecuted`、`AutoRemediation`，以及 `EpisodeNotOpened`，显示为 **片段未打开**，表示分组规则匹配了该事件，但未能为它打开片段：条目会说明原因，在你把该事件添加到某个片段之前，它不在任何片段中。
 - **视频通话** —— `VideoCallStarted`、 `VideoCallFailed`、 `VideoCallTranscriptAdded`、 `VideoCallTranscriptRemoved` 和 `VideoCallSummary`：为事件发起的通话及其加入链接、提供方无法发起通话的原因、由某人添加、从提供方读取或已删除的通话转录，或 OneUptime AI 从转录中读到的内容，后者也会发布到事件的频道。参见 [视频通话](/docs/workspace-connections/video-calls)。
 
-值班条目说明每次呼叫的经过。一次呼叫的条目在其通知发出时写下，此时 OneUptime 还不知道它们是否送达，条目会写出这些通知正经由的渠道："On-call policy Payments is paging Nitin Kumar via push notification and email at Level 1 of 3." 此人自己的值班规则稍后发送的通知（例如十分钟后的电话）有自己的条目（"… is paging Nitin Kumar again via phone call …"），未能发送的通知也一样（"… could not page Nitin Kumar via email …"）。当 Twilio 报告电话无人接听或占线时，未接的电话也会有自己的条目："Nitin Kumar did not answer the phone call from on-call policy Payments at Level 1 of 3." 语音信箱接听的电话同样算作未接听，其条目会说明是否留下了留言："… It went to voicemail, and a message was left." 每个渠道在一次呼叫中只写一次，因此在有人应答之前不断重复的推送不会每分钟增加一行。应答会写出它来自哪条通知："Nitin Kumar acknowledged the page from on-call policy Payments at Level 1 of 3 via phone call." 以其他方式确认的呼叫，例如在 OneUptime 本身或 OneUptime On-Call 应用中确认的，不写渠道。Feed 从不写出通知未能发送的原因，因为服务商给出的原因可能包含电话号码或电子邮件地址：原因显示在事件的 **通知日志** 和此人自己的 **值班日志** 中。
+值班条目说明每次呼叫的经过。一次呼叫的条目在其通知发出时写下，此时 OneUptime 还不知道它们是否送达，条目会写出这些通知正经由的渠道："On-call policy Payments is paging Nitin Kumar via push notification and email at Level 1 of 3." 此人自己的“如何联系我”稍后发送的通知（例如十分钟后的电话）有自己的条目（"… is paging Nitin Kumar again via phone call …"），未能发送的通知也一样（"… could not page Nitin Kumar via email …"）。当 Twilio 报告电话无人接听或占线时，未接的电话也会有自己的条目："Nitin Kumar did not answer the phone call from on-call policy Payments at Level 1 of 3." 语音信箱接听的电话同样算作未接听，其条目会说明是否留下了留言："… It went to voicemail, and a message was left." 每个渠道在一次呼叫中只写一次，因此在有人应答之前不断重复的推送不会每分钟增加一行。应答会写出它来自哪条通知："Nitin Kumar acknowledged the page from on-call policy Payments at Level 1 of 3 via phone call." 以其他方式确认的呼叫，例如在 OneUptime 本身或 OneUptime On-Call 应用中确认的，不写渠道。Feed 从不写出通知未能发送的原因，因为服务商给出的原因可能包含电话号码或电子邮件地址：原因显示在事件的 **通知日志** 和此人自己的 **值班日志** 中。
 
 每种类型都有自己的图标，所以你可以快速浏览一条很长的信息流，从闲聊中挑出状态变化。AI 生成的根本原因分析会被单独标记，并以受限的 Markdown 模式渲染。**事件已创建** 条目、记录新标题的条目，以及加入或离开片段的条目，会完全按输入的样子显示标题：它们会转义其中的 `\`、`[`、`]`、`*`、`_`、`~`、反引号和 \<，因此标题不会变成图片、原始 HTML、像 \<!here\> 这样的 Slack 提及、隐藏了目标的链接，或粗体、斜体或代码。标题中的地址仍会显示为指向该地址的链接。
 

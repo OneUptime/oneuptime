@@ -47,9 +47,9 @@ Een [monitor voor inkomende verzoeken](/docs/monitor/incoming-request-monitor) g
 
 Ga naar **Monitoren** en klik op **Monitor maken**. Kies **Inkomende aanvraag** onder **Monitortype**, noem hem `Alertmanager` en klik op **Volgende**.
 
-### Een incident declareren voor elke afgaande waarschuwing
+### Een incident melden voor elke afgaande waarschuwing
 
-Open in de stap **Criteria** het eerste criterium, het criterium dat de monitor offline zet. Zet het filter op **Verzoeklichaam**, **Bevat**, `"status":"firing"`. Dit criterium declareert al een incident wanneer het filter overeenkomt. Vul het incident in:
+Open in de stap **Criteria** het eerste criterium, het criterium dat de monitor offline zet. Zet het filter op **Verzoeklichaam**, **Bevat**, `"status":"firing"`. Dit criterium meldt al een incident wanneer het filter overeenkomt. Vul het incident in:
 
 - **Incidenttitel**: `{{requestBody.commonLabels.alertname}} on {{requestBody.commonLabels.instance}}`.
 - **Ernst**: de incidenternst die deze waarschuwingen moeten krijgen.
@@ -195,7 +195,7 @@ Klik op het gestippelde blok **Kies wat deze workflow start** en kies **Webhook*
 
 Klik op **Component toevoegen**, voeg een blok **Als / Anders** toe en verbind de punt **Uitgaand** van de trigger ermee. Zet **Te controleren waarde** op `{{local.components.webhook-1.returnValues.request-body.status}}`, **Vergelijking** op **is gelijk aan** en **Vergelijken met** op `firing`.
 
-### Het incident declareren
+### Het incident melden
 
 Voeg een blok **Incident aanmaken (één record)** toe en verbind de kant **Ja** van het blok **Als / Anders** ermee. Kies onder **Incidentsjabloon** een sjabloon dat de ernst en het bereikbaarheidsbeleid instelt dat moet worden opgeroepen (zie [Incidentsjablonen](/docs/incidents/settings#incidentsjablonen)). Stel onder **JSON-object** in wat van Alertmanager komt:
 
@@ -213,11 +213,11 @@ Zonder sjabloon moet **JSON-object** ook `incidentSeverityId` bevatten, de ID va
 Zet **Ingeschakeld** aan bovenaan de **Bouwer**. Een uitgeschakelde workflow antwoordt Alertmanager met `400`.
 :::
 
-Eén run verwerkt één melding, dus hij declareert één incident, hoeveel waarschuwingen de melding ook bevat. Een melding die `resolved` is, neemt de kant **Nee** van het blok **Als / Anders**, waar niets is verbonden, dus daar stopt de run. Gebruik de monitor voor één incident per waarschuwing dat bij herstel wordt opgelost.
+Eén run verwerkt één melding, dus hij meldt één incident, hoeveel waarschuwingen de melding ook bevat. Een melding die `resolved` is, neemt de kant **Nee** van het blok **Als / Anders**, waar niets is verbonden, dus daar stopt de run. Gebruik de monitor voor één incident per waarschuwing dat bij herstel wordt opgelost.
 
 ## Alertmanager zelf bewaken
 
-Geen van beide wegen merkt het wanneer Prometheus of Alertmanager stopt met werken: geen waarschuwingen ontvangen ziet er precies zo uit als alles in orde. Stuur daarom een waarschuwing die altijd afgaat naar een tweede monitor, die een incident declareert wanneer die waarschuwing niet meer aankomt. [kube-prometheus-stack](https://github.com/prometheus-community/helm-charts/tree/main/charts/kube-prometheus-stack) levert zo'n waarschuwing mee, met de naam `Watchdog`. Voeg op een gewone Prometheus een waarschuwingsregel met de naam `Watchdog` toe waarvan de expressie altijd waar is, zoals `vector(1)`.
+Geen van beide wegen merkt het wanneer Prometheus of Alertmanager stopt met werken: geen waarschuwingen ontvangen ziet er precies zo uit als alles in orde. Stuur daarom een waarschuwing die altijd afgaat naar een tweede monitor, die een incident meldt wanneer die waarschuwing niet meer aankomt. [kube-prometheus-stack](https://github.com/prometheus-community/helm-charts/tree/main/charts/kube-prometheus-stack) levert zo'n waarschuwing mee, met de naam `Watchdog`. Voeg op een gewone Prometheus een waarschuwingsregel met de naam `Watchdog` toe waarvan de expressie altijd waar is, zoals `vector(1)`.
 
 :::steps
 ### De watchdog-monitor maken
@@ -251,7 +251,7 @@ receivers:
 ```
 :::
 
-Wanneer de watchdog-waarschuwing tien minuten niet is aangekomen, gaat de watchdog-monitor offline en declareert hij een incident. De volgende watchdog-melding brengt de monitor weer online en lost het incident op.
+Wanneer de watchdog-waarschuwing tien minuten niet is aangekomen, gaat de watchdog-monitor offline en meldt hij een incident. De volgende watchdog-melding brengt de monitor weer online en lost het incident op.
 
 ## Problemen oplossen
 

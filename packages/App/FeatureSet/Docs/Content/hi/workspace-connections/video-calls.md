@@ -191,7 +191,7 @@ OneUptime हर घटना के लिए Google Meet REST API से ए�
 1. [Google Cloud कंसोल](https://console.cloud.google.com/) में कोई प्रोजेक्ट चुनें या बनाएं और उसके लिए **Google Meet REST API** चालू करें।
 2. **IAM & Admin** > **Service accounts** में एक सर्विस अकाउंट बनाएं। उसे खोलें, **Keys** > **Add key** > **Create new key** पर जाएं, **JSON** चुनें, और डाउनलोड की गई फ़ाइल को कनेक्शन फ़ॉर्म में **Service account JSON key** के रूप में पेस्ट करें।
 3. [Google Admin कंसोल](https://admin.google.com/) में **Security** > **Access and data control** > **API controls** > **Manage Domain Wide Delegation** खोलें और **Add new** पर क्लिक करें। सर्विस अकाउंट का संख्यात्मक **Client ID** और स्कोप `https://www.googleapis.com/auth/meetings.space.created` दर्ज करें।
-4. **Create meetings as** में वह Google Workspace उपयोगकर्ता दर्ज करें जिसके रूप में सर्विस अकाउंट काम करता है: incidents@example.com जैसा कोई समर्पित खाता। हर मीटिंग का मालिक यही उपयोगकर्ता होता है।
+4. **Create meetings as** में वह Google Workspace उपयोगकर्ता दर्ज करें जिसके रूप में सर्विस अकाउंट काम करता है: incidents@example.com जैसा कोई समर्पित खाता। हर मीटिंग का स्वामी यही उपयोगकर्ता होता है।
 :::
 
 **Who can join** तय करता है कि कौन बिना पूछे जुड़ता है: **People in your organization join directly, others ask to join** (डिफ़ॉल्ट) के साथ, आपके Google Workspace के बाहर के लोग जुड़ने के लिए पूछते हैं और कॉल में मौजूद कोई उन्हें अंदर आने देता है। **Anyone with the link joins directly** के साथ, किसी को इंतज़ार नहीं करना पड़ता।

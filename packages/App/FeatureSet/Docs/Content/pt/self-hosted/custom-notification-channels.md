@@ -33,14 +33,14 @@ Quando uma política de plantão aciona alguém e a regra de plantão dessa pess
 
 1. No Admin Dashboard, abra **Configurações**, depois **Notificações > Canais personalizados** no menu lateral (**Notificações** começa recolhido), e selecione **Add**.
 2. Na etapa **Channel**, preencha:
-   - **Nome**: o que as pessoas veem nos seus métodos de notificação e nas suas regras de plantão, por exemplo `CorpoApp`.
+   - **Nome**: o que as pessoas veem nos seus métodos de notificação e em “Como me contatar”, por exemplo `CorpoApp`.
    - **Webhook URL**: para onde o OneUptime envia cada acionamento. Pode estar na sua rede privada.
    - **Segredo de assinatura**: o OneUptime cria um para você. Copie-o para o seu serviço, que confere cada solicitação com ele. Você pode vê-lo de novo editando o canal.
 3. Na etapa **Delivery**, salve e depois selecione **Enviar teste** para enviar ao seu serviço uma [solicitação de teste](#solicitações-de-teste).
 
-Na etapa **Delivery**, **Page everyone through this channel** está ativado. O OneUptime então adiciona o canal às regras de plantão de todos em todos os projetos, e às regras de quem entrar em um projeto depois, e o usa para alcançar um plantonista que não tem regra para o que disparou. Desative-o para deixar que cada pessoa adicione o canal às próprias regras.
+Na etapa **Delivery**, **Page everyone through this channel** está ativado. O OneUptime então adiciona o canal ao “Como me contatar” de todos em todos os projetos, e ao de quem entrar em um projeto depois, e o usa para alcançar um plantonista que não tem etapa para o que disparou. Desative-o para deixar que cada pessoa adicione o canal ao próprio “Como me contatar”.
 
-As pessoas veem o canal em **Configurações do usuário**, depois **Métodos de notificação**, depois **Canais personalizados**, com um botão **Enviar teste**, e o escolhem nas suas regras de plantão como `Custom Channel: CorpoApp`. Elas não configuram nada: o seu serviço fica sabendo para quem é cada acionamento.
+As pessoas veem o canal em **Configurações do usuário**, depois **Métodos de notificação**, depois **Canais personalizados**, com um botão **Enviar teste**, e o escolhem em “Como me contatar” como `Custom Channel: CorpoApp`. Elas não configuram nada: o seu serviço fica sabendo para quem é cada acionamento.
 
 Para parar de enviar sem mudar as regras de ninguém, escolha **Desativar** no menu ⋯ do canal, ou edite o canal e desative **Ativado**; **Ativar** no mesmo menu o liga de novo. Os acionamentos que iriam para ele são registrados no registro de plantão como não enviados. Ao ativá-lo de novo, quem entrou em um projeto enquanto ele estava desligado recebe o canal, se **Page everyone through this channel** estiver ativado; as regras de todos os outros ficam como estão. Excluir um canal exclui todas as regras de plantão que o usam.
 

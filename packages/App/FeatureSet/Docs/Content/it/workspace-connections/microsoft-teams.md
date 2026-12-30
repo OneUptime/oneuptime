@@ -233,7 +233,7 @@ Scrivere `incident` o `maintenance` al bot di OneUptime apre un modulo per la pe
 
 ## Chiamare qualcuno da Microsoft Teams
 
-In un canale o in una chat di gruppo, `@OneUptime page @Nawaz Dhandala The checkout API is throwing 500s` chiama subito Nawaz. Riceve una telefonata, un SMS, una notifica push o un'email, come dicono le sue regole di reperibilità, e ognuna gli dice chi lo ha chiamato, tramite quale team o pianificazione, e il tuo messaggio. Il punto in cui invii il comando decide di cosa tratta la chiamata:
+In un canale o in una chat di gruppo, `@OneUptime page @Nawaz Dhandala The checkout API is throwing 500s` chiama subito Nawaz. Riceve una telefonata, un SMS, una notifica push o un'email, come dice il suo «Come contattarmi», e ognuna gli dice chi lo ha chiamato, tramite quale team o pianificazione, e il tuo messaggio. Il punto in cui invii il comando decide di cosa tratta la chiamata:
 
 - **Nel canale proprio di un incidente o di un avviso**, quello che OneUptime ha creato per esso, la chiamata riguarda quell'incidente o quell'avviso, e non viene creato nulla di nuovo. Lì il messaggio è facoltativo: basta `@OneUptime page @Nawaz Dhandala`. Le persone che chiami vengono chiamate finché una di loro non risponde, dalla chiamata o confermando l'incidente o l'avviso; se lo conferma qualcun altro la chiamata non si ferma, mentre risolverlo la ferma.
 - **Ovunque altrove**, come in un altro canale, in una chat di gruppo, in una chat personale con il bot o nel canale di un incidente o di un avviso già risolto, OneUptime crea un avviso il cui titolo è il tuo messaggio, e chiama finché qualcuno non conferma l'avviso. Lo dice la scheda, e la chiamata mostrata nella conversazione nomina l'avviso.
@@ -309,7 +309,7 @@ Quando le note pubbliche del progetto richiedono approvazione e attivi Microsoft
 - **Uninstall OneUptime from Microsoft Teams**, in **Impostazioni del progetto** > **Area di lavoro** > **Microsoft Teams**, scollega il progetto. OneUptime smette di pubblicare in Microsoft Teams, e i menu **Area di lavoro** smettono di elencarlo. Le regole di notifica e i riepiloghi vengono conservati per quando lo ricolleghi.
 
 > [!WARNING]
-> Disinstallare scollega anche l'account Microsoft Teams di ogni membro del progetto, e rimuove i metodi di notifica Microsoft Teams e le regole di reperibilità che li usavano. Un progetto è collegato a una sola organizzazione Microsoft 365: per spostarlo in un'altra, scegli invece **Connect a Different Organization** nello stesso menu. Disinstalla OneUptime allo stesso modo, poi chiede il consenso a un amministratore Microsoft 365 dell'altra organizzazione.
+> Disinstallare scollega anche l'account Microsoft Teams di ogni membro del progetto, e rimuove i metodi di notifica Microsoft Teams e i passaggi di «Come contattarmi» che li usavano. Un progetto è collegato a una sola organizzazione Microsoft 365: per spostarlo in un'altra, scegli invece **Connect a Different Organization** nello stesso menu. Disinstalla OneUptime allo stesso modo, poi chiede il consenso a un amministratore Microsoft 365 dell'altra organizzazione.
 
 ## Risoluzione dei problemi
 

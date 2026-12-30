@@ -29,10 +29,7 @@ import {
   SETUP_GUIDE_DOCUMENTATION_PRODUCTS,
   SetupGuideDocumentationProduct,
 } from "../../Helpers/SetupGuideDocumentationProducts";
-import {
-  ONE_WORD_RULES,
-  SentenceRule,
-} from "../../Helpers/OneWordPerThingRules";
+import { droppedWordsIn } from "../../Helpers/OneWordPerThingRules";
 import { SetupGuideWay } from "../../Helpers/SetupGuideWays";
 
 /*
@@ -80,46 +77,6 @@ const BOLD_MARK: RegExp = /\*\*/g;
 const MARKDOWN_SPACE: RegExp = /\s/u;
 
 const MARKDOWN_PUNCTUATION: RegExp = /[\p{P}\p{S}]/u;
-
-/*
- * What a piece quotes rather than says: code, a link (its text is the title
- * of the page it opens), a quote, an address and a placeholder - as the
- * docs check reads a docs line (OneWordInSentencesPerThing). Its bold runs
- * are its words: a Dashboard word among them is held to the locale below.
- */
-const QUOTED: RegExp =
-  /`[^`]*`|\[[^\]]*\]\([^)]*\)|«[^»]*»|“[^”]*”|„[^“”]*[“”]|「[^」]*」|『[^』]*』|"[^"]*"|https?:\/\/\S+|\{\{[^}]*\}\}/g;
-
-/*
- * The rules of `language` a piece breaks: its English names the thing (in
- * its words, not its code) and its words still say the word the language
- * dropped for it. A bold run that is the locale's word for something the
- * Dashboard draws (`localeWords`) names that thing, as the locale words it
- * - the Device Registry is Italian's Registro dei dispositivi - and is held
- * to the locale by its own check.
- */
-function droppedWordsIn(
-  english: string,
-  translated: string,
-  language: string,
-  localeWords: ReadonlySet<string>,
-): Array<SentenceRule> {
-  const named: string = english.replace(CODE_SPAN, " ");
-  const said: string = translated
-    .replace(/\*\*([^*]+)\*\*/g, (run: string, words: string): string => {
-      return localeWords.has(words) ? " " : run;
-    })
-    .replace(QUOTED, " ");
-
-  return ONE_WORD_RULES.filter((rule: SentenceRule): boolean => {
-    return (
-      rule.language === language &&
-      rule.english.test(named) &&
-      !(rule.except && rule.except.test(named)) &&
-      rule.dropped.test(said)
-    );
-  });
-}
 
 // Each language's words for each product, as its module exports them.
 const MODULES: Record<string, Record<string, SetupGuideTranslation>> = {};

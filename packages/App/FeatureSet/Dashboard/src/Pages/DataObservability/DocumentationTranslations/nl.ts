@@ -213,7 +213,7 @@ Het tabblad **Eigenaren** van een tabel noemt de mensen en teams van wie hij is,
 
 De waarschuwing van een tabel heeft een kaart **Gegevens** die zegt waarom ze het waarschijnlijkst gebeurde, op volgorde: een waarschuwing stroomopwaarts, een mislukte run, een deploy van een service die erin schrijft, de mislukte schrijfacties, een kolom die veranderde, de database of de server waarop hij draait. Daaronder staat wat ervan afhangt: tabellen, dashboards, services en de mensen van wie ze zijn. Net als de kaart **Herkomst** van de waarschuwing vertelt ze alleen over de tabellen en pipelines die uw rol mag lezen.
 
-Zeg wat u ervan vond: **Nuttig**, **Verwacht** (een geplande gebeurtenis: er verandert niets) of **Geen probleem** (de tabel krijgt meer speelruimte, zodat hetzelfde de volgende keer stil blijft). Als iemand een probleem als eerste vindt, legt **Een probleem melden** op de tabel het vast. Het **Overzicht** laat zien hoe het optelt: nuttige meldingen per week, hoeveel geen ruis waren, hoe vaak een probleem werd gezien voordat iemand het meldde, hoe snel, en hoe vaak de waarschijnlijke oorzaak de echte was.
+Zeg wat u ervan vond: **Nuttig**, **Verwacht** (een geplande gebeurtenis: er verandert niets) of **Geen probleem** (de tabel krijgt meer speelruimte, zodat hetzelfde de volgende keer stil blijft). Als iemand een probleem als eerste vindt, legt **Een probleem melden** op de tabel het vast. Het **Overzicht** laat zien hoe het optelt: nuttige problemen per week, hoeveel geen ruis waren, hoe vaak een probleem werd gezien voordat iemand het meldde, hoe snel, en hoe vaak de waarschijnlijke oorzaak de echte was.
 
 
 ## Dataproducten
@@ -341,7 +341,7 @@ Fivetran en Airbyte laden uw ruwe tabellen en sturen geen OpenLineage-gebeurteni
 
 Een pipeline heet zoals de tool de connector of de verbinding noemt, onder \`fivetran://<destination group>\` of \`airbyte://<workspace>\`. De run van een mislukte synchronisatie toont de fout van de tool. Een Fivetran-synchronisatie die wegens de snelheidslimiet van een API opnieuw wordt ingepland, eindigt als **Opnieuw gepland**: dat is geen mislukking, dus het roept niemand op, en de tijd ervan leert geen duur.
 
-Een Fivetran-connector laadt het schema van zijn bestemming dat naar hem is genoemd. Wanneer precies één bewaakte database dat schema heeft, registreren de tabellen ervan de connector als hun schrijver: een tabel die verouderd raakt, wijst naar de synchronisatie die hem had moeten laden, en de waarschuwing van een mislukte synchronisatie is de oorzaak van de waarschuwingen van de tabellen (zie Eén melding per oorzaak). Airbyte noemt geen tabellen.
+Een Fivetran-connector laadt het schema van zijn bestemming dat naar hem is genoemd. Wanneer precies één bewaakte database dat schema heeft, registreren de tabellen ervan de connector als hun schrijver: een tabel die verouderd raakt, wijst naar de synchronisatie die hem had moeten laden, en de waarschuwing van een mislukte synchronisatie is de oorzaak van de waarschuwingen van de tabellen (zie Eén probleem per oorzaak). Airbyte noemt geen tabellen.
 
 ## Dashboards in BI-tools
 
@@ -373,7 +373,7 @@ Herkomst heeft geen pipeline nodig die OpenLineage stuurt. Elke database noemt e
 
 Herkomst wordt eenmaal per uur gelezen, terug tot de vorige leesbeurt, en bij de eerste verzameling van een database een week terug, zodat ze er vanaf het begin is. Een leesbeurt bij BigQuery wordt gefactureerd voor de uren aan jobs die ze leest, meestal tegen het minimum van 10 MB van BigQuery.
 
-Elke verbinding op het tabblad **Herkomst** van een tabel zegt waar ze is gezien: in de run van een pipeline, in de querygeschiedenis (met een login waarvan de query's de data verplaatsten) of in de definitie van een weergave. Herkomst uit elke bron telt mee voor **Eén melding per oorzaak**.
+Elke verbinding op het tabblad **Herkomst** van een tabel zegt waar ze is gezien: in de run van een pipeline, in de querygeschiedenis (met een login waarvan de query's de data verplaatsten) of in de definitie van een weergave. Herkomst uit elke bron telt mee voor **Eén probleem per oorzaak**.
 
 Boven aan het tabblad **Herkomst** van een tabel tekent een diagram de herkomst een paar stappen in elke richting (drie, of kies 1, 2 of 5): links waaruit hij is opgebouwd, rechts de tabellen en dashboards die uit hem zijn opgebouwd, en de pipelines die data van buiten laden waar die binnenkomen. Elke kaart zegt hoe het er nu voor staat - te laat, een open waarschuwing, een mislukte run - en een pijl wordt rood wanneer de nieuwste run van zijn pipeline mislukte, zodat een te late tabel kan worden gevolgd tot aan de run die hem kapotmaakte. Open een willekeurige tabel om het diagram erop te centreren. Een kaart tekent hoogstens tien tabellen in elke richting en telt de rest, zoals **+14**: selecteer het aantal om de volgende ervan te tekenen waar ze staan, en **Diagram opnieuw instellen** om terug te gaan. Waar de bronnen kolommen noemen, kiest u een van de kolommen van de tabel in **Een kolom volgen** om te markeren waar hij vandaan komt en waar hij naartoe gaat, zelfs waar hij onderweg wordt hernoemd. Dezelfde herkomst staat op \`POST /api/data-observability/tables/lineage\`, voor uw eigen tools: stuur \`"withColumns": true\` voor de kolommen van elke pijl, en vraag \`POST /api/data-observability/lineage/expand\` om de volgende tabellen van een kaart. De herkomst toont alleen de tabellen en pipelines die uw rol mag lezen: wat u niet mag lezen, wordt nooit getekend, op een pijl genoemd of geteld.
 
@@ -414,7 +414,7 @@ Eenmaal per uur, met de verzameling van elk warehouse, leest OneUptime wat Snowf
 
 **Warehouse-uitgaven** toont de credits en gefactureerde bytes van de dag, per team (de \`team\` in de querytag of het label van een job, anders wie hem uitvoert), de tabellen waarvan de schrijfacties het meest kosten (de uitgaven van een job verdeeld over de tabellen die hij schrijft, waar ACCESS_HISTORY van Snowflake of de bestemmingstabel van BigQuery zegt welke), de jobs die mislukten, en wat er naar jobs gaat die alleen tabellen schrijven die al 90 dagen niemand heeft gelezen.
 
-## Eén melding per oorzaak
+## Eén probleem per oorzaak
 
 Wanneer een tabel verouderd raakt, raakt elke tabel die eruit is opgebouwd ook verouderd. Voordat een datawaarschuwing opent, zoekt OneUptime in de herkomst naar een al open waarschuwing op datgene waaruit de tabel of pipeline is opgebouwd: de stroomopwaartse tabellen, de pipelines die erin schrijven, en de databases waarin ze staan, tot vijf stappen omhoog. Vindt het er een, dan is de nieuwe waarschuwing het gevolg van die waarschuwing:
 - Ze begint als **bevestigd**, zodat niemand twee keer wordt opgeroepen voor één probleem. Ze herstelt vanzelf zodra de data dat doen.

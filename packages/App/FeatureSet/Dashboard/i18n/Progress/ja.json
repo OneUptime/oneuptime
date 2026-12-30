@@ -83,6 +83,7 @@
     "DNS:",
     "DNSSEC",
     "DSR-1042",
+    "Deployment",
     "DeploymentConfigs",
     "Docker CLI",
     "Docker Compose",

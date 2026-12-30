@@ -328,7 +328,8 @@ describe("an anomaly's query, direction and bounds", () => {
     expect(item.notes).toContainEqual({
       kind: ImportNoteKind.Approximation,
       text: WINDOW_NEAREST_READ,
-      values: { source: "last_20m", window: RollingTime.Past30Minutes },
+      values: { source: "last_20m" },
+      chose: { window: RollingTime.Past30Minutes },
     });
   });
 
@@ -442,7 +443,8 @@ describe("Datadog's forecast monitors", () => {
     expect(odd.notes).toContainEqual({
       kind: ImportNoteKind.Approximation,
       text: WINDOW_NEAREST_READ,
-      values: { source: "3w", window: RollingTime.Past30Days },
+      values: { source: "3w" },
+      chose: { window: RollingTime.Past30Days },
     });
   });
 

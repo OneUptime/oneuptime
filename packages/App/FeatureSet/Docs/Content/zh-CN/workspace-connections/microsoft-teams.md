@@ -233,7 +233,7 @@ Payments 链接到 OneUptime 中的策略。将 Microsoft Teams 账户连接到 
 
 ## 从 Microsoft Teams 呼叫他人
 
-在频道或群聊中，`@OneUptime page @Nawaz Dhandala The checkout API is throwing 500s` 会立即呼叫 Nawaz。他会按其本人的值班规则收到电话、短信、推送通知或电子邮件，每一条都会告诉他是谁通过哪个团队或值班计划呼叫了他，以及您的消息。这次呼叫是关于什么的，取决于您在哪里发送命令：
+在频道或群聊中，`@OneUptime page @Nawaz Dhandala The checkout API is throwing 500s` 会立即呼叫 Nawaz。他会按其本人的“如何联系我”设置收到电话、短信、推送通知或电子邮件，每一条都会告诉他是谁通过哪个团队或值班计划呼叫了他，以及您的消息。这次呼叫是关于什么的，取决于您在哪里发送命令：
 
 - **在事件或警报的专属频道中**（即 OneUptime 为它创建的频道），呼叫就是关于该事件或警报的，不会创建任何新内容。在那里消息是可选的：`@OneUptime page @Nawaz Dhandala` 就够了。您呼叫的人会一直被呼叫，直到其中有人回应，可以通过呼叫本身，也可以确认该事件或警报；别人确认它不会停止这次呼叫，而解决它会停止。
 - **在其他任何地方**，例如另一个频道、群聊、与机器人的个人聊天，或已解决的事件或警报的频道中，OneUptime 会创建一条以您的消息为标题的警报，并一直呼叫，直到有人确认该警报。卡片会说明这一点，对话中显示的呼叫也会写明该警报。
@@ -309,7 +309,7 @@ OneUptime AI 提出待批准的修复时，会以一张包含其变更和三个�
 - **项目设置** > **工作区** > **Microsoft Teams** 上的 **Uninstall OneUptime from Microsoft Teams** 会断开项目的连接。OneUptime 停止向 Microsoft Teams 发布，并且 **工作区** 菜单不再列出它。通知规则和摘要会被保留，以便您再次连接时使用。
 
 > [!WARNING]
-> 卸载还会解除项目中每个成员自己的 Microsoft Teams 账户的关联，并删除 Microsoft Teams 通知方式以及使用它们的值班规则。一个项目只连接到一个 Microsoft 365 组织：要将其移到另一个组织，请改为在同一菜单中选择 **Connect a Different Organization**。它以同样的方式卸载 OneUptime，然后请另一个组织的 Microsoft 365 管理员授予许可。
+> 卸载还会解除项目中每个成员自己的 Microsoft Teams 账户的关联，并删除 Microsoft Teams 通知方式以及“如何联系我”中使用它们的步骤。一个项目只连接到一个 Microsoft 365 组织：要将其移到另一个组织，请改为在同一菜单中选择 **Connect a Different Organization**。它以同样的方式卸载 OneUptime，然后请另一个组织的 Microsoft 365 管理员授予许可。
 
 ## 故障排除
 
