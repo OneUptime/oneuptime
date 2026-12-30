@@ -693,7 +693,9 @@ export function dismissOfflineMutationRejection(): void {
   }
 }
 
-export function clearOfflineMutationQueue(): void {
+/** Throws away what waits, and says how many changes that were. */
+export function clearOfflineMutationQueue(): number {
+  const thrownAway: number = queueItems.length;
   queueGeneration += 1;
   queueItems = [];
   hydrated = true;
@@ -709,6 +711,7 @@ export function clearOfflineMutationQueue(): void {
   void AsyncStorage.removeItem(OFFLINE_MUTATION_QUEUE_KEY).catch((): void => {
     // Best-effort disk wipe.
   });
+  return thrownAway;
 }
 
 export function resetOfflineMutationQueueForTesting(): void {
