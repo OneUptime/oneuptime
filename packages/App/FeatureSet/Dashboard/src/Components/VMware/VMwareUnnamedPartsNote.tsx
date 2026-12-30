@@ -50,7 +50,10 @@ const CLUSTERS: PluralTemplate = {
   ),
 };
 
-function getSentence(kind: VMwareUnnamedPartKind, named: number): PluralTemplate {
+function getSentence(
+  kind: VMwareUnnamedPartKind,
+  named: number,
+): PluralTemplate {
   switch (kind) {
     case VMwareResourceKind.VirtualMachine:
       return VIRTUAL_MACHINES;
