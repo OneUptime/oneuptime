@@ -16,14 +16,13 @@ use http_body_util::{BodyExt, Full};
 use hyper::ext::ReasonPhrase;
 use hyper_util::rt::TokioIo;
 use ou_http_kit::{
-    connect_to_one_of, node_tls_config_with, tls_error, CertificateCheck, ClientTls, NameMismatch,
-    TlsError, TrustRoots,
+    connect_to_one_of, got_no_answer, look_up, node_tls_config_with, tls_error, CertificateCheck,
+    ClientTls, NameMismatch, TlsError, TrustRoots,
 };
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use std::fmt;
 use std::future::Future;
 use std::io::{self, ErrorKind};
-use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -313,15 +312,16 @@ async fn connect(request: &DirectRequest) -> Result<Box<dyn Connection>, DirectE
 
 async fn connect_tcp(host: &str, port: u16) -> Result<tokio::net::TcpStream, DirectError> {
     let not_found = |why: String| {
-        let is_for_now = why.contains("Temporary failure") || why.contains("try again");
-        let code = if is_for_now { "EAI_AGAIN" } else { "ENOTFOUND" };
+        let code = match got_no_answer(&why) {
+            true => "EAI_AGAIN",
+            false => "ENOTFOUND",
+        };
         let words = format!("getaddrinfo {code} {host}{why}");
         DirectError::new(FailureKind::Connect, words, Some(code))
     };
-    let addresses: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
+    let addresses = look_up(host, port)
         .await
-        .map_err(|err| not_found(format!(" ({err})")))?
-        .collect();
+        .map_err(|err| not_found(format!(" ({err})")))?;
     if addresses.is_empty() {
         return Err(not_found(String::new()));
     }
