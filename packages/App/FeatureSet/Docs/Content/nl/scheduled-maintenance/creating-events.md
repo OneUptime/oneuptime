@@ -70,7 +70,7 @@ Er wordt niets verstuurd tot je een statuspagina kiest: een gebeurtenis die op g
 
 Twee dingen vullen het formulier onderweg voor je in:
 
-- **Gekoppelde resources.** Wanneer je een monitor kiest, worden de hosts, clusters, services en andere resources waaraan hij gekoppeld is toegevoegd onder **Andere getroffen resources**, en een regel onder het veld noemt ze. Verwijder wat je niet wilt. Cloudresources worden ook toegevoegd: zolang de gebeurtenis loopt, openen hun monitors geen incident of waarschuwing.
+- **Gekoppelde resources.** Wanneer je een monitor kiest, worden de hosts, clusters, services en andere resources waaraan hij gekoppeld is toegevoegd onder **Andere getroffen resources**, en een regel onder het veld noemt ze. Verwijder wat je niet wilt. Cloudresources worden ook toegevoegd: zolang de gebeurtenis loopt, openen hun monitoren geen incident of waarschuwing.
 - **Voorgestelde statuspagina's.** Onder **Gebeurtenis weergeven op deze statuspagina's** worden de pagina's voorgesteld die je monitoren tonen: klik op de naam van een pagina om haar toe te voegen, of op **Alles toevoegen**. Er wordt niets voor je gekozen. Zie [Onderhoudsgebeurtenissen](/docs/status-pages/subscribers#onderhoudsgebeurtenissen).
 
 ## Beginnen vanaf een resource of een sjabloon

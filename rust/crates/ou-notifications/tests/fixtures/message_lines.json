@@ -1,0 +1,43 @@
+{
+  "asWritten": [
+    "Telegram could not be reached: its certificate has expired.",
+    "Twilio: request failed (the request cannot be sent as it is written).",
+    "This project's default Twilio config is used for calls only, and no other Twilio account is set up to send SMS. The OneUptime server's administrator can add one in Admin Dashboard > Settings > Call and SMS, or a Project Owner, a Project Admin or someone with Edit Call and SMS can make a config used for SMS only the project default for SMS (Set as Project Default for SMS in its row's menu), or use this config for calls and SMS, in Project Settings > Notifications > Notification Channels.",
+    "The 'To' number +1555 is not a valid phone number."
+  ],
+  "worded": [
+    "Sending SMS...",
+    "Placing call...",
+    "This project has been blocked. Please contact your administrator.",
+    "SMS not sent: This project has been blocked. Please contact your administrator.",
+    "Call not sent: This project has been blocked. Please contact your administrator.",
+    "No Twilio account is set up to send SMS. The OneUptime server's administrator can add one in Admin Dashboard > Settings > Call and SMS, or a Project Owner, a Project Admin or someone with Create Call and SMS can add this project's own in Project Settings > Notifications > Notification Channels.",
+    "No Twilio account is set up to make phone calls. The OneUptime server's administrator can add one in Admin Dashboard > Settings > Call and SMS, or a Project Owner, a Project Admin or someone with Create Call and SMS can add this project's own in Project Settings > Notifications > Notification Channels.",
+    "OneUptime could not read its database.",
+    "OneUptime could not read this server's keys for browser push.",
+    "Twilio: request failed (the outbound proxy answered 407 and did not accept the user name and password it was given).",
+    "Twilio: request failed (the outbound proxy could not be reached).",
+    "Twilio: request failed (its host name was not found).",
+    "Twilio: request failed (its host name could not be looked up).",
+    "Twilio: request failed (the connection was refused).",
+    "Twilio: request failed (it did not answer in time).",
+    "Twilio: request failed (it could not be connected to).",
+    "Twilio: request failed (the connection broke off).",
+    "Twilio: request failed (it did not answer in time) (tried 3 times).",
+    "Webhook endpoint could not be reached: the connection was refused.",
+    "Telegram could not be reached: it did not answer in time. The message may have been sent all the same (tried 2 times).",
+    "Telegram could not be reached: it did not answer in time. The message may have been sent all the same.",
+    "Twilio returned HTTP 503.",
+    "Telnyx returned HTTP 422: 40310 - Invalid 'to' address.",
+    "Not delivered: the SMS and call gateway answered HTTP 500 (tried 3 times).",
+    "Not delivered: the SMS and call gateway could not be reached.",
+    "WhatsApp returned HTTP 503 (tried 3 times).",
+    "WhatsApp returned HTTP 503 (tried 3 times): Service temporarily unavailable",
+    "Message ID: SM1342fe",
+    "Accepted by Telnyx.",
+    "Sent to the SMS and call gateway (HTTP 200).",
+    "Call ID: CA1342fe",
+    "Call ID: CA1342fe. Twilio placed the call, and will say how it ended.",
+    "The SMS and call gateway placed the call, and will say how it ended."
+  ]
+}

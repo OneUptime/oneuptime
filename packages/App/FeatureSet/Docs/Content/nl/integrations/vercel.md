@@ -29,7 +29,7 @@ De integratie is voor OneUptime Cloud (`oneuptime.com`). Een zelf gehoste OneUpt
 
 - **Een Vercel-team**, op elk abonnement. Log- en tracedrains hebben het Pro- of Enterprise-abonnement van Vercel nodig; traces van `@vercel/otel` werken op elk abonnement.
 - **Een geverifieerd e-mailadres** op je Vercel-account. OneUptime meldt je daarmee aan, en maakt er je OneUptime-account mee aan als je er nog geen hebt.
-- **Een betaalmethode in Vercel**, voor elk abonnement: monitors en telemetrie worden naar gebruik gefactureerd, ook op het Free-abonnement. Zie [Abonnementen en facturering](#abonnementen-en-facturering).
+- **Een betaalmethode in Vercel**, voor elk abonnement: monitoren en telemetrie worden naar gebruik gefactureerd, ook op het Free-abonnement. Zie [Abonnementen en facturering](#abonnementen-en-facturering).
 
 ## OneUptime aan je Vercel-team toevoegen
 
@@ -47,7 +47,7 @@ Kies **Free**, **Growth** of **Scale**. Het zijn de eigen abonnementen van OneUp
 Noem de resource naar wat hij bewaakt, zoals `storefront`: het OneUptime-project en de statuspagina ervan krijgen die naam. Twee instellingen staan bij het begin aan:
 
 - **Monitor production domains**: een websitemonitor voor het productiedomein van elk Vercel-project dat je koppelt.
-- **Create a status page**: een openbare statuspagina voor de resource, die die monitors toont.
+- **Create a status page**: een openbare statuspagina voor de resource, die die monitoren toont.
 
 ### Je projecten koppelen
 
@@ -132,11 +132,11 @@ Elk Vercel-project is een service in OneUptime, genoemd naar het project. Een lo
 | `traceId`, `spanId` | De trace van de log, gekoppeld aan de trace in **Traces** |
 | Elk ander veld | Een attribuut onder `vercel.`, zoals `vercel.source` |
 
-## Uptime-monitors en de statuspagina
+## Uptime-monitoren en de statuspagina
 
 Wanneer je een Vercel-project koppelt, maakt OneUptime een websitemonitor voor het productiedomein ervan, die vanaf de sondes van OneUptime wordt gecontroleerd, en voegt die toe aan de statuspagina van de resource. Een project dat vóór zijn eerste productiedeployment is gekoppeld, heeft nog geen domein: de monitor ervan wordt bij die deployment gemaakt. Als je het project ontkoppelt, wordt de monitor ervan verwijderd.
 
-Elke monitor is een actieve monitor, die net als elke andere wordt gefactureerd en werkt als een monitor die je zelf hebt gemaakt: zie [Website-monitor](/docs/monitor/website-monitor). Wil je er geen, zet dan **Monitor production domains** uit in de instellingen van de resource in Vercel. Zet je die weer aan, dan worden de monitors gemaakt die nog ontbreken.
+Elke monitor is een actieve monitor, die net als elke andere wordt gefactureerd en werkt als een monitor die je zelf hebt gemaakt: zie [Website-monitor](/docs/monitor/website-monitor). Wil je er geen, zet dan **Monitor production domains** uit in de instellingen van de resource in Vercel. Zet je die weer aan, dan worden de monitoren gemaakt die nog ontbreken.
 
 ## OneUptime openen vanuit Vercel
 
@@ -148,13 +148,13 @@ Bestaat er al een OneUptime-account met dat e-mailadres, dan meld je je bij dat 
 
 | | Hoe het werkt |
 | --- | --- |
-| Abonnementen | **Free**, **Growth** en **Scale**, tegen de prijzen op oneuptime.com: de prijs van het abonnement per gebruiker, actieve monitors voor $1 per monitor per maand, en telemetrie per GB. |
+| Abonnementen | **Free**, **Growth** en **Scale**, tegen de prijzen op oneuptime.com: de prijs van het abonnement per gebruiker, actieve monitoren voor $1 per monitor per maand, en telemetrie per GB. |
 | Waar je betaalt | Op je Vercel-factuur, één keer per maand, voor elke resource. Vercel toont bij de resource het gebruik van de maand tot nu toe, elk uur bijgewerkt. |
-| Proefperiodes | Geen kosten zolang de proefperiode van het abonnement loopt: niet voor de gebruikers, niet voor de monitors en niet voor de telemetrie. |
+| Proefperiodes | Geen kosten zolang de proefperiode van het abonnement loopt: niet voor de gebruikers, niet voor de monitoren en niet voor de telemetrie. |
 | Van abonnement wisselen | In Vercel, bij de resource, of in OneUptime onder **Projectinstellingen → Facturering en facturen → Facturering**. Een wijziging op de ene plek geldt voor beide. |
 | Onbetaalde facturen | Vercel probeert de betaling 15 dagen lang opnieuw. Daarna is het project niet meer beschikbaar totdat de factuur is betaald: de gegevens blijven bewaard, en er wordt niets verwijderd. |
 
-Op de factuur heeft elke resource een regel voor de gebruikers, de actieve monitors, de telemetrie en eventuele bijvullingen van het saldo, in gebruikseenheden van $0.01.
+Op de factuur heeft elke resource een regel voor de gebruikers, de actieve monitoren, de telemetrie en eventuele bijvullingen van het saldo, in gebruikseenheden van $0.01.
 
 ## OneUptime verwijderen
 
@@ -165,7 +165,7 @@ Op de factuur heeft elke resource een regel voor de gebruikers, de actieve monit
 | Verwijdert het project in OneUptime | De resource wordt ook in Vercel verwijderd. |
 
 > [!CAUTION]
-> Een project verwijderen verwijdert de monitors, de statuspagina en de incidenten ervan voorgoed, en de telemetrie binnen een dag. Exporteer eerst alles wat je wilt bewaren.
+> Een project verwijderen verwijdert de monitoren, de statuspagina en de incidenten ervan voorgoed, en de telemetrie binnen een dag. Exporteer eerst alles wat je wilt bewaren.
 
 ## Zelf gehoste OneUptime
 
@@ -195,7 +195,7 @@ Vercel toont het antwoord van OneUptime op de leveringen van de drain:
 :::details Een gekoppeld project heeft geen monitor
 - **Monitor production domains** staat uit in de instellingen van de resource in Vercel.
 - Het project heeft nog geen productiedomein: de monitor ervan wordt bij de eerste productiedeployment gemaakt.
-- Het abonnement van het project heeft al zoveel actieve monitors als het toestaat: upgrade het abonnement en zet **Monitor production domains** daarna uit en weer aan.
+- Het abonnement van het project heeft al zoveel actieve monitoren als het toestaat: upgrade het abonnement en zet **Monitor production domains** daarna uit en weer aan.
 :::
 
 :::details Vercel vraagt je je e-mailadres te verifiëren

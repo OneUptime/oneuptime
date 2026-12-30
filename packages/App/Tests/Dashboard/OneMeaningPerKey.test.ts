@@ -11,6 +11,10 @@ import {
 import { getDefaultContext } from "../../FeatureSet/Dashboard/scripts/i18n/I18n";
 import { REPLAY_TAB_COUNT } from "../../FeatureSet/Dashboard/src/Components/SessionReplay/ReplayTabs";
 import { MEANING_KEYS, getWordOfMeaningKey } from "Common/Types/MeaningKeys";
+import {
+  ONE_WORD_RULES,
+  SentenceRule,
+} from "Common/Tests/Helpers/OneWordPerThingRules";
 import { LABELS_DRAWN_BY_OWN_KEY } from "../FeatureSet/Docs/DocsDashboardLabels";
 
 /*
@@ -62,6 +66,17 @@ function filesLookingUp(key: string): Array<string> {
     ),
   ].sort();
 }
+
+/*
+ * The files that know no schedule but an on-call one: the On-Call pages and
+ * their parts, who a rule pages, what an import brings over, and the models
+ * of a schedule.
+ */
+const ON_CALL_SCHEDULE_FILES: RegExp =
+  /^(?:Components\/(?:OnCall\w*|ToolImport|UsedBy)\/|Pages\/OnCallDuty\/|Utils\/Breadcrumbs\/OnCallDuty|packages\/Common\/(?:Models\/DatabaseModels\/OnCallDutyPolicy|Types\/OnCallDutyPolicy\/|UI\/Components\/PeoplePicker\/))/;
+
+// The word itself, and not a value's name, as in {{schedule}}.
+const SCHEDULE_IN_A_SENTENCE: RegExp = /(?<!\{\{)\bschedules?\b(?!\}\})/i;
 
 function readLocale(language: string): Record<string, string> {
   return JSON.parse(
@@ -1076,6 +1091,86 @@ describe("one meaning per key", () => {
       }).toEqual({ language, sameAsTheWatts: false });
     }
   });
+
+  /*
+   * Who is on call when has a name of its own in most languages, German
+   * Bereitschaftsplan, where the bare "Schedule" is when something runs, a
+   * Zeitplan. A column, a pill or a line that says "Schedule" alone for an
+   * on-call schedule looks up a key of its own. "Schedules" is On-Call's, the
+   * heading of its menu and a part of its pages' trails, and Cloud's
+   * off-hours schedules look up theirs.
+   */
+  test("an on-call schedule and Cloud's off-hours schedules never share a word with each other or with when something runs", () => {
+    expect(MEANING_KEYS).toContain("Schedule (on-call schedule)");
+    expect(filesLookingUp("Schedule (on-call schedule)")).toEqual([
+      "Components/OnCallPolicy/ExecutionLogs/ExecutionLogsTimelineTable.tsx",
+      "Components/OnCallPolicy/ScheduleTimeline/TimelineGrid.tsx",
+      "Pages/Global/MyOnCallPolicies.tsx",
+      "Pages/OnCallDuty/Readiness.tsx",
+      "packages/Common/UI/Components/PeoplePicker/PeoplePickerKinds.ts",
+    ]);
+    expect(
+      filesLookingUp("Schedule").filter((file: string): boolean => {
+        return ON_CALL_SCHEDULE_FILES.test(file);
+      }),
+    ).toEqual([]);
+
+    expect(MEANING_KEYS).toContain("Schedules (off-hours schedules)");
+    expect(filesLookingUp("Schedules (off-hours schedules)")).toEqual([
+      "Components/CommandPalette/PageSearchIndex.ts",
+      "Pages/Cloud/SideMenu.tsx",
+      "Utils/Breadcrumbs/CloudBreadcrumbs.ts",
+    ]);
+    expect(filesLookingUp("Schedules")).toEqual([
+      "Components/CommandPalette/PageSearchIndex.ts",
+      "Components/ProductOnboarding/Showcases/EssentialsShowcases.ts",
+      "Pages/OnCallDuty/SideMenu.tsx",
+      "Utils/Breadcrumbs/OnCallDutyBreadcrumbs.ts",
+    ]);
+  });
+
+  /*
+   * And every text those pages draw says it, one that names the schedule
+   * alone too ("Go to schedules", "This schedule"), which its English cannot
+   * tell from another schedule (OneWordInSentencesPerThing reads the rest).
+   */
+  test.each(
+    ONE_WORD_RULES.filter((rule: SentenceRule): boolean => {
+      return rule.thing === "On-Call Schedules";
+    }).map((rule: SentenceRule): [string, SentenceRule] => {
+      return [rule.language, rule];
+    }),
+  )(
+    "the on-call pages name an on-call schedule with its one word in %s",
+    (language: string, rule: SentenceRule) => {
+      const locale: Record<string, string> = readLocale(language);
+      const named: Array<string> = [
+        ...new Set(
+          STRINGS.filter((entry: ExtractedString): boolean => {
+            return (
+              !entry.nestedPath &&
+              ON_CALL_SCHEDULE_FILES.test(
+                entry.file.replace(`${SOURCE}/`, ""),
+              ) &&
+              SCHEDULE_IN_A_SENTENCE.test(entry.text) &&
+              !rule.except!.test(entry.text)
+            );
+          }).map((entry: ExtractedString): string => {
+            return entry.text;
+          }),
+        ),
+      ];
+
+      expect(named.length).toBeGreaterThan(200);
+      expect(
+        named.filter((key: string): boolean => {
+          return rule.dropped.test(
+            (locale[key] || "").replace(/\{\{[^{}]*\}\}/g, " "),
+          );
+        }),
+      ).toEqual([]);
+    },
+  );
 
   /*
    * #22195: a message or a page that did not go out was marked with the bare

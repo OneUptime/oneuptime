@@ -69,7 +69,7 @@ Die Bedingungen einer Regel entscheiden, auf welche Warnungen sie wirkt, und les
 | Bedingung                                                     | Vergleicht mit                                                                                                 |
 | ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
 | **Monitore**, **Warnungsschweregrade**, **Warnungsbeschriftungen**, **Überwachungs-Beschriftungen** | **Hat eines von**, **Hat alle von** oder **Hat keines von** den Werten, die Sie wählen.   |
-| **Monitortyp**, in Beschriftungs- und Gruppierungsregeln | **Gleich** oder **Ungleich** dem Typ, den Sie wählen. |
+| **Monitortyp**, in Beschriftungs-, Eigentümer-, Datenschutz- und Gruppierungsregeln | **Gleich** oder **Ungleich** dem Typ, den Sie wählen. |
 | **Warnungstitel**, **Warnungsbeschreibung**, **Überwachungsname**, **Überwachungsbeschreibung** | **Enthält**, **Enthält nicht**, **Gleich**, **Ungleich**, **Beginnt mit**, **Endet mit**, ohne Beachtung der Groß-/Kleinschreibung, oder **Entspricht Muster** und **Entspricht nicht dem Muster**, für einen regulären Ausdruck oder einen Platzhalter `*`. |
 
 Bei zwei oder mehr Bedingungen wählen Sie **Alle müssen zutreffen**, wobei jede gelten muss, oder **Eine muss zutreffen**, wobei eine genügt. Episodenregeln prüfen stattdessen Schweregrad, Beschriftungen, Titel und Beschreibung einer Episode.

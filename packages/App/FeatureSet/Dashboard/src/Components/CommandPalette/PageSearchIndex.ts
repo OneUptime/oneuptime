@@ -4272,7 +4272,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           },
           {
             page: PageMap.CLOUD_SCHEDULES,
-            title: "Schedules",
+            title: "Schedules (off-hours schedules)",
             icon: IconProp.Moon,
             keywords: [
               "off-hours schedules",

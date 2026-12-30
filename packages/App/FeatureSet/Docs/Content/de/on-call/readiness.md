@@ -26,7 +26,7 @@ flowchart TB
     rules -->|"Ja"| ready["Bereit"]
 ```
 
-Ein Bearbeiter ist jede Person, die eine Bereitschaftsrichtlinie alarmieren kann: eine Person, die in einer Eskalationsregel genannt ist, ein Mitglied eines Teams, das eine Regel alarmiert, jemand in einer Ebene eines Plans, den eine Regel alarmiert, und die Vertretung in einer Benutzerüberschreibung, die noch nicht geendet hat. Ein Plan, den keine Richtlinie alarmiert, fügt niemanden hinzu.
+Ein Bearbeiter ist jede Person, die eine Bereitschaftsrichtlinie alarmieren kann: eine Person, die in einer Eskalationsregel genannt ist, ein Mitglied eines Teams, das eine Regel alarmiert, jemand in einer Ebene eines Bereitschaftsplans, den eine Regel alarmiert, und die Vertretung in einer Benutzerüberschreibung, die noch nicht geendet hat. Ein Plan, den keine Richtlinie alarmiert, fügt niemanden hinzu.
 
 | Status | Was er bedeutet |
 | --- | --- |
@@ -56,7 +56,7 @@ Wo ein selbst gehosteter Server Alarme schon vor der Verifizierung an eine Numme
 | **Status** | **Bereit**, **Nicht erreichbar**, wie viele Lücken die Person hat, oder **Nicht zugestellt**. |
 | **Kanäle** | Ein Segment pro Kanal: gefüllt für eine verifizierte Methode, hohl für eine, die noch nicht verifiziert ist. |
 | **Abdeckung** | Wie viele Schweregrade eine Regel haben, auf jedem Tab, von allen. |
-| **Erreicht über** | Wie die Richtlinien die Person erreichen: jedes Team, das sie über eine Eskalationsregel alarmiert, mit seinem Namen, oder **Direkt**, **Zeitplan** oder **Vertretung**. |
+| **Erreicht über** | Wie die Richtlinien die Person erreichen: jedes Team, das sie über eine Eskalationsregel alarmiert, mit seinem Namen, oder **Direkt**, **Bereitschaftsplan** oder **Vertretung**. |
 
 **Abdeckung** in einer Zeile zeigt die Benachrichtigungsmethoden der Person, warum sie ihren Status hat, und ein Raster aller Schweregrade mit oder ohne Regel. Der Trichter filtert die Liste nach **Bearbeiter**, **Status**, **Team** oder **Erreicht über**. Die Antwort kann eine Minute alt sein: **Aktualisieren** ermittelt sie neu.
 
@@ -107,7 +107,7 @@ Eine Woche, in der alle bereit sind, verschickt nichts, also bedeutet die E-Mail
 | **Benutzer** | Die Person. |
 | **Zeit, in der der Benutzer im Bereitschaftsdienst war** | Ihre Bereitschaftszeit im Zeitraum, in Stunden und Minuten. |
 
-Die Zeit wird erfasst, während Personen in die Bereitschaft gehen und sie verlassen: ab dem Moment, in dem ein Plan, den eine Regel alarmiert, ihnen eine Schicht übergibt oder sie direkt oder über ein Team zu einer Regel hinzugefügt werden, bis zur Übergabe oder bis sie entfernt werden. Bereitschaft über zwei Richtlinien gleichzeitig zählt einmal, und Zeit, die noch läuft, zählt bis jetzt.
+Die Zeit wird erfasst, während Personen in die Bereitschaft gehen und sie verlassen: ab dem Moment, in dem ein Bereitschaftsplan, den eine Regel alarmiert, ihnen eine Schicht übergibt oder sie direkt oder über ein Team zu einer Regel hinzugefügt werden, bis zur Übergabe oder bis sie entfernt werden. Bereitschaft über zwei Richtlinien gleichzeitig zählt einmal, und Zeit, die noch läuft, zählt bis jetzt.
 
 Die **Zeitachse der Bereitschaftspläne** und die Kalender-Feeds zeigen vergangene Schichten so, wie die Rotation heute eingerichtet ist. Dieser Bericht wird geschrieben, während es geschieht, nutzen Sie ihn also für faire Verteilung und die Vergütung der Bereitschaft.
 
@@ -123,7 +123,7 @@ Oder die letzten Alarmierungen an die Nummer wurden nicht zugestellt: **Abdeckun
 :::
 
 :::details Jemand fehlt in der Liste
-Die Liste enthält nur Personen, die eine Bereitschaftsrichtlinie alarmieren kann. Ein Teammitglied, das seine Einladung nicht angenommen hat, jemand in einem Plan, den keine Richtlinie alarmiert, und eine Vertretung, deren Überschreibung geendet hat, fehlen darin.
+Die Liste enthält nur Personen, die eine Bereitschaftsrichtlinie alarmieren kann. Ein Teammitglied, das seine Einladung nicht angenommen hat, jemand in einem Bereitschaftsplan, den keine Richtlinie alarmiert, und eine Vertretung, deren Überschreibung geendet hat, fehlen darin.
 :::
 
 :::details Die Eigentümer bekommen die wöchentliche E-Mail nie

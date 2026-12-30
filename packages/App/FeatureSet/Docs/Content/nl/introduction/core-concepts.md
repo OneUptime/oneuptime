@@ -109,14 +109,14 @@ Een **episode** groepeert gerelateerde incidenten, of gerelateerde waarschuwinge
 
 ## Bereikbaarheid
 
-Een **bereikbaarheidsbeleid** bepaalt wie wordt opgeroepen over een incident of waarschuwing, en wie de volgende is als niemand reageert. De **escalatieregels** zijn de niveaus: elk niveau roept zijn mensen op en wacht tot iemand bevestigt, voordat het volgende niveau wordt opgeroepen. Een niveau kan mensen, teams of een **bereikbaarheidsschema** oproepen, een rooster dat op elk moment weet wie dienst heeft.
+Een **bereikbaarheidsbeleid** bepaalt wie wordt opgeroepen over een incident of waarschuwing, en wie de volgende is als niemand reageert. De **escalatieregels** zijn de niveaus: elk niveau roept zijn mensen op en wacht tot iemand bevestigt, voordat het volgende niveau wordt opgeroepen. Een niveau kan mensen, teams of een **bereikbaarheidsrooster** oproepen, een rotatie die op elk moment weet wie dienst heeft.
 
 Hoe iemand bereikt wordt, bepaalt die persoon zelf. In de **Gebruikersinstellingen** legt ieder vast hoe OneUptime hem kan bereiken, zoals e-mail, sms, oproepen, pushmeldingen, Slack of Microsoft Teams, en welke daarvan bij een oproep worden gebruikt.
 
 :::cards
 - [Bereikbaarheid – Overzicht](/docs/on-call/index): Hoe een oproep iemand bereikt en waar elk onderdeel staat.
 - [Escalatieregels](/docs/on-call/escalation-rules): Mensen niveau voor niveau oproepen tot iemand reageert.
-- [Bereikbaarheidsschema's](/docs/on-call/schedules): Roosters, lagen en overdrachten.
+- [Bereikbaarheidsroosters](/docs/on-call/schedules): Rotaties, lagen en overdrachten.
 - [Hoe OneUptime je bereikt](/docs/notifications/index): De methoden, regels en instellingen die bepalen hoe iedereen wordt bereikt.
 :::
 

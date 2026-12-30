@@ -38,7 +38,7 @@ const TRANSLATION: SetupGuideTranslation = {
   "- **Device** — an individual device within a fleet, identified by the `device.id` attribute on each datapoint. OneUptime builds and maintains a per-fleet device inventory keyed on `device.id`.":
     "- **Apparaat**: een afzonderlijk apparaat binnen een vloot, herkend aan het attribuut `device.id` van elk datapunt. OneUptime bouwt en onderhoudt per vloot een apparaatinventaris, gesleuteld op `device.id`.",
   "The attributes OneUptime reads — the optional ones refine how each device is classified and scoped in monitors:":
-    "De attributen die OneUptime leest; de optionele verfijnen hoe elk apparaat wordt ingedeeld en in monitors wordt afgebakend:",
+    "De attributen die OneUptime leest; de optionele verfijnen hoe elk apparaat wordt ingedeeld en in monitoren wordt afgebakend:",
   "| Attribute | Set on | Required | Description |":
     "| Attribuut | Gezet op | Verplicht | Beschrijving |",
   "| `iot.fleet.name` | Resource | Yes | The fleet this device belongs to. Becomes the OneUptime service `iot/<fleet>` |":
@@ -48,7 +48,7 @@ const TRANSLATION: SetupGuideTranslation = {
   "| `iot.device.kind` | Each datapoint | No | The device class — for example `Device`, `Sensor`, or `Gateway`. Defaults to `Device` |":
     "| `iot.device.kind` | Elk datapunt | Nee | De apparaatklasse, bijvoorbeeld `Device`, `Sensor` of `Gateway`. Standaard `Device` |",
   "| `iot.device.type` | Each datapoint | No | A finer device type/model used for filtering monitors (for example `temp-sensor`) |":
-    "| `iot.device.type` | Elk datapunt | Nee | Een fijner apparaattype of -model om monitors op te filteren (bijvoorbeeld `temp-sensor`) |",
+    "| `iot.device.type` | Elk datapunt | Nee | Een fijner apparaattype of -model om monitoren op te filteren (bijvoorbeeld `temp-sensor`) |",
   "| `iot.device.firmware` | Each datapoint | No | Firmware version reported by the device |":
     "| `iot.device.firmware` | Elk datapunt | Nee | Firmwareversie die het apparaat meldt |",
   "OneUptime recognizes the following `iot_*` metric names. Each datapoint should carry the `device.id` label so the reading is attributed to the right device. You only need to send the metrics that make sense for your device — missing ones are simply not charted.":
@@ -137,12 +137,12 @@ const TRANSLATION: SetupGuideTranslation = {
   "- **Device** — the `<device>` in `oneuptime/<fleet>/<device>/…`: an individual device within the fleet. It becomes the `device.id` of every reading, and OneUptime builds and maintains a per-fleet device inventory keyed on it.":
     "- **Apparaat**: de `<device>` in `oneuptime/<fleet>/<device>/…`, een afzonderlijk apparaat binnen de vloot. Hij wordt de `device.id` van elke meting, en OneUptime bouwt en onderhoudt per vloot een daarop gesleutelde apparaatinventaris.",
   'Optional attributes refine how each device is classified and scoped in monitors. Put them in a telemetry publish\'s `"attributes"` map — they are stamped on every datapoint of that publish:':
-    'Optionele attributen verfijnen hoe elk apparaat wordt ingedeeld en in monitors wordt afgebakend. Zet ze in de map `"attributes"` van een telemetriepublicatie: ze worden op elk datapunt van die publicatie gezet:',
+    'Optionele attributen verfijnen hoe elk apparaat wordt ingedeeld en in monitoren wordt afgebakend. Zet ze in de map `"attributes"` van een telemetriepublicatie: ze worden op elk datapunt van die publicatie gezet:',
   "| Attribute | Description |": "| Attribuut | Beschrijving |",
   "| `iot.device.kind` | The device class — for example `Device`, `Sensor`, or `Gateway`. Defaults to `Device` |":
     "| `iot.device.kind` | De apparaatklasse, bijvoorbeeld `Device`, `Sensor` of `Gateway`. Standaard `Device` |",
   "| `iot.device.type` | A finer device type/model used for filtering monitors (for example `temp-sensor`) |":
-    "| `iot.device.type` | Een fijner apparaattype of -model om monitors op te filteren (bijvoorbeeld `temp-sensor`) |",
+    "| `iot.device.type` | Een fijner apparaattype of -model om monitoren op te filteren (bijvoorbeeld `temp-sensor`) |",
   "| `iot.device.firmware` | Firmware version reported by the device |":
     "| `iot.device.firmware` | Firmwareversie die het apparaat meldt |",
   "OneUptime recognizes the following `iot_*` metric names. Over MQTT the topic names the device, so every reading is attributed to it. You only need to send the metrics that make sense for your device — missing ones are simply not charted.":

@@ -2,7 +2,7 @@
 //! - `milestones.rs`: `ProjectMilestones` persistence, coalescing, `ProjectUsageChanged`, analytics
 //!   sink, FK handling, `note_second_member_joined`, `note_clickhouse_insert`, `ProjectMilestonesRelay`.
 //! - `data_check_health.rs`: `read_check_health_rows`, `monitors_with_open_public_alerts`,
-//!   `refresh_checks`, and `write_health_of`.
+//!   `monitors_with_open_private_alerts`, `refresh_checks`, and `write_health_of`.
 //! - `release.rs` & `baseline.rs`: `applied_rust_migrations`, `apply_pending_bridge_migrations`,
 //!   `apply_bridge_migrations`, and `run_release_migrations`.
 //! - `query_timeout.rs`: `CancelOnTimeoutPool` & `TimedTransaction` edge paths (reaper/close,
@@ -15,8 +15,8 @@ use async_trait::async_trait;
 use chrono::Utc;
 use ou_db_pg::baseline::BRIDGE_TYPEORM_MIGRATIONS;
 use ou_db_pg::data_check_health::{
-    monitors_with_open_public_alerts, read_check_health_rows, refresh_checks, write_health_of,
-    DataCheckHealth,
+    monitors_with_open_private_alerts, monitors_with_open_public_alerts, read_check_health_rows,
+    refresh_checks, write_health_of, DataCheckHealth,
 };
 use ou_db_pg::milestones::{
     ActivationMilestone, MilestoneAnalyticsEvent, MilestoneAnalyticsSink, ProjectMilestones,
@@ -37,7 +37,7 @@ use ou_schema_ir::{find_pg_table, PgTableDescriptor};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::postgres::PgPoolOptions;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
@@ -263,6 +263,7 @@ async fn data_check_health_refreshes_rows_and_respects_public_vs_private_and_res
     let mon_open = Uuid::new_v4();
     let mon_private_only = Uuid::new_v4();
     let mon_resolved_only = Uuid::new_v4();
+    let mon_of_no_check = Uuid::new_v4();
     let chk_failing = Uuid::new_v4();
     let chk_passing = Uuid::new_v4();
     let chk_already_kept = Uuid::new_v4();
@@ -302,6 +303,7 @@ async fn data_check_health_refreshes_rows_and_respects_public_vs_private_and_res
         (mon_open, "m-open"),
         (mon_private_only, "m-priv"),
         (mon_resolved_only, "m-res"),
+        (mon_of_no_check, "m-none"),
     ] {
         sqlx::query(
             r#"INSERT INTO "Monitor" ("_id", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "version")
@@ -332,12 +334,15 @@ async fn data_check_health_refreshes_rows_and_respects_public_vs_private_and_res
     .bind(project_id)
     .execute(&pool)
     .await?;
-    // Open public alert on mon_open; open PRIVATE alert on mon_private_only; resolved alert on mon_resolved_only.
+    // Open public alert on mon_open; open PRIVATE alerts on mon_private_only and mon_of_no_check;
+    // resolved alerts, a private one among them, on mon_resolved_only.
     sqlx::query(
         r#"INSERT INTO "Alert" ("projectId", "title", "alertSeverityId", "currentAlertStateId", "monitorId", "isPrivate", "version")
            VALUES ($1, 'Open Public', $2, $3, $5, false, 1),
                   ($1, 'Open Private', $2, $3, $6, true, 1),
-                  ($1, 'Resolved', $2, $4, $7, false, 1)"#,
+                  ($1, 'Open Private of No Check', $2, $3, $8, true, 1),
+                  ($1, 'Resolved', $2, $4, $7, false, 1),
+                  ($1, 'Resolved Private', $2, $4, $7, true, 1)"#,
     )
     .bind(project_id)
     .bind(sev_id)
@@ -346,6 +351,7 @@ async fn data_check_health_refreshes_rows_and_respects_public_vs_private_and_res
     .bind(mon_open)
     .bind(mon_private_only)
     .bind(mon_resolved_only)
+    .bind(mon_of_no_check)
     .execute(&pool)
     .await?;
 
@@ -377,9 +383,11 @@ async fn data_check_health_refreshes_rows_and_respects_public_vs_private_and_res
         &[mon_open, mon_private_only, mon_resolved_only],
     )
     .await?;
-    assert!(open.contains(&mon_open));
-    assert!(!open.contains(&mon_private_only));
-    assert!(!open.contains(&mon_resolved_only));
+    assert_eq!(open, HashSet::from([mon_open]));
+    assert_eq!(
+        monitors_with_open_private_alerts(&pool, project_id).await?,
+        HashSet::from([mon_private_only])
+    );
 
     assert_eq!(refresh_checks(&pool, &[], Some(project_id)).await, 0);
     // Duplicate IDs are deduped; chk_already_kept is skipped; 2 checks updated.

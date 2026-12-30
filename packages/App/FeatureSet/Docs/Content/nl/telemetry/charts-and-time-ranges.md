@@ -46,7 +46,7 @@ stateDiagram-v2
 
 ### Klikken en slepen
 
-- **In lijn-, vlak- en staafgrafieken is een gewone klik geen zoom.** Dat geldt voor de meeste grafieken: metriekkaarten en de metriekverkenner, resource-overzichten, SLO's, monitors en elke grafiek op een dashboard. Alleen slepen over buckets heen zoomt in, dus klikken op een punt, een staaf of een legenda-item blijft doen wat het eerder deed. Zolang een zoom actief is, werkt een klik op het tekengebied van een grafiek een ogenblik later, zodat die van de dubbelklik voor resetten kan worden onderscheiden. De tijdlijn van foutpatronen in de logboek-Insights en de Occurrence Trend van een uitzondering zoomen ook alleen in bij slepen.
+- **In lijn-, vlak- en staafgrafieken is een gewone klik geen zoom.** Dat geldt voor de meeste grafieken: metriekkaarten en de metriekverkenner, resource-overzichten, SLO's, monitoren en elke grafiek op een dashboard. Alleen slepen over buckets heen zoomt in, dus klikken op een punt, een staaf of een legenda-item blijft doen wat het eerder deed. Zolang een zoom actief is, werkt een klik op het tekengebied van een grafiek een ogenblik later, zodat die van de dubbelklik voor resetten kan worden onderscheiden. De tijdlijn van foutpatronen in de logboek-Insights en de Occurrence Trend van een uitzondering zoomen ook alleen in bij slepen.
 - **In de volumegrafieken van de verkenners zoomt een klik op één staaf in op die staaf.** De volumegrafieken van de verkenners voor logboeken, traces, uitzonderingen en beveiligingsgebeurtenissen, en de analysegrafieken voor logboeken en traces, zoomen in op de staven waarover u sleept, of op de ene staaf waarop u klikt. Deze grafieken tonen **Klik of sleep om in te zoomen**.
 
 ### Hints bij de grafieken

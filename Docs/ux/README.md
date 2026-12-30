@@ -763,6 +763,16 @@ work out, starts from a default for everything else, and folds what most people 
   (#7268). Enforced by
   [OtherSystemDetails](../../packages/Common/Tests/UI/Components/ErrorMessage/OtherSystemDetails.test.tsx)
   for the fold; for the words, not enforced: use judgement.
+- **What became of a message is said in the reader's words.** The server keeps one English sentence
+  of each SMS, call and push; the page that shows it reads the sentence back and says it in the
+  reader's language: the logs (`LogStatusMessage`), the on-call logs and Who Was Told
+  (`OnCallLogLineWords`). A line the page does not know is shown as it was written, never half
+  translated, and what a database said stays in the server's log: a German SMS log read "Could not
+  verify project SMS settings: pool timed out while waiting for an open connection" (#22215). The
+  server's own tests hold its lines to `message_lines.json` and `on_call_log_lines.json`, so a new
+  line fails until the page has words for it. Enforced by
+  [RustMessageLines](../../packages/Common/Tests/App/Dashboard/RustMessageLines.test.ts) and
+  [RustOnCallLogLines](../../packages/Common/Tests/App/Dashboard/RustOnCallLogLines.test.ts).
 - **An error inside a sentence is said in the reader's language.** A card that says what failed in
   a sentence of its own ("Couldn't work out who is told. {{error}}") draws the error with
   `ErrorSentence`, or fills it with `errorInSentence(message)` where it has to be text

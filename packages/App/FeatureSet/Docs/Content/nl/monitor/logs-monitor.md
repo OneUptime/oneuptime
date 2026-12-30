@@ -201,7 +201,7 @@ Neem een monitor die logs met `event.name` = `vpn.tunnel_down` telt, gegroepeerd
 - Een groep waarvan de nieuwste log een oplossende is, wordt gesloten. Een groep die het probleem daarna opnieuw logde, blijft open.
 - U kunt een waarschuwing nog steeds zelf oplossen.
 
-[Netwerkgebeurtenissen](/docs/monitor/network-events) maakt deze monitors voor u, één klik per waarschuwing.
+[Netwerkgebeurtenissen](/docs/monitor/network-events) maakt deze monitoren voor u, één klik per waarschuwing.
 
 ### Voorbeeld: één waarschuwing per Sophos-IPsec-tunnel
 

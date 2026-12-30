@@ -68,7 +68,7 @@ De eigen lijst van elke soort markeert die records ook, met **Zelfde naam als ee
 
 Wat de schakelaar ook zegt, een formulier waarschuwt terwijl u een naam typt die een ander record van dat soort al heeft, en linkt naar dat record. Zolang de schakelaar aan staat, zegt de waarschuwing ook dat opslaan zou worden geweigerd.
 
-De schakelaar geldt voor de soorten die u een naam geeft en op naam kiest: monitoren, monitorgroepen, sondes, SLO's, de sjablonen voor incidenten, alerts, onderhoud en statuspagina's, API-sleutels, ingestiesleutels, aangepaste rollen, LLM-providers, pipelines, budgetten en verbindingen. Gebeurtenissen en vastleggingen van wat er gebeurde herhalen hun namen bewust en vallen erbuiten: incidenten, alerts, episodes, onderhoudsgebeurtenissen en aankondigingen op statuspagina's, net als wat OneUptime ontdekt, zoals hosts en pods. Teams, labels, dienstbeleid, dienstroosters, statuspagina's, workflows en enkele andere soorten hebben in elk project een eigen naam, wat de schakelaar ook zegt.
+De schakelaar geldt voor de soorten die u een naam geeft en op naam kiest: monitoren, monitorgroepen, sondes, SLO's, de sjablonen voor incidenten, alerts, onderhoud en statuspagina's, API-sleutels, ingestiesleutels, aangepaste rollen, LLM-providers, pipelines, budgetten en verbindingen. Gebeurtenissen en vastleggingen van wat er gebeurde herhalen hun namen bewust en vallen erbuiten: incidenten, alerts, episodes, onderhoudsgebeurtenissen en aankondigingen op statuspagina's, net als wat OneUptime ontdekt, zoals hosts en pods. Teams, labels, bereikbaarheidsbeleid, bereikbaarheidsroosters, statuspagina's, workflows en enkele andere soorten hebben in elk project een eigen naam, wat de schakelaar ook zegt.
 
 Wanneer OneUptime een record voor u een naam geeft, zoals een monitor uit een aanbeveling of een geïmporteerde, en de naam al bezet is, voegt het een nummer toe in plaats van hem te weigeren: `API Health Check 2`.
 
@@ -90,7 +90,7 @@ Onder **Monitoren** voegt de schakelaar **Monitorgroepen** monitorgroepen toe aa
 
 ## Labels
 
-Labels zijn markeringen die u op monitors, incidenten, statuspagina's en andere resources zet. Ze filteren en groeperen lijsten, en ze beperken hoe ver de machtigingen van een team en de regels van het project reiken.
+Labels zijn markeringen die u op monitoren, incidenten, statuspagina's en andere resources zet. Ze filteren en groeperen lijsten, en ze beperken hoe ver de machtigingen van een team en de regels van het project reiken.
 
 :::steps
 ### Labels openen
@@ -124,7 +124,7 @@ Een label met dezelfde naam als een ander label, uit de tijd dat namen nog niet 
 
 ## Het project verwijderen
 
-Een project verwijderen verwijdert alles erin, voor elk lid: de monitors, incidenten, statuspagina's en piketinstellingen meteen, de telemetrie binnen een dag. Niets brengt het terug.
+Een project verwijderen verwijdert alles erin, voor elk lid: de monitoren, incidenten, statuspagina's en piketinstellingen meteen, de telemetrie binnen een dag. Niets brengt het terug.
 
 :::steps
 ### De gevarenzone openen

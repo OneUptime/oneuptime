@@ -463,11 +463,7 @@ impl ChannelDispatcher {
         .bind(GLOBAL_CONFIG_ID)
         .fetch_optional(&self.pool)
         .await
-        .map_err(|error| {
-            NotSent::for_now(format!(
-                "Could not read this server's WhatsApp settings: {error}"
-            ))
-        })?;
+        .map_err(|error| NotSent::without("this server's WhatsApp settings", &error))?;
         // The row is there from a server's first start, also where nobody set up WhatsApp.
         let is_given = |setting: &String| !setting.trim().is_empty();
         let (token, number_id) = creds.unwrap_or_default();
@@ -692,11 +688,7 @@ impl ChannelDispatcher {
         .bind(GLOBAL_CONFIG_ID)
         .fetch_optional(&self.pool)
         .await
-        .map_err(|error| {
-            NotSent::for_now(format!(
-                "Could not read this server's Telegram settings: {error}"
-            ))
-        })?;
+        .map_err(|error| NotSent::without("this server's Telegram settings", &error))?;
         bot.and_then(|(token, username)| Some((self.decrypt_secret(token)?, username)))
             .ok_or_else(|| NotSent::for_good("Telegram bot token is not configured."))
     }

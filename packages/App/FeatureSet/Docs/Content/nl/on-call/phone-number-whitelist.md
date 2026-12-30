@@ -31,6 +31,6 @@ Uw oproepen komen van andere nummers dan die hierboven wanneer:
 
 :::cards
 - [Escalatieregels](/docs/on-call/escalation-rules): Hoe iedere persoon die een niveau oproept wordt bereikt, en in welke volgorde.
-- [Bereikbaarheidsschema's](/docs/on-call/schedules): Bepaal wie er dienst heeft, en wanneer.
+- [Bereikbaarheidsroosters](/docs/on-call/schedules): Bepaal wie er dienst heeft, en wanneer.
 - [Twilio-integratie voor sms en spraak](/docs/self-hosted/twilio-integration): Gebruik uw eigen Twilio-account en -nummers op een zelfgehoste installatie.
 :::

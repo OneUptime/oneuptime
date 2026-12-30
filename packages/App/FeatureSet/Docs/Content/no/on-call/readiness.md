@@ -56,7 +56,7 @@ Over listen teller flisene **Mottakere**, **Klar**, **Må settes opp** og **Util
 | **Status** | **Klar**, **Utilgjengelig**, hvor mange hull personen har, eller **Ikke levert**. |
 | **Kanaler** | Ett segment per kanal: fylt for en verifisert metode, hult for en som ikke er verifisert ennå. |
 | **Dekning** | Hvor mange alvorlighetsgrader som har en regel, på hver fane, av alle. |
-| **Nås via** | Hvordan policyene når personen: hvert team som tilkaller personen gjennom en eskaleringsregel, med navnet sitt, eller **Direkte**, **Tidsplan** eller **Overstyring**. |
+| **Nås via** | Hvordan policyene når personen: hvert team som tilkaller personen gjennom en eskaleringsregel, med navnet sitt, eller **Direkte**, **Vaktplan** eller **Overstyring**. |
 
 **Dekning** i en rad viser varslingsmetodene til personen, hvorfor personen har statusen sin, og et rutenett over hver alvorlighetsgrad med eller uten regel. Trakten filtrerer listen etter **Mottaker**, **Status**, **Team** eller **Nås via**. Svaret kan være et minutt gammelt: **Oppdater** fastsetter det på nytt.
 

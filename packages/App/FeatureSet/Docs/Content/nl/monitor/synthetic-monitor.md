@@ -250,7 +250,7 @@ Een uitvoering kan hoogstens 100 metrieken vastleggen, alleen met numerieke waar
 
 Elk filter wordt aan elke uitvoering getoetst en komt overeen zodra één uitvoering overeenkomt. Filters worden los van elkaar getoetst, niet per uitvoering: **Fout** Is niet leeg samen met **Browsertype** Gelijk aan `Firefox` komt overeen als er een uitvoering mislukte en een van de uitvoeringen Firefox gebruikte, niet alleen als de Firefox-uitvoering mislukte. Wilt u één browser apart volgen, geef die dan een eigen monitor.
 
-In incident- en waarschuwingssjablonen staat elke uitvoering in `{{syntheticResponses}}`: zie [Incident- en waarschuwingstemplates](/docs/monitor/incident-alert-templating#synthetische-monitors).
+In incident- en waarschuwingssjablonen staat elke uitvoering in `{{syntheticResponses}}`: zie [Incident- en waarschuwingstemplates](/docs/monitor/incident-alert-templating#synthetische-monitoren).
 
 ## Modules die in het script beschikbaar zijn
 
@@ -269,7 +269,7 @@ In incident- en waarschuwingssjablonen staat elke uitvoering in `{{syntheticResp
 | `https` | De HTTPS-tegenhanger van de façade `http` aan clientzijde. |
 | `Buffer`, `setTimeout`, `setInterval` | En hun `clear`-functies. |
 
-Het script draait in een browser-worker, niet in Node.js, en kan geen eigen netwerkverbindingen openen: `fetch`, `XMLHttpRequest` en `WebSocket` zijn geblokkeerd. Gebruik `axios` voor HTTP-verzoeken. Alles wat de browser laadt en elk HTTP-verzoek van het script gaan via de sonde, die ze aan zijn beleid voor privénetwerken houdt, hetzelfde beleid waaraan monitors van het type API en Website zijn gehouden. Een navigatie die hij weigert, mislukt met de reden als fout van het script, en de weigering wordt genoemd in het log van de uitvoering.
+Het script draait in een browser-worker, niet in Node.js, en kan geen eigen netwerkverbindingen openen: `fetch`, `XMLHttpRequest` en `WebSocket` zijn geblokkeerd. Gebruik `axios` voor HTTP-verzoeken. Alles wat de browser laadt en elk HTTP-verzoek van het script gaan via de sonde, die ze aan zijn beleid voor privénetwerken houdt, hetzelfde beleid waaraan monitoren van het type API en Website zijn gehouden. Een navigatie die hij weigert, mislukt met de reden als fout van het script, en de weigering wordt genoemd in het log van de uitvoering.
 
 ## Limieten
 
@@ -289,7 +289,7 @@ De browsers draaien in een container naast de sonde, `browser-runner`. Heeft die
 
 De browsers zitten in het Docker-image `oneuptime/browser-runner`, dus een zelfgehoste sonde krijgt nieuwere browsers als u dat image bijwerkt.
 
-Docker Compose, de Helm-chart en het installatiescript van de sonde starten een `browser-runner` naast de sonde. Een sonde die u op een andere manier draait, heeft een eigen exemplaar nodig: zie [Synthetische monitors uitvoeren](/docs/probe/custom-probe#synthetische-monitors-uitvoeren). Stel bij een sonde die u zelf draait de limieten hierboven in op beide containers.
+Docker Compose, de Helm-chart en het installatiescript van de sonde starten een `browser-runner` naast de sonde. Een sonde die u op een andere manier draait, heeft een eigen exemplaar nodig: zie [Synthetische monitoren uitvoeren](/docs/probe/custom-probe#synthetische-monitoren-uitvoeren). Stel bij een sonde die u zelf draait de limieten hierboven in op beide containers.
 
 ## Probleemoplossing
 
@@ -306,7 +306,7 @@ Event-listeners kunnen de isolatiegrens niet passeren. Gebruik `page.waitForEven
 :::
 
 :::details Geen sonde kan deze monitor controleren
-Geen van de sondes heeft een `browser-runner` die antwoordt, dus de controles lopen niet. De pagina van de sonde zegt waarom, onder **Zelfcontroles**. Met Docker Compose start `npm start` die van `probe-1`. Een sonde die u zelf draait, heeft een eigen nodig: zie [Synthetische monitors uitvoeren](/docs/probe/custom-probe#synthetische-monitors-uitvoeren).
+Geen van de sondes heeft een `browser-runner` die antwoordt, dus de controles lopen niet. De pagina van de sonde zegt waarom, onder **Zelfcontroles**. Met Docker Compose start `npm start` die van `probe-1`. Een sonde die u zelf draait, heeft een eigen nodig: zie [Synthetische monitoren uitvoeren](/docs/probe/custom-probe#synthetische-monitoren-uitvoeren).
 :::
 
 ## Volgende stappen

@@ -33,7 +33,7 @@ const TRANSLATION: SetupGuideTranslation = {
   "| `DOCKER_SWARM_CLUSTER_NAME` | Yes | The cluster's name in OneUptime, and its join key: stamped on every signal as the `docker.swarm.cluster.name` resource attribute. Defaults to `docker-swarm` |":
     "| `DOCKER_SWARM_CLUSTER_NAME` | 是 | 叢集在 OneUptime 中的名稱，也是它的關聯鍵：以資源屬性 `docker.swarm.cluster.name` 標記在每個訊號上。預設為 `docker-swarm` |",
   "| `DOCKER_SWARM_NODE_NAME` | No | This node's name, stamped on its containers' metrics and logs as `docker.swarm.node.name` — what a Docker Swarm monitor's **Node Name** filter matches. The install script sets it to the node's hostname, the name `docker node ls` shows. Empty: no node name is stamped |":
-    "| `DOCKER_SWARM_NODE_NAME` | 否 | 此節點的名稱，以 `docker.swarm.node.name` 標記在其容器的指標和日誌上——Docker Swarm 監控器的 **節點名稱** 篩選器比對的就是它。安裝指令碼會把它設為節點的主機名稱，也就是 `docker node ls` 顯示的名稱。空白：不標記節點名稱 |",
+    "| `DOCKER_SWARM_NODE_NAME` | 否 | 此節點的名稱，以 `docker.swarm.node.name` 標記在其容器的指標和日誌上——Docker Swarm 監測器的 **節點名稱** 篩選器比對的就是它。安裝指令碼會把它設為節點的主機名稱，也就是 `docker node ls` 顯示的名稱。空白：不標記節點名稱 |",
   "| `DOCKER_INVENTORY_INTERVAL_SECONDS` | No | How often the poller refreshes the inventory snapshot (default `300`) |":
     "| `DOCKER_INVENTORY_INTERVAL_SECONDS` | 否 | 輪詢器重新整理清單快照的頻率（預設 `300`） |",
   "| `DOCKER_API_VERSION` | No | Docker Engine API version the collector and the inventory poller speak. Empty by default: they use the daemon's own, so any Docker Engine from 20.10 on works. Set it only to pin a version (see Troubleshooting) |":
@@ -102,12 +102,12 @@ const TRANSLATION: SetupGuideTranslation = {
   "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
     "在第 1 步選擇一個擷取金鑰，即可填入 `<YOUR_INGESTION_KEY>`。",
   "Add this node's name to it. The collector puts it on the node's container metrics, and a Docker Swarm monitor's **Node Name** filter matches it:":
-    "在其中加上此節點的名稱。收集器會把它標記在該節點的容器指標上，Docker Swarm 監控器的 **節點名稱** 篩選器會比對它：",
+    "在其中加上此節點的名稱。收集器會把它標記在該節點的容器指標上，Docker Swarm 監測器的 **節點名稱** 篩選器會比對它：",
   "Then start it:": "然後啟動它：",
   "Run the agent on a **manager** node: the inventory poller and the OneUptime AI agent call manager-only API endpoints. The collector reports the containers of the node it runs on, so for per-node container metrics run the collector on every node, all with the same `DOCKER_SWARM_CLUSTER_NAME`; the inventory poller only needs to run on one manager.":
     "請在 **manager** 節點上執行代理程式：清單輪詢器和 OneUptime AI 代理程式會呼叫只有 manager 才有的 API 端點。收集器只回報它所在節點的容器，因此要取得每個節點的容器指標，請在每個節點上執行收集器，並都使用相同的 `DOCKER_SWARM_CLUSTER_NAME`；清單輪詢器只需在一個 manager 上執行。",
   "| `DOCKER_SWARM_NODE_NAME` | No | This node's name, stamped on its containers' metrics and logs as `docker.swarm.node.name` — what a Docker Swarm monitor's **Node Name** filter matches. Set it to the node's hostname, the name `docker node ls` shows: `echo \"DOCKER_SWARM_NODE_NAME=$(docker info --format '{{.Name}}')\" >> .env`. Empty: no node name is stamped |":
-    "| `DOCKER_SWARM_NODE_NAME` | 否 | 此節點的名稱，以 `docker.swarm.node.name` 標記在其容器的指標和日誌上——Docker Swarm 監控器的 **節點名稱** 篩選器比對的就是它。請把它設為節點的主機名稱，也就是 `docker node ls` 顯示的名稱：`echo \"DOCKER_SWARM_NODE_NAME=$(docker info --format '{{.Name}}')\" >> .env`。空白：不標記節點名稱 |",
+    "| `DOCKER_SWARM_NODE_NAME` | 否 | 此節點的名稱，以 `docker.swarm.node.name` 標記在其容器的指標和日誌上——Docker Swarm 監測器的 **節點名稱** 篩選器比對的就是它。請把它設為節點的主機名稱，也就是 `docker node ls` 顯示的名稱：`echo \"DOCKER_SWARM_NODE_NAME=$(docker info --format '{{.Name}}')\" >> .env`。空白：不標記節點名稱 |",
   "Set them in the `.env` next to docker-compose.yml, then run `docker compose up -d` to recreate the containers with the new values.":
     "在 docker-compose.yml 旁邊的 `.env` 中設定它們，然後執行 `docker compose up -d`，用新值重新建立容器。",
   "- **Fixes are opt-in.** Set `ONEUPTIME_AI_ALLOW_WRITES=true` in the `.env` next to docker-compose.yml and run `docker compose up -d` in the agent's folder to let it roll a named service (`docker service update --force`), roll it back or scale it. `ONEUPTIME_AI_FIXES` in the same file says whether each fix needs approval (`ask-for-approval`, `automatic` or `bypass-approval`), and the cluster's **AI → AI agent** page shows it. Draining a node always needs a person's approval. `ONEUPTIME_AI_WRITE_TARGETS` (comma-separated globs of service and node names) limits what fixes may touch; `ONEUPTIME_AI_PROTECTED_TARGETS` adds services it must never change. It never changes itself, the collector or the inventory poller.":

@@ -197,7 +197,7 @@ Elk nieuw issue dat OneUptime bereikt, roept op. Versmal het filter van de workf
 
 :::cards
 - [Workflowsjablonen](/docs/workflows/authoring): Maak een workflow van een sjabloon en wijzig hem in de Bouwer.
-- [Datadog](/docs/integrations/datadog): Hetzelfde sjabloon, voor Datadog-monitors.
+- [Datadog](/docs/integrations/datadog): Hetzelfde sjabloon, voor Datadog-monitoren.
 - [Escalatieregels](/docs/on-call/escalation-rules): Bepaal wie een bereikbaarheidsbeleid oproept, en wanneer.
 - [Overzicht van integraties](/docs/integrations/index): De andere tools die je kunt koppelen.
 :::

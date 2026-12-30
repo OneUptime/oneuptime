@@ -3,6 +3,7 @@
 use super::*;
 use crate::installation_brand::installation_brand;
 use crate::messaging_push::non_redirecting_client;
+use crate::tries::tried;
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_http_kit::{sign_oneuptime_webhook, verify_sha256_signature};
 use ou_markdown::{
@@ -296,26 +297,23 @@ impl CallAndSmsGatewayClient {
             }
         }
 
-        let tries = if attempts > 1 {
-            format!(" (tried {attempts} times)")
-        } else {
-            String::new()
-        };
-        let message = match status_code {
-            Some(code) => {
-                format!("Not delivered: {CALL_AND_SMS_GATEWAY_NAME} answered HTTP {code}{tries}.")
-            }
-            None => {
-                format!("Not delivered: {CALL_AND_SMS_GATEWAY_NAME} could not be reached{tries}.")
-            }
-        };
         GatewaySendOutcome {
             delivered: false,
             status_code,
             attempts,
-            message,
+            message: not_delivered(status_code, attempts),
         }
     }
+}
+
+/// That a gateway did not take a message in so many `tries`, by what it answered to the last.
+pub(super) fn not_delivered(status: Option<u16>, tries: u32) -> String {
+    let became = status.map_or_else(
+        || "could not be reached".to_owned(),
+        |status| format!("answered HTTP {status}"),
+    );
+    let words = format!("Not delivered: {CALL_AND_SMS_GATEWAY_NAME} {became}.");
+    tried(&words, tries)
 }
 
 /// That a gateway took a message, by what it answered (`getSentToCallAndSmsGatewayMessage`).

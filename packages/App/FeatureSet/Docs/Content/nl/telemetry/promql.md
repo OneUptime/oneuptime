@@ -145,7 +145,7 @@ De API beantwoordt de routes van de Prometheus HTTP API, met `GET` of `POST`, on
 | `/api/v1/label/<name>/values` | De waarden van één label. `__name__` toont de metrieknamen. |
 | `/api/v1/metadata` | Het type, de helptekst en de eenheid van elke metriek. |
 
-Tijdstippen zijn Unix-seconden of RFC 3339, tijdsduren zijn seconden of een duur zoals `15s`, en antwoorden volgen het formaat van Prometheus. `/api/v1/status/buildinfo` antwoordt als een Prometheus 3-server; regels en waarschuwingen zijn leeg, omdat OneUptime waarschuwt met [monitors](/docs/monitor/metrics-monitor).
+Tijdstippen zijn Unix-seconden of RFC 3339, tijdsduren zijn seconden of een duur zoals `15s`, en antwoorden volgen het formaat van Prometheus. `/api/v1/status/buildinfo` antwoordt als een Prometheus 3-server; regels en waarschuwingen zijn leeg, omdat OneUptime waarschuwt met [monitoren](/docs/monitor/metrics-monitor).
 
 Antwoorden worden een paar seconden bewaard. Een query waarvan het tijdstip nu is, of waarvan het bereik nu eindigt, wordt hoogstens eens per 15 seconden berekend en gedeeld door iedereen die hem stelt en dezelfde services mag lezen; een bereik van meer dan een uur wordt hoogstens elke 30 seconden berekend, van meer dan een dag elke 45, en van een week of meer elke 60. Zo delen de kijkers van een dashboard één antwoord, en kan het nieuwste punt zoveel seconden oud zijn. Een query van een eerder tijdstip of bereik antwoordt voor precies het tijdstip dat hij vraagt. Een query die met een bewaard antwoord wordt beantwoord, telt mee voor de 12.000 verzoeken per minuut, maar niet voor de 1.200.
 

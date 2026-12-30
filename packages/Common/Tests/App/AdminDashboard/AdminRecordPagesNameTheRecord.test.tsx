@@ -82,12 +82,11 @@ import ObjectID from "../../../Types/ObjectID";
 
 const RECORD_ID: string = "65f00000-0000-4000-8000-00000000aaaa";
 
-function english(): i18n {
+async function english(): Promise<i18n> {
   const instance: i18n = createInstance();
-  void instance.init({
+  await instance.init({
     lng: "en",
     fallbackLng: "en",
-    initImmediate: false,
     interpolation: { escapeValue: false },
     resources: {
       en: {
@@ -179,10 +178,11 @@ describe("the Admin Dashboard's pages of one record name it", () => {
     async ({ RecordPage, address, record, trail, tab }: RecordPage) => {
       mockGetItem.mockResolvedValue(record());
       window.history.replaceState(null, "", address);
+      const translation: i18n = await english();
 
       await act(async () => {
         render(
-          <I18nextProvider i18n={english()}>
+          <I18nextProvider i18n={translation}>
             <RecordPage />
           </I18nextProvider>,
         );

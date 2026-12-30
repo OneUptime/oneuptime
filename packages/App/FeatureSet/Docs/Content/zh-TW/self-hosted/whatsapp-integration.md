@@ -1,6 +1,6 @@
 # WhatsApp 整合
 
-將你的 [Meta WhatsApp Business Platform](https://business.facebook.com/) 帳戶連接到自架 OneUptime 伺服器，讓值班人員透過 WhatsApp 接收告警、事件與驗證碼。發送告警只需要兩項憑證——永久 **Access Token** 與純數字 **Phone Number ID**——透過出站 HTTPS 即可運作，無需開放進站連接埠。
+將你的 [Meta WhatsApp Business Platform](https://business.facebook.com/) 帳戶連接到自架 OneUptime 伺服器，讓待命人員透過 WhatsApp 接收告警、事件與驗證碼。發送告警只需要兩項憑證——永久 **Access Token** 與純數字 **Phone Number ID**——透過出站 HTTPS 即可運作，無需開放進站連接埠。
 
 :::cards
 - [連接 Meta WhatsApp](#連接-meta-whatsapp): 建立 System User 權杖並一步驗證憑證。
@@ -16,11 +16,11 @@
 ```mermaid title="透過 Meta WhatsApp 傳送告警與選用送達狀態更新"
 flowchart TB
     oneuptime["OneUptime"] -->|"出站 HTTPS<br/>（範本訊息）"| meta["Meta Graph API"]
-    meta --> responder["值班人員的 WhatsApp"]
+    meta --> responder["待命人員的 WhatsApp"]
     meta -.->|"選用簽章 Webhook<br/>（Delivered / Read / Failed）"| oneuptime
 ```
 
-所有出站告警與驗證碼皆由 OneUptime 透過出站 HTTPS 傳送至 `graph.facebook.com`。Meta 要求每一則企業主動發起的 WhatsApp 訊息都必須使用已核准的範本。送達狀態 Webhook 為選用：未設定時告警照常發送；設定後 OneUptime 會在 WhatsApp 日誌與值班時間軸中記錄 `Delivered`、`Read` 與 `Failed`。
+所有出站告警與驗證碼皆由 OneUptime 透過出站 HTTPS 傳送至 `graph.facebook.com`。Meta 要求每一則企業主動發起的 WhatsApp 訊息都必須使用已核准的範本。送達狀態 Webhook 為選用：未設定時告警照常發送；設定後 OneUptime 會在 WhatsApp 日誌與待命時間軸中記錄 `Delivered`、`Read` 與 `Failed`。
 
 ## 連接 Meta WhatsApp
 
@@ -49,9 +49,9 @@ OneUptime 會在儲存前透過 Meta Graph API 即時驗證兩項憑證。若儲
 | 範本名稱 | 類別 | 用途 |
 | --- | --- | --- |
 | `oneuptime_test_notification` | Utility | **管理後台 → 設定 → WhatsApp** 上的 **Send Test Message** |
-| `oneuptime_verification_code` | Authentication | 值班人員新增 WhatsApp 號碼時的 6 位數驗證碼 |
+| `oneuptime_verification_code` | Authentication | 待命人員新增 WhatsApp 號碼時的 6 位數驗證碼 |
 
-在 **管理後台 → 設定 → WhatsApp** 上，兩個核心範本會顯示在 **Message Templates** 卡片中，並提供名稱與內文的一鍵複製按鈕。按一下 **Browse All Templates** 可搜尋並複製所有值班與擁有者通知範本。
+在 **管理後台 → 設定 → WhatsApp** 上，兩個核心範本會顯示在 **Message Templates** 卡片中，並提供名稱與內文的一鍵複製按鈕。按一下 **Browse All Templates** 可搜尋並複製所有待命與擁有者通知範本。
 
 ### 即時檢查核准狀態
 
@@ -76,13 +76,13 @@ OneUptime 會在儲存前透過 Meta Graph API 即時驗證兩項憑證。若儲
 
 每個新專案預設關閉 WhatsApp。專案擁有者、**Billing Admin** 或具備 **Manage Billing** 權限的成員可在 **專案設定 → 通知 → 通知管道** 中開啟 **WhatsApp**。專案管理員無法變更此開關。
 
-### 值班人員新增並驗證號碼
+### 待命人員新增並驗證號碼
 
 團隊成員開啟 **使用者設定 → 通知方式 → WhatsApp**，按一下 **Add WhatsApp Number**，並輸入透過 `oneuptime_verification_code` 傳送的 6 位數驗證碼。
 
-### 選擇事件與值班規則
+### 選擇事件與待命規則
 
-驗證號碼後會立即新增預設的值班規則。值班人員可在 **使用者設定 → 通知設定** 中選擇要透過 WhatsApp 接收的更新，並在 **使用者設定 → 如何聯絡我** 中調整通知順序。
+驗證號碼後會立即新增預設的待命規則。待命人員可在 **使用者設定 → 通知設定** 中選擇要透過 WhatsApp 接收的更新，並在 **使用者設定 → 如何聯絡我** 中調整通知順序。
 :::
 
 ## 送達狀態 Webhook（選用）
@@ -122,7 +122,7 @@ Meta 的 API Setup 頁面上的暫時權杖會在 24 小時後過期。請在 Me
 ## 後續步驟
 
 :::cards
-- [通知方式](/docs/notifications/notification-methods): 值班人員如何新增並驗證 WhatsApp 號碼。
+- [通知方式](/docs/notifications/notification-methods): 待命人員如何新增並驗證 WhatsApp 號碼。
 - [在 VPN 或防火牆之後執行](/docs/self-hosted/behind-a-firewall#whatsapp): 不將 OneUptime 暴露於公開網際網路同時傳送 WhatsApp 告警。
 - [通知送達指標](/docs/self-hosted/notification-delivery-metrics): 衡量 WhatsApp 送達率與失敗率。
 - [Telegram 整合](/docs/self-hosted/telegram-integration): 在 WhatsApp 之外同時連接 Telegram 機器人。

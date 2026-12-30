@@ -20,7 +20,7 @@ flowchart TB
     settings --> methods
 ```
 
-- Una política de guardia te avisa cuando una de sus reglas de escalado te nombra a ti, a un equipo del que formas parte o un calendario en el que estás de guardia. «Cómo contactarme» decide entonces qué métodos tuyos prueba OneUptime, y después de cuánto tiempo.
+- Una política de guardia te avisa cuando una de sus reglas de escalado te nombra a ti, a un equipo del que formas parte o una programación en la que estás de guardia. «Cómo contactarme» decide entonces qué métodos tuyos prueba OneUptime, y después de cuánto tiempo.
 - Cuando algo le pasa a un registro que es tuyo, o a tus turnos, tus ajustes de notificaciones deciden por qué canales va la novedad.
 - En ambos casos, OneUptime solo usa métodos que has verificado, en el proyecto del que viene el aviso o la novedad.
 

@@ -64,7 +64,7 @@ export interface SimulatedRuleItem {
   descriptionPattern?: string | undefined;
   monitorNamePattern?: string | undefined;
   monitorDescriptionPattern?: string | undefined;
-  // Label rules and alert grouping rules can be for one type of monitor.
+  // Label, owner, privacy and alert grouping rules can be for one type of monitor.
   monitorType?: string | undefined;
   // Outcomes by stage:
   ownerTeamNames?: Array<string> | undefined;

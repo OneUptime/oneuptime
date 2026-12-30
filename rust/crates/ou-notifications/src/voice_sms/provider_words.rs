@@ -215,7 +215,12 @@ pub(super) fn not_allowed(kind: TelephonyProviderKind, is_call: bool, refusal: &
             "Not delivered: the URL of {name} is not allowed. Your administrator can see why in the server's log."
         );
     }
-    format!("{name}: request failed ({refusal}).")
+    request_failed(name, refusal)
+}
+
+/// That a request to `provider` got no answer, and `why`.
+pub(super) fn request_failed(provider: &str, why: &str) -> String {
+    format!("{provider}: request failed ({why}).")
 }
 
 /// Why `provider` gave no answer. What the network said is for the server's log: it can name an
@@ -230,7 +235,7 @@ pub(crate) fn unanswered(provider: &str, error: reqwest::Error) -> String {
         error = ?error.without_url(),
         "a calling or SMS provider gave no answer"
     );
-    format!("{provider}: request failed ({why}).")
+    request_failed(provider, &why)
 }
 
 #[cfg(test)]

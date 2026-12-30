@@ -233,42 +233,9 @@ fn ids_of(items: &Value) -> Vec<String> {
         .collect()
 }
 
-/// The issues a caller is told of, worst first: the Issues page, the Overview, the header's count
-/// and Home agree.
+/// The issues a caller is told of, worst first, wherever they look.
 async fn told(platform: &Platform, caller: &Caller) -> TestResult<Vec<String>> {
-    let page = platform
-        .ask(caller, "/issues", json!({ "limit": 100 }))
-        .await?;
-    let ids = ids_of(&page["items"]);
-    assert_eq!(page["count"], ids.len());
-    assert_eq!(page["totalCount"], ids.len());
-    let overview = platform.ask(caller, "/overview", json!({})).await?;
-    assert_eq!(ids_of(&overview["attention"]), ids);
-    assert_eq!(overview["attentionCount"], ids.len());
-    let header = platform.ask(caller, "/attention/count", json!({})).await?;
-    assert_eq!(header["count"], ids.len(), "the header");
-    let signals = json!({ "signals": ["openDataObservabilityIssues"] });
-    let (status, home) = platform
-        .post_api(caller, "/dashboard/home-overview", signals)
-        .await?;
-    let home = &home["openDataObservabilityIssues"];
-    assert_eq!(
-        (status, &home["count"]),
-        (StatusCode::OK, &json!(ids.len()))
-    );
-    let kinds: Vec<&str> = home["items"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|item| item["kind"].as_str())
-        .collect();
-    let first: Vec<&str> = ids
-        .iter()
-        .take(5)
-        .filter_map(|id| id.split(':').next())
-        .collect();
-    assert_eq!(kinds, first, "Home");
-    Ok(ids)
+    Ok(ids_of(&json!(platform.told(caller).await?)))
 }
 
 #[tokio::test]

@@ -1,6 +1,6 @@
 # Sondestatusmonitor
 
-Een sondestatusmonitor laat u weten wanneer een sonde niets meer van zich laat horen: één incident wanneer de verbinding wegvalt, dat zichzelf oplost zodra de sonde terug is. Richt hem op uw aangepaste sondes of, bij een zelf gehoste OneUptime, op de globale sonde waarop elke monitor draait, zodat een stille sonde zijn monitors nooit ongemerkt ongecontroleerd laat. Een nieuwe monitor geeft ook een waarschuwing als een van zijn sondes achterloopt en haar monitoren minder vaak worden gecontroleerd, of haar netwerkapparaten minder vaak worden bevraagd, dan ingesteld.
+Een sondestatusmonitor laat u weten wanneer een sonde niets meer van zich laat horen: één incident wanneer de verbinding wegvalt, dat zichzelf oplost zodra de sonde terug is. Richt hem op uw aangepaste sondes of, bij een zelf gehoste OneUptime, op de globale sonde waarop elke monitor draait, zodat een stille sonde zijn monitoren nooit ongemerkt ongecontroleerd laat. Een nieuwe monitor geeft ook een waarschuwing als een van zijn sondes achterloopt en haar monitoren minder vaak worden gecontroleerd, of haar netwerkapparaten minder vaak worden bevraagd, dan ingesteld.
 
 :::cards
 - [Er een maken](#een-sondestatusmonitor-maken): Kies de sondes en houd de standaardcriteria aan.

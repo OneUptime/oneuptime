@@ -14,7 +14,7 @@
 
 use crate::data_observability::asset_facts::data_asset_freshness;
 use crate::data_observability::attention::{
-    check_health, checks_that_can_need_someone, columns, find, CHECK_HEALTH_COLUMNS,
+    check_health, columns, find, find_named, open_alert_states, CHECK_HEALTH_COLUMNS,
 };
 use crate::data_observability::js::js_trim;
 use crate::data_observability::metric_rows::{write_metric_rows, MetricRowsWriter};
@@ -26,12 +26,14 @@ use crate::data_observability::read_scope::{any_of, db, iso, query, row, table, 
 use crate::data_observability::stores::compare_names;
 use chrono::{DateTime, Utc};
 use ou_database_agent::js::{is_js_uuid, js_number, utf16_len};
-use ou_db_pg::data_check_health::DataCheckHealth;
+use ou_db_pg::data_check_health::{
+    DataCheckHealth, CHECK_RUN_FAILED_STATUS, DBT_TEST_ERRORED_STATUS, DBT_TEST_FAILED_STATUS,
+};
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
 use ou_db_pg::{relation_id, write_found, DbError, FoundRow, PgService, COUNT_BY_GROUP_MAX_GROUPS};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use uuid::Uuid;
 
 /// The most tables one request names.
@@ -144,6 +146,23 @@ pub fn read_stop_reasons(value: Option<&Value>) -> Vec<StopReason> {
         })
         .take(MAX_REASONS)
         .collect()
+}
+
+/// Of the tables these reasons are about, the ones the reader may read: a stop names no other.
+pub(super) async fn readable_tables_named<'a>(
+    service: &PgService,
+    scope: &ReadScope<'_>,
+    reasons: impl IntoIterator<Item = &'a StopReason>,
+) -> Result<HashSet<Uuid>, DbError> {
+    let named: HashSet<Uuid> = reasons
+        .into_iter()
+        .map(|reason| reason.data_asset_id)
+        .collect();
+    if scope.is_whole_project() {
+        return Ok(named);
+    }
+    let named: Vec<Uuid> = named.into_iter().collect();
+    scope.readable_tables(service, &named).await
 }
 
 /// How long a table has been late, in the largest unit that says it (`describeLateness`).
@@ -719,6 +738,34 @@ impl CircuitBreaker<'_> {
             .collect())
     }
 
+    /// The checks of these tables that can be failing: those whose last run failed, or with an alert
+    /// open. The alerts themselves are asked, not what a check keeps of them: no run goes ahead
+    /// over an alert that opened a moment ago. A reconciliation's two checks are told of as the
+    /// reconciliation.
+    async fn checks_that_can_fail(&self, tables: &[Uuid]) -> Result<Vec<Uuid>, DbError> {
+        sqlx::query_scalar(
+            r#"SELECT "_id" FROM "DataCheck"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "isEnabled"
+                 AND "dataReconciliationId" IS NULL AND "dataAssetId" = ANY($2)
+                 AND ("lastRunStatus" = ANY($3)
+                      OR "monitorId" IN (SELECT "monitorId" FROM "Alert"
+                                         WHERE "projectId" = $1 AND "deletedAt" IS NULL
+                                           AND "monitorId" IS NOT NULL
+                                           AND "currentAlertStateId" = ANY($4)))"#,
+        )
+        .bind(self.scope.project_id)
+        .bind(tables)
+        .bind([
+            CHECK_RUN_FAILED_STATUS,
+            DBT_TEST_FAILED_STATUS,
+            DBT_TEST_ERRORED_STATUS,
+        ])
+        .bind(open_alert_states(self.service, self.scope.project_id).await?)
+        .fetch_all(self.pool)
+        .await
+        .map_err(db)
+    }
+
     /// The failing checks of these tables, by table, as the caller sees them.
     async fn failing_checks(
         &self,
@@ -726,12 +773,13 @@ impl CircuitBreaker<'_> {
     ) -> Result<HashMap<Uuid, Vec<(String, Uuid)>>, DbError> {
         let mut select = columns(&CHECK_HEALTH_COLUMNS);
         select.extend(columns(&["name", "dataAssetId"]));
-        let checks = checks_that_can_need_someone(
+        let checks = find_named(
             self.service,
-            self.pool,
-            self.scope,
-            Some(tables),
+            "DataCheck",
+            self.scope.project_id,
+            &self.checks_that_can_fail(tables).await?,
             &select,
+            self.scope.check_props(),
         )
         .await?;
         // Never "go" because the alerts could not be read.
@@ -868,12 +916,8 @@ impl CircuitBreaker<'_> {
             Some(_) => read_stop_reasons(kept.as_ref()),
             None => Vec::new(),
         };
-        if !self.scope.is_whole_project() && !reasons.is_empty() {
-            let named: BTreeSet<Uuid> = reasons.iter().map(|reason| reason.data_asset_id).collect();
-            let named: Vec<Uuid> = named.into_iter().collect();
-            let readable = self.scope.readable_tables(self.service, &named).await?;
-            reasons.retain(|reason| readable.contains(&reason.data_asset_id));
-        }
+        let readable = readable_tables_named(self.service, self.scope, &reasons).await?;
+        reasons.retain(|reason| readable.contains(&reason.data_asset_id));
         Ok(Some(json!({
             "dataPipelineId": id.to_string(),
             "stopsOnLateTables": found

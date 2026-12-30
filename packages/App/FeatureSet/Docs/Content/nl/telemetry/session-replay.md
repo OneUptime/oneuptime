@@ -604,7 +604,7 @@ const replaySessionSpanProcessor = {
 
 Een spanprocessor markeert elke span met de id die gold toen de span begon. De id in plaats daarvan in `resource.attributes` schrijven zou spans die nog in de exportbatch wachten opnieuw labelen wanneer de sessie wisselt. Anders dan bij de automatische headers krijgt de luisteraar de id zodra de recorder start, vóór toestemming of een trigger, dus maak het markeren afhankelijk van je eigen toestemmingsstatus als dat ertoe doet. [Browserconfiguratie](/docs/rum/browser-setup#traces-koppelen-aan-de-sessieherhaling) toont waar dit in een volledige configuratie hoort.
 
-### Waar de koppelingen zitten
+### Waar de links zitten
 
 Een uitzondering in het dashboard toont een kaart **Bekijk wat de gebruiker zag** wanneer er een opname bestaat van een sessie die die fout had, en opent de speler tien seconden vóór de uitzondering met het tabblad Errors geselecteerd. De details van een span bieden **Sessie bij deze span bekijken**; de details van een logrij bieden **View session replay** op het moment van de regel wanneer de log zelf de sessie-id draagt, en een log die via trace-id is gekoppeld, bereikt de opname via zijn trace. In de andere richting linkt elke netwerk-, log-, trace- en foutrij van de speler naar de traceweergave, de logverkenner beperkt tot de sessie op dat moment, of de uitzonderingsgroep.
 
@@ -834,7 +834,7 @@ Onder de diagnose zet de pagina een opname uiteen in vier fasen — **Recorder g
 
 ### Waarschuwingen voor het opslagbudget
 
-De twee opslagbudgetten — de dagelijkse uploadlimiet van het project en het optionele **Maandbudget (GB)** van een applicatie — worden stil afgedwongen: zodra er een op is, krijgen recorders opdracht te stoppen en komen opnamen gewoon niet meer binnen. Zodat iemand ervan hoort, liefst voordat het gebeurt, schrijft OneUptime elke 5 minuten als metrieken weg hoeveel er van elk is gebruikt, en gewone [Metrics-monitors](/docs/monitor/metrics-monitor) waarschuwen daarop.
+De twee opslagbudgetten — de dagelijkse uploadlimiet van het project en het optionele **Maandbudget (GB)** van een applicatie — worden stil afgedwongen: zodra er een op is, krijgen recorders opdracht te stoppen en komen opnamen gewoon niet meer binnen. Zodat iemand ervan hoort, liefst voordat het gebeurt, schrijft OneUptime elke 5 minuten als metrieken weg hoeveel er van elk is gebruikt, en gewone [Metrics-monitoren](/docs/monitor/metrics-monitor) waarschuwen daarop.
 
 **Ze instellen.** Vier kant-en-klare waarschuwingen bewaken deze budgetten, op het tabblad **Aanbevelingen** van de applicatie onder **Sessieherhaling**:
 
@@ -876,7 +876,7 @@ Het dagpaar draagt alleen `projectId`: het cijfer is dat van het project, en nie
 - De gebruikstellers kunnen niet uit Valkey worden gelezen. Een onbekend cijfer wordt nooit als 0 geschreven, net zoals de pagina Health **onbekend** toont in plaats van 0. Open waarschuwingen worden opgelost zodra hun venster geen punt meer bevat, en gaan weer open, met een nieuwe melding, wanneer de tellers weer leesbaar zijn en het budget nog boven de drempel zit.
 - Sessieherhaling staat uit voor de applicatie (**Herhalingsbeleid**) of voor het hele project (**Real User Monitoring → Instellingen → Sessieherhaling**).
 - De applicatie heeft nog nooit een herhaling opgenomen.
-- De applicatie heeft geen maandbudget: er wordt niets geteld tegen een budget dat niet is ingesteld, dus er is helemaal geen maandpaar. Het budget verwijderen dempt de maandmonitors ervan, en het maandcijfer telt alleen uploads die worden gedaan terwijl er een budget is ingesteld: een budget dat midden in de maand voor het eerst wordt ingesteld, telt vanaf dat moment, niet vanaf de 1e, terwijl een budget dat in dezelfde maand wordt verwijderd en opnieuw ingesteld de eerdere telling van die maand oppakt.
+- De applicatie heeft geen maandbudget: er wordt niets geteld tegen een budget dat niet is ingesteld, dus er is helemaal geen maandpaar. Het budget verwijderen dempt de maandmonitoren ervan, en het maandcijfer telt alleen uploads die worden gedaan terwijl er een budget is ingesteld: een budget dat midden in de maand voor het eerst wordt ingesteld, telt vanaf dat moment, niet vanaf de 1e, terwijl een budget dat in dezelfde maand wordt verwijderd en opnieuw ingesteld de eerdere telling van die maand oppakt.
 
 **Je eigen monitor maken.** Een [Metrics-monitor](/docs/monitor/metrics-monitor) die je zelf maakt, heeft dezelfde instellingen nodig als de aanbevelingen:
 

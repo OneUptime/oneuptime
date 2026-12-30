@@ -34,6 +34,7 @@ export interface AlertPrivacyRule {
   lastModifiedByUserId?: string | null;
   monitorDescriptionPattern?: string | null;
   monitorNamePattern?: string | null;
+  monitorType?: string | null;
   name?: string;
   projectId?: string;
   updatedAt?: Date | null;
@@ -67,6 +68,7 @@ export type AlertPrivacyRuleColumn =
   | "lastModifiedByUserId"
   | "monitorDescriptionPattern"
   | "monitorNamePattern"
+  | "monitorType"
   | "name"
   | "projectId"
   | "updatedAt"
@@ -133,6 +135,7 @@ export const AlertPrivacyRuleDescriptor: DatabaseModelDescriptor<
     lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     monitorDescriptionPattern: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     monitorNamePattern: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    monitorType: { type: "Monitor Type", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     name: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },

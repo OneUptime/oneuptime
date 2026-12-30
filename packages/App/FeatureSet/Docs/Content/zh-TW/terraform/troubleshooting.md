@@ -23,7 +23,7 @@
 | `references records that are not in this project` | 使用你自己專案中記錄的 ID：請參閱[來自其他專案的 ID](#來自其他專案的-id) |
 | 資料來源傳回的 `Not Found` 或 `Ambiguous Match` | 修正查詢的引數：請參閱[找不到或找到多筆結果的查詢](#找不到或找到多筆結果的查詢) |
 | `and the project requires unique names` | 改用同類其他記錄都沒有的名稱，先重新命名另一筆記錄，或匯入占用該名稱的記錄：請參閱[其他記錄已在使用的名稱](#其他記錄已在使用的名稱) |
-| `There is already a team called`（標籤、待命策略、待命排程） | 改用同類其他記錄都沒有的名稱，或先為另一個重新命名：請參閱[其他記錄已在使用的名稱](#其他記錄已在使用的名稱) |
+| `There is already a team called`（標籤、待命策略、待命排班） | 改用同類其他記錄都沒有的名稱，或先為另一個重新命名：請參閱[其他記錄已在使用的名稱](#其他記錄已在使用的名稱) |
 | `with the same name already exists` | 改用同類其他記錄都沒有的名稱，或匯入占用該名稱的記錄：請參閱[其他記錄已在使用的名稱](#其他記錄已在使用的名稱) |
 | 網域或主機名稱的 `already exists` | 改用其他記錄都沒有的值，或匯入占用該值的記錄：請參閱[其他記錄已在使用的網域和識別碼](#其他記錄已在使用的網域和識別碼) |
 | `Cannot import non-existent remote object` | 檢查 ID 和金鑰的權限：請參閱[匯入資源](/docs/terraform/importing-resources#疑難排解) |
@@ -82,7 +82,7 @@ flowchart TB
 
 把這類設定項目改回預設值（也就是關閉該功能）在任何方案上都可以，所以關閉付費功能的設定在試用期結束或方案降級後也能套用。
 
-你的方案所販售、且專案在降級後仍保留的資源也是如此，包括 SSO 提供者、SCIM 連線、API 金鑰、待命排程，以及 Slack 和 Microsoft Teams 的規則和摘要：在低於方案時（只要專案仍在 Growth 上，因為提供者自己的 API 金鑰需要它），專案已有的這些資源仍然可以讀取（所以 `terraform plan` 和 `import` 可以運作）、可以刪除（所以把它們從設定中移除，或執行 `terraform destroy`，都可以套用），並且在有 `is_enabled` 屬性時可以關閉。建立、變更或重新開啟它們仍然會傳回 402。
+你的方案所販售、且專案在降級後仍保留的資源也是如此，包括 SSO 提供者、SCIM 連線、API 金鑰、待命排班，以及 Slack 和 Microsoft Teams 的規則和摘要：在低於方案時（只要專案仍在 Growth 上，因為提供者自己的 API 金鑰需要它），專案已有的這些資源仍然可以讀取（所以 `terraform plan` 和 `import` 可以運作）、可以刪除（所以把它們從設定中移除，或執行 `terraform destroy`，都可以套用），並且在有 `is_enabled` 屬性時可以關閉。建立、變更或重新開啟它們仍然會傳回 402。
 
 你的方案所販售的其他資源，例如範本、自訂欄位和監測器群組，讀取時仍需要該方案，所以重新整理它們的計畫會傳回 402；不過它們仍然可以刪除，例如使用 `terraform destroy -refresh=false`。
 
@@ -110,7 +110,7 @@ This network device references records that are not in this project: Network Sit
 
 ### 其他記錄已在使用的名稱
 
-團隊、標籤、待命策略和待命排程在專案中各自擁有獨一無二的名稱，不分大小寫和空格，許多其他類型也是如此，例如事件嚴重程度、監測器狀態和狀態頁。建立或重新命名時使用同類其他記錄已有的名稱，會得到 `400`，例如 `There is already an on-call policy called Primary in this project. Pick another name.` 或 `Incident Severity with the same name already exists.` 先前就同名的記錄會保留名稱，儀表板中團隊、標籤、待命策略和待命排程的清單會標示它們。
+團隊、標籤、待命策略和待命排班在專案中各自擁有獨一無二的名稱，不分大小寫和空格，許多其他類型也是如此，例如事件嚴重程度、監測器狀態和狀態頁。建立或重新命名時使用同類其他記錄已有的名稱，會得到 `400`，例如 `There is already an on-call policy called Primary in this project. Pick another name.` 或 `Incident Severity with the same name already exists.` 先前就同名的記錄會保留名稱，儀表板中團隊、標籤、待命策略和待命排班的清單會標示它們。
 
 要求名稱唯一的專案（新專案預設如此，見**專案設定 → 基礎 → 專案 → 名稱唯一**）會對監測器、範本、API 金鑰以及你命名的大多數其他類型執行同樣的規則：`Another monitor in this project is already called API Health Check, and the project requires unique names. Pick another name.` 在專案提出這項要求之前就已同名的記錄會保留名稱，直到被重新命名：那張卡片會列出它們，它們自己的清單也會標示它們。
 

@@ -30,7 +30,7 @@ Open **Producten → LLM-observability**, onder **Observability**. Het product h
 | **Gesprekken** | Elk gesprek dat je AI heeft gevoerd, de gesprekken die aandacht nodig hebben eerst. Boven de lijst: gesprekken, AI-antwoorden, hoeveel er aandacht nodig hebben, kosten en de gebruikelijke antwoordtijd. |
 | **Aanroepen** | Elke model-, embedding-, agent- en toolaanroep. Filter op service, provider, model, bewerking, persoon, team, gesprek of status; een mislukte aanroep noemt zijn fout onder zijn status. Klik op een aanroep om hem in de traceviewer te openen. |
 | **Gebruik** | Aanroepen, tokens en kosten over een periode, gerangschikt per medewerker, team, model, provider of app; onder **Provideraccounts**, wat je gekoppelde accounts in rekening kregen. |
-| **Waarschuwingen** | Kant-en-klare waarschuwingen voor als de AI slecht antwoordt, en je AI / LLM-monitors. |
+| **Waarschuwingen** | Kant-en-klare waarschuwingen voor als de AI slecht antwoordt, en je AI / LLM-monitoren. |
 | **Budgetten** | Dagelijkse kostenlimieten, gepubliceerd als metrieken waarop je kunt waarschuwen. |
 | **Prijzen** | Je eigen prijzen voor modellen die de ingebouwde prijslijst niet kent. |
 | **Koppelen** | De drie manieren erin, naast elkaar, elk afgevinkt zodra die werkt. |

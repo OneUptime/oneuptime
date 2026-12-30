@@ -40,7 +40,7 @@ Alle etikett- og eierregler opprettes på samme måte, i to trinn.
 
 ### Velg hva regelen treffer
 
-I trinnet **Treff** starter **Gjelder for** på alle nye ressurser, for eksempel **Alle verter** i en vertsregel. For å snevre inn regelen velger du **Bare verter som oppfyller betingelsene** og fyller ut betingelsen som åpnes; klikk på **Legg til betingelse** for hver annen betingelse ressursen må oppfylle. Med to eller flere velger du **Samsvar med alle** eller **Samsvar med én**. En etikettregel for hendelser eller varsler kan også treffe på **Monitortype**, så alt sertifikatmonitorene dine melder, får den samme etiketten.
+I trinnet **Treff** starter **Gjelder for** på alle nye ressurser, for eksempel **Alle verter** i en vertsregel. For å snevre inn regelen velger du **Bare verter som oppfyller betingelsene** og fyller ut betingelsen som åpnes; klikk på **Legg til betingelse** for hver annen betingelse ressursen må oppfylle. Med to eller flere velger du **Samsvar med alle** eller **Samsvar med én**. En regel for hendelser eller varsler kan også treffe på **Monitortype**, så alt sertifikatmonitorene dine melder, får den samme etiketten eller de samme eierne.
 
 ### Velg hva regelen legger til
 

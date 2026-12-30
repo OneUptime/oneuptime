@@ -15,7 +15,7 @@
 use std::collections::HashSet;
 
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord, WorkspaceType};
-use ou_db_pg::{find_table, InteractionProps};
+use ou_db_pg::{find_table, DbError, InteractionProps};
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_model_hooks::feed::{create_feed_item, FeedItem, FeedTable, RED_500};
 use ou_model_hooks::workspace_destinations::{video_call_source, SLACK_HUDDLE};
@@ -72,6 +72,13 @@ struct ExistingVideoCall {
     provider: Option<String>,
     join_url: Option<String>,
     video_call_connection_id: Option<String>,
+}
+
+/// What is said of a call that the database did not let start. Its own `words` are for the server's
+/// log.
+fn database_failed(words: &str) -> String {
+    tracing::error!(error = words, "A video call could not be read or written");
+    "OneUptime could not read or write its database, so no call was started.".to_owned()
 }
 
 fn is_slack_huddle_source(source: &str) -> bool {
@@ -380,7 +387,8 @@ impl RecordChannels {
                 let team_id = match channel_team {
                     Some(tid) => tid,
                     None => slack_team_id(&self.pool, project_id)
-                        .await?
+                        .await
+                        .map_err(|error| database_failed(&error))?
                         .ok_or_else(|| "Slack is not connected to this project.".to_owned())?,
                 };
                 huddle_join_url = Some(slack_huddle_url(&team_id, channel_id)?);
@@ -436,7 +444,12 @@ impl RecordChannels {
                 .service
                 .create(call_table, data, &InteractionProps::root(), Vec::new())
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(|error| match error {
+                    DbError::Database(why) | DbError::DatabaseRefusal(why) => {
+                        database_failed(&why)
+                    }
+                    refusal => refusal.to_string(),
+                })?;
             let join_url = created
                 .record
                 .get("joinUrl")

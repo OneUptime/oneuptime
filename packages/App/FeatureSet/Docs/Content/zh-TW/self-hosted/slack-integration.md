@@ -145,7 +145,7 @@ OneUptime 恢復執行後，**專案設定 > 工作區 > Slack** 會顯示 **透
 | --- | --- | --- |
 | `/oneuptime` | 宣告事件、排定維護、查看誰在待命、呼叫他人以及詢問 OneUptime AI；`/oneuptime help` 會列出所有指令 | `POST /api/slack/command` |
 | **Create New Incident** 和 **Create Scheduled Event** 捷徑 | 透過 Slack 的捷徑宣告事件或排定維護 | `POST /api/slack/interactive` |
-| OneUptime 訊息中的按鈕和表單 | 確認、解決、新增備註、變更狀態、執行值班政策 | `POST /api/slack/interactive` 和 `POST /api/slack/options-load` |
+| OneUptime 訊息中的按鈕和表單 | 確認、解決、新增備註、變更狀態、執行待命策略 | `POST /api/slack/interactive` 和 `POST /api/slack/options-load` |
 | 事件 | 提及、訊息、表情回應和釘選，例如把一則訊息儲存為備註 | `POST /api/slack/events` |
 | 應用程式的 **Home** 分頁 | 您的待命班次以及未解決的事件和警示，並附有用於宣告事件、排定維護、呼叫某人和查看誰在待命的按鈕 | `POST /api/slack/events` 和 `POST /api/slack/interactive` |
 | 在應用程式被新增到的每個頻道中的問候 | 如何向 OneUptime AI 提問，以及在哪裡新增通知規則 | `POST /api/slack/events` |
@@ -159,9 +159,9 @@ OneUptime 恢復執行後，**專案設定 > 工作區 > Slack** 會顯示 **透
 
 ### 待命使用者群組
 
-要讓待命排程的 Slack 使用者群組與正在待命的人保持一致（請參閱 [待命使用者群組](/docs/workspace-connections/slack#待命使用者群組)），需要機器人權限範圍 `usergroups:read` 和 `usergroups:write`。產生的資訊清單已包含它們。
+要讓待命排班的 Slack 使用者群組與正在待命的人保持一致（請參閱 [待命使用者群組](/docs/workspace-connections/slack#待命使用者群組)），需要機器人權限範圍 `usergroups:read` 和 `usergroups:write`。產生的資訊清單已包含它們。
 
-如果你的 Slack 應用程式是用較舊的資訊清單建立的，請在 **OAuth & Permissions > Bot Token Scopes** 下新增 `usergroups:read` 和 `usergroups:write`（或用目前的資訊清單更新應用程式）。然後在 **專案設定 > 工作區 > Slack** 中再次選擇 **透過 Slack 連線**，以授予新的權限範圍。在那之前，待命排程的卡片會顯示 OneUptime 的 Slack 應用程式尚無權變更使用者群組。
+如果你的 Slack 應用程式是用較舊的資訊清單建立的，請在 **OAuth & Permissions > Bot Token Scopes** 下新增 `usergroups:read` 和 `usergroups:write`（或用目前的資訊清單更新應用程式）。然後在 **專案設定 > 工作區 > Slack** 中再次選擇 **透過 Slack 連線**，以授予新的權限範圍。在那之前，待命排班的卡片會顯示 OneUptime 的 Slack 應用程式尚無權變更使用者群組。
 
 ### 用較舊資訊清單建立的應用程式
 

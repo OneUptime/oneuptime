@@ -1,6 +1,6 @@
 # OpenStack-agent
 
-De OneUptime OpenStack-agent bewaakt een OpenStack-cloud: de services en agents, hypervisors, instanties, netwerken, routers, volumes, opslagpools, images en projecten, in elke regio. Hij leest de API's van de cloud met een referentie die u zelf kiest en stuurt wat hij vindt naar OneUptime, waar de cloud verschijnt met zijn regio's, hypervisors en projecten. [OpenStack-monitors](/docs/monitor/openstack-monitor) waarschuwen over wat binnenkomt, en een [sonde](/docs/telemetry/openstack-agentless) kan een cloud verzamelen zonder dat er iets geïnstalleerd hoeft te worden.
+De OneUptime OpenStack-agent bewaakt een OpenStack-cloud: de services en agents, hypervisors, instanties, netwerken, routers, volumes, opslagpools, images en projecten, in elke regio. Hij leest de API's van de cloud met een referentie die u zelf kiest en stuurt wat hij vindt naar OneUptime, waar de cloud verschijnt met zijn regio's, hypervisors en projecten. [OpenStack-monitoren](/docs/monitor/openstack-monitor) waarschuwen over wat binnenkomt, en een [sonde](/docs/telemetry/openstack-agentless) kan een cloud verzamelen zonder dat er iets geïnstalleerd hoeft te worden.
 
 :::cards
 - [Sonde of agent?](/docs/telemetry/openstack-agentless#sonde-of-agent): Welke u kiest, voor een cloud die met beide kan.
@@ -756,13 +756,13 @@ Veel clouds worden voor anderen beheerd. Wanneer een host uitvalt, willen ze pre
 
 ### Een statuspagina in één stap
 
-**Statuspagina maken** toont eerst wat het zal aanmaken, monitor voor monitor, en maakt niets aan totdat u het zegt. Elke regio is een groep, en elke service die de regio draait is een rij: Compute, Networking, Block Storage, Images, Identity en Load Balancing, elk ondersteund door de monitors die zeggen of het werkt. Een service die uw cloud niet draait heeft geen rij.
+**Statuspagina maken** toont eerst wat het zal aanmaken, monitor voor monitor, en maakt niets aan totdat u het zegt. Elke regio is een groep, en elke service die de regio draait is een rij: Compute, Networking, Block Storage, Images, Identity en Load Balancing, elk ondersteund door de monitoren die zeggen of het werkt. Een service die uw cloud niet draait heeft geen rij.
 
 Een monitor die al een rij bewaakt wordt gebruikt zoals hij is, dus één storing opent nog steeds één incident. Op een cloud met meerdere regio's kan een monitor die u voor de hele cloud maakte niet de rij van één regio zijn, omdat een storing elders hem rood zou maken. Die rij krijgt een eigen monitor, die alleen zegt hoe de rij leest, en de uwe blijft het incident openen.
 
 De pagina is privé totdat u anders zegt. Het is een gewone statuspagina: zijn groepen, rijen en wie hem kan lezen staan allemaal op zijn eigen pagina's.
 
-**Doelstellingen aanmaken** maakt één doelstelling per rij, in [Service Level Objectives](/docs/slo/introduction): 99,9% van de laatste 30 dagen, uit de uptime van zijn monitors en, waar een [controle van buitenaf](#de-cloud-van-buitenaf-controleren) aan staat, ook de monitor van die controle. Voer het opnieuw uit en het laat de al gemaakte met rust.
+**Doelstellingen aanmaken** maakt één doelstelling per rij, in [Service Level Objectives](/docs/slo/introduction): 99,9% van de laatste 30 dagen, uit de uptime van zijn monitoren en, waar een [controle van buitenaf](#de-cloud-van-buitenaf-controleren) aan staat, ook de monitor van die controle. Voer het opnieuw uit en het laat de al gemaakte met rust.
 
 ### Wie een incident noemt
 
@@ -795,7 +795,7 @@ Elk bericht gaat hoogstens eenmaal uit. Als een worker halverwege het versturen 
 
 **Privépagina aanmaken**, op de pagina van een project, maakt een privéstatuspagina voor de mensen die dat project gebruiken: een rij voor elke service die het gebruikt, in elke regio waarin het zit. Een rij wordt alleen rood wanneer een storing dat project bereikt, en een aankondiging zegt wat er gebeurde, in dezelfde woorden als een bericht gebruikt.
 
-Niemand kan hem lezen totdat u ze toevoegt onder zijn **Privégebruikers**, en een sessie op de pagina van het ene project leest die van geen ander. De pagina toont alleen monitors van zichzelf, waarop nooit een incident staat, dus er is niets over een ander project te lezen, noch op de pagina noch via zijn API.
+Niemand kan hem lezen totdat u ze toevoegt onder zijn **Privégebruikers**, en een sessie op de pagina van het ene project leest die van geen ander. De pagina toont alleen monitoren van zichzelf, waarop nooit een incident staat, dus er is niets over een ander project te lezen, noch op de pagina noch via zijn API.
 
 ### Gepland werk aan een host of zone
 

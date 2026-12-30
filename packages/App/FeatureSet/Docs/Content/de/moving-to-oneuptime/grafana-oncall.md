@@ -1,6 +1,6 @@
 # Wechsel von Grafana OnCall
 
-Grafana Labs hat das quelloffene Grafana OnCall im März 2026 archiviert, und in Grafana Cloud lebt es als Teil von Grafana Cloud IRM weiter. Wo auch immer Ihres läuft: **Import aus anderem Tool** holt Ihre Bereitschaftseinrichtung in wenigen Minuten in OneUptime. Mit Ihrer OnCall-API-URL und einem API-Token liest OneUptime Ihre Benutzer, Teams, Pläne und Eskalationsketten ein, zeigt Ihnen, was es gefunden hat, und erstellt, was Sie auswählen. In Grafana OnCall ändert sich nichts.
+Grafana Labs hat das quelloffene Grafana OnCall im März 2026 archiviert, und in Grafana Cloud lebt es als Teil von Grafana Cloud IRM weiter. Wo auch immer Ihres läuft: **Import aus anderem Tool** holt Ihre Bereitschaftseinrichtung in wenigen Minuten in OneUptime. Mit Ihrer OnCall-API-URL und einem API-Token liest OneUptime Ihre Benutzer, Teams, Bereitschaftspläne und Eskalationsketten ein, zeigt Ihnen, was es gefunden hat, und erstellt, was Sie auswählen. In Grafana OnCall ändert sich nichts.
 
 :::cards
 - [Konto importieren](#ihr-grafana-oncall-konto-importieren): Token erstellen, Konto einlesen und auswählen, was übernommen wird.
@@ -22,7 +22,7 @@ flowchart TB
 - **OneUptime liest nur, und nur von der Adresse, die Sie angeben.** Es ruft ausschließlich die OnCall-API-URL auf, die Sie einfügen, höchstens einmal pro Sekunde, und bleibt damit innerhalb des Limits von Grafana OnCall von 300 Anfragen pro Token in fünf Minuten. Wenn Grafana OnCall um eine Pause bittet, wartet es und versucht es erneut.
 - **Die Adresse wird vor jeder Anfrage geprüft.** OneUptime ruft nie den Rechner auf, auf dem es läuft, oder einen Cloud-Metadatendienst, und folgt nie einer Weiterleitung. In OneUptime Cloud muss die Adresse außerdem öffentlich sein und mit `https://` beginnen. Ein selbst gehostetes OneUptime kann auch ein Grafana OnCall in Ihrem eigenen Netzwerk lesen, sofern sein Administrator das nicht abgeschaltet hat, wie unter [Private Network Access](/docs/self-hosted/private-network-access) beschrieben.
 - **Nichts wird erstellt, bevor Sie den Import starten.** Die Vorschau zeigt für jedes Element, ob es neu ist, bereits in OneUptime ist (und unverändert verwendet wird), von einem früheren Import übernommen wurde oder warum es nicht übernommen werden kann.
-- **Ein erneuter Import erstellt nie etwas doppelt.** OneUptime merkt sich anhand der Grafana-OnCall-ID, was jeder Import übernommen hat. Führen Sie den Import erneut aus, nachdem Sie in Grafana OnCall Personen oder Pläne hinzugefügt haben, und nur die neuen werden erstellt. Was ein früherer Import nicht fertigstellen konnte, wird erneut angeboten, und der Import ergänzt, was fehlt.
+- **Ein erneuter Import erstellt nie etwas doppelt.** OneUptime merkt sich anhand der Grafana-OnCall-ID, was jeder Import übernommen hat. Führen Sie den Import erneut aus, nachdem Sie in Grafana OnCall Personen oder Bereitschaftspläne hinzugefügt haben, und nur die neuen werden erstellt. Was ein früherer Import nicht fertigstellen konnte, wird erneut angeboten, und der Import ergänzt, was fehlt.
 
 ## Bevor Sie beginnen
 
@@ -43,7 +43,7 @@ flowchart TB
 Fügen Sie die Adresse in **Grafana-OnCall-API-URL** und das Token in **Grafana-OnCall-API-Schlüssel** ein und wählen Sie **Mein Grafana OnCall-Konto einlesen**. Ein großes Konto dauert einige Minuten, und Sie können die Seite währenddessen verlassen.
 
 ### Auswählen, was übernommen wird
-Die Vorschau listet auf, was gefunden wurde, mit einem Abschnitt pro Art. Alles, was erstellt würde, ist anfangs ausgewählt, außer Personen, die in keinem Team, Plan und keiner Eskalationskette sind. Unter jedem Element sagt OneUptime, was nicht genau so übernommen wird, wie es war. Wenn ein ausgewähltes Element etwas verwendet, das Sie nicht ausgewählt haben, sagt es das, und **Diese auch auswählen** wählt es aus.
+Die Vorschau listet auf, was gefunden wurde, mit einem Abschnitt pro Art. Alles, was erstellt würde, ist anfangs ausgewählt, außer Personen, die in keinem Team, Bereitschaftsplan und keiner Eskalationskette sind. Unter jedem Element sagt OneUptime, was nicht genau so übernommen wird, wie es war. Wenn ein ausgewähltes Element etwas verwendet, das Sie nicht ausgewählt haben, sagt es das, und **Diese auch auswählen** wählt es aus.
 
 ### Den Import starten
 Wenn Personen eingeladen werden, wählen Sie unter **Neue Personen einladen in** das Team, dem sie beitreten. Wählen Sie dann **Import starten**. Der Import läuft im Hintergrund: Sie können die Seite verlassen, und der Bericht wartet dort auf Sie.
@@ -58,16 +58,16 @@ Der Bericht zählt, was erstellt, eingeladen und nicht übernommen wurde, und li
 | Users | Projektmitglieder | Abgleich über die E-Mail-Adresse. Wer noch nicht im Projekt ist, wird in das gewählte Team eingeladen. |
 | Teams | Teams | Werden mit ihren Mitgliedern erstellt. Ein Team, dessen Namen das Projekt schon hat, wird unverändert verwendet, und seine Mitglieder bleiben unberührt. Haben zwei Teams denselben Namen, wird das zweite Element mit einer Nummer übernommen, etwa `Platform 2`, und der Bericht nennt den Namen, unter dem es erstellt wurde. |
 | Schedules | Bereitschaftspläne | Jede Rotation wird zu einer Ebene mit denselben Personen, demselben Beginn, derselben Übergabe und denselben Bereitschaftsstunden, in der Zeitzone des Plans und im Besitz des Teams des Plans. Eine Rotation auf einer höheren Ebene hat weiterhin Vorrang vor den Ebenen darunter. Haben zwei Schedules denselben Namen, wird das zweite Element mit einer Nummer übernommen, etwa `Primary 2`, und der Bericht nennt den Namen, unter dem es erstellt wurde. |
-| Escalation Chains | Bereitschaftsrichtlinien | Die Schritte, die Personen, ein Team oder die Person in Bereitschaft eines Plans benachrichtigen, werden zu Eskalationsregeln, und ein Warteschritt wird zur Wartezeit vor der nächsten Regel. Ein Schritt, der die Kette wiederholt, wird zu den Wiederholungen der Richtlinie. Haben zwei Escalation Chains denselben Namen, wird das zweite Element mit einer Nummer übernommen, etwa `Primary 2`, und der Bericht nennt den Namen, unter dem es erstellt wurde. |
+| Escalation Chains | Bereitschaftsrichtlinien | Die Schritte, die Personen, ein Team oder die Person in Bereitschaft eines Bereitschaftsplans benachrichtigen, werden zu Eskalationsregeln, und ein Warteschritt wird zur Wartezeit vor der nächsten Regel. Ein Schritt, der die Kette wiederholt, wird zu den Wiederholungen der Richtlinie. Haben zwei Escalation Chains denselben Namen, wird das zweite Element mit einer Nummer übernommen, etwa `Primary 2`, und der Bericht nennt den Namen, unter dem es erstellt wurde. |
 
-Rotationen auf derselben Ebene, die gleichzeitig Bereitschaft haben, und eine Rotation, die mehrere Personen gleichzeitig in Bereitschaft setzt, werden jeweils zu einem eigenen OneUptime-Plan, denn ein OneUptime-Plan hat jeweils eine Person in Bereitschaft. Jede Bereitschaftsrichtlinie, die den Plan alarmiert hat, alarmiert alle davon.
+Rotationen auf derselben Ebene, die gleichzeitig Bereitschaft haben, und eine Rotation, die mehrere Personen gleichzeitig in Bereitschaft setzt, werden jeweils zu einem eigenen OneUptime-Bereitschaftsplan, denn ein OneUptime-Bereitschaftsplan hat jeweils eine Person in Bereitschaft. Jede Bereitschaftsrichtlinie, die den Bereitschaftsplan alarmiert hat, alarmiert alle davon.
 
 ## Was nicht übernommen wird
 
 - **Warnungsgruppen und ihr Verlauf.** OneUptime beginnt mit Ihrer Einrichtung, nicht mit Ihren vergangenen Warnungen.
 - **Integrationen, Routen und ausgehende Webhooks.** Richten Sie stattdessen Ihre Monitore und Warnungsquellen auf OneUptime aus, wie unter [Den Wechsel abschließen](#den-wechsel-abschließen) beschrieben.
 - **Überschreibungen, einmalige Schichten und bereits beendete Rotationen.** Legen Sie die Überschreibungen, die Sie noch brauchen, nach dem Import in OneUptime an.
-- **Schichten aus einem Kalenderlink.** Ein Plan, dessen Schichten aus einem iCal-Link stammen, wird ohne Ebenen übernommen. Legen Sie sie in OneUptime an.
+- **Schichten aus einem Kalenderlink.** Ein Bereitschaftsplan, dessen Schichten aus einem iCal-Link stammen, wird ohne Ebenen übernommen. Legen Sie sie in OneUptime an.
 - **Die Benachrichtigungsregeln der einzelnen Personen.** Personen wählen in ihren eigenen **Benutzereinstellungen**, wie sie alarmiert werden, sobald sie ihre Einladung annehmen.
 - **Schritte, für die OneUptime keine genaue Entsprechung hat.** Ein Schritt, der eine Slack-Benutzergruppe oder einen Kanal benachrichtigt, einen Webhook aufruft, einen Vorfall ausruft oder die Warnung auflöst, wird weggelassen. Ein Schritt, der Personen nacheinander benachrichtigt, alarmiert alle gleichzeitig, ein Schritt, der nur zu bestimmten Zeiten oder Warnungszahlen weitergeht, geht immer weiter, und die Vorschau sagt, was sich ändert.
 

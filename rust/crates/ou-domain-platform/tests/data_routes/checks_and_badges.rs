@@ -1068,9 +1068,11 @@ async fn store_settings_lineage_map_table_answer_attention_and_circuit_breaker_c
             &format!(
                 r#"INSERT INTO "DataAsset" ("_id", "version", "projectId", "dataStoreId", "assetKey",
                                             "schemaName", "name", "assetKind", "lastCollectedAt", "lastChangedAt",
-                                            "updateIntervalInSeconds")
-                   VALUES ('{tbl_a}', 1, '{{project}}', '{pg_id}', 'public.orders_a', 'public', 'orders_a', 'Table', now(), now(), 3600),
-                          ('{tbl_b}', 1, '{{project}}', '{pg_b_id}', 'public.orders_b', 'public', 'orders_b', 'Table', now(), now(), 3600)"#
+                                            "updateIntervalInSeconds", "lateAt")
+                   VALUES ('{tbl_a}', 1, '{{project}}', '{pg_id}', 'public.orders_a', 'public', 'orders_a', 'Table',
+                           now(), now() - interval '3 hours', 3600, now() - interval '1 hour'),
+                          ('{tbl_b}', 1, '{{project}}', '{pg_b_id}', 'public.orders_b', 'public', 'orders_b', 'Table',
+                           now(), now() - interval '4 hours', 3600, now() - interval '2 hours')"#
             ),
             &format!(
                 r#"INSERT INTO "DataAssetLabel" ("dataAssetId", "labelId")
@@ -1212,16 +1214,55 @@ async fn store_settings_lineage_map_table_answer_attention_and_circuit_breaker_c
         assert!(m_scoped["nodes"].is_array());
     }
 
-    // attention (/overview): admin sees drifted & failed reconciliations + stopped pipelines; scoped_a filters stopped reasons!
-    let ov_admin = platform.ask(&ada, "/overview", json!({})).await?;
-    assert!(ov_admin["attention"].as_array().is_some_and(|items| {
-        items.iter().any(|i| i["kind"] == "Reconciliation Drifted")
-            && items
-                .iter()
-                .any(|i| i["kind"] == "Reconciliation Could Not Run")
-    }));
-    let ov_scoped = platform.ask(&scoped_a, "/overview", json!({})).await?;
-    assert!(ov_scoped["attention"].is_array());
+    // attention: both are told of the stopped pipelines and of the reconciliations; scoped_a of
+    // tbl_a alone, and of it alone as the reason for a stop!
+    for (caller, late, why) in [
+        (
+            &ada,
+            &["public.orders_b", "public.orders_a"][..],
+            "public.orders_a is late by 1\u{a0}hour. 1 more reason.",
+        ),
+        (
+            &scoped_a,
+            &["public.orders_a"],
+            "public.orders_a is late by 1\u{a0}hour.",
+        ),
+    ] {
+        let mut expected = vec![
+            json!(["Pipeline Stopped", "load_orders_a", why, null]),
+            json!(["Pipeline Stopped", "load_orders_b", why, null]),
+            json!([
+                "Reconciliation Drifted",
+                "Orders vs Ledger",
+                "off by 5%",
+                null
+            ]),
+        ];
+        expected.extend(late.iter().map(|table| {
+            let alert = (*table == "public.orders_a").then_some("ALT-9");
+            json!(["Table Late", table, null, alert])
+        }));
+        expected.push(json!([
+            "Reconciliation Could Not Run",
+            "Users vs CRM",
+            "timed out",
+            null
+        ]));
+        let told: Vec<Value> = platform
+            .told(caller)
+            .await?
+            .iter()
+            .map(|item| {
+                json!([
+                    item["kind"],
+                    item["name"],
+                    item["message"],
+                    item["alert"]["number"]
+                ])
+            })
+            .collect();
+        assert_eq!(told, expected);
+    }
 
     Ok(())
 }

@@ -19,7 +19,7 @@ flowchart TB
     Device["Firewall, switch of<br/>access point"]
     Probe["Sonde"]
     Snmp["Leverancierssjabloon:<br/>gezondheids-OID's en SNMP-tabellen"]
-    Syslog["Syslog: logboekpipeline,<br/>logs-monitors, opnameregels"]
+    Syslog["Syslog: logboekpipeline,<br/>logs-monitoren, opnameregels"]
     Monitor["Netwerkapparaat-monitor<br/>met de aanbevolen waarschuwingen"]
     Incident["Incidenten en waarschuwingen"]
     Device -->|"SNMP"| Probe
@@ -33,7 +33,7 @@ flowchart TB
 
 - Een [netwerkapparaat](/docs/monitor/network-device-monitor) per kast, gepolld door een sonde die het kan bereiken, met een leverancierssjabloon dat de juiste gezondheids-OID's en [SNMP-tabellen](/docs/monitor/network-device-monitor#snmp-tabellen) meebrengt.
 - Een netwerkapparaat-monitor per apparaat voor de waarschuwingen. Maak hem vanaf de pagina van het apparaat zodat de [aanbevolen waarschuwingen](/docs/monitor/network-device-monitor#aanbevolen-waarschuwingspakket), inclusief één waarschuwing per rij voor elke tabel die weet hoe gezond eruitziet, voor je worden ingevuld. Voor een vloot houdt een [waarschuwingsbeleid](/docs/monitor/network-device-monitor#waarschuwingsbeleid) er een bij op elk apparaat.
-- Voor wat een leverancier alleen in zijn logs meldt: syslog naar de sonde, die OneUptime zelf als [netwerkgebeurtenissen](/docs/monitor/network-events) leest, [logs-monitors met Group By](/docs/monitor/logs-monitor#waarschuwingen-per-groep-group-by) om één keer per tunnel of gateway te waarschuwen, en [opnameregels voor logboeken](/docs/telemetry/log-recording-rules) om de getallen in die logs in grafieken te zetten.
+- Voor wat een leverancier alleen in zijn logs meldt: syslog naar de sonde, die OneUptime zelf als [netwerkgebeurtenissen](/docs/monitor/network-events) leest, [logs-monitoren met Group By](/docs/monitor/logs-monitor#waarschuwingen-per-groep-group-by) om één keer per tunnel of gateway te waarschuwen, en [opnameregels voor logboeken](/docs/telemetry/log-recording-rules) om de getallen in die logs in grafieken te zetten.
 
 ## Sophos Firewall (XGS / SFOS)
 
@@ -42,7 +42,7 @@ flowchart TB
 | Gezondheid van de firewall: geheugen, schijf, swap, HA-toestand, IPsec-dienst, CPU per kern | SNMP, met het leverancierssjabloon **Sophos Firewall (SFOS / XGS)** |
 | De status van elke IPsec-tunnel, op naam | De SNMP-tabel `ipsec_tunnels` (SFOS v20 en later) |
 | De status, doorvoer, benutting en fouten van elke WAN-verbinding | De interfacewalk van de WAN-poorten |
-| De latentie, het pakketverlies en de jitter van elke WAN-verbinding | Ping-monitors en apparaatpolls vanaf OneUptime-sondes |
+| De latentie, het pakketverlies en de jitter van elke WAN-verbinding | Ping-monitoren en apparaatpolls vanaf OneUptime-sondes |
 | Gateway bereikbaar en onbereikbaar, SD-WAN-SLA gehaald of niet, wijzigingen in SD-WAN-routes | De syslog van de firewall |
 | SD-WAN-latentie, -jitter en -pakketverlies per gateway, als grafieken | Opnameregels voor logboeken over de SD-WAN-SLA-logs |
 
@@ -62,12 +62,12 @@ Na de volgende poll somt de pagina **SNMP-tabellen** van het apparaat elke IPsec
 
 Klik op de pagina van het apparaat op **Monitor maken**. De aanbevolen waarschuwingen bevatten **IPsec Tunnels: row unhealthy**, een criterium **SNMP-tabelrij is ongezond** op de tabel `ipsec_tunnels` met Row `*`: het opent één incident per tunnel die niet actief is, genoemd naar de tunnel, en lost elk op als zijn tunnel terugkomt.
 
-Bij een tunnel die Sophos als actief meldt, zijn alleen de security associations opgebouwd. Om te bewijzen dat er verkeer doorheen gaat, voeg je een [Ping-monitor](/docs/monitor/ping-monitor) toe vanaf een sonde op de ene locatie naar een host aan de andere kant van elke tunnel, en teken je de tunnel als locatieverbinding onder **Netwerk → Topologie → Locatiekoppelingen** tussen de twee [locaties](/docs/monitor/network-sites), gekoppeld aan die monitor: de verbinding op de kaart neemt dan de kleur van de monitor over.
+Bij een tunnel die Sophos als actief meldt, zijn alleen de security associations opgebouwd. Om te bewijzen dat er verkeer doorheen gaat, voeg je een [Ping-monitor](/docs/monitor/ping-monitor) toe vanaf een sonde op de ene locatie naar een host aan de andere kant van elke tunnel, en teken je de tunnel als locatielink onder **Netwerk → Topologie → Locatielinks** tussen de twee [locaties](/docs/monitor/network-sites), gekoppeld aan die monitor: de link op de kaart neemt dan de kleur van de monitor over.
 
 ### WAN-verbindingen
 
 - **Poortgezondheid.** De interfacewalk meet al de status, bits in en uit, benutting en fouten van elke WAN-poort. Op de monitor van de firewall waarschuwt een criterium **SNMP-interface is uitgevallen** of **SNMP-interfacegebruik (in %)** met **Interface** ingesteld op de naam van de WAN-poort, of `*` voor elke poort, per verbinding.
-- **Kwaliteit van het pad.** De latentie, het pakketverlies en de jitter van elke verbinding worden van buiten de firewall gemeten: een Ping-monitor vanaf de cloudsondes van OneUptime naar het openbare adres van elke WAN-verbinding, en een Ping-monitor vanaf een sonde op de locatie naar de gateway van elke provider. Criteria voor pakketverlies en jitter op die monitors waarschuwen per verbinding, en **Netwerk → Topologie → Latentiematrix** toont in één oogopslag elke sonde tegen elke monitor.
+- **Kwaliteit van het pad.** De latentie, het pakketverlies en de jitter van elke verbinding worden van buiten de firewall gemeten: een Ping-monitor vanaf de cloudsondes van OneUptime naar het openbare adres van elke WAN-verbinding, en een Ping-monitor vanaf een sonde op de locatie naar de gateway van elke provider. Criteria voor pakketverlies en jitter op die monitoren waarschuwen per verbinding, en **Netwerk → Topologie → Latentiematrix** toont in één oogopslag elke sonde tegen elke monitor.
 - **Verkeer.** SFOS exporteert NetFlow v5. Stuur het naar de sonde op UDP 2055, waar de flowcollector van de sonde standaard luistert, en de pagina **Verkeer** van het apparaat laat zien wie met wie praat over elke WAN-verbinding; [Netwerkverkeer](/docs/monitor/network-traffic) heeft de details.
 
 ### Gateways en SD-WAN uit syslog

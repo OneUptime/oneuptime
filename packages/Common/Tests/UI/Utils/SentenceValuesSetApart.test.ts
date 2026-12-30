@@ -13,6 +13,7 @@ import {
   FIRST_STRONG_ISOLATE,
   POP_DIRECTIONAL_ISOLATE,
 } from "../../../Types/ReadingDirection";
+import { drawLine, getDrawnText } from "../../Helpers/BidiLayout";
 import { describe, expect, test } from "@jest/globals";
 
 /*
@@ -131,6 +132,38 @@ describe("a sentence drawn on a page, in a language read right to left", () => {
         { setsValuesApart: true },
       ),
     ).toBe("مانیتورها آنها را انتخاب می‌کند");
+  });
+
+  /*
+   * "The last try failed with: OneUptime could not read its database.": by
+   * the first letter of "OneUptime", the Persian sentence after the colon was
+   * drawn from the left, its full stop at its start.
+   */
+  test("draws a sentence inside it from the right, though it begins with a Latin name", () => {
+    const FAILED_WITH: string = "The last try failed with: {{error}}";
+    const NOT_READ: string = "OneUptime could not read its database.";
+    const sentence: string = createTranslator(
+      lookupFrom({
+        [FAILED_WITH]: "آخرین تلاش با این خطا ناموفق بود: {{error}}",
+        [NOT_READ]: "OneUptime نتوانست پایگاه داده خود را بخواند.",
+      }),
+      "fa",
+    ).translateTemplate(
+      FAILED_WITH,
+      {
+        error: composedValue((translator: Translator): string => {
+          return translator.translateTemplate(NOT_READ);
+        }),
+      },
+      { setsValuesApart: true },
+    );
+    // What is drawn, from the left of the line to its right.
+    const drawn: string = getDrawnText(drawLine(sentence, "rtl"));
+
+    expect(drawn.startsWith(".")).toBe(true);
+    expect(drawn.indexOf("OneUptime")).toBeGreaterThan(
+      drawn.indexOf(Array.from("نتوانست").reverse().join("")),
+    );
   });
 
   test("an untranslated sentence is English: there a Persian name is set apart, an English one is not", () => {

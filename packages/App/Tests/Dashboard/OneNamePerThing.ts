@@ -2,7 +2,7 @@ import { HtmlMarkupReplacer, replaceHtmlMarkup } from "Common/Types/HtmlMarkup";
 
 /*
  * EACH LANGUAGE'S ONE NAME FOR A THING IT ONCE NAMED TWO OR THREE WAYS
- * (#8029, #8030, #8031).
+ * (#8029, #8030, #8031, #22254).
  *
  * A thing's name is the one its language's side menu, Products menu and page
  * titles say. The languages here said another word beside it in counts,
@@ -19,7 +19,12 @@ import { HtmlMarkupReplacer, replaceHtmlMarkup } from "Common/Types/HtmlMarkup";
  *     "स्टेटस पेज" beside "स्थिति पृष्ठ", and spelled a metric "मीट्रिक" beside
  *     "मेट्रिक"; Traditional Chinese wrote its maintenance "排程維護" beside
  *     the menu's "排定維護", and Norwegian counted "metrikker" under a list
- *     called "Målinger" (#8029).
+ *     called "Målinger" (#8029);
+ *   - Korean called a network device 디바이스 in most strings and 장치 in
+ *     300; Dutch wrote "monitors" in 200 strings under a list called
+ *     "Monitoren", and named the pages of a network's links
+ *     "Locatiekoppelingen", "Apparaatkoppelingen" and "Koppelingsregels"
+ *     over sentences saying "link" (#22254).
  *
  * The guard (OneNamePerThingGuard) reads every string of every app's locale
  * file for these languages, and the translated docs pages of the languages
@@ -45,6 +50,12 @@ export interface OneName {
   word: RegExp;
   // The words the language no longer says for it.
   others: RegExp;
+  /*
+   * A dropped word is the English word too ("monitors" in Dutch). A string
+   * that is still its English copy says it in English, and is left to the
+   * i18n ratchet.
+   */
+  othersAreEnglish?: boolean;
   // English keys whose other word names something else, each with why.
   keptKeys?: Readonly<Record<string, string>>;
   // Phrases whose other word names something else, taken out first.
@@ -333,6 +344,65 @@ export const ONE_NAME: Readonly<Record<string, ReadonlyArray<OneName>>> = {
       title: "On-Call",
       word: /آنکال/,
       others: /سیاست(?:‌های)? کشیک/,
+    },
+  ],
+  // A person's own phone or computer is 기기, a third thing (#22254).
+  ko: [
+    {
+      title: "Network",
+      word: /네트워크/,
+      others: /장치/,
+      keptPhrases: [
+        {
+          phrase: /전원 공급 장치/,
+          why: "a power supply: a part inside a device, which Korean names so",
+        },
+        {
+          phrase: /부하 분산 장치/,
+          why: "a load balancer, named beside a reverse proxy: not a device on the Network pages",
+        },
+        {
+          phrase: /보호 장치|안전장치/,
+          why: "a safeguard: a measure, not a device",
+        },
+      ],
+    },
+  ],
+  nl: [
+    {
+      title: "Monitors",
+      word: /monitoren/i,
+      // Not in PROBE_ALLOW_PRIVATE_NETWORK_MONITORS, an environment variable.
+      others: /(?<!_)monitors\b/i,
+      othersAreEnglish: true,
+      keptPhrases: [
+        {
+          phrase: /ServiceMonitors/,
+          why: "the Prometheus Operator's own name for its resource",
+        },
+        {
+          phrase: /Auto-Add Monitors With Labels/,
+          why: "a setting SLOs had in earlier versions, by the English name it had",
+        },
+        {
+          phrase: /You do not have permission to create monitors/,
+          why: "what the API answers, in English, quoted in the title of the Terraform page's advice on it",
+        },
+      ],
+    },
+    /*
+     * Two sites, two devices and two storage arrays have a link between
+     * them. A koppeling is a connection to a cloud account or a chat tool,
+     * and what ties two records to each other (Koppelen, Ontkoppelen), and a
+     * verbinding a connection of any kind (a port's, a WAN line's), so only
+     * their compounds are held here; the guard reads koppeling on its own
+     * beside its English (#22254).
+     */
+    {
+      title: "Network",
+      word: /netwerk/i,
+      others:
+        /(?:locatie|apparaat|replica)koppeling|(?:locatie|replica)verbinding|koppelingsregel/i,
     },
   ],
   no: [

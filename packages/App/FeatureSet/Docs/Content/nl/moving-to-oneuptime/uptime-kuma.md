@@ -54,7 +54,7 @@ Het rapport telt wat is aangemaakt en niet overgenomen, en toont elk item met ee
 
 | In Uptime Kuma | In OneUptime | Hoe |
 | --- | --- | --- |
-| Monitors | Monitoren | Uit een back-up wordt elke monitor een monitor van hetzelfde soort, met hetzelfde adres, interval, dezelfde time-out en dezelfde statuscodes die als beschikbaar gelden. Uit de metriekpagina wordt elke monitor overgenomen met een controle om de vijf minuten: controleer ze na de import een voor een. |
+| Monitoren | Monitoren | Uit een back-up wordt elke monitor een monitor van hetzelfde soort, met hetzelfde adres, interval, dezelfde time-out en dezelfde statuscodes die als beschikbaar gelden. Uit de metriekpagina wordt elke monitor overgenomen met een controle om de vijf minuten: controleer ze na de import een voor een. |
 
 - **HTTP(S)- en trefwoordmonitoren** worden websitemonitoren, of API-monitoren als ze een andere methode, headers of een body sturen, met het trefwoord waar het hoort.
 - **JSON-querymonitoren** worden API-monitoren, zonder de query: voeg die in OneUptime toe als criterium.

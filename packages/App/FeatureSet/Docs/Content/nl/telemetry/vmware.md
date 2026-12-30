@@ -1,6 +1,6 @@
 # VMware-agent
 
-De OneUptime VMware-agent bewaakt VMware vSphere: vCenter Server, ESXi-hosts, virtuele machines, datastores, clusters, resourcepools en vSAN. Het is een standaard OpenTelemetry Collector waarvan de [receiver `vcenter`](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/receiver/vcenterreceiver) de vSphere-API leest met een alleen-lezen gebruiker, elke metric stempelt met de naam van je vCenter en die naar OneUptime stuurt: geen plugin op vCenter en niets binnen de VM's. [VMware-monitors](/docs/monitor/vmware-monitor) waarschuwen op wat er binnenkomt.
+De OneUptime VMware-agent bewaakt VMware vSphere: vCenter Server, ESXi-hosts, virtuele machines, datastores, clusters, resourcepools en vSAN. Het is een standaard OpenTelemetry Collector waarvan de [receiver `vcenter`](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/receiver/vcenterreceiver) de vSphere-API leest met een alleen-lezen gebruiker, elke metric stempelt met de naam van je vCenter en die naar OneUptime stuurt: geen plugin op vCenter en niets binnen de VM's. [VMware-monitoren](/docs/monitor/vmware-monitor) waarschuwen op wat er binnenkomt.
 
 :::cards
 - [De agent installeren](#de-agent-installeren): Een alleen-lezen gebruiker, daarna het installatiescript, Docker Compose of systemd.
@@ -316,7 +316,7 @@ Elke drempel hierboven is een regel die je project kan wijzigen: open **Producte
 | **Ballooning en CPU Ready van VM's** | Door ballooning teruggenomen geheugen, CPU ready | Een waarschuwing boven 0 MiB (elke ballooning), boven 10 % |
 | **Swapping van resourcepools** | Nu uitswappen | Een waarschuwing boven 0 KiB/s: elk uitswappen |
 
-De standaardwaarden zijn de drempels waarbij de [waarschuwingstemplates](/docs/monitor/vmware-monitor#kant-en-klare-waarschuwingstemplates) afgaan: VM Memory Swapping gaat af zolang de host het geheugen van een VM uitswapt, en VM Swapped Memory High bij meer dan 1 GiB dat in het swapbestand is achtergebleven. Een regel wijzigen verandert wat de pagina's markeren, niet je monitors, die hun eigen criteria houden.
+De standaardwaarden zijn de drempels waarbij de [waarschuwingstemplates](/docs/monitor/vmware-monitor#kant-en-klare-waarschuwingstemplates) afgaan: VM Memory Swapping gaat af zolang de host het geheugen van een VM uitswapt, en VM Swapped Memory High bij meer dan 1 GiB dat in het swapbestand is achtergebleven. Een regel wijzigen verandert wat de pagina's markeren, niet je monitoren, die hun eigen criteria houden.
 
 **Minimale duur.** Elke kaart kan wachten voordat ze een object markeert: open **Meer velden** op de kaart en stel **Minimale duur (minuten)** in. Een object wordt dan pas gemarkeerd als elke melding over die tijd boven de drempel lag, zodat een host die één melding lang druk is, niet wordt aangemerkt als een host die de hele tijd druk is. Bij 0, de standaardwaarde, telt alleen de laatste melding; de langste wachttijd is 30 minuten. **Vraagt aandacht** zegt bij een regel met een minimale duur sinds wanneer de voorwaarde geldt.
 

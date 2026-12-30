@@ -194,6 +194,11 @@ impl<'a> ReadScope<'a> {
         }
     }
 
+    /// What a read of data products and reconciliations is made with: no grant narrows them.
+    pub fn shared_props(&self) -> &InteractionProps {
+        &self.root
+    }
+
     /// Who reads.
     pub fn reader(&self) -> &InteractionProps {
         self.props

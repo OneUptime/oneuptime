@@ -43,7 +43,7 @@ use crate::policy_runs::in_flight::{
 use crate::policy_runs::page_endings::{
     ends_only_by_answer, record_deleted_message, RunOrigin, PAGE_POLICY_DELETED_MESSAGE,
 };
-use crate::policy_runs::retries::FailedTries;
+use crate::policy_runs::retries::{FailedTries, DATABASE_FAILED};
 use crate::policy_runs::rounds::{work_on, Round};
 use crate::policy_runs::run_message::{refresh_in_background, RunMessageConfig};
 use crate::policy_runs::undelivered_level::undelivered_level_of;
@@ -1490,11 +1490,12 @@ pub(super) async fn record_advance_outcome(
 }
 
 /// What a step of a run failed with, for the run's log. The store tells whoever asked for
-/// something to try again, which is nothing the readers of a log can do.
+/// something to try again, which is nothing the readers of a log can do, or has the database's
+/// own words, which are for the server's log.
 fn failed_with(error: &DomainError) -> String {
     let said = error.to_string();
-    if said == STORE_UNAVAILABLE_MESSAGE {
-        "the database could not be read or written".to_string()
+    if said == STORE_UNAVAILABLE_MESSAGE || matches!(error, DomainError::Internal(_)) {
+        DATABASE_FAILED.to_string()
     } else {
         said
     }
