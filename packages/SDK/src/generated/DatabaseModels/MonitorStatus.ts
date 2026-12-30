@@ -75,7 +75,7 @@ export type MonitorStatusRelation =
   | "project";
 
 const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "MonitorAdmin", "CreateProjectMonitorStatus"];
-const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "MonitorAdmin", "MonitorMember", "MonitorViewer", "ReadProjectMonitorStatus"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "MonitorAdmin", "MonitorMember", "MonitorViewer", "ReadProjectMonitorStatus", "ProjectUser"];
 const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "MonitorAdmin", "EditProjectMonitorStatus"];
 const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "MonitorAdmin", "DeleteProjectMonitorStatus"];
 
@@ -108,33 +108,33 @@ export const MonitorStatusDescriptor: DatabaseModelDescriptor<
   access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE, delete: TABLE_DELETE },
   columns: {
     _id: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, primary: true, computed: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    archivedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
-    archivedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
+    archivedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "MonitorAdmin", "MonitorMember", "MonitorViewer", "ReadProjectMonitorStatus"] } },
+    archivedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "MonitorAdmin", "MonitorMember", "MonitorViewer", "ReadProjectMonitorStatus"] } },
     color: { type: "Color", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 10, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     createdAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    createdByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
-    createdByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
-    createdByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
+    createdByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "MonitorAdmin", "MonitorMember", "MonitorViewer", "ReadProjectMonitorStatus"] } },
+    createdByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "MonitorAdmin", "MonitorMember", "MonitorViewer", "ReadProjectMonitorStatus"] } },
+    createdByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "MonitorAdmin", "MonitorMember", "MonitorViewer", "ReadProjectMonitorStatus"] } },
     deletedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    description: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    description: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "MonitorAdmin", "MonitorMember", "MonitorViewer", "ReadProjectMonitorStatus"], update: TABLE_UPDATE } },
     isArchived: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    isOfflineState: { type: "Boolean", sqlType: "boolean", tsType: "boolean", readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    isOperationalState: { type: "Boolean", sqlType: "boolean", tsType: "boolean", readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
-    lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
-    lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
-    lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
+    isOfflineState: { type: "Boolean", sqlType: "boolean", tsType: "boolean", readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "MonitorAdmin", "MonitorMember", "MonitorViewer", "ReadProjectMonitorStatus"], update: TABLE_UPDATE } },
+    isOperationalState: { type: "Boolean", sqlType: "boolean", tsType: "boolean", readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "MonitorAdmin", "MonitorMember", "MonitorViewer", "ReadProjectMonitorStatus"], update: TABLE_UPDATE } },
+    lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "MonitorAdmin", "MonitorMember", "MonitorViewer", "ReadProjectMonitorStatus"] } },
+    lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "MonitorAdmin", "MonitorMember", "MonitorViewer", "ReadProjectMonitorStatus"] } },
+    lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "MonitorAdmin", "MonitorMember", "MonitorViewer", "ReadProjectMonitorStatus"] } },
+    lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "MonitorAdmin", "MonitorMember", "MonitorViewer", "ReadProjectMonitorStatus"] } },
     name: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     priority: { type: "Number", sqlType: "integer", tsType: "number", readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },
-    slug: { type: "Slug", sqlType: "varchar", tsType: "string", required: true, unique: true, computed: true, length: 100, access: { read: TABLE_READ } },
+    slug: { type: "Slug", sqlType: "varchar", tsType: "string", required: true, unique: true, computed: true, length: 100, access: { read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "MonitorAdmin", "MonitorMember", "MonitorViewer", "ReadProjectMonitorStatus"] } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },
   relations: {
-    archivedByUser: { type: "many-to-one", target: "User", joinColumn: "archivedByUserId", nullable: true, access: { read: TABLE_READ } },
-    createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true, access: { read: TABLE_READ } },
-    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true, access: { read: TABLE_READ } },
-    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
+    archivedByUser: { type: "many-to-one", target: "User", joinColumn: "archivedByUserId", nullable: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "MonitorAdmin", "MonitorMember", "MonitorViewer", "ReadProjectMonitorStatus"] } },
+    createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "MonitorAdmin", "MonitorMember", "MonitorViewer", "ReadProjectMonitorStatus"] } },
+    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "MonitorAdmin", "MonitorMember", "MonitorViewer", "ReadProjectMonitorStatus"] } },
+    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE", access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "MonitorAdmin", "MonitorMember", "MonitorViewer", "ReadProjectMonitorStatus"] } },
   },
 };
