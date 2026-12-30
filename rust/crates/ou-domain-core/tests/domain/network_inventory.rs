@@ -1235,7 +1235,7 @@ async fn a_project_with_no_network_counts_nothing() -> TestResult {
         (
             "/api/network-site/device-counts",
             json!({}),
-            json!({ "counts": [] }),
+            json!({ "counts": [], "monitorCounts": [] }),
         ),
         (
             "/api/network-site/empty-sites",

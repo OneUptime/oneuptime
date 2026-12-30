@@ -366,6 +366,10 @@ See `SecurityPage/README.md`. Screenshots of each are written to
   (Tests/Ops/E2EPageFitReads). `npm run test-suite-helpers-ui` holds this
   helper, `boxesInOneFrame` and `recordDrawnBoxes` to their jobs, on pages
   the spec writes.
+- `SideMenuEntry.ts`: `sideMenuEntry(menu, title)` finds an entry of a side
+  menu by its title, whatever it counts. A count is part of the entry's name,
+  as a screen reader says it ("Assigned to Me 2"), so an exact
+  `getByRole("link", ...)` finds the entry only while it counts nothing.
 - `DrawnBoxes.ts`: `recordDrawnBoxes(page, { selector, contentSelector })`,
   called before `page.goto`, keeps where each element the selector finds is
   drawn in every frame the page paints from its first - its size and place

@@ -13,6 +13,7 @@ import {
 } from "Common/Types/ReadingDirection";
 import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { sideMenuEntry } from "../SuiteHelpers/SideMenuEntry";
 
 /*
  * Connected Signals: what a security case names in the rest of OneUptime -
@@ -336,7 +337,7 @@ function sideMenu(page: Page): Locator {
 }
 
 function menuEntry(page: Page, title: string): Locator {
-  return sideMenu(page).getByRole("link", { name: title, exact: true });
+  return sideMenuEntry(sideMenu(page), title);
 }
 
 async function litEntries(page: Page): Promise<Array<string>> {
