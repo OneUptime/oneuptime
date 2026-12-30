@@ -100,6 +100,8 @@ Appen registrerer telefonen hver gang den starter, når du logger inn, og når d
 
 En nettleser kan også slutte å få varslinger, når push-abonnementet utløper. Dashbordet fornyer det når det kan; forblir nettleseren merket, registrerer du den på nytt med **Registrer enhet** i den nettleseren.
 
+En Android-telefon uten push-tjenesten fra Google får i stedet vaktvarslingene sine gjennom en push-app, for eksempel ntfy. Fjernes push-appen, eller avslutter den registreringen til telefonen, viser telefonen en varsling om at vaktvarslinger ikke lenger når den, og hva som må gjøres. Se [Nå telefoner uten Google](/docs/self-hosted/push-notifications#air-gapped-push-med-unifiedpush).
+
 ## Feilsøking
 
 ### Innlogging
@@ -125,6 +127,7 @@ Passnøkler krever at adressen til ditt OneUptime begynner med `https://`, og en
 :::details Ingen varslinger på telefonen
 - Sjekk at telefonen tillater varslinger fra OneUptime On-Call, og at Ikke forstyrr eller et Fokus ikke holder dem tilbake.
 - Sjekk under **Brukerinnstillinger → Varslingsmetoder**, på fanen **Push-varslinger**, at telefonen står i listen, og send den en **Testvarsling**.
+- På en Android-telefon uten push-tjenesten fra Google åpner du **Settings** i appen: Der står det når en push-app, for eksempel ntfy, mangler.
 - Er den merket **Mottar ikke varslinger**, åpner du appen mens du er logget inn: se [Når en telefon må registreres på nytt](#når-en-telefon-må-registreres-på-nytt).
 - Sjekk vaktreglene dine under **Brukerinnstillinger → Slik når man meg**: de bestemmer hvilke varsler som når hvilken metode.
 - På et selvdriftet OneUptime sjekker du at serveren når push-reléet sitt: se [Push-varslinger](/docs/self-hosted/push-notifications#nettverkstilgang).

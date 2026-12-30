@@ -100,6 +100,8 @@ The app registers the phone each time it starts, when you sign in, and when you 
 
 A browser can stop receiving notifications too, when its push subscription expires. The dashboard renews it when it can; if the browser stays marked, register it again with **Register Device** in that browser.
 
+An Android phone without Google's push service gets its pages through a push app, such as ntfy, instead. If the push app is removed or ends the phone's registration, a notification on the phone says that pages no longer reach it, and what to do. See [Page phones without Google](/docs/self-hosted/push-notifications#air-gapped-push-with-unifiedpush).
+
 ## Troubleshooting
 
 ### Signing in
@@ -125,6 +127,7 @@ Passkeys need your OneUptime's address to start with `https://`, and a passkey y
 :::details No notifications on the phone
 - Check that the phone allows notifications from OneUptime On-Call, and that Do Not Disturb or a Focus is not holding them back.
 - In **User Settings → Notification Methods**, on the **Push Notifications** tab, check that the phone is listed, and send it a **Test Notification**.
+- On an Android phone without Google's push service, open the app's **Settings**: they say when a push app, such as ntfy, is missing.
 - If it is marked **Not receiving notifications**, open the app while signed in: see [When a phone has to register again](#when-a-phone-has-to-register-again).
 - Check **User Settings → How to Reach Me**: it decides which pages reach which method.
 - On a self-hosted OneUptime, check that the server can reach its push relay: see [Push Notifications](/docs/self-hosted/push-notifications#network-access).

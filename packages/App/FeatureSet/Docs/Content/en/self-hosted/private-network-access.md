@@ -61,6 +61,7 @@ These sinks are covered, because the target is a URL an authenticated member of 
 - HTTP requests made by the workflow **Custom JavaScript** component
 - Project webhook notifications (incidents, alerts, monitors, on-call, scheduled maintenance, status page events)
 - On-call **user webhooks**
+- The push servers of phones that get their pages through [UnifiedPush](/docs/self-hosted/push-notifications#air-gapped-push-with-unifiedpush)
 - Status page webhook subscribers your team adds, from the dashboard, with an API key or by a workflow
 - Form **On Submit** webhooks
 

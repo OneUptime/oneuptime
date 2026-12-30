@@ -187,7 +187,7 @@ Al het andere maakt alleen verbinding naar buiten als u het inschakelt, en voor 
 | --- | --- | --- |
 | E-mail (SMTP, of de API van SendGrid) | Meldingen en uitnodigingen | [SMTP](/docs/emails/smtp) |
 | Twilio | Sms en telefoongesprekken | [Twilio-integratie](/docs/self-hosted/twilio-integration) |
-| De push-relay van OneUptime, of Expo | Mobiele pushmeldingen | [Pushmeldingen](/docs/self-hosted/push-notifications) |
+| De push-relay van OneUptime, Expo of de pushserver van een telefoon zonder Google | Mobiele pushmeldingen | [Pushmeldingen](/docs/self-hosted/push-notifications) |
 | Slack en Microsoft Teams | Meldingen en acties in de werkruimte | [Slack-integratie](/docs/self-hosted/slack-integration) |
 | Een LLM-provider, zoals OpenAI, Anthropic, Microsoft Foundry of een model dat u zelf draait | OneUptime AI | [LLM-providers](/docs/ai/llm-provider) |
 | `oneuptime.com` | Een Enterprise-licentie online activeren | [Enterprise Edition](/docs/self-hosted/enterprise) |

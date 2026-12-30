@@ -100,6 +100,8 @@ L'application enregistre le téléphone à chaque démarrage, quand vous vous co
 
 Un navigateur peut lui aussi cesser de recevoir des notifications, quand son abonnement push expire. Le tableau de bord le renouvelle quand il le peut ; si le navigateur reste marqué, enregistrez-le de nouveau avec **Enregistrer l'appareil** dans ce navigateur.
 
+Un téléphone Android sans le service push de Google reçoit ses alertes par une application de push, comme ntfy. Si l'application de push est supprimée ou met fin à l'enregistrement du téléphone, le téléphone affiche une notification disant que les alertes ne lui parviennent plus et ce qu'il faut faire. Voir [Alerter les téléphones sans Google](/docs/self-hosted/push-notifications#push-en-réseau-isolé-avec-unifiedpush).
+
 ## Dépannage
 
 ### Connexion
@@ -125,6 +127,7 @@ Les clés d'accès demandent une adresse de votre OneUptime qui commence par `ht
 :::details Aucune notification sur le téléphone
 - Vérifiez que le téléphone autorise les notifications de OneUptime On-Call, et que Ne pas déranger ou un mode de concentration ne les retient pas.
 - Dans **Paramètres utilisateur → Méthodes de notification**, onglet **Notifications push**, vérifiez que le téléphone est listé, et envoyez-lui une **Notification de test**.
+- Sur un téléphone Android sans le service push de Google, ouvrez **Settings** dans l'application : vous y voyez s'il manque une application de push, comme ntfy.
 - S'il est marqué **Ne reçoit pas de notifications**, ouvrez l'application en étant connecté : voir [Quand un téléphone doit se réenregistrer](#quand-un-téléphone-doit-se-réenregistrer).
 - Vérifiez vos règles d'astreinte sous **Paramètres utilisateur → Comment me joindre** : elles décident quelles alertes atteignent quelle méthode.
 - Sur un OneUptime auto-hébergé, vérifiez que le serveur joint son relais push : voir [Notifications push](/docs/self-hosted/push-notifications#accès-réseau).

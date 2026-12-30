@@ -100,6 +100,8 @@ Appen registrerer telefonen, hver gang den starter, når du logger ind, og når 
 
 En browser kan også holde op med at få notifikationer, når dens push-abonnement udløber. Dashboardet fornyer det, når det kan; forbliver browseren markeret, så registrer den igen med **Registrer enhed** i den browser.
 
+En Android-telefon uden Googles push-tjeneste får i stedet sine alarmer gennem en push-app, for eksempel ntfy. Fjernes push-appen, eller afslutter den telefonens registrering, viser telefonen en notifikation om, at alarmer ikke længere når den, og hvad der skal gøres. Se [Nå telefoner uden Google](/docs/self-hosted/push-notifications#air-gapped-push-med-unifiedpush).
+
 ## Fejlfinding
 
 ### Login
@@ -125,6 +127,7 @@ Adgangsnøgler kræver, at dit OneUptimes adresse starter med `https://`, og en 
 :::details Ingen notifikationer på telefonen
 - Tjek, at telefonen tillader notifikationer fra OneUptime On-Call, og at Forstyr ikke eller et Fokus ikke holder dem tilbage.
 - Tjek under **Brugerindstillinger → Notifikationsmetoder** på fanen **Push-notifikationer**, at telefonen står på listen, og send den en **Testnotifikation**.
+- På en Android-telefon uden Googles push-tjeneste skal du åbne appens **Settings**: De siger til, når der mangler en push-app, for eksempel ntfy.
 - Er den markeret som **Modtager ikke notifikationer**, så åbn appen, mens du er logget ind: se [Når en telefon skal registreres igen](#når-en-telefon-skal-registreres-igen).
 - Tjek dine vagtregler under **Brugerindstillinger → Sådan når man mig**: de bestemmer, hvilke alarmer der når hvilken metode.
 - På et selv-hostet OneUptime skal du tjekke, at serveren kan nå sit push-relæ: se [Push-notifikationer](/docs/self-hosted/push-notifications#netværksadgang).

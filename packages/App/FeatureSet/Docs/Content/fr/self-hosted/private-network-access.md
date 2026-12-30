@@ -61,6 +61,7 @@ Ces destinations sont couvertes, car la cible est une URL écrite par un membre 
 - Les requêtes HTTP faites par le composant de flux de travail **Custom JavaScript**
 - Les notifications par webhook de projet (incidents, alertes, moniteurs, astreinte, maintenance planifiée, événements de page de statut)
 - Les **webhooks utilisateur** d'astreinte
+- Les serveurs de push des téléphones qui reçoivent leurs alertes par [UnifiedPush](/docs/self-hosted/push-notifications#push-en-réseau-isolé-avec-unifiedpush)
 - Les abonnés webhook des pages de statut que votre équipe ajoute, depuis le tableau de bord, avec une clé d'API ou par un flux de travail
 - Form **On Submit** webhooks
 

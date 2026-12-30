@@ -187,7 +187,7 @@ Valkey が停止していると、ページはプロセスを一覧表示でき�
 | --- | --- | --- |
 | メール (SMTP、または SendGrid の API) | 通知と招待 | [SMTP](/docs/emails/smtp) |
 | Twilio | SMS と電話 | [Twilio 連携](/docs/self-hosted/twilio-integration) |
-| OneUptime のプッシュリレー、または Expo | モバイルのプッシュ通知 | [プッシュ通知](/docs/self-hosted/push-notifications) |
+| OneUptime のプッシュリレー、Expo、または Google のないスマートフォンのプッシュサーバー | モバイルのプッシュ通知 | [プッシュ通知](/docs/self-hosted/push-notifications) |
 | Slack と Microsoft Teams | ワークスペースへの通知と操作 | [Slack 連携](/docs/self-hosted/slack-integration) |
 | OpenAI、Anthropic、Microsoft Foundry、自分で動かすモデルなどの LLM プロバイダー | OneUptime AI | [LLM プロバイダー](/docs/ai/llm-provider) |
 | `oneuptime.com` | Enterprise ライセンスのオンラインでの有効化 | [エンタープライズ版](/docs/self-hosted/enterprise) |

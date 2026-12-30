@@ -8,6 +8,7 @@ OneUptime は、スマートフォンでは **OneUptime On-Call** モバイル�
 - [サイレントモードでも鳴らす](#重大なオンコールアラート-サイレントモードを上書き): 消音中のスマートフォンでもオンコールの呼び出しを鳴らします。
 - [届かないプッシュを直す](#トラブルシューティング): Expo の各エラーの意味。
 - [プッシュをオフにする](#サーバー全体でプッシュをオフにする): Expo、リレー、ブラウザーを通じて何も送信しません。
+- [Google のないスマートフォンを呼び出す](#unifiedpush-によるエアギャップ環境のプッシュ): ntfy などのプッシュアプリを使い、自分のネットワークの中で届けます。
 :::
 
 ## 仕組み
@@ -101,8 +102,9 @@ vapid:
 | OneUptime → Expo | `https://exp.host/--/api/v2/push/send`, `https://exp.host/--/api/v2/push/getReceipts` | HTTPS / TCP 443 | `EXPO_ACCESS_TOKEN` が設定されているときの直接のモバイルのプッシュ。 |
 | OneUptime → ブラウザーのプッシュサービス | ブラウザーのプッシュ購読に保存された HTTPS エンドポイント | HTTPS / 通常は TCP 443 | Web Push。 |
 | モバイルアプリまたはブラウザー → OneUptime | あなたの OneUptime のホスト名 | HTTPS / TCP 443 | サインイン、デバイスの登録、通知リンクを開く操作。 |
+| OneUptime とスマートフォン → UnifiedPush 用のプッシュサーバー | 自分で運用するプッシュサーバーのアドレス | HTTPS または HTTP / プッシュサーバーのポート | UnifiedPush による Android スマートフォンへのプッシュ。 |
 
-`PUSH_NOTIFICATION_RELAY_URL` を変更する場合は、その宛先のホスト名と設定したポートを許可してください。独自のリレーは OneUptime のリレー API を実装する必要があります。これらの既定値と、リレーと直接配信の切り替えは、[OneUptime の設定](https://github.com/OneUptime/oneuptime/blob/main/config.example.env) と [プッシュサービス](https://github.com/OneUptime/oneuptime/blob/main/packages/Common/Server/Services/PushNotificationService.ts) で定義されています。Expo への直接のリクエストは、[Expo の送信ガイド](https://docs.expo.dev/push-notifications/sending-notifications/) に記載されたエンドポイントを使います。OneUptime は、`/send` の代わりに `/receipts` を付けた同じアドレスで、リレーから配信の受領確認を読み取ります。このルートを持たないリレーでもプッシュは配信されますが、その場合、アプリが削除されたデバイスに気づくのは、以後そのデバイスへのプッシュが拒否されたときだけです。
+`PUSH_NOTIFICATION_RELAY_URL` を変更する場合は、その宛先のホスト名と設定したポートを許可してください。独自のリレーは OneUptime のリレー API を実装する必要があります。これらの既定値と、リレーと直接配信の切り替えは、[OneUptime の設定](https://github.com/OneUptime/oneuptime/blob/main/config.example.env) と [プッシュサービス](https://github.com/OneUptime/oneuptime/blob/main/rust/crates/ou-notifications/src/push_support.rs) で定義されています。Expo への直接のリクエストは、[Expo の送信ガイド](https://docs.expo.dev/push-notifications/sending-notifications/) に記載されたエンドポイントを使います。OneUptime は、`/send` の代わりに `/receipts` を付けた同じアドレスで、リレーから配信の受領確認を読み取ります。このルートを持たないリレーでもプッシュは配信されますが、その場合、アプリが削除されたデバイスに気づくのは、以後そのデバイスへのプッシュが拒否されたときだけです。
 
 セルフホストの OneUptime サーバーがほかのサーバーのプッシュをリレーするのは、`PUSH_NOTIFICATION_RELAY_SERVER_ENABLED=true` と自身の `EXPO_ACCESS_TOKEN` がある場合だけです。この設定がなければ、そのアドレスに 404 で応答します。ほかの OneUptime サーバーが送信に使うサーバーでだけ有効にし、そのアドレスにはそれらのサーバーだけが届くようにしてください。
 
@@ -130,7 +132,7 @@ Expo、プッシュリレー、ブラウザーのプッシュサービスを通�
 
 プッシュがオフの間:
 
-- どのプロジェクトでも、スマートフォンやブラウザーには何もプッシュされません。
+- どのプロジェクトでも、スマートフォンやブラウザーには何もプッシュされません。[UnifiedPush](#unifiedpush-によるエアギャップ環境のプッシュ) で呼び出しを受け取るスマートフォンも同じです。
 - デバイスを登録できません。各ユーザーの **ユーザー設定 > 通知方法** にある **プッシュ通知** タブにはプッシュがオフであることが表示され、オンコールルールではプッシュのデバイスを選べません。
 - プッシュのルールによる呼び出しは送信されません。その人のオンコールログには `Push notification not sent: Push notifications are turned off on this server.` と記録されます。
 - オンコールの準備状況ではプッシュのデバイスが使用できないものとして数えられ、フォールバックもそれらを飛ばします。確認済みの通知方法がプッシュのデバイスだけの人は、到達不能と表示されます。
@@ -276,12 +278,22 @@ Expo は、モバイルアプリがデバイスから削除されたとき、ま
 
 ブラウザーの Web Push (VAPID) は、引き続きブラウザーベンダーのクラウドのプッシュサーバー (`fcm.googleapis.com`、`push.services.mozilla.com`、`web.push.apple.com`、`notify.windows.com`) を通じて配信されます。そのため、ブラウザーの Web Push はエアギャップにはなりません。
 
-Google Play 開発者サービスも外部へのインターネット接続もない、100% エアギャップで Google サービスを除いた Android 環境向けに、OneUptime は UnifiedPush (`deviceType: "unifiedpush"`) に対応しています。配信を担うのは、ntfy や NextPush などのセルフホストのディストリビューター、または社内の MQTT から UnifiedPush へのブリッジです:
+Google Play Services のない Android スマートフォンや、インターネットに出られないネットワーク上の Android スマートフォンは、代わりに [UnifiedPush](https://unifiedpush.org) で呼び出しを受け取れます。[ntfy](https://docs.ntfy.sh) などのプッシュアプリが Google のプッシュサービスの役割を担います。プッシュアプリは自分で運用するプッシュサーバーに接続し続け、OneUptime はそのサーバーに呼び出しを送ります。スマートフォンには 1.8.0 より新しいバージョンの OneUptime On-Call が必要です。
 
-1. 社内の UnifiedPush ディストリビューター (たとえばセルフホストの `ntfy`) をプライベートネットワーク内にデプロイし、そのディストリビューターアプリを管理対象の Android 端末にインストールします。
-2. プライベートネットワークへの Webhook の送信を有効にします (Helm では `webhooks.allowPrivateNetwork: true`、Docker Compose では `ALLOW_PRIVATE_NETWORK_WEBHOOKS=true`)。ディストリビューターが社内 PKI の認証局を使っている場合は、`ssl.trustedCaBundle` / `TRUSTED_CA_CERTIFICATES_FILE` を設定します。
-3. Google サービスを除いた Android 版の `OneUptime On-Call` をビルドして配布します (`EXPO_ANDROID_DEGOOGLED=true`、`packages/MobileApp/RELEASING.md` を参照)。Google Play 開発者サービス / FCM を使えない場合 (または UnifiedPush を優先する場合)、モバイルアプリはインストール済みの UnifiedPush ディストリビューターを見つけて、そのエンドポイントを OneUptime に登録します。OneUptime はペイロードを RFC 8291 (`aes128gcm`) でエンドツーエンドに暗号化します。そのため、ディストリビューターが転送中のアラートの文面を読むことはできません。
-4. 届いて復号された UnifiedPush の呼び出しは、Expo Push と同じ、端末内の Android の重大な通知チャンネルと Acknowledge / Escalate のアクションを使います。ディストリビューターが HTTP `404` または `410` を返すと、OneUptime はその古くなったデバイスに、通知を受け取らないことを示す印を自動的に付けます。デバイスのオンコールルールはそのまま残ります。
+:::steps
+1. OneUptime とスマートフォンの両方から届く場所で、セルフホストの `ntfy` などのプッシュサーバーを動かします。多くの呼び出しを一度に受け付けるように、その `visitor-request-limit-exempt-hosts` に OneUptime サーバーを指定します。
+2. `ntfy` サーバーへのアクセスを制限している場合は、UnifiedPush に使うトピックへの書き込みを全員に許可します: `ntfy access '*' 'up*' write-only`。さらに、それを読めるユーザーをスマートフォン用に追加します: `ntfy user add phones` と `ntfy access phones 'up*' read-only`。
+3. プッシュサーバーのアドレスがプライベートな場合は、OneUptime からの送信を許可します。Helm では `webhooks.allowPrivateNetwork: true`、Docker Compose では `ALLOW_PRIVATE_NETWORK_WEBHOOKS=true` です。証明書が自社の認証局によるものなら、`ssl.trustedCaBundle` または `TRUSTED_CA_CERTIFICATES_FILE` も設定します。
+4. 各スマートフォンに `ntfy` アプリをインストールし、一度開きます。アプリの設定で自分のサーバーを既定のサーバーにし、アクセスを制限している場合はユーザーも追加します。このアプリのバッテリー最適化をオフにします。
+5. OneUptime On-Call をインストールし、サインインして通知を許可します。Google のプッシュサービスがないスマートフォンでは、アプリが自動的にプッシュアプリに登録します。Google のプッシュサービスはあっても接続できないスマートフォンには、Google なしでビルドしたアプリが必要です: `EXPO_ANDROID_DEGOOGLED=true`、`packages/MobileApp/RELEASING.md` を参照してください。
+6. アプリを閉じ、**ユーザー設定 > 通知方法 > プッシュ通知** の **テスト通知** でスマートフォンにテストを送ります。
+:::
+
+呼び出しは Google を経由したときと同じように表示されて鳴り、重大なアラートも、確認とエスカレーションのボタンも使えます。19.1.0 までの OneUptime サーバーは、ボタンのない通常の通知として送ります。再起動したスマートフォンには、一度ロックを解除するまで呼び出しが届きません。
+
+呼び出しは届け先のスマートフォン向けに暗号化されるため (RFC 8291、`aes128gcm`)、プッシュサーバーもプッシュアプリも内容を読めません。OneUptime は VAPID キーを送らないので、VAPID キーを求めるプッシュサーバーは使えません。
+
+プッシュサーバーが HTTP `404` または `410` を返すと、OneUptime はそのデバイスを通知を受信していないものとして記録し、オンコールのルールは残します。プッシュアプリが削除されたり、スマートフォンの登録を終了したりすると、呼び出しが届かなくなったことと、何をすればよいかを知らせる通知がスマートフォンに表示されます。
 
 クロスプラットフォームのモバイルランタイムを一切認めない環境では、MQTT を使う Enterprise Edition の [カスタム通知チャネル](/docs/self-hosted/custom-notification-channels#mqtt-ブローカーのトランスポート) を、Kotlin だけで書かれた [Android MQTT On-Call Companion テンプレート](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion) と組み合わせるか、社内の [SMS・通話ゲートウェイ](/docs/self-hosted/sms-and-call-gateway) を使ってください。
 

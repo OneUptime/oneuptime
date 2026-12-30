@@ -37,7 +37,7 @@ flowchart TB
     WebPush -->|"notification"| Desktop
 ```
 
-L'application mobile se connecte à votre OneUptime et enregistre le téléphone dans chaque projet dont vous êtes membre. Dès lors, OneUptime envoie les notifications push du téléphone, dont les alertes d'astreinte, par le service push d'Expo, qui les confie à Apple ou Google pour la livraison. Par défaut, un OneUptime auto-hébergé les envoie par le relais push de OneUptime : il n'a donc besoin d'aucun compte Apple, Google ou Expo à lui : voir [Notifications push](/docs/self-hosted/push-notifications).
+L'application mobile se connecte à votre OneUptime et enregistre le téléphone dans chaque projet dont vous êtes membre. Dès lors, OneUptime envoie les notifications push du téléphone, dont les alertes d'astreinte, par le service push d'Expo, qui les confie à Apple ou Google pour la livraison. Par défaut, un OneUptime auto-hébergé les envoie par le relais push de OneUptime : il n'a donc besoin d'aucun compte Apple, Google ou Expo à lui : voir [Notifications push](/docs/self-hosted/push-notifications). Un téléphone Android sans le service push de Google les reçoit par une application de push : voir [Alerter les téléphones sans Google](/docs/self-hosted/push-notifications#push-en-réseau-isolé-avec-unifiedpush).
 
 L'application de bureau est le tableau de bord lui-même, dans sa propre fenêtre. Elle affiche des notifications une fois que vous avez enregistré son navigateur pour les notifications push : les pages Windows, macOS et Linux montrent comment.
 

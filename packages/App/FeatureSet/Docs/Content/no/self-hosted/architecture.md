@@ -187,7 +187,7 @@ Alt annet kobler seg bare utover når du slår det på, og hver har en side som 
 | --- | --- | --- |
 | E-post (SMTP, eller API-et til SendGrid) | Varslinger og invitasjoner | [SMTP](/docs/emails/smtp) |
 | Twilio | SMS og telefonsamtaler | [Twilio-integrasjon](/docs/self-hosted/twilio-integration) |
-| Push-reléet til OneUptime, eller Expo | Mobile push-varslinger | [Push-varslinger](/docs/self-hosted/push-notifications) |
+| Push-reléet til OneUptime, Expo eller push-serveren til en telefon uten Google | Mobile push-varslinger | [Push-varslinger](/docs/self-hosted/push-notifications) |
 | Slack og Microsoft Teams | Varslinger og handlinger i arbeidsområdet | [Slack-integrasjon](/docs/self-hosted/slack-integration) |
 | En LLM-leverandør, som OpenAI, Anthropic, Microsoft Foundry eller en modell du kjører selv | OneUptime AI | [LLM-leverandører](/docs/ai/llm-provider) |
 | `oneuptime.com` | Aktivere en Enterprise-lisens på nett | [Enterprise Edition](/docs/self-hosted/enterprise) |

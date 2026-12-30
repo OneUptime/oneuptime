@@ -8,6 +8,7 @@ OneUptime은 휴대폰에서는 **OneUptime On-Call** 모바일 앱을 통해, �
 - [무음 모드에서도 울리기](#중요-온콜-경고무음-모드-무시): 음소거된 휴대폰에서도 온콜 호출이 울리게 합니다.
 - [도착하지 않는 푸시 해결하기](#문제-해결): Expo의 각 오류가 뜻하는 것.
 - [푸시 끄기](#서버-전체에서-푸시-끄기): Expo, 릴레이, 브라우저를 통해 아무것도 보내지 않습니다.
+- [Google 없는 휴대폰 호출하기](#unifiedpush를-사용한-에어갭-푸시): ntfy 같은 푸시 앱으로, 내 네트워크 안에서 전달합니다.
 :::
 
 ## 작동 방식
@@ -101,8 +102,9 @@ vapid:
 | OneUptime → Expo | `https://exp.host/--/api/v2/push/send`, `https://exp.host/--/api/v2/push/getReceipts` | HTTPS / TCP 443 | `EXPO_ACCESS_TOKEN`이 설정되었을 때의 직접 모바일 푸시. |
 | OneUptime → 브라우저 푸시 서비스 | 브라우저의 푸시 구독에 저장된 HTTPS 엔드포인트 | HTTPS / 보통 TCP 443 | Web Push. |
 | 모바일 앱 또는 브라우저 → OneUptime | 내 OneUptime 호스트 이름 | HTTPS / TCP 443 | 로그인, 기기 등록, 알림 링크 열기. |
+| OneUptime과 휴대폰 → UnifiedPush용 푸시 서버 | 직접 운영하는 푸시 서버의 주소 | HTTPS 또는 HTTP / 푸시 서버의 포트 | UnifiedPush를 통한 Android 휴대폰 푸시. |
 
-`PUSH_NOTIFICATION_RELAY_URL`을 바꾸면 그 대상 호스트 이름과 구성한 포트를 허용하세요. 사용자 지정 릴레이는 OneUptime의 릴레이 API를 구현해야 합니다. 이 기본값들과 릴레이와 직접 배달 사이의 전환은 [OneUptime 구성](https://github.com/OneUptime/oneuptime/blob/main/config.example.env)과 [푸시 서비스](https://github.com/OneUptime/oneuptime/blob/main/packages/Common/Server/Services/PushNotificationService.ts)에 정의되어 있습니다. Expo로 가는 직접 요청은 [Expo의 전송 가이드](https://docs.expo.dev/push-notifications/sending-notifications/)에 문서화된 엔드포인트를 사용합니다. OneUptime은 `/send` 대신 `/receipts`를 붙인 같은 주소에서 릴레이로부터 배달 수신 확인을 읽습니다. 이 라우트가 없는 릴레이도 푸시는 배달하지만, 그러면 앱이 삭제된 기기는 이후 그 기기로 가는 푸시가 거부될 때에야 알아차리게 됩니다.
+`PUSH_NOTIFICATION_RELAY_URL`을 바꾸면 그 대상 호스트 이름과 구성한 포트를 허용하세요. 사용자 지정 릴레이는 OneUptime의 릴레이 API를 구현해야 합니다. 이 기본값들과 릴레이와 직접 배달 사이의 전환은 [OneUptime 구성](https://github.com/OneUptime/oneuptime/blob/main/config.example.env)과 [푸시 서비스](https://github.com/OneUptime/oneuptime/blob/main/rust/crates/ou-notifications/src/push_support.rs)에 정의되어 있습니다. Expo로 가는 직접 요청은 [Expo의 전송 가이드](https://docs.expo.dev/push-notifications/sending-notifications/)에 문서화된 엔드포인트를 사용합니다. OneUptime은 `/send` 대신 `/receipts`를 붙인 같은 주소에서 릴레이로부터 배달 수신 확인을 읽습니다. 이 라우트가 없는 릴레이도 푸시는 배달하지만, 그러면 앱이 삭제된 기기는 이후 그 기기로 가는 푸시가 거부될 때에야 알아차리게 됩니다.
 
 자체 호스팅 OneUptime 서버는 `PUSH_NOTIFICATION_RELAY_SERVER_ENABLED=true`와 자신의 `EXPO_ACCESS_TOKEN`이 있을 때만 다른 서버의 푸시를 릴레이합니다. 이 설정이 없으면 그 주소에서 404로 응답합니다. 다른 OneUptime 서버들이 푸시를 보낼 때 거치는 서버에서만 이 설정을 켜고, 그 주소에는 그 서버들만 접근할 수 있게 하세요.
 
@@ -130,7 +132,7 @@ Expo, 푸시 릴레이 또는 브라우저의 푸시 서비스를 통해 네트�
 
 푸시가 꺼져 있는 동안:
 
-- 어떤 프로젝트에서도 휴대폰이나 브라우저로 아무것도 푸시되지 않습니다.
+- 어떤 프로젝트에서도 휴대폰이나 브라우저로 아무것도 푸시되지 않습니다. [UnifiedPush](#unifiedpush를-사용한-에어갭-푸시)로 호출을 받는 휴대폰도 마찬가지입니다.
 - 기기를 등록할 수 없습니다. 각 사용자의 **사용자 설정 > 알림 방법** 아래 **푸시 알림** 탭에는 푸시가 꺼져 있다고 표시되며, 온콜 규칙에서는 푸시 기기를 고를 수 없습니다.
 - 푸시 규칙을 통한 호출은 전송되지 않습니다. 해당 사용자의 온콜 로그에는 `Push notification not sent: Push notifications are turned off on this server.`라고 기록됩니다.
 - 온콜 준비 상태는 푸시 기기를 사용할 수 없는 것으로 계산하고, 대체 전송도 이를 건너뜁니다. 인증된 방법이 푸시 기기뿐인 사람은 연결 불가로 표시됩니다.
@@ -276,12 +278,22 @@ Expo는 모바일 앱이 기기에서 삭제되었거나 기기의 푸시 토큰
 
 브라우저 Web Push(VAPID)는 여전히 브라우저 공급업체의 클라우드 푸시 서버(`fcm.googleapis.com`, `push.services.mozilla.com`, `web.push.apple.com`, `notify.windows.com`)를 거쳐 전달되므로, 브라우저 Web Push는 에어갭 방식이 아닙니다.
 
-Google Play 서비스나 외부로 나가는 인터넷 연결이 없는, 100% 에어갭이면서 Google 서비스를 제거한 Android 배포를 위해 OneUptime은 UnifiedPush(`deviceType: "unifiedpush"`)를 지원합니다. ntfy, NextPush 같은 자체 호스팅 디스트리뷰터나 내부 MQTT-UnifiedPush 브리지를 통해 전달합니다:
+Google Play Services가 없거나 인터넷으로 나갈 수 없는 네트워크에 있는 Android 휴대폰은 대신 [UnifiedPush](https://unifiedpush.org)로 호출을 받을 수 있습니다. [ntfy](https://docs.ntfy.sh) 같은 푸시 앱이 휴대폰에서 Google 푸시 서비스의 역할을 합니다. 푸시 앱은 직접 운영하는 푸시 서버에 연결된 상태를 유지하고, OneUptime은 그 서버로 호출을 보냅니다. 휴대폰에는 1.8.0보다 새로운 버전의 OneUptime On-Call이 필요합니다.
 
-1. 사설 네트워크 안에 내부 UnifiedPush 디스트리뷰터(예: 자체 호스팅 `ntfy`)를 배포하고, 관리되는 Android 휴대폰에 그 디스트리뷰터 앱을 설치하세요.
-2. 웹훅이 사설 네트워크로 나갈 수 있게 켜고(Helm에서는 `webhooks.allowPrivateNetwork: true`, Docker Compose에서는 `ALLOW_PRIVATE_NETWORK_WEBHOOKS=true`), 디스트리뷰터가 내부 PKI 인증 기관을 사용하면 `ssl.trustedCaBundle` / `TRUSTED_CA_CERTIFICATES_FILE`을 구성하세요.
-3. Google 서비스를 제거한 `OneUptime On-Call`의 Android 변형을 빌드해 배포하세요(`EXPO_ANDROID_DEGOOGLED=true`, `packages/MobileApp/RELEASING.md` 참고). Google Play 서비스 / FCM을 사용할 수 없으면(또는 UnifiedPush를 우선하면) 모바일 앱은 설치된 UnifiedPush 디스트리뷰터를 찾아 그 엔드포인트를 OneUptime에 등록합니다. OneUptime이 RFC 8291(`aes128gcm`)로 페이로드를 종단 간 암호화하므로, 디스트리뷰터는 전송 중에 경고 내용을 읽을 수 없습니다.
-4. 도착해 복호화된 UnifiedPush 호출은 Expo Push와 같은 로컬 Android 중요 알림 채널과 Acknowledge / Escalate 작업을 사용합니다. 디스트리뷰터가 HTTP `404` 또는 `410`을 반환하면, OneUptime은 더 이상 쓰이지 않는 그 기기를 자동으로 알림을 받지 않는 기기로 표시하고, 기기의 온콜 규칙은 그대로 둡니다.
+:::steps
+1. OneUptime과 휴대폰이 모두 닿을 수 있는 곳에서 자체 호스팅한 `ntfy` 같은 푸시 서버를 실행하세요. 한꺼번에 많은 호출을 받을 수 있도록 `visitor-request-limit-exempt-hosts`에 OneUptime 서버를 적으세요.
+2. `ntfy` 서버의 접근을 제한했다면, UnifiedPush에 쓰는 토픽에는 누구나 쓸 수 있게 하세요: `ntfy access '*' 'up*' write-only`. 그 토픽을 읽을 수 있는 휴대폰용 사용자를 추가하세요: `ntfy user add phones`와 `ntfy access phones 'up*' read-only`.
+3. 푸시 서버의 주소가 사설 주소라면 OneUptime이 그곳으로 보내도록 허용하세요. Helm에서는 `webhooks.allowPrivateNetwork: true`, Docker Compose에서는 `ALLOW_PRIVATE_NETWORK_WEBHOOKS=true`입니다. 인증서를 자체 인증 기관이 서명했다면 `ssl.trustedCaBundle` 또는 `TRUSTED_CA_CERTIFICATES_FILE`도 설정하세요.
+4. 휴대폰마다 `ntfy` 앱을 설치하고 한 번 여세요. 앱 설정에서 내 서버를 기본 서버로 지정하고, 접근을 제한했다면 사용자도 추가하세요. 이 앱의 배터리 최적화를 끄세요.
+5. OneUptime On-Call을 설치하고 로그인한 뒤 알림을 허용하세요. Google 푸시 서비스가 없는 휴대폰에서는 앱이 스스로 푸시 앱에 등록합니다. Google 푸시 서비스가 있지만 연결할 수 없는 휴대폰에는 Google 없이 빌드한 앱이 필요합니다: `EXPO_ANDROID_DEGOOGLED=true`, `packages/MobileApp/RELEASING.md`를 참고하세요.
+6. 앱을 닫고 **사용자 설정 > 알림 방법 > 푸시 알림**에서 **테스트 알림**으로 휴대폰에 테스트를 보내세요.
+:::
+
+호출은 Google을 거칠 때와 똑같이 표시되고 울리며, 중요 알림과 확인 및 에스컬레이션 버튼도 그대로 쓸 수 있습니다. 19.1.0까지의 OneUptime 서버는 호출을 버튼 없는 일반 알림으로 보냅니다. 다시 시작한 휴대폰은 한 번 잠금을 풀 때까지 호출을 받지 못합니다.
+
+모든 호출은 받는 휴대폰용으로 암호화되므로(RFC 8291, `aes128gcm`) 푸시 서버와 푸시 앱은 내용을 읽을 수 없습니다. OneUptime은 VAPID 키를 보내지 않으므로, 이 키를 요구하는 푸시 서버는 쓸 수 없습니다.
+
+푸시 서버가 HTTP `404` 또는 `410`으로 응답하면 OneUptime은 그 기기를 알림을 받지 않는 기기로 표시하고 온콜 규칙은 그대로 둡니다. 푸시 앱이 삭제되거나 휴대폰의 등록을 끝내면, 호출이 더 이상 도착하지 않는다는 것과 무엇을 해야 하는지 알려 주는 알림이 휴대폰에 표시됩니다.
 
 크로스 플랫폼 모바일 런타임을 아예 금지하는 환경에서는 MQTT를 쓰는 Enterprise Edition의 [사용자 지정 알림 채널](/docs/self-hosted/custom-notification-channels#mqtt-브로커-전송)을 순수 Kotlin [Android MQTT On-Call Companion 템플릿](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion)과 함께 사용하거나, 내부 [SMS 및 통화 게이트웨이](/docs/self-hosted/sms-and-call-gateway)를 사용하세요.
 

@@ -61,6 +61,7 @@ Estos destinos están cubiertos, porque el destino es una URL que escribió un m
 - Las peticiones HTTP que hace el componente de workflow **Custom JavaScript**
 - Las notificaciones de webhook del proyecto (incidentes, alertas, monitores, guardia, mantenimiento programado, eventos de páginas de estado)
 - Los **webhooks de usuario** de guardia
+- Los servidores de push de los teléfonos que reciben sus avisos a través de [UnifiedPush](/docs/self-hosted/push-notifications#push-en-redes-aisladas-con-unifiedpush)
 - Los suscriptores por webhook de páginas de estado que añade tu equipo, desde el panel, con una clave de API o mediante un workflow
 - Form **On Submit** webhooks
 

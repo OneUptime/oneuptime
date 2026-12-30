@@ -187,7 +187,7 @@ Everything else reaches out only when you turn it on, and each has a page that n
 | --- | --- | --- |
 | Email (SMTP, or SendGrid's API) | Notifications and invitations | [SMTP](/docs/emails/smtp) |
 | Twilio | SMS and phone calls | [Twilio Integration](/docs/self-hosted/twilio-integration) |
-| OneUptime's push relay, or Expo | Mobile push notifications | [Push Notifications](/docs/self-hosted/push-notifications) |
+| OneUptime's push relay, Expo, or the push server of a phone without Google | Mobile push notifications | [Push Notifications](/docs/self-hosted/push-notifications) |
 | Slack and Microsoft Teams | Workspace notifications and actions | [Slack Integration](/docs/self-hosted/slack-integration) |
 | An LLM provider, such as OpenAI, Anthropic, Microsoft Foundry, or a model you run yourself | OneUptime AI | [LLM Providers](/docs/ai/llm-provider) |
 | `oneuptime.com` | Activating an Enterprise license online | [Enterprise Edition](/docs/self-hosted/enterprise) |

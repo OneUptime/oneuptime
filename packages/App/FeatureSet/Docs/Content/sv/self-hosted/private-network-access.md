@@ -61,6 +61,7 @@ Dessa mål omfattas, eftersom målet är en URL som en autentiserad medlem i dit
 - HTTP-begäranden från arbetsflödeskomponenten **Custom JavaScript**
 - Projektets webhook-aviseringar (incidenter, larm, monitorer, jour, schemalagt underhåll, händelser på statussidor)
 - **Användarwebhooks** för jour
+- Push-servrar för telefoner som får sina larm via [UnifiedPush](/docs/self-hosted/push-notifications#air-gapped-push-med-unifiedpush)
 - Webhook-prenumeranter på statussidor som ditt team lägger till, från instrumentpanelen, med en API-nyckel eller via ett arbetsflöde
 - Form **On Submit** webhooks
 

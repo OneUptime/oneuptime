@@ -37,7 +37,7 @@ flowchart TB
     WebPush -->|"通知"| Desktop
 ```
 
-行動應用程式登入你的 OneUptime，並在你所屬的每個專案中註冊這部手機。此後，OneUptime 透過 Expo 推播服務傳送手機的推播通知（包括待命呼叫），Expo 再把它們交給 Apple 或 Google 傳遞。自架的 OneUptime 預設透過 OneUptime 推播中繼傳送，因此不需要自己的 Apple、Google 或 Expo 帳號：請參閱 [推播通知](/docs/self-hosted/push-notifications)。
+行動應用程式登入你的 OneUptime，並在你所屬的每個專案中註冊這部手機。此後，OneUptime 透過 Expo 推播服務傳送手機的推播通知（包括待命呼叫），Expo 再把它們交給 Apple 或 Google 傳遞。自架的 OneUptime 預設透過 OneUptime 推播中繼傳送，因此不需要自己的 Apple、Google 或 Expo 帳號：請參閱 [推播通知](/docs/self-hosted/push-notifications)。沒有 Google 推播服務的 Android 手機則透過推播應用程式接收這些通知：請參閱 [呼叫沒有 Google 的手機](/docs/self-hosted/push-notifications#使用-unifiedpush-在隔離網路中推播)。
 
 桌面應用程式就是在自己視窗中的儀表板本身。為推播通知註冊它的瀏覽器之後，它就會顯示通知：Windows、macOS 和 Linux 的頁面會說明如何註冊。
 
