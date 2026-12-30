@@ -22,6 +22,33 @@ fn oneuptime_home_binary_runs() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// Help and version are what somebody asked for, and a wrong option is an error (#22168).
+#[test]
+fn help_and_version_are_answers_and_a_wrong_option_is_an_error(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let bin = env!("CARGO_BIN_EXE_oneuptime-home");
+    for (asked, said) in [
+        ("--help", "Usage: oneuptime-home [OPTIONS]"),
+        (
+            "--version",
+            concat!("oneuptime-home ", env!("CARGO_PKG_VERSION")),
+        ),
+    ] {
+        let answer = std::process::Command::new(bin).arg(asked).output()?;
+        assert_eq!(answer.status.code(), Some(0), "{asked}: {answer:?}");
+        assert!(answer.stderr.is_empty(), "{asked}: {answer:?}");
+        let printed = String::from_utf8(answer.stdout)?;
+        assert!(printed.contains(said), "{asked} says {printed}");
+    }
+    let wrong = std::process::Command::new(bin)
+        .arg("--no-such-option")
+        .output()?;
+    assert_eq!(wrong.status.code(), Some(1), "{wrong:?}");
+    assert!(wrong.stdout.is_empty(), "{wrong:?}");
+    assert!(String::from_utf8(wrong.stderr)?.contains("--no-such-option"));
+    Ok(())
+}
+
 #[test]
 fn check_config_reads_the_env_file() -> Result<(), Box<dyn std::error::Error>> {
     let env_file =
