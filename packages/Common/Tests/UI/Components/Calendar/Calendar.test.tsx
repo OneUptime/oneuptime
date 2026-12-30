@@ -216,8 +216,16 @@ const titleOf: (block: Element) => string = (block: Element): string => {
   return block.querySelector(".rbc-event-content")?.textContent || "";
 };
 
+/*
+ * A block's hours as they are read: the spaces inside a time are no-break
+ * ones, so that it keeps to one line (CalendarTwelveHourClock.test.tsx).
+ */
+const asRead: (hours: string) => string = (hours: string): string => {
+  return hours.replace(/\u00A0/g, " ");
+};
+
 const labelOf: (block: Element) => string = (block: Element): string => {
-  return block.querySelector(".rbc-event-label")?.textContent || "";
+  return asRead(block.querySelector(".rbc-event-label")?.textContent || "");
 };
 
 const getBlock: (scope: Element, title: string) => HTMLElement = (
@@ -961,9 +969,9 @@ describe("formatEventTimeRangeStart", () => {
   test.each(CASES)(
     "without a localizer: $name",
     ({ end, expected }: FormatCase) => {
-      expect(formatEventTimeRangeStart({ start: FRIDAY_1926, end })).toBe(
-        expected,
-      );
+      expect(
+        asRead(formatEventTimeRangeStart({ start: FRIDAY_1926, end })),
+      ).toBe(expected);
     },
   );
 
@@ -971,17 +979,25 @@ describe("formatEventTimeRangeStart", () => {
     "with react-big-calendar's moment localizer: $name",
     ({ end, expected }: FormatCase) => {
       expect(
-        formatEventTimeRangeStart({ start: FRIDAY_1926, end }, "en", localizer),
+        asRead(
+          formatEventTimeRangeStart(
+            { start: FRIDAY_1926, end },
+            "en",
+            localizer,
+          ),
+        ),
       ).toBe(expected);
     },
   );
 
   test("a whole day from midnight to midnight is labelled with both ends", () => {
     expect(
-      formatEventTimeRangeStart({
-        start: sep(FRIDAY_25, 0),
-        end: sep(SATURDAY_26, 0),
-      }),
+      asRead(
+        formatEventTimeRangeStart({
+          start: sep(FRIDAY_25, 0),
+          end: sep(SATURDAY_26, 0),
+        }),
+      ),
     ).toBe("12:00 AM – 12:00 AM");
   });
 
@@ -1006,7 +1022,9 @@ describe("formatEventTimeRangeStart", () => {
      * which was a 12-hour clock whatever the reader keeps (#7651).
      */
     expect(
-      formatEventTimeRangeStart(range, "en-GB", recordingLocalizer, false),
+      asRead(
+        formatEventTimeRangeStart(range, "en-GB", recordingLocalizer, false),
+      ),
     ).toBe("<19:26> – <00:00>");
     expect(calls).toEqual([
       { value: range.start, format: "HH:mm", culture: "en-GB" },
@@ -1024,10 +1042,12 @@ describe("formatEventTimeRangeStart", () => {
     calls.length = 0;
 
     expect(
-      formatEventTimeRangeStart(
-        { start: FRIDAY_1926, end: sep(SATURDAY_26, 9, 52) },
-        "en-GB",
-        recordingLocalizer,
+      asRead(
+        formatEventTimeRangeStart(
+          { start: FRIDAY_1926, end: sep(SATURDAY_26, 9, 52) },
+          "en-GB",
+          recordingLocalizer,
+        ),
       ),
     ).toBe("<19:26> – ");
   });

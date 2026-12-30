@@ -321,7 +321,11 @@ describe("Calendar: the dates and times in the reader's language", () => {
     name: keyof Formats,
     range: DateRange,
   ): string {
-    return (formats[name] as (range: DateRange) => string)(range);
+    // A time is in one piece: the spaces inside it are no-break ones.
+    return (formats[name] as (range: DateRange) => string)(range).replace(
+      /\u00A0/g,
+      " ",
+    );
   }
 
   /*
