@@ -124,12 +124,14 @@ answers "Already up to date" when there is nothing to record.
 echo 14.0.106 > VERSION
 node Scripts/Install/SyncPackageVersions.js
 GH_TOKEN=$(gh auth token) node Scripts/Release/WriteBreakingChanges.js --to main
-git add -A VERSION '*package.json' '*package-lock.json' HelmChart/Public/oneuptime/files/breaking-changes.json
+node Scripts/Release/NameUpgradeNotes.js
+git add -A VERSION '*package.json' '*package-lock.json' HelmChart/Public/oneuptime/files/breaking-changes.json \
+  HelmChart/Public/oneuptime/docs/upgrade-notes.md
 git commit -m "chore: bump version to 14.0.106"
 ```
 
 The commit is `VERSION`, the package.json / package-lock.json pairs, about 55
-files, and the list of breaking changes, nothing else.
+files, the list of breaking changes and the chart's upgrade notes, nothing else.
 
 `WriteBreakingChanges.js` adds the release's breaking changes, as its notes will
 list them, to the list every release ships
@@ -138,6 +140,12 @@ prints the ones between the release that runs and the new one without asking
 GitHub. After a fix with a `!` lands on the release branch, run it again with
 `--to release-14.0.106` and commit the list. `Tests/Ops/BreakingChanges.test.js`
 fails while the list does not run through `VERSION`.
+
+`NameUpgradeNotes.js` gives the chart's upgrade notes their release: a change
+merged into `main` writes its note as "Unreleased (after 14.0.105)", after the
+version `main` has, and the command puts the new version there.
+`Tests/Ops/HelmUpgradeNotesNamed.test.js` fails while a note waits for a release
+that is out.
 
 ### 3. Push it and open the release pull request into `release`
 

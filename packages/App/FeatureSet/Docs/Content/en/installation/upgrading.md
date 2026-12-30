@@ -737,7 +737,7 @@ script the CLI or MCP server, or run the Kubernetes or infrastructure agent.
   subjectAltName. The agent writes in its log, and tells OneUptime AI, what to
   change. The `openssl` command in the steps above makes a certificate that
   passes.
-- **From the release after 18.7.0, the Kubernetes agent runs its log tailer,
+- **From 19.0.0, the Kubernetes agent runs its log tailer,
   cost agent and AI agent from the `oneuptime/agent` image.** The
   `kubernetes-log-tailer`, `kubernetes-cost-agent` and `kubernetes-ai-agent`
   images are no longer built: 18.7.0 is their last version. If your nodes pull
@@ -749,7 +749,7 @@ script the CLI or MCP server, or run the Kubernetes or infrastructure agent.
   `aiAgent.image.repository`. Upgrade with `--reset-then-reuse-values`
   instead, and where you set one of those to a mirror of an old image, set it
   to your mirror of `oneuptime/agent`.
-- **From the release after 18.7.0, the infrastructure agent is no longer
+- **From 19.0.0, the infrastructure agent is no longer
   published for Arch Linux, Termux, or prebuilt OpenBSD packages.** It is
   published for Linux (`.tar.gz`, `.deb`, `.rpm`, and Alpine `.apk`), FreeBSD
   (x86-64 `.tar.gz`), macOS, and Windows, in the ways the
@@ -760,7 +760,7 @@ script the CLI or MCP server, or run the Kubernetes or infrastructure agent.
   `sudo pacman -R oneuptime-infrastructure-agent`, then install it with the
   install script and run `configure` and `start` again. On Termux, keep the
   agent of 18.7.0, which goes on reporting but gets no further fixes.
-- **From the release after 18.7.6, an account's email address can't be saved
+- **From 19.0.0, an account's email address can't be saved
   empty or wrong. Give accounts that lost theirs before an address again.** On
   18.7.1 to 18.7.6, saving an empty email address through the API left the
   account without one, and nobody could sign in to it again. To find such
