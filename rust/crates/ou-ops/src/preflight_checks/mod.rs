@@ -6,7 +6,6 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -35,6 +34,7 @@ use crate::doctor::config_checks::{
 };
 use crate::doctor::finding::{Finding, Level};
 use crate::init::gigabytes;
+use crate::modes::mode_of;
 use crate::runner::{Command, Finished, Runner};
 use crate::settings::{is_placeholder_value, Environment, Settings};
 use crate::CONFIG_FILE;
