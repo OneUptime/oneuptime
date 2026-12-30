@@ -220,11 +220,12 @@ mod tests {
     use crate::promql_loki::parse_promql_rich;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+    type NotThere = (String, Vec<String>);
 
     /// The labels that `query` names and its metrics do not have, by metric. `requests` have a job
     /// and a route, `buckets` those and `le`, `info` a job and a version, and of `many` not all
     /// points were read.
-    fn not_there(query: &str) -> Result<Vec<(String, Vec<String>)>, Box<dyn std::error::Error>> {
+    fn not_there(query: &str) -> Result<Vec<NotThere>, Box<dyn std::error::Error>> {
         let labels = |labels: &[&str]| -> BTreeSet<String> {
             labels.iter().map(ToString::to_string).collect()
         };
