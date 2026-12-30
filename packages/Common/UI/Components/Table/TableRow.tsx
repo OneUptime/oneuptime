@@ -637,7 +637,7 @@ const TableRow: TableRowFunction = <T extends GenericObject>(
     })
       .map((folded: Column<T>): TableFoldedValue => {
         return {
-          title: folded.title,
+          title: folded.isTitleInFoldedValue ? undefined : folded.title,
           content: getColumnContent(folded),
           isTitleShown:
             typeof folded.showTitleWhenFolded === "function"

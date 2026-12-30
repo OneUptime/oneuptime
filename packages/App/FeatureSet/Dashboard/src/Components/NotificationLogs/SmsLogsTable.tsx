@@ -21,6 +21,11 @@ import User from "Common/Models/DatabaseModels/User";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 import NotificationLogStatusPill from "./NotificationLogStatusPill";
 import SmsErrorCode from "./SmsErrorCode";
+import { getOnCallHeldSentence } from "../OnCallPolicy/ExecutionLogs/OnCallLogLineWords";
+import {
+  OnCallHeldLine,
+  readOnCallHeldLine,
+} from "Common/Types/OnCallDutyPolicy/OnCallHeldLine";
 import {
   getNotificationLogStatusFilterOptions,
   NotificationLogKind,
@@ -192,6 +197,10 @@ const SmsLogsTable: FunctionComponent<SmsLogsTableProps> = (
             title: "View SMS Text",
             buttonStyleType: ButtonStyleType.NORMAL,
             icon: IconProp.List,
+            // One that was held has none: a summary told of it.
+            isVisible: (item: SmsLog): boolean => {
+              return Boolean(item["smsText"]);
+            },
             onClick: async (item: SmsLog, onCompleteAction: VoidFunction) => {
               setModalText(item["smsText"] as string);
               setModalTitle("SMS Text");
@@ -204,7 +213,15 @@ const SmsLogsTable: FunctionComponent<SmsLogsTableProps> = (
             buttonStyleType: ButtonStyleType.NORMAL,
             icon: IconProp.Error,
             onClick: async (item: SmsLog, onCompleteAction: VoidFunction) => {
-              setModalText(item["statusMessage"] as string);
+              const held: OnCallHeldLine | null = readOnCallHeldLine(
+                item["statusMessage"] || "",
+              );
+
+              setModalText(
+                held
+                  ? getOnCallHeldSentence(translator, held)
+                  : (item["statusMessage"] as string),
+              );
               setModalTitle("Status Message");
               setShowModal(true);
               onCompleteAction();

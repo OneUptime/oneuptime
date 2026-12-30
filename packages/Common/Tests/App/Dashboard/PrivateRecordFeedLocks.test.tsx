@@ -253,8 +253,19 @@ async function flush(): Promise<void> {
   });
 }
 
-// The feed, rendered on its page (with `scope`, or on none), its Actions menu open.
-async function openMenu(
+/*
+ * The action of that name: an item of the open Actions menu, or, on a feed with
+ * one action, the button that stands in the menu's place (FeedActionsMenu).
+ */
+function findAction(name: string): HTMLElement {
+  return (
+    screen.queryByRole("menuitem", { name: name }) ||
+    screen.getByRole("button", { name: name })
+  );
+}
+
+// The feed, rendered on its page (with `scope`, or on none), its actions in sight.
+async function showActions(
   feed: FeedCase,
   scope: PrivateRecordScope | null,
 ): Promise<void> {
@@ -265,30 +276,43 @@ async function openMenu(
   );
   await flush();
 
-  const trigger: HTMLElement = screen
-    .getByText("Actions")
-    .closest('[aria-haspopup="menu"]') as HTMLElement;
+  if (feed.runsRunbooks) {
+    const trigger: HTMLElement = screen
+      .getByText("Actions")
+      .closest('[aria-haspopup="menu"]') as HTMLElement;
 
-  fireEvent.click(trigger);
-  await screen.findByRole("menuitem", { name: PAGE });
+    fireEvent.click(trigger);
+    await screen.findByRole("menuitem", { name: PAGE });
+  }
 }
 
-// The reason a menu item reads, or null when it is offered.
-function lockOf(name: string): string | null {
-  const item: HTMLElement = screen.getByRole("menuitem", { name: name });
+/*
+ * The reason a locked action says, or null when it is offered. The menu's item
+ * reads it itself; around a locked button is what takes the focus for it.
+ */
+async function lockOf(name: string): Promise<string | null> {
+  const action: HTMLElement = findAction(name);
 
-  if (item.getAttribute("aria-disabled") !== "true") {
+  if (action.getAttribute("aria-disabled") !== "true") {
     return null;
   }
 
-  const reasonId: string | null = item.getAttribute("aria-describedby");
+  if (action.getAttribute("role") === "menuitem") {
+    const reasonId: string | null = action.getAttribute("aria-describedby");
 
-  return reasonId ? document.getElementById(reasonId)?.textContent || "" : "";
+    return reasonId ? document.getElementById(reasonId)?.textContent || "" : "";
+  }
+
+  act(() => {
+    screen.getByTestId("feed-action-button-disabled-wrapper").focus();
+  });
+
+  return (await screen.findByRole("tooltip")).textContent;
 }
 
-// Presses a menu item: whether anything opened.
+// Presses an action: whether anything opened.
 async function opens(name: string): Promise<boolean> {
-  fireEvent.click(screen.getByRole("menuitem", { name: name }));
+  fireEvent.click(findAction(name));
   await flush();
 
   return screen.queryAllByRole("dialog").length > 0;
@@ -310,9 +334,9 @@ afterEach(() => {
 describe.each(FEEDS)("$name", (feed: FeedCase) => {
   test("a reader whose team that owns it may only view it: paging is locked, saying why, and opens nothing", async () => {
     store(READER_ROWS);
-    await openMenu(feed, scopeOf(feed.tableName));
+    await showActions(feed, scopeOf(feed.tableName));
 
-    const lock: string | null = lockOf(PAGE);
+    const lock: string | null = await lockOf(PAGE);
 
     expect(lock).not.toBeNull();
     expect(lock!.endsWith(REASON)).toBe(true);
@@ -322,9 +346,9 @@ describe.each(FEEDS)("$name", (feed: FeedCase) => {
   if (feed.runsRunbooks) {
     test("a reader whose team that owns it may only view it: running a runbook is locked, saying why, and opens nothing", async () => {
       store(READER_ROWS);
-      await openMenu(feed, scopeOf(feed.tableName));
+      await showActions(feed, scopeOf(feed.tableName));
 
-      const lock: string | null = lockOf(RUN);
+      const lock: string | null = await lockOf(RUN);
 
       expect(lock).not.toBeNull();
       expect(lock!.endsWith(REASON)).toBe(true);
@@ -338,12 +362,12 @@ describe.each(FEEDS)("$name", (feed: FeedCase) => {
       row(Permission.OnCallMember, TEAM_2),
       row(Permission.RunbookMember, TEAM_2),
     ]);
-    await openMenu(feed, scopeOf(feed.tableName));
+    await showActions(feed, scopeOf(feed.tableName));
 
-    expect(lockOf(PAGE)).toBeNull();
+    expect(await lockOf(PAGE)).toBeNull();
 
     if (feed.runsRunbooks) {
-      expect(lockOf(RUN)).toBeNull();
+      expect(await lockOf(RUN)).toBeNull();
       expect(await opens(RUN)).toBe(true);
     } else {
       expect(await opens(PAGE)).toBe(true);
@@ -352,12 +376,12 @@ describe.each(FEEDS)("$name", (feed: FeedCase) => {
 
   test("on a record that is not private, the reader's own permissions decide, as before", async () => {
     store(READER_ROWS);
-    await openMenu(feed, null);
+    await showActions(feed, null);
 
-    expect(lockOf(PAGE)).toBeNull();
+    expect(await lockOf(PAGE)).toBeNull();
 
     if (feed.runsRunbooks) {
-      expect(lockOf(RUN)).toBeNull();
+      expect(await lockOf(RUN)).toBeNull();
     }
   });
 
@@ -368,21 +392,21 @@ describe.each(FEEDS)("$name", (feed: FeedCase) => {
       row(Permission.Viewer, TEAM_1),
       row(Permission.Viewer, TEAM_2),
     ]);
-    await openMenu(feed, scopeOf(feed.tableName));
+    await showActions(feed, scopeOf(feed.tableName));
 
-    const lock: string | null = lockOf(PAGE);
+    const lock: string | null = await lockOf(PAGE);
 
     expect(lock).not.toBeNull();
     expect(lock).not.toContain(REASON);
   });
 
   test("before the permission snapshot lands, both are offered, the server keeping the last word", async () => {
-    await openMenu(feed, null);
+    await showActions(feed, null);
 
-    expect(lockOf(PAGE)).toBeNull();
+    expect(await lockOf(PAGE)).toBeNull();
 
     if (feed.runsRunbooks) {
-      expect(lockOf(RUN)).toBeNull();
+      expect(await lockOf(RUN)).toBeNull();
     }
   });
 });

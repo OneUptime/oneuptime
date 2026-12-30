@@ -1823,6 +1823,8 @@ export const OnCallDutyRoutePath: Dictionary<string> = {
   [PageMap.ON_CALL_DUTY_SETTINGS_INCOMING_CALL_POLICY_OWNER_RULE_VIEW]: `settings/owner-rules/incoming-call-policies/${RouteParams.ModelID}`,
   [PageMap.ON_CALL_DUTY_SETTINGS_SCHEDULE_OWNER_RULE_VIEW]: `settings/owner-rules/schedules/${RouteParams.ModelID}`,
   [PageMap.ON_CALL_DUTY_SETTINGS_OWNER_RULE_VIEW]: `settings/owner-rules/${RouteParams.ModelID}`,
+  [PageMap.ON_CALL_DUTY_SETTINGS_MESSAGE_LIMITS]:
+    "settings/sms-and-call-limits",
   [PageMap.ON_CALL_DUTY_SCHEDULE_VIEW]: `schedules/${RouteParams.ModelID}`,
   [PageMap.ON_CALL_DUTY_SCHEDULE_VIEW_DELETE]: `schedules/${RouteParams.ModelID}/delete`,
   [PageMap.ON_CALL_DUTY_SCHEDULE_VIEW_LAYERS]: `schedules/${RouteParams.ModelID}/layers`,
@@ -8999,6 +9001,12 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.ON_CALL_DUTY_SETTINGS_OWNER_RULE_VIEW]: new Route(
     `/dashboard/${RouteParams.ProjectID}/on-call-duty/${
       OnCallDutyRoutePath[PageMap.ON_CALL_DUTY_SETTINGS_OWNER_RULE_VIEW]
+    }`,
+  ),
+
+  [PageMap.ON_CALL_DUTY_SETTINGS_MESSAGE_LIMITS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/on-call-duty/${
+      OnCallDutyRoutePath[PageMap.ON_CALL_DUTY_SETTINGS_MESSAGE_LIMITS]
     }`,
   ),
 

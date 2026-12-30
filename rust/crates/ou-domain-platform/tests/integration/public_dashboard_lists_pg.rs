@@ -977,6 +977,7 @@ async fn a_widget_reads_the_status_of_the_monitor_it_follows_while_it_is_down() 
     ];
     let offline_alone = json!([{
         "currentMonitorStatus": {
+            "_id": offline.to_string(),
             "name": "Offline",
             "color": { "_type": "Color", "value": "#ef4444" },
         },

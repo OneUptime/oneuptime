@@ -53,6 +53,7 @@ import type {
 import ListStatusScroll from "../components/ListStatusScroll";
 import ListSortButton, { type SortOption } from "../components/ListSortButton";
 import ListLoadMoreFooter from "../components/ListLoadMoreFooter";
+import { alertError } from "../utils/errorAlert";
 import { matchesSearch } from "../utils/search";
 import { getResolvedState, getResolvedStateIds } from "../utils/resolvedState";
 import {
@@ -728,12 +729,9 @@ export default function IncidentsScreen({
               tone: "warning",
             });
           }
-        } catch {
+        } catch (err: unknown) {
           await errorFeedback();
-          Alert.alert(
-            "Error",
-            "Failed to acknowledge this incident. It is still unacknowledged.",
-          );
+          alertError("Could not acknowledge this incident", err);
         } finally {
           setAcknowledging([incidentId], false);
         }
@@ -895,12 +893,9 @@ export default function IncidentsScreen({
               tone: "warning",
             });
           }
-        } catch {
+        } catch (err: unknown) {
           await errorFeedback();
-          Alert.alert(
-            "Error",
-            "Failed to resolve this incident. Please try again.",
-          );
+          alertError("Could not resolve this incident", err);
         } finally {
           busyIdsRef.current.delete(incidentId);
           setBusyActionById((prev: Record<string, "ack" | "resolve">) => {

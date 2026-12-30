@@ -279,6 +279,7 @@ Teruggaan naar de release die u vóór een upgrade draaide, zet de code van OneU
 Een release die het volgende nog niet kent, behandelt het anders. Regel dit voordat u teruggaat:
 
 - **Overschrijvingen op één bereikbaarheidsschema** gelden in een release vóór 19.1.0 voor elk beleid en elk schema: wie vervangt, krijgt alle oproepen van de afwezige persoon, en iemand die zonder vervanger wordt overgeslagen, wordt helemaal niet opgeroepen tot de overschrijving eindigt. Verwijder onder **Overschrijvingen** van elk schema de overschrijvingen die nog niet zijn geëindigd, en voeg de overschrijvingen die u nog nodig hebt in plaats daarvan toe op een beleid.
+- **Sms'en en telefoonoproepen die op een samenvatting wachten**, in een project dat ze beperkt onder **Bereikbaarheid → Instellingen → Sms- en bellimieten**, worden niet verstuurd door een release vóór 19.1.0, die geen samenvattingen kent. Zet de limiet een half uur voordat u teruggaat uit, zodat er niets meer wacht.
 
 #### Teruggaan bij Docker Compose
 

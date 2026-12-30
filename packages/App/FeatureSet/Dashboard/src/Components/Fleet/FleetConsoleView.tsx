@@ -502,6 +502,9 @@ const FleetConsoleView: FunctionComponent = (): ReactElement => {
       type: FieldType.Element,
       wrapContent: true,
       wrapMaxWidthClassName: "max-w-80",
+      getLineText: (item: FleetItem): string => {
+        return item.name;
+      },
       getElement: (item: FleetItem): ReactElement => {
         return (
           <AppLink

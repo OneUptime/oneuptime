@@ -6,7 +6,7 @@ import {
 } from "../../FeatureSet/Dashboard/src/Components/NotificationLogs/NotificationLogStatus";
 import {
   NOT_ANSWERED_STATUS_LABEL,
-  withNotAnsweredStatusLabel,
+  withNotificationStatusLabels,
 } from "../../FeatureSet/Dashboard/src/Components/OnCallPolicy/NotAnsweredStatus";
 import {
   LOCALES_DIRECTORY,
@@ -117,15 +117,18 @@ describe("a call not answered in the person's on-call timeline", () => {
       return { label: status, value: status };
     });
 
-    const labelled: Array<DropdownOption> = withNotAnsweredStatusLabel(options);
+    const labelled: Array<DropdownOption> =
+      withNotificationStatusLabels(options);
 
     expect(labelled).toHaveLength(options.length);
 
     for (const option of labelled) {
       expect(option.label).toBe(
-        option.value === UserNotificationStatus.NotAnswered
-          ? "Not answered"
-          : option.value,
+        {
+          [UserNotificationStatus.NotAnswered.toString()]: "Not answered",
+          // A message's, as the bare word is a figure's (MeaningKeys).
+          [UserNotificationStatus.Held.toString()]: "Held (message status)",
+        }[option.value.toString()] || option.value,
       );
     }
 

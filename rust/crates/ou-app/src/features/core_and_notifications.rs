@@ -373,6 +373,8 @@ pub(super) fn notification(context: &Context<'_>, builder: &mut Builder) {
         workflow_approvals: Some(Arc::clone(&shared.workflow_approvals)),
         // A message in Slack that two people pin at once is saved as one note.
         note_claims: Some(context.datastores.atomic_cache()),
+        // With the test pages that the on-call routes count there.
+        test_send_counts: context.datastores.atomic_cache(),
         // A press of an AI remediation fix's buttons in Slack or Microsoft Teams (#15545, #16634),
         // resolving live Enterprise product branding with config fallback.
         remediation_approvals: Some(Arc::new(BrandedRemediationApprovalPresses {

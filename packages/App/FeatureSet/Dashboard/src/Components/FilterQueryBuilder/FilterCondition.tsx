@@ -285,7 +285,7 @@ const FilterConditionElement: FunctionComponent<ComponentProps> = (
     if (fieldDefinition.valueType === "boolean") {
       const boolChecked: boolean = condition.value === "true";
       return (
-        <div className="flex items-center h-[38px]">
+        <div className="flex items-center gap-2 h-[38px]">
           <Toggle
             ariaLabel={fieldDefinition.label}
             value={boolChecked}
@@ -296,7 +296,7 @@ const FilterConditionElement: FunctionComponent<ComponentProps> = (
               });
             }}
           />
-          <code className="ml-2 text-xs text-gray-500">
+          <code className="text-xs text-gray-500">
             {boolChecked ? "true" : "false"}
           </code>
         </div>

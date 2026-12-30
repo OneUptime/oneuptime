@@ -72,9 +72,10 @@ import { isOnCallNotificationNotDelivered } from "./OnCallUndeliveredLevel";
  * readiness says so on its own.
  *
  * A page still being sent, or one that never went out (Skipped), is not
- * one of the last 3. A method with fewer than 3 pages in the last 30 days,
- * or whose last 3 could not all be read, is not judged. The next page
- * delivered to it makes it usable again.
+ * one of the last 3. Nor is one that was held in an alert storm
+ * (OnCallHeldLine): one message told of all of those. A method with fewer
+ * than 3 pages in the last 30 days, or whose last 3 could not all be read,
+ * is not judged. The next page delivered to it makes it usable again.
  *
  * React-free and server-safe.
  */
@@ -95,7 +96,7 @@ export const ON_CALL_METHOD_DELIVERY_CHANNELS: ReadonlyArray<ReadinessMethodType
 
 /*
  * The statuses of a page sent to a method: it went out, whatever became of
- * it. Not one still being sent, nor one that never went out.
+ * it. Not one still being sent, nor one that never went out or was held.
  */
 export const ON_CALL_METHOD_PAGE_SENT_STATUSES: ReadonlyArray<UserNotificationStatus> =
   [

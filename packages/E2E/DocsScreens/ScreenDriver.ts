@@ -1,4 +1,4 @@
-import { expect, Locator, Page } from "@playwright/test";
+import { expect, Locator, Page, Request } from "@playwright/test";
 import fs from "fs";
 import path from "path";
 import { escapeRegExp } from "Common/Utils/RegExpEscape";
@@ -128,9 +128,37 @@ export default class ScreenDriver {
   public readonly page: Page;
   public readonly lang: string;
 
+  /*
+   * The page's code still on its way, and when the last of it came. A part
+   * whose code is a file of its own (a picker, an editor, a card opened
+   * late) draws a placeholder, or nothing at all, until that file is there.
+   * On a busy machine that takes longer than QUIET_MS, and nothing on the
+   * page changes meanwhile: the check read a form with a field still
+   * loading, and called its picture stale.
+   */
+  private readonly codeOnItsWay: Set<Request> = new Set();
+  private codeCameAt: number = 0;
+
   public constructor(page: Page, lang: string) {
     this.page = page;
     this.lang = lang;
+
+    const stopWaitingFor: (request: Request) => void = (
+      request: Request,
+    ): void => {
+      if (this.codeOnItsWay.delete(request)) {
+        this.codeCameAt = Date.now();
+      }
+    };
+
+    page.on("request", (request: Request) => {
+      if (request.resourceType() === "script") {
+        this.codeOnItsWay.add(request);
+      }
+    });
+    page.on("requestfinished", stopWaitingFor);
+    // A file that will not come is not waited for: the page says so itself.
+    page.on("requestfailed", stopWaitingFor);
   }
 
   /*
@@ -159,18 +187,26 @@ export default class ScreenDriver {
     await page.clock.setFixedTime(new Date(fixture.now));
   }
 
-  // Waits until nothing on the page has changed for QUIET_MS.
+  /*
+   * Waits until nothing on the page has changed for QUIET_MS, with all of
+   * its code there.
+   */
   public async settle(): Promise<void> {
     await expect
       .poll(
         async () => {
+          if (this.codeOnItsWay.size > 0) {
+            return -1;
+          }
+
           try {
-            return await this.page.evaluate(() => {
+            const unchangedFor: number = await this.page.evaluate(() => {
               const quietFor: (() => number) | undefined = (
                 window as unknown as { __docsScreensQuietFor?: () => number }
               ).__docsScreensQuietFor;
               return quietFor ? quietFor() : -1;
             });
+            return Math.min(unchangedFor, Date.now() - this.codeCameAt);
           } catch {
             // The page is between two documents.
             return -1;

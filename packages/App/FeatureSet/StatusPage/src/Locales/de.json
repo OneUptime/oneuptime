@@ -41,7 +41,6 @@
     "signOut": "Abmelden"
   },
   "overview": {
-    "uptimeSuffix": "% Verfügbarkeit",
     "uptimePercent": "{{percent}} Verfügbarkeit",
     "operational": "Betriebsbereit",
     "notMonitored": "Nicht überwacht",

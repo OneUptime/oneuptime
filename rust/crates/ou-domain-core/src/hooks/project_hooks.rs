@@ -649,8 +649,8 @@ impl ModelHooks for ProjectHooks {
         .await?;
 
         // Three "can turn on" safety checks (public note approval, required on-call policy,
-        // required incoming request secret), plus project-owned postmortem status, next-number
-        // counter, AI hold priority, and telemetry retention maximum checks.
+        // required incoming request secret), plus project-owned postmortem status and severity,
+        // next-number counter, AI hold priority, and telemetry retention maximum checks.
         crate::project_defaults::assert_public_note_approval_can_turn_on(
             ctx.service,
             ctx.table,
@@ -670,6 +670,12 @@ impl ModelHooks for ProjectHooks {
         )
         .await?;
         crate::project_defaults::assert_kept_postmortem_statuses_are_the_projects(
+            ctx.service,
+            ctx.table,
+            &mut update_by,
+        )
+        .await?;
+        crate::project_defaults::assert_severities_let_through_are_the_projects(
             ctx.service,
             ctx.table,
             &mut update_by,

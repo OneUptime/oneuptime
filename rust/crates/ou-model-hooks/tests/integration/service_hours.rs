@@ -87,7 +87,7 @@ async fn hours_that_never_open_are_refused_as_they_are_saved() -> TestResult {
             let shop = create(with).await?;
             assert_eq!(
                 world.stored(table, "serviceHours", &[shop]).await?,
-                [office.clone()]
+                std::slice::from_ref(&office)
             );
 
             // Neither the hours' zone nor their days may be taken from them; the hours may.

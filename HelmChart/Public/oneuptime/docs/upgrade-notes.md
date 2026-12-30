@@ -117,6 +117,18 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   commands in a probe's pod: `oneuptime lookup` takes the place of `nslookup`, and
   `kubectl debug` gives you a shell. See
   [Test from inside the probe](https://oneuptime.com/docs/probe/custom-probe#test-from-inside-the-probe).
+- **Unreleased (after 19.0.0)** — **Synthetic monitors run in newer browsers.**
+  They get Chromium 161 and Firefox 162, with the security fixes since
+  September, and Playwright 1.66 instead of 1.63. Your scripts go on as they
+  are, unless one relies on something Playwright does differently now:
+  - `fill()`, `clear()` and `selectOption()` wait while their field is `inert`,
+    and fail when it stays so. `fill()` used to go on without filling it in.
+  - What is inside a hidden `<iframe>` counts as hidden.
+  - `getByRole("option", { name })` goes by the option's `label`, if it has one.
+  - `page.context().cookies(url)` returns only the cookies the browser would
+    send to that address: none of `example.com` alone for `app.example.com`, and
+    none of `/api` for `/apiv2`.
+  - `ariaSnapshot()` marks a required field with `[required]`.
 - **Unreleased (after 18.7.0)** — **Metrics that only Node.js has are gone.**
   OneUptime no longer runs on Node.js, so its metrics no longer include
   `process_runtime_nodejs_memory_heap_*`,

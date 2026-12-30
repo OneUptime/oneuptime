@@ -279,6 +279,7 @@ Att gå tillbaka till versionen du körde före en uppgradering tar tillbaka One
 En version som ännu inte känner till följande hanterar det annorlunda. Ta hand om det innan du går tillbaka:
 
 - **Åsidosättningar på ett enda jourschema** gäller i en version före 19.1.0 för alla policyer och alla scheman: den som täcker upp får alla utlarmningar till den som är borta, och en person som hoppas över utan någon som täcker upp larmas inte alls förrän åsidosättningen slutar. Ta bort dem som inte har slutat än under **Åsidosättningar** i varje schema, och lägg i stället till dem du fortfarande behöver på en policy.
+- **Sms och samtal som väntar på en sammanfattning**, i ett projekt som begränsar dem under **Jour → Inställningar → Sms- och samtalsgränser**, skickas inte av en version före 19.1.0, som inte känner till sammanfattningar. Stäng av gränsen en halvtimme innan du går tillbaka, så att inget väntar.
 
 #### Gå tillbaka på Docker Compose
 

@@ -261,7 +261,8 @@ test.describe("a collapsed menu", () => {
 
   /*
    * The width is animated. The icons are not carried along with it: each
-   * stands in the one column from the first frame to the last.
+   * stands in the one column from the first frame to the last, and that is,
+   * to a pixel, where it stood before the press.
    */
   test("narrows around icons that stand still", async ({
     page,
@@ -287,7 +288,19 @@ test.describe("a collapsed menu", () => {
               "aside[role='navigation']",
             )!;
             const seen: Array<{ width: number; icon: number }> = [];
+            const look: () => void = (): void => {
+              const icon: DOMRect = menu
+                .querySelector("nav a svg")!
+                .getBoundingClientRect();
 
+              seen.push({
+                width: Math.round(menu.getBoundingClientRect().width),
+                icon: icon.x + icon.width / 2,
+              });
+            };
+
+            // As it stands before the press.
+            look();
             document
               .querySelector<HTMLElement>(
                 "[data-testid='side-menu-collapse-toggle']",
@@ -306,14 +319,7 @@ test.describe("a collapsed menu", () => {
                   Number(animation.effect!.getComputedTiming().endTime);
               }
 
-              const icon: DOMRect = menu
-                .querySelector("nav a svg")!
-                .getBoundingClientRect();
-
-              seen.push({
-                width: Math.round(menu.getBoundingClientRect().width),
-                icon: icon.x + icon.width / 2,
-              });
+              look();
             }
 
             for (const animation of animations) {
@@ -323,16 +329,22 @@ test.describe("a collapsed menu", () => {
             return seen;
           },
         );
+      const [before, ...way] = frames;
 
-      expect(frames[0]!.width, "the width is animated").toBe(from);
-      expect(frames[4]!.width).toBe(
+      expect(before!.width).toBe(from);
+      expect(way[0]!.width, "the width is animated").toBe(from);
+      expect(way[4]!.width).toBe(
         from === RAIL_WIDTH ? OPEN_MENU_WIDTH : RAIL_WIDTH,
       );
       expect(
-        frames.map((frame: { icon: number }): number => {
+        way.map((frame: { icon: number }): number => {
           return frame.icon;
         }),
-      ).toEqual(Array(5).fill(frames[0]!.icon));
+      ).toEqual(Array(5).fill(way[0]!.icon));
+      expect(
+        Math.abs(way[0]!.icon - before!.icon),
+        "an icon's step to the side at the press",
+      ).toBeLessThanOrEqual(1);
 
       await page.mouse.move(700, 5);
       await sideMenuAtRest(page);

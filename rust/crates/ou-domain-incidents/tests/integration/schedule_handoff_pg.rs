@@ -999,11 +999,12 @@ async fn each_policys_feed_and_channels_are_told_a_hand_off_once() -> TestResult
         let at = at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         format!("{{{{DATE({at}, SHORT)}}}} at {{{{TIME({at})}}}}")
     };
-    let words = |at: DateTime<Utc>| {
+    // Around New Year the words name the year of `at` when the message is of another one.
+    let words = |at: DateTime<Utc>, said_at: DateTime<Utc>| {
         ou_notifications::workspace_message_time::date_and_time_in_zone(
             at,
             Some("Europe/Berlin"),
-            Utc::now(),
+            said_at,
         )
         .into_string()
     };
@@ -1015,7 +1016,8 @@ async fn each_policys_feed_and_channels_are_told_a_hand_off_once() -> TestResult
     );
 
     // 1. Ana is on call, Bob next: each policy's feed says so once, about Ana.
-    run_at(&deps, &twilio, seeded.started + ChronoDuration::hours(2)).await?;
+    let said_at = seeded.started + ChronoDuration::hours(2);
+    run_at(&deps, &twilio, said_at).await?;
     let line = |policy: &str| {
         format!(
             "📞 **{ana_named}** is now on call for {policy} until {}, then **{bob_named}**.",
@@ -1045,7 +1047,7 @@ async fn each_policys_feed_and_channels_are_told_a_hand_off_once() -> TestResult
     };
     let both_there = format!(
         "📞 {ana_named} is now on call for {policy} until {}, then {bob_named}.",
-        words(day(1))
+        words(day(1), said_at)
     );
     let alone = |ana_is: &str| {
         format!(
@@ -1055,7 +1057,7 @@ async fn each_policys_feed_and_channels_are_told_a_hand_off_once() -> TestResult
     };
     let alone_there = format!(
         "📞 {ana_named} is now on call for {policy} until {}.",
-        words(day(1))
+        words(day(1), said_at)
     );
     let (mentioned, named) = ("<@U0ANA>", "@ana.lee");
     let expected: Vec<Said> = vec![
@@ -1102,7 +1104,7 @@ async fn each_policys_feed_and_channels_are_told_a_hand_off_once() -> TestResult
             ),
             format!(
                 "➡️ {bob_named} is next on call for {policy}, from {}.",
-                words(day(1))
+                words(day(1), said_at)
             ),
         ),
     ];
@@ -1170,7 +1172,8 @@ async fn each_policys_feed_and_channels_are_told_a_hand_off_once() -> TestResult
 
     // 4. Ivy's turn is a gap: the feed says so in red, and the channels that hear of nobody on
     //    call why nobody is paged, and until when. Nobody is mentioned.
-    run_at(&deps, &twilio, day(2) + ChronoDuration::minutes(1)).await?;
+    let said_at = day(2) + ChronoDuration::minutes(1);
+    run_at(&deps, &twilio, said_at).await?;
     let gap = |ana_is: &str, until: &str| {
         format!("⚠️ Nobody is paged for [Payments]({base}/on-call-duty/policies/{payments}) through schedule Primary until {until}, when {ana_is} takes over: **Ivy Doe** is on call but hasn't joined the project yet.")
     };
@@ -1193,7 +1196,7 @@ async fn each_policys_feed_and_channels_are_told_a_hand_off_once() -> TestResult
             None,
             None,
             gap("@ana.lee", &token(day(3))),
-            gap(&ana_named, &words(day(3))),
+            gap(&ana_named, &words(day(3), said_at)),
         )]
     );
     Ok(())

@@ -962,7 +962,10 @@
         "Sent",
         "Delivered",
         "Undelivered",
-        "Failed"
+        "Failed",
+        "Held",
+        "Sent in Summary",
+        "Skipped"
       ],
       "example": "Delivered"
     },

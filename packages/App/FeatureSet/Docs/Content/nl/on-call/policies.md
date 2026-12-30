@@ -111,13 +111,40 @@ Sommige oproepen gaan na de bevestiging door, tot iemand die ze opriepen antwoor
 
 Een beleid dat met de hand is gestart, is gestart met **Bereikbaarheidsdienstbeleid uitvoeren**, of door een oproep vanuit Slack of Microsoft Teams die het noemt. Het roept niveau voor niveau op zoals elke uitvoering, met gesprekken en herhaalde pushmeldingen, en dat iemand anders het incident bevestigt, stopt het niet: zo roep je een ander team op voor een incident waar al iemand mee bezig is. Wie het opriep, antwoordt vanuit het bericht van zijn oproep, met een gesprek of een sms, of door zelf het incident te bevestigen; zodra het incident bevestigd is, biedt de pagina van het incident **Opnieuw bevestigen** aan. **Escaleren** geeft het door aan het volgende niveau. Bij een incident, waarschuwing of episode dat is opgelost, wordt niets gestart, en je krijgt te horen waarom: het dashboard zet **Bereikbaarheidsdienstbeleid uitvoeren** uit en noemt de reden. De meldingen ervan zeggen wie welk beleid heeft gestart, en bevatten het bericht dat met een oproep vanuit Slack of Microsoft Teams is meegestuurd.
 
+## Sms'en en oproepen beperken bij een storm aan waarschuwingen
+
+Als er iets uitvalt dat veel services delen, kunnen honderden waarschuwingen binnen enkele minuten dezelfde persoon oproepen, elk met een eigen sms en een eigen telefoonoproep. Een projecteigenaar of projectbeheerder kan aangeven hoeveel er genoeg zijn: ga naar **Bereikbaarheid → Instellingen → Sms- en bellimieten** en zet **Sms'en en telefoonoproepen aan één persoon beperken** aan. Het staat uit totdat iemand dat doet, en begint met deze instellingen:
+
+| Instelling | Begint op | Wat het bepaalt |
+| --- | --- | --- |
+| **SMS** | 10 | Hoeveel sms'en de oproepen van uw project één persoon sturen binnen het tijdvenster, hooguit 100. |
+| **Telefoonoproepen** | 5 | Hoeveel telefoonoproepen die persoon krijgt, apart geteld, hooguit 100. |
+| **Tijdvenster** | 5 minuten | Binnen welke tijd ze worden geteld, hooguit 30 minuten. Dat is ook ongeveer het langst dat een vastgehouden oproep op zijn samenvatting wacht. |
+| **Ernstniveaus die altijd doorkomen** | Het ernstigste van incidenten en dat van waarschuwingen | Oproepen met deze ernstniveaus worden nooit vastgehouden, hoeveel het er ook zijn. Een oproep die al wordt vastgehouden, gaat apart uit zodra het incident of de waarschuwing naar een daarvan wordt verhoogd. |
+
+Verdere sms'en en telefoonoproepen worden vastgehouden, en er gaat geen oproep verloren:
+
+- **In plaats daarvan gaat er één samenvatting uit**, via hetzelfde kanaal, zoals "Nog 12 waarschuwingen in de laatste 5 minuten.", met in een sms een link naar de **Bereikbaarheidslogboeken** van de persoon. Daarna gaat het oproepen weer normaal verder. Gaat alles wat is vastgehouden over één incident of waarschuwing, dan gaat die oproep zelf uit, en die kan zoals altijd worden bevestigd.
+- **Al het andere gaat door**: pushmeldingen, e-mails en chatberichten gaan meteen uit, het volgende niveau wordt opgeroepen als de wachttijd van dit niveau voorbij is, en bevestigen en escaleren werken zoals altijd.
+- **Niemand wordt wakker gemaakt voor wat al is opgepakt**: heeft iemand alle incidenten en waarschuwingen bevestigd of opgelost waarvan de oproepen werden vastgehouden, dan gaat er geen samenvatting uit. Anders telt die ze allemaal mee, ook wat vanzelf is opgelost.
+- **De samenvatting volgt de persoon**: ze gaat naar het nummer dat die dan heeft, of per e-mail als er geen nummer meer is, en wordt opnieuw geprobeerd als ze niet kon worden verstuurd.
+
+Een vastgehouden oproep staat als **Vastgehouden**, en later als **Verzonden in samenvatting**, in de **Bereikbaarheidslogboeken** van de persoon en in de [meldingslogboeken](/docs/notifications/notification-logs), met wanneer de samenvatting uitgaat of uitging en voor hoeveel oproepen die stond. Op de **Tijdlijn van de uitvoering** staat bij de persoon **Sms vastgehouden** of **Telefoonoproep vastgehouden**.
+
+Testoproepen, en oproepen die iemand met de hand verstuurt, worden nooit vastgehouden. Als OneUptime niet kan vaststellen hoeveel berichten iemand heeft gekregen, gaat de oproep uit. Nieuws over gegevens die iemand bezit en berichten aan abonnees tellen niet mee en worden niet vastgehouden.
+
+> [!TIP]
+> Een nieuw project heeft twee ernstniveaus voor waarschuwingen, **Hoog** en **Laag**, dus waarschuwingen met Hoog komen altijd door. Zijn de meeste van uw waarschuwingen Hoog, haal dat dan weg bij **Ernstniveaus die altijd doorkomen**, zodat ook een storm daarvan wordt vastgehouden.
+
+Via de API zijn dit de velden `limitOnCallSmsAndCalls`, `onCallSmsLimit`, `onCallPhoneCallLimit`, `onCallLimitMinutes` en `onCallLimitExemptSeverityIds` van het project.
+
 ## Een beleid testen
 
 **Dit beleid testen**, bij de escalatieregels van een beleid, roept het eerste niveau op als test, zonder incident erachter: in elk bericht staat TEST, en geen statuspagina, abonnee of kanaal krijgt bericht. Zet **Elk escalatieniveau doorlopen** aan om elk niveau om de beurt op te roepen, hoogstens 2 minuten na elkaar, tot iemand bevestigt. Kies onder **Ernst** waarvoor de test staat: een incident, een incidentepisode, een waarschuwing of een waarschuwingsepisode, met een van de ernstniveaus ervan. De test bereikt ieder zoals zijn of haar **Hoe ik bereikbaar ben** daarvoor zegt. Voordat er iets wordt verstuurd, toont het dialoogvenster wie de test oproept en hoe, en wat hij kost op OneUptime Cloud.
 
 **Testoproep sturen** blijft uit zolang de test niemand zou bereiken: iedereen die hij oproept heeft zich afgemeld voor die ernst, heeft er geen regel voor en niets om op terug te vallen, of heeft alleen methoden die niet geverifieerd zijn of in het project zijn uitgeschakeld. Een regel onder de lijst zegt waarom. Kan alleen een later niveau worden bereikt, dan biedt de regel **Elk escalatieniveau doorlopen** aan met één klik.
 
-Wie wordt opgeroepen, bevestigt de test via elk van zijn berichten: de link in een e-mail, een sms of een chatbericht, de 1 bij een oproep, of de pushmelding in de OneUptime On-Call-app, in versies nieuwer dan 1.6.0. Een beleid kan eens per 5 minuten worden getest, en een project verstuurt hoogstens 20 tests per uur.
+Wie wordt opgeroepen, bevestigt de test via elk van zijn berichten: de link in een e-mail, een sms of een chatbericht, de 1 bij een oproep, of de pushmelding in de OneUptime On-Call-app, in versies nieuwer dan 1.6.0. Een beleid kan eens per 5 minuten worden getest, en een project verstuurt hoogstens 20 tests per uur. Ook één persoon verstuurt er hoogstens 20 per uur, over al diens projecten samen, en de test-sms'en en testoproepen vanuit de instellingen tellen ook mee.
 
 ### Een alarmoefening houden voor een monitor
 
@@ -125,7 +152,7 @@ Wie wordt opgeroepen, bevestigt de test via elk van zijn berichten: de link in e
 
 Een oefening roept het eerste niveau van elk beleid op. Zet onder **Meer velden** de optie **Elk escalatieniveau doorlopen** aan om de niveaus van elk beleid om de beurt op te roepen, hoogstens 2 minuten na elkaar, tot iemand bevestigt: het dialoogvenster toont dan elk niveau dat elk beleid bereikt, en wat het doorlopen hoogstens kost. Als niemand op de eerste niveaus bereikbaar is maar een later niveau wel, biedt de regel onder de lijst **Elk escalatieniveau doorlopen** met één klik aan.
 
-**Alarmoefening starten** blijft uit zolang een van die beleidsregels er een is die u niet kunt testen, omdat u het niet kunt bewerken, of zolang niemand die ze oproepen kan worden bereikt. Elk beleid van een oefening telt als een eigen test: een beleid dat in de laatste 5 minuten is getest, houdt de hele oefening tegen, en een oefening van drie beleidsregels neemt drie van de 20 tests per uur van het project.
+**Alarmoefening starten** blijft uit zolang een van die beleidsregels er een is die u niet kunt testen, omdat u het niet kunt bewerken, of zolang niemand die ze oproepen kan worden bereikt. Elk beleid van een oefening telt als een eigen test: een beleid dat in de laatste 5 minuten is getest, houdt de hele oefening tegen, en een oefening van drie beleidsregels neemt drie van de 20 tests per uur van het project, en drie van uw eigen 20.
 
 Zodra het dialoogvenster dicht is, zegt **Laatste alarmoefening** op de kaart welke storing de laatste oefening van de monitor heeft geoefend, wanneer en door wie ze is gestart, en hoeveel van haar tests zijn bevestigd. **Details tonen** toont de test van elk beleid: of hij is bevestigd, door wie, waarmee en hoe snel. Elke test blijft in de uitvoeringslogboeken van zijn beleid, gemarkeerd als alarmoefening van de monitor. De resultaten van een oefening zijn te zien voor wie de monitor en elk van die uitvoeringslogboeken kan lezen.
 

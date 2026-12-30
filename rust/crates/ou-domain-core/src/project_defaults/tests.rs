@@ -594,6 +594,49 @@ fn access_log_format_topology_retention_table_columns_ladder_and_call_template_r
     dev.insert("discoveredDeviceRetentionInDays".to_string(), json!(30));
     assert!(apply_discovered_device_retention_rules(&mut dev).is_ok());
 
+    // How many on-call SMS messages and calls one person gets
+    for (column, value, kept) in [
+        ("onCallSmsLimit", json!("12"), Some(json!(12))),
+        ("onCallSmsLimit", json!(100), Some(json!(100))),
+        ("onCallSmsLimit", json!(101), None),
+        ("onCallPhoneCallLimit", json!(1), Some(json!(1))),
+        ("onCallPhoneCallLimit", json!(0), None),
+        ("onCallPhoneCallLimit", json!(2.5), None),
+        ("onCallLimitMinutes", json!(30), Some(json!(30))),
+        ("onCallLimitMinutes", json!(31), None),
+        ("onCallLimitMinutes", Value::Null, None),
+        (
+            "onCallLimitExemptSeverityIds",
+            Value::Null,
+            Some(Value::Null),
+        ),
+        ("onCallLimitExemptSeverityIds", json!([]), Some(json!([]))),
+        ("onCallLimitExemptSeverityIds", json!("all"), None),
+        ("onCallLimitExemptSeverityIds", json!(["none"]), None),
+    ] {
+        let mut limit = PgRow::from_iter([(column.to_string(), value.clone())]);
+        let checked = apply_on_call_message_limit_rules(&mut limit);
+        assert_eq!(checked.is_ok(), kept.is_some(), "{column}: {value}");
+        if let Some(kept) = kept {
+            assert_eq!(limit.get(column), Some(&kept), "{column}: {value}");
+        }
+    }
+    let severity = Uuid::new_v4().to_string();
+    let mut chosen = PgRow::from_iter([(
+        "onCallLimitExemptSeverityIds".to_string(),
+        json!([severity.to_uppercase(), severity]),
+    )]);
+    assert!(apply_on_call_message_limit_rules(&mut chosen).is_ok());
+    assert_eq!(
+        chosen.get("onCallLimitExemptSeverityIds"),
+        Some(&json!([severity]))
+    );
+    let too_many: Vec<String> = (0..=MOST_SEVERITIES_LET_THROUGH)
+        .map(|_| Uuid::new_v4().to_string())
+        .collect();
+    chosen.insert("onCallLimitExemptSeverityIds".to_string(), json!(too_many));
+    assert!(apply_on_call_message_limit_rules(&mut chosen).is_err());
+
     // Resolved record retention + postmortem statuses
     let mut rr = PgRow::new();
     rr.insert(

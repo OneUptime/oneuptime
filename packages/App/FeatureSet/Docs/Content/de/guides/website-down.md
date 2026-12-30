@@ -46,7 +46,7 @@ Was Sie unter **Wer soll informiert werden?** sehen, hängt vom Projekt ab:
 
 - Gibt es noch keine Bereitschaftsrichtlinie und keine Bereitschaftsregel, stehen Sie bereits in **Wer alarmiert wird**. Klicken Sie auf **Teammitglieder hinzufügen**, um Personen hinzuzufügen, die schon im Projekt sind, und dann auf **Speichern und weiter**. Dabei wird die **Standard-Bereitschaftsrichtlinie** angelegt, die alle diese Personen bei jedem neuen Vorfall und jeder neuen Warnung im Projekt alarmiert. Jede Person wird so alarmiert, wie es ihr **Wie ich erreichbar bin** festlegt: Der Link öffnet Ihres in einem neuen Tab.
 - Gibt es schon eine Bereitschaftsrichtlinie oder -regel, entscheiden die eigenen Regeln des Projekts, wer alarmiert wird: Klicken Sie auf **Weiter**.
-- As a member, who may not set up paging, you own the monitor. **Monitor status changed** email starts off by default: if it is off for you, the step says so and offers to turn it on there before you click **Continue**; if you keep it off, you are not emailed when the monitor changes status.
+- Als Mitglied dürfen Sie keine Alarmierung einrichten, aber der Monitor gehört Ihnen. Die E-Mail für **Überwachungsstatus geändert** ist standardmäßig ausgeschaltet: Ist sie es auch bei Ihnen, sagt der Schritt das und bietet an, sie gleich dort einzuschalten, bevor Sie auf **Weiter** klicken. Lassen Sie sie ausgeschaltet, erhalten Sie keine E-Mail, wenn sich der Status des Monitors ändert.
 
 ### Sich selbst einen Test senden
 

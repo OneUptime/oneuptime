@@ -114,8 +114,9 @@ The suite checks what jsdom cannot:
   syntax help and suggestions keep the search's focus, arrows, caret, Enter,
   Tab and Escape (#9909). It also has Ask AI's pickers in a card that rounds
   its corners, Code's repository picker in a request box that clips, and a
-  player's sessions menu (#9910). Each is checked at 1280 and 390 pixels,
-  with its keyboard;
+  player's sessions menu (#9910), and a list's filter by date, whose two
+  dates open a calendar each from inside it (#22133). Each is checked at
+  1280 and 390 pixels, with its keyboard;
 - what a keyboard and a screen reader meet on every page (`?section=a11y`,
   `KeyboardAndLandmarks.spec.ts`), at 1280 and 390 pixels, light and dark,
   and in Persian: the top bar, the trail and a side menu are three

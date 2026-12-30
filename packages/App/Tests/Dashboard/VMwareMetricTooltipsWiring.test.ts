@@ -1007,7 +1007,10 @@ describe("VMware list pages: column headers", () => {
     expect(code).toContain(
       "storageUsageColumns={{ usedDescription: VMWARE_METRIC_DESCRIPTIONS.datastoreListUsedCapacity, freeDescription: VMWARE_METRIC_DESCRIPTIONS.datastoreFree, }}",
     );
-    expect(code).toContain("showStatus={false}");
+    // A status only while vCenter reports a problem on one of them (#21623).
+    expect(code).toContain(
+      "showStatus={resources.some((resource: InfrastructureResource) => { return (resource.statusReasons || []).length > 0; })}",
+    );
     expect(code).toContain("showResourceMetrics={false}");
     expect(builtInDescriptions(code)).toEqual({});
   });

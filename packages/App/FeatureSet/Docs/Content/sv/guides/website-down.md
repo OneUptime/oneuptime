@@ -46,7 +46,7 @@ Under **Vem ska få veta?** beror det du ser på projektet:
 
 - Om projektet ännu inte har någon jourpolicy eller jourregel finns du redan i **Vem som larmas**. Klicka på **Lägg till teammedlemmar** för att lägga till personer som redan finns i projektet, och klicka sedan på **Spara och fortsätt**. Då skapas **Standardjourpolicy**, som larmar dem vid varje ny incident och varje nytt larm i projektet. Varje person larmas som deras **Så når man mig** säger: länken öppnar ditt i en ny flik.
 - Om projektet har en jourpolicy eller jourregel avgör projektets egna regler vem som larmas: klicka på **Fortsätt**.
-- As a member, who may not set up paging, you own the monitor. **Monitor status changed** email starts off by default: if it is off for you, the step says so and offers to turn it on there before you click **Continue**; if you keep it off, you are not emailed when the monitor changes status.
+- Är du medlem får du inte konfigurera larmning, men monitorn är din. E-postmeddelandet **Övervakningsstatus ändrad** är avstängt som standard: är det avstängt för dig säger steget det och låter dig slå på det direkt där, innan du klickar på **Fortsätt**; låter du det vara avstängt får du ingen e-post när monitorns status ändras.
 
 ### Skicka ett test till dig själv
 

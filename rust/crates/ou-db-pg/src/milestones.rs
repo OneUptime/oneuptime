@@ -176,7 +176,7 @@ impl ActivationMilestone {
 pub fn is_notification_delivered_status(status: &str) -> bool {
     matches!(
         status,
-        "Sent" | "Acknowledged" | "Passed On" | "Not Answered"
+        "Sent" | "Acknowledged" | "Passed On" | "Not Answered" | "Sent in Summary"
     )
 }
 
@@ -748,10 +748,16 @@ mod tests {
 
     #[test]
     fn notification_delivered_status_matches_node() {
-        for ok in ["Sent", "Acknowledged", "Passed On", "Not Answered"] {
+        for ok in [
+            "Sent",
+            "Acknowledged",
+            "Passed On",
+            "Not Answered",
+            "Sent in Summary",
+        ] {
             assert!(is_notification_delivered_status(ok), "{ok}");
         }
-        for not_ok in ["Sending", "Error", "Skipped", ""] {
+        for not_ok in ["Sending", "Held", "Error", "Skipped", ""] {
             assert!(!is_notification_delivered_status(not_ok), "{not_ok}");
         }
     }

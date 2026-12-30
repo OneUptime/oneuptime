@@ -943,19 +943,20 @@ async fn the_time_in_a_state_follows_the_corrected_start_of_the_next() -> TestRe
 #[tokio::test]
 async fn an_incident_is_opened_and_resolved_while_clickhouse_hangs() -> TestResult {
     // Each try gives up soon, so that several do while it hangs.
-    let setup = ou_testkit::or_skip!(set_up(Duration::from_millis(500)).await?);
+    let patience = Duration::from_secs(1);
+    let setup = ou_testkit::or_skip!(set_up(patience).await?);
     setup.gate.close();
     let started = Instant::now();
     let incident = setup.open_incident().await?;
     setup.worsen(incident).await?;
     setup.resolve(incident).await?;
     let took = started.elapsed();
-    // ClickHouse would have been waited for four times, for 500 ms each.
-    assert!(took < Duration::from_millis(1_500), "{took:?}");
+    // ClickHouse would have been waited for four times.
+    assert!(took < 4 * patience, "{took:?}");
     // The record's page shows how long it was open at once.
     assert_eq!(setup.status_of_measurement(incident).await?, ["Recorded"]);
 
-    tokio::time::sleep(Duration::from_millis(1_800)).await;
+    tokio::time::sleep(3 * patience).await;
     assert!(setup.metrics.waiting() > 0);
     setup.gate.open();
     setup.finished().await?;

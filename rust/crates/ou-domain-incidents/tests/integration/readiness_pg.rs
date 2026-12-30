@@ -1248,6 +1248,14 @@ async fn what_a_removal_costs_is_what_readiness_says_after_it() -> TestResult {
             project
                 .not_delivered(user, "userSmsId", number, OUT_OF_REACH)
                 .await?;
+            // Those after them were held, and one SMS told of all three. That it did not arrive
+            // either is said on each, and makes no difference.
+            let held = format!(
+                "SMS held, as this person had reached the project's limit (3 in 5 min). Its summary was not delivered. {OUT_OF_REACH}"
+            );
+            project
+                .not_delivered(user, "userSmsId", number, &held)
+                .await?;
             (address, ("SMS", number))
         };
         let (removed, last, after, without_the_last) = if loses_what_works {

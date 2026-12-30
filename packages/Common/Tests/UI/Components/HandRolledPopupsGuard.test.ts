@@ -91,12 +91,6 @@ export const STILL_DRAWN_IN_PLACE: Record<
       reason:
         "Find a name or an IP address's matches, under its box in the traffic page's filters, which no box clips: a field's popup (isFieldPopup) to move (#10162).",
     },
-  "packages/App/FeatureSet/Dashboard/src/Components/ResourceOwners/FilterChipStyles.ts":
-    {
-      count: 1,
-      reason:
-        "The owner filter chips' panels (FilterChipButton), opened from a list's filter row above its card, which nothing clips; shared by every owner chip, so moved with all of them (#10162).",
-    },
   "packages/App/FeatureSet/Dashboard/src/Components/SessionReplay/ReplayTabSwitcher.tsx":
     {
       count: 1,
@@ -588,14 +582,15 @@ describe("a popup is drawn on the tooltip layer", () => {
   });
 
   /*
-   * Moved onto the layer for #9909, #9910 and #9911: none may come back, and
-   * none may join the list.
+   * Moved onto the layer for #9909, #9910, #9911 and #22133: none may come
+   * back, and none may join the list.
    */
   test("the popups this rule was written for stay on the layer", () => {
     for (const file of [
       "packages/App/FeatureSet/Dashboard/src/Components/AIChat/PermissionModePicker.tsx",
       "packages/App/FeatureSet/Dashboard/src/Components/AIChat/ProviderPicker.tsx",
       "packages/App/FeatureSet/Dashboard/src/Components/Code/CodePicker.tsx",
+      "packages/App/FeatureSet/Dashboard/src/Components/ResourceOwners/FilterChipPopover.tsx",
       "packages/App/FeatureSet/Dashboard/src/Components/SessionReplay/ReplayUserSessionsMenu.tsx",
       "packages/App/FeatureSet/Dashboard/src/Components/SessionReplay/ReplayControls.tsx",
       "packages/App/FeatureSet/Dashboard/src/Components/SessionReplay/SessionReplaySearchBar.tsx",

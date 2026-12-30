@@ -2,6 +2,7 @@
 //! updates, timing telemetry, and workspace channel auto-invites.
 
 use super::first_tries::FirstTries;
+use super::held::{hold, limited, Held};
 use super::on_its_way::OnItsWay;
 use super::test_page_facts::TestPageFacts;
 use super::unusable::UnusableLine;
@@ -36,6 +37,7 @@ use ou_notifications::custom_channel::{
     CustomChannelReference, CustomChannelTestInput,
 };
 use ou_notifications::email_templates::{EmailEnvelope, SafeHtml};
+use ou_notifications::held_messages::HELD;
 use ou_notifications::installation_brand;
 use ou_notifications::messaging_push::PushDeliveryLevel;
 use ou_notifications::push_receipts::{ExpoPushReceiptQueue, PendingExpoPushReceipt};
@@ -59,6 +61,7 @@ use ou_workers::user_notifications::{
     ChannelDispatcher, NotificationAbout, WorkspaceDirectMessageBlocks,
 };
 use serde_json::json;
+use sqlx::PgConnection;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -135,7 +138,7 @@ impl NotificationToSend {
 }
 
 /// A notification, or the line for a method that cannot be used, as the log first has it.
-struct FirstLine {
+pub(super) struct FirstLine {
     id: Uuid,
     rule_id: Option<Uuid>,
     channel: DispatchChannel,
@@ -145,17 +148,27 @@ struct FirstLine {
 }
 
 impl FirstLine {
-    fn of_notification(sent: &NotificationToSend) -> Self {
+    pub(super) fn of_notification(sent: &NotificationToSend) -> Self {
         let target = &sent.target;
+        let message = target
+            .channel
+            .sending_message(&target.destination, sent.repeat_number);
+        Self::of(sent, "Sending", message)
+    }
+
+    /// Of one that is held, which `line` says.
+    pub(super) fn of_held(sent: &NotificationToSend, line: &str) -> Self {
+        Self::of(sent, HELD, line.to_string())
+    }
+
+    fn of(sent: &NotificationToSend, status: &'static str, message: String) -> Self {
         Self {
             id: sent.id,
             rule_id: sent.rule_id,
-            channel: target.channel,
-            method_id: target.method_id,
-            status: "Sending",
-            message: target
-                .channel
-                .sending_message(&target.destination, sent.repeat_number),
+            channel: sent.target.channel,
+            method_id: sent.target.method_id,
+            status,
+            message,
         }
     }
 
@@ -168,6 +181,52 @@ impl FirstLine {
             status: "Error",
             message: line.method.line(),
         }
+    }
+
+    /// Writes it as one of the notifications of `page`.
+    pub(super) async fn write(
+        &self,
+        write: &mut PgConnection,
+        page: &LoadedPageRow,
+    ) -> Result<(), sqlx::Error> {
+        let method_col = self.channel.timeline_column();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"INSERT INTO "UserOnCallLogTimeline" (
+                   "_id", "projectId", "userId", "userNotificationLogId",
+                   "userNotificationRuleId", "onCallDutyPolicyId",
+                   "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyExecutionLogTimelineId",
+                   "onCallDutyPolicyEscalationRuleId", "userNotificationEventType",
+                   "triggeredByIncidentId", "triggeredByAlertId",
+                   "triggeredByIncidentEpisodeId", "triggeredByAlertEpisodeId",
+                   "status", "statusMessage", "{method_col}", "userBelongsToTeamId", "version",
+                   "createdByActorType", "createdAt", "updatedAt"
+               )
+               VALUES (
+                   $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
+                   $18, $15, $16, $17, 1, 'System', clock_timestamp(), clock_timestamp()
+               )"#
+        )))
+        .bind(self.id)
+        .bind(page.project_id)
+        .bind(page.user_id)
+        .bind(page.user_on_call_log_id)
+        .bind(self.rule_id)
+        .bind(page.policy_id)
+        .bind(page.execution_log_id)
+        .bind(page.execution_log_timeline_id)
+        .bind(page.escalation_rule_id)
+        .bind(fit(&page.event_type, 100))
+        .bind(page.incident_id)
+        .bind(page.alert_id)
+        .bind(page.incident_episode_id)
+        .bind(page.alert_episode_id)
+        .bind(fit(&self.message, 500))
+        .bind(self.method_id)
+        .bind(page.team_id)
+        .bind(self.status)
+        .execute(write)
+        .await?;
+        Ok(())
     }
 }
 
@@ -1095,65 +1154,45 @@ impl LiveNotificationDispatcher {
         })
     }
 
-    /// Writes the notifications of one rule as "Sending", and a line for each of its methods that
-    /// cannot be used (`not_sent`), all of them or none. The page notes with them that the rule
-    /// ran (`claim`), so no rule runs twice and none is lost by a failure or a server that stops
-    /// in between; `false`, and nothing is written, when it ran already.
+    /// Writes the notifications of one rule as "Sending", or as held where their person had as
+    /// many messages as the project allows, and a line for each of its methods that cannot be
+    /// used (`not_sent`), all of them or none. The page notes with them that the rule ran
+    /// (`claim`), so no rule runs twice and none is lost by a failure or a server that stops in
+    /// between. Those that are held; `None`, and nothing is written, when it ran already.
     pub(super) async fn write_notifications(
         &self,
         page: &LoadedPageRow,
         claim: &str,
         notifications: &[NotificationToSend],
         not_sent: &[UnusableLine],
-    ) -> Result<bool, sqlx::Error> {
+    ) -> Result<Option<Held>, sqlx::Error> {
+        let limit = self.limit_of(page, notifications).await;
         let mut tx = self.pool.begin().await?;
         let now = Utc::now();
         let log_id = page.user_on_call_log_id;
         if !atomic_claim_notification_rule(&mut *tx, log_id, claim, &now.to_rfc3339()).await? {
-            return Ok(false);
+            return Ok(None);
         }
-        let lines = notifications
+        let not_sent_lines = not_sent.iter().map(FirstLine::of_not_sent);
+        let (counted, others): (Vec<_>, Vec<_>) = notifications
             .iter()
+            .partition(|sent| limit.is_some() && limited(sent.target.channel).is_some());
+        for line in others
+            .into_iter()
             .map(FirstLine::of_notification)
-            .chain(not_sent.iter().map(FirstLine::of_not_sent));
-        for line in lines {
-            let method_col = line.channel.timeline_column();
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                r#"INSERT INTO "UserOnCallLogTimeline" (
-                       "_id", "projectId", "userId", "userNotificationLogId",
-                       "userNotificationRuleId", "onCallDutyPolicyId",
-                       "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyExecutionLogTimelineId",
-                       "onCallDutyPolicyEscalationRuleId", "userNotificationEventType",
-                       "triggeredByIncidentId", "triggeredByAlertId",
-                       "triggeredByIncidentEpisodeId", "triggeredByAlertEpisodeId",
-                       "status", "statusMessage", "{method_col}", "userBelongsToTeamId", "version",
-                       "createdByActorType", "createdAt", "updatedAt"
-                   )
-                   VALUES (
-                       $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-                       $18, $15, $16, $17, 1, 'System', clock_timestamp(), clock_timestamp()
-                   )"#
-            )))
-            .bind(line.id)
-            .bind(page.project_id)
-            .bind(page.user_id)
-            .bind(page.user_on_call_log_id)
-            .bind(line.rule_id)
-            .bind(page.policy_id)
-            .bind(page.execution_log_id)
-            .bind(page.execution_log_timeline_id)
-            .bind(page.escalation_rule_id)
-            .bind(fit(&page.event_type, 100))
-            .bind(page.incident_id)
-            .bind(page.alert_id)
-            .bind(page.incident_episode_id)
-            .bind(page.alert_episode_id)
-            .bind(fit(&line.message, 500))
-            .bind(line.method_id)
-            .bind(page.team_id)
-            .bind(line.status)
-            .execute(&mut *tx)
-            .await?;
+            .chain(not_sent_lines)
+        {
+            line.write(&mut tx, page).await?;
+        }
+        // These come last: until the end, no other page of the person counts its messages.
+        let held = match limit {
+            Some(limit) => hold(&mut tx, page, limit, &counted).await?,
+            None => Held::default(),
+        };
+        for sent in counted.into_iter().filter(|sent| !held.has(sent.id)) {
+            FirstLine::of_notification(sent)
+                .write(&mut tx, page)
+                .await?;
         }
         if let Err(error) = tx.commit().await {
             // The database may have stored them and its answer be lost: the page would count as
@@ -1177,7 +1216,8 @@ impl LiveNotificationDispatcher {
             }
             return Err(error);
         }
-        Ok(true)
+        held.announce().await;
+        Ok(Some(held))
     }
 
     /// Tells the feed of the notifications [`Self::write_notifications`] wrote, and sends them
@@ -1256,7 +1296,7 @@ impl LiveNotificationDispatcher {
             )
             .await;
         } else {
-            self.look_at_level_of(&of.page);
+            self.look_at_levels_of([&of.page]);
             if let Some(cache) = self.cache.as_deref().filter(|_| stored_in_cache) {
                 let _ = timing::take_page_start_of(cache, &timeline_id_str).await;
                 let _ = timing::take_due_time_of(cache, &timeline_id_str).await;
@@ -1425,14 +1465,14 @@ impl LiveNotificationDispatcher {
     }
 
     /// Runs a rule of `page` that came due after the page started, or its next repeat: writes
-    /// that it ran with its notifications, and sends them behind the job. `false` when it ran
-    /// already; after an error it did not run.
+    /// that it ran with its notifications, and sends them behind the job, but for those that are
+    /// held. `None` when it ran already; after an error it did not run.
     pub(crate) async fn run_later_rule(
         &self,
         page: &LoadedPageRow,
         rule: &LaterRule<'_>,
         message: &str,
-    ) -> Result<bool, sqlx::Error> {
+    ) -> Result<Option<Held>, sqlx::Error> {
         let eval_policy = self.rule_evaluation_policy().await?;
         let theirs = self
             .load_user_methods(page.project_id, page.user_id, eval_policy)
@@ -1467,16 +1507,16 @@ impl LiveNotificationDispatcher {
             })
             .collect();
         let to_send = self.page_to_send(page, message, false).await?;
-        if !self
+        let Some(held) = self
             .write_notifications(page, rule.claim, &notifications, &not_sent)
             .await?
-        {
-            return Ok(false);
-        }
-        self.send_behind(to_send, notifications).await;
+        else {
+            return Ok(None);
+        };
+        self.send_behind(to_send, held.without(notifications)).await;
         let not_sent: Vec<Uuid> = not_sent.iter().map(|line| line.id).collect();
         self.tell_feed_of(&not_sent).await;
-        Ok(true)
+        Ok(Some(held))
     }
 
     /// The person `page` reaches joins the channels of the record it pages for - an incident,

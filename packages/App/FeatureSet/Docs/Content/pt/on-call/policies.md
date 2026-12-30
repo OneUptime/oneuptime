@@ -111,13 +111,40 @@ Alguns acionamentos continuam depois da confirmação, até que alguém que eles
 
 Uma política iniciada à mão é aquela iniciada com **Executar política de plantão**, ou por um acionamento do Slack ou do Microsoft Teams que a cita. Ela aciona nível por nível como qualquer execução, com ligações e notificações push repetidas, e outra pessoa confirmar o incidente não a encerra: é assim que você aciona outra equipe para um incidente de que alguém já está cuidando. Quem ela acionou responde pela mensagem do acionamento, por uma ligação ou um SMS, ou confirmando o incidente pessoalmente; quando o incidente já está confirmado, a página dele oferece **Confirmar de novo**. **Escalonar** passa a política para o próximo nível. Em um incidente, alerta ou episódio resolvido, nada é iniciado, e você fica sabendo por quê: o painel desativa **Executar política de plantão** e mostra o motivo. Suas notificações dizem quem iniciou qual política e trazem a mensagem enviada com um acionamento pelo Slack ou pelo Microsoft Teams.
 
+## Limitar SMS e chamadas em uma tempestade de alertas
+
+Quando cai algo que muitos serviços compartilham, centenas de alertas podem acionar a mesma pessoa em poucos minutos, cada um com um SMS e uma chamada próprios. Um proprietário ou administrador do projeto pode dizer quantos bastam: abra **Plantão → Configurações → Limites de SMS e chamadas** e ative **Limitar os SMS e as chamadas a uma mesma pessoa**. Fica desativado até alguém ativar, e começa com estas configurações:
+
+| Configuração | Começa em | O que decide |
+| --- | --- | --- |
+| **SMS** | 10 | Quantos SMS os acionamentos do seu projeto enviam a uma pessoa dentro da janela de tempo, no máximo 100. |
+| **Chamadas telefônicas** | 5 | Quantas chamadas ela recebe, contadas à parte, no máximo 100. |
+| **Janela de tempo** | 5 minutos | Em quanto tempo eles são contados, no máximo 30 minutos. É também, mais ou menos, o máximo que um acionamento retido espera pelo seu resumo. |
+| **Gravidades que sempre passam** | A mais grave dos incidentes e a dos alertas | Os acionamentos dessas gravidades nunca são retidos, não importa quantos sejam. Um acionamento já retido sai por conta própria assim que o incidente ou alerta dele é elevado a uma delas. |
+
+Os SMS e as chamadas seguintes são retidos, e nenhum acionamento se perde:
+
+- **Um único resumo sai no lugar deles**, no mesmo canal, como "Mais 12 alertas nos últimos 5 minutos.", com um link para os **Registros de plantão** da pessoa no caso de um SMS. Depois disso, tudo volta ao normal. Quando tudo o que foi retido é sobre um único incidente ou alerta, sai o próprio acionamento dele, que pode ser confirmado como sempre.
+- **Todo o resto continua**: notificações push, e-mails e mensagens de chat saem na hora, o próximo nível é acionado quando a espera deste termina, e confirmar e escalonar funcionam como sempre.
+- **Ninguém é acordado por algo de que alguém já cuidou**: quando alguém confirmou ou resolveu todos os incidentes e alertas cujos acionamentos foram retidos, nenhum resumo sai. Caso contrário, ele conta todos, também os que se resolveram sozinhos.
+- **O resumo segue a pessoa**: vai para o número que ela tiver naquele momento, ou por e-mail se ela não tiver mais nenhum, e é tentado de novo quando não pôde ser enviado.
+
+Um acionamento retido aparece como **Retido**, e depois como **Enviado em um resumo**, nos **Registros de plantão** da pessoa e nos [logs de notificação](/docs/notifications/notification-logs), com quando o resumo dele sai ou saiu e quantos acionamentos ele reunia. Na **Linha do tempo de execução**, a linha da pessoa diz **SMS retido** ou **Chamada retida**.
+
+Acionamentos de teste, e os que alguém envia à mão, nunca são retidos. Quando o OneUptime não consegue saber quantas mensagens alguém recebeu, o acionamento sai. Novidades sobre os registros de que alguém é proprietário e mensagens para assinantes não contam e não são retidas.
+
+> [!TIP]
+> Um projeto novo tem duas gravidades de alerta, **Alto** e **Baixo**, então os alertas de gravidade Alto sempre passam. Se a maioria dos seus alertas tem essa gravidade, tire-a de **Gravidades que sempre passam**, para que uma tempestade deles também seja retida.
+
+Na API, essas configurações são os campos `limitOnCallSmsAndCalls`, `onCallSmsLimit`, `onCallPhoneCallLimit`, `onCallLimitMinutes` e `onCallLimitExemptSeverityIds` do projeto.
+
 ## Testar uma política
 
 **Testar esta política**, nas regras de escalonamento de uma política, aciona o primeiro nível como teste, sem nenhum incidente por trás: cada mensagem diz TEST, e nenhuma página de status, nenhum assinante e nenhum canal é avisado. Ative **Percorrer todos os níveis de escalonamento** para acionar cada nível por vez, com no máximo 2 minutos de intervalo, até que alguém confirme. Em **Gravidade**, escolha o que o teste representa: um incidente, um episódio de incidente, um alerta ou um episódio de alerta, em uma das suas gravidades. Ele chega a cada pessoa como diz o **Como me contatar** dela para isso. Antes de enviar qualquer coisa, a caixa de diálogo lista quem o teste aciona e como, e quanto custa no OneUptime Cloud.
 
 **Enviar chamada de teste** fica desativado enquanto o teste não alcançaria ninguém: cada pessoa que ele aciona optou por não receber essa gravidade, não tem nenhuma regra para ela nem nada a que recorrer, ou só tem métodos não verificados ou desativados no projeto. Uma linha abaixo da lista diz o porquê. Quando só um nível seguinte pode ser alcançado, a linha oferece **Percorrer todos os níveis de escalonamento** com um clique.
 
-Quem é acionado confirma o teste por qualquer uma das suas mensagens: o link de um e-mail, de um SMS ou de uma mensagem de chat, o 1 de uma ligação, ou a sua notificação push no app OneUptime On-Call, nas versões mais novas que a 1.6.0. Uma política pode ser testada uma vez a cada 5 minutos, e um projeto envia no máximo 20 testes por hora.
+Quem é acionado confirma o teste por qualquer uma das suas mensagens: o link de um e-mail, de um SMS ou de uma mensagem de chat, o 1 de uma ligação, ou a sua notificação push no app OneUptime On-Call, nas versões mais novas que a 1.6.0. Uma política pode ser testada uma vez a cada 5 minutos, e um projeto envia no máximo 20 testes por hora. Uma pessoa também envia no máximo 20 por hora, somando todos os seus projetos, e os SMS e as chamadas de teste que ela envia pelas configurações também contam.
 
 ### Fazer um simulado em um monitor
 
@@ -125,7 +152,7 @@ Quem é acionado confirma o teste por qualquer uma das suas mensagens: o link de
 
 Um simulado aciona o primeiro nível de cada política. Em **Mais campos**, ative **Percorrer todos os níveis de escalonamento** para acionar os níveis de cada política por vez, com no máximo 2 minutos de intervalo, até que alguém confirme: a caixa de diálogo lista então cada nível que cada política alcança e quanto o percurso custa no máximo. Quando ninguém nos primeiros níveis pode ser alcançado, mas um nível seguinte pode, a linha abaixo da lista oferece **Percorrer todos os níveis de escalonamento** com um clique.
 
-**Iniciar simulado** fica desativado enquanto uma dessas políticas for uma que você não pode testar, porque não pode editá-la, ou enquanto ninguém que elas acionam puder ser alcançado. Cada política de um simulado conta como um teste próprio: uma política testada nos últimos 5 minutos impede todo o simulado, e um simulado de três políticas ocupa três dos 20 testes por hora do projeto.
+**Iniciar simulado** fica desativado enquanto uma dessas políticas for uma que você não pode testar, porque não pode editá-la, ou enquanto ninguém que elas acionam puder ser alcançado. Cada política de um simulado conta como um teste próprio: uma política testada nos últimos 5 minutos impede todo o simulado, e um simulado de três políticas ocupa três dos 20 testes por hora do projeto, e três dos seus próprios 20.
 
 Depois que a caixa de diálogo é fechada, **Último simulado** no cartão diz qual falha o último simulado do monitor ensaiou, quando e por quem foi iniciado e quantos dos seus testes foram confirmados. **Mostrar detalhes** lista o teste de cada política: se foi confirmado, por quem, por qual meio e com que rapidez. Cada teste fica nos registros de execução da sua política, marcado como simulado do monitor. Os resultados de um simulado aparecem para quem pode ler o monitor e cada um desses registros de execução.
 

@@ -181,7 +181,7 @@ describe("the words", () => {
   test("are the ones every other place uses", () => {
     expect(PASS_ON_TEXT.button).toBe("Escalate");
     expect(PASS_ON_TEXT.notDoneTitle).toBe("Nothing to escalate");
-    expect(PASS_ON_TEXT.failed).toBe("Could not escalate. Please try again.");
+    expect(PASS_ON_TEXT.failedTitle).toBe("Could not escalate");
     // The status the server stores for an escalated page, and how it reads.
     expect(PASS_ON_TEXT.passedOnStatus).toBe("Passed On");
     expect(PASS_ON_TEXT.passedOnLabel).toBe("Escalated");
@@ -205,7 +205,7 @@ describe("the words", () => {
     const words: string[] = [
       PASS_ON_TEXT.button,
       PASS_ON_TEXT.notDoneTitle,
-      PASS_ON_TEXT.failed,
+      PASS_ON_TEXT.failedTitle,
       PASS_ON_TEXT.passedOnLabel,
       ...Object.values(PASS_ON_RECORD_TEXT).flatMap(
         (text: {

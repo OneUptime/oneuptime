@@ -1138,7 +1138,7 @@ const ReplayStageOverlays: FunctionComponent<ReplayStageOverlaysProps> = (
              * recorded size to the scale it is drawn at.
              */
             dir="ltr"
-            className="ml-1 max-sm:hidden shrink-0 items-center gap-1 rounded-md bg-white px-1.5 py-0.5 text-[11px] tabular-nums text-gray-500 ring-1 ring-inset ring-gray-200 sm:inline-flex"
+            className="ms-1 rtl:me-1 rtl:ms-0 max-sm:hidden shrink-0 items-center gap-1 rounded-md bg-white px-1.5 py-0.5 text-[11px] tabular-nums text-gray-500 ring-1 ring-inset ring-gray-200 sm:inline-flex"
             title={translator.translateText(
               "Recorded viewport and the scale it is drawn at",
             )}

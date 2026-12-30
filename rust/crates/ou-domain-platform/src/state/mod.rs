@@ -1412,8 +1412,16 @@ mod tests {
 
         let dbg = format!("{state:?}");
         assert!(dbg.contains("PlatformDomainState"));
+        // What the server's start-up report says of a state with these parts.
         let wiring = state.wiring();
-        assert_eq!(wiring.len(), 7);
+        for said in [
+            ("has_workflow_emitter", true),
+            ("has_realtime_emitter", true),
+            ("calendar_feeds_cached_in_valkey", false),
+            ("tells_whose_open_work_is_whose", false),
+        ] {
+            assert!(wiring.contains(&said), "{said:?} is not in {wiring:?}");
+        }
         assert!(state.workspace_messaging().is_some());
 
         // Product off checks + record table checks + clear

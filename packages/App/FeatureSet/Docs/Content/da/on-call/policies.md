@@ -111,13 +111,40 @@ Nogle tilkald fortsætter, efter den er bekræftet, indtil nogen, de har tilkald
 
 En politik, der er startet manuelt, er en, der er startet med **Udfør vagtpolitik** eller af et tilkald fra Slack eller Microsoft Teams, der nævner den. Den tilkalder niveau for niveau som enhver kørsel, med opkald og gentagne push-notifikationer, og at en anden bekræfter hændelsen, stopper den ikke: sådan tilkalder du endnu et team til en hændelse, som nogen allerede arbejder på. Den, den har tilkaldt, svarer fra sit tilkalds besked, et opkald eller en sms, eller ved selv at bekræfte hændelsen; når hændelsen er bekræftet, tilbyder hændelsens side vedkommende **Bekræft igen**. **Eskalér** sender den videre til næste niveau. På en hændelse, advarsel eller episode, der er løst, startes intet, og du får at vide hvorfor: dashboardet slår **Udfør vagtpolitik** fra og viser årsagen. Dens notifikationer siger, hvem der startede hvilken politik, og indeholder den besked, der blev sendt med et tilkald fra Slack eller Microsoft Teams.
 
+## Begræns sms'er og opkald i en storm af advarsler
+
+Når noget, som mange tjenester deler, går ned, kan hundredvis af advarsler tilkalde den samme person inden for få minutter, hver med sin egen sms og sit eget opkald. En projektejer eller projektadministrator kan sige, hvor mange der er nok: Gå til **Vagt → Indstillinger → Sms- og opkaldsgrænser**, og slå **Begræns sms'er og opkald til én person** til. Det er slået fra, indtil nogen gør det, og starter med disse indstillinger:
+
+| Indstilling | Starter på | Hvad den bestemmer |
+| --- | --- | --- |
+| **SMS** | 10 | Hvor mange sms'er projektets tilkald sender til én person inden for tidsvinduet, højst 100. |
+| **Telefonopkald** | 5 | Hvor mange opkald personen får, talt for sig, højst 100. |
+| **Tidsvindue** | 5 minutter | Inden for hvor lang tid de tælles, højst 30 minutter. Det er også omtrent det længste, et tilbageholdt tilkald venter på sin opsummering. |
+| **Alvorligheder, der altid kommer igennem** | Den mest alvorlige for hændelser og for advarsler | Tilkald med disse alvorligheder holdes aldrig tilbage, uanset hvor mange der er. Et tilkald, der allerede holdes tilbage, sendes for sig selv, når dets hændelse eller advarsel hæves til en af dem. |
+
+Yderligere sms'er og opkald holdes tilbage, og intet tilkald går tabt:
+
+- **Én opsummering sendes i stedet for dem**, på samme kanal, for eksempel "12 advarsler mere inden for de sidste 5 minutter.", med et link til personens **Vagtlogs** i en sms. Derefter tilkaldes der igen som normalt. Handler alt det tilbageholdte om én hændelse eller advarsel, sendes selve tilkaldet i stedet, og det kan bekræftes som ellers.
+- **Alt andet fortsætter**: Pushnotifikationer, e-mails og chatbeskeder sendes med det samme, det næste niveau tilkaldes, når ventetiden på dette udløber, og bekræftelse og eskalering virker som ellers.
+- **Ingen vækkes for det, nogen har taget sig af**: Har nogen bekræftet eller løst alle de hændelser og advarsler, hvis tilkald blev holdt tilbage, sendes der ingen opsummering. Ellers tæller den dem alle med, også dem, der løste sig selv.
+- **Opsummeringen følger personen**: Den sendes til det nummer, personen har på det tidspunkt, eller på e-mail, hvis der ikke er noget nummer tilbage, og den forsøges igen, hvis den ikke kunne sendes.
+
+Et tilbageholdt tilkald står som **Holdt tilbage** og senere som **Sendt i opsummering** i personens **Vagtlogs** og i [notifikationsloggene](/docs/notifications/notification-logs), med hvornår opsummeringen sendes eller blev sendt, og hvor mange tilkald den stod for. På kørslens **Tidslinje for udførelsen** står der **Sms holdt tilbage** eller **Opkald holdt tilbage** ved personen.
+
+Testtilkald og tilkald, som nogen sender i hånden, holdes aldrig tilbage. Kan OneUptime ikke afgøre, hvor mange beskeder nogen har fået, sendes tilkaldet. Nyt om det, folk ejer, og beskeder til abonnenter tæller ikke med og holdes ikke tilbage.
+
+> [!TIP]
+> Et nyt projekt har to alvorligheder for advarsler, **Høj** og **Lav**, så dets advarsler med Høj kommer altid igennem. Er de fleste af dine advarsler Høj, så fjern den fra **Alvorligheder, der altid kommer igennem**, så også en storm af dem holdes tilbage.
+
+I API'et er disse indstillinger projektets `limitOnCallSmsAndCalls`, `onCallSmsLimit`, `onCallPhoneCallLimit`, `onCallLimitMinutes` og `onCallLimitExemptSeverityIds`.
+
 ## Test en politik
 
 **Test denne politik**, i en politiks eskaleringsregler, kalder dens første niveau som en test, uden en hændelse bag: der står TEST i hver besked, og ingen statusside, abonnent eller kanal får besked. Slå **Gå gennem hvert eskaleringsniveau** til for at kalde hvert niveau efter tur, højst 2 minutter fra hinanden, indtil nogen kvitterer. Under **Alvorlighed** vælger du, hvad testen står for: en hændelse, en hændelsesepisode, en advarsel eller en advarselsepisode med en af dens alvorsgrader. Den når hver person, som deres **Sådan når man mig** siger for det. Før noget sendes, viser dialogen, hvem testen kalder og hvordan, og hvad den koster på OneUptime Cloud.
 
 **Send testkald** forbliver slået fra, så længe testen ikke ville nå nogen: alle, den kalder, har fravalgt alvorligheden, har ingen regel for den og intet at falde tilbage på, eller har kun metoder, der ikke er bekræftet eller er slået fra i projektet. En linje under listen siger hvorfor. Kan kun et senere niveau nås, tilbyder linjen **Gå gennem hvert eskaleringsniveau** med ét klik.
 
-Den, der kaldes, kvitterer for testen fra enhver af dens beskeder: linket i en e-mail, en sms eller en chatbesked, 1 i et opkald eller dens pushnotifikation i OneUptime On-Call-appen i versioner nyere end 1.6.0. En politik kan testes én gang hvert 5. minut, og et projekt sender højst 20 test i timen.
+Den, der kaldes, kvitterer for testen fra enhver af dens beskeder: linket i en e-mail, en sms eller en chatbesked, 1 i et opkald eller dens pushnotifikation i OneUptime On-Call-appen i versioner nyere end 1.6.0. En politik kan testes én gang hvert 5. minut, og et projekt sender højst 20 test i timen. Én person sender også højst 20 i timen, på tværs af alle sine projekter, og de test-sms'er og testopkald, personen sender fra indstillingerne, tæller også med.
 
 ### Hold en beredskabsøvelse for en monitor
 
@@ -125,7 +152,7 @@ Den, der kaldes, kvitterer for testen fra enhver af dens beskeder: linket i en e
 
 En øvelse kalder hver politiks første niveau. Under **Flere felter** kan du slå **Gå gennem hvert eskaleringsniveau** til for at kalde hver politiks niveauer efter tur, højst 2 minutter fra hinanden, indtil nogen kvitterer: dialogen viser så hvert niveau, hver politik når, og hvad gennemgangen højst koster. Når ingen på de første niveauer kan nås, men et senere niveau kan, tilbyder linjen under listen **Gå gennem hvert eskaleringsniveau** med ét klik.
 
-**Start beredskabsøvelse** forbliver slået fra, så længe en af de politikker er en, du ikke kan teste, fordi du ikke kan redigere den, eller så længe ingen, de kalder, kan nås. Hver politik i en øvelse tæller som sin egen test: en politik, der er testet inden for de sidste 5 minutter, stopper hele øvelsen, og en øvelse med tre politikker bruger tre af projektets 20 test i timen.
+**Start beredskabsøvelse** forbliver slået fra, så længe en af de politikker er en, du ikke kan teste, fordi du ikke kan redigere den, eller så længe ingen, de kalder, kan nås. Hver politik i en øvelse tæller som sin egen test: en politik, der er testet inden for de sidste 5 minutter, stopper hele øvelsen, og en øvelse med tre politikker bruger tre af projektets 20 test i timen og tre af dine egne 20.
 
 Når dialogen er lukket, siger **Seneste beredskabsøvelse** på kortet, hvilken fejl monitorens seneste øvelse øvede, hvornår og af hvem den blev startet, og hvor mange af dens test der blev kvitteret for. **Vis detaljer** viser hver politiks test: om der blev kvitteret for den, af hvem, hvordan og hvor hurtigt. Hver test bliver i sin politiks udførelseslogs, markeret som en beredskabsøvelse for monitoren. En øvelses resultater vises for den, der kan læse monitoren og hver af de udførelseslogs.
 

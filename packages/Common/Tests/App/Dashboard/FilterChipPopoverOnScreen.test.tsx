@@ -7,32 +7,28 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import {
-  act,
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-} from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import React, { ReactElement } from "react";
-import FilterChipDropdown from "../../../../App/FeatureSet/Dashboard/src/Components/ResourceOwners/FilterChipDropdown";
 import FilterChipDateRange from "../../../../App/FeatureSet/Dashboard/src/Components/ResourceOwners/FilterChipDateRange";
+import FilterChipDropdown from "../../../../App/FeatureSet/Dashboard/src/Components/ResourceOwners/FilterChipDropdown";
+import { FILTER_CHIP_POPOVER_SCREEN_MARGIN_PX } from "../../../../App/FeatureSet/Dashboard/src/Components/ResourceOwners/FilterChipPopover";
 import FilterChipValueInput from "../../../../App/FeatureSet/Dashboard/src/Components/ResourceOwners/FilterChipValueInput";
 import IconProp from "../../../Types/Icon/IconProp";
+import { LAYERED_POPOVER_CLASS_NAME } from "../../../UI/Components/Tooltip/LayeredPopover";
 
 /*
  * AN OPEN CHIP'S POPOVER STAYS ON THE SCREEN.
  *
- * A popover hangs from its chip's left edge. On a 390px phone the second
+ * A popover hangs from its chip's start edge. On a 390px phone the second
  * chip of On-Call Schedules - Labels, beside Owner - starts 207px from the
  * screen's left, and its 288px popover ran past the screen's right edge:
  * the whole page scrolled sideways, the search box half off the screen.
- * Every kind of chip (a list, a date, a typed value) now moves its popover
- * left until it keeps the page's 16px margin - when it opens, when its size
- * changes (the Dashboard writes its Tailwind CSS in the page as classes
- * appear, so a popover's width can land after it opens) and when the window
- * does. jsdom lays nothing out, so the boxes are given here; the
- * OwnerFilters offline suite measures them in a browser.
+ * Every kind of chip (a list, a date, a typed value) draws its popover on
+ * the page's body, against the window (FilterChipPopover, LayeredPopover),
+ * slid along until it keeps the page's 16px margin. The layer's own suite
+ * covers the rest of its placing: above the chip where there is no room
+ * under it, and again as it grows. jsdom lays nothing out, so the boxes are
+ * given here; the OwnerFilters offline suite measures them in a browser.
  */
 
 jest.mock("react-i18next", () => {
@@ -47,115 +43,118 @@ jest.mock("react-i18next", () => {
   };
 });
 
-const PHONE: number = 390;
+const PHONE_WIDTH: number = 390;
+const PHONE_HEIGHT: number = 844;
+const POPOVER_WIDTH: number = 288;
+const POPOVER_HEIGHT: number = 300;
+const CHIP_WIDTH: number = 100;
+const CHIP_TOP: number = 300;
+const CHIP_HEIGHT: number = 26;
 
-// Where the chip sits, and how wide its popover is drawn.
+// Where the chip starts, from the screen's left.
 let chipLeft: number = 207;
-let popoverWidth: number = 288;
-let screenWidth: number = PHONE;
 
-type ResizeCallback = () => void;
+let restore: Array<() => void> = [];
 
-let resizeCallbacks: Array<ResizeCallback> = [];
-let observed: Array<Element> = [];
-let disconnects: number = 0;
+function define(
+  target: HTMLElement,
+  property: string,
+  descriptor: PropertyDescriptor,
+): void {
+  const original: PropertyDescriptor | undefined =
+    Object.getOwnPropertyDescriptor(target, property);
 
-class FakeResizeObserver {
-  private callback: ResizeCallback;
+  Object.defineProperty(target, property, {
+    configurable: true,
+    ...descriptor,
+  });
 
-  public constructor(callback: ResizeCallback) {
-    this.callback = callback;
-    resizeCallbacks.push(callback);
-  }
-
-  public observe(element: Element): void {
-    observed.push(element);
-  }
-
-  public disconnect(): void {
-    disconnects++;
-    resizeCallbacks = resizeCallbacks.filter(
-      (callback: ResizeCallback): boolean => {
-        return callback !== this.callback;
-      },
-    );
-  }
-
-  public unobserve(): void {}
+  restore.push((): void => {
+    if (original) {
+      Object.defineProperty(target, property, original);
+    } else {
+      Reflect.deleteProperty(target, property);
+    }
+  });
 }
 
-const realGetBoundingClientRect: () => DOMRect =
-  HTMLElement.prototype.getBoundingClientRect;
+// The popover, or the layer's element around it, which is as large.
+function isPopover(element: HTMLElement): boolean {
+  return (
+    element.classList.contains(LAYERED_POPOVER_CLASS_NAME) ||
+    element.getAttribute("role") === "dialog"
+  );
+}
 
-// jsdom's own offsetWidth (always 0), put back after each test.
-const realOffsetWidth: PropertyDescriptor | undefined =
-  Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth");
-
-beforeEach(() => {
+beforeEach((): void => {
   chipLeft = 207;
-  popoverWidth = 288;
-  screenWidth = PHONE;
-  resizeCallbacks = [];
-  observed = [];
-  disconnects = 0;
 
-  (window as unknown as { ResizeObserver: unknown }).ResizeObserver =
-    FakeResizeObserver;
-
-  Object.defineProperty(document.documentElement, "clientWidth", {
-    configurable: true,
+  define(document.documentElement, "clientWidth", {
     get: (): number => {
-      return screenWidth;
+      return PHONE_WIDTH;
     },
   });
-
-  Object.defineProperty(HTMLElement.prototype, "offsetWidth", {
-    configurable: true,
+  define(document.documentElement, "clientHeight", {
+    get: (): number => {
+      return PHONE_HEIGHT;
+    },
+  });
+  define(HTMLElement.prototype, "offsetWidth", {
     get: function (this: HTMLElement): number {
-      return this.getAttribute("role") === "dialog" ? popoverWidth : 0;
+      return isPopover(this) ? POPOVER_WIDTH : 0;
+    },
+  });
+  define(HTMLElement.prototype, "offsetHeight", {
+    get: function (this: HTMLElement): number {
+      return isPopover(this) ? POPOVER_HEIGHT : 0;
     },
   });
 
-  // The chip's place: the popover's parent.
-  HTMLElement.prototype.getBoundingClientRect = function (
-    this: HTMLElement,
-  ): DOMRect {
-    if (this.querySelector(":scope > [role='dialog']")) {
+  const realBox: () => DOMRect = HTMLElement.prototype.getBoundingClientRect;
+
+  define(HTMLElement.prototype, "getBoundingClientRect", {
+    writable: true,
+    value: function (this: HTMLElement): DOMRect {
+      // The chip's own button, which its popover hangs from.
+      if (!this.matches('[data-testid="filter-chip"] > [aria-haspopup]')) {
+        return realBox.call(this);
+      }
+
       return {
-        left: chipLeft,
-        right: chipLeft + 100,
-        top: 300,
-        bottom: 326,
-        width: 100,
-        height: 26,
         x: chipLeft,
-        y: 300,
+        y: CHIP_TOP,
+        left: chipLeft,
+        top: CHIP_TOP,
+        right: chipLeft + CHIP_WIDTH,
+        bottom: CHIP_TOP + CHIP_HEIGHT,
+        width: CHIP_WIDTH,
+        height: CHIP_HEIGHT,
         toJSON: (): string => {
           return "";
         },
       } as DOMRect;
-    }
-
-    return realGetBoundingClientRect.call(this);
-  };
+    },
+  });
 });
 
-afterEach(() => {
+afterEach((): void => {
   cleanup();
-  HTMLElement.prototype.getBoundingClientRect = realGetBoundingClientRect;
-  if (realOffsetWidth) {
-    Object.defineProperty(
-      HTMLElement.prototype,
-      "offsetWidth",
-      realOffsetWidth,
-    );
+  document.documentElement.removeAttribute("dir");
+
+  for (const undo of restore.reverse()) {
+    undo();
   }
-  delete (document.documentElement as unknown as { clientWidth?: number })
-    .clientWidth;
-  delete (window as unknown as { ResizeObserver?: unknown }).ResizeObserver;
+
+  restore = [];
 });
 
-const CHIPS: Array<{ name: string; label: string; element: ReactElement }> = [
+interface Chip {
+  name: string;
+  label: string;
+  element: ReactElement;
+}
+
+const CHIPS: Array<Chip> = [
   {
     name: "a list chip (Labels)",
     label: "Labels",
@@ -197,175 +196,89 @@ const CHIPS: Array<{ name: string; label: string; element: ReactElement }> = [
   },
 ];
 
-const openChip: (label: string) => HTMLElement = (
-  label: string,
-): HTMLElement => {
-  fireEvent.click(
-    screen.getByRole("button", {
-      name: (accessibleName: string): boolean => {
-        return accessibleName.startsWith(label);
-      },
-    }),
-  );
-
-  return screen.getByRole("dialog");
+type PlacedLayer = HTMLElement & {
+  _tippy?: {
+    popperInstance?: {
+      state: { modifiersData: Record<string, { x: number; y: number }> };
+    };
+  };
 };
 
+// Draws the chip in a bar, opens it, and says where its popover starts.
+function openAt(chip: Chip): { left: number; top: number } {
+  render(<div data-testid="bar">{chip.element}</div>);
+  fireEvent.click(screen.getByRole("button", { name: chip.label }));
+
+  const popover: HTMLElement = screen.getByRole("dialog", { name: chip.label });
+  const layer: PlacedLayer = popover.parentElement as PlacedLayer;
+
+  // Over the page, where nothing around the bar cuts it off.
+  expect(screen.getByTestId("bar")).not.toContainElement(popover);
+  expect(layer.parentElement).toBe(document.body);
+
+  const corner: { x: number; y: number } | undefined =
+    layer._tippy?.popperInstance?.state.modifiersData["popperOffsets"];
+
+  expect(corner).toBeDefined();
+
+  return { left: corner!.x, top: corner!.y };
+}
+
 describe("an open chip's popover stays on the screen", () => {
+  test("the page's own margin, 16px", () => {
+    expect(FILTER_CHIP_POPOVER_SCREEN_MARGIN_PX).toBe(16);
+  });
+
   test.each(CHIPS)(
     "$name, right of the bar on a 390px phone, moves left to keep the 16px margin",
-    ({ label, element }: { label: string; element: ReactElement }) => {
-      render(element);
-
-      const popover: HTMLElement = openChip(label);
-
+    (chip: Chip) => {
       // 207 + 288 would end at 495: it ends at 374, 16px from the edge.
-      expect(popover.style.left).toBe("-121px");
+      expect(openAt(chip).left + POPOVER_WIDTH).toBe(PHONE_WIDTH - 16);
     },
   );
 
   test.each(CHIPS)(
-    "$name that fits stays under its chip",
-    ({ label, element }: { label: string; element: ReactElement }) => {
+    "$name that fits stays under its chip, 8px below it",
+    (chip: Chip) => {
       chipLeft = 70;
-      render(element);
 
-      expect(openChip(label).style.left).toBe("");
+      const { left, top }: { left: number; top: number } = openAt(chip);
+
+      expect(left).toBe(70);
+      expect(top).toBe(CHIP_TOP + CHIP_HEIGHT + 8);
     },
   );
-
-  test("a popover whose width lands after it opens is placed again as it grows", () => {
-    // The width class has no CSS yet: the popover is as narrow as its chip.
-    popoverWidth = 100;
-    render(CHIPS[0]!.element);
-
-    const popover: HTMLElement = openChip("Labels");
-
-    expect(popover.style.left).toBe("");
-    expect(observed).toContain(popover);
-
-    // The CSS lands and the popover is 288px wide.
-    popoverWidth = 288;
-    act(() => {
-      for (const callback of resizeCallbacks) {
-        callback();
-      }
-    });
-
-    expect(popover.style.left).toBe("-121px");
-  });
-
-  test("a window that grows lets the popover back under its chip", () => {
-    render(CHIPS[0]!.element);
-
-    const popover: HTMLElement = openChip("Labels");
-
-    expect(popover.style.left).toBe("-121px");
-
-    screenWidth = 1024;
-    act(() => {
-      window.dispatchEvent(new Event("resize"));
-    });
-
-    expect(popover.style.left).toBe("");
-  });
-
-  test("closed, it stops listening; opened again, it is placed afresh", () => {
-    render(CHIPS[0]!.element);
-
-    openChip("Labels");
-    // Click the chip again to close it.
-    openChipToggle("Labels");
-
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(disconnects).toBe(1);
-
-    chipLeft = 40;
-    const reopened: HTMLElement = openChip("Labels");
-
-    expect(reopened.style.left).toBe("");
-  });
-
-  test("without a ResizeObserver (an older browser) it is still placed when it opens", () => {
-    delete (window as unknown as { ResizeObserver?: unknown }).ResizeObserver;
-    render(CHIPS[0]!.element);
-
-    expect(openChip("Labels").style.left).toBe("-121px");
-  });
 });
 
 /*
  * On a page read right to left (Persian) a popover hangs from its chip's
  * right edge and opens towards the left. On a 390px phone App Platforms'
  * Cloud Account chip ends 280px from the screen's left, and its 288px
- * popover reached past the screen's left edge: the page scrolled
- * sideways. A `left` there is ignored beside the `right` the popover's
- * class sets, so it moves right by its own `right` (the UI review of
- * #6149).
+ * popover reached past the screen's left edge: the page scrolled sideways
+ * (the UI review of #6149).
  */
 describe("an open chip's popover on a page read right to left", () => {
-  const realGetComputedStyle: typeof window.getComputedStyle =
-    window.getComputedStyle;
-
-  beforeEach(() => {
-    // jsdom does not lay out a direction: the popover's is given here.
-    window.getComputedStyle = ((element: Element): CSSStyleDeclaration => {
-      const style: CSSStyleDeclaration = realGetComputedStyle(element);
-
-      if (element.getAttribute("role") !== "dialog") {
-        return style;
-      }
-
-      return new Proxy(style, {
-        get: (target: CSSStyleDeclaration, key: string | symbol): unknown => {
-          return key === "direction"
-            ? "rtl"
-            : (target as unknown as Record<string | symbol, unknown>)[key];
-        },
-      });
-    }) as typeof window.getComputedStyle;
-  });
-
-  afterEach(() => {
-    window.getComputedStyle = realGetComputedStyle;
+  beforeEach((): void => {
+    document.documentElement.setAttribute("dir", "rtl");
   });
 
   test.each(CHIPS)(
     "$name, ending 280px from the left on a 390px phone, moves right to keep the 16px margin",
-    ({ label, element }: { label: string; element: ReactElement }) => {
-      // The chip spans 180 to 280.
+    (chip: Chip) => {
+      // The chip spans 180 to 280: 280 - 288 would start at -8.
       chipLeft = 180;
-      render(element);
 
-      const popover: HTMLElement = openChip(label);
-
-      // 280 - 288 would start at -8: it starts at 16, 24px further right.
-      expect(popover.style.right).toBe("-24px");
-      expect(popover.style.left).toBe("");
+      expect(openAt(chip).left).toBe(16);
     },
   );
 
   test.each(CHIPS)(
-    "$name that fits stays under its chip",
-    ({ label, element }: { label: string; element: ReactElement }) => {
+    "$name that fits hangs from its chip's right edge",
+    (chip: Chip) => {
       // The chip spans 250 to 350: its popover starts at 62.
       chipLeft = 250;
-      render(element);
 
-      const popover: HTMLElement = openChip(label);
-
-      expect(popover.style.right).toBe("");
-      expect(popover.style.left).toBe("");
+      expect(openAt(chip).left).toBe(62);
     },
   );
 });
-
-function openChipToggle(label: string): void {
-  fireEvent.click(
-    screen.getByRole("button", {
-      name: (accessibleName: string): boolean => {
-        return accessibleName.startsWith(label);
-      },
-    }),
-  );
-}

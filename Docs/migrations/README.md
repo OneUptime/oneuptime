@@ -82,7 +82,7 @@ Always use online DDL on existing tables in a `non_transactional: true` `SqlMigr
 - Build indexes with `CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS ...`.
 - Drop indexes with `DROP INDEX CONCURRENTLY IF EXISTS ...`.
 - Add foreign keys with `ALTER TABLE ... ADD CONSTRAINT ... FOREIGN KEY (...) REFERENCES ... NOT VALID;`, followed by `ALTER TABLE ... VALIDATE CONSTRAINT ...;` (which takes `SHARE UPDATE EXCLUSIVE` and does not block reads or writes).
-- Tables newly created in the same migration are empty and may create their initial indexes and constraints directly.
+- Tables newly created in the same migration are empty: write their constraints into `CREATE TABLE`. Build any further index of theirs `CONCURRENTLY` too, as the check below does not know a new table from an old one. When the migration also changes a table that is in use, give those indexes a migration of their own, so that the rest runs in a transaction and keeps to `DATABASE_MIGRATION_LOCK_TIMEOUT_MS`.
 
 [`ou_db_pg::validate_online_ddl`](../../rust/crates/ou-db-pg/src/lib.rs) enforces these rules automatically before any migration runs.
 

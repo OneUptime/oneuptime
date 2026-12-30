@@ -244,6 +244,8 @@ const UserProjects: FunctionComponent = (): ReactElement => {
            * three teams of one project as three rows of the same project.
            */
           modelAPI={AdminUserProjectsModelAPI}
+          // Nobody created such a row: it is drawn from all of the memberships.
+          disableRecordCreator={true}
           singularName="Project"
           pluralName="Projects"
           id="user-projects-table"

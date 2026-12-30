@@ -14,6 +14,7 @@ import {
 } from "./UptimeDayEventTone";
 import MaintenanceWindow from "./MaintenanceWindow";
 import UptimeDaySummary, { StatusDuration } from "./UptimeDaySummary";
+import { formatReaderNumber } from "../../../Types/DateLanguage";
 import UptimeHistoryLabels, {
   DefaultUptimeHistoryLabels,
 } from "../../../Types/Monitor/UptimeHistoryLabels";
@@ -565,7 +566,7 @@ const UptimeBarTooltip: FunctionComponent<ComponentProps> = (
               }}
             >
               {DayUptimeGraphUtil.fillLabel(labels.moreMaintenance, {
-                total: String(maintenanceEvents.length - 3),
+                total: formatReaderNumber(maintenanceEvents.length - 3),
               })}
             </div>
           )}

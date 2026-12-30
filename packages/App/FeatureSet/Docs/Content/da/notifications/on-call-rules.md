@@ -27,6 +27,8 @@ flowchart TB
 
 De fleste beskeder kan bekræfte tilkaldet: e-mails, sms'er og beskeder i WhatsApp, Telegram, Slack, Microsoft Teams og Mattermost har et bekræftelseslink, og et opkald beder dig trykke 1. Kan du ikke tage et tilkald, kan du eskalere det fra de samme beskeder, og et opkald beder dig trykke 2: politikken tilkalder straks sit næste niveau, og du bliver ikke tilkaldt om det igen. Se [Eskalér et tilkald](/docs/on-call/escalation-rules#eskalér-et-tilkald). Hvert tilkald, du får, står under **Brugerindstillinger → Tilkaldelser og opkald → Vagtlogs**, hvor **Vis tidslinje** viser hver sendt besked, og hvad der blev af den, sådan som dens notifikationslog siger det: **Leveret** for en SMS, som operatøren har leveret, **Læst** for en WhatsApp-besked, du har åbnet, og **Ringer op**, mens et opkald stadig ringer.
 
+I en storm af advarsler kan dit projekt holde sms'er og opkald tilbage, når du har fået så mange, som det tillader, og sende dig én opsummering i stedet: se [Begræns sms'er og opkald i en storm af advarsler](/docs/on-call/policies#begræns-smser-og-opkald-i-en-storm-af-advarsler).
+
 ### Hvad et opkald siger
 
 Et opkald siger, hvem det er fra, hvad der er sket, hvor alvorligt det er, og hvilket nummer det har, derefter hvilken tast der gør hvad og til sidst titlen. Du kan trykke på en tast når som helst, også mens opkaldet stadig taler. Trykker du ikke på nogen, siger opkaldet detaljerne og tasterne én gang til, venter 10 sekunder og lægger på, og tilkaldet forbliver ubekræftet:

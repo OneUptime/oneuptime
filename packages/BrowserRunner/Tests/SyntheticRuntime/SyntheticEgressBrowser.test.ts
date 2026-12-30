@@ -573,12 +573,14 @@ describe.each(BROWSERS)(
         const result: SandboxExecutionResult = await check(`
           await page.goto("http://service-worker.localhost:" + args.site + "/sw-page");
           const registered = await page.evaluate(() => window.serviceWorkerReady);
-          await page.waitForFunction(async () =>
-            Boolean(await (await caches.open("egress")).match("/worker-result"))
-          );
-          const answer = await page.evaluate(async () =>
-            (await (await caches.open("egress")).match("/worker-result")).text()
-          );
+          const answer = await page.evaluate(async () => {
+            const cache = await caches.open("egress");
+            let result;
+            while (!(result = await cache.match("/worker-result"))) {
+              await new Promise((resolve) => setTimeout(resolve, 100));
+            }
+            return result.text();
+          });
           return { data: { registered, answer } };
         `);
 

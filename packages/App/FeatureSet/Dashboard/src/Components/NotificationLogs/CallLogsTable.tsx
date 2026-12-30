@@ -21,6 +21,11 @@ import User from "Common/Models/DatabaseModels/User";
 import { JSONObject } from "Common/Types/JSON";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 import NotificationLogStatusPill from "./NotificationLogStatusPill";
+import { getOnCallHeldSentence } from "../OnCallPolicy/ExecutionLogs/OnCallLogLineWords";
+import {
+  OnCallHeldLine,
+  readOnCallHeldLine,
+} from "Common/Types/OnCallDutyPolicy/OnCallHeldLine";
 import {
   getNotificationLogStatusFilterOptions,
   NotificationLogKind,
@@ -183,6 +188,10 @@ const CallLogsTable: FunctionComponent<CallLogsTableProps> = (
             title: "View Call Text",
             buttonStyleType: ButtonStyleType.NORMAL,
             icon: IconProp.List,
+            // One that was held has none: a summary told of it.
+            isVisible: (item: CallLog): boolean => {
+              return Object.keys(item["callData"] || {}).length > 0;
+            },
             onClick: async (item: CallLog, onCompleteAction: VoidFunction) => {
               const callData: JSONObject | undefined = item["callData"] as
                 | JSONObject
@@ -202,7 +211,15 @@ const CallLogsTable: FunctionComponent<CallLogsTableProps> = (
             buttonStyleType: ButtonStyleType.NORMAL,
             icon: IconProp.Error,
             onClick: async (item: CallLog, onCompleteAction: VoidFunction) => {
-              setModalText(item["statusMessage"] as string);
+              const held: OnCallHeldLine | null = readOnCallHeldLine(
+                item["statusMessage"] || "",
+              );
+
+              setModalText(
+                held
+                  ? getOnCallHeldSentence(translator, held)
+                  : (item["statusMessage"] as string),
+              );
               setModalTitle("Status Message");
               setShowModal(true);
               onCompleteAction();

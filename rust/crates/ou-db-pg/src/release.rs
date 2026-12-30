@@ -392,6 +392,13 @@ fn newest_migrations() -> Vec<SqlMigration> {
                 .to_string(),
             non_transactional: true,
         },
+        migration!(timestamp: 1_809_359_040_000, name: "LimitOnCallSmsAndCalls"),
+        SqlMigration {
+            timestamp: 1_809_359_041_000,
+            name: "FindHeldPages".to_string(),
+            sql: include_str!("../migrations/1809359041000-FindHeldPages.sql").to_string(),
+            non_transactional: true,
+        },
         SqlMigration {
             timestamp: 1_809_359_050_000,
             name: "LimitStatesToLabels".to_string(),

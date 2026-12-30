@@ -30,6 +30,9 @@
  *                         Escalate dialog: Level 2, Platform leads, got the
  *                         line a level skipped that way gets, and Level 3
  *                         paged Alex
+ *                         &run=held-messages is a policy's run in an alert
+ *                         storm: Alex's SMS is held for a summary, Sam's
+ *                         call was told of by one, and Jane's SMS went out
  * ?page=on-call-run       one run's own page (RunView): what triggered it,
  *                         which policy ran and how it stands, over its
  *                         timeline - of an incident with a very long title
@@ -64,6 +67,10 @@ import {
   ON_CALL_LEVEL_HAS_NO_RESPONDERS_TIMELINE_MESSAGE,
   ON_CALL_LEVEL_PAGED_NOBODY_TIMELINE_MESSAGE,
 } from "Common/Types/OnCallDutyPolicy/OnCallEmptyLevel";
+import {
+  getOnCallHeldLine,
+  OnCallHeldOutcome,
+} from "Common/Types/OnCallDutyPolicy/OnCallHeldLine";
 import {
   ON_CALL_LEVEL_SKIPPED_BY_ESCALATION_TIMELINE_MESSAGE,
   ON_CALL_PAGE_PASSED_ON_STATUS_MESSAGE,
@@ -276,9 +283,14 @@ function shownRun() {
   return shown;
 }
 
+// The twelve characters an id ends with, of a line's short one.
+function lastPartOfId(id) {
+  return String(id).padStart(12, "0");
+}
+
 function step(data) {
   const model = new OnCallDutyPolicyExecutionLogTimeline();
-  model._id = `71e10000-0000-4000-8000-00000000000${data.id}`;
+  model._id = `71e10000-0000-4000-8000-${lastPartOfId(data.id)}`;
   model.projectId = new ObjectID(ON_CALL_LOGS_PROJECT_ID);
 
   if (data.user) {
@@ -296,7 +308,7 @@ function step(data) {
   // An escalation rule of a policy's run, by name.
   if (data.ruleName) {
     const rule = new OnCallDutyPolicyEscalationRule();
-    rule._id = `e5ca0000-0000-4000-8000-00000000000${data.id}`;
+    rule._id = `e5ca0000-0000-4000-8000-${lastPartOfId(data.id)}`;
     rule.name = data.ruleName;
     rule.onCallDutyPolicyId = new ObjectID(NEXT_IN_ROTATION_POLICY_ID);
     model.onCallDutyPolicyEscalationRule = rule;
@@ -491,9 +503,55 @@ const SHOWN_RUN_TIMELINE = [
 ];
 
 /*
+ * A policy's run in an alert storm, in a project that limits how many SMS
+ * messages and calls one person gets (OnCallHeldLine): Alex had reached the
+ * limit, so their SMS waits for the summary; Sam's call was held too, and
+ * the summary told them of it; Jane was under the limit.
+ */
+const HELD_MESSAGES_TIMELINE = [
+  step({
+    id: 10,
+    ruleName: "Level 1",
+    user: ALEX,
+    channels: [OnCallPageChannel.Push, OnCallPageChannel.Email],
+    status: OnCallDutyExecutionLogTimelineStatus.NotificationSent,
+    statusMessage: getOnCallHeldLine({
+      channel: OnCallPageChannel.SMS,
+      limit: 10,
+      minutes: 5,
+      outcome: OnCallHeldOutcome.Waiting,
+      at: new Date(NOW + 2 * 60000),
+    }),
+  }),
+  step({
+    id: 11,
+    ruleName: "Level 1",
+    user: SAM,
+    channels: [OnCallPageChannel.Email, OnCallPageChannel.Call],
+    status: OnCallDutyExecutionLogTimelineStatus.NotificationSent,
+    statusMessage: getOnCallHeldLine({
+      channel: OnCallPageChannel.Call,
+      limit: 5,
+      minutes: 5,
+      outcome: OnCallHeldOutcome.SentInSummary,
+      at: new Date(NOW),
+      pages: 12,
+    }),
+  }),
+  step({
+    id: 12,
+    ruleName: "Level 1",
+    user: JANE,
+    channels: [OnCallPageChannel.Email, OnCallPageChannel.SMS],
+    status: OnCallDutyExecutionLogTimelineStatus.NotificationSent,
+    statusMessage: "Notification sent by email and SMS.",
+  }),
+];
+
+/*
  * The run the timeline is of: a direct page, &run=next-in-rotation,
- * &run=empty-levels or &run=escalated-past - or, on a run's own page, the
- * run it is about.
+ * &run=empty-levels, &run=escalated-past or &run=held-messages - or, on a
+ * run's own page, the run it is about.
  */
 function shownTimeline() {
   const params = new URLSearchParams(window.location.search);
@@ -513,6 +571,10 @@ function shownTimeline() {
 
   if (shown === "escalated-past") {
     return ESCALATED_PAST_TIMELINE;
+  }
+
+  if (shown === "held-messages") {
+    return HELD_MESSAGES_TIMELINE;
   }
 
   return TIMELINE;
