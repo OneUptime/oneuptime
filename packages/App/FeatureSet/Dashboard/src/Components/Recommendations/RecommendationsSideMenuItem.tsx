@@ -12,7 +12,6 @@ export interface ComponentProps {
   link: Link;
   resourceType: MonitorRecommendationResourceType;
   resourceId: ObjectID;
-  icon?: IconProp | undefined;
 }
 
 /*
@@ -64,7 +63,7 @@ const RecommendationsSideMenuItem: FunctionComponent<ComponentProps> = (
   return (
     <SideMenuItem
       link={props.link}
-      icon={props.icon || IconProp.Sparkles}
+      icon={IconProp.HandThumbUp}
       /*
        * Zero is rendered as no badge rather than as "0". A cleared count
        * should look cleared.

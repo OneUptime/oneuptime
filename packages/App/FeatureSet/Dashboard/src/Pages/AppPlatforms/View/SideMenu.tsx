@@ -273,7 +273,7 @@ const AppPlatformEnvironmentViewSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.List}
+          icon={IconProp.ClipboardDocumentList}
         />
         <SideMenuItem
           link={{

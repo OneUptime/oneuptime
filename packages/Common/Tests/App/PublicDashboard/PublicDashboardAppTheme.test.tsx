@@ -33,27 +33,44 @@ jest.mock("axios", () => {
 });
 
 // The pages themselves are not under test: stand-ins, as the metadata suite has.
+function mockPage(text: string): {
+  __esModule: boolean;
+  default: () => React.ReactElement;
+} {
+  const ReactInMock: typeof import("react") = jest.requireActual(
+    "react",
+  ) as typeof import("react");
+
+  return {
+    __esModule: true,
+    default: (): React.ReactElement => {
+      return ReactInMock.createElement("div", null, text);
+    },
+  };
+}
+
 jest.mock(
-  "../../../../App/FeatureSet/PublicDashboard/src/Pages/AllPages",
+  "../../../../App/FeatureSet/PublicDashboard/src/Pages/DashboardView/DashboardViewPage",
   () => {
-    const ReactInMock: typeof import("react") = jest.requireActual(
-      "react",
-    ) as typeof import("react");
-
-    const page: (text: string) => () => React.ReactElement = (
-      text: string,
-    ): (() => React.ReactElement) => {
-      return (): React.ReactElement => {
-        return ReactInMock.createElement("div", null, text);
-      };
-    };
-
-    return {
-      DashboardViewPage: page("The dashboard itself"),
-      MasterPassword: page("The password prompt"),
-      NotFoundPage: page("Dashboard Not Found"),
-      ForbiddenPage: page("Access Denied"),
-    };
+    return mockPage("The dashboard itself");
+  },
+);
+jest.mock(
+  "../../../../App/FeatureSet/PublicDashboard/src/Pages/MasterPassword/MasterPassword",
+  () => {
+    return mockPage("The password prompt");
+  },
+);
+jest.mock(
+  "../../../../App/FeatureSet/PublicDashboard/src/Pages/NotFound/NotFound",
+  () => {
+    return mockPage("Dashboard Not Found");
+  },
+);
+jest.mock(
+  "../../../../App/FeatureSet/PublicDashboard/src/Pages/Forbidden/Forbidden",
+  () => {
+    return mockPage("Access Denied");
   },
 );
 

@@ -68,7 +68,7 @@ const OpenStackSideMenu: FunctionComponent = (): ReactElement => {
               RouteMap[PageMap.OPENSTACK_SETTINGS_RULES_AUDIT_LOGS] as Route,
             ),
           },
-          icon: IconProp.List,
+          icon: IconProp.ClipboardDocumentList,
         },
       ],
     },

@@ -77,6 +77,8 @@ grype sbom:app-14.0.102-linux-amd64.cdx.json
 
 安全性修正會隨新版本發布。OneUptime 在 [GitHub](https://github.com/OneUptime/oneuptime/security/advisories) 上發布安全性公告，[更新檢查](/docs/self-hosted/update-checks)會在某則公告影響你執行的版本時通知你的主管理員。
 
+掃描 `oneuptime/browser-runner` 映像時，也可能列出較新的 Firefox 或 Chromium 已修復的漏洞。[合成監測器](/docs/monitor/synthetic-monitor)在這些瀏覽器中執行，而瀏覽器隨 Playwright 提供：只有 Playwright 帶有較新的瀏覽器之後，OneUptime 才能提供它，這往往是在 Mozilla 或 Google 發布數週之後，屆時 OneUptime 會在下一個版本中提供。這些瀏覽器只開啟你自己的合成監測器造訪的內容。在 Kubernetes 上，沒有合成監測器的探測器可以不用這個映像：在你的 Helm values 中將 `probes.<name>.browserRunner.enabled` 設為 `false`。
+
 ## 帶進隔離網路後檢查離線套件
 
 `air-gap.sh push` 在推送任何內容之前，都會依據離線套件的 `SHA256SUMS` 檢查其中的每個檔案，因此傳輸途中被變更的檔案會被發現。若要手動檢查：

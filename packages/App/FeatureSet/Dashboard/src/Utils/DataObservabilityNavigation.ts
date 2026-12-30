@@ -150,7 +150,7 @@ export const DATA_OBSERVABILITY_MENU: Array<DataObservabilityMenuSection> = [
       {
         page: PageMap.DATA_OBSERVABILITY_SETTINGS_OWNER_RULES,
         title: "Owner Rules",
-        icon: IconProp.Team,
+        icon: IconProp.User,
         activePages: [
           PageMap.DATA_OBSERVABILITY_SETTINGS_PIPELINE_OWNER_RULE_VIEW,
         ],

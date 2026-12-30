@@ -920,7 +920,7 @@ const RECORD_ELEMENTS: Array<RecordElement> = [
   },
   {
     element: "RunnerElement",
-    icon: IconProp.Terminal,
+    icon: IconProp.Server,
     draw: (data: {
       id?: string | undefined;
       name: string;

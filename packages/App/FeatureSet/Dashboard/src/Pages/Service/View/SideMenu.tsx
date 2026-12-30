@@ -148,7 +148,6 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
           }}
           resourceType={MonitorRecommendationResourceType.Service}
           resourceId={props.modelId}
-          icon={IconProp.Sparkles}
         />
 
         {/*
@@ -311,7 +310,7 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.Code}
+          icon={IconProp.Map}
         />
       </SideMenuSection>
 
@@ -436,7 +435,7 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.List}
+          icon={IconProp.ClipboardDocumentList}
         />
         <SideMenuItem
           link={{

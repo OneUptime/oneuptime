@@ -1320,7 +1320,7 @@ const CloudAccountMonitorRecommendations: FunctionComponent<ComponentProps> = (
       return (
         <EmptyState
           id="cloud-account-recommendations-none"
-          icon={IconProp.Sparkles}
+          icon={IconProp.HandThumbUp}
           title="No recommendations for this account's resources yet"
           description="The list below says why for each resource. You can still create monitors by hand."
         />
