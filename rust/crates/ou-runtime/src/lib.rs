@@ -54,7 +54,7 @@ use parking_lot::{Mutex, RwLock};
 use printing::Printer;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-pub use start::{choose_tls_cryptography, start_program};
+pub use start::{choose_tls_cryptography, help_or_version, start_program};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
