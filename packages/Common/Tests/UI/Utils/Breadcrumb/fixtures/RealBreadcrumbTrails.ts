@@ -753,7 +753,7 @@ const realBreadcrumbTrails: Array<BreadcrumbTrailFixture> = [
   {
     getter: "getExceptionsBreadcrumbs",
     pagePattern: "/dashboard/:projectId/exceptions/:id",
-    titles: ["Project", "Exceptions", "Exception", "Overview"],
+    titles: ["Project", "Exceptions", "Exception"],
   },
   {
     getter: "getExceptionsBreadcrumbs",
