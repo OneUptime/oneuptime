@@ -9163,7 +9163,7 @@
   "Choose the watchlist each filter reads.": "Velg overvåkingslisten hvert filter leser.",
   "Choose up to 1,000 labels. Their names appear in the toolbar and on shared dashboards. Bind this variable in a Monitor List widget’s Label Variable setting.": "Velg opptil 1 000 etiketter. Navnene vises i verktøylinjen og på delte dashbord. Bind denne variabelen i innstillingen Etikettvariabel i en Monitorliste-widget.",
   "Choose up to {{count}} labels.": "Velg opptil {{count}} etiketter.",
-  "Choose up to {{count}} labels._one": "Choose up to {{count}} label.",
+  "Choose up to {{count}} labels._one": "Velg opptil {{count}} etikett.",
   "Choose updates": "Velg oppdateringer",
   "Choose what AI may fix on its own": "Velg hva AI kan rette på egen hånd",
   "Choose what Data Security may read": "Velg hva Datasikkerhet kan lese",

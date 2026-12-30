@@ -9163,7 +9163,7 @@
   "Choose the watchlist each filter reads.": "Wählen Sie die Beobachtungsliste, die jeder Filter liest.",
   "Choose up to 1,000 labels. Their names appear in the toolbar and on shared dashboards. Bind this variable in a Monitor List widget’s Label Variable setting.": "Wählen Sie bis zu 1.000 Beschriftungen. Ihre Namen erscheinen in der Symbolleiste und auf geteilten Dashboards. Binden Sie diese Variable in der Einstellung „Beschriftungsvariable“ eines Monitorlisten-Widgets.",
   "Choose up to {{count}} labels.": "Wählen Sie bis zu {{count}} Beschriftungen.",
-  "Choose up to {{count}} labels._one": "Choose up to {{count}} label.",
+  "Choose up to {{count}} labels._one": "Wählen Sie bis zu {{count}} Beschriftung.",
   "Choose updates": "Aktualisierungen auswählen",
   "Choose what AI may fix on its own": "Festlegen, was die KI selbst beheben darf",
   "Choose what Data Security may read": "Auswählen, was Datensicherheit lesen darf",

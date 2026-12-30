@@ -9163,7 +9163,7 @@
   "Choose the watchlist each filter reads.": "हर फ़िल्टर जो वॉचलिस्ट पढ़ता है, उसे चुनें।",
   "Choose up to 1,000 labels. Their names appear in the toolbar and on shared dashboards. Bind this variable in a Monitor List widget’s Label Variable setting.": "1,000 तक लेबल चुनें। उनके नाम टूलबार और शेयर किए गए डैशबोर्ड पर दिखते हैं। इस वेरिएबल को मॉनिटर सूची विजेट की लेबल वेरिएबल सेटिंग में जोड़ें।",
   "Choose up to {{count}} labels.": "{{count}} तक लेबल चुनें।",
-  "Choose up to {{count}} labels._one": "Choose up to {{count}} label.",
+  "Choose up to {{count}} labels._one": "{{count}} तक लेबल चुनें।",
   "Choose updates": "अपडेट चुनें",
   "Choose what AI may fix on its own": "चुनें कि AI अपने-आप क्या ठीक कर सकता है",
   "Choose what Data Security may read": "चुनें कि डेटा सुरक्षा क्या पढ़ सकती है",

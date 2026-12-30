@@ -9163,7 +9163,7 @@
   "Choose the watchlist each filter reads.": "Escolha a lista de observação que cada filtro lê.",
   "Choose up to 1,000 labels. Their names appear in the toolbar and on shared dashboards. Bind this variable in a Monitor List widget’s Label Variable setting.": "Escolha até 1.000 rótulos. Os nomes aparecem na barra de ferramentas e nos painéis compartilhados. Vincule esta variável na configuração Variável de rótulo de um widget Lista de monitores.",
   "Choose up to {{count}} labels.": "Escolha até {{count}} rótulos.",
-  "Choose up to {{count}} labels._one": "Choose up to {{count}} label.",
+  "Choose up to {{count}} labels._one": "Escolha até {{count}} rótulo.",
   "Choose updates": "Escolher atualizações",
   "Choose what AI may fix on its own": "Escolha o que a IA pode corrigir por conta própria",
   "Choose what Data Security may read": "Escolha o que a Segurança de dados pode ler",

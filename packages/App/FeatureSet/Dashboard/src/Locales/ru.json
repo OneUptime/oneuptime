@@ -9163,7 +9163,7 @@
   "Choose the watchlist each filter reads.": "Выберите список отслеживания для каждого фильтра.",
   "Choose up to 1,000 labels. Their names appear in the toolbar and on shared dashboards. Bind this variable in a Monitor List widget’s Label Variable setting.": "Выберите до 1000 меток. Их названия показываются на панели инструментов и на общих панелях. Привяжите эту переменную в параметре «Переменная метки» виджета «Список мониторов».",
   "Choose up to {{count}} labels.": "Выберите до {{count}} меток.",
-  "Choose up to {{count}} labels._one": "Choose up to {{count}} label.",
+  "Choose up to {{count}} labels._one": "Выберите до {{count}} метки.",
   "Choose updates": "Выбрать обновления",
   "Choose what AI may fix on its own": "Выбрать, что ИИ может исправлять сам",
   "Choose what Data Security may read": "Выберите, что может читать «Безопасность данных»",
