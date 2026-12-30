@@ -8,7 +8,7 @@
 use chrono::Utc;
 use ou_app::data_migration_domain::AppDomainDataMigrationRunner;
 use ou_app::datastores::Datastores;
-use ou_crypto::{decrypt_with_rotation, encrypt};
+use ou_crypto::{decrypt_strict, encrypt};
 use ou_setup::migrations_17x::DomainDataMigrationRunner;
 use serde_json::{json, Value};
 use sqlx::Row;
@@ -166,7 +166,8 @@ async fn move_google_secops_connections_and_runs_transforms_legacy_records() -> 
     assert!(!migrated.try_get::<bool, _>("alertingOnly")?);
     assert_eq!(migrated.try_get::<i32, _>("pollIntervalInMinutes")?, 10);
     let secrets_ct: String = migrated.try_get("secrets")?;
-    let decrypted = decrypt_with_rotation(&secrets_ct, CURR_SECRET, None)?;
+    let decrypted =
+        decrypt_strict(&secrets_ct, CURR_SECRET).ok_or("not encrypted with this secret")?;
     assert!(decrypted.contains("a@g.iam"), "{decrypted}");
     let lpr: Value = migrated.try_get("lastPollResult")?;
     assert_eq!(lpr["overlapFloor"], json!("2026-03-01T12:00:00.000Z"));

@@ -149,7 +149,9 @@ impl Project {
 fn token_of(connection: &Value) -> TestResult<Value> {
     let kept = connection["authToken"].as_str().unwrap_or_default();
     let secret = PlatformConfig::default().encryption_secret;
-    let opened: Value = serde_json::from_str(&ou_crypto::decrypt(kept, &secret)?)?;
+    let opened: Value = serde_json::from_str(
+        &ou_crypto::decrypt_strict(kept, &secret).ok_or("not encrypted with this secret")?,
+    )?;
     Ok(opened["accessToken"].clone())
 }
 

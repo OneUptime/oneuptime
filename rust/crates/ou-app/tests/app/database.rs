@@ -608,7 +608,8 @@ async fn a_status_a_check_changes_reaches_workflows_as_a_persons_change_does() -
         .fetch_all(pool)
         .await?;
         let read = |(name, values): (String, String)| -> TestResult<(String, Value)> {
-            let values = ou_crypto::decrypt(&values, secret)?;
+            let values = ou_crypto::decrypt_strict(&values, secret)
+                .ok_or("not encrypted with this secret")?;
             Ok((name, serde_json::from_str(&values)?))
         };
         runs.into_iter().map(read).collect::<TestResult<Vec<_>>>()
