@@ -62,6 +62,9 @@ import {
  *
  * And a row with no name read "Unnamed", a VMware host in no cluster
  * "Standalone", in English on every board. Each is the reader's word now.
+ * So are the statuses seven lists draw in a row; and three lists' CPU and
+ * memory, a host's containers and a Swarm service's replicas are in the
+ * reader's figures (#22102).
  *
  * Each list widget is rendered here for real, over the Dashboard's
  * shipped locales.
@@ -934,6 +937,35 @@ describe("a row with no name, in the reader's language", () => {
     },
   );
 
+  /*
+   * A public dashboard's visitor picks their language above the open board:
+   * what a list draws in its rows follows at once, not at the next refresh.
+   */
+  test.each(
+    NAMING_WIDGETS.map(
+      (listWidget: ListWidgetCase): [string, ListWidgetCase] => {
+        return [listWidget.type, listWidget];
+      },
+    ),
+  )(
+    "%s: it follows a language picked while the board is open",
+    async (_type: string, listWidget: ListWidgetCase) => {
+      rowsAre([modelRow(""), modelRow(NAME)], ["", NAME]);
+
+      const { container } = await drawList(listWidget, NAME);
+      const reads: number = listMock.mock.calls.length;
+
+      expect(cellsHolding(container, "Unnamed")).toHaveLength(1);
+
+      await inLanguage("de");
+
+      expect(cellsHolding(container, "Unbenannt")).toHaveLength(1);
+      expect(cellsHolding(container, "Unnamed")).toHaveLength(0);
+      // Its rows are drawn again, not read again.
+      expect(listMock.mock.calls).toHaveLength(reads);
+    },
+  );
+
   test("a German board says Unbenannt", async () => {
     rowsAre([modelRow(""), modelRow(NAME)], ["", NAME]);
     await inLanguage("de");
@@ -973,6 +1005,259 @@ describe("a VMware host in no cluster, in the reader's language", () => {
 
       if (language !== "en") {
         expect(cellsHolding(container, "Standalone")).toHaveLength(0);
+      }
+    },
+  );
+});
+
+/*
+ * A row's status was English on every board, while the same list's honeycomb
+ * said it in the reader's language; and its CPU and memory had an English
+ * decimal point (#22102).
+ */
+describe("a row's status and its percentages, in the reader's language", () => {
+  interface RowCase {
+    type: DashboardComponentType;
+    // What the server says of the row.
+    row: JSONObject;
+    // Its status, in English.
+    status: string;
+    drawsPercentages?: boolean;
+  }
+
+  const ROW_CASES: Array<RowCase> = [
+    {
+      type: DashboardComponentType.CephOsdList,
+      row: { isUp: null, isIn: null },
+      status: "Unknown",
+    },
+    {
+      type: DashboardComponentType.DockerSwarmNodeList,
+      row: { state: "ready", isReady: true },
+      status: "Ready",
+      drawsPercentages: true,
+    },
+    {
+      type: DashboardComponentType.DockerSwarmServiceList,
+      row: { isReady: true },
+      status: "Converged",
+    },
+    {
+      type: DashboardComponentType.KubernetesPodList,
+      row: { phase: "Pending" },
+      status: "Pending",
+    },
+    {
+      type: DashboardComponentType.KubernetesNodeList,
+      row: { isReady: false },
+      status: "Not Ready",
+    },
+    {
+      type: DashboardComponentType.ProxmoxNodeList,
+      row: { isUp: null },
+      status: "Unknown",
+      drawsPercentages: true,
+    },
+    {
+      type: DashboardComponentType.VMwareVirtualMachineList,
+      row: { isPoweredOn: true },
+      status: "Powered on",
+      drawsPercentages: true,
+    },
+  ];
+
+  const casesOf: () => Array<[string, RowCase]> = (): Array<
+    [string, RowCase]
+  > => {
+    return ROW_CASES.map((rowCase: RowCase): [string, RowCase] => {
+      return [rowCase.type, rowCase];
+    });
+  };
+
+  const listOf: (rowCase: RowCase) => ListWidgetCase = (
+    rowCase: RowCase,
+  ): ListWidgetCase => {
+    return LIST_WIDGETS.find((listWidget: ListWidgetCase): boolean => {
+      return listWidget.type === rowCase.type;
+    })!;
+  };
+
+  const rowIs: (rowCase: RowCase) => void = (rowCase: RowCase): void => {
+    rowsAre(
+      [
+        modelRow(NAME, {
+          latestCpuPercent: 71.5,
+          latestMemoryPercent: 8,
+          ...rowCase.row,
+        }),
+      ],
+      [NAME],
+    );
+  };
+
+  // "71,5 %" in German, its no-break space, and Persian's own digits and sign.
+  const PERCENTAGES: Record<string, Array<string>> = {
+    en: ["71.5%", "8.0%"],
+    de: ["71,5\u00A0%", "8,0\u00A0%"],
+    fa: ["\u06F7\u06F1\u066B\u06F5\u066A", "\u06F8\u066B\u06F0\u066A"],
+  };
+
+  test.each(casesOf())(
+    "%s: the row's status is the reader's word",
+    async (_type: string, rowCase: RowCase) => {
+      rowIs(rowCase);
+
+      for (const language of DRAWN_LANGUAGES) {
+        await inLanguage(language);
+
+        const status: string = readDashboardLocale(language)[rowCase.status]!;
+        const { container } = await drawList(listOf(rowCase), NAME);
+
+        expect({
+          language,
+          cells: cellsHolding(container, status).length,
+        }).toEqual({ language, cells: 1 });
+
+        if (language !== "en") {
+          expect(status).not.toBe(rowCase.status);
+          expect(cellsHolding(container, rowCase.status)).toHaveLength(0);
+        }
+
+        cleanup();
+      }
+    },
+  );
+
+  test.each(
+    casesOf().filter(([, rowCase]: [string, RowCase]): boolean => {
+      return Boolean(rowCase.drawsPercentages);
+    }),
+  )(
+    "%s: its CPU and memory are in the reader's figures",
+    async (_type: string, rowCase: RowCase) => {
+      rowIs(rowCase);
+
+      for (const language of Object.keys(PERCENTAGES)) {
+        await inLanguage(language);
+
+        const { container } = await drawList(listOf(rowCase), NAME);
+
+        for (const percentage of PERCENTAGES[language]!) {
+          expect({
+            language,
+            percentage,
+            cells: cellsHolding(container, percentage).length,
+          }).toEqual({ language, percentage, cells: 1 });
+        }
+
+        cleanup();
+      }
+    },
+  );
+
+  test.each([
+    [DashboardComponentType.DockerHostList],
+    [DashboardComponentType.PodmanHostList],
+  ])(
+    "%s: a host's containers are counted in the reader's digits",
+    async (type: DashboardComponentType) => {
+      const hosts: ListWidgetCase = LIST_WIDGETS.find(
+        (listWidget: ListWidgetCase): boolean => {
+          return listWidget.type === type;
+        },
+      )!;
+
+      rowsAre(
+        [
+          modelRow(NAME, {
+            containersRunning: 12,
+            containersStopped: 3,
+            containersPaused: 1,
+          }),
+        ],
+        [NAME],
+      );
+
+      for (const [language, counts] of [
+        ["en", "12/3/1"],
+        ["de", "12/3/1"],
+        ["fa", "\u06F1\u06F2/\u06F3/\u06F1"],
+      ] as Array<[string, string]>) {
+        await inLanguage(language);
+
+        const { container } = await drawList(hosts, NAME);
+
+        expect({
+          language,
+          cells: Array.from(container.querySelectorAll("tbody td")).map(
+            (cell: Element): string => {
+              return cell.textContent || "";
+            },
+          ),
+        }).toEqual({ language, cells: expect.arrayContaining([counts]) });
+        cleanup();
+      }
+    },
+  );
+
+  test("a Swarm service's replicas are in the reader's digits", async () => {
+    const services: RowCase = ROW_CASES.find((rowCase: RowCase): boolean => {
+      return rowCase.type === DashboardComponentType.DockerSwarmServiceList;
+    })!;
+
+    for (const [language, replicas, running] of [
+      ["en", "2/3", "12"],
+      ["de", "2/3", "12"],
+      ["fa", "\u06F2/\u06F3", "\u06F1\u06F2"],
+    ] as Array<[string, string, string]>) {
+      await inLanguage(language);
+
+      for (const [counts, drawn] of [
+        [{ runningReplicas: 2, desiredReplicas: 3 }, replicas],
+        // A global service has no count to reach.
+        [{ runningReplicas: 12, desiredReplicas: null }, running],
+      ] as Array<[JSONObject, string]>) {
+        const isShortOfReplicas: boolean = counts["desiredReplicas"] !== null;
+
+        rowIs({ ...services, row: { ...services.row, ...counts } });
+
+        const { container } = await drawList(listOf(services), NAME);
+        const cells: Array<string> = Array.from(
+          container.querySelectorAll("tbody td"),
+        ).map((cell: Element): string => {
+          return cell.textContent || "";
+        });
+
+        // A service short of its replicas says so as its status too.
+        expect({
+          language,
+          cells: cells.filter((text: string): boolean => {
+            return text === drawn;
+          }).length,
+        }).toEqual({ language, cells: isShortOfReplicas ? 2 : 1 });
+        cleanup();
+      }
+    }
+  });
+
+  test.each(casesOf())(
+    "%s: the row follows a language picked while the board is open",
+    async (_type: string, rowCase: RowCase) => {
+      rowIs(rowCase);
+
+      const { container } = await drawList(listOf(rowCase), NAME);
+
+      expect(cellsHolding(container, rowCase.status)).toHaveLength(1);
+
+      await inLanguage("de");
+
+      expect(
+        cellsHolding(container, readDashboardLocale("de")[rowCase.status]!),
+      ).toHaveLength(1);
+      expect(cellsHolding(container, rowCase.status)).toHaveLength(0);
+
+      if (rowCase.drawsPercentages) {
+        expect(cellsHolding(container, PERCENTAGES["de"]![0]!)).toHaveLength(1);
       }
     },
   );

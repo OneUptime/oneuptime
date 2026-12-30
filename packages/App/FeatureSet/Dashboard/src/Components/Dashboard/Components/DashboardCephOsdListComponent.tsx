@@ -35,7 +35,7 @@ import {
 import { getCephOsdStorageUsage } from "../../../Pages/Ceph/Utils/CephPartFacts";
 import { toCephNumber } from "../../../Pages/Ceph/Utils/CephHealth";
 import useTranslator from "Common/UI/Utils/UseTranslator";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { translateText, Translator } from "Common/UI/Utils/TranslateTemplate";
 
 /*
  * `ceph_daemon` is the datapoint label every per-OSD series carries
@@ -246,7 +246,9 @@ function renderOsdRow(r: CephResource): ReactElement {
             className="inline-block w-2 h-2 rounded-full"
             style={{ backgroundColor: state.color }}
           ></span>
-          <span style={{ color: state.textColor }}>{state.text}</span>
+          <span style={{ color: state.textColor }}>
+            {translateText(state.text)}
+          </span>
         </span>
       </td>
       <td className="px-3 py-2">

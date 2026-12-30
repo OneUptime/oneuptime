@@ -30,6 +30,8 @@ import Query from "Common/Types/BaseDatabase/Query";
 import Includes from "Common/Types/BaseDatabase/Includes";
 import JSONFunctions from "Common/Types/JSONFunctions";
 import ProjectUtil from "Common/UI/Utils/Project";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import useTranslator from "Common/UI/Utils/UseTranslator";
 import { getUnnamedText } from "./DashboardWidgetFallbackWords";
 
 export interface ComponentProps extends DashboardBaseComponentProps {
@@ -48,6 +50,7 @@ const DashboardPodmanNetworkListComponentElement: FunctionComponent<
   const [networks, setNetworks] = useState<Array<PodmanResource>>([]);
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const translator: Translator = useTranslator();
   const widgetSort: DashboardListWidgetSort = useDashboardListWidgetSort(
     props,
     DashboardComponentType.PodmanNetworkList,
@@ -150,7 +153,7 @@ const DashboardPodmanNetworkListComponentElement: FunctionComponent<
   const honeycombTiles: Array<HoneycombTile> = networks.map(
     (n: PodmanResource): HoneycombTile => {
       const id: string = (n._id as string) || "";
-      const name: string = (n.name as string) || getUnnamedText();
+      const name: string = (n.name as string) || getUnnamedText(translator);
       const driverScope: string | undefined = n.state as string;
       const hostName: string | undefined = n.podmanHost?.name as string;
 
@@ -171,7 +174,7 @@ const DashboardPodmanNetworkListComponentElement: FunctionComponent<
 
   const rows: Array<ReactElement> = networks.map((n: PodmanResource) => {
     const id: string = (n._id as string) || "";
-    const name: string = (n.name as string) || getUnnamedText();
+    const name: string = (n.name as string) || getUnnamedText(translator);
     const driverScope: string | undefined = n.state as string;
     const hostName: string | undefined = n.podmanHost?.name as string;
 
