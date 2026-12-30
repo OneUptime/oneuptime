@@ -75,6 +75,9 @@ function filesLookingUp(key: string): Array<string> {
 const ON_CALL_SCHEDULE_FILES: RegExp =
   /^(?:Components\/(?:OnCall\w*|ToolImport|UsedBy)\/|Pages\/OnCallDuty\/|Utils\/Breadcrumbs\/OnCallDuty|packages\/Common\/(?:Models\/DatabaseModels\/OnCallDutyPolicy|Types\/OnCallDutyPolicy\/|UI\/Components\/PeoplePicker\/))/;
 
+// The word itself, and not a value's name, as in {{schedule}}.
+const SCHEDULE_IN_A_SENTENCE: RegExp = /(?<!\{\{)\bschedules?\b(?!\}\})/i;
+
 function readLocale(language: string): Record<string, string> {
   return JSON.parse(
     fs.readFileSync(path.join(LOCALES_DIR, `${language}.json`), "utf8"),
@@ -1149,7 +1152,7 @@ describe("one meaning per key", () => {
               ON_CALL_SCHEDULE_FILES.test(
                 entry.file.replace(`${SOURCE}/`, ""),
               ) &&
-              /(?<!\{\{)\bschedules?\b(?!\}\})/i.test(entry.text) &&
+              SCHEDULE_IN_A_SENTENCE.test(entry.text) &&
               !rule.except!.test(entry.text)
             );
           }).map((entry: ExtractedString): string => {
