@@ -5,17 +5,21 @@
 //! workflows that wait for a check to fail start by it. So that is worked out again as soon as an
 //! alert opens, moves to another state or monitor, is made private or public, or is deleted, and
 //! when the monitor itself is. Alerts that move along with others run no hook of their own: whoever
-//! moves them asks for it (`announce_moves`).
+//! moves them asks for it (`announce_moves`). An alert is open while its state stands above the
+//! resolved one in the project's list, so a state that takes another place there, or goes, does it
+//! too.
 //!
-//! Nothing here fails the write of an alert or a monitor.
+//! Nothing here fails the write of an alert, a monitor or a state.
 
 use super::{columns, id_of, IncidentsHookDeps};
 use async_trait::async_trait;
-use ou_db_pg::data_check_health::{checks_of_monitors, refresh_checks, refresh_checks_of_alerts};
+use ou_db_pg::data_check_health::{
+    checks_of_monitors, refresh_checks, refresh_checks_of_alert_states, refresh_checks_of_alerts,
+};
 use ou_db_pg::relation_id::is_present;
 use ou_db_pg::{
-    CarryForward, DbError, DeleteBy, HookContext, HookRegistryError, ModelHooks, OnDelete,
-    OnUpdate, PgHookRegistry, PgRow, UpdateBy,
+    CarryForward, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps, ModelHooks,
+    MovedRow, OnDelete, OnUpdate, PgHookRegistry, PgRow, UpdateBy,
 };
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -26,6 +30,9 @@ const OPEN_TO_EVERYBODY_KEYS: [&str; 3] = ["currentAlertStateId", "currentAlertS
 
 /// An alert's two names of its monitor, the ID column first.
 const MONITOR_KEYS: [&str; 2] = ["monitorId", "monitor"];
+
+/// What says of an alert state whether an alert in it is open.
+const STATE_KEYS: [&str; 2] = ["order", "isResolvedState"];
 
 /// Registers the hooks. Without a database of their own there is nothing for them to do.
 pub(super) fn register(
@@ -42,7 +49,7 @@ pub(super) fn register(
         };
         registry.register_additional(table, Arc::new(hooks))?;
     }
-    Ok(())
+    registry.register_additional("AlertState", Arc::new(ChecksFollowStates(pool.clone())))
 }
 
 /// The hook of alerts, and of the monitors that raise them.
@@ -140,6 +147,46 @@ impl ModelHooks for ChecksFollow {
         _deleted_ids: &[Uuid],
     ) -> Result<(), DbError> {
         self.follow(&mut on_delete.carry_forward).await;
+        Ok(())
+    }
+}
+
+/// The hook of alert states.
+struct ChecksFollowStates(PgPool);
+
+#[async_trait]
+impl ModelHooks for ChecksFollowStates {
+    async fn on_update_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        if is_present(&on_update.update_by.data, &STATE_KEYS) {
+            refresh_checks_of_alert_states(&self.0, updated_ids).await;
+        }
+        Ok(())
+    }
+
+    async fn on_move_in_list_success(
+        &self,
+        _ctx: HookContext<'_>,
+        row: &PgRow,
+        _changed_rows: &[MovedRow],
+        _props: &InteractionProps,
+    ) -> Result<(), DbError> {
+        let moved: Option<Uuid> = id_of(row, "_id").parse().ok();
+        refresh_checks_of_alert_states(&self.0, moved.as_slice()).await;
+        Ok(())
+    }
+
+    async fn on_delete_success(
+        &self,
+        _ctx: HookContext<'_>,
+        _on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        refresh_checks_of_alert_states(&self.0, deleted_ids).await;
         Ok(())
     }
 }
