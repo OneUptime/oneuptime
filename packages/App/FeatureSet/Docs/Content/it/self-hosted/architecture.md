@@ -192,6 +192,7 @@ Tutto il resto si collega all'esterno solo quando lo attivi, e ognuno ha una pag
 | Un provider di LLM, come OpenAI, Anthropic, Microsoft Foundry o un modello che esegui tu stesso | OneUptime AI | [Provider di LLM](/docs/ai/llm-provider) |
 | `oneuptime.com` | Attivare online una licenza Enterprise | [Edizione Enterprise](/docs/self-hosted/enterprise) |
 | Let's Encrypt | I certificati che OneUptime ordina da sé: per l'indirizzo della tua installazione con `PROVISION_SSL=true` (`ssl.provision` nel chart Helm) e per i domini propri delle pagine di stato | [Certificati delle pagine di stato](/docs/status-pages/branding-and-domains#certificati-ssl) |
+| L'emittente di un certificato, all'indirizzo che il certificato indica | Chiedere se ha revocato il certificato di un indirizzo `https` che uno dei tuoi monitor controlla | [Monitor certificato SSL](/docs/monitor/ssl-certificate-monitor) |
 | Aggiornamenti delle firme di ClamAV, da `database.clamav.net` | La scansione antimalware dei file inviati, quando attivi il ClamAV incluso in OneUptime | [Scansione antimalware](/docs/forms/sharing-and-security#scansione-antimalware) |
 | L'URL di heartbeat che imposti, come quello di un monitor di richieste in arrivo su OneUptime Cloud | Far sapere a qualcuno fuori da OneUptime quando OneUptime, i suoi database o i suoi worker si fermano | [Sorvegliare OneUptime dall'esterno](/docs/installation/docker-compose#sorvegliare-oneuptime-dallesterno) |
 

@@ -221,7 +221,15 @@ selfMonitoring:
   heartbeatSecret: YOUR_SECRET
 ```
 
-또는 직접 만든 Secret의 `heartbeatSecret` 키에 보관하고, 그 Secret의 이름을 `selfMonitoring.existingSecret.name`에 지정하세요. 시크릿이 없거나 잘못되면 그런 프로젝트는 `401`로 응답하고, **OneUptime 상태**에 그 사실이 표시됩니다.
+시크릿이 없거나 잘못되면 그런 프로젝트는 `401`로 응답하고, **OneUptime 상태**에 그 사실이 표시됩니다.
+
+URL에는 모니터의 키가 들어 있으므로, 차트는 시크릿과 마찬가지로 URL도 Secret에 보관하고 OneUptime의 파드는 둘 다 거기서 읽습니다. 대신 직접 만든 Secret을 쓰려면 그 안의 `heartbeatUrl` 키에 URL을, 시크릿이 있으면 `heartbeatSecret` 키에 시크릿을 넣으세요. 그런 다음 그 Secret의 이름만 지정하세요:
+
+```yaml title="values.yaml"
+selfMonitoring:
+  existingSecret:
+    name: oneuptime-heartbeat
+```
 
 `https://<host>/status/health`에도 HTTP 모니터를 걸어 두세요. **OneUptime 상태**에 고칠 것이 없으면 `200`을, 고칠 것이 있거나 OneUptime이 판단할 수 없으면 `503`을 응답합니다. 로그인이 필요 없으므로 `ok`, `degraded`, `unknown` 이상은 말하지 않습니다. `/status/database`, `/status/global-cache`, `/status/analytics-database`는 PostgreSQL, Valkey, ClickHouse가 응답하는 동안 `200`을 응답합니다.
 

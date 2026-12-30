@@ -192,6 +192,7 @@ Alt annet kobler seg bare utover når du slår det på, og hver har en side som 
 | En LLM-leverandør, som OpenAI, Anthropic, Microsoft Foundry eller en modell du kjører selv | OneUptime AI | [LLM-leverandører](/docs/ai/llm-provider) |
 | `oneuptime.com` | Aktivere en Enterprise-lisens på nett | [Enterprise Edition](/docs/self-hosted/enterprise) |
 | Let's Encrypt | Sertifikater OneUptime bestiller selv: for installasjonens adresse med `PROVISION_SSL=true` (`ssl.provision` i Helm-chartet), og for statussiders egne domener | [Statussidesertifikater](/docs/status-pages/branding-and-domains#ssl-sertifikater) |
+| Utstederen av et sertifikat, på adressen sertifikatet oppgir | Å spørre om den har tilbakekalt sertifikatet til en `https`-adresse som en av monitorene dine sjekker | [SSL-sertifikat-monitor](/docs/monitor/ssl-certificate-monitor) |
 | ClamAVs signaturoppdateringer, fra `database.clamav.net` | Skanning etter skadevare i filene folk sender, når du slår på ClamAV-en som følger med OneUptime | [Skanning etter skadevare](/docs/forms/sharing-and-security#skanning-etter-skadevare) |
 | Heartbeat-URL-en du angir, for eksempel den til en monitor for innkommende forespørsler på OneUptime Cloud | Å si fra til noen utenfor OneUptime når den, databasene dens eller workerne dens stopper | [Overvåk OneUptime utenfra](/docs/installation/docker-compose#overvåk-oneuptime-utenfra) |
 

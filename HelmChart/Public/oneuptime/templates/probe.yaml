@@ -282,6 +282,13 @@ spec:
             - name: PROBE_INTERNET_ACCESS_CHECK_ENABLED
               value: {{ $val.internetAccessCheckEnabled | squote }}
             {{- end }}
+            # Whether this probe asks a certificate's issuer whether it has
+            # revoked the certificate (#22198). Unset uses the probe's own
+            # default (true); false asks none, for a probe that reaches none.
+            {{- if kindIs "bool" $val.certificateRevocationCheckEnabled }}
+            - name: PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED
+              value: {{ $val.certificateRevocationCheckEnabled | squote }}
+            {{- end }}
             # Whether this probe sends its recent warnings, errors, connection
             # failures and startup settings with its check-ins (#12964, #13081).
             # Unset uses the probe's own default (true); false keeps them in its

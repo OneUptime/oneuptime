@@ -15,10 +15,14 @@
  * - what it may not do by design is no check that could not run: a healthy
  *   cluster reports nothing, and exits 0;
  * - no finding quotes what a container wrote, not even the message it left
- *   in its status: OneUptime Health is sent no log line.
+ *   in its status: OneUptime Health is sent no log line;
+ * - a run that can check nothing is something to fix, not a check that could
+ *   not run, which OneUptime Health only names (#22198).
  *
  * Each case renders the chart's Role (helm on PATH; CI has it) and runs the
- * whole script under it against a fake cluster (Tests/Ops/Utils/FakeKubectl.js).
+ * whole script under it against a fake cluster (Tests/Ops/Utils/FakeKubectl.js),
+ * from inside a pod, as the CronJob does: there kubectl has no context, only
+ * the pod's service account (#22198).
  */
 
 const fs = require("fs");
@@ -166,11 +170,15 @@ describeWithHelm(
       rules = chartRules();
     });
 
-    test("a healthy cluster: every check it makes runs, nothing is refused or skipped, and its report is the doctors' one shape", () => {
-      const cluster = healthyCluster();
-
+    // The cluster as the CronJob's pod sees it: with its Role, and no kubeconfig.
+    const fromItsPod = (cluster) => {
       cluster.rules = rules;
+      cluster.inPod = true;
+      return cluster;
+    };
 
+    test("a healthy cluster: every check it makes runs, nothing is refused or skipped, and its report is the doctors' one shape", () => {
+      const cluster = fromItsPod(healthyCluster());
       const result = runDiagnose(cluster, [
         "--scheduled",
         "--json",
@@ -189,10 +197,7 @@ describeWithHelm(
     });
 
     test("runs only its own checks: none in a pod, no log, no Secret, none of OneUptime's own", () => {
-      const cluster = healthyCluster();
-
-      cluster.rules = rules;
-
+      const cluster = fromItsPod(healthyCluster());
       const result = runDiagnose(cluster, ["--scheduled", ...AS_THE_CRONJOB]);
 
       expect(result.status).toBe(0);
@@ -213,10 +218,7 @@ describeWithHelm(
     });
 
     test("the same Role without --scheduled is named as refusing exec and logs: --scheduled is what leaves them out", () => {
-      const cluster = healthyCluster();
-
-      cluster.rules = rules;
-
+      const cluster = fromItsPod(healthyCluster());
       const result = runDiagnose(cluster, ["--json", ...AS_THE_CRONJOB]);
       const report = JSON.parse(result.stdout);
 
@@ -232,7 +234,7 @@ describeWithHelm(
     test("a container that keeps crashing is a finding to fix, without what it wrote: not its log, not the message it left", () => {
       const { cluster, app } = appCrashLooping();
 
-      cluster.rules = rules;
+      fromItsPod(cluster);
 
       const result = runDiagnose(cluster, [
         "--scheduled",
@@ -259,10 +261,131 @@ describeWithHelm(
       expect(result.calls).not.toContain(" logs ");
     });
 
+    /*
+     * #22198: OneUptime Health listed such a run as "Could not check: cluster",
+     * above a green "Nothing to fix or to look at", so nobody saw that the
+     * doctor saw nothing.
+     */
+    describe("a run that can check nothing", () => {
+      const WHAT_ITS_POD_NEEDS =
+        "The doctor's pod needs a way to the Kubernetes API server, which a NetworkPolicy or a service mesh may block, and the token of the ServiceAccount oneuptime-doctor with its Role and RoleBinding, which helm upgrade puts back.";
+      const NO_ANSWER =
+        "Unable to connect to the server: dial tcp 10.96.0.1:443: i/o timeout";
+      const LOCALHOST =
+        "The connection to the server localhost:8080 was refused - did you specify the right host or port?";
+      const UNAUTHORIZED =
+        "error: You must be logged in to the server (Unauthorized)";
+      const REFUSED =
+        'Error from server (Forbidden): pods is forbidden: User "system:serviceaccount:oneuptime:oneuptime-doctor" cannot list resource "pods" in API group "" in the namespace "oneuptime"';
+
+      test.each([
+        [
+          "the cluster does not answer the pod",
+          { unreachable: NO_ANSWER },
+          `The cluster cannot be reached (${NO_ANSWER}), so nothing could be checked`,
+        ],
+        [
+          "the pod is given no token, and kubectl asks localhost",
+          { unreachable: LOCALHOST },
+          `The cluster cannot be reached (${LOCALHOST}), so nothing could be checked`,
+        ],
+        [
+          "the cluster refuses its token",
+          { unreachable: UNAUTHORIZED },
+          `The cluster did not accept the doctor's credentials (${UNAUTHORIZED}), so nothing could be checked`,
+        ],
+        [
+          "its Role gives nothing any more",
+          { rules: [] },
+          "Kubernetes does not let the doctor list pods in namespace oneuptime, so nothing could be checked",
+        ],
+        [
+          "it may list the pods, and Kubernetes refuses the list",
+          {
+            failures: [
+              { match: "^-n oneuptime get pods? ", stderr: REFUSED, exit: 1 },
+            ],
+          },
+          `OneUptime's pods in namespace oneuptime could not be listed (${REFUSED}), so nothing was checked`,
+        ],
+      ])(
+        "is something to fix, with the reason and what its pod needs: %s",
+        (_label, state, title) => {
+          const cluster = Object.assign(fromItsPod(healthyCluster()), state);
+          const result = runDiagnose(cluster, [
+            "--scheduled",
+            "--json",
+            "--exit-zero",
+            ...AS_THE_CRONJOB,
+          ]);
+          const report = JSON.parse(result.stdout);
+
+          expect(result.status).toBe(0);
+          expect(reportProblemsOf(report)).toEqual([]);
+          expect(report.findings).toEqual([
+            {
+              id: "nothing-checked",
+              level: "fix",
+              source: "host",
+              component: null,
+              title,
+              fix: WHAT_ITS_POD_NEEDS,
+              details: [],
+            },
+          ]);
+          expect(report.skipped).toEqual([]);
+        },
+      );
+
+      test("on an image of your own without kubectl, says which value names it", () => {
+        const result = runDiagnose(
+          fromItsPod(healthyCluster()),
+          ["--scheduled", "--json", ...AS_THE_CRONJOB],
+          { kubectl: false },
+        );
+        const report = JSON.parse(result.stdout);
+
+        // Without --exit-zero, as any run that could not make its checks.
+        expect(result.status).toBe(2);
+        expect(report.findings).toEqual([
+          {
+            id: "nothing-checked",
+            level: "fix",
+            source: "host",
+            component: null,
+            title: "kubectl is not on PATH, so nothing could be checked",
+            fix: "The doctor runs on the Runner's image, which has kubectl. Add kubectl to the image your values put in its place (image.overrides.runner), or take that out of them.",
+            details: [],
+          },
+        ]);
+      });
+
+      test("without --scheduled is a check that could not run, as before: the person who ran it reads why", () => {
+        const cluster = fromItsPod(healthyCluster());
+
+        cluster.unreachable = NO_ANSWER;
+
+        const report = JSON.parse(
+          runDiagnose(cluster, ["--json", ...AS_THE_CRONJOB]).stdout,
+        );
+
+        expect(report.findings).toEqual([]);
+        expect(report.skipped).toEqual([
+          {
+            id: "cluster-unreachable",
+            source: "host",
+            component: "cluster",
+            title: `The cluster cannot be reached (${NO_ANSWER}), so nothing could be checked`,
+            fix: "Check that its address is right and reachable from here (a VPN, a bastion), and run this again.",
+          },
+        ]);
+      });
+    });
+
     test("--exit-zero, as the CronJob runs it, still says what it found", () => {
       const { cluster } = appCrashLooping();
 
-      cluster.rules = rules;
+      fromItsPod(cluster);
 
       const result = runDiagnose(cluster, [
         "--scheduled",

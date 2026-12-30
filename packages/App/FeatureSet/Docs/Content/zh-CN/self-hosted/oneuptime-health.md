@@ -1364,7 +1364,7 @@ OneUptime 从内部检查自身，因此看不到它自己反复重启的容器�
 
 ### 从主机或集群看到
 
-每个发现都会给出 doctor 发现的问题及其修复方法。运行 doctor 可以查看每个发现的完整内容：
+每个发现都会给出 doctor 发现的问题及其修复方法。如果 doctor 什么都没能检查，这本身就是一个发现，并附上原因和它所需的条件。运行 doctor 可以查看每个发现的完整内容：
 
 :::tabs
 @tab Docker Compose
@@ -1404,6 +1404,8 @@ npm run doctor -- --report
 kubectl get cronjob,jobs -l app.kubernetes.io/component=doctor
 kubectl logs job/<job>
 ```
+
+失败的 Job 会在日志中说明原因。在安装或升级 OneUptime 期间，如果某次运行发现它尚未就绪，就会正常结束而不报错，由下一次运行再次检查。Kubernetes 会在失败的 Job 结束一天后将其删除。
 
 要停止它，请在你的 Helm 值中把 `doctor.schedule.enabled` 设为 `false`，然后运行 `helm upgrade`。在最后一次报告 7 天之后，OneUptime 健康状况会停止等待它的报告。
 :::

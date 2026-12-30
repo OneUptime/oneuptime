@@ -1364,7 +1364,7 @@ OneUptime se vérifie de l'intérieur : il ne peut donc pas voir l'un de ses pro
 
 ### Vu depuis l'hôte ou le cluster
 
-Chaque constat donne ce que le doctor a trouvé, et sa correction. Exécutez le doctor pour voir chacun en entier :
+Chaque constat donne ce que le doctor a trouvé, et sa correction. Quand le doctor n'a rien pu vérifier, c'est cela le constat, avec la raison et ce qu'il lui faut. Exécutez le doctor pour voir chacun en entier :
 
 :::tabs
 @tab Docker Compose
@@ -1404,6 +1404,8 @@ Voyez les dernières exécutions du CronJob, et lisez le journal de l'une d'elle
 kubectl get cronjob,jobs -l app.kubernetes.io/component=doctor
 kubectl logs job/<job>
 ```
+
+Un Job en échec dit pourquoi dans son journal. Pendant l'installation ou la mise à niveau de OneUptime, une exécution qui ne le trouve pas encore prêt se termine sans erreur, et la suivante vérifie à nouveau. Kubernetes supprime un Job en échec un jour après sa fin.
 
 Pour l'arrêter, réglez `doctor.schedule.enabled` sur `false` dans vos valeurs Helm et exécutez `helm upgrade`. Santé OneUptime cesse d'attendre ses rapports 7 jours après le dernier.
 :::

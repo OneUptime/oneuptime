@@ -156,7 +156,7 @@ PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true
 ALLOW_PRIVATE_NETWORK_WEBHOOKS=true
 ```
 
-残る接続は、[それでも外部に接続するもの](#それでも外部に接続するもの) にあるものです。その設定も `config.env` にあります: MCP のサインインには `DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS=true`、ClamAV には `CLAMAV_PRIVATE_MIRROR`、`CLAMAV_DISABLE_FRESHCLAM=true`、または `CLAMAV_HOST` です。
+残る接続は、[それでも外部に接続するもの](#それでも外部に接続するもの) にあるものです。その設定も `config.env` にあります: MCP のサインインには `DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS=true`、証明書の失効チェックには `GLOBAL_PROBE_1_CERTIFICATE_REVOCATION_CHECK_ENABLED=false`、ClamAV には `CLAMAV_PRIVATE_MIRROR`、`CLAMAV_DISABLE_FRESHCLAM=true`、または `CLAMAV_HOST` です。
 
 ### バンドルからアップデートする
 
@@ -197,6 +197,7 @@ IMAGE_REGISTRY=registry.example.com
 | モバイルアプリのプッシュ | 誰かがこのサーバーで OneUptime のモバイルアプリにサインインしたとき: プッシュは `oneuptime.com` にある OneUptime のプッシュリレーか、自分のトークンを使った Expo を経由します。 | 代わりに、メール、Webhook、ネットワーク内のチャットサーバーで人を呼び出します。[プッシュ通知](/docs/self-hosted/push-notifications) を参照してください。エアギャップ環境で APNs/FCM を使わずにモバイルでアラートを受け取るには、Enterprise Edition の [カスタム通知チャネル](/docs/self-hosted/custom-notification-channels#mqtt-ブローカーのトランスポート) を使って、社内の MQTT ブローカーに直接パブリッシュすることもできます。MDM で管理する Android でアラートを受け取る場合は、監査可能で GMS を一切使わない、Kotlin だけで書かれた [Android MQTT On-Call Companion テンプレート](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion) と組み合わせてください。 |
 | DNS モニターの DNSSEC チェック | 独自の DNS サーバーを指定していない DNS モニターは、`8.8.8.8` に対して DNSSEC をチェックします。 | 各 DNS モニターに自分の DNS サーバーを指定します。 |
 | ドメインモニター | IANA を通じて見つけたレジストリの RDAP サーバーから、登録データを読み取ります。 | ドメインモニターは使いません。 |
+| 証明書の失効チェック | `https` アドレスのモニターでは、プローブが、証明書に記されたアドレスで、その証明書を失効させたかどうかを発行者に問い合わせます。 | エアギャップ内で応答する独自の認証局の証明書なら、オンのままにします。公開の認証局の証明書なら、`probes.one.certificateRevocationCheckEnabled: false` を設定します: そうしないと、プローブは到達できない発行者ごとに数秒待ちます。 |
 | MCP のサインイン | アドレスでメタデータを示す MCP クライアントについて、そのアドレスからメタデータを読み取ります。 | `mcpOAuth.disableClientIdMetadataDocuments: true` を設定します。 |
 | 証明書 | `ssl.provision` をオンにすると、インストールは自身のアドレス用の証明書を Let's Encrypt に注文します。証明書をアップロードしていない、ステータスページ独自のドメイン用にも注文します。 | 自身のアドレスは `ssl.certificate.existingSecret` から自分の証明書で提供し ([独自の証明書を使う](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate) を参照)、各ステータスページのドメイン用の証明書をアップロードします。 TLS 検証を無効にすることなく、OneUptime、ClickHouse の S3/Ceph/MinIO バックアップとコールドティアリング、および SIP Voice Gateway 全体で内部 PKI CA を信頼するには、Helm で `ssl.trustedCaBundle` または Docker Compose で `TRUSTED_CA_CERTIFICATES_FILE` を設定します。 |
 | マルウェアスキャン | `clamav.enabled` のとき、チャートの ClamAV は起動時に `database.clamav.net` からシグネチャをダウンロードし、最新の状態に保ちます。 | `clamav.privateMirror` に社内の CVD シグネチャミラーを指定する (社内 CA の HTTPS ミラーなら `ssl.trustedCaBundle` も設定します)、`clamav.existingSignaturesPvc` にシグネチャをあらかじめ入れて `clamav.disableFreshclam: true` を設定する、または自分で ClamAV デーモンを動かして `clamav.host` にそのアドレスを設定します。Docker Compose では、`CLAMAV_PRIVATE_MIRROR` または `CLAMAV_DISABLE_FRESHCLAM=true` を設定します。 |

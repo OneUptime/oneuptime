@@ -6,10 +6,12 @@
 # job - the app, and the worker when it runs on its own - and, unset, it is
 # empty, so no call is made:
 #
-#   - selfMonitoring.heartbeatUrl -> SELF_HEARTBEAT_URL
-#   - selfMonitoring.heartbeatSecret -> SELF_HEARTBEAT_SECRET (#16330), read
-#     from the Secret <release>-integrations, or from a Secret of the
-#     operator's (existingSecret): never a plain value in a pod spec
+#   - selfMonitoring.heartbeatUrl -> SELF_HEARTBEAT_URL, which holds the key of
+#     the monitor it calls (#22198)
+#   - selfMonitoring.heartbeatSecret -> SELF_HEARTBEAT_SECRET (#16330)
+#
+# Both are read from the Secret <release>-integrations, or from a Secret of the
+# operator's (existingSecret): never a plain value in a pod spec.
 suite: self-monitoring heartbeat
 release:
   name: oneuptime
@@ -28,23 +30,20 @@ tests:
             name: SELF_HEARTBEAT_URL
             value: ""
 
-  - it: hands the app the URL to call
+  - it: keeps the URL to call in the release's Secret, without the whitespace around it
+    templates:
+      - templates/integrations-secret.yaml
+    set:
+      selfMonitoring.heartbeatUrl: " https://oneuptime.com/heartbeat/abc123\n"
+    asserts:
+      - equal:
+          path: stringData
+          value:
+            SELF_HEARTBEAT_URL: https://oneuptime.com/heartbeat/abc123
+
+  - it: hands the URL to the app, and to the worker when it runs on its own, from the release's Secret
     templates:
       - templates/app.yaml
-    set:
-      selfMonitoring.heartbeatUrl: https://oneuptime.com/heartbeat/abc123
-    documentSelector:
-      path: kind
-      value: Deployment
-    asserts:
-      - contains:
-          path: spec.template.spec.containers[0].env
-          content:
-            name: SELF_HEARTBEAT_URL
-            value: https://oneuptime.com/heartbeat/abc123
-
-  - it: reaches the worker when it runs as a deployment of its own
-    templates:
       - templates/worker.yaml
     set:
       worker.enabled: true
@@ -52,12 +51,99 @@ tests:
     documentSelector:
       path: kind
       value: Deployment
+      matchMany: true
     asserts:
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: SELF_HEARTBEAT_URL
-            value: https://oneuptime.com/heartbeat/abc123
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: SELF_HEARTBEAT_URL
+          count: 1
+      # A new URL restarts them: they read it when they start.
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ONEUPTIME_INTEGRATIONS_REVISION
+          any: true
+
+  - it: reads the URL and the secret from a Secret of yours, under the keys you name, whatever the values say
+    templates:
+      - templates/app.yaml
+      - templates/worker.yaml
+    set:
+      worker.enabled: true
+      selfMonitoring.heartbeatUrl: https://ignored.example.com/for-the-secret
+      selfMonitoring.heartbeatSecret: ignored-for-the-secret
+      selfMonitoring.existingSecret.name: own-heartbeat
+      selfMonitoring.existingSecret.heartbeatUrlKey: address
+      selfMonitoring.existingSecret.heartbeatSecretKey: token
+    documentSelector:
+      path: kind
+      value: Deployment
+      matchMany: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SELF_HEARTBEAT_URL
+            valueFrom:
+              secretKeyRef:
+                name: own-heartbeat
+                key: address
+          count: 1
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SELF_HEARTBEAT_SECRET
+            valueFrom:
+              secretKeyRef:
+                name: own-heartbeat
+                key: token
+          count: 1
+
+  # Most monitors ask for no secret, so the pods start with a Secret that holds
+  # the URL alone. Without the URL they do not start: a heartbeat that is never
+  # sent would only be noticed by the monitor that waits for it.
+  - it: needs the URL of a Secret of yours when you name no key, and takes its secret if it holds one
+    templates:
+      - templates/app.yaml
+    set:
+      selfMonitoring.existingSecret.name: own-heartbeat
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SELF_HEARTBEAT_URL
+            valueFrom:
+              secretKeyRef:
+                name: own-heartbeat
+                key: heartbeatUrl
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SELF_HEARTBEAT_SECRET
+            valueFrom:
+              secretKeyRef:
+                name: own-heartbeat
+                key: heartbeatSecret
+                optional: true
+
+  - it: keeps no copy of what a Secret of yours holds
+    templates:
+      - templates/integrations-secret.yaml
+    set:
+      selfMonitoring.heartbeatUrl: https://ignored.example.com/for-the-secret
+      selfMonitoring.heartbeatSecret: ignored-for-the-secret
+      selfMonitoring.existingSecret.name: own-heartbeat
+    asserts:
+      - hasDocuments:
+          count: 0
 
   - it: sends no secret unless one is set
     templates:
@@ -112,53 +198,21 @@ tests:
             name: ONEUPTIME_INTEGRATIONS_REVISION
           any: true
 
-  - it: reads the secret from a Secret of yours, under the key you name
-    templates:
-      - templates/app.yaml
-    set:
-      selfMonitoring.heartbeatSecret: ignored-for-the-secret
-      selfMonitoring.existingSecret.name: own-heartbeat
-      selfMonitoring.existingSecret.heartbeatSecretKey: token
-    documentSelector:
-      path: kind
-      value: Deployment
-    asserts:
-      - contains:
-          path: spec.template.spec.containers[0].env
-          content:
-            name: SELF_HEARTBEAT_SECRET
-            valueFrom:
-              secretKeyRef:
-                name: own-heartbeat
-                key: token
-
-  - it: reads heartbeatSecret of a Secret of yours when you name no key
-    templates:
-      - templates/app.yaml
-    set:
-      selfMonitoring.existingSecret.name: own-heartbeat
-    documentSelector:
-      path: kind
-      value: Deployment
-    asserts:
-      - contains:
-          path: spec.template.spec.containers[0].env
-          content:
-            name: SELF_HEARTBEAT_SECRET
-            valueFrom:
-              secretKeyRef:
-                name: own-heartbeat
-                key: heartbeatSecret
-
-  - it: keeps the secret from the nginx gateway, which sends no heartbeat
+  - it: keeps the URL and the secret from the nginx gateway, which sends no heartbeat
     templates:
       - templates/nginx.yaml
     set:
+      selfMonitoring.heartbeatUrl: https://oneuptime.com/heartbeat/abc123
       selfMonitoring.heartbeatSecret: project-secret
     documentSelector:
       path: kind
       value: Deployment
     asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SELF_HEARTBEAT_URL
+          any: true
       - notContains:
           path: spec.template.spec.containers[0].env
           content:

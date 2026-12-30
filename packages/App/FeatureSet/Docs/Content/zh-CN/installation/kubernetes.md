@@ -221,7 +221,15 @@ selfMonitoring:
   heartbeatSecret: YOUR_SECRET
 ```
 
-也可以把它保存在您自己的 Secret 的 `heartbeatSecret` 键下，并在 `selfMonitoring.existingSecret.name` 中填写该 Secret 的名称。没有密钥或密钥错误时，这样的项目会响应 `401`，**OneUptime 健康状况** 会指出这一点。
+没有密钥或密钥错误时，这样的项目会响应 `401`，**OneUptime 健康状况** 会指出这一点。
+
+该 URL 中带有监视器的密钥，因此 chart 会像保存上面的密钥一样，把它保存在 Secret 中，OneUptime 的 Pod 从那里读取这两者。要改用您自己的 Secret，请把 URL 放在其中的 `heartbeatUrl` 键下；如果有密钥，就放在 `heartbeatSecret` 键下。然后只需填写该 Secret 的名称：
+
+```yaml title="values.yaml"
+selfMonitoring:
+  existingSecret:
+    name: oneuptime-heartbeat
+```
 
 另外，再把一个 HTTP 监视器指向 `https://<host>/status/health`。只要 **OneUptime 健康状况** 上没有需要修复的问题，它就返回 `200`；有需要修复的问题，或者 OneUptime 无法判断时，返回 `503`。它不需要登录，所以只会说 `ok`、`degraded` 或 `unknown`。只要 PostgreSQL、Valkey 和 ClickHouse 有响应，`/status/database`、`/status/global-cache` 和 `/status/analytics-database` 就返回 `200`。
 

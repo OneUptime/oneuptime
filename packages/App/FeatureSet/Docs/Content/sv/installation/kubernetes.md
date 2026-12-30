@@ -221,7 +221,15 @@ selfMonitoring:
   heartbeatSecret: YOUR_SECRET
 ```
 
-Eller behåll den under nyckeln `heartbeatSecret` i en egen Secret, och ange namnet på den Secreten i `selfMonitoring.existingSecret.name`. Utan en hemlighet, eller med en felaktig, svarar ett sådant projekt `401`, och **OneUptime-hälsa** säger det.
+Utan en hemlighet, eller med en felaktig, svarar ett sådant projekt `401`, och **OneUptime-hälsa** säger det.
+
+URL:en innehåller monitorns nyckel, så diagrammet sparar den i en Secret, precis som hemligheten, och OneUptimes poddar läser båda där. Vill du i stället använda en egen Secret lägger du URL:en i den under nyckeln `heartbeatUrl` och hemligheten, om det finns en, under `heartbeatSecret`. Ange sedan bara den Secreten:
+
+```yaml title="values.yaml"
+selfMonitoring:
+  existingSecret:
+    name: oneuptime-heartbeat
+```
 
 Rikta också en HTTP-monitor mot `https://<host>/status/health`. Den svarar `200` så länge inget på **OneUptime-hälsa** behöver åtgärdas, och `503` så länge något behöver det, eller så länge OneUptime inte kan avgöra det. Den kräver ingen inloggning, så den säger inte mer än `ok`, `degraded` eller `unknown`. `/status/database`, `/status/global-cache` och `/status/analytics-database` svarar `200` så länge PostgreSQL, Valkey och ClickHouse gör det.
 

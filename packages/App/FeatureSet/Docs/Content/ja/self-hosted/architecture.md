@@ -192,6 +192,7 @@ Valkey が停止していると、ページはプロセスを一覧表示でき�
 | OpenAI、Anthropic、Microsoft Foundry、自分で動かすモデルなどの LLM プロバイダー | OneUptime AI | [LLM プロバイダー](/docs/ai/llm-provider) |
 | `oneuptime.com` | Enterprise ライセンスのオンラインでの有効化 | [エンタープライズ版](/docs/self-hosted/enterprise) |
 | Let's Encrypt | OneUptime が自ら発行を依頼する証明書: `PROVISION_SSL=true` (Helm チャートでは `ssl.provision`) のときのインストールのアドレス用と、ステータスページ独自のドメイン用 | [ステータスページの証明書](/docs/status-pages/branding-and-domains#ssl-証明書) |
+| 証明書の発行者 (証明書に記されたアドレス) | モニターがチェックする `https` アドレスの証明書を失効させたかどうかを問い合わせる | [SSL 証明書モニター](/docs/monitor/ssl-certificate-monitor) |
 | ClamAV のシグネチャ更新 (`database.clamav.net` から) | 送られてくるファイルのマルウェアスキャン。OneUptime に同梱の ClamAV を有効にしたとき | [マルウェアスキャン](/docs/forms/sharing-and-security#マルウェアスキャン) |
 | 設定したハートビート URL (OneUptime Cloud の受信リクエストモニターのものなど) | OneUptime、そのデータベース、ワーカーが停止したときに、OneUptime の外の誰かに知らせる | [OneUptime を外から見守る](/docs/installation/docker-compose#oneuptime-を外から見守る) |
 

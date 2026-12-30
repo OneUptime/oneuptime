@@ -5,7 +5,9 @@
   POST /api/admin/health/host-checks with the cluster key. OneUptime Health
   lists it under "Seen from the cluster" and tells master admins of a new
   finding to fix, once; when no report comes for twice the schedule, it says
-  so.
+  so. A run fails when it could check nothing in the cluster, which the page
+  then lists too, and when the app does not answer, but not while OneUptime is
+  being installed or upgraded (#22198).
 
   Its Role reads the pods, events, Jobs, Deployments, ReplicaSets,
   PersistentVolumeClaims and HorizontalPodAutoscalers of the release's
@@ -112,6 +114,10 @@ spec:
       # OneUptime Health after twice the schedule.
       backoffLimit: 0
       activeDeadlineSeconds: 600
+      # Gone a day after it ends, as the migrate Job is (#22198): the history
+      # limits above alone keep the last failed run until another one fails,
+      # however many went well since.
+      ttlSecondsAfterFinished: 86400
       template:
         metadata:
           labels:

@@ -192,6 +192,7 @@ Everything else reaches out only when you turn it on, and each has a page that n
 | An LLM provider, such as OpenAI, Anthropic, Microsoft Foundry, or a model you run yourself | OneUptime AI | [LLM Providers](/docs/ai/llm-provider) |
 | `oneuptime.com` | Activating an Enterprise license online | [Enterprise Edition](/docs/self-hosted/enterprise) |
 | Let's Encrypt | Certificates OneUptime orders itself: for your install's address with `PROVISION_SSL=true` (`ssl.provision` in the Helm chart), and for status pages' own domains | [Status page certificates](/docs/status-pages/branding-and-domains#ssl-certificates) |
+| The issuer of a certificate, at the address the certificate names | Asking whether it has revoked the certificate of an `https` address one of your monitors checks | [SSL Certificate Monitor](/docs/monitor/ssl-certificate-monitor) |
 | ClamAV's signature updates, from `database.clamav.net` | Malware scanning of the files people send, once you turn on the ClamAV bundled with OneUptime | [Malware scanning](/docs/forms/sharing-and-security#malware-scanning) |
 | The heartbeat URL you set, such as an Incoming Request monitor's on OneUptime Cloud | Telling someone outside OneUptime when it, its databases or its workers stop | [Watch OneUptime from outside](/docs/installation/docker-compose#watch-oneuptime-from-outside) |
 

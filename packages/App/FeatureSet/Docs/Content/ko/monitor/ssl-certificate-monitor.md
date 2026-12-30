@@ -157,7 +157,7 @@ OneUptime이 이 경고를 추가하기 전에 만든 모니터에는 "곧 만�
 :::details 인증서의 취소 상태를 확인할 수 없음
 프로브가 인증서 발급 기관에게서 서명된 응답을 얻지 못하면, 모니터 요약에 **취소 상태**가 **확인할 수 없음**으로 표시되고, **자세히 보기** 아래의 **취소 확인 문제**에 그 이유가 나옵니다. 인증서에 OCSP 응답자나 CRL이 적혀 있지 않거나, 발급 기관이 제때 응답하지 않았거나, 응답을 검증할 수 없었던 경우입니다. 브라우저와 마찬가지로 이런 인증서는 취소된 것으로 취급되지 않으며, 프로브는 5분 뒤에 다시 묻습니다.
 
-인터넷에 접근할 수 없는 [사용자 지정 프로브](/docs/probe/custom-probe)는 어떤 발급 기관에도 닿을 수 없습니다. 그래도 인증서 확인은 계속합니다. 닿을 수 없는 응답자마다 몇 초씩 기다리는 일이 대략 5분에 한 번 있습니다. 묻지 않게 하려면 프로브에서 `PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED`를 `false`로 설정하고 다시 시작하세요.
+인터넷에 접근할 수 없는 [사용자 지정 프로브](/docs/probe/custom-probe)는 어떤 발급 기관에도 닿을 수 없습니다. 그래도 인증서 확인은 계속합니다. 닿을 수 없는 응답자마다 몇 초씩 기다리는 일이 대략 5분에 한 번 있습니다. 묻지 않게 하려면 프로브에서 `PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED`를 `false`로 설정하고 다시 시작하세요. 자체 호스팅 OneUptime이 실행하는 프로브라면 Docker Compose에서는 `config.env`에 `GLOBAL_PROBE_1_CERTIFICATE_REVOCATION_CHECK_ENABLED=false`를 설정하고 `npm start`를 실행하거나, Helm 차트의 값에 `probes.<name>.certificateRevocationCheckEnabled: false`를 설정하고 `helm upgrade`를 실행하세요.
 :::
 
 ## 다음 단계
