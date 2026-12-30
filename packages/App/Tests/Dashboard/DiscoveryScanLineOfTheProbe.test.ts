@@ -1,3 +1,4 @@
+// UX rule: Docs/ux/README.md#numbers-dates-and-plurals
 import { getRustLiterals } from "../../FeatureSet/Dashboard/scripts/i18n/RustLiterals";
 import {
   DISCOVERY_SCAN_SENTENCES,

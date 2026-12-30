@@ -70930,7 +70930,7 @@
   "Answered ICMP ping: {{alive}}.": "Antworten auf ICMP-Ping: {{alive}}.",
   "Answered SNMP: {{snmp}}.": "Antworten auf SNMP: {{snmp}}.",
   "Answered by credentials: {{credentials}}.": "Antworten je Anmeldedaten: {{credentials}}.",
-  "Check that the probe is running a version that supports network discovery, and that it can reach the probe-ingest endpoint. The scan will run on its own once the probe starts claiming scans again.": "Prüfen Sie, ob die Sonde eine Version ausführt, die Netzwerkerkennung unterstützt, und ob sie den Probe-Ingest-Endpunkt erreicht. Der Scan läuft von selbst, sobald die Sonde wieder Scans übernimmt.",
+  "Check that the probe is running a version that supports network discovery, and that it can reach the probe-ingest endpoint. The scan will run on its own once the probe starts claiming scans again.": "Prüfen Sie, ob die Sonde eine Version ausführt, die Netzwerkerkennung unterstützt, und ob sie den Endpunkt probe-ingest erreicht. Der Scan läuft von selbst, sobald die Sonde wieder Scans übernimmt.",
   "Check that this probe can reach the range, that UDP is permitted to it on the SNMP port, and that the devices' SNMP ACL allows the probe's IP address.": "Prüfen Sie, ob diese Sonde den Bereich erreicht, ob ihr UDP auf dem SNMP-Port erlaubt ist und ob die SNMP-ACL der Geräte die IP-Adresse der Sonde zulässt.",
   "Check the probe's DNS resolver and the reverse DNS zone for this range.": "Prüfen Sie den DNS-Resolver der Sonde und die Reverse-DNS-Zone für diesen Bereich.",
   "Checking SNMP asks the device for its own name.": "Eine SNMP-Prüfung fragt das Gerät nach seinem eigenen Namen.",
