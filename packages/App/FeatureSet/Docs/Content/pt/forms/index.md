@@ -9,7 +9,7 @@ Use um formulário quando quem percebe um problema, ou precisa de uma mudança, 
 - [Criar um formulário](/docs/forms/building): Perguntas, tipos de resposta, perguntas ocultas, modelos e marca.
 - [O que um envio cria](/docs/forms/on-submit): Como as respostas e as configurações viram um incidente ou um evento de manutenção.
 - [Acompanhar um envio](/docs/forms/follow-ups): Quem envia acompanha a sua solicitação, escreve para a sua equipe e adiciona outras pessoas.
-- [Partilha e segurança](/docs/forms/sharing-and-security): O link, a lista de IPs permitidos, os limites de taxa e a solução de problemas.
+- [Compartilhamento e segurança](/docs/forms/sharing-and-security): O link, a lista de IPs permitidos, os limites de taxa e a solução de problemas.
 :::
 
 ## Como um formulário funciona
@@ -78,7 +78,7 @@ O formulário abre na página **Construir**, já perguntando um título, uma des
 
 ### Decidir o que um envio cria
 
-Em **Ao enviar**, confira como um envio vira um incidente ou evento e clique em **Editar definições** para dar valores padrão: uma severidade, um modelo de incidente, monitores e rótulos para anexar sempre, proprietários a avisar. Veja [O que um envio cria](/docs/forms/on-submit).
+Em **Ao enviar**, confira como um envio vira um incidente ou evento e clique em **Editar configurações** para dar valores padrão: uma severidade, um modelo de incidente, monitores e rótulos para anexar sempre, proprietários a avisar. Veja [O que um envio cria](/docs/forms/on-submit).
 
 ### Adicionar modelos se as pessoas relatam os mesmos casos
 
@@ -86,7 +86,7 @@ Em **Modelos**, salve um modelo para cada caso relatado com frequência: o formu
 
 ### Compartilhar o link
 
-Em **Partilhar**, copie o link e envie para as pessoas que devem usar o formulário. Veja [Partilha e segurança](/docs/forms/sharing-and-security).
+Em **Compartilhar**, copie o link e envie para as pessoas que devem usar o formulário. Veja [Compartilhamento e segurança](/docs/forms/sharing-and-security).
 :::
 
 > [!IMPORTANT]
@@ -98,15 +98,15 @@ Em **Partilhar**, copie o link e envie para as pessoas que devem usar o formulá
 | --- | --- |
 | **Construir** | O nome e a descrição do formulário, a **Marca** dele (logotipo e favicon, recolhidos) e o editor: as perguntas, a paleta de perguntas e **Pré-visualização**. |
 | **Modelos** | Conjuntos de respostas com nome a partir dos quais se pode começar o formulário, como cada um faz as perguntas, aquele com que o formulário abre e o link próprio de cada um. |
-| **Ao enviar** | O que cada envio cria e como cada campo dele é preenchido. **Editar definições** muda os valores padrão e o que sempre vale. |
+| **Ao enviar** | O que cada envio cria e como cada campo dele é preenchido. **Editar configurações** muda os valores padrão e o que sempre vale. |
 | **Envios** | Cada envio feito pelo formulário, o mais recente primeiro, com as respostas e o que ele criou. |
-| **Partilhar** | **Aceita envios**, o **Link de compartilhamento**, **Quem pode abrir este formulário**, a mensagem mostrada depois do envio e, em **Mais configurações**, a **Lista de IPs permitidos**. |
+| **Compartilhar** | **Aceita envios**, o **Link de compartilhamento**, **Quem pode abrir este formulário**, a mensagem mostrada depois do envio e, em **Mais configurações**, a **Lista de IPs permitidos**. |
 | **Domínios personalizados** | Os domínios próprios do formulário, como `report.acme.com`, com os seus registros DNS e certificados. Veja [Domínios personalizados](/docs/forms/sharing-and-security#domínios-personalizados). |
 | **Usuários privados** | As pessoas que podem entrar para abrir o formulário, quando só quem entra pode abri-lo. Veja [Apenas quem entra](/docs/forms/sharing-and-security#apenas-quem-entra). |
 | **Login único** | Os provedores de identidade SAML e OpenID Connect que fazem a entrada das pessoas no formulário, e **Exigir SSO para entrar**. |
 | **Duplicar formulário** | Em **Avançado**: uma cópia do formulário, com nome dado para você, com as perguntas, os modelos, as configurações de Ao enviar, a marca, a mensagem de agradecimento e a lista de IPs permitidos, e um link próprio. A cópia começa desligada e abre no editor. |
 | **Registros de auditoria** | Em **Avançado**: cada alteração feita no formulário, nos seus domínios personalizados e nos seus envios, quem a fez e quando. |
-| **Eliminar formulário** | A exclusão do formulário, em **Avançado**. Os envios são excluídos junto; os incidentes e eventos que ele criou, não. |
+| **Excluir formulário** | A exclusão do formulário, em **Avançado**. Os envios são excluídos junto; os incidentes e eventos que ele criou, não. |
 
 A seção **Desenvolvedores** do menu do formulário contém as páginas de Terraform, API e assistente de IA dele, como em qualquer outro recurso.
 
@@ -126,9 +126,9 @@ Eles funcionam juntos. Dê a um formulário de incidentes um **Modelo de inciden
 
 ## Envios
 
-A página **Envios** de um formulário lista cada envio feito por ele, o mais recente primeiro, com **Enviado em**, **Enviado por** (o nome e o e-mail que quem envia informou, ou **Anónimo**) e **Criado**, um link para o incidente ou evento criado. **Ver respostas** mostra cada resposta como quem envia a deu. **Formulários → Envios** lista os envios de todos os formulários do projeto.
+A página **Envios** de um formulário lista cada envio feito por ele, o mais recente primeiro, com **Enviado em**, **Enviado por** (o nome e o e-mail que quem envia informou, ou **Anônimo**) e **Criado**, um link para o incidente ou evento criado. **Ver respostas** mostra cada resposta como quem envia a deu. **Formulários → Envios** lista os envios de todos os formulários do projeto.
 
-Os envios são escritos pelo formulário, nunca à mão, e não podem ser editados. Excluir um envio tira da lista as respostas e o nome e o e-mail de quem enviou; o incidente ou evento criado fica, assim como a nota privada nele, que repete os dados de quem enviou e as respostas. Quando o incidente ou o evento é excluído, o envio fica, e a coluna **Criado** dele mostra **Eliminado entretanto**.
+Os envios são escritos pelo formulário, nunca à mão, e não podem ser editados. Excluir um envio tira da lista as respostas e o nome e o e-mail de quem enviou; o incidente ou evento criado fica, assim como a nota privada nele, que repete os dados de quem enviou e as respostas. Quando o incidente ou o evento é excluído, o envio fica, e a coluna **Criado** dele mostra **Excluído desde então**.
 
 > [!WARNING]
 > Ao remover os dados pessoais de alguém, excluir o envio não basta: edite ou exclua também a nota privada no incidente ou evento que ele criou.
@@ -271,7 +271,7 @@ Os formulários têm os componentes de workflow gerados: **Ao criar: Formulário
 
 ### Os endpoints próprios da página pública
 
-A página pública conversa com duas rotas que não exigem chave de API: `GET /api/form/public/<shareKey>`, que devolve o nome, a descrição e as perguntas do formulário (e o logotipo, o texto alternativo do logotipo e o favicon, as imagens em base64, quando os tem, e os modelos, com as respostas deles às perguntas que a página faz), e `POST /api/form/public/<shareKey>/submit`, que envia o formulário, indicando em `templateId` o modelo a partir do qual quem envia começou. São os endpoints próprios da página, não uma API sobre a qual construir: cada chamada passa pelas proteções do formulário (veja [Partilha e segurança](/docs/forms/sharing-and-security)) e eles mudam junto com a página. Para criar incidentes a partir do seu próprio código, use `POST /api/incident` com uma chave de API: veja [Declarar um incidente](/docs/incidents/declaring-incidents). Num [domínio personalizado](/docs/forms/sharing-and-security#domínios-personalizados) de um formulário, a página usa no lugar `GET /api/form/custom-domain` e `POST /api/form/custom-domain/submit` nesse domínio, que não levam chave nenhuma: o domínio indica o formulário.
+A página pública conversa com duas rotas que não exigem chave de API: `GET /api/form/public/<shareKey>`, que devolve o nome, a descrição e as perguntas do formulário (e o logotipo, o texto alternativo do logotipo e o favicon, as imagens em base64, quando os tem, e os modelos, com as respostas deles às perguntas que a página faz), e `POST /api/form/public/<shareKey>/submit`, que envia o formulário, indicando em `templateId` o modelo a partir do qual quem envia começou. São os endpoints próprios da página, não uma API sobre a qual construir: cada chamada passa pelas proteções do formulário (veja [Compartilhamento e segurança](/docs/forms/sharing-and-security)) e eles mudam junto com a página. Para criar incidentes a partir do seu próprio código, use `POST /api/incident` com uma chave de API: veja [Declarar um incidente](/docs/incidents/declaring-incidents). Num [domínio personalizado](/docs/forms/sharing-and-security#domínios-personalizados) de um formulário, a página usa no lugar `GET /api/form/custom-domain` e `POST /api/form/custom-domain/submit` nesse domínio, que não levam chave nenhuma: o domínio indica o formulário.
 
 Num formulário que só quem entra pode abrir, essas rotas respondem `401` a quem não tiver entrado como um dos seus usuários privados. A página lê primeiro `GET /api/form/public/<shareKey>/sign-in-state`, ou `GET /api/form/custom-domain/sign-in-state` num domínio personalizado, que diz só se o formulário pede aos visitantes para entrar e, quando pede, o seu ID, o seu nome e quem entrou.
 
@@ -292,6 +292,6 @@ As páginas antigas do dashboard redirecionam para as novas.
 - [Criar um formulário](/docs/forms/building): Perguntas, tipos de resposta, campos vinculados, campos personalizados e a pré-visualização.
 - [O que um envio cria](/docs/forms/on-submit): Como as respostas e as configurações de Ao enviar viram um incidente ou um evento de manutenção.
 - [Acompanhar um envio](/docs/forms/follow-ups): Quem envia acompanha a sua solicitação, escreve para a sua equipe e adiciona outras pessoas.
-- [Partilha e segurança](/docs/forms/sharing-and-security): O link, a lista de IPs permitidos, os limites de taxa, o captcha e a solução de problemas.
+- [Compartilhamento e segurança](/docs/forms/sharing-and-security): O link, a lista de IPs permitidos, os limites de taxa, o captcha e a solução de problemas.
 - [Declarar um incidente](/docs/incidents/declaring-incidents): As outras formas de declarar incidentes.
 :::

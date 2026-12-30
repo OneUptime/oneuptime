@@ -43,7 +43,7 @@ flowchart TB
     SignIn["Você faz login: senha,<br/>Google, Microsoft,<br/>chave de acesso ou SSO"]
     Allow["Você permite<br/>as notificações"]
     Register["O aplicativo registra<br/>o celular em cada<br/>um dos seus projetos"]
-    Rules["Cada projeto lista o<br/>celular, com as regras<br/>de plantão padrão"]
+    Rules["Cada projeto adiciona<br/>o celular ao seu<br/>“Como me contatar”"]
     Cloud --> Server --> SignIn --> Allow --> Register --> Rules
 ```
 
@@ -64,7 +64,7 @@ Com a autenticação de dois fatores ativada, digite o código de seis dígitos 
 ### Permitir as notificações
 Quando o Android perguntar se o OneUptime On-Call pode enviar notificações, toque em **Permitir**. O Android 13 e posteriores perguntam; as versões anteriores as permitem enquanto você não as desativar.
 
-Depois, o aplicativo registra o celular em cada um dos seus projetos. Cada projeto o lista entre os seus dispositivos push, com as regras de plantão padrão, para que os seus acionamentos cheguem a ele daqui em diante.
+Depois, o aplicativo registra o celular em cada um dos seus projetos. Cada projeto o lista entre os seus dispositivos push e o adiciona ao seu “Como me contatar”, para que os seus acionamentos cheguem a ele daqui em diante.
 :::
 
 O aplicativo mostra um projeto por vez: toque no nome do projeto no topo de uma tela para trocar. Um projeto que exige login único aparece como **SSO Required** em **Settings → Manage Projects** até você tocar ali em **Authenticate with SSO**.
@@ -115,7 +115,7 @@ Toque em **Alarm Sound** abaixo da chave. Além do som do próprio celular, ele 
 Um acionamento toca o som uma vez. Ative **Ring Until Answered** abaixo do som de alarme e ele continua tocando até você abri-lo ou dispensá-lo, por até 10 minutos.
 :::
 
-Só os acionamentos de plantão tocam mesmo assim, e só os de regras de plantão em **Alerta crítico**, o padrão. Uma regra em **Normal** segue as configurações do celular, diga o que disser a chave, assim você pode ser acordado por um incidente crítico e acionado em silêncio por um menor. Envie uma **Notificação de teste** com o celular silenciado do jeito que você o silencia à noite, para ouvir o que um acionamento fará.
+Só os acionamentos de plantão tocam mesmo assim, e só os de etapas de “Como me contatar” em **Alerta crítico**, o padrão. Uma etapa em **Normal** segue as configurações do celular, diga o que disser a chave, assim você pode ser acordado por um incidente crítico e acionado em silêncio por um menor. Envie uma **Notificação de teste** com o celular silenciado do jeito que você o silencia à noite, para ouvir o que um acionamento fará.
 
 Nas versões posteriores à 1.8.0, um acionamento crítico toca como um alarme, então você também o ouve num celular em vibração ou no silencioso. Até a 1.8.0 ele só toca através do Não Perturbe: atualize o aplicativo.
 
@@ -139,7 +139,7 @@ Ative **Biometric Unlock** em **Settings** no aplicativo, e ele pedirá a sua di
 ## Atualizar, sair ou desinstalar
 
 - **Atualizar.** O Google Play atualiza o aplicativo. Com o APK, instale o mais recente por cima. A versão do aplicativo aparece no fim da tela **Settings** dele.
-- **Sair.** **Settings → Sign Out** faz você sair e remove o celular dos seus dispositivos push em todos os projetos, junto com as regras de plantão dele. Se você entrar de novo, ele volta com as regras padrão.
+- **Sair.** **Settings → Sign Out** faz você sair e remove o celular dos seus dispositivos push em todos os projetos, junto com as etapas dele em “Como me contatar”. Se você entrar de novo, ele volta com as etapas padrão.
 - **Desinstalar.** Remova o aplicativo como qualquer outro. Se você ainda estava conectado, o celular continua na sua lista até um push para ele falhar: o OneUptime então o marca como **Não está recebendo notificações**. Exclua essa entrada com **Excluir**: se você reinstalar o aplicativo e entrar, o celular é adicionado como uma entrada nova, com as regras padrão.
 
 ## Solução de problemas
