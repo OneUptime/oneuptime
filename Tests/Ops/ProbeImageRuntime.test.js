@@ -17,8 +17,10 @@
  *   - what the probe starts to ping, scan a network, trace a route and capture
  *     packets works there too, started as the probe starts it;
  *   - given a check, a scan and a capture of every kind that starts a program,
- *     the probe does them, and signs in to a SQL Server with Kerberos, whose
- *     library it loads itself;
+ *     the probe does them;
+ *   - it asks Kerberos for a SQL Server's sign-in, whose library it loads
+ *     itself, and says of a ticket that has run out and of a missing one which
+ *     of the two it is;
  *   - it trusts a certificate authority put into the image's folder of them;
  *   - the image has those programs and no others, says which packages they come
  *     from, and none of them takes the rights of another user.
@@ -366,6 +368,28 @@ async function sent(name, stand, route, is, meanwhile) {
 
 function containerName(topic) {
   return `${NAME_PREFIX}-probe-${topic}-${crypto.randomBytes(4).toString("hex")}`;
+}
+
+// A monitor of one step, as the server hands it to a probe.
+function monitorOf(id, monitorType, step) {
+  return {
+    _id: id,
+    projectId: "project",
+    monitorType,
+    monitorSteps: {
+      monitorStepsInstanceArray: [{ id: "step", retryCount: 0, ...step }],
+    },
+  };
+}
+
+// What the probe `name` found with the monitor `id`, once it has sent it.
+async function resultOf(name, stand, id) {
+  const of = ({ probeMonitorResponses: results }) => {
+    return results.find((result) => {
+      return result.monitorId.value === id;
+    });
+  };
+  return of(await sent(name, stand, "/probe/response/ingest-batch", of));
 }
 
 describeRuntime("the probe image, started with its own command", () => {
@@ -735,70 +759,19 @@ describeRuntime("the probe image, what the probe starts", () => {
   });
 });
 
-/*
- * A SQL Server, as far as its sign-in: it answers the packet in which a client
- * says what it speaks, without TLS, and says no more.
- */
-function sqlServer() {
-  // The version, 6 bytes from 11 on; how it encrypts, 1 byte at 17; the end.
-  const options = [0, 0, 11, 0, 6, 1, 0, 17, 0, 1, 0xff, 16, 0, 0, 0, 0, 0, 2];
-  const header = [4, 1, 0, 8 + options.length, 0, 0, 1, 0];
-  return net.createServer((socket) => {
-    socket.on("error", () => {});
-    socket.once("data", () => {
-      socket.write(Buffer.from([...header, ...options]));
-    });
-  });
-}
-
 describeRuntime("the probe image, at work", () => {
   const name = containerName("work");
-  const database = sqlServer();
+  const here = { _type: "IP", value: "127.0.0.1" };
   let stand;
 
-  const here = { _type: "IP", value: "127.0.0.1" };
-  const monitor = (id, monitorType, step) => {
-    return {
-      _id: id,
-      projectId: "project",
-      monitorType,
-      monitorSteps: {
-        monitorStepsInstanceArray: [{ id: "step", retryCount: 0, ...step }],
-      },
-    };
-  };
-
-  // What the probe found, once it has sent it.
-  async function resultOf(id) {
-    const of = ({ probeMonitorResponses: results }) => {
-      return results.find((result) => {
-        return result.monitorId.value === id;
-      });
-    };
-    return of(await sent(name, stand, "/probe/response/ingest-batch", of));
-  }
-
   beforeAll(async () => {
-    await new Promise((resolve) => {
-      database.listen(0, "0.0.0.0", resolve);
-    });
     stand = standInServer({
       work: {
         "/monitor/list": [
-          monitor("ping", "Ping", { monitorDestination: here }),
-          monitor("closed-port", "Port", {
+          monitorOf("ping", "Ping", { monitorDestination: here }),
+          monitorOf("closed-port", "Port", {
             monitorDestination: here,
             monitorDestinationPort: { _type: "Port", value: 9 },
-          }),
-          monitor("sql-server", "SQL Query", {
-            sqlMonitor: {
-              databaseType: "Microsoft SQL Server",
-              host: "host.docker.internal",
-              port: database.address().port,
-              databaseName: "app",
-              useWindowsIntegratedAuthentication: true,
-              query: "SELECT 1 AS one",
-            },
           }),
         ],
         "/probe/discovery-scan/list": [{ _id: "scan", ipRange: "127.0.0.1" }],
@@ -828,15 +801,17 @@ describeRuntime("the probe image, at work", () => {
 
   afterAll(async () => {
     docker(["rm", "-f", "-v", name]);
-    for (const server of [stand.server, database]) {
-      await new Promise((resolve) => {
-        server.close(resolve);
-      });
-    }
+    await new Promise((resolve) => {
+      stand.server.close(resolve);
+    });
   });
 
   test("a Ping monitor pings", async () => {
-    const { isOnline, pingResponse, pingFallback } = await resultOf("ping");
+    const { isOnline, pingResponse, pingFallback } = await resultOf(
+      name,
+      stand,
+      "ping",
+    );
 
     expect(isOnline).toBe(true);
     expect(pingResponse.packetsReceived).toBe(pingResponse.packetsSent);
@@ -845,21 +820,17 @@ describeRuntime("the probe image, at work", () => {
   });
 
   test("a Port monitor that fails has the route to its host", async () => {
-    const { isOnline, networkPathTrace } = await resultOf("closed-port");
+    const { isOnline, networkPathTrace } = await resultOf(
+      name,
+      stand,
+      "closed-port",
+    );
 
     expect(isOnline).toBe(false);
     expect(networkPathTrace.traceRoute).toMatchObject({
       isComplete: true,
       hops: [{ address: "127.0.0.1" }],
     });
-  });
-
-  test("a SQL Server monitor with Windows Integrated Authentication asks Kerberos, without kinit", async () => {
-    const { isOnline, failureCause } = await resultOf("sql-server");
-
-    expect(isOnline).toBe(false);
-    expect(failureCause).toContain("No Kerberos credentials available");
-    expect(failureCause).toContain("The probe asked Kerberos for MSSQLSvc/");
   });
 
   test("a packet capture has a packet", async () => {
@@ -893,6 +864,180 @@ describeRuntime("the probe image, at work", () => {
     expect(logsOf(name)).not.toContain("fping");
   });
 });
+
+/*
+ * A SQL Server, as far as its sign-in: it answers the packet in which a client
+ * says what it speaks, without TLS, and says no more.
+ */
+function sqlServer() {
+  // The version, 6 bytes from 11 on; how it encrypts, 1 byte at 17; the end.
+  const options = [0, 0, 11, 0, 6, 1, 0, 17, 0, 1, 0xff, 16, 0, 0, 0, 0, 0, 2];
+  const header = [4, 1, 0, 8 + options.length, 0, 0, 1, 0];
+  return net.createServer((socket) => {
+    socket.on("error", () => {});
+    socket.once("data", () => {
+      socket.write(Buffer.from([...header, ...options]));
+    });
+  });
+}
+
+const REALM = "PROBE.TEST";
+
+/*
+ * The ticket-granting ticket of an account of that domain, in a file as
+ * version 4 of MIT Kerberos writes it. It is made up, but for when it ends.
+ */
+function ticketThatEnds(milliseconds) {
+  const number = (value, bytes) => {
+    const written = Buffer.alloc(bytes);
+    written.writeUIntBE(value, 0, bytes);
+    return written;
+  };
+  const text = (value) => {
+    return Buffer.concat([number(value.length, 4), Buffer.from(value)]);
+  };
+  const principal = (type, ...names) => {
+    return Buffer.concat([
+      number(type, 4),
+      number(names.length, 4),
+      ...[REALM, ...names].map(text),
+    ]);
+  };
+  const account = principal(1, "oneuptime-probe");
+  const ends = Math.floor(milliseconds / 1000);
+  const issued = ends - 10 * 60 * 60;
+  return Buffer.concat([
+    number(0x0504, 2),
+    number(0, 2),
+    account,
+    // The ticket: whose it is, for what, its key, and from when to when.
+    account,
+    principal(2, "krbtgt", REALM),
+    number(18, 2),
+    text("k".repeat(32)),
+    ...[issued, issued, ends, 0].map((time) => {
+      return number(time, 4);
+    }),
+    // No flag, address or other data.
+    number(0, 1),
+    ...[0, 0, 0].map((none) => {
+      return number(none, 4);
+    }),
+    text("ticket"),
+    text(""),
+  ]);
+}
+
+/*
+ * The image has no klist to look at a ticket with, so the monitor's cause has
+ * to say what is wrong with it. Kerberos' library reads when a ticket ends
+ * before it asks a domain controller, so this needs none.
+ */
+describeRuntime(
+  "the probe image, at a SQL Server with Windows Integrated Authentication",
+  () => {
+    const HOUR_MS = 60 * 60 * 1000;
+    const MISSING = "No Kerberos credentials available";
+    const RUN_OUT = "Ticket expired";
+    const database = sqlServer();
+    const names = [];
+    let folder;
+
+    beforeAll(async () => {
+      folder = fs.mkdtempSync(path.join(os.tmpdir(), "probe-kerberos-"));
+      fs.chmodSync(folder, 0o755);
+      const files = {
+        "krb5.conf": `[libdefaults]\n  default_realm = ${REALM}\n  dns_lookup_kdc = false\n`,
+        "run-out": ticketThatEnds(Date.now() - HOUR_MS),
+        good: ticketThatEnds(Date.now() + 24 * HOUR_MS),
+      };
+      for (const [file, content] of Object.entries(files)) {
+        fs.writeFileSync(path.join(folder, file), content);
+        fs.chmodSync(path.join(folder, file), 0o644);
+      }
+      await new Promise((resolve) => {
+        database.listen(0, "0.0.0.0", resolve);
+      });
+    });
+
+    afterAll(async () => {
+      docker(["rm", "-f", "-v", ...names]);
+      await new Promise((resolve) => {
+        database.close(resolve);
+      });
+      fs.rmSync(folder, { recursive: true, force: true });
+    });
+
+    // Why the monitor failed, on a probe whose ticket is this file.
+    async function causeWith(ticket) {
+      const name = containerName(`ticket-${ticket}`);
+      names.push(name);
+      const stand = standInServer({
+        work: {
+          "/monitor/list": [
+            monitorOf("sql-server", "SQL Query", {
+              sqlMonitor: {
+                databaseType: "Microsoft SQL Server",
+                host: "host.docker.internal",
+                port: database.address().port,
+                databaseName: "app",
+                useWindowsIntegratedAuthentication: true,
+                query: "SELECT 1 AS one",
+              },
+            }),
+          ],
+        },
+      });
+      try {
+        // As the docs of the SQL monitor say.
+        await startProbe(name, stand, [
+          ...composeRuntimeFlags(),
+          "-v",
+          `${path.join(folder, "krb5.conf")}:/etc/krb5.conf:ro`,
+          "-v",
+          `${folder}:/tickets:ro`,
+          "-e",
+          `KRB5CCNAME=/tickets/${ticket}`,
+          "-e",
+          "PROBE_INTERNET_ACCESS_CHECK_ENABLED=false",
+        ]);
+        const result = await resultOf(name, stand, "sql-server");
+        expect(result.isOnline).toBe(false);
+        return result.failureCause;
+      } finally {
+        docker(["stop", "--time", "1", name]);
+        stand.server.closeAllConnections();
+        await new Promise((resolve) => {
+          stand.server.close(resolve);
+        });
+      }
+    }
+
+    test("a missing ticket: the cause says that there is none, and where it looked", async () => {
+      const cause = await causeWith("missing");
+
+      expect(cause).toContain(`${MISSING} (default cache: /tickets/missing)`);
+      expect(cause).toContain("The probe asked Kerberos for MSSQLSvc/");
+      expect(cause).not.toContain(RUN_OUT);
+    });
+
+    test("a ticket that has run out: the cause says so", async () => {
+      const cause = await causeWith("run-out");
+
+      expect(cause).toContain(`on the probe: ${RUN_OUT}. The probe asked`);
+      expect(cause).not.toContain(MISSING);
+    });
+
+    // The two causes are not said of any ticket that comes to nothing.
+    test("a ticket that has not run out: neither, whatever else is wrong with it", async () => {
+      const cause = await causeWith("good");
+
+      expect(cause).toContain("The probe asked Kerberos for MSSQLSvc/");
+      expect(cause).not.toContain(MISSING);
+      expect(cause).not.toContain(RUN_OUT);
+    });
+  },
+);
 
 /*
  * On Debian the probe trusted each certificate in /etc/ssl/certs, where people
