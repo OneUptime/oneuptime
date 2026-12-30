@@ -634,7 +634,11 @@ describe("the simulator, on a project of more than 10,000 monitors", () => {
 
   // And so can owner and privacy rules (#22162).
   test.each([
-    { rule: "incident owner", Page: IncidentRulesHub, model: IncidentOwnerRule },
+    {
+      rule: "incident owner",
+      Page: IncidentRulesHub,
+      model: IncidentOwnerRule,
+    },
     {
       rule: "incident privacy",
       Page: IncidentRulesHub,
