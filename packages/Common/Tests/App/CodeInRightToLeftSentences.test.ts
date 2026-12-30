@@ -156,6 +156,9 @@ const CODE_PATTERNS: Record<string, RegExp> = {
   flag: /(?<![\w\-.])--?[A-Za-z][\w-]*(?:=[^\s\u{0600}-\u{06FF}\u{060C}«»"'`)]+)?/gu,
   // ".env", ".NET", ".oneuptime.yaml".
   file: /(?<![\w./-])\.[A-Za-z][\w-]*(?:\.[\w-]+)*/gu,
+  // "10.16-22.0-255.51-66", an address with a range in it.
+  range:
+    /(?<![\d.-])(?=[\d.]{1,16}-)\d{1,3}(?:-\d{1,3})?(?:\.\d{1,3}(?:-\d{1,3})?){3}(?![\d-])/gu,
   // "https://", "webcal://", "app://".
   scheme:
     /(?<![\w.])[a-z][a-z0-9+.-]*:\/\/[^\s\u{0600}-\u{06FF}\u{060C}«»"'`()<>]*/gu,

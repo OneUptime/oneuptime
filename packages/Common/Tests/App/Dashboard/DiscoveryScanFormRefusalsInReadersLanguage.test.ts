@@ -3,6 +3,10 @@ import i18next from "i18next";
 import { initReactI18next } from "react-i18next";
 import NetworkDeviceDiscoveryScan from "../../../Models/DatabaseModels/NetworkDeviceDiscoveryScan";
 import FormValues from "../../../UI/Components/Forms/Types/FormValues";
+import {
+  isRightToLeftLanguage,
+  RIGHT_TO_LEFT,
+} from "../../../Types/ReadingDirection";
 import { Translator } from "../../../Types/Translator";
 import ScanNameUtil from "../../../Utils/NetworkDiscovery/ScanNameUtil";
 import ScanTargetUtil from "../../../Utils/NetworkDiscovery/ScanTargetUtil";
@@ -11,6 +15,7 @@ import {
   validateScanName,
   validateScanTarget,
 } from "../../../../App/FeatureSet/Dashboard/src/Pages/NetworkDevice/DiscoveryScanFormValidation";
+import { drawLine, getDrawnText } from "../../Helpers/BidiLayout";
 import {
   DASHBOARD_LANGUAGES,
   dashboardTranslator,
@@ -33,14 +38,16 @@ const REFUSED: ReadonlyArray<{ target: string; quotes: Array<string> }> = [
   { target: "10.0.0/24", quotes: ["10.0.0/24"] },
   { target: "10.0.300.0/24", quotes: ["300", "10.0.300.0/24"] },
   { target: "10.0.0.0/99", quotes: ["/99", "10.0.0.0/99"] },
-  { target: "10.0.x.1", quotes: ["x", "10.0.x.1"] },
+  { target: "10.0.x.1", quotes: ["x", "10.0.x.1", "16-22"] },
   { target: "10.0.22-16.1", quotes: ["22-16", "10.0.22-16.1", "16-22"] },
   { target: "10.0.0.0/8", quotes: ["10.0.0.0/8"] },
 ];
 
 const TOO_LONG_A_NAME: string = "a".repeat(101);
 
-function values(typed: Record<string, unknown>): FormValues<NetworkDeviceDiscoveryScan> {
+function values(
+  typed: Record<string, unknown>,
+): FormValues<NetworkDeviceDiscoveryScan> {
   return typed as FormValues<NetworkDeviceDiscoveryScan>;
 }
 
@@ -117,6 +124,37 @@ describe("the scan form", () => {
     }
   });
 });
+
+/*
+ * What was typed is drawn as it was typed: after an Arabic letter a browser
+ * draws "22-16" as "16-22", unless it is set apart.
+ */
+describe.each(DASHBOARD_LANGUAGES.filter(isRightToLeftLanguage))(
+  "%s, read from the right",
+  (language: string) => {
+    test.each(REFUSED)(
+      "draws $target and the examples as they are written",
+      ({ target, quotes }: { target: string; quotes: Array<string> }) => {
+        const refusal: string =
+          ScanTargetUtil.getValidationError(
+            target,
+            dashboardTranslator(language),
+          ) || "";
+        const drawn: string = getDrawnText(drawLine(refusal, RIGHT_TO_LEFT));
+        const examples: Array<string> = [
+          ScanTargetUtil.EXAMPLE_CIDR,
+          ScanTargetUtil.EXAMPLE_OCTET_RANGE,
+        ].filter((example: string) => {
+          return refusal.includes(example);
+        });
+
+        for (const written of [...quotes, ...examples]) {
+          expect(drawn).toContain(written);
+        }
+      },
+    );
+  },
+);
 
 describe.each(DASHBOARD_LANGUAGES)("%s", (language: string) => {
   const translator: Translator = dashboardTranslator(language);

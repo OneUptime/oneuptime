@@ -89,11 +89,11 @@ const OCTET_OUT_OF_RANGE: string = translationKey(
 );
 
 const PREFIX_OUT_OF_RANGE: string = translationKey(
-  'Prefix length "/{{prefix}}" in "{{target}}" is out of range. An IPv4 prefix must be between /0 and /32.',
+  'Prefix length "{{prefix}}" in "{{target}}" is out of range. An IPv4 prefix must be between /0 and /32.',
 );
 
 const NOT_AN_OCTET: string = translationKey(
-  '"{{octet}}" in "{{target}}" is not a valid octet. Each octet must be a number (42) or an inclusive range (16-22).',
+  '"{{octet}}" in "{{target}}" is not a valid octet. Each octet must be a number (42) or an inclusive range ({{range}}).',
 );
 
 const OCTET_RANGE_REVERSED: string = translationKey(
@@ -148,9 +148,10 @@ export class ScanTargetUtil {
   // One octet of a bare address. Bounds are validated after parsing.
   private static readonly IP_OCTET_PATTERN: RegExp = /^\d{1,3}$/;
 
-  private static readonly EXAMPLE_CIDR: string = "192.168.1.0/24";
+  public static readonly EXAMPLE_CIDR: string = "192.168.1.0/24";
 
-  private static readonly EXAMPLE_OCTET_RANGE: string = "10.16-22.0-255.51-66";
+  public static readonly EXAMPLE_OCTET_RANGE: string = "10.16-22.0-255.51-66";
+  private static readonly EXAMPLE_RANGE: string = "16-22";
 
   /*
    * Parses a target into the shape needed to count and expand it. Returns null
@@ -236,7 +237,13 @@ export class ScanTargetUtil {
         typeof value === "number" ? translator.formatNumber(value) : value;
     }
 
-    return translator.translateTemplate(refusal.template, values);
+    /*
+     * On a page, what was typed is set apart: an Arabic or Persian sentence
+     * would draw "16-22" as "22-16". The server's answer is plain text.
+     */
+    return translator.translateTemplate(refusal.template, values, {
+      setsValuesApart: translator !== ENGLISH,
+    });
   }
 
   /*
@@ -394,7 +401,7 @@ export class ScanTargetUtil {
       return {
         refusal: {
           template: PREFIX_OUT_OF_RANGE,
-          values: { prefix: match[5]!, target: trimmed },
+          values: { prefix: `/${match[5]}`, target: trimmed },
         },
       };
     }
@@ -446,7 +453,11 @@ export class ScanTargetUtil {
         return {
           refusal: {
             template: NOT_AN_OCTET,
-            values: { octet: term, target: trimmed },
+            values: {
+              octet: term,
+              target: trimmed,
+              range: ScanTargetUtil.EXAMPLE_RANGE,
+            },
           },
         };
       }
