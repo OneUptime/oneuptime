@@ -112,6 +112,8 @@ let waitingToRetryQueue: boolean = false;
 let lastRejectionNotice: OfflineMutationRejection | null = null;
 let networkOnline: boolean = true;
 let activeFlushPromise: Promise<void> | null = null;
+/** The network came back since the request under way was sent. */
+let isNetworkNew: boolean = false;
 let idCounter: number = 0;
 
 let cachedSnapshot: OfflineMutationQueueSnapshot = {
@@ -219,6 +221,9 @@ export async function hydrateOfflineMutationQueue(): Promise<
 export function setNetworkOnline(online: boolean): void {
   const changed: boolean = networkOnline !== online;
   networkOnline = online;
+  if (changed && online) {
+    isNetworkNew = true;
+  }
   if (changed && waitingToRetryQueue) {
     waitingToRetryQueue = false;
     emitChange();
@@ -495,6 +500,10 @@ async function invalidateQueriesForPayload(
   }
 }
 
+/**
+ * Sends what waits, oldest first. Asked while a send is under way, it leaves
+ * the work to that one.
+ */
 export async function flushOfflineMutationQueue(options?: {
   queryClient?: QueryClient;
   executor?: (payload: OfflineMutationPayload) => Promise<void>;
@@ -506,34 +515,35 @@ export async function flushOfflineMutationQueue(options?: {
   const flushGeneration: number = queueGeneration;
 
   activeFlushPromise = (async (): Promise<void> => {
-    await hydrateOfflineMutationQueue();
-
-    if (
-      flushGeneration !== queueGeneration ||
-      !networkOnline ||
-      queueItems.length === 0
-    ) {
-      return;
-    }
-
-    const runPayload: OfflineMutationExecutor | null =
-      options?.executor ?? defaultExecutor;
-
-    if (!runPayload) {
-      return;
-    }
-
-    isFlushingQueue = true;
-    waitingToRetryQueue = false;
-    emitChange();
-
     try {
+      await hydrateOfflineMutationQueue();
+
+      if (
+        flushGeneration !== queueGeneration ||
+        !networkOnline ||
+        queueItems.length === 0
+      ) {
+        return;
+      }
+
+      const runPayload: OfflineMutationExecutor | null =
+        options?.executor ?? defaultExecutor;
+
+      if (!runPayload) {
+        return;
+      }
+
+      isFlushingQueue = true;
+      waitingToRetryQueue = false;
+      emitChange();
+
       while (
         flushGeneration === queueGeneration &&
         queueItems.length > 0 &&
         networkOnline
       ) {
         const next: QueuedOfflineMutation = queueItems[0]!;
+        isNetworkNew = false;
         try {
           await runPayload(next.payload);
           if (flushGeneration !== queueGeneration) {
@@ -555,6 +565,10 @@ export async function flushOfflineMutationQueue(options?: {
             break;
           }
           if (isOfflineOrNetworkError(err)) {
+            if (isNetworkNew) {
+              // It was lost with the network it went out on: send it on this one.
+              continue;
+            }
             // Still unreachable while OS reports online: let the user tap to retry.
             waitingToRetryQueue = networkOnline;
             break;
@@ -586,11 +600,14 @@ export async function flushOfflineMutationQueue(options?: {
         waitingToRetryQueue = false;
       }
     } finally {
+      // Whatever came of it: a send that is over must not stand in for the next one.
       if (flushGeneration === queueGeneration) {
-        isFlushingQueue = false;
-        emitChange();
+        activeFlushPromise = null;
+        if (isFlushingQueue) {
+          isFlushingQueue = false;
+          emitChange();
+        }
       }
-      activeFlushPromise = null;
     }
   })();
 
@@ -609,6 +626,8 @@ export function clearOfflineMutationQueue(): void {
   queueItems = [];
   hydrated = true;
   hydrationPromise = null;
+  // A request still out belongs to whoever was signed in: nobody waits for it.
+  activeFlushPromise = null;
   isFlushingQueue = false;
   waitingToRetryQueue = false;
   lastRejectionNotice = null;

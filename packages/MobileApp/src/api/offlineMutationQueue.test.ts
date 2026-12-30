@@ -11,6 +11,7 @@ import {
   OFFLINE_MUTATION_QUEUE_KEY,
   resetOfflineMutationQueueForTesting,
   setNetworkOnline,
+  setOfflineMutationExecutor,
   type ExecuteOrQueueResult,
   type OfflineMutationPayload,
   type OfflineMutationQueueSnapshot,
@@ -417,5 +418,228 @@ describe("offlineMutationQueue", () => {
       getOfflineMutationQueueSnapshot();
     expect(snap.items).toHaveLength(1);
     expect(snap.items[0]?.payload.type).toBe("alert-note");
+  });
+});
+
+/*
+ * What somebody did without a network must leave the phone once there is one:
+ * an acknowledgement that stays behind lets the escalation go on.
+ */
+describe("nothing that waits is left behind", () => {
+  function acknowledge(incidentId: string): OfflineMutationPayload {
+    return {
+      type: "incident-state-change",
+      projectId: "proj-1",
+      incidentId,
+      incidentStateId: "st-ack",
+      stateName: "Acknowledged",
+    };
+  }
+
+  /** What `send` was given, in the order it went out. */
+  function sentBy(send: jest.Mock): string[] {
+    return send.mock.calls.map((call: unknown[]): string => {
+      return (call[0] as { incidentId: string }).incidentId;
+    });
+  }
+
+  function waiting(): string[] {
+    return getOfflineMutationQueueSnapshot().items.map(
+      (item: QueuedOfflineMutation): string => {
+        return (item.payload as { incidentId: string }).incidentId;
+      },
+    );
+  }
+
+  async function acknowledgeWithoutNetwork(incidentId: string): Promise<void> {
+    setNetworkOnline(false);
+    await executeOrQueueMutation(acknowledge(incidentId), jest.fn());
+  }
+
+  /** A request that is under way until the test says how it ends. */
+  interface Request {
+    promise: Promise<void>;
+    arrives: () => void;
+    fails: (reason: Error) => void;
+  }
+
+  function request(): Request {
+    let arrives: () => void = (): void => {
+      return undefined;
+    };
+    let fails: (reason: Error) => void = (): void => {
+      return undefined;
+    };
+    const promise: Promise<void> = new Promise<void>(
+      (resolve: () => void, reject: (reason: Error) => void): void => {
+        arrives = resolve;
+        fails = reject;
+      },
+    );
+    return { promise, arrives, fails };
+  }
+
+  async function untilSent(send: jest.Mock, times: number): Promise<void> {
+    for (let turn: number = 0; turn < 50; turn += 1) {
+      if (send.mock.calls.length >= times) {
+        return;
+      }
+      await Promise.resolve();
+    }
+    throw new Error(`Sent ${send.mock.calls.length} times, not ${times}`);
+  }
+
+  let send: jest.Mock;
+
+  beforeEach(async () => {
+    await AsyncStorage.clear();
+    resetOfflineMutationQueueForTesting();
+    send = jest.fn().mockResolvedValue(undefined);
+    setOfflineMutationExecutor(send);
+  });
+
+  afterEach(() => {
+    setOfflineMutationExecutor(null);
+  });
+
+  test("a send with nothing waiting does not keep the next one back, however often", async () => {
+    for (const incidentId of ["inc-1", "inc-2"]) {
+      // The network comes back, and nothing waits.
+      setNetworkOnline(true);
+      await flushOfflineMutationQueue();
+
+      await acknowledgeWithoutNetwork(incidentId);
+      expect(waiting()).toEqual([incidentId]);
+
+      setNetworkOnline(true);
+      await flushOfflineMutationQueue();
+      expect(waiting()).toEqual([]);
+    }
+
+    expect(sentBy(send)).toEqual(["inc-1", "inc-2"]);
+  });
+
+  test("a send without a network does not keep the next one back", async () => {
+    await acknowledgeWithoutNetwork("inc-1");
+    await flushOfflineMutationQueue();
+    expect(send).not.toHaveBeenCalled();
+
+    setNetworkOnline(true);
+    await flushOfflineMutationQueue();
+    expect(sentBy(send)).toEqual(["inc-1"]);
+  });
+
+  test("a send while the app is locked does not keep the next one back", async () => {
+    // Until it is unlocked, the app has nothing to send with.
+    setOfflineMutationExecutor(null);
+    await acknowledgeWithoutNetwork("inc-1");
+    setNetworkOnline(true);
+    await flushOfflineMutationQueue();
+    expect(waiting()).toEqual(["inc-1"]);
+
+    setOfflineMutationExecutor(send);
+    await flushOfflineMutationQueue();
+    expect(sentBy(send)).toEqual(["inc-1"]);
+    expect(waiting()).toEqual([]);
+  });
+
+  test("what is done while others are being sent goes out with them", async () => {
+    await acknowledgeWithoutNetwork("inc-1");
+    setNetworkOnline(true);
+    const first: Request = request();
+    send.mockReturnValueOnce(first.promise);
+    const sending: Promise<void> = flushOfflineMutationQueue();
+    await untilSent(send, 1);
+
+    await acknowledgeWithoutNetwork("inc-2");
+    setNetworkOnline(true);
+    first.arrives();
+    await sending;
+
+    expect(sentBy(send)).toEqual(["inc-1", "inc-2"]);
+    expect(waiting()).toEqual([]);
+  });
+
+  test("what is done while a send finds nothing goes out with the next one", async () => {
+    const looking: Promise<void> = flushOfflineMutationQueue();
+    await acknowledgeWithoutNetwork("inc-1");
+    await looking;
+
+    setNetworkOnline(true);
+    await flushOfflineMutationQueue();
+    expect(sentBy(send)).toEqual(["inc-1"]);
+    expect(waiting()).toEqual([]);
+  });
+
+  test("a send that stops half way leaves the rest for the next one, in order and each once", async () => {
+    await acknowledgeWithoutNetwork("inc-1");
+    await acknowledgeWithoutNetwork("inc-2");
+    await acknowledgeWithoutNetwork("inc-3");
+    setNetworkOnline(true);
+    send
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(makeAxiosNetworkError());
+
+    await flushOfflineMutationQueue();
+    expect(sentBy(send)).toEqual(["inc-1", "inc-2"]);
+    expect(waiting()).toEqual(["inc-2", "inc-3"]);
+    const kept: string | null = await AsyncStorage.getItem(
+      OFFLINE_MUTATION_QUEUE_KEY,
+    );
+    expect(kept).not.toContain("inc-1");
+    expect(kept).toContain("inc-2");
+    expect(kept).toContain("inc-3");
+
+    send.mockClear();
+    await flushOfflineMutationQueue();
+    expect(sentBy(send)).toEqual(["inc-2", "inc-3"]);
+    expect(waiting()).toEqual([]);
+  });
+
+  test("a request the old network lost goes out again on the new one, without a tap", async () => {
+    await acknowledgeWithoutNetwork("inc-1");
+    setNetworkOnline(true);
+    const lost: Request = request();
+    send.mockReturnValueOnce(lost.promise);
+    const sending: Promise<void> = flushOfflineMutationQueue();
+    await untilSent(send, 1);
+
+    // The network goes and comes back before the request gives up.
+    setNetworkOnline(false);
+    setNetworkOnline(true);
+    lost.fails(makeAxiosNetworkError());
+    await sending;
+
+    expect(sentBy(send)).toEqual(["inc-1", "inc-1"]);
+    expect(waiting()).toEqual([]);
+    expect(getOfflineMutationQueueSnapshot().waitingToRetry).toBe(false);
+  });
+
+  test("whoever signs in next does not wait for a request of the person before", async () => {
+    await acknowledgeWithoutNetwork("inc-old");
+    setNetworkOnline(true);
+    const old: Request = request();
+    send.mockReturnValueOnce(old.promise);
+    const oldSending: Promise<void> = flushOfflineMutationQueue();
+    await untilSent(send, 1);
+
+    // Signed out, and the next person acknowledges without a network.
+    clearOfflineMutationQueue();
+    await acknowledgeWithoutNetwork("inc-new");
+    setNetworkOnline(true);
+    const own: Request = request();
+    send.mockReturnValueOnce(own.promise);
+    const sending: Promise<void> = flushOfflineMutationQueue();
+    await untilSent(send, 2);
+
+    // The old request ends, and the new one is still the only one.
+    old.arrives();
+    await oldSending;
+    void flushOfflineMutationQueue();
+    own.arrives();
+    await sending;
+
+    expect(sentBy(send)).toEqual(["inc-old", "inc-new"]);
+    expect(waiting()).toEqual([]);
   });
 });
