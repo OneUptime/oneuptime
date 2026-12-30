@@ -173,7 +173,7 @@ const SiteSummaryCards: FunctionComponent<ComponentProps> = (
 
   type TileAriaLabelFunction = (
     tile: SiteSummaryTile,
-    count: number,
+    figure: string,
     isSelected: boolean | undefined,
   ) => string;
 
@@ -185,13 +185,13 @@ const SiteSummaryCards: FunctionComponent<ComponentProps> = (
    */
   const getTileAriaLabel: TileAriaLabelFunction = (
     tile: SiteSummaryTile,
-    count: number,
+    figure: string,
     isSelected: boolean | undefined,
   ): string => {
     if (tile.action === SiteSummaryTileAction.ShowUnassignedDevices) {
       return translator.translateTemplate(
         "{{label}}: {{count}}. Activate to open these on the device list.",
-        { label: translatableTerm(tile.label), count: count },
+        { label: translatableTerm(tile.label), count: figure },
       );
     }
 
@@ -199,24 +199,24 @@ const SiteSummaryCards: FunctionComponent<ComponentProps> = (
       return isSelected
         ? translator.translateTemplate(
             "{{label}}: {{count}}. The list below is unfiltered.",
-            { label: translatableTerm(tile.label), count: count },
+            { label: translatableTerm(tile.label), count: figure },
           )
         : translator.translateTemplate(
             "{{label}}: {{count}}. Activate to clear the filters on the list below.",
-            { label: translatableTerm(tile.label), count: count },
+            { label: translatableTerm(tile.label), count: figure },
           );
     }
 
     if (isSelected) {
       return translator.translateTemplate(
         "{{label}}: {{count}}. Filtering the list below — activate to remove this filter.",
-        { label: translatableTerm(tile.label), count: count },
+        { label: translatableTerm(tile.label), count: figure },
       );
     }
 
     return translator.translateTemplate(
       "{{label}}: {{count}}. Activate to filter the list below by this.",
-      { label: translatableTerm(tile.label), count: count },
+      { label: translatableTerm(tile.label), count: figure },
     );
   };
 
@@ -227,6 +227,7 @@ const SiteSummaryCards: FunctionComponent<ComponentProps> = (
     >
       {SITE_SUMMARY_TILES.map((tile: SiteSummaryTile) => {
         const count: number = counts?.[tile.countField] || 0;
+        const figure: string = translator.formatNumber(count);
         const selection: FacetTileSelection | null =
           getSiteFacetSelectionForTile(tile, {
             unhealthyStatusIds: counts?.unhealthyStatusIds || [],
@@ -261,7 +262,7 @@ const SiteSummaryCards: FunctionComponent<ComponentProps> = (
                 : undefined
             }
             isSelected={isSelected}
-            ariaLabel={getTileAriaLabel(tile, count, isSelected)}
+            ariaLabel={getTileAriaLabel(tile, figure, isSelected)}
             value={
               isLoading ? (
                 <div className="mt-1 space-y-2">
@@ -276,7 +277,7 @@ const SiteSummaryCards: FunctionComponent<ComponentProps> = (
                       count > 0 ? tile.attentionClassName : "text-gray-900"
                     }`}
                   >
-                    {count}
+                    {figure}
                   </div>
                   <div className="mt-2 text-sm text-gray-500">
                     {tile.caption}

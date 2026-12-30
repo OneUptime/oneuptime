@@ -134,8 +134,6 @@ const LEFT_TO_WRITE: ReadonlyArray<string> = [
   "packages/App/FeatureSet/Dashboard/src/Pages/Ceph/View/Index.tsx {{total}}",
   "packages/App/FeatureSet/Dashboard/src/Pages/DataSecurity/Settings/DataTypes.tsx {{on}}",
   "packages/App/FeatureSet/Dashboard/src/Pages/DataSecurity/Settings/DataTypes.tsx {{total}}",
-  "packages/App/FeatureSet/Dashboard/src/Pages/NetworkSite/NetworkMap.tsx {{attention}}",
-  "packages/App/FeatureSet/Dashboard/src/Pages/NetworkSite/NetworkMap.tsx {{total}}",
   "packages/App/FeatureSet/Dashboard/src/Pages/OnCallDuty/Readiness.tsx {{verified}}",
   "packages/App/FeatureSet/Dashboard/src/Pages/OnCallDuty/Readiness.tsx {{total}}",
   "packages/App/FeatureSet/Dashboard/src/Pages/OnCallDuty/Readiness.tsx {{covered}}",
