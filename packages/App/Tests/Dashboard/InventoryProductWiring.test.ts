@@ -399,7 +399,7 @@ describe("the side menu reaches the whole product", () => {
         "RouteMap[PageMap.INVENTORY_VIEW_AUDIT_LOGS] as Route",
       );
       expect(auditItem).toContain("{ modelId: props.modelId }");
-      expect(auditItem).toContain("icon: IconProp.List");
+      expect(auditItem).toContain("icon: IconProp.ClipboardDocumentList");
     });
   });
 

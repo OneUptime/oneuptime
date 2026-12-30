@@ -123,6 +123,15 @@ describe("TooltipEscape, imported without a DOM", () => {
 
     expect(modality.wasLastInputFromKeyboard()).toBe(true);
   });
+
+  test("and so does the Tooltip, whose presses are heard on that document (TooltipPress)", async () => {
+    globals["window"] = bareWindow();
+    globals["document"] = { title: "OneUptime" };
+
+    await expect(
+      import("Common/UI/Components/Tooltip/Tooltip"),
+    ).resolves.toHaveProperty("default");
+  });
 });
 
 describe("TooltipEscape, imported where the window can be listened to", () => {

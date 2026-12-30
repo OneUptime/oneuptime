@@ -29,6 +29,7 @@ import {
   PROJECT_ID,
   entryTitle,
   goTo,
+  iconDrawing,
   renderMenu,
   setViewportWidth,
 } from "./Dashboard/SideMenuHarness";
@@ -38,15 +39,19 @@ import {
  *
  * Collapsed, a side menu is a rail of icons: the entries the open menu shows
  * without unfolding anything. An icon has no words beside it, so there it is
- * all that tells one entry from the next: every entry has one, and no two
- * that a menu starts with in sight have the same drawing. Active Incidents
- * and Active Episodes had, and a host's Collector and its Processes.
+ * all that tells one entry from the next: every entry has one, and no two of
+ * a menu have the same drawing. Active Incidents and Active Episodes had, and
+ * a host's Collector and its Processes.
+ *
+ * Folded sections count too (#22184): on its own pages a section joins the
+ * rail, beside the entries that are always there. Half the menus had such a
+ * pair - Recommendations and AI Assistants, All Hosts and the audit logs of
+ * the rules - and nobody could say which was which without a tooltip.
  *
  * Every side menu of the Dashboard and the Admin Dashboard is found on disk
  * and drawn for real, open and then collapsed, so an entry added to any menu
- * is checked the day it is written. A folded section joins the rail on its
- * own pages only, and may carry the icon of what it sets up there
- * (Announcements, Announcement Templates).
+ * is checked the day it is written. The entries that only some records have
+ * are read from the source, by App's SideMenuIconsAudit.
  */
 
 jest.mock("../../UI/Config", () => {
@@ -161,28 +166,19 @@ const readEntry: (anchor: HTMLAnchorElement) => EntryInSight = (
   };
 };
 
-/*
- * The entries in sight: not in a folded section, whose body stays mounted -
- * "invisible" in the open menu, its section "hidden" in the collapsed one.
- */
-function entriesInSight(): Array<HTMLAnchorElement> {
-  return Array.from(
-    screen.getByRole("navigation").querySelectorAll("a"),
-  ).filter((anchor: HTMLAnchorElement): boolean => {
-    return anchor.closest(".invisible, .hidden") === null;
-  });
+// Every entry, a folded section's too: its body stays mounted.
+function allEntries(): Array<HTMLAnchorElement> {
+  return Array.from(screen.getByRole("navigation").querySelectorAll("a"));
 }
 
 /*
- * What an entry's icon draws, whatever its name: two names of IconProp can
- * draw one picture, and write its path in two ways. "a9 9 0 11-18 0z" is
- * "a9 9 0 1 1-18 0Z": an arc's flags need no space, and a path closes with
- * either letter.
+ * The entries in sight: not in a folded section, which is "invisible" in the
+ * open menu, and "hidden" in the collapsed one.
  */
-function drawingOf(anchor: HTMLAnchorElement): string {
-  return (anchor.querySelector("svg")?.innerHTML || "")
-    .replace(/[\s,]+/g, "")
-    .replace(/Z/g, "z");
+function entriesInSight(): Array<HTMLAnchorElement> {
+  return allEntries().filter((anchor: HTMLAnchorElement): boolean => {
+    return anchor.closest(".invisible, .hidden") === null;
+  });
 }
 
 /*
@@ -251,18 +247,16 @@ describe("a collapsed side menu still shows its pages", () => {
 
     collapse();
 
-    const icons: Array<HTMLAnchorElement> = entriesInSight();
-
     // The pages of the open menu, in its order, and each by its name.
     expect(openEntries.length).toBeGreaterThan(0);
-    expect(icons.map(readEntry)).toEqual(openEntries);
+    expect(entriesInSight().map(readEntry)).toEqual(openEntries);
 
     const entryOfDrawing: Map<string, string> = new Map();
     const problems: Array<string> = [];
 
-    for (const icon of icons) {
-      const title: string = entryTitle(icon);
-      const drawing: string = drawingOf(icon);
+    for (const entry of allEntries()) {
+      const title: string = entryTitle(entry);
+      const drawing: string = iconDrawing(entry);
 
       if (!drawing) {
         problems.push(`"${title}" has no icon`);

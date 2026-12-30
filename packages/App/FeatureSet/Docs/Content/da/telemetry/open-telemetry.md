@@ -56,7 +56,7 @@ flowchart TB
 
 Den nye nøgle åbner på sin egen side. Kopiér dens **Hemmelig nøgle** — det er det token, du sender som `x-oneuptime-token`.
 
-![Siden for en telemetri-indtagelsesnøgle med dens hemmelige nøgle](/docs/static/images/TelemetryIngestionKeyView.png)
+![Siden for den nye nøgle, med »Klik for at vise« fremhævet under »Hemmelig nøgle«](screen:ingestion-key-server)
 
 ### Sæt OpenTelemetry-miljøvariablerne
 

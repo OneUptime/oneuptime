@@ -50,7 +50,7 @@ L'app parla con il tuo OneUptime solo in HTTPS. Il tuo accesso è conservato nel
 :::
 
 :::details L'app funziona offline?
-No. Senza connessione mostra **No internet connection** in cima allo schermo, e riprende appena la connessione torna.
+Solo in parte. Senza connessione mostra **No internet connection** in cima allo schermo e non può caricare nulla di nuovo. Quello che fai nel frattempo con **Acknowledge**, **Resolve** o **Add Note** resta sul telefono e viene inviato appena la connessione torna.
 :::
 
 ## Domande sull'app desktop

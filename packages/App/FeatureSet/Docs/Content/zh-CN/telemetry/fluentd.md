@@ -41,7 +41,7 @@ Fluentd 以 JSON 格式批量发送记录，摄取密钥放在 `x-oneuptime-toke
 
 新密钥会在它自己的页面中打开。复制它的 **密钥**：这就是下面配置中的 `YOUR_SERVICE_TOKEN`。
 
-![显示密钥的遥测摄取密钥页面](/docs/static/images/TelemetryIngestionKeyView.png)
+![新密钥的页面，“密钥”下的“点击以显示”已框出](screen:ingestion-key-server)
 :::
 
 ## 配置 Fluentd

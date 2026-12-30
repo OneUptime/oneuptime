@@ -218,6 +218,29 @@ describe("Icon bell alert", () => {
 });
 
 /*
+ * Nine icons were not what they are named for (#22184): the thumbs of "Was
+ * this helpful?" had no cuff, the map was a box with a corner in it, the
+ * percent sign of a service level objective two circles on a leash, the
+ * raised hand of an approval had a finger too many, and two documents were
+ * open at a side. Each is held to the strokes it was missing.
+ */
+describe("Icons that show what they are named for", () => {
+  it.each<[IconProp, string, string]>([
+    [IconProp.HandThumbUp, "its cuff", "M5.904 18.75c.083.205"],
+    [IconProp.HandThumbDown, "its cuff", "m.023-8.25c-.076-.365"],
+    [IconProp.Map, "its two folds", "M9 6.75V15m6-6v8.25"],
+    [IconProp.Percent, "a stroke that rises", "M19 5 5 19"],
+    [IconProp.HandRaised, "its thumb", "1.575 1.575 0 1 0-2.228-2.228"],
+    [IconProp.DocumentMinus, "its top edge", "m1.5-12H5.625"],
+    [IconProp.DocumentChartBar, "its top edge", "m-4.5-15H5.625"],
+    [IconProp.BoltSlash, "a stroke from corner to corner", "7.086 7.086"],
+    [IconProp.MusicalNote, "its beam", "V2.25L9 5.25"],
+  ])("draws %s with %s", (icon: IconProp, _what: string, stroke: string) => {
+    expect(getIconPath(icon)).toContain(stroke);
+  });
+});
+
+/*
  * Every item in a menu of the product has an icon, and an item names its
  * icon with an IconProp - so an IconProp that Icon does not draw would put an
  * empty slot back in the menu, the very gap that was closed. ClockIcon,
@@ -253,15 +276,37 @@ describe("Icon draws every IconProp", () => {
     expect(blank).toEqual([]);
   });
 
-  it("draws each older name as the name it duplicates", () => {
-    expect(getGlyph(IconProp.ClockIcon)).toBe(getGlyph(IconProp.Clock));
-    expect(getGlyph(IconProp.CubeTransparent)).toBe(
-      getGlyph(IconProp.TransparentCube),
-    );
-    expect(getGlyph(IconProp.TableCellsIcon)).toBe(
-      getGlyph(IconProp.TableCells),
-    );
-    expect(getGlyph(IconProp.UserIcon)).toBe(getGlyph(IconProp.User));
+  /*
+   * Two names of one picture are one drawing, or a test that looks for two
+   * entries with the same icon would take them for two (#22184): a gear
+   * called Settings and a gear called Cog6Tooth were written in two ways.
+   */
+  it.each<[IconProp, IconProp]>([
+    [IconProp.ClockIcon, IconProp.Clock],
+    [IconProp.CubeTransparent, IconProp.TransparentCube],
+    [IconProp.TableCellsIcon, IconProp.TableCells],
+    [IconProp.UserIcon, IconProp.User],
+    [IconProp.Graph, IconProp.ChartBar],
+    [IconProp.Report, IconProp.ChartBar],
+    [IconProp.Error, IconProp.ExclaimationCircle],
+    [IconProp.Settings, IconProp.Cog6Tooth],
+    [IconProp.Reload, IconProp.ArrowPath],
+    [IconProp.Refresh, IconProp.ArrowPath],
+    [IconProp.Public, IconProp.UserGroup],
+    [IconProp.Image, IconProp.Photo],
+    [IconProp.IncomingCall, IconProp.PhoneArrowDownLeft],
+    [IconProp.Search, IconProp.MagnifyingGlass],
+    [IconProp.Globe, IconProp.GlobeAmericas],
+    [IconProp.Terminal, IconProp.CommandLine],
+    [IconProp.Info, IconProp.InformationCircle],
+    [IconProp.Close, IconProp.XMark],
+    [IconProp.Hide, IconProp.EyeSlash],
+    [IconProp.SendMessage, IconProp.PaperAirplane],
+    [IconProp.Layers, IconProp.SquareStack3D],
+    [IconProp.Upgrade, IconProp.CurrencyDollar],
+    [IconProp.BellRinging, IconProp.BellAlert],
+  ])("draws %s as %s", (name: IconProp, sameAs: IconProp) => {
+    expect(getGlyph(name)).toBe(getGlyph(sameAs));
   });
 });
 

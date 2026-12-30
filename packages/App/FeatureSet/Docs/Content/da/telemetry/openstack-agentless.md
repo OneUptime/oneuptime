@@ -95,9 +95,7 @@ Cloudens **Oversigt** viser et kort **Dataindsamling**. Det viser **Kontrollerer
 
 Når ingen sonde må indsamle clouden, viser kortet straks **Indsamler ikke** med årsagen og hvad der skal ændres: der er ikke gemt nogen legitimation, Keystones adresse mangler, ingen sonde er sat til at indsamle den, dens sonde må ikke indsamle den (en delt sonde på OneUptime Cloud eller et andet projekts), eller dens sonde er afbrudt. **Næste indsamling** er tidspunktet, hvor en sonde indsamler den næste gang, **Står for tur nu**, mens den venter på en, **Forsinket**, når ingen er kommet i 15 minutter, og **Ikke planlagt**, mens ingen sonde må indsamle den. En arkiveret cloud indsamles stadig.
 
-Kortet **Dataindsamling** på cloudens side **Indstillinger** rummer det, du tilsluttede den med:
-
-![Kortet Dataindsamling på en clouds side Indstillinger: dens Keystone-adresse, dens sonde, den applikationslegitimation, den logger ind med, dens regioner, det certifikat, den stoler på, og hvor ofte den indsamler](/docs/static/images/OpenStackDataCollection.png)
+Kortet **Dataindsamling** på cloudens side **Indstillinger** rummer det, du tilsluttede den med: dens Keystone-adresse, dens sonde, den applikationslegitimation, den logger ind med, dens regioner, det certifikat, den stoler på, og hvor ofte den indsamler.
 
 ## Tilslut en cloud fra API'et eller Terraform
 

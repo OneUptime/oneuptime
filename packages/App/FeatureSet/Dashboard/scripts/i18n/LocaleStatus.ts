@@ -1,5 +1,6 @@
 import {
   alignLocale,
+  ConflictSides,
   ENGLISH,
   getLeafId,
   getLeaves,
@@ -7,12 +8,15 @@ import {
   getPluralBases,
   getPluralCategories,
   getValueAt,
+  hasConflictMarkers,
   LocaleLeaf,
   LocaleNode,
   LocaleTree,
+  parseConflictSide,
   PLURAL_ONE_SUFFIX,
   PluralCategory,
   serializeLocale,
+  splitConflictSides,
   TRACKING_DIRECTORY,
 } from "./LocaleFiles";
 import fs from "fs";
@@ -33,22 +37,24 @@ import path from "path";
  *   - the key is a "_one" form in a language without that form (Japanese,
  *     Korean, Chinese), which no reader ever sees.
  *
- * A locale's progress file also records a baseline - how many keys it had and
- * how many of them were untranslated - and translations may never be lost:
- * the untranslated count may grow by at most the number of keys added since
- * (new strings arrive untranslated). Tests/Dashboard/DashboardLocalesGuard
+ * A locale's progress file also records a baseline, how many keys were
+ * untranslated, and there may never be more: no translation is lost, and a new
+ * sentence comes with its translation. Tests/Dashboard/DashboardLocalesGuard
  * enforces that, and `npm run i18n:baseline` ratchets the baseline down.
+ *
+ * It does not say how many keys there are. That number changed in all
+ * seventeen files with every new sentence, so any two branches that each added
+ * one conflicted in all of them (#22185).
  */
 
 export interface LocaleBaseline {
-  // Keys the locale had to have when the baseline was taken.
-  keys: number;
-  // How many of them were untranslated.
+  // How many of the locale's keys were untranslated when it was taken.
   untranslated: number;
 }
 
 export interface LocaleProgress {
-  baseline: LocaleBaseline;
+  // None while the language's backlog was never recorded.
+  baseline?: LocaleBaseline | undefined;
   // English texts that read the same in this language (see above).
   sameAsEnglish: Array<string>;
 }
@@ -109,6 +115,28 @@ export const serializeSameAsEnglish: (
   return `${JSON.stringify(sortedUnique(values), null, 2)}\n`;
 };
 
+const asLocaleProgress: (
+  parsed: LocaleTree | Partial<LocaleProgress>,
+) => LocaleProgress = (
+  parsed: LocaleTree | Partial<LocaleProgress>,
+): LocaleProgress => {
+  const { baseline, sameAsEnglish } = parsed as Partial<LocaleProgress>;
+
+  return {
+    baseline: baseline && { untranslated: Number(baseline.untranslated) || 0 },
+    sameAsEnglish: Array.isArray(sameAsEnglish)
+      ? sameAsEnglish.map((value: unknown): string => {
+          return String(value);
+        })
+      : [],
+  };
+};
+
+/*
+ * A file git could not merge reads as what either side lists, with the lower
+ * of the two counts: a merge allows no more than either branch did. `npm run
+ * i18n:extract` writes it so.
+ */
 export const readLocaleProgress: (
   code: string,
   directory?: string,
@@ -124,20 +152,32 @@ export const readLocaleProgress: (
     return undefined;
   }
 
-  const parsed: Partial<LocaleProgress> = JSON.parse(
-    fs.readFileSync(location, "utf8"),
-  ) as Partial<LocaleProgress>;
+  const text: string = fs.readFileSync(location, "utf8");
+
+  if (!hasConflictMarkers(text)) {
+    return asLocaleProgress(JSON.parse(text) as Partial<LocaleProgress>);
+  }
+
+  const sides: ConflictSides = splitConflictSides(text);
+  const ours: LocaleProgress = asLocaleProgress(parseConflictSide(sides.ours));
+  const theirs: LocaleProgress = asLocaleProgress(
+    parseConflictSide(sides.theirs),
+  );
 
   return {
-    baseline: {
-      keys: Number(parsed.baseline?.keys) || 0,
-      untranslated: Number(parsed.baseline?.untranslated) || 0,
-    },
-    sameAsEnglish: Array.isArray(parsed.sameAsEnglish)
-      ? parsed.sameAsEnglish.map((value: unknown): string => {
-          return String(value);
-        })
-      : [],
+    baseline:
+      ours.baseline && theirs.baseline
+        ? {
+            untranslated: Math.min(
+              ours.baseline.untranslated,
+              theirs.baseline.untranslated,
+            ),
+          }
+        : ours.baseline || theirs.baseline,
+    sameAsEnglish: sortedUnique([
+      ...ours.sameAsEnglish,
+      ...theirs.sameAsEnglish,
+    ]),
   };
 };
 
@@ -147,10 +187,7 @@ export const serializeLocaleProgress: (progress: LocaleProgress) => string = (
 ): string => {
   return `${JSON.stringify(
     {
-      baseline: {
-        keys: progress.baseline.keys,
-        untranslated: progress.baseline.untranslated,
-      },
+      baseline: progress.baseline,
       sameAsEnglish: sortedUnique(progress.sameAsEnglish),
     },
     null,
@@ -158,21 +195,29 @@ export const serializeLocaleProgress: (progress: LocaleProgress) => string = (
   )}\n`;
 };
 
+// Writes the file only when its text changes; true when it did.
 export const writeLocaleProgress: (
   code: string,
   progress: LocaleProgress,
   directory?: string,
-) => void = (
+) => boolean = (
   code: string,
   progress: LocaleProgress,
   directory?: string,
-): void => {
+): boolean => {
   const location: string = directory
     ? path.join(directory, `${code}.json`)
     : getProgressPath(code);
+  const text: string = serializeLocaleProgress(progress);
+
+  if (fs.existsSync(location) && fs.readFileSync(location, "utf8") === text) {
+    return false;
+  }
 
   fs.mkdirSync(path.dirname(location), { recursive: true });
-  fs.writeFileSync(location, serializeLocaleProgress(progress));
+  fs.writeFileSync(location, text);
+
+  return true;
 };
 
 export type LocaleProblemKind =
@@ -424,18 +469,14 @@ export const getEnglishProblems: (
 };
 
 /*
- * How many translations were lost against the baseline: the untranslated
- * count's growth beyond the keys added since. Zero or less is fine.
+ * How many more keys are untranslated than the baseline allows: translations
+ * that were lost, and new sentences left in English. Zero or less is fine.
  */
 export const getBaselineRegression: (
   status: LocaleStatus,
   baseline: LocaleBaseline,
 ) => number = (status: LocaleStatus, baseline: LocaleBaseline): number => {
-  return (
-    status.untranslated.length -
-    baseline.untranslated -
-    (status.keys - baseline.keys)
-  );
+  return status.untranslated.length - baseline.untranslated;
 };
 
 export const isEnglish: (code: string) => boolean = (code: string): boolean => {

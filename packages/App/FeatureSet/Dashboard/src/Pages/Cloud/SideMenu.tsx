@@ -95,7 +95,7 @@ const CloudSideMenu: FunctionComponent = (): ReactElement => {
               RouteMap[PageMap.CLOUD_MONITORED_RESOURCES] as Route,
             ),
           },
-          icon: IconProp.SquareStack,
+          icon: IconProp.List,
         },
         /*
          * Connecting another account: AWS, Azure and Google Cloud, in a few
@@ -220,7 +220,7 @@ const CloudSideMenu: FunctionComponent = (): ReactElement => {
               RouteMap[PageMap.CLOUD_TAGS] as Route,
             ),
           },
-          icon: IconProp.Tag,
+          icon: IconProp.Hashtag,
         },
         /*
          * Scheduled cost reports (#11009): what the clouds cost, emailed
@@ -278,7 +278,7 @@ const CloudSideMenu: FunctionComponent = (): ReactElement => {
               RouteMap[PageMap.CLOUD_SETTINGS_SAVINGS_AI_RULES] as Route,
             ),
           },
-          icon: IconProp.Sparkles,
+          icon: IconProp.Brain,
         },
       ],
     },

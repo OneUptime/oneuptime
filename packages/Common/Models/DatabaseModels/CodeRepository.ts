@@ -81,7 +81,7 @@ import URL from "../../Types/API/URL";
   tableName: "CodeRepository",
   singularName: "Code Repository",
   pluralName: "Code Repositories",
-  icon: IconProp.Code,
+  icon: IconProp.Folder,
   tableDescription:
     "Connect and manage code repositories from GitHub, GitLab, Forgejo, Gitea and any other Git server",
 })

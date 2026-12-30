@@ -755,6 +755,8 @@ const DetailedLockedFilterChip: FunctionComponent<
             signal={props.signal}
           />
         }
+        // What the lock means is what a press on the chip asks first.
+        isShownOnPress={true}
       >
         {control}
       </Tooltip>

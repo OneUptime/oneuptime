@@ -117,9 +117,9 @@ Auf der Karte **Videoanruf** des Vorfalls liest **Von Zoom abrufen**, **Von Goog
 
 Nach ein bis zwei Minuten zeigt die Karte **OneUptime AI** des Vorfalls die **Vorgeschlagene Grundursache**, markiert als **Nicht bestätigt**, mit den Transkriptzeilen, auf denen sie beruht, zitiert mit Zeit und Sprecher. Darunter, eingeklappt, steht der Rest dessen, was im Anruf gesagt wurde: Befunde, aufgeteilt in **Im Anruf bestätigt** und **Hypothesen**, dann was versucht wurde, Entscheidungen, Folgeaufgaben und offene Fragen. Was OneUptime AI gelesen hat, geht außerdem in den Feed des Vorfalls und von dort in die Slack-, Microsoft-Teams-, Mattermost- und Matrix-Kanäle des Vorfalls.
 
-### Übernehmen oder ausblenden
+### Übernehmen oder verwerfen
 
-**Als Grundursache verwenden** öffnet den Vorschlag samt Zitaten im Editor der Grundursache. Ändern Sie, was nötig ist, und speichern Sie: Er wird als Ihre eigene Änderung zur Grundursache des Vorfalls und im Feed vermerkt. **Ausblenden** legt den Vorschlag beiseite, und **Rückgängig** holt ihn zurück.
+**Als Grundursache verwenden** öffnet den Vorschlag samt Zitaten im Editor der Grundursache. Ändern Sie, was nötig ist, und speichern Sie: Er wird als Ihre eigene Änderung zur Grundursache des Vorfalls und im Feed vermerkt. **Verwerfen** legt den Vorschlag beiseite, und **Rückgängig** holt ihn zurück.
 :::
 
 OneUptime AI schlägt eine Ursache nur vor, wenn der Anruf eine nennt, mit den Zeilen, die das sagen, und zitiert diese Zeilen so, wie das Transkript sie enthält. Hat der Anruf die Ursache nicht geklärt, sagt die Karte **Im Anruf wurde nicht genug gesagt, um eine Grundursache vorzuschlagen**, statt zu raten.
@@ -148,7 +148,7 @@ Microsoft lässt Apps nur die Transkripte von Teams-Meetings lesen, die in einem
 
 ### Wer was darf
 
-Ein Transkript holen, hinzufügen, ersetzen und entfernen, es erneut lesen lassen und einen Vorschlag ausblenden braucht die Berechtigung, die Anrufe des Vorfalls zu starten: **Projektinhaber**, **Projektadministrator**, **Projektmitglied**, **Vorfall-Administrator** oder **Vorfall-Mitglied**, oder **Create Incident Video Call** in einer benutzerdefinierten Rolle. **Als Grundursache verwenden** braucht die Berechtigung, die Grundursache des Vorfalls zu bearbeiten. Alle, die den Vorfall lesen können, sehen die Transkripte seiner Anrufe und was OneUptime AI darin gelesen hat.
+Ein Transkript holen, hinzufügen, ersetzen und entfernen, es erneut lesen lassen und einen Vorschlag verwerfen braucht die Berechtigung, die Anrufe des Vorfalls zu starten: **Projektinhaber**, **Projektadministrator**, **Projektmitglied**, **Vorfall-Administrator** oder **Vorfall-Mitglied**, oder **Create Incident Video Call** in einer benutzerdefinierten Rolle. **Als Grundursache verwenden** braucht die Berechtigung, die Grundursache des Vorfalls zu bearbeiten. Alle, die den Vorfall lesen können, sehen die Transkripte seiner Anrufe und was OneUptime AI darin gelesen hat.
 
 ### Was OneUptime AI liest
 

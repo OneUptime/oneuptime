@@ -49,7 +49,7 @@ const HostSideMenu: FunctionComponent = (): ReactElement => {
               RouteMap[PageMap.HOST_COLLECTOR_CONFIGS] as Route,
             ),
           },
-          icon: IconProp.Code,
+          icon: IconProp.DocumentText,
         },
         {
           link: {
@@ -95,7 +95,7 @@ const HostSideMenu: FunctionComponent = (): ReactElement => {
               RouteMap[PageMap.HOST_SETTINGS_RULES_AUDIT_LOGS] as Route,
             ),
           },
-          icon: IconProp.List,
+          icon: IconProp.ClipboardDocumentList,
         },
       ],
     },

@@ -68,7 +68,7 @@ const DockerSideMenu: FunctionComponent = (): ReactElement => {
               RouteMap[PageMap.DOCKER_SETTINGS_RULES_AUDIT_LOGS] as Route,
             ),
           },
-          icon: IconProp.List,
+          icon: IconProp.ClipboardDocumentList,
         },
       ],
     },

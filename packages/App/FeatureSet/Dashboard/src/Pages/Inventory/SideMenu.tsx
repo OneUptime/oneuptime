@@ -28,7 +28,7 @@ type SourceIconFunction = (source: EntitySource) => IconProp;
 
 const getSourceIcon: SourceIconFunction = (source: EntitySource): IconProp => {
   if (source === EntitySource.Discovered) {
-    return IconProp.Sparkles;
+    return IconProp.Search;
   }
 
   if (source === EntitySource.Inventory) {

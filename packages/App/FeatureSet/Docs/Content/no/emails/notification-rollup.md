@@ -46,12 +46,10 @@ Inni gir et sammendragskort totalen, tidsrommet oppsummeringen dekker og fordeli
 Hver seksjon har én rad per ressurs i stedet for én rad per hendelse:
 
 - **Radene viser hvor en ressurs endte.** Ble en hendelse opprettet, så bekreftet og så løst, er det én enkelt rad i den nyeste tilstanden, noe som gjør oppsummeringen _mer_ oppdatert enn tre separate e-poster ville vært.
-- **Tallene går opp.** Hver rad har tidspunktet for siste oppdatering, og en rad som har tatt opp flere, sier hvor mange, slik at seksjonene og sammendragskortet alltid gir samme total.
+- **Tallene går opp.** Hver rad har tidspunktet for siste oppdatering, og en rad som har tatt opp flere, sier hvor mange, for eksempel `3 updates · latest 12:04 UTC`, slik at seksjonene og sammendragskortet alltid gir samme total.
 - **Alvorlighetsgrad og tilstand vises.** Kort for varsler og hendelser viser alvorlighetsgrad og tilstand fra det siste varselet, inkludert egne navn. Eldre varsler i kø uten disse opplysningene vises fortsatt, bare uten etikettene som mangler.
 
 Klokkeslett vises i UTC, også med dato når en oppsummering strekker seg over mer enn én dag.
-
-![En oppsummerings-e-post med femten varslinger](/docs/static/images/NotificationRollupEmail.png)
 
 ## Det som aldri oppsummeres
 

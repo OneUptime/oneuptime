@@ -348,15 +348,11 @@ Uten Docker kan du spørre `systemctl status oneuptime-openstack-agent oneuptime
 
 Skyens **Oversikt** forteller om dataene når OneUptime, hva som krever oppmerksomhet først, og hvordan hver tjeneste har det:
 
-![Oversikten for en OpenStack-sky: om dataene er koblet til, antallet av det den rapporterer, den mislykkede instansen og volumet som krever oppmerksomhet, og API-ene, hypervisorene, vCPU-ene, minnet og lagringen dens](/docs/static/images/OpenStackCloudOverview.png)
+![Toppen av oversikten til en OpenStack-sky: den er tilkoblet, men ikke feilfri, med tallene sine og det som krever oppmerksomhet, det mest presserende først](screen:openstack-cloud-overview)
 
-**Hypervisorer** viser hva Nova og Placement har lovet på hver compute-vert:
+**Hypervisorer** lister hver compute-vert med tilstanden, aggregatene og regionen, og hva Nova og Placement har lovet på den: vCPU-er, minne og disk.
 
-![Hypervisorer-siden med en compute-vert, med tilstanden, vCPU-ene, minnet og disken som er tildelt på den, aggregatene og regionen](/docs/static/images/OpenStackHypervisors.png)
-
-**Instanser** lister hver instans med statusen i Novas egne ord, prosjektet, flavoren og hypervisoren:
-
-![Instanser-siden med fem instanser og deres status, prosjekt, flavor, hypervisor og region, én av dem i ERROR og én SHUTOFF](/docs/static/images/OpenStackInstances.png)
+**Instanser** lister hver instans med statusen i Novas egne ord, prosjektet, flavoren og hypervisoren.
 
 ## Miljøvariabler
 
@@ -737,9 +733,9 @@ En skys **Topologi**-side tegner den region for region: tilgjengelighetssoner, h
 
 Forbi 5 000 deler leser kartet hva som har feilet og hva det tar med seg i stedet for alt, åpner på vertene som feilet og sier hva det utelot. **Krever oppmerksomhet** snevrer det inn til alt resten. [Infrastruktur](/docs/telemetry/topology) tegner skyen ved siden av vertene og klyngene dine.
 
-Med `nova-compute` stoppet på en vert blir verten rød med instansene sine under seg, og siden teller den åpne hendelsen og det åpne varselet:
+Med `nova-compute` stoppet på en vert viser **Krever oppmerksomhet** verten i rødt med instansene sine, og tjenesten som har stoppet:
 
-![Topologi-siden med nova-compute stoppet: verten er rød og står som Nede, instansene dens under den krever oppmerksomhet, og én hendelse og ett varsel er åpne](/docs/static/images/OpenStackTopologyComputeDown.png)
+![Topologi-siden snevret inn til «Krever oppmerksomhet»: verten er rød og nede, instansene krever oppmerksomhet, og nova-compute er nede](screen:openstack-topology-compute-down)
 
 En dels skaderadius er det den tar med seg, etter antall og etter prosjekt:
 
@@ -1319,8 +1315,6 @@ workers = 1
 OpenStack-Helms Nova-chart setter begge til 1 allerede og skalerer med pods.
 
 ### Spor en forespørsel
-
-![En skys Spor-side: når den siste spanen kom, hvilke tjenester som har vært i et spor og hvilke som ikke har, og kommandoene som signerer en forespørsel på denne skyen](/docs/static/images/OpenStackTraces.png)
 
 **Spor en forespørsel**, på skyens **Spor**-side, har kommandoene for denne skyen. De ber om nøkkelen din uten å ekko den, som holder den ute av skallets historikk og maskinens prosessliste:
 

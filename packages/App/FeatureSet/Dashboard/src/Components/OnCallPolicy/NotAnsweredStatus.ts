@@ -15,24 +15,25 @@ import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
 export const NOT_ANSWERED_STATUS_LABEL: string = "Not answered";
 
 /*
- * A status filter's options, the stored "Not Answered" labelled "Not
- * answered", and "Held" and "Skipped" labelled as what a message is: one that
- * waits for its summary, and one that was never sent. The bare words are a
- * figure's and a step's.
+ * What the lists call a status they store under another word: "Not Answered",
+ * and "Held" and "Skipped" as what a message is, one that waits for its
+ * summary and one that was never sent. The bare words are a figure's and a
+ * step's.
  */
+const LABEL_OF_STATUS: Record<string, string> = {
+  [UserNotificationStatus.NotAnswered]: NOT_ANSWERED_STATUS_LABEL,
+  [UserNotificationStatus.Held]: HELD,
+  [UserNotificationStatus.Skipped]: SKIPPED,
+};
+
+// A status filter's options, each by the word the lists draw.
 export function withNotificationStatusLabels(
   options: Array<DropdownOption>,
 ): Array<DropdownOption> {
   return options.map((option: DropdownOption): DropdownOption => {
-    switch (option.value) {
-      case UserNotificationStatus.NotAnswered:
-        return { ...option, label: NOT_ANSWERED_STATUS_LABEL };
-      case UserNotificationStatus.Held:
-        return { ...option, label: HELD };
-      case UserNotificationStatus.Skipped:
-        return { ...option, label: SKIPPED };
-      default:
-        return option;
-    }
+    return {
+      ...option,
+      label: LABEL_OF_STATUS[option.value.toString()] || option.label,
+    };
   });
 }

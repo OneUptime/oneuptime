@@ -244,7 +244,7 @@ const KubernetesClusterSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.QueueList}
+          icon={IconProp.Bolt}
         />
         <SideMenuItem
           link={{
@@ -254,7 +254,7 @@ const KubernetesClusterSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.Automation}
+          icon={IconProp.Brain}
         />
       </SideMenuSection>
 
@@ -309,7 +309,7 @@ const KubernetesClusterSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.Bolt}
+          icon={IconProp.Activity}
         />
         {/*
          * What the cluster's audit log, and any other source, says about
@@ -418,7 +418,7 @@ const KubernetesClusterSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.Settings}
+          icon={IconProp.Squares}
           badge={counts.daemonSets}
         />
         <SideMenuItem
@@ -440,7 +440,7 @@ const KubernetesClusterSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.Clock}
+          icon={IconProp.Calendar}
           badge={counts.cronJobs}
         />
         <SideMenuItem
@@ -542,7 +542,7 @@ const KubernetesClusterSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.ChartBar}
+          icon={IconProp.AdjustmentHorizontal}
           badge={counts.hpas}
         />
         <SideMenuItem
@@ -577,7 +577,7 @@ const KubernetesClusterSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.FlowDiagram}
+          icon={IconProp.Share}
         />
       </SideMenuSection>
 
@@ -733,7 +733,7 @@ const KubernetesClusterSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.List}
+          icon={IconProp.ClipboardDocumentList}
         />
         <SideMenuItem
           link={{

@@ -214,13 +214,9 @@ Hver mal leser minst tre innsamlinger av det den overvåker, og utløses bare n�
 
 ### Når en utløses
 
-Når `nova-compute` er stoppet, går raden på skyens **Tjenester**-side ned i løpet av minutter:
+Når `nova-compute` er stoppet, går raden på skyens **Tjenester**-side ned i løpet av minutter.
 
-![Tjenester-siden med nova-compute nede på verten sin i 10 minutter, og alle andre tjenester og API-er oppe](/docs/static/images/OpenStackServicesComputeDown.png)
-
-Når det har vart i malens hele vindu, åpner **Compute Service Down** én hendelse, som navngir verten og løses av seg selv når tjenesten er tilbake:
-
-![En hendelse fra malen Compute Service Down, som navngir vert, tjeneste og region, sier hva som skjedde, med monitoren og skyen under Berørte ressurser](/docs/static/images/OpenStackIncidentComputeDown.png)
+Når det har vart i malens hele vindu, åpner **Compute Service Down** én hendelse, som navngir verten og løses av seg selv når tjenesten er tilbake.
 
 ### Hva tjenestene sier
 

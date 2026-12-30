@@ -50,7 +50,7 @@ Appen pratar med ditt OneUptime bara över HTTPS. Din inloggning sparas i appens
 :::
 
 :::details Fungerar appen offline?
-Nej. Utan anslutning visar den **No internet connection** högst upp på skärmen och fortsätter så snart anslutningen är tillbaka.
+Bara delvis. Utan anslutning visar den **No internet connection** högst upp på skärmen och kan inte hämta något nytt. Det du under tiden gör med **Acknowledge**, **Resolve** eller **Add Note** sparas på telefonen och skickas så snart anslutningen är tillbaka.
 :::
 
 ## Frågor om skrivbordsappen

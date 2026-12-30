@@ -340,7 +340,7 @@ const EventRulesHub: FunctionComponent<ComponentProps> = (
         <div className="flex items-center gap-2">
           <Button
             title="Audit Logs"
-            icon={IconProp.List}
+            icon={IconProp.ClipboardDocumentList}
             buttonStyle={ButtonStyleType.OUTLINE}
             buttonSize={ButtonSize.Small}
             onClick={() => {
