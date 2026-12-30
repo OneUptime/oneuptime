@@ -143,7 +143,7 @@ const SeriesLegendLine: FunctionComponent<ComponentProps> = (
               aria-pressed={!entry.isHidden}
               className={`inline-flex shrink-0 items-center gap-1.5 rounded text-xs leading-5 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 ${
                 entry.isHidden
-                  ? "text-gray-400 hover:text-gray-500"
+                  ? "text-gray-500 hover:text-gray-700"
                   : "text-gray-600 hover:text-gray-900"
               }`}
               title={translator.translateTemplate(

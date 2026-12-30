@@ -7675,13 +7675,14 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
                   e.preventDefault();
                 }}
               >
-                <div className="flex items-center justify-between border-b border-gray-100 px-3 py-2">
+                <div className="flex flex-wrap items-center justify-between gap-x-3 border-b border-gray-100 px-3 py-2">
                   <span className="text-[11px] font-semibold uppercase tracking-wide text-gray-500">
                     {tx(
                       isLabelsLoading ? "Loading labels…" : "Filter by label",
                     )}
                   </span>
-                  <span className="text-[10px] text-gray-400">
+                  {/* A phone has no such keys; elsewhere the hint goes under the name where both don't fit on a line. */}
+                  <span className="whitespace-nowrap text-xs text-gray-500 max-sm:hidden">
                     <TranslatedSentence
                       template="{{arrowKeys}} to navigate"
                       slots={{

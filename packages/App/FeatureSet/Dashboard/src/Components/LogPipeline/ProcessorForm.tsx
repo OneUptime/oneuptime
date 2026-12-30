@@ -1074,16 +1074,16 @@ const ProcessorForm: FunctionComponent<ComponentProps> = (
                   onChange={setSeveritySourceKey}
                 />
               </div>
-              <p className="mt-1 text-[11px] text-gray-400">
+              <p className="mt-1 text-xs text-gray-500">
                 <TranslatedSentence
                   template="Common values: {{values}}"
                   slots={{
                     values: (
                       <>
-                        <code className="text-gray-500">level</code>,{" "}
-                        <code className="text-gray-500">log_level</code>,{" "}
-                        <code className="text-gray-500">severity</code>,{" "}
-                        <code className="text-gray-500">priority</code>
+                        <code className="text-gray-600">level</code>,{" "}
+                        <code className="text-gray-600">log_level</code>,{" "}
+                        <code className="text-gray-600">severity</code>,{" "}
+                        <code className="text-gray-600">priority</code>
                       </>
                     ),
                   }}
@@ -1379,12 +1379,12 @@ const ProcessorForm: FunctionComponent<ComponentProps> = (
                   onChange={setCategoryTargetKey}
                 />
               </div>
-              <p className="mt-1 text-[11px] text-gray-400">
+              <p className="mt-1 text-xs text-gray-500">
                 <TranslatedSentence
                   template="The category will be accessible as {{key}} in your logs."
                   slots={{
                     key: (
-                      <code className="text-gray-500">
+                      <code className="text-gray-600">
                         attributes.{categoryTargetKey || "category"}
                       </code>
                     ),

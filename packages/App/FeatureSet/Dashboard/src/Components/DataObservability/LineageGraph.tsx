@@ -952,7 +952,7 @@ const LineageCard: FunctionComponent<NodeProps<LineageCardData>> = (
       </span>
       {columns ? (
         <span
-          className="mt-0.5 flex min-w-0 items-center gap-1 text-[11px] font-medium text-indigo-600"
+          className="mt-0.5 flex min-w-0 items-center gap-1 text-xs font-medium text-indigo-600"
           title={columns}
           data-testid="lineage-card-columns"
         >
@@ -1156,7 +1156,7 @@ const LineageArrow: FunctionComponent<EdgeProps<LineageArrowData>> = (
       {props.data?.label ? (
         <EdgeLabelRenderer>
           <div
-            className={`nodrag nopan absolute flex flex-col items-center truncate rounded px-1 text-[10px] font-medium ${
+            className={`nodrag nopan absolute flex flex-col items-center truncate rounded bg-white px-1 text-[11px] font-medium ${
               props.data.isLabelHighlighted ? "text-indigo-600" : "text-red-600"
             }`}
             style={{
@@ -1164,7 +1164,6 @@ const LineageArrow: FunctionComponent<EdgeProps<LineageArrowData>> = (
                 ? `translate(-50%, -100%) translate(${labelX}px, ${labelY - LINEAGE_EDGE_LABEL_CLEARANCE}px)`
                 : `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)`,
               maxWidth: LINEAGE_EDGE_LABEL_MAX_WIDTH,
-              background: "var(--ou-surface-primary, #ffffff)",
               pointerEvents: "all",
               zIndex: LINEAGE_EDGE_LABEL_Z_INDEX,
             }}
