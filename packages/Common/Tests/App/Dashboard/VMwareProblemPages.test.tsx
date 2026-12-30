@@ -456,10 +456,7 @@ describe("the list of ESXi hosts", () => {
       // The worst first, and how many more there are.
       ["esx04", "Alarm: Host hardware sensor state +2 more"],
       // A configuration issue, which is never called an alarm.
-      [
-        "esx02",
-        "Host esx02 currently has no management network redundancy.",
-      ],
+      ["esx02", "Host esx02 currently has no management network redundancy."],
       ["esx01", ""],
       ["esx03", ""],
     ]);
@@ -654,15 +651,13 @@ describe("the lists of VMs, clusters and datastores", () => {
       datastore("ds-03", {
         latestDiskBytes: 930 * GIB,
         latestDiskPercent: 93,
-        ...named([
-          { name: "Datastore usage on disk" },
-        ]),
+        ...named([{ name: "Datastore usage on disk" }]),
       }),
     ];
     // vCenter's own alarm for a full datastore, by its fixed name.
-    (
-      mockRowsByKind["Datastore"][2]!["problems"] as Array<RowFields>
-    )[0]!["systemName"] = "alarm.DatastoreDiskUsageAlarm";
+    (mockRowsByKind["Datastore"][2]!["problems"] as Array<RowFields>)[0]![
+      "systemName"
+    ] = "alarm.DatastoreDiskUsageAlarm";
     await openList(DatastoresPage, "datastores");
 
     const rows: Array<[string, string]> = rowsOfList();
@@ -708,8 +703,7 @@ describe("a part's own page", () => {
       {
         severity: "critical",
         name: "Host hardware sensor state",
-        facts:
-          "Critical alarm · Began 2 hours ago · Acknowledged in vCenter",
+        facts: "Critical alarm · Began 2 hours ago · Acknowledged in vCenter",
       },
       {
         severity: "warning",
