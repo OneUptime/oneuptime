@@ -148,7 +148,7 @@ Un livello non raggiunge mai un altro prodotto, né le impostazioni, i team, i m
 - **IA / LLM, Inventario e Moduli** hanno solo un livello Visualizzatore e un livello Amministratore, perché un Membro del progetto non vi modifica nulla.
 - **Un livello è un'autorizzazione come le altre.** Potete limitarlo ad alcune etichette o ai record posseduti nella tabella delle autorizzazioni, bloccarlo, inserirlo in un ruolo personalizzato o assegnarlo a una chiave API. Come per ogni autorizzazione, potete assegnare un livello solo se lo detenete voi stessi, a meno che non siate Proprietari del progetto.
 - **Un livello legge i record del prodotto, non la sua telemetria.** Un team con `HostViewer` vede gli host del progetto, e per i loro grafici gli serve anche `TelemetryViewer`.
-- **I livelli di Rete leggono anche i nomi degli stati dei monitor e delle sonde del progetto.** Un sito e un dispositivo sono mostrati con il loro stato, e una sonda interroga il dispositivo. Nessuno di questi livelli li modifica.
+- **Gli stati dei monitor e le sonde sono di tutto il progetto.** Ogni membro legge come si chiama uno stato, come legge le etichette. Chi può configurare qualcosa per cui lavora una sonda, come un dispositivo di rete, un vCenter o un database, sceglie per questo una delle sonde del progetto.
 
 ### Autorizzazioni granulari
 

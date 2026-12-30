@@ -148,7 +148,7 @@ Un niveau n'atteint jamais un autre produit, ni les paramètres, les équipes, l
 - **IA / LLM, Inventaire et Formulaires** n'ont qu'un niveau Lecteur et un niveau Administrateur, car un Membre du projet n'y modifie rien.
 - **Un niveau est une autorisation comme une autre.** Vous pouvez le limiter à certaines étiquettes ou aux enregistrements possédés dans le tableau des autorisations, le bloquer, le mettre dans un rôle personnalisé ou le donner à une clé d'API. Comme pour toute autorisation, vous ne pouvez donner un niveau que si vous le détenez vous-même, sauf si vous êtes Propriétaire du projet.
 - **Un niveau lit les enregistrements du produit, pas sa télémétrie.** Une équipe avec `HostViewer` voit les hôtes du projet, et a aussi besoin de `TelemetryViewer` pour leurs graphiques.
-- **Les niveaux de Réseau lisent aussi les noms des statuts de moniteur et des sondes du projet.** Un site et un équipement sont affichés avec leur statut, et une sonde interroge l'équipement. Aucun de ces niveaux ne les modifie.
+- **Les statuts de moniteur et les sondes sont communs à tout le projet.** Chaque membre lit le nom d'un statut, comme il lit les étiquettes. Quiconque peut configurer quelque chose pour lequel une sonde travaille, comme un équipement réseau, un vCenter ou une base de données, choisit pour cela l'une des sondes du projet.
 
 ### Autorisations granulaires
 

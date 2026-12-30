@@ -111,11 +111,25 @@ const mayRead: (model: BaseModel) => boolean = (model: BaseModel): boolean => {
   });
 };
 
-const holding: (permissions: Array<Permission>) => void = (
+const holding: (
   permissions: Array<Permission>,
+  blocked?: Array<Permission>,
+) => void = (
+  permissions: Array<Permission>,
+  blocked: Array<Permission> = [],
 ): void => {
   held = [...permissions, ...EVERY_MEMBER];
   getJestSpyOn(PermissionUtil, "getAllPermissions").mockReturnValue(held);
+  getJestSpyOn(PermissionUtil, "getProjectPermissions").mockReturnValue({
+    permissions: [
+      ...held.map((permission: Permission): JSONObject => {
+        return { permission, labelIds: [], isBlockPermission: false };
+      }),
+      ...blocked.map((permission: Permission): JSONObject => {
+        return { permission, labelIds: [], isBlockPermission: true };
+      }),
+    ],
+  });
 };
 
 // What a project is made with, for whoever may read it.
@@ -654,6 +668,51 @@ describe("the monitors recommended for a resource", () => {
       "Create Monitors",
       "You do not have permission to create monitors. You need this permission: Read Incident Severity.",
     );
+  });
+
+  /*
+   * A block on another product's role is no block on what a monitor is made
+   * with (#22213).
+   */
+  test.each([
+    Permission.NetworkViewer,
+    Permission.NetworkMember,
+    Permission.VMwareViewer,
+  ])(
+    "a Project Member whose team blocks %s creates and dismisses",
+    async (blocked: Permission) => {
+      holding([Permission.ProjectMember], [blocked]);
+      drawRecommendations();
+
+      expect(await firstCross()).toBeEnabled();
+      expect(await reasonOf(button("Create Monitors"))).not.toContain(
+        "permission",
+      );
+      expect(listed).toContain(new MonitorStatus().tableName);
+    },
+  );
+
+  /*
+   * Every member reads what a status is called (#22213). To set a monitor up
+   * takes more: which status says that it works, and which that it is down.
+   */
+  test("whoever may create monitors but not read what a status counts as is told what is missing", async () => {
+    holding([
+      Permission.HostMember,
+      Permission.ReadProjectMonitor,
+      Permission.CreateProjectMonitor,
+      Permission.IncidentViewer,
+      Permission.AlertViewer,
+      Permission.OnCallViewer,
+    ]);
+    drawRecommendations();
+
+    expect(await firstCross()).toBeEnabled();
+    await expectLocked(
+      "Create Monitors",
+      "You do not have permission to create monitors. You need this permission: Read Monitor Status.",
+    );
+    expect(listed).not.toContain(new MonitorStatus().tableName);
   });
 
   test("whoever may do all of it creates and dismisses", async () => {

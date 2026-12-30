@@ -472,7 +472,10 @@ async fn read_statuses(
     }
     let query = json!({ "_id": any_of(in_use) });
     let select = json!({ "_id": true, "isOfflineState": true });
-    let rows = reads.rows("MonitorStatus", Rows::of(query, select)).await?;
+    let statuses = reads.of_statuses()?;
+    let rows = statuses
+        .rows("MonitorStatus", Rows::of(query, select))
+        .await?;
     Ok(rows
         .iter()
         .filter_map(|row| {

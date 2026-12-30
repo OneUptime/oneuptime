@@ -148,7 +148,7 @@ Een niveau reikt nooit tot een ander product, en ook niet tot de instellingen, t
 - **AI / LLM, Inventaris en Formulieren** hebben alleen de niveaus Kijker en Beheerder, omdat een Projectlid daar niets wijzigt.
 - **Een niveau is een machtiging zoals elke andere.** U kunt het in de tabel met machtigingen beperken tot enkele labels of tot eigen records, het blokkeren, het in een aangepaste rol opnemen of het aan een API-sleutel geven. Zoals bij elke machtiging kunt u een niveau alleen geven als u het zelf hebt, tenzij u Projecteigenaar bent.
 - **Een niveau leest de records van het product, niet de telemetrie ervan.** Een team met `HostViewer` ziet de hosts van het project, en heeft voor hun grafieken ook `TelemetryViewer` nodig.
-- **De niveaus van Netwerk lezen ook de namen van de monitorstatussen en sondes van het project.** Een locatie en een apparaat worden met hun status getoond, en een sonde pollt een apparaat. Geen van deze niveaus wijzigt ze.
+- **Monitorstatussen en sondes zijn van het hele project.** Elk lid leest hoe een status heet, net zoals het labels leest. Wie iets mag instellen waarvoor een sonde werkt, zoals een netwerkapparaat, een vCenter of een database, kiest daarvoor een van de sondes van het project.
 
 ### Granulaire machtigingen
 

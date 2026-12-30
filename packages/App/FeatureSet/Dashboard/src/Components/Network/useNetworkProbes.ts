@@ -5,15 +5,14 @@ import {
   getNetworkProbeSetup,
   shouldPollProbeSetup,
 } from "./NetworkProbeSetup";
+import ProbeUtil from "../../Utils/Probe";
+import NetworkDevice from "Common/Models/DatabaseModels/NetworkDevice";
 import Probe from "Common/Models/DatabaseModels/Probe";
 import URL from "Common/Types/API/URL";
-import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
-import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import ListResult from "Common/Types/BaseDatabase/ListResult";
 import { APP_API_URL, BILLING_ENABLED } from "Common/UI/Config";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
-import ProjectUtil from "Common/UI/Utils/Project";
 import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 
@@ -30,9 +29,9 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 export interface NetworkProbesState {
   isLoading: boolean;
   /*
-   * Null when the project's probes could not be read - a role that may not
-   * list them. The step then says what a probe is, and claims nothing about
-   * whether there is one.
+   * Null when the project's probes could not be read - somebody who sees no
+   * device either. The step then says what a probe is, and claims nothing
+   * about whether there is one.
    */
   setup: NetworkProbeSetup | null;
   // A self-hosted server with a probe of its own.
@@ -50,46 +49,27 @@ function toFacts(probe: Probe): NetworkProbeFacts {
   };
 }
 
+/*
+ * The project's probes, or null for a user who is told of none: who reads
+ * their list, or sees the devices they poll, knows that the project has none
+ * when the answer is empty.
+ */
 async function readProjectProbes(): Promise<Array<Probe> | null> {
-  const hasSnapshot: boolean = PermissionGate.hasPermissionSnapshot();
+  const probes: Array<Probe> = await ProbeUtil.getProjectProbes({
+    select: {
+      _id: true,
+      name: true,
+      connectionStatus: true,
+      lastAlive: true,
+    },
+  });
 
-  if (
-    hasSnapshot &&
-    !PermissionGate.check(new Probe(), ModelAction.Read).isAllowed
-  ) {
-    return null;
-  }
+  const isToldOfThem: boolean =
+    probes.length > 0 ||
+    PermissionGate.check(new Probe(), ModelAction.Read).isAllowed ||
+    PermissionGate.check(new NetworkDevice(), ModelAction.Read).isAllowed;
 
-  try {
-    const result: ListResult<Probe> = await ModelAPI.getList<Probe>({
-      modelType: Probe,
-      query: {
-        projectId: ProjectUtil.getCurrentProjectId()!,
-      },
-      limit: LIMIT_PER_PROJECT,
-      skip: 0,
-      select: {
-        _id: true,
-        name: true,
-        connectionStatus: true,
-        lastAlive: true,
-      },
-      sort: {},
-    });
-
-    return result.data;
-  } catch (err) {
-    // A refusal before the snapshot landed is the answer it would give.
-    if (
-      !hasSnapshot &&
-      err instanceof HTTPErrorResponse &&
-      err.statusCode === 422
-    ) {
-      return null;
-    }
-
-    throw err;
-  }
+  return isToldOfThem ? probes : null;
 }
 
 async function hasGlobalProbe(): Promise<boolean> {

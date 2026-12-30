@@ -148,7 +148,7 @@ Un nivel nunca alcanza otro producto, ni los ajustes, los equipos, los miembros,
 - **IA / LLM, Inventario y Formularios** solo tienen un nivel Visor y un nivel Administrador, porque un Miembro del proyecto no cambia nada en ellos.
 - **Un nivel es un permiso como cualquier otro.** Puede limitarlo a algunas etiquetas o a los registros propios en la tabla de permisos, bloquearlo, ponerlo en un rol personalizado o darlo a una clave de API. Como con todo permiso, solo puede dar un nivel si usted mismo lo tiene, a menos que sea Propietario del proyecto.
 - **Un nivel lee los registros del producto, no su telemetría.** Un equipo con `HostViewer` ve los hosts del proyecto, y para sus gráficos necesita también `TelemetryViewer`.
-- **Los niveles de Red también leen los nombres de los estados del monitor y de las sondas del proyecto.** Un sitio y un dispositivo se muestran con su estado, y una sonda sondea el dispositivo. Ninguno de estos niveles los cambia.
+- **Los estados del monitor y las sondas son de todo el proyecto.** Cada miembro lee cómo se llama un estado, igual que lee las etiquetas. Quien puede configurar algo para lo que trabaja una sonda, como un dispositivo de red, un vCenter o una base de datos, elige para ello una de las sondas del proyecto.
 
 ### Permisos granulares
 

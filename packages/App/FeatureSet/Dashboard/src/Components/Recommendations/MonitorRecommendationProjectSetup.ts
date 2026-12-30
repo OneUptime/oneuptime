@@ -41,12 +41,21 @@ export const CREATE_MONITORS_LOCKED_SENTENCE: string = translationKey(
  * brings none of these, and Monitor Member not all of them.
  */
 export function getCreateMonitorsGate(): PermissionGateResult {
-  const options: PermissionGateOptions = {
+  const options: PermissionGateOptions & { sentence: string } = {
     sentence: CREATE_MONITORS_LOCKED_SENTENCE,
   };
   const gates: Array<PermissionGateResult> = [
     PermissionGate.check(new Monitor(), ModelAction.Create, options),
-    PermissionGate.check(new MonitorStatus(), ModelAction.Read, options),
+    /*
+     * Which status is the operational one and which the offline one: every
+     * member reads what they are called, and not that.
+     */
+    PermissionGate.checkPermissions(
+      new MonitorStatus().getColumnAccessControlForAllColumns()[
+        "isOperationalState"
+      ]?.read || [],
+      options,
+    ),
     PermissionGate.check(new IncidentSeverity(), ModelAction.Read, options),
     PermissionGate.check(new AlertSeverity(), ModelAction.Read, options),
     PermissionGate.check(new OnCallDutyPolicy(), ModelAction.Read, options),
