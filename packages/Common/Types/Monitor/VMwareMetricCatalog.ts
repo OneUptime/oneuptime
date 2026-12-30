@@ -33,6 +33,14 @@ export interface VMwareMetricDefinition {
 }
 
 /*
+ * vcenter.<object>.problem is a probe's own (#21623), one point per problem:
+ * the receiver is told how many alarms a host or a datastore has, not which.
+ */
+const PROBLEM_DESCRIPTION: string = translationKey(
+  "1 for each problem vCenter reports on the object: an alarm triggered on it, or a configuration issue. The `vcenter.problem.name`, `vcenter.problem.type` (alarm | configuration-issue) and `vcenter.problem.severity` (critical | warning) datapoint attributes say which. Nothing is sent while there is none. Only a probe-collected vCenter has it.",
+);
+
+/*
  * Metric names follow the OpenTelemetry Collector `vcenter` receiver naming
  * scheme (`vcenter.<object>.<signal>`). Identity lives in OTel RESOURCE
  * attributes — the receiver emits one resource per vSphere object stamped
@@ -56,7 +64,7 @@ const vmwareMetricCatalog: Array<VMwareMetricDefinition> = [
     id: "vcenter-datacenter-cluster-count",
     friendlyName: translationKey("Datacenter Cluster Count"),
     description: translationKey(
-      "Number of clusters in the datacenter, fanned out by the `status` datapoint attribute (red | yellow | green | gray — vSphere's overall status of each cluster). Sum the series for the total; filter `status = red` to count clusters with an active critical alarm.",
+      "Number of clusters in the datacenter, fanned out by the `status` datapoint attribute (red | yellow | green | gray — vSphere's overall status of each cluster). Sum the series for the total; filter `status = red` to count clusters with a critical problem.",
     ),
     metricName: "vcenter.datacenter.cluster.count",
     category: "Datacenter",
@@ -219,6 +227,16 @@ const vmwareMetricCatalog: Array<VMwareMetricDefinition> = [
     defaultAggregation: MetricsAggregationType.Max,
     defaultResourceScope: VMwareResourceScope.Cluster,
     unit: "{virtual_machine_templates}",
+  },
+  {
+    id: "vcenter-cluster-problem",
+    friendlyName: translationKey("Cluster Problems"),
+    description: PROBLEM_DESCRIPTION,
+    metricName: "vcenter.cluster.problem",
+    category: "Cluster",
+    defaultAggregation: MetricsAggregationType.Max,
+    defaultResourceScope: VMwareResourceScope.Cluster,
+    unit: "{problems}",
   },
 
   // --- Host (ESXi) ---
@@ -461,6 +479,28 @@ const vmwareMetricCatalog: Array<VMwareMetricDefinition> = [
     defaultAggregation: MetricsAggregationType.Avg,
     defaultResourceScope: VMwareResourceScope.Host,
     unit: "{KiBy/s}",
+  },
+  {
+    id: "vcenter-host-alarm-count",
+    friendlyName: translationKey("Host Alarm Count"),
+    description: translationKey(
+      "Number of alarms triggered in vCenter on the ESXi host, fanned out by the `vcenter.alarm.state` datapoint attribute (red = critical | yellow = warning). 0 while there is none. Disabled by default upstream; the OneUptime agent config enables it from version 0.167.2.",
+    ),
+    metricName: "vcenter.host.alarm.count",
+    category: "Host",
+    defaultAggregation: MetricsAggregationType.Max,
+    defaultResourceScope: VMwareResourceScope.Host,
+    unit: "{alarms}",
+  },
+  {
+    id: "vcenter-host-problem",
+    friendlyName: translationKey("Host Problems"),
+    description: PROBLEM_DESCRIPTION,
+    metricName: "vcenter.host.problem",
+    category: "Host",
+    defaultAggregation: MetricsAggregationType.Max,
+    defaultResourceScope: VMwareResourceScope.Host,
+    unit: "{problems}",
   },
 
   // --- Virtual Machine ---
@@ -740,6 +780,16 @@ const vmwareMetricCatalog: Array<VMwareMetricDefinition> = [
     defaultResourceScope: VMwareResourceScope.VirtualMachine,
     unit: "{KiBy/s}",
   },
+  {
+    id: "vcenter-vm-problem",
+    friendlyName: translationKey("VM Problems"),
+    description: PROBLEM_DESCRIPTION,
+    metricName: "vcenter.vm.problem",
+    category: "Virtual Machine",
+    defaultAggregation: MetricsAggregationType.Max,
+    defaultResourceScope: VMwareResourceScope.VirtualMachine,
+    unit: "{problems}",
+  },
 
   // --- Datastore ---
   {
@@ -765,6 +815,28 @@ const vmwareMetricCatalog: Array<VMwareMetricDefinition> = [
     defaultAggregation: MetricsAggregationType.Avg,
     defaultResourceScope: VMwareResourceScope.Datastore,
     unit: "%",
+  },
+  {
+    id: "vcenter-datastore-alarm-count",
+    friendlyName: translationKey("Datastore Alarm Count"),
+    description: translationKey(
+      "Number of alarms triggered in vCenter on the datastore, fanned out by the `vcenter.alarm.state` datapoint attribute (red = critical | yellow = warning). 0 while there is none. Disabled by default upstream; the OneUptime agent config enables it from version 0.167.2.",
+    ),
+    metricName: "vcenter.datastore.alarm.count",
+    category: "Datastore",
+    defaultAggregation: MetricsAggregationType.Max,
+    defaultResourceScope: VMwareResourceScope.Datastore,
+    unit: "{alarms}",
+  },
+  {
+    id: "vcenter-datastore-problem",
+    friendlyName: translationKey("Datastore Problems"),
+    description: PROBLEM_DESCRIPTION,
+    metricName: "vcenter.datastore.problem",
+    category: "Datastore",
+    defaultAggregation: MetricsAggregationType.Max,
+    defaultResourceScope: VMwareResourceScope.Datastore,
+    unit: "{problems}",
   },
 
   // --- Resource Pool ---

@@ -211,6 +211,8 @@ let listSplitCount:
   | Error
   | ((query: Record<string, unknown>) => number) = 2;
 let listSplitCountGate: Deferred | null = null;
+// How many the list has: its pages answer up to that many, then none.
+let listCount: number = 0;
 // How many an empty list matches outside its window (#13131).
 let outsideWindowCount: number = 0;
 // When set, the list's own reads wait for it.
@@ -514,6 +516,7 @@ beforeEach(() => {
   splitCountGate = null;
   listSplitCount = 2;
   listSplitCountGate = null;
+  listCount = 0;
   outsideWindowCount = 0;
   listReadGate = null;
   // Each test is a page load in a browser that has seen no project before.
@@ -560,6 +563,10 @@ beforeEach(() => {
 
     if (read.select === EXCEPTION_LIST_SELECT && listReadGate) {
       await listReadGate.promise;
+    }
+
+    if (read.select === EXCEPTION_LIST_SELECT && read.skip < listCount) {
+      return { data: [exception(SPLIT_A_ID, "fp-split-a")], count: listCount };
     }
 
     return { data: [], count: 0 };
@@ -735,6 +742,9 @@ describe("Split by a scrub rule shows only for a project with split pairs", () =
 
 describe("pressing it", () => {
   test("narrows the list to the split ones, from the first page, and the address bar says so", async () => {
+    // A list with a third page: from a page past its last row it turns back.
+    listCount = 120;
+
     await openAt("?page=3");
     expect(lastListRead().skip).toBe(100);
 

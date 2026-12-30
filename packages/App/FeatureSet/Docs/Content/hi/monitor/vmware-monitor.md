@@ -102,7 +102,7 @@ vCenter हर संग्रह अंतराल में एक बार 
 | डेटास्टोर | `vcenter.datacenter.name`, `vcenter.datastore.name` |
 | रिसोर्स पूल | `vcenter.datacenter.name`, `vcenter.resource_pool.name`, `vcenter.resource_pool.inventory_path` (+ `vcenter.cluster.name` या `vcenter.host.name`) |
 
-मॉनिटर फ़िल्टर और ग्रुप-बाय कुंजियों में, रिसोर्स एट्रिब्यूट `resource.` से शुरू होते हैं (`resource.vcenter.host.name`), जबकि डेटापॉइंट एट्रिब्यूट नहीं (`disk_state`, `power_state`, `status`, `effective`, `direction`, `object`, `type`)। बूलियन `effective` एट्रिब्यूट टेक्स्ट `"true"` या `"false"` के रूप में सहेजा जाता है, इसलिए उसे टेक्स्ट से फ़िल्टर करें। एक ऑब्जेक्ट को लक्ष्य बनाने के लिए किसी पहचान एट्रिब्यूट पर फ़िल्टर करें, और हर ऑब्जेक्ट को अलग से आँकने के लिए उससे समूहित करें।
+मॉनिटर फ़िल्टर और ग्रुप-बाय कुंजियों में, रिसोर्स एट्रिब्यूट `resource.` से शुरू होते हैं (`resource.vcenter.host.name`), जबकि डेटापॉइंट एट्रिब्यूट नहीं (`disk_state`, `power_state`, `status`, `effective`, `direction`, `object`, `type`, `vcenter.alarm.state`, `vcenter.problem.name`)। बूलियन `effective` एट्रिब्यूट टेक्स्ट `"true"` या `"false"` के रूप में सहेजा जाता है, इसलिए उसे टेक्स्ट से फ़िल्टर करें। एक ऑब्जेक्ट को लक्ष्य बनाने के लिए किसी पहचान एट्रिब्यूट पर फ़िल्टर करें, और हर ऑब्जेक्ट को अलग से आँकने के लिए उससे समूहित करें।
 
 ## पहले से बने अलर्ट टेम्पलेट
 
@@ -156,13 +156,13 @@ VM Memory Swapping और Resource Pool Memory Swapped पहले किसी
 
 ## इकट्ठा किए गए मेट्रिक्स
 
-नीचे दिए गए मेट्रिक्स वह कैटलॉग हैं जो मॉनिटर फ़ॉर्म देता है: रिसीवर की `vcenter.*` सीरीज़, और वे स्वैप दरें जिन्हें OneUptime `oneuptime.vmware.*` के रूप में लिखता है। इकाइयाँ रिसीवर की अपनी हैं: `MHz`, `%`, `MiBy` (मेबीबाइट), `By` (बाइट), `KiBy`, `ms`, `us` (माइक्रोसेकंड), `{KiBy/s}`, `By/s` और गिनतियाँ। जिस मेट्रिक पर _डिफ़ॉल्ट रूप से बंद_ लिखा है, वह तब तक इकट्ठा नहीं होता जब तक आप उसे एजेंट की `otel-collector-config.yaml` में चालू न करें; एजेंट के साथ आने वाला कॉन्फ़िगरेशन पहले से `vcenter.host.memory.capacity` चालू करता है।
+नीचे दिए गए मेट्रिक्स वह कैटलॉग हैं जो मॉनिटर फ़ॉर्म देता है: रिसीवर की `vcenter.*` सीरीज़, और वे स्वैप दरें जिन्हें OneUptime `oneuptime.vmware.*` के रूप में लिखता है। इकाइयाँ रिसीवर की अपनी हैं: `MHz`, `%`, `MiBy` (मेबीबाइट), `By` (बाइट), `KiBy`, `ms`, `us` (माइक्रोसेकंड), `{KiBy/s}`, `By/s` और गिनतियाँ। जिस मेट्रिक पर _डिफ़ॉल्ट रूप से बंद_ लिखा है, वह तब तक इकट्ठा नहीं होता जब तक आप उसे एजेंट की `otel-collector-config.yaml` में चालू न करें; एजेंट के साथ आने वाला कॉन्फ़िगरेशन पहले से `vcenter.host.memory.capacity`, `vcenter.host.alarm.count` और `vcenter.datastore.alarm.count` चालू करता है।
 
 ### डेटासेंटर
 
 | मेट्रिक | इकाई | विवरण |
 | --- | --- | --- |
-| `vcenter.datacenter.cluster.count` | `{clusters}` | डेटासेंटर के क्लस्टर, `status` (`red` / `yellow` / `green` / `gray`) के अनुसार बँटे हुए। कुल के लिए योग करें; गंभीर अलार्म वाले क्लस्टर के लिए `status = red` फ़िल्टर करें |
+| `vcenter.datacenter.cluster.count` | `{clusters}` | डेटासेंटर के क्लस्टर, `status` (`red` / `yellow` / `green` / `gray`) के अनुसार बँटे हुए। कुल के लिए योग करें; गंभीर समस्या वाले क्लस्टर के लिए `status = red` फ़िल्टर करें |
 | `vcenter.datacenter.cpu.limit` | `MHz` | हर ESXi होस्ट को मिलाकर डेटासेंटर को उपलब्ध कुल CPU |
 | `vcenter.datacenter.datastore.count` | `{datastores}` | डेटासेंटर के डेटास्टोर |
 | `vcenter.datacenter.disk.space` | `By` | पूरे डेटासेंटर में डेटास्टोर की जगह, `disk_state` (`used` / `available`) के अनुसार बँटी हुई। used ÷ (used + available) पूरे डेटासेंटर का स्टोरेज उपयोग है |
@@ -181,6 +181,7 @@ VM Memory Swapping और Resource Pool Memory Swapped पहले किसी
 | `vcenter.cluster.memory.limit` | `By` | क्लस्टर के हर ESXi होस्ट की कुल भौतिक मेमोरी |
 | `vcenter.cluster.vm.count` | `{virtual_machines}` | क्लस्टर की वर्चुअल मशीनें, `power_state` के अनुसार बँटी हुई। कुल के लिए योग करें; चल रहे VM के लिए `power_state = on` फ़िल्टर करें |
 | `vcenter.cluster.vm_template.count` | `{virtual_machine_templates}` | क्लस्टर के वर्चुअल मशीन टेम्पलेट |
+| `vcenter.cluster.problem` | `{problems}` | vCenter ऑब्जेक्ट पर जो भी समस्या बताता है, हर एक के लिए 1: ट्रिगर हुआ अलार्म या कॉन्फ़िगरेशन समस्या। कौन-सी समस्या है, यह डेटापॉइंट एट्रिब्यूट `vcenter.problem.name`, `vcenter.problem.type` (`alarm` / `configuration-issue`) और `vcenter.problem.severity` (`critical` / `warning`) बताते हैं। कोई समस्या न होने पर कुछ नहीं भेजा जाता। यह केवल प्रोब द्वारा इकट्ठा किए गए vCenter में होता है |
 
 ### होस्ट (ESXi)
 
@@ -206,6 +207,8 @@ VM Memory Swapping और Resource Pool Memory Swapped पहले किसी
 | `vcenter.host.network.usage` | `{KiBy/s}` | होस्ट के सभी NIC पर भेजने + प्राप्त करने की मिली-जुली दर, हर `object` के लिए |
 | `vcenter.host.memory.swap_in.rate` | `By/s` | होस्ट अपनी स्वैप फ़ाइलों से स्वैप की गई मेमोरी कितनी तेज़ी से वापस पढ़ता है, vSphere के `mem.swapinRate` से, पिछले संग्रह के बाद से औसत। केवल प्रोब भेजता है: एजेंट का रिसीवर इसे नहीं पढ़ता |
 | `vcenter.host.memory.swap_out.rate` | `By/s` | होस्ट अपनी स्वैप फ़ाइलों में मेमोरी कितनी तेज़ी से स्वैप आउट करता है, vSphere के `mem.swapoutRate` से, पिछले संग्रह के बाद से औसत। केवल प्रोब भेजता है |
+| `vcenter.host.alarm.count` | `{alarms}` | vCenter में ESXi होस्ट पर ट्रिगर हुए अलार्म की संख्या, डेटापॉइंट एट्रिब्यूट `vcenter.alarm.state` के अनुसार बँटी हुई (`red` = गंभीर, `yellow` = चेतावनी)। कोई अलार्म न होने पर 0। अपस्ट्रीम में डिफ़ॉल्ट रूप से बंद; OneUptime एजेंट कॉन्फ़िगरेशन इसे वर्शन 0.167.2 से चालू करता है |
+| `vcenter.host.problem` | `{problems}` | vCenter ऑब्जेक्ट पर जो भी समस्या बताता है, हर एक के लिए 1: ट्रिगर हुआ अलार्म या कॉन्फ़िगरेशन समस्या। कौन-सी समस्या है, यह डेटापॉइंट एट्रिब्यूट `vcenter.problem.name`, `vcenter.problem.type` (`alarm` / `configuration-issue`) और `vcenter.problem.severity` (`critical` / `warning`) बताते हैं। कोई समस्या न होने पर कुछ नहीं भेजा जाता। यह केवल प्रोब द्वारा इकट्ठा किए गए vCenter में होता है |
 
 ### वर्चुअल मशीन
 
@@ -234,6 +237,7 @@ VM Memory Swapping और Resource Pool Memory Swapped पहले किसी
 | `vcenter.vm.network.usage` | `{KiBy/s}` | VM की भेजने + प्राप्त करने की मिली-जुली दर, हर `object` के लिए |
 | `oneuptime.vmware.vm.memory.swap_out.rate` | `By/s` | होस्ट अभी VM की मेमोरी कितनी तेज़ी से डिस्क पर स्वैप आउट करता है: जहाँ प्रोब vCenter को इकट्ठा करता है वहाँ vSphere का `mem.swapoutRate`, वरना दो रिपोर्टों के बीच `vcenter.vm.memory.swapped` की बढ़त से निकाला गया। OneUptime लिखता है, `source` एट्रिब्यूट (`vsphere` या `derived`) के साथ |
 | `oneuptime.vmware.vm.memory.swap_in.rate` | `By/s` | VM अपनी स्वैप की गई मेमोरी कितनी तेज़ी से वापस पढ़ता है: vSphere का `mem.swapinRate`, वरना उसकी स्वैप की गई मेमोरी में आई कमी से निकाला गया। OneUptime लिखता है, `source` एट्रिब्यूट के साथ |
+| `vcenter.vm.problem` | `{problems}` | vCenter ऑब्जेक्ट पर जो भी समस्या बताता है, हर एक के लिए 1: ट्रिगर हुआ अलार्म या कॉन्फ़िगरेशन समस्या। कौन-सी समस्या है, यह डेटापॉइंट एट्रिब्यूट `vcenter.problem.name`, `vcenter.problem.type` (`alarm` / `configuration-issue`) और `vcenter.problem.severity` (`critical` / `warning`) बताते हैं। कोई समस्या न होने पर कुछ नहीं भेजा जाता। यह केवल प्रोब द्वारा इकट्ठा किए गए vCenter में होता है |
 
 ### डेटास्टोर
 
@@ -241,6 +245,8 @@ VM Memory Swapping और Resource Pool Memory Swapped पहले किसी
 | --- | --- | --- |
 | `vcenter.datastore.disk.usage` | `By` | डेटास्टोर पर जगह, `disk_state` (`used` / `available`) के अनुसार बँटी हुई। used + available डेटास्टोर की क्षमता है |
 | `vcenter.datastore.disk.utilization` | `%` | डेटास्टोर की क्षमता का उपयोग में प्रतिशत (0–100)। भरा हुआ डेटास्टोर उस पर लिखने वाले हर VM को रोक देता है, इसलिए 100% से काफ़ी पहले अलर्ट करें |
+| `vcenter.datastore.alarm.count` | `{alarms}` | vCenter में डेटास्टोर पर ट्रिगर हुए अलार्म की संख्या, डेटापॉइंट एट्रिब्यूट `vcenter.alarm.state` के अनुसार बँटी हुई (`red` = गंभीर, `yellow` = चेतावनी)। कोई अलार्म न होने पर 0। अपस्ट्रीम में डिफ़ॉल्ट रूप से बंद; OneUptime एजेंट कॉन्फ़िगरेशन इसे वर्शन 0.167.2 से चालू करता है |
+| `vcenter.datastore.problem` | `{problems}` | vCenter ऑब्जेक्ट पर जो भी समस्या बताता है, हर एक के लिए 1: ट्रिगर हुआ अलार्म या कॉन्फ़िगरेशन समस्या। कौन-सी समस्या है, यह डेटापॉइंट एट्रिब्यूट `vcenter.problem.name`, `vcenter.problem.type` (`alarm` / `configuration-issue`) और `vcenter.problem.severity` (`critical` / `warning`) बताते हैं। कोई समस्या न होने पर कुछ नहीं भेजा जाता। यह केवल प्रोब द्वारा इकट्ठा किए गए vCenter में होता है |
 
 ### रिसोर्स पूल
 

@@ -11,8 +11,9 @@ import { routeParamFromExternalId } from "../../../Pages/VMware/Utils/VMwareReso
 /*
  * Where the pages of a vCenter's parts - an ESXi host, a VM, a datastore, a
  * cluster - link to: the vCenter, the other parts and the lists, the
- * incidents, alerts and monitors their cards list, and the vCenter's
- * Recommendations with the alerts to turn on ticked.
+ * incidents, alerts and monitors their cards list, the vCenter's
+ * Recommendations with the alerts to turn on ticked, and its Settings, where
+ * a probe takes over from the agent.
  */
 export interface VMwarePartRoutes {
   vcenterRoute: Route;
@@ -28,6 +29,7 @@ export interface VMwarePartRoutes {
   incidentsRoute: Route;
   alertsRoute: Route;
   documentationRoute: Route;
+  settingsRoute: Route;
 }
 
 // The parts with a page of their own; datacenters and pools have none.
@@ -103,6 +105,7 @@ export function getVMwarePartRoutes(vcenterId: ObjectID): VMwarePartRoutes {
     incidentsRoute: ofVCenter(PageMap.VMWARE_VCENTER_VIEW_INCIDENTS),
     alertsRoute: ofVCenter(PageMap.VMWARE_VCENTER_VIEW_ALERTS),
     documentationRoute: ofVCenter(PageMap.VMWARE_VCENTER_VIEW_DOCUMENTATION),
+    settingsRoute: ofVCenter(PageMap.VMWARE_VCENTER_VIEW_SETTINGS),
   };
 }
 

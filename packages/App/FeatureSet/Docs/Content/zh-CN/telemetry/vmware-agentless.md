@@ -30,8 +30,9 @@ flowchart TB
 | 最大的 vCenter | 每次收集约 48 MiB 指标 | 无限制 |
 | ESXi syslog 和 AI 代理 | 不包含 | 包含 |
 | VM 当前是否正在交换 | vSphere 自身的交换速率（`mem.swapoutRate`、`mem.swapinRate`） | 根据两次报告之间已换出内存的变化计算得出 |
+| vCenter 报告的问题 | 逐一列出名称，包括警报和配置问题 | 每台主机和每个数据存储有多少警报 |
 
-两者发送相同的数据，而探测器还会添加 vSphere 自身的交换速率，代理的收集器无法读取这些速率：请参阅 [已换出的内存不等于正在交换](/docs/telemetry/vmware#已换出的内存不等于正在交换)。您可以随时在 vCenter 的 **设置** 页面上将其从一种方式切换到另一种方式。
+两者发送相同的数据，而探测器还会添加 vSphere 自身的交换速率，代理的收集器无法读取这些速率：请参阅 [已换出的内存不等于正在交换](/docs/telemetry/vmware#已换出的内存不等于正在交换)。探测器还会说出 vCenter 所报告的警报和配置问题的名称，而代理只统计警报数量：请参阅 [vCenter 报告的问题](/docs/telemetry/vmware#vcenter-报告的问题)。您可以随时在 vCenter 的 **设置** 页面上将其从一种方式切换到另一种方式。
 
 ## 开始之前
 

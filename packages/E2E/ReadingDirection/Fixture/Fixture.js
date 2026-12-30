@@ -534,7 +534,7 @@ const KEY_SIGNS = [
 const QUOTED_STATES = [
   {
     id: "quoted-state-vm",
-    text: "Running, Powered off or Template, inferred from whether the VM sent CPU data in the latest collection. Running turns amber or red, with why under it, while the host swaps, balloons or makes the VM wait for a CPU.",
+    text: "Running, Powered off or Template, inferred from whether the VM sent CPU data in the latest collection. Running turns amber or red, with why under it, while the host swaps, balloons or makes the VM wait for a CPU, or vCenter reports a critical problem on it.",
   },
   {
     id: "quoted-state-health",

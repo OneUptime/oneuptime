@@ -691,7 +691,6 @@
   "Only the IP addresses on the allowlist can open this status page.",
   "Only watch components whose names contain this, e.g. 'API'. With a group set, only inside that group.",
   "Oops, something went wrong.",
-  "Open Code",
   "Open Fix PR from this analysis",
   "Open On-Call Rules",
   "Open a fix pull request",

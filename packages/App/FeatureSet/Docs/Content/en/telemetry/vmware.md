@@ -217,10 +217,10 @@ Every `VCENTER_COLLECTION_INTERVAL`, the receiver walks the whole vSphere invent
 | --- | --- | --- |
 | Datacenter | `vcenter.datacenter.name` | `vcenter.datacenter.cluster.count`, `vcenter.datacenter.host.count`, `vcenter.datacenter.vm.count`, `vcenter.datacenter.datastore.count`, `vcenter.datacenter.disk.space`, `vcenter.datacenter.cpu.limit`, `vcenter.datacenter.memory.limit` |
 | Cluster | + `vcenter.cluster.name` | `vcenter.cluster.cpu.effective`, `vcenter.cluster.cpu.limit`, `vcenter.cluster.memory.effective`, `vcenter.cluster.memory.limit`, `vcenter.cluster.host.count`, `vcenter.cluster.vm.count`, `vcenter.cluster.vm_template.count`, `vcenter.cluster.vsan.*` (throughput, operations, latency, congestions) |
-| ESXi host | + `vcenter.host.name` (and `vcenter.cluster.name` when the host is in a cluster) | `vcenter.host.cpu.usage` / `.capacity` / `.utilization` / `.reserved`, `vcenter.host.memory.usage` / `.utilization` / `.capacity`, `vcenter.host.disk.latency.avg` / `.latency.max` / `.throughput`, `vcenter.host.network.usage` / `.throughput` / `.packet.rate` / `.packet.drop.rate` / `.packet.error.rate`, `vcenter.host.vsan.*` |
+| ESXi host | + `vcenter.host.name` (and `vcenter.cluster.name` when the host is in a cluster) | `vcenter.host.cpu.usage` / `.capacity` / `.utilization` / `.reserved`, `vcenter.host.memory.usage` / `.utilization` / `.capacity`, `vcenter.host.disk.latency.avg` / `.latency.max` / `.throughput`, `vcenter.host.network.usage` / `.throughput` / `.packet.rate` / `.packet.drop.rate` / `.packet.error.rate`, `vcenter.host.vsan.*`, `vcenter.host.alarm.count` |
 | Virtual machine | + `vcenter.host.name`, `vcenter.vm.name`, `vcenter.vm.id` (instance UUID); `vcenter.resource_pool.*` or `vcenter.virtual_app.*` | `vcenter.vm.disk.usage`, `vcenter.vm.disk.utilization`, `vcenter.vm.memory.usage` / `.utilization` / `.ballooned` / `.swapped` / `.swapped_ssd`; powered-on VMs only: `vcenter.vm.cpu.usage`, `vcenter.vm.cpu.readiness`, `vcenter.vm.cpu.utilization`, `vcenter.vm.disk.latency.avg` / `.latency.max` / `.throughput`, `vcenter.vm.network.*`, `vcenter.vm.vsan.*` |
 | VM template | `vcenter.vm_template.name`, `vcenter.vm_template.id` | `vcenter.vm.disk.usage` only |
-| Datastore | + `vcenter.datastore.name` | `vcenter.datastore.disk.usage`, `vcenter.datastore.disk.utilization` |
+| Datastore | + `vcenter.datastore.name` | `vcenter.datastore.disk.usage`, `vcenter.datastore.disk.utilization`, `vcenter.datastore.alarm.count` |
 | Resource pool | + `vcenter.resource_pool.name`, `vcenter.resource_pool.inventory_path` | `vcenter.resource_pool.cpu.usage` / `.cpu.shares`, `vcenter.resource_pool.memory.usage` / `.memory.shares` / `.memory.ballooned` / `.memory.swapped` / `.memory.granted` |
 
 Count and capacity metrics fan out over **datapoint attributes**, which are exactly what you filter and group by in monitor criteria:
@@ -230,6 +230,7 @@ Count and capacity metrics fan out over **datapoint attributes**, which are exac
 | `direction` | `read` / `write` for disk, `transmitted` / `received` for network | Disk latency and throughput, network throughput and packet rates |
 | `disk_state` | `available` / `used` | `vcenter.datastore.disk.usage`, `vcenter.vm.disk.usage`, `vcenter.datacenter.disk.space` |
 | `status` | `red` / `yellow` / `green` / `gray` (vSphere's overall status of the object) | `vcenter.datacenter.cluster.count` / `.host.count` / `.vm.count` |
+| `vcenter.alarm.state` | `red` / `yellow` | `vcenter.host.alarm.count`, `vcenter.datastore.alarm.count` |
 | `power_state` | Hosts: `on` / `off` / `standby` / `unknown`; VMs: `on` / `off` / `suspended` / `unknown` | `vcenter.datacenter.host.count` / `.vm.count`, `vcenter.cluster.vm.count` |
 | `effective` | `true` / `false` (stored as strings) | `vcenter.cluster.host.count` |
 | `object` | The NIC, disk or vCPU instance (such as `vmnic0`) | Per-device host and VM disk and network series |
@@ -240,7 +241,7 @@ Units are the receiver's own OTLP units, which OneUptime scales for display: `MH
 
 OneUptime also writes the swap rates it judges each VM and resource pool by, `oneuptime.vmware.vm.memory.swap_out.rate` / `.swap_in.rate` and `oneuptime.vmware.resource_pool.memory.swap_out.rate` / `.swap_in.rate`, from what the receiver sends: see [Swapped memory is not swapping](#swapped-memory-is-not-swapping).
 
-`vcenter.host.memory.capacity` is off by default upstream; the shipped config turns it on, because OneUptime divides by it for host memory utilization. A comment in `otel-collector-config.yaml` lists the other optional metrics (`vcenter.vm.cpu.time`, `vcenter.vm.memory.granted`, `vcenter.host.memory.active`, `vcenter.host.memory.ballooned`, `vcenter.host.memory.granted`, `vcenter.vm.network.broadcast.packet.rate`, `vcenter.vm.network.multicast.packet.rate`): turn any of them on the same way.
+`vcenter.host.memory.capacity`, `vcenter.host.alarm.count` and `vcenter.datastore.alarm.count` are off by default upstream; the shipped config turns them on. OneUptime divides by the first for host memory utilization, and the other two say which hosts and datastores have an alarm in vCenter: they came with version 0.167.2 of the agent, and an older one tells OneUptime only how many hosts of a datacenter have a problem. A comment in `otel-collector-config.yaml` lists the other optional metrics (`vcenter.vm.cpu.time`, `vcenter.vm.memory.granted`, `vcenter.host.memory.active`, `vcenter.host.memory.ballooned`, `vcenter.host.memory.granted`, `vcenter.vm.network.broadcast.packet.rate`, `vcenter.vm.network.multicast.packet.rate`): turn any of them on the same way.
 
 ### VM power state
 
@@ -252,7 +253,7 @@ The receiver sends no power-state metric for a VM. It sends `vcenter.vm.cpu.*` *
 
 The **Overview** answers "is this vCenter healthy" first. Its header says whether data is arriving and how the vCenter is: **Healthy**, **Degraded** while something needs a look, **Unhealthy** while something needs someone now, or **Health Unknown** while the vCenter is disconnected, since its last report is no longer the truth. Its chips count the datacenters, the clusters, the ESXi hosts vCenter can reach out of all of them, the VMs powered on out of all of them, the templates and the datastores, and all but the datacenters open their list.
 
-**Needs attention** comes next: everything that needs someone, the most urgent first, each with why and one step to its page. An ESXi host vCenter cannot reach, a datastore more than 90% full and a VM whose memory its host is swapping out now are critical. A host more than 90% busy, a datastore more than 80% full, a VM that waits for a free CPU, whose memory the host takes back, or that reads swapped memory back or keeps more than 1 GiB of it, a cluster with hosts that are not effective or without the memory to lose one, and the alarms vCenter counts in each datacenter need a look. Every level is one your project can change or turn off: see [Health rules](#health-rules). When nothing needs attention, there is no card.
+**Needs attention** comes next: everything that needs someone, the most urgent first, each with why and one step to its page. An ESXi host vCenter cannot reach, a datastore more than 90% full and a VM whose memory its host is swapping out now are critical. A host more than 90% busy, a datastore more than 80% full, a VM that waits for a free CPU, whose memory the host takes back, or that reads swapped memory back or keeps more than 1 GiB of it, and a cluster with hosts that are not effective or without the memory to lose one need a look. What vCenter itself reports on a part is listed too: see [Problems vCenter reports](#problems-vcenter-reports). Every level is one your project can change or turn off: see [Health rules](#health-rules). When nothing needs attention, there is no card.
 
 Under it are the effective hosts, host CPU and memory weighted by capacity, the fullest datastore and the worst VM CPU ready time, with their charts; **ESXi Hosts**, each host's status and load one step from its page; and the top consumers.
 
@@ -262,13 +263,27 @@ vCenter reports a host's CPU and memory use only while the host is connected and
 
 | Status | When |
 | --- | --- |
-| **Connected** | vCenter reaches it and it reports what it uses. It needs a look while its CPU or memory is more than 90% busy. |
+| **Connected** | vCenter reaches it and it reports what it uses. It needs a look while its CPU or memory is more than 90% busy or vCenter reports a problem on it. |
 | **Not responding** | vCenter has lost contact with it: it crashed, lost power or its management network, or was disconnected. Critical: its VMs read **Disconnected**, and are down unless vSphere HA restarted them elsewhere. |
 | **Powered off** | Someone powered it off through vCenter. Not a problem by itself. |
 | **In standby** | vSphere DPM put it in standby to save power, and wakes it when the cluster needs it. Not a problem by itself. |
 | **Powered off or in standby** | It reports no use, and its datacenter has hosts powered off and others in standby. |
 | **No usage reported** | It reports no use, and its datacenter's counts cannot say why. It needs a look. |
 | **Not reporting** | vCenter has not reported it for more than 15 minutes. |
+
+### Problems vCenter reports
+
+vCenter raises alarms on hosts, VMs, clusters and datastores, and lists configuration issues, such as SSH left on or a cluster that cannot fail over. **Needs attention** names the part and the problem, its list says it under the part's status with the affected parts first, and the part's page lists them all under **Problems in vCenter**. How much there is to say depends on what collects the vCenter:
+
+| Collected by | What OneUptime says |
+| --- | --- |
+| A probe, from version 19.1.0 | Each problem by name, whether it is an alarm or a configuration issue, critical or a warning, since when, and whether someone acknowledged it in vCenter |
+| The VMware agent, from version 0.167.2 | How many critical and warning alarms each host and each datastore has; for VMs and clusters, only how many in a datacenter have a critical problem |
+| An older agent or probe | How many hosts, VMs and clusters in a datacenter have a problem |
+
+Where OneUptime does not know which, the list and the part's page say how to find out: upgrade the agent, [let a probe collect the vCenter](/docs/telemetry/vmware-agentless), or look under _Monitor → Issues and Alarms_ in the vSphere Client. The Read-Only role is enough for all of it.
+
+What OneUptime says already is not said twice: the alarms of a host vCenter cannot reach, the CPU and memory alarms of a busy host and the usage alarm of a full datastore stand only under **Problems in vCenter**, and so do a VM's warnings. OneUptime only reads alarms: acknowledge or reset them in vCenter.
 
 ### Swapped memory is not swapping
 
@@ -289,7 +304,7 @@ OneUptime writes the rate it judges by as metrics of its own, `oneuptime.vmware.
 
 ### Health rules
 
-Every level above is a rule your project can change: open **Products → Infrastructure → VMware**, then **Settings → Health Rules**. The rules apply to every vCenter of the project, unless one has [rules of its own](#rules-for-one-vcenter-cluster-host-or-vm): **Needs attention**, each part's page, the lists' Status column and bars, and the Topology. The Overview's tiles that average across hosts or VMs keep levels of their own. Leave a threshold empty to turn its rule off. What has no threshold is always shown: a host vCenter cannot reach, a cluster without the memory to lose a host, and the alarms vCenter counts.
+Every level above is a rule your project can change: open **Products → Infrastructure → VMware**, then **Settings → Health Rules**. The rules apply to every vCenter of the project, unless one has [rules of its own](#rules-for-one-vcenter-cluster-host-or-vm): **Needs attention**, each part's page, the lists' Status column and bars, and the Topology. The Overview's tiles that average across hosts or VMs keep levels of their own. Leave a threshold empty to turn its rule off. What has no threshold is always shown: a host vCenter cannot reach, a cluster without the memory to lose a host, and the problems vCenter reports.
 
 | Card | Rule | Default |
 | --- | --- | --- |

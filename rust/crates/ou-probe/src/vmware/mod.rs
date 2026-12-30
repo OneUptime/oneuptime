@@ -14,20 +14,24 @@
 //!    collections (with transparent 1x re-login on `NotAuthenticated`), or logging in and out
 //!    cleanly for connection tests.
 //! 4. Collect inventory, real-time performance counters, multi-sample swap rates, and vSAN
-//!    metrics (`inventory`), and emit OpenTelemetry `vcenterreceiver`-compatible OTLP/JSON
-//!    metrics (`otlp`) bounded by [`VMWARE_COLLECTION_MAX_PAYLOAD_BYTES`] (48 MiB).
+//!    metrics (`inventory`) and what vCenter itself reports as wrong (`problems`), and emit
+//!    OpenTelemetry `vcenterreceiver`-compatible OTLP/JSON metrics (`otlp`) bounded by
+//!    [`VMWARE_COLLECTION_MAX_PAYLOAD_BYTES`] (48 MiB).
 //! 5. Classify every failure into an exact [`VMwareCollectionErrorCode`] and actionable user
 //!    sentence — never leaking the vCenter password.
 
 pub mod address;
 pub mod inventory;
 pub mod otlp;
+pub mod problems;
 pub mod soap;
 pub mod tls;
 pub mod xml;
 
 #[cfg(test)]
 mod coverage_tests;
+#[cfg(test)]
+mod problems_tests;
 
 use crate::trusted_ca::TrustedCas;
 use crate::vmware::address::{normalize_vcenter_address, VCenterAddress};

@@ -102,7 +102,7 @@ vCenter در هر بازه جمع‌آوری یک بار خوانده می‌ش�
 | دیتااستور | `vcenter.datacenter.name`، `vcenter.datastore.name` |
 | استخر منبع | `vcenter.datacenter.name`، `vcenter.resource_pool.name`، `vcenter.resource_pool.inventory_path` (+ `vcenter.cluster.name` یا `vcenter.host.name`) |
 
-در فیلترها و کلیدهای گروه‌بندی مانیتور، ویژگی‌های منبع با `resource.` شروع می‌شوند (`resource.vcenter.host.name`)، در حالی که ویژگی‌های نقطه‌داده این‌طور نیستند (`disk_state`، `power_state`، `status`، `effective`، `direction`، `object`، `type`). ویژگی بولی `effective` به‌صورت متن `"true"` یا `"false"` ذخیره می‌شود، پس آن را با متن فیلتر کنید. برای هدف گرفتن یک شیء روی یک ویژگی هویتی فیلتر کنید، و برای سنجش جداگانه هر شیء بر پایه آن گروه‌بندی کنید.
+در فیلترها و کلیدهای گروه‌بندی مانیتور، ویژگی‌های منبع با `resource.` شروع می‌شوند (`resource.vcenter.host.name`)، در حالی که ویژگی‌های نقطه‌داده این‌طور نیستند (`disk_state`، `power_state`، `status`، `effective`، `direction`، `object`، `type`، `vcenter.alarm.state`، `vcenter.problem.name`). ویژگی بولی `effective` به‌صورت متن `"true"` یا `"false"` ذخیره می‌شود، پس آن را با متن فیلتر کنید. برای هدف گرفتن یک شیء روی یک ویژگی هویتی فیلتر کنید، و برای سنجش جداگانه هر شیء بر پایه آن گروه‌بندی کنید.
 
 ## قالب‌های هشدار آماده
 
@@ -156,13 +156,13 @@ VM Memory Swapping و Resource Pool Memory Swapped پیش‌تر با هر مق�
 
 ## متریک‌های جمع‌آوری‌شده
 
-متریک‌های زیر فهرستی است که فرم مانیتور ارائه می‌دهد: سری‌های `vcenter.*` گیرنده، و نرخ‌های سواپی که OneUptime به‌صورت `oneuptime.vmware.*` می‌نویسد. یکاها مال خود گیرنده‌اند: `MHz`، `%`، `MiBy` (مبی‌بایت)، `By` (بایت)، `KiBy`، `ms`، `us` (میکروثانیه)، `{KiBy/s}`، `By/s` و شمارش‌ها. متریکی که با _به‌طور پیش‌فرض خاموش_ علامت خورده تا وقتی آن را در `otel-collector-config.yaml` عامل روشن نکنید جمع نمی‌شود؛ پیکربندی همراه عامل از پیش `vcenter.host.memory.capacity` را روشن می‌کند.
+متریک‌های زیر فهرستی است که فرم مانیتور ارائه می‌دهد: سری‌های `vcenter.*` گیرنده، و نرخ‌های سواپی که OneUptime به‌صورت `oneuptime.vmware.*` می‌نویسد. یکاها مال خود گیرنده‌اند: `MHz`، `%`، `MiBy` (مبی‌بایت)، `By` (بایت)، `KiBy`، `ms`، `us` (میکروثانیه)، `{KiBy/s}`، `By/s` و شمارش‌ها. متریکی که با _به‌طور پیش‌فرض خاموش_ علامت خورده تا وقتی آن را در `otel-collector-config.yaml` عامل روشن نکنید جمع نمی‌شود؛ پیکربندی همراه عامل از پیش `vcenter.host.memory.capacity`، `vcenter.host.alarm.count` و `vcenter.datastore.alarm.count` را روشن می‌کند.
 
 ### دیتاسنتر
 
 | متریک | یکا | توضیح |
 | --- | --- | --- |
-| `vcenter.datacenter.cluster.count` | `{clusters}` | خوشه‌های دیتاسنتر، تفکیک‌شده بر پایه `status` (`red` / `yellow` / `green` / `gray`). برای کل، جمع بگیرید؛ برای خوشه‌های دارای هشدار بحرانی، `status = red` را فیلتر کنید |
+| `vcenter.datacenter.cluster.count` | `{clusters}` | خوشه‌های دیتاسنتر، تفکیک‌شده بر پایه `status` (`red` / `yellow` / `green` / `gray`). برای کل، جمع بگیرید؛ برای خوشه‌های دارای مشکل بحرانی، `status = red` را فیلتر کنید |
 | `vcenter.datacenter.cpu.limit` | `MHz` | کل CPU در دسترس دیتاسنتر در همه میزبان‌های ESXi |
 | `vcenter.datacenter.datastore.count` | `{datastores}` | دیتااستورهای دیتاسنتر |
 | `vcenter.datacenter.disk.space` | `By` | فضای دیتااستورها در سراسر دیتاسنتر، تفکیک‌شده بر پایه `disk_state` (`used` / `available`). used ÷ (used + available) میزان استفاده از ذخیره‌سازی در کل دیتاسنتر است |
@@ -181,6 +181,7 @@ VM Memory Swapping و Resource Pool Memory Swapped پیش‌تر با هر مق�
 | `vcenter.cluster.memory.limit` | `By` | کل حافظه فیزیکی همه میزبان‌های ESXi خوشه |
 | `vcenter.cluster.vm.count` | `{virtual_machines}` | ماشین‌های مجازی خوشه، تفکیک‌شده بر پایه `power_state`. برای کل، جمع بگیرید؛ برای ماشین‌های مجازی در حال اجرا `power_state = on` را فیلتر کنید |
 | `vcenter.cluster.vm_template.count` | `{virtual_machine_templates}` | قالب‌های ماشین مجازی در خوشه |
+| `vcenter.cluster.problem` | `{problems}` | برای هر مشکلی که vCenter روی شیء گزارش می‌کند ۱: آلارم فعال‌شده یا مشکل پیکربندی. ویژگی‌های نقطه داده `vcenter.problem.name`، `vcenter.problem.type` (`alarm` / `configuration-issue`) و `vcenter.problem.severity` (`critical` / `warning`) می‌گویند کدام است. تا وقتی مشکلی نیست، چیزی فرستاده نمی‌شود. فقط vCenterی که یک پراب جمع‌آوری می‌کند آن را دارد |
 
 ### میزبان (ESXi)
 
@@ -206,6 +207,8 @@ VM Memory Swapping و Resource Pool Memory Swapped پیش‌تر با هر مق�
 | `vcenter.host.network.usage` | `{KiBy/s}` | نرخ ترکیبی فرستادن + دریافت در همه NICهای میزبان، به ازای هر `object` |
 | `vcenter.host.memory.swap_in.rate` | `By/s` | سرعتی که میزبان حافظه سواپ‌شده را از فایل‌های swap خود بازمی‌خواند، از `mem.swapinRate` در vSphere، با میانگین از جمع‌آوری قبلی تا کنون. فقط پراب آن را می‌فرستد: گیرنده عامل آن را نمی‌خواند |
 | `vcenter.host.memory.swap_out.rate` | `By/s` | سرعتی که میزبان حافظه را به فایل‌های swap خود سواپ می‌کند، از `mem.swapoutRate` در vSphere، با میانگین از جمع‌آوری قبلی تا کنون. فقط پراب آن را می‌فرستد |
+| `vcenter.host.alarm.count` | `{alarms}` | تعداد آلارم‌هایی که در vCenter روی میزبان ESXi فعال شده‌اند، تفکیک‌شده بر اساس ویژگی نقطه داده `vcenter.alarm.state` (`red` = بحرانی، `yellow` = اخطار). تا وقتی آلارمی نیست، ۰ است. در upstream به‌طور پیش‌فرض خاموش است؛ پیکربندی عامل OneUptime آن را از نسخه 0.167.2 فعال می‌کند |
+| `vcenter.host.problem` | `{problems}` | برای هر مشکلی که vCenter روی شیء گزارش می‌کند ۱: آلارم فعال‌شده یا مشکل پیکربندی. ویژگی‌های نقطه داده `vcenter.problem.name`، `vcenter.problem.type` (`alarm` / `configuration-issue`) و `vcenter.problem.severity` (`critical` / `warning`) می‌گویند کدام است. تا وقتی مشکلی نیست، چیزی فرستاده نمی‌شود. فقط vCenterی که یک پراب جمع‌آوری می‌کند آن را دارد |
 
 ### ماشین مجازی
 
@@ -234,6 +237,7 @@ VM Memory Swapping و Resource Pool Memory Swapped پیش‌تر با هر مق�
 | `vcenter.vm.network.usage` | `{KiBy/s}` | نرخ ترکیبی فرستادن + دریافت ماشین مجازی، به ازای هر `object` |
 | `oneuptime.vmware.vm.memory.swap_out.rate` | `By/s` | سرعتی که میزبان همین حالا حافظه ماشین مجازی را به دیسک سواپ می‌کند: `mem.swapoutRate` در vSphere جایی که یک پراب vCenter را جمع‌آوری می‌کند، وگرنه محاسبه‌شده از رشد `vcenter.vm.memory.swapped` میان دو گزارش. OneUptime آن را می‌نویسد، با ویژگی `source` (`vsphere` یا `derived`) |
 | `oneuptime.vmware.vm.memory.swap_in.rate` | `By/s` | سرعتی که ماشین مجازی حافظه سواپ‌شده‌اش را بازمی‌خواند: `mem.swapinRate` در vSphere، وگرنه محاسبه‌شده از کاهش حافظه سواپ‌شده‌اش. OneUptime آن را می‌نویسد، با ویژگی `source` |
+| `vcenter.vm.problem` | `{problems}` | برای هر مشکلی که vCenter روی شیء گزارش می‌کند ۱: آلارم فعال‌شده یا مشکل پیکربندی. ویژگی‌های نقطه داده `vcenter.problem.name`، `vcenter.problem.type` (`alarm` / `configuration-issue`) و `vcenter.problem.severity` (`critical` / `warning`) می‌گویند کدام است. تا وقتی مشکلی نیست، چیزی فرستاده نمی‌شود. فقط vCenterی که یک پراب جمع‌آوری می‌کند آن را دارد |
 
 ### دیتااستور
 
@@ -241,6 +245,8 @@ VM Memory Swapping و Resource Pool Memory Swapped پیش‌تر با هر مق�
 | --- | --- | --- |
 | `vcenter.datastore.disk.usage` | `By` | فضای روی دیتااستور، تفکیک‌شده بر پایه `disk_state` (`used` / `available`). used + available ظرفیت دیتااستور است |
 | `vcenter.datastore.disk.utilization` | `%` | درصد (۰–۱۰۰) ظرفیت دیتااستور که در حال استفاده است. دیتااستور پر هر ماشین مجازی‌ای را که روی آن می‌نویسد متوقف می‌کند، پس خیلی پیش از ۱۰۰٪ هشدار دهید |
+| `vcenter.datastore.alarm.count` | `{alarms}` | تعداد آلارم‌هایی که در vCenter روی دیتااستور فعال شده‌اند، تفکیک‌شده بر اساس ویژگی نقطه داده `vcenter.alarm.state` (`red` = بحرانی، `yellow` = اخطار). تا وقتی آلارمی نیست، ۰ است. در upstream به‌طور پیش‌فرض خاموش است؛ پیکربندی عامل OneUptime آن را از نسخه 0.167.2 فعال می‌کند |
+| `vcenter.datastore.problem` | `{problems}` | برای هر مشکلی که vCenter روی شیء گزارش می‌کند ۱: آلارم فعال‌شده یا مشکل پیکربندی. ویژگی‌های نقطه داده `vcenter.problem.name`، `vcenter.problem.type` (`alarm` / `configuration-issue`) و `vcenter.problem.severity` (`critical` / `warning`) می‌گویند کدام است. تا وقتی مشکلی نیست، چیزی فرستاده نمی‌شود. فقط vCenterی که یک پراب جمع‌آوری می‌کند آن را دارد |
 
 ### استخر منبع
 
