@@ -55,11 +55,12 @@ const PREFERRED_PLAN_NAME: string = "Growth";
 const FORGED_SLO_ID: string = "00000000-0000-4000-8000-000000000000";
 
 /*
- * Exactly the fields the SLO widget renders. The last two word the line under
- * a request or Metric SLO's budget (#8441): what the SLO measures says
- * whether its budget is in minutes or in events ("120 failed requests
- * remaining"), and the bad events left are its headline number, as the
- * minutes are a monitor uptime SLO's.
+ * Exactly the fields the SLO widget renders. What the SLO measures and the
+ * bad events left word the line under a request or Metric SLO's budget
+ * (#8441): the first says whether the budget is in minutes or in events
+ * ("120 failed requests remaining"), and the second is its headline number,
+ * as the minutes are a monitor uptime SLO's. The service hours, with their
+ * time zone, say that the numbers hold for those hours alone.
  */
 const PUBLISHED_FIELDS: Array<string> = [
   "name",
@@ -71,6 +72,8 @@ const PUBLISHED_FIELDS: Array<string> = [
   "sloStatus",
   "sliType",
   "errorBudgetRemainingEvents",
+  "serviceHours",
+  "serviceHoursTimezone",
 ];
 
 /*
@@ -102,6 +105,9 @@ const PRIVATE_FIELDS: Array<string> = [
   "windowType",
   "windowDays",
   "timezone",
+  // The widget says the service hours, not whose holidays they leave out.
+  "serviceHoursHolidayCalendar",
+  "serviceHoursHolidayCalendarId",
   "atRiskThresholdPercentage",
   "errorBudgetTotalSeconds",
   "lastEvaluatedAt",

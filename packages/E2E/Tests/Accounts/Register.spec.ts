@@ -36,6 +36,13 @@ test.describe("Account Registration", () => {
       }
     }
 
+    /*
+     * Nobody is signed in, so the Dashboard moves on to the sign-in page by
+     * itself. It arrives there first: Firefox drops a goto that the page's own
+     * navigation meets halfway (NS_BINDING_ABORTED).
+     */
+    await page.waitForURL(/\/accounts\/login/);
+
     let pageResult: Response | null = await page.goto(registerUrl().toString());
 
     while (pageResult?.status() === 504 || pageResult?.status() === 502) {

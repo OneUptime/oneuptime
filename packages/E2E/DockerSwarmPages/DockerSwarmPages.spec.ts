@@ -1798,13 +1798,13 @@ test.describe("the lists say what the Overview says", () => {
     await screenshot(page, "docker-swarm-services-trouble-phone-fa");
 
     /*
-     * A task's memory reads as written on a right-to-left page: "471 MiB",
-     * never "MiB 471".
+     * A task's memory reads as written on a right-to-left page, in Persian
+     * digits: "۴۷۱ MiB", never "MiB ۴۷۱".
      */
     await page.goto(withQuery(`${CLUSTER_PATH}/tasks`, `${TROUBLE}&lang=fa`));
     const memory: Locator = page
       .locator("bdi")
-      .filter({ hasText: new RegExp(`^471${NO_BREAK_SPACE}MiB$`) })
+      .filter({ hasText: new RegExp(`^۴۷۱${NO_BREAK_SPACE}MiB$`) })
       .first();
     await expect(memory).toBeVisible();
     expect(
