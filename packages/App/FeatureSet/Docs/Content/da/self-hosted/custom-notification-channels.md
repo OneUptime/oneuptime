@@ -33,14 +33,14 @@ Når en vagtpolitik tilkalder nogen, og vedkommendes vagtregel bruger kanalen, s
 
 1. Åbn **Indstillinger** i Admin Dashboard, derefter **Notifikationer > Brugerdefinerede kanaler** i sidemenuen (**Notifikationer** er foldet sammen fra start), og vælg **Add**.
 2. Udfyld i trinnet **Channel**:
-   - **Navn**: det, folk ser i deres notifikationsmetoder og vagtregler, for eksempel `CorpoApp`.
+   - **Navn**: det, folk ser i deres notifikationsmetoder og i »Sådan når man mig«, for eksempel `CorpoApp`.
    - **Webhook URL**: hvor OneUptime sender hvert tilkald. Den kan ligge på dit private netværk.
    - **Signeringshemmelighed**: OneUptime laver en til dig. Kopiér den ind i din tjeneste, som kontrollerer hver anmodning med den. Du kan se den igen ved at redigere kanalen.
 3. Gem i trinnet **Delivery**, og vælg derefter **Send test** for at sende din tjeneste en [testanmodning](#testanmodninger).
 
-I trinnet **Delivery** er **Page everyone through this channel** slået til. OneUptime tilføjer så kanalen til alles vagtregler i hvert projekt og til reglerne for alle, der senere slutter sig til et projekt, og bruger den til at nå en vagthavende, der ikke har nogen regel for det, der udløste tilkaldet. Slå det fra, så folk selv kan tilføje kanalen til deres regler.
+I trinnet **Delivery** er **Page everyone through this channel** slået til. OneUptime tilføjer så kanalen til alles »Sådan når man mig« i hvert projekt, også for dem, der senere slutter sig til et projekt, og bruger den til at nå en vagthavende, der ikke har noget trin for det, der udløste tilkaldet. Slå det fra, så folk selv kan tilføje kanalen til deres »Sådan når man mig«.
 
-Folk ser kanalen under **Brugerindstillinger**, derefter **Notifikationsmetoder**, derefter **Brugerdefinerede kanaler**, med en knap **Send test**, og vælger den i deres vagtregler som `Custom Channel: CorpoApp`. De skal ikke sætte noget op: Din tjeneste får at vide, hvem hvert tilkald er til.
+Folk ser kanalen under **Brugerindstillinger**, derefter **Notifikationsmetoder**, derefter **Brugerdefinerede kanaler**, med en knap **Send test**, og vælger den i »Sådan når man mig« som `Custom Channel: CorpoApp`. De skal ikke sætte noget op: Din tjeneste får at vide, hvem hvert tilkald er til.
 
 For at stoppe udsendelsen uden at ændre nogens regler skal du vælge **Deaktivér** i kanalens ⋯-menu eller redigere kanalen og slå **Til** fra; **Aktivér** i samme menu slår den til igen. Tilkald, der ville være gået til den, registreres i vagtloggen som ikke sendt. Når du aktiverer den igen, får de personer, der sluttede sig til et projekt, mens den var slået fra, kanalen, hvis **Page everyone through this channel** er slået til; alle andres regler forbliver, som de er. Sletter du en kanal, slettes alle vagtregler, der bruger den.
 

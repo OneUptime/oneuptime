@@ -99,7 +99,7 @@ Dokumentasjonen er organisert som sidefeltet, i ni deler. Velg den delen du tren
 - [Hendelser](/docs/incidents/index): Erklær, koordiner og løs hendelser, med en fullstendig tidslinje.
 - [Varsler](/docs/alerts/index): Undersøk problemer før brukerne dine merker dem, og samle støyen i episoder.
 - [Vakt](/docs/on-call/index): Policyer, eskaleringsregler, rotasjoner og hvem som varsles når.
-- [Varslinger](/docs/notifications/index): Slik når OneUptime deg: metodene, vaktreglene og varslingsinnstillingene dine.
+- [Varslinger](/docs/notifications/index): Slik når OneUptime deg: metodene dine, «Slik når man meg» og varslingsinnstillingene.
 - [Statussider](/docs/status-pages/index): Hold kundene oppdatert på offentlige eller private statussider.
 - [Planlagt vedlikehold](/docs/scheduled-maintenance/index): Kunngjør planlagt arbeid, og sett monitorene det berører på pause.
 - [Arbeidsområdetilkoblinger](/docs/workspace-connections/slack): Jobb med hendelser fra Slack og Microsoft Teams.

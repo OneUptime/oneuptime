@@ -155,7 +155,7 @@ Statuser kommer bare der leverandøren kan melde dem:
 
 ### Tid til sending
 
-`notification.time_to_send` løper fra en tilkallings utløser til leverandøren tar imot varslingen. Den måler bare varslingene som forfaller når tilkallingen starter: personene i den første eskaleringsregelen, etter vaktreglene deres som ikke venter på noe, og ethvert nivå tilkallingen går videre til med en gang fordi den ikke nådde noen. Ventetider som vaktkonfigurasjonen ber om, er ikke plattformens forsinkelse, så de er utelatt: de står i [sendeforsinkelse](#sendeforsinkelse). Bare varslinger som leverandøren tok imot, måles; en feil vises i `notification.send.count`.
+`notification.time_to_send` løper fra en tilkallings utløser til leverandøren tar imot varslingen. Den måler bare varslingene som forfaller når tilkallingen starter: personene i den første eskaleringsregelen, etter de trinnene i deres «Slik når man meg» som ikke venter på noe, og ethvert nivå tilkallingen går videre til med en gang fordi den ikke nådde noen. Ventetider som vaktkonfigurasjonen ber om, er ikke plattformens forsinkelse, så de er utelatt: de står i [sendeforsinkelse](#sendeforsinkelse). Bare varslinger som leverandøren tok imot, måles; en feil vises i `notification.send.count`.
 
 | Attributt | Verdier |
 | --- | --- |

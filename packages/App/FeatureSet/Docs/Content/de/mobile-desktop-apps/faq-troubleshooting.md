@@ -28,7 +28,7 @@ Ja. Die App registriert das Telefon in jedem Projekt, dem Sie angehören, sodass
 :::
 
 :::details Kann ich mich auf mehr als einem Telefon anmelden?
-Ja. Jedes Telefon und jedes Tablet ist ein eigenes Push-Gerät, mit eigenen Bereitschaftsregeln und einer eigenen Einstellung für kritische Warnungen.
+Ja. Jedes Telefon und jedes Tablet ist ein eigenes Push-Gerät, mit eigenen Schritten unter „Wie ich erreichbar bin“ und einer eigenen Einstellung für kritische Warnungen.
 :::
 
 :::details Was kann ich in der App tun?

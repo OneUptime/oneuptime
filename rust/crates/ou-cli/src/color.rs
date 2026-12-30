@@ -213,6 +213,7 @@ fn parse_int(text: &str) -> Option<i64> {
 
 /// supports-color's `/^(9\.(0*[1-9]\d*)\.|\d{2,}\.)/` on `TEAMCITY_VERSION`: TeamCity 9.1
 /// and later paint.
+#[cfg(not(windows))]
 fn teamcity_paints(version: &str) -> bool {
     let digits_at = |text: &str| text.chars().take_while(char::is_ascii_digit).count();
     if let Some(rest) = version.strip_prefix("9.") {

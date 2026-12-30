@@ -95,7 +95,7 @@ Een server die weigert de tijd te geven, stuurt in plaats daarvan een **kiss-o'-
 
 ## Monitoringcriteria
 
-Criteria bepalen wanneer de server als online, verminderd of offline telt, en of dat een incident verklaart of een waarschuwing maakt. Elk criterium controleert een of meer filters:
+Criteria bepalen wanneer de server als online, verminderd of offline telt, en of dat een incident meldt of een waarschuwing maakt. Elk criterium controleert een of meer filters:
 
 | Filter | Voorwaarden | Wat het controleert |
 | --- | --- | --- |
@@ -106,7 +106,7 @@ Criteria bepalen wanneer de server als online, verminderd of offline telt, en of
 | **NTP Response Time (in ms)** | **Groter dan**, **Kleiner dan**, **Groter dan of gelijk aan**, **Kleiner dan of gelijk aan** | Van het verzoek tot het antwoord. |
 | **NTP Root Dispersion (in ms)** | **Groter dan**, **Kleiner dan**, **Groter dan of gelijk aan**, **Kleiner dan of gelijk aan** | De eigen schatting van de server van zijn maximale fout. |
 
-Bij twee of meer filters bepaalt **Overeenkomstvoorwaarde** of ze **Alle** moeten overeenkomen of dat **Minstens één** volstaat. De **Acties** van een criterium bepalen wat het doet: de monitorstatus wijzigen, een waarschuwing maken, een incident verklaren, of een combinatie daarvan.
+Bij twee of meer filters bepaalt **Overeenkomstvoorwaarde** of ze **Alle** moeten overeenkomen of dat **Minstens één** volstaat. De **Acties** van een criterium bepalen wat het doet: de monitorstatus wijzigen, een waarschuwing maken, een incident melden, of een combinatie daarvan.
 
 ### Standaardcriteria
 

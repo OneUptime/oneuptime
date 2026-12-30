@@ -15,6 +15,7 @@ import type { MonitorStatus } from "./MonitorStatus";
 import type { MonitorTemplate } from "./MonitorTemplate";
 import type { NetworkAlertPolicy } from "./NetworkAlertPolicy";
 import type { NetworkDevice } from "./NetworkDevice";
+import type { NetworkSite } from "./NetworkSite";
 import type { OpenStackCloud } from "./OpenStackCloud";
 import type { PodmanHost } from "./PodmanHost";
 import type { Project } from "./Project";
@@ -86,6 +87,7 @@ export interface Monitor {
   serverMonitorRequestReceivedAt?: Date | null;
   serverMonitorResponse?: JSONValue | null;
   serverMonitorSecretKey?: string | null;
+  siteId?: string | null;
   slug?: string;
   telemetryMonitorLastMonitorAt?: Date | null;
   telemetryMonitorNextMonitorAt?: Date | null;
@@ -114,6 +116,7 @@ export interface Monitor {
   project?: Project | null;
   proxmoxClusters?: Array<ProxmoxCluster>;
   services?: Array<Service>;
+  site?: NetworkSite | null;
   storageArrays?: Array<StorageArray>;
   suppressAlertsWhenParentMonitorStatuses?: Array<MonitorStatus>;
   vmwareVCenters?: Array<VMwareVCenter>;
@@ -175,6 +178,7 @@ export type MonitorColumn =
   | "serverMonitorRequestReceivedAt"
   | "serverMonitorResponse"
   | "serverMonitorSecretKey"
+  | "siteId"
   | "slug"
   | "telemetryMonitorLastMonitorAt"
   | "telemetryMonitorNextMonitorAt"
@@ -206,6 +210,7 @@ export type MonitorRelation =
   | "project"
   | "proxmoxClusters"
   | "services"
+  | "site"
   | "storageArrays"
   | "suppressAlertsWhenParentMonitorStatuses"
   | "vmwareVCenters"
@@ -297,6 +302,7 @@ export const MonitorDescriptor: DatabaseModelDescriptor<
     serverMonitorRequestReceivedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, serverOwned: "always", access: { create: TABLE_CREATE, read: TABLE_READ } },
     serverMonitorResponse: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, serverOwned: "always", access: { create: TABLE_CREATE, read: TABLE_READ } },
     serverMonitorSecretKey: { type: "Object ID", sqlType: "text", tsType: "string", nullable: true, computed: true, encrypted: true, secret: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "MonitorAdmin", "MonitorMember", "EditProjectMonitor"], update: TABLE_UPDATE } },
+    siteId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     slug: { type: "Slug", sqlType: "varchar", tsType: "string", required: true, unique: true, computed: true, length: 100, access: { read: TABLE_READ } },
     telemetryMonitorLastMonitorAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, serverOwned: "always", access: { create: TABLE_CREATE, read: TABLE_READ } },
     telemetryMonitorNextMonitorAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, serverOwned: "always", access: { create: TABLE_CREATE, read: TABLE_READ } },
@@ -327,6 +333,7 @@ export const MonitorDescriptor: DatabaseModelDescriptor<
     project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
     proxmoxClusters: { type: "many-to-many", target: "ProxmoxCluster", joinTable: "MonitorProxmoxCluster", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     services: { type: "many-to-many", target: "Service", joinTable: "MonitorService", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    site: { type: "many-to-one", target: "NetworkSite", joinColumn: "siteId", nullable: true, onDelete: "SET NULL", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     storageArrays: { type: "many-to-many", target: "StorageArray", joinTable: "MonitorStorageArray", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     suppressAlertsWhenParentMonitorStatuses: { type: "many-to-many", target: "MonitorStatus", joinTable: "MonitorDependencySuppressionStatus", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     vmwareVCenters: { type: "many-to-many", target: "VMwareVCenter", joinTable: "MonitorVMwareVCenter", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },

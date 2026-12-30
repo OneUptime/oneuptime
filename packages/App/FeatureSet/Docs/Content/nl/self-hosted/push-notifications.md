@@ -133,7 +133,7 @@ Als er niets via Expo, de push-relay of de pushdienst van een browser uw netwerk
 Zolang push uit staat:
 
 - Er wordt niets naar telefoons of browsers gepusht, in geen enkel project. Dat geldt ook voor telefoons die hun meldingen via [UnifiedPush](#push-zonder-internettoegang-met-unifiedpush) krijgen.
-- Er kan geen apparaat worden geregistreerd. Het tabblad **Pushmeldingen** onder **Gebruikersinstellingen > Meldingsmethoden** meldt iedereen dat push uit staat, en bereikbaarheidsregels bieden geen pushapparaten aan.
+- Er kan geen apparaat worden geregistreerd. Het tabblad **Pushmeldingen** onder **Gebruikersinstellingen > Meldingsmethoden** meldt iedereen dat push uit staat, en "Hoe ik bereikbaar ben" biedt geen pushapparaten aan.
 - Een melding via een pushregel wordt niet verstuurd. In het bereikbaarheidslogboek van de persoon staat `Push notification not sent: Push notifications are turned off on this server.`
 - Gereedheid telt pushapparaten als onbruikbaar, en de terugval slaat ze over. Wie als enige geverifieerde methode een pushapparaat heeft, wordt als onbereikbaar getoond.
 

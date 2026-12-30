@@ -129,7 +129,7 @@
         "domutils": "^4.1.2",
         "glob": "^14.0.9",
         "test-exclude": {
-            "minimatch": "^11.0.12"
+            "minimatch": "^11.0.25"
         }
     }
 }

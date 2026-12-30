@@ -1,0 +1,67 @@
+# CodeQL Rust catch-all part: every crate and program the other parts do not
+# name, among them the server itself with its workers and its setup, incidents,
+# workflows, the Enterprise Edition and the command line.
+#
+# Because this part omits `paths` and leaves out only the other parts' own
+# crates, a crate or program added later is analysed here until another part
+# names it. All of the Rust code in one job outgrew the runner's memory
+# (#22122): .github/workflows/codeql.yml says how the parts are cut, and what
+# that costs.
+#
+# Sets only paths-ignore so the default query suite, threat model and overlay
+# analysis stay unchanged.
+
+paths-ignore:
+  - packages/Common/Static/Vendor
+  # Test code, which does not ship.
+  - rust/crates/*/tests
+  - rust/bins/*/tests
+  - ee/Rust/*/tests
+  # Read by the domain part.
+  - rust/crates/ou-data-classifier
+  - rust/crates/ou-database-agent
+  - rust/crates/ou-domain-core
+  - rust/crates/ou-domain-platform
+  - rust/crates/ou-domain-security
+  - rust/crates/ou-js-regexp
+  - rust/crates/ou-notifications
+  - rust/crates/ou-security-connectors
+  - rust/crates/ou-security-rules
+  # Read by the ai part.
+  - rust/bins/oneuptime-agent
+  - rust/bins/oneuptime-runner
+  - rust/crates/ou-agent
+  - rust/crates/ou-ai
+  - rust/crates/ou-ai-eval
+  - rust/crates/ou-code-host
+  - rust/crates/ou-command-redaction
+  - rust/crates/ou-js-engine
+  - rust/crates/ou-js-step-sandbox
+  - rust/crates/ou-js-values
+  - rust/crates/ou-kubectl-policy
+  - rust/crates/ou-mcp
+  - rust/crates/ou-resource-policy
+  - rust/crates/ou-runbook
+  - rust/crates/ou-sandbox
+  # Read by the telemetry part.
+  - rust/crates/hyper-tls
+  - rust/crates/native-tls
+  - rust/crates/ou-analytics-api
+  - rust/crates/ou-connect
+  - rust/crates/ou-data-source-reader
+  - rust/crates/ou-databases
+  - rust/crates/ou-ingest
+  - rust/crates/ou-kubernetes
+  - rust/crates/ou-message-queues
+  - rust/crates/ou-mongodb-relay
+  - rust/crates/ou-monitor
+  - rust/crates/ou-monitor-text
+  - rust/crates/ou-network-events
+  - rust/crates/ou-openstack
+  - rust/crates/ou-oracle-reader
+  - rust/crates/ou-postgres-relay
+  - rust/crates/ou-probe
+  - rust/crates/ou-rustls
+  - rust/crates/ou-telemetry
+  - rust/crates/ou-telemetry-jobs
+  - rust/crates/ou-tls

@@ -28,7 +28,7 @@ flowchart TB
 1. En ny hendelse, et nytt varsel eller en ny episode kjører vaktpolicyene sine med en gang: dem som er valgt på den, og dem vaktreglene legger til. Hver policy kjører for seg. En vaktregel satt til **Bare i arbeidstiden** lar policyene den legger til, vente til arbeidstiden begynner.
 2. Den første eskaleringsregelen i en policy tilkaller med en gang: den som har vakt i vaktplanene dens akkurat nå, hvert medlem av teamene dens og personene den nevner.
 3. Er en av dem borte, sender en brukeroverstyring tilkallingen til personen som dekker for dem, eller hopper over dem.
-4. Hver person nås gjennom sine personlige vaktregler: hvilken av metodene deres som prøves, og etter hvor lang tid. En tilkalling uten regel når dem likevel på metodene de har verifisert.
+4. Hver person nås slik deres «Slik når man meg» sier: hvilken av metodene deres som prøves, og etter hvor lang tid. En tilkalling uten regel når dem likevel på metodene de har verifisert.
 5. Bekrefter ingen før ventetiden til regelen er ute, tilkaller neste regel. Etter den siste starter policyen på nytt hvis den gjentas, og ellers stopper den.
 
 Å bekrefte eller løse hendelsen, varselet eller episoden stopper alle policyer som fortsatt tilkaller for den. OneUptime fører kjørende policyer et steg videre hvert minutt og registrerer hver kjøring, regel for regel, i **Utførelseslogger**.
@@ -51,7 +51,7 @@ Se [Ordliste](/docs/introduction/glossary) for ordene som brukes på tvers av On
 | Slik når man meg | Hvordan én person nås: hvilken metode, og etter hvor lang tid | [Slik når man meg](/docs/notifications/on-call-rules) |
 | Policy for innkommende anrop | Et telefonnummer som ringer til den som har vakt | [Policy for innkommende anrop](/docs/on-call/incoming-call-policy) |
 
-Policyer, eskaleringsregler, vaktplaner og overstyringer hører til prosjektet, under **Vakt**. Varslingsmetoder og personlige vaktregler hører til hver person, under **Brukerinnstillinger**: en administrator kan se oppsettet til noen, men bare personen selv kan verifisere telefonen eller e-posten sin. Se [Slik når OneUptime deg](/docs/notifications/index).
+Policyer, eskaleringsregler, vaktplaner og overstyringer hører til prosjektet, under **Vakt**. Varslingsmetoder og «Slik når man meg» hører til hver person, under **Brukerinnstillinger**: en administrator kan se oppsettet til noen, men bare personen selv kan verifisere telefonen eller e-posten sin. Se [Slik når OneUptime deg](/docs/notifications/index).
 
 ## Sett opp vakt
 

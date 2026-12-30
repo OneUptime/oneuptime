@@ -55,7 +55,7 @@ Em vez de adicionar proprietários e rótulos à mão, deixe as regras fazerem i
 
 ## Acesso a painéis públicos
 
-Quem pode ver um painel fora do projeto é uma única escolha na página **Compartilhamento** dele (também **⋯ → Partilhar** no próprio painel; veja [Compartilhamento e painéis públicos](/docs/dashboards/sharing)):
+Quem pode ver um painel fora do projeto é uma única escolha na página **Compartilhamento** dele (também **⋯ → Compartilhar** no próprio painel; veja [Compartilhamento e painéis públicos](/docs/dashboards/sharing)):
 
 1. **Apenas pessoas deste projeto** (o padrão): o painel não tem link público; o endereço público dele mostra uma página de não encontrado.
 2. **Qualquer pessoa com o link**: quem tiver o link público pode vê-lo, sem entrar.

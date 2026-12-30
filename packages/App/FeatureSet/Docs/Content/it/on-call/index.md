@@ -28,7 +28,7 @@ flowchart TB
 1. Un nuovo incidente, avviso o episodio esegue subito le sue policy di reperibilità: quelle scelte su di esso e quelle che aggiungono le sue regole di reperibilità. Ogni policy viene eseguita per conto suo. Una regola di reperibilità impostata su **Solo durante l'orario di lavoro** fa attendere le policy che aggiunge finché quell'orario non inizia.
 2. La prima regola di escalation di una policy avvisa subito: chi è reperibile in questo momento nelle sue pianificazioni, ogni membro dei suoi team e le persone che nomina.
 3. Se una di loro è assente, una sostituzione utente invia il suo avviso alla persona che la sostituisce, oppure la salta.
-4. Ogni persona viene raggiunta tramite le sue regole di reperibilità personali: quale metodo viene provato e dopo quanto tempo. Un avviso senza regola la raggiunge comunque sui metodi che ha verificato.
+4. Ogni persona viene raggiunta come dice il suo «Come contattarmi»: quale metodo viene provato e dopo quanto tempo. Un avviso senza regola la raggiunge comunque sui metodi che ha verificato.
 5. Se nessuno riconosce prima che scada l'attesa della regola, avvisa la regola successiva. Dopo l'ultima, la policy ricomincia se si ripete, altrimenti si ferma.
 
 Riconoscere o risolvere l'incidente, l'avviso o l'episodio ferma ogni policy che sta ancora avvisando per esso. OneUptime fa avanzare le policy in corso ogni minuto e registra ogni esecuzione, regola per regola, nei **Log di esecuzione**.
@@ -51,7 +51,7 @@ Le parole usate in tutto OneUptime sono nel [Glossario](/docs/introduction/gloss
 | Come contattarmi | Come viene raggiunta una persona: con quale metodo e dopo quanto tempo | [Come contattarmi](/docs/notifications/on-call-rules) |
 | Politica chiamate in arrivo | Un numero di telefono che fa squillare chi è reperibile | [Politica chiamate in arrivo](/docs/on-call/incoming-call-policy) |
 
-Le policy, le regole di escalation, le pianificazioni e le sostituzioni appartengono al progetto, in **Reperibilità**. I metodi di notifica e le regole di reperibilità personali appartengono a ciascuna persona, in **Impostazioni utente**: un amministratore può vedere la configurazione di qualcuno, ma solo quella persona può verificare il proprio telefono o la propria e-mail. Vedi [Come OneUptime vi raggiunge](/docs/notifications/index).
+Le policy, le regole di escalation, le pianificazioni e le sostituzioni appartengono al progetto, in **Reperibilità**. I metodi di notifica e «Come contattarmi» appartengono a ciascuna persona, in **Impostazioni utente**: un amministratore può vedere la configurazione di qualcuno, ma solo quella persona può verificare il proprio telefono o la propria e-mail. Vedi [Come OneUptime vi raggiunge](/docs/notifications/index).
 
 ## Impostare la reperibilità
 

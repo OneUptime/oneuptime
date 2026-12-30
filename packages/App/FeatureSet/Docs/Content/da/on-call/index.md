@@ -28,7 +28,7 @@ flowchart TB
 1. En ny hændelse, advarsel eller episode kører straks sine vagtpolitikker: dem, der er valgt på den, og dem, dens vagtregler tilføjer. Hver politik kører for sig. En vagtregel sat til **Kun i arbejdstiden** lader de politikker, den tilføjer, vente, til arbejdstiden begynder.
 2. En politiks første eskaleringsregel tilkalder med det samme: den, der har vagt i dens vagtplaner lige nu, hvert medlem af dens teams og de personer, den nævner.
 3. Er en af dem fraværende, sender en brugertilsidesættelse tilkaldet til den person, der dækker for dem, eller springer dem over.
-4. Hver person nås via sine personlige vagtregler: hvilken af deres metoder der prøves, og efter hvor lang tid. Et tilkald uden regel når dem alligevel på de metoder, de har bekræftet.
+4. Hver person nås, som deres »Sådan når man mig« siger: hvilken af deres metoder der prøves, og efter hvor lang tid. Et tilkald uden regel når dem alligevel på de metoder, de har bekræftet.
 5. Kvitterer ingen, før reglens ventetid er gået, tilkalder den næste regel. Efter den sidste starter politikken forfra, hvis den gentages, og ellers stopper den.
 
 At kvittere for eller løse hændelsen, advarslen eller episoden stopper alle politikker, der stadig tilkalder for den. OneUptime fører kørende politikker et skridt videre hvert minut og registrerer hver kørsel, regel for regel, i **Udførelseslogs**.
@@ -51,7 +51,7 @@ Se [Ordliste](/docs/introduction/glossary) for de ord, der bruges på tværs af 
 | Sådan når man mig | Hvordan én person nås: hvilken metode, og efter hvor lang tid | [Sådan når man mig](/docs/notifications/on-call-rules) |
 | Politik for indgående opkald | Et telefonnummer, der ringer til den, der har vagt | [Politik for indgående opkald](/docs/on-call/incoming-call-policy) |
 
-Politikker, eskaleringsregler, vagtplaner og tilsidesættelser hører til projektet, under **Vagt**. Notifikationsmetoder og personlige vagtregler hører til hver person, under **Brugerindstillinger**: en administrator kan se nogens opsætning, men kun personen selv kan bekræfte sin telefon eller e-mail. Se [Sådan når OneUptime dig](/docs/notifications/index).
+Politikker, eskaleringsregler, vagtplaner og tilsidesættelser hører til projektet, under **Vagt**. Notifikationsmetoder og »Sådan når man mig« hører til hver person, under **Brugerindstillinger**: en administrator kan se nogens opsætning, men kun personen selv kan bekræfte sin telefon eller e-mail. Se [Sådan når OneUptime dig](/docs/notifications/index).
 
 ## Opsæt vagt
 

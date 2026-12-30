@@ -149,7 +149,6 @@ fn origin_decrypt_parse_and_mattermost_connection_helpers_work() {
     st.config.previous_encryption_secret = Some("prev-platform-secret".into());
     let enc_prev = encrypt_with_salt("rotated-tok", "prev-platform-secret", b"plat-k-1");
     assert_eq!(decrypt_platform_secret(&st, &enc_prev), "rotated-tok");
-    // Deterministic salt so lenient wrong-key AES unpadding cannot randomly yield valid UTF-8.
     let enc_wrong = encrypt_with_salt("unreachable-tok", "other-unrelated-secret", b"plat-k-2");
     assert_eq!(decrypt_platform_secret(&st, &enc_wrong), "");
     assert_eq!(
