@@ -432,7 +432,7 @@ describe("each log's Status filter", () => {
     },
   );
 
-  test("the SMS filter starts where an SMS starts, and ends with how it did not go", () => {
+  test("the SMS filter starts where an SMS starts, then how it did not go, then those that were held", () => {
     const { filter } = statusOf(NotificationLogKind.SMS);
 
     expect(
@@ -448,6 +448,9 @@ describe("each log's Status filter", () => {
       "Error",
       "Low Balance",
       "Success",
+      "Held",
+      "Sent in Summary",
+      "Skipped",
     ]);
   });
 });

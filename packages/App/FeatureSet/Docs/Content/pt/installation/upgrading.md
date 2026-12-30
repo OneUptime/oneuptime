@@ -279,6 +279,7 @@ Voltar para a versão que você executava antes de uma atualização faz o códi
 Uma versão que ainda não conhece o que segue trata isso de outra forma. Cuide disso antes de voltar:
 
 - **As substituições em um só agendamento de plantão** valem em uma versão anterior à 19.1.0 para todas as políticas e todos os agendamentos: quem cobre recebe todos os acionamentos da pessoa ausente, e uma pessoa pulada sem ninguém para cobrir não é acionada de forma alguma até a substituição terminar. Exclua as que ainda não terminaram em **Substituições** de cada agendamento, e adicione em uma política as de que você ainda precisa.
+- **SMS e chamadas que esperam por um resumo**, em um projeto que os limita em **Plantão → Configurações → Limites de SMS e chamadas**, não são enviados por uma versão anterior à 19.1.0, que não conhece os resumos. Desative o limite meia hora antes de voltar, para que nenhum esteja esperando.
 
 #### Voltar no Docker Compose
 

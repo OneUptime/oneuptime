@@ -42,10 +42,11 @@ export type { NotificationLogStatusReading, NotificationLogStatusWords };
 
 /*
  * The colour of where a message stands, as the on-call test page and Who
- * Was Told draw their steps: grey while it is handed over, blue while its
- * provider is still to say how it ended, green once it reached them or
- * nothing more will be said, yellow when nobody answered, red when it did
- * not go.
+ * Was Told draw their steps: grey while it is handed over or held for a
+ * summary, blue while its provider is still to say how it ended, green once
+ * it reached them or nothing more will be said, yellow when nobody answered
+ * or a held one was skipped, as the on-call logs draw what was skipped, red
+ * when it did not go.
  */
 export const NOTIFICATION_LOG_STATUS_TONES: Readonly<
   Record<NotificationLogStatusMeaning, PillTone>
@@ -56,6 +57,7 @@ export const NOTIFICATION_LOG_STATUS_TONES: Readonly<
   [NotificationLogStatusMeaning.Done]: PillTone.Success,
   [NotificationLogStatusMeaning.NeedsALook]: PillTone.Warning,
   [NotificationLogStatusMeaning.NotSent]: PillTone.Danger,
+  [NotificationLogStatusMeaning.NotNeeded]: PillTone.Warning,
   [NotificationLogStatusMeaning.Unknown]: PillTone.Neutral,
 };
 

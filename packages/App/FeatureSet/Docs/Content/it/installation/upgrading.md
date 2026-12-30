@@ -279,6 +279,7 @@ Tornare alla versione che eseguivate prima di un aggiornamento riporta indietro 
 Una versione che non conosce ancora quanto segue lo tratta in modo diverso. Occupatevene prima di tornare indietro:
 
 - **Le sostituzioni su una sola pianificazione di reperibilità** valgono in una versione precedente alla 19.1.0 per tutte le policy e tutte le pianificazioni: chi sostituisce riceve tutti gli avvisi della persona assente, e una persona saltata senza sostituto non viene avvisata affatto finché la sostituzione non termina. Eliminate quelle non ancora terminate in **Sostituzioni** di ogni pianificazione, e aggiungete invece su una policy quelle che vi servono ancora.
+- **SMS e chiamate che attendono un riepilogo**, in un progetto che li limita in **Reperibilità → Impostazioni → Limiti di SMS e chiamate**, non vengono inviati da una versione precedente alla 19.1.0, che non conosce i riepiloghi. Disattivate il limite mezz'ora prima di tornare indietro, così che nulla resti in attesa.
 
 #### Tornare indietro su Docker Compose
 

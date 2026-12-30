@@ -91,7 +91,7 @@ Aprite **Reperibilità** dal menu **Prodotti** nella barra superiore. Si apre su
 | **Avanzato** | **Log di esecuzione** e **Policy archiviate** |
 | **Report** | **Tempo di reperibilità dell'utente**: per quanto tempo ogni persona è stata reperibile |
 | **Area di lavoro** | **Slack**, **Microsoft Teams**, **Mattermost** e **Matrix**: regole che pubblicano gli eventi di reperibilità in un canale |
-| **Impostazioni** | **Campi personalizzati**, **Regole etichette** e **Regole del proprietario** |
+| **Impostazioni** | **Campi personalizzati**, **Regole etichette**, **Regole del proprietario** e **Limiti di SMS e chiamate**: quanti SMS e chiamate una tempesta di avvisi invia a una persona |
 | **Sviluppatori** | **Terraform**, **Crossplane**, **API**, **CLI** e **Assistenti IA**: la reperibilità configurata dal codice |
 
 **Policy** e **Pianificazioni** sono aperte; le altre sezioni partono chiuse, e una sezione si apre da sola quando siete su una delle sue pagine. **Area di lavoro** elenca gli strumenti di chat che il progetto ha collegato, oppure **Collega un'area di lavoro** se non ne ha nessuno.

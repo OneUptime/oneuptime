@@ -1817,76 +1817,80 @@ async fn episode_owners_a_page_reached_are_left_out_and_a_stopped_send_does_not_
         }
     };
 
-    // 1. Ana and Bob own the episode, and its on-call page reached Ana: only Bob is told.
-    let paged = episode(1).await?;
-    own(paged, ana).await?;
-    own(paged, bob).await?;
-    let (exec_id, exec_tl_id, log_id) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
-    sqlx::query(
-        r#"INSERT INTO "OnCallDutyPolicyExecutionLog" ("_id", "projectId", "status", "statusMessage", "userNotificationEventType", "triggeredByIncidentEpisodeId", "version", "createdAt", "updatedAt")
-           VALUES ($1, $2, 'Executing', 'Started', 'Incident Episode Created', $3, 1, NOW(), NOW())"#,
-    )
-    .bind(exec_id)
-    .bind(project_id)
-    .bind(paged)
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "OnCallDutyPolicyExecutionLogTimeline" ("_id", "projectId", "onCallDutyPolicyExecutionLogId", "userNotificationEventType", "status", "statusMessage", "version", "createdAt", "updatedAt")
-           VALUES ($1, $2, $3, 'Incident Episode Created', 'Executing', 'Paging', 1, NOW(), NOW())"#,
-    )
-    .bind(exec_tl_id)
-    .bind(project_id)
-    .bind(exec_id)
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "UserOnCallLog" ("_id", "projectId", "userId", "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyExecutionLogTimelineId", "status", "statusMessage", "userNotificationEventType", "version", "createdAt", "updatedAt")
-           VALUES ($1, $2, $3, $4, $5, 'Executing', 'Paging', 'Incident Episode Created', 1, NOW(), NOW())"#,
-    )
-    .bind(log_id)
-    .bind(project_id)
-    .bind(ana)
-    .bind(exec_id)
-    .bind(exec_tl_id)
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "UserOnCallLogTimeline" ("_id", "projectId", "userId", "userNotificationLogId", "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyExecutionLogTimelineId", "userNotificationEventType", "status", "statusMessage", "triggeredByIncidentEpisodeId", "version", "createdAt", "updatedAt")
-           VALUES ($1, $2, $3, $4, $5, $6, 'Incident Episode Created', 'Sent', 'Paged by email', $7, 1, NOW(), NOW())"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(project_id)
-    .bind(ana)
-    .bind(log_id)
-    .bind(exec_id)
-    .bind(exec_tl_id)
-    .bind(paged)
-    .execute(&pool)
-    .await?;
-
+    // 1. Ana and Bob own the episode, and its on-call page reached Ana, or is held for a while and
+    // reaches Ana with others in a summary (#14381): only Bob is told.
     let transport = SwitchableMailTransport::new(false);
     let deps = build_deps_with_transport(&pool, Arc::clone(&transport));
-    run_owner_job(&deps, "IncidentEpisodeOwner:SendCreatedResourceEmail").await?;
-    let sent: Vec<String> = transport
-        .take_sent()
-        .into_iter()
-        .map(|email| email.to)
-        .collect();
-    assert_eq!(
-        sent,
-        ["bob@acme.test"],
-        "the owner the page reached is not told again"
-    );
-    assert!(notified(paged).await?);
-    let told: Vec<Uuid> = sqlx::query_scalar(
-        r#"SELECT "userId" FROM "OwnerNotificationDelivery"
-           WHERE "kind" = 'IncidentEpisodeCreated' AND "resourceId" = $1"#,
-    )
-    .bind(paged)
-    .fetch_all(&pool)
-    .await?;
-    assert_eq!(told, [bob]);
+    for (number, status) in (10..).zip(["Sent", "Held", "Sent in Summary"]) {
+        let paged = episode(number).await?;
+        own(paged, ana).await?;
+        own(paged, bob).await?;
+        let (exec_id, exec_tl_id, log_id) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        sqlx::query(
+            r#"INSERT INTO "OnCallDutyPolicyExecutionLog" ("_id", "projectId", "status", "statusMessage", "userNotificationEventType", "triggeredByIncidentEpisodeId", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, 'Executing', 'Started', 'Incident Episode Created', $3, 1, NOW(), NOW())"#,
+        )
+        .bind(exec_id)
+        .bind(project_id)
+        .bind(paged)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "OnCallDutyPolicyExecutionLogTimeline" ("_id", "projectId", "onCallDutyPolicyExecutionLogId", "userNotificationEventType", "status", "statusMessage", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, 'Incident Episode Created', 'Executing', 'Paging', 1, NOW(), NOW())"#,
+        )
+        .bind(exec_tl_id)
+        .bind(project_id)
+        .bind(exec_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "UserOnCallLog" ("_id", "projectId", "userId", "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyExecutionLogTimelineId", "status", "statusMessage", "userNotificationEventType", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, $5, 'Executing', 'Paging', 'Incident Episode Created', 1, NOW(), NOW())"#,
+        )
+        .bind(log_id)
+        .bind(project_id)
+        .bind(ana)
+        .bind(exec_id)
+        .bind(exec_tl_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "UserOnCallLogTimeline" ("_id", "projectId", "userId", "userNotificationLogId", "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyExecutionLogTimelineId", "userNotificationEventType", "status", "statusMessage", "triggeredByIncidentEpisodeId", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, $5, $6, 'Incident Episode Created', $8, 'Paged by SMS', $7, 1, NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(ana)
+        .bind(log_id)
+        .bind(exec_id)
+        .bind(exec_tl_id)
+        .bind(paged)
+        .bind(status)
+        .execute(&pool)
+        .await?;
+
+        run_owner_job(&deps, "IncidentEpisodeOwner:SendCreatedResourceEmail").await?;
+        let sent: Vec<String> = transport
+            .take_sent()
+            .into_iter()
+            .map(|email| email.to)
+            .collect();
+        assert_eq!(
+            sent,
+            ["bob@acme.test"],
+            "{status}: the owner the page reached is not told again"
+        );
+        assert!(notified(paged).await?);
+        let told: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT "userId" FROM "OwnerNotificationDelivery"
+               WHERE "kind" = 'IncidentEpisodeCreated' AND "resourceId" = $1"#,
+        )
+        .bind(paged)
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(told, [bob]);
+    }
 
     // 2. A run that stopped while telling Bob of another episode left his send 'Sending':
     // whether he was told nobody knows, so he is not told again, and the episode is done.

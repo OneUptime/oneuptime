@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 use crate::delivery_health::ServerDeliveryReport;
 use crate::email_log::clip_text;
+use crate::held_messages::record_report_of_summary;
 use crate::messaging_push::MessagingError;
 use crate::notification_records::{record_provider_report, PROVIDER_REPORT_MOVES_ON_FROM};
 use crate::push_support::{
@@ -1027,6 +1028,12 @@ impl NotificationDataStore for PgNotificationDataStore {
         let Ok(uuid) = parse_uuid(timeline_id) else {
             return Ok(false);
         };
+        // A message that stood for the pages held for its person says so of each of them.
+        let report = (status, status_message);
+        let of_summary = record_report_of_summary(&self.pool, &self.service, uuid, report).await?;
+        if let Some(is_written) = of_summary {
+            return Ok(is_written);
+        }
         record_provider_report(
             &self.service,
             uuid,

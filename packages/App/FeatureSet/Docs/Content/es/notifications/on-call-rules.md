@@ -27,6 +27,8 @@ flowchart TB
 
 La mayoría de los mensajes pueden reconocer el aviso: los correos, los SMS y los mensajes de WhatsApp, Telegram, Slack, Microsoft Teams y Mattermost llevan un enlace para reconocerlo, y una llamada te pide que pulses 1. Si no puedes atender un aviso, los mismos mensajes te permiten escalarlo, y una llamada te pide que pulses 2: la política avisa de inmediato a su siguiente nivel, y no te vuelven a avisar de ello. Consulta [Escalar un aviso](/docs/on-call/escalation-rules#escalar-un-aviso). Cada aviso que recibes aparece en **Ajustes de usuario → Avisos de guardia y llamadas → Registros de guardia**, donde **Ver cronología** muestra cada mensaje enviado y qué fue de él, tal como lo dice su registro de notificación: **Entregados** para un SMS que su operador entregó, **Leído** para un mensaje de WhatsApp que abriste, y **Llamando** mientras una llamada aún suena.
 
+En una tormenta de alertas, tu proyecto puede retener los SMS y las llamadas cuando ya has recibido tantos como permite, y enviarte en su lugar un solo resumen: consulta [Limitar los SMS y las llamadas en una tormenta de alertas](/docs/on-call/policies#limitar-los-sms-y-las-llamadas-en-una-tormenta-de-alertas).
+
 ### Qué dice una llamada
 
 Una llamada dice de quién es, qué ha pasado, qué gravedad tiene y su número, luego qué hace cada tecla y, por último, el título. Puedes pulsar una tecla en cualquier momento, incluso mientras la llamada sigue hablando. Si no pulsas ninguna, la llamada repite una vez más los detalles y las teclas, espera 10 segundos y cuelga, y el aviso queda sin reconocer:

@@ -27,6 +27,8 @@ flowchart TB
 
 La plupart des messages peuvent prendre en compte l'alerte : les e-mails, les SMS et les messages WhatsApp, Telegram, Slack, Microsoft Teams et Mattermost contiennent un lien de prise en compte, et un appel vous demande d'appuyer sur 1. Si vous ne pouvez pas prendre une alerte, les mêmes messages vous permettent de l'escalader, et un appel vous demande d'appuyer sur 2 : la politique alerte tout de suite son niveau suivant, et vous n'êtes plus alerté à ce sujet. Voir [Escalader une alerte](/docs/on-call/escalation-rules#escalader-une-alerte). Chaque alerte reçue figure dans **Paramètres utilisateur → Alertes d'astreinte et appels → Journaux d'astreinte**, où **Voir la chronologie** montre chaque message envoyé et ce qu'il est devenu, tel que son journal de notification le dit : **Livrés** pour un SMS que son opérateur a livré, **Lu** pour un message WhatsApp que vous avez ouvert, et **Appel en cours** tant qu'un appel sonne encore.
 
+Pendant une tempête d'alertes, votre projet peut retenir les SMS et les appels dès que vous en avez reçu autant qu'il l'autorise, et vous envoyer un seul résumé à leur place : voir [Limiter les SMS et les appels pendant une tempête d'alertes](/docs/on-call/policies#limiter-les-sms-et-les-appels-pendant-une-tempête-dalertes).
+
 ### Ce que dit un appel
 
 Un appel dit de qui il vient, ce qui s'est passé, sa gravité et son numéro, puis ce que fait chaque touche, et enfin le titre. Vous pouvez appuyer sur une touche à tout moment, même pendant que l'appel parle encore. Si vous n'appuyez sur aucune, l'appel répète une fois les détails et les touches, attend 10 secondes et raccroche, et l'alerte reste non prise en compte :

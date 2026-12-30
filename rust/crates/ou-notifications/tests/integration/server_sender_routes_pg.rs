@@ -7,12 +7,14 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::Router;
+use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_crypto::hmac_sha256_hex;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_notifications::router::stores::PgNotificationDataStore;
 use ou_notifications::router::NotificationRouterState;
 use ou_notifications::saved_telephony::save_server_telephony;
+use ou_notifications::test_send_limit::{count_tests_sent_before, MOST_TESTS_AN_HOUR};
 use ou_testkit::TestPgDatabase;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -74,12 +76,22 @@ impl Installation {
 
     /// The app of a server with this environment.
     fn app(&self, environment: &[(&str, &str)]) -> Result<Router, BoxError> {
+        self.app_counting(environment, LocalCacheBackend::new(64))
+    }
+
+    /// One that counts the tests a person sends in `test_send_counts`.
+    fn app_counting(
+        &self,
+        environment: &[(&str, &str)],
+        test_send_counts: LocalCacheBackend,
+    ) -> Result<Router, BoxError> {
         let environment = EnvSource::from_pairs(environment.iter().copied());
         let store = PgNotificationDataStore::new(self.pool.clone(), Arc::clone(&self.service));
         let mut state = NotificationRouterState {
             twilio_public_base_url: PUBLIC_URL.to_owned(),
             twilio_api_base_url_override: Some(self.stand_in.base.clone()),
             alternative_dispatcher: Arc::new(dispatcher_asking(&self.stand_in.base)?),
+            test_send_counts: Arc::new(test_send_counts),
             ..NotificationRouterState::default()
         }
         .with_auth_resolver(self.auth.resolver.clone())
@@ -232,6 +244,52 @@ async fn a_test_is_sent_through_what_the_server_has_for_it_or_says_what_is_missi
             assert_eq!(went, expected, "{name}, a call: {is_call}");
         }
     }
+    Ok(())
+}
+
+/// An admin may send only so many tests in an hour, SMS and calls together, whichever route they
+/// ask (#14381). One that the settings have nothing for is none of them.
+#[tokio::test]
+async fn an_admin_sends_only_so_many_tests_in_an_hour() -> TestResult {
+    let Some(installation) = Installation::start().await? else {
+        return Ok(());
+    };
+    let admin = &installation.auth.master_admin_user_id;
+    let counts = LocalCacheBackend::new(64);
+    count_tests_sent_before(&counts, admin, MOST_TESTS_AN_HOUR - 1).await?;
+    let app = installation.app_counting(&[], counts)?;
+    let nothing = "No Twilio account or SMS gateway is set up under Settings > Call and SMS.";
+    assert_eq!(installation.tested(&app, false).await?, nothing);
+
+    let twilio = json!({
+        "twilioAccountSID": "AC1", "twilioAuthToken": "token-1",
+        "twilioPrimaryPhoneNumber": "+15550001111",
+    });
+    save_server_telephony(&installation.pool, &twilio).await?;
+    let went = installation.tested(&app, false).await?;
+    assert_eq!(went, "AC1 from +15550001111");
+    let headers = installation.auth.master_admin_headers();
+    let headers: Vec<(&str, &str)> = headers
+        .iter()
+        .map(|(name, value)| (*name, value.as_str()))
+        .collect();
+    for (path, channel) in [
+        ("/server-test/sms", "sms"),
+        ("/server-test/call", "call"),
+        ("/server-test/send", "sms"),
+        ("/server-test/send", "call"),
+    ] {
+        let test = json!({ "toPhone": TO, "channel": channel });
+        let refused = post_json_with_headers(&app, path, &headers, &test).await?;
+        assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS, "{path}");
+        let refused = refused.json()?;
+        let why = refused["error"].as_str().unwrap_or_default();
+        assert!(
+            why.starts_with("One person may send up to 20 tests an hour: "),
+            "{why}"
+        );
+    }
+    assert_eq!(installation.stand_in.hits(), 1);
     Ok(())
 }
 

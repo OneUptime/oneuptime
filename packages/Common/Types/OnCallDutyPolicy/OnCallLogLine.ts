@@ -10,6 +10,7 @@ import {
   ON_CALL_DIRECT_PAGE_TIMED_OUT_MESSAGE,
 } from "./OnCallDirectPage";
 import { getOnCallPolicyRunEndedWhileWaitingMessage } from "./OnCallDutyPolicyRunWait";
+import { OnCallHeldLine, readOnCallHeldLine } from "./OnCallHeldLine";
 import { getOnCallObserverPageSeenMessage } from "./OnCallObserverPage";
 import {
   ON_CALL_PAGE_CHANNELS,
@@ -202,6 +203,8 @@ export enum OnCallLogLineCode {
   PageMergedByWorkflow = "PageMergedByWorkflow",
   // A merged direct page that took the page over: what it stood on.
   PageMergeTakenOverDirectly = "PageMergeTakenOverDirectly",
+  // A page whose SMS or call was held in a storm, and what became of it.
+  MessageHeld = "MessageHeld",
 }
 
 export interface OnCallLogLine {
@@ -233,6 +236,8 @@ export interface OnCallLogLine {
   callOutcome?: CallOutcomeLine | undefined;
   // How long an answered call lasted, or acknowledging a test page took.
   seconds?: number | undefined;
+  // A message that was held: under which limit, and what became of it.
+  held?: OnCallHeldLine | undefined;
 }
 
 // The records a page names, as a line names each in lower case.
@@ -703,6 +708,12 @@ export function readOnCallLogLine(
     if (message === line) {
       return { code: code };
     }
+  }
+
+  const held: OnCallHeldLine | null = readOnCallHeldLine(message);
+
+  if (held) {
+    return { code: OnCallLogLineCode.MessageHeld, held: held };
   }
 
   // Today's words, and those written before Pass it on was renamed Escalate.

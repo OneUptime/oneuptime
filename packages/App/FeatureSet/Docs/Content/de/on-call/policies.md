@@ -111,13 +111,40 @@ Manche Alarmierungen gehen nach der Bestätigung weiter, bis jemand antwortet, d
 
 Eine von Hand gestartete Richtlinie ist eine, die mit **Bereitschaftsdienst-Richtlinie ausführen** gestartet wurde oder durch eine Alarmierung aus Slack oder Microsoft Teams, die sie nennt. Sie alarmiert Stufe für Stufe wie jeder Lauf, mit Anrufen und wiederholten Push-Benachrichtigungen, und dass jemand anderes den Vorfall bestätigt, beendet sie nicht: So alarmieren Sie ein weiteres Team zu einem Vorfall, an dem schon jemand arbeitet. Wen sie alarmiert hat, antwortet aus der Nachricht seiner Alarmierung, per Anruf oder SMS oder indem er den Vorfall selbst bestätigt; sobald der Vorfall bestätigt ist, bietet die Seite des Vorfalls **Erneut bestätigen** an. **Eskalieren** gibt sie an die nächste Stufe weiter. Bei einem Vorfall, einer Warnung oder einer Episode, die behoben ist, wird nichts gestartet, und Sie erfahren, warum: Das Dashboard schaltet **Bereitschaftsdienst-Richtlinie ausführen** aus und nennt den Grund. Ihre Benachrichtigungen sagen, wer welche Richtlinie gestartet hat, und enthalten die Nachricht, die mit einer Alarmierung aus Slack oder Microsoft Teams geschickt wurde.
 
+## SMS und Anrufe bei einer Alarmflut begrenzen
+
+Fällt etwas aus, das viele Dienste gemeinsam nutzen, können Hunderte Warnungen innerhalb von Minuten dieselbe Person alarmieren, jede mit einer eigenen SMS und einem eigenen Anruf. Ein Projektinhaber oder Projektadministrator kann festlegen, wie viele genügen: Öffnen Sie **Bereitschaft → Einstellungen → SMS- und Anruflimits** und schalten Sie **SMS und Anrufe an eine Person begrenzen** ein. Das ist ausgeschaltet, bis jemand es einschaltet, und beginnt mit diesen Einstellungen:
+
+| Einstellung | Beginnt mit | Was sie festlegt |
+| --- | --- | --- |
+| **SMS** | 10 | Wie viele SMS die Alarmierungen Ihres Projekts einer Person innerhalb des Zeitfensters senden, höchstens 100. |
+| **Telefonanrufe** | 5 | Wie viele Anrufe sie bekommt, für sich gezählt, höchstens 100. |
+| **Zeitfenster** | 5 Minuten | In welcher Zeitspanne gezählt wird, höchstens 30 Minuten. Etwa so lange wartet eine zurückgehaltene Alarmierung auch längstens auf ihre Zusammenfassung. |
+| **Schweregrade, die immer durchkommen** | Der schwerwiegendste der Vorfälle und der Warnungen | Alarmierungen dieser Schweregrade werden nie zurückgehalten, egal wie viele es sind. Eine bereits zurückgehaltene geht für sich allein hinaus, sobald ihr Vorfall oder ihre Warnung auf einen davon hochgestuft wird. |
+
+Weitere SMS und Anrufe werden zurückgehalten, und keine Alarmierung geht verloren:
+
+- **Eine Zusammenfassung geht stattdessen hinaus**, über denselben Kanal, etwa „12 weitere Warnungen in den letzten 5 Minuten.“, in einer SMS mit einem Link zu den **Bereitschaftsprotokolle** der Person. Danach läuft die Alarmierung wieder normal. Betrifft alles Zurückgehaltene einen einzigen Vorfall oder eine einzige Warnung, geht stattdessen dessen Alarmierung selbst hinaus und lässt sich wie gewohnt bestätigen.
+- **Alles andere läuft weiter**: Push-Benachrichtigungen, E-Mails und Chatnachrichten gehen sofort hinaus, die nächste Stufe wird alarmiert, wenn die Wartezeit dieser Stufe abläuft, und Bestätigen und Eskalieren funktionieren wie gewohnt.
+- **Niemand wird für etwas geweckt, um das sich schon jemand gekümmert hat**: Hat jemand alle Vorfälle und Warnungen bestätigt oder gelöst, deren Alarmierungen zurückgehalten wurden, geht keine Zusammenfassung hinaus. Sonst zählt sie alle mit, auch die, die sich von selbst gelöst haben.
+- **Die Zusammenfassung folgt der Person**: Sie geht an die Nummer, die die Person dann hat, oder per E-Mail, wenn sie keine mehr hat, und wird erneut versucht, wenn sie nicht gesendet werden konnte.
+
+Eine zurückgehaltene Alarmierung steht in den **Bereitschaftsprotokolle** der Person und in den [Benachrichtigungsprotokollen](/docs/notifications/notification-logs) als **Zurückgehalten** und später als **In Zusammenfassung gesendet**, mit dem Zeitpunkt ihrer Zusammenfassung und der Zahl der Alarmierungen, für die diese stand. Auf der **Zeitachse der Ausführung** des Laufs steht in der Zeile der Person **SMS zurückgehalten** oder **Anruf zurückgehalten**.
+
+Testalarmierungen und Alarmierungen, die jemand von Hand sendet, werden nie zurückgehalten. Kann OneUptime nicht feststellen, wie viele Nachrichten jemand bekommen hat, geht die Alarmierung hinaus. Mitteilungen zu eigenen Datensätzen und Nachrichten an Abonnenten zählen nicht und werden nicht zurückgehalten.
+
+> [!TIP]
+> Ein neues Projekt hat zwei Schweregrade für Warnungen, **Hoch** und **Niedrig**, daher kommen Warnungen mit Hoch immer durch. Haben die meisten Ihrer Warnungen den Schweregrad Hoch, entfernen Sie ihn unter **Schweregrade, die immer durchkommen**, damit auch eine Flut davon zurückgehalten wird.
+
+Über die API sind das die Felder `limitOnCallSmsAndCalls`, `onCallSmsLimit`, `onCallPhoneCallLimit`, `onCallLimitMinutes` und `onCallLimitExemptSeverityIds` des Projekts.
+
 ## Eine Richtlinie testen
 
 **Diese Richtlinie testen**, in den Eskalationsregeln einer Richtlinie, alarmiert ihre erste Stufe als Test, ohne einen Vorfall dahinter: In jeder Nachricht steht TEST, und keine Statusseite, kein Abonnent und kein Kanal wird informiert. Schalten Sie **Jede Eskalationsstufe durchlaufen** ein, um jede Stufe nacheinander zu alarmieren, höchstens 2 Minuten auseinander, bis jemand bestätigt. Unter **Schweregrad** wählen Sie, wofür der Test steht: einen Vorfall, eine Vorfallsepisode, eine Warnung oder eine Warnungsepisode mit einem ihrer Schweregrade. Er erreicht jede Person so, wie es ihr **Wie ich erreichbar bin** dafür festlegt. Bevor etwas gesendet wird, listet der Dialog auf, wen der Test alarmiert und wie, und was er auf OneUptime Cloud kostet.
 
 **Test-Alarmierung senden** bleibt aus, solange der Test niemanden erreichen würde: Jede Person, die er alarmiert, hat den Schweregrad abbestellt, hat keine Regel dafür und nichts, worauf zurückgegriffen werden kann, oder hat nur Methoden, die nicht verifiziert oder im Projekt ausgeschaltet sind. Eine Zeile unter der Liste nennt den Grund. Kann nur eine spätere Stufe erreicht werden, bietet die Zeile **Jede Eskalationsstufe durchlaufen** mit einem Klick an.
 
-Wer alarmiert wird, bestätigt den Test über jede seiner Nachrichten: den Link einer E-Mail, einer SMS oder einer Chatnachricht, die 1 bei einem Anruf oder seine Push-Benachrichtigung in der OneUptime-On-Call-App, in Versionen neuer als 1.6.0. Eine Richtlinie kann alle 5 Minuten einmal getestet werden, und ein Projekt sendet höchstens 20 Tests pro Stunde.
+Wer alarmiert wird, bestätigt den Test über jede seiner Nachrichten: den Link einer E-Mail, einer SMS oder einer Chatnachricht, die 1 bei einem Anruf oder seine Push-Benachrichtigung in der OneUptime-On-Call-App, in Versionen neuer als 1.6.0. Eine Richtlinie kann alle 5 Minuten einmal getestet werden, und ein Projekt sendet höchstens 20 Tests pro Stunde. Auch eine Person sendet höchstens 20 pro Stunde, über alle ihre Projekte hinweg, wobei die Test-SMS und Testanrufe aus den Einstellungen mitzählen.
 
 ### Eine Notfallübung für einen Monitor durchführen
 
@@ -125,7 +152,7 @@ Wer alarmiert wird, bestätigt den Test über jede seiner Nachrichten: den Link 
 
 Eine Übung alarmiert die erste Stufe jeder Richtlinie. Schalten Sie unter **Weitere Felder** die Option **Jede Eskalationsstufe durchlaufen** ein, um die Stufen jeder Richtlinie nacheinander zu alarmieren, höchstens 2 Minuten auseinander, bis jemand bestätigt: Der Dialog listet dann jede Stufe auf, die jede Richtlinie erreicht, und was das Durchlaufen höchstens kostet. Kann niemand in den ersten Stufen erreicht werden, eine spätere Stufe aber schon, bietet die Zeile unter der Liste **Jede Eskalationsstufe durchlaufen** mit einem Klick an.
 
-**Notfallübung starten** bleibt aus, solange eine dieser Richtlinien eine ist, die Sie nicht testen können, weil Sie sie nicht bearbeiten können, oder solange niemand, den sie alarmieren, erreicht werden kann. Jede Richtlinie einer Übung zählt als eigener Test: Eine Richtlinie, die in den letzten 5 Minuten getestet wurde, hält die ganze Übung auf, und eine Übung mit drei Richtlinien belegt drei der 20 Tests pro Stunde des Projekts.
+**Notfallübung starten** bleibt aus, solange eine dieser Richtlinien eine ist, die Sie nicht testen können, weil Sie sie nicht bearbeiten können, oder solange niemand, den sie alarmieren, erreicht werden kann. Jede Richtlinie einer Übung zählt als eigener Test: Eine Richtlinie, die in den letzten 5 Minuten getestet wurde, hält die ganze Übung auf, und eine Übung mit drei Richtlinien belegt drei der 20 Tests pro Stunde des Projekts und drei Ihrer eigenen 20.
 
 Sobald der Dialog geschlossen ist, sagt **Letzte Notfallübung** auf der Karte, welchen Ausfall die letzte Übung des Monitors geprobt hat, wann und von wem sie gestartet wurde und wie viele ihrer Tests bestätigt wurden. **Details anzeigen** listet den Test jeder Richtlinie auf: ob er bestätigt wurde, von wem, auf welchem Weg und wie schnell. Jeder Test bleibt in den Ausführungsprotokollen seiner Richtlinie, als Notfallübung des Monitors gekennzeichnet. Die Ergebnisse einer Übung sieht, wer den Monitor und jedes dieser Ausführungsprotokolle lesen kann.
 

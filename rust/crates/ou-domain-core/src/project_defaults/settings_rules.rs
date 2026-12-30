@@ -107,6 +107,9 @@ pub const DUPLICATE_PROJECT_NAME_MESSAGE: &str =
 /// that does not belong to the project.
 pub const KEPT_POSTMORTEM_STATUS_NOT_THE_PROJECTS_MESSAGE: &str = "One of the postmortem statuses that keep an incident is not one of this project's. Pick them from the project's own postmortem statuses.";
 
+/// Refuses a severity that always gets through and is not the project's.
+pub const SEVERITY_LET_THROUGH_NOT_THE_PROJECTS_MESSAGE: &str = "One of the severities that always get through is not one of this project's. Pick them from the project's own incident and alert severities.";
+
 /// Exact message when turning on `requireIncomingRequestSecret` without any secret.
 pub const NO_INCOMING_REQUEST_SECRET_TO_REQUIRE_MESSAGE: &str = "This project has no incoming request secret yet, so requiring one would refuse every request to its Incoming Request monitors. Create a secret, send it from your senders, then turn this on.";
 
@@ -152,6 +155,9 @@ pub(super) const MAX_TABLE_COLUMN_ID_LENGTH: usize = 300;
 pub(super) const MAX_PAGING_LADDER_DEFAULT_STEPS: usize = 20;
 pub(super) const MAX_PAGING_LADDER_WAIT_IN_MINUTES: i64 = 1440;
 pub(super) const MAX_KEPT_POSTMORTEM_STATUSES: usize = 50;
+pub(super) const MOST_ON_CALL_MESSAGES: i64 = 100;
+pub(super) const MOST_ON_CALL_LIMIT_MINUTES: i64 = 30;
+pub(super) const MOST_SEVERITIES_LET_THROUGH: usize = 50;
 pub(super) const MAX_DATA_RESIDENCY_LENGTH: usize = 100;
 pub(super) const MAX_TELEMETRY_BUDGET_VALUE: f64 = 1_000_000.0;
 
@@ -349,6 +355,7 @@ pub fn validate_project_settings(
     apply_default_network_topology_layout_rules(data)?;
     apply_discovered_device_retention_rules(data)?;
     apply_resolved_record_retention_rules(data)?;
+    apply_on_call_message_limit_rules(data)?;
     apply_default_table_columns_rules(data)?;
     apply_default_paging_ladder_rules(data)?;
     apply_audit_log_retention_rules(data)?;
@@ -911,6 +918,78 @@ pub(super) fn apply_discovered_device_retention_rules(data: &mut PgRow) -> Resul
     Ok(())
 }
 
+/// The ids in `list`, each once; `refusal` when something in it is none.
+fn ids_once(list: &[Value], refusal: &str) -> Result<Vec<Value>, DbError> {
+    let mut ids: Vec<Value> = Vec::new();
+    for item in list {
+        let id = item
+            .as_str()
+            .and_then(|id| Uuid::parse_str(id.trim()).ok())
+            .ok_or_else(|| DbError::BadData(refusal.to_string()))?;
+        let id = Value::String(id.to_string());
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    Ok(ids)
+}
+
+/// How many on-call SMS messages and calls one person gets within a few minutes, and the
+/// severities whose pages always get through (`OnCallMessageLimit.ts`).
+pub(super) fn apply_on_call_message_limit_rules(data: &mut PgRow) -> Result<(), DbError> {
+    for (column, most, what) in [
+        (
+            "onCallSmsLimit",
+            MOST_ON_CALL_MESSAGES,
+            "how many SMS messages one person gets",
+        ),
+        (
+            "onCallPhoneCallLimit",
+            MOST_ON_CALL_MESSAGES,
+            "how many calls one person gets",
+        ),
+        (
+            "onCallLimitMinutes",
+            MOST_ON_CALL_LIMIT_MINUTES,
+            "within how many minutes they are counted",
+        ),
+    ] {
+        let Some(raw) = data.get(column) else {
+            continue;
+        };
+        let Some(number) = coerce_i64(raw).filter(|number| (1..=most).contains(number)) else {
+            return Err(DbError::BadData(format!(
+                "Say {what}: a whole number from 1 to {most}."
+            )));
+        };
+        data.insert(column.to_string(), json!(number));
+    }
+
+    let chosen = match data.get("onCallLimitExemptSeverityIds") {
+        None | Some(Value::Null) => return Ok(()),
+        Some(chosen) => chosen.as_array(),
+    };
+    let Some(chosen) = chosen else {
+        return Err(DbError::BadData(
+            "List the severities that always get through by their ids, or set it to null for the most severe.".to_string(),
+        ));
+    };
+    if chosen.len() > MOST_SEVERITIES_LET_THROUGH {
+        return Err(DbError::BadData(format!(
+            "Pick at most {MOST_SEVERITIES_LET_THROUGH} severities that always get through."
+        )));
+    }
+    let ids = ids_once(
+        chosen,
+        "Each severity that always gets through is named by its id.",
+    )?;
+    data.insert(
+        "onCallLimitExemptSeverityIds".to_string(),
+        Value::Array(ids),
+    );
+    Ok(())
+}
+
 pub(super) fn apply_resolved_record_retention_rules(data: &mut PgRow) -> Result<(), DbError> {
     if let Some(raw) = data.get("keepIncidentsInPostmortemStatusIds").cloned() {
         if !raw.is_null() {
@@ -929,29 +1008,13 @@ pub(super) fn apply_resolved_record_retention_rules(data: &mut PgRow) -> Result<
                     "Pick at most {MAX_KEPT_POSTMORTEM_STATUSES} postmortem statuses that keep an incident."
                 )));
             }
-            let mut normalized: Vec<Value> = Vec::new();
-            let mut seen: HashSet<String> = HashSet::new();
-            for item in arr {
-                let Some(s) = item.as_str() else {
-                    return Err(DbError::BadData(
-                        "Each postmortem status that keeps an incident is named by its id."
-                            .to_string(),
-                    ));
-                };
-                let parsed = Uuid::parse_str(s.trim()).map_err(|_| {
-                    DbError::BadData(
-                        "Each postmortem status that keeps an incident is named by its id."
-                            .to_string(),
-                    )
-                })?;
-                let lower = parsed.to_string();
-                if seen.insert(lower.clone()) {
-                    normalized.push(Value::String(lower));
-                }
-            }
+            let ids = ids_once(
+                arr,
+                "Each postmortem status that keeps an incident is named by its id.",
+            )?;
             data.insert(
                 "keepIncidentsInPostmortemStatusIds".to_string(),
-                Value::Array(normalized),
+                Value::Array(ids),
             );
         }
     }

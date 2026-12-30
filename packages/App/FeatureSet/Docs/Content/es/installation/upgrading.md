@@ -279,6 +279,7 @@ Volver a la versión que ejecutaba antes de una actualización devuelve el códi
 Una versión que todavía no conoce lo siguiente lo trata de otra manera. Ocúpese de ello antes de volver atrás:
 
 - **Las sustituciones en una sola programación de guardia** valen en una versión anterior a la 19.1.0 para todas las políticas y programaciones: quien cubre recibe todos los avisos de la persona ausente, y una persona omitida sin nadie que la cubra no recibe ningún aviso hasta que termina la sustitución. Elimine las que no hayan terminado en **Sustituciones** de cada programación, y añada en una política las que aún necesite.
+- **Los SMS y las llamadas que esperan un resumen**, en un proyecto que los limita en **Guardia → Ajustes → Límites de SMS y llamadas**, no los envía una versión anterior a la 19.1.0, que no conoce los resúmenes. Desactive el límite media hora antes de volver atrás, para que no quede ninguno esperando.
 
 #### Volver atrás en Docker Compose
 

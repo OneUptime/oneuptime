@@ -3,6 +3,7 @@
 
 use crate::paging_feed::channels::CallOutcomeLine;
 use crate::paging_feed::text::read_call_outcome;
+use ou_notifications::held_messages::{HELD, SENT_IN_SUMMARY};
 use serde::Serialize;
 
 /// A log of notifications.
@@ -23,9 +24,9 @@ pub(crate) enum LogKind {
 /// Where a notification stands (`OnCallTestPageDeliveryStatus`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub(crate) enum Delivery {
-    /// Handed over, and nothing has come back yet.
+    /// Handed over, and nothing has come back yet, or held for a summary.
     Sending,
-    /// Its provider took it.
+    /// Its provider took it, or the summary that told of it.
     Sent,
     /// It reached them.
     Delivered,
@@ -64,7 +65,9 @@ impl Delivery {
     pub(crate) fn of(kind: LogKind, status: &str, line: Option<StatusLine>) -> Self {
         use LogKind::{Call, Email, Sms, Telegram, WhatsApp};
         match (kind, status) {
-            (Sms, "Sending") | (WhatsApp | Telegram, "Queued") => Self::Sending,
+            (Sms, "Sending") | (Sms | Call, HELD) | (WhatsApp | Telegram, "Queued") => {
+                Self::Sending
+            }
             (Call, "Success") if line == Some(StatusLine::Answered) => Self::Delivered,
             (Email | Sms | WhatsApp | Telegram, "Delivered") | (WhatsApp | Telegram, "Read") => {
                 Self::Delivered
@@ -72,6 +75,7 @@ impl Delivery {
             (Call, "Missed Call" | "Busy" | "Voicemail") => Self::NotAnswered,
             (_, "Success")
             | (Sms | WhatsApp | Telegram, "Sent")
+            | (Sms | Call, SENT_IN_SUMMARY)
             | (Call, "Calling")
             | (WhatsApp, "Warning")
             | (Email, "Marked as Spam") => Self::Sent,

@@ -39,6 +39,11 @@ import {
   DEFAULT_RESOLVED_RECORD_RETENTION_IN_DAYS,
 } from "../../Types/Retention/ResolvedRecordRetention";
 import { NETWORK_TOPOLOGY_LAYOUTS } from "../../Types/NetworkDevice/NetworkTopologyLayout";
+import {
+  DEFAULT_ON_CALL_LIMIT_MINUTES,
+  DEFAULT_ON_CALL_PHONE_CALL_LIMIT,
+  DEFAULT_ON_CALL_SMS_LIMIT,
+} from "../../Types/OnCallDutyPolicy/OnCallMessageLimit";
 import { SECURITY_CASE_NUMBER_PREFIX } from "../../Types/SecurityCase/SecurityCaseNumber";
 /*
  * The modes alone (SecurityCaseAiMode), not SecurityCaseAi: every page that
@@ -3596,6 +3601,148 @@ export default class Project extends TenantModel {
     example: true,
   })
   public requireOnCallPolicyWhenDeclaringIncident?: boolean = undefined;
+
+  /*
+   * Whether an alert storm may send one person only so many on-call SMS
+   * messages and calls (On-Call Duty -> Settings -> SMS & Call Limits, issue
+   * #14381; Types/OnCallDutyPolicy/OnCallMessageLimit). Off for every
+   * project, existing and new, until an owner or admin turns it on. On,
+   * those past the limits below are held and one summary goes out in their
+   * place; none is dropped.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [Permission.ProjectOwner, Permission.ProjectAdmin],
+  })
+  @TableColumn({
+    required: true,
+    isDefaultValueColumn: true,
+    type: TableColumnType.Boolean,
+    title: "Limit On-Call SMS and Calls",
+    description:
+      "Whether an alert storm may send one person only so many on-call SMS messages and calls. When on, a person gets at most On-Call SMS Limit SMS messages, and On-Call Phone Call Limit calls, within On-Call Limit Window. Further ones are held, and one summary goes out in their place once the window is over. Escalation, acknowledgement, push notifications, email and chat messages are not affected. Off by default.",
+    defaultValue: false,
+    example: true,
+  })
+  public limitOnCallSmsAndCalls?: boolean = undefined;
+
+  // The most on-call SMS messages one person gets while that is on.
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [Permission.ProjectOwner, Permission.ProjectAdmin],
+  })
+  @TableColumn({
+    required: true,
+    isDefaultValueColumn: true,
+    type: TableColumnType.Number,
+    title: "On-Call SMS Limit",
+    description:
+      "The most on-call SMS messages one person gets within On-Call Limit Window while Limit On-Call SMS and Calls is on: a whole number from 1 to 100, 10 unless changed.",
+    defaultValue: DEFAULT_ON_CALL_SMS_LIMIT,
+    example: 10,
+  })
+  public onCallSmsLimit?: number = undefined;
+
+  // The most on-call calls one person gets while it is on.
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [Permission.ProjectOwner, Permission.ProjectAdmin],
+  })
+  @TableColumn({
+    required: true,
+    isDefaultValueColumn: true,
+    type: TableColumnType.Number,
+    title: "On-Call Phone Call Limit",
+    description:
+      "The most on-call calls one person gets within On-Call Limit Window while Limit On-Call SMS and Calls is on: a whole number from 1 to 100, 5 unless changed.",
+    defaultValue: DEFAULT_ON_CALL_PHONE_CALL_LIMIT,
+    example: 5,
+  })
+  public onCallPhoneCallLimit?: number = undefined;
+
+  /*
+   * Within how many minutes they are counted. A held page waits no longer
+   * than this for its summary.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [Permission.ProjectOwner, Permission.ProjectAdmin],
+  })
+  @TableColumn({
+    required: true,
+    isDefaultValueColumn: true,
+    type: TableColumnType.Number,
+    title: "On-Call Limit Window (Minutes)",
+    description:
+      "Within how many minutes the SMS messages and calls of one person are counted while Limit On-Call SMS and Calls is on, and how long one that is held waits for its summary at most: a whole number from 1 to 30, 5 unless changed.",
+    defaultValue: DEFAULT_ON_CALL_LIMIT_MINUTES,
+    example: 5,
+  })
+  public onCallLimitMinutes?: number = undefined;
+
+  /*
+   * The severities whose pages are never held: the ids of incident and alert
+   * severities. Empty - where every project starts - for the most severe of
+   * each; an empty list lets none through. The server refuses an id that is
+   * neither.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [Permission.ProjectOwner, Permission.ProjectAdmin],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.JSON,
+    title: "Severities the On-Call Limit Lets Through",
+    description:
+      "The ids of the incident severities and alert severities whose pages Limit On-Call SMS and Calls never holds. Not set (the default) is the project's most severe incident severity and alert severity. An empty list lets none through.",
+  })
+  public onCallLimitExemptSeverityIds?: Array<string> = undefined;
 
   /*
    * The layout every network topology map in the project opens on (issue
