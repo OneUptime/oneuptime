@@ -1,17 +1,11 @@
-import RecordActorType from "../../../Types/Database/RecordActor";
-import IconProp from "../../../Types/Icon/IconProp";
 import { Translator } from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
 import { RecordActivityActor } from "../Detail/DetailRecordActivity";
 import { getRecordActorText } from "../Detail/DetailRecordLine";
 import IsolatedLine from "../IsolatedText/IsolatedLine";
-import PeopleAvatar, {
-  AvatarIcon,
-  PeopleAvatarSize,
-} from "../PeoplePicker/PeopleAvatar";
-import { PeoplePickerKind } from "../PeoplePicker/PeoplePickerTypes";
 import { TABLE_SHRINKABLE_ATTRIBUTE } from "../Table/TableLayout";
 import Tooltip from "../Tooltip/Tooltip";
+import RecordActorPicture from "./RecordActorPicture";
 import React, { FunctionComponent, ReactElement } from "react";
 
 /*
@@ -27,16 +21,6 @@ import React, { FunctionComponent, ReactElement } from "react";
  * Who created a record, and who acknowledged it (#21627). One that nobody
  * recorded is the list's to say.
  */
-
-// What stands where a person's picture would for what is not one.
-const ACTOR_ICONS: Record<RecordActorType, IconProp> = {
-  [RecordActorType.User]: IconProp.User,
-  [RecordActorType.MasterAdmin]: IconProp.User,
-  [RecordActorType.McpClient]: IconProp.Terminal,
-  [RecordActorType.ApiKey]: IconProp.Key,
-  [RecordActorType.Workflow]: IconProp.Workflow,
-  [RecordActorType.System]: IconProp.Automation,
-};
 
 export interface ComponentProps {
   actor: RecordActivityActor;
@@ -54,38 +38,6 @@ export interface ComponentProps {
   children?: ReactElement | undefined;
   dataTestId: string;
 }
-
-interface PictureProps
-  extends Pick<ComponentProps, "actor" | "userId" | "hasProfilePicture"> {
-  size: PeopleAvatarSize;
-  className?: string | undefined;
-}
-
-// Decoration: the name beside it says who it is.
-const Picture: FunctionComponent<PictureProps> = (
-  props: PictureProps,
-): ReactElement => {
-  return (
-    <span
-      aria-hidden="true"
-      className={`inline-flex flex-shrink-0 ${props.className || ""}`}
-    >
-      {props.actor.personName ? (
-        <PeopleAvatar
-          item={{
-            kind: PeoplePickerKind.User,
-            name: props.actor.personName,
-            userId: props.userId,
-            hasProfilePicture: props.hasProfilePicture,
-          }}
-          size={props.size}
-        />
-      ) : (
-        <AvatarIcon icon={ACTOR_ICONS[props.actor.type]} size={props.size} />
-      )}
-    </span>
-  );
-};
 
 /*
  * What a cell calls who it was: a person by their name alone - "Ada Lovelace
@@ -106,7 +58,7 @@ const RecordActorValue: FunctionComponent<ComponentProps> = (
 
   const details: ReactElement = (
     <div className="flex min-w-[180px] items-center gap-3 p-1.5">
-      <Picture
+      <RecordActorPicture
         actor={props.actor}
         userId={props.userId}
         hasProfilePicture={props.hasProfilePicture}
@@ -162,7 +114,7 @@ const RecordActorValue: FunctionComponent<ComponentProps> = (
         className="flex w-fit min-w-0 max-w-full cursor-default items-start gap-2"
         {...{ [TABLE_SHRINKABLE_ATTRIBUTE]: "true" }}
       >
-        <Picture
+        <RecordActorPicture
           actor={props.actor}
           userId={props.userId}
           hasProfilePicture={props.hasProfilePicture}

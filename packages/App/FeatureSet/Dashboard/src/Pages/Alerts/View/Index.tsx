@@ -11,7 +11,11 @@ import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { Black } from "Common/Types/BrandColors";
 import Color from "Common/Types/Color";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
-import OneUptimeDate from "Common/Types/Date";
+import useIsBelowWidth from "Common/UI/Utils/UseIsBelowWidth";
+import {
+  EVENT_STATE_ROW_AUTHOR_SELECT,
+  EventOpenedBy,
+} from "../../../Utils/EventStateSteps";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import { translationKey } from "Common/Types/Translator";
@@ -44,9 +48,7 @@ import React, {
 } from "react";
 import TelemetryType from "Common/Types/Telemetry/TelemetryType";
 import JSONFunctions from "Common/Types/JSONFunctions";
-import MonitorElement from "../../../Components/Monitor/Monitor";
 import AffectedResourcesDisplay from "../../../Components/AffectedResources/AffectedResourcesDisplay";
-import { hasConcreteAffectedResources } from "../../../Components/AffectedResources/AffectedResourceNames";
 import AffectedResourcesPicker, {
   isAffectedResourcesPayload,
 } from "../../../Components/AffectedResources/AffectedResourcesPicker";
@@ -71,7 +73,6 @@ import {
   CustomElementProps,
   FormFieldCollapsibleSection,
 } from "Common/UI/Components/Forms/Types/Field";
-import AlertEpisodeElement from "../../../Components/AlertEpisode/AlertEpisode";
 import { TelemetryQuery } from "Common/Types/Telemetry/TelemetryQuery";
 import EventMetricInvestigationPanel from "../../../Components/Telemetry/EventMetricInvestigationPanel";
 import { EventMetricSubject } from "../../../Utils/EventMetricInvestigation";
@@ -88,8 +89,6 @@ import InvestigationPanel, {
 } from "../../../Components/AI/InvestigationPanel";
 import InvestigationHeaderReader from "../../../Components/AI/InvestigationHeaderReader";
 import InvestigationConversation from "../../../Components/AI/InvestigationConversation/InvestigationConversation";
-import EventStatTile from "../../../Components/EventView/EventStatTile";
-import EventStatBar from "../../../Components/EventView/EventStatBar";
 import EventOverviewSkeleton from "../../../Components/EventView/EventOverviewSkeleton";
 import {
   EventPanelAction,
@@ -141,19 +140,11 @@ import {
   getEventEndDateForCurrentState,
   getEventStanding,
 } from "../../../Utils/EventDuration";
-import {
-  EventResponseTimes,
-  EventStartedByInput,
-  getAcknowledgedAfterPagingText,
-  getEventResponseTimes,
-  getEventStartedByText,
-  getImpactBeforeStartText,
-  getTimeToStateText,
-} from "../../../Utils/EventOverview";
-import EventStartTileValue from "../../../Components/EventView/EventStartTileValue";
+import { getEarliestTimelineDate } from "../../../Utils/EventOverview";
 import EventFactLinks from "../../../Components/EventView/EventFactLinks";
 import EventWhatHappenedCard from "../../../Components/EventView/EventWhatHappenedCard";
 import { getOwnersFact } from "../../../Components/EventView/EventPeopleFacts";
+import { EVENT_PAGE_TWO_COLUMNS_FROM_PX } from "../../../Components/EventView/EventHeaderLayout";
 import { OwnersChange } from "../../../Components/Owners/AddOwners";
 import useEventOwners, {
   EventOwnersState,
@@ -174,7 +165,6 @@ import AIRunHumanVerdict from "Common/Types/AI/AIRunHumanVerdict";
 import AIRunStatus from "Common/Types/AI/AIRunStatus";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
-import { recordNameInSentence } from "Common/Utils/DefaultRecordNames";
 import PermissionGate, {
   ModelAction,
   PermissionGateOptions,
@@ -330,7 +320,6 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
   >(undefined);
   const [isPrivate, setIsPrivate] = useState<boolean>(false);
   const [eventNumber, setEventNumber] = useState<string | undefined>(undefined);
-  const [alertTitle, setAlertTitle] = useState<string | undefined>(undefined);
   const [alertStartedAt, setAlertStartedAt] = useState<Date | undefined>(
     undefined,
   );
@@ -357,7 +346,7 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
     Date | undefined
   >(undefined);
   const [alertCreatedBy, setAlertCreatedBy] = useState<
-    EventStartedByInput | undefined
+    EventOpenedBy | undefined
   >(undefined);
   // The alert's owners, teams first: nothing else on the page reads them.
   const owners: EventOwnersState = useEventOwners({
@@ -367,28 +356,22 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
     resourceId: modelId,
   });
   /*
-   * Header facts that come from the details card, which already reads the
-   * monitor and the episode, so the header costs no extra request. Undefined
-   * until that card reports in for this alert.
+   * The alert's monitor and episode, as the details card's read of the alert
+   * brings them, so the header costs no extra request. Undefined until that
+   * card reports in for this alert.
    */
-  const [alertMonitorState, setAlertMonitorState] = useState<SubjectValue<
-    Monitor | undefined
-  > | null>(null);
-  const alertMonitor: Monitor | undefined =
-    alertMonitorState?.subjectId === modelIdString
-      ? alertMonitorState.value
-      : undefined;
-  const [alertEpisodeState, setAlertEpisodeState] = useState<SubjectValue<
-    AlertEpisode | undefined
-  > | null>(null);
-  const alertEpisode: AlertEpisode | undefined =
-    alertEpisodeState?.subjectId === modelIdString
-      ? alertEpisodeState.value
-      : undefined;
+  const [detailsRow, setDetailsRow] = useState<SubjectValue<Alert> | null>(
+    null,
+  );
+  const alertDetails: Alert | undefined =
+    detailsRow?.subjectId === modelIdString ? detailsRow.value : undefined;
+  const alertMonitor: Monitor | undefined = alertDetails?.monitor;
+  const alertEpisode: AlertEpisode | undefined = alertDetails?.alertEpisode;
+  const isOneColumn: boolean = useIsBelowWidth(EVENT_PAGE_TWO_COLUMNS_FROM_PX);
   /*
-   * Toggled to make the details card read its row again: its Monitor row,
-   * and through it the header's Monitor fact, after the Affected Resources
-   * card changed or cleared the monitor.
+   * Toggled to make the details card read its row again, and through it the
+   * header's Monitor fact, after the Affected Resources card changed or
+   * cleared the monitor.
    */
   const [detailsRefresher, setDetailsRefresher] = useState<boolean>(false);
   /*
@@ -689,12 +672,9 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
           select: {
             _id: true,
             startsAt: true,
-            createdByUser: {
-              name: true,
-              email: true,
-              profilePictureId: true,
-            },
             alertStateId: true,
+            // Who moved it there: the header's strip of states says it.
+            ...EVENT_STATE_ROW_AUTHOR_SELECT,
           },
           sort: {
             startsAt: SortOrder.Ascending,
@@ -717,11 +697,10 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
             telemetryQuery: true,
             seriesLabels: true,
             isPrivate: true,
-            title: true,
             createdAt: true,
-            // "Acknowledged in" also says how long after paging.
+            // How long after paging it was answered.
             firstPagedAt: true,
-            // The Created tile: how long impact had gone on, and by whom.
+            // How long impact had gone on when it was created, and by whom.
             impactStartedAt: true,
             createdByProbe: {
               name: true,
@@ -729,6 +708,7 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
             createdByUser: {
               name: true,
               email: true,
+              profilePictureId: true,
             },
             // The What happened card.
             description: true,
@@ -816,7 +796,6 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
       setIsCreatedAutomatically(Boolean(alert?.isCreatedAutomatically));
       setHasMonitor(Boolean(alert?.monitorId));
 
-      setAlertTitle(alert?.title || undefined);
       setAlertStartedAt(alert?.createdAt || undefined);
       setAlertFirstPagedAt(alert?.firstPagedAt || undefined);
       setAlertDescription(alert?.description || undefined);
@@ -908,31 +887,18 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
   }, [modelIdString]);
 
   if (loadedModelId !== modelIdString) {
-    return <EventOverviewSkeleton statCount={3} loadingText="Loading alert" />;
+    return <EventOverviewSkeleton loadingText="Loading alert" />;
   }
 
   if (error) {
     return <ErrorMessage message={error} onRefreshClick={retryFirstLoad} />;
   }
 
-  type GetAlertStateFunction = () => AlertState | undefined;
-
   /*
-   * The project's acknowledged state, by name, and every state that counts
-   * as acknowledged short of resolved: it and any state placed after it, up
-   * to the resolved one (Common/Utils/AcknowledgedState).
+   * Every state that counts as acknowledged short of resolved: the project's
+   * acknowledged state and any state placed after it, up to the resolved one
+   * (Common/Utils/AcknowledgedState).
    */
-  const getAcknowledgeState: GetAlertStateFunction = ():
-    | AlertState
-    | undefined => {
-    return (
-      AcknowledgedStateUtil.getAcknowledgedState({
-        list: StateListType.AlertState,
-        states: alertStates,
-      }) || undefined
-    );
-  };
-
   const acknowledgedStateIds: Array<string> =
     AcknowledgedStateUtil.getAcknowledgedUnresolvedStateIds({
       list: StateListType.AlertState,
@@ -942,20 +908,9 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
     });
 
   /*
-   * The project's resolved state, by name, and every state that counts as
-   * resolved: it and any state placed after it (Common/Utils/ResolvedState).
+   * Every state that counts as resolved: the project's resolved state and any
+   * state placed after it (Common/Utils/ResolvedState).
    */
-  const getResolvedState: GetAlertStateFunction = ():
-    | AlertState
-    | undefined => {
-    return (
-      ResolvedStateUtil.getResolvedState({
-        list: StateListType.AlertState,
-        states: alertStates,
-      }) || undefined
-    );
-  };
-
   const resolvedStateIds: Array<string> = ResolvedStateUtil.getResolvedStateIds(
     {
       list: StateListType.AlertState,
@@ -964,9 +919,6 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
   ).map((stateId: ObjectID) => {
     return stateId.toString();
   });
-
-  const acknowledgeState: AlertState | undefined = getAcknowledgeState();
-  const resolvedState: AlertState | undefined = getResolvedState();
 
   const timelineDates: Array<EventStateTimelineDate> = alertStateTimeline.map(
     (timeline: AlertStateTimeline): EventStateTimelineDate => {
@@ -978,19 +930,11 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
   );
 
   /*
-   * One consistent reading of the timeline for all three numbers: time to
-   * acknowledge and time to resolve both count to the FIRST such entry (a
-   * later reopen does not rewrite them), and the duration runs to the current
-   * resolution, or keeps ticking while the alert is open.
+   * How long it has gone on: from when it was created to its current
+   * resolution, or ticking while it is open.
    */
-  const responseTimes: EventResponseTimes = getEventResponseTimes({
-    timelines: timelineDates,
-    startedAt: alertStartedAt,
-    acknowledgedStateIds: acknowledgedStateIds,
-    resolvedStateIds: resolvedStateIds,
-  });
-
-  const durationStartDate: Date | undefined = responseTimes.startedAt;
+  const durationStartDate: Date | undefined =
+    alertStartedAt || getEarliestTimelineDate(timelineDates);
   const durationEndDate: Date | undefined = getEventEndDateForCurrentState(
     timelineDates,
     resolvedStateIds,
@@ -1018,16 +962,6 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
     ModelAction.Create,
     privateRecordOptions,
   ).isAllowed;
-
-  type FormatDateFunction = (date: Date | undefined) => string | undefined;
-
-  const formatDate: FormatDateFunction = (
-    date: Date | undefined,
-  ): string | undefined => {
-    return date
-      ? OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(date)
-      : undefined;
-  };
 
   /*
    * Who owns the alert, teams first, beside its state and severity. Add
@@ -1062,10 +996,10 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
   }
 
   /*
-   * The monitor it was raised on and the episode it belongs to, each a link
-   * to its page, drawn as an incident's header draws its monitors.
+   * The monitor it was raised on: Affected Resources lists it first, beside
+   * the feed. Where that card is far down the page the header names it too.
    */
-  if (alertMonitor?.name) {
+  if (isOneColumn && alertMonitor?.name) {
     headerFacts.push({
       label: "Monitor",
       icon: IconProp.AltGlobe,
@@ -1089,7 +1023,17 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
     });
   }
 
-  if (alertEpisode?.title) {
+  if (alertDetails?.alertEpisodeId && !alertEpisode) {
+    /*
+     * In an episode the server read back without it: a private one, which
+     * only its owners, Project Owners and Project Admins see (#9102).
+     */
+    headerFacts.push({
+      label: "Episode",
+      icon: IconProp.SquareStack,
+      value: translator.translateText("In a private episode") || "",
+    });
+  } else if (alertEpisode?.title) {
     headerFacts.push({
       label: "Episode",
       icon: IconProp.SquareStack,
@@ -1160,8 +1104,10 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
         <ChangeAlertState
           alertId={modelId}
           eventNumber={eventNumber}
-          title={alertTitle}
           eventStartsAt={durationStartDate}
+          openedBy={alertCreatedBy}
+          impactStartedAt={alertImpactStartedAt}
+          firstPagedAt={alertFirstPagedAt}
           severity={severity}
           isPrivate={isPrivate}
           facts={headerFacts}
@@ -1198,85 +1144,6 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
         />
         {passOn.dialog}
       </div>
-
-      <EventStatBar
-        columns={3}
-        ariaLabel="Alert response times"
-        className="mb-5"
-      >
-        {/*
-         * The response as a line from left to right: when the alert was
-         * raised, then how long until it was acknowledged and resolved. How
-         * long it has lasted is the header's, beside its state.
-         */}
-        <EventStatTile
-          variant="segment"
-          label="Created"
-          icon={IconProp.Calendar}
-          value={
-            alertStartedAt ? (
-              <EventStartTileValue startedAt={alertStartedAt} />
-            ) : undefined
-          }
-          note={getImpactBeforeStartText(
-            {
-              impactStartedAt: alertImpactStartedAt,
-              startedAt: alertStartedAt,
-            },
-            translator,
-          )}
-          description={getEventStartedByText(alertCreatedBy || {}, translator)}
-        />
-        <EventStatTile
-          variant="segment"
-          label={translator.translateTemplate("{{stateName}} in", {
-            stateName: recordNameInSentence(
-              StateListType.AlertState,
-              acknowledgeState?.name || "Acknowledged",
-            ),
-          })}
-          icon={IconProp.Check}
-          value={getTimeToStateText(
-            {
-              stateList: StateListType.AlertState,
-              startedAt: responseTimes.startedAt,
-              reachedAt: responseTimes.acknowledgedAt,
-              stateName: acknowledgeState?.name,
-              fallbackStateName: "Acknowledged",
-            },
-            translator,
-          )}
-          note={getAcknowledgedAfterPagingText(
-            {
-              firstPagedAt: alertFirstPagedAt,
-              acknowledgedAt: responseTimes.acknowledgedAt,
-            },
-            translator,
-          )}
-          description={formatDate(responseTimes.acknowledgedAt)}
-        />
-        <EventStatTile
-          variant="segment"
-          label={translator.translateTemplate("{{stateName}} in", {
-            stateName: recordNameInSentence(
-              StateListType.AlertState,
-              resolvedState?.name || "Resolved",
-            ),
-          })}
-          icon={IconProp.CheckCircle}
-          value={getTimeToStateText(
-            {
-              stateList: StateListType.AlertState,
-              startedAt: responseTimes.startedAt,
-              reachedAt: responseTimes.resolvedAt,
-              stateName: resolvedState?.name,
-              fallbackStateName: "Resolved",
-            },
-            translator,
-          )}
-          description={formatDate(responseTimes.resolvedAt)}
-        />
-      </EventStatBar>
 
       <Tabs
         label="Alert sections"
@@ -1754,12 +1621,8 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
                           getElement: (item: Alert): ReactElement => {
                             return (
                               <AffectedResourcesDisplay
-                                monitors={
-                                  !hasConcreteAffectedResources(item) &&
-                                  item.monitor
-                                    ? [item.monitor]
-                                    : []
-                                }
+                                // The first thing a responder looks for.
+                                monitors={item.monitor ? [item.monitor] : []}
                                 hosts={item.hosts || []}
                                 networkDevices={item.networkDevices || []}
                                 kubernetesClusters={
@@ -1858,7 +1721,7 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
                     isEditable={true}
                     editButtonText="Edit"
                     onSaveSuccess={() => {
-                      // refresh page-level state (title/severity/visibility pills) shown in the header above.
+                      // Its severity and whether it is private stand in the header above.
                       refreshData();
                       refreshFeed();
                     }}
@@ -1913,18 +1776,21 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
                       selectMoreFields: {
                         alertNumberWithPrefix: true,
                         isPrivate: true,
-                        // Read without the episode itself when it is private and not yours.
+                        // What the header names (see detailsRow).
+                        monitor: {
+                          name: true,
+                          _id: true,
+                        },
+                        alertEpisode: {
+                          title: true,
+                          _id: true,
+                        },
                         alertEpisodeId: true,
                       },
                       onItemLoaded: (item: Alert): void => {
-                        // The header's "Monitor" and "Episode" facts, from the row this card already reads.
-                        setAlertMonitorState({
+                        setDetailsRow({
                           subjectId: modelIdString,
-                          value: item.monitor || undefined,
-                        });
-                        setAlertEpisodeState({
-                          subjectId: modelIdString,
-                          value: item.alertEpisode || undefined,
+                          value: item,
                         });
                       },
                       showDetailsInNumberOfColumns: 1,
@@ -1932,9 +1798,9 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
                       modelType: Alert,
                       id: "model-detail-alerts",
                       /*
-                       * Who or what raised it is the stat bar's Created tile, under
-                       * when; the card's ID line keeps the record's Created, as
-                       * every details card's does.
+                       * Who or what raised it is said under the header's first
+                       * state; the monitor is the first of Affected Resources, and
+                       * the episode a fact of the header.
                        */
                       fields: [
                         {
@@ -1943,74 +1809,6 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
                           },
                           title: "Created At",
                           fieldType: FieldType.DateTime,
-                        },
-                        {
-                          /*
-                           * Alert.monitor is a single relation, edited with its own
-                           * dropdown on the Affected Resources card, so it gets its
-                           * own row here too.
-                           */
-                          field: {
-                            monitor: {
-                              name: true,
-                              _id: true,
-                            },
-                          },
-                          title: "Monitor",
-                          fieldType: FieldType.Element,
-                          getElement: (item: Alert): ReactElement => {
-                            if (!item.monitor) {
-                              return (
-                                <span className="text-gray-500">
-                                  {translator.translateText("No monitor")}
-                                </span>
-                              );
-                            }
-
-                            return <MonitorElement monitor={item.monitor} />;
-                          },
-                        },
-                        {
-                          field: {
-                            alertEpisode: {
-                              title: true,
-                              _id: true,
-                            },
-                          },
-                          title: "Episode",
-                          fieldType: FieldType.Element,
-                          getElement: (item: Alert): ReactElement => {
-                            if (item.alertEpisode) {
-                              return (
-                                <AlertEpisodeElement
-                                  alertEpisode={item.alertEpisode}
-                                />
-                              );
-                            }
-
-                            /*
-                             * In an episode the server read back without it: a
-                             * private one, which only its owners, Project Owners
-                             * and Project Admins see (#9102).
-                             */
-                            if (item.alertEpisodeId) {
-                              return (
-                                <span className="text-gray-500">
-                                  {translator.translateText(
-                                    "In a private episode",
-                                  )}
-                                </span>
-                              );
-                            }
-
-                            return (
-                              <span className="text-gray-500">
-                                {translator.translateText(
-                                  "Not part of an episode",
-                                )}
-                              </span>
-                            );
-                          },
                         },
                         {
                           field: {
@@ -2170,7 +1968,7 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
                       seriesLabels={seriesLabels}
                       subject={EventMetricSubject.Alert}
                       eventId={modelIdString}
-                      startedAt={responseTimes.startedAt}
+                      startedAt={durationStartDate}
                       endedAt={durationEndDate}
                       impactStartedAt={alertImpactStartedAt}
                       stateTimeline={timelineDates}
@@ -2194,7 +1992,7 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
                       seriesSummary={seriesSummary}
                       eventNoun="alert"
                       subject={EventMetricSubject.Alert}
-                      startedAt={responseTimes.startedAt}
+                      startedAt={durationStartDate}
                       endedAt={durationEndDate}
                     />
                   )}

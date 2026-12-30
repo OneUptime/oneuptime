@@ -711,33 +711,6 @@ export const OwnersFactValue: FunctionComponent<OwnersFactValueProps> = (
   );
 };
 
-export interface PersonFactValueProps {
-  // Who: a name, or an email address for someone without one.
-  name: string;
-}
-
-/*
- * One person by name, drawn as the other people in the header are: an
- * avatar with their initials, and the name - a maintenance event's
- * "Created by".
- */
-export const PersonFactValue: FunctionComponent<PersonFactValueProps> = (
-  props: PersonFactValueProps,
-): ReactElement => {
-  return (
-    <span data-testid="event-person" className={VALUE_CLASS_NAME}>
-      <Person
-        item={{
-          kind: PeoplePickerKind.User,
-          name: props.name,
-          hasProfilePicture: false,
-        }}
-        dataTestId="event-person-entry"
-      />
-    </span>
-  );
-};
-
 export interface CommanderFactInput {
   holding: PrimaryRoleHolding | null;
   onAssign?: ((person: PeoplePickerOption) => Promise<void>) | undefined;

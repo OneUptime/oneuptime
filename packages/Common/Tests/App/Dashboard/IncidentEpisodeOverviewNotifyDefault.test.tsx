@@ -440,11 +440,10 @@ describe("incident episode overview: where Notify Status Page Subscribers starts
       expect(requests).toHaveLength(1);
       expect(requests[0]!.id.toString()).toBe(EPISODE_ID);
       expect(requests[0]!.select[EPISODE_FLAG]).toBe(true);
-      // Still read alongside what the stat bar needs.
+      // Still read alongside what the header's times need.
       expect(requests[0]!.select["declaredAt"]).toBe(true);
       expect(requests[0]!.select["createdAt"]).toBe(true);
       expect(requests[0]!.select["resolvedAt"]).toBe(true);
-      expect(requests[0]!.select["incidentCount"]).toBe(true);
     });
 
     test("every refresh after a state change selects the flag again", async () => {

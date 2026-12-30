@@ -1,11 +1,4 @@
 import OneUptimeDate from "Common/Types/Date";
-import {
-  formatRelativeAmount,
-  formatRelativeDate,
-  getDateDisplayLanguage,
-  isEnglishDateLanguage,
-  RelativeDateUnit,
-} from "Common/Types/DateLanguage";
 import ScheduledMaintenanceStartUtil, {
   ScheduledMaintenancePhaseOfState,
 } from "Common/Utils/ScheduledMaintenanceStart";
@@ -13,10 +6,10 @@ import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 
 /*
  * Timing for a scheduled maintenance event: which part of its window it is
- * in, what the header's duration pill should say, and when that answer next
- * changes on its own. Everything here is a pure function of its inputs -
- * "now" included - so the header can re-evaluate it on a timer and the rules
- * can be tested without a clock.
+ * in, what the header says of how long, and when that answer next changes
+ * on its own. Everything here is a pure function of its inputs - "now"
+ * included - so the header can re-evaluate it on a timer and the rules can
+ * be tested without a clock.
  */
 
 // How often a mounted header re-reads the clock.
@@ -121,7 +114,7 @@ export interface ScheduledMaintenanceTimingInput {
 export interface ScheduledMaintenanceTiming {
   phase: ScheduledMaintenancePhase;
   /*
-   * The duration pill: "<durationPrefix> <duration between
+   * How long, in the header: "<durationPrefix> <duration between
    * durationStartsAt and durationEndsAt>". All three are set together or not
    * at all. Live phases end at `now`, so the caller has to re-evaluate on a
    * timer to keep the text moving.
@@ -575,76 +568,4 @@ export const shouldRecheckScheduledMaintenanceState: (
     sinceBoundary >= 0 &&
     sinceBoundary <= SCHEDULED_MAINTENANCE_STATE_RECHECK_WINDOW_IN_MS
   );
-};
-
-type PluraliseFunction = (count: number, unit: string) => string;
-
-const pluralise: PluraliseFunction = (count: number, unit: string): string => {
-  return `${count} ${unit}${count === 1 ? "" : "s"}`;
-};
-
-/*
- * A short relative time for the stat bar: "in 2 hours", "3 days ago",
- * "in less than a minute". Minutes are floored so "in 1 minute" never
- * overstates how long is left; hours and days are rounded. Returns "" for
- * a missing or invalid date.
- *
- * In the language dates are written in (DateLanguage), as the tile's date
- * above it is: "خلال ساعتين", "vor 3 Tagen", and under a minute that
- * language's "now". Written in English it was the one English line under
- * an Arabic or German maintenance window's Starts and Ends.
- */
-export const formatScheduledMaintenanceRelativeTime: (
-  value: DateInput,
-  now: Date,
-) => string = (value: DateInput, now: Date): string => {
-  const date: Date | undefined = toValidDate(value);
-
-  if (!date) {
-    return "";
-  }
-
-  const differenceInMs: number = date.getTime() - now.getTime();
-  const isFuture: boolean = differenceInMs > 0;
-  const minutes: number = Math.floor(Math.abs(differenceInMs) / (60 * 1000));
-
-  let count: number = 0;
-  let unit: RelativeDateUnit = "minute";
-
-  if (minutes >= 1 && minutes < 60) {
-    count = minutes;
-  } else if (minutes >= 60) {
-    const hours: number = Math.round(minutes / 60);
-
-    if (hours < 24) {
-      count = hours;
-      unit = "hour";
-    } else {
-      count = Math.round(minutes / (24 * 60));
-      unit = "day";
-    }
-  }
-
-  const language: string = getDateDisplayLanguage();
-
-  if (!isEnglishDateLanguage(language)) {
-    const worded: string | null =
-      count === 0
-        ? formatRelativeDate({ date: now, now: now, locale: language })
-        : formatRelativeAmount({
-            count: count,
-            unit: unit,
-            isFuture: isFuture,
-            locale: language,
-          });
-
-    if (worded) {
-      return worded;
-    }
-  }
-
-  const amount: string =
-    count === 0 ? "less than a minute" : pluralise(count, unit);
-
-  return isFuture ? `in ${amount}` : `${amount} ago`;
 };

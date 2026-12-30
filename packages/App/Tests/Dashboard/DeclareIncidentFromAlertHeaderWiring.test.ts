@@ -238,7 +238,7 @@ describe("Declare Incident in the alert header", () => {
     expect(declaration).not.toContain("currentAlertState");
   });
 
-  test("the loading placeholder holds three buttons: Acknowledge, Resolve and Declare Incident", () => {
+  test("the loading placeholder holds two buttons, and room for the quiet actions: Declare Incident and Add Note", () => {
     const placeholder: string = sectionBetween(
       dense(ALERT_CHANGE_STATE),
       "exportconstAlertStatePlaceholder:",
@@ -247,11 +247,7 @@ describe("Declare Incident in the alert header", () => {
 
     // The shared header skeleton, at the alert header's own size.
     expect(placeholder).toContain(
-      '<EventHeaderSkeletontestId="alert-state-placeholder"loadingText="Loadingalertstatus"buttonCount={3}factCount={4}/>',
-    );
-    // Its third button is as wide as Declare Incident.
-    expect(dense("Components/EventView/EventHeaderSkeleton.tsx")).toContain(
-      'constBUTTON_WIDTHS:Array<string>=["w-32","w-24","w-36","w-28"];',
+      '<EventHeaderSkeletontestId="alert-state-placeholder"loadingText="Loadingalertstatus"buttonCount={2}quietActionCount={2}factCount={2}/>',
     );
   });
 
@@ -382,7 +378,7 @@ describe("EventStatusPanel secondary actions", () => {
     );
   });
 
-  test("render after the state actions, whatever the state", () => {
+  test("render after the state actions, in a group of their own, whatever the state", () => {
     const code: string = dense(EVENT_STATUS_PANEL);
     const group: string = sectionBetween(
       code,
@@ -395,9 +391,8 @@ describe("EventStatusPanel secondary actions", () => {
       "constsecondaryActions:Array<EventPanelAction>=props.secondaryActions||[];",
     );
     expect(group).toContain(
-      "{stateActions.map(getActionButton)}{secondaryActions.map((action:EventPanelAction)=>{returngetSecondaryActionButton(action);})}</div>",
+      "{stateActions.map(getActionButton)}{secondaryActions.length>0&&(<divclassName={EVENT_HEADER_QUIET_ACTIONS_CLASS_NAME}data-testid={EVENT_HEADER_TEST_IDS.quietActions}>{secondaryActions.map(getSecondaryAction)}</div>)}</div>",
     );
-    expect(countOf(code, "getSecondaryActionButton(action)")).toBe(1);
     // The state actions are only held back by who may change the state.
     expect(code).toContain(
       "conststateActions:Array<EventStateAction>=isStateChangeHidden?[]:props.actions;",
@@ -409,15 +404,13 @@ describe("EventStatusPanel secondary actions", () => {
 
     /*
      * The menu offers the states the shared rule lets the record move into
-     * (EventStateMenu), less only those a state action's button offers. Its
-     * states are the panel's: an archived one only while the record is in
-     * it (Common/Utils/ArchivableValues), never one to move to.
+     * (EventStateMenu), less only those a state action's button offers and
+     * those the strip draws because the record was in them, though nobody is
+     * offered them any more (EventHeaderStates).
      */
+    expect(code).toContain("conststates:Array<EventStateItem>=props.states;");
     expect(code).toContain(
-      "conststates:Array<EventStateItem>=props.states.filter((state:EventStateItem):boolean=>{return!state.isArchived||state.id===props.currentStateId;},);",
-    );
-    expect(code).toContain(
-      "conststatesForMenu:Array<EventStateItem>=getEventStateMenuStates({list:props.stateList,states:states,currentStateId:props.currentStateId,buttonStateIds:props.actions.map((action:EventStateAction):string=>{returnaction.stateId;}),});",
+      "conststatesForMenu:Array<EventStateItem>=getEventStateMenuStates({list:props.stateList,states:states,currentStateId:props.currentStateId,buttonStateIds:props.actions.map((action:EventStateAction):string=>{returnaction.stateId;}),}).filter((state:EventStateItem):boolean=>{returnstate.isOffered!==false;});",
     );
 
     const menuRules: string = sectionBetween(
@@ -432,10 +425,10 @@ describe("EventStatusPanel secondary actions", () => {
     expect(dense(EVENT_STATE_MENU)).not.toContain("EventPanelAction");
   });
 
-  test("are neutral buttons that obey the panel's disabled state and never change state", () => {
+  test("are quiet, obey the panel's disabled state and never change state", () => {
     const button: string = bodyOf(
       dense(EVENT_STATUS_PANEL),
-      "constgetSecondaryActionButton:",
+      "constgetSecondaryAction:",
     );
 
     expect(button).toContain(
@@ -450,10 +443,11 @@ describe("EventStatusPanel secondary actions", () => {
     expect(button).toContain(
       "onClick={()=>{if(isDisabled){return;}action.onClick();}}",
     );
+    // Words after an icon: only what moves the state is drawn as a button.
     expect(button).toContain(
-      "getEventHeaderButtonClassName({isPrimary:false,isLocked:isDisabled,})",
+      "getEventHeaderQuietActionClassName({isLocked:isDisabled,})",
     );
-    expect(button).not.toContain("isPrimary:true");
+    expect(button).not.toContain("getEventHeaderButtonClassName(");
     // Locked only by itself or the panel, never by who may change the state.
     expect(button).not.toContain("stateChangeLockReason");
     expect(button).not.toContain("onActionClick");
@@ -463,7 +457,7 @@ describe("EventStatusPanel secondary actions", () => {
   test("put a locked action's reason on a focusable wrapper, since a disabled button shows no tooltip", () => {
     const button: string = bodyOf(
       dense(EVENT_STATUS_PANEL),
-      "constgetSecondaryActionButton:",
+      "constgetSecondaryAction:",
     );
 
     expect(button).toContain(
@@ -480,11 +474,11 @@ describe("EventStatusPanel secondary actions", () => {
 });
 
 /*
- * The alert header holds three actions. Beside a side menu how wide the
+ * The alert header holds four actions. Beside a side menu how wide the
  * header is says nothing about the window, so the header is a size
  * container: its actions sit beside the pills from the width they need -
  * worked out from every action's words, Declare Incident's included - and
- * under the title below it, never squeezing the title (EventHeaderLayout).
+ * under them below it (EventHeaderLayout).
  */
 describe("EventStatusPanel layout by its own width", () => {
   test("builds one actions group, placed by the top row's classes", () => {
@@ -503,10 +497,13 @@ describe("EventStatusPanel layout by its own width", () => {
     const code: string = dense(EVENT_STATUS_PANEL);
 
     expect(code).toContain(
-      "...secondaryActions.map((action:EventPanelAction):EventHeaderActionWidthInput=>{return{label:translateLabel(action.label),hasIcon:Boolean(action.icon),hasMenu:Boolean(action.menuItems&&action.menuItems.length>0),};},)",
+      "...secondaryActions.map((action:EventPanelAction):EventHeaderActionWidthInput=>{return{label:translateLabel(action.label),hasIcon:Boolean(action.icon),hasMenu:Boolean(action.menuItems&&action.menuItems.length>0),isQuiet:true,};},)",
     );
     expect(code).toContain(
-      "constbesideWidthRem:number|null=getEventHeaderActionsBesideWidth({identifier:props.identifier,pills:pillTexts,hasPillIcon:Boolean(props.isPrivate),actions:actionWidths,hasMore:false,});",
+      "constbesideWidthRem:number|null=getEventHeaderActionsBesideWidth({pills:pillTexts,statePill:",
+    );
+    expect(code).toContain(
+      "hasPillIcon:Boolean(props.isPrivate),actions:actionWidths,hasMore:false,});",
     );
     expect(code).toContain(
       "consttopRow:EventHeaderTopRowClassNames=getEventHeaderTopRowClassNames({besideWidthRem:besideWidthRem,hasMore:false,});",

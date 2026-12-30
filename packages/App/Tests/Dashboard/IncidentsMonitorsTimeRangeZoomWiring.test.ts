@@ -255,7 +255,7 @@ describe("the telemetry snapshot zooms as one, every tab of it", () => {
       expect(panel).toContain("evaluationWindow={telemetrySnapshotWindow}");
       expect(panel).toContain("seriesSummary={seriesSummary}");
       expect(panel).toContain("eventId={modelIdString}");
-      expect(panel).toContain("startedAt={responseTimes.startedAt}");
+      expect(panel).toContain("startedAt={durationStartDate}");
       expect(panel).toContain("endedAt={durationEndDate}");
       expect(panel).toContain("stateTimeline={timelineDates}");
 
@@ -272,7 +272,7 @@ describe("the telemetry snapshot zooms as one, every tab of it", () => {
       expect(card).toContain("<TelemetrySnapshotPanel");
       expect(card).toContain("telemetryQuery={telemetryQuery}");
       expect(card).toContain("snapshotWindow={telemetrySnapshotWindow}");
-      expect(card).toContain("startedAt={responseTimes.startedAt}");
+      expect(card).toContain("startedAt={durationStartDate}");
       expect(card).toContain("endedAt={durationEndDate}");
       expect(card).toMatch(
         /eventNoun="(incident|alert)" subject=\{EventMetricSubject\.(Incident|Alert)\}/,

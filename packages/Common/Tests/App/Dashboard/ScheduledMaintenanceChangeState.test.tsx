@@ -114,9 +114,12 @@ import { SCHEDULED_MAINTENANCE_OVERDUE_GRACE_PERIOD_IN_MS } from "../../../../Ap
 import ScheduledMaintenanceNoteTemplate from "../../../Models/DatabaseModels/ScheduledMaintenanceNoteTemplate";
 import ScheduledMaintenanceState from "../../../Models/DatabaseModels/ScheduledMaintenanceState";
 import ScheduledMaintenanceStateTimeline from "../../../Models/DatabaseModels/ScheduledMaintenanceStateTimeline";
+import User from "../../../Models/DatabaseModels/User";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import Color from "../../../Types/Color";
+import RecordActorType from "../../../Types/Database/RecordActor";
 import OneUptimeDate from "../../../Types/Date";
+import Name from "../../../Types/Name";
 import ObjectID from "../../../Types/ObjectID";
 
 const SECOND: number = 1000;
@@ -334,7 +337,6 @@ function renderHeader(overrides?: Partial<ComponentProps>): RenderResult {
     scheduledMaintenanceId: new ObjectID(EVENT_ID),
     onActionComplete: jest.fn(),
     eventNumber: "#58",
-    title: "Primary database failover drill",
     eventStartsAt: STARTS_AT,
     eventEndsAt: ENDS_AT,
     ...overrides,
@@ -352,8 +354,8 @@ const DURATION_PREFIX_PATTERN: RegExp =
   /^(Starts in|Start overdue by|In progress for|Overrunning by|Completed in|Ongoing for)$/;
 
 /*
- * How long, as the header says it: the first of its facts, its label (the
- * prefix) over the duration.
+ * How long, as the header says it: in its top row, among the pills, the
+ * words (the prefix) before the duration.
  */
 function readDuration(): DurationPill | null {
   const duration: HTMLElement | null = screen.queryByTestId(
@@ -365,21 +367,38 @@ function readDuration(): DurationPill | null {
     return null;
   }
 
-  const fact: HTMLElement | null = duration.closest("div");
-  const prefix: string = fact?.querySelector("dt")?.textContent || "";
+  const [prefix, value]: Array<string> = Array.from(
+    duration.querySelectorAll<HTMLElement>(":scope > span"),
+  ).map((part: HTMLElement): string => {
+    return part.textContent || "";
+  });
 
   expect(prefix).toMatch(DURATION_PREFIX_PATTERN);
-  // The first fact, never among the pills.
-  expect(screen.getByTestId("event-status-facts").firstElementChild).toBe(fact);
+  // Where the eye is: the last word of the pills' row.
+  expect(screen.getByTestId("event-header-chips").lastElementChild).toBe(
+    duration,
+  );
 
   return {
-    prefix: prefix,
-    value: duration.textContent || "",
+    prefix: prefix!,
+    value: value!,
   };
 }
 
 function currentStatePill(): string {
   return screen.getAllByTestId("pill")[0]?.textContent || "";
+}
+
+// The strip's states and how each stands, in their order.
+function strip(): Array<[string, string | undefined]> {
+  return within(screen.getByTestId("event-state-track"))
+    .getAllByRole("listitem")
+    .map((step: HTMLElement): [string, string | undefined] => {
+      return [
+        within(step).getByTestId("event-state-track-name").textContent || "",
+        step.dataset["standing"],
+      ];
+    });
 }
 
 function overdueNotice(): HTMLElement | null {
@@ -431,7 +450,7 @@ describe("ChangeScheduledMaintenanceState", () => {
       ).not.toBe(null);
       // The old PageLoader pushed the page down by 208px where the header belongs.
       expect(container.querySelector(".mt-52")).toBe(null);
-      expect(screen.queryByRole("heading")).toBe(null);
+      expect(screen.queryByTestId("event-header")).toBe(null);
       expect(screen.queryByRole("button")).toBe(null);
 
       states.resolve(listResult(DEFAULT_STATES));
@@ -440,12 +459,7 @@ describe("ChangeScheduledMaintenanceState", () => {
       expect(screen.queryByTestId("scheduled-maintenance-state-loading")).toBe(
         null,
       );
-      expect(
-        screen.getByRole("heading", {
-          level: 2,
-          name: "Primary database failover drill",
-        }),
-      ).toBeInTheDocument();
+      expect(screen.getByTestId("event-header")).toBeInTheDocument();
     });
 
     test("requests states, timeline and note templates together", async () => {
@@ -480,10 +494,14 @@ describe("ChangeScheduledMaintenanceState", () => {
         EVENT_ID,
       );
       expect(timelineRequest.sort).toEqual({ startsAt: SortOrder.Ascending });
+      // With who moved it, which the strip says under each state.
       expect(timelineRequest.select).toEqual({
         _id: true,
         scheduledMaintenanceStateId: true,
         startsAt: true,
+        createdByActorType: true,
+        createdByUserId: true,
+        createdByUser: { name: true, email: true, profilePictureId: true },
       });
     });
 
@@ -500,7 +518,7 @@ describe("ChangeScheduledMaintenanceState", () => {
       expect(
         screen.getByText("Could not reach the server"),
       ).toBeInTheDocument();
-      expect(screen.queryByRole("heading")).toBe(null);
+      expect(screen.queryByTestId("event-header")).toBe(null);
 
       serve({ timelines: [[makeTimeline(SCHEDULED_STATE_ID, at(-DAY))]] });
       fireEvent.click(screen.getByTestId("refresh-button"));
@@ -512,26 +530,24 @@ describe("ChangeScheduledMaintenanceState", () => {
   });
 
   describe("header content", () => {
-    test("renders the number, title, current state, step rail and facts", async () => {
+    test("renders the current state, the strip of states and the facts", async () => {
       jest.setSystemTime(at(-HOUR));
       serve({ timelines: [[makeTimeline(SCHEDULED_STATE_ID, at(-DAY))]] });
 
       renderHeader({
         facts: [
           { label: "Status pages", value: "Acme Internal Status" },
-          { label: "Created by", value: "" },
+          { label: "Owners", value: "" },
         ],
       });
       await flush();
 
-      expect(screen.getByTitle("Number")).toHaveTextContent("#58");
-      expect(
-        screen.getByRole("heading", {
-          level: 2,
-          name: "Primary database failover drill",
-        }),
-      ).toBeInTheDocument();
       expect(currentStatePill()).toBe("Scheduled");
+      expect(strip()).toEqual([
+        ["Scheduled", "current"],
+        ["Ongoing", "upcoming"],
+        ["Ended", "upcoming"],
+      ]);
 
       const facts: HTMLElement = screen.getByTestId("event-status-facts");
 
@@ -541,7 +557,72 @@ describe("ChangeScheduledMaintenanceState", () => {
         within(facts).getByText("Acme Internal Status"),
       ).toBeInTheDocument();
       // Empty facts are skipped rather than rendered as a bare label.
-      expect(within(facts).queryByText("Created by")).toBe(null);
+      expect(within(facts).queryByText("Owners")).toBe(null);
+    });
+
+    // The page's own heading says which event it is, once (#22021).
+    test("names neither the event nor its number: the page's heading does", async () => {
+      jest.setSystemTime(at(-HOUR));
+      serve({ timelines: [[makeTimeline(SCHEDULED_STATE_ID, at(-DAY))]] });
+
+      renderHeader();
+      await flush();
+
+      const header: HTMLElement = screen.getByTestId("event-header");
+
+      expect(within(header).queryByRole("heading")).toBe(null);
+      expect(header).not.toHaveTextContent("#58");
+    });
+
+    test("says under each state when the event came into it, and who scheduled it and moved it on", async () => {
+      jest.setSystemTime(at(HOUR));
+
+      const started: ScheduledMaintenanceStateTimeline = makeTimeline(
+        ONGOING_STATE_ID,
+        at(5 * MINUTE),
+      );
+      const user: User = new User();
+      user.id = ObjectID.generate();
+      user.name = new Name("Hiro Tanaka");
+      started.createdByActorType = RecordActorType.User;
+      started.createdByUserId = user.id;
+      started.createdByUser = user;
+
+      serve({
+        timelines: [[makeTimeline(SCHEDULED_STATE_ID, at(-DAY)), started]],
+      });
+
+      renderHeader({
+        openedBy: { user: { name: "Ana Souza", email: "ana@example.com" } },
+      });
+      await flush();
+
+      expect(strip()).toEqual([
+        ["Scheduled", "reached"],
+        ["Ongoing", "current"],
+        ["Ended", "upcoming"],
+      ]);
+
+      const [scheduled, ongoing, ended] = within(
+        screen.getByTestId("event-state-track"),
+      ).getAllByRole("listitem");
+
+      expect(
+        within(scheduled!).getByTestId("event-state-track-mover"),
+      ).toHaveTextContent("Ana Souza");
+      expect(
+        within(ongoing!).getByTestId("event-state-track-mover"),
+      ).toHaveTextContent("Hiro Tanaka");
+      expect(scheduled!.querySelector("time")).toHaveAttribute(
+        "datetime",
+        at(-DAY).toISOString(),
+      );
+      expect(ongoing!.querySelector("time")).toHaveAttribute(
+        "datetime",
+        at(5 * MINUTE).toISOString(),
+      );
+      // One ahead of it says its name, and nothing else.
+      expect(ended).toHaveTextContent(/^Ended$/);
     });
 
     test("keeps the action ids, icons and styles the rest of the product relies on while scheduled", async () => {
@@ -1163,7 +1244,7 @@ describe("ChangeScheduledMaintenanceState", () => {
       expect(timelineRequests().length).toBeGreaterThanOrEqual(2);
       expect(currentStatePill()).toBe("Scheduled");
       expect(screen.queryByText("Network down")).toBe(null);
-      expect(screen.getByRole("heading", { level: 2 })).toBeInTheDocument();
+      expect(screen.getByTestId("event-header")).toBeInTheDocument();
     });
   });
 
