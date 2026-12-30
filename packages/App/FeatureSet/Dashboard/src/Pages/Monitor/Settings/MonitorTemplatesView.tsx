@@ -703,6 +703,7 @@ const MonitorTemplatesView: FunctionComponent<
           linkedMonitors={differences.linkedMonitors}
           differ={differences.criteria}
           buttonTitle={syncCriteriaButtonTitle}
+          isButtonTitleTranslated={linkedMonitorCount !== null}
           onSync={() => {
             askToSyncLinkedMonitors(MonitorTemplatePart.Criteria);
           }}
@@ -834,6 +835,7 @@ const MonitorTemplatesView: FunctionComponent<
           linkedMonitors={differences.linkedMonitors}
           differ={differences.interval}
           buttonTitle={syncIntervalButtonTitle}
+          isButtonTitleTranslated={linkedMonitorCount !== null}
           onSync={() => {
             askToSyncLinkedMonitors(MonitorTemplatePart.Interval);
           }}
