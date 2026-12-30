@@ -63,7 +63,7 @@ import Permission from "../../Types/Permission";
   tableName: "IncidentMeasurement",
   singularName: "Incident Measurement",
   pluralName: "Incident Measurements",
-  icon: IconProp.Clock,
+  icon: IconProp.Gauge,
   tableDescription:
     "A named duration between two points in an incident's life, computed automatically for every incident",
 })

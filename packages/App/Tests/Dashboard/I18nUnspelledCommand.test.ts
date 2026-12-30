@@ -177,7 +177,7 @@ beforeEach(() => {
     write(
       `i18n/Progress/${code}.json`,
       serializeLocaleProgress({
-        baseline: { keys: 12, untranslated: 1 },
+        baseline: { untranslated: 1 },
         // German's names a plural's one form no code spells, and a sentence that stays.
         sameAsEnglish:
           code === "de" ? ["{{count}} old monitor", "No monitors yet."] : [],
@@ -345,10 +345,7 @@ describe("the sentences no code spells whole (#12562)", () => {
       expect(
         readLocaleProgress(code, path.join(repository, "i18n", "Progress"))!
           .baseline,
-      ).toEqual({
-        keys: 6,
-        untranslated: 0,
-      });
+      ).toEqual({ untranslated: 0 });
       expect(is.status.problems).toEqual([]);
     }
   });

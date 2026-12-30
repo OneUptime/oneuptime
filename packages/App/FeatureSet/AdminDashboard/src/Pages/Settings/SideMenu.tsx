@@ -188,7 +188,7 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
               RouteMap[PageMap.SETTINGS_GLOBAL_RUNNERS] as Route,
             ),
           }}
-          icon={IconProp.Terminal}
+          icon={IconProp.Server}
         />
         <SideMenuItem
           link={{

@@ -324,6 +324,42 @@ describe("path measurement", () => {
 });
 
 /*
+ * What is drawn past the 24 by 24 box is cut off: DocumentMinus had no lower
+ * edge that way, and BoltSlash ran off the bottom (#22184). Brand marks have
+ * boxes of their own, and a drawing may touch the edge of its box.
+ */
+const OUTLINE_VIEW_BOX: string = "0 0 24 24";
+const OUTLINE_VIEW_BOX_SIZE: number = 24;
+
+describe("Icon box", () => {
+  it("cuts no icon off at an edge", () => {
+    const cutOff: Array<string> = Object.values(IconProp).filter(
+      (icon: IconProp): boolean => {
+        const { container } = render(<Icon icon={icon} />);
+
+        if (
+          container.querySelector("svg")?.getAttribute("viewBox") !==
+          OUTLINE_VIEW_BOX
+        ) {
+          return false;
+        }
+
+        return getIconPaths(icon)
+          .flatMap(parsePathVertices)
+          .some((point: Point): boolean => {
+            return (
+              Math.min(point.x, point.y) < 0 ||
+              Math.max(point.x, point.y) > OUTLINE_VIEW_BOX_SIZE
+            );
+          });
+      },
+    );
+
+    expect(cutOff).toEqual([]);
+  });
+});
+
+/*
  * The icons a discovery scan's row actions put next to each other, and the
  * ones every other ModelTable row shows: Rename (pencil), Review Results
  * (list), Delete (trash).

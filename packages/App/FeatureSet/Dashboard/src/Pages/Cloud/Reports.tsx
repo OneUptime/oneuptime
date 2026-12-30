@@ -511,7 +511,7 @@ const CloudReports: FunctionComponent<
         actionButtons={[
           {
             title: PREVIEW,
-            icon: IconProp.Report,
+            icon: IconProp.DocumentChartBar,
             buttonStyleType: ButtonStyleType.NORMAL,
             placement: ActionButtonPlacement.Primary,
             onClick: (

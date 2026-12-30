@@ -1,5 +1,6 @@
 import {
   expect,
+  JSHandle,
   Locator,
   Page,
   Route as PlaywrightRoute,
@@ -28,6 +29,11 @@ import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
  * keyboard is on, and that the list is as wide as its field only when a name
  * needs it. It stays open after a pick, and as wide as its field it lay over
  * the button that saves the dialog.
+ *
+ * On a phone that button is as wide as the dialog, at the foot of the screen,
+ * and the list under a field lay over it whatever its width, with a single row
+ * in sight in "Create New On-Call Schedule" (#22203): it stands on its own
+ * button there, and goes where that goes.
  */
 
 const PORT: string = process.env["SHARED_UI_FIXTURE_PORT"] || "4329";
@@ -48,6 +54,11 @@ const LONGEST: string =
 
 interface FixtureRecord {
   unmodelled: Array<string>;
+}
+
+// What the browser says of the page itself: "ResizeObserver loop …".
+interface WindowErrors {
+  __windowErrors: Array<string>;
 }
 
 interface WindowSize {
@@ -73,6 +84,14 @@ test.beforeEach(async ({ page }: { page: Page }) => {
   page.on("pageerror", (error: Error) => {
     errors.push(error.message);
   });
+  // A size changed while the browser hands sizes out is no "pageerror".
+  await page.addInitScript((): void => {
+    const heard: WindowErrors = window as unknown as WindowErrors;
+    heard.__windowErrors = [];
+    window.addEventListener("error", (event: ErrorEvent): void => {
+      heard.__windowErrors.push(event.message);
+    });
+  });
 
   // Nothing may leave the fixture.
   await page.route("**/*", async (route: PlaywrightRoute) => {
@@ -89,6 +108,11 @@ test.beforeEach(async ({ page }: { page: Page }) => {
 
 test.afterEach(async ({ page }: { page: Page }) => {
   expect(pageErrors.get(page) || []).toEqual([]);
+  expect(
+    await page.evaluate((): Array<string> => {
+      return (window as unknown as WindowErrors).__windowErrors;
+    }),
+  ).toEqual([]);
   expect(
     (
       await page.evaluate((): FixtureRecord => {
@@ -330,6 +354,194 @@ test("names that fit on two lines leave the dialog's button free, so it can be p
     page.getByRole("dialog", { name: "Edit Escalation Rule" }),
   ).toBeHidden();
   await expect(list(page)).toBeHidden();
+});
+
+interface PhoneDialog {
+  what: string;
+  title: string;
+  opensWith: string;
+  submit: RegExp;
+  // Who is picked in it.
+  pick: string;
+}
+
+const PHONE_DIALOGS: Array<PhoneDialog> = [
+  {
+    what: "a new schedule",
+    title: "Create New On-Call Schedule",
+    opensWith: "open-new-schedule",
+    submit: /^Create On-Call Schedule/,
+    pick: "Dana Kim",
+  },
+  {
+    what: "a new rule",
+    title: "Edit Escalation Rule",
+    opensWith: "open-new-escalation-rule",
+    submit: /^Save Changes/,
+    pick: SECONDARY,
+  },
+  {
+    what: "a rule with four responders",
+    title: "Edit Escalation Rule",
+    opensWith: "open-escalation-rule",
+    submit: /^Save Changes/,
+    pick: SECONDARY,
+  },
+];
+
+// How many of the list's rows are in sight as a whole.
+async function rowsInSight(page: Page): Promise<number> {
+  return await page.getByRole("listbox").evaluate((box: Element): number => {
+    const around: DOMRect = box.getBoundingClientRect();
+
+    return Array.from(box.querySelectorAll('[role="option"]')).filter(
+      (row: Element): boolean => {
+        const drawn: DOMRect = row.getBoundingClientRect();
+        return drawn.top >= around.top && drawn.bottom <= around.bottom;
+      },
+    ).length;
+  });
+}
+
+// The list stands on the button that opened it: what is picked is under it.
+async function expectListOnItsButton(page: Page): Promise<void> {
+  await expect
+    .poll(async (): Promise<number> => {
+      const [popup, button] = (await boxesInOneFrame([
+        list(page),
+        page.getByTestId("people-picker-add-button"),
+      ])) as [FrameBox, FrameBox];
+      return Math.round(button.y - popup.y - popup.height);
+    })
+    .toBe(4);
+
+  for (const chip of await page.getByTestId("people-chip").all()) {
+    const [popup, box] = (await boxesInOneFrame([list(page), chip])) as [
+      FrameBox,
+      FrameBox,
+    ];
+    expect(box.y).toBeGreaterThanOrEqual(popup.y + popup.height);
+  }
+}
+
+interface Followed {
+  // Every place it was drawn at, in pixels from the top.
+  places: Set<number>;
+  isOver: boolean;
+}
+
+/*
+ * Where the search box is, in every frame until it is asked for: a list that
+ * jumps for a frame under somebody's typing is seen too.
+ */
+async function followSearchBox(
+  page: Page,
+): Promise<() => Promise<Array<number>>> {
+  const following: JSHandle<Followed> = await page
+    .getByTestId("people-search-input")
+    .evaluateHandle((box: Element): Followed => {
+      const followed: Followed = { places: new Set<number>(), isOver: false };
+      const look: () => void = (): void => {
+        followed.places.add(Math.round(box.getBoundingClientRect().y));
+
+        if (!followed.isOver) {
+          window.requestAnimationFrame(look);
+        }
+      };
+      look();
+      return followed;
+    });
+
+  return async (): Promise<Array<number>> => {
+    return await following.evaluate((followed: Followed): Array<number> => {
+      followed.isOver = true;
+      return Array.from(followed.places);
+    });
+  };
+}
+
+for (const size of [PHONE, SMALL_PHONE]) {
+  for (const dialog of PHONE_DIALOGS) {
+    test(`${size.name}: the list of ${dialog.what} stands on its button, and leaves what is picked and the dialog's buttons free`, async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      await openPage(page, size);
+      await page.getByTestId(dialog.opensWith).click();
+      const sheet: Locator = page.getByRole("dialog", { name: dialog.title });
+
+      if (dialog.opensWith === "open-new-schedule") {
+        await sheet.getByRole("textbox", { name: /^Name/ }).fill("Platform");
+      }
+
+      await page.getByTestId("people-picker-add-button").click();
+      await expect(rowNamed(page, dialog.pick).first()).toBeVisible();
+      await expectListOnItsButton(page);
+      expect(await rowsInSight(page)).toBeGreaterThanOrEqual(3);
+      await screenshot(
+        page,
+        `picker-phone-${dialog.opensWith.replace("open-", "")}-${size.width}`,
+      );
+
+      // The dialog grows upwards, and the list goes up with its button.
+      const button: Locator = page.getByTestId("people-picker-add-button");
+      const buttonBefore: number = (await boxOf(button)).y;
+      await rowNamed(page, dialog.pick).first().click();
+      await expect(
+        page.getByTestId("people-chip").filter({ hasText: dialog.pick }),
+      ).toBeVisible();
+      expect((await boxOf(button)).y).toBeLessThan(buttonBefore - 20);
+      await expectListOnItsButton(page);
+
+      // Many rows, two, none and many again: the box typed in stays put.
+      const search: Locator = page.getByTestId("people-search-input");
+      const rows: number = await page.getByRole("option").count();
+      const readPlaces: () => Promise<Array<number>> =
+        await followSearchBox(page);
+      await search.fill("dana");
+      await expect(page.getByRole("option")).toHaveCount(2);
+      await search.fill("nobody of this name");
+      await expect(page.getByRole("option")).toHaveCount(0);
+      await expect(page.getByText("No matches found.")).toBeVisible();
+      await expectListOnItsButton(page);
+      await search.fill("");
+      await expect(page.getByRole("option")).toHaveCount(rows);
+      expect(await readPlaces()).toHaveLength(1);
+      await screenshot(
+        page,
+        `picker-phone-${dialog.opensWith.replace("open-", "")}-picked-${size.width}`,
+      );
+
+      // One press, with the list still open.
+      await sheet
+        .getByRole("button", { name: dialog.submit })
+        .click({ timeout: 5000 });
+      await expect(sheet).toBeHidden();
+      await expect(list(page)).toBeHidden();
+    });
+  }
+}
+
+test("a laptop: the list stays where it opened while names are picked", async ({
+  page,
+}: {
+  page: Page;
+}) => {
+  await openPage(page, LAPTOP, "&names=usual");
+  await openResponders(page);
+  const [popup, button] = (await boxesInOneFrame([
+    list(page),
+    page.getByTestId("people-picker-add-button"),
+  ])) as [FrameBox, FrameBox];
+  expect(Math.round(popup.y - button.y - button.height)).toBe(4);
+
+  await rowNamed(page, PRIMARY).first().click();
+  await expect(
+    page.getByTestId("people-chip").filter({ hasText: PRIMARY }),
+  ).toBeVisible();
+
+  expect((await boxOf(list(page))).y).toBe(popup.y);
 });
 
 test("the list grows for a long name a search brings, and gets no narrower until it closes", async ({

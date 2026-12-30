@@ -72,7 +72,7 @@ import { AggregationTemporality } from "../AnalyticsModels/Metric";
   tableName: "MetricType",
   singularName: "Metric Type",
   pluralName: "Metric Types",
-  icon: IconProp.Graph,
+  icon: IconProp.ChartBar,
   tableDescription: "List of all the metrics ingested with OpenTelemetry",
 })
 export default class MetricType extends BaseModel {

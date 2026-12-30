@@ -328,62 +328,48 @@ describe("the baseline", () => {
 
   test("translating lowers the untranslated count", () => {
     expect(
-      getBaselineRegression(statusWith(100, 40), {
-        keys: 100,
-        untranslated: 50,
-      }),
+      getBaselineRegression(statusWith(100, 40), { untranslated: 50 }),
     ).toBe(-10);
   });
 
-  test("new keys arrive untranslated and are not a regression", () => {
-    expect(
-      getBaselineRegression(statusWith(120, 70), {
-        keys: 100,
-        untranslated: 50,
-      }),
-    ).toBe(0);
+  test("a translation turned back into English is a regression, however many sentences came since", () => {
+    for (const keys of [100, 110]) {
+      expect(
+        getBaselineRegression(statusWith(keys, 51), { untranslated: 50 }),
+      ).toBe(1);
+    }
   });
 
-  test("a translation turned back into English is a regression", () => {
+  test("a new sentence is none with its translation, and one if it is left in English", () => {
     expect(
-      getBaselineRegression(statusWith(100, 51), {
-        keys: 100,
-        untranslated: 50,
-      }),
-    ).toBe(1);
+      getBaselineRegression(statusWith(101, 50), { untranslated: 50 }),
+    ).toBe(0);
     expect(
-      getBaselineRegression(statusWith(110, 61), {
-        keys: 100,
-        untranslated: 50,
-      }),
+      getBaselineRegression(statusWith(101, 51), { untranslated: 50 }),
     ).toBe(1);
   });
 
   /*
-   * One branch adds strings while another translates: merged, neither
-   * branch's work is mistaken for a loss.
+   * One branch adds sentences with their translations while another
+   * translates old ones: merged, neither branch's work is mistaken for a loss.
    */
-  test("strings added on one branch and translations on another merge without a regression", () => {
+  test("sentences added on one branch and translations on another merge without a regression", () => {
     const english: LocaleTree = { A: "A", B: "B", C: "C" };
     const base: LocaleTree = alignLocale(english, {}).tree;
-    const baseline: { keys: number; untranslated: number } = {
-      keys: 3,
-      untranslated: 3,
-    };
 
-    // Branch 1 adds two strings (placeholders in every locale).
+    // Branch 1 adds two sentences.
     const englishWithMore: LocaleTree = insertEnglishKeys(english, {
       D: "D",
       E: "E",
     }).tree;
-    const added: LocaleTree = alignLocale(englishWithMore, base).tree;
-
-    // Branch 2 translates A and B and lowers its baseline.
-    const translated: LocaleTree = { ...base, A: "Ä", B: "Bé" };
-    const loweredBaseline: { keys: number; untranslated: number } = {
-      keys: 3,
-      untranslated: 1,
+    const added: LocaleTree = {
+      ...alignLocale(englishWithMore, base).tree,
+      D: "Dé",
+      E: "É",
     };
+
+    // Branch 2 translates A and B and lowers the baseline from 3 to 1.
+    const translated: LocaleTree = { ...base, A: "Ä", B: "Bé" };
 
     const merged: LocaleTree = alignLocale(
       englishWithMore,
@@ -395,9 +381,8 @@ describe("the baseline", () => {
       locale: merged,
     });
 
-    expect(keysOf(status)).toEqual(["C", "D", "E"]);
-    expect(getBaselineRegression(status, baseline)).toBeLessThanOrEqual(0);
-    expect(getBaselineRegression(status, loweredBaseline)).toBe(0);
+    expect(keysOf(status)).toEqual(["C"]);
+    expect(getBaselineRegression(status, { untranslated: 1 })).toBe(0);
   });
 });
 
@@ -414,32 +399,66 @@ describe("tracking files", () => {
 
   test("a progress file round-trips with its list sorted and unique", () => {
     const progress: LocaleProgress = {
-      baseline: { keys: 10, untranslated: 4 },
+      baseline: { untranslated: 4 },
       sameAsEnglish: ["Status", "Name", "Status"],
     };
 
-    writeLocaleProgress("de", progress, directory);
+    expect(writeLocaleProgress("de", progress, directory)).toBe(true);
+    // Written once: there is nothing to change the second time.
+    expect(writeLocaleProgress("de", progress, directory)).toBe(false);
 
     expect(fs.readFileSync(path.join(directory, "de.json"), "utf8")).toBe(
       serializeLocaleProgress(progress),
     );
     expect(readLocaleProgress("de", directory)).toEqual({
-      baseline: { keys: 10, untranslated: 4 },
+      baseline: { untranslated: 4 },
       sameAsEnglish: ["Name", "Status"],
     });
     expect(serializeLocaleProgress(progress)).toBe(
-      '{\n  "baseline": {\n    "keys": 10,\n    "untranslated": 4\n  },\n  "sameAsEnglish": [\n    "Name",\n    "Status"\n  ]\n}\n',
+      '{\n  "baseline": {\n    "untranslated": 4\n  },\n  "sameAsEnglish": [\n    "Name",\n    "Status"\n  ]\n}\n',
     );
   });
 
-  test("a missing progress file is undefined, a partial one defaults", () => {
+  test("a missing progress file is undefined, and one with nothing in it has no baseline", () => {
     expect(readLocaleProgress("fr", directory)).toBeUndefined();
 
     fs.writeFileSync(path.join(directory, "it.json"), "{}");
 
     expect(readLocaleProgress("it", directory)).toEqual({
-      baseline: { keys: 0, untranslated: 0 },
+      baseline: undefined,
       sameAsEnglish: [],
+    });
+  });
+
+  // A branch from before #22185 still counts the keys, and changed their number.
+  test("a file git could not merge reads as both lists and the lower count", () => {
+    const conflicted: string = [
+      "{",
+      '  "baseline": {',
+      "<<<<<<< HEAD",
+      '    "keys": 12,',
+      '    "untranslated": 9',
+      "=======",
+      '    "untranslated": 4',
+      ">>>>>>> origin/main",
+      "  },",
+      '  "sameAsEnglish": [',
+      '    "Name",',
+      "<<<<<<< HEAD",
+      '    "Stack"',
+      "=======",
+      '    "Status"',
+      ">>>>>>> origin/main",
+      "  ]",
+      "}",
+      "",
+    ].join("\n");
+
+    fs.writeFileSync(path.join(directory, "de.json"), conflicted);
+
+    expect(readLocaleProgress("de", directory)).toEqual({
+      baseline: { untranslated: 4 },
+      sameAsEnglish: ["Name", "Stack", "Status"],
     });
   });
 
