@@ -250,6 +250,27 @@ async function reachesItsEnd(panel: Locator): Promise<boolean> {
 }
 
 /*
+ * How far the page scrolls on past its own end, over nothing: what a folded
+ * section places absolutely stretched the branding by a whole screen.
+ */
+async function emptyPastTheEnd(page: Page): Promise<number> {
+  return topSection(page).evaluate((header: Element): number => {
+    let bar: Element = header;
+
+    while (getComputedStyle(bar).position !== "sticky") {
+      bar = bar.parentElement!;
+    }
+
+    // What holds the bar holds the page.
+    const frame: DOMRect = bar.parentElement!.getBoundingClientRect();
+
+    return Math.round(
+      document.documentElement.scrollHeight - frame.bottom - window.scrollY,
+    );
+  });
+}
+
+/*
  * Whether an icon laid over a field is what one sees there, and not the
  * field's own paper. It lets the pointer through, so for a moment it does not.
  */
@@ -332,6 +353,11 @@ test.describe("what stays in sight as its page scrolls", () => {
               `${panel.address.replace(`/${PAGE_ID}`, "").replace(/\//g, "-")}-${width}x${height}-${language}`,
             );
           }
+
+          expect(
+            await emptyPastTheEnd(page),
+            "an empty stretch below the page",
+          ).toBeLessThanOrEqual(1);
         });
       }
     }

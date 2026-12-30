@@ -640,7 +640,10 @@ work out, starts from a default for everything else, and folds what most people 
 - **Show more and Show less say which way they are,** from the fold's state, and stay on screen both
   ways. Enforced by
   [DisclosureTogglesGuard](../../packages/Common/Tests/UI/DisclosureTogglesGuard.test.ts).
-- **A fold never cuts off what it holds.** No fixed height cap on an open fold. Enforced by
+- **A fold never cuts off what it holds, and keeps it to itself while folded.** No fixed height cap
+  on an open fold. A folded one says `relative max-h-0 invisible`: the keyboard does not walk through
+  fields nobody sees, and what they place absolutely does not stretch the page, as a status page's
+  branding did, which ended on an empty screen. Enforced by
   [FoldHeightCapGuard](../../packages/Common/Tests/UI/Components/FoldHeightCapGuard.test.ts).
 - **A folded line never cuts off the choice it names.** Folded on a type it holds, More monitor types
   names it after its words: "More monitor types · Selected: Kubernetes". The choice goes on the
