@@ -36,6 +36,10 @@ const CHART = path.join(REPO_ROOT, "HelmChart", "Public", "oneuptime");
 const SCRIPT_FILE = path.join(CHART, "files", "scheduled-doctor.script");
 const TEMPLATE = "templates/doctor-cron-job.yaml";
 
+// Some of these run the whole of diagnose.sh, which takes longer than jest's
+// five seconds on a busy machine.
+jest.setTimeout(60 * 1000);
+
 const RELEASE = "ou";
 const NAMESPACE = "oneuptime";
 const CLUSTER_KEY = "a-cluster-key/with+signs=";
