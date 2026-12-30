@@ -904,7 +904,8 @@ describe("the pages the budget holds", () => {
       "Accounts src/Pages/Login.tsx",
       "Accounts src/Pages/Register.tsx",
       "StatusPage src/Pages/Overview/Overview.tsx",
-      "PublicDashboard src/Pages/AllPages.tsx",
+      // The board itself, which App.tsx loads as a page of its own (#22197).
+      "PublicDashboard src/Pages/DashboardView/DashboardViewPage.tsx",
       "Dashboard (its entry)",
       // The list, which App.tsx loads as a page of its own (#12722).
       "Dashboard src/Pages/Monitor/Monitors.tsx",
