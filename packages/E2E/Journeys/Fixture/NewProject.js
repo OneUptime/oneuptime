@@ -15,7 +15,8 @@
  *               owner did in the paging journey
  *   - ingestion-keys   four ingestion keys, a Server key and three
  *               Browser keys in use, switched off and never used: the
- *               Ingestion Keys list the telemetry docs show (#7579)
+ *               Ingestion Keys list the telemetry docs show (#7579), and
+ *               the pages of the first two (#21832)
  *   - teammate-monitor   Ada's monitor of https://acme-commerce.example,
  *               which the website guided setup finds before it makes one
  *               for a teammate (#7254)
@@ -848,6 +849,8 @@ export function seedNewProject(options) {
     for (const key of INGESTION_KEYS) {
       store.insert(TelemetryIngestionKey, {
         ...key,
+        // Every key has a secret; its page shows it behind Click to reveal.
+        secretKey: new ObjectID(key._id.replace(/^6/, "a")),
         lastUsedAt: key.lastUsedAt ? new Date(key.lastUsedAt) : undefined,
         createdAt: new Date(key.createdAt),
         updatedAt: new Date(key.createdAt),

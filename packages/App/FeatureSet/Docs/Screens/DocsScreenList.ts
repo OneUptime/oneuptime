@@ -198,6 +198,9 @@ const ON_CALL_POLICY_ID: string = "50000000-0000-4000-8000-000000000005";
 // The vCenter and the cloud of the VMware and OpenStack pages fixtures.
 const VCENTER_ID: string = "31000000-0000-4000-8000-000000000001";
 const OPENSTACK_CLOUD_ID: string = "71000000-0000-4000-8000-000000000001";
+// The journeys fixture's ?seed=ingestion-keys keys: a collector's, and a web page's.
+const SERVER_KEY_ID: string = "60000000-0000-4000-8000-000000007579";
+const BROWSER_KEY_ID: string = "60000000-0000-4000-8000-000000007580";
 // The code the journeys fixture accepts in a Verify dialog.
 const VERIFICATION_CODE: string = "123456";
 
@@ -291,6 +294,10 @@ const STATUS_PAGE_DONE: ReadonlyArray<DocsScreenAction> = [
 const step: (key: string) => string = (key: string): string => {
   return `[data-testid="guided-setup-step-${key}"]`;
 };
+
+// The first card of an ingestion key's page.
+const INGESTION_KEY_DETAILS: string =
+  '[data-testid="card"]:has(#model-detail-telemetry-ingestion-key)';
 
 export const DOCS_SCREENS: ReadonlyArray<DocsScreen> = [
   {
@@ -610,6 +617,43 @@ export const DOCS_SCREENS: ReadonlyArray<DocsScreen> = [
     crop: '[data-testid="card"]:has(#api-keys-table-body)',
     padding: 0,
     highlight: "Create Ingestion Key",
+  },
+  /*
+   * The page a new key opens on, in the same guides (#21832): its secret,
+   * which the reader copies, waits behind "Click to reveal". The guides for
+   * a collector show a Server key, the one for a web page a Browser key:
+   * each says which of the two to create, and never to mix them up.
+   */
+  {
+    name: "ingestion-key-server",
+    shows: "A Server key's page, with Click to reveal under Secret Key",
+    fixture: "Journeys",
+    page: "SETTINGS_TELEMETRY_INGESTION_KEY_VIEW",
+    path: "/dashboard/:projectId/settings/telemetry-ingestion-keys/:id",
+    params: { id: SERVER_KEY_ID },
+    query: "?seed=ingestion-keys",
+    width: 1280,
+    height: 1000,
+    state: [{ waitFor: "hidden-text-reveal" }],
+    crop: INGESTION_KEY_DETAILS,
+    padding: 0,
+    highlight: "Click to reveal",
+  },
+  {
+    name: "ingestion-key-browser",
+    shows:
+      "A Browser key's page, with its allowed origin and Click to reveal under Secret Key",
+    fixture: "Journeys",
+    page: "SETTINGS_TELEMETRY_INGESTION_KEY_VIEW",
+    path: "/dashboard/:projectId/settings/telemetry-ingestion-keys/:id",
+    params: { id: BROWSER_KEY_ID },
+    query: "?seed=ingestion-keys",
+    width: 1280,
+    height: 1000,
+    state: [{ waitFor: "hidden-text-reveal" }],
+    crop: INGESTION_KEY_DETAILS,
+    padding: 0,
+    highlight: "Click to reveal",
   },
   {
     name: "incident-feed",
