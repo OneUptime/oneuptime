@@ -85,6 +85,17 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
 
 ## Upgrade notes
 
+- **Unreleased (after 19.0.0)** — **The scheduled doctor sees your cluster
+  again, so OneUptime Health may list findings on the first day.** Since 18.5.0
+  the chart's doctor CronJob has never reached the Kubernetes API from inside
+  its pod: every run ended as `Complete`, and "Seen from the cluster" had
+  nothing to fix, whatever was wrong. What it lists now may have been there for
+  a while: a pod that keeps crashing or never gets ready, a rollout that
+  stalled, a volume claim that never bound. Master admins are told once of each
+  finding to fix. From now on a run that can check nothing says so: its Job
+  fails, and OneUptime Health lists why, and what the doctor needs. There is
+  nothing to do for the upgrade. See
+  [The scheduled doctor](troubleshooting.md#the-scheduled-doctor).
 - **Unreleased (after 19.0.0)** — **The chart's containers run with the least
   rights, with nothing to set.** OneUptime's services, nginx, PgBouncer and
   Valkey run as a user of their own, never as root, with no capabilities, no

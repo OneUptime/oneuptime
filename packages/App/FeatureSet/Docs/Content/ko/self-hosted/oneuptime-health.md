@@ -1364,7 +1364,7 @@ OneUptime은 안에서 스스로를 검사하므로, 계속 다시 시작되는 
 
 ### 호스트나 클러스터에서 본 결과
 
-각 발견 사항은 doctor가 찾은 것과 그 해결 방법을 알려 줍니다. 전체 내용을 보려면 doctor를 실행하세요:
+각 발견 사항은 doctor가 찾은 것과 그 해결 방법을 알려 줍니다. doctor가 아무것도 검사하지 못했다면 그것이 발견 사항이 되고, 이유와 필요한 것을 함께 알려 줍니다. 전체 내용을 보려면 doctor를 실행하세요:
 
 :::tabs
 @tab Docker Compose
@@ -1404,6 +1404,8 @@ CronJob의 최근 실행을 확인하고, 그중 하나의 로그를 읽으세�
 kubectl get cronjob,jobs -l app.kubernetes.io/component=doctor
 kubectl logs job/<job>
 ```
+
+실패한 Job은 그 이유를 로그에 남깁니다. OneUptime을 설치하거나 업그레이드하는 동안 아직 준비되지 않은 것을 확인한 실행은 오류 없이 끝나고, 다음 실행이 다시 검사합니다. Kubernetes는 실패한 Job을 끝난 지 하루 뒤에 삭제합니다.
 
 멈추려면 Helm 값에서 `doctor.schedule.enabled`를 `false`로 설정하고 `helm upgrade`를 실행하세요. OneUptime 상태는 마지막 보고 후 7일이 지나면 보고를 기다리지 않습니다.
 :::

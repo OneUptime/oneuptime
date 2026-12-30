@@ -1364,7 +1364,7 @@ O OneUptime verifica a si mesmo por dentro, então não consegue ver um contêin
 
 ### Visto do host ou do cluster
 
-Cada descoberta traz o que o doctor encontrou, e a correção dela. Execute o doctor para ver cada uma por completo:
+Cada descoberta traz o que o doctor encontrou, e a correção dela. Quando o doctor não conseguiu verificar nada, essa é a descoberta, com o motivo e aquilo de que ele precisa. Execute o doctor para ver cada uma por completo:
 
 :::tabs
 @tab Docker Compose
@@ -1404,6 +1404,8 @@ Veja as últimas execuções do CronJob, e leia o log de uma delas:
 kubectl get cronjob,jobs -l app.kubernetes.io/component=doctor
 kubectl logs job/<job>
 ```
+
+Um Job que falhou diz o motivo no log dele. Enquanto o OneUptime é instalado ou atualizado, uma execução que ainda não o encontra pronto termina sem erro, e a próxima verifica de novo. O Kubernetes exclui um Job que falhou um dia depois que ele termina.
 
 Para pará-lo, defina `doctor.schedule.enabled` como `false` nos seus valores do Helm e execute `helm upgrade`. A Integridade do OneUptime para de esperar pelos relatórios dele 7 dias depois do último.
 :::

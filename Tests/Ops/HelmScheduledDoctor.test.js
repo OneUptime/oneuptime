@@ -9,8 +9,9 @@
  * a CronJob on the schedule doctor.schedule.everyMinutes says, whose Role
  * reads and nothing more - no Secret, no exec, no pod log - and whose pod
  * runs the chart's script as it is. Then they run the script with bash, as
- * the pod does, against a stand-in app that serves a stand-in diagnose.sh
- * and takes the report only with the right cluster key.
+ * the pod does, against a stand-in app that serves a stand-in diagnose.sh, or
+ * the repository's own, and takes the report only with the right cluster key,
+ * and a fake cluster that lets it read what its Role does.
  * Tests/Ops/DiagnoseScheduled.test.js runs diagnose.sh --scheduled itself
  * under the Role rendered here.
  */
@@ -21,6 +22,14 @@ const os = require("os");
 const path = require("path");
 const { spawn, spawnSync } = require("child_process");
 const yaml = require("js-yaml");
+const {
+  DIAGNOSE,
+  deployment,
+  healthyCluster,
+  migrateJob,
+  pod,
+  writeKubectl,
+} = require("./Utils/FakeKubectl");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const CHART = path.join(REPO_ROOT, "HelmChart", "Public", "oneuptime");
@@ -249,14 +258,70 @@ function standInApp(options) {
   });
 }
 
-// Runs the pod's script as the pod does (`bash -e -c`), with its environment and the app's address pointed at the stand-in.
-function runPod(cronJob, env) {
+// The rules of the doctor's Role, as the chart renders them once.
+let roleRules = null;
+
+function rulesOfItsRole() {
+  roleRules = roleRules || rendered({}).role.rules;
+  return roleRules;
+}
+
+/*
+ * The cluster the pod asks whether a release is on its way: OneUptime rolled
+ * out and no migration running, unless told otherwise. progressing is the
+ * reason of the app's rollout, and migrating the phase of the migrate Job's
+ * pod.
+ */
+function clusterOf(options) {
+  const given = options || {};
+  const app = deployment({
+    name: `${RELEASE}-app`,
+    namespace: NAMESPACE,
+    progressing: given.progressing,
+  });
+  const name = `${RELEASE}-migrate-1`;
+  const migrating = given.migrating
+    ? pod({
+        name: `${name}-x7k2p`,
+        namespace: NAMESPACE,
+        labels: { app: `${RELEASE}-migrate`, appname: "oneuptime" },
+        phase: given.migrating,
+        owner: { kind: "Job", name },
+      })
+    : null;
+
+  return {
+    inPod: true,
+    namespace: NAMESPACE,
+    release: RELEASE,
+    deployments: [app],
+    pods: [migrating].filter(Boolean),
+    jobs: migrating
+      ? [migrateJob(RELEASE, { name, namespace: NAMESPACE, state: "Running" })]
+      : [],
+  };
+}
+
+/*
+ * Runs the pod's script as the pod does (`bash -e -c`), with its environment
+ * and the app's address pointed at the stand-in. Its kubectl answers from
+ * `cluster` what the doctor's own Role lets it read, and refuses the rest;
+ * `asked` is what it was asked.
+ */
+function runPod(cronJob, env, cluster) {
   const container = podOf(cronJob).spec.containers[0];
+  const folder = fs.mkdtempSync(path.join(workDir, "cluster-"));
+  const bin = path.join(folder, "bin");
 
   expect(container.command).toEqual(["bash", "-e", "-c"]);
+  fs.mkdirSync(bin);
+  writeKubectl(folder, bin, {
+    rules: rulesOfItsRole(),
+    ...(cluster || clusterOf()),
+  });
 
   const environment = {
-    PATH: process.env.PATH,
+    PATH: `${bin}:${process.env.PATH}`,
     ...envOf(cronJob),
     HOME: workDir,
     TMPDIR: workDir,
@@ -276,7 +341,15 @@ function runPod(cronJob, env) {
       output += chunk;
     });
     child.on("close", (code) => {
-      resolve({ code, output });
+      const calls = path.join(folder, "calls.log");
+
+      resolve({
+        code,
+        output,
+        asked: fs.existsSync(calls)
+          ? fs.readFileSync(calls, "utf8").split("\n").filter(Boolean)
+          : [],
+      });
     });
   });
 }
@@ -296,6 +369,13 @@ describeWithHelm("the chart's scheduled doctor", () => {
     return server;
   }
 
+  // The address of an app that does not answer: one that has stopped.
+  async function nobody() {
+    const app = await standInApp();
+    await app.close();
+    return app.url;
+  }
+
   test("is a CronJob every 15 minutes whose pod runs the chart's script as it is, asking the release's app", () => {
     const { cronJob, account, binding } = rendered({});
     const pod = podOf(cronJob);
@@ -303,9 +383,10 @@ describeWithHelm("the chart's scheduled doctor", () => {
 
     expect(cronJob.metadata.name).toBe(`${RELEASE}-doctor`);
     expect(cronJob.spec.schedule).toBe("*/15 * * * *");
-    // One run at a time, and a run that fails waits for the next.
+    // One run at a time, and a run that fails waits for the next. Its Job goes a day later, whatever the runs after it did.
     expect(cronJob.spec.concurrencyPolicy).toBe("Forbid");
     expect(cronJob.spec.jobTemplate.spec.backoffLimit).toBe(0);
+    expect(cronJob.spec.jobTemplate.spec.ttlSecondsAfterFinished).toBe(86400);
     expect(pod.spec.restartPolicy).toBe("Never");
     expect(pod.spec.serviceAccountName).toBe(account.metadata.name);
     expect(binding.subjects).toEqual([
@@ -468,21 +549,388 @@ describeWithHelm("the chart's scheduled doctor", () => {
     ).toEqual([]);
   });
 
-  test("an app that does not answer: the cluster was not checked, and the Job fails", async () => {
+  test("an app that does not answer while no release is on its way: the cluster was not checked, and the Job fails", async () => {
     const { cronJob } = rendered({});
-    const app = await standInApp();
-    await app.close();
 
     const { code, output } = await runPod(cronJob, {
-      ONEUPTIME_DOCTOR_APP_URL: app.url,
+      ONEUPTIME_DOCTOR_APP_URL: await nobody(),
     });
 
     expect(code).toBe(1);
-    expect(output).toContain(
-      `✗ Could not download diagnose.sh from OneUptime at ${app.url}/install/diagnose (`,
+    expect(output).toMatch(
+      /✗ Could not download diagnose\.sh from OneUptime at http:\/\/127\.0\.0\.1:\d+\/install\/diagnose \(/,
     );
     expect(output).toContain("so the cluster was not checked.");
+    expect(output).toContain(
+      `Fix: The app serves it: see whether an app pod runs, and why not: kubectl get pods -l app=${RELEASE}-app --namespace ${NAMESPACE}.`,
+    );
   });
+
+  /*
+   * #22198: a run during an install or an upgrade left a failed Job behind,
+   * which kubectl get jobs then showed although nothing was wrong.
+   */
+  describe("while OneUptime is being installed or upgraded", () => {
+    test.each([
+      [
+        "the app's new pods are on their way",
+        { progressing: "ReplicaSetUpdated" },
+        `the rollout of deployment/${RELEASE}-app is not done`,
+      ],
+      [
+        "Kubernetes has just made the app's new ReplicaSet",
+        { progressing: "NewReplicaSetCreated" },
+        `the rollout of deployment/${RELEASE}-app is not done`,
+      ],
+      [
+        "the app's pods wait for migrations that take longer than its rollout may",
+        { progressing: "ProgressDeadlineExceeded", migrating: "Running" },
+        `its migrations run in pod/${RELEASE}-migrate-1-x7k2p`,
+      ],
+    ])(
+      "an app that does not answer is no failure: %s",
+      async (_label, state, onItsWay) => {
+        const { cronJob } = rendered({});
+
+        const { code, output, asked } = await runPod(
+          cronJob,
+          { ONEUPTIME_DOCTOR_APP_URL: await nobody() },
+          clusterOf(state),
+        );
+
+        expect({ code, output }).toEqual({
+          code: 0,
+          output: expect.stringContaining(
+            `      Nothing to fix: OneUptime is being installed or upgraded (${onItsWay}). The next run, in 15 minutes, checks again.\n`,
+          ),
+        });
+        expect(output).toContain(
+          "  … Could not download diagnose.sh from OneUptime at ",
+        );
+        expect(output).not.toContain("✗");
+        expect(output).not.toContain("Fix:");
+        // It asks about its own release, and for nothing its Role refuses.
+        expect(asked[0]).toContain(
+          `get deployment ${RELEASE}-app -n ${NAMESPACE}`,
+        );
+        expect(asked.length).toBe(state.migrating ? 2 : 1);
+      },
+    );
+
+    test("the app's Deployment, before Kubernetes has said anything of its rollout", async () => {
+      const { cronJob } = rendered({});
+      const cluster = clusterOf();
+      delete cluster.deployments[0].status.conditions;
+
+      const { code } = await runPod(
+        cronJob,
+        { ONEUPTIME_DOCTOR_APP_URL: await nobody() },
+        cluster,
+      );
+
+      expect(code).toBe(0);
+    });
+
+    test("an older app that still serves, whose diagnose.sh has no --scheduled, is no failure", async () => {
+      const { cronJob } = rendered({});
+      const app = await started(
+        standInApp({
+          diagnose:
+            '#!/usr/bin/env bash\necho "Unknown argument: $1" >&2\nexit 2\n',
+        }),
+      );
+
+      const { code, output } = await runPod(
+        cronJob,
+        { ONEUPTIME_DOCTOR_APP_URL: app.url },
+        clusterOf({ progressing: "ReplicaSetUpdated" }),
+      );
+
+      expect(code).toBe(0);
+      expect(output).toContain(
+        "  … diagnose.sh printed no report (Unknown argument: --scheduled), so the cluster was not checked.",
+      );
+      expect(output).toContain("Nothing to fix: ");
+    });
+
+    // An older app that does not take reports, one with the key from before the upgrade, and one that stops as the report comes.
+    test.each([404, 400, 401, 503])(
+      "an app that answers the report with %i is no failure",
+      async (status) => {
+        const { cronJob } = rendered({});
+        const app = await started(standInApp({ status }));
+
+        const { code, output } = await runPod(
+          cronJob,
+          { ONEUPTIME_DOCTOR_APP_URL: app.url },
+          clusterOf({ progressing: "ReplicaSetUpdated" }),
+        );
+
+        expect(code).toBe(0);
+        expect(output).toContain(
+          "✓ Checked: 1 critical, 0 warnings, 0 could not check, 0 info.",
+        );
+        expect(output).toContain("Nothing to fix: ");
+        expect(output).not.toContain("✗");
+      },
+    );
+
+    test("an app that answers is told what the doctor found, as at any other time", async () => {
+      const { cronJob } = rendered({});
+      const app = await started(standInApp());
+
+      const { code, output, asked } = await runPod(
+        cronJob,
+        { ONEUPTIME_DOCTOR_APP_URL: app.url },
+        clusterOf({ progressing: "ReplicaSetUpdated", migrating: "Running" }),
+      );
+
+      expect(code).toBe(0);
+      expect(output).toContain(
+        "✓ OneUptime Health was told what the cluster's doctor found",
+      );
+      // The script itself asks the cluster nothing then: diagnose.sh does.
+      expect(asked).toEqual([]);
+    });
+
+    test("a cluster key OneUptime refuses from every caller still fails the Job: no rollout puts it right", async () => {
+      const { cronJob } = rendered({});
+      const app = await started(standInApp());
+
+      const { code, output } = await runPod(
+        cronJob,
+        {
+          ONEUPTIME_DOCTOR_APP_URL: app.url,
+          ONEUPTIME_SECRET: "please-change-this-to-random-value",
+        },
+        clusterOf({ progressing: "ReplicaSetUpdated" }),
+      );
+
+      expect(code).toBe(1);
+      expect(output).toContain("Fix: Set oneuptimeSecret in your values");
+    });
+  });
+
+  /*
+   * Both scripts as they are: the one of the CronJob and the diagnose.sh the
+   * app serves. #22198: in a real cluster the doctor never checked anything,
+   * its Job ended well all the same, and OneUptime Health said "Nothing to fix
+   * or to look at".
+   */
+  describe("with OneUptime's own diagnose.sh, in the pod", () => {
+    const itsOwn = (options) => {
+      return standInApp({
+        diagnose: fs.readFileSync(DIAGNOSE, "utf8"),
+        ...options,
+      });
+    };
+
+    const inItsPod = (state) => {
+      return {
+        ...healthyCluster({ namespace: NAMESPACE, release: RELEASE }),
+        inPod: true,
+        ...state,
+      };
+    };
+
+    const reportsOf = (app) => {
+      return app.requests
+        .filter((request) => {
+          return request.method === "POST";
+        })
+        .map((request) => {
+          return JSON.parse(request.body).report;
+        });
+    };
+
+    test("checks the cluster, with the pod's service account", async () => {
+      const { cronJob } = rendered({});
+      const app = await started(itsOwn());
+
+      const { code, output } = await runPod(
+        cronJob,
+        { ONEUPTIME_DOCTOR_APP_URL: app.url },
+        inItsPod(),
+      );
+
+      expect({ code, output }).toEqual({
+        code: 0,
+        output: expect.stringContaining(
+          "  ✓ Checked: No issues detected by automated checks.\n",
+        ),
+      });
+      expect(reportsOf(app)).toEqual([
+        expect.objectContaining({ findings: [], skipped: [] }),
+      ]);
+    });
+
+    const REFUSED = `Error from server (Forbidden): pods is forbidden: User "system:serviceaccount:${NAMESPACE}:${RELEASE}-doctor" cannot list resource "pods" in API group "" in the namespace "${NAMESPACE}"`;
+
+    test.each([
+      [
+        "its Role gives nothing any more",
+        { rules: [] },
+        `Kubernetes does not let the doctor list pods in namespace ${NAMESPACE}, so nothing could be checked`,
+      ],
+      [
+        "the cluster does not answer, whose words hold quotes",
+        { unreachable: `Unable to connect: "10.96.0.1" said \\ "no"` },
+        `The cluster cannot be reached (Unable to connect: "10.96.0.1" said \\ "no"), so nothing could be checked`,
+      ],
+      [
+        "Kubernetes refuses the list of pods, and a release is on its way",
+        {
+          failures: [{ match: " get pods? ", stderr: REFUSED, exit: 1 }],
+          deployments: [
+            deployment({
+              name: `${RELEASE}-app`,
+              namespace: NAMESPACE,
+              progressing: "ReplicaSetUpdated",
+            }),
+          ],
+        },
+        `OneUptime's pods in namespace ${NAMESPACE} could not be listed (${REFUSED}), so nothing was checked`,
+      ],
+    ])(
+      "a run that can check nothing fails the Job, and OneUptime Health is told why: %s",
+      async (_label, state, title) => {
+        const { cronJob } = rendered({});
+        const app = await started(itsOwn());
+
+        const { code, output } = await runPod(
+          cronJob,
+          { ONEUPTIME_DOCTOR_APP_URL: app.url },
+          inItsPod(state),
+        );
+        const fix = `The doctor's pod needs a way to the Kubernetes API server, which a NetworkPolicy or a service mesh may block, and the token of the ServiceAccount ${RELEASE}-doctor with its Role and RoleBinding, which helm upgrade puts back.`;
+
+        expect({ code, output }).toEqual({
+          code: 1,
+          output: `Checking the cluster for OneUptime Health: release ${RELEASE}, namespace ${NAMESPACE}, every 15 minutes.\n  ✗ ${title}.\n      Fix: ${fix}\n  ✓ OneUptime Health was told that nothing was checked, and lists it under Seen from the cluster.\n`,
+        });
+        expect(reportsOf(app)).toEqual([
+          expect.objectContaining({
+            findings: [
+              expect.objectContaining({
+                id: "nothing-checked",
+                level: "fix",
+                title,
+                fix,
+              }),
+            ],
+            skipped: [],
+          }),
+        ]);
+      },
+    );
+
+    test("a run that can check nothing fails the Job during an upgrade too, when the app does not take its report", async () => {
+      const { cronJob } = rendered({});
+      const app = await started(itsOwn({ status: 503 }));
+
+      const { code, output } = await runPod(
+        cronJob,
+        { ONEUPTIME_DOCTOR_APP_URL: app.url },
+        inItsPod({
+          failures: [{ match: " get pods? ", stderr: REFUSED, exit: 1 }],
+          deployments: [
+            deployment({
+              name: `${RELEASE}-app`,
+              namespace: NAMESPACE,
+              progressing: "ReplicaSetUpdated",
+            }),
+          ],
+        }),
+      );
+
+      expect(code).toBe(1);
+      expect(output).toContain("could not be listed");
+      expect(output).toContain(
+        "✗ OneUptime did not take the report (HTTP 503), so OneUptime Health was not told what the cluster's doctor found.",
+      );
+      expect(output).not.toContain("Nothing to fix");
+    });
+  });
+
+  // A release that will not arrive by itself is a failure, as the app being away is.
+  test.each([
+    ["a rollout that is stuck", { progressing: "ProgressDeadlineExceeded" }],
+    [
+      "a rollout that is stuck, its migrate Job's image not pulled",
+      { progressing: "ProgressDeadlineExceeded", migrating: "Pending" },
+    ],
+    [
+      "a rollout that is stuck after its migrations failed",
+      { progressing: "ProgressDeadlineExceeded", migrating: "Failed" },
+    ],
+    [
+      "the migrations and the rollout done",
+      { progressing: "NewReplicaSetAvailable", migrating: "Succeeded" },
+    ],
+  ])("an app that does not answer fails the Job: %s", async (_label, state) => {
+    const { cronJob } = rendered({});
+
+    const { code, output } = await runPod(
+      cronJob,
+      { ONEUPTIME_DOCTOR_APP_URL: await nobody() },
+      clusterOf(state),
+    );
+
+    expect(code).toBe(1);
+    expect(output).toContain("✗ Could not download diagnose.sh");
+    expect(output).not.toContain("being installed or upgraded");
+  });
+
+  test("another release in the same namespace says nothing about this one", async () => {
+    const { cronJob } = rendered({});
+    const cluster = clusterOf();
+    const other = "staging";
+
+    cluster.deployments.push(
+      deployment({
+        name: `${other}-app`,
+        namespace: NAMESPACE,
+        progressing: "ReplicaSetUpdated",
+      }),
+    );
+    cluster.pods.push(
+      pod({
+        name: `${other}-migrate-1-m4n8q`,
+        namespace: NAMESPACE,
+        labels: { app: `${other}-migrate`, appname: "oneuptime" },
+      }),
+    );
+
+    const { code } = await runPod(
+      cronJob,
+      { ONEUPTIME_DOCTOR_APP_URL: await nobody() },
+      cluster,
+    );
+
+    expect(code).toBe(1);
+  });
+
+  test.each([
+    [
+      "a cluster that does not answer",
+      { unreachable: "dial tcp: i/o timeout" },
+    ],
+    ["a Role that lets it read nothing", { rules: [] }],
+  ])(
+    "%s says nothing of a release, so the Job fails",
+    async (_label, cluster) => {
+      const { cronJob } = rendered({});
+
+      const { code, output } = await runPod(
+        cronJob,
+        { ONEUPTIME_DOCTOR_APP_URL: await nobody() },
+        { ...clusterOf({ progressing: "ReplicaSetUpdated" }), ...cluster },
+      );
+
+      expect(code).toBe(1);
+      expect(output).toContain("✗ Could not download diagnose.sh");
+    },
+  );
 
   test("a diagnose.sh that prints no report, such as an older app's without --scheduled: said with what it said, and nothing is posted", async () => {
     const { cronJob } = rendered({});
