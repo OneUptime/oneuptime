@@ -5,6 +5,7 @@ import { expectNoAxeViolations } from "../SuiteHelpers/Axe";
 import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 import { contrastOf, luminanceOf } from "../SuiteHelpers/Popups";
+import { sideMenuAtRest } from "../SuiteHelpers/SideMenuAtRest";
 
 /*
  * Whose page it is, once the page's title has scrolled away (#16337), in a
@@ -101,6 +102,8 @@ async function open(
   await page.evaluate(async () => {
     await document.fonts.ready;
   });
+  // Scrolled before that, the page would move with what still grows above.
+  await sideMenuAtRest(page);
 }
 
 // The page's own title.
