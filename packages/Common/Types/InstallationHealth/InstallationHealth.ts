@@ -4777,8 +4777,8 @@ export interface InstallationHealthAnswer {
   /*
    * The scheduled doctor's last report from the host and from the cluster
    * (#12820), for the card's line above what each saw: when it came, how
-   * often it is due, and whether reports stopped. Left out where no doctor
-   * reports, and by an older server.
+   * often it is due, whether reports stopped, and the checks it could not
+   * make (#22232). Left out where no doctor reports, and by an older server.
    */
   hostChecks?: Array<InstallationHealthHostChecksLine> | undefined;
   /*
