@@ -499,7 +499,7 @@ const SloHistoryCharts: FunctionComponent<ComponentProps> = (
         >
           <EmptyState
             id={`slo-chart-empty-${options.seriesName}`}
-            icon={IconProp.Graph}
+            icon={IconProp.ChartBar}
             title="No history in this range"
             description={
               zoom.isZoomed

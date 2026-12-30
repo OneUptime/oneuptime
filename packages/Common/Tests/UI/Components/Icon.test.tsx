@@ -276,15 +276,37 @@ describe("Icon draws every IconProp", () => {
     expect(blank).toEqual([]);
   });
 
-  it("draws each older name as the name it duplicates", () => {
-    expect(getGlyph(IconProp.ClockIcon)).toBe(getGlyph(IconProp.Clock));
-    expect(getGlyph(IconProp.CubeTransparent)).toBe(
-      getGlyph(IconProp.TransparentCube),
-    );
-    expect(getGlyph(IconProp.TableCellsIcon)).toBe(
-      getGlyph(IconProp.TableCells),
-    );
-    expect(getGlyph(IconProp.UserIcon)).toBe(getGlyph(IconProp.User));
+  /*
+   * Two names of one picture are one drawing, or a test that looks for two
+   * entries with the same icon would take them for two (#22184): a gear
+   * called Settings and a gear called Cog6Tooth were written in two ways.
+   */
+  it.each<[IconProp, IconProp]>([
+    [IconProp.ClockIcon, IconProp.Clock],
+    [IconProp.CubeTransparent, IconProp.TransparentCube],
+    [IconProp.TableCellsIcon, IconProp.TableCells],
+    [IconProp.UserIcon, IconProp.User],
+    [IconProp.Graph, IconProp.ChartBar],
+    [IconProp.Report, IconProp.ChartBar],
+    [IconProp.Error, IconProp.ExclaimationCircle],
+    [IconProp.Settings, IconProp.Cog6Tooth],
+    [IconProp.Reload, IconProp.ArrowPath],
+    [IconProp.Refresh, IconProp.ArrowPath],
+    [IconProp.Public, IconProp.UserGroup],
+    [IconProp.Image, IconProp.Photo],
+    [IconProp.IncomingCall, IconProp.PhoneArrowDownLeft],
+    [IconProp.Search, IconProp.MagnifyingGlass],
+    [IconProp.Globe, IconProp.GlobeAmericas],
+    [IconProp.Terminal, IconProp.CommandLine],
+    [IconProp.Info, IconProp.InformationCircle],
+    [IconProp.Close, IconProp.XMark],
+    [IconProp.Hide, IconProp.EyeSlash],
+    [IconProp.SendMessage, IconProp.PaperAirplane],
+    [IconProp.Layers, IconProp.SquareStack3D],
+    [IconProp.Upgrade, IconProp.CurrencyDollar],
+    [IconProp.BellRinging, IconProp.BellAlert],
+  ])("draws %s as %s", (name: IconProp, sameAs: IconProp) => {
+    expect(getGlyph(name)).toBe(getGlyph(sameAs));
   });
 });
 
