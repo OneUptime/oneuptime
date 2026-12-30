@@ -10,3 +10,6 @@ RUST_MIN_STACK = "8388608"
 # - It asks every host for ordinary pages. Where Linux hands out huge ones unasked, memory that was given back would be
 #   taken again in pieces of 2 MiB, each of which has to be zeroed first.
 JEMALLOC_SYS_WITH_MALLOC_CONF = "dirty_decay_ms:1000,thp:never"
+# On arm64, GCC reaches an atomic operation through a helper of its own, which asks glibc what the processor can do. A
+# static program has musl instead: there the allocator's build found no atomic operation that links, and gave up.
+CFLAGS_aarch64_unknown_linux_musl = "-mno-outline-atomics"

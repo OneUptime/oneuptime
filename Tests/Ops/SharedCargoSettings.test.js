@@ -117,3 +117,14 @@ test("the settings say what the allocator does with its memory", () => {
     /^JEMALLOC_SYS_WITH_MALLOC_CONF = "dirty_decay_ms:1000,thp:never"$/m,
   );
 });
+
+/*
+ * The release builds the agent's packages with musl-gcc, which is the
+ * distribution's GCC with musl's files: without this, the allocator does not
+ * compile for arm64, and only the release would say so.
+ */
+test("the static arm64 programs do without the atomics of libgcc, which need glibc", () => {
+  expect(read(".cargo/config.toml")).toMatch(
+    /^CFLAGS_aarch64_unknown_linux_musl = "-mno-outline-atomics"$/m,
+  );
+});
